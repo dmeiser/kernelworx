@@ -37,16 +37,30 @@ describe('shell/dom', () => {
     expect(smallIcon.getAttribute('class')).toBe('kw-icon kw-icon--sm');
   });
 
-  it('creates the brand wordmark link', () => {
-    const link = createWordmark('/home');
+  it('creates the brand wordmark as button, anchor, or heading', () => {
+    const btn = createWordmark('/home');
+    expect(btn.tagName).toBe('BUTTON');
+    expect(btn.getAttribute('type')).toBe('button');
+    expect(btn.getAttribute('data-nav')).toBe('/home');
+    expect(btn.textContent).toBe('KernelWorx');
+
+    const link = createWordmark('/home', 'anchor');
+    expect(link.tagName).toBe('A');
     expect(link.getAttribute('href')).toBe('/home');
+    expect(link.getAttribute('data-nav')).toBe('/home');
     expect(link.textContent).toBe('KernelWorx');
+
+    const heading = createWordmark('/', 'heading');
+    expect(heading.tagName).toBe('H5');
+    expect(heading.textContent).toBe('KernelWorx');
   });
 
-  it('creates default and small spinners', () => {
+  it('creates default and small spinners without aria-label', () => {
     const large = createSpinner('Loading data');
     expect(large.className).toBe('kw-loading-center');
-    expect(large.querySelector('[role="progressbar"]')?.getAttribute('aria-label')).toBe('Loading data');
+    const largeBar = large.querySelector('[role="progressbar"]');
+    expect(largeBar).not.toBeNull();
+    expect(largeBar?.hasAttribute('aria-label')).toBe(false);
 
     const small = createSpinner('Saving', true);
     expect(small.className).toBe('');

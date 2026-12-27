@@ -27,9 +27,8 @@ function createExternalLink(href: string, text: string, className?: string): HTM
 
 function createLandingHeader(isHome: boolean): HTMLElement {
   const hash = (id: string) => (isHome ? `#${id}` : `/#${id}`);
-  const nav = el('nav', {
+  const nav = el('div', {
     className: 'kw-landing-nav',
-    attrs: { 'aria-label': 'Primary' },
     children: [
       el('a', { text: 'How it works', attrs: { href: hash('how-it-works') } }),
       el('a', { text: 'Features', attrs: { href: hash('features') } }),
@@ -38,17 +37,17 @@ function createLandingHeader(isHome: boolean): HTMLElement {
     ],
   });
   const actions = el('div', {
-    className: 'kw-row kw-row--right',
+    className: 'kw-landing-header-actions',
     children: [
-      el('a', {
+      el('button', {
         className: 'kw-btn kw-btn--text kw-btn--sm',
         text: 'Sign in',
-        attrs: { href: '/login', 'data-nav': true },
+        attrs: { type: 'button', 'data-nav': '/login' },
       }),
-      el('a', {
+      el('button', {
         className: 'kw-btn kw-btn--primary kw-btn--sm',
         text: 'Get started',
-        attrs: { href: '/login', 'data-nav': true },
+        attrs: { type: 'button', 'data-nav': '/login' },
       }),
     ],
   });
@@ -57,7 +56,7 @@ function createLandingHeader(isHome: boolean): HTMLElement {
     children: [
       el('div', {
         className: 'kw-landing-header-inner',
-        children: [createWordmark('/'), nav, actions],
+        children: [createWordmark('/', 'button'), nav, actions],
       }),
     ],
   });
@@ -66,7 +65,7 @@ function createLandingHeader(isHome: boolean): HTMLElement {
 function createFooterColumn(heading: string, links: HTMLAnchorElement[]): HTMLElement {
   return el('div', {
     children: [
-      el('h3', { className: 'kw-subtitle2', text: heading }),
+      el('p', { className: 'kw-footer-heading', text: heading }),
       el('div', { className: 'kw-footer-links', children: links }),
     ],
   });
@@ -76,7 +75,13 @@ function createLandingFooter(): HTMLElement {
   const brandCol = el('div', {
     className: 'kw-stack kw-stack--sm',
     children: [
-      createWordmark('/'),
+      el('h6', {
+        className: 'kw-footer-wordmark',
+        children: [
+          el('span', { className: 'kw-wordmark-kernel', text: 'Kernel' }),
+          el('span', { className: 'kw-wordmark-worx', text: 'Worx' }),
+        ],
+      }),
       el('p', {
         className: 'kw-body2',
         text: 'Track orders, manage sellers, and generate reports for your Scouting America popcorn sale — all in one simple, secure place.',
@@ -177,7 +182,7 @@ function createStepCard(step: StepItem): HTMLElement {
             className: 'kw-row',
             children: [
               el('span', { className: 'kw-step-badge', text: String(step.number) }),
-              el('h3', { className: 'kw-h5', text: step.title }),
+              el('h5', { className: 'kw-h5', text: step.title }),
             ],
           }),
           el('p', { className: 'kw-body2', text: step.description }),
@@ -206,7 +211,7 @@ function createFeatureZig(item: FeatureZigItem): HTMLElement {
   });
 }
 
-function createFaqItem(item: FaqItem, isOpen: boolean): HTMLDetailsElement {
+function createFaqItem(item: FaqItem, isOpen: boolean): HTMLDivElement {
   const answerBody = el('p', { className: 'kw-body2' });
   if (item.hasAccountLinks) {
     answerBody.append(
@@ -219,16 +224,31 @@ function createFaqItem(item: FaqItem, isOpen: boolean): HTMLDetailsElement {
   } else {
     answerBody.textContent = item.answer;
   }
-  return el('details', {
-    className: 'kw-accordion',
-    attrs: { open: isOpen },
+  const trigger = el('button', {
+    className: 'kw-accordion-trigger',
+    attrs: { type: 'button', 'aria-expanded': isOpen ? 'true' : 'false' },
     children: [
-      el('summary', {
-        children: [item.question, el('span', { className: 'kw-accordion-icon', children: [createIcon('Add')] })],
-      }),
-      el('div', { className: 'kw-accordion-body', children: [answerBody] }),
+      el('h6', { className: 'kw-accordion-title', text: item.question }),
+      el('span', { className: 'kw-accordion-icon', children: [createIcon('Add')] }),
     ],
   });
+  const body = el('div', {
+    className: 'kw-accordion-body',
+    attrs: { hidden: !isOpen },
+    children: [answerBody],
+  });
+  const wrapper = el('div', {
+    className: 'kw-accordion',
+    attrs: { 'data-open': isOpen ? 'true' : 'false' },
+    children: [el('h3', { className: 'kw-accordion-heading', children: [trigger] }), body],
+  });
+  trigger.addEventListener('click', () => {
+    const nextOpen = trigger.getAttribute('aria-expanded') !== 'true';
+    trigger.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+    wrapper.setAttribute('data-open', nextOpen ? 'true' : 'false');
+    body.hidden = !nextOpen;
+  });
+  return wrapper;
 }
 
 function buildLandingMain(): HTMLElement {
@@ -249,10 +269,10 @@ function buildLandingMain(): HTMLElement {
           el('div', {
             className: 'kw-row kw-row--center',
             children: [
-              el('a', {
+              el('button', {
                 className: 'kw-btn kw-btn--primary kw-btn--lg',
                 text: 'Get started',
-                attrs: { href: '/login', 'data-nav': true },
+                attrs: { type: 'button', 'data-nav': '/login' },
               }),
               el('a', {
                 className: 'kw-btn kw-btn--outlined kw-btn--lg',
@@ -291,16 +311,21 @@ function buildLandingMain(): HTMLElement {
             className: 'kw-grid-3',
             children: PROBLEM_ITEMS.map((item) =>
               el('div', {
-                className: 'kw-card kw-card-body',
+                className: 'kw-card',
                 children: [
                   el('div', {
-                    className: 'kw-row',
+                    className: 'kw-card-content',
                     children: [
-                      el('span', { className: 'kw-problem-dot' }),
                       el('div', {
+                        className: 'kw-row',
                         children: [
-                          el('h3', { className: 'kw-h5', text: item.title }),
-                          el('p', { className: 'kw-body2', text: item.text }),
+                          el('span', { className: 'kw-problem-dot' }),
+                          el('div', {
+                            children: [
+                              el('h5', { className: 'kw-h5', text: item.title }),
+                              el('p', { className: 'kw-body2', text: item.text }),
+                            ],
+                          }),
                         ],
                       }),
                     ],
@@ -329,11 +354,16 @@ function buildLandingMain(): HTMLElement {
             className: 'kw-grid-3',
             children: VALUE_PILLARS.map((pillar) =>
               el('div', {
-                className: 'kw-card kw-card-body kw-stack',
+                className: 'kw-card',
                 children: [
-                  el('span', { className: 'kw-pillar-icon', children: [createIcon(pillar.icon, 'kw-icon--sm')] }),
-                  el('h3', { className: 'kw-h5', text: pillar.title }),
-                  el('p', { className: 'kw-body2', text: pillar.description }),
+                  el('div', {
+                    className: 'kw-card-content kw-stack',
+                    children: [
+                      el('span', { className: 'kw-pillar-icon', children: [createIcon(pillar.icon, 'kw-icon--sm')] }),
+                      el('h5', { className: 'kw-h5', text: pillar.title }),
+                      el('p', { className: 'kw-body2', text: pillar.description }),
+                    ],
+                  }),
                 ],
               }),
             ),
@@ -369,14 +399,14 @@ function buildLandingMain(): HTMLElement {
         children: [
           el('div', {
             children: [
-              el('h3', { className: 'kw-h4', text: 'Set up your unit in minutes' }),
+              el('h3', { className: 'kw-mid-cta-title', text: 'Set up your unit in minutes' }),
               el('p', { className: 'kw-body2', text: 'Always free · 2-minute setup' }),
             ],
           }),
-          el('a', {
+          el('button', {
             className: 'kw-btn kw-btn--primary kw-btn--lg',
             text: 'Get started',
-            attrs: { href: '/login', 'data-nav': true },
+            attrs: { type: 'button', 'data-nav': '/login' },
           }),
         ],
       }),
@@ -412,7 +442,7 @@ function buildLandingMain(): HTMLElement {
             children: STAT_ITEMS.map((stat) =>
               el('div', {
                 children: [
-                  el('div', { className: 'kw-stats-value', text: stat.value }),
+                  el('h2', { className: 'kw-stats-value', text: stat.value }),
                   el('div', { className: 'kw-stats-label', text: stat.label }),
                 ],
               }),
@@ -454,10 +484,10 @@ function buildLandingMain(): HTMLElement {
               el('div', {
                 className: 'kw-row kw-row--center',
                 children: [
-                  el('a', {
+                  el('button', {
                     className: 'kw-btn kw-btn--inverse kw-btn--lg',
                     text: 'Get started',
-                    attrs: { href: '/login', 'data-nav': true },
+                    attrs: { type: 'button', 'data-nav': '/login' },
                   }),
                   el('a', {
                     className: 'kw-btn kw-btn--inverse-text kw-btn--lg',
@@ -494,19 +524,19 @@ function createBulletList(items: readonly string[]): HTMLUListElement {
 }
 
 export function renderPrivacyPage(): HTMLElement {
-  const card = el('article', {
-    className: 'kw-card kw-card-body--lg kw-stack',
+  const content = el('div', {
+    className: 'kw-card-content kw-card-content--lg kw-stack',
     children: [
       el('span', { className: 'kw-overline', text: 'Legal' }),
       el('h1', { className: 'kw-h4', text: 'Privacy Policy' }),
       el('p', { className: 'kw-body2', text: 'Last Updated: January 23, 2026' }),
       el('hr', { className: 'kw-divider kw-divider--full' }),
-      el('h2', { className: 'kw-h6', text: 'About This Service' }),
+      el('h6', { className: 'kw-h6', text: 'About This Service' }),
       el('p', {
         className: 'kw-body1',
         text: 'KernelWorx is a volunteer-run application designed to help Scouting America units manage their popcorn fundraising campaigns. This service is provided free of charge to support youth development programs.',
       }),
-      el('h2', { className: 'kw-h6', text: 'Information We Collect' }),
+      el('h6', { className: 'kw-h6', text: 'Information We Collect' }),
       el('p', { className: 'kw-body1', text: 'We collect only the information necessary to provide the service:' }),
       createBulletList([
         'Account Information: Email address, name, and authentication credentials (if using email/password login)',
@@ -514,24 +544,24 @@ export function renderPrivacyPage(): HTMLElement {
         'Campaign Data: Product catalogs, orders, customer information (names, amounts), and sales reports',
         'Social Login: If you use Google or Facebook to sign in, we receive your email and name from those providers',
       ]),
-      el('h2', { className: 'kw-h6', text: 'How We Use Your Information' }),
+      el('h6', { className: 'kw-h6', text: 'How We Use Your Information' }),
       createBulletList([
         'Provide the popcorn sales management service',
         'Allow you to track and manage fundraising campaigns',
         'Enable sharing of profiles with other adult leaders (when you grant permission)',
         'Generate sales reports and QR codes for payment collection',
       ]),
-      el('h2', { className: 'kw-h6', text: 'Data Storage and Security' }),
+      el('h6', { className: 'kw-h6', text: 'Data Storage and Security' }),
       el('p', {
         className: 'kw-body1',
         text: 'Your data is stored securely in AWS (Amazon Web Services) using industry-standard encryption. We do not sell, rent, or share your personal information with third parties except as required to operate the service (e.g., AWS hosting).',
       }),
-      el('h2', { className: 'kw-h6', text: 'Data Retention' }),
+      el('h6', { className: 'kw-h6', text: 'Data Retention' }),
       el('p', {
         className: 'kw-body1',
         text: 'We retain your data for as long as you maintain an active account. You may delete your account and all associated data at any time (see "Your Data Deletion Rights" below).',
       }),
-      el('h2', { className: 'kw-h6', text: 'Third-Party Services' }),
+      el('h6', { className: 'kw-h6', text: 'Third-Party Services' }),
       createBulletList([
         'Amazon Web Services (AWS): Cloud hosting, database, authentication (Cognito), and file storage',
         "Google Sign-In (optional): Social login authentication - subject to Google's privacy policy",
@@ -556,7 +586,7 @@ export function renderPrivacyPage(): HTMLElement {
                 'All reports and uploaded files (QR codes, etc.)',
                 'All shares and invitations',
               ]),
-              el('h3', { className: 'kw-h6', text: 'How to Delete Your Data' }),
+              el('h6', { className: 'kw-h6', text: 'How to Delete Your Data' }),
               el('p', { className: 'kw-body1', text: 'Option 1: Self-Service (Recommended)' }),
               createBulletList([
                 '1. Log in to your account',
@@ -575,9 +605,9 @@ export function renderPrivacyPage(): HTMLElement {
           }),
         ],
       }),
-      el('h2', { className: 'kw-h6', text: 'Contact Us' }),
+      el('h6', { className: 'kw-h6', text: 'Contact Us' }),
       el('p', { className: 'kw-mono kw-paper--outlined', text: PRIVACY_EMAIL }),
-      el('h2', { className: 'kw-h6', text: 'Changes to This Policy' }),
+      el('h6', { className: 'kw-h6', text: 'Changes to This Policy' }),
       el('p', {
         className: 'kw-body1',
         text: 'We may update this privacy policy from time to time. The "Last Updated" date at the top will reflect any changes. Continued use of the service after changes constitutes acceptance of the updated policy.',
@@ -592,6 +622,10 @@ export function renderPrivacyPage(): HTMLElement {
         ],
       }),
     ],
+  });
+  const card = el('article', {
+    className: 'kw-card',
+    children: [content],
   });
   return el('div', {
     className: 'kw-landing',
@@ -615,22 +649,27 @@ export function renderStoryPage(): HTMLElement {
             className: 'kw-text-center kw-stack kw-stack--sm',
             children: [
               el('span', { className: 'kw-overline', text: 'Our story' }),
-              el('h1', { className: 'kw-h2', text: 'The Story of KernelWorx' }),
-              el('p', {
+              el('h1', { className: 'kw-h2 kw-story-title', text: 'The Story of KernelWorx' }),
+              el('h6', {
                 className: 'kw-subtitle1',
                 text: 'Built because popcorn season felt harder than it had to be.',
               }),
             ],
           }),
           el('article', {
-            className: 'kw-card kw-card-body--lg kw-stack',
-            children: STORY_PARAGRAPHS.map((text) => el('p', { className: 'kw-body1', text })),
+            className: 'kw-card',
+            children: [
+              el('div', {
+                className: 'kw-card-content kw-stack',
+                children: STORY_PARAGRAPHS.map((text) => el('p', { className: 'kw-body1', text })),
+              }),
+            ],
           }),
           el('div', {
             className: 'kw-row kw-row--center',
             children: [
               el('a', {
-                className: 'kw-btn kw-btn--primary kw-btn--lg',
+                className: 'kw-btn kw-btn--primary kw-btn--lg kw-story-sponsor-btn',
                 attrs: { href: SPONSOR_URL, target: '_blank', rel: 'noopener noreferrer' },
                 children: [createIcon('Favorite', 'kw-icon--sm'), 'Sponsor KernelWorx'],
               }),
@@ -646,16 +685,18 @@ export function renderStoryPage(): HTMLElement {
 export function renderAuthPage(mode: 'login' | 'signup' | 'forgot-password'): HTMLElement {
   const authForm = document.createElement('kw-auth-form');
   authForm.setAttribute('data-mode', mode);
-  const cardClass =
-    mode === 'signup'
-      ? 'kw-card kw-card-body--lg kw-auth-card kw-auth-card--wide'
-      : 'kw-card kw-card-body--lg kw-auth-card';
-  return el('main', {
+  const cardClass = mode === 'signup' ? 'kw-card kw-auth-card kw-auth-card--wide' : 'kw-card kw-auth-card';
+  return el('div', {
     className: 'kw-auth-page',
     children: [
       el('div', {
         className: cardClass,
-        children: [authForm],
+        children: [
+          el('div', {
+            className: 'kw-card-content kw-card-content--auth',
+            children: [authForm],
+          }),
+        ],
       }),
     ],
   });

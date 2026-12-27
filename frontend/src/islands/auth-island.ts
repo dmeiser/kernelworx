@@ -61,11 +61,15 @@ function buildField(
 }
 
 function renderAuthHeader(title: string, subtitle: string): HTMLDivElement {
+  const logo = el('img', {
+    className: 'kw-brand-logo',
+    attrs: { src: '/kernelworx-logo.svg', alt: 'KernelWorx mark' },
+  });
   return el('div', {
     className: 'kw-auth-header',
     children: [
-      el('div', { className: 'kw-auth-brand', children: [createWordmark('/')] }),
-      el('h1', { className: 'kw-h4', text: title }),
+      el('div', { className: 'kw-auth-brand', children: [logo, createWordmark('/', 'heading')] }),
+      el('h1', { className: 'kw-auth-title', text: title }),
       el('p', { className: 'kw-body2', text: subtitle }),
     ],
   });
@@ -160,7 +164,13 @@ export class KwAuthForm extends HTMLElement {
         passwordField.wrapper,
         el('div', {
           className: 'kw-row kw-row--right',
-          children: [el('a', { text: 'Forgot password?', attrs: { href: '/forgot-password', 'data-nav': true } })],
+          children: [
+            el('button', {
+              className: 'kw-link-btn',
+              text: 'Forgot password?',
+              attrs: { type: 'button', 'data-nav': '/forgot-password' },
+            }),
+          ],
         }),
         submitBtn,
         passkeyBtn,
@@ -188,7 +198,11 @@ export class KwAuthForm extends HTMLElement {
         className: 'kw-body2 kw-text-center',
         children: [
           "Don't have an account? ",
-          el('a', { text: 'Sign up', attrs: { href: '/signup', 'data-nav': true } }),
+          el('button', {
+            className: 'kw-link-btn',
+            text: 'Sign up',
+            attrs: { type: 'button', 'data-nav': '/signup' },
+          }),
         ],
       }),
     );
@@ -377,7 +391,11 @@ export class KwAuthForm extends HTMLElement {
         className: 'kw-body2 kw-text-center',
         children: [
           'Already have an account? ',
-          el('a', { text: 'Sign In', attrs: { href: '/login', 'data-nav': true } }),
+          el('button', {
+            className: 'kw-link-btn',
+            text: 'Sign In',
+            attrs: { type: 'button', 'data-nav': '/login' },
+          }),
         ],
       }),
     );
@@ -475,7 +493,11 @@ export class KwAuthForm extends HTMLElement {
         className: 'kw-body2 kw-text-center',
         children: [
           'Remember your password? ',
-          el('a', { text: 'Sign In', attrs: { href: '/login', 'data-nav': true } }),
+          el('button', {
+            className: 'kw-link-btn',
+            text: 'Sign In',
+            attrs: { type: 'button', 'data-nav': '/login' },
+          }),
         ],
       }),
     );
@@ -572,7 +594,7 @@ export class KwMfaDialog extends HTMLElement {
   connectedCallback(): void {
     if (this.dialog) return;
     const closeBtn = el('button', {
-      className: 'kw-btn kw-btn--icon',
+      className: 'kw-icon-btn kw-icon-btn--sm',
       attrs: { type: 'button', 'aria-label': 'Close' },
       children: [createIcon('Close', 'kw-icon--sm')],
     });
@@ -784,8 +806,13 @@ export class KwSecuritySettings extends HTMLElement {
       void this.handlePasswordChange(oldPw.input.value, newPw.input.value);
     });
     return el('section', {
-      className: 'kw-card kw-card-body kw-stack',
-      children: [el('h2', { className: 'kw-h6', text: 'Change Password' }), this.passwordAlert, form],
+      className: 'kw-card',
+      children: [
+        el('div', {
+          className: 'kw-card-content kw-stack',
+          children: [el('h2', { className: 'kw-h6', text: 'Change Password' }), this.passwordAlert, form],
+        }),
+      ],
     });
   }
 
@@ -808,8 +835,13 @@ export class KwSecuritySettings extends HTMLElement {
 
   private buildMfaSection(): HTMLElement {
     return el('section', {
-      className: 'kw-card kw-card-body kw-stack',
-      children: [el('h2', { className: 'kw-h6', text: 'Multi-Factor Authentication (MFA)' }), this.mfaSlot],
+      className: 'kw-card',
+      children: [
+        el('div', {
+          className: 'kw-card-content kw-stack',
+          children: [el('h2', { className: 'kw-h6', text: 'Multi-Factor Authentication (MFA)' }), this.mfaSlot],
+        }),
+      ],
     });
   }
 
@@ -858,8 +890,13 @@ export class KwSecuritySettings extends HTMLElement {
 
   private buildPasskeySection(): HTMLElement {
     return el('section', {
-      className: 'kw-card kw-card-body kw-stack',
-      children: [el('h2', { className: 'kw-h6', text: 'Passkeys' }), document.createElement('kw-passkey-manager')],
+      className: 'kw-card',
+      children: [
+        el('div', {
+          className: 'kw-card-content kw-stack',
+          children: [el('h2', { className: 'kw-h6', text: 'Passkeys' }), document.createElement('kw-passkey-manager')],
+        }),
+      ],
     });
   }
 }

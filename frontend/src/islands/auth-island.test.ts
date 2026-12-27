@@ -73,6 +73,27 @@ describe('islands/auth-island', () => {
     expect(customElements.get('kw-security-settings')).toBe(KwSecuritySettings);
   });
 
+  it('renders heading wordmark and button links on auth forms', () => {
+    const login = document.createElement('kw-auth-form');
+    login.setAttribute('data-mode', 'login');
+    document.body.appendChild(login);
+    expect(login.querySelector('h5')?.textContent).toBe('KernelWorx');
+    expect(login.querySelector('h1.kw-auth-title')?.textContent).toBe('Welcome Back');
+    expect(login.querySelector('button.kw-link-btn[data-nav="/forgot-password"]')).not.toBeNull();
+    expect(login.querySelector('button.kw-link-btn[data-nav="/signup"]')).not.toBeNull();
+    expect(login.querySelector('a')).toBeNull();
+
+    const signup = document.createElement('kw-auth-form');
+    signup.setAttribute('data-mode', 'signup');
+    document.body.appendChild(signup);
+    expect(signup.querySelector('button.kw-link-btn[data-nav="/login"]')).not.toBeNull();
+
+    const forgot = document.createElement('kw-auth-form');
+    forgot.setAttribute('data-mode', 'forgot-password');
+    document.body.appendChild(forgot);
+    expect(forgot.querySelector('button.kw-link-btn[data-nav="/login"]')).not.toBeNull();
+  });
+
   it('handles login success, TOTP challenge, passkey login, and Google redirect', async () => {
     const formEl = document.createElement('kw-auth-form');
     formEl.setAttribute('data-mode', 'login');

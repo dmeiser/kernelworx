@@ -1,6 +1,15 @@
+import { signOut } from 'aws-amplify/auth';
 import htmx from 'htmx.org';
+import { mountDevFooter, unmountDevFooter } from './devFooter';
 import { clearEl, createSpinner, el, setRobotsNoIndex } from './dom';
-import { getShellCacheVersion, MAIN_CONTENT_ID, redirectToLogin, refreshIdToken, SHELL_FRAME_ID } from './htmxBridge';
+import {
+  clearCachedToken,
+  getShellCacheVersion,
+  MAIN_CONTENT_ID,
+  redirectToLogin,
+  refreshIdToken,
+  SHELL_FRAME_ID,
+} from './htmxBridge';
 import { renderAuthPage, renderLandingPage, renderPrivacyPage, renderStoryPage } from './publicPages';
 
 const APP_ROOT_ID = 'app';
@@ -62,7 +71,7 @@ function resolveCampaignSubRoute(pathname: string): ResolvedRoute | null {
     return {
       kind: 'authed',
       shellPath: `/api/ui/campaigns/${campId}/shell`,
-      apiPath: `/api/ui/campaigns/orders/${orderId}/edit`,
+      apiPath: `/api/ui/campaigns/orders/${orderId}/edit?campaignId=${campId}`,
     };
   }
   const newMatch = /^\/scouts\/[^/]+\/campaigns\/([^/]+)\/orders\/new\/?$/.exec(pathname);
@@ -209,6 +218,16 @@ async function ensureShellFrame(root: HTMLElement): Promise<HTMLElement> {
   return fallbackMain;
 }
 
+export function syncActiveNav(pathname: string): void {
+  const clean = pathname.split(/[?#]/)[0] ?? pathname;
+  const items = document.querySelectorAll('.kw-nav-item[data-nav]');
+  for (const item of items) {
+    const nav = item.getAttribute('data-nav');
+    const isActive = Boolean(nav && (clean === nav || clean.startsWith(`${nav}/`)));
+    item.classList.toggle('kw-nav-item--active', isActive);
+  }
+}
+
 async function renderAuthedRoute(
   root: HTMLElement,
   route: { apiPath: string; shellPath?: string },
@@ -220,6 +239,7 @@ async function renderAuthedRoute(
     return;
   }
   const mainEl = await ensureShellFrame(root);
+  syncActiveNav(currentPath);
   if (!route.shellPath) {
     clearEl(mainEl);
     mainEl.appendChild(createSpinner('Loading page'));
@@ -254,8 +274,11 @@ async function dispatchRoute(root: HTMLElement, route: ResolvedRoute): Promise<v
 
 export async function renderCurrentRoute(pathname = window.location.pathname): Promise<void> {
   const route = resolveRoute(pathname);
-  if (route.kind !== 'public-api') {
+  if (route.kind === 'public-api') {
+    unmountDevFooter();
+  } else {
     setRobotsNoIndex(false);
+    mountDevFooter();
   }
   await dispatchRoute(getAppRoot(), route);
 }
@@ -302,22 +325,77 @@ function shouldInterceptAnchor(anchor: HTMLAnchorElement, event: MouseEvent): bo
   return anchor.hasAttribute('data-nav') || isSameOriginAppPath(href);
 }
 
+function resolveNavTarget(navEl: Element): string | null {
+  const attr = navEl.getAttribute('data-nav');
+  if (attr && attr.startsWith('/')) return attr;
+  if (navEl instanceof HTMLAnchorElement) {
+    const url = new URL(navEl.href, window.location.origin);
+    return `${url.pathname}${url.search}${url.hash}`;
+  }
+  return null;
+}
+
+async function handleSignOut(): Promise<void> {
+  try {
+    await signOut();
+  } catch {
+    // Clear local session state even if remote sign-out fails.
+  }
+  clearCachedToken();
+  document.getElementById(SHELL_FRAME_ID)?.remove();
+  navigate('/login', true);
+}
+
+function canInterceptNavElement(navEl: Element, event: MouseEvent): boolean {
+  if (!isPlainPrimaryClick(event)) return false;
+  if (navEl instanceof HTMLAnchorElement) return shouldInterceptAnchor(navEl, event);
+  return true;
+}
+
+function handleDataNavClick(navEl: Element, event: MouseEvent): void {
+  if (!canInterceptNavElement(navEl, event)) return;
+  const target = resolveNavTarget(navEl);
+  if (!target) return;
+  if (navEl.hasAttribute('hx-get')) {
+    syncActiveNav(target);
+    return;
+  }
+  event.preventDefault();
+  navigate(target);
+}
+
+function tryHandleAnchorClick(target: Element, event: MouseEvent): void {
+  const anchor = target.closest('a');
+  if (!(anchor instanceof HTMLAnchorElement) || !shouldInterceptAnchor(anchor, event)) return;
+  const url = new URL(anchor.href, window.location.origin);
+  event.preventDefault();
+  navigate(`${url.pathname}${url.search}${url.hash}`);
+}
+
+function handleDocumentClick(event: MouseEvent): void {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+  if (target.closest('[data-action="signout"]')) {
+    event.preventDefault();
+    void handleSignOut();
+    return;
+  }
+  const navEl = target.closest('[data-nav]');
+  if (navEl) {
+    handleDataNavClick(navEl, event);
+    return;
+  }
+  tryHandleAnchorClick(target, event);
+}
+
 export function installRouterListeners(): () => void {
   const onPopState = () => {
     void renderCurrentRoute(window.location.pathname);
   };
-  const onClick = (event: MouseEvent) => {
-    const target = event.target instanceof Element ? event.target.closest('a') : null;
-    if (!(target instanceof HTMLAnchorElement)) return;
-    if (!shouldInterceptAnchor(target, event)) return;
-    const url = new URL(target.href, window.location.origin);
-    event.preventDefault();
-    navigate(`${url.pathname}${url.search}${url.hash}`);
-  };
   window.addEventListener('popstate', onPopState);
-  document.addEventListener('click', onClick);
+  document.addEventListener('click', handleDocumentClick);
   return () => {
     window.removeEventListener('popstate', onPopState);
-    document.removeEventListener('click', onClick);
+    document.removeEventListener('click', handleDocumentClick);
   };
 }

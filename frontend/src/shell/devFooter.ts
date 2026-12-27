@@ -24,3 +24,7 @@ export function mountDevFooter(): HTMLElement | null {
   document.body.appendChild(footer);
   return footer;
 }
+
+export function unmountDevFooter(): void {
+  document.getElementById(DEV_FOOTER_ID)?.remove();
+}
