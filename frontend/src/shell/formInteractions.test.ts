@@ -252,4 +252,300 @@ describe('shell/formInteractions', () => {
     vi.advanceTimersByTime(500);
     expect(navSpy).toHaveBeenCalledWith('/scouts', true);
   });
+
+  it('covers submit gate, accordion, and order editor fallback branches', () => {
+    document.body.innerHTML = `
+      <div id="kw-create-campaign-page">
+        <form>
+          <input name="profileId" value="p1">
+          <input name="catalogId" value="c1">
+        </form>
+      </div>
+      <div id="kw-campaign-settings-page">
+        <form><input name="x" value="1"></form>
+      </div>
+      <div id="kw-public-settings-section">
+        <form>
+          <input type="checkbox" name="disclosureAckAccepted" checked>
+          <button type="submit" name="action" value="enable" disabled>Enable</button>
+          <button type="submit" name="action" value="disable">Disable</button>
+        </form>
+      </div>
+      <button type="button" class="kw-accordion-trigger" aria-controls="">No panel</button>
+      <button type="button" class="kw-accordion-trigger" aria-controls="missing-panel">Missing</button>
+      <div id="kw-order-editor-page">
+        <button type="button" data-add-line-item>Add</button>
+        <button type="button" data-remove-line-item>Orphan remove</button>
+        <table>
+          <tbody data-line-items-body>
+            <tr data-line-item-row>
+              <td><select name="productId"><option value="p1" data-price-cents="bad">Bad</option></select></td>
+              <td><input name="quantity" value=""></td>
+              <td><button type="button" data-remove-line-item>Remove</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+    document.querySelector('#kw-create-campaign-page input')!.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('#kw-campaign-settings-page input')!.dispatchEvent(new Event('input', { bubbles: true }));
+    const enableBtn = document.querySelector<HTMLButtonElement>('button[value="enable"]')!;
+    const disableBtn = document.querySelector<HTMLButtonElement>('button[value="disable"]')!;
+    const disc = document.querySelector<HTMLInputElement>('input[name="disclosureAckAccepted"]')!;
+    disc.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(enableBtn.disabled).toBe(true);
+
+    disableBtn.disabled = true;
+    disc.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(enableBtn.disabled).toBe(true);
+
+    const paymentAck = document.createElement('input');
+    paymentAck.type = 'checkbox';
+    paymentAck.name = 'paymentAckAccepted';
+    paymentAck.checked = false;
+    disc.before(paymentAck);
+    paymentAck.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(enableBtn.disabled).toBe(true);
+
+    document.body.innerHTML +=
+      '<div id="kw-create-campaign-page-2"></div><form id="bare-create"><button type="submit">Go</button></form>';
+    const createWrap = document.getElementById('kw-create-campaign-page')!;
+    const noSubmitForm = createWrap.querySelector('form')!;
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'submit';
+    noSubmitForm.appendChild(submitBtn);
+    noSubmitForm.querySelector('input')!.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(submitBtn.disabled).toBe(true);
+
+    for (const btn of document.querySelectorAll<HTMLButtonElement>('.kw-accordion-trigger')) {
+      btn.click();
+    }
+
+    const orderBody = document.querySelector('[data-line-items-body]')!;
+    const orphanRemove = document.querySelector<HTMLButtonElement>('#kw-order-editor-page > [data-remove-line-item]')!;
+    orphanRemove.click();
+    orderBody.querySelector<HTMLButtonElement>('[data-remove-line-item]')!.click();
+    expect(orderBody.querySelectorAll('tr')).toHaveLength(1);
+
+    document.querySelector<HTMLButtonElement>('[data-add-line-item]')!.click();
+    const rows = orderBody.querySelectorAll('tr');
+    expect(rows).toHaveLength(2);
+    rows[1].querySelector('select')?.remove();
+    rows[1].querySelector('input')?.remove();
+    rows[1].querySelector('[data-remove-line-item]')?.remove();
+    rows[1].dispatchEvent(new Event('input', { bubbles: true }));
+
+    orderBody.remove();
+    document.querySelector<HTMLButtonElement>('[data-add-line-item]')!.click();
+    document.getElementById('kw-order-editor-page')!.dispatchEvent(new Event('input', { bubbles: true }));
+
+    const noPage = document.createElement('div');
+    document.body.appendChild(noPage);
+    document.dispatchEvent(new Event('click', { bubbles: true }));
+    document.dispatchEvent(new Event('input', { bubbles: true }));
+    document.dispatchEvent(new CustomEvent('htmx:confirm', { bubbles: true }));
+    document.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true }));
+  });
+
+  it('covers catalog row renumbering, missing elements, and public order dialog branches', async () => {
+    document.body.innerHTML = `
+      <dialog id="cat-dlg">
+        <div data-product-list>
+          <button type="button" data-add-product-row="cat-dlg">Add</button>
+          <button type="button" data-add-product-row="">Add bare</button>
+          <div data-product-row>
+            <div class="kw-row kw-row--between"><h6 class="kw-subtitle2">Product 1</h6></div>
+            <div class="kw-field"><input name="productName" value="A"></div>
+            <input name="description" value="B">
+          </div>
+        </div>
+      </dialog>
+      <button type="button" data-add-product-row="orphan">Orphan add</button>
+      <button type="button" data-remove-product-row>Orphan remove</button>
+      <div data-product-list>
+        <div data-product-row>
+          <button type="button" data-remove-product-row>Remove solo</button>
+        </div>
+      </div>
+      <div id="non-dialog-list" data-product-list>
+        <div data-product-row><button type="button" data-remove-product-row>R1</button></div>
+        <div data-product-row><button type="button" data-remove-product-row>R2</button></div>
+      </div>
+    `;
+    document.querySelector<HTMLButtonElement>('[data-add-product-row="cat-dlg"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-add-product-row=""]')!.click();
+    const dlgRows = document.querySelectorAll('#cat-dlg [data-product-row]');
+    expect(dlgRows).toHaveLength(3);
+    expect(dlgRows[1].querySelector('[data-remove-product-row]')?.getAttribute('aria-label')).toBe('Remove product 2');
+
+    dlgRows[0].querySelector('h6.kw-subtitle2')?.remove();
+    dlgRows[2].querySelector<HTMLButtonElement>('[data-remove-product-row]')!.click();
+    expect(document.querySelectorAll('#cat-dlg [data-product-row]')).toHaveLength(2);
+
+    document.querySelector<HTMLButtonElement>('[data-add-product-row="orphan"]')!.click();
+    document.querySelector<HTMLButtonElement>('body > [data-remove-product-row]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-remove-product-row]')!.click();
+    document.querySelectorAll<HTMLButtonElement>('#non-dialog-list [data-remove-product-row]')[1].click();
+    expect(document.querySelectorAll('#non-dialog-list [data-product-row]')).toHaveLength(1);
+
+    const catRow = document.querySelector('#cat-dlg [data-product-row]')!;
+    catRow.querySelector('.kw-row.kw-row--between')?.remove();
+    document.querySelector<HTMLButtonElement>('[data-add-product-row="cat-dlg"]')!.click();
+
+    document.body.innerHTML = `
+      <form data-public-order-form>
+        <div data-testid="product-row-p1" data-price-cents="bad"><input type="number" name="qty_p1" value="2"></div>
+        <div data-testid="product-row-p2"><input type="number" name="qty_p2" value="1"></div>
+        <input type="radio" name="paymentMethod" value="Cash">
+        <button type="button" data-testid="no-email-continue">Continue</button>
+      </form>
+      <button type="button" id="orphan-continue" data-testid="no-email-continue">Orphan</button>
+      <button type="button" id="unrelated">Unrelated</button>
+      <dialog id="dlg-modal">
+        <button type="button" data-admin-catalog-delete="dlg-modal">Del</button>
+      </dialog>
+      <button type="button" data-admin-catalog-delete="">Empty del</button>
+      <button type="button" data-copy-value="">Empty copy</button>
+      <input id="show-read-only-switch" type="checkbox">
+    `;
+    const qty = document.querySelector<HTMLInputElement>('input[name="qty_p1"]')!;
+    qty.dispatchEvent(new Event('input', { bubbles: true }));
+    const radio = document.querySelector<HTMLInputElement>('input[name="paymentMethod"]')!;
+    radio.checked = true;
+    radio.dispatchEvent(new Event('change', { bubbles: true }));
+
+    const form = document.querySelector<HTMLFormElement>('form[data-public-order-form]')!;
+    form.dispatchEvent(new CustomEvent('htmx:confirm', { bubbles: true, cancelable: true }));
+
+    const dialog = document.createElement('dialog');
+    dialog.id = 'kw-no-email-dialog';
+    const showModal = vi.fn(() => {
+      dialog.open = true;
+    });
+    const close = vi.fn(() => {
+      dialog.open = false;
+      dialog.dispatchEvent(new Event('close'));
+    });
+    Object.defineProperty(dialog, 'showModal', { value: showModal });
+    Object.defineProperty(dialog, 'close', { value: close });
+    const continueBtn = document.querySelector<HTMLButtonElement>('form [data-testid="no-email-continue"]')!;
+    dialog.appendChild(continueBtn);
+    form.appendChild(dialog);
+    form.dispatchEvent(new CustomEvent('htmx:confirm', { bubbles: true, cancelable: true }));
+    expect(showModal).toHaveBeenCalledTimes(1);
+    form.dispatchEvent(new CustomEvent('htmx:confirm', { bubbles: true, cancelable: true }));
+    expect(showModal).toHaveBeenCalledTimes(1);
+
+    continueBtn.click();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(htmx.trigger).toHaveBeenCalledWith(form, 'submit');
+
+    const email = document.createElement('input');
+    email.id = 'kw-po-email';
+    email.value = 'buyer@example.com';
+    form.appendChild(email);
+    form.dataset.noEmailConfirmed = '';
+    const withEmailEvt = new CustomEvent('htmx:confirm', { bubbles: true, cancelable: true });
+    form.dispatchEvent(withEmailEvt);
+    expect(withEmailEvt.defaultPrevented).toBe(false);
+
+    document.getElementById('orphan-continue')!.click();
+    document.getElementById('unrelated')!.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true }));
+
+    const delBtn = document.querySelector<HTMLButtonElement>('[data-admin-catalog-delete="dlg-modal"]')!;
+    delBtn.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { xhr: { status: 500 } } }));
+    delBtn.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: {} }));
+    delBtn.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { successful: true } }));
+    document
+      .querySelector<HTMLButtonElement>('[data-admin-catalog-delete=""]')!
+      .dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { successful: true } }));
+
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    document.querySelector<HTMLButtonElement>('[data-copy-value=""]')!.click();
+    const rejBtn = document.createElement('button');
+    rejBtn.setAttribute('data-copy-value', 'ABC');
+    document.body.appendChild(rejBtn);
+    rejBtn.click();
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    });
+    rejBtn.click();
+    await Promise.resolve();
+
+    const ro = document.getElementById('show-read-only-switch') as HTMLInputElement;
+    ro.dispatchEvent(new Event('change', { bubbles: true }));
+
+    const navSpy = vi.spyOn(router, 'navigate').mockImplementation(() => {});
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: {} }));
+    const wrapper = document.createElement('div');
+    const nested = document.createElement('span');
+    nested.setAttribute('data-redirect-to', '/one');
+    wrapper.appendChild(nested);
+    document.body.appendChild(wrapper);
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: wrapper } }));
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: wrapper } }));
+    window.history.replaceState({}, '', '/other');
+    vi.advanceTimersByTime(10);
+    expect(navSpy).not.toHaveBeenCalled();
+
+    const emptyDest = document.createElement('div');
+    emptyDest.setAttribute('data-redirect-to', '');
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: emptyDest } }));
+  });
+
+  it('covers remaining row reset, non-dialog removal, missing dialog/email, and bare afterRequest guards', () => {
+    document.body.innerHTML = `
+      <div id="kw-order-editor-page">
+        <button type="button" data-add-line-item>Add</button>
+        <table>
+          <tbody data-line-items-body>
+            <tr data-line-item-row><td>x</td><td>y</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div data-product-list>
+        <div data-product-row><button type="button" data-remove-product-row>Solo</button></div>
+      </div>
+      <form data-public-order-form>
+        <button type="button" data-testid="no-email-continue">Continue</button>
+      </form>
+      <div data-admin-catalog-delete="missing-dlg"></div>
+    `;
+    document.querySelector<HTMLButtonElement>('[data-add-line-item]')!.click();
+    expect(document.querySelectorAll('#kw-order-editor-page tr[data-line-item-row]')).toHaveLength(2);
+
+    document.querySelector<HTMLButtonElement>('[data-remove-product-row]')!.click();
+    expect(document.querySelectorAll('[data-product-row]')).toHaveLength(1);
+
+    const form = document.querySelector<HTMLFormElement>('form[data-public-order-form]')!;
+    form.dataset.noEmailConfirmed = '1';
+    const confirmEvt = new CustomEvent('htmx:confirm', { bubbles: true, cancelable: true });
+    form.dispatchEvent(confirmEvt);
+    expect(confirmEvt.defaultPrevented).toBe(false);
+
+    document.querySelector<HTMLButtonElement>('[data-testid="no-email-continue"]')!.click();
+    expect(htmx.trigger).toHaveBeenCalledWith(form, 'submit');
+
+    const del = document.querySelector<HTMLElement>('[data-admin-catalog-delete="missing-dlg"]')!;
+    del.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { successful: true } }));
+
+    const noDestTarget = document.createElement('div');
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: noDestTarget } }));
+
+    const noDialogList = document.createElement('div');
+    noDialogList.setAttribute('data-product-list', '');
+    noDialogList.innerHTML =
+      '<div data-product-row><button type="button" data-remove-product-row>A</button></div>' +
+      '<div data-product-row><button type="button" data-remove-product-row>B</button></div>';
+    document.body.appendChild(noDialogList);
+    noDialogList.querySelector<HTMLButtonElement>('[data-remove-product-row]')!.click();
+    expect(noDialogList.querySelectorAll('[data-product-row]')).toHaveLength(1);
+
+    const noEmailEmpty = document.createElement('form');
+    noEmailEmpty.setAttribute('data-public-order-form', '');
+    document.body.appendChild(noEmailEmpty);
+    noEmailEmpty.dispatchEvent(new CustomEvent('htmx:confirm', { bubbles: true, cancelable: true }));
+    expect(noEmailEmpty.dataset.noEmailConfirmed).toBeUndefined();
+  });
 });

@@ -484,5 +484,38 @@ describe('shell/htmxBridge', () => {
     drawer.setAttribute('data-kw-modal-aria-hidden', '');
     document.body.dispatchEvent(new CustomEvent('htmx:afterSwap'));
     expect(drawer.hasAttribute('aria-hidden')).toBe(false);
+
+    const openDialog = document.createElement('dialog');
+    openDialog.setAttribute('open', '');
+    document.body.appendChild(openDialog);
+    drawer.setAttribute('aria-hidden', 'true');
+    drawer.setAttribute('data-kw-modal-aria-hidden', 'false');
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap'));
+    expect(drawer.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('handles missing main on refreshShellFrame, missing summary span/panel, and absent matchMedia', async () => {
+    const frame = document.createElement('div');
+    frame.id = SHELL_FRAME_ID;
+    document.body.appendChild(frame);
+    vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
+      (opts as { target: HTMLElement }).target.innerHTML = `<main id="${MAIN_CONTENT_ID}"></main>`;
+    });
+    await refreshShellFrame();
+    expect(document.getElementById(MAIN_CONTENT_ID)).not.toBeNull();
+
+    const { initOrdersSummaryToggle } = await import('./htmxBridge');
+    const origMatchMedia = window.matchMedia;
+    vi.stubGlobal('matchMedia', undefined);
+    document.body.innerHTML = '<button type="button" data-toggle-summary>Toggle</button>';
+    installHtmxBridge();
+    const btn = document.querySelector<HTMLButtonElement>('[data-toggle-summary]')!;
+    btn.click();
+    const panel = document.createElement('div');
+    panel.id = 'kw-orders-summary-panel';
+    document.body.appendChild(panel);
+    initOrdersSummaryToggle(document);
+    expect(panel.hidden).toBe(false);
+    vi.stubGlobal('matchMedia', origMatchMedia);
   });
 });
