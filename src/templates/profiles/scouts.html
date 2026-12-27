@@ -1,14 +1,14 @@
-{# cspell:ignore endmacro #}
-{% from 'partials/macros.html' import chip, empty_state %}
+{# cspell:ignore endcall endmacro #}
+{% from 'partials/macros.html' import chip, empty_state, page_header %}
 
 {% macro profile_card(profile) -%}
 {%- set pid = profile.get('profileId', '') -%}
 {%- set permissions = profile.get('permissions', []) -%}
 {%- set latest = profile.get('latestCampaign') -%}
-<div class="kw-card MuiCard-root">
-  <div class="kw-card-body kw-card-body--lg kw-stack kw-stack--sm">
+<div class="kw-card">
+  <div class="kw-card-content kw-stack kw-stack--sm">
     <div class="kw-row">
-      {{ icon('Person', class_name='kw-icon') }}
+      {{ icon('Person', class_name='kw-icon kw-icon--lg') }}
       <h3 class="kw-h5">{{ profile.get('sellerName', '') }}</h3>
     </div>
     <div>
@@ -27,13 +27,13 @@
     </div>
     {%- endif %}
   </div>
-  <div class="kw-card-body kw-stack kw-stack--sm">
+  <div class="kw-card-content kw-stack kw-stack--sm">
     {%- if latest and latest.get('campaignId') %}
-    <a class="kw-btn kw-btn--primary kw-btn--sm kw-btn--full" role="button" href="/scouts/{{ pid | urlencode }}/campaigns/{{ latest.get('campaignId') | urlencode }}">{{ icon('Campaign', class_name='kw-icon kw-icon--sm') }}View Latest Campaign</a>
+    <button type="button" class="kw-btn kw-btn--primary kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | urlencode }}/campaigns/{{ latest.get('campaignId') | urlencode }}">{{ icon('Campaign', class_name='kw-icon kw-icon--sm') }}View Latest Campaign</button>
     {%- endif %}
-    <a class="kw-btn {% if latest %}kw-btn--outlined{% else %}kw-btn--primary{% endif %} kw-btn--sm kw-btn--full" role="button" href="/scouts/{{ pid | urlencode }}/campaigns">{{ icon('Visibility', class_name='kw-icon kw-icon--sm') }}View All Campaigns</a>
+    <button type="button" class="kw-btn {% if latest %}kw-btn--outlined{% else %}kw-btn--primary{% endif %} kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | urlencode }}/campaigns">{{ icon('Visibility', class_name='kw-icon kw-icon--sm') }}View All Campaigns</button>
     {%- if profile.get('isOwner') %}
-    <a class="kw-btn kw-btn--outlined kw-btn--sm kw-btn--full" role="button" href="/scouts/{{ pid | urlencode }}/manage">{{ icon('Settings', class_name='kw-icon kw-icon--sm') }}Manage Scout</a>
+    <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | urlencode }}/manage">{{ icon('Settings', class_name='kw-icon kw-icon--sm') }}Manage Scout</button>
     {%- endif %}
   </div>
 </div>
@@ -41,26 +41,23 @@
 
 <div id="kw-scouts-page" class="kw-stack kw-stack--lg" x-data="kwDrawer">
   <div class="kw-stack kw-stack--lg" x-bind:aria-hidden="open">
-    <header class="kw-card">
-      <div class="kw-card-body kw-card-body--lg kw-row kw-row--between">
-        <h1 class="kw-h4">My Scouts</h1>
-        <div class="kw-row">
-          <label class="kw-check-label" for="show-read-only-switch">
-            <span class="kw-switch">
-              <input id="show-read-only-switch" type="checkbox" role="switch"{% if show_read_only %} checked{% endif %}>
-              <span class="kw-switch-track" aria-hidden="true"><span class="kw-switch-thumb"></span></span>
-            </span>
-            <span class="kw-body2">Show read-only</span>
-          </label>
-          <a href="/accept-invite" role="button" class="kw-btn kw-btn--outlined">{{ icon('CardGiftcard', class_name='kw-icon kw-icon--sm') }}Accept Invite</a>
-          <button type="button" class="kw-btn kw-btn--primary" commandfor="create-profile-dialog" command="show-modal" x-on:click="toggle">{{ icon('Add', class_name='kw-icon kw-icon--sm') }}Create Scout</button>
-        </div>
+    {% call page_header('My Scouts') %}
+      <div class="kw-row">
+        <label class="kw-check-label" for="show-read-only-switch">
+          <span class="kw-switch">
+            <input id="show-read-only-switch" type="checkbox" role="switch"{% if show_read_only %} checked{% endif %}>
+            <span class="kw-switch-track" aria-hidden="true"><span class="kw-switch-thumb"></span></span>
+          </span>
+          <span class="kw-body2">Show read-only</span>
+        </label>
+        <button type="button" class="kw-btn kw-btn--outlined" data-nav="/accept-invite">{{ icon('CardGiftcard', class_name='kw-icon kw-icon--sm') }}Accept Invite</button>
+        <button type="button" class="kw-btn kw-btn--primary" commandfor="create-profile-dialog" command="show-modal" x-on:click="toggle">{{ icon('Add', class_name='kw-icon kw-icon--sm') }}Create Scout</button>
       </div>
-    </header>
+    {% endcall %}
 
     {%- if owned_profiles %}
     <section class="kw-stack kw-stack--sm">
-      <h2 class="kw-h6">Scouts I Own</h2>
+      <h6 class="kw-h6">Scouts I Own</h6>
       <div class="kw-grid-3">
         {%- for profile in owned_profiles %}
         {{ profile_card(profile) }}
@@ -71,7 +68,8 @@
 
     {%- if shared_profiles %}
     <section class="kw-stack kw-stack--sm">
-      <h2 class="kw-h6">Scouts Shared With Me</h2>
+      {%- if owned_profiles %}<hr class="kw-divider--full">{% endif %}
+      <h6 class="kw-h6">Scouts Shared With Me</h6>
       <div class="kw-grid-3">
         {%- for profile in shared_profiles %}
         {{ profile_card(profile) }}
@@ -82,7 +80,7 @@
 
     {%- if not owned_profiles and not shared_profiles %}
     <div class="kw-card">
-      <div class="kw-card-body kw-card-body--lg">
+      <div class="kw-card-content kw-card-body--lg">
         {{ empty_state('No Scouts Yet', 'Click "Create Scout" to add your first seller profile.') }}
       </div>
     </div>

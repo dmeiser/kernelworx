@@ -13,6 +13,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router
     from src.utils.ids import ensure_account_id, ensure_catalog_id, ensure_profile_id, strip_prefix
+    from src.utils.order_keys import build_order_id
     from src.utils.pagination import query_all_items
     from src.utils.ui_helpers import (
         US_STATES,
@@ -29,6 +30,7 @@ else:  # pragma: no cover
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router
         from utils.ids import ensure_account_id, ensure_catalog_id, ensure_profile_id, strip_prefix
+        from utils.order_keys import build_order_id
         from utils.pagination import query_all_items
         from utils.ui_helpers import (
             US_STATES,
@@ -44,6 +46,7 @@ else:  # pragma: no cover
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router
         from ..utils.ids import ensure_account_id, ensure_catalog_id, ensure_profile_id, strip_prefix
+        from ..utils.order_keys import build_order_id
         from ..utils.pagination import query_all_items
         from ..utils.ui_helpers import (
             US_STATES,
@@ -614,9 +617,21 @@ def new_order_ui(req: HttpRequest) -> HttpResponse:
     return render_ui("campaigns/order_editor.html", cache_control=NO_STORE, **_load_editor_context(campaign, None))
 
 
+def _load_order_for_edit(order_id: str, campaign_id: str | None) -> dict[str, Any]:
+    try:
+        return rest_campaigns_orders._load_order(order_id)
+    except AppError as exc:
+        if exc.error_code != ErrorCode.NOT_FOUND or not campaign_id:
+            raise
+        composite_id = build_order_id(campaign_id, order_id)
+        if composite_id is None:
+            raise
+        return rest_campaigns_orders._load_order(composite_id)
+
+
 def edit_order_ui(req: HttpRequest) -> HttpResponse:
     caller_id = rest_campaigns_orders._caller_id(req)
-    order = rest_campaigns_orders._load_order(req.path_params["orderId"])
+    order = _load_order_for_edit(req.path_params["orderId"], req.query_params.get("campaignId"))
     campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, str(order["campaignId"]))
     return render_ui("campaigns/order_editor.html", cache_control=NO_STORE, **_load_editor_context(campaign, order))
 

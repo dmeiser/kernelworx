@@ -1,63 +1,67 @@
 {% from "partials/macros.html" import chip %}
 {% if catalogs %}
-<div class="kw-card kw-table-wrap">
-  <table class="kw-table">
-    <thead>
-      <tr>
-        <th>Catalog Name</th>
-        <th>Type</th>
-        <th>Products</th>
-        <th>Created</th>
-        <th class="kw-text-right">Actions</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for cat in catalogs %}
-      {% set cat_preview_id = cat.previewId | urlencode %}
-      <tr>
-        <td><strong>{{ cat.catalogName }}</strong></td>
-        <td>
-          {% if cat.catalogId in in_use_ids %}
-            {{ chip('In Use', variant='success') }}
-          {% endif %}
-        </td>
-        <td>{{ cat.products | length }} items</td>
-        <td>{{ cat.createdDisplay or '—' }}</td>
-        <td>
-          <div class="kw-row kw-row--right">
-            <a class="kw-btn kw-btn--text kw-btn--sm" href="/catalogs/{{ cat_preview_id }}/preview">
-              {{ icon('Visibility', class_name='kw-icon kw-icon--sm') }}
-              View
-            </a>
-            {% if cat.catalogId in owned_ids %}
-            <button
-              type="button"
-              class="kw-btn kw-btn--icon kw-btn--sm"
-              aria-label="Edit {{ cat.catalogName }}"
-              data-dialog-open="kw-catalog-dialog-edit-{{ loop.index }}"
-            >
-              {{ icon('Edit', class_name='kw-icon kw-icon--sm') }}
-            </button>
-            <button
-              type="button"
-              class="kw-btn kw-btn--icon kw-btn--sm kw-text-error"
-              aria-label="Delete {{ cat.catalogName }}"
-              data-dialog-open="kw-catalog-dialog-delete-{{ loop.index }}"
-            >
-              {{ icon('Delete', class_name='kw-icon kw-icon--sm') }}
-            </button>
+<div class="kw-card">
+  <div class="kw-table-wrap">
+    <table class="kw-table">
+      <thead>
+        <tr>
+          <th>Catalog Name</th>
+          <th>Type</th>
+          <th>Products</th>
+          <th>Created</th>
+          <th class="kw-text-right">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for cat in catalogs %}
+        {% set cat_preview_id = cat.previewId | urlencode %}
+        <tr>
+          <td><strong>{{ cat.catalogName }}</strong></td>
+          <td>
+            {% if cat.catalogId in in_use_ids %}
+              {{ chip('In Use', variant='success') }}
             {% endif %}
-          </div>
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+          </td>
+          <td>{{ cat.products | length }} items</td>
+          <td>{{ cat.createdDisplay or '—' }}</td>
+          <td>
+            <div class="kw-row kw-row--right">
+              <button type="button" class="kw-btn kw-btn--text kw-btn--sm" data-nav="/catalogs/{{ cat_preview_id }}/preview">
+                {{ icon('Visibility', class_name='kw-icon kw-icon--sm') }}
+                View
+              </button>
+              {% if cat.catalogId in owned_ids %}
+              <button
+                type="button"
+                class="kw-icon-btn kw-icon-btn--sm"
+                aria-label="Edit {{ cat.catalogName }}"
+                data-dialog-open="kw-catalog-dialog-edit-{{ loop.index }}"
+              >
+                {{ icon('Edit', class_name='kw-icon kw-icon--sm') }}
+              </button>
+              <button
+                type="button"
+                class="kw-icon-btn kw-icon-btn--sm kw-text-error"
+                aria-label="Delete {{ cat.catalogName }}"
+                data-dialog-open="kw-catalog-dialog-delete-{{ loop.index }}"
+              >
+                {{ icon('Delete', class_name='kw-icon kw-icon--sm') }}
+              </button>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% else %}
-<div class="kw-card kw-card-body kw-card-body--lg kw-text-center">
-  <p class="kw-body1 kw-text-muted">
-    {% if active_tab == 'mine' %}No catalogs yet. Create your first catalog!{% else %}No managed catalogs available.{% endif %}
-  </p>
+<div class="kw-card">
+  <div class="kw-card-content kw-card-body--lg kw-text-center">
+    <p class="kw-body1 kw-text-muted">
+      {% if active_tab == 'mine' %}No catalogs yet. Create your first catalog!{% else %}No managed catalogs available.{% endif %}
+    </p>
+  </div>
 </div>
 {% endif %}

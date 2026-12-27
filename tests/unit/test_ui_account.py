@@ -83,7 +83,15 @@ def test_shell_html_non_admin_and_admin_order_and_elements(dynamodb_table: Any) 
     assert soup.select_one("#kw-main-content") is not None
     assert soup.select_one("#kw-toast-region.kw-toast-region") is not None
 
-    nav_items = [el.get_text(" ", strip=True) for el in soup.select("nav.kw-drawer .kw-nav-list .kw-nav-item")]
+    drawer = soup.select_one(".kw-drawer")
+    assert drawer is not None
+    assert drawer.get("aria-label") is None
+    assert drawer.get("x-bind:aria-hidden") is None
+    hamburger = soup.select_one("button[aria-label='open drawer']")
+    assert hamburger is not None
+    assert "kw-icon-btn" in (hamburger.get("class") or [])
+    assert "kw-btn" not in (hamburger.get("class") or [])
+    nav_items = [el.get_text(" ", strip=True) for el in soup.select(".kw-drawer .kw-nav-list .kw-nav-item")]
     assert nav_items == [
         "Home",
         "My Scouts",
@@ -94,6 +102,8 @@ def test_shell_html_non_admin_and_admin_order_and_elements(dynamodb_table: Any) 
         "Accept Invite",
         "Settings",
     ]
+    assert soup.select(".kw-drawer button[data-nav][hx-get]") == []
+    assert soup.select_one("button.kw-brand-btn[data-nav='/home'][hx-get]") is None
     assert "Admin Console" not in resp["body"]
     signout_footer = soup.select_one(".kw-nav-footer .kw-nav-signout")
     assert signout_footer is not None
@@ -105,7 +115,7 @@ def test_shell_html_non_admin_and_admin_order_and_elements(dynamodb_table: Any) 
     )
     assert admin_resp["statusCode"] == 200
     admin_soup = BeautifulSoup(admin_resp["body"], "html.parser")
-    admin_items = [el.get_text(" ", strip=True) for el in admin_soup.select("nav.kw-drawer .kw-nav-list .kw-nav-item")]
+    admin_items = [el.get_text(" ", strip=True) for el in admin_soup.select(".kw-drawer .kw-nav-list .kw-nav-item")]
     assert admin_items[-1] == "Admin Console"
     assert admin_soup.select_one("button[data-nav='/admin']") is not None
 
@@ -142,8 +152,9 @@ def test_home_renders_welcome_news_and_quick_actions(dynamodb_table: Any) -> Non
     h1 = soup.select_one("h1")
     assert h1 is not None and h1.get_text(strip=True) == "Welcome back, Ada"
     assert "News & Updates" in soup.get_text(" ", strip=True)
-    tiles = soup.select(".kw-quick-actions .kw-quick-action-item button.kw-card")
+    tiles = soup.select(".kw-quick-actions .kw-quick-action-item .kw-card button[data-nav]")
     assert len(tiles) == 4
+    assert all(tile.get("hx-get") is None for tile in tiles)
     titles = [tile.select_one("h2").get_text(strip=True) for tile in tiles if tile.select_one("h2")]
     assert titles == ["My Scouts", "Payment Methods", "Catalogs", "Units"]
 
