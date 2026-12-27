@@ -1,5 +1,10 @@
 /* cspell:ignore appbar */
 :root {
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+
   --kw-font-display: 'Bricolage Grotesque', 'Atkinson Hyperlegible', sans-serif;
   --kw-font-body:
     'Atkinson Hyperlegible', 'Lexend', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue',
@@ -1621,6 +1626,10 @@ h6 {
   margin-bottom: 16px;
 }
 
+.kw-stack--lg > .kw-breadcrumbs {
+  margin-bottom: -8px;
+}
+
 .kw-breadcrumbs__list {
   display: flex;
   flex-wrap: wrap;
@@ -1833,6 +1842,30 @@ h6 {
   border: 1px solid var(--kw-warning-border);
 }
 
+.kw-callout--error .kw-callout-icon,
+.kw-callout--error .kw-callout__icon {
+  color: var(--kw-error);
+  opacity: 0.9;
+}
+
+.kw-callout--success .kw-callout-icon,
+.kw-callout--success .kw-callout__icon {
+  color: var(--kw-success);
+  opacity: 0.9;
+}
+
+.kw-callout--info .kw-callout-icon,
+.kw-callout--info .kw-callout__icon {
+  color: var(--kw-primary);
+  opacity: 0.9;
+}
+
+.kw-callout--warning .kw-callout-icon,
+.kw-callout--warning .kw-callout__icon {
+  color: var(--kw-warning);
+  opacity: 0.9;
+}
+
 /* Chips */
 .kw-chip {
   display: inline-flex;
@@ -1905,12 +1938,14 @@ dialog.kw-dialog::backdrop {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: normal;
+  margin: 0;
   padding: 16px 24px;
   font-family: var(--kw-font-display);
-  font-size: 1.125rem;
+  font-size: 1rem;
   font-weight: 600;
-  border-bottom: 1px solid var(--kw-border-secondary);
+  line-height: 1.35;
+  border-bottom: 0;
 }
 
 .kw-dialog-content {
@@ -1921,7 +1956,7 @@ dialog.kw-dialog::backdrop {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding: 12px 24px 16px;
+  padding: 8px;
 }
 
 /* Spinner */
@@ -1934,31 +1969,29 @@ dialog.kw-dialog::backdrop {
 }
 
 .kw-spinner {
-  display: inline-flex;
+  display: inline-block;
   width: 40px;
   height: 40px;
   border-radius: 0;
   color: var(--kw-primary);
 }
 
-.kw-spinner__ring {
-  display: inline-block;
-  width: 40px;
-  height: 40px;
-  border: 3.6px solid var(--kw-primary-bg);
-  border-top-color: var(--kw-primary);
-  border-radius: 50%;
-  animation: kw-spin 0.9s linear infinite;
-}
-
-.kw-spinner--sm,
-.kw-spinner__ring--sm {
+.kw-spinner--sm {
   width: 20px;
   height: 20px;
 }
 
-.kw-spinner__ring--sm {
-  border-width: 2.5px;
+.kw-spinner__svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  animation: kw-spin 1.4s linear infinite;
+}
+
+.kw-spinner__circle {
+  stroke: currentColor;
+  stroke-dasharray: 80px, 200px;
+  stroke-dashoffset: 0;
 }
 
 @keyframes kw-spin {
@@ -1982,17 +2015,22 @@ dialog.kw-dialog::backdrop {
 .kw-toast {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 6px 12px 6px 16px;
-  min-height: 52px;
+  gap: normal;
+  padding: 6px 16px;
+  min-height: 48px;
   border-radius: var(--kw-radius-md);
   font-size: 0.875rem;
   line-height: 22px;
-  box-shadow: var(--kw-shadow-elevated);
+  box-shadow: none;
 }
 
 .kw-toast-message {
   flex: 1;
+  padding: 8px 0;
+}
+
+.kw-toast > .kw-icon-btn {
+  margin: -3px -8px -3px 12px;
 }
 
 /* Accordions (native details/summary) */
@@ -3374,9 +3412,14 @@ dialog.kw-dialog::backdrop {
 .kw-reports-mobile-note {
   padding: 8px;
   margin-bottom: 24px;
-  background-color: var(--kw-info-bg);
-  color: var(--kw-info-text);
+  background-color: var(--kw-primary-bg-hover);
+  color: var(--kw-primary);
   border-radius: var(--kw-radius-md);
+}
+
+.kw-reports-mobile-note p {
+  margin: 0;
+  color: var(--kw-primary);
 }
 
 .kw-reports-table-section {

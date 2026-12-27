@@ -1,3 +1,4 @@
+{% from "partials/macros.html" import spinner %}
 <div class="kw-stack kw-stack--lg" id="kw-campaign-settings-page">
   <div id="kw-campaign-settings-error"></div>
 
@@ -145,7 +146,14 @@
     hx-get="/api/ui/campaigns/{{ campaign.campaignId | urlencode }}/public-settings"
     hx-trigger="load"
     hx-swap="innerHTML"
-  ></div>
+  >
+    <div class="kw-paper">
+      <div class="kw-card-content kw-card-content--padded kw-stack">
+        <h6 class="kw-h6">Public Orders</h6>
+        {{ spinner() }}
+      </div>
+    </div>
+  </div>
   {% endif %}
 
   <div class="kw-paper kw-paper--outlined kw-stack kw-stack--sm">

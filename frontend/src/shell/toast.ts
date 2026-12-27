@@ -1,4 +1,4 @@
-import { createIcon, el, type CalloutSeverity } from './dom';
+import { CALLOUT_ICONS, createIcon, el, type CalloutSeverity } from './dom';
 
 const TOAST_REGION_ID = 'kw-toast-region';
 const DEFAULT_TOAST_MS = 6000;
@@ -20,15 +20,19 @@ export function showToast(
   autoHideMs = DEFAULT_TOAST_MS,
 ): HTMLDivElement {
   const region = ensureToastRegion();
+  const iconWrap = el('span', {
+    className: 'kw-callout-icon',
+    children: [createIcon(CALLOUT_ICONS[severity], 'kw-icon--sm')],
+  });
   const closeBtn = el('button', {
-    className: 'kw-btn kw-btn--icon',
+    className: 'kw-icon-btn kw-icon-btn--sm',
     attrs: { type: 'button', 'aria-label': 'Close' },
     children: [createIcon('Close', 'kw-icon--sm')],
   });
   const toast = el('div', {
     className: `kw-toast kw-callout--${severity}`,
     attrs: { role: 'alert' },
-    children: [el('span', { className: 'kw-toast-message', text: message }), closeBtn],
+    children: [iconWrap, el('span', { className: 'kw-toast-message', text: message }), closeBtn],
   });
   const dismiss = () => {
     toast.remove();

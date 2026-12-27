@@ -70,6 +70,7 @@ const ERROR_PREFIX_RULES: readonly [RegExp, string][] = [
   [/^\/scouts\/[^/]+\/campaigns\/[^/]+\/summary/, 'Failed to load summary'],
   [/^\/scouts\/[^/]+\/campaigns\/?$/, 'Failed to load campaigns'],
   [/^\/scouts\/?$/, 'Failed to load profiles'],
+  [/^\/catalogs\/[^/]+\/preview/, 'Error loading catalog'],
   [/^\/catalogs/, 'Failed to load catalogs'],
   [/^\/payment-methods/, 'Failed to load payment methods'],
   [/^\/account\/settings/, 'Failed to load account information'],
@@ -193,6 +194,21 @@ function renderReceiptLoadError(target: Element): void {
   target.appendChild(wrap);
 }
 
+function renderStandardInlineError(target: Element, status: number, bodyText: string, pathname: string): void {
+  if (/^\/scouts\/[^/]+\/manage\/?$/.test(pathname)) {
+    target.appendChild(createCallout('error', 'Profile not found'));
+    showToast(GENERIC_ERROR_TOAST, 'error');
+    return;
+  }
+  if (target.id === 'kw-user-data-tab-panel') {
+    target.appendChild(el('h6', { className: 'kw-h6 kw-mb-2', text: 'Seller Profiles' }));
+  }
+  const prefix = buildErrorPrefix(pathname);
+  const message = extractErrorMessage(bodyText, status);
+  target.appendChild(createCallout('error', `${prefix}: ${message}`));
+  showToast(GENERIC_ERROR_TOAST, 'error');
+}
+
 export function renderInlineError(target: Element, status: number, bodyText: string, pathname: string): void {
   clearEl(target);
   if (pathname.startsWith('/r/')) {
@@ -203,13 +219,7 @@ export function renderInlineError(target: Element, status: number, bodyText: str
     renderPublicUnavailable(target);
     return;
   }
-  if (target.id === 'kw-user-data-tab-panel') {
-    target.appendChild(el('h6', { className: 'kw-h6 kw-mb-2', text: 'Seller Profiles' }));
-  }
-  const prefix = buildErrorPrefix(pathname);
-  const message = extractErrorMessage(bodyText, status);
-  target.appendChild(createCallout('error', `${prefix}: ${message}`));
-  showToast(GENERIC_ERROR_TOAST, 'error');
+  renderStandardInlineError(target, status, bodyText, pathname);
 }
 
 function handleConfigRequest(evt: Event): void {
@@ -226,6 +236,12 @@ function handleBeforeSwap(evt: Event): void {
   if (detail.xhr.status === 422) {
     detail.shouldSwap = true;
     detail.isError = false;
+    return;
+  }
+  if (detail.xhr.status >= 500) {
+    detail.shouldSwap = false;
+    detail.isError = false;
+    renderInlineError(detail.target, detail.xhr.status, detail.xhr.responseText, window.location.pathname);
   }
 }
 

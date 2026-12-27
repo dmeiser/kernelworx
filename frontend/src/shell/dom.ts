@@ -96,11 +96,21 @@ export function createWordmark(href = '/', mode: WordmarkMode = 'button'): HTMLE
 }
 
 function buildSpinnerElement(small: boolean): HTMLSpanElement {
-  const ring = el('span', { className: small ? 'kw-spinner__ring kw-spinner__ring--sm' : 'kw-spinner__ring' });
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'kw-spinner__svg');
+  svg.setAttribute('viewBox', '22 22 44 44');
+  const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  circle.setAttribute('class', 'kw-spinner__circle');
+  circle.setAttribute('cx', '44');
+  circle.setAttribute('cy', '44');
+  circle.setAttribute('r', '20.2');
+  circle.setAttribute('fill', 'none');
+  circle.setAttribute('stroke-width', '3.6');
+  svg.appendChild(circle);
   return el('span', {
     className: small ? 'kw-spinner kw-spinner--sm' : 'kw-spinner',
     attrs: { role: 'progressbar' },
-    children: [ring],
+    children: [svg],
   });
 }
 
@@ -114,7 +124,7 @@ export function createSpinner(label = 'Loading', small = false): HTMLDivElement 
 
 export type CalloutSeverity = 'error' | 'success' | 'info' | 'warning';
 
-const CALLOUT_ICONS: Record<CalloutSeverity, MuiIconName> = {
+export const CALLOUT_ICONS: Record<CalloutSeverity, MuiIconName> = {
   error: 'ErrorOutline',
   success: 'SuccessOutlined',
   info: 'InfoOutlined',

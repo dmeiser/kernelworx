@@ -74,6 +74,7 @@ describe('shell/htmxBridge', () => {
     expect(buildErrorPrefix('/scouts/p1/campaigns/c1/summary')).toBe('Failed to load summary');
     expect(buildErrorPrefix('/scouts/p1/campaigns')).toBe('Failed to load campaigns');
     expect(buildErrorPrefix('/scouts')).toBe('Failed to load profiles');
+    expect(buildErrorPrefix('/catalogs/cat-1/preview')).toBe('Error loading catalog');
     expect(buildErrorPrefix('/catalogs')).toBe('Failed to load catalogs');
     expect(buildErrorPrefix('/payment-methods')).toBe('Failed to load payment methods');
     expect(buildErrorPrefix('/account/settings')).toBe('Failed to load account information');
@@ -136,6 +137,10 @@ describe('shell/htmxBridge', () => {
     renderInlineError(adminPanel, 500, JSON.stringify({ message: 'Boom' }), '/admin/user-data/acc-1');
     expect(adminPanel.querySelector('h6')?.textContent).toBe('Seller Profiles');
     expect(adminPanel.querySelector('[role="alert"]')?.textContent).toBe('Error loading profiles: Boom');
+
+    const manageTarget = document.createElement('div');
+    renderInlineError(manageTarget, 500, JSON.stringify({ message: 'Boom' }), '/scouts/prof-1/manage');
+    expect(manageTarget.querySelector('[role="alert"]')?.textContent).toBe('Profile not found');
   });
 
   it('renders public buyer unavailable alert on /o/ and retryable receipt error on /r/ without toast', () => {
@@ -180,6 +185,18 @@ describe('shell/htmxBridge', () => {
     origBody.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swap422 }));
     expect(swap422.shouldSwap).toBe(true);
     expect(swap422.isError).toBe(false);
+
+    const swapTarget = document.createElement('div');
+    const swap500 = {
+      xhr: { status: 500, responseText: JSON.stringify({ message: 'Server boom' }) },
+      target: swapTarget,
+      shouldSwap: true,
+      isError: true,
+    };
+    origBody.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swap500 }));
+    expect(swap500.shouldSwap).toBe(false);
+    expect(swap500.isError).toBe(false);
+    expect(swapTarget.textContent).toContain('Failed to load: Server boom');
 
     const target = document.createElement('div');
     target.id = MAIN_CONTENT_ID;

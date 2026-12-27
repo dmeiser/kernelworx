@@ -96,7 +96,7 @@ export class KwQrUploader extends HTMLElement {
     });
     const dropzone = el('div', {
       className: 'kw-qr-dropzone',
-      attrs: { role: 'button', tabindex: '0', 'aria-label': 'Select QR code image' },
+      attrs: { tabindex: '0' },
       children: [
         el('div', { className: 'kw-qr-dropzone__icon', children: [createIcon('CloudUpload', 'kw-icon--xl')] }),
         el('p', { className: 'kw-body1', text: 'Click to select an image' }),
