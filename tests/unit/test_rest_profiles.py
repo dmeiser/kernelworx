@@ -794,8 +794,24 @@ def test_transfer_ownership_paths(dynamodb_table: Any) -> None:
     with (
         patch(
             "src.handlers.rest_profiles._transfer_ownership",
+            side_effect=AppError(ErrorCode.CONFLICT, "already moved"),
+        ),
+        patch("src.handlers.rest_profiles._transfer_without_commit_confirmed", return_value=False),
+        patch("src.handlers.rest_profiles._undo_share_repair") as mock_undo_app_skip,
+    ):
+        tx_app_skip = lambda_handler(
+            _apigw_event("POST", "/api/v1/profiles/PROFILE#p1/transfer", body={"newOwnerAccountId": "new-owner"}),
+            None,
+        )
+        assert tx_app_skip["statusCode"] == 409
+        mock_undo_app_skip.assert_not_called()
+
+    with (
+        patch(
+            "src.handlers.rest_profiles._transfer_ownership",
             side_effect=AppError(ErrorCode.INTERNAL_ERROR, "tx failed"),
         ),
+        patch("src.handlers.rest_profiles._transfer_without_commit_confirmed", return_value=True),
         patch("src.handlers.rest_profiles._undo_share_repair") as mock_undo_app,
     ):
         tx_app_err = lambda_handler(

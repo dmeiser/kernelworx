@@ -1,6 +1,5 @@
 {% from "partials/macros.html" import callout %}
 <div id="kw-admin-catalogs-list" class="kw-stack">
-  <div id="kw-admin-catalogs-error" class="kw-error-slot"></div>
   {% if not catalogs %}
   {{ callout('No managed catalogs found. Create your first global catalog!', severity='info') }}
   {% else %}
@@ -25,7 +24,7 @@
     </div>
     <div class="kw-dialog-actions">
       <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-admin-delete-catalog-{{ loop.index }}">Cancel</button>
-      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/v1/catalogs/{{ catalog.catalog_id | urlencode }}" hx-swap="none" hx-target-422="#kw-admin-catalogs-error" data-admin-catalog-delete="kw-admin-delete-catalog-{{ loop.index }}">Delete</button>
+      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/v1/catalogs/{{ catalog.catalog_id | urlencode }}" hx-swap="none" data-admin-catalog-delete="kw-admin-delete-catalog-{{ loop.index }}">Delete</button>
     </div>
   </dialog>
   {% endfor %}

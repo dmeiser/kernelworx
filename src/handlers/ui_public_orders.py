@@ -21,7 +21,6 @@ else:  # pragma: no cover
 
 NO_STORE = "no-store"
 _RECEIPT_PATH_RE = re.compile(r"^/r/[^#/]+/[^#/]+/[^#/]+$")
-_ZIP_CODE_RE = re.compile(r"^\d{5}(-?\d{4})?$")
 _HTMX_ERROR_STATUS = {
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.PUBLIC_ORDER_LIMIT_EXCEEDED: 429,
@@ -63,8 +62,10 @@ def _extract_form_address(form: Mapping[str, list[str]]) -> dict[str, str] | Non
 def _validate_form_contact(phone: str | None, address: dict[str, str] | None) -> None:
     if not phone and address is None:
         raise AppError(ErrorCode.INVALID_INPUT, "Please provide a phone number or a complete address")
-    if address is not None and not _ZIP_CODE_RE.fullmatch(address["zipCode"]):
-        raise AppError(ErrorCode.INVALID_INPUT, "ZIP code must be 5 or 9 digits")
+    if address is not None:
+        zip_digits = "".join(ch for ch in address["zipCode"].strip() if "0" <= ch <= "9")
+        if len(zip_digits) not in (5, 9):
+            raise AppError(ErrorCode.INVALID_INPUT, "ZIP code must be 5 or 9 digits")
 
 
 def parse_buyer_order_body(req: HttpRequest) -> Any:

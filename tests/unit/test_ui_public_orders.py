@@ -271,6 +271,41 @@ def test_public_order_create_htmx_success_variants_and_errors(monkeypatch: pytes
     assert s_bad_zip == 422
     assert "ZIP code must be 5 or 9 digits" in h_bad_zip
 
+    s_unicode_zip, h_unicode_zip, _ = _call_htmx(
+        "POST",
+        f"/api/public/offers/c1/{TOKEN}/orders",
+        form=[
+            ("firstName", "Uni"),
+            ("lastName", "Zip"),
+            ("street", "1 Main"),
+            ("city", "Austin"),
+            ("state", "TX"),
+            ("zipCode", "١٢٣٤٥"),
+            ("paymentMethod", "Cash"),
+            ("acknowledgementsAccepted", "true"),
+            ("qty_PRODUCT#p1", "1"),
+        ],
+    )
+    assert s_unicode_zip == 422
+    assert "ZIP code must be 5 or 9 digits" in h_unicode_zip
+
+    s_spaced_zip, _, _ = _call_htmx(
+        "POST",
+        f"/api/public/offers/c1/{TOKEN}/orders",
+        form=[
+            ("firstName", "Spaced"),
+            ("lastName", "Zip"),
+            ("street", "1 Main"),
+            ("city", "Austin"),
+            ("state", "TX"),
+            ("zipCode", "12345 6789"),
+            ("paymentMethod", "Cash"),
+            ("acknowledgementsAccepted", "true"),
+            ("qty_PRODUCT#p1", "1"),
+        ],
+    )
+    assert s_spaced_zip == 201
+
 
 def test_public_receipt_htmx_and_error_states(monkeypatch: pytest.MonkeyPatch) -> None:
     _seed()

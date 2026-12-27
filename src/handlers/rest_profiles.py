@@ -759,7 +759,8 @@ def _execute_ownership_transfer(
     try:
         _transfer_ownership(profile, db_profile_id, db_new_owner_id)
     except AppError:
-        _undo_share_repair(db_profile_id, repair)
+        if _transfer_without_commit_confirmed(db_profile_id, profile["ownerAccountId"]):
+            _undo_share_repair(db_profile_id, repair)
         raise
     except Exception as exc:
         if _transfer_without_commit_confirmed(db_profile_id, profile["ownerAccountId"]):

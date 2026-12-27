@@ -27,14 +27,15 @@
   <h2 class="kw-dialog-title" id="kw-transfer-title">Transfer Profile Ownership</h2>
   <div class="kw-dialog-content kw-stack">
     <div id="kw-transfer-error" class="kw-error-slot"></div>
+    <p id="kw-transfer-target" class="kw-body2"></p>
     <p class="kw-body2 kw-text-muted">Search for the new owner by email address</p>
-    <div class="kw-row">
+    <form class="kw-row" data-admin-transfer-search-form>
       <div class="kw-field">
         <label class="kw-label" for="kw-new-owner-email">New Owner Email</label>
         <div class="kw-input-box"><input class="kw-input" id="kw-new-owner-email" name="email" type="email"></div>
       </div>
-      <button type="button" class="kw-btn kw-btn--outlined kw-btn--icon" aria-label="Search new owner" data-admin-transfer-search>{{ icon('Search', class_name='kw-icon') }}</button>
-    </div>
+      <button type="submit" class="kw-btn kw-btn--outlined kw-btn--icon" aria-label="Search new owner" data-admin-transfer-search>{{ icon('Search', class_name='kw-icon') }}</button>
+    </form>
     <div id="kw-transfer-results" class="kw-stack kw-stack--sm"></div>
   </div>
   <div class="kw-dialog-actions">

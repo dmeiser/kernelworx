@@ -651,6 +651,26 @@ def _pass2_line_index(
     return _find_line_index_by_product(existing, matched, product_id)
 
 
+def _product_for_updated_line(
+    raw_line: Mapping[str, Any],
+    products_map: Mapping[str, dict[str, Any]],
+    existing_line: Any,
+) -> dict[str, Any]:
+    pid = raw_line.get("productId")
+    if (
+        isinstance(pid, str)
+        and pid not in products_map
+        and isinstance(existing_line, Mapping)
+        and pid == existing_line.get("productId")
+    ):
+        return {
+            "productId": pid,
+            "productName": existing_line.get("productName"),
+            "priceCents": parse_stored_cents(existing_line.get("pricePerUnitCents")),
+        }
+    return _product_for_line(raw_line, products_map)
+
+
 def _build_updated_line(
     raw_line: Any,
     products_map: Mapping[str, dict[str, Any]],
@@ -659,7 +679,8 @@ def _build_updated_line(
     idx: int | None,
 ) -> dict[str, Any]:
     _check_no_price_fields(raw_line)
-    prod = _product_for_line(raw_line, products_map)
+    existing_line = existing[idx] if idx is not None else None
+    prod = _product_for_updated_line(raw_line, products_map, existing_line)
     if idx is None:
         line_id = str(uuid.uuid4())
         fulfilled = 0

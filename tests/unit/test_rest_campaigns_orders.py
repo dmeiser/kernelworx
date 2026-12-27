@@ -1117,6 +1117,42 @@ def test_update_order_status_fields_and_line_preservation(ddb: Any) -> None:
     assert (
         _call("PATCH", url, {"lineItems": [{"lineItemId": "LI#1", "productId": "PRODUCT#p1", "quantity": 0}]})[0] == 409
     )
+
+    _seed_order_row(
+        ddb,
+        "CAMPAIGN#c1",
+        "ORDER#c1#retired",
+        line_items=[
+            {
+                "lineItemId": "LI#ret",
+                "productId": "PRODUCT#retired",
+                "productName": "Old Popcorn",
+                "quantity": 2,
+                "pricePerUnitCents": 1500,
+                "subtotalCents": 3000,
+                "fulfilledQuantity": 0,
+            }
+        ],
+        total_cents=3000,
+    )
+    retired_url = "/api/v1/campaigns/orders/ORDER#c1#retired"
+    ret_code, ret_data = _call(
+        "PATCH",
+        retired_url,
+        {"lineItems": [{"lineItemId": "LI#ret", "productId": "PRODUCT#retired", "quantity": 3}]},
+    )
+    assert ret_code == 200
+    assert ret_data["lineItems"][0]["pricePerUnitCents"] == 1500
+    assert ret_data["lineItems"][0]["subtotalCents"] == 4500
+    assert (
+        _call(
+            "PATCH",
+            retired_url,
+            {"lineItems": [{"lineItemId": "LI#ret", "productId": "PRODUCT#unknown", "quantity": 1}]},
+        )[0]
+        == 400
+    )
+    assert _call("PATCH", retired_url, {"lineItems": [{"productId": "PRODUCT#unknown", "quantity": 1}]})[0] == 400
     for bad_lid in ("", "   ", 123, True):
         assert (
             _call("PATCH", url, {"lineItems": [{"lineItemId": bad_lid, "productId": "PRODUCT#p1", "quantity": 3}]})[0]
