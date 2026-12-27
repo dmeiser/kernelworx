@@ -15,11 +15,9 @@ class DashboardPage(BasePage):
 
     Selector notes:
 
-    * Profile names are rendered as ``<h3>`` elements (MUI ``Typography
-      variant="h5" component="h3"``).  Profile cards are targeted by scoping
-      to ``div.MuiCard-root`` filtered by exact seller name text.
+    * Profile names are rendered as ``<h3>`` elements inside ``.kw-card`` cards.
     * The *Create Scout* button uses visible text; no ``data-testid``.
-    * The *View All Campaigns* button on each card uses visible text.
+    * The *View All Campaigns* link on each card uses visible text.
     """
 
     PATH: str = "/scouts"
@@ -28,8 +26,7 @@ class DashboardPage(BasePage):
     # Selector constants
     # ------------------------------------------------------------------
 
-    # ProfileCard renders sellerName via Typography variant="h5" component="h3"
-    _PROFILE_NAME_SEL: str = "div.MuiCard-root h3"  # scoped to cards to avoid dialog collisions
+    _PROFILE_NAME_SEL: str = ".kw-card h3"
 
     _CREATE_SCOUT_TEXT: str = "Create Scout"
     _VIEW_CAMPAIGNS_TEXT: str = "View All Campaigns"
@@ -72,7 +69,7 @@ class DashboardPage(BasePage):
         Args:
             name: Seller name text (case-sensitive exact match).
         """
-        return self.page.locator("div.MuiCard-root").filter(has=self.page.get_by_text(name, exact=True))
+        return self.page.locator(".kw-card").filter(has=self.page.get_by_text(name, exact=True))
 
     # ------------------------------------------------------------------
     # State queries

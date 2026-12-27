@@ -61,12 +61,11 @@ def _submit_signup_and_wait_for_verification(page: Page, email: str, password: s
     verification step showing text containing "check your email" or
     "verification" (case-insensitive).
 
-    A failed ``signUp`` renders a MUI *error* alert instead (``AlertMessages``
-    in ``SignupPage.tsx`` gives error and success alerts the same
-    ``role="alert"``, so a generic alert match would false-pass). If the
-    error alert appears, the helper fails fast with the alert text — except
-    when the text is Cognito's daily-email-limit quota message, in which case
-    native signup is untestable and the test is skipped with that reason.
+    A failed ``signUp`` renders a ``.kw-callout--error`` callout instead. Error
+    and success banners share ``role="alert"``, so a generic alert match would
+    false-pass. If the error callout appears, the helper fails fast with its
+    text — except when the text is Cognito's daily-email-limit quota message,
+    in which case native signup is untestable and the test is skipped.
     """
     page.locator('input[type="email"]').first.fill(email)
 
@@ -84,7 +83,7 @@ def _submit_signup_and_wait_for_verification(page: Page, email: str, password: s
     verification_text = page.get_by_text(re.compile("check your email", re.IGNORECASE)).or_(
         page.get_by_text(re.compile("verification", re.IGNORECASE))
     )
-    error_alert = page.locator(".MuiAlert-standardError")
+    error_alert = page.locator(".kw-callout--error")
     expect(verification_text.first.or_(error_alert.first)).to_be_visible(timeout=20_000)
     if error_alert.first.is_visible():
         message = error_alert.first.inner_text()
@@ -99,6 +98,9 @@ def _cognito_cli(*args: str) -> None:
     region = os.environ.get("TEST_REGION")
     if region:
         cmd.extend(["--region", region])
+    endpoint = os.environ.get("AWS_ENDPOINT_URL")
+    if endpoint:
+        cmd.extend(["--endpoint-url", endpoint])
     result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120)
     if result.returncode != 0:
         raise RuntimeError(f"aws cognito-idp {' '.join(args)} failed: {result.stderr}")
@@ -143,7 +145,9 @@ def test_signup_completes_after_backend_confirmation(page: Page) -> None:
     base.wait_for_loading()
 
     # From the signup page, navigate to login via "Sign In" link
-    page.get_by_role("button", name="Sign In").click()
+    page.get_by_role("link", name="Sign In", exact=True).or_(
+        page.get_by_role("button", name="Sign In", exact=True)
+    ).first.click()
     page.wait_for_url("**/login", timeout=10_000)
 
     login(page, email, password)

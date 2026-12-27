@@ -1,6 +1,6 @@
 """Campaign settings page object — edit name and delete campaign."""
 
-import re
+import time
 import urllib.parse
 
 from playwright.sync_api import Locator, Page, expect
@@ -25,8 +25,6 @@ class CampaignSettingsPage(BasePage):
     _DELETE_BTN: str = "Delete Campaign"
     _DELETE_DIALOG_TITLE: str = "Delete Campaign?"
     _CONFIRM_DELETE_BTN: str = "Delete Permanently"
-    _SHARED_CONFIRM_TITLE: str = "Confirm Changes to Shared Campaign"
-    _SAVE_ANYWAY_BTN: str = "Save Anyway"
 
     def __init__(self, page: Page) -> None:
         """Store the Playwright Page instance.
@@ -69,13 +67,8 @@ class CampaignSettingsPage(BasePage):
         return self.page.get_by_label(self._END_DATE_LABEL)
 
     def _catalog_select(self) -> Locator:
-        """Return locator for the *Product Catalog* select.
-
-        MUI ``Select`` renders a visible combobox without an ``aria-label``;
-        the label is associated with a hidden input.  Scope the combobox to
-        the FormControl containing the *Product Catalog* label.
-        """
-        return self.page.locator('.MuiFormControl-root:has(label:has-text("Product Catalog")) [role="combobox"]')
+        """Return locator for the native *Product Catalog* ``<select>``."""
+        return self.page.get_by_label(self._CATALOG_LABEL, exact=True)
 
     def _active_switch(self) -> Locator:
         """Return locator for the *Campaign is Active* switch."""
@@ -110,21 +103,17 @@ class CampaignSettingsPage(BasePage):
         return self._end_date_input().input_value()
 
     def get_selected_catalog_name(self) -> str:
-        """Return the visible text of the selected catalog option.
+        """Return the visible label of the selected catalog option.
 
         Returns:
             Catalog name displayed in the Product Catalog select, including
             any type suffix such as ``" (Official)"``.
         """
         select = self._catalog_select()
-        # MUI Select can briefly show a zero-width-space placeholder while
-        # the campaign query finishes; wait for real text to appear.
-        for _ in range(15):
-            text = select.inner_text()
-            if text and text.strip().replace("\u200b", ""):
-                return text
-            self.page.wait_for_timeout(200)
-        return select.inner_text()
+        selected = select.locator("option:checked").first
+        if selected.count() == 0:
+            return ""
+        return selected.inner_text().strip()
 
     def get_is_active(self) -> bool:
         """Return ``True`` when the campaign active switch is checked.
@@ -181,35 +170,43 @@ class CampaignSettingsPage(BasePage):
         date_input.fill(value)
 
     def select_catalog_by_name(self, name: str, timeout: int = 10_000) -> None:
-        """Open the Product Catalog dropdown and select the matching option.
+        """Select the matching catalog by label in the native Product Catalog select.
 
-        Waits for the catalog list to populate so the target option is found
-        even when the ``listMyCatalogs`` / ``listManagedCatalogs`` queries are
-        still loading.
+        Accepts either the exact option label or its admin-managed
+        `` (Official)`` suffix variant.
 
         Args:
             name: Catalog name to select.
             timeout: Maximum wait in milliseconds for the option to appear.
 
         Raises:
-            AssertionError: When no matching catalog option is visible.
+            AssertionError: When no matching catalog option exists.
         """
-        self._catalog_select().click()
-        listbox = self.page.get_by_role("listbox")
-        expect(listbox).to_be_visible(timeout=5_000)
-
-        # Wait for the option set to include the requested catalog (exact or
-        # with an admin-managed `` (Official)`` suffix).
-        exact_option = listbox.get_by_role("option", name=name, exact=True)
-        substring_options = listbox.locator('[role="option"]').filter(has_text=re.compile(re.escape(name)))
-        try:
-            expect(exact_option.or_(substring_options)).to_be_visible(timeout=timeout)
-        except AssertionError as exc:
-            raise AssertionError(f"Catalog option '{name}' not found in dropdown") from exc
-
-        option = exact_option if exact_option.count() > 0 else substring_options.first
-        option.click()
-        expect(listbox).to_be_hidden(timeout=5_000)
+        select = self._catalog_select()
+        expect(select).to_be_visible(timeout=10_000)
+        deadline = time.monotonic() + timeout / 1000.0
+        value: str | None = None
+        labels: list[str] = []
+        while time.monotonic() < deadline:
+            options = select.locator("option").evaluate_all(
+                "opts => opts.map(o => ({value: o.value, label: o.textContent.trim()}))"
+            )
+            labels = [entry["label"] for entry in options]
+            match = next(
+                (
+                    entry["value"]
+                    for entry in options
+                    if entry["label"] == name or entry["label"] == f"{name} (Official)"
+                ),
+                None,
+            )
+            if match is not None:
+                value = match
+                break
+            self.page.wait_for_timeout(200)
+        if value is None:
+            raise AssertionError(f"Catalog option '{name}' not found in select; options: {labels}")
+        select.select_option(value=value)
 
     def toggle_active(self) -> None:
         """Toggle the *Campaign is Active* switch to the opposite state."""
@@ -219,48 +216,16 @@ class CampaignSettingsPage(BasePage):
         else:
             switch.check()
 
-    def _wait_for_save_mutation(self) -> None:
-        """Wait for the Save button to enter and leave its saving state.
-
-        The button text changes to ``"Saving..."`` while the GraphQL mutation
-        is in flight.  Waiting for that state to appear and then disappear
-        ensures callers do not reload while an update is still pending.
-        """
-        saving_button = self.page.get_by_role("button", name="Saving...", exact=True)
-        save_button = self.get_by_role_button(self._SAVE_BTN)
-        # The saving state may already be present or may appear briefly; wait
-        # for it to be visible first, tolerating the case where it is already
-        # gone because the mutation finished instantly.
-        expect(saving_button.or_(save_button)).to_be_visible(timeout=5_000)
-        expect(save_button).to_be_visible(timeout=15_000)
-        self.wait_for_loading()
-
     def click_save(self) -> None:
-        """Click the *Save Changes* button and wait for the save to finish.
-
-        For shared campaigns a confirmation dialog opens before the mutation
-        actually runs; in that case we return immediately and let the caller
-        finish the workflow via :meth:`confirm_shared_campaign_changes`.
-        """
-        self.get_by_role_button(self._SAVE_BTN).click()
-
-        saving_button = self.page.get_by_role("button", name="Saving...", exact=True)
-        dialog = self.page.get_by_role("dialog")
-        expect(saving_button.or_(dialog)).to_be_visible(timeout=5_000)
-        if dialog.is_visible():
-            return
-
-        self._wait_for_save_mutation()
-
-    def confirm_shared_campaign_changes(self) -> None:
-        """Confirm the shared-campaign change warning dialog.
-
-        Clicks *Save Anyway* in the ``"Confirm Changes to Shared Campaign"``
-        dialog and waits for the save mutation to complete.
-        """
-        dialog = self.wait_for_dialog(self._SHARED_CONFIRM_TITLE)
-        dialog.get_by_role("button", name=self._SAVE_ANYWAY_BTN, exact=True).click()
-        self._wait_for_save_mutation()
+        """Click *Save Changes* and wait for the HTMX PATCH response to land."""
+        with self.page.expect_response(
+            lambda response: "/api/ui/campaigns/" in response.url and response.request.method in ("PATCH", "PUT"),
+            timeout=20_000,
+        ) as info:
+            self.get_by_role_button(self._SAVE_BTN).click()
+        assert 200 <= info.value.status < 400, f"Campaign save failed with HTTP {info.value.status}"
+        expect(self._campaign_name_input()).to_be_visible(timeout=10_000)
+        self.wait_for_loading()
 
     def delete_campaign(self) -> None:
         """Open the delete dialog and confirm deletion.

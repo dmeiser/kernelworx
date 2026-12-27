@@ -17,24 +17,23 @@ class CampaignPage(BasePage):
 
     Selector notes:
 
-    * Campaign names are in ``<h3>`` elements (MUI ``Typography variant="h6"
-      component="h3"``), rendered as ``"{campaignName} {campaignYear}"``.
-    * Interactive elements and campaign cards use visible-text and ARIA-role
-      selectors (scoped to ``div.MuiCard-root`` filtered by heading text).
+    * Campaign names are ``<h3>`` elements inside ``article.kw-card``, rendered
+      as ``"{campaignName} {campaignYear}"``.
+    * Campaign cards are scoped by ``.kw-card`` and heading text; selects are
+      native ``<select>`` elements on the create page.
     """
 
     _CAMPAIGNS_SUFFIX: str = "/campaigns"
 
     # Page selectors
     _CAMPAIGN_NAME_LABEL: str = "Campaign Name"
-    _PAGE_CATALOG_LABEL: str = "Select Catalog"  # used in /create-campaign page (CatalogSection)
-    _PAGE_PROFILE_LABEL: str = "Select Profile"  # used in /create-campaign page
-    _VIEW_ORDERS_BTN: str = "View Orders"  # used in CampaignCard actions
+    _PAGE_CATALOG_LABEL: str = "Select Catalog"
+    _PAGE_PROFILE_LABEL: str = "Select Profile"
+    _VIEW_ORDERS_BTN: str = "View Orders"
     _CREATE_CAMPAIGN_BTN: str = "Create Campaign"
     _NEW_CAMPAIGN_BTN: str = "New Campaign"
 
-    # Campaign card: Typography variant="h6" component="h3"
-    _CAMPAIGN_HEADING_SEL: str = "div.MuiCard-root h3"  # scoped to cards to avoid dialog collisions
+    _CAMPAIGN_HEADING_SEL: str = ".kw-card h3"
 
     def __init__(self, page: Page) -> None:
         """Store the Playwright Page instance.
@@ -66,8 +65,12 @@ class CampaignPage(BasePage):
     # ------------------------------------------------------------------
 
     def _new_campaign_button(self) -> Locator:
-        """Return locator for the *New Campaign* button in the page header."""
-        return self.get_by_role_button(self._NEW_CAMPAIGN_BTN)
+        """Return locator for the *New Campaign* control in the page header."""
+        return (
+            self.page.get_by_role("link", name=self._NEW_CAMPAIGN_BTN, exact=True)
+            .or_(self.get_by_role_button(self._NEW_CAMPAIGN_BTN))
+            .first
+        )
 
     def _campaign_name_input(self) -> Locator:
         """Return locator for the *Campaign Name* text field."""
@@ -87,7 +90,7 @@ class CampaignPage(BasePage):
         Args:
             name: Substring of the campaign name to match.
         """
-        return self.page.locator("div.MuiCard-root").filter(has=self.page.locator("h3", has_text=name)).first
+        return self.page.locator(".kw-card").filter(has=self.page.locator("h3", has_text=name)).first
 
     # ------------------------------------------------------------------
     # Actions
@@ -107,74 +110,41 @@ class CampaignPage(BasePage):
             profile_id: Optional profile ID to select in the create-campaign
                 page. When omitted, the first enabled profile is selected.
         """
-        # Save campaigns URL to return after the page-based creation flow.
         campaigns_url = self.page.url
         self._new_campaign_button().click()
-        # New Campaign now navigates to /create-campaign page (not a dialog).
         self.page.wait_for_url("**/create-campaign**", timeout=10_000)
         self.wait_for_loading()
         self._campaign_name_input().fill(name)
 
-        # Select the intended profile (or the first enabled one if no ID given).
-        profile_combobox = self.page.get_by_role("combobox", name=self._PAGE_PROFILE_LABEL)
-        profile_combobox.click()
-        profile_listbox = self.page.get_by_role("listbox")
-        expect(profile_listbox).to_be_visible(timeout=5_000)
-
-        # Wait for the profile list to finish loading before matching.
-        loading_option = profile_listbox.locator('[role="option"]', has_text="Loading profiles...")
-        enabled_options = profile_listbox.locator('[role="option"]:not([aria-disabled="true"])')
-        if loading_option.count() > 0:
-            expect(loading_option).to_have_count(0, timeout=5_000)
-        expect(enabled_options.first).to_be_visible(timeout=5_000)
-
+        profile_select = self.page.get_by_label(self._PAGE_PROFILE_LABEL, exact=True)
+        expect(profile_select).to_be_visible(timeout=10_000)
+        profile_values = profile_select.locator("option").evaluate_all("opts => opts.map(o => o.value)")
         if profile_id:
-            candidate_ids = {profile_id}
-            if not profile_id.startswith("PROFILE#"):
-                candidate_ids.add(f"PROFILE#{profile_id}")
-
-            # Wait for the intended enabled profile option to appear instead of
-            # using count(), which can race with the dropdown's async render.
-            value_selectors = ", ".join(f'[data-value="{candidate}"]' for candidate in candidate_ids)
-            option = profile_listbox.locator(f'[role="option"]:not([aria-disabled="true"]):is({value_selectors})')
-            try:
-                expect(option).to_be_visible(timeout=5_000)
-            except AssertionError as exc:
-                available = [el.get_attribute("data-value") for el in enabled_options.all()]
-                raise AssertionError(
-                    f"Profile option for {profile_id!r} not found in create-campaign dropdown; "
-                    f"available data-values: {available}"
-                ) from exc
+            bare_id = profile_id.split("#", 1)[-1]
+            candidates = {profile_id, f"PROFILE#{profile_id}"}
+            profile_value = next(
+                (v for v in profile_values if v and (v in candidates or v.endswith(f"#{bare_id}"))),
+                None,
+            )
         else:
-            option = enabled_options.first
-            expect(option).to_be_visible(timeout=5_000)
+            profile_value = next((v for v in profile_values if v), None)
+        assert profile_value, (
+            f"Profile option for {profile_id!r} not found in create-campaign select; available values: {profile_values}"
+        )
+        profile_select.select_option(value=profile_value)
 
-        option.click()
-        expect(profile_listbox).to_be_hidden(timeout=5_000)
-
-        self.wait_for_loading()
-        catalog_combobox = self.page.get_by_role("combobox", name=self._PAGE_CATALOG_LABEL)
-        expect(catalog_combobox).to_be_visible(timeout=10_000)
-        catalog_combobox.click()
-        listbox = self.page.get_by_role("listbox")
-        expect(listbox).to_be_visible(timeout=5_000)
-
-        # Wait for the catalog list to finish loading before matching.
-        catalog_loading_option = listbox.locator('[role="option"]', has_text="Loading catalogs...")
-        catalog_enabled_options = listbox.locator('[role="option"]:not([aria-disabled="true"])')
-        try:
-            if catalog_loading_option.count() > 0:
-                expect(catalog_loading_option).to_have_count(0, timeout=5_000)
-            expect(catalog_enabled_options.first).to_be_visible(timeout=5_000)
-        except AssertionError as exc:
+        catalog_select = self.page.get_by_label(self._PAGE_CATALOG_LABEL, exact=True)
+        expect(catalog_select).to_be_visible(timeout=10_000)
+        catalog_values = [
+            v for v in catalog_select.locator("option").evaluate_all("opts => opts.map(o => o.value)") if v
+        ]
+        if not catalog_values:
             raise AssertionError(
-                "No enabled catalog options found in dev environment. "
-                "An admin must create at least one catalog before running e2e tests. "
-                "See tests/e2e/README.md for prerequisites."
-            ) from exc
-        catalog_enabled_options.first.click()
+                "No catalog options found in create-campaign select. "
+                "Ensure at least one catalog exists (see ensure_owner_catalog / ensure_managed_catalog)."
+            )
+        catalog_select.select_option(value=catalog_values[0])
         self._create_button().click()
-        # After success the app navigates to the campaign detail page.
         self.page.wait_for_url("**/campaigns/**", timeout=15_000)
         # Navigate back to the campaigns list and poll until the new campaign
         # appears, restoring the helper's post-creation visibility guarantee.
@@ -195,17 +165,17 @@ class CampaignPage(BasePage):
     def click_campaign(self, name: str) -> None:
         """Click on the campaign card whose heading contains *name*.
 
-        Clicks the *View Orders* button within the matching card so the action
-        is deterministic even when the card itself is not directly clickable.
-        The card is scoped to one that contains a campaign heading ``<h3>`` so
-        the page-level header card is not accidentally matched.
+        Follows the *View Orders* link/button within the matching card so the
+        action is deterministic even when the card itself is not clickable.
 
         Args:
             name: Substring of the campaign name to match.
         """
         card = self._campaign_card_for(name)
         expect(card).to_be_visible()
-        card.get_by_role("button", name=self._VIEW_ORDERS_BTN, exact=True).click()
+        card.get_by_role("link", name=self._VIEW_ORDERS_BTN, exact=True).or_(
+            card.get_by_role("button", name=self._VIEW_ORDERS_BTN, exact=True)
+        ).first.click()
         self.page.wait_for_url("**/campaigns/**", timeout=10_000)
         self.wait_for_loading()
 
@@ -288,11 +258,11 @@ class CampaignPage(BasePage):
     def has_access_denied_alert(self) -> bool:
         """Return ``True`` when the page shows the access-denied error alert.
 
-        The ``ScoutCampaignsPage`` React component renders an MUI ``<Alert>``
-        with the text "Profile not found or you don't have access to this
-        profile." when the API returns an authorization error (no share or not
-        the owner).  The URL does **not** change in this state; the caller
-        should not rely on a redirect.
+        The campaigns page renders a ``role="alert"`` callout with the text
+        "Profile not found or you don't have access to this profile." when the
+        API returns an authorization error (no share or not the owner). The URL
+        does **not** change in this state; the caller should not rely on a
+        redirect.
 
         Returns:
             ``True`` if the error alert is currently visible; ``False`` otherwise.
