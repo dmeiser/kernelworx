@@ -767,6 +767,14 @@ def test_rest_public_orders_stays_within_public_orders_role(
             },
         }
     )
+    ddb.Table(TABLE_NAMES["units"]).put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#c1",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#uc1",
+            "unitId": "UNIT#u1",
+        }
+    )
     recorder.attach()
 
     status, offer = _invoke(
@@ -801,6 +809,17 @@ def test_rest_public_orders_stays_within_public_orders_role(
     assert status == 200
     assert receipt["totalAmountCents"] == 1000
 
+    with recorder.paused():
+        stored_order = (
+            ddb.Table(TABLE_NAMES["orders"])
+            .get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": created["orderId"]})
+            .get("Item")
+        )
+    assert stored_order is not None
+    assert stored_order["unitId"] == "UNIT#u1"
+    assert stored_order["unitCampaignId"] == "UC#uc1"
+
+    assert ("GetItem", TABLE_NAMES["units"]) in recorder.dynamodb_calls
     assert ("UpdateItem", TABLE_NAMES["public_order_throttles"]) in recorder.dynamodb_calls
     assert ("TransactWriteItems", TABLE_NAMES["orders"]) in recorder.dynamodb_calls
     assert ("TransactWriteItems", TABLE_NAMES["campaigns"]) in recorder.dynamodb_calls

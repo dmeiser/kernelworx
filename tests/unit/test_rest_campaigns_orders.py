@@ -41,19 +41,6 @@ def ddb(aws_credentials: None) -> Iterator[Any]:
         from tests.unit.table_schemas import get_all_table_schemas
 
         for schema in get_all_table_schemas():
-            if schema["TableName"] == "kernelworx-catalogs-ue1-dev":
-                schema["AttributeDefinitions"] = [
-                    {"AttributeName": "catalogId", "AttributeType": "S"},
-                    {"AttributeName": "ownerAccountId", "AttributeType": "S"},
-                    {"AttributeName": "isPublicStr", "AttributeType": "S"},
-                    {"AttributeName": "createdAt", "AttributeType": "S"},
-                ]
-                for gsi in schema["GlobalSecondaryIndexes"]:
-                    if gsi["IndexName"] == "isPublic-createdAt-index":
-                        gsi["KeySchema"] = [
-                            {"AttributeName": "isPublicStr", "KeyType": "HASH"},
-                            {"AttributeName": "createdAt", "KeyType": "RANGE"},
-                        ]
             resource.create_table(**schema).wait_until_exists()
         reset_dynamodb_resource()
         yield resource
