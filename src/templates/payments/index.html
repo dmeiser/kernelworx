@@ -30,7 +30,7 @@
     <div class="kw-card">
       <div class="kw-card-content">
         <div class="kw-row kw-row--between">
-          <div class="kw-row">
+          <div class="kw-row kw-row--sm">
             <span class="kw-h6">{{ method.name }}</span>
             {% if method.is_reserved %}
             {{ chip('Built-in', variant='default') }}
@@ -48,7 +48,7 @@
           </div>
 
           {% if not method.is_reserved %}
-          <div class="kw-row kw-stack--sm">
+          <div class="kw-row kw-row--xs">
             {% if method.qr_code_url %}
             <button
               type="button"

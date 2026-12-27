@@ -388,14 +388,28 @@ function handleDocumentClick(event: MouseEvent): void {
   tryHandleAnchorClick(target, event);
 }
 
+function handleDocumentInput(event: Event): void {
+  const input = event.target instanceof HTMLInputElement ? event.target : null;
+  if (!input) return;
+  input.closest('.kw-field--floating')?.classList.toggle('kw-field--filled', input.value.length > 0);
+  const rawMin = input.getAttribute('data-enable-submit-min');
+  if (!rawMin) return;
+  const submit = input.form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (submit) {
+    submit.disabled = input.value.trim().length < Number(rawMin);
+  }
+}
+
 export function installRouterListeners(): () => void {
   const onPopState = () => {
     void renderCurrentRoute(window.location.pathname);
   };
   window.addEventListener('popstate', onPopState);
   document.addEventListener('click', handleDocumentClick);
+  document.addEventListener('input', handleDocumentInput);
   return () => {
     window.removeEventListener('popstate', onPopState);
     document.removeEventListener('click', handleDocumentClick);
+    document.removeEventListener('input', handleDocumentInput);
   };
 }

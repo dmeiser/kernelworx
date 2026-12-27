@@ -5,29 +5,33 @@
 {%- set pid = profile.get('profileId', '') -%}
 {%- set permissions = profile.get('permissions', []) -%}
 {%- set latest = profile.get('latestCampaign') -%}
-<div class="kw-card">
-  <div class="kw-card-content kw-stack kw-stack--sm">
-    <div class="kw-row">
-      {{ icon('Person', class_name='kw-icon kw-icon--lg') }}
-      <h3 class="kw-h5">{{ profile.get('sellerName', '') }}</h3>
+<div class="kw-card kw-profile-card">
+  <div class="kw-card-content kw-profile-card__content">
+    <div class="kw-profile-card__body">
+      <div class="kw-profile-card__icon">
+        {{ icon('Person', class_name='kw-icon') }}
+      </div>
+      <div class="kw-profile-card__info">
+        <h3 class="kw-h5 kw-profile-card__name">{{ profile.get('sellerName', '') }}</h3>
+        <div class="kw-row kw-stack--sm">
+          {%- if profile.get('isOwner') -%}
+          {{ chip('Owner', variant='primary') }}
+          {%- elif 'WRITE' in permissions -%}
+          {{ chip('Editor') }}
+          {%- else -%}
+          {{ chip('Read-only') }}
+          {%- endif -%}
+        </div>
+        {%- if latest %}
+        <div class="kw-profile-card__latest">
+          <p class="kw-body2">Latest Campaign:</p>
+          <p class="kw-body2">{{ latest.get('campaignName', '') }} ({{ latest.get('campaignYear', '') }})</p>
+        </div>
+        {%- endif %}
+      </div>
     </div>
-    <div>
-      {%- if profile.get('isOwner') -%}
-      {{ chip('Owner', variant='primary') }}
-      {%- elif 'WRITE' in permissions -%}
-      {{ chip('Editor') }}
-      {%- else -%}
-      {{ chip('Read-only') }}
-      {%- endif -%}
-    </div>
-    {%- if latest %}
-    <div>
-      <p class="kw-body2">Latest Campaign:</p>
-      <p class="kw-body1">{{ latest.get('campaignName', '') }} ({{ latest.get('campaignYear', '') }})</p>
-    </div>
-    {%- endif %}
   </div>
-  <div class="kw-card-content kw-stack kw-stack--sm">
+  <div class="kw-profile-card__actions">
     {%- if latest and latest.get('campaignId') %}
     <button type="button" class="kw-btn kw-btn--primary kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | urlencode }}/campaigns/{{ latest.get('campaignId') | urlencode }}">{{ icon('Campaign', class_name='kw-icon kw-icon--sm') }}View Latest Campaign</button>
     {%- endif %}
@@ -42,7 +46,7 @@
 <div id="kw-scouts-page" class="kw-stack kw-stack--lg" x-data="kwDrawer">
   <div class="kw-stack kw-stack--lg" x-bind:aria-hidden="open">
     {% call page_header('My Scouts') %}
-      <div class="kw-row">
+      <div class="kw-row kw-row--md">
         <label class="kw-check-label" for="show-read-only-switch">
           <span class="kw-switch">
             <input id="show-read-only-switch" type="checkbox" role="switch"{% if show_read_only %} checked{% endif %}>

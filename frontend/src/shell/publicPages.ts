@@ -65,7 +65,7 @@ function createLandingHeader(isHome: boolean): HTMLElement {
 function createFooterColumn(heading: string, links: HTMLAnchorElement[]): HTMLElement {
   return el('div', {
     children: [
-      el('p', { className: 'kw-footer-heading', text: heading }),
+      el('h6', { className: 'kw-footer-heading', text: heading }),
       el('div', { className: 'kw-footer-links', children: links }),
     ],
   });
@@ -88,17 +88,17 @@ function createLandingFooter(): HTMLElement {
       }),
     ],
   });
-  const productCol = createFooterColumn('PRODUCT', [
+  const productCol = createFooterColumn('Product', [
     el('a', { text: 'How it works', attrs: { href: '/#how-it-works' } }),
     el('a', { text: 'Features', attrs: { href: '/#features' } }),
     el('a', { text: 'Our story', attrs: { href: '/story', 'data-nav': true } }),
     el('a', { text: 'FAQ', attrs: { href: '/#faq' } }),
   ]);
-  const projectCol = createFooterColumn('PROJECT', [
+  const projectCol = createFooterColumn('Project', [
     createExternalLink(SPONSOR_URL, 'Sponsor'),
     createExternalLink(SOURCE_URL, 'Source'),
   ]);
-  const resourcesCol = createFooterColumn('RESOURCES', [
+  const resourcesCol = createFooterColumn('Resources', [
     el('a', { text: 'Privacy', attrs: { href: '/privacy', 'data-nav': true } }),
     el('a', { text: 'Contact', attrs: { href: `mailto:${PRIVACY_EMAIL}` } }),
   ]);

@@ -1,14 +1,14 @@
 {% from "partials/macros.html" import chip %}
 {% if catalogs %}
-<div class="kw-card">
+<div class="kw-paper">
   <div class="kw-table-wrap">
     <table class="kw-table">
       <thead>
         <tr>
           <th>Catalog Name</th>
-          <th>Type</th>
+          <th class="kw-col-hide-sm">Type</th>
           <th>Products</th>
-          <th>Created</th>
+          <th class="kw-col-hide-sm">Created</th>
           <th class="kw-text-right">Actions</th>
         </tr>
       </thead>
@@ -17,13 +17,13 @@
         {% set cat_preview_id = cat.previewId | urlencode %}
         <tr>
           <td><strong>{{ cat.catalogName }}</strong></td>
-          <td>
+          <td class="kw-col-hide-sm">
             {% if cat.catalogId in in_use_ids %}
               {{ chip('In Use', variant='success') }}
             {% endif %}
           </td>
           <td>{{ cat.products | length }} items</td>
-          <td>{{ cat.createdDisplay or '—' }}</td>
+          <td class="kw-col-hide-sm">{{ cat.createdDisplay or '—' }}</td>
           <td>
             <div class="kw-row kw-row--right">
               <button type="button" class="kw-btn kw-btn--text kw-btn--sm" data-nav="/catalogs/{{ cat_preview_id }}/preview">

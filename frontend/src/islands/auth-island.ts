@@ -50,13 +50,18 @@ function buildField(
   });
   const id = typeof inputAttrs.id === 'string' ? inputAttrs.id : undefined;
   const wrapper = el('div', {
-    className: 'kw-field',
+    className: 'kw-field kw-field--floating',
     children: [
-      el('label', { className: 'kw-label', text: labelText, attrs: { for: id } }),
       el('div', { className: 'kw-input-box', children: [input] }),
+      el('label', { className: 'kw-label kw-label--floating', text: labelText, attrs: { for: id } }),
       helperText ? el('span', { className: 'kw-helper', text: helperText }) : null,
     ],
   });
+  const syncFilled = () => {
+    wrapper.classList.toggle('kw-field--filled', input.value.length > 0);
+  };
+  input.addEventListener('input', syncFilled);
+  syncFilled();
   return { wrapper, input };
 }
 
@@ -142,28 +147,26 @@ export class KwAuthForm extends HTMLElement {
       autocomplete: 'current-password',
     });
     const submitBtn = el('button', {
-      className: 'kw-btn kw-btn--primary kw-btn--lg kw-btn--full',
+      className: 'kw-btn kw-btn--primary kw-btn--lg kw-btn--full kw-auth-submit',
       text: 'Sign In',
       attrs: { type: 'submit' },
     });
     const passkeyBtn = el('button', {
-      className: 'kw-btn kw-btn--outlined kw-btn--lg kw-btn--full',
+      className: 'kw-btn kw-btn--outlined kw-btn--lg kw-btn--full kw-auth-passkey',
       attrs: { type: 'button' },
       children: [createIcon('Fingerprint', 'kw-icon--sm'), 'Sign In with Passkey'],
     });
     const googleBtn = el('button', {
-      className: 'kw-btn kw-btn--outlined kw-btn--lg kw-btn--full',
+      className: 'kw-btn kw-btn--outlined kw-btn--lg kw-btn--full kw-auth-google',
       attrs: { type: 'button' },
       children: [createIcon('Google', 'kw-icon--sm'), 'Continue with Google'],
     });
 
     const form = el('form', {
-      className: 'kw-stack',
       children: [
-        emailField.wrapper,
-        passwordField.wrapper,
+        el('div', { className: 'kw-auth-fields', children: [emailField.wrapper, passwordField.wrapper] }),
         el('div', {
-          className: 'kw-row kw-row--right',
+          className: 'kw-auth-forgot',
           children: [
             el('button', {
               className: 'kw-link-btn',
@@ -195,7 +198,7 @@ export class KwAuthForm extends HTMLElement {
       el('div', { className: 'kw-auth-divider', text: 'OR' }),
       googleBtn,
       el('p', {
-        className: 'kw-body2 kw-text-center',
+        className: 'kw-body2 kw-auth-signup',
         children: [
           "Don't have an account? ",
           el('button', {
@@ -388,7 +391,7 @@ export class KwAuthForm extends HTMLElement {
       this.alertSlot,
       form,
       el('p', {
-        className: 'kw-body2 kw-text-center',
+        className: 'kw-body2 kw-auth-signup',
         children: [
           'Already have an account? ',
           el('button', {
@@ -490,7 +493,7 @@ export class KwAuthForm extends HTMLElement {
       this.alertSlot,
       form,
       el('p', {
-        className: 'kw-body2 kw-text-center',
+        className: 'kw-body2 kw-auth-signup',
         children: [
           'Remember your password? ',
           el('button', {
