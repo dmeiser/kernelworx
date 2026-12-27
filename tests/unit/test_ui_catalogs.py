@@ -157,6 +157,8 @@ def test_list_catalogs_tabs_in_use_empty_and_xss(ddb: Any) -> None:
     assert "Unused Official" not in html
     assert "In Use" in html
     assert "CATALOG%23owned-1" in html
+    assert "kw-table-wrap--borderless" in html
+    assert "kw-cell-medium" in html
     assert "/catalogs/owned-1/preview" in html
 
     status_m, html_m, _ = _call_ui("GET", "/api/ui/catalogs", query={"tab": "managed"})
@@ -191,6 +193,8 @@ def test_preview_catalog_has_create_campaign_and_no_shared_button(ddb: Any) -> N
     assert "Admin-Managed" in html
     assert "Public" in html
     assert "Create Campaign" in html
+    assert "kw-table-wrap--borderless" in html
+    assert "kw-cell-medium" in html
     assert "Create Shared Campaign" not in html
 
     _seed_catalog(ddb, "CATALOG#cat-empty", name="Empty Cat", products=[])

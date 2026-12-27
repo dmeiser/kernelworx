@@ -696,7 +696,7 @@ def _seed_profiles_campaigns_orders(
             ],
             "totalAmountCents": 6000,
             "notes": "Leave on porch.",
-            "status": "CONFIRMED",
+            "status": "NEW",
             "orderSource": "PUBLIC",
             "receiptToken": "rtok-1",
             "fulfillmentVersion": 0,

@@ -46,7 +46,7 @@
 <div id="kw-scouts-page" class="kw-stack kw-stack--lg" x-data="kwDrawer">
   <div class="kw-stack kw-stack--lg" x-bind:aria-hidden="open">
     {% call page_header('My Scouts') %}
-      <div class="kw-row kw-row--md">
+      <div class="kw-row kw-row--sm">
         <label class="kw-check-label" for="show-read-only-switch">
           <span class="kw-switch">
             <input id="show-read-only-switch" type="checkbox" role="switch"{% if show_read_only %} checked{% endif %}>
@@ -54,8 +54,10 @@
           </span>
           <span class="kw-body2">Show read-only</span>
         </label>
-        <button type="button" class="kw-btn kw-btn--outlined" data-nav="/accept-invite">{{ icon('CardGiftcard', class_name='kw-icon kw-icon--sm') }}Accept Invite</button>
-        <button type="button" class="kw-btn kw-btn--primary" commandfor="create-profile-dialog" command="show-modal" x-on:click="toggle">{{ icon('Add', class_name='kw-icon kw-icon--sm') }}Create Scout</button>
+        <div class="kw-row kw-row--md">
+          <button type="button" class="kw-btn kw-btn--outlined" data-nav="/accept-invite">{{ icon('CardGiftcard', class_name='kw-icon kw-icon--sm') }}Accept Invite</button>
+          <button type="button" class="kw-btn kw-btn--primary" commandfor="create-profile-dialog" command="show-modal" x-on:click="toggle">{{ icon('Add', class_name='kw-icon kw-icon--sm') }}Create Scout</button>
+        </div>
       </div>
     {% endcall %}
 
@@ -72,7 +74,7 @@
 
     {%- if shared_profiles %}
     <section class="kw-stack kw-stack--sm">
-      {%- if owned_profiles %}<hr class="kw-divider--full">{% endif %}
+      {%- if owned_profiles %}<hr class="kw-divider">{% endif %}
       <h6 class="kw-h6">Scouts Shared With Me</h6>
       <div class="kw-grid-3">
         {%- for profile in shared_profiles %}
@@ -84,7 +86,7 @@
 
     {%- if not owned_profiles and not shared_profiles %}
     <div class="kw-card">
-      <div class="kw-card-content kw-card-body--lg kw-text-center">
+      <div class="kw-card-body--lg kw-stack kw-stack--sm kw-text-center">
         <h6 class="kw-h6 kw-text-muted">No Scouts Yet</h6>
         <p class="kw-body1 kw-text-muted">Click "Create Scout" to add your first seller profile.</p>
       </div>
@@ -93,20 +95,20 @@
   </div>
 
   <dialog id="create-profile-dialog" class="kw-dialog" aria-labelledby="create-profile-dialog-title" x-on:close="close">
-    <form class="kw-stack" hx-post="/api/ui/profiles" hx-target="#kw-scouts-page" hx-swap="outerHTML">
-      <h2 id="create-profile-dialog-title" class="kw-dialog-title">Create New Scout</h2>
+    <form hx-post="/api/ui/profiles" hx-target="#kw-scouts-page" hx-swap="outerHTML">
+      <h2 id="create-profile-dialog-title" class="kw-dialog-title kw-link">Create New Scout</h2>
       <div class="kw-dialog-content kw-stack">
         <div class="kw-field">
           <label class="kw-label" for="create-scout-seller-name">Scout Name</label>
           <div class="kw-input-box">
-            <input id="create-scout-seller-name" class="kw-input" type="text" name="sellerName" placeholder="e.g., Scout's First and Last Name" autocomplete="off" required>
+            <input id="create-scout-seller-name" class="kw-input" type="text" name="sellerName" placeholder="e.g., Scout's First and Last Name" autocomplete="off" data-enable-submit-min="1" required>
           </div>
           <div class="kw-helper">Enter the name of the Scout</div>
         </div>
       </div>
       <div class="kw-dialog-actions">
         <button type="button" class="kw-btn kw-btn--text" commandfor="create-profile-dialog" command="close">Cancel</button>
-        <button type="submit" class="kw-btn kw-btn--primary">Create Scout</button>
+        <button type="submit" class="kw-btn kw-btn--primary" disabled>Create Scout</button>
       </div>
     </form>
   </dialog>

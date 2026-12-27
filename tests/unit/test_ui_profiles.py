@@ -161,6 +161,9 @@ def test_create_profile_validates_and_returns_refreshed_scouts_with_headers() ->
     assert ">Scout Name</label>" in created["body"]
     assert 'name="sellerName"' in created["body"]
     assert 'command="show-modal"' in created["body"]
+    assert 'class="kw-dialog-title kw-link"' in created["body"]
+    assert 'data-enable-submit-min="1"' in created["body"]
+    assert 'type="submit" class="kw-btn kw-btn--primary" disabled' in created["body"]
     assert "Show read-only" in created["body"]
 
     json_created = _dispatch("POST", "/api/ui/profiles", body={"sellerName": "JSON Scout"})
@@ -325,6 +328,11 @@ def test_manage_view_update_and_access_checks() -> None:
     assert "Scout Management:" in html
     assert 'for="manage-seller-name"' in html
     assert "Seller Name" in html and "Save Changes" in html
+    assert 'class="kw-btn kw-btn--primary kw-btn--full" disabled' in html
+    assert "kw-table-wrap--borderless" in html
+    assert "kw-table--compact" in html
+    assert "kw-icon-btn--xs" in html
+    assert "kw-danger-heading" in html
     assert "Invite Codes" in html and "Generate New Invite" in html
     assert "Read (view campaigns and orders)" in html
     assert "Write (edit campaigns and orders)" in html

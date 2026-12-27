@@ -1,7 +1,7 @@
 {% from "partials/macros.html" import chip %}
 {% if catalogs %}
 <div class="kw-paper">
-  <div class="kw-table-wrap">
+  <div class="kw-table-wrap kw-table-wrap--borderless">
     <table class="kw-table">
       <thead>
         <tr>
@@ -16,7 +16,7 @@
         {% for cat in catalogs %}
         {% set cat_preview_id = cat.previewId | urlencode %}
         <tr>
-          <td><strong>{{ cat.catalogName }}</strong></td>
+          <td class="kw-cell-medium">{{ cat.catalogName }}</td>
           <td class="kw-col-hide-sm">
             {% if cat.catalogId in in_use_ids %}
               {{ chip('In Use', variant='success') }}

@@ -1,7 +1,7 @@
 {# cspell:ignore hx kw #}
 <div class="kw-auth-card--wide">
-  <div class="kw-card kw-card--elevated">
-    <div class="kw-card-content kw-card-content--lg kw-stack kw-stack--lg">
+  <div class="kw-card">
+    <div class="kw-card-content kw-stack kw-stack--lg">
       <div class="kw-stack kw-stack--sm">
         <div class="kw-auth-brand">
           <img class="kw-brand-logo" src="/kernelworx-logo.svg" alt="KernelWorx mark">
@@ -9,7 +9,7 @@
             <span class="kw-wordmark-kernel">Kernel</span><span class="kw-wordmark-worx">Worx</span>
           </h5>
         </div>
-        <h1 class="kw-h4">Accept Invite</h1>
+        <h1 class="kw-auth-title">Accept Invite</h1>
         <p class="kw-body2">
           Enter a Scout Profile share code or a 16-character Unit Admin invite code to accept your invitation.
         </p>
@@ -33,13 +33,14 @@
               name="inviteCode"
               placeholder="Enter the code from your invite"
               autocomplete="off"
+              data-enable-submit-min="1"
               required
             >
           </div>
           <span class="kw-helper">Supports both Profile share codes and 16-character Unit Admin codes.</span>
         </div>
 
-        <button type="submit" class="kw-btn kw-btn--primary kw-btn--lg kw-btn--full">
+        <button type="submit" class="kw-btn kw-btn--primary kw-btn--lg kw-btn--full" disabled>
           Accept Invite
         </button>
       </form>

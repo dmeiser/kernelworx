@@ -217,10 +217,10 @@
       <div class="kw-dialog-actions">
         <button
           type="button"
-          class="kw-btn kw-btn--outlined"
+          class="kw-btn kw-btn--text"
           data-dialog-close="kw-qr-upload-dialog-{{ loop.index }}"
         >
-          Close
+          Cancel
         </button>
       </div>
     </dialog>
@@ -230,7 +230,7 @@
   </div>
   {% else %}
   <div class="kw-card">
-    <div class="kw-card-content kw-card-body--lg kw-text-center">
+    <div class="kw-card-body--lg kw-stack kw-stack--sm kw-text-center">
       <h6 class="kw-h6 kw-text-muted">No Payment Methods Yet</h6>
       <p class="kw-body1 kw-text-muted">Cash and Check are always available. Add custom methods and QR codes for apps like Venmo or PayPal.</p>
     </div>
@@ -251,8 +251,8 @@
       hx-swap="innerHTML"
     >
       <div class="kw-dialog-content kw-stack">
-        <div class="kw-field">
-          <label class="kw-label" for="kw-create-method-name">Payment Method Name</label>
+        <div class="kw-field kw-field--filled">
+          <label class="kw-label kw-label--floating" for="kw-create-method-name">Payment Method Name</label>
           <div class="kw-input-box">
             <input
               id="kw-create-method-name"
@@ -262,6 +262,7 @@
               placeholder="e.g., Venmo, Zelle, PayPal"
               maxlength="50"
               aria-label="Payment method name"
+              data-enable-submit-min="1"
               required
             >
           </div>
@@ -276,7 +277,7 @@
         >
           Cancel
         </button>
-        <button type="submit" class="kw-btn kw-btn--primary">Create</button>
+        <button type="submit" class="kw-btn kw-btn--primary" disabled>Create</button>
       </div>
     </form>
   </dialog>
