@@ -97,6 +97,7 @@ function parseCliArgs(argv) {
 export function getIgnoreSelectorsForRoute(diffManifest, routePath) {
   const selectors = [];
   for (const entry of diffManifest.intentionalChanges || []) {
+    if (entry.pixelOnly) continue;
     if (entry.routes.includes('*') || entry.routes.includes(routePath)) {
       selectors.push(...(entry.selectors || []));
     }
@@ -139,7 +140,8 @@ export function getIgnoreRegions(diffManifest, routePath, baseOracle, candidateO
   const maskSelectors = [];
   const domMaskSelectors = [];
   for (const entry of diffManifest.intentionalChanges || []) {
-    if (!entry.maskPixels) continue;
+    const masksPixels = entry.maskPixels ?? Boolean(entry.pixelOnly);
+    if (!masksPixels) continue;
     if (!entry.routes.includes('*') && !entry.routes.includes(routePath)) continue;
     maskSelectors.push(...(entry.selectors || []));
     domMaskSelectors.push(...(entry.domMaskSelectors || []));

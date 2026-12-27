@@ -34,9 +34,6 @@
         "role=tab:Shared Campaigns (1)",
         "role=tab:Shared Campaigns (0)",
         "role=columnheader:Shared Code",
-        "role=tab:Shares",
-        "role=button:Create Campaign",
-        "role=link:Create Campaign",
         "role=heading:Units",
         "role=button:Units Manage your scouting units and campaigns.",
         "role=link:Units"
@@ -70,6 +67,36 @@
       "selectors": [
         "[data-testid=\"consume-scout-custody-toggle\"]",
         "text:Consume Scout Custody"
+      ]
+    },
+    {
+      "id": "dynamic_campaign_share_pixels",
+      "description": "Pixel-only mask for live-generated share URL and QR code on campaign settings while keeping both elements verified by the DOM oracle.",
+      "routes": [
+        "/scouts/prof-1/campaigns/camp-1/settings"
+      ],
+      "maskPixels": true,
+      "pixelOnly": true,
+      "selectors": [
+        "[data-testid=\"share-qr\"]",
+        "[data-testid=\"share-url\"]"
+      ],
+      "domMaskSelectors": [
+        "[data-testid=\"share-qr\"]",
+        "[data-testid=\"share-url\"]"
+      ]
+    },
+    {
+      "id": "dynamic_account_id_pixel",
+      "description": "Pixel-only mask for live Cognito-assigned Account ID value on account settings while keeping the page verified by the DOM oracle.",
+      "routes": [
+        "/account/settings"
+      ],
+      "maskPixels": true,
+      "pixelOnly": true,
+      "selectors": [],
+      "domMaskSelectors": [
+        "[data-testid=\"account-id-value\"]"
       ]
     }
   ]

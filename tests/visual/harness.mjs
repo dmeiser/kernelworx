@@ -5,7 +5,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { installNetworkMocks, seedAuthSession } from './fixtures.mjs';
-import { BUILD_CONFIG, FROZEN_TIME, PAGE_BOOTSTRAP_OPS } from './route_catalog.mjs';
+import {
+  ACCOUNT_ME_API_RE,
+  BUILD_CONFIG,
+  FROZEN_TIME,
+  PAGE_BOOTSTRAP_OPS,
+  shouldFaultLiveRequest,
+} from './route_catalog.mjs';
 
 let cachedPlaywright = null;
 
@@ -95,18 +101,27 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export async function verifyDistBuildConfig(distDir) {
+const DEFAULT_DIST_CHECKS = [
+  ['VITE_COGNITO_USER_POOL_ID', BUILD_CONFIG.userPoolId],
+  ['VITE_COGNITO_USER_POOL_CLIENT_ID', BUILD_CONFIG.clientId],
+  ['VITE_BUILD_TIME', BUILD_CONFIG.buildTime],
+  ['VITE_GIT_COMMIT', BUILD_CONFIG.gitCommit],
+  ['VITE_GIT_BRANCH', BUILD_CONFIG.gitBranch],
+];
+
+export const FLOCI_DIST_CHECKS = [
+  ['VITE_BUILD_TIME', BUILD_CONFIG.buildTime],
+  ['VITE_GIT_COMMIT', BUILD_CONFIG.gitCommit],
+  ['VITE_GIT_BRANCH', BUILD_CONFIG.gitBranch],
+  ['VITE_COGNITO_ENDPOINT', '/__floci/cognito'],
+];
+
+export async function verifyDistBuildConfig(distDir, { expected = DEFAULT_DIST_CHECKS } = {}) {
   const jsFiles = await collectJsFiles(distDir);
   if (jsFiles.length === 0) {
     throw new Error(`Dist directory ${distDir} contains no .js bundles to verify.`);
   }
-  const checks = [
-    ['VITE_COGNITO_USER_POOL_ID', BUILD_CONFIG.userPoolId],
-    ['VITE_COGNITO_USER_POOL_CLIENT_ID', BUILD_CONFIG.clientId],
-    ['VITE_BUILD_TIME', BUILD_CONFIG.buildTime],
-    ['VITE_GIT_COMMIT', BUILD_CONFIG.gitCommit],
-    ['VITE_GIT_BRANCH', BUILD_CONFIG.gitBranch],
-  ].map(([name, value]) => [name, value, new RegExp(`["'\`]${escapeRegExp(value)}["'\`]`)]);
+  const checks = expected.map(([name, value]) => [name, value, new RegExp(`["'\`]${escapeRegExp(value)}["'\`]`)]);
   const found = new Set();
   for (const fullPath of jsFiles) {
     const content = await fs.readFile(fullPath, 'utf8');
@@ -315,17 +330,161 @@ async function waitForTabIndicatorSettled(page) {
   });
 }
 
+const IGNORED_LOADING_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
+
+function shouldFaultTrackedGraphqlBody(body, { parsedUrl, pathname, routeSlug, liveFaultPattern, nextAccountCallCount }) {
+  if (Array.isArray(body)) {
+    let fault = false;
+    for (const item of body) {
+      const graphqlOpName = item?.operationName || '';
+      const accountCallCount = graphqlOpName === 'GetMyAccount' ? nextAccountCallCount() : 1;
+      if (
+        shouldFaultLiveRequest({
+          url: parsedUrl,
+          pathname,
+          routeSlug,
+          state: 'loading',
+          liveFaultPattern,
+          graphqlOpName,
+          accountCallCount,
+        })
+      ) {
+        fault = true;
+      }
+    }
+    return fault;
+  }
+  const graphqlOpName = body?.operationName || '';
+  const accountCallCount = graphqlOpName === 'GetMyAccount' ? nextAccountCallCount() : 1;
+  return shouldFaultLiveRequest({
+    url: parsedUrl,
+    pathname,
+    routeSlug,
+    state: 'loading',
+    liveFaultPattern,
+    graphqlOpName,
+    accountCallCount,
+  });
+}
+
+export function createLoadingRequestTracker(page, { routeSlug = '', liveMode = false, liveFaultPattern = null } = {}) {
+  const pendingExempt = new Set();
+  const stalled = new Set();
+  let accountCallCount = 0;
+
+  const nextAccountCallCount = () => {
+    accountCallCount += 1;
+    return accountCallCount;
+  };
+
+  const classifyRequest = (req) => {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(req.url());
+    } catch {
+      return null;
+    }
+    if (IGNORED_LOADING_PROTOCOLS.has(parsedUrl.protocol)) return null;
+    if (req.method() === 'OPTIONS') return 'exempt';
+    const pathname = parsedUrl.pathname;
+    const isGraphql = pathname.endsWith('/graphql');
+    const isIntercepted = liveMode
+      ? Boolean(liveFaultPattern) || pathname.startsWith('/api/') || isGraphql
+      : isGraphql;
+    if (!isIntercepted) return 'exempt';
+    if (isGraphql) {
+      let body = null;
+      try {
+        body = req.postDataJSON();
+      } catch {
+        body = null;
+      }
+      return shouldFaultTrackedGraphqlBody(body, {
+        parsedUrl,
+        pathname,
+        routeSlug,
+        liveFaultPattern,
+        nextAccountCallCount,
+      })
+        ? 'stalled'
+        : 'exempt';
+    }
+    const callCount = ACCOUNT_ME_API_RE.test(pathname) ? nextAccountCallCount() : 1;
+    return shouldFaultLiveRequest({
+      url: parsedUrl,
+      pathname,
+      routeSlug,
+      state: 'loading',
+      liveFaultPattern,
+      accountCallCount: callCount,
+    })
+      ? 'stalled'
+      : 'exempt';
+  };
+
+  const onRequest = (req) => {
+    const kind = classifyRequest(req);
+    if (kind === 'stalled') {
+      stalled.add(req);
+    } else if (kind === 'exempt') {
+      pendingExempt.add(req);
+    }
+  };
+  const onDone = (req) => {
+    pendingExempt.delete(req);
+    stalled.delete(req);
+  };
+
+  // cspell:ignore requestfinished requestfailed
+  page.on('request', onRequest);
+  page.on('requestfinished', onDone);
+  page.on('requestfailed', onDone);
+
+  return {
+    pendingExemptCount: () => pendingExempt.size,
+    stalledCount: () => stalled.size,
+    detach: () => {
+      if (typeof page.off === 'function') {
+        page.off('request', onRequest);
+        page.off('requestfinished', onDone);
+        page.off('requestfailed', onDone);
+      }
+    },
+  };
+}
+
 export async function waitForSettled(
   page,
   state,
   hasDialog,
-  { auth = 'none', routeSlug = '', expectLoadingIndicator = true, readySelector = null } = {},
+  { auth = 'none', routeSlug = '', expectLoadingIndicator = true, readySelector = null, loadingTracker = null } = {},
 ) {
   await page.evaluate(() => document.fonts.ready);
   await waitForAuthenticatedShell(page, auth, routeSlug, readySelector);
 
   const deadline = Date.now() + 10000;
-  if (state === 'loading' && expectLoadingIndicator) {
+  if (state === 'loading' && loadingTracker) {
+    let stableTicks = 0;
+    while (true) {
+      const { progressBars, htmxRequests } = await countVisibleBusyIndicators(page);
+      const pendingExempt = loadingTracker.pendingExemptCount();
+      const stalled = loadingTracker.stalledCount();
+      const hasIndicator = !expectLoadingIndicator || progressBars > 0 || htmxRequests > 0;
+      if (pendingExempt === 0 && stalled > 0 && hasIndicator) {
+        stableTicks += 1;
+        if (stableTicks >= 2) break;
+      } else {
+        stableTicks = 0;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Timed out waiting for loading state to settle on ${routeSlug || page.url()} ` +
+            `(pendingExempt=${pendingExempt}, stalled=${stalled}, progressBars=${progressBars}, htmxRequests=${htmxRequests})`,
+        );
+      }
+      await page.waitForTimeout(50);
+    }
+  } else if (state === 'loading' && expectLoadingIndicator) {
     while (true) {
       const { progressBars, htmxRequests } = await countVisibleBusyIndicators(page);
       if (progressBars > 0 || htmxRequests > 0) break;
@@ -388,7 +547,8 @@ async function installDisableAnimations(page) {
 export function getDomMaskSelectorsForRoute(diffManifest, routePath) {
   const selectors = [];
   for (const entry of diffManifest?.intentionalChanges || []) {
-    if (!entry.maskPixels) continue;
+    const masksPixels = entry.maskPixels ?? Boolean(entry.pixelOnly);
+    if (!masksPixels) continue;
     if (entry.routes.includes('*') || entry.routes.includes(routePath)) {
       selectors.push(...(entry.domMaskSelectors || []));
     }
@@ -448,6 +608,7 @@ export async function preparePage(
   });
 
   let cleanupMocks = async () => {};
+  let loadingTracker = null;
   try {
     if (clearCookies) {
       await context.clearCookies();
@@ -472,6 +633,14 @@ export async function preparePage(
     });
     cleanupMocks = mocks.cleanup;
 
+    if (state === 'loading') {
+      loadingTracker = createLoadingRequestTracker(page, {
+        routeSlug: route.slug,
+        liveMode,
+        liveFaultPattern: route.liveFaultPattern || null,
+      });
+    }
+
     await page.goto(`${baseUrl}${route.path}`, { waitUntil: 'domcontentloaded' });
 
     if (route.setup) {
@@ -484,6 +653,7 @@ export async function preparePage(
       routeSlug: route.slug,
       expectLoadingIndicator,
       readySelector: route.readySelector || null,
+      loadingTracker,
     };
     if (route.dialog) {
       await waitForSettled(page, 'populated', false, settleOpts);
@@ -491,6 +661,8 @@ export async function preparePage(
     }
 
     await waitForSettled(page, state, Boolean(route.dialog), settleOpts);
+    loadingTracker?.detach();
+    loadingTracker = null;
 
     const actualPath = new URL(page.url()).pathname;
     if (actualPath !== route.path) {
@@ -505,6 +677,7 @@ export async function preparePage(
       cleanupMocks,
     };
   } catch (err) {
+    loadingTracker?.detach();
     await cleanupMocks().catch(() => {});
     await page.close().catch(() => {});
     throw err;

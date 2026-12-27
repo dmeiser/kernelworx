@@ -48,9 +48,10 @@ QR_PNG_BYTES = base64.b64decode(
 )
 
 USER_EMAIL = "alex.scout@example.com"
+SECOND_ALEX_EMAIL = "alex.admin@example.com"
 ADMIN_EMAIL = "admin.kernel@example.com"
 COLLAB_EMAIL = "casey.helper@example.com"
-SEEDED_EMAILS = (USER_EMAIL, ADMIN_EMAIL, COLLAB_EMAIL)
+SEEDED_EMAILS = (USER_EMAIL, SECOND_ALEX_EMAIL, ADMIN_EMAIL, COLLAB_EMAIL)
 
 SEEDED_PROFILE_IDS = ("PROFILE#prof-1", "PROFILE#prof-2", "PROFILE#prof-3")
 SEEDED_ACCOUNT_IDS = ("ACCOUNT#acc-1",)
@@ -435,6 +436,7 @@ def _seed_accounts(
     s3: Any,
     bucket: str,
     user: dict[str, Any],
+    second_alex: dict[str, Any],
     admin: dict[str, Any],
     collab: dict[str, Any],
     *,
@@ -452,6 +454,7 @@ def _seed_accounts(
 
     for record, prefs in (
         (user, user_prefs),
+        (second_alex, {"showReadOnlyProfiles": True}),
         (admin, {"showReadOnlyProfiles": True}),
         (collab, {"showReadOnlyProfiles": True}),
     ):
@@ -467,7 +470,7 @@ def _seed_accounts(
                 "unitType": "Pack",
                 "unitNumber": 3149,
                 "preferences": prefs,
-                "createdAt": "2026-08-01T12:00:00Z",
+                "createdAt": "2026-08-01T10:00:00Z",
                 "updatedAt": "2026-10-10T12:00:00Z",
             }
         )
@@ -682,6 +685,7 @@ def _seed_profiles_campaigns_orders(
             "ownerAccountId": user["account_id"],
             "permissions": ["READ", "WRITE"],
             "expiresAt": int(time.time()) + 14 * 86400,
+            "expiresAtIso": "2026-10-29T14:00:00Z",
             "createdAt": "2026-10-15T12:00:00Z",
             "createdBy": user["sub"],
             "createdByAccountId": user["account_id"],
@@ -817,7 +821,7 @@ def _seed_admin_user_data(ddb: Any) -> None:
             "unitType": "Pack",
             "unitNumber": 3149,
             "preferences": {"showReadOnlyProfiles": True},
-            "createdAt": "2026-08-01T12:00:00Z",
+            "createdAt": "2026-08-01T10:00:00Z",
             "updatedAt": "2026-10-10T12:00:00Z",
         }
     )
@@ -872,6 +876,14 @@ def _seed_mode(cfg: dict[str, str], clients: dict[str, Any], mode: str, state_di
         family_name="Rivera",
         totp=True,
     )
+    second_alex = _create_user_with_tokens(
+        clients["cognito"],
+        cfg,
+        email=SECOND_ALEX_EMAIL,
+        given_name="Alex",
+        family_name="Admin",
+        totp=False,
+    )
     admin = _create_user_with_tokens(
         clients["cognito"],
         cfg,
@@ -895,6 +907,7 @@ def _seed_mode(cfg: dict[str, str], clients: dict[str, Any], mode: str, state_di
         clients["s3"],
         cfg["exports_bucket"],
         user,
+        second_alex,
         admin,
         collab,
         with_payment_methods=(mode in ("populated", "populated-public-receipt")),

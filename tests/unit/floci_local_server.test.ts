@@ -268,6 +268,47 @@ describe('local server HTTP behavior', () => {
     expect(lastSeen['x-origin-verify']).toBeUndefined();
   });
 
+  it('overwrites spoofed x-forwarded-host and x-forwarded-proto on API requests and strips them on Cognito proxy', async () => {
+    let lastSeen: http.IncomingHttpHeaders = {};
+    const upstream = http.createServer((req, res) => {
+      lastSeen = req.headers;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    const upstreamPort = await listen(upstream);
+    const server = createFlociServer({
+      apiId: 'api123',
+      endpointUrl: `http://127.0.0.1:${upstreamPort}`,
+      port: 0,
+    });
+    const port = await listen(server);
+
+    const apiRes = await rawRequest(port, '/api/public/health', {
+      host: 'localhost:4173',
+      'x-forwarded-host': 'evil.example.com',
+      'x-forwarded-proto': 'https',
+    });
+    expect(apiRes.status).toBe(200);
+    expect(lastSeen['x-forwarded-host']).toBe('localhost:4173');
+    expect(lastSeen['x-forwarded-proto']).toBe('http');
+
+    const cognitoRes = await rawRequest(
+      port,
+      '/__floci/cognito',
+      {
+        host: 'localhost:4173',
+        'content-type': 'application/x-amz-json-1.1',
+        'x-amz-target': 'AWSCognitoIdentityProviderService.GetUser',
+        'x-forwarded-host': 'evil.example.com',
+        'x-forwarded-proto': 'https',
+      },
+      { method: 'POST', body: '{}' },
+    );
+    expect(cognitoRes.status).toBe(200);
+    expect(lastSeen['x-forwarded-host']).toBeUndefined();
+    expect(lastSeen['x-forwarded-proto']).toBeUndefined();
+  });
+
   it('falls back to SPA index.html with injected CSP for /api-status', async () => {
     const staticDir = makeStaticDir();
     fs.writeFileSync(path.join(staticDir, 'robots.txt'), 'User-agent: *\nDisallow: /o/\n', 'utf8');

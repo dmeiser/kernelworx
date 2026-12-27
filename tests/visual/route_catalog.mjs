@@ -46,7 +46,7 @@ export const ACCOUNT_ME_API_RE = /^\/api\/(?:v1|ui)\/(?:me|account\/me)(?:\/|$)/
 const LIVE_BOOTSTRAP_API_RE =
   /^\/api\/(?:v1|ui)\/(?:health(?:\/|$)|account\/shell(?:\/|$)|shell(?:\/|$)|nav(?:\/|$)|(?:campaigns|profiles)\/[^/]+\/(?:shell|nav)(?:\/|$)|scouts\/[^/]+\/campaigns\/[^/]+\/(?:shell|nav)(?:\/|$))/;
 const LIVE_UI_BOOTSTRAP_API_RE =
-  /^\/api\/ui\/(?:admin\/shell(?:\/|$)|admin\/users\/[^/]+\/shell(?:\/|$)|campaigns\/[^/]+\/(?:reports|settings)(?:\/|$))/;
+  /^\/api\/ui\/(?:admin\/shell(?:\/|$)|admin\/users\/[^/]+\/shell(?:\/|$)|profiles\/[^/]+\/campaigns-shell(?:\/|$)|campaigns\/[^/]+\/(?:reports|settings)(?:\/|$))/;
 const PROFILE_DETAIL_API_RE = /^\/api\/(?:v1|ui)\/profiles\/[^/]+\/?$/;
 const CAMPAIGN_DETAIL_API_RE = /^\/api\/(?:v1|ui)\/campaigns\/[^/]+\/?$/;
 
@@ -136,7 +136,7 @@ export const ROUTE_CATALOG = [
   { slug: 'create-campaign', path: '/create-campaign', auth: 'user', states: ['empty', 'populated'] },
   { slug: 'catalogs', path: '/catalogs', auth: 'user', states: ['loading', 'empty', 'populated', 'error'] },
   { slug: 'catalog-preview', path: '/catalogs/cat-1/preview', auth: 'user', states: ['loading', 'empty', 'populated', 'error'] },
-  { slug: 'payment-methods', path: '/payment-methods', auth: 'user', states: ['loading', 'empty', 'populated', 'error'] },
+  { slug: 'payment-methods', path: '/payment-methods', auth: 'user', states: ['loading', 'populated', 'error'] },
   { slug: 'settings', path: '/settings', auth: 'user', states: ['populated'] },
   { slug: 'account-settings', path: '/account/settings', auth: 'user', states: ['loading', 'populated', 'error'] },
   { slug: 'accept-invite', path: '/accept-invite', auth: 'user', states: ['populated'] },

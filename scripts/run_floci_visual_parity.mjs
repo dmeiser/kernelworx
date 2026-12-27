@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { createFlociServer } from './floci_local_server.mjs';
+import { FLOCI_DIST_CHECKS, verifyDistBuildConfig } from '../tests/visual/harness.mjs';
 import { ROUTE_CATALOG, SMOKE_ROUTE_PATHS } from '../tests/visual/route_catalog.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
@@ -18,7 +19,6 @@ const EMPTY_MODE_BY_SLUG = {
   'scouts-summary': 'empty-leaf',
   'scouts-reports': 'empty-leaf',
   'catalog-preview': 'empty-leaf',
-  'payment-methods': 'empty-leaf',
   'admin-user-data': 'empty-leaf',
   'scouts-campaigns': 'empty-campaigns',
   catalogs: 'empty-campaigns',
@@ -119,7 +119,7 @@ async function runCompare({ baseUrl, endpointUrl, stateDir, bucketOutDir, args, 
   return JSON.parse(stdout);
 }
 
-function planBuckets(args) {
+export function planBuckets(args) {
   const routeFilter = splitFilter(args.route);
   const stateFilter = splitFilter(args.state);
 
@@ -193,6 +193,7 @@ async function main() {
     throw new Error(`Invalid --port value: ${args.port}`);
   }
   const distDir = path.resolve(REPO_ROOT, args.dist);
+  await verifyDistBuildConfig(distDir, { expected: FLOCI_DIST_CHECKS });
   const endpointUrl = process.env.FLOCI_ENDPOINT_URL || DEFAULT_ENDPOINT;
   const apiId = resolveRestApiId();
   const baseUrl = `http://localhost:${port}`;

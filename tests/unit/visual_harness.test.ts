@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { describe, expect, it } from 'vitest';
 import {
   buildOracleBaseKey,
@@ -18,6 +20,13 @@ import {
   validateCliAndSelectJobs,
 } from '../../scripts/compare_visual_parity.mjs';
 import { ROUTE_CATALOG, VIEWPORTS, shouldFaultLiveRequest } from '../visual/route_catalog.mjs';
+import {
+  FLOCI_DIST_CHECKS,
+  createLoadingRequestTracker,
+  verifyDistBuildConfig,
+  waitForSettled,
+} from '../visual/harness.mjs';
+import { planBuckets } from '../../scripts/run_floci_visual_parity.mjs';
 import {
   ROUTE_CATALOG as FIXTURES_ROUTE_CATALOG,
   shouldFaultLiveRequest as fixturesShouldFaultLiveRequest,
@@ -327,12 +336,18 @@ describe('tests/visual/diff_manifest.json', () => {
       'retired_shared_campaign_surfaces',
       'unified_accept_invite_copy',
       'order_editor_custody_toggle',
+      'dynamic_campaign_share_pixels',
+      'dynamic_account_id_pixel',
     ]);
 
     for (const entry of manifest.intentionalChanges) {
       expect(entry.maskPixels).toBe(true);
       expect(entry.routes.length).toBeGreaterThan(0);
-      expect(entry.selectors.length).toBeGreaterThan(0);
+      if (entry.pixelOnly) {
+        expect((entry.domMaskSelectors || []).length).toBeGreaterThan(0);
+      } else {
+        expect(entry.selectors.length).toBeGreaterThan(0);
+      }
     }
 
     const homeOracle = readDomBaseline('home');
@@ -375,10 +390,10 @@ describe('tests/visual/diff_manifest.json', () => {
     expect(surfacesEntry.routes).toEqual(['/home', '/catalogs/cat-1/preview', '/admin/user-data/acc-1']);
     expect(surfacesEntry.selectors).toContain('role=link:Create Shared Campaign');
     expect(surfacesEntry.selectors).toContain('role=columnheader:Shared Code');
+    for (const removed of ['role=tab:Shares', 'role=button:Create Campaign', 'role=link:Create Campaign']) {
+      expect(surfacesEntry.selectors).not.toContain(removed);
+    }
     for (const replacement of [
-      'role=tab:Shares',
-      'role=button:Create Campaign',
-      'role=link:Create Campaign',
       'role=heading:Units',
       'role=button:Units Manage your scouting units and campaigns.',
       'role=link:Units',
@@ -489,6 +504,74 @@ describe('tests/visual/diff_manifest.json', () => {
         '[data-testid="consume-scout-custody-toggle"]',
       );
     }
+
+    const campaignSettingsRoute = '/scouts/prof-1/campaigns/camp-1/settings';
+    const campaignSettingsOracle = readDomBaseline('scouts-settings');
+    expect(getIgnoreSelectorsForRoute(manifest, campaignSettingsRoute)).not.toContain('[data-testid="share-qr"]');
+    expect(getIgnoreSelectorsForRoute(manifest, campaignSettingsRoute)).not.toContain('[data-testid="share-url"]');
+    expect(getDomMaskSelectorsForRoute(manifest, campaignSettingsRoute)).toEqual([
+      '[data-testid="share-qr"]',
+      '[data-testid="share-url"]',
+    ]);
+    const campaignSettingsRegions = getIgnoreRegions(
+      manifest,
+      campaignSettingsRoute,
+      campaignSettingsOracle,
+      campaignSettingsOracle,
+      { width: 1440, height: 900 },
+    );
+    expect(campaignSettingsRegions).toHaveLength(2);
+
+    const accountSettingsRoute = '/account/settings';
+    expect(getIgnoreSelectorsForRoute(manifest, accountSettingsRoute)).not.toContain(
+      '[data-testid="account-id-value"]',
+    );
+    expect(getDomMaskSelectorsForRoute(manifest, accountSettingsRoute)).toEqual([
+      '[data-testid="account-id-value"]',
+    ]);
+    const accountCandidateOracle = {
+      ...readDomBaseline('account-settings'),
+      domMaskRects: {
+        '[data-testid="account-id-value"]': [{ x: 340, y: 740, width: 280, height: 20 }],
+      },
+    };
+    const accountRegions = getIgnoreRegions(
+      manifest,
+      accountSettingsRoute,
+      readDomBaseline('account-settings'),
+      accountCandidateOracle,
+      { width: 1440, height: 900 },
+    );
+    expect(accountRegions).toContainEqual({ x1: 340, y1: 740, x2: 620, y2: 760 });
+
+    const syntheticPixelOnly = {
+      intentionalChanges: [
+        {
+          id: 'pixel_only_test',
+          routes: ['/synthetic'],
+          pixelOnly: true,
+          selectors: ['[data-testid="masked-only"]'],
+          domMaskSelectors: ['[data-testid="masked-only"]'],
+        },
+      ],
+    };
+    expect(getIgnoreSelectorsForRoute(syntheticPixelOnly, '/synthetic')).toEqual([]);
+    expect(getDomMaskSelectorsForRoute(syntheticPixelOnly, '/synthetic')).toEqual(['[data-testid="masked-only"]']);
+    const syntheticOracle = {
+      elements: {
+        'testid:masked-only#0': makeEntry({
+          testId: 'masked-only',
+          selectorHint: '[data-testid="masked-only"]',
+          rect: { x: 10, y: 20, width: 50, height: 30 },
+        }),
+      },
+    };
+    expect(
+      getIgnoreRegions(syntheticPixelOnly, '/synthetic', syntheticOracle, syntheticOracle, {
+        width: 1440,
+        height: 900,
+      }),
+    ).toEqual([{ x1: 10, y1: 20, x2: 60, y2: 50 }]);
   });
   it('enforces semantic oracle invariants across captured baselines', () => {
     const rawTagRoles = new Set(['div', 'span', 'p', 'label']);
@@ -690,6 +773,15 @@ describe('validateCliAndSelectJobs', () => {
     expect(pub.liveMode).toBe(true);
     expect(pub.allowedLiveOrigins).toEqual(['http://localhost:4566']);
     expect(pub.jobs.length).toBe(6);
+
+    const paymentRoute = ROUTE_CATALOG.find((r) => r.slug === 'payment-methods');
+    expect(paymentRoute?.states).toEqual(['loading', 'populated', 'error']);
+    expect(validateCliAndSelectJobs({ dist: 'frontend/dist' }).jobs).toHaveLength(456);
+    const buckets = planBuckets({});
+    const emptyBuckets = buckets.filter((b) => b.mode.startsWith('empty-'));
+    for (const bucket of emptyBuckets) {
+      expect(bucket.routes).not.toContain('payment-methods');
+    }
   });
 });
 
@@ -725,6 +817,21 @@ describe('shouldFaultLiveRequest', () => {
     expect(shouldFaultLiveRequest({ pathname: '/api/ui/campaigns/camp-1/settings', routeSlug: 'scouts-settings' })).toBe(false);
     expect(shouldFaultLiveRequest({ pathname: '/api/v1/campaigns/camp-1/public-settings', routeSlug: 'scouts-settings' })).toBe(true);
     expect(shouldFaultLiveRequest({ pathname: '/api/ui/profiles/prof-1/shell', routeSlug: 'scouts-campaigns', state: 'error' })).toBe(false);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/ui/profiles/prof-1/campaigns-shell', routeSlug: 'scouts-campaigns', state: 'error' }),
+    ).toBe(false);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/ui/profiles/prof-1/campaigns-shell', routeSlug: 'scouts-campaigns', state: 'loading' }),
+    ).toBe(false);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/ui/profiles/PROFILE%23prof-1/campaigns-shell', routeSlug: 'scouts-campaigns', state: 'loading' }),
+    ).toBe(false);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/ui/campaigns/by-profile/prof-1', routeSlug: 'scouts-campaigns', state: 'error' }),
+    ).toBe(true);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/ui/campaigns/by-profile/prof-1', routeSlug: 'scouts-campaigns', state: 'loading' }),
+    ).toBe(true);
     expect(
       shouldFaultLiveRequest({ pathname: '/api/ui/profiles/prof-1', routeSlug: 'scouts-campaigns', state: 'error' }),
     ).toBe(false);
@@ -816,5 +923,102 @@ describe('shouldFaultLiveRequest', () => {
     expect(
       shouldFaultLiveRequest({ pathname: '/api/v1/other', liveFaultPattern: /^\/api\/v1\/custom$/ }),
     ).toBe(false);
+  });
+});
+
+describe('verifyDistBuildConfig', () => {
+  it('validates both default and Floci dist bundles', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kw-dist-check-'));
+    try {
+      const assetsDir = path.join(tmpDir, 'assets');
+      fs.mkdirSync(assetsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(assetsDir, 'index.js'),
+        [
+          'const a = "us-east-1_VisualPool";',
+          'const b = "visual-client-id";',
+          'const c = "2026-10-15T14:00:00Z";',
+          'const d = "visual00";',
+          'const e = "visual";',
+          'const f = "/__floci/cognito";',
+        ].join('\n'),
+        'utf8',
+      );
+      await expect(verifyDistBuildConfig(tmpDir)).resolves.toBeUndefined();
+      await expect(verifyDistBuildConfig(tmpDir, { expected: FLOCI_DIST_CHECKS })).resolves.toBeUndefined();
+
+      fs.writeFileSync(
+        path.join(assetsDir, 'index.js'),
+        'const c = "2026-10-15T14:00:00Z"; const d = "visual00"; const e = "visual";',
+        'utf8',
+      );
+      await expect(verifyDistBuildConfig(tmpDir, { expected: FLOCI_DIST_CHECKS })).rejects.toThrow(
+        /VITE_COGNITO_ENDPOINT=\/__floci\/cognito/,
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('createLoadingRequestTracker and waitForSettled', () => {
+  it('waits for exempted shell requests to finish and stalled panel requests to start before settling', async () => {
+    class MockPage extends EventEmitter {
+      busyCount = 0;
+
+      url() {
+        return 'http://localhost:4173/scouts/prof-1/campaigns';
+      }
+
+      async evaluate() {
+        return { progressBars: this.busyCount, htmxRequests: 0 };
+      }
+
+      locator() {
+        return {
+          first: () => ({ waitFor: async () => {} }),
+          count: async () => 0,
+        };
+      }
+
+      async waitForTimeout(ms: number) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5)));
+      }
+    }
+
+    const page = new MockPage();
+    const tracker = createLoadingRequestTracker(page, { routeSlug: 'scouts-campaigns', liveMode: true });
+    const shellReq = { url: () => 'http://localhost:4173/api/ui/profiles/prof-1/campaigns-shell', method: () => 'GET' };
+    const panelReq = { url: () => 'http://localhost:4173/api/ui/campaigns/by-profile/prof-1', method: () => 'GET' };
+
+    page.busyCount = 1;
+    page.emit('request', shellReq);
+    expect(tracker.pendingExemptCount()).toBe(1);
+    expect(tracker.stalledCount()).toBe(0);
+
+    let settled = false;
+    const settlePromise = waitForSettled(page, 'loading', false, {
+      auth: 'user',
+      routeSlug: 'scouts-campaigns',
+      expectLoadingIndicator: true,
+      loadingTracker: tracker,
+    }).then(() => {
+      settled = true;
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(settled).toBe(false);
+
+    // cspell:ignore requestfinished
+    page.emit('requestfinished', shellReq);
+    expect(tracker.pendingExemptCount()).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(settled).toBe(false);
+
+    page.emit('request', panelReq);
+    expect(tracker.stalledCount()).toBe(1);
+    await settlePromise;
+    expect(settled).toBe(true);
+    tracker.detach();
   });
 });

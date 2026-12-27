@@ -264,13 +264,13 @@ function forwardToUpstream(config, req, res, targetPath, { injectOriginVerify })
   const upstreamPort = config.upstreamOrigin.port || (transport === https ? 443 : 80);
 
   const headers = stripHopByHopHeaders(req.headers, req.headers.connection);
+  delete headers['x-forwarded-host'];
+  delete headers['x-forwarded-proto'];
   if (injectOriginVerify) {
-    if (req.headers.host && !headers['x-forwarded-host']) {
+    if (req.headers.host) {
       headers['x-forwarded-host'] = req.headers.host;
     }
-    if (!headers['x-forwarded-proto']) {
-      headers['x-forwarded-proto'] = 'http';
-    }
+    headers['x-forwarded-proto'] = 'http';
   }
   headers.host = config.upstreamOrigin.host;
   delete headers['x-origin-verify'];

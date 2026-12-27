@@ -14,6 +14,7 @@ import boto3
 import pytest
 from playwright.sync_api import Browser, BrowserContext, Page, expect
 
+from tests.e2e.conftest import _boto3_endpoint_kwargs
 from tests.e2e.pages.dashboard_page import DashboardPage
 from tests.e2e.pages.user_settings_page import UserSettingsPage
 from tests.e2e.utils.auth import login
@@ -59,7 +60,7 @@ def test_account_deletion_happy_path(browser: Browser) -> None:
     - Account is removed from Cognito
     """
     user_pool_id = os.environ.get("TEST_USER_POOL_ID")
-    region = os.environ.get("TEST_REGION", "us-east-1")
+    region = os.environ.get("TEST_REGION") or os.environ.get("AWS_REGION") or "us-east-1"
     if not user_pool_id:
         pytest.skip("TEST_USER_POOL_ID not set; skipping full account deletion cascade")
 
@@ -67,7 +68,7 @@ def test_account_deletion_happy_path(browser: Browser) -> None:
     email = f"smoke+del_{suffix}@example-test.invalid"
     password = f"SmokeT3st!{int(time.time())}"
 
-    cognito = boto3.client("cognito-idp", region_name=region)
+    cognito = boto3.client("cognito-idp", region_name=region, **_boto3_endpoint_kwargs())
     try:
         cognito.admin_create_user(
             UserPoolId=user_pool_id,

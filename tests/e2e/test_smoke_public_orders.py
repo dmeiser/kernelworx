@@ -15,11 +15,14 @@ order and later ones read what earlier ones left behind (the same
    it does not depend on which suite enabled the shared campaign first;
 2. the share view, the buyer offer render, the QR/method assertions and the
    method un-check all need the feature enabled with both methods;
-3. the rotation test replaces the share URL in :data:`_po_state` and records the
-   superseded URL, and every later buyer test reads the current one;
+3. the rotation test replaces the share URL in both :data:`_po_state` and
+   ``public_orders_setup`` and records the superseded URL, so every later
+   buyer test and downstream suite reads the current live link;
 4. the two submit tests create the orders the OrdersPage test then reads;
-5. the disable test runs last — it is the only test that makes the shared share
-   URL unusable.
+5. the disable test verifies the disabled state, then re-enables public orders
+   in a ``finally`` block and synchronizes both :data:`_po_state` and
+   ``public_orders_setup`` with the live share URL so downstream suites remain
+   order-independent.
 
 Environment honesty
 -------------------
@@ -76,6 +79,7 @@ from tests.e2e.utils.public_orders import (
     QR_PAYMENT_METHOD,
     base_url,
     create_active_campaign,
+    enable_public_orders,
     is_site_origin,
     unique_suffix,
 )
@@ -99,9 +103,10 @@ _RECIPIENT_ENV: str = "E2E_SES_TEST_RECIPIENT"
 def _po_state(public_orders_setup: dict[str, str]) -> dict[str, str]:
     """Mutable per-module copy of the session's public-order fixture data.
 
-    The rotation test writes a new ``share_url``/``share_token`` here and keeps
-    the superseded pair as ``old_share_url``/``old_share_token``, so later tests
-    read the current link without touching the session fixture other suites use.
+    The rotation test updates ``share_url``/``share_token`` here (and keeps
+    ``public_orders_setup`` synchronized) while preserving the superseded pair
+    as ``old_share_url``/``old_share_token``, so later tests and downstream
+    suites always read the current live link.
     """
     return dict(public_orders_setup)
 
@@ -251,8 +256,7 @@ def test_public_offer_api_call_carries_no_authorization_header(
 
     The share token in the URL is the whole authorization: the anonymous buyer
     page must fetch the offer without an ``Authorization`` header, and that
-    request must return a successful response (or at minimum render the HTML
-    offer fragment).
+    request must return a successful response and render the HTML offer fragment.
     """
     offer_requests = []
     offer_responses = []
@@ -278,8 +282,8 @@ def test_public_offer_api_call_carries_no_authorization_header(
         )
 
     succeeded = [response for response in offer_responses if response.status == 200]
-    assert succeeded or offer.product_row_count() >= 1, (
-        f"the public offer fetch must succeed or render the HTML offer; statuses: {[r.status for r in offer_responses]}"
+    assert succeeded and offer.product_row_count() >= 1, (
+        f"the public offer fetch must succeed and render the HTML offer; statuses: {[r.status for r in offer_responses]}"
     )
 
 
@@ -417,6 +421,7 @@ def test_rotating_the_token_replaces_the_share_url(
     owner_page: Page,
     buyer_page: Page,
     _po_state: dict[str, str],
+    public_orders_setup: dict[str, str],
 ) -> None:
     """Rotate shows the new URL in the share view and kills the old one."""
     settings = PublicOrderSettingsPage(owner_page)
@@ -425,10 +430,13 @@ def test_rotating_the_token_replaces_the_share_url(
     settings.rotate_token()
     new_url = settings.wait_for_share_url_differs_from(old_url)
     assert new_url and new_url != old_url, f"Rotate must produce a new share URL; got: {new_url!r}"
+    new_token = new_url.rstrip("/").rsplit("/", 1)[-1]
     _po_state["old_share_url"] = old_url
     _po_state["old_share_token"] = _po_state["share_token"]
     _po_state["share_url"] = new_url
-    _po_state["share_token"] = new_url.rstrip("/").rsplit("/", 1)[-1]
+    _po_state["share_token"] = new_token
+    public_orders_setup["share_url"] = new_url
+    public_orders_setup["share_token"] = new_token
 
     offer = PublicOrderPage(buyer_page)
     offer.goto_share_url(new_url)
@@ -726,14 +734,28 @@ def test_seller_disabling_public_orders_kills_the_share(
     owner_page: Page,
     buyer_page: Page,
     _po_state: dict[str, str],
+    public_orders_setup: dict[str, str],
 ) -> None:
     """Disabling public orders turns the live share URL into the not-available state."""
     settings = PublicOrderSettingsPage(owner_page)
     settings.goto(_po_state["profile_id"], _po_state["campaign_id"])
     expect(settings.disable_button()).to_be_enabled(timeout=10_000)
     settings.disable()
-    assert not settings.is_enabled(), "The campaign must read back as disabled"
+    try:
+        assert not settings.is_enabled(), "The campaign must read back as disabled"
 
-    offer = PublicOrderPage(buyer_page)
-    offer.goto_share_url(_po_state["share_url"])
-    assert offer.is_unavailable(), "A disabled campaign's share URL must render the not-available state"
+        offer = PublicOrderPage(buyer_page)
+        offer.goto_share_url(_po_state["share_url"])
+        assert offer.is_unavailable(), "A disabled campaign's share URL must render the not-available state"
+    finally:
+        restored_url = enable_public_orders(
+            owner_page,
+            _po_state["profile_id"],
+            _po_state["campaign_id"],
+            [QR_PAYMENT_METHOD, PLAIN_PAYMENT_METHOD],
+        )
+        restored_token = restored_url.rstrip("/").rsplit("/", 1)[-1]
+        _po_state["share_url"] = restored_url
+        _po_state["share_token"] = restored_token
+        public_orders_setup["share_url"] = restored_url
+        public_orders_setup["share_token"] = restored_token
