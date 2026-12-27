@@ -1,57 +1,63 @@
 {# cspell:ignore endcall #}
 {% from "partials/macros.html" import breadcrumbs, page_header %}
+{% set campaigns_href = '/scouts/' ~ (profile_id | urlencode) ~ '/campaigns' %}
+{% set campaign_base = campaigns_href ~ '/' ~ (campaign.campaignId | urlencode) %}
 <div class="kw-stack kw-stack--lg" id="kw-campaign-shell">
   {{ breadcrumbs([
     {'label': 'Scouts', 'href': '/scouts'},
-    {'label': seller_name, 'href': '/scouts/' ~ (profile_id | urlencode) ~ '/campaigns'},
+    {'label': seller_name, 'href': campaigns_href},
     {'label': campaign.campaignName ~ ' ' ~ campaign.campaignYear, 'href': None}
   ]) }}
 
-  {% call page_header(campaign.campaignName ~ ' ' ~ campaign.campaignYear, subtitle=date_range) %}
-    <a class="kw-btn kw-btn--outlined" href="/scouts/{{ profile_id | urlencode }}/campaigns" aria-label="Back to campaigns">
-      {{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}
-      Back to campaigns
-    </a>
-  {% endcall %}
+  {{ page_header(
+    campaign.campaignName ~ ' ' ~ campaign.campaignYear,
+    subtitle=date_range,
+    back_href=campaigns_href,
+    back_aria_label='Back to campaigns'
+  ) }}
 
   <div role="tablist" class="kw-tabs" aria-label="Campaign views">
-    <a
+    <button
+      type="button"
       role="tab"
-      class="kw-tab{% if active_tab == 'orders' %} kw-tab--active{% endif %}"
+      class="kw-tab kw-tab--icon-start{% if active_tab == 'orders' %} kw-tab--active{% endif %}"
       aria-selected="{{ 'true' if active_tab == 'orders' else 'false' }}"
-      href="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign.campaignId | urlencode }}/orders"
+      data-nav="{{ campaign_base }}/orders"
     >
       {{ icon('ShoppingCart', class_name='kw-icon kw-icon--sm') }}
-      Orders
-    </a>
-    <a
+      <span>Orders</span>
+    </button>
+    <button
+      type="button"
       role="tab"
-      class="kw-tab{% if active_tab == 'summary' %} kw-tab--active{% endif %}"
+      class="kw-tab kw-tab--icon-start{% if active_tab == 'summary' %} kw-tab--active{% endif %}"
       aria-selected="{{ 'true' if active_tab == 'summary' else 'false' }}"
-      href="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign.campaignId | urlencode }}/summary"
+      data-nav="{{ campaign_base }}/summary"
     >
       {{ icon('Summarize', class_name='kw-icon kw-icon--sm') }}
-      Summary
-    </a>
-    <a
+      <span>Summary</span>
+    </button>
+    <button
+      type="button"
       role="tab"
-      class="kw-tab{% if active_tab == 'reports' %} kw-tab--active{% endif %}"
+      class="kw-tab kw-tab--icon-start{% if active_tab == 'reports' %} kw-tab--active{% endif %}"
       aria-selected="{{ 'true' if active_tab == 'reports' else 'false' }}"
-      href="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign.campaignId | urlencode }}/reports"
+      data-nav="{{ campaign_base }}/reports"
     >
       {{ icon('Assessment', class_name='kw-icon kw-icon--sm') }}
-      Reports
-    </a>
+      <span>Reports</span>
+    </button>
     {% if has_write_permission %}
-    <a
+    <button
+      type="button"
       role="tab"
-      class="kw-tab{% if active_tab == 'settings' %} kw-tab--active{% endif %}"
+      class="kw-tab kw-tab--icon-start{% if active_tab == 'settings' %} kw-tab--active{% endif %}"
       aria-selected="{{ 'true' if active_tab == 'settings' else 'false' }}"
-      href="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign.campaignId | urlencode }}/settings"
+      data-nav="{{ campaign_base }}/settings"
     >
       {{ icon('Settings', class_name='kw-icon kw-icon--sm') }}
-      Settings
-    </a>
+      <span>Settings</span>
+    </button>
     {% endif %}
   </div>
 

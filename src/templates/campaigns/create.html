@@ -1,166 +1,163 @@
 {# cspell:ignore endcall #}
-{% from "partials/macros.html" import breadcrumbs, page_header %}
-<div class="kw-stack kw-stack--lg" id="kw-create-campaign-page">
-  {% call page_header("Create New Campaign") %}
-    <a class="kw-btn kw-btn--outlined" href="/scouts">
-      {{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}
-      Back
-    </a>
-  {% endcall %}
+{% from "partials/macros.html" import page_header %}
+<div class="kw-container kw-container--md kw-stack kw-stack--lg" id="kw-create-campaign-page">
+  {{ page_header("Create New Campaign", back_href="/scouts", back_label="Back", back_aria_label="Back") }}
 
   <div id="kw-create-campaign-error"></div>
 
-  <form
-    class="kw-card kw-card-body kw-card-body--lg kw-stack kw-stack--lg"
-    hx-post="/api/ui/campaigns"
-    hx-target="#kw-create-campaign-error"
-    hx-swap="innerHTML"
-    hx-target-422="#kw-create-campaign-error"
-  >
-    <div class="kw-stack kw-stack--sm">
-      <h2 class="kw-h6">Select Profile *</h2>
-      <div class="kw-field">
-        <label class="kw-label" for="kw-cc-profile">Select Profile</label>
-        <div class="kw-input-box">
-          <select id="kw-cc-profile" class="kw-select" name="profileId" required>
-            {% if not profiles %}
-            <option value="">No profiles available</option>
-            {% else %}
-            <option value="">Choose a profile</option>
-            {% for profile in profiles %}
-            <option value="{{ profile.profileId }}"{% if profile.profileId == selected_profile_id %} selected{% endif %}>
-              {{ profile.sellerName }}{% if profile.isOwner %} (Owner){% else %} (Shared){% endif %}
-            </option>
-            {% endfor %}
-            {% endif %}
-          </select>
-        </div>
-      </div>
-    </div>
-
-    <hr class="kw-divider">
-
-    <div class="kw-stack kw-stack--sm">
-      <h2 class="kw-h6">Select Catalog *</h2>
-      <div class="kw-field">
-        <label class="kw-label" for="kw-cc-catalog">Select Catalog</label>
-        <div class="kw-input-box">
-          <select id="kw-cc-catalog" class="kw-select" name="catalogId" required>
-            {% if not catalogs %}
-            <option value="">No catalogs available</option>
-            {% else %}
-            <option value="">Choose a catalog</option>
-            {% for catalog in catalogs %}
-            <option value="{{ catalog.catalogId }}"{% if catalog.catalogId == selected_catalog_id %} selected{% endif %}>
-              {{ catalog.catalogName }}{% if catalog.catalogType == 'ADMIN_MANAGED' %} (Official){% endif %}
-            </option>
-            {% endfor %}
-            {% endif %}
-          </select>
-        </div>
-      </div>
-    </div>
-
-    <hr class="kw-divider">
-
-    <div class="kw-stack kw-stack--sm">
-      <h2 class="kw-h6">Campaign Information</h2>
-      <div class="kw-grid-2">
+  <div class="kw-paper">
+    <form
+      class="kw-card-content kw-card-content--lg kw-stack kw-stack--lg"
+      hx-post="/api/ui/campaigns"
+      hx-target="#kw-create-campaign-error"
+      hx-swap="innerHTML"
+      hx-target-422="#kw-create-campaign-error"
+    >
+      <div class="kw-stack kw-stack--sm">
+        <h6 class="kw-h6">Select Profile *</h6>
         <div class="kw-field">
-          <label class="kw-label" for="kw-cc-name">Campaign Name</label>
+          <label class="kw-label" for="kw-cc-profile">Select Profile</label>
           <div class="kw-input-box">
-            <input id="kw-cc-name" class="kw-input" type="text" name="campaignName" placeholder="e.g., Fall 2026, Spring Fundraiser" required>
-          </div>
-        </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-cc-year">Year</label>
-          <div class="kw-input-box">
-            <input id="kw-cc-year" class="kw-input" type="number" name="campaignYear" value="{{ default_year }}" min="2000" max="2100" required>
+            <select id="kw-cc-profile" class="kw-select" name="profileId" required>
+              {% if not profiles %}
+              <option value="">No profiles available</option>
+              {% else %}
+              <option value="">Choose a profile</option>
+              {% for profile in profiles %}
+              <option value="{{ profile.profileId }}"{% if profile.profileId == selected_profile_id %} selected{% endif %}>
+                {{ profile.sellerName }}{% if profile.isOwner %} (Owner){% else %} (Shared){% endif %}
+              </option>
+              {% endfor %}
+              {% endif %}
+            </select>
           </div>
         </div>
       </div>
-    </div>
 
-    <hr class="kw-divider">
+      <hr class="kw-divider">
 
-    <details class="kw-accordion">
-      <summary>
-        Unit Information (Optional)
-        <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon kw-icon--sm') }}</span>
-      </summary>
-      <div class="kw-accordion-body kw-stack kw-stack--sm">
-        <div role="alert" class="kw-callout kw-callout--info">
-          {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
-          <div class="kw-callout-body">
-            Adding unit information enables participation in unit reports and allows coordination with other unit members.
+      <div class="kw-stack kw-stack--sm">
+        <h6 class="kw-h6">Product Catalog</h6>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-cc-catalog">Select Catalog</label>
+          <div class="kw-input-box">
+            <select id="kw-cc-catalog" class="kw-select" name="catalogId" required>
+              {% if not catalogs %}
+              <option value="">No catalogs available</option>
+              {% else %}
+              <option value="">Choose a catalog</option>
+              {% for catalog in catalogs %}
+              <option value="{{ catalog.catalogId }}"{% if catalog.catalogId == selected_catalog_id %} selected{% endif %}>
+                {{ catalog.catalogName }}{% if catalog.catalogType == 'ADMIN_MANAGED' %} (Official){% endif %}
+              </option>
+              {% endfor %}
+              {% endif %}
+            </select>
           </div>
         </div>
+      </div>
+
+      <hr class="kw-divider">
+
+      <div class="kw-stack kw-stack--sm">
+        <h6 class="kw-h6">Campaign Information</h6>
         <div class="kw-grid-2">
           <div class="kw-field">
-            <label class="kw-label" for="kw-cc-unit-type">Unit Type</label>
+            <label class="kw-label" for="kw-cc-name">Campaign Name</label>
             <div class="kw-input-box">
-              <select id="kw-cc-unit-type" class="kw-select" name="unitType">
-                {% for ut in unit_types %}
-                <option value="{{ ut.value }}">{{ ut.label }}</option>
-                {% endfor %}
-              </select>
+              <input id="kw-cc-name" class="kw-input" type="text" name="campaignName" placeholder="e.g., Fall 2026, Spring Fundraiser" required>
             </div>
           </div>
           <div class="kw-field">
-            <label class="kw-label" for="kw-cc-unit-number">Unit Number</label>
+            <label class="kw-label" for="kw-cc-year">Year</label>
             <div class="kw-input-box">
-              <input id="kw-cc-unit-number" class="kw-input" type="number" name="unitNumber" min="1">
+              <input id="kw-cc-year" class="kw-input" type="number" name="campaignYear" value="{{ default_year }}" min="2000" max="2100" required>
             </div>
           </div>
         </div>
+      </div>
+
+      <hr class="kw-divider">
+
+      <details class="kw-accordion">
+        <summary>
+          Unit Information (Optional)
+          <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon kw-icon--sm') }}</span>
+        </summary>
+        <div class="kw-accordion-body kw-stack kw-stack--sm">
+          <div role="alert" class="kw-callout kw-callout--info">
+            {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
+            <div class="kw-callout-body">
+              Adding unit information enables participation in unit reports and allows coordination with other unit members.
+            </div>
+          </div>
+          <div class="kw-grid-2">
+            <div class="kw-field">
+              <label class="kw-label" for="kw-cc-unit-type">Unit Type</label>
+              <div class="kw-input-box">
+                <select id="kw-cc-unit-type" class="kw-select" name="unitType">
+                  {% for ut in unit_types %}
+                  <option value="{{ ut.value }}">{{ ut.label }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-cc-unit-number">Unit Number</label>
+              <div class="kw-input-box">
+                <input id="kw-cc-unit-number" class="kw-input" type="number" name="unitNumber" min="1">
+              </div>
+            </div>
+          </div>
+          <div class="kw-grid-2">
+            <div class="kw-field">
+              <label class="kw-label" for="kw-cc-city">City</label>
+              <div class="kw-input-box">
+                <input id="kw-cc-city" class="kw-input" type="text" name="city">
+              </div>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-cc-state">State</label>
+              <div class="kw-input-box">
+                <select id="kw-cc-state" class="kw-select" name="state">
+                  <option value="">Select state</option>
+                  {% for st in us_states %}
+                  <option value="{{ st }}">{{ st }}</option>
+                  {% endfor %}
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <hr class="kw-divider">
+
+      <div class="kw-stack kw-stack--sm">
+        <h6 class="kw-h6">Campaign Dates (Optional)</h6>
         <div class="kw-grid-2">
           <div class="kw-field">
-            <label class="kw-label" for="kw-cc-city">City</label>
+            <label class="kw-label" for="kw-cc-start">Start Date</label>
             <div class="kw-input-box">
-              <input id="kw-cc-city" class="kw-input" type="text" name="city">
+              <input id="kw-cc-start" class="kw-input" type="date" name="startDate">
             </div>
           </div>
           <div class="kw-field">
-            <label class="kw-label" for="kw-cc-state">State</label>
+            <label class="kw-label" for="kw-cc-end">End Date</label>
             <div class="kw-input-box">
-              <select id="kw-cc-state" class="kw-select" name="state">
-                <option value="">Select state</option>
-                {% for st in us_states %}
-                <option value="{{ st }}">{{ st }}</option>
-                {% endfor %}
-              </select>
+              <input id="kw-cc-end" class="kw-input" type="date" name="endDate">
             </div>
           </div>
         </div>
       </div>
-    </details>
 
-    <hr class="kw-divider">
-
-    <div class="kw-stack kw-stack--sm">
-      <h2 class="kw-h6">Campaign Dates (Optional)</h2>
-      <div class="kw-grid-2">
-        <div class="kw-field">
-          <label class="kw-label" for="kw-cc-start">Start Date</label>
-          <div class="kw-input-box">
-            <input id="kw-cc-start" class="kw-input" type="date" name="startDate">
-          </div>
-        </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-cc-end">End Date</label>
-          <div class="kw-input-box">
-            <input id="kw-cc-end" class="kw-input" type="date" name="endDate">
-          </div>
-        </div>
+      <div class="kw-row kw-row--right">
+        <button type="button" class="kw-btn kw-btn--text" data-nav="/scouts">Cancel</button>
+        <button type="submit" class="kw-btn kw-btn--primary">
+          {{ icon('Save', class_name='kw-icon kw-icon--sm') }}
+          Create Campaign
+        </button>
       </div>
-    </div>
-
-    <div class="kw-row kw-row--right">
-      <a class="kw-btn kw-btn--outlined" href="/scouts">Cancel</a>
-      <button type="submit" class="kw-btn kw-btn--primary">
-        {{ icon('Save', class_name='kw-icon kw-icon--sm') }}
-        Create Campaign
-      </button>
-    </div>
-  </form>
+    </form>
+  </div>
 </div>

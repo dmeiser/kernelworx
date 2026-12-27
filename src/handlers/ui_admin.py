@@ -518,6 +518,10 @@ def _user_profiles(account_id: str, request: HttpRequest) -> list[dict[str, Any]
 def _user_data_shell(request: HttpRequest) -> HttpResponse:
     account_id = request.path_params["accountId"]
     profiles = [_profile_view(row) for row in _user_profiles(account_id, request)]
+    catalogs = cast(
+        list[dict[str, Any]],
+        _invoke(_rest_admin().admin_get_user_catalogs, request, {"accountId": account_id}, "adminGetUserCatalogs"),
+    )
     short_id = account_id.removeprefix("ACCOUNT#")
     crumbs = [
         {"label": "Admin Console", "href": "/admin"},
@@ -529,6 +533,8 @@ def _user_data_shell(request: HttpRequest) -> HttpResponse:
         account_short_id=short_id,
         crumbs=crumbs,
         profiles=profiles,
+        catalog_count=len(catalogs),
+        campaign_count=0,
         cache_control="no-store",
     )
 

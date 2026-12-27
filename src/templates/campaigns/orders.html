@@ -6,13 +6,41 @@
     </summary>
     <div class="kw-accordion-body">
       <div class="kw-grid-2">
-        <div class="kw-card kw-card-body">
-          <div class="kw-caption">Total Orders</div>
-          <div class="kw-h4">{{ total_orders }}</div>
+        <div class="kw-paper">
+          <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
+            {{ icon('ShoppingCart', class_name='kw-icon kw-icon--lg') }}
+            <div>
+              <h4 class="kw-h4">{{ total_orders }}</h4>
+              <p class="kw-body2 kw-text-muted">Total Orders</p>
+            </div>
+          </div>
         </div>
-        <div class="kw-card kw-card-body">
-          <div class="kw-caption">Total Sales</div>
-          <div class="kw-h4">{{ total_revenue_cents | format_cents }}</div>
+        <div class="kw-paper">
+          <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
+            {{ icon('AttachMoney', class_name='kw-icon kw-icon--lg kw-text-success') }}
+            <div>
+              <h4 class="kw-h4">{{ total_revenue_cents | format_cents }}</h4>
+              <p class="kw-body2 kw-text-muted">Total Sales</p>
+            </div>
+          </div>
+        </div>
+        <div class="kw-paper">
+          <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
+            {{ icon('People', class_name='kw-icon kw-icon--lg') }}
+            <div>
+              <h4 class="kw-h4">{{ unique_customers }}</h4>
+              <p class="kw-body2 kw-text-muted">Unique Customers</p>
+            </div>
+          </div>
+        </div>
+        <div class="kw-paper">
+          <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
+            {{ icon('Inventory2', class_name='kw-icon kw-icon--lg') }}
+            <div>
+              <h4 class="kw-h4">{{ total_items_sold }}</h4>
+              <p class="kw-body2 kw-text-muted">Items Sold</p>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -21,29 +49,30 @@
   <div class="kw-row kw-row--between">
     <h5 class="kw-h5">Orders</h5>
     {% if has_write_permission %}
-    <a
+    <button
+      type="button"
       class="kw-btn kw-btn--primary"
-      href="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders/new"
+      data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders/new"
     >
       {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
       New Order
-    </a>
+    </button>
     {% endif %}
   </div>
 
   <div id="kw-orders-error"></div>
 
   {% if orders %}
-  <div class="kw-card kw-table-wrap">
+  <div class="kw-paper kw-table-wrap">
     <table class="kw-table">
       <thead>
         <tr>
-          <th>Date</th>
+          <th class="kw-col-hide-sm">Date</th>
           <th>Customer</th>
-          <th>Phone</th>
+          <th class="kw-col-hide-sm">Phone</th>
           <th>Items</th>
           <th>Payment</th>
-          <th>Status</th>
+          <th class="kw-col-hide-sm">Status</th>
           <th>Total</th>
           {% if has_write_permission %}
           <th>Actions</th>
@@ -53,12 +82,12 @@
       <tbody>
         {% for order in orders %}
         <tr>
-          <td>{{ order.dateDisplay or '—' }}</td>
+          <td class="kw-col-hide-sm">{{ order.dateDisplay or '—' }}</td>
           <td><strong>{{ order.customerName }}</strong></td>
-          <td>{{ order.phoneDisplay }}</td>
+          <td class="kw-col-hide-sm">{{ order.phoneDisplay }}</td>
           <td>{{ order.itemCount }}</td>
           <td><span class="kw-chip">{{ order.paymentLabel }}</span></td>
-          <td>
+          <td class="kw-col-hide-sm">
             {% if order.status %}
             <span class="kw-chip kw-chip--{{ order.statusVariant }}" data-testid="order-status-chip">{{ order.statusLabel }}</span>
             {% else %}
@@ -68,11 +97,11 @@
           <td><strong>{{ order.totalAmountCents | format_cents }}</strong></td>
           {% if has_write_permission %}
           <td>
-            <div class="kw-row kw-row--right">
+            <div class="kw-row kw-row--xs kw-row--right">
               {% if order.canConfirm %}
               <button
                 type="button"
-                class="kw-btn kw-btn--icon kw-btn--sm kw-text-success"
+                class="kw-icon-btn kw-icon-btn--sm kw-text-success"
                 aria-label="Confirm payment for {{ order.customerName }}"
                 data-testid="confirm-payment-button"
                 data-dialog-open="kw-order-confirm-{{ loop.index }}"
@@ -80,16 +109,17 @@
                 {{ icon('CheckCircleOutline', class_name='kw-icon kw-icon--sm') }}
               </button>
               {% endif %}
-              <a
-                class="kw-btn kw-btn--icon kw-btn--sm"
-                aria-label="Edit order for {{ order.customerName }}"
-                href="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders/{{ order.orderId | urlencode }}/edit"
-              >
-                {{ icon('Edit', class_name='kw-icon kw-icon--sm') }}
-              </a>
               <button
                 type="button"
-                class="kw-btn kw-btn--icon kw-btn--sm kw-text-error"
+                class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--primary"
+                aria-label="Edit order for {{ order.customerName }}"
+                data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders/{{ order.orderId | urlencode }}/edit"
+              >
+                {{ icon('Edit', class_name='kw-icon kw-icon--sm') }}
+              </button>
+              <button
+                type="button"
+                class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--error"
                 aria-label="Delete order for {{ order.customerName }}"
                 data-dialog-open="kw-order-delete-{{ loop.index }}"
               >
@@ -110,7 +140,7 @@
       <dialog id="kw-order-confirm-{{ loop.index }}" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-order-confirm-{{ loop.index }}-title">
         <div class="kw-dialog-title">
           <h2 id="kw-order-confirm-{{ loop.index }}-title" class="kw-h6">Confirm payment?</h2>
-          <button type="button" class="kw-btn kw-btn--icon kw-btn--sm" aria-label="Close" data-dialog-close="kw-order-confirm-{{ loop.index }}">
+          <button type="button" class="kw-icon-btn kw-icon-btn--sm" aria-label="Close" data-dialog-close="kw-order-confirm-{{ loop.index }}">
             {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
           </button>
         </div>
@@ -135,7 +165,7 @@
       <dialog id="kw-order-delete-{{ loop.index }}" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-order-delete-{{ loop.index }}-title">
         <div class="kw-dialog-title">
           <h2 id="kw-order-delete-{{ loop.index }}-title" class="kw-h6">Delete order?</h2>
-          <button type="button" class="kw-btn kw-btn--icon kw-btn--sm" aria-label="Close" data-dialog-close="kw-order-delete-{{ loop.index }}">
+          <button type="button" class="kw-icon-btn kw-icon-btn--sm" aria-label="Close" data-dialog-close="kw-order-delete-{{ loop.index }}">
             {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
           </button>
         </div>

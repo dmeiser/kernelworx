@@ -1,5 +1,5 @@
 {# cspell:ignore endcall #}
-{% from "partials/macros.html" import breadcrumbs, chip, empty_state, page_header %}
+{% from "partials/macros.html" import breadcrumbs, chip, page_header %}
 <div class="kw-stack kw-stack--lg" id="kw-scout-campaigns-page">
   {% if not_found %}
   <div role="alert" class="kw-callout kw-callout--error">
@@ -9,36 +9,47 @@
   {% else %}
   {{ breadcrumbs([{'label': 'Profiles', 'href': '/scouts'}, {'label': profile.sellerName, 'href': None}]) }}
 
-  {% call page_header(profile.sellerName, subtitle='Sales Campaigns') %}
-    <a class="kw-btn kw-btn--outlined" href="/scouts" aria-label="Back to profiles">
-      {{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}
-      Back
-    </a>
+  {% call page_header(profile.sellerName, subtitle='Sales Campaigns', back_href='/scouts', back_aria_label='Back to profiles') %}
     {% if can_edit %}
-    <a class="kw-btn kw-btn--primary" href="/create-campaign?profileId={{ profile.profileId | urlencode }}">
+    <button type="button" class="kw-btn kw-btn--primary" data-nav="/create-campaign?profileId={{ profile.profileId | urlencode }}">
       {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
       New Campaign
-    </a>
+    </button>
     {% endif %}
   {% endcall %}
 
   {% if active_campaigns %}
   <section class="kw-stack kw-stack--sm">
     {% if inactive_campaigns %}
-    <h2 class="kw-h6">Active Campaigns</h2>
+    <h6 class="kw-h6">Active Campaigns</h6>
     {% endif %}
     <div class="kw-grid-3">
       {% for campaign in active_campaigns %}
-      <article class="kw-card kw-card-body kw-stack kw-stack--sm">
-        <div class="kw-row kw-row--between">
-          <h3 class="kw-h6">{{ campaign.campaignName }} {{ campaign.campaignYear }}</h3>
-          {{ chip('Active', variant='success') }}
+      <article class="kw-card kw-card--elevated kw-profile-card">
+        <div class="kw-card-content kw-profile-card__content kw-stack">
+          <div class="kw-row kw-row--between">
+            <h3 class="kw-h6 kw-profile-card__name">{{ campaign.campaignName }} {{ campaign.campaignYear }}</h3>
+            {{ chip('Active', variant='success') }}
+          </div>
+          <div class="kw-stack kw-stack--sm">
+            <div class="kw-row kw-row--sm">
+              {{ icon('ShoppingCart', class_name='kw-icon kw-icon--sm kw-text-muted') }}
+              <p class="kw-body2">{{ campaign.totalOrders }} {% if campaign.totalOrders == 1 %}order{% else %}orders{% endif %}</p>
+            </div>
+            <div class="kw-row kw-row--sm">
+              {{ icon('AttachMoney', class_name='kw-icon kw-icon--sm kw-text-muted') }}
+              <p class="kw-body2">{{ campaign.totalRevenueCents | format_cents }} in sales</p>
+            </div>
+          </div>
         </div>
-        <p class="kw-body2 kw-text-muted">{{ campaign.totalOrders }} orders &middot; {{ campaign.totalRevenueCents | format_cents }}</p>
-        <div class="kw-row kw-row--right">
-          <a class="kw-btn kw-btn--primary kw-btn--sm" href="/scouts/{{ profile.profileId | urlencode }}/campaigns/{{ campaign.campaignId | urlencode }}/orders">
+        <div class="kw-profile-card__actions">
+          <button
+            type="button"
+            class="kw-btn kw-btn--outlined kw-btn--sm kw-btn--full"
+            data-nav="/scouts/{{ profile.profileId | urlencode }}/campaigns/{{ campaign.campaignId | urlencode }}/orders"
+          >
             View Orders
-          </a>
+          </button>
         </div>
       </article>
       {% endfor %}
@@ -52,19 +63,33 @@
 
   {% if inactive_campaigns %}
   <section class="kw-stack kw-stack--sm">
-    <h2 class="kw-h6">Inactive Campaigns</h2>
+    <h6 class="kw-h6">Inactive Campaigns</h6>
     <div class="kw-grid-3">
       {% for campaign in inactive_campaigns %}
-      <article class="kw-card kw-card-body kw-stack kw-stack--sm">
-        <div class="kw-row kw-row--between">
-          <h3 class="kw-h6">{{ campaign.campaignName }} {{ campaign.campaignYear }}</h3>
-          {{ chip('Inactive', variant='default') }}
+      <article class="kw-card kw-card--elevated kw-profile-card">
+        <div class="kw-card-content kw-profile-card__content kw-stack">
+          <div class="kw-row kw-row--between">
+            <h3 class="kw-h6 kw-profile-card__name">{{ campaign.campaignName }} {{ campaign.campaignYear }}</h3>
+          </div>
+          <div class="kw-stack kw-stack--sm">
+            <div class="kw-row kw-row--sm">
+              {{ icon('ShoppingCart', class_name='kw-icon kw-icon--sm kw-text-muted') }}
+              <p class="kw-body2">{{ campaign.totalOrders }} {% if campaign.totalOrders == 1 %}order{% else %}orders{% endif %}</p>
+            </div>
+            <div class="kw-row kw-row--sm">
+              {{ icon('AttachMoney', class_name='kw-icon kw-icon--sm kw-text-muted') }}
+              <p class="kw-body2">{{ campaign.totalRevenueCents | format_cents }} in sales</p>
+            </div>
+          </div>
         </div>
-        <p class="kw-body2 kw-text-muted">{{ campaign.totalOrders }} orders &middot; {{ campaign.totalRevenueCents | format_cents }}</p>
-        <div class="kw-row kw-row--right">
-          <a class="kw-btn kw-btn--outlined kw-btn--sm" href="/scouts/{{ profile.profileId | urlencode }}/campaigns/{{ campaign.campaignId | urlencode }}/orders">
+        <div class="kw-profile-card__actions">
+          <button
+            type="button"
+            class="kw-btn kw-btn--outlined kw-btn--sm kw-btn--full"
+            data-nav="/scouts/{{ profile.profileId | urlencode }}/campaigns/{{ campaign.campaignId | urlencode }}/orders"
+          >
             View Orders
-          </a>
+          </button>
         </div>
       </article>
       {% endfor %}
@@ -73,11 +98,14 @@
   {% endif %}
 
   {% if not active_campaigns and not inactive_campaigns %}
-    {% if can_edit %}
-      {{ empty_state('No Sales Campaigns Yet', 'Click "New Campaign" to create your first campaign for this Scout.', icon_name='Campaign') }}
-    {% else %}
-      {{ empty_state('No Sales Campaigns Yet', 'No sales campaigns have been created for this profile yet.', icon_name='Campaign') }}
-    {% endif %}
+  <div class="kw-card kw-text-center">
+    <div class="kw-card-content kw-card-content--lg">
+      <h6 class="kw-h6 kw-text-muted">No Sales Campaigns Yet</h6>
+      <p class="kw-body1 kw-text-muted">
+        {% if can_edit %}Click "New Campaign" to create your first campaign for this Scout.{% else %}No sales campaigns have been created for this profile yet.{% endif %}
+      </p>
+    </div>
+  </div>
   {% endif %}
   {% endif %}
 </div>

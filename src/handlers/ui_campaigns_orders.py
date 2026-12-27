@@ -270,6 +270,8 @@ def _build_orders_context(req: HttpRequest, campaign_id: str) -> dict[str, Any]:
         "orders": orders,
         "total_orders": len(orders),
         "total_revenue_cents": sum(int(o["totalAmountCents"]) for o in orders),
+        "unique_customers": len({str(o.get("customerName") or "") for o in orders}),
+        "total_items_sold": sum(int(o["itemCount"]) for o in orders),
     }
 
 
