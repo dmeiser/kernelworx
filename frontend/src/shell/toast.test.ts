@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ensureToastRegion, showToast } from './toast';
+import { ensureToastRegion, installToastListeners, showToast } from './toast';
 
 describe('shell/toast', () => {
   beforeEach(() => {
@@ -26,6 +26,7 @@ describe('shell/toast', () => {
 
     const closeBtn = toast.querySelector('button[aria-label="Close"]') as HTMLButtonElement;
     expect(closeBtn.classList.contains('kw-icon-btn--xs')).toBe(true);
+    expect(closeBtn.hasAttribute('data-toast-close')).toBe(true);
     closeBtn.click();
     expect(document.body.contains(toast)).toBe(false);
   });
@@ -35,5 +36,34 @@ describe('shell/toast', () => {
     expect(document.body.contains(toast)).toBe(true);
     vi.advanceTimersByTime(100);
     expect(document.body.contains(toast)).toBe(false);
+  });
+
+  it('handles delegated close clicks and auto-dismisses OOB swapped toasts', () => {
+    const cleanup = installToastListeners();
+    const region = ensureToastRegion();
+    region.innerHTML =
+      '<div role="alert" class="kw-toast kw-callout--success"><span class="kw-toast-message">OOB</span><button type="button" class="kw-icon-btn kw-icon-btn--xs" data-toast-close aria-label="Close">x</button></div>';
+
+    (region.querySelector('[data-toast-close]') as HTMLButtonElement).click();
+    expect(region.querySelector('.kw-toast')).toBeNull();
+
+    const orphanClose = document.createElement('button');
+    orphanClose.setAttribute('data-toast-close', '');
+    document.body.appendChild(orphanClose);
+    orphanClose.click();
+    const unrelated = document.createElement('span');
+    document.body.appendChild(unrelated);
+    unrelated.click();
+    document.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+    region.innerHTML = '<div role="alert" class="kw-toast kw-callout--info">Auto</div>';
+    document.body.dispatchEvent(new CustomEvent('htmx:oobAfterSwap', { detail: { target: region } }));
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:oobAfterSwap', { detail: { target: document.createElement('div') } }),
+    );
+    expect(region.querySelector('.kw-toast')).not.toBeNull();
+    vi.advanceTimersByTime(6000);
+    expect(region.querySelector('.kw-toast')).toBeNull();
+    cleanup();
   });
 });

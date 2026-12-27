@@ -1,8 +1,10 @@
 import {
   associateWebAuthnCredential,
+  autoSignIn,
   confirmResetPassword,
   confirmSignIn,
   confirmSignUp,
+  confirmUserAttribute,
   deleteWebAuthnCredential,
   listWebAuthnCredentials,
   resetPassword,
@@ -12,17 +14,110 @@ import {
   signUp,
   updateMFAPreference,
   updatePassword,
+  updateUserAttribute,
   verifyTOTPSetup,
   type AuthWebAuthnCredential,
 } from 'aws-amplify/auth';
 import QRCode from 'qrcode';
 import { UNIT_TYPES } from '../constants/unitTypes';
-import { PASSWORD_REGEX } from '../lib/authUtils';
+import { attemptSignOut, checkIsFederatedSession, handleSignOutAndRedirect, PASSWORD_REGEX } from '../lib/authUtils';
 import { getMfaEnabledFromCognito } from '../lib/mfaStatus';
 import { enablePasskeyMfa, passkeyMfaFailureMessage } from '../lib/passkeyMfa';
 import { getSafeRedirect } from '../lib/redirect';
 import { clearEl, createCallout, createIcon, createWordmark, el } from '../shell/dom';
+import { authenticatedFetch } from '../shell/htmxBridge';
 import { navigate, setModalDrawerHidden } from '../shell/router';
+import { showToast } from '../shell/toast';
+
+interface SignupOptionalFields {
+  givenName: string;
+  familyName: string;
+  city: string;
+  state: string;
+  unitType: string;
+  unitNumber: string;
+}
+
+function parsePositiveUnitNumber(raw: string): number | null {
+  const num = Number.parseInt(raw, 10);
+  return raw && Number.isFinite(num) && num > 0 ? num : null;
+}
+
+function buildOptionalProfilePayload(fields: SignupOptionalFields): Record<string, string | number> {
+  const payload: Record<string, string | number> = {};
+  const strKeys: (keyof Omit<SignupOptionalFields, 'unitNumber'>)[] = [
+    'givenName',
+    'familyName',
+    'city',
+    'state',
+    'unitType',
+  ];
+  for (const key of strKeys) {
+    if (fields[key]) payload[key] = fields[key];
+  }
+  const num = parsePositiveUnitNumber(fields.unitNumber);
+  if (num !== null) payload.unitNumber = num;
+  return payload;
+}
+
+async function saveSignupOptionalFields(fields: SignupOptionalFields | null): Promise<void> {
+  if (!fields) return;
+  const payload = buildOptionalProfilePayload(fields);
+  if (Object.keys(payload).length === 0) return;
+  try {
+    await authenticatedFetch('/api/v1/account/profile', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // Do not block navigation when optional profile hydration fails.
+  }
+}
+
+function buildFederatedNotice(): HTMLDivElement {
+  const signOutBtn = el('button', {
+    className: 'kw-btn kw-btn--primary',
+    text: 'Sign Out',
+    attrs: { type: 'button' },
+  });
+  signOutBtn.addEventListener('click', () => {
+    void handleSignOutAndRedirect();
+  });
+  return el('div', {
+    className: 'kw-stack kw-stack--sm',
+    children: [
+      createCallout('warning', 'Administrator Security Policy: Changing MFA requires a password sign-in.'),
+      el('p', {
+        className: 'kw-body2 kw-text-muted',
+        text: 'This account signs in through a social provider which cannot present MFA. Please sign out and sign in with your email and password.',
+      }),
+      el('div', { children: [signOutBtn] }),
+    ],
+  });
+}
+
+function openNativeDialog(dialog: HTMLDialogElement): void {
+  if (dialog.dataset.kwCloseBound !== '1') {
+    dialog.dataset.kwCloseBound = '1';
+    dialog.addEventListener('close', () => setModalDrawerHidden(dialog, false));
+  }
+  setModalDrawerHidden(dialog, true);
+  if (typeof dialog.showModal === 'function') {
+    dialog.showModal();
+    return;
+  }
+  dialog.setAttribute('open', '');
+}
+
+function closeNativeDialog(dialog: HTMLDialogElement): void {
+  if (typeof dialog.close === 'function') {
+    dialog.close();
+  } else {
+    dialog.removeAttribute('open');
+  }
+  setModalDrawerHidden(dialog, false);
+}
 
 function extractObjectMessage(err: unknown): string | undefined {
   if (typeof err !== 'object' || err === null) return undefined;
@@ -158,6 +253,7 @@ function setBanner(slot: HTMLElement, severity: 'error' | 'success' | 'info', me
 export class KwAuthForm extends HTMLElement {
   private mode = 'login';
   private alertSlot: HTMLDivElement = el('div');
+  private pendingSignupFields: SignupOptionalFields | null = null;
 
   connectedCallback(): void {
     this.mode = this.getAttribute('data-mode') ?? 'login';
@@ -269,9 +365,19 @@ export class KwAuthForm extends HTMLElement {
     }
   }
 
+  private showFallbackSignInStep(step?: string): void {
+    if (step?.includes('WEBAUTHN')) {
+      setBanner(this.alertSlot, 'info', 'Use your security key, fingerprint, or face recognition to sign in');
+      return;
+    }
+    setBanner(this.alertSlot, 'error', step ? `Unexpected authentication step: ${step}` : 'Authentication failed.');
+  }
+
   private handleSignInStep(step?: string): void {
     const handlers: Record<string, () => void> = {
       CONFIRM_SIGN_IN_WITH_TOTP_CODE: () => this.renderTotpChallenge(),
+      CONFIRM_SIGN_IN_WITH_SMS_CODE: () => this.renderTotpChallenge(),
+      CONFIRM_SIGN_IN_WITH_EMAIL_CODE: () => this.renderTotpChallenge(),
       CONTINUE_SIGN_IN_WITH_FIRST_FACTOR_SELECTION: () => void this.selectWebAuthnFactor(),
       CONFIRM_SIGN_IN_WITH_PASSWORD: () =>
         setBanner(
@@ -285,7 +391,7 @@ export class KwAuthForm extends HTMLElement {
       handler();
       return;
     }
-    setBanner(this.alertSlot, 'error', step ? `Unexpected authentication step: ${step}` : 'Authentication failed.');
+    this.showFallbackSignInStep(step);
   }
 
   private handleSignInResult(isSignedIn: boolean, step?: string): void {
@@ -326,9 +432,7 @@ export class KwAuthForm extends HTMLElement {
   private async handleGoogleLogin(): Promise<void> {
     try {
       const target = readRedirectTarget();
-      if (target !== '/home') {
-        sessionStorage.setItem('oauth_redirect', target);
-      }
+      sessionStorage.setItem('oauth_redirect', target);
       await signInWithRedirect({ provider: 'Google' });
     } catch {
       setBanner(this.alertSlot, 'error', 'Google login failed. Please try again.');
@@ -410,7 +514,7 @@ export class KwAuthForm extends HTMLElement {
     const unitTypeField = buildSelectField(
       'Unit Type (Optional)',
       { id: 'kw-signup-unit-type' },
-      [{ value: '', label: '' }, ...UNIT_TYPES],
+      [{ value: '', label: '' }, ...UNIT_TYPES.filter((opt) => opt.value !== '')],
       'Select the type of Scouting unit',
     );
     const unitNumberField = buildSignupNormalField(
@@ -462,6 +566,15 @@ export class KwAuthForm extends HTMLElement {
     form.noValidate = true;
     form.addEventListener('submit', (event) => {
       event.preventDefault();
+      const unitSelect = unitTypeField.querySelector('select');
+      this.pendingSignupFields = {
+        givenName: firstNameField.input.value.trim(),
+        familyName: lastNameField.input.value.trim(),
+        city: cityField.input.value.trim(),
+        state: stateField.input.value.trim(),
+        unitType: unitSelect ? unitSelect.value.trim() : '',
+        unitNumber: unitNumberField.input.value.trim(),
+      };
       void this.handleSignupSubmit(
         emailField.input.value.trim(),
         passwordField.input.value,
@@ -544,8 +657,15 @@ export class KwAuthForm extends HTMLElement {
   private async handleSignupConfirm(email: string, code: string): Promise<void> {
     try {
       await confirmSignUp({ username: email, confirmationCode: code });
-      setBanner(this.alertSlot, 'success', 'Email verified! Redirecting to sign in...');
-      navigate('/login', true);
+      try {
+        await autoSignIn();
+        await saveSignupOptionalFields(this.pendingSignupFields);
+        this.pendingSignupFields = null;
+        navigate('/home', true);
+      } catch {
+        setBanner(this.alertSlot, 'success', 'Email verified! Redirecting to sign in...');
+        navigate('/login', true);
+      }
     } catch (err: unknown) {
       setBanner(this.alertSlot, 'error', errorText(err, 'Verification failed. Please try again'));
     }
@@ -729,6 +849,10 @@ export class KwMfaDialog extends HTMLElement {
         setBanner(this.alertSlot, 'success', 'Multi-factor authentication is already enabled on your account.');
         return;
       }
+      if (await checkIsFederatedSession()) {
+        this.content.appendChild(buildFederatedNotice());
+        return;
+      }
       const totp = await setUpTOTP();
       const uri = totp.getSetupUri('KernelWorx').href;
       const dataUrl = await QRCode.toDataURL(uri);
@@ -774,7 +898,9 @@ export class KwMfaDialog extends HTMLElement {
     try {
       await verifyTOTPSetup({ code });
       await updateMFAPreference({ totp: 'PREFERRED' });
-      setBanner(this.alertSlot, 'success', 'MFA enabled — sign in again');
+      document.dispatchEvent(new CustomEvent('kw:mfa-updated'));
+      this.close();
+      showToast('MFA enabled — sign in again', 'success');
     } catch (err: unknown) {
       setBanner(this.alertSlot, 'error', errorText(err, 'Invalid verification code'));
     }
@@ -841,17 +967,51 @@ export class KwPasskeyManager extends HTMLElement {
     }
   }
 
+  private confirmDeleteCredential(cred: AuthWebAuthnCredential): void {
+    const credentialId = cred.credentialId;
+    if (!credentialId) return;
+    const label = cred.friendlyCredentialName || credentialId;
+    const cancelBtn = el('button', { className: 'kw-btn kw-btn--text', text: 'Cancel', attrs: { type: 'button' } });
+    const confirmBtn = el('button', {
+      className: 'kw-btn kw-btn--secondary',
+      text: 'Delete',
+      attrs: { type: 'button' },
+    });
+    const dialog = el('dialog', {
+      className: 'kw-dialog',
+      attrs: { role: 'dialog', 'aria-modal': 'true' },
+      children: [
+        el('div', {
+          className: 'kw-dialog-title',
+          children: [el('h2', { className: 'kw-h6', text: 'Delete Passkey?' })],
+        }),
+        el('div', {
+          className: 'kw-dialog-content',
+          children: [el('p', { className: 'kw-body1', text: `Delete passkey "${label}"? This cannot be undone.` })],
+        }),
+        el('div', { className: 'kw-dialog-actions', children: [cancelBtn, confirmBtn] }),
+      ],
+    });
+    cancelBtn.addEventListener('click', () => {
+      closeNativeDialog(dialog);
+      dialog.remove();
+    });
+    confirmBtn.addEventListener('click', () => {
+      closeNativeDialog(dialog);
+      dialog.remove();
+      void this.handleDelete(credentialId);
+    });
+    this.appendChild(dialog);
+    openNativeDialog(dialog);
+  }
+
   private renderCredentialRow(cred: AuthWebAuthnCredential): HTMLDivElement {
     const deleteBtn = el('button', {
       className: 'kw-btn kw-btn--outlined-danger kw-btn--sm',
       text: 'Delete',
       attrs: { type: 'button' },
     });
-    deleteBtn.addEventListener('click', () => {
-      if (cred.credentialId) {
-        void this.handleDelete(cred.credentialId);
-      }
-    });
+    deleteBtn.addEventListener('click', () => this.confirmDeleteCredential(cred));
     return el('div', {
       className: 'kw-paper--outlined kw-row kw-row--between',
       children: [
@@ -895,9 +1055,13 @@ export class KwPasskeyManager extends HTMLElement {
 export class KwSecuritySettings extends HTMLElement {
   private mfaSlot: HTMLDivElement = el('div', { className: 'kw-stack kw-stack--sm' });
   private passwordAlert: HTMLDivElement = el('div');
+  private onMfaUpdated = (): void => {
+    void this.loadMfaStatus();
+  };
 
   connectedCallback(): void {
     clearEl(this);
+    document.addEventListener('kw:mfa-updated', this.onMfaUpdated);
     this.append(
       el('div', {
         className: 'kw-stack kw-stack--lg',
@@ -905,6 +1069,10 @@ export class KwSecuritySettings extends HTMLElement {
       }),
     );
     void this.loadMfaStatus();
+  }
+
+  disconnectedCallback(): void {
+    document.removeEventListener('kw:mfa-updated', this.onMfaUpdated);
   }
 
   private buildPasswordSection(): HTMLElement {
@@ -1038,12 +1206,77 @@ export class KwSecuritySettings extends HTMLElement {
   }
 
   private async disableMfa(): Promise<void> {
+    if (await checkIsFederatedSession()) {
+      clearEl(this.mfaSlot);
+      this.mfaSlot.appendChild(buildFederatedNotice());
+      return;
+    }
+    this.openDisableMfaDialog();
+  }
+
+  private openDisableMfaDialog(): void {
+    const pwField = buildField('Current Password', {
+      id: 'kw-disable-mfa-pw',
+      type: 'password',
+      required: true,
+      autocomplete: 'current-password',
+    });
+    const alertSlot = el('div');
+    const cancelBtn = el('button', { className: 'kw-btn kw-btn--text', text: 'Cancel', attrs: { type: 'button' } });
+    const confirmBtn = el('button', {
+      className: 'kw-btn kw-btn--secondary',
+      text: 'Disable',
+      attrs: { type: 'submit', disabled: true },
+    });
+    pwField.input.addEventListener('input', () => {
+      confirmBtn.disabled = pwField.input.value.length === 0;
+    });
+    const form = el('form', {
+      className: 'kw-stack',
+      children: [
+        el('div', {
+          className: 'kw-dialog-content kw-stack',
+          children: [
+            alertSlot,
+            el('p', {
+              className: 'kw-body1',
+              text: 'Are you sure you want to disable multi-factor authentication? Enter your password to confirm:',
+            }),
+            pwField.wrapper,
+          ],
+        }),
+        el('div', { className: 'kw-dialog-actions', children: [cancelBtn, confirmBtn] }),
+      ],
+    });
+    const dialog = el('dialog', {
+      className: 'kw-dialog',
+      attrs: { role: 'dialog', 'aria-modal': 'true' },
+      children: [
+        el('div', { className: 'kw-dialog-title', children: [el('h2', { className: 'kw-h6', text: 'Disable MFA?' })] }),
+        form,
+      ],
+    });
+    cancelBtn.addEventListener('click', () => {
+      closeNativeDialog(dialog);
+      dialog.remove();
+    });
+    form.addEventListener('submit', (evt) => {
+      evt.preventDefault();
+      void this.confirmDisableMfa(pwField.input.value, dialog, alertSlot);
+    });
+    this.appendChild(dialog);
+    openNativeDialog(dialog);
+  }
+
+  private async confirmDisableMfa(password: string, dialog: HTMLDialogElement, alertSlot: HTMLElement): Promise<void> {
     try {
+      await updatePassword({ oldPassword: password, newPassword: password });
       await updateMFAPreference({ totp: 'DISABLED' });
+      closeNativeDialog(dialog);
+      dialog.remove();
       await this.loadMfaStatus();
     } catch (err: unknown) {
-      clearEl(this.mfaSlot);
-      this.mfaSlot.appendChild(createCallout('error', errorText(err, 'Failed to disable MFA')));
+      setBanner(alertSlot, 'error', errorText(err, 'Failed to disable MFA'));
     }
   }
 
@@ -1081,17 +1314,166 @@ export class KwSecuritySettings extends HTMLElement {
   }
 }
 
+export class KwChangeEmailDialog extends HTMLElement {
+  private currentEmail = '';
+  private pendingEmail = '';
+  private alertSlot: HTMLDivElement = el('div');
+
+  connectedCallback(): void {
+    this.currentEmail = this.getAttribute('data-current-email') ?? '';
+    this.renderEmailEntry();
+  }
+
+  private closeParent(): void {
+    const dialog = this.closest('dialog');
+    if (dialog instanceof HTMLDialogElement) closeNativeDialog(dialog);
+  }
+
+  private renderEmailEntry(): void {
+    clearEl(this);
+    this.alertSlot = el('div');
+    const emailField = buildField(
+      'New Email Address',
+      { id: 'kw-new-email', type: 'email', required: true, autocomplete: 'email' },
+      this.currentEmail ? `Current email: ${this.currentEmail}` : undefined,
+    );
+    const cancelBtn = el('button', { className: 'kw-btn kw-btn--text', text: 'Cancel', attrs: { type: 'button' } });
+    const sendBtn = el('button', { className: 'kw-btn kw-btn--primary', text: 'Send Code', attrs: { type: 'submit' } });
+    cancelBtn.addEventListener('click', () => this.closeParent());
+    const form = el('form', {
+      children: [
+        el('div', {
+          className: 'kw-dialog-content kw-stack',
+          children: [
+            this.alertSlot,
+            el('p', {
+              className: 'kw-body2 kw-text-muted',
+              text: "Enter your new email address. You'll receive a verification code at the new address.",
+            }),
+            emailField.wrapper,
+          ],
+        }),
+        el('div', { className: 'kw-dialog-actions', children: [cancelBtn, sendBtn] }),
+      ],
+    });
+    form.addEventListener('submit', (evt) => {
+      evt.preventDefault();
+      void this.handleRequest(emailField.input.value.trim());
+    });
+    this.append(
+      el('h2', {
+        className: 'kw-dialog-title',
+        text: 'Change Email Address',
+        attrs: { id: 'kw-change-email-dialog-title' },
+      }),
+      form,
+    );
+  }
+
+  private validateNewEmail(newEmail: string): string | null {
+    if (!newEmail || !newEmail.includes('@')) return 'Please enter a valid email address';
+    if (newEmail.toLowerCase() === this.currentEmail.toLowerCase()) {
+      return 'New email must be different from current email';
+    }
+    return null;
+  }
+
+  private async handleRequest(newEmail: string): Promise<void> {
+    const validationError = this.validateNewEmail(newEmail);
+    if (validationError) {
+      setBanner(this.alertSlot, 'error', validationError);
+      return;
+    }
+    try {
+      const output = await updateUserAttribute({ userAttribute: { attributeKey: 'email', value: newEmail } });
+      if (output.nextStep.updateAttributeStep === 'CONFIRM_ATTRIBUTE_WITH_CODE') {
+        this.pendingEmail = newEmail;
+        this.renderVerifyStep();
+        return;
+      }
+      setBanner(this.alertSlot, 'error', `Unexpected response: ${output.nextStep.updateAttributeStep}`);
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Failed to request email update'));
+    }
+  }
+
+  private renderVerifyStep(): void {
+    clearEl(this);
+    this.alertSlot = el('div');
+    const codeField = buildField(
+      'Verification Code',
+      { id: 'kw-email-verify-code', type: 'text', required: true, maxlength: '6', autocomplete: 'one-time-code' },
+      'Enter the 6-digit code from your email',
+    );
+    const cancelBtn = el('button', { className: 'kw-btn kw-btn--text', text: 'Cancel', attrs: { type: 'button' } });
+    const verifyBtn = el('button', {
+      className: 'kw-btn kw-btn--primary',
+      text: 'Verify & Update',
+      attrs: { type: 'submit' },
+    });
+    cancelBtn.addEventListener('click', () => {
+      this.renderEmailEntry();
+      this.closeParent();
+    });
+    const form = el('form', {
+      children: [
+        el('div', {
+          className: 'kw-dialog-content kw-stack',
+          children: [
+            this.alertSlot,
+            el('p', {
+              className: 'kw-body2 kw-text-muted',
+              text: `A verification code has been sent to ${this.pendingEmail}. Please enter the code below.`,
+            }),
+            codeField.wrapper,
+          ],
+        }),
+        el('div', { className: 'kw-dialog-actions', children: [cancelBtn, verifyBtn] }),
+      ],
+    });
+    form.addEventListener('submit', (evt) => {
+      evt.preventDefault();
+      void this.handleConfirm(codeField.input.value.trim());
+    });
+    this.append(
+      el('h2', {
+        className: 'kw-dialog-title',
+        text: 'Verify New Email',
+        attrs: { id: 'kw-change-email-dialog-title' },
+      }),
+      form,
+    );
+  }
+
+  private async handleConfirm(code: string): Promise<void> {
+    if (!/^\d{6}$/.test(code)) {
+      setBanner(this.alertSlot, 'error', 'Please enter the 6-digit verification code');
+      return;
+    }
+    try {
+      await confirmUserAttribute({ userAttributeKey: 'email', confirmationCode: code });
+      this.closeParent();
+      showToast('Email verified! Please sign back in with your new email address.', 'success');
+      await attemptSignOut();
+      navigate('/login', true);
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Invalid verification code'));
+    }
+  }
+}
+
+const AUTH_CUSTOM_ELEMENTS: readonly [string, CustomElementConstructor][] = [
+  ['kw-auth-form', KwAuthForm],
+  ['kw-mfa-dialog', KwMfaDialog],
+  ['kw-passkey-manager', KwPasskeyManager],
+  ['kw-security-settings', KwSecuritySettings],
+  ['kw-change-email-dialog', KwChangeEmailDialog],
+];
+
 export function registerAuthIslands(): void {
-  if (!customElements.get('kw-auth-form')) {
-    customElements.define('kw-auth-form', KwAuthForm);
-  }
-  if (!customElements.get('kw-mfa-dialog')) {
-    customElements.define('kw-mfa-dialog', KwMfaDialog);
-  }
-  if (!customElements.get('kw-passkey-manager')) {
-    customElements.define('kw-passkey-manager', KwPasskeyManager);
-  }
-  if (!customElements.get('kw-security-settings')) {
-    customElements.define('kw-security-settings', KwSecuritySettings);
+  for (const [name, ctor] of AUTH_CUSTOM_ELEMENTS) {
+    if (!customElements.get(name)) {
+      customElements.define(name, ctor);
+    }
   }
 }

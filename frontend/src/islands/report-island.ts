@@ -1,4 +1,4 @@
-import { downloadAsCSV, downloadAsXLSX } from '../lib/reportExport';
+import { downloadAsCSV, downloadAsXLSX, formatPhone } from '../lib/reportExport';
 import type { GqlAddress, GqlOrder } from '../types';
 import { clearEl, createIcon, createSpinner, el } from '../shell/dom';
 import { authenticatedFetch } from '../shell/htmxBridge';
@@ -18,25 +18,12 @@ type RawReportOrder = Omit<ReportOrder, 'lineItems' | 'totalAmount'> & {
   totalAmountCents?: number;
 };
 
-type OrdersPayload = { orders?: RawReportOrder[] } | RawReportOrder[];
+type OrdersPayload = { orders?: RawReportOrder[]; nextToken?: string | null } | RawReportOrder[];
 
 const DESKTOP_BREAKPOINT = 900;
 
 function formatCurrency(amount: number): string {
   return `$${amount.toFixed(2)}`;
-}
-
-function formatPhone(phone?: string | null): string {
-  if (!phone) return '';
-  const digits = phone.replace(/\D/g, '');
-  if (digits.length === 10) {
-    return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
-  }
-  if (digits.length === 11) {
-    const last10 = digits.slice(-10);
-    return `(${last10.slice(0, 3)}) ${last10.slice(3, 6)}-${last10.slice(6)}`;
-  }
-  return phone;
 }
 
 function formatCityStateZip(address?: GqlAddress | null): string {
@@ -183,11 +170,28 @@ export class KwReportViewer extends HTMLElement {
     void this.loadOrders();
   }
 
+  private async fetchOrdersPage(nextToken?: string): Promise<{ orders: ReportOrder[]; nextToken?: string | null }> {
+    const qs = new URLSearchParams({ limit: '100' });
+    if (nextToken) qs.set('nextToken', nextToken);
+    const res = await authenticatedFetch(`/api/v1/campaigns/${encodeURIComponent(this.campaignId)}/orders?${qs}`);
+    if (!res.ok) throw new Error(`Failed to load orders (${res.status})`);
+    const payload = (await res.json()) as OrdersPayload;
+    return {
+      orders: parseOrdersPayload(payload),
+      nextToken: Array.isArray(payload) ? null : payload.nextToken,
+    };
+  }
+
   private async loadOrders(): Promise<void> {
     try {
-      const res = await authenticatedFetch(`/api/v1/campaigns/${encodeURIComponent(this.campaignId)}/orders`);
-      if (!res.ok) throw new Error(`Failed to load orders (${res.status})`);
-      this.orders = parseOrdersPayload((await res.json()) as OrdersPayload);
+      const collected: ReportOrder[] = [];
+      let nextToken: string | undefined;
+      do {
+        const page = await this.fetchOrdersPage(nextToken);
+        collected.push(...page.orders);
+        nextToken = page.nextToken ?? undefined;
+      } while (nextToken);
+      this.orders = collected;
     } catch {
       this.orders = [];
       showToast('An internal error occurred. Please try again.', 'error');

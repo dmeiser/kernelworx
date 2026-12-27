@@ -1,21 +1,33 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as amplifyAuth from 'aws-amplify/auth';
 import QRCode from 'qrcode';
+import * as authUtils from '../lib/authUtils';
 import * as mfaStatus from '../lib/mfaStatus';
 import * as passkeyMfa from '../lib/passkeyMfa';
+import * as bridge from '../shell/htmxBridge';
 import * as router from '../shell/router';
-import { KwAuthForm, KwMfaDialog, KwPasskeyManager, KwSecuritySettings, registerAuthIslands } from './auth-island';
+import {
+  KwAuthForm,
+  KwChangeEmailDialog,
+  KwMfaDialog,
+  KwPasskeyManager,
+  KwSecuritySettings,
+  registerAuthIslands,
+} from './auth-island';
 
 vi.mock('htmx.org', () => ({
   default: { ajax: vi.fn().mockResolvedValue(undefined), config: {} },
 }));
 
 vi.mock('aws-amplify/auth', () => ({
+  autoSignIn: vi.fn(),
   signIn: vi.fn(),
   confirmSignIn: vi.fn(),
   signInWithRedirect: vi.fn(),
   signUp: vi.fn(),
   confirmSignUp: vi.fn(),
+  confirmUserAttribute: vi.fn(),
+  updateUserAttribute: vi.fn(),
   resetPassword: vi.fn(),
   confirmResetPassword: vi.fn(),
   setUpTOTP: vi.fn(),
@@ -52,6 +64,10 @@ describe('islands/auth-island', () => {
     window.history.replaceState({}, '', '/login');
     registerAuthIslands();
     vi.spyOn(router, 'navigate').mockImplementation(() => {});
+    vi.spyOn(authUtils, 'checkIsFederatedSession').mockResolvedValue(false);
+    vi.spyOn(authUtils, 'attemptSignOut').mockResolvedValue(undefined);
+    vi.spyOn(authUtils, 'handleSignOutAndRedirect').mockResolvedValue(undefined);
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValue(new Response(null, { status: 200 }));
     vi.spyOn(mfaStatus, 'getMfaEnabledFromCognito').mockResolvedValue(false);
     vi.spyOn(passkeyMfa, 'enablePasskeyMfa').mockResolvedValue(undefined);
     vi.mocked(amplifyAuth.listWebAuthnCredentials).mockResolvedValue({ credentials: [] } as never);
@@ -71,6 +87,7 @@ describe('islands/auth-island', () => {
     expect(customElements.get('kw-mfa-dialog')).toBe(KwMfaDialog);
     expect(customElements.get('kw-passkey-manager')).toBe(KwPasskeyManager);
     expect(customElements.get('kw-security-settings')).toBe(KwSecuritySettings);
+    expect(customElements.get('kw-change-email-dialog')).toBe(KwChangeEmailDialog);
   });
 
   it('renders heading wordmark and button links on auth forms', () => {
@@ -195,6 +212,7 @@ describe('islands/auth-island', () => {
     const code = formEl.querySelector('#kw-verify-code') as HTMLInputElement;
     code.value = '654321';
     vi.mocked(amplifyAuth.confirmSignUp).mockResolvedValueOnce({ isSignUpComplete: true } as never);
+    vi.mocked(amplifyAuth.autoSignIn).mockRejectedValueOnce(new Error('manual login'));
     formEl.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/login', true));
   });
@@ -229,8 +247,12 @@ describe('islands/auth-island', () => {
     (dialog.querySelector('#kw-mfa-setup-code') as HTMLInputElement).value = '111222';
     vi.mocked(amplifyAuth.verifyTOTPSetup).mockResolvedValueOnce(undefined);
     vi.mocked(amplifyAuth.updateMFAPreference).mockResolvedValueOnce(undefined);
+    const updatedSpy = vi.fn();
+    document.addEventListener('kw:mfa-updated', updatedSpy);
     dialog.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await vi.waitFor(() => expect(dialog.textContent).toContain('MFA enabled'));
+    await vi.waitFor(() => expect(updatedSpy).toHaveBeenCalledTimes(1));
+    expect(dialog.querySelector('dialog')!.hasAttribute('open')).toBe(false);
+    document.removeEventListener('kw:mfa-updated', updatedSpy);
 
     dialog.open();
     dialog.querySelector('dialog')!.dispatchEvent(new Event('close'));
@@ -270,12 +292,16 @@ describe('islands/auth-island', () => {
     ) as HTMLButtonElement;
     vi.mocked(amplifyAuth.deleteWebAuthnCredential).mockResolvedValueOnce(undefined);
     deleteBtn.click();
+    const confirmDel = Array.from(settings.querySelectorAll('dialog button')).find(
+      (b) => b.textContent === 'Delete',
+    ) as HTMLButtonElement;
+    confirmDel.click();
     await vi.waitFor(() =>
       expect(amplifyAuth.deleteWebAuthnCredential).toHaveBeenCalledWith({ credentialId: 'cred-1' }),
     );
   });
 
-  it('handles disabled MFA toggle in security settings', async () => {
+  it('handles disabled MFA toggle in security settings with password re-auth', async () => {
     vi.spyOn(mfaStatus, 'getMfaEnabledFromCognito').mockResolvedValueOnce(true);
     const settings = document.createElement('kw-security-settings');
     document.body.appendChild(settings);
@@ -284,9 +310,21 @@ describe('islands/auth-island', () => {
     const disableBtn = Array.from(settings.querySelectorAll('button')).find(
       (b) => b.textContent === 'Disable MFA',
     ) as HTMLButtonElement;
+    vi.mocked(amplifyAuth.updatePassword).mockResolvedValueOnce(undefined);
     vi.mocked(amplifyAuth.updateMFAPreference).mockResolvedValueOnce(undefined);
     disableBtn.click();
-    await vi.waitFor(() => expect(amplifyAuth.updateMFAPreference).toHaveBeenCalledWith({ totp: 'DISABLED' }));
+    await vi.waitFor(() => expect(settings.querySelector('#kw-disable-mfa-pw')).not.toBeNull());
+    const pwInput = settings.querySelector('#kw-disable-mfa-pw') as HTMLInputElement;
+    pwInput.value = 'CurrentPass123!';
+    pwInput.dispatchEvent(new Event('input'));
+    submitForm(settings.querySelector('dialog')!);
+    await vi.waitFor(() => {
+      expect(amplifyAuth.updatePassword).toHaveBeenCalledWith({
+        oldPassword: 'CurrentPass123!',
+        newPassword: 'CurrentPass123!',
+      });
+      expect(amplifyAuth.updateMFAPreference).toHaveBeenCalledWith({ totp: 'DISABLED' });
+    });
   });
 
   it('covers login error and TOTP failure branches', async () => {
@@ -501,6 +539,14 @@ describe('islands/auth-island', () => {
     await vi.waitFor(() => expect(pk.textContent).toContain('c-2'));
     vi.mocked(amplifyAuth.deleteWebAuthnCredential).mockRejectedValueOnce(new Error('del fail'));
     (pk.querySelector('button') as HTMLButtonElement).click();
+    const cancelPk = Array.from(pk.querySelectorAll('dialog button')).find(
+      (b) => b.textContent === 'Cancel',
+    ) as HTMLButtonElement;
+    cancelPk.click();
+    (pk.querySelector('button') as HTMLButtonElement).click();
+    (
+      Array.from(pk.querySelectorAll('dialog button')).find((b) => b.textContent === 'Delete') as HTMLButtonElement
+    ).click();
     await vi.waitFor(() => expect(pk.textContent).toContain('del fail'));
 
     const addBtn = findButton(pk, 'Register');
@@ -522,12 +568,35 @@ describe('islands/auth-island', () => {
     expect(document.querySelector('kw-mfa-dialog')).not.toBeNull();
 
     vi.spyOn(mfaStatus, 'getMfaEnabledFromCognito').mockResolvedValueOnce(true);
+    vi.mocked(amplifyAuth.updatePassword).mockResolvedValueOnce(undefined);
     vi.mocked(amplifyAuth.updateMFAPreference).mockRejectedValueOnce(new Error('disable fail'));
     const sec2 = document.createElement('kw-security-settings');
     document.body.appendChild(sec2);
     await vi.waitFor(() => expect(sec2.textContent).toContain('Disable MFA'));
     findButton(sec2, 'Disable MFA', true).click();
+    await vi.waitFor(() => expect(sec2.querySelector('#kw-disable-mfa-pw')).not.toBeNull());
+    (sec2.querySelector('#kw-disable-mfa-pw') as HTMLInputElement).value = 'CurrentPass123!';
+    submitForm(sec2.querySelector('dialog')!);
     await vi.waitFor(() => expect(sec2.textContent).toContain('disable fail'));
+    findButton(sec2.querySelector('dialog')!, 'Cancel', true).click();
+    sec2.remove();
+
+    vi.spyOn(mfaStatus, 'getMfaEnabledFromCognito').mockResolvedValueOnce(true);
+    vi.spyOn(authUtils, 'checkIsFederatedSession').mockResolvedValueOnce(true);
+    const secFed = document.createElement('kw-security-settings');
+    document.body.appendChild(secFed);
+    await vi.waitFor(() => expect(secFed.textContent).toContain('Disable MFA'));
+    findButton(secFed, 'Disable MFA', true).click();
+    await vi.waitFor(() => expect(secFed.textContent).toContain('Changing MFA requires a password sign-in.'));
+    findButton(secFed, 'Sign Out', true).click();
+    expect(authUtils.handleSignOutAndRedirect).toHaveBeenCalledTimes(1);
+
+    vi.spyOn(mfaStatus, 'getMfaEnabledFromCognito').mockResolvedValueOnce(false);
+    vi.spyOn(authUtils, 'checkIsFederatedSession').mockResolvedValueOnce(true);
+    const mfaFed = document.createElement('kw-mfa-dialog') as KwMfaDialog;
+    document.body.appendChild(mfaFed);
+    mfaFed.open();
+    await vi.waitFor(() => expect(mfaFed.textContent).toContain('Changing MFA requires a password sign-in.'));
 
     const detachedDialog = document.createElement('kw-mfa-dialog') as KwMfaDialog;
     detachedDialog.open();
@@ -540,5 +609,176 @@ describe('islands/auth-island', () => {
     document.body.appendChild(emptyPk);
     await vi.waitFor(() => expect(emptyPk.textContent).toContain('Passkey'));
     (emptyPk.querySelector('button') as HTMLButtonElement).click();
+  });
+
+  it('handles WEBAUTHN/SMS login steps, signup optional profile hydration, and kw-change-email-dialog', async () => {
+    const login = document.createElement('kw-auth-form');
+    document.body.appendChild(login);
+    (login.querySelector('input[type="email"]') as HTMLInputElement).value = 'a@b.com';
+    (login.querySelector('input[type="password"]') as HTMLInputElement).value = 'pw';
+
+    vi.mocked(amplifyAuth.signIn).mockResolvedValueOnce({
+      isSignedIn: false,
+      nextStep: { signInStep: 'CONTINUE_SIGN_IN_WITH_WEBAUTHN' },
+    } as never);
+    submitForm(login);
+    await vi.waitFor(() => expect(login.textContent).toContain('security key'));
+
+    vi.mocked(amplifyAuth.signIn).mockResolvedValueOnce({
+      isSignedIn: false,
+      nextStep: { signInStep: 'CONFIRM_SIGN_IN_WITH_SMS_CODE' },
+    } as never);
+    submitForm(login);
+    await vi.waitFor(() => expect(login.querySelector('input[autocomplete="one-time-code"]')).not.toBeNull());
+
+    const signup = document.createElement('kw-auth-form');
+    signup.setAttribute('data-mode', 'signup');
+    document.body.appendChild(signup);
+    (signup.querySelector('#kw-signup-email') as HTMLInputElement).value = 'opt@example.com';
+    (signup.querySelector('#kw-signup-first-name') as HTMLInputElement).value = 'Alex';
+    (signup.querySelector('#kw-signup-unit-type') as HTMLSelectElement).value = 'Pack';
+    (signup.querySelector('#kw-signup-unit-number') as HTMLInputElement).value = '42';
+    (signup.querySelector('#kw-signup-password') as HTMLInputElement).value = 'ValidPassword123!';
+    (signup.querySelector('#kw-signup-confirm') as HTMLInputElement).value = 'ValidPassword123!';
+    (signup.querySelector('#kw-signup-age') as HTMLInputElement).checked = true;
+    vi.mocked(amplifyAuth.signUp).mockResolvedValueOnce({
+      isSignUpComplete: false,
+      nextStep: { signUpStep: 'CONFIRM_SIGN_UP' },
+    } as never);
+    submitForm(signup);
+    await vi.waitFor(() => expect(signup.querySelector('#kw-verify-code')).not.toBeNull());
+    (signup.querySelector('#kw-verify-code') as HTMLInputElement).value = '123456';
+    vi.mocked(amplifyAuth.confirmSignUp).mockResolvedValueOnce({ isSignUpComplete: true } as never);
+    vi.mocked(amplifyAuth.autoSignIn).mockResolvedValueOnce({ isSignedIn: true } as never);
+    submitForm(signup);
+    await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/home', true));
+    expect(bridge.authenticatedFetch).toHaveBeenCalledWith(
+      '/api/v1/account/profile',
+      expect.objectContaining({ method: 'PATCH' }),
+    );
+
+    const wrap = document.createElement('dialog');
+    const changeEmail = document.createElement('kw-change-email-dialog');
+    changeEmail.setAttribute('data-current-email', 'old@example.com');
+    wrap.appendChild(changeEmail);
+    document.body.appendChild(wrap);
+    (changeEmail.querySelector('#kw-new-email') as HTMLInputElement).value = 'bad';
+    submitForm(changeEmail);
+    await vi.waitFor(() => expect(changeEmail.textContent).toContain('valid email'));
+    (changeEmail.querySelector('#kw-new-email') as HTMLInputElement).value = 'old@example.com';
+    submitForm(changeEmail);
+    await vi.waitFor(() => expect(changeEmail.textContent).toContain('different from current'));
+    (changeEmail.querySelector('#kw-new-email') as HTMLInputElement).value = 'new@example.com';
+    vi.mocked(amplifyAuth.updateUserAttribute).mockResolvedValueOnce({
+      nextStep: { updateAttributeStep: 'DONE' },
+    } as never);
+    submitForm(changeEmail);
+    await vi.waitFor(() => expect(changeEmail.textContent).toContain('Unexpected response'));
+    vi.mocked(amplifyAuth.updateUserAttribute).mockResolvedValueOnce({
+      nextStep: { updateAttributeStep: 'CONFIRM_ATTRIBUTE_WITH_CODE' },
+    } as never);
+    submitForm(changeEmail);
+    await vi.waitFor(() => expect(changeEmail.querySelector('#kw-email-verify-code')).not.toBeNull());
+    (changeEmail.querySelector('#kw-email-verify-code') as HTMLInputElement).value = '12';
+    submitForm(changeEmail);
+    await vi.waitFor(() => expect(changeEmail.textContent).toContain('6-digit'));
+    (changeEmail.querySelector('#kw-email-verify-code') as HTMLInputElement).value = '123456';
+    vi.mocked(amplifyAuth.confirmUserAttribute).mockRejectedValueOnce(new Error('bad code'));
+    submitForm(changeEmail);
+    await vi.waitFor(() => expect(changeEmail.textContent).toContain('bad code'));
+    vi.mocked(amplifyAuth.confirmUserAttribute).mockResolvedValueOnce(undefined);
+    submitForm(changeEmail);
+    await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/login', true));
+    wrap.remove();
+
+    const bareEmailWrap = document.createElement('dialog');
+    const bareCloseSpy = vi.fn();
+    bareEmailWrap.close = bareCloseSpy;
+    const bareEmail = document.createElement('kw-change-email-dialog');
+    bareEmailWrap.appendChild(bareEmail);
+    document.body.appendChild(bareEmailWrap);
+    bareEmailWrap.setAttribute('open', '');
+    findButton(bareEmail, 'Cancel').click();
+    expect(bareCloseSpy).toHaveBeenCalledTimes(1);
+
+    (bareEmail.querySelector('#kw-new-email') as HTMLInputElement).value = 'x@example.com';
+    vi.mocked(amplifyAuth.updateUserAttribute).mockRejectedValueOnce(new Error('attr fail'));
+    submitForm(bareEmail);
+    await vi.waitFor(() => expect(bareEmail.textContent).toContain('attr fail'));
+
+    vi.mocked(amplifyAuth.updateUserAttribute).mockResolvedValueOnce({
+      nextStep: { updateAttributeStep: 'CONFIRM_ATTRIBUTE_WITH_CODE' },
+    } as never);
+    submitForm(bareEmail);
+    await vi.waitFor(() => expect(bareEmail.querySelector('#kw-email-verify-code')).not.toBeNull());
+    findButton(bareEmail, 'Cancel').click();
+    expect(bareEmail.querySelector('#kw-new-email')).not.toBeNull();
+    bareEmailWrap.remove();
+
+    signup.remove();
+    vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce(new Error('profile err'));
+    const signupErr = document.createElement('kw-auth-form');
+    signupErr.setAttribute('data-mode', 'signup');
+    document.body.appendChild(signupErr);
+    (signupErr.querySelector('#kw-signup-email') as HTMLInputElement).value = 'err@example.com';
+    (signupErr.querySelector('#kw-signup-first-name') as HTMLInputElement).value = 'Pat';
+    (signupErr.querySelector('#kw-signup-password') as HTMLInputElement).value = 'ValidPassword123!';
+    (signupErr.querySelector('#kw-signup-confirm') as HTMLInputElement).value = 'ValidPassword123!';
+    (signupErr.querySelector('#kw-signup-age') as HTMLInputElement).checked = true;
+    vi.mocked(amplifyAuth.signUp).mockResolvedValueOnce({
+      isSignUpComplete: false,
+      nextStep: { signUpStep: 'CONFIRM_SIGN_UP' },
+    } as never);
+    submitForm(signupErr);
+    await vi.waitFor(() => expect(signupErr.querySelector('#kw-verify-code')).not.toBeNull());
+    (signupErr.querySelector('#kw-verify-code') as HTMLInputElement).value = '123456';
+    vi.mocked(amplifyAuth.confirmSignUp).mockResolvedValueOnce({ isSignUpComplete: true } as never);
+    vi.mocked(amplifyAuth.autoSignIn).mockResolvedValueOnce({ isSignedIn: true } as never);
+    submitForm(signupErr);
+    await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/home', true));
+
+    login.remove();
+    const loginEmailStep = document.createElement('kw-auth-form');
+    document.body.appendChild(loginEmailStep);
+    (loginEmailStep.querySelector('input[type="email"]') as HTMLInputElement).value = 'a@b.com';
+    (loginEmailStep.querySelector('input[type="password"]') as HTMLInputElement).value = 'pw';
+    vi.mocked(amplifyAuth.signIn).mockResolvedValueOnce({
+      isSignedIn: false,
+      nextStep: { signInStep: 'CONFIRM_SIGN_IN_WITH_EMAIL_CODE' },
+    } as never);
+    submitForm(loginEmailStep);
+    await vi.waitFor(() => expect(loginEmailStep.querySelector('input[autocomplete="one-time-code"]')).not.toBeNull());
+    loginEmailStep.remove();
+
+    signupErr.remove();
+    const blankOpt = document.createElement('kw-auth-form');
+    blankOpt.setAttribute('data-mode', 'signup');
+    document.body.appendChild(blankOpt);
+    (blankOpt.querySelector('#kw-signup-email') as HTMLInputElement).value = 'blank@example.com';
+    (blankOpt.querySelector('#kw-signup-password') as HTMLInputElement).value = 'ValidPassword123!';
+    (blankOpt.querySelector('#kw-signup-confirm') as HTMLInputElement).value = 'ValidPassword123!';
+    (blankOpt.querySelector('#kw-signup-age') as HTMLInputElement).checked = true;
+    vi.mocked(bridge.authenticatedFetch).mockClear();
+    vi.mocked(amplifyAuth.signUp).mockResolvedValueOnce({
+      isSignUpComplete: false,
+      nextStep: { signUpStep: 'CONFIRM_SIGN_UP' },
+    } as never);
+    submitForm(blankOpt);
+    await vi.waitFor(() => expect(blankOpt.querySelector('#kw-verify-code')).not.toBeNull());
+    (blankOpt.querySelector('#kw-verify-code') as HTMLInputElement).value = '123456';
+    vi.mocked(amplifyAuth.confirmSignUp).mockResolvedValueOnce({ isSignUpComplete: true } as never);
+    vi.mocked(amplifyAuth.autoSignIn).mockResolvedValueOnce({ isSignedIn: true } as never);
+    submitForm(blankOpt);
+    await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/home', true));
+    expect(bridge.authenticatedFetch).not.toHaveBeenCalled();
+
+    const mfaSpy = vi.spyOn(mfaStatus, 'getMfaEnabledFromCognito').mockResolvedValue(false);
+    const secRefresh = document.createElement('kw-security-settings');
+    document.body.appendChild(secRefresh);
+    await vi.waitFor(() => expect(mfaSpy).toHaveBeenCalled());
+    const callsBefore = mfaSpy.mock.calls.length;
+    document.dispatchEvent(new CustomEvent('kw:mfa-updated'));
+    await vi.waitFor(() => expect(mfaSpy.mock.calls.length).toBeGreaterThan(callsBefore));
+    secRefresh.remove();
   });
 });

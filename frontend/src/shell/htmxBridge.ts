@@ -1,7 +1,9 @@
 import { fetchAuthSession } from 'aws-amplify/auth';
+import { Hub } from 'aws-amplify/utils';
 import htmx, { type HtmxBeforeSwapDetails, type HtmxRequestConfig, type HtmxResponseInfo } from 'htmx.org';
 import { getSafeRedirect } from '../lib/redirect';
 import { clearEl, createCallout, createIcon, el } from './dom';
+import { navigate } from './router';
 import { showToast } from './toast';
 
 export const SHELL_FRAME_ID = 'kw-shell-frame';
@@ -433,14 +435,60 @@ function handleConfigRequest(evt: Event): void {
   }
 }
 
-function isSwappableHtmlStatus(status: number, pathname: string): boolean {
-  return status === 422 || (status === 404 && isPublicBuyerPath(pathname));
+const RETARGETABLE_STATUSES = new Set([409, 422, 429]);
+const INLINE_CLIENT_ERROR_TARGETS = new Set([MAIN_CONTENT_ID, 'kw-admin-tab-panel', 'kw-user-data-tab-panel']);
+
+type ExtendedBeforeSwapDetails = HtmxBeforeSwapDetails & {
+  elt?: Element | null;
+  swapOverride?: string;
+};
+
+type ExtendedResponseInfo = HtmxResponseInfo & {
+  elt?: Element | null;
+  requestConfig: HtmxResponseInfo['requestConfig'] & { parameters?: Record<string, unknown> };
+};
+
+function isHtmlXhr(xhr: Pick<XMLHttpRequest, 'getResponseHeader'>): boolean {
+  const contentType = xhr.getResponseHeader?.('Content-Type') ?? '';
+  return contentType.toLowerCase().includes('text/html');
+}
+
+function isPublic404(status: number, pathname: string): boolean {
+  return status === 404 && isPublicBuyerPath(pathname);
+}
+
+function isHtmlConflictOrLimit(xhr: Pick<XMLHttpRequest, 'status' | 'getResponseHeader'>): boolean {
+  return (xhr.status === 409 || xhr.status === 429) && isHtmlXhr(xhr);
+}
+
+function isSwappableHtmlStatus(xhr: Pick<XMLHttpRequest, 'status' | 'getResponseHeader'>, pathname: string): boolean {
+  if (xhr.status === 422 || isPublic404(xhr.status, pathname)) return true;
+  return isHtmlConflictOrLimit(xhr);
+}
+
+function readClosestAttr(elt: Element, attr: string): string | null {
+  return elt.closest(`[${attr}]`)?.getAttribute(attr) ?? null;
+}
+
+function findErrorTargetSelector(elt: Element | null | undefined, status: number): string | null {
+  if (!elt) return null;
+  return readClosestAttr(elt, `hx-target-${status}`) ?? readClosestAttr(elt, 'hx-target-422');
+}
+
+function applyErrorRetarget(detail: ExtendedBeforeSwapDetails): void {
+  if (!RETARGETABLE_STATUSES.has(detail.xhr.status)) return;
+  const selector = findErrorTargetSelector(detail.elt, detail.xhr.status);
+  const retargetEl = selector ? document.querySelector(selector) : null;
+  if (!retargetEl) return;
+  detail.target = retargetEl;
+  detail.swapOverride = 'innerHTML';
 }
 
 function handleBeforeSwap(evt: Event): void {
-  const detail = (evt as CustomEvent<HtmxBeforeSwapDetails>).detail;
+  const detail = (evt as CustomEvent<ExtendedBeforeSwapDetails>).detail;
   const pathname = window.location.pathname;
-  if (isSwappableHtmlStatus(detail.xhr.status, pathname)) {
+  if (isSwappableHtmlStatus(detail.xhr, pathname)) {
+    applyErrorRetarget(detail);
     detail.shouldSwap = true;
     detail.isError = false;
     return;
@@ -452,7 +500,16 @@ function handleBeforeSwap(evt: Event): void {
   }
 }
 
-async function retryWithFreshToken(detail: HtmxResponseInfo): Promise<void> {
+function extractRetryValues(params: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!params) return undefined;
+  return Object.keys(params).length > 0 ? params : undefined;
+}
+
+function resolveRetrySwap(elt: Element | null | undefined): string | undefined {
+  return elt?.closest('[hx-swap]')?.getAttribute('hx-swap') ?? undefined;
+}
+
+async function retryWithFreshToken(detail: ExtendedResponseInfo): Promise<void> {
   const alreadyRetried = detail.requestConfig.headers[RETRY_HEADER] === '1';
   if (alreadyRetried) {
     redirectToLogin();
@@ -463,8 +520,12 @@ async function retryWithFreshToken(detail: HtmxResponseInfo): Promise<void> {
     redirectToLogin();
     return;
   }
+  const values = extractRetryValues(detail.requestConfig.parameters);
+  const swap = resolveRetrySwap(detail.elt);
   await htmx.ajax(detail.requestConfig.verb, detail.requestConfig.path, {
     target: detail.target,
+    ...(swap ? { swap } : {}),
+    ...(values ? { values } : {}),
     headers: {
       Authorization: `Bearer ${fresh}`,
       'X-Requested-With': 'fetch',
@@ -473,8 +534,16 @@ async function retryWithFreshToken(detail: HtmxResponseInfo): Promise<void> {
   });
 }
 
+function handleClientError(target: Element, xhr: XMLHttpRequest): void {
+  if (INLINE_CLIENT_ERROR_TARGETS.has(target.id)) {
+    renderInlineError(target, xhr.status, xhr.responseText, window.location.pathname);
+    return;
+  }
+  showToast(extractErrorMessage(xhr.responseText, xhr.status), 'error');
+}
+
 function handleResponseError(evt: Event): void {
-  const detail = (evt as CustomEvent<HtmxResponseInfo>).detail;
+  const detail = (evt as CustomEvent<ExtendedResponseInfo>).detail;
   const { xhr, target } = detail;
   if (xhr.status === 401) {
     void retryWithFreshToken(detail);
@@ -486,6 +555,10 @@ function handleResponseError(evt: Event): void {
   }
   if (xhr.status >= 500) {
     renderInlineError(target, xhr.status, xhr.responseText, window.location.pathname);
+    return;
+  }
+  if (xhr.status >= 400) {
+    handleClientError(target, xhr);
   }
 }
 
@@ -497,10 +570,28 @@ function handleMfaRequired(target: Element): void {
   openMfaDialog();
 }
 
+function detachToastNodes(): Node[] {
+  const region = document.getElementById('kw-toast-region');
+  if (!region) return [];
+  const nodes = Array.from(region.childNodes);
+  nodes.forEach((node) => node.parentNode?.removeChild(node));
+  return nodes;
+}
+
+function restoreToastNodes(nodes: Node[]): void {
+  if (nodes.length === 0) return;
+  const region = document.getElementById('kw-toast-region');
+  if (!region) return;
+  for (const node of nodes) {
+    region.appendChild(node);
+  }
+}
+
 export async function refreshShellFrame(): Promise<void> {
   const frame = document.getElementById(SHELL_FRAME_ID);
   if (!frame) return;
   const existingMain = document.getElementById(MAIN_CONTENT_ID);
+  const savedToasts = detachToastNodes();
   const version = bumpShellCacheVersion();
   await refreshIdToken();
   await htmx.ajax('get', `/api/ui/account/shell?_cv=${version}`, {
@@ -508,7 +599,35 @@ export async function refreshShellFrame(): Promise<void> {
     swap: 'innerHTML',
   });
   restoreMainContent(existingMain);
+  restoreToastNodes(savedToasts);
   document.dispatchEvent(new CustomEvent('kw:shell-refreshed'));
+}
+
+function handleOAuthRedirectComplete(): void {
+  void refreshIdToken(true).then(() => {
+    const saved = sessionStorage.getItem('oauth_redirect');
+    sessionStorage.removeItem('oauth_redirect');
+    navigate(getSafeRedirect(saved, '/home'), true);
+  });
+}
+
+const AUTH_HUB_HANDLERS: Record<string, () => void> = {
+  signInWithRedirect: handleOAuthRedirectComplete,
+  signedOut: clearCachedToken,
+  tokenRefresh_failure: clearCachedToken,
+  signedIn: () => {
+    void refreshIdToken();
+  },
+  tokenRefresh: () => {
+    void refreshIdToken();
+  },
+};
+
+export function installAuthHubListener(): () => void {
+  return Hub.listen('auth', ({ payload }) => {
+    const handler = AUTH_HUB_HANDLERS[payload.event];
+    if (handler) handler();
+  });
 }
 
 function restoreMainContent(existingMain: HTMLElement | null): void {

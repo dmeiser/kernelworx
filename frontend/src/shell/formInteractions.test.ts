@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import htmx from 'htmx.org';
 import { installFormInteractions } from './formInteractions';
+import * as bridge from './htmxBridge';
 import * as router from './router';
 
 vi.mock('htmx.org', () => ({
@@ -548,5 +549,155 @@ describe('shell/formInteractions', () => {
     document.body.appendChild(noEmailEmpty);
     noEmailEmpty.dispatchEvent(new CustomEvent('htmx:confirm', { bubbles: true, cancelable: true }));
     expect(noEmailEmpty.dataset.noEmailConfirmed).toBeUndefined();
+  });
+
+  it('handles no-email reset, read-only persistence, admin search refresh, share revoke, and transfer success', async () => {
+    const authFetch = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([{ accountId: 'ACCOUNT#u2', email: 'new@example.com' }]), { status: 200 }),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+
+    document.body.innerHTML = `
+      <div id="kw-scouts-page"></div>
+      <input id="show-read-only-switch" type="checkbox" checked>
+      <form data-public-order-form data-no-email-confirmed="1"><button type="submit">Go</button></form>
+      <form id="kw-admin-user-search-form"></form>
+      <div id="kw-user-data-tab-panel"></div>
+      <button type="button" data-admin-share-revoke data-refresh-url="/api/ui/admin/users/a1/tab/shares?profileId=p1">Revoke</button>
+      <button type="button" data-admin-transfer-open data-profile-id="PROFILE#p1" data-account-id="ACCOUNT#a1">Transfer</button>
+      <dialog id="kw-transfer-dialog">
+        <div id="kw-transfer-error"></div>
+        <input id="kw-new-owner-email" value="ab">
+        <button type="button" data-admin-transfer-search>Search</button>
+        <div id="kw-transfer-results"></div>
+        <button type="button" data-admin-transfer-confirm disabled>Confirm</button>
+      </dialog>
+    `;
+
+    const pubForm = document.querySelector<HTMLFormElement>('form[data-public-order-form]')!;
+    pubForm.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true }));
+    expect(pubForm.dataset.noEmailConfirmed).toBeUndefined();
+
+    const ro = document.getElementById('show-read-only-switch') as HTMLInputElement;
+    ro.checked = false;
+    ro.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(authFetch).toHaveBeenCalledWith('/api/v1/account/preferences', expect.objectContaining({ method: 'PATCH' }));
+
+    const searchForm = document.getElementById('kw-admin-user-search-form')!;
+    document.dispatchEvent(new CustomEvent('kw:admin-users-refresh'));
+    expect(htmx.trigger).toHaveBeenCalledWith(searchForm, 'submit');
+
+    document
+      .querySelector('[data-admin-share-revoke]')!
+      .dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { xhr: { status: 200 } } }));
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/admin/users/a1/tab/shares?profileId=p1', expect.anything());
+
+    document.querySelector<HTMLButtonElement>('[data-admin-transfer-open]')!.click();
+    const searchBtn = document.querySelector<HTMLButtonElement>('[data-admin-transfer-search]')!;
+    searchBtn.click();
+    expect(document.getElementById('kw-transfer-error')!.textContent).toContain('3 characters');
+
+    const emailInput = document.getElementById('kw-new-owner-email') as HTMLInputElement;
+    emailInput.value = 'new@example.com';
+    searchBtn.click();
+    await vi.waitFor(() => expect(document.querySelector('#kw-transfer-results input[type="radio"]')).not.toBeNull());
+
+    const radio = document.querySelector<HTMLInputElement>('#kw-transfer-results input[type="radio"]')!;
+    radio.checked = true;
+    radio.dispatchEvent(new Event('change'));
+    const confirmBtn = document.querySelector<HTMLButtonElement>('[data-admin-transfer-confirm]')!;
+    expect(confirmBtn.disabled).toBe(false);
+    confirmBtn.click();
+    await vi.waitFor(() =>
+      expect(htmx.ajax).toHaveBeenCalledWith(
+        'get',
+        '/api/ui/admin/users/ACCOUNT%23a1/tab/profiles?counts=1',
+        expect.anything(),
+      ),
+    );
+  });
+
+  it('handles admin transfer errors and missing DOM targets', async () => {
+    document.body.innerHTML = `
+      <input id="show-read-only-switch" type="checkbox" checked>
+      <button type="button" data-admin-share-revoke data-refresh-url="/api/ui/admin/users/a1/tab/shares?profileId=p1">Revoke</button>
+      <button type="button" data-admin-transfer-open data-profile-id="PROFILE#p1" data-account-id="ACCOUNT#a1">Transfer</button>
+      <dialog id="kw-transfer-dialog">
+        <div id="kw-transfer-error"></div>
+        <input id="kw-new-owner-email" value="new@example.com">
+        <button type="button" data-admin-transfer-search>Search</button>
+        <div id="kw-transfer-results"></div>
+        <button type="button" data-admin-transfer-confirm>Confirm</button>
+      </dialog>
+    `;
+
+    document.querySelector<HTMLButtonElement>('[data-admin-transfer-open]')!.click();
+    const searchBtn = document.querySelector<HTMLButtonElement>('[data-admin-transfer-search]')!;
+    const confirmBtn = document.querySelector<HTMLButtonElement>('[data-admin-transfer-confirm]')!;
+    const errorEl = document.getElementById('kw-transfer-error')!;
+    const resultsEl = document.getElementById('kw-transfer-results')!;
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }));
+    searchBtn.click();
+    await vi.waitFor(() => expect(resultsEl.textContent).toContain('No matching'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(null, { status: 500 }));
+    searchBtn.click();
+    await vi.waitFor(() => expect(errorEl.textContent).toContain('500'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce('plain search err');
+    searchBtn.click();
+    await vi.waitFor(() => expect(errorEl.textContent).toContain('Search failed'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+    searchBtn.click();
+    await vi.waitFor(() => expect(resultsEl.textContent).toContain('No matching'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(
+      new Response(JSON.stringify([{ accountId: 'ACCOUNT#no-email' }]), { status: 200 }),
+    );
+    searchBtn.click();
+    await vi.waitFor(() => expect(resultsEl.textContent).toContain('ACCOUNT#no-email'));
+
+    const radio = resultsEl.querySelector<HTMLInputElement>('input[type="radio"]')!;
+    radio.checked = true;
+    radio.dispatchEvent(new Event('change'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(null, { status: 400 }));
+    confirmBtn.click();
+    await vi.waitFor(() => expect(errorEl.textContent).toContain('400'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce('plain transfer err');
+    confirmBtn.click();
+    await vi.waitFor(() => expect(errorEl.textContent).toContain('Transfer failed'));
+
+    resultsEl.remove();
+    (document.getElementById('kw-new-owner-email') as HTMLInputElement).value = 'ab';
+    searchBtn.click();
+    expect(errorEl.textContent).toContain('3 characters');
+
+    document.getElementById('kw-transfer-dialog')!.remove();
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+    confirmBtn.click();
+    await Promise.resolve();
+
+    document.dispatchEvent(new CustomEvent('kw:admin-users-refresh'));
+    const revokeBtn = document.querySelector('[data-admin-share-revoke]')!;
+    revokeBtn.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { xhr: { status: 200 } } }));
+    revokeBtn.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { xhr: { status: 500 } } }));
+    document.querySelector<HTMLButtonElement>('[data-admin-transfer-open]')!.click();
+    confirmBtn.click();
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce(new Error('pref offline'));
+    document.getElementById('show-read-only-switch')!.dispatchEvent(new Event('change', { bubbles: true }));
+    await Promise.resolve();
+
+    const emptyOpen = document.createElement('button');
+    emptyOpen.setAttribute('data-admin-transfer-open', '');
+    document.body.appendChild(emptyOpen);
+    emptyOpen.click();
   });
 });

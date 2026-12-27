@@ -191,4 +191,37 @@ describe('islands/report-island', () => {
       expect(existingRegion.textContent).toContain('An internal error occurred. Please try again.'),
     );
   });
+
+  it('paginates orders across nextToken pages until exhausted', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+    const fetchSpy = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            orders: [{ orderId: 'o1', customerName: 'First Page', totalAmountCents: 1000, lineItems: [] }],
+            nextToken: 'tok-2',
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            orders: [{ orderId: 'o2', customerName: 'Second Page', totalAmountCents: 2000, lineItems: [] }],
+            nextToken: null,
+          }),
+          { status: 200 },
+        ),
+      );
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-campaign-id', 'camp-paged');
+    document.body.appendChild(node);
+    await vi.waitFor(() => expect(node.textContent).toContain('Second Page'));
+    expect(node.textContent).toContain('First Page');
+    expect(fetchSpy.mock.calls.map((call) => call[0])).toEqual([
+      '/api/v1/campaigns/camp-paged/orders?limit=100',
+      '/api/v1/campaigns/camp-paged/orders?limit=100&nextToken=tok-2',
+    ]);
+  });
 });

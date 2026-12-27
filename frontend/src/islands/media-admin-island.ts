@@ -369,6 +369,7 @@ export class KwAccountPurgeStepper extends HTMLElement {
   private statusSlot: HTMLDivElement = el('div');
   private siblingTrigger: HTMLButtonElement | null = null;
   private onSiblingClick: (() => void) | null = null;
+  private inFlight = false;
 
   connectedCallback(): void {
     this.mode = this.getAttribute('data-mode') ?? 'self';
@@ -446,7 +447,16 @@ export class KwAccountPurgeStepper extends HTMLElement {
     return dialog;
   }
 
+  private setDialogBusy(dialog: HTMLDialogElement, busy: boolean): void {
+    this.inFlight = busy;
+    for (const btn of dialog.querySelectorAll<HTMLButtonElement>('.kw-dialog-actions button')) {
+      btn.disabled = busy;
+    }
+  }
+
   private async runAdminPurge(dialog: HTMLDialogElement): Promise<void> {
+    if (this.inFlight) return;
+    this.setDialogBusy(dialog, true);
     const encoded = encodeURIComponent(this.accountId);
     const base = `/api/v1/admin/users/${encoded}`;
     try {
@@ -468,6 +478,8 @@ export class KwAccountPurgeStepper extends HTMLElement {
     } catch (err: unknown) {
       closeDialogModal(dialog);
       setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Purge failed');
+    } finally {
+      this.setDialogBusy(dialog, false);
     }
   }
 
@@ -547,11 +559,9 @@ export class KwAccountPurgeStepper extends HTMLElement {
   }
 
   private async runSelfDelete(dialog: HTMLDialogElement): Promise<void> {
+    if (this.inFlight) return;
+    this.setDialogBusy(dialog, true);
     try {
-      const profiles = await fetchProfilesList('/api/v1/profiles');
-      for (const profile of profiles) {
-        await this.deleteStep(`/api/v1/profiles/${encodeURIComponent(profile.profileId)}`);
-      }
       await this.deleteStep('/api/v1/account/delete');
       closeDialogModal(dialog);
       setStatus(this.statusSlot, 'success', 'Account Deleted');
@@ -560,6 +570,8 @@ export class KwAccountPurgeStepper extends HTMLElement {
     } catch (err: unknown) {
       closeDialogModal(dialog);
       setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Account deletion failed');
+    } finally {
+      this.setDialogBusy(dialog, false);
     }
   }
 }

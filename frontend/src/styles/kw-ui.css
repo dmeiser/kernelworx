@@ -2485,6 +2485,15 @@ dialog.kw-dialog::backdrop {
   box-shadow: none;
 }
 
+.kw-error-slot:empty {
+  display: none;
+}
+
+.kw-toast:not([class*='kw-callout--']) {
+  background-color: var(--kw-surface-paper);
+  color: var(--kw-text-primary);
+}
+
 .kw-toast > .kw-callout-icon .kw-icon {
   width: 22px;
   height: 22px;

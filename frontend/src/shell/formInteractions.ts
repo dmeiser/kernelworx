@@ -1,7 +1,9 @@
 // cspell:ignore pdesc pprice recalc
 import htmx from 'htmx.org';
-import { clearEl, createIcon, el } from './dom';
+import { clearEl, createCallout, createIcon, el } from './dom';
+import { authenticatedFetch } from './htmxBridge';
 import { navigate, setModalDrawerHidden } from './router';
+import { showToast } from './toast';
 
 interface HtmxConfirmDetail {
   issueRequest?: (skipConfirmation?: boolean) => void;
@@ -19,6 +21,14 @@ interface HtmxAfterSwapDetail {
 let pendingNoEmailIssue: ((skipConfirmation?: boolean) => void) | null = null;
 let redirectTimer: number | null = null;
 let redirectPath = '';
+const adminTransferState = { profileId: '', accountId: '', newOwnerId: '' };
+
+interface AdminSearchCandidate {
+  accountId: string;
+  email?: string;
+  givenName?: string;
+  familyName?: string;
+}
 
 function formatCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
@@ -346,6 +356,150 @@ function handleAdminCatalogDeleteAfterRequest(evt: Event): void {
   }
 }
 
+function handlePublicOrderAfterRequest(evt: Event): void {
+  const form =
+    evt.target instanceof Element ? evt.target.closest<HTMLFormElement>('form[data-public-order-form]') : null;
+  if (form) delete form.dataset.noEmailConfirmed;
+}
+
+function reloadAdminSharesPanel(btn: Element): void {
+  const refreshUrl = btn.getAttribute('data-refresh-url');
+  const panel = document.getElementById('kw-user-data-tab-panel');
+  if (refreshUrl && panel) {
+    void htmx.ajax('get', refreshUrl, { target: panel, swap: 'innerHTML' });
+  }
+}
+
+function handleAdminShareRevokeAfterRequest(evt: Event): void {
+  const btn = evt.target instanceof Element ? evt.target.closest('[data-admin-share-revoke]') : null;
+  if (!btn || !isRequestSuccessful((evt as CustomEvent<HtmxAfterRequestDetail>).detail)) return;
+  reloadAdminSharesPanel(btn);
+  showToast('Access revoked', 'success');
+}
+
+function handleAfterRequest(evt: Event): void {
+  handlePublicOrderAfterRequest(evt);
+  handleAdminCatalogDeleteAfterRequest(evt);
+  handleAdminShareRevokeAfterRequest(evt);
+}
+
+function handleAdminUsersRefresh(): void {
+  const form = document.getElementById('kw-admin-user-search-form');
+  if (form instanceof HTMLFormElement) htmx.trigger(form, 'submit');
+}
+
+function setTransferError(message: string | null): void {
+  const slot = document.getElementById('kw-transfer-error');
+  if (!slot) return;
+  clearEl(slot);
+  if (message) slot.appendChild(createCallout('error', message));
+}
+
+function syncTransferConfirmButton(): void {
+  const confirm = document.querySelector<HTMLButtonElement>('[data-admin-transfer-confirm]');
+  if (confirm) confirm.disabled = adminTransferState.newOwnerId.length === 0;
+}
+
+function handleAdminTransferOpen(btn: Element): void {
+  adminTransferState.profileId = btn.getAttribute('data-profile-id') ?? '';
+  adminTransferState.accountId = btn.getAttribute('data-account-id') ?? '';
+  adminTransferState.newOwnerId = '';
+  const results = document.getElementById('kw-transfer-results');
+  if (results) clearEl(results);
+  setTransferError(null);
+  syncTransferConfirmButton();
+}
+
+function buildTransferCandidateLabel(user: AdminSearchCandidate): HTMLLabelElement {
+  const radio = el('input', {
+    className: 'kw-radio',
+    attrs: { type: 'radio', name: 'newOwnerAccountId', value: user.accountId },
+  });
+  radio.addEventListener('change', () => {
+    adminTransferState.newOwnerId = user.accountId;
+    syncTransferConfirmButton();
+  });
+  return el('label', {
+    className: 'kw-check-label',
+    children: [radio, el('span', { className: 'kw-body2', text: user.email || user.accountId })],
+  });
+}
+
+function renderTransferCandidates(container: HTMLElement, users: AdminSearchCandidate[]): void {
+  clearEl(container);
+  if (users.length === 0) {
+    container.appendChild(createCallout('info', 'No matching users found.'));
+    return;
+  }
+  for (const user of users) {
+    container.appendChild(buildTransferCandidateLabel(user));
+  }
+}
+
+function readTransferErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback;
+}
+
+async function fetchTransferCandidates(query: string): Promise<AdminSearchCandidate[]> {
+  const res = await authenticatedFetch(`/api/v1/admin/users/search?q=${encodeURIComponent(query)}`);
+  if (!res.ok) throw new Error(`Search failed (${res.status})`);
+  const users = (await res.json()) as AdminSearchCandidate[];
+  return Array.isArray(users) ? users : [];
+}
+
+async function handleAdminTransferSearch(): Promise<void> {
+  const input = document.getElementById('kw-new-owner-email') as HTMLInputElement | null;
+  const results = document.getElementById('kw-transfer-results');
+  const query = input ? input.value.trim() : '';
+  if (!results || query.length < 3) {
+    setTransferError('Enter at least 3 characters to search.');
+    return;
+  }
+  setTransferError(null);
+  try {
+    renderTransferCandidates(results, await fetchTransferCandidates(query));
+  } catch (err: unknown) {
+    setTransferError(readTransferErrorMessage(err, 'Search failed'));
+  }
+}
+
+function reloadAdminProfilesPanel(accountId: string): void {
+  const panel = document.getElementById('kw-user-data-tab-panel');
+  if (!panel || !accountId) return;
+  void htmx.ajax('get', `/api/ui/admin/users/${encodeURIComponent(accountId)}/tab/profiles?counts=1`, {
+    target: panel,
+    swap: 'innerHTML',
+  });
+}
+
+function closeTransferDialog(): void {
+  const dialog = document.getElementById('kw-transfer-dialog');
+  if (dialog instanceof HTMLDialogElement) closeDialog(dialog);
+}
+
+async function postTransferOwnership(profileId: string, newOwnerId: string): Promise<void> {
+  const res = await authenticatedFetch(`/api/v1/profiles/${encodeURIComponent(profileId)}/transfer`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ newOwnerAccountId: newOwnerId }),
+  });
+  if (!res.ok) throw new Error(`Transfer failed (${res.status})`);
+}
+
+async function handleAdminTransferConfirm(): Promise<void> {
+  const { profileId, accountId, newOwnerId } = adminTransferState;
+  if (!profileId || !newOwnerId) return;
+  setTransferError(null);
+  try {
+    await postTransferOwnership(profileId, newOwnerId);
+    closeTransferDialog();
+    showToast('Profile ownership transferred', 'success');
+    reloadAdminProfilesPanel(accountId);
+  } catch (err: unknown) {
+    setTransferError(readTransferErrorMessage(err, 'Transfer failed'));
+  }
+}
+
 function clearPendingRedirect(): void {
   if (redirectTimer !== null) {
     window.clearTimeout(redirectTimer);
@@ -382,6 +536,11 @@ function handleCopyClick(btn: Element): void {
 }
 
 function handleShowReadOnlyChange(input: HTMLInputElement): void {
+  void authenticatedFetch('/api/v1/account/preferences', {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ showReadOnlyProfiles: input.checked }),
+  }).catch(() => {});
   const target = document.getElementById('kw-scouts-page');
   if (!target) return;
   void htmx.ajax('get', `/api/ui/profiles?showReadOnlyProfiles=${String(input.checked)}`, {
@@ -403,6 +562,9 @@ const CLICK_HANDLERS: readonly [string, (el: Element) => void][] = [
       pendingNoEmailIssue = null;
     },
   ],
+  ['[data-admin-transfer-open]', handleAdminTransferOpen],
+  ['[data-admin-transfer-search]', () => void handleAdminTransferSearch()],
+  ['[data-admin-transfer-confirm]', () => void handleAdminTransferConfirm()],
   ['[data-copy-value]', handleCopyClick],
 ];
 
@@ -459,8 +621,9 @@ export function installFormInteractions(): () => void {
   document.addEventListener('click', handleFormClick);
   document.addEventListener('input', handleFormInputOrChange);
   document.addEventListener('change', handleFormInputOrChange);
+  document.addEventListener('kw:admin-users-refresh', handleAdminUsersRefresh);
   document.body.addEventListener('htmx:confirm', handlePublicOrderConfirm);
-  document.body.addEventListener('htmx:afterRequest', handleAdminCatalogDeleteAfterRequest);
+  document.body.addEventListener('htmx:afterRequest', handleAfterRequest);
   document.body.addEventListener('htmx:afterSwap', handleAfterSwap);
   syncCreateCampaignSubmit();
   syncPublicSettingsEnable();
@@ -470,8 +633,9 @@ export function installFormInteractions(): () => void {
     document.removeEventListener('click', handleFormClick);
     document.removeEventListener('input', handleFormInputOrChange);
     document.removeEventListener('change', handleFormInputOrChange);
+    document.removeEventListener('kw:admin-users-refresh', handleAdminUsersRefresh);
     document.body.removeEventListener('htmx:confirm', handlePublicOrderConfirm);
-    document.body.removeEventListener('htmx:afterRequest', handleAdminCatalogDeleteAfterRequest);
+    document.body.removeEventListener('htmx:afterRequest', handleAfterRequest);
     document.body.removeEventListener('htmx:afterSwap', handleAfterSwap);
   };
 }

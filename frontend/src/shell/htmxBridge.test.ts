@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as amplifyAuth from 'aws-amplify/auth';
+import * as amplifyUtils from 'aws-amplify/utils';
 import htmx from 'htmx.org';
 import {
   authenticatedFetch,
@@ -9,6 +10,7 @@ import {
   extractErrorMessage,
   GENERIC_ERROR_TOAST,
   getShellCacheVersion,
+  installAuthHubListener,
   installHtmxBridge,
   isAuthApiPath,
   isMfaRequiredResponse,
@@ -22,9 +24,18 @@ import {
   renderMfaRequiredState,
   SHELL_FRAME_ID,
 } from './htmxBridge';
+import * as router from './router';
 
 vi.mock('aws-amplify/auth', () => ({
   fetchAuthSession: vi.fn(),
+}));
+
+vi.mock('aws-amplify/utils', () => ({
+  Hub: { listen: vi.fn().mockReturnValue(() => {}) },
+}));
+
+vi.mock('./router', () => ({
+  navigate: vi.fn(),
 }));
 
 vi.mock('htmx.org', () => ({
@@ -408,6 +419,177 @@ describe('shell/htmxBridge', () => {
 
     vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({ tokens: {} } as never);
     await authenticatedFetch('/api/v1/no-token');
+  });
+
+  it('retargets 422/409/429 HTML responses, preserves 401 retry payload and swap, handles 4xx errors, preserves toasts, and handles Auth Hub events', async () => {
+    installHtmxBridge();
+    document.body.innerHTML =
+      '<div id="err-422"></div><div id="err-409"></div><form hx-target-422="#err-422" hx-target-409="#err-409" hx-swap="outerHTML"><button type="submit" id="sub-btn">Save</button></form>';
+    const err422 = document.getElementById('err-422')!;
+    const err409 = document.getElementById('err-409')!;
+    const btn = document.getElementById('sub-btn')!;
+
+    const htmlXhr = (status: number) => ({
+      status,
+      responseText: '<div role="alert">err</div>',
+      getResponseHeader: (h: string) => (h === 'Content-Type' ? 'text/html; charset=utf-8' : null),
+    });
+
+    const d422: Record<string, unknown> = {
+      xhr: htmlXhr(422),
+      elt: btn,
+      target: document.body,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: d422 }));
+    expect(d422.target).toBe(err422);
+    expect(d422.swapOverride).toBe('innerHTML');
+    expect(d422.shouldSwap).toBe(true);
+
+    const d409: Record<string, unknown> = {
+      xhr: htmlXhr(409),
+      elt: btn,
+      target: document.body,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: d409 }));
+    expect(d409.target).toBe(err409);
+    expect(d409.swapOverride).toBe('innerHTML');
+
+    const d429: Record<string, unknown> = {
+      xhr: htmlXhr(429),
+      elt: btn,
+      target: document.body,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: d429 }));
+    expect(d429.target).toBe(err422);
+
+    const json409: Record<string, unknown> = {
+      xhr: { status: 409, responseText: '{}', getResponseHeader: () => 'application/json' },
+      elt: btn,
+      target: document.body,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: json409 }));
+    expect(json409.shouldSwap).toBe(false);
+
+    const noTarget422: Record<string, unknown> = {
+      xhr: htmlXhr(422),
+      elt: null,
+      target: document.body,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: noTarget422 }));
+    expect(noTarget422.target).toBe(document.body);
+
+    const missingSelBtn = document.createElement('button');
+    missingSelBtn.setAttribute('hx-target-422', '#does-not-exist');
+    const missingSel422: Record<string, unknown> = {
+      xhr: htmlXhr(422),
+      elt: missingSelBtn,
+      target: document.body,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: missingSel422 }));
+    expect(missingSel422.target).toBe(document.body);
+
+    const noHeader409: Record<string, unknown> = {
+      xhr: { status: 409, responseText: '{}' },
+      elt: btn,
+      target: document.body,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: noHeader409 }));
+    expect(noHeader409.shouldSwap).toBe(false);
+
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'fresh-2' } },
+    } as never);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 401, responseText: '', getResponseHeader: () => '' },
+          elt: btn,
+          target: document.body,
+          requestConfig: { verb: 'patch', path: '/api/ui/orders/1', headers: {}, parameters: { status: 'CONFIRMED' } },
+        },
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(htmx.ajax).toHaveBeenCalledWith('patch', '/api/ui/orders/1', {
+        target: document.body,
+        swap: 'outerHTML',
+        values: { status: 'CONFIRMED' },
+        headers: { Authorization: 'Bearer fresh-2', 'X-Requested-With': 'fetch', 'X-KW-Retry': '1' },
+      });
+    });
+
+    const mainTarget = document.createElement('div');
+    mainTarget.id = MAIN_CONTENT_ID;
+    document.body.appendChild(mainTarget);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 403, responseText: JSON.stringify({ message: 'Forbidden' }), getResponseHeader: () => '' },
+          target: mainTarget,
+          requestConfig: { verb: 'get', path: '/api/ui/admin/shell', headers: {} },
+        },
+      }),
+    );
+    expect(mainTarget.textContent).toContain('Forbidden');
+
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 403, responseText: JSON.stringify({ message: 'Toast err' }), getResponseHeader: () => '' },
+          target: btn,
+          requestConfig: { verb: 'delete', path: '/api/v1/catalogs/1', headers: {} },
+        },
+      }),
+    );
+    expect(document.body.textContent).toContain('Toast err');
+
+    document.getElementById('kw-toast-region')?.remove();
+    const frame = document.createElement('div');
+    frame.id = SHELL_FRAME_ID;
+    const region = document.createElement('div');
+    region.id = 'kw-toast-region';
+    const toast = document.createElement('div');
+    toast.className = 'kw-toast';
+    toast.textContent = 'Keep me';
+    region.appendChild(toast);
+    frame.appendChild(region);
+    document.body.appendChild(frame);
+    vi.mocked(htmx.ajax).mockImplementationOnce(async (_v, _u, opts) => {
+      (opts as { target: HTMLElement }).target.innerHTML =
+        `<main id="${MAIN_CONTENT_ID}"></main><div id="kw-toast-region"></div>`;
+    });
+    await refreshShellFrame();
+    expect(document.getElementById('kw-toast-region')?.textContent).toContain('Keep me');
+
+    let hubCallback: ((data: { payload: { event: string } }) => void) | null = null;
+    vi.mocked(amplifyUtils.Hub.listen).mockImplementationOnce((_ch, cb) => {
+      hubCallback = cb as never;
+      return () => {};
+    });
+    installAuthHubListener();
+    sessionStorage.setItem('oauth_redirect', '/scouts');
+    hubCallback!({ payload: { event: 'signInWithRedirect' } });
+    await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/scouts', true));
+    expect(sessionStorage.getItem('oauth_redirect')).toBeNull();
+    hubCallback!({ payload: { event: 'signedIn' } });
+    hubCallback!({ payload: { event: 'tokenRefresh' } });
+    hubCallback!({ payload: { event: 'signedOut' } });
+    hubCallback!({ payload: { event: 'tokenRefresh_failure' } });
+    hubCallback!({ payload: { event: 'ignoredEvent' } });
   });
 
   it('collapses orders summary below 900px and toggles on click', async () => {

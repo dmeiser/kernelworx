@@ -19,8 +19,9 @@ import { registerReportIslands } from '../islands/report-island';
 import { registerAlpineComponents } from './alpineComponents';
 import { mountDevFooter } from './devFooter';
 import { installFormInteractions } from './formInteractions';
-import { installHtmxBridge } from './htmxBridge';
+import { installAuthHubListener, installHtmxBridge } from './htmxBridge';
 import { installRouterListeners, renderCurrentRoute } from './router';
+import { installToastListeners } from './toast';
 
 export function configureHtmx(): void {
   htmx.config.includeIndicatorStyles = false;
@@ -33,6 +34,8 @@ export function bootstrapShell(): void {
   registerMediaAdminIslands();
   registerReportIslands();
   configureHtmx();
+  installAuthHubListener();
+  installToastListeners();
   installHtmxBridge();
   installFormInteractions();
   registerAlpineComponents(Alpine);

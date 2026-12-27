@@ -26,7 +26,7 @@ export function showToast(
   });
   const closeBtn = el('button', {
     className: 'kw-icon-btn kw-icon-btn--xs',
-    attrs: { type: 'button', 'aria-label': 'Close' },
+    attrs: { type: 'button', 'aria-label': 'Close', 'data-toast-close': '' },
     children: [createIcon('Close', 'kw-icon--sm')],
   });
   const toast = el('div', {
@@ -43,4 +43,34 @@ export function showToast(
     window.setTimeout(dismiss, autoHideMs);
   }
   return toast;
+}
+
+function handleToastCloseClick(evt: MouseEvent): void {
+  const target = evt.target instanceof Element ? evt.target : null;
+  const closeBtn = target?.closest('[data-toast-close]');
+  if (!closeBtn) return;
+  closeBtn.closest('.kw-toast')?.remove();
+}
+
+function scheduleOobToastAutoDismiss(region: Element): void {
+  for (const toast of region.querySelectorAll('.kw-toast')) {
+    window.setTimeout(() => toast.remove(), DEFAULT_TOAST_MS);
+  }
+}
+
+function handleOobToastSwap(evt: Event): void {
+  const detail = (evt as CustomEvent<{ target?: Element | null }>).detail;
+  const target = detail?.target;
+  if (target?.id === TOAST_REGION_ID) {
+    scheduleOobToastAutoDismiss(target);
+  }
+}
+
+export function installToastListeners(): () => void {
+  document.addEventListener('click', handleToastCloseClick);
+  document.body.addEventListener('htmx:oobAfterSwap', handleOobToastSwap);
+  return () => {
+    document.removeEventListener('click', handleToastCloseClick);
+    document.body.removeEventListener('htmx:oobAfterSwap', handleOobToastSwap);
+  };
 }

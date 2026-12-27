@@ -3,7 +3,14 @@ import * as amplifyAuth from 'aws-amplify/auth';
 import htmx from 'htmx.org';
 import * as devFooter from './devFooter';
 import * as bridge from './htmxBridge';
-import { installRouterListeners, navigate, renderCurrentRoute, resolveRoute, syncActiveNav } from './router';
+import {
+  installRouterListeners,
+  navigate,
+  renderCurrentRoute,
+  resolveRoute,
+  setModalDrawerHidden,
+  syncActiveNav,
+} from './router';
 
 vi.mock('aws-amplify/auth', () => ({
   signOut: vi.fn().mockResolvedValue(undefined),
@@ -56,6 +63,11 @@ describe('shell/router', () => {
     expect(resolveRoute('/scouts/PROFILE#raw/manage')).toEqual({
       kind: 'authed',
       apiPath: '/api/ui/profiles/PROFILE%23raw/manage',
+    });
+    expect(resolveRoute('/scouts/p1/campaigns/c1')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/campaigns/c1/shell?tab=orders',
+      apiPath: '/api/ui/campaigns/c1/orders',
     });
     expect(resolveRoute('/scouts/p1/campaigns/c1/orders')).toEqual({
       kind: 'authed',
@@ -382,6 +394,18 @@ describe('shell/router', () => {
     plain.dispatchEvent(new Event('input', { bubbles: true }));
     document.body.dispatchEvent(new Event('input', { bubbles: true }));
 
+    const areaWrap = document.createElement('div');
+    areaWrap.className = 'kw-field kw-field--floating';
+    const area = document.createElement('textarea');
+    areaWrap.appendChild(area);
+    document.body.appendChild(areaWrap);
+    area.value = 'Note';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(areaWrap.classList.contains('kw-field--filled')).toBe(true);
+    area.value = '';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(areaWrap.classList.contains('kw-field--filled')).toBe(false);
+
     cleanup();
   });
 
@@ -514,6 +538,123 @@ describe('shell/router', () => {
     navBtn.classList.remove('kw-nav-item--active');
     document.dispatchEvent(new CustomEvent('kw:shell-refreshed'));
     expect(navBtn.classList.contains('kw-nav-item--active')).toBe(true);
+
+    const faq = document.createElement('section');
+    faq.id = 'faq';
+    faq.scrollIntoView = vi.fn();
+    document.body.appendChild(faq);
+    window.history.replaceState({}, '', '/#faq');
+    await renderCurrentRoute('/');
+    expect(faq.scrollIntoView).toHaveBeenCalledTimes(1);
+
+    let resolveFirst!: (val: string | null) => void;
+    vi.spyOn(bridge, 'refreshIdToken').mockReturnValueOnce(
+      new Promise<string | null>((r) => {
+        resolveFirst = r;
+      }),
+    );
+    const staleNav = renderCurrentRoute('/scouts');
+    await renderCurrentRoute('/story');
+    resolveFirst('late-token');
+    await staleNav;
+    expect(document.body.textContent).toContain('The Story of KernelWorx');
+
+    let resolveShell!: () => void;
+    vi.spyOn(htmx, 'ajax').mockImplementationOnce(
+      () =>
+        new Promise<void>((r) => {
+          resolveShell = r;
+        }),
+    );
+    const staleShell = renderCurrentRoute('/scouts/p1/campaigns/c1/orders');
+    await vi.waitFor(() => expect(typeof resolveShell).toBe('function'));
+    await renderCurrentRoute('/story');
+    resolveShell();
+    await staleShell;
+    expect(document.body.textContent).toContain('The Story of KernelWorx');
+
+    let resolvePub!: () => void;
+    vi.spyOn(htmx, 'ajax').mockImplementationOnce(
+      () =>
+        new Promise<void>((r) => {
+          resolvePub = r;
+        }),
+    );
+    const stalePub = renderCurrentRoute('/o/c1/t1');
+    await vi.waitFor(() => expect(typeof resolvePub).toBe('function'));
+    await renderCurrentRoute('/story');
+    resolvePub();
+    await stalePub;
+    expect(document.body.textContent).toContain('The Story of KernelWorx');
+
+    cleanup();
+  });
+
+  it('covers shell fallback main, modal drawer aria-hidden restore, query append, and nav interception guards', async () => {
+    vi.spyOn(bridge, 'refreshIdToken').mockResolvedValue('tok');
+    vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
+    window.history.replaceState({}, '', '/create-campaign?');
+    await renderCurrentRoute('/create-campaign');
+    expect(document.getElementById('kw-main-content')).not.toBeNull();
+
+    const drawer = document.createElement('aside');
+    drawer.className = 'kw-drawer';
+    drawer.setAttribute('aria-hidden', 'false');
+    const dialog = document.createElement('dialog');
+    dialog.showModal = vi.fn();
+    dialog.close = vi.fn();
+    document.body.append(drawer, dialog);
+
+    setModalDrawerHidden(dialog, true);
+    expect(drawer.getAttribute('aria-hidden')).toBe('true');
+    setModalDrawerHidden(dialog, false);
+    expect(drawer.getAttribute('aria-hidden')).toBe('false');
+    setModalDrawerHidden(dialog, false);
+
+    drawer.removeAttribute('aria-hidden');
+    setModalDrawerHidden(dialog, true);
+    expect(drawer.getAttribute('aria-hidden')).toBe('true');
+    setModalDrawerHidden(dialog, false);
+    expect(drawer.hasAttribute('aria-hidden')).toBe(false);
+
+    const navAnchor = document.createElement('a');
+    navAnchor.href = '/home';
+    navAnchor.setAttribute('data-nav', '/home');
+    navAnchor.setAttribute('hx-get', '/api/ui/account/home');
+    document.body.appendChild(navAnchor);
+    const otherModal = document.createElement('dialog');
+    otherModal.setAttribute('open', '');
+    document.body.appendChild(otherModal);
+    setModalDrawerHidden(dialog, true);
+    setModalDrawerHidden(dialog, false);
+    expect(drawer.getAttribute('aria-hidden')).toBe('true');
+    otherModal.remove();
+    setModalDrawerHidden(dialog, false);
+    expect(drawer.hasAttribute('aria-hidden')).toBe(false);
+
+    vi.spyOn(htmx, 'ajax').mockImplementationOnce(async (_verb, _url, opts) => {
+      const m = document.createElement('main');
+      m.id = 'kw-main-content';
+      (opts as { target: Element }).target.appendChild(m);
+    });
+    document.getElementById('kw-shell-frame')!.remove();
+    await renderCurrentRoute('/home');
+    expect(document.getElementById('kw-main-content')).not.toBeNull();
+
+    const cleanup = installRouterListeners();
+    navAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 1 }));
+    navAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(navAnchor.classList.contains('kw-nav-item--active')).toBe(false);
+
+    const tablist = document.createElement('div');
+    tablist.setAttribute('role', 'tablist');
+    const bareTab = document.createElement('button');
+    bareTab.setAttribute('role', 'tab');
+    bareTab.setAttribute('hx-get', '/api/ui/admin/catalogs');
+    tablist.appendChild(bareTab);
+    document.body.appendChild(tablist);
+    bareTab.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(bareTab.getAttribute('aria-selected')).toBe('true');
 
     cleanup();
   });

@@ -14,6 +14,7 @@ import { renderAuthPage, renderLandingPage, renderPrivacyPage, renderStoryPage }
 
 const APP_ROOT_ID = 'app';
 const CAMPAIGN_PANEL_ID = 'kw-campaign-tab-panel';
+let renderSeq = 0;
 
 export type ResolvedRoute =
   | { kind: 'static'; page: 'landing' | 'privacy' | 'story' | 'login' | 'signup' | 'forgot-password' }
@@ -63,6 +64,17 @@ const EXACT_AUTHED_ROUTES: Record<string, string> = {
 
 const CAMPAIGN_TAB_SUFFIXES = new Set(['orders', 'summary', 'reports', 'settings']);
 
+function matchBareCampaignRoute(pathname: string): ResolvedRoute | null {
+  const bareMatch = /^\/scouts\/[^/]+\/campaigns\/([^/]+)\/?$/.exec(pathname);
+  if (!bareMatch) return null;
+  const campId = safeEncodeSegment(bareMatch[1]);
+  return {
+    kind: 'authed',
+    shellPath: `/api/ui/campaigns/${campId}/shell?tab=orders`,
+    apiPath: `/api/ui/campaigns/${campId}/orders`,
+  };
+}
+
 function resolveCampaignSubRoute(pathname: string): ResolvedRoute | null {
   const editMatch = /^\/scouts\/[^/]+\/campaigns\/([^/]+)\/orders\/([^/]+)\/edit\/?$/.exec(pathname);
   if (editMatch) {
@@ -92,7 +104,7 @@ function resolveCampaignSubRoute(pathname: string): ResolvedRoute | null {
       apiPath: `/api/ui/campaigns/${campId}/${tabMatch[2]}`,
     };
   }
-  return null;
+  return matchBareCampaignRoute(pathname);
 }
 
 const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
@@ -186,7 +198,7 @@ function renderStaticPage(
   root.appendChild(renderAuthPage(page));
 }
 
-async function renderPublicApiPage(root: HTMLElement, apiPath: string): Promise<void> {
+async function renderPublicApiPage(root: HTMLElement, apiPath: string, seq: number): Promise<void> {
   setRobotsNoIndex(true);
   clearEl(root);
   root.appendChild(el('div', { className: 'kw-public-loading', children: [createSpinner('Loading')] }));
@@ -195,6 +207,7 @@ async function renderPublicApiPage(root: HTMLElement, apiPath: string): Promise<
     swap: 'innerHTML',
     headers: { 'HX-Request': 'true' },
   });
+  if (seq !== renderSeq) return;
 }
 
 async function ensureShellFrame(root: HTMLElement): Promise<HTMLElement> {
@@ -257,37 +270,53 @@ function appendQueryString(apiPath: string, currentPath: string): string {
   return `${apiPath}${sep}${query}`;
 }
 
-async function renderAuthedRoute(
-  root: HTMLElement,
-  route: { apiPath: string; shellPath?: string; panelId?: string },
-  currentPath: string,
+async function loadSimpleAuthedPage(mainEl: HTMLElement, apiPath: string, currentPath: string): Promise<void> {
+  clearEl(mainEl);
+  const spinner = createSpinner('Loading page');
+  if (apiPath === '/api/ui/catalogs') {
+    spinner.classList.add('kw-loading-center--sm');
+  }
+  mainEl.appendChild(spinner);
+  await htmx.ajax('get', appendQueryString(apiPath, currentPath), { target: mainEl, swap: 'innerHTML' });
+}
+
+async function loadShellAuthedPage(
+  mainEl: HTMLElement,
+  route: { apiPath: string; shellPath: string; panelId?: string },
+  seq: number,
 ): Promise<void> {
-  const token = await refreshIdToken();
-  if (!token) {
-    redirectToLogin(currentPath);
-    return;
-  }
-  const mainEl = await ensureShellFrame(root);
-  syncActiveNav(currentPath);
-  if (!route.shellPath) {
-    clearEl(mainEl);
-    const spinner = createSpinner('Loading page');
-    if (route.apiPath === '/api/ui/catalogs') {
-      spinner.classList.add('kw-loading-center--sm');
-    }
-    mainEl.appendChild(spinner);
-    await htmx.ajax('get', appendQueryString(route.apiPath, currentPath), { target: mainEl, swap: 'innerHTML' });
-    return;
-  }
   clearEl(mainEl);
   mainEl.appendChild(createSpinner('Loading campaign'));
   await htmx.ajax('get', route.shellPath, { target: mainEl, swap: 'innerHTML' });
+  if (seq !== renderSeq) return;
   const bodySlot = resolvePanelSlot(route.panelId, mainEl);
   preparePanelSlot(bodySlot);
   await htmx.ajax('get', route.apiPath, { target: bodySlot, swap: 'innerHTML' });
 }
 
-async function dispatchRoute(root: HTMLElement, route: ResolvedRoute): Promise<void> {
+async function renderAuthedRoute(
+  root: HTMLElement,
+  route: { apiPath: string; shellPath?: string; panelId?: string },
+  currentPath: string,
+  seq: number,
+): Promise<void> {
+  const token = await refreshIdToken();
+  if (seq !== renderSeq) return;
+  if (!token) {
+    redirectToLogin(currentPath);
+    return;
+  }
+  const mainEl = await ensureShellFrame(root);
+  if (seq !== renderSeq) return;
+  syncActiveNav(currentPath);
+  if (!route.shellPath) {
+    await loadSimpleAuthedPage(mainEl, route.apiPath, currentPath);
+    return;
+  }
+  await loadShellAuthedPage(mainEl, { ...route, shellPath: route.shellPath }, seq);
+}
+
+async function dispatchRoute(root: HTMLElement, route: ResolvedRoute, seq: number): Promise<void> {
   if (route.kind === 'unknown') {
     window.history.replaceState({}, '', '/');
     renderStaticPage(root, 'landing');
@@ -298,13 +327,21 @@ async function dispatchRoute(root: HTMLElement, route: ResolvedRoute): Promise<v
     return;
   }
   if (route.kind === 'public-api') {
-    await renderPublicApiPage(root, route.apiPath);
+    await renderPublicApiPage(root, route.apiPath, seq);
     return;
   }
-  await renderAuthedRoute(root, route, `${window.location.pathname}${window.location.search}`);
+  await renderAuthedRoute(root, route, `${window.location.pathname}${window.location.search}`, seq);
+}
+
+function scrollToCurrentHash(): void {
+  const rawHash = window.location.hash;
+  if (!rawHash || rawHash.length < 2) return;
+  const target = document.getElementById(rawHash.slice(1));
+  target?.scrollIntoView?.();
 }
 
 export async function renderCurrentRoute(pathname = window.location.pathname): Promise<void> {
+  const seq = ++renderSeq;
   const route = resolveRoute(pathname);
   if (route.kind === 'public-api') {
     unmountDevFooter();
@@ -312,7 +349,8 @@ export async function renderCurrentRoute(pathname = window.location.pathname): P
     setRobotsNoIndex(false);
     mountDevFooter();
   }
-  await dispatchRoute(getAppRoot(), route);
+  await dispatchRoute(getAppRoot(), route, seq);
+  if (seq === renderSeq) scrollToCurrentHash();
 }
 
 export function navigate(path: string, replace = false): void {
@@ -562,10 +600,10 @@ function updateSubmitMinState(input: HTMLInputElement): void {
 }
 
 function handleDocumentInput(event: Event): void {
-  const input = event.target instanceof HTMLInputElement ? event.target : null;
-  if (!input) return;
-  input.closest('.kw-field--floating')?.classList.toggle('kw-field--filled', input.value.length > 0);
-  updateSubmitMinState(input);
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
+  target.closest('.kw-field--floating')?.classList.toggle('kw-field--filled', target.value.length > 0);
+  if (target instanceof HTMLInputElement) updateSubmitMinState(target);
 }
 
 export function installRouterListeners(): () => void {

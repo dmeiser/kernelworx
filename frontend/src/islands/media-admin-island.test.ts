@@ -201,8 +201,6 @@ describe('islands/media-admin-island', () => {
     const authFetch = vi
       .spyOn(bridge, 'authenticatedFetch')
       .mockResolvedValueOnce(new Response(JSON.stringify([{ profileId: 'p-1', sellerName: 'Avery' }]), { status: 200 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify([{ profileId: 'p-1', sellerName: 'Avery' }]), { status: 200 }))
-      .mockResolvedValueOnce(new Response(null, { status: 200 }))
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
 
     const el = document.createElement('kw-account-purge-stepper');
@@ -227,7 +225,7 @@ describe('islands/media-admin-island', () => {
     await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/login', true));
     expect(el.textContent).toContain('Account Deleted');
     expect(authUtils.attemptSignOut).toHaveBeenCalledTimes(1);
-    expect(authFetch).toHaveBeenCalledWith('/api/v1/account/delete', { method: 'DELETE' });
+    expect(authFetch.mock.calls.map((call) => call[0])).toEqual(['/api/v1/profiles', '/api/v1/account/delete']);
   });
 
   it('covers uploader error paths, share QR error, dialog showModal/close, and purge error paths', async () => {
@@ -347,6 +345,7 @@ describe('islands/media-admin-island', () => {
     vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce('plain purge error');
     confirmBtn.click();
     await vi.waitFor(() => expect(admin.textContent).toContain('Purge failed'));
+    await vi.waitFor(() => expect(confirmBtn.disabled).toBe(false));
 
     vi.spyOn(bridge, 'authenticatedFetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
@@ -420,5 +419,54 @@ describe('islands/media-admin-island', () => {
     showModal.mockClear();
     deleteBtn.click();
     expect(showModal).not.toHaveBeenCalled();
+  });
+
+  it('ignores double-clicks while admin or self deletion is in flight', async () => {
+    let resolveAdmin!: (r: Response) => void;
+    const adminFetch = vi.spyOn(bridge, 'authenticatedFetch').mockImplementationOnce(
+      () =>
+        new Promise<Response>((r) => {
+          resolveAdmin = r;
+        }),
+    );
+    const admin = document.createElement('kw-account-purge-stepper');
+    admin.setAttribute('data-mode', 'admin');
+    admin.setAttribute('data-account-id', 'acct-busy');
+    document.body.appendChild(admin);
+    (admin.querySelector('button') as HTMLButtonElement).click();
+    const adminConfirm = Array.from(admin.querySelectorAll('dialog button')).find(
+      (b) => b.textContent === 'Delete User',
+    ) as HTMLButtonElement;
+    adminConfirm.click();
+    expect(adminConfirm.disabled).toBe(true);
+    adminConfirm.click();
+    expect(adminFetch).toHaveBeenCalledTimes(1);
+    resolveAdmin(new Response(null, { status: 500 }));
+    await vi.waitFor(() => expect(adminConfirm.disabled).toBe(false));
+
+    let resolveSelf!: (r: Response) => void;
+    const selfFetch = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((r) => {
+            resolveSelf = r;
+          }),
+      );
+    const self = document.createElement('kw-account-purge-stepper');
+    document.body.appendChild(self);
+    (self.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(self.textContent).toContain('No profiles found'));
+    const selfConfirm = Array.from(self.querySelectorAll('dialog button')).find(
+      (b) => b.textContent === 'Delete Account',
+    ) as HTMLButtonElement;
+    selfConfirm.disabled = false;
+    selfConfirm.click();
+    expect(selfConfirm.disabled).toBe(true);
+    selfConfirm.click();
+    expect(selfFetch).toHaveBeenCalledTimes(3);
+    resolveSelf(new Response(null, { status: 500 }));
+    await vi.waitFor(() => expect(selfConfirm.disabled).toBe(false));
   });
 });

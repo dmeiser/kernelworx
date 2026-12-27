@@ -72,7 +72,8 @@ function createFooterColumn(heading: string, links: HTMLAnchorElement[]): HTMLEl
   });
 }
 
-function createLandingFooter(): HTMLElement {
+function createLandingFooter(isHome: boolean): HTMLElement {
+  const hash = (id: string) => (isHome ? `#${id}` : `/#${id}`);
   const brandCol = el('div', {
     className: 'kw-footer-brand',
     children: [
@@ -90,10 +91,10 @@ function createLandingFooter(): HTMLElement {
     ],
   });
   const productCol = createFooterColumn('Product', [
-    el('a', { text: 'How it works', attrs: { href: '/#how-it-works' } }),
-    el('a', { text: 'Features', attrs: { href: '/#features' } }),
+    el('a', { text: 'How it works', attrs: { href: hash('how-it-works') } }),
+    el('a', { text: 'Features', attrs: { href: hash('features') } }),
     el('a', { text: 'Our story', attrs: { href: '/story', 'data-nav': true } }),
-    el('a', { text: 'FAQ', attrs: { href: '/#faq' } }),
+    el('a', { text: 'FAQ', attrs: { href: hash('faq') } }),
   ]);
   const projectCol = createFooterColumn('Project', [
     createExternalLink(SPONSOR_URL, 'Sponsor'),
@@ -154,20 +155,20 @@ function createSectionHead(kicker: string, title: string, subtitle: string): HTM
   });
 }
 
+const STEP_SVG_MARKUP: Record<number, string> = {
+  1: '<rect x="14" y="40" width="92" height="9" rx="4.5" fill="#595959"></rect><rect x="14" y="58" width="58" height="9" rx="4.5" fill="#595959"></rect><rect x="14" y="80" width="40" height="14" rx="7" fill="#1976d2"></rect>',
+  2: '<rect x="14" y="38" width="44" height="38" rx="6" fill="none" stroke="#595959" stroke-width="2"></rect><rect x="66" y="38" width="44" height="38" rx="6" fill="none" stroke="#1976d2" stroke-width="2"></rect><rect x="14" y="84" width="96" height="9" rx="4.5" fill="#595959"></rect>',
+  3: '<path d="M16 70l20 16 28-44" fill="none" stroke="#1976d2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path><rect x="72" y="44" width="38" height="9" rx="4.5" fill="#595959"></rect><rect x="72" y="64" width="26" height="9" rx="4.5" fill="#595959"></rect>',
+};
+
 function createStepSvg(stepNumber: number): SVGSVGElement {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 124 108');
   svg.setAttribute('width', '100%');
   svg.setAttribute('height', '100%');
   svg.setAttribute('aria-hidden', 'true');
-  const markup =
-    stepNumber === 1
-      ? '<rect x="14" y="40" width="92" height="9" rx="4.5" fill="#595959"></rect><rect x="14" y="58" width="58" height="9" rx="4.5" fill="#595959"></rect><rect x="14" y="80" width="40" height="14" rx="7" fill="#1976d2"></rect>'
-      : stepNumber === 2
-        ? '<rect x="14" y="38" width="44" height="38" rx="6" fill="none" stroke="#595959" stroke-width="2"></rect><rect x="66" y="38" width="44" height="38" rx="6" fill="none" stroke="#1976d2" stroke-width="2"></rect><rect x="14" y="84" width="96" height="9" rx="4.5" fill="#595959"></rect>'
-        : '<path d="M16 70l20 16 28-44" fill="none" stroke="#1976d2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"></path><rect x="72" y="44" width="38" height="9" rx="4.5" fill="#595959"></rect><rect x="72" y="64" width="26" height="9" rx="4.5" fill="#595959"></rect>';
   // Static decorative SVG shapes for the three marketing steps.
-  svg.innerHTML = markup;
+  svg.innerHTML = STEP_SVG_MARKUP[stepNumber] ?? STEP_SVG_MARKUP[3];
   return svg;
 }
 
@@ -512,7 +513,7 @@ function buildLandingMain(): HTMLElement {
 export function renderLandingPage(): HTMLElement {
   return el('div', {
     className: 'kw-landing',
-    children: [createLandingHeader(true), buildLandingMain(), createLandingFooter()],
+    children: [createLandingHeader(true), buildLandingMain(), createLandingFooter(true)],
   });
 }
 
@@ -688,7 +689,7 @@ export function renderPrivacyPage(): HTMLElement {
     children: [
       createLandingHeader(false),
       el('div', { className: 'kw-container kw-container--md kw-privacy-container', children: [card] }),
-      createLandingFooter(),
+      createLandingFooter(false),
     ],
   });
 }
@@ -733,7 +734,7 @@ export function renderStoryPage(): HTMLElement {
           }),
         ],
       }),
-      createLandingFooter(),
+      createLandingFooter(false),
     ],
   });
 }
