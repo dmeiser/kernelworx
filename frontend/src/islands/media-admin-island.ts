@@ -6,8 +6,9 @@ import { authenticatedFetch, MAIN_CONTENT_ID } from '../shell/htmxBridge';
 import { navigate } from '../shell/router';
 
 interface PresignedUploadResponse {
-  url: string;
+  uploadUrl: string;
   fields: Record<string, string>;
+  s3Key: string;
 }
 
 interface ProfileIdItem {
@@ -23,7 +24,7 @@ async function uploadToPresignedUrl(presigned: PresignedUploadResponse, file: Fi
     formData.append(key, value);
   }
   formData.append('file', file);
-  return fetch(presigned.url, { method: 'POST', body: formData });
+  return fetch(presigned.uploadUrl, { method: 'POST', body: formData });
 }
 
 function showDialogModal(dialog: HTMLDialogElement): void {
@@ -59,6 +60,8 @@ async function performQrUploadSteps(encoded: string, file: File): Promise<void> 
   if (!uploadRes.ok) throw new Error(`Upload failed (${uploadRes.status})`);
   const confirmRes = await authenticatedFetch(`/api/v1/payments/methods/${encoded}/qr-confirm`, {
     method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ s3Key: presigned.s3Key }),
   });
   if (!confirmRes.ok) throw new Error(`Confirm failed (${confirmRes.status})`);
 }
@@ -375,10 +378,10 @@ export class KwAccountPurgeStepper extends HTMLElement {
     try {
       const profiles = await fetchProfilesList(`${base}/profiles`);
       const profileIds = profiles.map((p) => p.profileId);
-      await this.deleteStep(`${base}/orders`);
-      await this.deleteStep(`${base}/campaigns`);
-      await this.deleteStep(`${base}/shares`);
-      await this.deleteStep(`${base}/profiles`);
+      await this.postStep(`${base}/delete-orders`);
+      await this.postStep(`${base}/delete-campaigns`);
+      await this.postStep(`${base}/delete-shares`);
+      await this.postStep(`${base}/delete-profiles`);
       const purgeRes = await authenticatedFetch(`${base}/purge`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -392,6 +395,11 @@ export class KwAccountPurgeStepper extends HTMLElement {
       closeDialogModal(dialog);
       setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Purge failed');
     }
+  }
+
+  private async postStep(url: string): Promise<void> {
+    const res = await authenticatedFetch(url, { method: 'POST' });
+    if (!res.ok) throw new Error(`Delete step failed at ${url} (${res.status})`);
   }
 
   private async deleteStep(url: string): Promise<void> {

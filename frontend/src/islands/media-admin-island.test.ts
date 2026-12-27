@@ -53,9 +53,17 @@ describe('islands/media-admin-island', () => {
     const revokeUrl = vi.fn();
     vi.stubGlobal('URL', { createObjectURL: createUrl, revokeObjectURL: revokeUrl });
 
-    vi.spyOn(bridge, 'authenticatedFetch')
+    const authFetch = vi
+      .spyOn(bridge, 'authenticatedFetch')
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ url: 'https://s3.example.com', fields: { key: 'k' } }), { status: 200 }),
+        new Response(
+          JSON.stringify({
+            uploadUrl: 'https://s3.example.com',
+            fields: { key: 'k' },
+            s3Key: 'payment-qr-codes/k.png',
+          }),
+          { status: 200 },
+        ),
       )
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
     const fetchMock = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 }));
@@ -73,6 +81,12 @@ describe('islands/media-admin-island', () => {
 
     (el.querySelector('button') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledTimes(1));
+    expect(fetchMock).toHaveBeenCalledWith('https://s3.example.com', expect.objectContaining({ method: 'POST' }));
+    expect(authFetch).toHaveBeenNthCalledWith(2, '/api/v1/payments/methods/Venmo/qr-confirm', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ s3Key: 'payment-qr-codes/k.png' }),
+    });
     expect(el.textContent).toContain('QR code uploaded.');
 
     el.remove();
@@ -162,12 +176,16 @@ describe('islands/media-admin-island', () => {
     await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledTimes(1));
     expect(authFetch.mock.calls.map((call) => call[0])).toEqual([
       '/api/v1/admin/users/acct-1/profiles',
-      '/api/v1/admin/users/acct-1/orders',
-      '/api/v1/admin/users/acct-1/campaigns',
-      '/api/v1/admin/users/acct-1/shares',
-      '/api/v1/admin/users/acct-1/profiles',
+      '/api/v1/admin/users/acct-1/delete-orders',
+      '/api/v1/admin/users/acct-1/delete-campaigns',
+      '/api/v1/admin/users/acct-1/delete-shares',
+      '/api/v1/admin/users/acct-1/delete-profiles',
       '/api/v1/admin/users/acct-1/purge',
     ]);
+    expect(authFetch.mock.calls[1][1]).toEqual({ method: 'POST' });
+    expect(authFetch.mock.calls[2][1]).toEqual({ method: 'POST' });
+    expect(authFetch.mock.calls[3][1]).toEqual({ method: 'POST' });
+    expect(authFetch.mock.calls[4][1]).toEqual({ method: 'POST' });
   });
 
   it('runs self-service account deletion stepper with DELETE confirmation', async () => {
@@ -227,7 +245,9 @@ describe('islands/media-admin-island', () => {
     await vi.waitFor(() => expect(uploader.textContent).toContain('500'));
 
     vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ url: 'https://s3.example.com', fields: {} }), { status: 200 }),
+      new Response(JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: {}, s3Key: 'k.png' }), {
+        status: 200,
+      }),
     );
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 403 })));
     (uploader.querySelector('button') as HTMLButtonElement).click();
@@ -235,7 +255,9 @@ describe('islands/media-admin-island', () => {
 
     vi.spyOn(bridge, 'authenticatedFetch')
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ url: 'https://s3.example.com', fields: {} }), { status: 200 }),
+        new Response(JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: {}, s3Key: 'k.png' }), {
+          status: 200,
+        }),
       )
       .mockResolvedValueOnce(new Response(null, { status: 500 }));
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })));
@@ -326,7 +348,9 @@ describe('islands/media-admin-island', () => {
     await vi.waitFor(() => expect(self.textContent).toContain('Account deletion failed'));
 
     vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ url: 'https://s3.example.com', fields: {} }), { status: 200 }),
+      new Response(JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: {}, s3Key: 'k.png' }), {
+        status: 200,
+      }),
     );
     vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce('network err'));
     (uploader.querySelector('button') as HTMLButtonElement).click();
