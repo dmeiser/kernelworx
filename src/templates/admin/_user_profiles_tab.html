@@ -12,10 +12,10 @@
       <tbody>
         {% for profile in profiles %}
         <tr>
-          <td><span class="kw-mono">{{ profile.profile_id }}</span></td>
+          <td><span class="kw-body2 kw-mono">{{ profile.profile_id }}</span></td>
           <td>{{ profile.seller_name }}</td>
           <td>{{ profile.created_display }}</td>
-          <td class="kw-text-right"><button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" popovertarget="kw-transfer-dialog">{{ icon('SwapHoriz', class_name='kw-icon kw-icon--sm') }}Transfer</button></td>
+          <td class="kw-text-right"><div class="kw-row kw-row--right"><button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" popovertarget="kw-transfer-dialog">{{ icon('SwapHoriz', class_name='kw-icon kw-icon--sm') }}Transfer</button></div></td>
         </tr>
         {% endfor %}
       </tbody>

@@ -5,7 +5,7 @@
     <div class="kw-mb-2">
       <p class="kw-body2">Seller: {{ receipt.sellerName }}</p>
       <p class="kw-body2">Buyer: {{ receipt.buyerFirstName }} {{ receipt.buyerLastName }}</p>
-      <p class="kw-body2">Placed: {{ placed_date }}</p>
+      <p class="kw-body2 kw-gutter-bottom">Placed: {{ placed_date }}</p>
       <code class="kw-body2 kw-mono">Order reference: {{ receipt.orderId }}</code>
       <div>
         <span class="kw-chip kw-chip--{{ status_variant }}" data-testid="receipt-status-chip"><span class="kw-chip__label">{{ status_label }}</span></span>

@@ -19,15 +19,15 @@
   {% endcall %}
 
   {% if active_campaigns %}
-  <section class="kw-stack kw-stack--sm">
+  <section>
     {% if inactive_campaigns %}
     <h6 class="kw-h6 kw-gutter-bottom">Active Campaigns</h6>
     {% endif %}
     <div class="kw-grid-3">
       {% for campaign in active_campaigns %}
-      <article class="kw-card kw-profile-card">
+      <article class="kw-card kw-card--elevated kw-profile-card">
         <div class="kw-card-content kw-profile-card__content kw-stack">
-          <div class="kw-row kw-row--between">
+          <div class="kw-row kw-row--between kw-gutter-bottom">
             <h3 class="kw-h6 kw-profile-card__name">{{ campaign.campaignName }} {{ campaign.campaignYear }}</h3>
             {{ chip('Active', variant='success') }}
           </div>
@@ -62,13 +62,13 @@
   {% endif %}
 
   {% if inactive_campaigns %}
-  <section class="kw-stack kw-stack--sm">
+  <section>
     <h6 class="kw-h6 kw-gutter-bottom">Inactive Campaigns</h6>
     <div class="kw-grid-3">
       {% for campaign in inactive_campaigns %}
-      <article class="kw-card kw-profile-card">
+      <article class="kw-card kw-card--elevated kw-profile-card">
         <div class="kw-card-content kw-profile-card__content kw-stack">
-          <div class="kw-row kw-row--between">
+          <div class="kw-row kw-row--between kw-gutter-bottom">
             <h3 class="kw-h6 kw-profile-card__name">{{ campaign.campaignName }} {{ campaign.campaignYear }}</h3>
           </div>
           <div class="kw-stack kw-stack--sm">

@@ -1,19 +1,19 @@
 {# cspell:ignore endcall #}
 {% from "partials/macros.html" import page_header %}
-<div class="kw-container kw-container--md kw-stack kw-stack--lg" id="kw-create-campaign-page">
+<div class="kw-container kw-container--md" id="kw-create-campaign-page">
   {{ page_header("Create New Campaign", back_href="/scouts", back_label="Back", back_aria_label="Back") }}
 
   <div id="kw-create-campaign-error"></div>
 
   <div class="kw-paper">
     <form
-      class="kw-card-content kw-card-content--padded kw-stack kw-stack--lg"
+      class="kw-card-content kw-card-content--padded kw-create-campaign-form"
       hx-post="/api/ui/campaigns"
       hx-target="#kw-create-campaign-error"
       hx-swap="innerHTML"
       hx-target-422="#kw-create-campaign-error"
     >
-      <div class="kw-stack kw-stack--sm">
+      <div class="kw-create-section">
         <h6 class="kw-h6 kw-gutter-bottom">Select Profile *</h6>
         <div class="kw-field kw-field--floating{% if selected_profile_id %} kw-field--filled{% endif %}">
           <div class="kw-input-box">
@@ -33,9 +33,9 @@
         </div>
       </div>
 
-      <hr class="kw-divider">
+      <hr class="kw-divider kw-divider--full">
 
-      <div class="kw-stack kw-stack--sm">
+      <div class="kw-create-section">
         <h6 class="kw-h6 kw-gutter-bottom">Product Catalog</h6>
         <div class="kw-field kw-field--floating{% if selected_catalog_id %} kw-field--filled{% endif %}">
           <div class="kw-input-box">
@@ -56,9 +56,9 @@
         </div>
       </div>
 
-      <hr class="kw-divider">
+      <hr class="kw-divider kw-divider--full">
 
-      <div class="kw-stack kw-stack--sm">
+      <div class="kw-create-section">
         <h6 class="kw-h6 kw-gutter-bottom">Campaign Information</h6>
         <div class="kw-row kw-row--md kw-campaign-name-year">
           <div class="kw-field kw-field--floating kw-field--grow">
@@ -76,70 +76,72 @@
         </div>
       </div>
 
-      <hr class="kw-divider">
+      <hr class="kw-divider kw-divider--full">
 
-      <div class="kw-accordion">
-        <h3 class="kw-accordion-heading">
-          <button
-            type="button"
-            class="kw-accordion-trigger"
-            aria-expanded="false"
-            aria-controls="kw-cc-unit-panel"
-          >
-            <span>Unit Information (Optional)</span>
-            <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon kw-icon--sm') }}</span>
-          </button>
-        </h3>
-        <div id="kw-cc-unit-panel" class="kw-accordion-body kw-stack kw-stack--sm" hidden>
-          <div role="alert" class="kw-callout kw-callout--info">
-            {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
-            <div class="kw-callout-body">
-              Adding unit information enables participation in unit reports and allows coordination with other unit members.
-            </div>
-          </div>
-          <div class="kw-grid-2">
-            <div class="kw-field kw-field--floating kw-field--filled">
-              <div class="kw-input-box">
-                <select id="kw-cc-unit-type" class="kw-select" name="unitType">
-                  {% for ut in unit_types %}
-                  <option value="{{ ut.value }}">{{ ut.label }}</option>
-                  {% endfor %}
-                </select>
+      <div class="kw-create-section">
+        <div class="kw-accordion">
+          <h3 class="kw-accordion-heading">
+            <button
+              type="button"
+              class="kw-accordion-trigger"
+              aria-expanded="false"
+              aria-controls="kw-cc-unit-panel"
+            >
+              <span>Unit Information (Optional)</span>
+              <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon kw-icon--sm') }}</span>
+            </button>
+          </h3>
+          <div id="kw-cc-unit-panel" class="kw-accordion-body kw-stack kw-stack--sm" hidden>
+            <div role="alert" class="kw-callout kw-callout--info">
+              {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
+              <div class="kw-callout-body">
+                Adding unit information enables participation in unit reports and allows coordination with other unit members.
               </div>
-              <label class="kw-label kw-label--floating" for="kw-cc-unit-type">Unit Type</label>
             </div>
-            <div class="kw-field kw-field--floating">
-              <div class="kw-input-box">
-                <input id="kw-cc-unit-number" class="kw-input" type="number" name="unitNumber" min="1">
+            <div class="kw-grid-2">
+              <div class="kw-field kw-field--floating kw-field--filled">
+                <div class="kw-input-box">
+                  <select id="kw-cc-unit-type" class="kw-select" name="unitType">
+                    {% for ut in unit_types %}
+                    <option value="{{ ut.value }}">{{ ut.label }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <label class="kw-label kw-label--floating" for="kw-cc-unit-type">Unit Type</label>
               </div>
-              <label class="kw-label kw-label--floating" for="kw-cc-unit-number">Unit Number</label>
+              <div class="kw-field kw-field--floating">
+                <div class="kw-input-box">
+                  <input id="kw-cc-unit-number" class="kw-input" type="number" name="unitNumber" min="1">
+                </div>
+                <label class="kw-label kw-label--floating" for="kw-cc-unit-number">Unit Number</label>
+              </div>
             </div>
-          </div>
-          <div class="kw-grid-2">
-            <div class="kw-field kw-field--floating">
-              <div class="kw-input-box">
-                <input id="kw-cc-city" class="kw-input" type="text" name="city">
+            <div class="kw-grid-2">
+              <div class="kw-field kw-field--floating">
+                <div class="kw-input-box">
+                  <input id="kw-cc-city" class="kw-input" type="text" name="city">
+                </div>
+                <label class="kw-label kw-label--floating" for="kw-cc-city">City</label>
               </div>
-              <label class="kw-label kw-label--floating" for="kw-cc-city">City</label>
-            </div>
-            <div class="kw-field kw-field--floating kw-field--filled">
-              <div class="kw-input-box">
-                <select id="kw-cc-state" class="kw-select" name="state">
-                  <option value="">Select state</option>
-                  {% for st in us_states %}
-                  <option value="{{ st }}">{{ st }}</option>
-                  {% endfor %}
-                </select>
+              <div class="kw-field kw-field--floating kw-field--filled">
+                <div class="kw-input-box">
+                  <select id="kw-cc-state" class="kw-select" name="state">
+                    <option value="">Select state</option>
+                    {% for st in us_states %}
+                    <option value="{{ st }}">{{ st }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+                <label class="kw-label kw-label--floating" for="kw-cc-state">State</label>
               </div>
-              <label class="kw-label kw-label--floating" for="kw-cc-state">State</label>
             </div>
           </div>
         </div>
       </div>
 
-      <hr class="kw-divider">
+      <hr class="kw-divider kw-divider--full">
 
-      <div class="kw-stack kw-stack--sm">
+      <div class="kw-create-section">
         <h6 class="kw-h6 kw-gutter-bottom">Campaign Dates (Optional)</h6>
         <div class="kw-grid-2">
           <div class="kw-field kw-field--floating kw-field--filled">
@@ -158,7 +160,7 @@
       </div>
 
       <div class="kw-row kw-row--right">
-        <button type="button" class="kw-btn kw-btn--text" data-nav="/scouts">Cancel</button>
+        <button type="button" class="kw-btn kw-btn--text kw-btn--min-120" data-nav="/scouts">Cancel</button>
         <button type="submit" class="kw-btn kw-btn--primary" disabled>
           {{ icon('Save', class_name='kw-icon kw-icon--sm') }}
           Create Campaign
