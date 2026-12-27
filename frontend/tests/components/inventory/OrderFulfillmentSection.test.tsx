@@ -36,9 +36,7 @@ vi.mock('../../../src/lib/idempotency', () => ({
 const mockCreateIdempotencyKey = vi.mocked(createIdempotencyKey);
 
 /** One unit order with two lines and a fulfillment history; overrides replace fields. */
-const makeOrder = (
-  overrides: Partial<GqlUnitOrderFieldsFragment> = {},
-): GqlUnitOrderFieldsFragment => ({
+const makeOrder = (overrides: Partial<GqlUnitOrderFieldsFragment> = {}): GqlUnitOrderFieldsFragment => ({
   __typename: 'UnitOrder',
   orderId: 'order-1',
   profileId: 'profile-1',
@@ -215,10 +213,7 @@ const pickOption = async (
 function renderSection(mocks: MockedResponse[], onInventoryChanged?: () => void, unitCampaignId = 'uc-1') {
   return render(
     <MockedProvider mocks={mocks}>
-      <OrderFulfillmentSection
-        unitCampaignId={unitCampaignId}
-        onInventoryChanged={onInventoryChanged}
-      />
+      <OrderFulfillmentSection unitCampaignId={unitCampaignId} onInventoryChanged={onInventoryChanged} />
     </MockedProvider>,
   );
 }
@@ -641,9 +636,7 @@ describe('OrderFulfillmentSection', () => {
           return true;
         },
       },
-      ...(error !== undefined
-        ? { error }
-        : { result: { data: { fulfillIndividualOrderLine: makeOrder() } } }),
+      ...(error !== undefined ? { error } : { result: { data: { fulfillIndividualOrderLine: makeOrder() } } }),
     });
     const user = userEvent.setup();
     renderSection([
@@ -711,7 +704,9 @@ describe('OrderFulfillmentSection', () => {
     expect(inputs[0]?.idempotencyKey).toBe('rev-key-1');
     expect(inputs[1]?.idempotencyKey).toBe('rev-key-1');
 
-    await user.click(within(dialog).getByRole('button', { name: /^cancel$/i }));
+    const cancel = within(dialog).getByRole('button', { name: /^cancel$/i });
+    await waitFor(() => expect(cancel).toBeEnabled());
+    await user.click(cancel);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     const dialog2 = await openReverse();
     await user.type(within(dialog2).getByLabelText(/^Reason/), 'fix count');
