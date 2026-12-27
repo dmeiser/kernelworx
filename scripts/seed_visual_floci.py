@@ -60,7 +60,6 @@ SEEDED_CAMPAIGN_KEYS = (
     ("PROFILE#prof-2", "CAMPAIGN#camp-2"),
 )
 SEEDED_CATALOG_IDS = ("CATALOG#cat-1", "CATALOG#cat-2")
-SEEDED_ORDER_KEYS = (("CAMPAIGN#camp-old", "ORDER#camp-old#ord-rcpt"),)
 SEEDED_INVITE_CODES = ("SCOUTINV1234",)
 SEEDED_SHARE_TOKENS = ("tok-1",)
 
@@ -216,9 +215,6 @@ def _delete_seeded_profile_tree(ddb: Any, profile_ids: set[str]) -> None:
         for order in _query_all(orders, KeyConditionExpression=Key("campaignId").eq(cid)):
             orders.delete_item(Key={"campaignId": cid, "orderId": order["orderId"]})
         campaigns.delete_item(Key={"profileId": pid, "campaignId": cid})
-
-    for cid, oid in SEEDED_ORDER_KEYS:
-        orders.delete_item(Key={"campaignId": cid, "orderId": oid})
 
 
 def _cleanup_all(cfg: dict[str, str], clients: dict[str, Any], state_dir: Path) -> None:
@@ -701,6 +697,8 @@ def _seed_profiles_campaigns_orders(
             "totalAmountCents": 6000,
             "notes": "Leave on porch.",
             "status": "CONFIRMED",
+            "orderSource": "PUBLIC",
+            "receiptToken": "rtok-1",
             "fulfillmentVersion": 0,
             "fulfillments": [],
             "createdAt": "2026-10-12T16:30:00Z",
@@ -775,40 +773,6 @@ def _seed_profiles_campaigns_orders(
             "fulfillments": [],
             "createdAt": "2026-10-15T11:15:00Z",
             "updatedAt": "2026-10-15T11:15:00Z",
-        },
-        {
-            "campaignId": "CAMPAIGN#camp-old",
-            "orderId": "ORDER#camp-old#ord-rcpt",
-            "orderSortKey": "2026-10-12T16:30:00Z#ORDER#camp-old#ord-rcpt",
-            "profileId": "PROFILE#prof-1",
-            "sellerName": "Avery Rivera",
-            "customerName": "Morgan Ellis",
-            "customerFirstName": "Morgan",
-            "customerLastName": "Ellis",
-            "customerPhone": "3035550101",
-            "customerAddress": {"street": "142 Pine St", "city": "Denver", "state": "CO", "zipCode": "80202"},
-            "orderDate": "2026-10-12T16:30:00Z",
-            "paymentMethod": "Cash",
-            "lineItems": [
-                {
-                    "lineItemId": "line-rcpt",
-                    "productId": "PRODUCT#caramel",
-                    "productName": "Caramel Corn",
-                    "quantity": 2,
-                    "pricePerUnitCents": 3000,
-                    "subtotalCents": 6000,
-                    "fulfilledQuantity": 0,
-                }
-            ],
-            "totalAmountCents": 6000,
-            "notes": "Leave on porch.",
-            "status": "NEW",
-            "orderSource": "PUBLIC",
-            "receiptToken": "rcpt-1",
-            "fulfillmentVersion": 0,
-            "fulfillments": [],
-            "createdAt": "2026-10-12T16:30:00Z",
-            "updatedAt": "2026-10-12T16:30:00Z",
         },
     ]
     for row in order_rows:

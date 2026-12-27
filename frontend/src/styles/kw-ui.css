@@ -766,6 +766,7 @@ h6 {
 .kw-card--home-news {
   padding: 24px;
   border-radius: 8px;
+  margin-bottom: 8px;
 }
 
 .kw-danger-heading {
@@ -1792,6 +1793,11 @@ h6 {
   color: var(--kw-text);
 }
 
+.kw-table th.kw-text-right,
+.kw-table td.kw-text-right {
+  text-align: right;
+}
+
 .kw-table th {
   font-weight: 600;
   line-height: 24px;
@@ -2599,6 +2605,15 @@ dialog.kw-dialog::backdrop {
 
 .kw-main .kw-auth-card--wide .kw-auth-brand {
   margin-bottom: 16px;
+}
+
+.kw-auth-card--wide .kw-paper--outlined {
+  padding: 16px;
+  border: 0;
+}
+
+#kw-catalogs-page .kw-tabs {
+  border-bottom: 0;
 }
 
 #kw-admin-tab-panel .kw-loading-center {
