@@ -791,7 +791,8 @@ h6 {
 }
 
 @media (min-width: 600px) {
-  .kw-card-content--lg {
+  .kw-card-content--lg,
+  .kw-card-content--lg:last-child {
     padding: 32px;
   }
 }
@@ -937,7 +938,7 @@ h6 {
   align-items: center;
   gap: 16px;
   flex-wrap: nowrap;
-  margin-top: 8px;
+  margin-top: 0;
 }
 
 .kw-admin-search-form .kw-field {
@@ -1030,6 +1031,8 @@ h6 {
 }
 
 .kw-profile-card__name {
+  flex: 1;
+  min-width: 0;
   margin: 0 0 4px;
   font-weight: 600;
   word-break: break-word;
@@ -1044,7 +1047,7 @@ h6 {
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  padding: 0 8px 10px;
+  padding: 0 8px 8px;
 }
 
 .kw-profile-card__actions > :not(:first-child) {
@@ -1751,7 +1754,7 @@ h6 {
   border-radius: 0;
 }
 
-.kw-orders-table th {
+.kw-table.kw-orders-table th {
   padding: 12px 16px;
 }
 
@@ -2510,7 +2513,7 @@ dialog.kw-dialog::backdrop {
   cursor: pointer;
 }
 
-.kw-card-action > .kw-card-content.kw-paper {
+.kw-card-action > .kw-card-content {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -2546,6 +2549,18 @@ dialog.kw-dialog::backdrop {
 .kw-auth-card--wide {
   max-width: 500px;
   margin: 0 auto;
+}
+
+.kw-main .kw-auth-card--wide {
+  margin-top: 32px;
+}
+
+.kw-main .kw-auth-card--wide .kw-auth-brand {
+  margin-bottom: 16px;
+}
+
+#kw-user-data-tab-panel {
+  padding-top: 48px;
 }
 
 .kw-auth-header {
