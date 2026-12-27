@@ -152,11 +152,13 @@ def test_home_renders_welcome_news_and_quick_actions(dynamodb_table: Any) -> Non
     h1 = soup.select_one("h1")
     assert h1 is not None and h1.get_text(strip=True) == "Welcome back, Ada"
     assert "News & Updates" in soup.get_text(" ", strip=True)
+    assert soup.select_one(".kw-card.kw-card--home-news") is not None
     tiles = soup.select(".kw-quick-actions .kw-quick-action-item .kw-card button[data-nav]")
     assert len(tiles) == 4
     assert all(tile.get("hx-get") is None for tile in tiles)
     titles = [tile.select_one("h2").get_text(strip=True) for tile in tiles if tile.select_one("h2")]
     assert titles == ["My Scouts", "Payment Methods", "Catalogs", "Units"]
+    assert "Manage your scouting units and campaigns." in tiles[3].get_text(" ", strip=True)
 
     fallback_resp = rest_account.lambda_handler(
         _apigw_event("GET", "/api/ui/account/home", sub="no-name-user", email=None),
@@ -200,8 +202,11 @@ def test_settings_profile_and_preferences_roundtrip(dynamodb_table: Any) -> None
     soup = BeautifulSoup(resp["body"], "html.parser")
     for text in ("Account", "Given Name", "Family Name", "City", "State", "Unit Type", "Unit Number"):
         assert text in resp["body"]
-    assert "Show read-only profiles" in resp["body"]
-    assert soup.select_one("input#kw-pref-readonly[checked]") is not None
+    assert "Show read-only profiles" not in resp["body"]
+    assert soup.select_one("input#kw-pref-readonly") is None
+    assert soup.select_one("button[data-dialog-open='kw-change-email-dialog']") is not None
+    assert "Change" in [b.get_text(strip=True) for b in soup.select("button")]
+    assert soup.select_one("h6.kw-danger-heading") is not None
     assert soup.select_one("dialog.kw-dialog#kw-edit-profile-dialog") is not None
     assert soup.select_one("kw-account-purge-stepper[data-mode='self']") is not None
     assert soup.select_one("kw-security-settings") is not None
@@ -297,6 +302,10 @@ def test_security_accept_invite_and_units_placeholder(dynamodb_table: Any) -> No
     for heading in ("Quick Actions", "Data & Privacy", "About KernelWorx", "Support KernelWorx", "Sign Out"):
         assert heading in sec_text
     assert sec_soup.select_one("button[data-action='signout']") is not None
+    signout_heading = sec_soup.select_one("h6.kw-danger-heading")
+    assert signout_heading is not None and signout_heading.get_text(strip=True) == "Sign Out"
+    signout_btn = sec_soup.select_one("button[data-action='signout']")
+    assert signout_btn is not None and "kw-btn--outlined-danger" in (signout_btn.get("class") or [])
     assert "Admin Console" not in sec_resp["body"]
 
     sec_admin = rest_account.lambda_handler(
@@ -313,8 +322,13 @@ def test_security_accept_invite_and_units_placeholder(dynamodb_table: Any) -> No
     assert form is not None and form.get("hx-post") == "/api/ui/profiles/invites/redeem"
     assert "Profile share" in invite_resp["body"]
     assert "16-character Unit Admin" in invite_resp["body"]
-    assert invite_soup.select_one("input[name='inviteCode']") is not None
-    assert invite_soup.select_one("button[type='submit']").get_text(strip=True) == "Accept Invite"  # type: ignore[union-attr]
+    invite_input = invite_soup.select_one("input[name='inviteCode']")
+    assert invite_input is not None and invite_input.get("data-enable-submit-min") == "1"
+    invite_submit = invite_soup.select_one("button[type='submit']")
+    assert invite_submit is not None
+    assert invite_submit.get_text(strip=True) == "Accept Invite"
+    assert invite_submit.has_attr("disabled")
+    assert invite_soup.select_one(".kw-card.kw-card--elevated") is None
 
     units_resp = rest_account.lambda_handler(_apigw_event("GET", "/api/ui/account/units-placeholder"), None)
     assert units_resp["statusCode"] == 200

@@ -29,7 +29,17 @@
       {% if email %}
       <li class="kw-row kw-row--between">
         <span class="kw-subtitle2">Email Address</span>
-        <span class="kw-body2">{{ email }}</span>
+        <span class="kw-row kw-row--sm">
+          <span class="kw-body2">{{ email }}</span>
+          <button
+            type="button"
+            class="kw-btn kw-btn--text kw-btn--sm"
+            data-dialog-open="kw-change-email-dialog"
+          >
+            {{ icon('Edit', class_name='kw-icon kw-icon--xs') }}
+            <span>Change</span>
+          </button>
+        </span>
       </li>
       {% endif %}
       <li class="kw-row kw-row--between">
@@ -80,37 +90,10 @@
 
   <kw-security-settings></kw-security-settings>
 
-  <div class="kw-paper kw-card-content--padded kw-stack">
-    <h6 class="kw-h6">Preferences</h6>
-    <form
-      hx-post="/api/ui/account/preferences"
-      hx-target="#kw-main-content"
-      hx-swap="innerHTML"
-      hx-trigger="change"
-    >
-      <input type="hidden" name="showReadOnlyProfilesPresent" value="1">
-      <label class="kw-check-label" for="kw-pref-readonly">
-        <span class="kw-switch">
-          <input
-            id="kw-pref-readonly"
-            type="checkbox"
-            name="showReadOnlyProfiles"
-            value="true"
-            {% if show_read_only_profiles %}checked{% endif %}
-          >
-          <span class="kw-switch-track">
-            <span class="kw-switch-thumb"></span>
-          </span>
-        </span>
-        <span>Show read-only profiles</span>
-      </label>
-    </form>
-  </div>
-
-  <div class="kw-paper kw-card-content--padded kw-stack">
+  <div class="kw-paper kw-paper--danger kw-card-content--padded kw-stack">
     <div class="kw-row">
       {{ icon('Delete', class_name='kw-icon kw-text-error') }}
-      <h6 class="kw-h6 kw-text-error">Delete Account</h6>
+      <h6 class="kw-h6 kw-danger-heading">Delete Account</h6>
     </div>
     {{ callout('Warning: This action is permanent and cannot be undone!', severity='error') }}
     <p class="kw-body2">Deleting your account will permanently remove all of your data, including:</p>

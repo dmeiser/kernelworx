@@ -1,11 +1,11 @@
 {% from "partials/macros.html" import chip %}
-<div class="kw-stack kw-stack--lg" id="kw-catalog-preview">
-  <div class="kw-row">
+<div class="kw-card-content--padded kw-stack kw-stack--lg" id="kw-catalog-preview">
+  <div class="kw-row kw-row--md">
     <button type="button" class="kw-btn kw-btn--outlined" data-nav="/catalogs">
       {{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}
       Back
     </button>
-    <div>
+    <div class="kw-page-header__main">
       <h5 class="kw-h5">{{ catalog.catalogName }}</h5>
       <p class="kw-body2 kw-text-muted">{{ product_count }} product{% if product_count != 1 %}s{% endif %}</p>
     </div>
@@ -31,9 +31,9 @@
   </div>
 
   {% if catalog.products %}
-  <div class="kw-paper kw-table-wrap">
+  <div class="kw-paper kw-table-wrap kw-table-wrap--borderless">
     <table class="kw-table">
-      <thead>
+      <thead class="kw-table-head-muted">
         <tr>
           <th>Product Name</th>
           <th>Description</th>
@@ -43,7 +43,7 @@
       <tbody>
         {% for product in catalog.products %}
         <tr>
-          <td><strong>{{ product.productName }}</strong></td>
+          <td class="kw-cell-medium">{{ product.productName }}</td>
           <td>{{ product.get('description') or '-' }}</td>
           <td>{{ product.priceCents | format_cents }}</td>
         </tr>

@@ -85,6 +85,13 @@ def test_payments_page_renders_builtins_custom_qr_and_refresh_trigger(dynamodb_t
     assert "Built-in" in resp["body"]
     assert soup.select_one("button[aria-label='Upload QR code for Apple Pay']") is not None
     assert soup.select_one("kw-qr-uploader[data-method-name='Apple Pay']") is not None
+    qr_dialog = soup.select_one("dialog[id^='kw-qr-upload-dialog-']")
+    assert qr_dialog is not None
+    assert [b.get_text(strip=True) for b in qr_dialog.select("button")] == ["Cancel"]
+    create_input = soup.select_one("#kw-create-method-name")
+    assert create_input is not None and create_input.get("data-enable-submit-min") == "1"
+    create_submit = soup.select_one("#kw-create-method-dialog button[type='submit']")
+    assert create_submit is not None and create_submit.has_attr("disabled")
     assert soup.select_one("button[aria-label='View QR code for Venmo']") is not None
     assert soup.select_one("button[aria-label='Delete QR code for Venmo']") is not None
 
