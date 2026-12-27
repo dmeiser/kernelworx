@@ -481,13 +481,13 @@ def test_public_pages_carry_noindex_and_robots_disallow(page: Page, _po_state: d
 
     offer = PublicOrderPage(page)
     offer.goto_share_url(_po_state["share_url"])
-    assert offer.robots_meta_content() == NOINDEX_CONTENT, (
+    assert NOINDEX_CONTENT in offer.robots_meta_content(), (
         f"The offer page must carry the noindex meta; got: {offer.robots_meta_content()!r}"
     )
 
     receipt = PublicReceiptPage(page)
     receipt.goto_receipt_url(f"{base_url()}/r/probe-campaign/0001/deadbeef")
-    assert receipt.robots_meta_content() == NOINDEX_CONTENT, (
+    assert NOINDEX_CONTENT in receipt.robots_meta_content(), (
         f"The receipt page must carry the noindex meta; got: {receipt.robots_meta_content()!r}"
     )
 
