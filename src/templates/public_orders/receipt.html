@@ -1,0 +1,47 @@
+<section class="kw-container kw-container--sm kw-section" id="kw-public-receipt-page">
+  <div class="kw-card kw-card-body kw-card-body--lg kw-stack kw-stack--lg">
+    <h4 class="kw-h4">Your order</h4>
+
+    <div class="kw-stack kw-stack--sm">
+      <p class="kw-body2">Seller: {{ receipt.sellerName }}</p>
+      <p class="kw-body2">Buyer: {{ receipt.buyerFirstName }} {{ receipt.buyerLastName }}</p>
+      <p class="kw-body2">Placed: {{ placed_date }}</p>
+      <code class="kw-body2 kw-mono">Order reference: {{ receipt.orderId }}</code>
+      <div>
+        <span class="kw-chip kw-chip--{{ status_variant }}" data-testid="receipt-status-chip">{{ status_label }}</span>
+      </div>
+    </div>
+
+    <div class="kw-table-wrap">
+      <table class="kw-table">
+        <thead>
+          <tr>
+            <th>Item</th>
+            <th>Qty</th>
+            <th>Each</th>
+            <th>Subtotal</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in receipt.lineItems %}
+          <tr>
+            <td>{{ item.productName }}</td>
+            <td>{{ item.quantity }}</td>
+            <td>{{ item.pricePerUnitCents | format_cents }}</td>
+            <td>{{ item.subtotalCents | format_cents }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <hr class="kw-divider">
+
+    <div class="kw-row kw-row--between">
+      <p class="kw-body1"><strong>Total ({{ receipt.paymentMethodName }})</strong></p>
+      <p class="kw-body1"><strong>{{ receipt.totalAmountCents | format_cents }}</strong></p>
+    </div>
+
+    <p class="kw-body2 kw-text-muted">The seller confirms payment separately — this page shows the order as the seller recorded it.</p>
+  </div>
+</section>

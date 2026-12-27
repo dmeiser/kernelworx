@@ -1,0 +1,15 @@
+{% from "partials/macros.html" import page_header %}
+<section class="kw-section">
+  <div class="kw-row kw-row--between">
+    <div>
+      <h2 class="kw-h6">Shared Product Catalogs</h2>
+      <p class="kw-body2 kw-text-muted">Manage admin-created product catalogs shared with all users.</p>
+    </div>
+    <div class="kw-row">
+      <button type="button" class="kw-btn kw-btn--outlined" hx-get="/api/ui/admin/catalogs" hx-target="#kw-admin-tab-panel">Refresh</button>
+      <button type="button" class="kw-btn kw-btn--primary" popovertarget="kw-new-catalog-dialog">{{ icon('Add', class_name='kw-icon kw-icon--sm') }}<span>New Catalog</span></button>
+    </div>
+  </div>
+  {% include "admin/_catalogs_list.html" %}
+  {% set oob = False %}{% include "admin/_catalog_dialog.html" %}
+</section>

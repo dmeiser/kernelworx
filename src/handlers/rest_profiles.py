@@ -35,6 +35,7 @@ from .transfer_profile_ownership import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
+    from src.handlers.ui_profiles import register_ui_routes
     from src.storage.uow import TransactUnitOfWork
     from src.utils.auth import _normalize_permissions
     from src.utils.dynamodb import batch_get_chunked, tables
@@ -46,6 +47,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.validation import validate_unit_number
 else:  # pragma: no cover
     try:
+        from handlers.ui_profiles import register_ui_routes
         from storage.uow import TransactUnitOfWork
         from utils.auth import _normalize_permissions
         from utils.dynamodb import batch_get_chunked, tables
@@ -65,6 +67,7 @@ else:  # pragma: no cover
         from ..utils.logging import get_logger
         from ..utils.pagination import query_all_items
         from ..utils.validation import validate_unit_number
+        from .ui_profiles import register_ui_routes
 
 router = Router()
 
@@ -832,5 +835,7 @@ def transfer_ownership(req: HttpRequest) -> HttpResponse:
         )
     )
 
+
+register_ui_routes(router)
 
 lambda_handler = router.as_lambda_handler()

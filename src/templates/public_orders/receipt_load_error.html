@@ -1,0 +1,16 @@
+<section class="kw-container kw-container--sm kw-section">
+  <div class="kw-card kw-card-body kw-card-body--lg kw-stack" data-testid="receipt-load-error">
+    <h4 class="kw-h4">We could not load your receipt</h4>
+    <p class="kw-body2 kw-text-muted">That is usually a connection problem rather than a problem with your link — your order is still placed.</p>
+    <div>
+      <button
+        type="button"
+        class="kw-btn kw-btn--primary"
+        data-testid="receipt-retry"
+        hx-get="{{ retry_url }}"
+        hx-target="closest section"
+        hx-swap="outerHTML"
+      >Try again</button>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,220 @@
+{% from 'partials/macros.html' import breadcrumbs, chip %}
+
+<div id="kw-scout-manage" class="kw-stack kw-stack--lg" x-data="kwDrawer">
+  <div class="kw-stack kw-stack--lg" x-bind:aria-hidden="open">
+    {{ breadcrumbs([
+      {'label': 'Scouts', 'href': '/scouts'},
+      {'label': profile.get('sellerName', ''), 'href': None},
+    ]) }}
+    <header class="kw-card">
+      <div class="kw-card-body kw-card-body--lg">
+        <h1 class="kw-h4">Scout Management: {{ profile.get('sellerName', '') }}</h1>
+      </div>
+    </header>
+
+    <section class="kw-card">
+      <div class="kw-card-body kw-card-body--lg kw-stack">
+        <h2 class="kw-h6">Scout Information</h2>
+        <form class="kw-stack" hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}" hx-target="#kw-scout-manage" hx-swap="outerHTML">
+          <div class="kw-field">
+            <label class="kw-label" for="manage-seller-name">Seller Name</label>
+            <div class="kw-input-box">
+              <input id="manage-seller-name" class="kw-input" type="text" name="sellerName" value="{{ profile.get('sellerName', '') }}" autocomplete="off" required>
+            </div>
+          </div>
+          <div>
+            <button type="submit" class="kw-btn kw-btn--primary">Save Changes</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section class="kw-card">
+      <div class="kw-card-body kw-card-body--lg kw-stack">
+        <h2 class="kw-h6">Invite Codes</h2>
+        <p class="kw-body2">Generate invite codes to share this profile with others. Codes expire after 14 days.</p>
+
+        {%- if new_invite_code %}
+        <div role="alert" class="kw-callout kw-callout--success">
+          {{ icon('SuccessOutlined', class_name='kw-icon kw-callout-icon') }}
+          <div class="kw-callout-body kw-row kw-row--between">
+            <span><strong>New Invite Code:</strong> {{ new_invite_code }}</span>
+            <button type="button" class="kw-btn kw-btn--text kw-btn--sm" data-copy-value="{{ new_invite_code }}">{{ icon('ContentCopy', class_name='kw-icon kw-icon--sm') }}Copy</button>
+          </div>
+        </div>
+        {%- endif %}
+
+        <form class="kw-stack" hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/invites" hx-target="#kw-scout-manage" hx-swap="outerHTML">
+          <h6 class="kw-subtitle2">Permissions for new invites:</h6>
+          <div class="kw-row">
+            <label class="kw-check-label" for="invite-permission-read">
+              <span class="kw-checkbox"><input id="invite-permission-read" type="checkbox" name="permissions" value="READ" checked></span>
+              <span>Read (view campaigns and orders)</span>
+            </label>
+            <label class="kw-check-label" for="invite-permission-write">
+              <span class="kw-checkbox"><input id="invite-permission-write" type="checkbox" name="permissions" value="WRITE"></span>
+              <span>Write (edit campaigns and orders)</span>
+            </label>
+          </div>
+          <div>
+            <button type="submit" class="kw-btn kw-btn--primary">{{ icon('Add', class_name='kw-icon kw-icon--sm') }}Generate New Invite</button>
+          </div>
+        </form>
+
+        {%- if invites %}
+        <div class="kw-table-wrap">
+          <table class="kw-table">
+            <thead>
+              <tr>
+                <th scope="col">Invite Code</th>
+                <th scope="col">Permissions</th>
+                <th scope="col">Created</th>
+                <th scope="col">Expires</th>
+                <th scope="col">Status</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {%- for invite in invites %}
+              <tr>
+                <td>
+                  <span class="kw-row kw-stack--sm">
+                    <code>{{ invite.get('inviteCode', '') }}</code>
+                    <button type="button" class="kw-btn kw-btn--icon" aria-label="Copy invite code" data-copy-value="{{ invite.get('inviteCode', '') }}">{{ icon('ContentCopy', class_name='kw-icon kw-icon--sm') }}</button>
+                  </span>
+                </td>
+                <td>{{ invite.get('permissions', []) | join(', ') }}</td>
+                <td>{{ format_date(invite.get('createdAt')) }}</td>
+                <td>{{ format_date(invite.get('expiresAt')) }}</td>
+                <td>{{ chip('Active', variant='success') }}</td>
+                <td>
+                  <button type="button" class="kw-btn kw-btn--icon" aria-label="Delete invite" title="Delete invite" commandfor="delete-invite-dialog-{{ loop.index }}" command="show-modal" x-on:click="toggle">{{ icon('Delete', class_name='kw-icon kw-icon--sm') }}</button>
+                </td>
+              </tr>
+              {%- endfor %}
+            </tbody>
+          </table>
+        </div>
+        {%- else %}
+        <p class="kw-body2">No active invites. Create one to share your profile.</p>
+        {%- endif %}
+      </div>
+    </section>
+
+    {%- if shares %}
+    <section class="kw-card">
+      <div class="kw-card-body kw-card-body--lg kw-stack">
+        <h2 class="kw-h6">Who Has Access</h2>
+        <p class="kw-body2">Accounts with access to your profile (via share links or redeemed invites).</p>
+        <div class="kw-table-wrap">
+          <table class="kw-table">
+            <thead>
+              <tr>
+                <th scope="col">User</th>
+                <th scope="col">Permissions</th>
+                <th scope="col">Shared</th>
+                <th scope="col">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {%- for share in shares %}
+              {%- set account = share.get('targetAccount') or {} %}
+              {%- set target_id = share.get('targetAccountId', '') %}
+              {%- set display_name = account.get('email') or ('User ' ~ target_id[:8] ~ '...') %}
+              <tr>
+                <td>
+                  <div class="kw-body2">{{ display_name }}</div>
+                  {%- if account.get('givenName') and account.get('familyName') %}
+                  <div class="kw-helper">{{ account.get('givenName') }} {{ account.get('familyName') }}</div>
+                  {%- endif %}
+                </td>
+                <td>{{ share.get('permissions', []) | join(', ') }}</td>
+                <td>{{ format_date(share.get('createdAt')) }}</td>
+                <td>
+                  <div class="kw-row">
+                    <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" title="Transfer ownership to this user" commandfor="transfer-dialog-{{ loop.index }}" command="show-modal" x-on:click="toggle">Transfer Ownership</button>
+                    <button type="button" class="kw-btn kw-btn--icon" title="Revoke access" aria-label="Revoke access" commandfor="revoke-dialog-{{ loop.index }}" command="show-modal" x-on:click="toggle">{{ icon('Delete', class_name='kw-icon kw-icon--sm') }}</button>
+                  </div>
+                </td>
+              </tr>
+              {%- endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+    {%- endif %}
+
+    <section class="kw-card">
+      <div class="kw-card-body kw-card-body--lg kw-stack">
+        <h2 class="kw-h6 kw-text-error">Danger Zone</h2>
+        <p class="kw-body2">Permanently delete this Scout and all associated campaigns and orders. This action cannot be undone.</p>
+        <div>
+          <button type="button" class="kw-btn kw-btn--secondary" commandfor="delete-profile-dialog" command="show-modal" x-on:click="toggle">Delete Scout</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <dialog id="delete-profile-dialog" class="kw-dialog" aria-labelledby="delete-profile-dialog-title" x-on:close="close">
+    <h2 id="delete-profile-dialog-title" class="kw-dialog-title">Delete Seller Profile?</h2>
+    <div class="kw-dialog-content kw-stack kw-stack--sm">
+      <p class="kw-body1">Are you sure you want to delete seller profile <strong>{{ profile.get('sellerName', '') }}</strong>?</p>
+      <p class="kw-body2 kw-text-error">This will permanently delete:</p>
+      <ul class="kw-body2">
+        <li>The Scout and all metadata</li>
+        <li>All campaigns and associated data</li>
+        <li>All orders and order items</li>
+        <li>All active invite codes and shares</li>
+      </ul>
+      <p class="kw-body2 kw-text-error">This action cannot be undone.</p>
+    </div>
+    <div class="kw-dialog-actions">
+      <button type="button" class="kw-btn kw-btn--text" commandfor="delete-profile-dialog" command="close">Cancel</button>
+      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}" hx-swap="none">Delete Permanently</button>
+    </div>
+  </dialog>
+
+  {%- for invite in invites %}
+  <dialog id="delete-invite-dialog-{{ loop.index }}" class="kw-dialog" aria-labelledby="delete-invite-dialog-title-{{ loop.index }}" x-on:close="close">
+    <h2 id="delete-invite-dialog-title-{{ loop.index }}" class="kw-dialog-title">Delete Invite Code?</h2>
+    <div class="kw-dialog-content">
+      <p class="kw-body1">Are you sure you want to delete invite code <strong>{{ invite.get('inviteCode', '') }}</strong>? This action cannot be undone.</p>
+    </div>
+    <div class="kw-dialog-actions">
+      <button type="button" class="kw-btn kw-btn--text" commandfor="delete-invite-dialog-{{ loop.index }}" command="close">Cancel</button>
+      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/invites/{{ invite.get('inviteCode', '') | urlencode }}" hx-target="#kw-scout-manage" hx-swap="outerHTML">Delete</button>
+    </div>
+  </dialog>
+  {%- endfor %}
+
+  {%- for share in shares %}
+  {%- set account = share.get('targetAccount') or {} %}
+  {%- set target_id = share.get('targetAccountId', '') %}
+  {%- set display_name = account.get('email') or ('User ' ~ target_id[:8] ~ '...') %}
+  <dialog id="revoke-dialog-{{ loop.index }}" class="kw-dialog" aria-labelledby="revoke-dialog-title-{{ loop.index }}" x-on:close="close">
+    <h2 id="revoke-dialog-title-{{ loop.index }}" class="kw-dialog-title">Revoke Access?</h2>
+    <div class="kw-dialog-content">
+      <p class="kw-body1">Are you sure you want to revoke access for {{ display_name }}?</p>
+    </div>
+    <div class="kw-dialog-actions">
+      <button type="button" class="kw-btn kw-btn--text" commandfor="revoke-dialog-{{ loop.index }}" command="close">Cancel</button>
+      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/shares/{{ target_id | urlencode }}" hx-target="#kw-scout-manage" hx-swap="outerHTML">Revoke</button>
+    </div>
+  </dialog>
+
+  <dialog id="transfer-dialog-{{ loop.index }}" class="kw-dialog" aria-labelledby="transfer-dialog-title-{{ loop.index }}" x-on:close="close">
+    <form hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/transfer" hx-swap="none">
+      <h2 id="transfer-dialog-title-{{ loop.index }}" class="kw-dialog-title">Transfer Ownership?</h2>
+      <div class="kw-dialog-content">
+        <input type="hidden" name="newOwnerAccountId" value="{{ target_id }}">
+        <p class="kw-body1">Are you sure you want to transfer ownership to {{ display_name }}? This action cannot be undone. You will lose ownership of this profile and all associated campaigns.</p>
+      </div>
+      <div class="kw-dialog-actions">
+        <button type="button" class="kw-btn kw-btn--text" commandfor="transfer-dialog-{{ loop.index }}" command="close">Cancel</button>
+        <button type="submit" class="kw-btn kw-btn--secondary">Transfer</button>
+      </div>
+    </form>
+  </dialog>
+  {%- endfor %}
+</div>

@@ -1,0 +1,36 @@
+{% from "partials/macros.html" import callout %}
+<section class="kw-section">
+  <h6 class="kw-h6">Profile Campaigns</h6>
+  <p class="kw-body2 kw-text-muted">Select a profile to view and manage its campaigns.</p>
+  {% if not profiles %}
+  {{ callout('No profiles to manage campaigns for.', severity='info') }}
+  {% else %}
+  {{ callout('Total campaigns loaded: ' ~ total_campaigns, severity='info') }}
+  <div class="kw-row kw-section">
+    {% for profile in profiles %}
+    <button type="button" class="kw-btn {% if profile.profile_id == selected_profile_id %}kw-btn--primary{% else %}kw-btn--outlined{% endif %} kw-btn--sm" hx-get="/api/ui/admin/users/{{ account_id | urlencode }}/tab/campaigns?profileId={{ profile.profile_id | urlencode }}" hx-target="#kw-user-data-tab-panel">{{ profile.seller_name }}</button>
+    {% endfor %}
+  </div>
+  {% if selected_profile_id and not campaigns %}
+  {{ callout('No campaigns found for this profile.', severity='info') }}
+  {% elif campaigns %}
+  <div class="kw-table-wrap">
+    <table class="kw-table">
+      <thead>
+        <tr><th>Campaign Name</th><th>Year</th><th>Dates</th><th>Catalog</th></tr>
+      </thead>
+      <tbody>
+        {% for campaign in campaigns %}
+        <tr>
+          <td>{{ campaign.campaign_name }}</td>
+          <td>{{ campaign.campaign_year }}</td>
+          <td>{{ campaign.dates_display }}</td>
+          <td><span class="kw-mono">{{ campaign.catalog_id }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  {% endif %}
+</section>

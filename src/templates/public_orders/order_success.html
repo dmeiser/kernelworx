@@ -1,0 +1,70 @@
+<section class="kw-container kw-container--sm kw-section" id="kw-public-order-page">
+  <div class="kw-card kw-card-body kw-card-body--lg kw-stack kw-stack--lg" data-testid="public-order-success">
+    <div role="alert" class="kw-callout kw-callout--success">
+      {{ icon('SuccessOutlined', class_name='kw-icon kw-callout-icon') }}
+      <div class="kw-callout-body">
+        <p class="kw-subtitle1">Your order was placed.</p>
+        <p class="kw-body2">{{ confirmation_copy }}</p>
+      </div>
+    </div>
+
+    <div>
+      <p class="kw-subtitle2">Order reference</p>
+      <code class="kw-body2 kw-mono" data-testid="order-reference">{{ order_id }}</code>
+    </div>
+
+    {% if receipt_url %}
+    <div>
+      <p class="kw-subtitle2">Your receipt link</p>
+      <p class="kw-body2">
+        <a href="{{ receipt_url }}" data-testid="receipt-link" rel="noreferrer">{{ receipt_url }}</a>
+      </p>
+      <p class="kw-body2 kw-text-muted">Keep this link — it is the only way to view this order later.</p>
+    </div>
+    {% endif %}
+
+    <hr class="kw-divider">
+
+    <div class="kw-stack kw-stack--sm">
+      <p class="kw-subtitle2">What you submitted</p>
+      <div class="kw-table-wrap">
+        <table class="kw-table">
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th>Qty</th>
+              <th>Each</th>
+              <th>Subtotal</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in line_items %}
+            <tr data-testid="summary-item-{{ item.productId }}">
+              <td>{{ item.productName }}</td>
+              <td>{{ item.quantity }}</td>
+              <td>{{ item.pricePerUnitCents | format_cents }}</td>
+              <td>{{ item.subtotalCents | format_cents }}</td>
+            </tr>
+            {% endfor %}
+            <tr>
+              <td><strong>Total ({{ payment_method }})</strong></td>
+              <td></td>
+              <td></td>
+              <td><strong>{{ total_amount_cents | format_cents }}</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="kw-stack kw-stack--sm">
+      <p class="kw-body2 kw-text-muted">Buyer: {{ buyer_first_name }} {{ buyer_last_name }}</p>
+      {% if buyer_phone %}
+      <p class="kw-body2 kw-text-muted">Phone: {{ buyer_phone }}</p>
+      {% endif %}
+      {% if buyer_email %}
+      <p class="kw-body2 kw-text-muted">Email: {{ buyer_email }}</p>
+      {% endif %}
+    </div>
+  </div>
+</section>

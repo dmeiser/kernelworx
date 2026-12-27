@@ -1,0 +1,24 @@
+{% from 'partials/macros.html' import breadcrumbs %}
+
+<div id="kw-profile-shell" class="kw-stack">
+  {{ breadcrumbs([
+    {'label': 'Scouts', 'href': '/scouts'},
+    {'label': profile.get('sellerName', ''), 'href': None},
+  ]) }}
+  <header class="kw-card">
+    <div class="kw-card-body kw-card-body--lg kw-row kw-row--between">
+      <div>
+        <h1 class="kw-h4">{{ profile.get('sellerName', '') }}</h1>
+        {%- if profile.get('latestCampaign') %}
+        <p class="kw-body2">Latest Campaign: {{ profile.get('latestCampaign').get('campaignName', '') }}</p>
+        {%- endif %}
+      </div>
+      <div class="kw-row">
+        {%- if profile.get('isOwner') %}
+        <a class="kw-btn kw-btn--outlined kw-btn--sm" href="/scouts/{{ profile.get('profileId', '') | urlencode }}/manage">Manage Scout</a>
+        {%- endif %}
+      </div>
+    </div>
+  </header>
+  <div id="kw-campaign-tab-panel" class="kw-stack"></div>
+</div>

@@ -1,0 +1,212 @@
+<div class="kw-stack kw-stack--lg" id="kw-order-editor-page">
+  <div class="kw-row">
+    <a
+      class="kw-btn kw-btn--icon"
+      aria-label="Back to orders"
+      href="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders"
+    >
+      {{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}
+    </a>
+    <h4 class="kw-h4">{% if is_editing %}Edit Order{% else %}Create Order{% endif %}</h4>
+  </div>
+
+  <div id="kw-order-editor-error"></div>
+
+  <form
+    class="kw-stack kw-stack--lg"
+    {% if is_editing %}
+    hx-patch="/api/ui/campaigns/orders/{{ order.orderId | urlencode }}"
+    {% else %}
+    hx-post="/api/ui/campaigns/{{ campaign_id | urlencode }}/orders"
+    {% endif %}
+    hx-target="#kw-order-editor-error"
+    hx-swap="innerHTML"
+    hx-target-422="#kw-order-editor-error"
+  >
+    <div class="kw-card kw-card-body kw-stack">
+      <h2 class="kw-h6">Customer Information</h2>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-order-customer-name">Customer Name</label>
+        <div class="kw-input-box">
+          <input
+            id="kw-order-customer-name"
+            class="kw-input"
+            type="text"
+            name="customerName"
+            value="{{ order.customerName if order else '' }}"
+            required
+          >
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-order-phone">Phone Number</label>
+        <div class="kw-input-box">
+          <input
+            id="kw-order-phone"
+            class="kw-input"
+            type="tel"
+            name="customerPhone"
+            placeholder="(555) 123-4567"
+            value="{{ order.get('customerPhone') or '' if order else '' }}"
+          >
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-order-street">Street Address</label>
+        <div class="kw-input-box">
+          <input
+            id="kw-order-street"
+            class="kw-input"
+            type="text"
+            name="street"
+            value="{{ order.get('customerAddress', {}).get('street', '') if order and order.get('customerAddress') else '' }}"
+          >
+        </div>
+      </div>
+      <div class="kw-grid-3">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-order-city">City</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-order-city"
+              class="kw-input"
+              type="text"
+              name="city"
+              value="{{ order.get('customerAddress', {}).get('city', '') if order and order.get('customerAddress') else '' }}"
+            >
+          </div>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-order-state">State</label>
+          <div class="kw-input-box">
+            <select id="kw-order-state" class="kw-select" name="state">
+              <option value="">State</option>
+              {% set selected_state = order.get('customerAddress', {}).get('state', '') if order and order.get('customerAddress') else '' %}
+              {% for st in us_states %}
+              <option value="{{ st }}"{% if st == selected_state %} selected{% endif %}>{{ st }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-order-zip">Zip Code</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-order-zip"
+              class="kw-input"
+              type="text"
+              name="zipCode"
+              value="{{ order.get('customerAddress', {}).get('zipCode', '') if order and order.get('customerAddress') else '' }}"
+            >
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="kw-card kw-card-body kw-stack">
+      <div class="kw-row kw-row--between">
+        <h2 class="kw-h6">Products</h2>
+        <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-add-line-item>
+          {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
+          Add Product
+        </button>
+      </div>
+      <div class="kw-table-wrap">
+        <table class="kw-table">
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Quantity</th>
+              <th>Price</th>
+              <th>Subtotal</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody data-line-items-body>
+            {% for line in line_items %}
+            <tr data-line-item-row>
+              <td>
+                {% if line.get('lineItemId') %}
+                <input type="hidden" name="lineItemId" value="{{ line.get('lineItemId') }}">
+                {% endif %}
+                <select class="kw-select" name="productId" aria-label="Product">
+                  <option value="">Select product</option>
+                  {% for product in products %}
+                  <option value="{{ product.productId }}"{% if product.productId == line.get('productId') %} selected{% endif %}>
+                    {{ product.productName }}
+                  </option>
+                  {% endfor %}
+                </select>
+              </td>
+              <td>
+                <input
+                  class="kw-input"
+                  type="number"
+                  name="quantity"
+                  min="1"
+                  max="99999"
+                  step="1"
+                  value="{{ line.get('quantity', 1) }}"
+                  aria-label="Quantity"
+                >
+              </td>
+              <td>{{ line.get('pricePerUnitCents', 0) | format_cents if line.get('productId') else '—' }}</td>
+              <td>{{ line.get('subtotalCents', 0) | format_cents }}</td>
+              <td>
+                <button
+                  type="button"
+                  class="kw-btn kw-btn--icon kw-btn--sm kw-text-error"
+                  aria-label="Remove product"
+                  data-remove-line-item
+                >
+                  {{ icon('Delete', class_name='kw-icon kw-icon--sm') }}
+                </button>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <hr class="kw-divider">
+      <div class="kw-row kw-row--right">
+        <h6 class="kw-h6">Total: {{ total_cents | format_cents }}</h6>
+      </div>
+    </div>
+
+    <div class="kw-card kw-card-body kw-stack">
+      <h2 class="kw-h6">Payment &amp; Notes</h2>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-order-payment-method">Payment Method</label>
+        <div class="kw-input-box">
+          <select id="kw-order-payment-method" class="kw-select" name="paymentMethod" required>
+            {% if not payment_methods %}
+            <option value="">No payment methods available</option>
+            {% else %}
+            {% for method in payment_methods %}
+            <option value="{{ method }}"{% if method == selected_payment_method %} selected{% endif %}>{{ method }}</option>
+            {% endfor %}
+            {% endif %}
+          </select>
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-order-notes">Notes</label>
+        <div class="kw-input-box kw-input-box--multiline">
+          <textarea id="kw-order-notes" class="kw-textarea" name="notes" rows="3">{{ order.get('notes') or '' if order else '' }}</textarea>
+        </div>
+      </div>
+    </div>
+
+    <input type="hidden" name="orderDate" value="{{ order_date }}">
+
+    <div class="kw-row kw-row--right">
+      <a
+        class="kw-btn kw-btn--outlined"
+        href="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders"
+      >Cancel</a>
+      <button type="submit" class="kw-btn kw-btn--primary">
+        {% if is_editing %}Update Order{% else %}Create Order{% endif %}
+      </button>
+    </div>
+  </form>
+</div>

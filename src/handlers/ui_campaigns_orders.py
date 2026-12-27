@@ -1,0 +1,805 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
+
+if TYPE_CHECKING:  # pragma: no cover
+    from src.domain.money import parse_stored_cents
+    from src.utils.dynamodb import tables
+    from src.utils.errors import AppError, ErrorCode
+    from src.utils.http_router import HttpRequest, HttpResponse, Router
+    from src.utils.ids import ensure_account_id, ensure_catalog_id, ensure_profile_id, strip_prefix
+    from src.utils.pagination import query_all_items
+    from src.utils.ui_helpers import (
+        US_STATES,
+        format_iso_date,
+        format_phone,
+        parse_form_values,
+        render_ui,
+        toast_oob_html,
+    )
+else:  # pragma: no cover
+    try:
+        from domain.money import parse_stored_cents
+        from utils.dynamodb import tables
+        from utils.errors import AppError, ErrorCode
+        from utils.http_router import HttpRequest, HttpResponse, Router
+        from utils.ids import ensure_account_id, ensure_catalog_id, ensure_profile_id, strip_prefix
+        from utils.pagination import query_all_items
+        from utils.ui_helpers import (
+            US_STATES,
+            format_iso_date,
+            format_phone,
+            parse_form_values,
+            render_ui,
+            toast_oob_html,
+        )
+    except ModuleNotFoundError:
+        from ..domain.money import parse_stored_cents
+        from ..utils.dynamodb import tables
+        from ..utils.errors import AppError, ErrorCode
+        from ..utils.http_router import HttpRequest, HttpResponse, Router
+        from ..utils.ids import ensure_account_id, ensure_catalog_id, ensure_profile_id, strip_prefix
+        from ..utils.pagination import query_all_items
+        from ..utils.ui_helpers import (
+            US_STATES,
+            format_iso_date,
+            format_phone,
+            parse_form_values,
+            render_ui,
+            toast_oob_html,
+        )
+
+from . import rest_campaigns_orders, rest_catalogs
+
+NO_STORE = "no-store"
+PUBLIC_ORDER_CAP = 500
+_UNIT_TYPES: tuple[dict[str, str], ...] = (
+    {"value": "", "label": "None"},
+    {"value": "Pack", "label": "Pack"},
+    {"value": "Troop", "label": "Troop"},
+    {"value": "Crew", "label": "Crew"},
+    {"value": "Ship", "label": "Ship"},
+    {"value": "Post", "label": "Post"},
+    {"value": "Club", "label": "Club"},
+)
+
+
+def _parse_json_response(resp: HttpResponse) -> Any:
+    return json.loads(resp.body) if resp.body else None
+
+
+def _encode(raw: str) -> str:
+    return quote(raw, safe="")
+
+
+def _today_iso_date() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%d")
+
+
+def _status_presentation(status: str | None) -> tuple[str, str]:
+    if status == "CONFIRMED":
+        return "success", "Payment confirmed"
+    return "warning", "New"
+
+
+def _share_origin(req: HttpRequest) -> str:
+    host = req.headers.get("host", "").strip()
+    if not host:
+        return ""
+    proto = req.headers.get("x-forwarded-proto", "https").strip() or "https"
+    return f"{proto}://{host}"
+
+
+def _build_share_url(req: HttpRequest, campaign_id: str, share_token: str | None) -> str | None:
+    if not share_token:
+        return None
+    bare_id = strip_prefix(campaign_id)
+    return f"{_share_origin(req)}/o/{_encode(bare_id)}/{share_token}"
+
+
+def _extract_method_name(entry: Any) -> str | None:
+    raw = entry.get("name") if isinstance(entry, Mapping) else None
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return None
+
+
+def _raw_payment_methods(owner_account_id: str) -> list[Any]:
+    item = tables.accounts.get_item(
+        Key={"accountId": ensure_account_id(owner_account_id)},
+        ConsistentRead=True,
+    ).get("Item")
+    prefs = item.get("preferences") if isinstance(item, Mapping) else None
+    raw = prefs.get("paymentMethods") if isinstance(prefs, Mapping) else None
+    return raw if isinstance(raw, list) else []
+
+
+def _available_payment_methods(owner_account_id: str) -> list[str]:
+    names = ["Cash", "Check"]
+    seen = {"cash", "check"}
+    for entry in _raw_payment_methods(owner_account_id):
+        name = _extract_method_name(entry)
+        if name and name.lower() not in seen:
+            names.append(name)
+            seen.add(name.lower())
+    return names
+
+
+def _list_accessible_profiles(caller_id: str) -> list[dict[str, Any]]:
+    owned = query_all_items(
+        tables.profiles,
+        {
+            "KeyConditionExpression": "ownerAccountId = :owner",
+            "ExpressionAttributeValues": {":owner": caller_id},
+        },
+    )
+    profiles = [{**row, "isOwner": True} for row in owned]
+    shares = query_all_items(
+        tables.shares,
+        {
+            "IndexName": "targetAccountId-index",
+            "KeyConditionExpression": "targetAccountId = :target",
+            "ExpressionAttributeValues": {":target": caller_id},
+        },
+    )
+    for share in shares:
+        shared_row = _writable_shared_profile(share)
+        if shared_row is not None:
+            profiles.append(shared_row)
+    return profiles
+
+
+def _share_profile_key(share: Mapping[str, Any]) -> dict[str, Any] | None:
+    if "WRITE" not in (share.get("permissions") or []):
+        return None
+    owner = share.get("ownerAccountId")
+    pid = share.get("profileId")
+    return {"ownerAccountId": owner, "profileId": pid} if (owner and pid) else None
+
+
+def _writable_shared_profile(share: Mapping[str, Any]) -> dict[str, Any] | None:
+    key = _share_profile_key(share)
+    if key is None:
+        return None
+    row = tables.profiles.get_item(Key=key, ConsistentRead=True).get("Item")
+    return {**row, "isOwner": False} if isinstance(row, Mapping) else None
+
+
+def _is_new_active_catalog(item: Mapping[str, Any], seen: set[str]) -> bool:
+    cid = str(item.get("catalogId") or "")
+    return bool(cid) and cid not in seen and item.get("isDeleted") is not True
+
+
+def _list_all_catalogs(req: HttpRequest) -> list[dict[str, Any]]:
+    managed = _parse_json_response(rest_catalogs.list_managed_catalogs(req)) or []
+    mine = _parse_json_response(rest_catalogs.list_my_catalogs(req)) or []
+    seen: set[str] = set()
+    combined: list[dict[str, Any]] = []
+    for item in [*mine, *managed]:
+        if _is_new_active_catalog(item, seen):
+            seen.add(str(item["catalogId"]))
+            combined.append(item)
+    return combined
+
+
+def _load_profile_row(db_profile_id: str) -> dict[str, Any]:
+    owner_key = rest_campaigns_orders._profile_owner_key(db_profile_id)
+    row = tables.profiles.get_item(
+        Key={"ownerAccountId": owner_key, "profileId": db_profile_id},
+        ConsistentRead=True,
+    ).get("Item")
+    if not isinstance(row, Mapping):
+        raise AppError(ErrorCode.NOT_FOUND, "Profile not found")
+    return dict(row)
+
+
+def _format_date_range(start_date: str | None, end_date: str | None) -> str | None:
+    start = format_iso_date(start_date)
+    end = format_iso_date(end_date)
+    if start and end:
+        return f"{start} - {end}"
+    return start or end or None
+
+
+def _active_campaign_tab(path_or_query: str) -> str:
+    candidate = path_or_query.strip().lower()
+    if candidate in {"orders", "summary", "reports", "settings"}:
+        return candidate
+    return "orders"
+
+
+def _order_lines(order: Mapping[str, Any]) -> list[Any]:
+    raw = order.get("lineItems")
+    return raw if isinstance(raw, list) else []
+
+
+def _order_item_count(lines: list[Any]) -> int:
+    return sum(int(line.get("quantity") or 0) for line in lines if isinstance(line, Mapping))
+
+
+def _decorate_order(order: Mapping[str, Any]) -> dict[str, Any]:
+    lines = _order_lines(order)
+    status = str(order["status"]) if order.get("status") else None
+    status_variant, status_label = _status_presentation(status)
+    return {
+        **order,
+        "dateDisplay": format_iso_date(order.get("orderDate")),
+        "phoneDisplay": format_phone(order.get("customerPhone")),
+        "itemCount": _order_item_count(lines),
+        "paymentLabel": str(order.get("paymentMethod") or "").replace("_", " "),
+        "status": status,
+        "statusVariant": status_variant,
+        "statusLabel": status_label,
+        "canConfirm": status == "NEW",
+        "totalAmountCents": parse_stored_cents(order.get("totalAmountCents")),
+    }
+
+
+def _load_all_orders(req: HttpRequest, campaign_id: str) -> list[dict[str, Any]]:
+    orders_req = replace(req, path_params={"campaignId": campaign_id}, query_params={"limit": "100"})
+    items: list[dict[str, Any]] = []
+    while True:
+        payload = _parse_json_response(rest_campaigns_orders.list_campaign_orders(orders_req))
+        items.extend(payload.get("orders") or [])
+        token = payload.get("nextToken")
+        if not token:
+            break
+        orders_req = replace(orders_req, query_params={"limit": "100", "nextToken": token})
+    return items
+
+
+def _build_orders_context(req: HttpRequest, campaign_id: str) -> dict[str, Any]:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    campaign = rest_campaigns_orders._load_campaign_for_read(caller_id, campaign_id)
+    profile_id = str(campaign["profileId"])
+    role = rest_campaigns_orders._profile_role(caller_id, profile_id)
+    raw_orders = _load_all_orders(req, str(campaign["campaignId"]))
+    orders = [_decorate_order(o) for o in raw_orders]
+    return {
+        "campaign_id": str(campaign["campaignId"]),
+        "profile_id": profile_id,
+        "has_write_permission": role in ("OWNER", "WRITE"),
+        "orders": orders,
+        "total_orders": len(orders),
+        "total_revenue_cents": sum(int(o["totalAmountCents"]) for o in orders),
+    }
+
+
+def _payment_totals(orders: list[dict[str, Any]], active_keys: set[str]) -> list[dict[str, Any]]:
+    grouped: dict[str, dict[str, Any]] = {}
+    for order in orders:
+        method = str(order.get("paymentMethod") or "Other")
+        entry = grouped.setdefault(
+            method,
+            {"name": method, "amount_cents": 0, "order_count": 0, "is_active": method.lower() in active_keys},
+        )
+        entry["amount_cents"] += parse_stored_cents(order.get("totalAmountCents"))
+        entry["order_count"] += 1
+    return sorted(grouped.values(), key=lambda e: str(e["name"]).lower())
+
+
+def _accumulate_product(grouped: dict[str, dict[str, Any]], line: Any) -> None:
+    if not isinstance(line, Mapping):
+        return
+    name = str(line.get("productName") or "")
+    entry = grouped.setdefault(name, {"name": name, "quantity": 0, "revenue_cents": 0})
+    entry["quantity"] += int(line.get("quantity") or 0)
+    entry["revenue_cents"] += parse_stored_cents(line.get("subtotalCents"))
+
+
+def _top_products(orders: list[dict[str, Any]], limit: int = 5) -> list[dict[str, Any]]:
+    grouped: dict[str, dict[str, Any]] = {}
+    for order in orders:
+        for line in _order_lines(order):
+            _accumulate_product(grouped, line)
+    return sorted(grouped.values(), key=lambda e: int(e["revenue_cents"]), reverse=True)[:limit]
+
+
+def _default_line_item() -> dict[str, Any]:
+    return {"lineItemId": "", "productId": "", "quantity": 1, "pricePerUnitCents": 0, "subtotalCents": 0}
+
+
+def _editor_order_fields(order: Mapping[str, Any] | None, default_method: str) -> dict[str, Any]:
+    if order is None:
+        return {
+            "is_editing": False,
+            "line_items": [_default_line_item()],
+            "total_cents": 0,
+            "selected_payment_method": default_method,
+            "order_date": _today_iso_date(),
+        }
+    lines = _order_lines(order)
+    return {
+        "is_editing": True,
+        "line_items": lines if lines else [_default_line_item()],
+        "total_cents": parse_stored_cents(order.get("totalAmountCents")),
+        "selected_payment_method": str(order.get("paymentMethod") or default_method),
+        "order_date": str(order.get("orderDate") or _today_iso_date()),
+    }
+
+
+def _load_editor_context(
+    req: HttpRequest,
+    campaign: Mapping[str, Any],
+    order: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    del req
+    profile_id = str(campaign["profileId"])
+    owner_key = rest_campaigns_orders._profile_owner_key(profile_id)
+    products_map = rest_campaigns_orders._catalog_products_map(campaign)
+    products = sorted(products_map.values(), key=lambda p: int(p.get("sortOrder") or 0))
+    methods = _available_payment_methods(owner_key)
+    return {
+        "campaign_id": str(campaign["campaignId"]),
+        "profile_id": profile_id,
+        "order": order,
+        "products": products,
+        "payment_methods": methods,
+        "us_states": US_STATES,
+        **_editor_order_fields(order, methods[0]),
+    }
+
+
+def _form_first(form: Mapping[str, list[str]], key: str) -> str:
+    values = form.get(key)
+    return values[0].strip() if values else ""
+
+
+def _optional_form_int(raw: str, label: str) -> int | None:
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} must be an integer") from None
+
+
+def _parse_optional_address(form: Mapping[str, list[str]]) -> dict[str, str] | None:
+    street = _form_first(form, "street")
+    city = _form_first(form, "city")
+    state = _form_first(form, "state")
+    zip_code = _form_first(form, "zipCode")
+    if not any((street, city, state, zip_code)):
+        return None
+    return {"street": street, "city": city, "state": state, "zipCode": zip_code}
+
+
+def _build_form_line_item(pid: str, raw_qty: str, raw_lid: str) -> dict[str, Any]:
+    qty = _optional_form_int(raw_qty, "quantity") or 0
+    entry: dict[str, Any] = {"productId": pid.strip(), "quantity": qty}
+    if raw_lid.strip():
+        entry["lineItemId"] = raw_lid.strip()
+    return entry
+
+
+def _parse_form_line_items(form: Mapping[str, list[str]]) -> list[dict[str, Any]]:
+    product_ids = form.get("productId", [])
+    quantities = form.get("quantity", [])
+    line_ids = form.get("lineItemId", [])
+    return [
+        _build_form_line_item(
+            pid,
+            quantities[idx].strip() if idx < len(quantities) else "1",
+            line_ids[idx] if idx < len(line_ids) else "",
+        )
+        for idx, pid in enumerate(product_ids)
+        if pid.strip()
+    ]
+
+
+def _parse_campaign_create_payload(req: HttpRequest) -> dict[str, Any]:
+    if isinstance(req.json_body, dict):
+        return dict(req.json_body)
+    form = parse_form_values(req)
+    payload: dict[str, Any] = {
+        "profileId": _form_first(form, "profileId"),
+        "catalogId": _form_first(form, "catalogId"),
+        "campaignName": _form_first(form, "campaignName"),
+        "campaignYear": _optional_form_int(_form_first(form, "campaignYear"), "campaignYear"),
+    }
+    for key in ("startDate", "endDate", "unitType", "city", "state"):
+        val = _form_first(form, key)
+        if val:
+            payload[key] = val
+    unit_num = _optional_form_int(_form_first(form, "unitNumber"), "unitNumber")
+    if unit_num is not None:
+        payload["unitNumber"] = unit_num
+    return payload
+
+
+def _parse_campaign_patch_payload(req: HttpRequest, campaign: Mapping[str, Any]) -> dict[str, Any]:
+    if isinstance(req.json_body, dict):
+        return dict(req.json_body)
+    form = parse_form_values(req)
+    payload: dict[str, Any] = {
+        "campaignName": _form_first(form, "campaignName"),
+        "catalogId": _form_first(form, "catalogId"),
+        "isActive": "isActive" in form,
+        "startDate": _form_first(form, "startDate") or None,
+        "endDate": _form_first(form, "endDate") or None,
+    }
+    if not campaign.get("sharedCampaignCode"):
+        _attach_unit_patch_fields(form, payload)
+    return payload
+
+
+def _attach_unit_patch_fields(form: Mapping[str, list[str]], payload: dict[str, Any]) -> None:
+    unit_type = _form_first(form, "unitType")
+    if not unit_type:
+        payload.update({"unitType": None, "unitNumber": None, "city": None, "state": None})
+        return
+    payload["unitType"] = unit_type
+    payload["unitNumber"] = _optional_form_int(_form_first(form, "unitNumber"), "unitNumber")
+    payload["city"] = _form_first(form, "city") or None
+    payload["state"] = _form_first(form, "state") or None
+
+
+def _optional_form_text(form: Mapping[str, list[str]], key: str) -> str | None:
+    return _form_first(form, key) or None
+
+
+def _attach_optional_order_fields(form: Mapping[str, list[str]], payload: dict[str, Any], include_date: bool) -> None:
+    if "productId" in form:
+        payload["lineItems"] = _parse_form_line_items(form)
+    address = _parse_optional_address(form)
+    if address is not None:
+        payload["customerAddress"] = address
+    if include_date:
+        payload["orderDate"] = _form_first(form, "orderDate") or _today_iso_date()
+
+
+def _parse_order_payload(req: HttpRequest, *, include_date: bool) -> dict[str, Any]:
+    if isinstance(req.json_body, dict):
+        return dict(req.json_body)
+    form = parse_form_values(req)
+    payload: dict[str, Any] = {
+        "customerName": _form_first(form, "customerName"),
+        "customerPhone": _optional_form_text(form, "customerPhone"),
+        "paymentMethod": _form_first(form, "paymentMethod"),
+        "notes": _optional_form_text(form, "notes"),
+    }
+    _attach_optional_order_fields(form, payload, include_date)
+    return payload
+
+
+def _resolve_public_enabled(action: str, current: Mapping[str, Any]) -> bool:
+    if action == "enable":
+        return True
+    if action == "disable":
+        return False
+    return current.get("enabled") is True
+
+
+def _trimmed_non_empty(values: list[str]) -> list[str]:
+    return [m.strip() for m in values if m.strip()]
+
+
+def _parse_public_settings_payload(req: HttpRequest, current: Mapping[str, Any]) -> tuple[dict[str, Any], str]:
+    if isinstance(req.json_body, dict):
+        return dict(req.json_body), "save"
+    form = parse_form_values(req)
+    action = _form_first(form, "action").lower() or "save"
+    acks = "paymentAckAccepted" in form and "disclosureAckAccepted" in form
+    return (
+        {
+            "enabled": _resolve_public_enabled(action, current),
+            "allowedPaymentMethods": _trimmed_non_empty(form.get("allowedPaymentMethods", [])),
+            "acknowledgementsAccepted": acks,
+            "rotateToken": action == "rotate",
+        },
+        action,
+    )
+
+
+def _public_settings_context(
+    req: HttpRequest, campaign: Mapping[str, Any], settings: Mapping[str, Any]
+) -> dict[str, Any]:
+    owner_key = rest_campaigns_orders._profile_owner_key(str(campaign["profileId"]))
+    available_methods = _available_payment_methods(owner_key)
+    allowed_list = list(settings.get("allowedPaymentMethods") or [])
+    count = int(settings.get("publicOrderCount") or 0)
+    remaining = max(0, PUBLIC_ORDER_CAP - count)
+    capacity_pct = round((count / PUBLIC_ORDER_CAP) * 100)
+    return {
+        "settings": settings,
+        "share_url": _build_share_url(req, str(settings["campaignId"]), settings.get("shareToken")),
+        "available_methods": available_methods,
+        "allowed_keys": {str(m).lower() for m in allowed_list},
+        "ack_accepted": settings.get("ackVersion") is not None,
+        "public_order_cap": PUBLIC_ORDER_CAP,
+        "remaining_orders": remaining,
+        "capacity_pct": capacity_pct,
+    }
+
+
+def _toast_response(resp: HttpResponse, message: str) -> HttpResponse:
+    return HttpResponse(status_code=resp.status_code, body=resp.body + toast_oob_html(message), headers=resp.headers)
+
+
+def _redirect_with_toast(location: str, message: str, *, status_code: int = 200) -> HttpResponse:
+    return HttpResponse(
+        status_code=status_code,
+        body=toast_oob_html(message),
+        headers={"Content-Type": "text/html; charset=utf-8", "Cache-Control": NO_STORE, "HX-Redirect": location},
+    )
+
+
+def create_campaign_page_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    profiles = _list_accessible_profiles(caller_id)
+    catalogs = _list_all_catalogs(req)
+    raw_profile = req.query_params.get("profileId", "")
+    raw_catalog = req.query_params.get("catalogId", "")
+    return render_ui(
+        "campaigns/create.html",
+        cache_control=NO_STORE,
+        profiles=profiles,
+        catalogs=catalogs,
+        selected_profile_id=ensure_profile_id(raw_profile) if raw_profile else "",
+        selected_catalog_id=ensure_catalog_id(raw_catalog) if raw_catalog else "",
+        default_year=datetime.now(UTC).year,
+        unit_types=_UNIT_TYPES,
+        us_states=US_STATES,
+    )
+
+
+def _split_campaigns(campaigns: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    active = [c for c in campaigns if c.get("isActive") is not False]
+    inactive = [c for c in campaigns if c.get("isActive") is False]
+    return active, inactive
+
+
+def list_campaigns_by_profile_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    raw_pid = req.path_params["profileId"]
+    try:
+        db_pid = rest_campaigns_orders._require_profile_read(caller_id, raw_pid)
+        profile = _load_profile_row(db_pid)
+    except AppError as exc:
+        if exc.error_code in (ErrorCode.NOT_FOUND, ErrorCode.FORBIDDEN):
+            return render_ui("campaigns/by_profile.html", cache_control=NO_STORE, not_found=True)
+        raise
+    role = rest_campaigns_orders._profile_role(caller_id, db_pid)
+    data = _parse_json_response(
+        rest_campaigns_orders.list_campaigns_by_profile(replace(req, query_params={"limit": "100"}))
+    )
+    active, inactive = _split_campaigns(list(data.get("campaigns") or []))
+    return render_ui(
+        "campaigns/by_profile.html",
+        cache_control=NO_STORE,
+        not_found=False,
+        profile=profile,
+        can_edit=role in ("OWNER", "WRITE"),
+        active_campaigns=active,
+        inactive_campaigns=inactive,
+    )
+
+
+def create_campaign_ui(req: HttpRequest) -> HttpResponse:
+    payload = _parse_campaign_create_payload(req)
+    created = _parse_json_response(rest_campaigns_orders.create_campaign(replace(req, json_body=payload)))
+    location = f"/scouts/{_encode(str(created['profileId']))}/campaigns/{_encode(str(created['campaignId']))}/orders"
+    return _redirect_with_toast(location, "Campaign created.", status_code=201)
+
+
+def campaign_shell_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    campaign = rest_campaigns_orders._load_campaign_for_read(caller_id, req.path_params["campaignId"])
+    profile_id = str(campaign["profileId"])
+    profile = _load_profile_row(profile_id)
+    role = rest_campaigns_orders._profile_role(caller_id, profile_id)
+    return render_ui(
+        "campaigns/shell.html",
+        cache_control=NO_STORE,
+        campaign=campaign,
+        profile_id=profile_id,
+        seller_name=str(profile.get("sellerName") or ""),
+        date_range=_format_date_range(campaign.get("startDate"), campaign.get("endDate")),
+        active_tab=_active_campaign_tab(req.query_params.get("tab", "orders")),
+        has_write_permission=role in ("OWNER", "WRITE"),
+    )
+
+
+def campaign_orders_ui(req: HttpRequest) -> HttpResponse:
+    context = _build_orders_context(req, req.path_params["campaignId"])
+    return render_ui("campaigns/orders.html", cache_control=NO_STORE, **context)
+
+
+def new_order_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, req.path_params["campaignId"])
+    return render_ui("campaigns/order_editor.html", cache_control=NO_STORE, **_load_editor_context(req, campaign, None))
+
+
+def edit_order_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    order = rest_campaigns_orders._load_order(req.path_params["orderId"])
+    campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, str(order["campaignId"]))
+    return render_ui(
+        "campaigns/order_editor.html", cache_control=NO_STORE, **_load_editor_context(req, campaign, order)
+    )
+
+
+def create_order_ui(req: HttpRequest) -> HttpResponse:
+    payload = _parse_order_payload(req, include_date=True)
+    created = _parse_json_response(rest_campaigns_orders.create_order(replace(req, json_body=payload)))
+    location = f"/scouts/{_encode(str(created['profileId']))}/campaigns/{_encode(str(created['campaignId']))}/orders"
+    return _redirect_with_toast(location, "Order created.", status_code=201)
+
+
+def update_order_ui(req: HttpRequest) -> HttpResponse:
+    payload = _parse_order_payload(req, include_date=False)
+    updated = _parse_json_response(rest_campaigns_orders.update_order(replace(req, json_body=payload)))
+    if set(payload.keys()) == {"status"}:
+        context = _build_orders_context(req, str(updated["campaignId"]))
+        return _toast_response(
+            render_ui("campaigns/orders.html", cache_control=NO_STORE, **context), "Payment confirmed."
+        )
+    location = f"/scouts/{_encode(str(updated['profileId']))}/campaigns/{_encode(str(updated['campaignId']))}/orders"
+    return _redirect_with_toast(location, "Order updated.")
+
+
+def delete_order_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    order = rest_campaigns_orders._load_order(req.path_params["orderId"])
+    rest_campaigns_orders._require_profile_write(caller_id, order.get("profileId"))
+    rest_campaigns_orders.delete_order(req)
+    context = _build_orders_context(req, str(order["campaignId"]))
+    return _toast_response(render_ui("campaigns/orders.html", cache_control=NO_STORE, **context), "Order deleted.")
+
+
+def campaign_summary_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    campaign = rest_campaigns_orders._load_campaign_for_read(caller_id, req.path_params["campaignId"])
+    profile_id = str(campaign["profileId"])
+    owner_key = rest_campaigns_orders._profile_owner_key(profile_id)
+    orders = _load_all_orders(req, str(campaign["campaignId"]))
+    active_keys = {m.lower() for m in _available_payment_methods(owner_key)}
+    return render_ui(
+        "campaigns/summary.html",
+        cache_control=NO_STORE,
+        total_orders=len(orders),
+        total_revenue_cents=sum(parse_stored_cents(o.get("totalAmountCents")) for o in orders),
+        unique_customers=len({str(o.get("customerName") or "") for o in orders}),
+        payment_totals=_payment_totals(orders, active_keys),
+        top_products=_top_products(orders),
+    )
+
+
+def campaign_reports_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    campaign = rest_campaigns_orders._load_campaign_for_read(caller_id, req.path_params["campaignId"])
+    return render_ui(
+        "campaigns/reports.html",
+        cache_control=NO_STORE,
+        campaign_id=str(campaign["campaignId"]),
+        profile_id=str(campaign["profileId"]),
+    )
+
+
+def _render_settings(req: HttpRequest, campaign: Mapping[str, Any], role: str) -> HttpResponse:
+    catalogs = _list_all_catalogs(req)
+    start_raw = str(campaign.get("startDate") or "")
+    end_raw = str(campaign.get("endDate") or "")
+    return render_ui(
+        "campaigns/settings.html",
+        cache_control=NO_STORE,
+        campaign=campaign,
+        profile_id=str(campaign["profileId"]),
+        catalogs=catalogs,
+        start_date=start_raw.split("T", 1)[0],
+        end_date=end_raw.split("T", 1)[0],
+        unit_types=_UNIT_TYPES,
+        us_states=US_STATES,
+        is_owner=(role == "OWNER"),
+    )
+
+
+def campaign_settings_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, req.path_params["campaignId"])
+    role = rest_campaigns_orders._profile_role(caller_id, str(campaign["profileId"]))
+    return _render_settings(req, campaign, role)
+
+
+def get_public_settings_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    campaign = rest_campaigns_orders._load_campaign(req.path_params["campaignId"])
+    rest_campaigns_orders._require_profile_owner(caller_id, str(campaign["profileId"]))
+    settings = _parse_json_response(rest_campaigns_orders.get_public_settings(req))
+    return render_ui(
+        "campaigns/public_settings.html", cache_control=NO_STORE, **_public_settings_context(req, campaign, settings)
+    )
+
+
+def update_public_settings_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    campaign = rest_campaigns_orders._load_campaign(req.path_params["campaignId"])
+    rest_campaigns_orders._require_profile_owner(caller_id, str(campaign["profileId"]))
+    current = rest_campaigns_orders._compose_public_settings(campaign)
+    payload, action = _parse_public_settings_payload(req, current)
+    updated = _parse_json_response(rest_campaigns_orders.update_public_settings(replace(req, json_body=payload)))
+    messages = {
+        "enable": "Public orders enabled.",
+        "disable": "Public orders disabled.",
+        "rotate": "Share token rotated.",
+    }
+    toast_msg = messages.get(action, "Public order settings saved.")
+    return _toast_response(
+        render_ui(
+            "campaigns/public_settings.html", cache_control=NO_STORE, **_public_settings_context(req, campaign, updated)
+        ),
+        toast_msg,
+    )
+
+
+def update_campaign_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, req.path_params["campaignId"])
+    payload = _parse_campaign_patch_payload(req, campaign)
+    updated = _parse_json_response(rest_campaigns_orders.update_campaign(replace(req, json_body=payload)))
+    role = rest_campaigns_orders._profile_role(caller_id, str(updated["profileId"]))
+    return _toast_response(_render_settings(req, updated, role), "Campaign updated.")
+
+
+def delete_campaign_ui(req: HttpRequest) -> HttpResponse:
+    caller_id = rest_campaigns_orders._caller_id(req)
+    campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, req.path_params["campaignId"])
+    profile_id = str(campaign["profileId"])
+    rest_campaigns_orders.delete_campaign(req)
+    return _redirect_with_toast(f"/scouts/{_encode(profile_id)}/campaigns", "Campaign deleted.")
+
+
+def register_ui_routes(router: Router) -> None:
+    router.route("GET", "/api/ui/campaigns/create", cache_control=NO_STORE, require_mfa=False)(create_campaign_page_ui)
+    router.route("GET", "/api/ui/campaigns/by-profile/{profileId}", cache_control=NO_STORE, require_mfa=False)(
+        list_campaigns_by_profile_ui
+    )
+    router.route("POST", "/api/ui/campaigns", cache_control=NO_STORE, require_mfa=False)(create_campaign_ui)
+    router.route("GET", "/api/ui/campaigns/orders/{orderId}/edit", cache_control=NO_STORE, require_mfa=False)(
+        edit_order_ui
+    )
+    router.route("PATCH", "/api/ui/campaigns/orders/{orderId}", cache_control=NO_STORE, require_mfa=False)(
+        update_order_ui
+    )
+    router.route("DELETE", "/api/ui/campaigns/orders/{orderId}", cache_control=NO_STORE, require_mfa=False)(
+        delete_order_ui
+    )
+    router.route("GET", "/api/ui/campaigns/{campaignId}/shell", cache_control=NO_STORE, require_mfa=False)(
+        campaign_shell_ui
+    )
+    router.route("GET", "/api/ui/campaigns/{campaignId}/orders", cache_control=NO_STORE, require_mfa=False)(
+        campaign_orders_ui
+    )
+    router.route("GET", "/api/ui/campaigns/{campaignId}/orders/new", cache_control=NO_STORE, require_mfa=False)(
+        new_order_ui
+    )
+    router.route("POST", "/api/ui/campaigns/{campaignId}/orders", cache_control=NO_STORE, require_mfa=False)(
+        create_order_ui
+    )
+    router.route("GET", "/api/ui/campaigns/{campaignId}/summary", cache_control=NO_STORE, require_mfa=False)(
+        campaign_summary_ui
+    )
+    router.route("GET", "/api/ui/campaigns/{campaignId}/reports", cache_control=NO_STORE, require_mfa=False)(
+        campaign_reports_ui
+    )
+    router.route("GET", "/api/ui/campaigns/{campaignId}/settings", cache_control=NO_STORE, require_mfa=False)(
+        campaign_settings_ui
+    )
+    router.route("GET", "/api/ui/campaigns/{campaignId}/public-settings", cache_control=NO_STORE, require_mfa=False)(
+        get_public_settings_ui
+    )
+    router.route("PUT", "/api/ui/campaigns/{campaignId}/public-settings", cache_control=NO_STORE, require_mfa=False)(
+        update_public_settings_ui
+    )
+    router.route("PATCH", "/api/ui/campaigns/{campaignId}", cache_control=NO_STORE, require_mfa=False)(
+        update_campaign_ui
+    )
+    router.route("DELETE", "/api/ui/campaigns/{campaignId}", cache_control=NO_STORE, require_mfa=False)(
+        delete_campaign_ui
+    )

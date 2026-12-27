@@ -1,0 +1,165 @@
+<div class="kw-stack kw-stack--lg" id="kw-orders-page">
+  <details class="kw-accordion" open>
+    <summary>
+      Summary
+      <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon kw-icon--sm') }}</span>
+    </summary>
+    <div class="kw-accordion-body">
+      <div class="kw-grid-2">
+        <div class="kw-card kw-card-body">
+          <div class="kw-caption">Total Orders</div>
+          <div class="kw-h4">{{ total_orders }}</div>
+        </div>
+        <div class="kw-card kw-card-body">
+          <div class="kw-caption">Total Sales</div>
+          <div class="kw-h4">{{ total_revenue_cents | format_cents }}</div>
+        </div>
+      </div>
+    </div>
+  </details>
+
+  <div class="kw-row kw-row--between">
+    <h5 class="kw-h5">Orders</h5>
+    {% if has_write_permission %}
+    <a
+      class="kw-btn kw-btn--primary"
+      href="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders/new"
+    >
+      {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
+      New Order
+    </a>
+    {% endif %}
+  </div>
+
+  <div id="kw-orders-error"></div>
+
+  {% if orders %}
+  <div class="kw-card kw-table-wrap">
+    <table class="kw-table">
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Customer</th>
+          <th>Phone</th>
+          <th>Items</th>
+          <th>Payment</th>
+          <th>Status</th>
+          <th>Total</th>
+          {% if has_write_permission %}
+          <th>Actions</th>
+          {% endif %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for order in orders %}
+        <tr>
+          <td>{{ order.dateDisplay or '—' }}</td>
+          <td><strong>{{ order.customerName }}</strong></td>
+          <td>{{ order.phoneDisplay }}</td>
+          <td>{{ order.itemCount }}</td>
+          <td><span class="kw-chip">{{ order.paymentLabel }}</span></td>
+          <td>
+            {% if order.status %}
+            <span class="kw-chip kw-chip--{{ order.statusVariant }}" data-testid="order-status-chip">{{ order.statusLabel }}</span>
+            {% else %}
+            <span class="kw-text-muted">—</span>
+            {% endif %}
+          </td>
+          <td><strong>{{ order.totalAmountCents | format_cents }}</strong></td>
+          {% if has_write_permission %}
+          <td>
+            <div class="kw-row kw-row--right">
+              {% if order.canConfirm %}
+              <button
+                type="button"
+                class="kw-btn kw-btn--icon kw-btn--sm kw-text-success"
+                aria-label="Confirm payment for {{ order.customerName }}"
+                data-testid="confirm-payment-button"
+                data-dialog-open="kw-order-confirm-{{ loop.index }}"
+              >
+                {{ icon('CheckCircleOutline', class_name='kw-icon kw-icon--sm') }}
+              </button>
+              {% endif %}
+              <a
+                class="kw-btn kw-btn--icon kw-btn--sm"
+                aria-label="Edit order for {{ order.customerName }}"
+                href="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders/{{ order.orderId | urlencode }}/edit"
+              >
+                {{ icon('Edit', class_name='kw-icon kw-icon--sm') }}
+              </a>
+              <button
+                type="button"
+                class="kw-btn kw-btn--icon kw-btn--sm kw-text-error"
+                aria-label="Delete order for {{ order.customerName }}"
+                data-dialog-open="kw-order-delete-{{ loop.index }}"
+              >
+                {{ icon('Delete', class_name='kw-icon kw-icon--sm') }}
+              </button>
+            </div>
+          </td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if has_write_permission %}
+    {% for order in orders %}
+      {% if order.canConfirm %}
+      <dialog id="kw-order-confirm-{{ loop.index }}" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-order-confirm-{{ loop.index }}-title">
+        <div class="kw-dialog-title">
+          <h2 id="kw-order-confirm-{{ loop.index }}-title" class="kw-h6">Confirm payment?</h2>
+          <button type="button" class="kw-btn kw-btn--icon kw-btn--sm" aria-label="Close" data-dialog-close="kw-order-confirm-{{ loop.index }}">
+            {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
+          </button>
+        </div>
+        <div class="kw-dialog-content">
+          <p class="kw-body1">Mark the payment for {{ order.customerName }} as received? This is permanent: a confirmed order cannot be moved back to pending.</p>
+        </div>
+        <div class="kw-dialog-actions">
+          <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-order-confirm-{{ loop.index }}">Cancel</button>
+          <button
+            type="button"
+            class="kw-btn kw-btn--primary"
+            hx-patch="/api/ui/campaigns/orders/{{ order.orderId | urlencode }}"
+            hx-vals='{"status": "CONFIRMED"}'
+            hx-target="#kw-orders-page"
+            hx-swap="outerHTML"
+            hx-target-422="#kw-orders-error"
+          >Confirm payment</button>
+        </div>
+      </dialog>
+      {% endif %}
+
+      <dialog id="kw-order-delete-{{ loop.index }}" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-order-delete-{{ loop.index }}-title">
+        <div class="kw-dialog-title">
+          <h2 id="kw-order-delete-{{ loop.index }}-title" class="kw-h6">Delete order?</h2>
+          <button type="button" class="kw-btn kw-btn--icon kw-btn--sm" aria-label="Close" data-dialog-close="kw-order-delete-{{ loop.index }}">
+            {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
+          </button>
+        </div>
+        <div class="kw-dialog-content">
+          <p class="kw-body1">Are you sure you want to delete this order?</p>
+        </div>
+        <div class="kw-dialog-actions">
+          <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-order-delete-{{ loop.index }}">Cancel</button>
+          <button
+            type="button"
+            class="kw-btn kw-btn--secondary"
+            hx-delete="/api/ui/campaigns/orders/{{ order.orderId | urlencode }}"
+            hx-target="#kw-orders-page"
+            hx-swap="outerHTML"
+            hx-target-422="#kw-orders-error"
+          >Delete</button>
+        </div>
+      </dialog>
+    {% endfor %}
+  {% endif %}
+  {% else %}
+  <div role="alert" class="kw-callout kw-callout--info">
+    {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
+    <div class="kw-callout-body">No orders yet. Click "New Order" to add your first customer order!</div>
+  </div>
+  {% endif %}
+</div>
