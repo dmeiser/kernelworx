@@ -53,6 +53,7 @@ COLLAB_EMAIL = "casey.helper@example.com"
 SEEDED_EMAILS = (USER_EMAIL, ADMIN_EMAIL, COLLAB_EMAIL)
 
 SEEDED_PROFILE_IDS = ("PROFILE#prof-1", "PROFILE#prof-2", "PROFILE#prof-3")
+SEEDED_ACCOUNT_IDS = ("ACCOUNT#acc-1",)
 SEEDED_CAMPAIGN_KEYS = (
     ("PROFILE#prof-1", "CAMPAIGN#camp-1"),
     ("PROFILE#prof-1", "CAMPAIGN#camp-old"),
@@ -90,7 +91,7 @@ PRODUCTS: list[dict[str, Any]] = [
 #   empty-leaf      -> prof-1, camp-1, cat-1 (0 products), 0 orders/invites/shares/paymentMethods
 #   empty-campaigns -> prof-1 only, 0 campaigns, 0 catalogs
 #   empty-root      -> 0 owned profiles, 0 shared profiles, 0 campaigns
-VALID_MODES = ("populated", "empty-leaf", "empty-campaigns", "empty-root", "cleanup")
+VALID_MODES = ("populated", "populated-admin-user-data", "empty-leaf", "empty-campaigns", "empty-root", "cleanup")
 
 
 def _tofu_outputs() -> dict[str, Any]:
@@ -230,7 +231,7 @@ def _cleanup_all(cfg: dict[str, str], clients: dict[str, Any], state_dir: Path) 
     invites = ddb.Table(TABLES["invites"])
     throttles = ddb.Table(TABLES["public-order-throttles"])
 
-    found_subs: set[str] = set()
+    found_subs: set[str] = {acct_id.removeprefix("ACCOUNT#") for acct_id in SEEDED_ACCOUNT_IDS}
     usernames: list[str] = []
     for email in SEEDED_EMAILS:
         for user_obj in _find_cognito_users_by_email(cognito, pool_id, email):
@@ -778,6 +779,67 @@ def _seed_profiles_campaigns_orders(
         orders.put_item(Item=row)
 
 
+def _seed_admin_user_data(ddb: Any) -> None:
+    accounts = ddb.Table(TABLES["accounts"])
+    profiles = ddb.Table(TABLES["profiles"])
+    catalogs = ddb.Table(TABLES["catalogs"])
+
+    acc_id = "ACCOUNT#acc-1"
+    accounts.put_item(
+        Item={
+            "accountId": acc_id,
+            "email": USER_EMAIL,
+            "emailSearchKey": "EMAIL",
+            "givenName": "Alex",
+            "familyName": "Rivera",
+            "city": "Denver",
+            "state": "CO",
+            "unitType": "Pack",
+            "unitNumber": 3149,
+            "preferences": {"showReadOnlyProfiles": True},
+            "createdAt": "2026-08-01T12:00:00Z",
+            "updatedAt": "2026-10-10T12:00:00Z",
+        }
+    )
+    profiles.put_item(
+        Item={
+            "ownerAccountId": acc_id,
+            "profileId": "PROFILE#prof-1",
+            "sellerName": "Avery Rivera",
+            "createdAt": "2026-08-15T12:00:00Z",
+            "updatedAt": "2026-10-01T12:00:00Z",
+        }
+    )
+    catalogs.put_item(
+        Item={
+            "catalogId": "CATALOG#cat-1",
+            "catalogName": "2026 Council Popcorn Catalog",
+            "catalogType": "ADMIN_MANAGED",
+            "ownerAccountId": acc_id,
+            "isPublic": True,
+            "isPublicStr": "true",
+            "isDeleted": False,
+            "products": PRODUCTS,
+            "createdAt": "2026-08-01T12:00:00Z",
+            "updatedAt": "2026-09-15T12:00:00Z",
+        }
+    )
+    catalogs.put_item(
+        Item={
+            "catalogId": "CATALOG#cat-2",
+            "catalogName": "Pack 3149 Fall Extras",
+            "catalogType": "USER_CREATED",
+            "ownerAccountId": acc_id,
+            "isPublic": False,
+            "isPublicStr": "false",
+            "isDeleted": False,
+            "products": PRODUCTS[:2],
+            "createdAt": "2026-09-01T12:00:00Z",
+            "updatedAt": "2026-09-10T12:00:00Z",
+        }
+    )
+
+
 def _seed_mode(cfg: dict[str, str], clients: dict[str, Any], mode: str, state_dir: Path) -> None:
     _ensure_admin_group(clients["cognito"], cfg["user_pool_id"])
     _cleanup_all(cfg, clients, state_dir)
@@ -817,8 +879,11 @@ def _seed_mode(cfg: dict[str, str], clients: dict[str, Any], mode: str, state_di
         collab,
         with_payment_methods=(mode == "populated"),
     )
-    _seed_catalogs(clients["ddb"], mode, user["account_id"], admin["account_id"])
-    _seed_profiles_campaigns_orders(clients["ddb"], mode, user, collab)
+    if mode == "populated-admin-user-data":
+        _seed_admin_user_data(clients["ddb"])
+    else:
+        _seed_catalogs(clients["ddb"], mode, user["account_id"], admin["account_id"])
+        _seed_profiles_campaigns_orders(clients["ddb"], mode, user, collab)
 
     _write_storage_state(state_dir / "user.json", cfg["client_id"], user)
     _write_storage_state(state_dir / "admin.json", cfg["client_id"], admin)

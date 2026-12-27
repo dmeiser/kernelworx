@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -80,7 +80,7 @@ function runSeeder(mode, stateDir) {
   }
 }
 
-function runCompare({ baseUrl, endpointUrl, stateDir, bucketOutDir, args, states, routes }) {
+async function runCompare({ baseUrl, endpointUrl, stateDir, bucketOutDir, args, states, routes }) {
   const cli = [
     COMPARE_SCRIPT,
     '--url',
@@ -99,12 +99,24 @@ function runCompare({ baseUrl, endpointUrl, stateDir, bucketOutDir, args, states
   if (routes && routes.length > 0) cli.push('--route', routes.join(','));
   if (bucketOutDir) cli.push('--out', bucketOutDir);
 
-  const proc = spawnSync(process.execPath, cli, { cwd: REPO_ROOT, encoding: 'utf8' });
-  if (proc.error) throw proc.error;
-  if (!proc.stdout || !proc.stdout.trim()) {
-    throw new Error(`compare_visual_parity.mjs produced no JSON output: ${proc.stderr}`);
+  const { stdout, stderr } = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, cli, { cwd: REPO_ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+    const outChunks = [];
+    const errChunks = [];
+    child.stdout.on('data', (chunk) => outChunks.push(chunk));
+    child.stderr.on('data', (chunk) => errChunks.push(chunk));
+    child.once('error', reject);
+    child.once('close', () => {
+      resolve({
+        stdout: Buffer.concat(outChunks).toString('utf8'),
+        stderr: Buffer.concat(errChunks).toString('utf8'),
+      });
+    });
+  });
+  if (!stdout || !stdout.trim()) {
+    throw new Error(`compare_visual_parity.mjs produced no JSON output: ${stderr}`);
   }
-  return JSON.parse(proc.stdout);
+  return JSON.parse(stdout);
 }
 
 function planBuckets(args) {
@@ -124,15 +136,27 @@ function planBuckets(args) {
     : POPULATED_STATES.filter((s) => !stateFilter || stateFilter.has(s));
 
   if (requestedPopStates.length > 0) {
-    const popSlugs = routes
-      .filter((r) => r.states.some((s) => requestedPopStates.includes(s)))
-      .map((r) => r.slug);
-    if (popSlugs.length > 0) {
+    const popRoutes = routes.filter((r) => r.states.some((s) => requestedPopStates.includes(s)));
+    const mainPopSlugs = popRoutes.filter((r) => r.slug !== 'admin-user-data').map((r) => r.slug);
+    const hasAdminUserData = popRoutes.some((r) => r.slug === 'admin-user-data');
+    if (mainPopSlugs.length > 0) {
       buckets.push({
         mode: 'populated',
         states: requestedPopStates,
-        routes: args.route ? popSlugs : null,
+        routes: args.route || hasAdminUserData ? mainPopSlugs : null,
       });
+    }
+    if (hasAdminUserData) {
+      const adminUserDataStates = requestedPopStates.filter((s) =>
+        popRoutes.find((r) => r.slug === 'admin-user-data')?.states.includes(s),
+      );
+      if (adminUserDataStates.length > 0) {
+        buckets.push({
+          mode: 'populated-admin-user-data',
+          states: adminUserDataStates,
+          routes: ['admin-user-data'],
+        });
+      }
     }
   }
 
@@ -191,7 +215,7 @@ async function main() {
     for (const bucket of buckets) {
       runSeeder(bucket.mode, stateDir);
       const bucketOutDir = outDir ? path.join(outDir, bucket.mode) : null;
-      const report = runCompare({
+      const report = await runCompare({
         baseUrl,
         endpointUrl,
         stateDir,
