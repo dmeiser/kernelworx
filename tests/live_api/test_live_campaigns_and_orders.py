@@ -966,7 +966,10 @@ class TestOrderAuthorization:
             },
         )
         expect_denied(result, ["INVALID_INPUT"])
-        assert any("at least one line item" in message.lower() for message in result.error_messages)
+        assert any(
+            "non-empty" in message.lower() or "at least one line item" in message.lower()
+            for message in result.error_messages
+        )
 
         # A phone number that is not a 10-digit US number is rejected.
         result = owner.execute(

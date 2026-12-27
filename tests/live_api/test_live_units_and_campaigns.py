@@ -536,16 +536,27 @@ class _UnitResourceCleaner:
         return self._ddb.Table(table_name) if table_name else None
 
     def _purge_partition(self, pk: str) -> list[str]:
-        """Query *pk* on both unit tables and DeleteItem every item found."""
+        """Query *pk* on both unit tables (paginated) and DeleteItem every item found."""
         failures: list[str] = []
         for table_name in (os.getenv("UNITS_TABLE_NAME", ""), os.getenv("UNIT_CAMPAIGN_LEDGER_TABLE_NAME", "")):
             table = self._table(table_name)
             if table is None:
                 continue
             try:
-                response = table.query(KeyConditionExpression="pk = :pk", ExpressionAttributeValues={":pk": pk})
-                for item in response.get("Items", []):
-                    table.delete_item(Key={"pk": item["pk"], "sk": item["sk"]})
+                key: dict[str, Any] | None = None
+                while True:
+                    kwargs: dict[str, Any] = {
+                        "KeyConditionExpression": "pk = :pk",
+                        "ExpressionAttributeValues": {":pk": pk},
+                    }
+                    if key is not None:
+                        kwargs["ExclusiveStartKey"] = key
+                    response = table.query(**kwargs)
+                    for item in response.get("Items", []):
+                        table.delete_item(Key={"pk": item["pk"], "sk": item["sk"]})
+                    key = response.get("LastEvaluatedKey")
+                    if key is None:
+                        break
             except Exception as error:  # noqa: BLE001
                 failures.append(f"purge {pk}: {error}")
         return failures
@@ -742,9 +753,22 @@ def unit_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator[_UnitStac
     # references the catalog), then soft-delete the catalog. Failures warn,
     # or hard-fail under LIVE_API_FAIL_ON_CLEANUP_ERROR=1.
     failures = cleaner.cleanup()
-    catalog_result = owner.execute(_DELETE_CATALOG, {"catalogId": catalog_id})
-    if not catalog_result.is_ok:
-        failures.append(f"catalog {catalog_id}: {catalog_result.errors!r}")
+    # Belt-and-suspenders: clear any catalogId-index rows that outlive the
+    # partition purge, so the usage gate cannot see a stale reference.
+    failures.extend(cleaner.purge_catalog_references(catalog_id))
+    # Soft-delete the catalog, retrying transient CatalogInUse errors from
+    # catalogId-index GSI lag (mirrors conftest's ResourceTracker._delete_catalog).
+    for attempt in range(15):
+        catalog_result = owner.execute(_DELETE_CATALOG, {"catalogId": catalog_id})
+        if catalog_result.is_ok:
+            break
+        in_use = "CatalogInUse" in catalog_result.error_codes or any(
+            "using it" in msg.lower() for msg in catalog_result.error_messages
+        )
+        if not in_use or attempt == 14:
+            failures.append(f"catalog {catalog_id}: {catalog_result.errors!r}")
+            break
+        time.sleep(0.5)
     if failures:
         detail = "; ".join(failures)
         if os.getenv("LIVE_API_FAIL_ON_CLEANUP_ERROR") == "1":
@@ -955,11 +979,27 @@ class TestUnitTenantIsolation:
         join1 = expect_data(
             _join_unit_campaign(stack.contributor, stack.uc1_join_code, profile_id, campaign_id), "joinUnitCampaign"
         )
-        assert join1["status"] == "ACTIVE"
-        # A second active join of the SAME scout campaign is CONFLICT: one
-        # scout campaign admits at most one active membership.
-        result = _join_unit_campaign(stack.contributor, stack.uc2_join_code, profile_id, campaign_id)
-        expect_denied(result, ["CONFLICT"])
+        try:
+            assert join1["status"] == "ACTIVE"
+            # A second active join of the SAME scout campaign is CONFLICT: one
+            # scout campaign admits at most one active membership.
+            result = _join_unit_campaign(stack.contributor, stack.uc2_join_code, profile_id, campaign_id)
+            expect_denied(result, ["CONFLICT"])
+        finally:
+            # Land the membership REMOVED before resource_tracker tears down
+            # the campaign and profile: deleteCampaign/deleteSellerProfile
+            # CONFLICT while a join is still ACTIVE.
+            stack.owner.execute(
+                _REMOVE_MEMBERSHIP,
+                {
+                    "input": {
+                        "unitCampaignId": stack.uc1_id,
+                        "profileId": profile_id,
+                        "expectedVersion": int(join1["version"]),
+                        "idempotencyKey": f"live-units-{uuid.uuid4().hex}",
+                    }
+                },
+            )
 
     @pytest.mark.live_api
     @security_contract("SEC-UNIT-TENANT-ISOLATION")

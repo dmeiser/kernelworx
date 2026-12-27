@@ -7,7 +7,6 @@ DynamoDB through the conftest ``dynamodb_table`` fixture and S3 through the
 """
 
 import hashlib
-import json
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock
 
@@ -440,7 +439,8 @@ class TestRequestUnitPaymentMethodQrUpload:
             SUB,
         )
         assert str(view["uploadUrl"]).startswith("https://")
-        assert isinstance(json.loads(view["fields"]), dict)
+        assert isinstance(view["fields"], dict)
+        assert view["fields"].get("Content-Type") == "image/png"
         assert view["s3Key"].startswith(f"payment-qr-codes/units/{UNIT}/{PM_ID}/uploads/")
         assert view["s3Key"].endswith(".png")
         assert view["paymentMethodId"] == PM_ID

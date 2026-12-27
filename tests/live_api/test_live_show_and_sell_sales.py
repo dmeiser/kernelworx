@@ -1621,7 +1621,9 @@ class TestWeOweSalesAndPaymentSnapshots:
         disabled_id = str(disabled["showAndSellId"])
         owe = stack.create_event(we_owe_enabled=True, start_hours_ago=4, end_hours_ago=1, location="We Owe Field")
         owe_id = str(owe["showAndSellId"])
-        stack.receipt(stack.chocolate_id, 4)
+        # Receipt 5, assign 4: one unit stays in unassigned kernel stock so
+        # the reservation below has something to reserve.
+        stack.receipt(stack.chocolate_id, 5)
         stack.receipt(stack.butter_id, 2)
         stack.assign(owe_id, stack.chocolate_id, 4)
         stack.assign(owe_id, stack.butter_id, 2)
@@ -1648,7 +1650,7 @@ class TestWeOweSalesAndPaymentSnapshots:
         sale1_id = str(sale1["saleId"])
         assert sale1["totalCents"] == _CHOCOLATE_PRICE_CENTS
         assert sale1["paymentMethodSnapshot"]["methodCode"] == "CHECK"
-        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 3
+        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 4
 
         # A custom payment method joins the unit.
         venmo = stack.upsert_payment_method("Venmo")
@@ -1664,7 +1666,7 @@ class TestWeOweSalesAndPaymentSnapshots:
         )
         sale2_id = str(sale2["saleId"])
         assert sale2["totalCents"] == 3 * _CHOCOLATE_PRICE_CENTS  # 1 immediate + 2 owed, $25 each
-        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 2
+        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 3
         obligation = next(row for row in stack.dataset(owe_id)["weOweObligations"] if row["saleId"] == sale2_id)
         obligation_id = str(obligation["weOweId"])
         assert obligation["buyerName"] == "Quinn"
@@ -1705,7 +1707,7 @@ class TestWeOweSalesAndPaymentSnapshots:
         # sellable stock and lands in sold-in-possession; physical stays put.
         stack.set_reservation(owe_id, obligation_id, 1)
         assert stack.obligation(owe_id, obligation_id)["reservedQty"] == 1
-        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 2
+        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 3
         assert stack.position(stack.chocolate_id)["soldInPossessionQty"] == 1
 
         # Fulfilling from the reserve delivers the reserved unit.
@@ -1714,7 +1716,7 @@ class TestWeOweSalesAndPaymentSnapshots:
         assert mid["fulfilledQty"] == 1
         assert mid["remainingQty"] == 1
         assert mid["status"] == "OPEN"
-        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 1
+        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 2
         assert stack.position(stack.chocolate_id)["soldInPossessionQty"] == 0
 
         # Voiding a sale whose obligation is only partially fulfilled is a
@@ -1730,7 +1732,7 @@ class TestWeOweSalesAndPaymentSnapshots:
         assert closed["remainingQty"] == 0
         assert closed["status"] == "CLOSED"
         assert closed["closeReason"] == "FULFILLED"
-        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 1
+        assert stack.position(stack.chocolate_id)["kernelPhysicalQty"] == 2
         assert stack.position(stack.chocolate_id)["soldInPossessionQty"] == 0
 
         # An OTHER payment sale snapshots its free-text details.

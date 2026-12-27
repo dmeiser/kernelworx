@@ -5,7 +5,6 @@ write rides a transactional unit-of-work with an idempotency marker, and every
 S3 key stays inside the ``payment-qr-codes/units/`` prefix the role grants.
 """
 
-import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -307,7 +306,7 @@ def request_unit_payment_method_qr_upload(arguments: Dict[str, Any], caller_id: 
     )
     return {
         "uploadUrl": presigned["url"],
-        "fields": json.dumps(presigned["fields"]),
+        "fields": presigned["fields"],
         "s3Key": upload_key,
         "paymentMethodId": method_id,
     }

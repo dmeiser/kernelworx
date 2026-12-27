@@ -461,3 +461,23 @@ output "site_url" {
   description = "Public URL of the application site"
   value       = "https://${local.site_domain}"
 }
+
+output "units_table_name" {
+  description = "Name of the units DynamoDB table"
+  value       = module.dynamodb.units_table_name
+}
+
+output "unit_campaign_ledger_table_name" {
+  description = "Name of the unit campaign ledger DynamoDB table"
+  value       = module.dynamodb.unit_campaign_ledger_table_name
+}
+
+output "orders_table_name" {
+  description = "Name of the orders DynamoDB table"
+  value       = module.dynamodb.orders_table_name
+}
+
+output "public_order_throttles_table_name" {
+  description = "Name of the public order throttles DynamoDB table"
+  value       = module.dynamodb.public_order_throttles_table_name
+}
