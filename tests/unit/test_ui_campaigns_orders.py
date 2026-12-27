@@ -386,7 +386,7 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert "kw-stat-icon--primary" in html_orders
     assert "kw-stat-icon--success" in html_orders
     assert "kw-stat-icon--info" in html_orders
-    assert "kw-stat-icon--warning" in html_orders
+    assert "kw-stat-icon--warning" not in html_orders
     assert '<span class="kw-chip"><span class="kw-chip__label">OldMethod</span></span>' in html_orders
 
     _, html_reader_orders, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/orders", sub=READER_SUB)

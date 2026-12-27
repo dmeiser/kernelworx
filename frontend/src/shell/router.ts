@@ -510,7 +510,7 @@ function prepareAdminTabLoading(tab: Element): void {
       children: [
         el('div', {
           children: [
-            el('h6', { className: 'kw-h6', text: 'Shared Product Catalogs' }),
+            el('h6', { className: 'kw-h6 kw-gutter-bottom', text: 'Shared Product Catalogs' }),
             el('p', {
               className: 'kw-body2 kw-text-muted',
               text: 'Manage admin-created product catalogs shared with all users.',

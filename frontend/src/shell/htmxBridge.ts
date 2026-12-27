@@ -276,10 +276,13 @@ function buildScoutsErrorFallback(alert: HTMLElement): HTMLDivElement {
     className: 'kw-card',
     children: [
       el('div', {
-        className: 'kw-card-content kw-card-body--lg kw-empty-card-body kw-text-center kw-stack kw-stack--sm',
+        className: 'kw-card-body--lg kw-empty-card-body kw-text-center',
         children: [
-          el('h6', { className: 'kw-h6 kw-text-muted', text: 'No Scouts Yet' }),
-          el('p', { className: 'kw-body2', text: 'Click "Create Scout" to add your first seller profile.' }),
+          el('h6', { className: 'kw-h6 kw-gutter-bottom kw-text-muted', text: 'No Scouts Yet' }),
+          el('p', {
+            className: 'kw-body1 kw-text-muted',
+            text: 'Click "Create Scout" to add your first seller profile.',
+          }),
         ],
       }),
     ],
@@ -368,7 +371,7 @@ function buildAdminCatalogsErrorFallback(alert: HTMLElement): HTMLElement {
     children: [
       el('div', {
         children: [
-          el('h6', { className: 'kw-h6', text: 'Shared Product Catalogs' }),
+          el('h6', { className: 'kw-h6 kw-gutter-bottom', text: 'Shared Product Catalogs' }),
           el('p', {
             className: 'kw-body2 kw-text-muted',
             text: 'Manage admin-created product catalogs shared with all users.',
