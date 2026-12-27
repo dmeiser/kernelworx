@@ -1,6 +1,7 @@
 <dialog id="{{ del_dialog_id }}" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="{{ del_dialog_id }}-title">
   <h2 id="{{ del_dialog_id }}-title" class="kw-dialog-title">Delete catalog?</h2>
   <div class="kw-dialog-content">
+    <div id="{{ del_dialog_id }}-error" class="kw-error-slot"></div>
     <p class="kw-body1">Are you sure you want to delete "{{ cat.catalogName }}"? This action cannot be undone.</p>
   </div>
   <div class="kw-dialog-actions">
@@ -11,7 +12,7 @@
       hx-delete="/api/ui/catalogs/{{ cat.catalogId | urlencode }}?tab={{ active_tab }}"
       hx-target="#kw-catalogs-page"
       hx-swap="outerHTML"
-      hx-target-422="#kw-catalogs-error"
+      hx-target-422="#{{ del_dialog_id }}-error"
     >Delete</button>
   </div>
 </dialog>

@@ -25,7 +25,7 @@
           <td><div class="kw-body2">{{ share.email }}</div>{% if share.name_display %}<div class="kw-caption kw-text-muted">{{ share.name_display }}</div>{% endif %}</td>
           <td>{% for perm in share.permissions %}<span class="kw-chip">{{ perm }}</span>{% endfor %}</td>
           <td>{{ share.granted_display }}</td>
-          <td><button type="button" class="kw-btn kw-btn--outlined-danger kw-btn--sm" hx-delete="/api/v1/admin/profiles/{{ selected_profile_id | urlencode }}/shares/{{ share.target_id | urlencode }}" hx-swap="none">Revoke</button></td>
+          <td><button type="button" class="kw-btn kw-btn--outlined-danger kw-btn--sm" hx-delete="/api/v1/admin/profiles/{{ selected_profile_id | urlencode }}/shares/{{ share.target_id | urlencode }}" hx-swap="none" data-admin-share-revoke data-refresh-url="/api/ui/admin/users/{{ account_id | urlencode }}/tab/shares?profileId={{ selected_profile_id | urlencode }}">Revoke</button></td>
         </tr>
         {% endfor %}
       </tbody>

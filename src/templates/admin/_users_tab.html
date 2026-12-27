@@ -4,7 +4,7 @@
     <p class="kw-body2 kw-text-muted">Search for users by email address or account ID.</p>
   </div>
   <div class="kw-stack kw-stack--lg">
-    <form class="kw-admin-search-form" hx-get="/api/ui/admin/users/search" hx-target="#kw-admin-search-results" hx-swap="innerHTML">
+    <form id="kw-admin-user-search-form" class="kw-admin-search-form" hx-get="/api/ui/admin/users/search" hx-target="#kw-admin-search-results" hx-swap="innerHTML">
       <div class="kw-field kw-field--floating">
         <div class="kw-input-box kw-input-box--adorned">
           <span class="kw-input-adornment" aria-hidden="true">{{ icon('Search', class_name='kw-icon kw-icon--sm') }}</span>

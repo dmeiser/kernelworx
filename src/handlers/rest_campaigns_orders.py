@@ -1006,7 +1006,7 @@ def _order_update_condition(
     if values.get("status") == "CONFIRMED":
         names["#status"] = "status"
         expr_vals[":confirmed"] = "CONFIRMED"
-        condition += " AND #status <> :confirmed"
+        condition += " AND (attribute_not_exists(#status) OR #status <> :confirmed)"
     return condition
 
 

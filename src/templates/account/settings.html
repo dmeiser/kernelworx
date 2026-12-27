@@ -164,8 +164,10 @@
       hx-post="/api/ui/account/profile"
       hx-target="#kw-main-content"
       hx-swap="innerHTML"
+      hx-target-422="#kw-edit-profile-error"
     >
       <div class="kw-dialog-content kw-stack kw-dialog-content--field-stack">
+        <div id="kw-edit-profile-error" class="kw-error-slot"></div>
         <div class="kw-field kw-field--floating{% if given_name %} kw-field--filled{% endif %}">
           <div class="kw-input-box">
             <input
@@ -263,5 +265,15 @@
         <button type="submit" class="kw-btn kw-btn--primary">Save Changes</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog
+    id="kw-change-email-dialog"
+    class="kw-dialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="kw-change-email-dialog-title"
+  >
+    <kw-change-email-dialog data-current-email="{{ email }}"></kw-change-email-dialog>
   </dialog>
 </div>

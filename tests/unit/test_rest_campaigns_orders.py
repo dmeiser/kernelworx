@@ -1029,6 +1029,13 @@ def test_update_order_status_fields_and_line_preservation(ddb: Any) -> None:
     _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#priv1", status="NEW")
     assert _call("PATCH", "/api/v1/campaigns/orders/ORDER#c1#priv1", {"status": "CONFIRMED"})[0] == 400
 
+    names_cond: dict[str, str] = {}
+    vals_cond: dict[str, Any] = {}
+    cond = mod._order_update_condition({"status": "CONFIRMED"}, names_cond, vals_cond)
+    assert "(attribute_not_exists(#status) OR #status <> :confirmed)" in cond
+    assert names_cond["#status"] == "status"
+    assert vals_cond[":confirmed"] == "CONFIRMED"
+
     text_patch = {
         "customerName": "Grace Hopper",
         "orderDate": "2026-06-01",

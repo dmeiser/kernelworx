@@ -35,6 +35,8 @@
       hx-target="#kw-public-order-page"
       hx-swap="outerHTML"
       hx-target-422="#kw-public-submit-error"
+      hx-disabled-elt="find button[type='submit']"
+      hx-sync="this:drop"
       data-public-order-form
     >
       <input type="hidden" name="acknowledgementsAccepted" value="true">

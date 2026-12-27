@@ -762,3 +762,80 @@ def test_edit_order_campaign_id_fallback_and_errors(ddb: Any, monkeypatch: pytes
     with pytest.raises(AppError) as exc_info:
         ui._load_order_for_edit("o-bare", "c1")
     assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+
+
+def test_editor_preserves_legacy_options_settings_catalog_and_campaign_pagination(
+    ddb: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_catalog(ddb, catalog_id="CATALOG#cat-shared", name="Shared Private", owner="ACCOUNT#other", is_public=False)
+    _seed_campaign(ddb, catalogId="CATALOG#cat-shared")
+    _seed_order(
+        ddb,
+        order_id="ORDER#c1#legacy",
+        paymentMethod="OldVenmo",
+        customerAddress={"street": "1 Main", "city": "Toronto", "state": "ON", "zipCode": "M5V"},
+        lineItems=[
+            {
+                "lineItemId": "l1",
+                "productId": "PRODUCT#retired",
+                "productName": "Retired Tin",
+                "quantity": 1,
+                "pricePerUnitCents": 1500,
+                "subtotalCents": 1500,
+            },
+        ],
+    )
+    assert ui._missing_order_products({"lineItems": ["not-a-mapping"]}, {}) == []
+
+    s_edit, html_edit, _ = _call_ui("GET", "/api/ui/campaigns/orders/ORDER%23c1%23legacy/edit")
+    assert s_edit == 200
+    assert 'value="OldVenmo" selected' in html_edit
+    assert 'value="PRODUCT#retired"' in html_edit
+    assert "Retired Tin" in html_edit
+    assert 'value="ON" selected' in html_edit
+
+    s_settings, html_settings, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/settings")
+    assert s_settings == 200
+    assert 'value="CATALOG#cat-shared" selected' in html_settings
+    assert "Shared Private" in html_settings
+
+    pages = [
+        {
+            "campaigns": [
+                {
+                    "campaignId": "CAMPAIGN#a",
+                    "campaignName": "Camp A",
+                    "campaignYear": 2026,
+                    "totalOrders": 0,
+                    "totalRevenueCents": 0,
+                    "isActive": True,
+                }
+            ],
+            "nextToken": "tok-2",
+        },
+        {
+            "campaigns": [
+                {
+                    "campaignId": "CAMPAIGN#b",
+                    "campaignName": "Camp B",
+                    "campaignYear": 2025,
+                    "totalOrders": 1,
+                    "totalRevenueCents": 1000,
+                    "isActive": False,
+                }
+            ],
+            "nextToken": None,
+        },
+    ]
+    seen_tokens: list[str | None] = []
+
+    def _fake_list_campaigns(req: HttpRequest) -> Any:
+        seen_tokens.append(req.query_params.get("nextToken"))
+        return mod.json_response(pages.pop(0))
+
+    monkeypatch.setattr(mod, "list_campaigns_by_profile", _fake_list_campaigns)
+    s_list, _, _ = _call_ui("GET", "/api/ui/campaigns/by-profile/PROFILE%23p1")
+    assert s_list == 200
+    assert seen_tokens == [None, "tok-2"]

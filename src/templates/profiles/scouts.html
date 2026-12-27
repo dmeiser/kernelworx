@@ -33,7 +33,7 @@
   </div>
   <div class="kw-profile-card__actions">
     {%- if latest and latest.get('campaignId') %}
-    <button type="button" class="kw-btn kw-btn--primary kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | urlencode }}/campaigns/{{ latest.get('campaignId') | urlencode }}">{{ icon('Campaign', class_name='kw-icon kw-icon--sm') }}View Latest Campaign</button>
+    <button type="button" class="kw-btn kw-btn--primary kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | urlencode }}/campaigns/{{ latest.get('campaignId') | urlencode }}/orders">{{ icon('Campaign', class_name='kw-icon kw-icon--sm') }}View Latest Campaign</button>
     {%- endif %}
     <button type="button" class="kw-btn {% if latest %}kw-btn--outlined{% else %}kw-btn--primary{% endif %} kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | urlencode }}/campaigns">{{ icon('Visibility', class_name='kw-icon kw-icon--sm') }}View All Campaigns</button>
     {%- if profile.get('isOwner') %}
@@ -99,9 +99,10 @@
   </div>
 
   <dialog id="create-profile-dialog" class="kw-dialog" aria-labelledby="create-profile-dialog-title">
-    <form hx-post="/api/ui/profiles" hx-target="#kw-scouts-page" hx-swap="outerHTML">
+    <form hx-post="/api/ui/profiles" hx-target="#kw-scouts-page" hx-swap="outerHTML" hx-target-422="#create-profile-error">
       <h2 id="create-profile-dialog-title" class="kw-dialog-title kw-link">Create New Scout</h2>
       <div class="kw-dialog-content kw-dialog-content--field-stack">
+        <div id="create-profile-error" class="kw-error-slot"></div>
         <div class="kw-field kw-field--floating">
           <div class="kw-input-box">
             <input id="create-scout-seller-name" class="kw-input" type="text" name="sellerName" placeholder="e.g., Scout's First and Last Name" autocomplete="off" data-enable-submit-min="1" required>

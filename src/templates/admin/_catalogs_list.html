@@ -1,5 +1,6 @@
 {% from "partials/macros.html" import callout %}
 <div id="kw-admin-catalogs-list" class="kw-stack">
+  <div id="kw-admin-catalogs-error" class="kw-error-slot"></div>
   {% if not catalogs %}
   {{ callout('No managed catalogs found. Create your first global catalog!', severity='info') }}
   {% else %}
@@ -12,7 +13,7 @@
       </div>
       <div class="kw-row">
         {% if catalog.is_managed %}<span class="kw-chip kw-chip--primary">{{ catalog.type_label }}</span>{% else %}<span class="kw-chip">{{ catalog.type_label }}</span>{% endif %}
-        <a class="kw-btn kw-btn--outlined kw-btn--sm" aria-label="Edit catalog" href="/api/v1/catalogs/{{ catalog.catalog_id | urlencode }}">Edit</a>
+        <a class="kw-btn kw-btn--outlined kw-btn--sm" aria-label="Edit catalog" href="/catalogs/{{ catalog.catalog_id | urlencode }}/preview">Edit</a>
         <button type="button" class="kw-btn kw-btn--outlined-danger kw-btn--sm" aria-label="Delete catalog" data-dialog-open="kw-admin-delete-catalog-{{ loop.index }}">Delete</button>
       </div>
     </div>
@@ -24,7 +25,7 @@
     </div>
     <div class="kw-dialog-actions">
       <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-admin-delete-catalog-{{ loop.index }}">Cancel</button>
-      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/v1/catalogs/{{ catalog.catalog_id | urlencode }}" hx-swap="none" data-admin-catalog-delete="kw-admin-delete-catalog-{{ loop.index }}">Delete</button>
+      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/v1/catalogs/{{ catalog.catalog_id | urlencode }}" hx-swap="none" hx-target-422="#kw-admin-catalogs-error" data-admin-catalog-delete="kw-admin-delete-catalog-{{ loop.index }}">Delete</button>
     </div>
   </dialog>
   {% endfor %}

@@ -133,7 +133,9 @@ def test_toast_oob_html() -> None:
         rendered = ui_helpers.toast_oob_html("<img src=x onerror=alert(1)>", severity)
         assert 'id="kw-toast-region"' in rendered
         assert 'hx-swap-oob="innerHTML"' in rendered
-        assert f'class="kw-toast kw-toast--{severity}"' in rendered
+        assert f'class="kw-toast kw-callout--{severity}"' in rendered
+        assert 'class="kw-toast-message"' in rendered
+        assert 'class="kw-icon-btn kw-icon-btn--xs" data-toast-close' in rendered
         assert "&lt;img src=x onerror=alert(1)&gt;" in rendered
         assert "<img" not in rendered
 

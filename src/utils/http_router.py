@@ -49,6 +49,7 @@ _STATIC_ERROR_STATUS = {
     ErrorCode.PUBLIC_ORDER_LIMIT_EXCEEDED: 429,
     ErrorCode.RESOURCE_BUSY: 503,
 }
+_UI_HTML_ERROR_STATUSES = frozenset({409, 429})
 _VALIDATION_ERROR_CODES = frozenset(
     {
         ErrorCode.INVALID_INPUT,
@@ -319,7 +320,11 @@ def _error_response(
 ) -> HttpResponse:
     status = _error_status(error.error_code, is_htmx=is_htmx, path=path, ui_validation_status=ui_validation_status)
     extra_headers = {"HX-Trigger": _MFA_TRIGGER_HEADER} if error.error_code == ErrorCode.MFA_REQUIRED else None
-    if is_htmx and path.startswith("/api/ui/") and status == ui_validation_status:
+    if (
+        is_htmx
+        and path.startswith("/api/ui/")
+        and (status == ui_validation_status or status in _UI_HTML_ERROR_STATUSES)
+    ):
         return html_response(
             _render_validation_alert(error),
             status_code=status,

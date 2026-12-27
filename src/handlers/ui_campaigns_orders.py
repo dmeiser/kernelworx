@@ -340,6 +340,47 @@ def _editor_order_fields(order: Mapping[str, Any] | None, default_method: str) -
     }
 
 
+def _missing_order_products(
+    order: Mapping[str, Any],
+    products_map: Mapping[str, Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    seen_pids = set(products_map.keys())
+    extra: list[dict[str, Any]] = []
+    for line in _order_lines(order):
+        if not isinstance(line, Mapping):
+            continue
+        pid = str(line.get("productId") or "")
+        if pid and pid not in seen_pids:
+            seen_pids.add(pid)
+            extra.append(
+                {
+                    "productId": pid,
+                    "productName": str(line.get("productName") or pid),
+                    "priceCents": parse_stored_cents(line.get("pricePerUnitCents")),
+                }
+            )
+    return extra
+
+
+def _editor_states(order: Mapping[str, Any]) -> tuple[str, ...]:
+    address = order.get("customerAddress")
+    saved_state = str(address.get("state") or "") if isinstance(address, Mapping) else ""
+    return (*US_STATES, saved_state) if saved_state and saved_state not in US_STATES else US_STATES
+
+
+def _augment_existing_editor_options(
+    order: Mapping[str, Any],
+    products: list[dict[str, Any]],
+    products_map: Mapping[str, Mapping[str, Any]],
+    methods: list[str],
+) -> tuple[list[dict[str, Any]], list[str], tuple[str, ...]]:
+    selected_method = str(order.get("paymentMethod") or "")
+    if selected_method and selected_method not in methods:
+        methods = [*methods, selected_method]
+    extra_products = _missing_order_products(order, products_map)
+    return ([*products, *extra_products] if extra_products else products), methods, _editor_states(order)
+
+
 def _load_editor_context(
     campaign: Mapping[str, Any],
     order: Mapping[str, Any] | None,
@@ -349,13 +390,16 @@ def _load_editor_context(
     products_map = rest_campaigns_orders._catalog_products_map(campaign)
     products = sorted(products_map.values(), key=lambda p: int(p.get("sortOrder") or 0))
     methods = _available_payment_methods(owner_key)
+    us_states: tuple[str, ...] = US_STATES
+    if order is not None:
+        products, methods, us_states = _augment_existing_editor_options(order, products, products_map, methods)
     return {
         "campaign_id": str(campaign["campaignId"]),
         "profile_id": profile_id,
         "order": order,
         "products": products,
         "payment_methods": methods,
-        "us_states": US_STATES,
+        "us_states": us_states,
         **_editor_order_fields(order, methods[0]),
     }
 
@@ -574,6 +618,19 @@ def _split_campaigns(campaigns: list[dict[str, Any]]) -> tuple[list[dict[str, An
     return active, inactive
 
 
+def _load_all_campaigns_by_profile(req: HttpRequest) -> list[dict[str, Any]]:
+    page_req = replace(req, query_params={"limit": "100"})
+    items: list[dict[str, Any]] = []
+    while True:
+        data = _parse_json_response(rest_campaigns_orders.list_campaigns_by_profile(page_req))
+        items.extend(data.get("campaigns") or [])
+        token = data.get("nextToken")
+        if not token:
+            break
+        page_req = replace(page_req, query_params={"limit": "100", "nextToken": token})
+    return items
+
+
 def list_campaigns_by_profile_ui(req: HttpRequest) -> HttpResponse:
     caller_id = rest_campaigns_orders._caller_id(req)
     raw_pid = req.path_params["profileId"]
@@ -585,10 +642,7 @@ def list_campaigns_by_profile_ui(req: HttpRequest) -> HttpResponse:
             return render_ui("campaigns/by_profile.html", cache_control=NO_STORE, not_found=True)
         raise
     role = rest_campaigns_orders._profile_role(caller_id, db_pid)
-    data = _parse_json_response(
-        rest_campaigns_orders.list_campaigns_by_profile(replace(req, query_params={"limit": "100"}))
-    )
-    active, inactive = _split_campaigns(list(data.get("campaigns") or []))
+    active, inactive = _split_campaigns(_load_all_campaigns_by_profile(req))
     return render_ui(
         "campaigns/by_profile.html",
         cache_control=NO_STORE,
@@ -712,8 +766,18 @@ def campaign_reports_ui(req: HttpRequest) -> HttpResponse:
     )
 
 
-def _render_settings(req: HttpRequest, campaign: Mapping[str, Any], role: str) -> HttpResponse:
+def _catalogs_with_current(req: HttpRequest, campaign: Mapping[str, Any]) -> list[dict[str, Any]]:
     catalogs = _list_all_catalogs(req)
+    current_catalog_id = str(campaign.get("catalogId") or "")
+    if current_catalog_id and all(str(c.get("catalogId")) != current_catalog_id for c in catalogs):
+        item = tables.catalogs.get_item(Key={"catalogId": current_catalog_id}, ConsistentRead=True).get("Item")
+        entry = dict(item) if isinstance(item, Mapping) else {"catalogName": current_catalog_id}
+        catalogs.append({**entry, "catalogId": current_catalog_id})
+    return catalogs
+
+
+def _render_settings(req: HttpRequest, campaign: Mapping[str, Any], role: str) -> HttpResponse:
+    catalogs = _catalogs_with_current(req, campaign)
     start_raw = str(campaign.get("startDate") or "")
     end_raw = str(campaign.get("endDate") or "")
     return render_ui(

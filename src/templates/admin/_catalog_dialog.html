@@ -1,7 +1,8 @@
 <dialog id="kw-new-catalog-dialog" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-new-catalog-title"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
   <h2 class="kw-dialog-title" id="kw-new-catalog-title">Create Catalog</h2>
-  <form class="kw-stack" hx-post="/api/ui/admin/catalogs" hx-target="#kw-admin-catalogs-list" hx-swap="outerHTML">
+  <form class="kw-stack" hx-post="/api/ui/admin/catalogs" hx-target="#kw-admin-catalogs-list" hx-swap="outerHTML" hx-target-422="#kw-admin-catalog-dialog-error">
     <div class="kw-dialog-content kw-stack">
+      <div id="kw-admin-catalog-dialog-error" class="kw-error-slot"></div>
       <div class="kw-field">
         <label class="kw-label" for="kw-catalog-name">Catalog Name</label>
         <div class="kw-input-box"><input class="kw-input" id="kw-catalog-name" name="catalogName" type="text" required></div>
@@ -10,15 +11,20 @@
         <input type="hidden" name="isPublic" value="false">
         <label class="kw-check-label"><input class="kw-checkbox" type="checkbox" name="isPublic" value="true" checked> Public</label>
       </div>
-      <div class="kw-field">
-        <label class="kw-label" for="kw-product-name-0">Product Name</label>
-        <div class="kw-input-box"><input class="kw-input" id="kw-product-name-0" name="productName" type="text"></div>
+      <div class="kw-stack kw-stack--sm" data-product-list>
+        <div class="kw-stack" data-product-row>
+          <div class="kw-row kw-row--between"><h6 class="kw-subtitle2">Product 1</h6></div>
+          <div class="kw-field">
+            <label class="kw-label" for="kw-new-catalog-dialog-pname-1">Product Name</label>
+            <div class="kw-input-box"><input class="kw-input" id="kw-new-catalog-dialog-pname-1" name="productName" type="text" required></div>
+          </div>
+          <div class="kw-field">
+            <label class="kw-label" for="kw-new-catalog-dialog-pprice-1">Price</label>
+            <div class="kw-input-box"><input class="kw-input" id="kw-new-catalog-dialog-pprice-1" name="price" type="text" inputmode="decimal" placeholder="30.00" required></div>
+          </div>
+        </div>
+        <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-add-product-row="kw-new-catalog-dialog">Add Product</button>
       </div>
-      <div class="kw-field">
-        <label class="kw-label" for="kw-product-price-0">Price</label>
-        <div class="kw-input-box"><input class="kw-input" id="kw-product-price-0" name="price" type="text" inputmode="decimal" placeholder="30.00"></div>
-      </div>
-      <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-add-product="kw-admin-products">Add Product</button>
     </div>
     <div class="kw-dialog-actions">
       <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-new-catalog-dialog">Cancel</button>

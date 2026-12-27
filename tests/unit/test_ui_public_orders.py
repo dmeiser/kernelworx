@@ -230,6 +230,7 @@ def test_public_order_create_htmx_success_variants_and_errors(monkeypatch: pytes
         form=[
             ("firstName", "Bad"),
             ("lastName", "Qty"),
+            ("phone", "555-123-4567"),
             ("paymentMethod", "Cash"),
             ("acknowledgementsAccepted", "true"),
             ("qty_PRODUCT#p1", "abc"),
@@ -237,6 +238,38 @@ def test_public_order_create_htmx_success_variants_and_errors(monkeypatch: pytes
     )
     assert s_bad == 422
     assert 'data-testid="submit-error"' in h_bad
+
+    s_no_contact, h_no_contact, _ = _call_htmx(
+        "POST",
+        f"/api/public/offers/c1/{TOKEN}/orders",
+        form=[
+            ("firstName", "No"),
+            ("lastName", "Contact"),
+            ("paymentMethod", "Cash"),
+            ("acknowledgementsAccepted", "true"),
+            ("qty_PRODUCT#p1", "1"),
+        ],
+    )
+    assert s_no_contact == 422
+    assert "phone number or a complete address" in h_no_contact
+
+    s_bad_zip, h_bad_zip, _ = _call_htmx(
+        "POST",
+        f"/api/public/offers/c1/{TOKEN}/orders",
+        form=[
+            ("firstName", "Bad"),
+            ("lastName", "Zip"),
+            ("street", "1 Main"),
+            ("city", "Austin"),
+            ("state", "TX"),
+            ("zipCode", "123"),
+            ("paymentMethod", "Cash"),
+            ("acknowledgementsAccepted", "true"),
+            ("qty_PRODUCT#p1", "1"),
+        ],
+    )
+    assert s_bad_zip == 422
+    assert "ZIP code must be 5 or 9 digits" in h_bad_zip
 
 
 def test_public_receipt_htmx_and_error_states(monkeypatch: pytest.MonkeyPatch) -> None:

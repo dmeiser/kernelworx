@@ -409,8 +409,18 @@ class TestSecurityGatesAndBodies:
 
         ui_conflict = router.dispatch(_event(path=f"/api/ui/err/{ErrorCode.CONFLICT}", headers={"HX-Request": "true"}))
         assert ui_conflict["statusCode"] == 409
-        assert ui_conflict["headers"]["Content-Type"] == "application/json"
-        assert json.loads(ui_conflict["body"])["errorCode"] == ErrorCode.CONFLICT
+        assert ui_conflict["headers"]["Content-Type"] == "text/html; charset=utf-8"
+        assert ui_conflict["headers"]["Cache-Control"] == "no-store"
+        assert 'role="alert"' in ui_conflict["body"]
+        assert "kw-callout__body" in ui_conflict["body"]
+        assert "msg" in ui_conflict["body"]
+
+        ui_rate_limit = router.dispatch(
+            _event(path=f"/api/ui/err/{ErrorCode.PUBLIC_ORDER_LIMIT_EXCEEDED}", headers={"HX-Request": "true"})
+        )
+        assert ui_rate_limit["statusCode"] == 429
+        assert ui_rate_limit["headers"]["Content-Type"] == "text/html; charset=utf-8"
+        assert 'role="alert"' in ui_rate_limit["body"]
 
         boom_res = router.dispatch(_event(path="/api/v1/boom"))
         assert boom_res["statusCode"] == 500

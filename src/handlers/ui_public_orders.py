@@ -21,6 +21,7 @@ else:  # pragma: no cover
 
 NO_STORE = "no-store"
 _RECEIPT_PATH_RE = re.compile(r"^/r/[^#/]+/[^#/]+/[^#/]+$")
+_ZIP_CODE_RE = re.compile(r"^\d{5}(-?\d{4})?$")
 _HTMX_ERROR_STATUS = {
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.PUBLIC_ORDER_LIMIT_EXCEEDED: 429,
@@ -59,16 +60,26 @@ def _extract_form_address(form: Mapping[str, list[str]]) -> dict[str, str] | Non
     return fields if any(fields.values()) else None
 
 
+def _validate_form_contact(phone: str | None, address: dict[str, str] | None) -> None:
+    if not phone and address is None:
+        raise AppError(ErrorCode.INVALID_INPUT, "Please provide a phone number or a complete address")
+    if address is not None and not _ZIP_CODE_RE.fullmatch(address["zipCode"]):
+        raise AppError(ErrorCode.INVALID_INPUT, "ZIP code must be 5 or 9 digits")
+
+
 def parse_buyer_order_body(req: HttpRequest) -> Any:
     if isinstance(req.json_body, dict):
         return req.json_body
     form = parse_form_values(req)
+    phone = _form_first(form, "phone") or None
+    address = _extract_form_address(form)
+    _validate_form_contact(phone, address)
     return {
         "firstName": _form_first(form, "firstName"),
         "lastName": _form_first(form, "lastName"),
-        "phone": _form_first(form, "phone") or None,
+        "phone": phone,
         "email": _form_first(form, "email") or None,
-        "address": _extract_form_address(form),
+        "address": address,
         "paymentMethod": _form_first(form, "paymentMethod"),
         "notes": _form_first(form, "notes") or None,
         "acknowledgementsAccepted": _form_first(form, "acknowledgementsAccepted").lower() == "true",
@@ -104,8 +115,8 @@ def _error_status(error: AppError) -> int:
 def render_offer_htmx(offer: Mapping[str, Any], token: str) -> HttpResponse:
     methods = list(offer.get("paymentMethods") or [])
     products = list(offer.get("products") or [])
-    no_methods = not methods or not products
-    orderable = not no_methods and not offer.get("isSoldOut")
+    no_methods = not methods
+    orderable = bool(methods) and bool(products) and not offer.get("isSoldOut")
     return render_ui(
         "public_orders/offer.html",
         cache_control=NO_STORE,

@@ -15,7 +15,7 @@
           <td><span class="kw-body2 kw-mono">{{ profile.profile_id }}</span></td>
           <td>{{ profile.seller_name }}</td>
           <td>{{ profile.created_display }}</td>
-          <td class="kw-text-right"><div class="kw-row kw-row--right"><button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" popovertarget="kw-transfer-dialog">{{ icon('SwapHoriz', class_name='kw-icon kw-icon--sm') }}Transfer</button></div></td>
+          <td class="kw-text-right"><div class="kw-row kw-row--right"><button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-admin-transfer-open data-profile-id="{{ profile.profile_id }}" data-seller-name="{{ profile.seller_name }}" data-account-id="{{ account_id }}" data-dialog-open="kw-transfer-dialog">{{ icon('SwapHoriz', class_name='kw-icon kw-icon--sm') }}Transfer</button></div></td>
         </tr>
         {% endfor %}
       </tbody>
@@ -23,21 +23,23 @@
   </div>
   {% endif %}
 </section>
-<dialog id="kw-transfer-dialog" class="kw-dialog" popover aria-labelledby="kw-transfer-title">
+<dialog id="kw-transfer-dialog" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-transfer-title">
   <h2 class="kw-dialog-title" id="kw-transfer-title">Transfer Profile Ownership</h2>
   <div class="kw-dialog-content kw-stack">
+    <div id="kw-transfer-error" class="kw-error-slot"></div>
     <p class="kw-body2 kw-text-muted">Search for the new owner by email address</p>
     <div class="kw-row">
       <div class="kw-field">
         <label class="kw-label" for="kw-new-owner-email">New Owner Email</label>
         <div class="kw-input-box"><input class="kw-input" id="kw-new-owner-email" name="email" type="email"></div>
       </div>
-      <button type="button" class="kw-btn kw-btn--outlined kw-btn--icon" aria-label="Search new owner">{{ icon('Search', class_name='kw-icon') }}</button>
+      <button type="button" class="kw-btn kw-btn--outlined kw-btn--icon" aria-label="Search new owner" data-admin-transfer-search>{{ icon('Search', class_name='kw-icon') }}</button>
     </div>
+    <div id="kw-transfer-results" class="kw-stack kw-stack--sm"></div>
   </div>
   <div class="kw-dialog-actions">
-    <button type="button" class="kw-btn kw-btn--outlined" popovertarget="kw-transfer-dialog" popovertargetaction="hide">Cancel</button>
-    <button type="button" class="kw-btn kw-btn--primary" popovertarget="kw-transfer-dialog" popovertargetaction="hide">Confirm Transfer</button>
+    <button type="button" class="kw-btn kw-btn--outlined" data-dialog-close="kw-transfer-dialog">Cancel</button>
+    <button type="button" class="kw-btn kw-btn--primary" data-admin-transfer-confirm disabled>Confirm Transfer</button>
   </div>
 </dialog>
 {% if include_counts is defined and include_counts %}

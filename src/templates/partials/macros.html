@@ -79,9 +79,9 @@
 
 {% macro toast_oob(message, severity='success') -%}
 <div id="kw-toast-region" hx-swap-oob="innerHTML">
-  <div role="alert" class="kw-toast kw-toast--{{ severity }}">
-    <span class="kw-toast__message">{{ message }}</span>
-    <button type="button" class="kw-toast__close" aria-label="Close">×</button>
+  <div role="alert" class="kw-toast kw-callout--{{ severity }}">
+    <span class="kw-toast-message">{{ message }}</span>
+    <button type="button" class="kw-icon-btn kw-icon-btn--xs" data-toast-close aria-label="Close">×</button>
   </div>
 </div>
 {%- endmacro %}

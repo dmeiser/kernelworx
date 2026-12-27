@@ -7,7 +7,8 @@
     <div class="kw-manage-stack">
     <div class="kw-paper kw-paper--padded kw-paper--padded-fixed">
       <h6 class="kw-h6 kw-gutter-bottom">Scout Information</h6>
-      <form class="kw-stack" hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}" hx-target="#kw-scout-manage" hx-swap="outerHTML">
+      <form class="kw-stack" hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}" hx-target="#kw-scout-manage" hx-swap="outerHTML" hx-target-422="#kw-manage-info-error">
+        <div id="kw-manage-info-error" class="kw-error-slot"></div>
         <div class="kw-field kw-field--floating kw-field--filled">
           <label class="kw-label kw-label--floating" for="manage-seller-name">Seller Name</label>
           <div class="kw-input-box">
@@ -34,7 +35,8 @@
       </div>
       {%- endif %}
 
-      <form class="kw-stack{% if invites %} kw-mb-2{% endif %}" hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/invites" hx-target="#kw-scout-manage" hx-swap="outerHTML">
+      <form class="kw-stack{% if invites %} kw-mb-2{% endif %}" hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/invites" hx-target="#kw-scout-manage" hx-swap="outerHTML" hx-target-422="#kw-manage-invite-error">
+        <div id="kw-manage-invite-error" class="kw-error-slot"></div>
         <h6 class="kw-subtitle2">Permissions for new invites:</h6>
         <div class="kw-row kw-row--md kw-invite-perm-row">
           <label class="kw-check-label" for="invite-permission-read">
@@ -143,6 +145,7 @@
   <dialog id="delete-profile-dialog" class="kw-dialog kw-dialog--auto" aria-labelledby="delete-profile-dialog-title">
     <h2 id="delete-profile-dialog-title" class="kw-dialog-title">Delete Seller Profile?</h2>
     <div class="kw-dialog-content">
+      <div id="delete-profile-error" class="kw-error-slot"></div>
       <p class="kw-body1">Are you sure you want to delete seller profile <strong>{{ profile.get('sellerName', '') }}</strong>?</p>
       <p class="kw-body2 kw-text-error kw-delete-intro">This will permanently delete:</p>
       <ul class="kw-delete-list">
@@ -155,7 +158,7 @@
     </div>
     <div class="kw-dialog-actions">
       <button type="button" class="kw-btn kw-btn--text" data-dialog-close="delete-profile-dialog">Cancel</button>
-      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}" hx-swap="none">Delete Permanently</button>
+      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}" hx-swap="none" hx-target-422="#delete-profile-error">Delete Permanently</button>
     </div>
   </dialog>
 
@@ -163,11 +166,12 @@
   <dialog id="delete-invite-dialog-{{ loop.index }}" class="kw-dialog" aria-labelledby="delete-invite-dialog-title-{{ loop.index }}">
     <h2 id="delete-invite-dialog-title-{{ loop.index }}" class="kw-dialog-title">Delete Invite Code?</h2>
     <div class="kw-dialog-content">
+      <div id="delete-invite-error-{{ loop.index }}" class="kw-error-slot"></div>
       <p class="kw-body1">Are you sure you want to delete invite code <strong>{{ invite.get('inviteCode', '') }}</strong>? This action cannot be undone.</p>
     </div>
     <div class="kw-dialog-actions">
       <button type="button" class="kw-btn kw-btn--text" data-dialog-close="delete-invite-dialog-{{ loop.index }}">Cancel</button>
-      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/invites/{{ invite.get('inviteCode', '') | urlencode }}" hx-target="#kw-scout-manage" hx-swap="outerHTML">Delete</button>
+      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/invites/{{ invite.get('inviteCode', '') | urlencode }}" hx-target="#kw-scout-manage" hx-swap="outerHTML" hx-target-422="#delete-invite-error-{{ loop.index }}">Delete</button>
     </div>
   </dialog>
   {%- endfor %}
@@ -179,18 +183,20 @@
   <dialog id="revoke-dialog-{{ loop.index }}" class="kw-dialog" aria-labelledby="revoke-dialog-title-{{ loop.index }}">
     <h2 id="revoke-dialog-title-{{ loop.index }}" class="kw-dialog-title">Revoke Access?</h2>
     <div class="kw-dialog-content">
+      <div id="revoke-error-{{ loop.index }}" class="kw-error-slot"></div>
       <p class="kw-body1">Are you sure you want to revoke access for {{ display_name }}?</p>
     </div>
     <div class="kw-dialog-actions">
       <button type="button" class="kw-btn kw-btn--text" data-dialog-close="revoke-dialog-{{ loop.index }}">Cancel</button>
-      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/shares/{{ target_id | urlencode }}" hx-target="#kw-scout-manage" hx-swap="outerHTML">Revoke</button>
+      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/shares/{{ target_id | urlencode }}" hx-target="#kw-scout-manage" hx-swap="outerHTML" hx-target-422="#revoke-error-{{ loop.index }}">Revoke</button>
     </div>
   </dialog>
 
   <dialog id="transfer-dialog-{{ loop.index }}" class="kw-dialog" aria-labelledby="transfer-dialog-title-{{ loop.index }}">
-    <form hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/transfer" hx-swap="none">
+    <form hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/transfer" hx-swap="none" hx-target-422="#transfer-error-{{ loop.index }}">
       <h2 id="transfer-dialog-title-{{ loop.index }}" class="kw-dialog-title">Transfer Ownership?</h2>
       <div class="kw-dialog-content">
+        <div id="transfer-error-{{ loop.index }}" class="kw-error-slot"></div>
         <input type="hidden" name="newOwnerAccountId" value="{{ target_id }}">
         <p class="kw-body1">Are you sure you want to transfer ownership to {{ display_name }}? This action cannot be undone. You will lose ownership of this profile and all associated campaigns.</p>
       </div>

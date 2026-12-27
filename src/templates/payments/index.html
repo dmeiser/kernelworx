@@ -24,6 +24,8 @@
     </button>
   {% endcall %}
 
+  <div id="kw-payments-error" class="kw-error-slot"></div>
+
   {% if methods %}
   <div class="kw-stack">
     {% for method in methods %}
@@ -57,6 +59,7 @@
               hx-delete="/api/ui/payments/methods/{{ method.encoded_name }}/qr"
               hx-target="#kw-main-content"
               hx-swap="innerHTML"
+              hx-target-422="#kw-payments-error"
             >
               {{ icon('DeleteForever', class_name='kw-icon') }}
             </button>
@@ -105,8 +108,10 @@
         hx-post="/api/ui/payments/methods/{{ method.encoded_name }}"
         hx-target="#kw-main-content"
         hx-swap="innerHTML"
+        hx-target-422="#kw-edit-method-error-{{ loop.index }}"
       >
         <div class="kw-dialog-content kw-stack">
+          <div id="kw-edit-method-error-{{ loop.index }}" class="kw-error-slot"></div>
           <div class="kw-field">
             <label class="kw-label" for="kw-edit-method-name-{{ loop.index }}">Payment Method Name</label>
             <div class="kw-input-box">
@@ -146,6 +151,7 @@
     >
       <h2 id="kw-delete-method-dialog-title-{{ loop.index }}" class="kw-dialog-title">Delete Payment Method</h2>
       <div class="kw-dialog-content kw-stack">
+        <div id="kw-delete-method-error-{{ loop.index }}" class="kw-error-slot"></div>
         {{ callout('This action cannot be undone.', severity='warning') }}
         <p class="kw-body1">
           Are you sure you want to delete the payment method <strong>"{{ method.name }}"</strong>?
@@ -168,6 +174,7 @@
           hx-delete="/api/ui/payments/methods/{{ method.encoded_name }}"
           hx-target="#kw-main-content"
           hx-swap="innerHTML"
+          hx-target-422="#kw-delete-method-error-{{ loop.index }}"
         >
           Delete
         </button>
@@ -240,8 +247,10 @@
       hx-post="/api/ui/payments/methods"
       hx-target="#kw-main-content"
       hx-swap="innerHTML"
+      hx-target-422="#kw-create-method-error"
     >
       <div class="kw-dialog-content kw-stack">
+        <div id="kw-create-method-error" class="kw-error-slot"></div>
         <div class="kw-field kw-field--floating">
           <label class="kw-label kw-label--floating" for="kw-create-method-name">Payment Method Name</label>
           <div class="kw-input-box">

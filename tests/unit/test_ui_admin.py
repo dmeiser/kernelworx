@@ -410,7 +410,7 @@ class TestManagedCatalogsUi:
         ):
             assert text in body
         assert 'aria-label="Edit catalog"' in body
-        assert 'href="/api/v1/catalogs/CATALOG%23m1"' in body
+        assert 'href="/catalogs/CATALOG%23m1/preview"' in body
         assert 'aria-label="Delete catalog"' in body
         assert 'hx-delete="/api/v1/catalogs/CATALOG%23m1"' in body
         assert "Managed" in body
@@ -1126,3 +1126,10 @@ def test_request_dataclass_annotation_helper() -> None:
     )
     assert ui_admin._user_row_view({"accountId": None, "email": None, "createdAt": 123})["email"] == ""
     assert req.is_admin is True
+
+
+def test_dollars_to_cents_quantize_overflow_raises_invalid_input() -> None:
+    with pytest.raises(AppError) as exc_info:
+        ui_admin._dollars_to_cents("1e50")
+    assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+    assert exc_info.value.message == "Product price must be a valid number"

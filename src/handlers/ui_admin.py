@@ -297,7 +297,11 @@ def _dollars_to_cents(value: Any) -> int:
         raise AppError(ErrorCode.INVALID_INPUT, "Product price must be a valid number")
     if amount < 0:
         raise AppError(ErrorCode.INVALID_INPUT, "Valid product price is required")
-    return int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    try:
+        cents = int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    except InvalidOperation:
+        raise AppError(ErrorCode.INVALID_INPUT, "Product price must be a valid number") from None
+    return parse_request_cents(cents, allow_zero=True)
 
 
 def _int_cents(value: Any) -> int:
@@ -559,7 +563,9 @@ def _user_data_shell(request: HttpRequest) -> HttpResponse:
 def _profiles_tab_response(request: HttpRequest, account_id: str) -> HttpResponse:
     profiles = [_profile_view(row) for row in _user_profiles(account_id, request)]
     if request.query_params.get("counts") != "1":
-        return render_ui("admin/_user_profiles_tab.html", profiles=profiles, cache_control="no-store")
+        return render_ui(
+            "admin/_user_profiles_tab.html", account_id=account_id, profiles=profiles, cache_control="no-store"
+        )
     catalogs = cast(
         list[dict[str, Any]],
         _invoke(_rest_admin().admin_get_user_catalogs, request, {"accountId": account_id}, "adminGetUserCatalogs"),
@@ -570,6 +576,7 @@ def _profiles_tab_response(request: HttpRequest, account_id: str) -> HttpRespons
     )
     return render_ui(
         "admin/_user_profiles_tab.html",
+        account_id=account_id,
         profiles=profiles,
         include_counts=True,
         profile_count=len(profiles),

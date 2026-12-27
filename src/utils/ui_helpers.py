@@ -175,8 +175,8 @@ def toast_oob_html(message: str, severity: str = "success") -> str:
     escaped_message = html.escape(message, quote=True)
     return (
         '<div id="kw-toast-region" hx-swap-oob="innerHTML">'
-        f'<div role="alert" class="kw-toast kw-toast--{severity}">'
-        f"{escaped_message}"
-        '<button type="button" class="kw-toast__close" aria-label="Close">\u00d7</button>'
+        f'<div role="alert" class="kw-toast kw-callout--{severity}">'
+        f'<span class="kw-toast-message">{escaped_message}</span>'
+        '<button type="button" class="kw-icon-btn kw-icon-btn--xs" data-toast-close aria-label="Close">\u00d7</button>'
         "</div></div>"
     )
