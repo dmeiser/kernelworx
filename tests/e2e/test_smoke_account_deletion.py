@@ -99,8 +99,8 @@ def test_account_deletion_happy_path(browser: Browser) -> None:
         scout_name = f"DelScout {suffix}"
         dashboard._create_scout_button().click()
         scout_dialog = page.get_by_role("dialog")
-        page.get_by_label("Scout Name").fill(scout_name)
-        page.get_by_role("button", name="Create Scout").click()
+        scout_dialog.get_by_label("Scout Name").fill(scout_name)
+        scout_dialog.get_by_role("button", name="Create Scout", exact=True).click()
         expect(scout_dialog).to_be_hidden(timeout=15_000)
         dashboard.wait_for_loading()
 

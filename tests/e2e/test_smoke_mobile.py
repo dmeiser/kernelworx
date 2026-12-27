@@ -102,5 +102,5 @@ def test_mobile_hamburger_menu(owner_page: Page) -> None:
     expect(menu_button).to_be_visible(timeout=10_000)
 
     menu_button.click()
-    drawer_item = owner_page.get_by_role("button", name="My Scouts")
+    drawer_item = owner_page.get_by_role("button", name="My Scouts", exact=True)
     expect(drawer_item).to_be_visible(timeout=10_000)

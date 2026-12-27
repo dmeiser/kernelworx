@@ -123,8 +123,8 @@ def create_owned_profile(page: Page, seller_name: str) -> str:
     dashboard.goto()
     dashboard._create_scout_button().click()
     dialog = page.get_by_role("dialog")
-    page.get_by_label("Scout Name").fill(seller_name)
-    page.get_by_role("button", name="Create Scout").click()
+    dialog.get_by_label("Scout Name").fill(seller_name)
+    dialog.get_by_role("button", name="Create Scout", exact=True).click()
     expect(dialog).to_be_hidden(timeout=20_000)
     dashboard.wait_for_loading()
 

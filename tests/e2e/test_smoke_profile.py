@@ -81,8 +81,8 @@ def test_create_profile_via_ui(owner_page: Page) -> None:
 
     dashboard._create_scout_button().click()
     dialog = owner_page.get_by_role("dialog")
-    owner_page.get_by_label("Scout Name").fill(profile_name)
-    owner_page.get_by_role("button", name="Create Scout").click()
+    dialog.get_by_label("Scout Name").fill(profile_name)
+    dialog.get_by_role("button", name="Create Scout", exact=True).click()
     expect(dialog).to_be_hidden(timeout=15_000)
 
     dashboard.wait_for_loading()
@@ -113,8 +113,8 @@ def test_delete_profile(owner_page: Page) -> None:
     # Create the disposable profile.
     dashboard._create_scout_button().click()
     dialog = owner_page.get_by_role("dialog")
-    owner_page.get_by_label("Scout Name").fill(profile_name)
-    owner_page.get_by_role("button", name="Create Scout").click()
+    dialog.get_by_label("Scout Name").fill(profile_name)
+    dialog.get_by_role("button", name="Create Scout", exact=True).click()
     expect(dialog).to_be_hidden(timeout=15_000)
     dashboard.wait_for_loading()
     dashboard.wait_for_profiles_loaded()
@@ -257,8 +257,8 @@ def test_rename_profile(owner_page: Page) -> None:
     # Create a disposable profile.
     dashboard._create_scout_button().click()
     dialog = owner_page.get_by_role("dialog")
-    owner_page.get_by_label("Scout Name").fill(profile_name)
-    owner_page.get_by_role("button", name="Create Scout").click()
+    dialog.get_by_label("Scout Name").fill(profile_name)
+    dialog.get_by_role("button", name="Create Scout", exact=True).click()
     expect(dialog).to_be_hidden(timeout=15_000)
     dashboard.wait_for_loading()
     dashboard.wait_for_profiles_loaded()
@@ -324,8 +324,8 @@ def test_complete_ownership_transfer(
     # Create a disposable profile.
     dashboard._create_scout_button().click()
     dialog = owner_page.get_by_role("dialog")
-    owner_page.get_by_label("Scout Name").fill(profile_name)
-    owner_page.get_by_role("button", name="Create Scout").click()
+    dialog.get_by_label("Scout Name").fill(profile_name)
+    dialog.get_by_role("button", name="Create Scout", exact=True).click()
     expect(dialog).to_be_hidden(timeout=15_000)
     dashboard.wait_for_loading()
     dashboard.wait_for_profiles_loaded()
