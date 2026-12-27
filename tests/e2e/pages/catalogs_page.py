@@ -103,16 +103,21 @@ class CatalogsPage(BasePage):
         """Return locator for the *Managed Catalogs* tab."""
         return self.page.get_by_role("tab", name=self._MANAGED_CATALOGS_TAB, exact=True)
 
-    def _catalog_name_input(self) -> Locator:
+    def _catalog_name_input(self, dialog: Locator | None = None) -> Locator:
         """Return locator for the catalog name field inside the dialog."""
-        return self.page.get_by_label(self._CATALOG_NAME_LABEL)
+        root = dialog if dialog is not None else self.page
+        return root.get_by_label(self._CATALOG_NAME_LABEL)
 
-    def _save_catalog_button(self) -> Locator:
+    def _save_catalog_button(self, dialog: Locator | None = None) -> Locator:
         """Return locator for the *Save Catalog* dialog button."""
+        if dialog is not None:
+            return dialog.get_by_role("button", name=self._SAVE_CATALOG_BTN, exact=True)
         return self.get_by_role_button(self._SAVE_CATALOG_BTN)
 
-    def _add_product_button(self) -> Locator:
+    def _add_product_button(self, dialog: Locator | None = None) -> Locator:
         """Return locator for the *Add Product* button inside the dialog."""
+        if dialog is not None:
+            return dialog.get_by_role("button", name=self._ADD_PRODUCT_BTN, exact=True)
         return self.get_by_role_button(self._ADD_PRODUCT_BTN)
 
     def _catalog_row(self, name: str) -> Locator:
@@ -123,37 +128,45 @@ class CatalogsPage(BasePage):
         """
         return self.page.get_by_role("row").filter(has=self.page.get_by_role("cell", name=name, exact=True))
 
-    def _product_name_input(self, index: int = 0) -> Locator:
+    def _product_name_input(self, index: int = 0, dialog: Locator | None = None) -> Locator:
         """Return locator for the *Product Name* field of product *index*.
 
         Args:
             index: Zero-based product index in the dialog.
+            dialog: Active dialog locator to scope the lookup.
         """
-        return self.page.get_by_label(self._PRODUCT_NAME_LABEL).nth(index)
+        root = dialog if dialog is not None else self.page
+        return root.get_by_label(self._PRODUCT_NAME_LABEL).nth(index)
 
-    def _product_description_input(self, index: int = 0) -> Locator:
+    def _product_description_input(self, index: int = 0, dialog: Locator | None = None) -> Locator:
         """Return locator for the *Description (optional)* field of product *index*.
 
         Args:
             index: Zero-based product index in the dialog.
+            dialog: Active dialog locator to scope the lookup.
         """
-        return self.page.get_by_label(self._DESCRIPTION_LABEL).nth(index)
+        root = dialog if dialog is not None else self.page
+        return root.get_by_label(self._DESCRIPTION_LABEL).nth(index)
 
-    def _product_price_input(self, index: int = 0) -> Locator:
+    def _product_price_input(self, index: int = 0, dialog: Locator | None = None) -> Locator:
         """Return locator for the *Price* field of product *index*.
 
         Args:
             index: Zero-based product index in the dialog.
+            dialog: Active dialog locator to scope the lookup.
         """
-        return self.page.get_by_label(self._PRICE_LABEL).nth(index)
+        root = dialog if dialog is not None else self.page
+        return root.get_by_label(self._PRICE_LABEL).nth(index)
 
-    def _remove_product_button(self, index: int = 0) -> Locator:
+    def _remove_product_button(self, index: int = 0, dialog: Locator | None = None) -> Locator:
         """Return the remove icon button for product *index* in the dialog.
 
         Args:
             index: Zero-based product index in the dialog.
+            dialog: Active dialog locator to scope the lookup.
         """
-        return self.page.get_by_role("button", name=re.compile(r"Remove product \d+")).nth(index)
+        root = dialog if dialog is not None else self.page
+        return root.get_by_role("button", name=re.compile(r"Remove product \d+")).nth(index)
 
     def _edit_button_for(self, name: str) -> Locator:
         """Return the edit icon button on the row for *name*.
@@ -257,21 +270,21 @@ class CatalogsPage(BasePage):
         self._new_catalog_button().click()
         dialog = self.wait_for_dialog(self._DIALOG_TITLE_CREATE)
 
-        self._catalog_name_input().fill(catalog_name)
+        self._catalog_name_input(dialog).fill(catalog_name)
 
         product_list = products or [{"productName": "E2E Popcorn", "price": 25.0}]
         for index, product in enumerate(product_list):
             if index > 0:
-                self._add_product_button().click()
+                self._add_product_button(dialog).click()
                 # Wait for the newly appended product fields to mount before filling.
-                expect(self._product_name_input(index)).to_be_visible(timeout=5_000)
-            self._product_name_input(index).fill(str(product["productName"]))
-            self._product_price_input(index).fill(str(product["price"]))
+                expect(self._product_name_input(index, dialog)).to_be_visible(timeout=5_000)
+            self._product_name_input(index, dialog).fill(str(product["productName"]))
+            self._product_price_input(index, dialog).fill(str(product["price"]))
             description = product.get("description")
             if description is not None:
-                self._product_description_input(index).fill(str(description))
+                self._product_description_input(index, dialog).fill(str(description))
 
-        self._save_catalog_button().click()
+        self._save_catalog_button(dialog).click()
         expect(dialog).to_be_hidden(timeout=15_000)
         self.wait_for_loading()
         return catalog_name
@@ -286,11 +299,11 @@ class CatalogsPage(BasePage):
         self._edit_button_for(current_name).click()
         dialog = self.wait_for_dialog(self._DIALOG_TITLE_EDIT)
 
-        name_input = self._catalog_name_input()
+        name_input = self._catalog_name_input(dialog)
         name_input.clear()
         name_input.fill(new_name)
 
-        self._save_catalog_button().click()
+        self._save_catalog_button(dialog).click()
         expect(dialog).to_be_hidden(timeout=15_000)
         self.wait_for_loading()
 
@@ -328,20 +341,20 @@ class CatalogsPage(BasePage):
         self._edit_button_for(catalog_name).click()
         dialog = self.wait_for_dialog(self._DIALOG_TITLE_EDIT)
 
-        name_input = self._product_name_input(index)
+        name_input = self._product_name_input(index, dialog)
         name_input.clear()
         name_input.fill(name)
 
-        price_input = self._product_price_input(index)
+        price_input = self._product_price_input(index, dialog)
         price_input.clear()
         price_input.fill(str(price))
 
         if description is not None:
-            desc_input = self._product_description_input(index)
+            desc_input = self._product_description_input(index, dialog)
             desc_input.clear()
             desc_input.fill(description)
 
-        self._save_catalog_button().click()
+        self._save_catalog_button(dialog).click()
         expect(dialog).to_be_hidden(timeout=15_000)
         self.wait_for_loading()
 
@@ -354,8 +367,8 @@ class CatalogsPage(BasePage):
         """
         self._edit_button_for(catalog_name).click()
         dialog = self.wait_for_dialog(self._DIALOG_TITLE_EDIT)
-        self._remove_product_button(index).click()
-        self._save_catalog_button().click()
+        self._remove_product_button(index, dialog).click()
+        self._save_catalog_button(dialog).click()
         expect(dialog).to_be_hidden(timeout=15_000)
         self.wait_for_loading()
 

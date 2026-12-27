@@ -321,8 +321,16 @@ def test_qr_method_renders_presigned_image_with_referrer_guard(buyer_page: Page,
     expect(image).to_be_attached(timeout=10_000)
     src = image.get_attribute("src") or ""
     parsed = urlparse(src)
-    assert parsed.scheme == "https", f"Pre-signed QR URL must be https; got: {src!r}"
-    assert parsed.netloc.endswith(".amazonaws.com"), f"Pre-signed QR URL must point at S3; got: {src!r}"
+    aws_endpoint = os.getenv("AWS_ENDPOINT_URL", "").strip()
+    if not is_site_origin() and aws_endpoint:
+        ep = urlparse(aws_endpoint)
+        assert parsed.scheme in ("http", "https"), f"Pre-signed QR URL must be http(s); got: {src!r}"
+        assert parsed.hostname in ("localhost", "127.0.0.1", ep.hostname) and parsed.port == ep.port, (
+            f"Pre-signed QR URL must point at local Floci endpoint {aws_endpoint!r}; got: {src!r}"
+        )
+    else:
+        assert parsed.scheme == "https", f"Pre-signed QR URL must be https; got: {src!r}"
+        assert parsed.netloc.endswith(".amazonaws.com"), f"Pre-signed QR URL must point at S3; got: {src!r}"
     # The pinned boto3/botocore in the Lambda layer pre-signs against the legacy
     # global endpoint with query-string SigV2 (AWSAccessKeyId/Signature/Expires),
     # not SigV4 (X-Amz-Signature) — the image loads and decodes either way, so

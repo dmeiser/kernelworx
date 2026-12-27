@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -91,7 +92,10 @@ def _status_presentation(status: str | None) -> tuple[str, str]:
 
 
 def _share_origin(req: HttpRequest) -> str:
-    host = req.headers.get("host", "").strip()
+    site_url = os.environ.get("SITE_URL", "").strip().rstrip("/")
+    if site_url:
+        return site_url
+    host = (req.headers.get("x-forwarded-host") or req.headers.get("host") or "").strip()
     if not host:
         return ""
     proto = req.headers.get("x-forwarded-proto", "https").strip() or "https"
@@ -468,6 +472,8 @@ def _parse_order_payload(req: HttpRequest, *, include_date: bool) -> dict[str, A
     if isinstance(req.json_body, dict):
         return dict(req.json_body)
     form = parse_form_values(req)
+    if "status" in form and set(form.keys()) == {"status"}:
+        return {"status": _form_first(form, "status")}
     payload: dict[str, Any] = {
         "customerName": _form_first(form, "customerName"),
         "customerPhone": _optional_form_text(form, "customerPhone"),

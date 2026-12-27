@@ -30,6 +30,7 @@ import time
 import urllib.parse
 import uuid
 from pathlib import Path
+from typing import Any
 
 from playwright.sync_api import Browser, BrowserContext, Page, expect
 
@@ -214,7 +215,7 @@ def enable_public_orders(
     return share_url
 
 
-def setup_public_orders(browser: Browser) -> dict[str, str]:
+def setup_public_orders(browser: Browser, storage_state: dict[str, Any] | str | None = None) -> dict[str, str]:
     """Build the public-order fixture data and return it as a dict.
 
     Creates a dedicated owned profile with one active campaign, ensures a QR
@@ -234,10 +235,15 @@ def setup_public_orders(browser: Browser) -> dict[str, str]:
     seller_name = f"PO Smoke {suffix}"
     campaign_name = f"PO Campaign {suffix}"
 
-    context: BrowserContext = browser.new_context(ignore_https_errors=True)
+    context: BrowserContext = (
+        browser.new_context(storage_state=storage_state, ignore_https_errors=True)
+        if storage_state is not None
+        else browser.new_context(ignore_https_errors=True)
+    )
     try:
         page: Page = context.new_page()
-        login_as_owner(page)
+        if storage_state is None:
+            login_as_owner(page)
 
         profile_id = create_owned_profile(page, seller_name)
         campaign_id = create_active_campaign(page, profile_id, campaign_name)

@@ -1,4 +1,4 @@
-<dialog id="kw-new-catalog-dialog" class="kw-dialog" popover aria-labelledby="kw-new-catalog-title"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+<dialog id="kw-new-catalog-dialog" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-new-catalog-title"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
   <h2 class="kw-dialog-title" id="kw-new-catalog-title">Create Catalog</h2>
   <form class="kw-stack" hx-post="/api/ui/admin/catalogs" hx-target="#kw-admin-catalogs-list" hx-swap="outerHTML">
     <div class="kw-dialog-content kw-stack">
@@ -21,8 +21,8 @@
       <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-add-product="kw-admin-products">Add Product</button>
     </div>
     <div class="kw-dialog-actions">
-      <button type="button" class="kw-btn kw-btn--text" popovertarget="kw-new-catalog-dialog" popovertargetaction="hide">Cancel</button>
-      <button type="submit" class="kw-btn kw-btn--primary" hx-post="/api/ui/admin/catalogs" hx-target="#kw-admin-catalogs-list" hx-swap="outerHTML">Save Catalog</button>
+      <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-new-catalog-dialog">Cancel</button>
+      <button type="submit" class="kw-btn kw-btn--primary">Save Catalog</button>
     </div>
   </form>
 </dialog>

@@ -4,7 +4,7 @@
   {{ callout('No managed catalogs found. Create your first global catalog!', severity='info') }}
   {% else %}
   {% for catalog in catalogs %}
-  <article class="kw-paper kw-paper--outlined">
+  <article class="kw-card kw-paper--outlined">
     <div class="kw-row kw-row--between">
       <div class="kw-stack kw-stack--sm">
         <div class="kw-subtitle1">{{ catalog.catalog_name }}</div>
@@ -13,10 +13,20 @@
       <div class="kw-row">
         {% if catalog.is_managed %}<span class="kw-chip kw-chip--primary">{{ catalog.type_label }}</span>{% else %}<span class="kw-chip">{{ catalog.type_label }}</span>{% endif %}
         <a class="kw-btn kw-btn--outlined kw-btn--sm" aria-label="Edit catalog" href="/api/v1/catalogs/{{ catalog.catalog_id | urlencode }}">Edit</a>
-        <button type="button" class="kw-btn kw-btn--outlined-danger kw-btn--sm" aria-label="Delete catalog" hx-delete="/api/v1/catalogs/{{ catalog.catalog_id | urlencode }}" hx-swap="none" hx-confirm="Are you sure you want to delete {{ catalog.catalog_name }}?">Delete</button>
+        <button type="button" class="kw-btn kw-btn--outlined-danger kw-btn--sm" aria-label="Delete catalog" data-dialog-open="kw-admin-delete-catalog-{{ loop.index }}">Delete</button>
       </div>
     </div>
   </article>
+  <dialog id="kw-admin-delete-catalog-{{ loop.index }}" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-admin-delete-catalog-title-{{ loop.index }}">
+    <h2 id="kw-admin-delete-catalog-title-{{ loop.index }}" class="kw-dialog-title">Delete Catalog</h2>
+    <div class="kw-dialog-content">
+      <p class="kw-body1">Are you sure you want to delete <strong>{{ catalog.catalog_name }}</strong>?</p>
+    </div>
+    <div class="kw-dialog-actions">
+      <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-admin-delete-catalog-{{ loop.index }}">Cancel</button>
+      <button type="button" class="kw-btn kw-btn--secondary" hx-delete="/api/v1/catalogs/{{ catalog.catalog_id | urlencode }}" hx-swap="none" data-admin-catalog-delete="kw-admin-delete-catalog-{{ loop.index }}">Delete</button>
+    </div>
+  </dialog>
   {% endfor %}
   {% endif %}
 </div>

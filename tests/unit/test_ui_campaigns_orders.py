@@ -483,9 +483,19 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     )
     assert s_create_j == 201 and "HX-Redirect" in h_create_j
 
-    s_confirm, html_confirm, _ = _call_ui(
+    s_confirm_form, html_confirm_form, _ = _call_ui(
         "PATCH",
         "/api/ui/campaigns/orders/ORDER%23c1%23o1",
+        form=[("status", "CONFIRMED")],
+        sub=WRITER_SUB,
+    )
+    assert s_confirm_form == 200
+    assert "Payment confirmed." in html_confirm_form
+
+    _seed_order(ddb, order_id="ORDER#c1#o-json-confirm", orderSource="PUBLIC", status="NEW")
+    s_confirm, html_confirm, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/orders/ORDER%23c1%23o-json-confirm",
         json_body={"status": "CONFIRMED"},
         sub=WRITER_SUB,
     )
@@ -522,11 +532,11 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert s_rep == 200
     assert "<h5" in html_rep and "Reports" in html_rep
     assert "<kw-report-viewer" in html_rep
-    assert 'data-campaign-id="CAMPAIGN%23c1"' in html_rep
-    assert 'data-profile-id="PROFILE%23p1"' in html_rep
+    assert 'data-campaign-id="CAMPAIGN#c1"' in html_rep
+    assert 'data-profile-id="PROFILE#p1"' in html_rep
 
 
-def test_settings_public_settings_and_delete_campaign(ddb: Any) -> None:
+def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_account(ddb)
     _seed_profile(ddb)
     _seed_catalog(ddb)
@@ -565,6 +575,24 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any) -> None:
     assert "Public orders enabled." in html_en
     assert "<kw-share-qr" in html_en
     assert "https://app.example.com/o/c1/" in html_en
+
+    s_fwd, html_fwd, _ = _call_ui(
+        "GET",
+        "/api/ui/campaigns/CAMPAIGN%23c1/public-settings",
+        headers_extra={"x-forwarded-host": "localhost:4173", "host": "localhost:4566", "x-forwarded-proto": "http"},
+    )
+    assert s_fwd == 200
+    assert "http://localhost:4173/o/c1/" in html_fwd
+
+    monkeypatch.setenv("SITE_URL", "https://site.example.org/")
+    s_site, html_site, _ = _call_ui(
+        "GET",
+        "/api/ui/campaigns/CAMPAIGN%23c1/public-settings",
+        headers_extra={"x-forwarded-host": "localhost:4173", "x-forwarded-proto": "http"},
+    )
+    assert s_site == 200
+    assert "https://site.example.org/o/c1/" in html_site
+    monkeypatch.delenv("SITE_URL")
 
     s_rot, html_rot, _ = _call_ui(
         "PUT",

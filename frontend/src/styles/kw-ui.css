@@ -4785,12 +4785,6 @@ kw-security-settings div:has(> .kw-settings-mfa-btn) {
   margin-bottom: 8px;
 }
 
-@media (max-width: 600px) {
-  #kw-campaign-shell {
-    padding-top: 0.5px;
-  }
-}
-
 #kw-profile-campaigns-page .kw-card .kw-row--between {
   gap: 0;
   margin-bottom: 8px;

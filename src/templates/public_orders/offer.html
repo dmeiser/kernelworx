@@ -148,12 +148,13 @@
           {% for method in offer.paymentMethods %}
           <div data-testid="payment-method-{{ method.name }}">
             <label class="kw-check-label" data-testid="payment-label-{{ method.name }}">
-              <input class="kw-radio kw-checkbox-box" type="radio" name="paymentMethod" value="{{ method.name }}">
+              <input class="kw-radio kw-checkbox-box" type="radio" name="paymentMethod" value="{{ method.name }}" data-qr-url="{{ method.qrCodeUrl or '' }}">
               <span class="kw-body1">{{ method.name }}</span>
             </label>
           </div>
           {% endfor %}
         </div>
+        <div id="kw-public-payment-qr-slot"></div>
       </div>
 
       <div class="kw-field kw-field--floating kw-mb-3">

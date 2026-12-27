@@ -149,8 +149,8 @@ class PaymentPage(BasePage):
         """
         self._add_button().click()
         dialog = self.wait_for_dialog("Create Payment Method")
-        self._dialog_name_input().fill(method_type)
-        self._dialog_submit_button().click()
+        dialog.get_by_label(self._DIALOG_FIELD_LABEL).fill(method_type)
+        dialog.get_by_role("button", name=self._DIALOG_SUBMIT_BTN).click()
         expect(dialog).to_be_hidden(timeout=10_000)
         self.wait_for_loading()
         # Wait for the refetched list to render the new card before returning.
@@ -182,7 +182,7 @@ class PaymentPage(BasePage):
         """
         self._edit_button(old_name).click()
         dialog = self.wait_for_dialog(self._EDIT_DIALOG_TITLE)
-        self.page.get_by_label(self._DIALOG_FIELD_LABEL).fill(new_name)
+        dialog.get_by_label(self._DIALOG_FIELD_LABEL).fill(new_name)
         dialog.get_by_role("button", name=self._EDIT_DIALOG_SUBMIT_BTN, exact=True).click()
         expect(dialog).to_be_hidden(timeout=10_000)
         self.wait_for_loading()

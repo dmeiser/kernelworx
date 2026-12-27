@@ -6,6 +6,7 @@ const registerAuth = vi.fn();
 const registerMedia = vi.fn();
 const registerReport = vi.fn();
 const installBridge = vi.fn();
+const installForms = vi.fn();
 const mountFooter = vi.fn();
 const installRouter = vi.fn();
 const renderRoute = vi.fn().mockResolvedValue(undefined);
@@ -22,6 +23,7 @@ vi.mock('../islands/auth-island', () => ({ registerAuthIslands: registerAuth }))
 vi.mock('../islands/media-admin-island', () => ({ registerMediaAdminIslands: registerMedia }));
 vi.mock('../islands/report-island', () => ({ registerReportIslands: registerReport }));
 vi.mock('./htmxBridge', () => ({ installHtmxBridge: installBridge }));
+vi.mock('./formInteractions', () => ({ installFormInteractions: installForms }));
 vi.mock('./devFooter', () => ({ mountDevFooter: mountFooter }));
 vi.mock('./router', () => ({ installRouterListeners: installRouter, renderCurrentRoute: renderRoute }));
 
@@ -35,6 +37,7 @@ describe('shell/main', () => {
     expect(htmxConfig.selfRequestsOnly).toBe(true);
     expect(htmxConfig.historyEnabled).toBe(false);
     expect(installBridge).toHaveBeenCalledTimes(1);
+    expect(installForms).toHaveBeenCalledTimes(1);
     expect(dataSpy).toHaveBeenCalledTimes(2);
     expect(startSpy).toHaveBeenCalledTimes(1);
     expect(mountFooter).toHaveBeenCalledTimes(1);

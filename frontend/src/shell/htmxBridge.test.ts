@@ -435,4 +435,47 @@ describe('shell/htmxBridge', () => {
     expect(panel.hidden).toBe(false);
     expect(btn.querySelector('span')?.textContent).toBe('Hide Summary');
   });
+
+  it('preserves existing main content across refreshShellFrame and emits kw:shell-refreshed', async () => {
+    const frame = document.createElement('div');
+    frame.id = SHELL_FRAME_ID;
+    const oldMain = document.createElement('main');
+    oldMain.id = MAIN_CONTENT_ID;
+    const marker = document.createElement('p');
+    marker.textContent = 'Account Information';
+    oldMain.appendChild(marker);
+    frame.appendChild(oldMain);
+    document.body.appendChild(frame);
+
+    const refreshedSpy = vi.fn();
+    document.addEventListener('kw:shell-refreshed', refreshedSpy);
+    vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      target.innerHTML = `<div class="kw-drawer"></div><main id="${MAIN_CONTENT_ID}"></main>`;
+    });
+
+    await refreshShellFrame();
+    expect(document.getElementById(MAIN_CONTENT_ID)).toBe(oldMain);
+    expect(document.body.textContent).toContain('Account Information');
+    expect(refreshedSpy).toHaveBeenCalledTimes(1);
+    document.removeEventListener('kw:shell-refreshed', refreshedSpy);
+  });
+
+  it('restores drawer aria-hidden after htmx:afterSwap when no dialog remains open', () => {
+    const drawer = document.createElement('div');
+    drawer.className = 'kw-drawer';
+    drawer.setAttribute('aria-hidden', 'true');
+    drawer.setAttribute('data-kw-modal-aria-hidden', 'false');
+    document.body.appendChild(drawer);
+
+    installHtmxBridge();
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap'));
+    expect(drawer.getAttribute('aria-hidden')).toBe('false');
+    expect(drawer.hasAttribute('data-kw-modal-aria-hidden')).toBe(false);
+
+    drawer.setAttribute('aria-hidden', 'true');
+    drawer.setAttribute('data-kw-modal-aria-hidden', '');
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap'));
+    expect(drawer.hasAttribute('aria-hidden')).toBe(false);
+  });
 });

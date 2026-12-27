@@ -488,4 +488,33 @@ describe('shell/router', () => {
     expect(ajaxSpy).toHaveBeenCalledWith('get', '/api/ui/campaigns/c-1/orders', expect.anything());
     expect(document.getElementById('kw-campaign-tab-panel')!.querySelector('.kw-loading-center--sm')).not.toBeNull();
   });
+
+  it('forwards query strings on authed routes without shellPath and resyncs active nav on kw:shell-refreshed', async () => {
+    const frame = document.createElement('div');
+    frame.id = 'kw-shell-frame';
+    const main = document.createElement('main');
+    main.id = 'kw-main-content';
+    const navBtn = document.createElement('button');
+    navBtn.className = 'kw-nav-item';
+    navBtn.setAttribute('data-nav', '/home');
+    frame.append(navBtn, main);
+    document.body.appendChild(frame);
+    const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
+    const cleanup = installRouterListeners();
+
+    window.history.replaceState({}, '', '/create-campaign?catalogId=CATALOG%231');
+    await renderCurrentRoute('/create-campaign');
+    expect(ajaxSpy).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/campaigns/create?catalogId=CATALOG%231',
+      expect.objectContaining({ target: main, swap: 'innerHTML' }),
+    );
+
+    window.history.replaceState({}, '', '/home');
+    navBtn.classList.remove('kw-nav-item--active');
+    document.dispatchEvent(new CustomEvent('kw:shell-refreshed'));
+    expect(navBtn.classList.contains('kw-nav-item--active')).toBe(true);
+
+    cleanup();
+  });
 });

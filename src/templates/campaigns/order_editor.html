@@ -163,7 +163,7 @@
                     <select class="kw-select" name="productId" title="Product">
                       <option value=""></option>
                       {% for product in products %}
-                      <option value="{{ product.productId }}"{% if product.productId == line.get('productId') %} selected{% endif %}>
+                      <option value="{{ product.productId }}" data-price-cents="{{ product.priceCents }}"{% if product.productId == line.get('productId') %} selected{% endif %}>
                         {{ product.productName }}
                       </option>
                       {% endfor %}

@@ -18,6 +18,7 @@ import { registerMediaAdminIslands } from '../islands/media-admin-island';
 import { registerReportIslands } from '../islands/report-island';
 import { registerAlpineComponents } from './alpineComponents';
 import { mountDevFooter } from './devFooter';
+import { installFormInteractions } from './formInteractions';
 import { installHtmxBridge } from './htmxBridge';
 import { installRouterListeners, renderCurrentRoute } from './router';
 
@@ -33,6 +34,7 @@ export function bootstrapShell(): void {
   registerReportIslands();
   configureHtmx();
   installHtmxBridge();
+  installFormInteractions();
   registerAlpineComponents(Alpine);
   Alpine.start();
   mountDevFooter();

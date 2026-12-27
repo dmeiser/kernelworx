@@ -337,7 +337,7 @@ class OrderPage(BasePage):
         if city := address.get("city"):
             self._city_input().fill(city)
         if state := address.get("state"):
-            self._state_input().fill(state)
+            self._state_input().select_option(state)
         if zip_code := address.get("zip"):
             self._zip_code_input().fill(zip_code)
 
@@ -517,7 +517,7 @@ class OrderPage(BasePage):
         Returns:
             Raw currency text (e.g. ``"$25.00"``), or ``""`` when the tile is not visible.
         """
-        tile = self.page.locator(".kw-card").filter(has_text="Total Sales").first
+        tile = self.page.locator(".kw-paper, .kw-card").filter(has_text="Total Sales").first
         if not tile.is_visible():
             return ""
         return tile.locator(".kw-h4").first.inner_text()

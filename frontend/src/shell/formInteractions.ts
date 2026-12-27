@@ -1,0 +1,476 @@
+import htmx from 'htmx.org';
+import { clearEl, createIcon, el } from './dom';
+import { navigate, setModalDrawerHidden } from './router';
+
+interface HtmxConfirmDetail {
+  issueRequest?: (skipConfirmation?: boolean) => void;
+}
+
+interface HtmxAfterRequestDetail {
+  successful?: boolean;
+  xhr?: { status?: number };
+}
+
+interface HtmxAfterSwapDetail {
+  target?: Element | null;
+}
+
+let pendingNoEmailIssue: ((skipConfirmation?: boolean) => void) | null = null;
+let redirectTimer: number | null = null;
+let redirectPath = '';
+
+function formatCents(cents: number): string {
+  return `$${(cents / 100).toFixed(2)}`;
+}
+
+function readFieldValue(form: HTMLFormElement, name: string): string {
+  const field = form.elements.namedItem(name);
+  if (field instanceof HTMLInputElement || field instanceof HTMLSelectElement) {
+    return field.value.trim();
+  }
+  return '';
+}
+
+function syncRequiredFieldsSubmit(form: HTMLFormElement): void {
+  const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (!submit) return;
+  const required = ['profileId', 'catalogId', 'campaignName', 'campaignYear'];
+  submit.disabled = required.some((name) => readFieldValue(form, name).length === 0);
+}
+
+function syncCreateCampaignSubmit(root: ParentNode = document): void {
+  const form = root.querySelector<HTMLFormElement>('#kw-create-campaign-page form');
+  if (form) syncRequiredFieldsSubmit(form);
+}
+
+function enableCampaignSettingsSubmit(target: Element): void {
+  const form = target.closest<HTMLFormElement>('#kw-campaign-settings-page form');
+  const submit = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (submit) submit.disabled = false;
+}
+
+function isPublicSettingsGateActive(form: HTMLFormElement): { enableBtn: HTMLButtonElement } | null {
+  const enableBtn = form.querySelector<HTMLButtonElement>('button[name="action"][value="enable"]');
+  const disableBtn = form.querySelector<HTMLButtonElement>('button[name="action"][value="disable"]');
+  if (!enableBtn || !disableBtn?.disabled) return null;
+  return { enableBtn };
+}
+
+function isInputChecked(form: HTMLFormElement, name: string): boolean {
+  return form.querySelector<HTMLInputElement>(`input[name="${name}"]`)?.checked ?? false;
+}
+
+function hasAllPublicSettingsRequirements(form: HTMLFormElement): boolean {
+  if (!isInputChecked(form, 'paymentAckAccepted')) return false;
+  if (!isInputChecked(form, 'disclosureAckAccepted')) return false;
+  return Array.from(form.querySelectorAll<HTMLInputElement>('input[name="allowedPaymentMethods"]')).some(
+    (box) => box.checked,
+  );
+}
+
+function syncPublicSettingsEnable(root: ParentNode = document): void {
+  const form = root.querySelector<HTMLFormElement>('#kw-public-settings-section form');
+  const gate = form ? isPublicSettingsGateActive(form) : null;
+  if (form && gate) gate.enableBtn.disabled = !hasAllPublicSettingsRequirements(form);
+}
+
+function toggleAccordion(trigger: HTMLElement): void {
+  const panelId = trigger.getAttribute('aria-controls');
+  const panel = panelId ? document.getElementById(panelId) : null;
+  if (!panel) return;
+  const nextOpen = trigger.getAttribute('aria-expanded') !== 'true';
+  trigger.setAttribute('aria-expanded', String(nextOpen));
+  panel.hidden = !nextOpen;
+  trigger.closest('.kw-accordion')?.toggleAttribute('data-open', nextOpen);
+}
+
+function parseIntAttr(raw: string | null): number | null {
+  if (!raw) return null;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function parsePositiveQty(raw: string | undefined): number {
+  const parsed = Number.parseInt(raw ?? '0', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function setCellText(cells: NodeListOf<HTMLTableCellElement>, index: number, text: string): void {
+  if (cells[index]) cells[index].textContent = text;
+}
+
+function readSelectedPriceCents(row: HTMLTableRowElement): number | null {
+  const select = row.querySelector<HTMLSelectElement>('select[name="productId"]');
+  const opt = select ? select.selectedOptions[0] : undefined;
+  return parseIntAttr(opt ? opt.getAttribute('data-price-cents') : null);
+}
+
+function recalcOrderRow(row: HTMLTableRowElement): number {
+  const priceCents = readSelectedPriceCents(row);
+  const qtyInput = row.querySelector<HTMLInputElement>('input[name="quantity"]');
+  const qty = parsePositiveQty(qtyInput ? qtyInput.value : undefined);
+  const cells = row.querySelectorAll('td');
+  const subtotal = (priceCents ?? 0) * qty;
+  setCellText(cells, 2, priceCents !== null ? formatCents(priceCents) : '—');
+  setCellText(cells, 3, formatCents(subtotal));
+  return subtotal;
+}
+
+function recalcOrderEditor(): void {
+  const page = document.getElementById('kw-order-editor-page');
+  if (!page) return;
+  const rows = Array.from(page.querySelectorAll<HTMLTableRowElement>('tr[data-line-item-row]'));
+  const total = rows.reduce((sum, row) => sum + recalcOrderRow(row), 0);
+  const totalHeading = Array.from(page.querySelectorAll('h6')).find((h) => h.textContent?.includes('Total:'));
+  if (totalHeading) totalHeading.textContent = `Total: ${formatCents(total)}`;
+}
+
+function syncLineItemRemoveButtons(tbody: Element): void {
+  const rows = Array.from(tbody.querySelectorAll<HTMLTableRowElement>('tr[data-line-item-row]'));
+  const single = rows.length <= 1;
+  for (const row of rows) {
+    const btn = row.querySelector<HTMLButtonElement>('[data-remove-line-item]');
+    if (btn) btn.disabled = single;
+  }
+}
+
+function resetClonedOrderRow(clone: HTMLTableRowElement): void {
+  clone.querySelector('input[name="lineItemId"]')?.remove();
+  const select = clone.querySelector<HTMLSelectElement>('select[name="productId"]');
+  const qty = clone.querySelector<HTMLInputElement>('input[name="quantity"]');
+  if (select) select.value = '';
+  if (qty) qty.value = '1';
+  const cells = clone.querySelectorAll('td');
+  setCellText(cells, 2, '—');
+  setCellText(cells, 3, '$0.00');
+}
+
+function addOrderLineItem(): void {
+  const tbody = document.querySelector('#kw-order-editor-page [data-line-items-body]');
+  const template = tbody?.querySelector<HTMLTableRowElement>('tr[data-line-item-row]');
+  if (!tbody || !template) return;
+  const clone = template.cloneNode(true) as HTMLTableRowElement;
+  resetClonedOrderRow(clone);
+  tbody.appendChild(clone);
+  syncLineItemRemoveButtons(tbody);
+  recalcOrderEditor();
+}
+
+function removeOrderLineItem(btn: Element): void {
+  const tbody = btn.closest('[data-line-items-body]');
+  const row = btn.closest('tr[data-line-item-row]');
+  if (!tbody || !row) return;
+  if (tbody.querySelectorAll('tr[data-line-item-row]').length <= 1) return;
+  row.remove();
+  syncLineItemRemoveButtons(tbody);
+  recalcOrderEditor();
+}
+
+function buildRemoveProductButton(index: number): HTMLButtonElement {
+  return el('button', {
+    className: 'kw-icon-btn kw-icon-btn--sm kw-icon-btn--error',
+    attrs: { type: 'button', 'aria-label': `Remove product ${index}`, 'data-remove-product-row': '' },
+    children: [createIcon('Delete', 'kw-icon--sm')],
+  });
+}
+
+function renumberProductField(row: Element, dialogId: string, index: number, suffix: string, name: string): void {
+  const input = row.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${name}"]`);
+  const label = input?.closest('.kw-field')?.querySelector<HTMLLabelElement>('label');
+  const id = `${dialogId}-${suffix}-${index}`;
+  if (input) input.id = id;
+  if (label) label.setAttribute('for', id);
+}
+
+function syncProductRowRemoveButton(row: Element, index: number, show: boolean): void {
+  const header = row.querySelector('.kw-row.kw-row--between');
+  const existing = row.querySelector<HTMLButtonElement>('[data-remove-product-row]');
+  if (!show) {
+    existing?.remove();
+    return;
+  }
+  if (existing) {
+    existing.setAttribute('aria-label', `Remove product ${index}`);
+    return;
+  }
+  header?.appendChild(buildRemoveProductButton(index));
+}
+
+function renumberProductRows(list: Element, dialogId: string): void {
+  const rows = Array.from(list.querySelectorAll('[data-product-row]'));
+  const showRemove = rows.length > 1;
+  rows.forEach((row, idx) => {
+    const number = idx + 1;
+    const heading = row.querySelector('h6.kw-subtitle2');
+    if (heading) heading.textContent = `Product ${number}`;
+    renumberProductField(row, dialogId, number, 'pname', 'productName');
+    renumberProductField(row, dialogId, number, 'pdesc', 'description');
+    renumberProductField(row, dialogId, number, 'pprice', 'price');
+    syncProductRowRemoveButton(row, number, showRemove);
+  });
+}
+
+function clearClonedProductRow(clone: HTMLElement): void {
+  clone.querySelector('input[name="productId"]')?.remove();
+  for (const field of clone.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')) {
+    field.value = '';
+    field.closest('.kw-field--floating')?.classList.remove('kw-field--filled');
+  }
+}
+
+function addCatalogProductRow(btn: Element): void {
+  const dialogId = btn.getAttribute('data-add-product-row') ?? '';
+  const list = btn.closest('[data-product-list]');
+  const firstRow = list?.querySelector<HTMLElement>('[data-product-row]');
+  if (!list || !firstRow) return;
+  const clone = firstRow.cloneNode(true) as HTMLElement;
+  clearClonedProductRow(clone);
+  list.appendChild(clone);
+  renumberProductRows(list, dialogId);
+}
+
+function removeCatalogProductRow(btn: Element): void {
+  const list = btn.closest('[data-product-list]');
+  const row = btn.closest('[data-product-row]');
+  if (!list || !row) return;
+  if (list.querySelectorAll('[data-product-row]').length <= 1) return;
+  row.remove();
+  const dialog = btn.closest('dialog');
+  renumberProductRows(list, dialog ? dialog.id : '');
+}
+
+function recalcPublicOrderTotal(form: Element): void {
+  const rows = Array.from(form.querySelectorAll<HTMLElement>('[data-testid^="product-row-"]'));
+  const total = rows.reduce((sum, row) => {
+    const priceCents = parseIntAttr(row.getAttribute('data-price-cents')) ?? 0;
+    const qty = parsePositiveQty(row.querySelector<HTMLInputElement>('input[type="number"]')?.value);
+    return sum + priceCents * qty;
+  }, 0);
+  const label = form.querySelector('[data-testid="order-total"]');
+  if (label) label.textContent = `Estimated total: ${formatCents(total)}`;
+}
+
+function renderSelectedPaymentQr(radio: HTMLInputElement): void {
+  const slot = document.getElementById('kw-public-payment-qr-slot');
+  if (!slot) return;
+  clearEl(slot);
+  const qr = document.createElement('kw-qr-payment');
+  qr.setAttribute('data-qr-url', radio.getAttribute('data-qr-url') ?? '');
+  qr.setAttribute('data-method-name', radio.value);
+  slot.appendChild(qr);
+}
+
+function bindDialogClose(dialog: HTMLDialogElement): void {
+  if (dialog.dataset.kwCloseBound === '1') return;
+  dialog.dataset.kwCloseBound = '1';
+  dialog.addEventListener('close', () => setModalDrawerHidden(dialog, false));
+}
+
+function openDialog(dialog: HTMLDialogElement): void {
+  bindDialogClose(dialog);
+  setModalDrawerHidden(dialog, true);
+  if (typeof dialog.showModal === 'function') {
+    if (!dialog.open) dialog.showModal();
+    return;
+  }
+  dialog.setAttribute('open', '');
+}
+
+function closeDialog(dialog: HTMLDialogElement): void {
+  if (typeof dialog.close === 'function') {
+    dialog.close();
+  } else {
+    dialog.removeAttribute('open');
+  }
+  setModalDrawerHidden(dialog, false);
+}
+
+function shouldPromptNoEmail(form: HTMLFormElement): boolean {
+  if (form.dataset.noEmailConfirmed === '1') return false;
+  return (form.querySelector<HTMLInputElement>('#kw-po-email')?.value.trim() ?? '').length === 0;
+}
+
+function promptNoEmailDialog(evt: Event, form: HTMLFormElement): void {
+  const dialog = form.querySelector<HTMLDialogElement>('#kw-no-email-dialog');
+  if (!dialog) return;
+  evt.preventDefault();
+  pendingNoEmailIssue = (evt as CustomEvent<HtmxConfirmDetail>).detail?.issueRequest ?? null;
+  openDialog(dialog);
+}
+
+function handlePublicOrderConfirm(evt: Event): void {
+  if (!(evt.target instanceof Element)) return;
+  const form = evt.target.closest<HTMLFormElement>('form[data-public-order-form]');
+  if (form && shouldPromptNoEmail(form)) promptNoEmailDialog(evt, form);
+}
+
+function handleNoEmailContinue(btn: Element): void {
+  const form = btn.closest<HTMLFormElement>('form[data-public-order-form]');
+  const dialog = btn.closest('dialog');
+  const issue = pendingNoEmailIssue;
+  pendingNoEmailIssue = null;
+  if (dialog instanceof HTMLDialogElement) closeDialog(dialog);
+  if (!form) return;
+  form.dataset.noEmailConfirmed = '1';
+  if (issue) {
+    issue(true);
+    return;
+  }
+  htmx.trigger(form, 'submit');
+}
+
+function isStatusOk(status: number | undefined): boolean {
+  const code = status ?? 0;
+  return code >= 200 && code < 300;
+}
+
+function isRequestSuccessful(detail: HtmxAfterRequestDetail | undefined): boolean {
+  return detail?.successful === true || isStatusOk(detail?.xhr?.status);
+}
+
+function reloadAdminCatalogsAfterDelete(target: Element): void {
+  const dialog = document.getElementById(target.getAttribute('data-admin-catalog-delete') ?? '');
+  if (dialog instanceof HTMLDialogElement) closeDialog(dialog);
+  const panel = document.getElementById('kw-admin-tab-panel');
+  if (panel) {
+    void htmx.ajax('get', '/api/ui/admin/catalogs', { target: panel, swap: 'innerHTML' });
+  }
+}
+
+function handleAdminCatalogDeleteAfterRequest(evt: Event): void {
+  const target = evt.target instanceof Element ? evt.target.closest('[data-admin-catalog-delete]') : null;
+  if (!target) return;
+  if (isRequestSuccessful((evt as CustomEvent<HtmxAfterRequestDetail>).detail)) {
+    reloadAdminCatalogsAfterDelete(target);
+  }
+}
+
+function clearPendingRedirect(): void {
+  if (redirectTimer !== null) {
+    window.clearTimeout(redirectTimer);
+    redirectTimer = null;
+  }
+}
+
+function findRedirectHost(root: Element | null | undefined): Element | null {
+  if (!root) return null;
+  return root.matches('[data-redirect-to]') ? root : root.querySelector('[data-redirect-to]');
+}
+
+function startRedirectTimer(dest: string, delay: number): void {
+  clearPendingRedirect();
+  redirectPath = window.location.pathname;
+  redirectTimer = window.setTimeout(() => {
+    redirectTimer = null;
+    if (window.location.pathname === redirectPath) navigate(dest, true);
+  }, delay);
+}
+
+function scheduleRedirectIfPresent(root: Element | null | undefined): void {
+  const host = findRedirectHost(root);
+  const dest = host ? host.getAttribute('data-redirect-to') : null;
+  if (!host || !dest) return;
+  const delay = parseIntAttr(host.getAttribute('data-redirect-after-ms')) ?? 0;
+  startRedirectTimer(dest, delay);
+}
+
+function handleCopyClick(btn: Element): void {
+  const value = btn.getAttribute('data-copy-value');
+  if (!value || !navigator.clipboard?.writeText) return;
+  void navigator.clipboard.writeText(value).catch(() => {});
+}
+
+function handleShowReadOnlyChange(input: HTMLInputElement): void {
+  const target = document.getElementById('kw-scouts-page');
+  if (!target) return;
+  void htmx.ajax('get', `/api/ui/profiles?showReadOnlyProfiles=${String(input.checked)}`, {
+    target,
+    swap: 'outerHTML',
+  });
+}
+
+const CLICK_HANDLERS: readonly [string, (el: Element) => void][] = [
+  ['.kw-accordion-trigger[aria-controls]', (node) => toggleAccordion(node as HTMLElement)],
+  ['[data-add-line-item]', () => addOrderLineItem()],
+  ['[data-remove-line-item]', removeOrderLineItem],
+  ['[data-add-product-row]', addCatalogProductRow],
+  ['[data-remove-product-row]', removeCatalogProductRow],
+  ['[data-testid="no-email-continue"]', handleNoEmailContinue],
+  [
+    '[data-testid="no-email-go-back"]',
+    () => {
+      pendingNoEmailIssue = null;
+    },
+  ],
+  ['[data-copy-value]', handleCopyClick],
+];
+
+function handleFormClick(evt: MouseEvent): void {
+  const target = evt.target instanceof Element ? evt.target : null;
+  if (!target) return;
+  for (const [selector, handler] of CLICK_HANDLERS) {
+    const matched = target.closest(selector);
+    if (matched) {
+      handler(matched);
+      return;
+    }
+  }
+}
+
+function syncFormByScope(target: Element): void {
+  if (target.closest('#kw-create-campaign-page form')) syncCreateCampaignSubmit();
+  if (target.closest('#kw-campaign-settings-page form')) enableCampaignSettingsSubmit(target);
+  if (target.closest('#kw-public-settings-section form')) syncPublicSettingsEnable();
+  if (target.closest('#kw-order-editor-page')) recalcOrderEditor();
+}
+
+function syncPublicFormIfQty(target: Element): void {
+  const publicForm = target.closest('form[data-public-order-form]');
+  if (publicForm && target.matches('input[name^="qty_"]')) recalcPublicOrderTotal(publicForm);
+}
+
+function handleFormInputOrChange(evt: Event): void {
+  const target = evt.target instanceof Element ? evt.target : null;
+  if (!target) return;
+  syncFormByScope(target);
+  syncPublicFormIfQty(target);
+  if (evt.type === 'change' && target instanceof HTMLInputElement) handleTypedChange(target);
+}
+
+function handleTypedChange(input: HTMLInputElement): void {
+  if (input.type === 'radio' && input.name === 'paymentMethod' && input.checked) {
+    renderSelectedPaymentQr(input);
+    return;
+  }
+  if (input.id === 'show-read-only-switch') {
+    handleShowReadOnlyChange(input);
+  }
+}
+
+function handleAfterSwap(evt: Event): void {
+  syncCreateCampaignSubmit();
+  syncPublicSettingsEnable();
+  const detail = (evt as CustomEvent<HtmxAfterSwapDetail>).detail;
+  scheduleRedirectIfPresent(detail?.target ?? document.body);
+}
+
+export function installFormInteractions(): () => void {
+  document.addEventListener('click', handleFormClick);
+  document.addEventListener('input', handleFormInputOrChange);
+  document.addEventListener('change', handleFormInputOrChange);
+  document.body.addEventListener('htmx:confirm', handlePublicOrderConfirm);
+  document.body.addEventListener('htmx:afterRequest', handleAdminCatalogDeleteAfterRequest);
+  document.body.addEventListener('htmx:afterSwap', handleAfterSwap);
+  syncCreateCampaignSubmit();
+  syncPublicSettingsEnable();
+  return () => {
+    clearPendingRedirect();
+    pendingNoEmailIssue = null;
+    document.removeEventListener('click', handleFormClick);
+    document.removeEventListener('input', handleFormInputOrChange);
+    document.removeEventListener('change', handleFormInputOrChange);
+    document.body.removeEventListener('htmx:confirm', handlePublicOrderConfirm);
+    document.body.removeEventListener('htmx:afterRequest', handleAdminCatalogDeleteAfterRequest);
+    document.body.removeEventListener('htmx:afterSwap', handleAfterSwap);
+  };
+}

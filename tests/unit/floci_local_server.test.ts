@@ -247,9 +247,14 @@ describe('local server HTTP behavior', () => {
       originVerifySecret: 'expected-secret',
     });
     const withSecretPort = await listen(withSecret);
-    const first = await rawRequest(withSecretPort, '/api/public/health', { 'x-origin-verify': 'spoofed' });
+    const first = await rawRequest(withSecretPort, '/api/public/health', {
+      'x-origin-verify': 'spoofed',
+      host: 'localhost:4173',
+    });
     expect(first.status).toBe(200);
     expect(lastSeen['x-origin-verify']).toBe('expected-secret');
+    expect(lastSeen['x-forwarded-host']).toBe('localhost:4173');
+    expect(lastSeen['x-forwarded-proto']).toBe('http');
 
     const withoutSecret = createFlociServer({
       apiId: 'api123',

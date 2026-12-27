@@ -495,12 +495,36 @@ function handleMfaRequired(target: Element): void {
 export async function refreshShellFrame(): Promise<void> {
   const frame = document.getElementById(SHELL_FRAME_ID);
   if (!frame) return;
+  const existingMain = document.getElementById(MAIN_CONTENT_ID);
   const version = bumpShellCacheVersion();
   await refreshIdToken();
   await htmx.ajax('get', `/api/ui/account/shell?_cv=${version}`, {
     target: frame,
     swap: 'innerHTML',
   });
+  restoreMainContent(existingMain);
+  document.dispatchEvent(new CustomEvent('kw:shell-refreshed'));
+}
+
+function restoreMainContent(existingMain: HTMLElement | null): void {
+  if (!existingMain) return;
+  const freshMain = document.getElementById(MAIN_CONTENT_ID);
+  if (freshMain && freshMain !== existingMain) {
+    freshMain.replaceWith(existingMain);
+  }
+}
+
+function restoreDrawerIfNoOpenDialog(): void {
+  if (document.querySelector('dialog[open]')) return;
+  const drawer = document.querySelector('.kw-drawer');
+  if (!drawer?.hasAttribute('data-kw-modal-aria-hidden')) return;
+  const previous = drawer.getAttribute('data-kw-modal-aria-hidden');
+  drawer.removeAttribute('data-kw-modal-aria-hidden');
+  if (previous) {
+    drawer.setAttribute('aria-hidden', previous);
+  } else {
+    drawer.removeAttribute('aria-hidden');
+  }
 }
 
 function setOrdersSummaryState(btn: HTMLElement, panel: HTMLElement, expanded: boolean): void {
@@ -536,6 +560,7 @@ export function installHtmxBridge(): void {
   document.body.addEventListener('htmx:beforeSwap', handleBeforeSwap);
   document.body.addEventListener('htmx:afterSwap', () => {
     initOrdersSummaryToggle(document);
+    restoreDrawerIfNoOpenDialog();
   });
   document.body.addEventListener('htmx:responseError', handleResponseError);
   document.body.addEventListener('click', handleSummaryToggleClick);

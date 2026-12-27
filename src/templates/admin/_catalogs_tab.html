@@ -4,7 +4,7 @@
     <p class="kw-body2 kw-text-muted">Manage admin-created product catalogs shared with all users.</p>
   </div>
   <div class="kw-row kw-row--right">
-    <button type="button" class="kw-btn kw-btn--primary" popovertarget="kw-new-catalog-dialog">{{ icon('Add', class_name='kw-icon kw-icon--sm') }}<span>New Catalog</span></button>
+    <button type="button" class="kw-btn kw-btn--primary" data-dialog-open="kw-new-catalog-dialog">{{ icon('Add', class_name='kw-icon kw-icon--sm') }}<span>New Catalog</span></button>
   </div>
   {% include "admin/_catalogs_list.html" %}
   {% set oob = False %}{% include "admin/_catalog_dialog.html" %}

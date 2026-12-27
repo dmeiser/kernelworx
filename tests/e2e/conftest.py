@@ -377,8 +377,23 @@ def _cleanup_unconfirmed_smoke_users(user_pool_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _base_url() -> str:
+    return os.getenv("E2E_BASE_URL", "https://localhost:5173").rstrip("/")
+
+
 @pytest.fixture(scope="session")
-def ensure_owner_profile(browser: Browser) -> Generator[str, None, None]:
+def _owner_storage_state(browser: Browser) -> dict[str, Any]:
+    context: BrowserContext = browser.new_context(ignore_https_errors=True)
+    try:
+        page: Page = context.new_page()
+        login_as_owner(page)
+        return dict(context.storage_state())
+    finally:
+        context.close()
+
+
+@pytest.fixture(scope="session")
+def ensure_owner_profile(browser: Browser, _owner_storage_state: dict[str, Any]) -> Generator[str, None, None]:
     """Ensure the owner test user has at least one **owned** seller profile.
 
     Checks only the *Scouts I Own* section of the ``/scouts`` dashboard —
@@ -405,10 +420,9 @@ def ensure_owner_profile(browser: Browser) -> Generator[str, None, None]:
     Yields:
         The seller name of a verified-owned profile on the owner dashboard.
     """
-    context: BrowserContext = browser.new_context(ignore_https_errors=True)
+    context: BrowserContext = browser.new_context(storage_state=_owner_storage_state, ignore_https_errors=True)
     page: Page = context.new_page()
     try:
-        login_as_owner(page)
         dashboard = DashboardPage(page)
         dashboard.goto()
         dashboard.wait_for_loading()
@@ -448,7 +462,7 @@ _OWNER_ENSURE_CATALOG_NAME: str = "Smoke Test Catalog"
 
 
 @pytest.fixture(scope="session")
-def ensure_owner_catalog(browser: Browser) -> Generator[None, None, None]:
+def ensure_owner_catalog(browser: Browser, _owner_storage_state: dict[str, Any]) -> Generator[None, None, None]:
     """Ensure at least one catalog is accessible to the owner test user.
 
     Navigates to ``/catalogs`` as the owner and checks both the *My Catalogs*
@@ -471,10 +485,9 @@ def ensure_owner_catalog(browser: Browser) -> Generator[None, None, None]:
     Yields:
         ``None``
     """
-    context: BrowserContext = browser.new_context(ignore_https_errors=True)
+    context: BrowserContext = browser.new_context(storage_state=_owner_storage_state, ignore_https_errors=True)
     page: Page = context.new_page()
     try:
-        login_as_owner(page)
         catalogs = CatalogsPage(page)
         catalogs.goto()
         catalogs.switch_to_my_catalogs()
@@ -591,7 +604,7 @@ def ensure_managed_catalog() -> Generator[None, None, None]:
 
 
 @pytest.fixture(scope="session")
-def ensure_readonly_share(browser: Browser) -> Generator[None, None, None]:
+def ensure_readonly_share(browser: Browser, _owner_storage_state: dict[str, Any]) -> Generator[None, None, None]:
     """Ensure the readonly user has a READ share to at least one owner profile.
 
     If the readonly user already has a share (detected via the share table on
@@ -614,7 +627,7 @@ def ensure_readonly_share(browser: Browser) -> Generator[None, None, None]:
     """
     readonly_email: str = os.getenv("TEST_READONLY_EMAIL", "")
 
-    owner_context: BrowserContext = browser.new_context(ignore_https_errors=True)
+    owner_context: BrowserContext = browser.new_context(storage_state=_owner_storage_state, ignore_https_errors=True)
     readonly_context: BrowserContext = browser.new_context(ignore_https_errors=True)
     owner_page_: Page = owner_context.new_page()
     readonly_page_: Page = readonly_context.new_page()
@@ -622,7 +635,6 @@ def ensure_readonly_share(browser: Browser) -> Generator[None, None, None]:
     profile_id_for_teardown: str = ""
 
     try:
-        login_as_owner(owner_page_)
         dashboard = DashboardPage(owner_page_)
         dashboard.goto()
         dashboard.wait_for_loading()
@@ -664,7 +676,9 @@ def ensure_readonly_share(browser: Browser) -> Generator[None, None, None]:
 
 
 @pytest.fixture(scope="session")
-def public_orders_setup(browser: Browser, ensure_owner_catalog: None) -> dict[str, str]:
+def public_orders_setup(
+    browser: Browser, ensure_owner_catalog: None, _owner_storage_state: dict[str, Any]
+) -> dict[str, str]:
     """Public-order fixture data: a dedicated profile, campaign and share URL.
 
     Scope
@@ -685,19 +699,24 @@ def public_orders_setup(browser: Browser, ensure_owner_catalog: None) -> dict[st
         The dict described by
         :func:`tests.e2e.utils.public_orders.setup_public_orders`.
     """
-    return setup_public_orders(browser)
+    return setup_public_orders(browser, storage_state=_owner_storage_state)
 
 
 @pytest.fixture(scope="function")
-def owner_page(page: Page, request: pytest.FixtureRequest) -> Generator[Page, None, None]:
+def owner_page(
+    browser: Browser, _owner_storage_state: dict[str, Any], request: pytest.FixtureRequest
+) -> Generator[Page, None, None]:
     """Yield a browser Page already logged in as the owner test user."""
+    context: BrowserContext = browser.new_context(storage_state=_owner_storage_state, ignore_https_errors=True)
+    page: Page = context.new_page()
     console_log: list[str] = []
     _attach_console_log(page, console_log)
     try:
-        login_as_owner(page)
+        page.goto(f"{_base_url()}/home")
         yield page
     finally:
         _dump_console_log_on_failure(request, console_log)
+        context.close()
 
 
 @pytest.fixture(scope="function")

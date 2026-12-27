@@ -67,7 +67,7 @@
       <h6 class="kw-h6">Actions</h6>
       <div class="kw-row kw-row--md">
         <button type="submit" name="action" value="save" class="kw-btn kw-btn--primary">Save</button>
-        <button type="submit" name="action" value="enable" class="kw-btn kw-btn--primary"{% if settings.enabled %} disabled{% endif %}>Enable</button>
+        <button type="submit" name="action" value="enable" class="kw-btn kw-btn--primary"{% if settings.enabled or not ack_accepted or not allowed_keys %} disabled{% endif %}>Enable</button>
         <button type="submit" name="action" value="disable" class="kw-btn kw-btn--primary"{% if not settings.enabled %} disabled{% endif %}>Disable</button>
         <button type="submit" name="action" value="rotate" class="kw-btn kw-btn--outlined">Rotate Share Token</button>
       </div>

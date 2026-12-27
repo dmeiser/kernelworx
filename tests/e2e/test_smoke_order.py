@@ -181,24 +181,18 @@ def _create_two_product_campaign(owner_page: Page, profile_name: str) -> tuple[O
     owner_page.wait_for_url("**/create-campaign**", timeout=10_000)
     OrderPage(owner_page).wait_for_loading()
 
-    # Ensure the intended profile is selected (dropdown uses PROFILE#id values).
-    profile_combobox = owner_page.get_by_role("combobox", name="Select Profile")
-    if profile_combobox.is_visible():
-        profile_combobox.click()
-        listbox = owner_page.get_by_role("listbox")
-        expect(listbox).to_be_visible(timeout=5_000)
-        candidate_ids = {profile_id}
-        if not profile_id.startswith("PROFILE#"):
-            candidate_ids.add(f"PROFILE#{profile_id}")
-        option = listbox.locator('[role="option"]:not([aria-disabled="true"])').first
-        for candidate in candidate_ids:
-            candidate_option = listbox.locator(f'[role="option"][data-value="{candidate}"]')
-            if candidate_option.count() > 0:
-                option = candidate_option
-                break
-        expect(option).to_be_visible(timeout=5_000)
-        option.click()
-        expect(listbox).to_be_hidden(timeout=5_000)
+    # Ensure the intended profile is selected (native select with PROFILE#id values).
+    profile_select = owner_page.get_by_label("Select Profile", exact=True)
+    expect(profile_select).to_be_visible(timeout=10_000)
+    profile_values = profile_select.locator("option").evaluate_all("opts => opts.map(o => o.value)")
+    bare_id = profile_id.split("#", 1)[-1]
+    candidates = {profile_id, f"PROFILE#{bare_id}"}
+    profile_value = next(
+        (v for v in profile_values if v and (v in candidates or v.endswith(f"#{bare_id}"))),
+        None,
+    )
+    assert profile_value, f"Profile option for {profile_id!r} not found; available values: {profile_values}"
+    profile_select.select_option(value=profile_value)
 
     campaign_name = f"Two Product Campaign {uuid4().hex[:8]}"
     owner_page.get_by_label("Campaign Name").fill(campaign_name)

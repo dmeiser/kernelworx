@@ -248,6 +248,15 @@ function preparePanelSlot(bodySlot: HTMLElement): void {
   bodySlot.appendChild(spinner);
 }
 
+function appendQueryString(apiPath: string, currentPath: string): string {
+  const qIndex = currentPath.indexOf('?');
+  if (qIndex === -1) return apiPath;
+  const query = currentPath.slice(qIndex + 1);
+  if (!query) return apiPath;
+  const sep = apiPath.includes('?') ? '&' : '?';
+  return `${apiPath}${sep}${query}`;
+}
+
 async function renderAuthedRoute(
   root: HTMLElement,
   route: { apiPath: string; shellPath?: string; panelId?: string },
@@ -267,7 +276,7 @@ async function renderAuthedRoute(
       spinner.classList.add('kw-loading-center--sm');
     }
     mainEl.appendChild(spinner);
-    await htmx.ajax('get', route.apiPath, { target: mainEl, swap: 'innerHTML' });
+    await htmx.ajax('get', appendQueryString(route.apiPath, currentPath), { target: mainEl, swap: 'innerHTML' });
     return;
   }
   clearEl(mainEl);
@@ -563,12 +572,17 @@ export function installRouterListeners(): () => void {
   const onPopState = () => {
     void renderCurrentRoute(window.location.pathname);
   };
+  const onShellRefreshed = () => {
+    syncActiveNav(window.location.pathname);
+  };
   window.addEventListener('popstate', onPopState);
   document.addEventListener('click', handleDocumentClick);
   document.addEventListener('input', handleDocumentInput);
+  document.addEventListener('kw:shell-refreshed', onShellRefreshed);
   return () => {
     window.removeEventListener('popstate', onPopState);
     document.removeEventListener('click', handleDocumentClick);
     document.removeEventListener('input', handleDocumentInput);
+    document.removeEventListener('kw:shell-refreshed', onShellRefreshed);
   };
 }

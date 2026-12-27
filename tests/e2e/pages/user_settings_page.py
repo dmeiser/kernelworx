@@ -27,13 +27,13 @@ class UserSettingsPage(BasePage):
     _EDIT_PROFILE_BTN: str = "Edit Profile"
     _DIALOG_TITLE: str = "Edit Profile Information"
     _FIRST_NAME_LABEL: str = "First Name"
-    _GIVEN_NAME_DETAIL_LABEL: str = "Given Name"
+    _GIVEN_NAME_DETAIL_LABEL: str = "First Name"
     _LAST_NAME_LABEL: str = "Last Name"
     _CITY_LABEL: str = "City"
     _STATE_LABEL: str = "State"
     _SAVE_CHANGES_BTN: str = "Save Changes"
-    _DETAIL_ROW_SEL: str = "li.kw-row"
-    _DETAIL_VALUE_SEL: str = ".kw-body2"
+    _DETAIL_ROW_SEL: str = "li.kw-account-info-item"
+    _DETAIL_VALUE_SEL: str = ".kw-account-info-secondary"
 
     # Change password section
     _CURRENT_PASSWORD_LABEL: str = "Current Password"
@@ -142,9 +142,9 @@ class UserSettingsPage(BasePage):
         """
         self._edit_profile_button().click()
         dialog = self.wait_for_dialog(self._DIALOG_TITLE)
-        self._first_name_input().fill(given_name)
-        self._city_input().fill(city)
-        self._save_changes_button().click()
+        dialog.get_by_label(self._FIRST_NAME_LABEL).fill(given_name)
+        dialog.get_by_label(self._CITY_LABEL).fill(city)
+        dialog.get_by_role("button", name=self._SAVE_CHANGES_BTN, exact=True).click()
         expect(dialog).to_be_hidden(timeout=10_000)
         self.wait_for_loading()
 

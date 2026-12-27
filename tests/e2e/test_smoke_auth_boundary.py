@@ -89,7 +89,7 @@ def test_unauthenticated_redirect_to_login(page: Page) -> None:
     redirect to ``/login`` before rendering any protected content.
     """
     page.goto(f"{_base_url()}/scouts")
-    page.wait_for_url("**/login", timeout=10_000)
+    page.wait_for_url("**/login**", timeout=10_000)
     assert "/login" in page.url, f"Unauthenticated access to /scouts must redirect to /login; current URL: {page.url}"
 
 
