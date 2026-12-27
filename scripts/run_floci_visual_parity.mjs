@@ -219,6 +219,9 @@ async function main() {
     });
 
     const buckets = planBuckets(args);
+    if (buckets.length === 0) {
+      throw new Error('No visual parity buckets matched --route/--state filters.');
+    }
     for (const bucket of buckets) {
       runSeeder(bucket.mode, stateDir);
       const bucketOutDir = outDir ? path.join(outDir, bucket.mode) : null;

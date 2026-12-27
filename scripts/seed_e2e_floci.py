@@ -266,6 +266,25 @@ def _password_auth(cognito: Any, pool_id: str, client_id: str, email: str, passw
     )
 
 
+_TOTP_REJECT_CODES = frozenset(
+    {
+        "CodeMismatchException",
+        "ExpiredCodeException",
+        "NotAuthorizedException",
+        "EnableSoftwareTokenMFAException",
+    }
+)
+
+
+def _wait_for_next_totp_window() -> None:
+    if os.environ.get("SKIP_TOTP_WINDOW_WAIT") == "1":
+        return
+    now = time.time()
+    remaining = (int(now // 30) + 1) * 30 - now + 0.1
+    if remaining > 0:
+        time.sleep(remaining)
+
+
 def _respond_totp(cognito: Any, client_id: str, session: str, email: str, secret: str) -> str | None:
     try:
         result = cognito.respond_to_auth_challenge(
@@ -274,8 +293,10 @@ def _respond_totp(cognito: Any, client_id: str, session: str, email: str, secret
             Session=session,
             ChallengeResponses={"USERNAME": email, "SOFTWARE_TOKEN_MFA_CODE": _totp_code(secret)},
         )
-    except ClientError:
-        return None
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") in _TOTP_REJECT_CODES:
+            return None
+        raise
     auth_result = result.get("AuthenticationResult") or {}
     token = auth_result.get("AccessToken")
     return str(token) if token else None
@@ -322,6 +343,7 @@ def _enroll_fresh_totp(cognito: Any, pool_id: str, username: str, access_token: 
         Username=username,
         SoftwareTokenMfaSettings={"Enabled": True, "PreferredMfa": True},
     )
+    _wait_for_next_totp_window()
     return secret
 
 
@@ -351,12 +373,11 @@ def _ensure_owner_totp(
                     SoftwareTokenMfaSettings={"Enabled": True, "PreferredMfa": True},
                 )
                 _save_cached_secret(pool_id, candidate)
+                _wait_for_next_totp_window()
                 return candidate, username, sub
 
         # Stale or unknown device state: recreate cleanly so enrollment is deterministic.
-        accounts = ddb.Table(tables["accounts"])
-        for item in _query_partition(accounts, IndexName="email-index", KeyConditionExpression=Key("email").eq(email)):
-            accounts.delete_item(Key={"accountId": item["accountId"]})
+        cleanup_dynamodb_users(ddb, tables, [email], delete_accounts=True)
         cognito.admin_delete_user(UserPoolId=pool_id, Username=username)
         username, sub = _create_user(cognito, pool_id, email)
         cognito.admin_set_user_password(
@@ -592,7 +613,7 @@ def main() -> int:
     env = provision(args.endpoint, args.base_url.rstrip("/"))
     if args.env_out:
         args.env_out.parent.mkdir(parents=True, exist_ok=True)
-        lines = "\n".join(f"{key}={value}" for key, value in env.items()) + "\n"
+        lines = "\n".join(f"{key}={shlex.quote(value)}" for key, value in env.items()) + "\n"
         args.env_out.write_text(lines)
         args.env_out.chmod(0o600)
         print(f"Wrote Floci E2E environment to {args.env_out}")

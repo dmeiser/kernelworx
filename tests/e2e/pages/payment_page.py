@@ -262,7 +262,7 @@ class PaymentPage(BasePage):
         Returns:
             List of method name strings in DOM order.
         """
-        spans = self.page.locator(".kw-card h6")
+        spans = self.page.locator(".kw-card .kw-h6")
         return spans.all_inner_texts()
 
     def has_qr_code(self, method_type: str) -> bool:

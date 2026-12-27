@@ -124,6 +124,7 @@ class PublicOrderSettingsPage(BasePage):
                 ``Allowed Payment Methods``, ``Order Capacity``).
         """
         section = self.page.locator("#kw-public-settings-section")
+        section.wait_for(state="visible", timeout=10_000)
         return section.locator("h6", has_text=heading).locator("xpath=following-sibling::div[1]")
 
     def ack_checkboxes(self) -> list[Locator]:

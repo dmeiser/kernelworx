@@ -207,14 +207,14 @@ class CampaignPage(BasePage):
             timeout: Maximum wait in milliseconds. Defaults to 10 000.
         """
         active_heading = self.page.get_by_role("heading", name="Active Campaigns").first
-        # When there are no active campaigns the heading is not rendered. In that
-        # case the campaign cannot be in the active list, so return False instead
-        # of falling back to the whole page and matching the inactive section.
+        inactive_heading = self.page.get_by_role("heading", name="Inactive Campaigns").first
         try:
             active_heading.wait_for(state="visible", timeout=timeout)
+            scope = active_heading.locator("xpath=..")
         except PlaywrightTimeoutError:
-            return False
-        scope = active_heading.locator("xpath=..")
+            if inactive_heading.is_visible():
+                return False
+            scope = self.page.locator("#kw-scout-campaigns-page")
         heading = scope.locator(self._CAMPAIGN_HEADING_SEL, has_text=name)
         try:
             heading.first.wait_for(state="visible", timeout=timeout)

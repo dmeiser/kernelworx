@@ -292,8 +292,9 @@ def _cleanup_all(cfg: dict[str, str], clients: dict[str, Any], state_dir: Path) 
     for username in usernames:
         try:
             cognito.admin_delete_user(UserPoolId=pool_id, Username=username)
-        except ClientError:
-            pass
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "UserNotFoundException":
+                raise
 
     for filename in ("user.json", "admin.json"):
         path = state_dir / filename

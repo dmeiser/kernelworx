@@ -222,6 +222,7 @@ def _run_floci_python_cleanup() -> None:
     accounts = dynamodb.Table(_cleanup_table_name("accounts"))
     profiles = dynamodb.Table(_cleanup_table_name("profiles"))
     campaigns = dynamodb.Table(_cleanup_table_name("campaigns"))
+    catalogs = dynamodb.Table(_cleanup_table_name("catalogs"))
     orders = dynamodb.Table(_cleanup_table_name("orders"))
     shares = dynamodb.Table(_cleanup_table_name("shares"))
     invites = dynamodb.Table(_cleanup_table_name("invites"))
@@ -258,6 +259,22 @@ def _run_floci_python_cleanup() -> None:
         for profile in _query_partition(profiles, KeyConditionExpression=Key("ownerAccountId").eq(account_id)):
             _delete_profile_dependents(profile["profileId"], shares, invites, campaigns, orders)
             profiles.delete_item(Key={"ownerAccountId": profile["ownerAccountId"], "profileId": profile["profileId"]})
+
+    for flag in ("true", "false"):
+        for item in _query_partition(
+            catalogs,
+            IndexName="isPublic-createdAt-index",
+            KeyConditionExpression=Key("isPublicStr").eq(flag),
+        ):
+            catalog_id = str(item.get("catalogId", ""))
+            catalog_name = str(item.get("catalogName", ""))
+            owner_id = str(item.get("ownerAccountId", ""))
+            if catalog_id and (
+                owner_id in account_ids
+                or catalog_id.startswith("CATALOG#e2e-managed-smoke-")
+                or catalog_name.startswith("E2E ")
+            ):
+                catalogs.delete_item(Key={"catalogId": catalog_id})
 
 
 def _run_data_cleanup() -> None:
