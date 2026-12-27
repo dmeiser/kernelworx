@@ -155,7 +155,7 @@ def _subtotal_cents_for(line: Dict[str, Any]) -> int | None:
 
 
 def _line_needs_subtotal_migration(line: Dict[str, Any]) -> bool:
-    return line.get("subtotalCents") is None and ("subtotal" in line or line.get("pricePerUnitCents") is not None)
+    return "subtotal" in line or (line.get("subtotalCents") is None and line.get("pricePerUnitCents") is not None)
 
 
 def _migrate_subtotal(line: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
@@ -163,9 +163,10 @@ def _migrate_subtotal(line: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
     if not _line_needs_subtotal_migration(line):
         return line, False
     migrated = dict(line)
-    cents = _subtotal_cents_for(migrated)
-    if cents is not None:
-        migrated["subtotalCents"] = cents
+    if migrated.get("subtotalCents") is None:
+        cents = _subtotal_cents_for(migrated)
+        if cents is not None:
+            migrated["subtotalCents"] = cents
     if "subtotal" in migrated:
         del migrated["subtotal"]
     return migrated, True
@@ -222,7 +223,7 @@ def _order_update(item: Dict[str, Any], migrated_lines: Any, total_cents: int) -
         expression = "SET totalAmountCents = :tot"
         values = {":tot": total_cents}
     if "totalAmount" in item:
-        expression = f"{expression}, REMOVE totalAmount"
+        expression = f"{expression} REMOVE totalAmount"
     return expression, values
 
 
