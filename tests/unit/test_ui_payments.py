@@ -92,6 +92,7 @@ def test_payments_page_renders_builtins_custom_qr_and_refresh_trigger(dynamodb_t
     assert create_input is not None and create_input.get("data-enable-submit-min") == "1"
     create_field = soup.select_one("#kw-create-method-dialog .kw-field")
     assert create_field is not None and "kw-field--filled" not in (create_field.get("class") or [])
+    assert "kw-field--floating" in (create_field.get("class") or [])
     create_helper = soup.select_one("#kw-create-method-dialog .kw-helper")
     assert create_helper is not None and create_helper.get_text(strip=True) == (
         "Enter a unique name for this payment method"
@@ -181,8 +182,7 @@ def test_payments_crud_and_qr_delete_and_validation(dynamodb_table: Any, s3_buck
     assert "Payment method deleted successfully" in deleted["body"]
     deleted_soup = BeautifulSoup(deleted["body"], "html.parser")
     remaining_names = [el.get_text(strip=True) for el in deleted_soup.select(".kw-card .kw-h6")]
-    assert "Zelle" not in remaining_names
-    assert remaining_names == ["Cash", "Check"]
+    assert remaining_names == ["No Payment Methods Yet"]
 
 
 def test_payments_escapes_xss_method_name(dynamodb_table: Any, s3_bucket: Any) -> None:

@@ -335,3 +335,20 @@ def test_catalog_price_and_payload_validation_errors(ddb: Any) -> None:
     with pytest.raises(AppError) as exc_info:
         ui._decimal_dollars_to_cents("NaN")
     assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+
+
+def test_catalog_editor_dialogs_render_md_width_and_action_alignment(ddb: Any) -> None:
+    _seed_catalog(ddb, "CATALOG#cat-md", name="My MD Cat", products=[])
+    status, html, _ = _call_ui("GET", "/api/ui/catalogs")
+    assert status == 200
+    assert '<dialog id="kw-catalog-dialog-new" class="kw-dialog kw-dialog--md"' in html
+    assert '<dialog id="kw-catalog-dialog-edit-1" class="kw-dialog kw-dialog--md"' in html
+    assert "kw-catalog-actions" in html
+
+    status_c, html_c, _ = _call_ui(
+        "POST",
+        "/api/ui/catalogs",
+        form=[("catalogName", "MD Two"), ("productName", "P"), ("price", "1.00")],
+    )
+    assert status_c == 201
+    assert '<dialog id="kw-catalog-dialog-new" class="kw-dialog kw-dialog--md"' in html_c

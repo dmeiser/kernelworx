@@ -160,7 +160,7 @@ def test_create_profile_validates_and_returns_refreshed_scouts_with_headers() ->
     assert 'for="create-scout-seller-name"' in created["body"]
     assert ">Scout Name</label>" in created["body"]
     assert 'name="sellerName"' in created["body"]
-    assert 'command="show-modal"' in created["body"]
+    assert 'data-dialog-open="create-profile-dialog"' in created["body"]
     assert 'class="kw-dialog-title kw-link"' in created["body"]
     assert 'data-enable-submit-min="1"' in created["body"]
     assert 'type="submit" class="kw-btn kw-btn--primary" disabled' in created["body"]

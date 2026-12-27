@@ -221,8 +221,8 @@
   </div>
   {% else %}
   <div class="kw-card">
-    <div class="kw-card-body--lg kw-stack kw-stack--sm kw-text-center">
-      <h6 class="kw-h6 kw-text-muted">No Payment Methods Yet</h6>
+    <div class="kw-card-body--lg kw-empty-card-body kw-text-center">
+      <h6 class="kw-h6 kw-gutter-bottom kw-text-muted">No Payment Methods Yet</h6>
       <p class="kw-body1 kw-text-muted">Cash and Check are always available. Add custom methods and QR codes for apps like Venmo or PayPal.</p>
     </div>
   </div>
@@ -242,7 +242,7 @@
       hx-swap="innerHTML"
     >
       <div class="kw-dialog-content kw-stack">
-        <div class="kw-field">
+        <div class="kw-field kw-field--floating">
           <label class="kw-label kw-label--floating" for="kw-create-method-name">Payment Method Name</label>
           <div class="kw-input-box">
             <input
