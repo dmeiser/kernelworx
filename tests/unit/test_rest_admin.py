@@ -13,7 +13,6 @@ from src.handlers import admin_operations as admin_ops
 from src.handlers import rest_admin as rest
 from src.utils.dynamodb import tables
 from src.utils.errors import AppError, ErrorCode
-from src.utils.memory_cache import catalog_cache
 
 ADMIN_SUB = "admin-sub-1"
 TARGET_SUB = "target-sub-9"
@@ -26,7 +25,6 @@ def _moto_and_s3_stubs(dynamodb_table: Any, monkeypatch: Any) -> None:
     monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
     monkeypatch.setattr("src.handlers.delete_profile_cascade.s3_client", MagicMock())
     monkeypatch.setattr("src.utils.payment_methods.s3_client", MagicMock())
-    catalog_cache.clear()
 
 
 def _event(
@@ -344,8 +342,6 @@ def _legacy_real(kind: str) -> Any:
 
 class TestManagedCatalogCreate:
     def test_create_catalog_with_cents_and_zero_price(self) -> None:
-        catalog_cache.set("managed:all", [{"stale": True}])
-        catalog_cache.set("other", {"x": 1})
         body = {
             "catalogName": "  Spring Cookies  ",
             "products": [
@@ -371,9 +367,6 @@ class TestManagedCatalogCreate:
         assert products[1]["sortOrder"] == 4 and "description" not in products[1]
         assert "price" not in products[1]
         assert all(p["productId"].startswith("PRODUCT#") for p in products)
-        assert catalog_cache.get("managed:all") is None
-        assert catalog_cache.get("other") == {"x": 1}
-        catalog_cache.clear()
         stored = tables.catalogs.get_item(Key={"catalogId": item["catalogId"]})["Item"]
         assert int(stored["products"][1]["priceCents"]) == 300
         assert stored["isPublicStr"] == "true"
@@ -569,3 +562,63 @@ class TestSoleUnitAdminPurgeGuard:
         with patch.object(purge_mod, "get_cognito_client", return_value=mock_cognito):
             resp = _purge_http()
         assert resp["statusCode"] == 200
+
+    def test_purge_with_empty_profile_ids_refuses_remaining_owned_profile(self) -> None:
+        _seed_target_account()
+        _seed_unit_grant("u1", admin_count=2)
+        _table("kernelworx-profiles-v2-ue1-dev").put_item(
+            Item={"ownerAccountId": f"ACCOUNT#{TARGET_SUB}", "profileId": "PROFILE#leftover", "sellerName": "Leftover"}
+        )
+        mock_cognito = _mock_cognito_for_target()
+        with patch.object(purge_mod, "get_cognito_client", return_value=mock_cognito):
+            resp = _purge_http(profile_ids=[])
+        assert resp["statusCode"] == 409
+        assert json.loads(resp["body"])["errorCode"] == ErrorCode.CONFLICT
+        mock_cognito.admin_delete_user.assert_not_called()
+        assert (
+            _table("kernelworx-accounts-ue1-dev").get_item(Key={"accountId": f"ACCOUNT#{TARGET_SUB}"}).get("Item")
+            is not None
+        )
+        units = _table("kernelworx-units-ue1-dev")
+        assert units.get_item(Key={"pk": "UNIT#u1", "sk": f"GRANT#ACCOUNT#{TARGET_SUB}"}).get("Item") is not None
+        assert int(units.get_item(Key={"pk": "UNIT#u1", "sk": "METADATA"})["Item"]["adminCount"]) == 2
+
+    def test_purge_with_empty_profile_ids_refuses_active_membership_and_custody(self) -> None:
+        _seed_target_account()
+        _seed_unit_grant("u1", admin_count=2)
+        _table("kernelworx-profiles-v2-ue1-dev").put_item(
+            Item={"ownerAccountId": f"ACCOUNT#{TARGET_SUB}", "profileId": "PROFILE#p1", "sellerName": "Scout"}
+        )
+        units = _table("kernelworx-units-ue1-dev")
+        units.put_item(
+            Item={
+                "pk": "UNIT#u1",
+                "sk": "SCOUT#PROFILE#p1",
+                "profileId": "PROFILE#p1",
+                "unitCampaignId": "UC#1",
+                "status": "ACTIVE",
+            }
+        )
+        mock_cognito = _mock_cognito_for_target()
+        with patch.object(purge_mod, "get_cognito_client", return_value=mock_cognito):
+            resp_membership = _purge_http(profile_ids=[])
+        assert resp_membership["statusCode"] == 409
+        assert "active Unit Campaign membership" in json.loads(resp_membership["body"])["message"]
+        mock_cognito.admin_delete_user.assert_not_called()
+        assert units.get_item(Key={"pk": "UNIT#u1", "sk": f"GRANT#ACCOUNT#{TARGET_SUB}"}).get("Item") is not None
+
+        units.delete_item(Key={"pk": "UNIT#u1", "sk": "SCOUT#PROFILE#p1"})
+        _table("kernelworx-unit-campaign-ledger-ue1-dev").put_item(
+            Item={"pk": "UC#1", "sk": "CUSTODY#p1#1", "profileId": "PROFILE#p1", "withScoutQty": 2}
+        )
+        with patch.object(purge_mod, "get_cognito_client", return_value=mock_cognito):
+            resp_custody = _purge_http(profile_ids=[])
+        assert resp_custody["statusCode"] == 409
+        assert "custody inventory balance" in json.loads(resp_custody["body"])["message"]
+        mock_cognito.admin_delete_user.assert_not_called()
+        assert (
+            _table("kernelworx-accounts-ue1-dev").get_item(Key={"accountId": f"ACCOUNT#{TARGET_SUB}"}).get("Item")
+            is not None
+        )
+        assert units.get_item(Key={"pk": "UNIT#u1", "sk": f"GRANT#ACCOUNT#{TARGET_SUB}"}).get("Item") is not None
+        assert int(units.get_item(Key={"pk": "UNIT#u1", "sk": "METADATA"})["Item"]["adminCount"]) == 2

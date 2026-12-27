@@ -84,16 +84,24 @@ class TestFormattingAndSubtotals:
         assert format_cents(0) == "$0.00"
         assert format_cents(5) == "$0.05"
         assert format_cents(-5) == "-$0.05"
+        assert format_cents(Decimal("2500")) == "$25.00"
+        assert format_cents(Decimal("-105.00")) == "-$1.05"
 
     def test_format_cents_decimal(self) -> None:
         assert format_cents_decimal(3000) == "30.00"
         assert format_cents_decimal(-100) == "-1.00"
         assert format_cents_decimal(0) == "0.00"
         assert format_cents_decimal(7) == "0.07"
+        assert format_cents_decimal(Decimal("2500")) == "25.00"
+        assert format_cents_decimal(Decimal("-105")) == "-1.05"
 
-    def test_format_rejects_non_int(self) -> None:
+    @pytest.mark.parametrize(
+        "bad_value",
+        [True, False, None, 12.5, 12.0, "100", Decimal("10.5"), Decimal("NaN"), Decimal("Infinity")],
+    )
+    def test_format_rejects_non_int(self, bad_value: Any) -> None:
         with pytest.raises(AppError) as exc:
-            format_cents(True)
+            format_cents(bad_value)
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
     def test_compute_line_subtotal_cents(self) -> None:

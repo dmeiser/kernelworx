@@ -164,8 +164,20 @@ class TestValidateQRS3Key:
     def test_invalid_path_traversal_attempt(self) -> None:
         """Test path traversal attempts return False."""
         account_id = "test-account-123"
-        s3_key = f"payment-qr-codes/{account_id}/../other-account/venmo.png"
-        assert payment_methods.validate_qr_s3_key(s3_key, account_id) is False
+        assert (
+            payment_methods.validate_qr_s3_key(f"payment-qr-codes/{account_id}/../other-account/venmo.png", account_id)
+            is False
+        )
+        assert (
+            payment_methods.validate_qr_s3_key(f"payment-qr-codes/{account_id}/x.png/../../other.png", account_id)
+            is False
+        )
+        assert payment_methods.validate_qr_s3_key(f"payment-qr-codes/{account_id}/a\x00.png", account_id) is False
+        assert payment_methods.validate_qr_s3_key(f"payment-qr-codes/{account_id}/a\\b.png", account_id) is False
+        assert payment_methods.validate_qr_s3_key(f"payment-qr-codes/{account_id}/.", account_id) is False
+        assert payment_methods.validate_qr_s3_key(f"payment-qr-codes/{account_id}/..", account_id) is False
+        assert payment_methods.validate_qr_s3_key(f"payment-qr-codes/{account_id}/sub/venmo.png", account_id) is False
+        assert payment_methods.validate_qr_s3_key(f"payment-qr-codes/{account_id}/.png", account_id) is True
 
 
 class TestGetQRCodeS3Key:
@@ -1559,6 +1571,42 @@ class TestErrorHandling:
         with pytest.raises(AppError) as exc_info:
             payment_methods.delete_qr_from_s3(sample_account_id, "Venmo")
         assert exc_info.value.error_code == ErrorCode.INTERNAL_ERROR
+
+        payment_methods._s3_client_override = None
+
+    def test_delete_qr_raise_on_error_and_uuid_fallback(self, s3_bucket: Any, sample_account_id: str) -> None:
+        mock_s3 = MagicMock()
+        payment_methods._s3_client_override = mock_s3
+        try:
+            mock_s3.delete_object.side_effect = ClientError(
+                {"Error": {"Code": "NoSuchKey", "Message": "missing"}}, "DeleteObject"
+            )
+            payment_methods.delete_qr_from_s3(sample_account_id, "Venmo")
+            assert mock_s3.delete_object.call_count == 6
+
+            mock_s3.delete_object.side_effect = [
+                ClientError({"Error": {"Code": "NoSuchKey"}}, "DeleteObject"),
+                ClientError({"Error": {"Code": "NoSuchKey"}}, "DeleteObject"),
+                ClientError({"Error": {"Code": "NoSuchKey"}}, "DeleteObject"),
+                None,
+                ClientError({"Error": {"Code": "AccessDenied"}}, "DeleteObject"),
+            ]
+            with pytest.raises(AppError) as exc_info:
+                payment_methods.delete_qr_from_s3(sample_account_id, "Venmo")
+            assert exc_info.value.error_code == ErrorCode.INTERNAL_ERROR
+
+            mock_s3.delete_object.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "DeleteObject")
+            with pytest.raises(AppError) as exc_info:
+                payment_methods._delete_qr_if_exists(
+                    MagicMock(),
+                    sample_account_id,
+                    "Venmo",
+                    {"qrCodeUrl": f"payment-qr-codes/{sample_account_id}/abc.png"},
+                    raise_on_error=True,
+                )
+            assert exc_info.value.error_code == ErrorCode.INTERNAL_ERROR
+        finally:
+            payment_methods._s3_client_override = None
 
         payment_methods._s3_client_override = None
 

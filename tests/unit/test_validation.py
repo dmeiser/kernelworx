@@ -60,3 +60,14 @@ class TestValidateUnitNumber:
         with pytest.raises(AppError) as exc_info:
             validate_unit_number(None, required=True)
         assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+
+    @pytest.mark.parametrize("bad_value", [True, False, 1.5, float("nan"), float("inf"), float("-inf")])
+    def test_rejects_bool_and_invalid_float(self, bad_value: object) -> None:
+        with pytest.raises(AppError) as exc_info:
+            validate_unit_number(bad_value)
+        assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+
+    def test_accepts_finite_integral_float(self) -> None:
+        result = validate_unit_number(4.0)
+        assert result == 4
+        assert type(result) is int

@@ -82,7 +82,7 @@ _MAX_QR_UPLOAD_BYTES = 5 * 1024 * 1024
 
 
 def _validate_route_safe_name(name: str) -> str:
-    if "/" in name or "\x00" in name or name in (".", ".."):
+    if "/" in name or "\\" in name or "\x00" in name or name in (".", ".."):
         raise AppError(ErrorCode.INVALID_INPUT, "Payment method name must be route-safe")
     return name
 

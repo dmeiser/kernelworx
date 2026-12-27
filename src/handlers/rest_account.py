@@ -47,21 +47,27 @@ def _get_account_consistent(account_id: str) -> dict[str, Any] | None:
     return dict(item) if isinstance(item, Mapping) else None
 
 
+def _project_account(item: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in item.items() if k != "emailSearchKey"}
+
+
 def _get_or_create_account(account_id: str, claims: Mapping[str, Any]) -> dict[str, Any]:
     existing = _get_account_consistent(account_id)
     if existing is not None:
         return existing
 
     now = _utc_now_iso()
-    email = claims.get("email")
+    raw_email = claims.get("email")
+    email = raw_email.strip() if isinstance(raw_email, str) else ""
     new_item: dict[str, Any] = {
         "accountId": account_id,
-        "email": str(email) if isinstance(email, str) else "",
-        "emailSearchKey": EMAIL_SEARCH_KEY,
         "preferences": {},
         "createdAt": now,
         "updatedAt": now,
     }
+    if email:
+        new_item["email"] = email
+        new_item["emailSearchKey"] = EMAIL_SEARCH_KEY
     try:
         tables.accounts.put_item(
             Item=new_item,
@@ -95,16 +101,6 @@ def _normalize_preference_value(value: Any) -> Any:
     return value
 
 
-def _validate_profile_unit_number(value: Any) -> int | None:
-    if isinstance(value, bool):
-        raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
-    if isinstance(value, float):
-        if not math.isfinite(value) or not value.is_integer():
-            raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
-        value = int(value)
-    return validate_unit_number(value, required=False)
-
-
 def _extract_profile_updates(body: Mapping[str, Any]) -> dict[str, Any]:
     updates: dict[str, Any] = {}
     for field in _ALLOWED_PROFILE_FIELDS:
@@ -112,7 +108,7 @@ def _extract_profile_updates(body: Mapping[str, Any]) -> dict[str, Any]:
             continue
         value = body[field]
         if field == "unitNumber":
-            validated = _validate_profile_unit_number(value)
+            validated = validate_unit_number(value, required=False)
             if validated is not None:
                 updates[field] = validated
         else:
@@ -149,7 +145,7 @@ def _build_display_name(account: Mapping[str, Any]) -> str:
 @router.route("GET", "/api/ui/account/me", auth="cognito", require_mfa=False, cache_control="no-store")
 def get_me(req: HttpRequest) -> HttpResponse:
     assert req.caller_account_id is not None
-    return json_response(_get_or_create_account(req.caller_account_id, req.claims))
+    return json_response(_project_account(_get_or_create_account(req.caller_account_id, req.claims)))
 
 
 @router.route(
@@ -206,7 +202,7 @@ def update_profile(req: HttpRequest) -> HttpResponse:
         if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
             raise AppError(ErrorCode.NOT_FOUND, "Account not found") from exc
         raise
-    return json_response(response["Attributes"])
+    return json_response(_project_account(response["Attributes"]))
 
 
 @router.route("PATCH", "/api/v1/account/preferences", auth="cognito", require_mfa=False, cache_control="no-store")
@@ -246,7 +242,7 @@ def update_preferences(req: HttpRequest) -> HttpResponse:
                 "Preferences were modified by another request. Please retry.",
             ) from exc
         raise
-    return json_response(response["Attributes"])
+    return json_response(_project_account(response["Attributes"]))
 
 
 lambda_handler = router.as_lambda_handler()

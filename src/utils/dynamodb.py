@@ -53,7 +53,12 @@ _THROTTLING_ERROR_CODES = frozenset(
 # permission) is permanent: retrying it produces the identical failure, so it
 # must not be reported to the caller as retryable (#549).
 TRANSIENT_ERROR_CODES = frozenset(
-    {"ProvisionedThroughputExceededException", "ThrottlingException", "TooManyRequestsException"}
+    {
+        "ProvisionedThroughputExceededException",
+        "ThrottlingException",
+        "TooManyRequestsException",
+        "RequestLimitExceeded",
+    }
 )
 
 

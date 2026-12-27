@@ -21,6 +21,7 @@ strips them, and the file cannot be parsed at all by a 3.13-or-earlier tool.
 See tests/unit/test_except_syntax.py.
 """
 
+import math
 from typing import Any, Optional
 
 from .errors import AppError, ErrorCode
@@ -44,6 +45,13 @@ def validate_unit_number(value: Any, required: bool = False) -> Optional[int]:
         if required:
             raise AppError(ErrorCode.INVALID_INPUT, "unitNumber is required when unitType is provided")
         return None
+
+    if isinstance(value, bool):
+        raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
+        value = int(value)
 
     try:
         number = int(value)

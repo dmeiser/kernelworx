@@ -1,36 +1,30 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import time
 from collections.abc import Callable, Mapping, Sequence
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:  # pragma: no cover
-    from src.utils.dynamodb import get_dynamodb_client
+    from src.utils.dynamodb import TRANSIENT_ERROR_CODES, get_dynamodb_client
     from src.utils.errors import AppError, ErrorCode
 else:  # pragma: no cover
     try:
-        from utils.dynamodb import get_dynamodb_client
+        from utils.dynamodb import TRANSIENT_ERROR_CODES, get_dynamodb_client
         from utils.errors import AppError, ErrorCode
     except ModuleNotFoundError:
-        from ..utils.dynamodb import get_dynamodb_client
+        from ..utils.dynamodb import TRANSIENT_ERROR_CODES, get_dynamodb_client
         from ..utils.errors import AppError, ErrorCode
 
 MAX_TRANSACT_ITEMS = 90
 
-_THROTTLING_CODES = frozenset(
-    {
-        "ProvisionedThroughputExceededException",
-        "ThrottlingException",
-        "TooManyRequestsException",
-        "RequestLimitExceeded",
-        "TransactionConflictException",
-    }
-)
+_THROTTLING_CODES = TRANSIENT_ERROR_CODES | {"TransactionConflictException"}
 _REASON_THROTTLING_CODES = frozenset(
     {
         "TransactionConflict",
@@ -47,8 +41,18 @@ def _serialize_map(values: Mapping[str, Any]) -> dict[str, Any]:
     return {key: _serializer.serialize(value) for key, value in values.items()}
 
 
+def _normalize_deserialized(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return int(value) if value.is_finite() and value == value.to_integral_value() else value
+    if isinstance(value, dict):
+        return {key: _normalize_deserialized(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_deserialized(item) for item in value]
+    return value
+
+
 def _deserialize_map(values: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: _deserializer.deserialize(value) for key, value in values.items()}
+    return {key: _normalize_deserialized(_deserializer.deserialize(value)) for key, value in values.items()}
 
 
 def _attach_expressions(
@@ -251,7 +255,7 @@ class IdempotencyGuard:
             return fingerprint, None
         if item.get("requestFingerprint") != fingerprint:
             raise AppError(ErrorCode.INVALID_INPUT, "Idempotency key reused with different request payload")
-        result_payload: dict[str, Any] = item.get("resultPayload", {})
+        result_payload: dict[str, Any] = copy.deepcopy(item.get("resultPayload", {}))
         return fingerprint, result_payload
 
     def attach_put(
@@ -324,7 +328,7 @@ class IdempotencyGuard:
             result_payload=result_payload,
         )
         if replay is not None:
-            return replay
+            return copy.deepcopy(replay)
         try:
             uow.commit(conflict_subcode=conflict_subcode)
         except AppError as exc:
@@ -332,6 +336,6 @@ class IdempotencyGuard:
                 raise
             _, saved = self.check(actor_id=actor_id, op=op, scope=scope, payload=payload)
             if saved is not None:
-                return saved
+                return copy.deepcopy(saved)
             raise
-        return result_payload
+        return copy.deepcopy(result_payload)

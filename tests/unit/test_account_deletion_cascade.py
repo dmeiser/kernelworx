@@ -296,3 +296,26 @@ class TestDeletionPreflightGuards:
         with pytest.raises(AppError) as exc2:
             preflight_account_deletion(OWNER_SUB)
         assert exc2.value.error_code == ErrorCode.CONFLICT
+
+    def test_unique_unit_ids_s3_reports_and_account_delete_error(self, dynamodb_table: Any) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from botocore.exceptions import ClientError
+
+        from src.handlers.deletion_cascade import (
+            _unique_unit_ids,
+            delete_all_user_data,
+            delete_user_s3_reports,
+        )
+
+        assert _unique_unit_ids([{}, {"unitId": "u1"}, {"unitId": "u1"}]) == [("UNIT#u1", "u1")]
+        assert delete_user_s3_reports([{}], MagicMock()) == 0
+
+        _seed_user_data()
+        _seed_s3_data()
+        with patch(
+            "src.handlers.deletion_cascade.tables.accounts.delete_item",
+            side_effect=ClientError({"Error": {"Code": "InternalServerError"}}, "DeleteItem"),
+        ):
+            with pytest.raises(ClientError):
+                delete_all_user_data(OWNER_SUB)

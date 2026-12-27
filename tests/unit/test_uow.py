@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -225,6 +226,56 @@ class TestIdempotencyGuard:
         )
         assert replay == {"unitId": "UNIT#1"}
         assert uow.item_count == 0
+
+    def test_replay_normalizes_nested_integral_decimals_and_copies_defensively(self) -> None:
+        payload = {"name": "Pack 1"}
+        fp = request_fingerprint(payload)
+        raw_item = {
+            "Item": {
+                "pk": {"S": "IDEM#ACCOUNT#1#createUnit#BOOTSTRAP"},
+                "sk": {"S": "IDEM"},
+                "expiresAtEpoch": {"N": "2000"},
+                "requestFingerprint": {"S": fp},
+                "resultPayload": {
+                    "M": {
+                        "count": {"N": "3"},
+                        "ratio": {"N": "1.25"},
+                        "nested": {"M": {"amountCents": {"N": "2500"}, "tags": {"L": [{"N": "7"}, {"S": "ok"}]}}},
+                    }
+                },
+            }
+        }
+        client = MagicMock()
+        client.get_item.return_value = raw_item
+        guard = IdempotencyGuard("units", client=client, clock=lambda: 1000.0)
+
+        _, first = guard.check(actor_id="ACCOUNT#1", op="createUnit", scope="BOOTSTRAP", payload=payload)
+        assert first is not None
+        assert first["count"] == 3 and type(first["count"]) is int
+        assert first["ratio"] == Decimal("1.25")
+        assert first["nested"]["amountCents"] == 2500 and type(first["nested"]["amountCents"]) is int
+        assert first["nested"]["tags"][0] == 7 and type(first["nested"]["tags"][0]) is int
+        assert first["nested"]["tags"][1] == "ok"
+
+        first["nested"]["tags"].append("mutated")
+        _, second = guard.check(actor_id="ACCOUNT#1", op="createUnit", scope="BOOTSTRAP", payload=payload)
+        assert second is not None
+        assert second["nested"]["tags"] == [7, "ok"]
+
+        original_payload: dict[str, Any] = {"nested": {"items": [1]}}
+        miss_client = MagicMock()
+        miss_client.get_item.return_value = {}
+        miss_guard = IdempotencyGuard("units", client=miss_client, clock=lambda: 1000.0)
+        committed = miss_guard.commit_idempotent(
+            TransactUnitOfWork(client=miss_client),
+            actor_id="ACCOUNT#1",
+            op="createUnit",
+            scope="S2",
+            payload=payload,
+            result_payload=original_payload,
+        )
+        committed["nested"]["items"].append(2)
+        assert original_payload["nested"]["items"] == [1]
 
     def test_expired_entry_is_treated_as_miss(self) -> None:
         client = MagicMock()

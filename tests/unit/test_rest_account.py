@@ -16,7 +16,7 @@ def _apigw_event(
     path: str,
     *,
     sub: str = "user-123-456",
-    email: str = "scout@example.com",
+    email: str | None = "scout@example.com",
     groups: list[str] | None = None,
     mfa: bool = False,
     body: Any = None,
@@ -25,7 +25,9 @@ def _apigw_event(
     merged_headers: dict[str, str] = {"X-Requested-With": "fetch", "Content-Type": "application/json"}
     if headers:
         merged_headers.update(headers)
-    claims: dict[str, Any] = {"sub": sub, "token_use": "id", "email": email, "mfa": mfa}
+    claims: dict[str, Any] = {"sub": sub, "token_use": "id", "mfa": mfa}
+    if email is not None:
+        claims["email"] = email
     if groups is not None:
         claims["cognito:groups"] = groups
     return {
@@ -67,14 +69,41 @@ def test_get_me_creates_account_and_returns_existing(dynamodb_table: Any) -> Non
     data = json.loads(resp["body"])
     assert data["accountId"] == "ACCOUNT#user-123-456"
     assert data["email"] == "new@example.com"
-    assert data["emailSearchKey"] == "EMAIL"
+    assert "emailSearchKey" not in data
     assert data["preferences"] == {}
     assert data["createdAt"].endswith("Z")
     assert data["updatedAt"].endswith("Z")
+    stored = _accounts_table().get_item(Key={"accountId": "ACCOUNT#user-123-456"})["Item"]
+    assert stored["emailSearchKey"] == "EMAIL"
+    assert stored["email"] == "new@example.com"
 
     ui_resp = lambda_handler(_apigw_event("GET", "/api/ui/account/me", email="other@example.com"), None)
     assert ui_resp["statusCode"] == 200
-    assert json.loads(ui_resp["body"])["email"] == "new@example.com"
+    ui_data = json.loads(ui_resp["body"])
+    assert ui_data["email"] == "new@example.com"
+    assert "emailSearchKey" not in ui_data
+
+
+def test_get_me_and_shell_omit_empty_or_absent_email(dynamodb_table: Any) -> None:
+    for sub, email in (("no-email-user", None), ("blank-email-user", "   ")):
+        me_resp = lambda_handler(_apigw_event("GET", "/api/v1/account/me", sub=sub, email=email), None)
+        assert me_resp["statusCode"] == 200
+        me_data = json.loads(me_resp["body"])
+        assert "email" not in me_data
+        assert "emailSearchKey" not in me_data
+        stored = _accounts_table().get_item(Key={"accountId": f"ACCOUNT#{sub}"})["Item"]
+        assert "email" not in stored
+        assert "emailSearchKey" not in stored
+
+    for sub, email in (("shell-no-email", None), ("shell-blank-email", " \t ")):
+        shell_resp = lambda_handler(_apigw_event("GET", "/api/ui/account/shell", sub=sub, email=email), None)
+        assert shell_resp["statusCode"] == 200
+        shell_data = json.loads(shell_resp["body"])
+        assert shell_data["email"] == ""
+        assert shell_data["displayName"] == ""
+        stored = _accounts_table().get_item(Key={"accountId": f"ACCOUNT#{sub}"})["Item"]
+        assert "email" not in stored
+        assert "emailSearchKey" not in stored
 
 
 def test_get_me_handles_concurrent_creation_and_errors(dynamodb_table: Any) -> None:
@@ -156,7 +185,14 @@ def test_update_profile_success_and_validation(dynamodb_table: Any) -> None:
     missing = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"givenName": "Ada"}), None)
     assert missing["statusCode"] == 404
 
-    _accounts_table().put_item(Item={"accountId": "ACCOUNT#user-123-456", "email": "a@example.com", "preferences": {}})
+    _accounts_table().put_item(
+        Item={
+            "accountId": "ACCOUNT#user-123-456",
+            "email": "a@example.com",
+            "emailSearchKey": "EMAIL",
+            "preferences": {},
+        }
+    )
     bad_body = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body=["bad"]), None)
     assert bad_body["statusCode"] == 400
 
@@ -199,6 +235,7 @@ def test_update_profile_success_and_validation(dynamodb_table: Any) -> None:
     )
     assert ok["statusCode"] == 200
     attrs = json.loads(ok["body"])
+    assert "emailSearchKey" not in attrs
     assert attrs["givenName"] == "Ada"
     assert attrs["familyName"] == "Lovelace"
     assert attrs["city"] == "Austin"
@@ -222,12 +259,15 @@ def test_update_preferences_preserves_payment_methods_and_locks(dynamodb_table: 
         Item={
             "accountId": "ACCOUNT#user-123-456",
             "email": "a@example.com",
+            "emailSearchKey": "EMAIL",
             "preferences": {"paymentMethods": [{"name": "Venmo", "qrCodeUrl": "payment-qr-codes/user-123-456/a.png"}]},
         }
     )
     resp = lambda_handler(_apigw_event("PATCH", "/api/v1/account/preferences", body={"theme": "dark"}), None)
     assert resp["statusCode"] == 200
-    prefs = json.loads(resp["body"])["preferences"]
+    pref_body = json.loads(resp["body"])
+    assert "emailSearchKey" not in pref_body
+    prefs = pref_body["preferences"]
     assert prefs["theme"] == "dark"
     assert prefs["paymentMethods"][0]["name"] == "Venmo"
 
@@ -266,7 +306,14 @@ def test_update_preferences_preserves_payment_methods_and_locks(dynamodb_table: 
 
 
 def test_update_preferences_converts_floats_and_rejects_non_finite(dynamodb_table: Any) -> None:
-    _accounts_table().put_item(Item={"accountId": "ACCOUNT#user-123-456", "email": "a@example.com", "preferences": {}})
+    _accounts_table().put_item(
+        Item={
+            "accountId": "ACCOUNT#user-123-456",
+            "email": "a@example.com",
+            "emailSearchKey": "EMAIL",
+            "preferences": {},
+        }
+    )
     resp = lambda_handler(
         _apigw_event(
             "PATCH",

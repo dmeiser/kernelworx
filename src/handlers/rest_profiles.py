@@ -41,6 +41,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
     from src.utils.ids import ensure_account_id, ensure_profile_id, strip_prefix
+    from src.utils.logging import get_logger
     from src.utils.pagination import query_all_items
     from src.utils.validation import validate_unit_number
 else:  # pragma: no cover
@@ -51,6 +52,7 @@ else:  # pragma: no cover
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from utils.ids import ensure_account_id, ensure_profile_id, strip_prefix
+        from utils.logging import get_logger
         from utils.pagination import query_all_items
         from utils.validation import validate_unit_number
     except ModuleNotFoundError:
@@ -60,6 +62,7 @@ else:  # pragma: no cover
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from ..utils.ids import ensure_account_id, ensure_profile_id, strip_prefix
+        from ..utils.logging import get_logger
         from ..utils.pagination import query_all_items
         from ..utils.validation import validate_unit_number
 
@@ -119,10 +122,7 @@ def _extract_unit_fields(body: Mapping[str, Any]) -> dict[str, Any]:
             raise AppError(ErrorCode.INVALID_INPUT, "unitType must be one of: Crew, Pack, Post, Ship, Troop")
         fields["unitType"] = unit_type
     if body.get("unitNumber") is not None:
-        unit_number = body["unitNumber"]
-        if isinstance(unit_number, bool):
-            raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
-        validated = validate_unit_number(unit_number, required=False)
+        validated = validate_unit_number(body["unitNumber"], required=False)
         if validated is not None:
             fields["unitNumber"] = validated
     return fields
@@ -766,6 +766,41 @@ def _execute_ownership_transfer(
     _remove_new_owner_share_after_commit(db_profile_id, db_new_owner_id)
 
 
+def _resolve_transfer_profile(
+    req: HttpRequest,
+    db_profile_id: str,
+    *,
+    is_mfa_admin: bool,
+) -> dict[str, Any]:
+    if is_mfa_admin:
+        auth_event = {"identity": {"sub": req.caller_sub, "claims": req.claims}}
+        return _get_and_verify_profile(db_profile_id, req.caller_account_id or "", auth_event)
+    return _require_owner_or_split(req.caller_account_id or "", db_profile_id)
+
+
+def _log_admin_transfer(
+    req: HttpRequest,
+    previous_owner: str,
+    db_profile_id: str,
+    db_new_owner_id: str,
+) -> None:
+    if previous_owner != req.caller_account_id:
+        get_logger(__name__).info(
+            "Admin transferred profile ownership",
+            profile_id=db_profile_id,
+            previous_owner=previous_owner,
+            new_owner=db_new_owner_id,
+            actor_sub=req.caller_sub,
+        )
+
+
+def _parse_new_owner_id(body: Mapping[str, Any]) -> str:
+    raw_new_owner = body.get("newOwnerAccountId")
+    if not isinstance(raw_new_owner, str) or not raw_new_owner.strip():
+        raise AppError(ErrorCode.INVALID_INPUT, "newOwnerAccountId is required")
+    return ensure_account_id(raw_new_owner.strip()) or ""
+
+
 @router.route(
     "POST",
     "/api/v1/profiles/{profileId}/transfer",
@@ -777,22 +812,22 @@ def transfer_ownership(req: HttpRequest) -> HttpResponse:
     assert req.caller_account_id is not None
     assert req.caller_sub is not None
     db_profile_id = ensure_profile_id(req.path_params["profileId"]) or ""
-    body = _require_dict_body(req.json_body)
-    raw_new_owner = body.get("newOwnerAccountId")
-    if not isinstance(raw_new_owner, str) or not raw_new_owner.strip():
-        raise AppError(ErrorCode.INVALID_INPUT, "newOwnerAccountId is required")
-    db_new_owner_id = ensure_account_id(raw_new_owner.strip()) or ""
+    db_new_owner_id = _parse_new_owner_id(_require_dict_body(req.json_body))
 
-    auth_event = {"identity": {"sub": req.caller_sub, "claims": req.claims}}
-    profile = _get_and_verify_profile(db_profile_id, req.caller_account_id, auth_event)
-    _verify_new_owner_has_share(db_profile_id, db_new_owner_id, req.is_admin and req.has_mfa)
+    is_mfa_admin = req.is_admin and req.has_mfa
+    profile = _resolve_transfer_profile(req, db_profile_id, is_mfa_admin=is_mfa_admin)
+    previous_owner = str(profile["ownerAccountId"])
+    _verify_new_owner_has_share(db_profile_id, db_new_owner_id, is_mfa_admin)
     _execute_ownership_transfer(profile, db_profile_id, db_new_owner_id)
+    if is_mfa_admin:
+        _log_admin_transfer(req, previous_owner, db_profile_id, db_new_owner_id)
     updated_profile = {**profile, "ownerAccountId": db_new_owner_id}
+    is_owner = db_new_owner_id == req.caller_account_id
     return json_response(
         _format_profile(
             updated_profile,
-            is_owner=(db_new_owner_id == req.caller_account_id),
-            permissions=["READ", "WRITE"],
+            is_owner=is_owner,
+            permissions=["READ", "WRITE"] if is_owner else [],
             campaigns=_load_latest_campaigns([updated_profile]),
         )
     )

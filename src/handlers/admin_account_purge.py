@@ -21,6 +21,7 @@ from .deletion_cascade import (
     delete_inbound_shares,
     delete_invites_for_owned_profiles,
     delete_user_s3_reports,
+    get_user_profiles,
     preflight_account_deletion,
     revoke_unit_admin_grants,
     run_deletion_steps,
@@ -248,14 +249,20 @@ def admin_purge_user_account(event: Dict[str, Any], context: Any) -> bool:
     if not username and not account_exists:
         raise AppError(ErrorCode.NOT_FOUND, f"User not found: {account_id}")
 
-    # The purge runs after the client's per-entity deletes (#521). It verifies
-    # rather than trusts: while any supplied profile still exists the cascade
-    # has not completed, so nothing is deleted and the account stays intact.
-    _assert_profiles_deleted(account_id, profile_ids, logger, actor_sub)
-    revocations = preflight_account_deletion(account_id, profiles=[])
-    revoke_unit_admin_grants(revocations)
-
+    remaining_profiles = _get_remaining_profiles(account_id, logger)
     profiles_for_sweep = [{"profileId": profile_id} for profile_id in profile_ids]
+    guard_by_id: dict[str, Dict[str, Any]] = {}
+    for profile in (*remaining_profiles, *profiles_for_sweep):
+        guard_by_id.setdefault(str(profile["profileId"]), profile)
+    revocations = preflight_account_deletion(account_id, profiles=list(guard_by_id.values()))
+    _assert_profiles_deleted(account_id, profile_ids, logger, actor_sub)
+    if remaining_profiles:
+        logger.warning("Purge refused: remaining profile present", account_id=account_id, actor_sub=actor_sub)
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "The account's profiles must be deleted before the account can be purged",
+        )
+    revoke_unit_admin_grants(revocations)
     # The sweep runs before the Cognito delete and before the accounts row, so
     # a retry after any failure below converges. Both phases and their failure
     # classification live in the shared helper so the two deletion paths report
@@ -315,6 +322,16 @@ def _validate_profile_ids_argument(profile_ids: Any) -> list[str]:
     ):
         raise AppError(ErrorCode.INVALID_INPUT, "profileIds must be a list of profile IDs")
     return [ensure_profile_id(profile_id.strip()) for profile_id in profile_ids]
+
+
+def _get_remaining_profiles(account_id: str, logger: Any) -> list[Dict[str, Any]]:
+    from .admin_operations import _raise_batch_lookup_error
+
+    db_account_id = ensure_account_id(account_id)
+    try:
+        return get_user_profiles(db_account_id)
+    except ClientError as e:
+        _raise_batch_lookup_error("verify profile deletion", logger, e, account_id=account_id)
 
 
 def _assert_profiles_deleted(account_id: str, profile_ids: list[str], logger: Any, actor_sub: str = "") -> None:

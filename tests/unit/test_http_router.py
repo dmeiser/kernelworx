@@ -143,6 +143,8 @@ class TestRoutingAndParams:
 
         slash = router.dispatch(_event(path="/api/ui/items/a%2Fb", headers={"HX-Request": "true"}))
         assert slash["statusCode"] == 400
+        backslash = router.dispatch(_event(path="/api/ui/items/a%5Cb"))
+        assert backslash["statusCode"] == 400
         null_byte = router.dispatch(_event(path="/api/ui/items/a%00b"))
         assert null_byte["statusCode"] == 400
         dot = router.dispatch(_event(path="/api/ui/items/%2E"))
@@ -360,8 +362,9 @@ class TestSecurityGatesAndBodies:
             res = router.dispatch(_event(path=f"/api/v1/err/{code}"))
             assert res["statusCode"] == status
             payload = json.loads(res["body"])
-            assert payload["error"] == {"code": code, "message": "msg", "details": {"k": "v"}}
+            assert payload["error"] == {"code": code, "message": "msg", "details": {"k": "v"}, "requestId": "req-1"}
             assert payload["errorCode"] == code
+            assert payload["requestId"] == "req-1"
 
         ui_res = router.dispatch(_event(path=f"/api/ui/err/{ErrorCode.INVALID_INPUT}", headers={"HX-Request": "true"}))
         assert ui_res["statusCode"] == 422
@@ -401,6 +404,7 @@ class TestSecurityGatesAndBodies:
             "ProvisionedThroughputExceededException",
             "ThrottlingException",
             "TooManyRequestsException",
+            "RequestLimitExceeded",
             "TransactionConflictException",
         ):
             res = router.dispatch(_event(path=f"/api/v1/ddb/{transient_code}"))

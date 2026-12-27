@@ -79,7 +79,9 @@ def ensure_account_id(id_value: Optional[str]) -> Optional[str]:
 
 
 def unit_grant_sk(account_id: Optional[str]) -> Optional[str]:
-    normalized = ensure_account_id(account_id)
+    if not account_id:
+        return None
+    normalized = ensure_account_id(account_id.removeprefix("GRANT#"))
     return f"GRANT#{normalized}" if normalized else None
 
 

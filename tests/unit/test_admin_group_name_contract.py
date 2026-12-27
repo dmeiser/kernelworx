@@ -46,6 +46,11 @@ SITES = [
         "admin list-users (Python)",
     ),
     (
+        "src/handlers/rest_admin.py",
+        r'"cognito:groups": \["([^"]+)"\] if request\.is_admin else \[\]',
+        "admin REST bridge (Python)",
+    ),
+    (
         "frontend/src/contexts/AuthContext.tsx",
         r"return groups\.includes\('([^']+)'\)",
         "AuthContext (frontend)",

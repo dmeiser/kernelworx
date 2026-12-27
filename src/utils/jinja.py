@@ -25,6 +25,7 @@ def build_environment(template_dir: Path | None = None) -> Environment:
         loader=FileSystemLoader(str(loader_dir)),
         autoescape=select_autoescape(["html", "htm", "xml"], default=True, default_for_string=True),
         undefined=StrictUndefined,
+        auto_reload=(template_dir is not None),
     )
     env.globals["icon"] = icon
     env.filters["format_cents"] = format_cents

@@ -23,7 +23,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
     from src.utils.ids import ensure_account_id
     from src.utils.logging import get_logger
-    from src.utils.memory_cache import catalog_cache
 else:  # pragma: no cover
     try:
         from domain.money import parse_request_cents
@@ -32,7 +31,6 @@ else:  # pragma: no cover
         from utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from utils.ids import ensure_account_id
         from utils.logging import get_logger
-        from utils.memory_cache import catalog_cache
     except ModuleNotFoundError:
         from ..domain.money import parse_request_cents
         from ..utils.dynamodb import tables
@@ -40,7 +38,6 @@ else:  # pragma: no cover
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from ..utils.ids import ensure_account_id
         from ..utils.logging import get_logger
-        from ..utils.memory_cache import catalog_cache
 
 logger = get_logger(__name__)
 router = Router()
@@ -263,7 +260,6 @@ def _create_catalog(request: HttpRequest) -> HttpResponse:
         "updatedAt": now,
     }
     tables.catalogs.put_item(Item=item)
-    catalog_cache.invalidate("managed:all")
     logger.info("Created managed catalog", catalog_id=item["catalogId"], actor_sub=request.caller_sub)
     return json_response(_strip_catalog_internal_fields(item), status_code=201)
 

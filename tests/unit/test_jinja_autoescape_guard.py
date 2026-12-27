@@ -1,5 +1,6 @@
 import ast
 import re
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ JINJA_UTILS_PATH = SRC_DIR / "utils" / "jinja.py"
 MARKUP_ALLOWLIST = frozenset({SRC_DIR / "utils" / "mui_icons.py"})
 UNSAFE_TEMPLATE_RE = re.compile(r"\|\s*safe\b|\{%[-+]?\s*autoescape\b", re.IGNORECASE)
 _JINJA_CONSTRUCTORS = frozenset({"Environment", "Template"})
+_FORBIDDEN_JINJA_IMPORTS = frozenset({"Environment", "Template"})
 _MARKUP_MODULES = frozenset({"markupsafe", "jinja2"})
 
 
@@ -42,9 +44,13 @@ def _find_node_violations(node: ast.AST, path: Path) -> list[str]:
             violations.append(f"{path} calls Markup() outside allowlist")
         if name in _JINJA_CONSTRUCTORS and path != JINJA_UTILS_PATH:
             violations.append(f"{path} constructs {name}() outside src/utils/jinja.py")
-    elif isinstance(node, ast.ImportFrom) and node.module in _MARKUP_MODULES and path not in MARKUP_ALLOWLIST:
-        if any(alias.name == "Markup" for alias in node.names):
+    elif isinstance(node, ast.ImportFrom) and node.module in _MARKUP_MODULES:
+        if path not in MARKUP_ALLOWLIST and any(alias.name == "Markup" for alias in node.names):
             violations.append(f"{path} imports Markup outside allowlist")
+        if node.module == "jinja2" and path != JINJA_UTILS_PATH:
+            for alias in node.names:
+                if alias.name in _FORBIDDEN_JINJA_IMPORTS:
+                    violations.append(f"{path} imports {alias.name} outside src/utils/jinja.py")
     elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "__html__":
         if path not in MARKUP_ALLOWLIST:
             violations.append(f"{path} defines __html__ outside allowlist")
@@ -77,6 +83,9 @@ def test_no_autoescape_false_or_unlisted_markup_in_src() -> None:
         ("markupsafe.Markup('<b>hi</b>')\n", "calls Markup()"),
         ("from markupsafe import Markup as M\n", "imports Markup"),
         ("from jinja2 import Markup\n", "imports Markup"),
+        ("from jinja2 import Environment as Env\n", "imports Environment"),
+        ("from jinja2 import Template\n", "imports Template"),
+        ("from jinja2 import Template as Tpl\n", "imports Template"),
         ("class SafeBox:\n    def __html__(self) -> str:\n        return '<x>'\n", "defines __html__"),
         ("class SafeBox:\n    async def __html__(self) -> str:\n        return '<x>'\n", "defines __html__"),
     ],
@@ -117,12 +126,22 @@ def test_environment_escapes_xss_and_registers_helpers(tmp_path: Path, monkeypat
         encoding="utf-8",
     )
     env = jinja_utils.build_environment(tmp_path)
+    assert env.auto_reload is True
+    assert jinja_utils.build_environment().auto_reload is False
     rendered = env.get_template("sample.html").render(cents=3000, user_text="<script>alert(1)</script>")
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in rendered
     assert "<script>" not in rendered
     assert "data-cents='$30.00'" in rendered
     assert "data-dec='30.00'" in rendered
     assert "<svg " in rendered
+
+    pos_decimal = env.get_template("sample.html").render(cents=Decimal("2500"), user_text="ok")
+    assert "data-cents='$25.00'" in pos_decimal
+    assert "data-dec='25.00'" in pos_decimal
+
+    neg_decimal = env.get_template("sample.html").render(cents=Decimal("-105"), user_text="ok")
+    assert "data-cents='-$1.05'" in neg_decimal
+    assert "data-dec='-1.05'" in neg_decimal
 
     monkeypatch.setattr(jinja_utils, "_default_env", env)
     assert "&lt;b&gt;" in jinja_utils.render_template("sample.html", cents=0, user_text="<b>")

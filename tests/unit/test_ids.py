@@ -224,5 +224,8 @@ class TestAdditionalEntityPrefixHelpers:
     def test_unit_grant_sk(self) -> None:
         assert unit_grant_sk("user-1") == "GRANT#ACCOUNT#user-1"
         assert unit_grant_sk("ACCOUNT#user-1") == "GRANT#ACCOUNT#user-1"
+        assert unit_grant_sk("GRANT#user-1") == "GRANT#ACCOUNT#user-1"
+        assert unit_grant_sk("GRANT#ACCOUNT#user-1") == "GRANT#ACCOUNT#user-1"
+        assert unit_grant_sk("GRANT#") is None
         assert unit_grant_sk(None) is None
         assert unit_grant_sk("") is None

@@ -65,18 +65,25 @@ def parse_stored_cents(value: Any, *, default: int = 0) -> int:
     raise AppError(ErrorCode.INVALID_INPUT, "stored cents must be an integral number")
 
 
-def _format_signed_cents(cents: int, *, prefix: str) -> str:
-    validated = _require_int(cents, "cents")
+def _format_signed_cents(cents: int | Decimal, *, prefix: str) -> str:
+    if isinstance(cents, bool):
+        raise AppError(ErrorCode.INVALID_INPUT, "cents must be an integer")
+    if isinstance(cents, int):
+        validated = cents
+    elif _is_integral_decimal(cents):
+        validated = int(cents)
+    else:
+        raise AppError(ErrorCode.INVALID_INPUT, "cents must be an integer")
     sign = "-" if validated < 0 else ""
     abs_cents = abs(validated)
     return f"{sign}{prefix}{abs_cents // 100}.{abs_cents % 100:02d}"
 
 
-def format_cents(cents: int) -> str:
+def format_cents(cents: int | Decimal) -> str:
     return _format_signed_cents(cents, prefix="$")
 
 
-def format_cents_decimal(cents: int) -> str:
+def format_cents_decimal(cents: int | Decimal) -> str:
     return _format_signed_cents(cents, prefix="")
 
 

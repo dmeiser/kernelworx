@@ -67,6 +67,7 @@ def get_user_profiles(db_account_id: str) -> list[Dict[str, Any]]:
         {
             "KeyConditionExpression": "ownerAccountId = :owner",
             "ExpressionAttributeValues": {":owner": db_account_id},
+            "ConsistentRead": True,
         },
     )
 

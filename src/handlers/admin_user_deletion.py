@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Dict
 
 # Sibling handler modules use a same-package relative import, which resolves both
 # in the Lambda zip (package `handlers`) and in unit tests (package `src.handlers`).
+from .admin_account_purge import _check_not_self_deletion
 from .deletion_cascade import (
     delete_user_campaigns,
     delete_user_orders,
@@ -66,6 +67,7 @@ def admin_delete_user_orders(event: Dict[str, Any], context: Any) -> int:
     logger = get_logger(__name__)
 
     account_id, actor_sub = _require_admin_and_get_target_account_id(event)
+    _check_not_self_deletion(actor_sub, account_id)
     profiles = _user_profiles_for(account_id)
     preflight_account_deletion(account_id, profiles)
     deleted_count = delete_user_orders(profiles, logger)
@@ -88,6 +90,7 @@ def admin_delete_user_campaigns(event: Dict[str, Any], context: Any) -> int:
     logger = get_logger(__name__)
 
     account_id, actor_sub = _require_admin_and_get_target_account_id(event)
+    _check_not_self_deletion(actor_sub, account_id)
     profiles = _user_profiles_for(account_id)
     preflight_account_deletion(account_id, profiles)
     deleted_count = delete_user_campaigns(profiles, logger)
@@ -107,6 +110,7 @@ def admin_delete_user_shares(event: Dict[str, Any], context: Any) -> int:
     logger = get_logger(__name__)
 
     account_id, actor_sub = _require_admin_and_get_target_account_id(event)
+    _check_not_self_deletion(actor_sub, account_id)
     profiles = _user_profiles_for(account_id)
     preflight_account_deletion(account_id, profiles)
     deleted_count = delete_user_shares(profiles, logger)
@@ -126,6 +130,7 @@ def admin_delete_user_profiles(event: Dict[str, Any], context: Any) -> int:
     logger = get_logger(__name__)
 
     account_id, actor_sub = _require_admin_and_get_target_account_id(event)
+    _check_not_self_deletion(actor_sub, account_id)
     profiles = _user_profiles_for(account_id)
     preflight_account_deletion(account_id, profiles)
     deleted_count = delete_user_profiles(account_id, profiles, logger)

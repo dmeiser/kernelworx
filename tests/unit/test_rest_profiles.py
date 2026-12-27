@@ -659,6 +659,36 @@ def test_transfer_ownership_paths(dynamodb_table: Any) -> None:
     )
     assert bad_input["statusCode"] == 400
 
+    stranger_transfer = lambda_handler(
+        _apigw_event(
+            "POST",
+            "/api/v1/profiles/PROFILE#p1/transfer",
+            sub="stranger",
+            body={"newOwnerAccountId": "new-owner"},
+        ),
+        None,
+    )
+    assert stranger_transfer["statusCode"] == 404
+
+    _shares().put_item(
+        Item={
+            "profileId": "PROFILE#p1",
+            "targetAccountId": "ACCOUNT#shared-user",
+            "ownerAccountId": "ACCOUNT#owner-1",
+            "permissions": ["WRITE"],
+        }
+    )
+    shared_transfer = lambda_handler(
+        _apigw_event(
+            "POST",
+            "/api/v1/profiles/PROFILE#p1/transfer",
+            sub="shared-user",
+            body={"newOwnerAccountId": "new-owner"},
+        ),
+        None,
+    )
+    assert shared_transfer["statusCode"] == 403
+
     admin_no_mfa = lambda_handler(
         _apigw_event(
             "POST",
@@ -670,21 +700,53 @@ def test_transfer_ownership_paths(dynamodb_table: Any) -> None:
         ),
         None,
     )
-    assert admin_no_mfa["statusCode"] == 403
-    assert json.loads(admin_no_mfa["body"])["errorCode"] == ErrorCode.MFA_REQUIRED
+    assert admin_no_mfa["statusCode"] == 404
 
-    admin_str_mfa = lambda_handler(
+    _shares().put_item(
+        Item={
+            "profileId": "PROFILE#p1",
+            "targetAccountId": "ACCOUNT#admin-1",
+            "ownerAccountId": "ACCOUNT#owner-1",
+            "permissions": ["WRITE"],
+        }
+    )
+    admin_no_mfa_shared = lambda_handler(
         _apigw_event(
             "POST",
             "/api/v1/profiles/PROFILE#p1/transfer",
             sub="admin-1",
             groups=["ADMIN"],
-            mfa="true",  # type: ignore[arg-type]
+            mfa=False,
             body={"newOwnerAccountId": "new-owner"},
         ),
         None,
     )
+    assert admin_no_mfa_shared["statusCode"] == 403
+    _shares().delete_item(Key={"profileId": "PROFILE#p1", "targetAccountId": "ACCOUNT#admin-1"})
+
+    with patch("src.handlers.rest_profiles.get_logger") as mock_get_logger:
+        admin_str_mfa = lambda_handler(
+            _apigw_event(
+                "POST",
+                "/api/v1/profiles/PROFILE#p1/transfer",
+                sub="admin-1",
+                groups=["ADMIN"],
+                mfa="true",  # type: ignore[arg-type]
+                body={"newOwnerAccountId": "new-owner"},
+            ),
+            None,
+        )
     assert admin_str_mfa["statusCode"] == 200
+    admin_transferred = json.loads(admin_str_mfa["body"])
+    assert admin_transferred["isOwner"] is False
+    assert admin_transferred["permissions"] == []
+    mock_get_logger.return_value.info.assert_called_once_with(
+        "Admin transferred profile ownership",
+        profile_id="PROFILE#p1",
+        previous_owner="ACCOUNT#owner-1",
+        new_owner="ACCOUNT#new-owner",
+        actor_sub="admin-1",
+    )
     _profiles().put_item(Item={"ownerAccountId": "ACCOUNT#owner-1", "profileId": "PROFILE#p1", "sellerName": "Sam"})
     _profiles().delete_item(Key={"ownerAccountId": "ACCOUNT#new-owner", "profileId": "PROFILE#p1"})
     _shares().put_item(
@@ -775,7 +837,7 @@ def test_transfer_ownership_paths(dynamodb_table: Any) -> None:
     transferred = json.loads(ok["body"])
     assert transferred["ownerAccountId"] == "ACCOUNT#new-owner"
     assert transferred["isOwner"] is False
-    assert transferred["permissions"] == ["READ", "WRITE"]
+    assert transferred["permissions"] == []
     assert "latestCampaign" in transferred
     assert (
         _shares().get_item(Key={"profileId": "PROFILE#p1", "targetAccountId": "ACCOUNT#new-owner"}).get("Item") is None
@@ -784,6 +846,21 @@ def test_transfer_ownership_paths(dynamodb_table: Any) -> None:
         _profiles().get_item(Key={"ownerAccountId": "ACCOUNT#new-owner", "profileId": "PROFILE#p1"}).get("Item")
         is not None
     )
+
+    with patch("src.handlers.rest_profiles.get_logger") as mock_own_admin_logger:
+        own_admin_transfer = lambda_handler(
+            _apigw_event(
+                "POST",
+                "/api/v1/profiles/PROFILE#p1/transfer",
+                sub="new-owner",
+                groups=["ADMIN"],
+                mfa=True,
+                body={"newOwnerAccountId": "owner-1"},
+            ),
+            None,
+        )
+    assert own_admin_transfer["statusCode"] == 200
+    mock_own_admin_logger.return_value.info.assert_not_called()
 
 
 def test_latest_campaign_strips_public_order_fields(dynamodb_table: Any) -> None:

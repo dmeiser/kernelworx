@@ -32,10 +32,7 @@ else:  # pragma: no cover
 
 _logger = get_logger(__name__)
 
-_TRANSIENT_CLIENT_ERROR_CODES = TRANSIENT_ERROR_CODES | {
-    "TooManyRequestsException",
-    "TransactionConflictException",
-}
+_TRANSIENT_CLIENT_ERROR_CODES = TRANSIENT_ERROR_CODES | {"TransactionConflictException"}
 
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _MFA_TRIGGER_HEADER = '{"kw:mfa-required": true}'
@@ -211,7 +208,7 @@ def _decode_path_params(raw_params: Mapping[str, str]) -> dict[str, str]:
     decoded: dict[str, str] = {}
     for key, raw_value in raw_params.items():
         value = unquote(raw_value)
-        if not value or "/" in value or "\x00" in value or value in (".", ".."):
+        if not value or "/" in value or "\\" in value or "\x00" in value or value in (".", ".."):
             raise AppError(ErrorCode.INVALID_INPUT, f"Invalid path parameter '{key}'")
         decoded[key] = value
     return decoded
@@ -296,7 +293,14 @@ def _error_status(code: str, *, is_htmx: bool, path: str, ui_validation_status: 
     return _STATIC_ERROR_STATUS.get(code, 500)
 
 
-def _error_response(error: AppError, *, is_htmx: bool, path: str, ui_validation_status: int) -> HttpResponse:
+def _error_response(
+    error: AppError,
+    *,
+    is_htmx: bool,
+    path: str,
+    ui_validation_status: int,
+    request_id: str,
+) -> HttpResponse:
     status = _error_status(error.error_code, is_htmx=is_htmx, path=path, ui_validation_status=ui_validation_status)
     extra_headers = {"HX-Trigger": _MFA_TRIGGER_HEADER} if error.error_code == ErrorCode.MFA_REQUIRED else None
     payload = {
@@ -304,9 +308,11 @@ def _error_response(error: AppError, *, is_htmx: bool, path: str, ui_validation_
             "code": error.error_code,
             "message": error.message,
             "details": error.details,
+            "requestId": request_id,
         },
         "errorCode": error.error_code,
         "message": error.message,
+        "requestId": request_id,
     }
     return json_response(payload, status_code=status, headers=extra_headers, cache_control="no-store")
 
@@ -472,12 +478,19 @@ class Router:
         raw_params: Mapping[str, str],
         headers: dict[str, str],
         is_htmx: bool,
+        request_id: str,
     ) -> HttpResponse:
         try:
             request = self._build_request(event, spec, method, raw_path, path, raw_params, headers, is_htmx)
             return spec.handler(request)
         except AppError as exc:
-            return _error_response(exc, is_htmx=is_htmx, path=path, ui_validation_status=spec.ui_validation_status)
+            return _error_response(
+                exc,
+                is_htmx=is_htmx,
+                path=path,
+                ui_validation_status=spec.ui_validation_status,
+                request_id=request_id,
+            )
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code", "")
             if code in _TRANSIENT_CLIENT_ERROR_CODES:
@@ -486,6 +499,7 @@ class Router:
                     is_htmx=is_htmx,
                     path=path,
                     ui_validation_status=spec.ui_validation_status,
+                    request_id=request_id,
                 )
             raise
 
@@ -497,6 +511,7 @@ class Router:
         path: str,
         headers: dict[str, str],
         is_htmx: bool,
+        request_id: str,
     ) -> tuple[RouteSpec | None, HttpResponse]:
         _check_origin_verify(headers)
         spec, raw_params, allowed = self._match_route(method, path)
@@ -513,7 +528,7 @@ class Router:
                     headers={"Allow": allow_header},
                 )
             raise AppError(ErrorCode.NOT_FOUND, "Route not found")
-        return spec, self._execute_route(event, spec, method, raw_path, path, raw_params, headers, is_htmx)
+        return spec, self._execute_route(event, spec, method, raw_path, path, raw_params, headers, is_htmx, request_id)
 
     def dispatch(self, event: Mapping[str, Any], context: Any = None) -> dict[str, Any]:
         method = str(event.get("httpMethod", "")).upper()
@@ -521,12 +536,15 @@ class Router:
         path = _strip_stage(raw_path, _request_context_field(event, "stage") or None)
         headers = _normalize_headers(event.get("headers"))
         is_htmx = headers.get("hx-request", "").lower() == "true"
+        request_id = _request_context_field(event, "requestId")
         spec: RouteSpec | None = None
         try:
-            spec, response = self._handle_matched(event, method, raw_path, path, headers, is_htmx)
+            spec, response = self._handle_matched(event, method, raw_path, path, headers, is_htmx, request_id)
         except AppError as exc:
             ui_status = spec.ui_validation_status if spec is not None else 422
-            response = _error_response(exc, is_htmx=is_htmx, path=path, ui_validation_status=ui_status)
+            response = _error_response(
+                exc, is_htmx=is_htmx, path=path, ui_validation_status=ui_status, request_id=request_id
+            )
         except Exception:
             _logger.error("Unhandled HTTP router error", exc_info=True)
             response = _error_response(
@@ -534,6 +552,7 @@ class Router:
                 is_htmx=is_htmx,
                 path=path,
                 ui_validation_status=422,
+                request_id=request_id,
             )
         return _apply_response_headers(response, spec).to_apigw_dict()
 

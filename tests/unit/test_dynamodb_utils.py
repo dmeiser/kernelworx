@@ -6,18 +6,26 @@ from unittest.mock import MagicMock, patch
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from src.utils.dynamodb import (
+    TRANSIENT_ERROR_CODES,
     TableAccessor,
     _get_dynamodb,
     clear_all_overrides,
     get_dynamodb_client,
+    is_transient_client_error,
     override_table,
     reset_dynamodb_resource,
     reset_singleton,
     tables,
 )
+
+
+def test_transient_error_codes_includes_request_limit_exceeded() -> None:
+    assert "RequestLimitExceeded" in TRANSIENT_ERROR_CODES
+    assert is_transient_client_error(ClientError({"Error": {"Code": "RequestLimitExceeded"}}, "Query"))
 
 
 @pytest.fixture(autouse=True)

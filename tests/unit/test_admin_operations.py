@@ -1716,6 +1716,7 @@ class TestAdminPurgeUserAccount:
             with patch("src.handlers.admin_account_purge.tables") as mock_tables:
                 mock_tables.accounts.get_item.return_value = {"Item": {"accountId": "ACCOUNT#target-user-123"}}
                 mock_tables.profiles.get_item.return_value = {}
+                mock_tables.profiles.query.return_value = {"Items": []}
                 result = admin_purge_user_account(event, lambda_context)
 
                 assert result is True
@@ -2477,6 +2478,7 @@ class TestAdminPurgeUserAccount:
 
             with patch("src.handlers.admin_account_purge.tables") as mock_tables:
                 mock_tables.accounts.get_item.return_value = {"Item": {"accountId": "ACCOUNT#target-user-123"}}
+                mock_tables.profiles.query.return_value = {"Items": []}
                 mock_tables.profiles.get_item.side_effect = ClientError(
                     {"Error": {"Code": "ProvisionedThroughputExceededException"}}, "GetItem"
                 )
@@ -2605,6 +2607,7 @@ class TestAdminPurgeUserAccount:
             with patch("src.handlers.admin_account_purge.tables") as mock_tables:
                 mock_tables.accounts.get_item.return_value = {"Item": {"accountId": "ACCOUNT#target-user-123"}}
                 mock_tables.profiles.get_item.return_value = {}
+                mock_tables.profiles.query.return_value = {"Items": []}
                 mock_tables.accounts.delete_item.side_effect = ClientError(
                     {"Error": {"Code": "ResourceNotFoundException"}}, "DeleteItem"
                 )
@@ -2612,6 +2615,60 @@ class TestAdminPurgeUserAccount:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
+
+    def test_remaining_profiles_lookup_throttling_returns_resource_busy(
+        self,
+        dynamodb_table: Any,
+        admin_appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
+        monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
+        target_account_id = "target-user-123"
+        self._seed_account(target_account_id)
+        event = {**admin_appsync_event, "arguments": {"accountId": target_account_id, "profileIds": []}}
+
+        with (
+            patch("src.handlers.admin_account_purge.get_cognito_client") as mock_get_client,
+            patch(
+                "src.handlers.admin_account_purge.get_user_profiles",
+                side_effect=ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "Query"),
+            ),
+        ):
+            mock_cognito = self._mock_cognito(target_account_id)
+            mock_get_client.return_value = mock_cognito
+            result = admin_purge_user_account(event, lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.RESOURCE_BUSY
+        mock_cognito.admin_delete_user.assert_not_called()
+
+    def test_self_deletion_blocked_on_all_four_per_entity_steps(
+        self,
+        dynamodb_table: Any,
+        admin_appsync_event: Dict[str, Any],
+        lambda_context: Any,
+    ) -> None:
+        from src.handlers.admin_user_deletion import (
+            admin_delete_user_campaigns,
+            admin_delete_user_orders,
+            admin_delete_user_profiles,
+            admin_delete_user_shares,
+        )
+
+        admin_sub = admin_appsync_event["identity"]["sub"]
+        self_event = {**admin_appsync_event, "arguments": {"accountId": f"ACCOUNT#{admin_sub}"}}
+        for handler in (
+            admin_delete_user_orders,
+            admin_delete_user_campaigns,
+            admin_delete_user_shares,
+            admin_delete_user_profiles,
+        ):
+            result = handler(self_event, lambda_context)
+            assert result["__isError"] is True
+            assert result["errorCode"] == ErrorCode.INVALID_INPUT
+            assert "own account" in result["message"]
 
     @pytest.mark.parametrize("bad_account_id", ['other"user', "other\\user\\"])
     def test_unsafe_account_id_rejected_before_cognito(

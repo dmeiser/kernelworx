@@ -134,7 +134,7 @@ def _check_s3_key_prefix(s3_key: str) -> bool:
 def _check_s3_key_owner(s3_key: str, account_id: str) -> bool:
     """Check if S3 key belongs to the account."""
     parts = s3_key.split("/")
-    if len(parts) < 3:
+    if len(parts) != 3:
         return False
     return parts[1] == account_id
 
@@ -151,15 +151,19 @@ def validate_qr_s3_key(s3_key: str, account_id: str) -> bool:
     Returns:
         True if key is valid and belongs to account, False otherwise
     """
+    if "\x00" in s3_key or "\\" in s3_key:
+        return False
+
     if not _check_s3_key_prefix(s3_key):
         return False
 
     if not _check_s3_key_owner(s3_key, account_id):
         return False
 
-    # Filename must have allowed extension
     parts = s3_key.split("/")
     filename = parts[2]
+    if filename in (".", ".."):
+        return False
     allowed_extensions = (".png", ".jpg", ".jpeg", ".webp")
     if not any(filename.endswith(ext) for ext in allowed_extensions):
         return False
