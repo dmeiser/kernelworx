@@ -1405,10 +1405,14 @@ class TestUnitPaymentMethodQrImmutability:
         )
         stack.cleaner.remember_bucket(upload["uploadUrl"])
         oversized = b"x" * (_QR_MAX_BYTES + 1)
-        status, _body = s3_presigned_post_upload(
+        status, body = s3_presigned_post_upload(
             upload["uploadUrl"], json.loads(upload["fields"]), oversized, "image/png"
         )
-        assert status == 403, f"the S3 edge must reject an oversized upload, got HTTP {status}"
+        assert status in (400, 403), f"the S3 edge must reject an oversized upload, got HTTP {status}: {body[:200]}"
+        if status == 400:
+            assert "EntityTooLarge" in body or "exceeds the maximum allowed size" in body, (
+                f"expected S3 size-cap rejection on HTTP 400, got: {body[:300]}"
+            )
 
     @pytest.mark.live_api
     @security_contract("SEC-UNIT-QR-S3-IMMUTABILITY")
