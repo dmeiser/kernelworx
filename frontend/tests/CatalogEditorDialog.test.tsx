@@ -35,6 +35,7 @@ describe('CatalogEditorDialog', () => {
       expect(screen.getByLabelText(/Catalog Name/i)).toHaveValue('');
       // Should have one default empty product row
       expect(screen.getByText('Product 1')).toBeInTheDocument();
+      expect(screen.getByLabelText(/Price/i)).toHaveAttribute('inputmode', 'decimal');
     });
 
     test('does not render when closed', () => {

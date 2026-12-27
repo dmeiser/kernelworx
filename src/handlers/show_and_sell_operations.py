@@ -115,13 +115,12 @@ def _opportunity(row: Row, metadata: Row, campaign_name: str, now: str, pk: str,
     return cast(Row, ss_rules.project_show_and_sell_opportunity({**row, "slots": slots}, **kw))
 
 
-def _opportunity_views(uc_id: str, campaign_row: Row, profile_id: str, inc_past: bool) -> Rows:
+def _opportunity_views(uc_id: str, campaign_name: str, profile_id: str, inc_past: bool) -> Rows:
     """Participant-safe opportunity projections for one joined unit campaign, ordered by startAt."""
     unit_id, _uc_sk = campaign._split_unit_campaign_id(uc_id)
     metadata, pk, now = _unit_metadata(unit_id), store.ledger_pk(uc_id), store._now_canonical()
-    name = str(campaign_row.get("campaignName", ""))
     rows = [r for r in store._prefix_rows(pk, store._EVENT_PREFIX) if _live_or_past(r, now, inc_past)]
-    views = [_opportunity(r, metadata, name, now, pk, profile_id) for r in rows]
+    views = [_opportunity(r, metadata, campaign_name, now, pk, profile_id) for r in rows]
     views.sort(key=lambda view: view["startAt"])
     return views
 
@@ -136,7 +135,12 @@ def scout_campaign_opportunities(arguments: Dict[str, Any], caller_id: str) -> R
     uc_id = _active_uc_id(db_campaign_id)
     if not uc_id:
         return []
-    return _opportunity_views(uc_id, campaign_row, profile_id, bool(arguments.get("includePast", False)))
+    # The opportunity's campaignName is the HOSTING UNIT CAMPAIGN's name (schema.graphql),
+    # not the seller campaign's own name.
+    unit_id, uc_sk = campaign._split_unit_campaign_id(uc_id)
+    uc_row = campaign._load_unit_campaign(unit_id, uc_sk)
+    name = str(uc_row.get("campaignName", ""))
+    return _opportunity_views(uc_id, name, profile_id, bool(arguments.get("includePast", False)))
 
 
 def create_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:

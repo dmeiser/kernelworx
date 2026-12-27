@@ -41,6 +41,7 @@ Selector notes:
 
 import re
 import urllib.parse
+from collections.abc import Callable
 from pathlib import Path
 
 from playwright.sync_api import Locator, Page, expect
@@ -50,6 +51,22 @@ from .base_page import BasePage
 _ROW_TIMEOUT_MS: int = 10_000
 _DIALOG_TIMEOUT_MS: int = 10_000
 _SETTLE_TIMEOUT_MS: int = 15_000
+
+
+def _graphql_response_for(operation: str) -> Callable:
+    """Return a predicate matching a GraphQL response whose body names *operation*.
+
+    Mirrors :mod:`tests.e2e.pages.public_order_page`'s predicate: the response
+    must be a ``/graphql`` call whose request body carries *operation*.
+    """
+
+    def matches(response) -> bool:
+        if "/graphql" not in response.url:
+            return False
+        body = response.request.post_data or ""
+        return operation in body
+
+    return matches
 
 
 class ShowAndSellPage(BasePage):
@@ -234,12 +251,14 @@ class ShowAndSellPage(BasePage):
         """Return the event card for *location_name* on the Show & Sells tab.
 
         The card's header (the location name) is a direct child of the card
-        Stack, so the Stack is the header's first ancestor div.
+        Stack, so the Stack is the header's first ancestor div.  The header
+        match is anchored to the whole location name so a longer name that
+        merely starts with *location_name* cannot win it.
 
         Args:
             location_name: The event's location name.
         """
-        heading = self.page.locator("h6, p").filter(has_text=location_name).first
+        heading = self.page.locator("h6, p").filter(has_text=re.compile(rf"^\s*{re.escape(location_name)}\s*$")).first
         return heading.locator("xpath=ancestor::div[1]")
 
     def has_events_empty(self) -> bool:
@@ -404,14 +423,13 @@ class ShowAndSellPage(BasePage):
             quantity: The target quantity to assign.
         """
         label = self._TARGET_LABEL_TEMPLATE.format(product=product_name)
-        field = self.page.get_by_label(label)
+        field = self.page.get_by_label(label, exact=True)
         expect(field).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         field.fill(str(quantity))
 
     def save_allocations(self) -> None:
-        """Click *Save Allocations* and wait for the refetched snapshot."""
-        self.get_by_role_button(self._SAVE_ALLOCATIONS_BTN).click()
-        self.wait_for_loading()
+        """Click *Save Allocations* and await the write's GraphQL response."""
+        self._await_write(self.get_by_role_button(self._SAVE_ALLOCATIONS_BTN).click, "AssignShowAndSellInventory")
 
     def has_warning_alert(self) -> bool:
         """Return ``True`` when a warning-severity alert is visible.
@@ -602,8 +620,7 @@ class ShowAndSellPage(BasePage):
         field = self.page.get_by_label(label)
         expect(field).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         field.fill(str(minutes))
-        self.get_by_role_button(self._SAVE_WORK_BTN).click()
-        self.wait_for_loading()
+        self._await_write(self.get_by_role_button(self._SAVE_WORK_BTN).click, "ConfirmShowAndSellWork")
 
     def work_total_minutes(self) -> int:
         """Return the section's *Total Confirmed Minutes* reading.
@@ -698,7 +715,9 @@ class ShowAndSellPage(BasePage):
         with self.page.expect_download() as download_info:
             button.click()
         download = download_info.value
-        text = Path(download.path()).read_text(encoding="utf-8")
+        # read_bytes preserves the RFC 5545 CRLF line endings (read_text
+        # normalizes them to LF), which the ICS parser splits on.
+        text = Path(download.path()).read_bytes().decode("utf-8")
         return download.suggested_filename, text
 
     def toggle_include_past(self) -> None:
@@ -712,6 +731,25 @@ class ShowAndSellPage(BasePage):
     # ------------------------------------------------------------------
     # Shared helpers
     # ------------------------------------------------------------------
+
+    def _await_write(self, trigger: Callable[[], None], operation: str) -> None:
+        """Run *trigger* and wait for *operation*'s response, then the refetch.
+
+        Both ``expect_response`` waiters are armed BEFORE the context-manager
+        block opens, so the mutation response and the dataset refetch that
+        follows it can never be missed.  The GraphQL-error assertion runs
+        between the two exits: on a mutation error the assert fires while the
+        outer ``with`` is still open, and Playwright cancels the refetch
+        waiter instead of hanging until its timeout.
+        """
+        with self.page.expect_response(_graphql_response_for("ShowAndSellDataset"), timeout=_SETTLE_TIMEOUT_MS):
+            with self.page.expect_response(
+                _graphql_response_for(f"mutation {operation}"), timeout=_SETTLE_TIMEOUT_MS
+            ) as mutation_info:
+                trigger()
+            payload = mutation_info.value.json()
+            errors = payload.get("errors") or []
+            assert not errors, f"{operation} failed: {errors}"
 
     def _pick_select_option(self, select_label: str, option_text: str) -> None:
         """Open the *select_label* combobox and click the option matching *option_text*.

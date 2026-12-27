@@ -62,6 +62,7 @@ vi.mock('../../../src/components/PaymentMethodsPanel', () => {
       onCreate,
       onUpdate,
       onDelete,
+      onReactivate,
       onUploadQr,
       onDeleteQr,
     }: {
@@ -75,6 +76,7 @@ vi.mock('../../../src/components/PaymentMethodsPanel', () => {
       onCreate: (name: string) => Promise<void>;
       onUpdate: (method: Method, newName: string) => Promise<void>;
       onDelete: (method: Method) => Promise<void>;
+      onReactivate?: (method: Method) => Promise<void>;
       onUploadQr: (method: Method, file: File) => Promise<void>;
       onDeleteQr: (method: Method) => Promise<void>;
     }) => (
@@ -94,7 +96,12 @@ vi.mock('../../../src/components/PaymentMethodsPanel', () => {
             <button onClick={() => run(() => onUpdate(m, `${m.name} Renamed`))}>
               Update {m.id}
             </button>
-            <button onClick={() => run(() => onDelete(m))}>Deactivate {m.id}</button>
+            {m.isActive !== false && (
+              <button onClick={() => run(() => onDelete(m))}>Deactivate {m.id}</button>
+            )}
+            {m.isActive === false && onReactivate && (
+              <button onClick={() => run(() => onReactivate(m))}>Reactivate {m.id}</button>
+            )}
             <button
               onClick={() =>
                 run(() =>
@@ -437,7 +444,40 @@ describe('UnitPaymentMethodsSection', () => {
     await waitFor(() => {
       expect(screen.getByText('upsert refused')).toBeInTheDocument();
     });
-    expect(onUnitChanged).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(onUnitChanged).toHaveBeenCalled();
+    });
+  });
+
+  test('reactivates an inactive payment method via upsert with isActive true and suppresses Deactivate', async () => {
+    const user = userEvent.setup();
+    const onUnitChanged = vi.fn();
+    renderSection(
+      makeUnit({
+        paymentMethods: [
+          makePaymentMethod({ paymentMethodId: 'pm-inactive', displayName: 'Venmo', isBuiltIn: false, isActive: false }),
+        ],
+      }),
+      [upsertMock()],
+      onUnitChanged,
+    );
+
+    expect(screen.queryByRole('button', { name: /deactivate pm-inactive/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^reactivate pm-inactive$/i }));
+
+    await waitFor(() => {
+      expect(capturedUpsertInput).toBeDefined();
+    });
+    expect(capturedUpsertInput).toMatchObject({
+      unitId: 'unit-1',
+      expectedUnitVersion: 7,
+      paymentMethodId: 'pm-inactive',
+      isActive: true,
+      idempotencyKey: 'test-idempotency-key',
+    });
+    await waitFor(() => {
+      expect(onUnitChanged).toHaveBeenCalled();
+    });
   });
 
   test('surfaces a QR error when the upload request is refused', async () => {
@@ -455,11 +495,14 @@ describe('UnitPaymentMethodsSection', () => {
       expect(screen.getByTestId('qr-error')).toHaveTextContent('request refused');
     });
     expect(capturedConfirmInput).toBeUndefined();
-    expect(onUnitChanged).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(onUnitChanged).toHaveBeenCalled();
+    });
   });
 
-  test('surfaces a mutation error when deleting a QR code is refused', async () => {
+  test('surfaces a mutation error when deleting a QR code is refused and refreshes the unit', async () => {
     const user = userEvent.setup();
+    const onUnitChanged = vi.fn();
     renderSection(
       makeUnit({
         paymentMethods: [
@@ -467,12 +510,16 @@ describe('UnitPaymentMethodsSection', () => {
         ],
       }),
       [deleteQrErrorMock],
+      onUnitChanged,
     );
 
     await user.click(screen.getByRole('button', { name: /^delete qr pm-1$/i }));
 
     await waitFor(() => {
       expect(screen.getByText('delete refused')).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(onUnitChanged).toHaveBeenCalled();
     });
   });
 

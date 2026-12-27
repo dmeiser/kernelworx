@@ -24,7 +24,7 @@
  * `<Alert severity="error">` that keeps its dialog open.
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import {
   Alert,
@@ -126,11 +126,49 @@ const validateReservationQuantity = (raw: string, remainingQty: number): Quantit
   return { ok: true, quantity: parsed };
 };
 
-/** Validates a fulfill draft: a whole number within 1..remainingQty. */
-const validateFulfillQuantity = (raw: string, remainingQty: number): QuantityValidation => {
+/** Returns the same idempotency key while the payload matches, else creates a new one. */
+const resolveDialogKey = (
+  ref: React.MutableRefObject<{ fingerprint: string; key: string } | null>,
+  payload: unknown,
+): string => {
+  const fingerprint = JSON.stringify(payload);
+  if (ref.current?.fingerprint !== fingerprint) {
+    ref.current = { fingerprint, key: createIdempotencyKey() };
+  }
+  return ref.current.key;
+};
+
+/** Default fulfillment source: Council Direct when no stock is reserved. */
+const defaultFulfillSource = (obligation: ObligationRow): GqlWeOweFulfillmentSource =>
+  obligation.reservedQty === 0 ? 'COUNCIL_DIRECT' : 'RESERVED_KERNEL';
+
+/** Validates a Council Direct fulfill quantity against uncoveredQty. */
+const validateCouncilDirectQuantity = (raw: string, uncoveredQty: number): QuantityValidation => {
+  if (uncoveredQty <= 0) {
+    return { ok: false, error: 'No uncovered quantity remains to fulfill from Council Direct.' };
+  }
   const parsed = parseWholeNumber(raw);
-  if (parsed === null || parsed < 1 || parsed > remainingQty) {
-    return { ok: false, error: `Fulfill Quantity must be a whole number from 1 to ${remainingQty}.` };
+  if (parsed === null || parsed < 1 || parsed > uncoveredQty) {
+    return {
+      ok: false,
+      error: `Fulfill Quantity from Council Direct must be a whole number from 1 to ${uncoveredQty}.`,
+    };
+  }
+  return { ok: true, quantity: parsed };
+};
+
+/** Validates a fulfill draft: 1..remainingQty for reserved stock, 1..uncoveredQty for Council Direct. */
+const validateFulfillQuantity = (
+  raw: string,
+  obligation: ObligationRow,
+  source: GqlWeOweFulfillmentSource,
+): QuantityValidation => {
+  if (source === 'COUNCIL_DIRECT') {
+    return validateCouncilDirectQuantity(raw, obligation.uncoveredQty);
+  }
+  const parsed = parseWholeNumber(raw);
+  if (parsed === null || parsed < 1 || parsed > obligation.remainingQty) {
+    return { ok: false, error: `Fulfill Quantity must be a whole number from 1 to ${obligation.remainingQty}.` };
   }
   return { ok: true, quantity: parsed };
 };
@@ -360,7 +398,7 @@ interface ReserveStockDialogProps {
   onClose: () => void;
   onError: (message: string) => void;
   onDismissError: () => void;
-  onSubmit: (obligation: ObligationRow, reservedQty: number) => Promise<void>;
+  onSubmit: (obligation: ObligationRow, reservedQty: number, idempotencyKey: string) => Promise<void>;
 }
 
 /**
@@ -378,6 +416,13 @@ const ReserveStockDialog: React.FC<ReserveStockDialogProps> = ({
   onSubmit,
 }) => {
   const [rawQuantity, setRawQuantity] = useState(String(obligation.reservedQty));
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const handleClose = (): void => {
+    if (!isLoading) {
+      onClose();
+    }
+  };
 
   const handleSubmit = async () => {
     const validated = validateReservationQuantity(rawQuantity, obligation.remainingQty);
@@ -385,8 +430,12 @@ const ReserveStockDialog: React.FC<ReserveStockDialogProps> = ({
       onError(validated.error);
       return;
     }
+    const idempotencyKey = resolveDialogKey(idempotencyRef, {
+      weOweId: obligation.weOweId,
+      reservedQty: validated.quantity,
+    });
     try {
-      await onSubmit(obligation, validated.quantity);
+      await onSubmit(obligation, validated.quantity, idempotencyKey);
       onClose();
     } catch {
       // The parent surfaces mutation errors via the alert; keep the dialog open.
@@ -394,7 +443,7 @@ const ReserveStockDialog: React.FC<ReserveStockDialogProps> = ({
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth>
+    <Dialog open onClose={handleClose} fullWidth>
       <DialogTitle>Reserve Stock</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -414,7 +463,7 @@ const ReserveStockDialog: React.FC<ReserveStockDialogProps> = ({
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={isLoading}>
+        <Button onClick={handleClose} disabled={isLoading}>
           Cancel
         </Button>
         <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading}>
@@ -437,13 +486,15 @@ interface FulfillWeOweDialogProps {
     quantity: number,
     source: GqlWeOweFulfillmentSource,
     note: string | null,
+    idempotencyKey: string,
   ) => Promise<void>;
 }
 
 /**
- * The fulfill dialog: a quantity input bounded 1..remainingQty (default 1),
- * the stock-source select, and an optional note. Validation errors and
- * mutation errors share the dismissible alert; the dialog stays open on both.
+ * The fulfill dialog: a quantity input bounded 1..remainingQty (or
+ * 1..uncoveredQty for Council Direct), the stock-source select, and an
+ * optional note. Validation errors and mutation errors share the dismissible
+ * alert; the dialog stays open on both.
  */
 const FulfillWeOweDialog: React.FC<FulfillWeOweDialogProps> = ({
   obligation,
@@ -455,17 +506,31 @@ const FulfillWeOweDialog: React.FC<FulfillWeOweDialogProps> = ({
   onSubmit,
 }) => {
   const [rawQuantity, setRawQuantity] = useState('1');
-  const [source, setSource] = useState<GqlWeOweFulfillmentSource>('RESERVED_KERNEL');
+  const [source, setSource] = useState<GqlWeOweFulfillmentSource>(() => defaultFulfillSource(obligation));
   const [note, setNote] = useState('');
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const handleClose = (): void => {
+    if (!isLoading) {
+      onClose();
+    }
+  };
 
   const handleSubmit = async () => {
-    const validated = validateFulfillQuantity(rawQuantity, obligation.remainingQty);
+    const validated = validateFulfillQuantity(rawQuantity, obligation, source);
     if (!validated.ok) {
       onError(validated.error);
       return;
     }
+    const nullableNote = toNullableNote(note);
+    const idempotencyKey = resolveDialogKey(idempotencyRef, {
+      weOweId: obligation.weOweId,
+      quantity: validated.quantity,
+      source,
+      note: nullableNote,
+    });
     try {
-      await onSubmit(obligation, validated.quantity, source, toNullableNote(note));
+      await onSubmit(obligation, validated.quantity, source, nullableNote, idempotencyKey);
       onClose();
     } catch {
       // The parent surfaces mutation errors via the alert; keep the dialog open.
@@ -473,7 +538,7 @@ const FulfillWeOweDialog: React.FC<FulfillWeOweDialogProps> = ({
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth>
+    <Dialog open onClose={handleClose} fullWidth>
       <DialogTitle>Fulfill We Owe</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -488,7 +553,10 @@ const FulfillWeOweDialog: React.FC<FulfillWeOweDialogProps> = ({
             value={rawQuantity}
             onChange={(event) => setRawQuantity(event.target.value)}
             disabled={isLoading}
-            inputProps={{ min: 1, max: obligation.remainingQty }}
+            inputProps={{
+              min: 1,
+              max: source === 'COUNCIL_DIRECT' ? obligation.uncoveredQty : obligation.remainingQty,
+            }}
           />
           <TextField
             select
@@ -512,7 +580,7 @@ const FulfillWeOweDialog: React.FC<FulfillWeOweDialogProps> = ({
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={isLoading}>
+        <Button onClick={handleClose} disabled={isLoading}>
           Cancel
         </Button>
         <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading}>
@@ -549,6 +617,7 @@ export const WeOweSection: React.FC<WeOweSectionProps> = ({ unitCampaignId, onIn
 
   const handleWriteError = (caught: Error) => {
     setDialogError(caught.message);
+    void refetch();
   };
 
   // A reservation or fulfillment rewrites the obligation list, so refresh it
@@ -586,14 +655,18 @@ export const WeOweSection: React.FC<WeOweSectionProps> = ({ unitCampaignId, onIn
     setDialogError(null);
   };
 
-  const submitReservation = async (obligation: ObligationRow, reservedQty: number) => {
+  const submitReservation = async (
+    obligation: ObligationRow,
+    reservedQty: number,
+    idempotencyKey: string,
+  ) => {
     await setReservation({
       variables: {
         input: {
           weOweId: obligation.weOweId,
           reservedQty,
           expectedVersion: obligation.version,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey,
         },
       },
     });
@@ -604,6 +677,7 @@ export const WeOweSection: React.FC<WeOweSectionProps> = ({ unitCampaignId, onIn
     quantity: number,
     source: GqlWeOweFulfillmentSource,
     note: string | null,
+    idempotencyKey: string,
   ) => {
     await fulfillObligation({
       variables: {
@@ -613,7 +687,7 @@ export const WeOweSection: React.FC<WeOweSectionProps> = ({ unitCampaignId, onIn
           source,
           note,
           expectedVersion: obligation.version,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey,
         },
       },
     });

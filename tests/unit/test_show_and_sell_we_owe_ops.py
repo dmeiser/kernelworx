@@ -1018,6 +1018,37 @@ class TestSetWeOweReservation:
         assert balance["version"] == 6
         assert len(_mov_rows()) == 1
 
+    def test_reserve_reads_balance_before_demand_sums_and_guards_with_same_version(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _seed_unit_stack()
+        _seed_catalog(products=[{"productId": PRODUCT, "productName": "Widget", "priceCents": PRICE_CENTS}])
+        _seed_balance(kernel=10, sold=0, version=7)
+        _seed_pointer()
+        _seed_obligation(remaining=5, reserved=0, version=1)
+        order: List[str] = []
+        real_read = ops.ledger._read_balance
+        real_sums = ops.ledger._demand_sums
+
+        def tracked_read(pk: str, pid: str) -> Any:
+            order.append("read_balance")
+            return real_read(pk, pid)
+
+        def tracked_sums(bundle: Any) -> Any:
+            order.append("demand_sums")
+            return real_sums(bundle)
+
+        monkeypatch.setattr(ops.ledger, "_read_balance", tracked_read)
+        monkeypatch.setattr(ops.ledger, "_demand_sums", tracked_sums)
+        recorded = _spy_unit_of_work(monkeypatch)
+        ops.set_we_owe_reservation(_reserve_args(reservedQty=2, idempotencyKey="reserve-occ"), ADMIN_SUB)
+        assert order[0] == "read_balance"
+        assert order[1] == "demand_sums"
+        assert order.count("read_balance") == 1
+        moves = [op for op in recorded if op["kind"] == "update"]
+        assert len(moves) == 1
+        assert moves[0]["expr_values"][":expectedVersion"] == 7
+
 
 class TestFulfillWeOwe:
     """fulfillWeOwe: the two sources, the close arc, the refusal guards, and the replay."""

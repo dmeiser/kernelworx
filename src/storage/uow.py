@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import time
+from decimal import Decimal
 from typing import Any, Callable, Optional, cast
 
 import boto3
@@ -106,6 +107,34 @@ def build_idempotency_key(actor_id: str, operation: str, scope: str) -> dict[str
     return {"pk": f"IDEM#{actor_id}#{operation}#{scope}", "sk": "IDEM"}
 
 
+def _decimal_to_number(value: Decimal) -> int | float:
+    """Convert a single Decimal leaf to int when whole, else float."""
+    return int(value) if value == value.to_integral_value() else float(value)
+
+
+def _normalize_dict(mapping: dict[Any, Any]) -> dict[Any, Any]:
+    """Recursively normalize Decimal values in a dictionary."""
+    return {key: _normalize_decimals(item) for key, item in mapping.items()}
+
+
+def _normalize_decimals(value: Any) -> Any:
+    """Convert Decimal leaves to JSON-native numbers, walking dicts and lists.
+
+    A replayed marker payload is handed back to the caller's JSON serializer,
+    and the Lambda runtime's ``json.dumps`` has no Decimal encoder: a whole
+    Decimal becomes an ``int``, a fractional one becomes a ``float``, and every
+    container is walked so a Decimal at any depth is converted. Values that are
+    not Decimals pass through unchanged.
+    """
+    if isinstance(value, Decimal):
+        return _decimal_to_number(value)
+    if isinstance(value, dict):
+        return _normalize_dict(value)
+    if isinstance(value, list):
+        return [_normalize_decimals(item) for item in value]
+    return value
+
+
 def check_idempotency_replay(
     table: Any,
     *,
@@ -121,7 +150,8 @@ def check_idempotency_replay(
     operation twice. A marker under a DIFFERENT request fingerprint is the
     same idempotency key reused for different parameters -- refused as
     CONFLICT, never silently honored. A stored marker returns its result
-    payload when it carries one, and the bare result id otherwise.
+    payload -- normalized so a Decimal money field never reaches the caller's
+    ``json.dumps`` as a raw Decimal -- and the bare result id otherwise.
     """
     key = build_idempotency_key(actor_id, operation, scope)
     response = table.get_item(Key=key, ConsistentRead=True)
@@ -132,7 +162,7 @@ def check_idempotency_replay(
         raise AppError(ErrorCode.CONFLICT, "Idempotency key reused with different parameters")
     payload = item.get("resultPayload")
     if isinstance(payload, dict):
-        return payload
+        return cast(dict[str, Any], _normalize_decimals(payload))
     return {"resultId": item.get("resultId")}
 
 
@@ -176,6 +206,35 @@ def _default_client() -> Any:
     already produced by :func:`serialize_item`.
     """
     return boto3.client("dynamodb", endpoint_url=os.getenv("DYNAMODB_ENDPOINT"))
+
+
+# The cancellation reason codes that mean "the same call may well succeed
+# later": a cancellation carrying any of them is retryable, never a caller-side
+# conflict worth reporting through the cancellation callback.
+_TRANSIENT_CANCELLATION_REASON_CODES = frozenset(
+    {"TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded"}
+)
+
+# The reason code DynamoDB reports when an operation's ConditionExpression
+# failed inside the transaction -- the one cancellation shape the reporting
+# callback should see: a real conflict the caller can act on.
+_CONFLICT_CANCELLATION_REASON_CODE = "ConditionalCheckFailed"
+
+
+def _cancellation_is_conditional_conflict(reasons: list[dict[str, Any]]) -> bool:
+    """True when a cancellation's reasons report a caller-side conditional conflict.
+
+    The callback only fires for the one cancellation shape worth reporting:
+    the reasons must be present, carry no transient code (a retryable
+    cancellation is not a conflict), and include at least one
+    ``ConditionalCheckFailed``.
+    """
+    codes = [str(reason.get("Code", "")) for reason in reasons]
+    if not codes:
+        return False
+    if any(code in _TRANSIENT_CANCELLATION_REASON_CODES for code in codes):
+        return False
+    return _CONFLICT_CANCELLATION_REASON_CODE in codes
 
 
 class TransactUnitOfWork:
@@ -303,14 +362,19 @@ class TransactUnitOfWork:
     ) -> None:
         """Hand the caller the cancellation reasons, then raise the typed error.
 
-        The callback runs BEFORE the raise so it can log or report the
-        per-operation reasons; whether it returns or raises, the classified
-        error is what leaves this method (a raising callback's error wins).
+        The callback runs BEFORE the raise, and only for a cancellation whose
+        reasons report a caller-side conditional conflict: present reasons, no
+        transient code, at least one ``ConditionalCheckFailed`` (see
+        :func:`_cancellation_is_conditional_conflict`). Whether the callback
+        returns or raises, the classified error is what leaves this method (a
+        raising callback's error wins), chained from the original ClientError.
         """
         code = str(error.response.get("Error", {}).get("Code", ""))
         if code == TRANSACTION_CANCELED_CODE and on_cancellation is not None:
-            on_cancellation(extract_cancellation_reasons(error), error)
-        raise classify_dynamodb_error(error, conflict_message=conflict_message)
+            reasons = extract_cancellation_reasons(error)
+            if _cancellation_is_conditional_conflict(reasons):
+                on_cancellation(reasons, error)
+        raise classify_dynamodb_error(error, conflict_message=conflict_message) from error
 
     def commit(
         self,

@@ -335,6 +335,7 @@ describe('PrintableSheetsDialog', () => {
     // The active method that carries a QR code renders its embedded image.
     const qrImage = await screen.findByRole('img', { name: 'Venmo QR code' });
     expect(qrImage).toHaveAttribute('src', QR_DATA_URL);
+    expect(qrImage).toHaveStyle({ maxWidth: '200px', maxHeight: '200px' });
 
     // The built-in methods are listed but carry no QR image.
     expect(screen.getByText('Cash')).toBeInTheDocument();
@@ -440,5 +441,24 @@ describe('PrintableSheetsDialog', () => {
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(screen.queryByText('Printable Sheets')).not.toBeInTheDocument();
+  });
+
+  test('the sales sheet renders paymentMethodSnapshot.otherDetails when present', async () => {
+    renderDialog(
+      makeDataset({
+        sales: [
+          makeSale({
+            paymentMethodSnapshot: {
+              __typename: 'PaymentMethodSnapshot',
+              methodCode: 'OTHER',
+              displayName: 'Other',
+              otherDetails: 'Split: $5 cash, $5 check #104',
+            },
+          }),
+        ],
+      }),
+    );
+
+    expect(await screen.findByText('Split: $5 cash, $5 check #104')).toBeInTheDocument();
   });
 });

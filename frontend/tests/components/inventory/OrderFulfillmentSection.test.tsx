@@ -6,10 +6,12 @@
  * while remaining > 0, and the fulfillment history with a Reverse action only
  * on a non-reversed FULFILLMENT record), the fulfill dialog (stock-source
  * selection limited to KERNEL_STOCK / COUNCIL_DIRECT, quantity validation,
- * cancel, mutation-error alert with the dialog staying open, and the orders
- * refetch on success), the reverse dialog (required reason, cancel, mutation
- * error), and the "Load More" pagination with its transient loading label and
- * a dismissible page-error alert.
+ * cancel, mutation-error alert inside the dialog with the dialog staying open,
+ * and the orders refetch on success), the reverse dialog (required reason,
+ * cancel, mutation error), and the "Load More" pagination with its transient
+ * loading label and a dismissible page-error alert. Fulfill and reverse reuse
+ * one idempotency key per dialog open/payload, reset appended pagination on
+ * refetch and on unitCampaignId change, and invoke onInventoryChanged.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -24,11 +26,14 @@ import {
   REVERSE_INDIVIDUAL_ORDER_FULFILLMENT,
 } from '../../../src/lib/inventoryGraphql';
 import type { GqlUnitOrderFieldsFragment } from '../../../src/types';
+import { createIdempotencyKey } from '../../../src/lib/idempotency';
 
-// Fixed idempotency key so the captured mutation inputs are deterministic.
+// Controllable idempotency key mock so key reuse across retries is testable.
 vi.mock('../../../src/lib/idempotency', () => ({
-  createIdempotencyKey: () => 'test-idempotency-key',
+  createIdempotencyKey: vi.fn(() => 'test-idempotency-key'),
 }));
+
+const mockCreateIdempotencyKey = vi.mocked(createIdempotencyKey);
 
 /** One unit order with two lines and a fulfillment history; overrides replace fields. */
 const makeOrder = (
@@ -207,10 +212,13 @@ const pickOption = async (
   await user.click(option);
 };
 
-function renderSection(mocks: MockedResponse[]) {
+function renderSection(mocks: MockedResponse[], onInventoryChanged?: () => void, unitCampaignId = 'uc-1') {
   return render(
     <MockedProvider mocks={mocks}>
-      <OrderFulfillmentSection unitCampaignId="uc-1" />
+      <OrderFulfillmentSection
+        unitCampaignId={unitCampaignId}
+        onInventoryChanged={onInventoryChanged}
+      />
     </MockedProvider>,
   );
 }
@@ -218,6 +226,8 @@ function renderSection(mocks: MockedResponse[]) {
 describe('OrderFulfillmentSection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCreateIdempotencyKey.mockReset();
+    mockCreateIdempotencyKey.mockReturnValue('test-idempotency-key');
     capturedFulfillInput = undefined;
     capturedReverseInput = undefined;
   });
@@ -335,7 +345,7 @@ describe('OrderFulfillmentSection', () => {
     await screen.findByText(/Refetched Seller/);
   });
 
-  test('surfaces a fulfill mutation error, keeps the dialog open, and dismisses the alert', async () => {
+  test('surfaces a fulfill mutation error inside the dialog, keeps the dialog open, and dismisses the alert', async () => {
     const user = userEvent.setup();
     renderSection([ordersMock(), fulfillErrorMock]);
     await screen.findByText(/Alice Seller/);
@@ -347,13 +357,13 @@ describe('OrderFulfillmentSection', () => {
     await user.click(within(dialog).getByRole('button', { name: /^fulfill line$/i }));
 
     await waitFor(() => {
-      expect(screen.getByText('fulfill refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('fulfill refused')).toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { name: 'Fulfill Order Line' })).toBeInTheDocument();
 
-    // The section-level alert is aria-hidden while the dialog is open.
-    const alert = screen.getByRole('alert', { hidden: true });
-    await user.click(within(alert).getByRole('button', { hidden: true }));
+    // The alert renders inside the dialog (not aria-hidden behind the backdrop).
+    const alert = within(dialog).getByRole('alert');
+    await user.click(within(alert).getByRole('button'));
     await waitFor(() => {
       expect(screen.queryByText('fulfill refused')).not.toBeInTheDocument();
     });
@@ -400,7 +410,7 @@ describe('OrderFulfillmentSection', () => {
     await screen.findByText(/Refetched Seller/);
   });
 
-  test('surfaces a reverse mutation error, keeps the dialog open, and dismisses the alert', async () => {
+  test('surfaces a reverse mutation error inside the dialog, keeps the dialog open, and dismisses the alert', async () => {
     const user = userEvent.setup();
     renderSection([ordersMock(), reverseErrorMock]);
     await screen.findByText(/Alice Seller/);
@@ -412,11 +422,11 @@ describe('OrderFulfillmentSection', () => {
     await user.click(within(dialog).getByRole('button', { name: /^reverse fulfillment$/i }));
 
     await waitFor(() => {
-      expect(screen.getByText('reverse refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('reverse refused')).toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { name: 'Reverse Fulfillment' })).toBeInTheDocument();
-    const alert = screen.getByRole('alert', { hidden: true });
-    await user.click(within(alert).getByRole('button', { hidden: true }));
+    const alert = within(dialog).getByRole('alert');
+    await user.click(within(alert).getByRole('button'));
     await waitFor(() => {
       expect(screen.queryByText('reverse refused')).not.toBeInTheDocument();
     });
@@ -459,5 +469,254 @@ describe('OrderFulfillmentSection', () => {
     await waitFor(() => {
       expect(screen.queryByText('page refused')).not.toBeInTheDocument();
     });
+  });
+
+  test('calls onInventoryChanged after fulfill and reverse and resets appended pages on refetch', async () => {
+    const user = userEvent.setup();
+    const onInventoryChanged = vi.fn();
+    const requestedTokens: (string | undefined)[] = [];
+    const ordersPage = (
+      token: string | undefined,
+      sellerName: string,
+      orderId: string,
+      nextToken: string | null,
+    ): MockedResponse => ({
+      request: {
+        query: UNIT_SCOUT_CAMPAIGN_ORDERS,
+        variables: (vars: { nextToken?: string }) => {
+          if (vars.nextToken !== undefined) requestedTokens.push(vars.nextToken);
+          return vars.nextToken === token;
+        },
+      },
+      result: {
+        data: {
+          unitScoutCampaignOrders: { items: [makeOrder({ orderId, sellerName })], nextToken },
+        },
+      },
+    });
+
+    renderSection(
+      [
+        ordersPage(undefined, 'Alice Seller', 'order-1', 'tok-2'),
+        ordersPage('tok-2', 'Bob Seller', 'order-2', null),
+        fulfillMock(),
+        ordersPage(undefined, 'Refetched First', 'order-1', 'tok-fresh-2'),
+        ordersPage('tok-fresh-2', 'Fresh Page Two', 'order-3', null),
+      ],
+      onInventoryChanged,
+    );
+    await screen.findByText(/Alice Seller .* Ordered/);
+
+    // Page forward so an appended order (Bob Seller) is visible.
+    await user.click(screen.getByRole('button', { name: 'Load More' }));
+    await screen.findByText(/Bob Seller .* Ordered/);
+    expect(requestedTokens).toEqual(['tok-2']);
+
+    // Fulfilling refreshes from page 1, resets appended orders, and calls onInventoryChanged.
+    await user.click(screen.getAllByRole('button', { name: /^Fulfill$/ })[0]);
+    const dialog = await screen.findByRole('dialog');
+    await pickOption(user, dialog, /^stock source$/i, 'Kernel Stock');
+    await user.type(within(dialog).getByLabelText(/^Quantity/), '2');
+    await user.click(within(dialog).getByRole('button', { name: /^fulfill line$/i }));
+
+    await screen.findByText(/Refetched First .* Ordered/);
+    await waitFor(() => expect(onInventoryChanged).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/Bob Seller .* Ordered/)).not.toBeInTheDocument();
+
+    // Load More after refetch uses the fresh first-page token (tok-fresh-2), not stale pagination.
+    await user.click(await screen.findByRole('button', { name: 'Load More' }));
+    await screen.findByText(/Fresh Page Two .* Ordered/);
+    expect(requestedTokens).toEqual(['tok-2', 'tok-fresh-2']);
+  });
+
+  test('calls onInventoryChanged after a reversal', async () => {
+    const user = userEvent.setup();
+    const onInventoryChanged = vi.fn();
+    renderSection([ordersMock(), reverseMock(), ordersMock('Refetched Seller')], onInventoryChanged);
+    await screen.findByText(/Alice Seller/);
+
+    const reverseButtons = screen.getAllByRole('button', { name: /^Reverse$/ });
+    await user.click(reverseButtons[1]);
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText(/^Reason/), 'shipped wrong item');
+    await user.click(within(dialog).getByRole('button', { name: /^reverse fulfillment$/i }));
+
+    await screen.findByText(/Refetched Seller/);
+    expect(onInventoryChanged).toHaveBeenCalledTimes(1);
+  });
+
+  test('resets appendedOrders and pagination state when unitCampaignId changes', async () => {
+    const user = userEvent.setup();
+    const nextPageVars: (string | undefined)[] = [];
+    const mocks: MockedResponse[] = [
+      {
+        request: {
+          query: UNIT_SCOUT_CAMPAIGN_ORDERS,
+          variables: (vars: { unitCampaignId: string; nextToken?: string }) =>
+            vars.unitCampaignId === 'uc-1' && vars.nextToken === undefined,
+        },
+        result: {
+          data: { unitScoutCampaignOrders: { items: [makeOrder()], nextToken: 'tok-uc1-2' } },
+        },
+      },
+      {
+        request: {
+          query: UNIT_SCOUT_CAMPAIGN_ORDERS,
+          variables: (vars: { nextToken?: string }) => {
+            if (vars.nextToken === 'tok-uc1-2') nextPageVars.push(vars.nextToken);
+            return vars.nextToken === 'tok-uc1-2';
+          },
+        },
+        result: {
+          data: {
+            unitScoutCampaignOrders: {
+              items: [makeOrder({ orderId: 'order-2', sellerName: 'Bob Seller' })],
+              nextToken: null,
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: UNIT_SCOUT_CAMPAIGN_ORDERS,
+          variables: (vars: { unitCampaignId: string; nextToken?: string }) =>
+            vars.unitCampaignId === 'uc-2' && vars.nextToken === undefined,
+        },
+        result: {
+          data: {
+            unitScoutCampaignOrders: {
+              items: [makeOrder({ orderId: 'uc2-order-1', sellerName: 'Second Campaign Seller' })],
+              nextToken: 'tok-uc2-2',
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: UNIT_SCOUT_CAMPAIGN_ORDERS,
+          variables: (vars: { nextToken?: string }) => {
+            if (vars.nextToken === 'tok-uc2-2') nextPageVars.push(vars.nextToken);
+            return vars.nextToken === 'tok-uc2-2';
+          },
+        },
+        result: {
+          data: {
+            unitScoutCampaignOrders: {
+              items: [makeOrder({ orderId: 'uc2-order-2', sellerName: 'Second Campaign Page Two' })],
+              nextToken: null,
+            },
+          },
+        },
+      },
+    ];
+    const renderTree = (id: string) => (
+      <MockedProvider mocks={mocks}>
+        <OrderFulfillmentSection unitCampaignId={id} />
+      </MockedProvider>
+    );
+    const view = render(renderTree('uc-1'));
+    await screen.findByText(/Alice Seller/);
+
+    await user.click(screen.getByRole('button', { name: 'Load More' }));
+    await screen.findByText(/Bob Seller/);
+
+    view.rerender(renderTree('uc-2'));
+    await screen.findByText(/Second Campaign Seller/);
+    expect(screen.queryByText(/Bob Seller/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Alice Seller/)).not.toBeInTheDocument();
+
+    await user.click(await screen.findByRole('button', { name: 'Load More' }));
+    await screen.findByText(/Second Campaign Page Two/);
+    expect(nextPageVars).toEqual(['tok-uc1-2', 'tok-uc2-2']);
+  });
+
+  test('reuses one fulfill idempotency key for an unchanged retry and rotates it for a changed payload', async () => {
+    mockCreateIdempotencyKey.mockReturnValueOnce('ful-key-1').mockReturnValueOnce('ful-key-2');
+    const inputs: Record<string, unknown>[] = [];
+    const captureFulfill = (error?: Error): MockedResponse => ({
+      request: {
+        query: FULFILL_INDIVIDUAL_ORDER_LINE,
+        variables: (vars: { input: Record<string, unknown> }) => {
+          inputs.push(vars.input);
+          return true;
+        },
+      },
+      ...(error !== undefined
+        ? { error }
+        : { result: { data: { fulfillIndividualOrderLine: makeOrder() } } }),
+    });
+    const user = userEvent.setup();
+    renderSection([
+      ordersMock(),
+      captureFulfill(new Error('occ conflict')),
+      captureFulfill(new Error('occ conflict')),
+      captureFulfill(),
+      ordersMock('Refetched Seller'),
+    ]);
+    await screen.findByText(/Alice Seller/);
+
+    await user.click(screen.getByRole('button', { name: /^Fulfill$/ }));
+    const dialog = await screen.findByRole('dialog');
+    await pickOption(user, dialog, /^stock source$/i, 'Kernel Stock');
+    await user.type(within(dialog).getByLabelText(/^Quantity/), '2');
+    const submit = within(dialog).getByRole('button', { name: /^fulfill line$/i });
+
+    await user.click(submit);
+    await within(dialog).findByText('occ conflict');
+    await user.click(submit);
+    await waitFor(() => expect(inputs).toHaveLength(2));
+    await waitFor(() => expect(submit).toBeEnabled());
+    expect(inputs[0]?.idempotencyKey).toBe('ful-key-1');
+    expect(inputs[1]?.idempotencyKey).toBe('ful-key-1');
+    expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
+
+    await user.clear(within(dialog).getByLabelText(/^Quantity/));
+    await user.type(within(dialog).getByLabelText(/^Quantity/), '3');
+    await user.click(submit);
+    await waitFor(() => expect(inputs).toHaveLength(3));
+    expect(inputs[2]?.idempotencyKey).toBe('ful-key-2');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  test('reuses one reverse idempotency key for an unchanged retry and rotates it on a new dialog open', async () => {
+    mockCreateIdempotencyKey.mockReturnValueOnce('rev-key-1').mockReturnValueOnce('rev-key-2');
+    const inputs: Record<string, unknown>[] = [];
+    const captureReverse = (): MockedResponse => ({
+      request: {
+        query: REVERSE_INDIVIDUAL_ORDER_FULFILLMENT,
+        variables: (vars: { input: Record<string, unknown> }) => {
+          inputs.push(vars.input);
+          return true;
+        },
+      },
+      error: new Error('reverse refused'),
+    });
+    const user = userEvent.setup();
+    renderSection([ordersMock(), captureReverse(), captureReverse(), captureReverse()]);
+    await screen.findByText(/Alice Seller/);
+
+    const openReverse = async () => {
+      const buttons = screen.getAllByRole('button', { name: /^Reverse$/ });
+      await user.click(buttons[1]);
+      return screen.findByRole('dialog');
+    };
+
+    const dialog = await openReverse();
+    await user.type(within(dialog).getByLabelText(/^Reason/), 'fix count');
+    const submit = within(dialog).getByRole('button', { name: /^reverse fulfillment$/i });
+    await user.click(submit);
+    await within(dialog).findByText('reverse refused');
+    await user.click(submit);
+    await waitFor(() => expect(inputs).toHaveLength(2));
+    expect(inputs[0]?.idempotencyKey).toBe('rev-key-1');
+    expect(inputs[1]?.idempotencyKey).toBe('rev-key-1');
+
+    await user.click(within(dialog).getByRole('button', { name: /^cancel$/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const dialog2 = await openReverse();
+    await user.type(within(dialog2).getByLabelText(/^Reason/), 'fix count');
+    await user.click(within(dialog2).getByRole('button', { name: /^reverse fulfillment$/i }));
+    await waitFor(() => expect(inputs).toHaveLength(3));
+    expect(inputs[2]?.idempotencyKey).toBe('rev-key-2');
   });
 });

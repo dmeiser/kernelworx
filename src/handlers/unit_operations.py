@@ -12,26 +12,23 @@ try:  # pragma: no cover
     from handlers import unit_campaign_ops as campaign
     from handlers import unit_payment_ops as payment
     from storage import uow
-    from utils import appsync_types, dynamodb, errors, ids, unit_auth
+    from utils import appsync_types, dynamodb, errors, ids, pagination, unit_auth
     from utils.handlers import lambda_handler as with_error_handling
 except ModuleNotFoundError:  # pragma: no cover
     from ..domain import units as unit_rules
     from ..handlers import unit_campaign_ops as campaign
     from ..handlers import unit_payment_ops as payment
     from ..storage import uow
-    from ..utils import appsync_types, dynamodb, errors, ids, unit_auth
+    from ..utils import appsync_types, dynamodb, errors, ids, pagination, unit_auth
     from ..utils.handlers import lambda_handler as with_error_handling
 
 get_caller_id, tables, ensure_account_id = appsync_types.get_caller_id, dynamodb.tables, ids.ensure_account_id
 AppError, ErrorCode, require_unit_admin = errors.AppError, errors.ErrorCode, unit_auth.require_unit_admin
 
-_UNIT_PK_PREFIX = "UNIT#"
-_METADATA_SK, _POINTER_SK = "METADATA", "POINTER"
+_UNIT_PK_PREFIX, _METADATA_SK, _POINTER_SK = "UNIT#", "METADATA", "POINTER"
 _GRANT_PREFIX, _INVITE_PREFIX, _UC_PREFIX = "GRANT#", "INVITE#", "UC#"
-_THROTTLE_TTL_SECONDS = 7200
-_RATE_LIMIT_MESSAGE = "Too many redemption attempts; try again later"
-_METADATA_INTERNAL_KEYS = ("pk", "sk", "metadataKey", "paymentMethods")
-_INVITE_ADD_SET = "SET activeInviteCount = activeInviteCount + :one, #v = #v + :one"
+_THROTTLE_TTL_SECONDS, _RATE_LIMIT_MESSAGE = 7200, "Too many redemption attempts; try again later"
+_INVITE_SET = "SET activeInviteCount = :next, #v = #v + :one"
 _INVITE_DROP_SET = "SET activeInviteCount = activeInviteCount - :one, #v = #v + :one"
 _ADMIN_DROP_SET = "SET adminCount = adminCount - :one, #v = #v + :one"
 _REDEEM_SET = "SET adminCount = adminCount + :one, activeInviteCount = activeInviteCount - :one, #v = #v + :one"
@@ -44,15 +41,16 @@ def _optional_text(item: Optional[Dict[str, Any]], attr: str) -> Optional[str]:
 
 
 def _query_index(table: Any, index_name: str, condition: str, values: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """All rows of one GSI matching the key condition."""
-    response = table.query(IndexName=index_name, KeyConditionExpression=condition, ExpressionAttributeValues=values)
-    rows: List[Dict[str, Any]] = response.get("Items", [])
+    """All rows of one GSI matching the key condition, paginated past the 1 MB page limit."""
+    rows: List[Dict[str, Any]] = pagination.query_all_items(
+        table, {"IndexName": index_name, "KeyConditionExpression": condition, "ExpressionAttributeValues": values}
+    )
     return rows
 
 
 def _row_view(row: Dict[str, Any], skip: Tuple[str, ...] = ("pk", "sk")) -> Dict[str, Any]:
-    """A stored row's attributes minus its internal key columns."""
-    return {key: value for key, value in row.items() if key not in skip}
+    """A stored row's attributes minus its internal key columns; Decimals become ints."""
+    return {key: int(value) if isinstance(value, Decimal) else value for key, value in row.items() if key not in skip}
 
 
 def _grant_view(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -70,8 +68,7 @@ def _invite_view(row: Dict[str, Any]) -> Dict[str, Any]:
 
 def _membership_view(row: Dict[str, Any]) -> Dict[str, Any]:
     """The public UnitCampaignMembership projection of one stored MEMBER row."""
-    profile_id = str(row.get("profileId", ""))
-    campaign_id = str(row.get("campaignId", ""))
+    profile_id, campaign_id = str(row.get("profileId", "")), str(row.get("campaignId", ""))
     rows = _query_index(tables.profiles, "profileId-index", "profileId = :profileId", {":profileId": profile_id})
     seller = _optional_text(rows[0] if rows else None, "sellerName")
     campaign_item = tables.campaigns.get_item(Key={"profileId": profile_id, "campaignId": campaign_id}).get("Item")
@@ -85,12 +82,23 @@ def _unit_campaign_view(row: Dict[str, Any], memberships: List[Dict[str, Any]]) 
 
 
 def _prefix_rows(unit_id: str, prefix: str) -> List[Dict[str, Any]]:
-    """The unit's rows whose sort key starts with ``prefix`` (one base query)."""
-    rows: List[Dict[str, Any]] = tables.units.query(
-        KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
-        ExpressionAttributeValues={":pk": f"{_UNIT_PK_PREFIX}{unit_id}", ":prefix": prefix},
-    ).get("Items", [])
+    """The unit's rows whose sort key starts with ``prefix``, paginated past the 1 MB page limit."""
+    values: Dict[str, Any] = {":pk": f"{_UNIT_PK_PREFIX}{unit_id}", ":prefix": prefix}
+    rows: List[Dict[str, Any]] = pagination.query_all_items(
+        tables.units,
+        {"KeyConditionExpression": "pk = :pk AND begins_with(sk, :prefix)", "ExpressionAttributeValues": values},
+    )
     return rows
+
+
+def _campaign_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The campaign rows among a unit's UC rows; membership rows are excluded."""
+    return [row for row in rows if campaign._MEMBER_SK_SEPARATOR not in str(row.get("sk", ""))]
+
+
+def _live_invites(unit_id: str) -> List[Dict[str, Any]]:
+    """The unit's unexpired invite rows; the cap check and the public view share this rule."""
+    return [row for row in _prefix_rows(unit_id, _INVITE_PREFIX) if int(row.get("expiresAtEpoch", 0)) > time.time()]
 
 
 def _members_of(campaign_row: Dict[str, Any], members: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -102,12 +110,12 @@ def _members_of(campaign_row: Dict[str, Any], members: List[Dict[str, Any]]) -> 
 def _unit_view(unit_id: str, metadata: Dict[str, Any], duplicate_warning: bool) -> Dict[str, Any]:
     """The full public Unit projection: the unit's UC rows, campaigns, and unexpired invites."""
     rows = _prefix_rows(unit_id, _UC_PREFIX)
-    campaigns = [row for row in rows if campaign._MEMBER_SK_SEPARATOR not in str(row.get("sk", ""))]
-    invites = [row for row in _prefix_rows(unit_id, _INVITE_PREFIX) if row.get("expiresAtEpoch", 0) > time.time()]
-    stored = [{**method, "unitId": unit_id} for method in metadata.get("paymentMethods", [])]
-    view: Dict[str, Any] = {"unitId": unit_id, **_row_view(metadata, _METADATA_INTERNAL_KEYS)}
+    campaigns, invites = _campaign_rows(rows), _live_invites(unit_id)
+    methods: List[Any] = metadata.get("paymentMethods", [])
+    stored = [{**method, "unitId": unit_id, "version": int(method.get("version", 0))} for method in methods]
+    view: Dict[str, Any] = {"unitId": unit_id, **_row_view(metadata, ("pk", "sk", "metadataKey", "paymentMethods"))}
     view.update({"grants": [_grant_view(row) for row in _prefix_rows(unit_id, _GRANT_PREFIX)]})
-    view.update({"invites": [_invite_view(row) for row in invites]})
+    view.update({"invites": [_invite_view(row) for row in invites], "activeInviteCount": len(invites)})
     view.update({"paymentMethods": unit_rules.build_public_unit_payment_methods(stored, payment._presigned_get_url)})
     view.update({"campaigns": [_unit_campaign_view(row, _members_of(row, rows)) for row in campaigns]})
     return {**view, "duplicateMetadataWarning": duplicate_warning}
@@ -140,19 +148,10 @@ def _grant_row(unit_id: str, db_caller: str, creator: str, now_iso: str) -> Dict
     return grant
 
 
-def _check_redemption_throttle(db_caller: str) -> None:
-    """The per-account hourly redemption counter; ten failed attempts per window is the cap."""
-    key = unit_rules.unit_invite_throttle_key(db_caller, datetime.now(timezone.utc))
-    response = tables.public_order_throttles.get_item(Key={"key": key}, ConsistentRead=True)
-    if int(response.get("Item", {}).get("attempts", 0)) >= unit_rules.MAX_UNIT_INVITE_FAILED_ATTEMPTS:
-        raise AppError(ErrorCode.RATE_LIMIT_EXCEEDED, _RATE_LIMIT_MESSAGE)
-
-
 def _record_failed_redemption(db_caller: str) -> None:
     """Count one failed redemption attempt in the caller's hourly window."""
-    key = unit_rules.unit_invite_throttle_key(db_caller, datetime.now(timezone.utc))
     updated = tables.public_order_throttles.update_item(
-        Key={"key": key},
+        Key={"key": unit_rules.unit_invite_throttle_key(db_caller, datetime.now(timezone.utc))},
         UpdateExpression="ADD attempts :one SET expiresAt = :ttl",
         ExpressionAttributeValues={":one": 1, ":ttl": int(time.time()) + _THROTTLE_TTL_SECONDS},
         ReturnValues="ALL_NEW",
@@ -171,6 +170,8 @@ def _load_redeemable_invite(code: str, db_caller: str) -> Tuple[str, Dict[str, A
     invite = campaign._get_item(tables.units, f"{_UNIT_PK_PREFIX}{unit_id}", f"{_INVITE_PREFIX}{code}")
     if invite is None:
         _record_failed_redemption(db_caller)
+        if int(pointer.get("expiresAtEpoch", int(time.time()) + 1)) <= int(time.time()):  # no stamp yet: unexpired
+            raise AppError(ErrorCode.INVITE_EXPIRED, "This invite has expired")
         raise AppError(ErrorCode.INVITE_ALREADY_USED, "This invite has already been redeemed")
     if int(invite.get("expiresAtEpoch", 0)) <= int(time.time()):
         _record_failed_redemption(db_caller)
@@ -187,14 +188,13 @@ def _update_metadata(
     unit: Any, unit_id: str, expression: str, condition: str | None, names: Dict[str, str], values: Dict[str, Any]
 ) -> None:
     """Queue the version-bumping METADATA update; callers alias reserved keywords themselves."""
-    unit.update(
-        tables.units.table_name,
-        {"pk": f"{_UNIT_PK_PREFIX}{unit_id}", "sk": _METADATA_SK},
-        expression,
-        condition=condition,
-        expr_names=names,
-        expr_values=values,
-    )
+    key: Dict[str, str] = {"pk": f"{_UNIT_PK_PREFIX}{unit_id}", "sk": _METADATA_SK}
+    unit.update(tables.units.table_name, key, expression, condition=condition, expr_names=names, expr_values=values)
+
+
+def _provided_fields(arguments: Dict[str, Any]) -> Dict[str, Any]:
+    """The update arguments' explicit values; an explicit None omits the field, displayName excepted."""
+    return {key: value for key, value in arguments.items() if value is not None or key == "displayName"}
 
 
 def _merge_unit_update(metadata: Dict[str, Any], arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -213,7 +213,7 @@ def my_units(caller_id: str) -> Any:
     db_caller: str = payment._db_caller(caller_id)
     rows = _query_index(tables.units, "accountId-unitId-index", "accountId = :accountId", {":accountId": db_caller})
     return [
-        _unit_view(uid, m, False)
+        _unit_view(uid, m, _duplicate_warning(uid, str(m.get("metadataKey", ""))))
         for uid in (str(row["unitId"]) for row in rows if str(row.get("sk", "")).startswith(_GRANT_PREFIX))
         if (m := campaign._get_item(tables.units, f"{_UNIT_PK_PREFIX}{uid}", _METADATA_SK)) is not None
     ]
@@ -221,8 +221,7 @@ def my_units(caller_id: str) -> Any:
 
 def get_unit(arguments: Dict[str, Any], caller_id: str) -> Any:
     """One unit, or None when the caller holds no grant to it."""
-    unit_id: str = payment._clean_text(arguments, "unitId")
-    db_caller: str = payment._db_caller(caller_id)
+    unit_id, db_caller = payment._clean_text(arguments, "unitId"), payment._db_caller(caller_id)
     pk = f"{_UNIT_PK_PREFIX}{unit_id}"
     grant = campaign._get_item(tables.units, pk, f"{_GRANT_PREFIX}{db_caller}")
     metadata = campaign._get_item(tables.units, pk, _METADATA_SK)
@@ -235,8 +234,7 @@ def create_unit(arguments: Dict[str, Any], caller_id: str) -> Any:
     """Mint a new unit; the caller lands as its first admin."""
     db_caller = payment._db_caller(caller_id)
     values: Dict[str, Any] = _merge_unit_update({}, arguments)
-    unit_id = str(uuid.uuid4())
-    now_iso: str = campaign._now_iso()
+    unit_id, now_iso = str(uuid.uuid4()), campaign._now_iso()
     metadata: Dict[str, Any] = {"pk": f"{_UNIT_PK_PREFIX}{unit_id}", "sk": _METADATA_SK, **values}
     metadata.update({"adminCount": 1, "activeInviteCount": 0, "version": 1})
     metadata.update({"createdAt": now_iso, "updatedAt": now_iso, "paymentMethods": []})
@@ -254,7 +252,7 @@ def update_unit(arguments: Dict[str, Any], caller_id: str) -> Any:
     unit_id: str = payment._clean_text(arguments, "unitId")
     metadata = require_unit_admin(unit_id, caller_id)
     expected_version: int = campaign._require_version(arguments)
-    values: Dict[str, Any] = _merge_unit_update(metadata, arguments)
+    values: Dict[str, Any] = _merge_unit_update(metadata, _provided_fields(arguments))
     now_iso: str = campaign._now_iso()
     condition, _, expr_values = uow.version_condition(expected_version)
     expr_values.update({f":{key}": values[key] for key in values} | {":updatedAt": now_iso, ":one": 1})
@@ -271,7 +269,7 @@ def update_unit(arguments: Dict[str, Any], caller_id: str) -> Any:
 
 
 def create_unit_invite(arguments: Dict[str, Any], caller_id: str) -> Any:
-    """Mint a redeemable invite for the caller's unit."""
+    """Mint a redeemable invite; the cap counts LIVE unexpired rows and the POINTER stamps the expiry."""
     unit_id: str = payment._clean_text(arguments, "unitId")
     metadata = require_unit_admin(unit_id, caller_id)
     db_caller = payment._db_caller(caller_id)
@@ -279,15 +277,18 @@ def create_unit_invite(arguments: Dict[str, Any], caller_id: str) -> Any:
     code: str = unit_rules.generate_invite_code()
 
     def queue(unit: Any) -> Any:
-        if int(metadata.get("activeInviteCount", 0)) >= unit_rules.MAX_ACTIVE_UNIT_INVITES:
+        live_count = len(_live_invites(unit_id))
+        if live_count >= unit_rules.MAX_ACTIVE_UNIT_INVITES:
             raise AppError(ErrorCode.CONFLICT, "This unit already holds the maximum number of active invites")
-        invite: Dict[str, Any] = {"pk": f"{_UNIT_PK_PREFIX}{unit_id}", "sk": f"{_INVITE_PREFIX}{code}"}
+        expires_epoch, invite_sk = int(time.time()) + days * 86400, f"{_INVITE_PREFIX}{code}"
+        invite: Dict[str, Any] = {"pk": f"{_UNIT_PK_PREFIX}{unit_id}", "sk": invite_sk}
         invite.update({"inviteCode": code, "unitId": unit_id, "createdByAccountId": db_caller})
-        invite.update({"createdAt": campaign._now_iso(), "expiresAtEpoch": int(time.time()) + days * 86400})
+        invite.update({"createdAt": campaign._now_iso(), "expiresAtEpoch": expires_epoch})
         unit.put(tables.units.table_name, invite)
-        pointer = {"pk": f"{_INVITE_PREFIX}{code}", "sk": _POINTER_SK, "unitId": unit_id}
+        pointer = {"pk": invite_sk, "sk": _POINTER_SK, "unitId": unit_id, "expiresAtEpoch": expires_epoch}
         unit.put(tables.units.table_name, pointer, condition="attribute_not_exists(pk)")
-        _update_metadata(unit, unit_id, _INVITE_ADD_SET, None, {"#v": "version"}, {":one": 1})
+        condition, names, counter = uow.version_condition(int(metadata.get("version", 0)))
+        _update_metadata(unit, unit_id, _INVITE_SET, condition, names, {**counter, ":one": 1, ":next": live_count + 1})
         return invite, None
 
     return campaign._commit_unit_write(arguments, caller_id, "createUnitInvite", unit_id, queue)
@@ -295,13 +296,11 @@ def create_unit_invite(arguments: Dict[str, Any], caller_id: str) -> Any:
 
 def revoke_unit_invite(arguments: Dict[str, Any], caller_id: str) -> Any:
     """Delete a pending invite and free its counter slot."""
-    unit_id: str = payment._clean_text(arguments, "unitId")
+    unit_id, code = payment._clean_text(arguments, "unitId"), payment._clean_text(arguments, "inviteCode").upper()
     require_unit_admin(unit_id, caller_id)
-    code: str = payment._clean_text(arguments, "inviteCode").upper()
 
     def queue(unit: Any) -> Any:
-        invite = campaign._get_item(tables.units, f"{_UNIT_PK_PREFIX}{unit_id}", f"{_INVITE_PREFIX}{code}")
-        if invite is None:
+        if campaign._get_item(tables.units, f"{_UNIT_PK_PREFIX}{unit_id}", f"{_INVITE_PREFIX}{code}") is None:
             raise AppError(ErrorCode.NOT_FOUND, "Invite not found")
         _delete_row(unit, f"{_UNIT_PK_PREFIX}{unit_id}", f"{_INVITE_PREFIX}{code}")
         _delete_row(unit, f"{_INVITE_PREFIX}{code}", _POINTER_SK)
@@ -314,11 +313,13 @@ def revoke_unit_invite(arguments: Dict[str, Any], caller_id: str) -> Any:
 
 def redeem_unit_invite(arguments: Dict[str, Any], caller_id: str) -> Any:
     """Trade an invite code for the caller's UNIT_ADMIN grant on its unit."""
-    code: str = payment._clean_text(arguments, "inviteCode").upper()
-    db_caller = payment._db_caller(caller_id)
+    code, db_caller = payment._clean_text(arguments, "inviteCode").upper(), payment._db_caller(caller_id)
 
     def queue(unit: Any) -> Any:
-        _check_redemption_throttle(db_caller)
+        key = unit_rules.unit_invite_throttle_key(db_caller, datetime.now(timezone.utc))
+        response = tables.public_order_throttles.get_item(Key={"key": key}, ConsistentRead=True)
+        if int(response.get("Item", {}).get("attempts", 0)) >= unit_rules.MAX_UNIT_INVITE_FAILED_ATTEMPTS:
+            raise AppError(ErrorCode.RATE_LIMIT_EXCEEDED, _RATE_LIMIT_MESSAGE)
         unit_id, invite = _load_redeemable_invite(code, db_caller)
         grant = _grant_row(unit_id, db_caller, str(invite.get("createdByAccountId", db_caller)), campaign._now_iso())
         _delete_row(unit, f"{_INVITE_PREFIX}{code}", _POINTER_SK)
@@ -337,8 +338,7 @@ def revoke_unit_access_grant(arguments: Dict[str, Any], caller_id: str) -> Any:
     target: Optional[str] = ensure_account_id(payment._clean_text(arguments, "targetAccountId"))
 
     def queue(unit: Any) -> Any:
-        grant = campaign._get_item(tables.units, f"{_UNIT_PK_PREFIX}{unit_id}", f"{_GRANT_PREFIX}{target}")
-        if grant is None:
+        if campaign._get_item(tables.units, f"{_UNIT_PK_PREFIX}{unit_id}", f"{_GRANT_PREFIX}{target}") is None:
             raise AppError(ErrorCode.NOT_FOUND, "Access grant not found")
         if int(metadata.get("adminCount", 0)) <= 1:
             raise AppError(ErrorCode.CONFLICT, "A unit must keep at least one Unit Admin")

@@ -5,8 +5,9 @@
  * Normalizes the snapshot's custody balances (sellerName ?? null,
  * productName ?? productId) and groups them per scout with groupCustodyByScout,
  * then renders one card per scout: display name, total stock in custody, and a
- * per-product quantity breakdown. Two writes live here, each carrying a fresh
- * createIdempotencyKey() and surfacing errors via an Alert:
+ * per-product quantity breakdown (rows with 0 in custody filtered out). Two
+ * writes live here, each reusing one idempotency key per logical submission
+ * and surfacing errors via an Alert (issue errors inside the issue dialog):
  *
  * - Issue Stock to Scout -> ISSUE_STOCK_TO_SCOUT from a dialog that picks an
  *   ACTIVE roster member (profileId + campaignId), a product, a positive
@@ -18,7 +19,7 @@
  *   batches before submitting) and sends ALL entered products in one call.
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import {
   Alert,
@@ -78,13 +79,30 @@ const parsePositiveWholeNumber = (raw: string): number | null => {
   return value > 0 ? value : null;
 };
 
+interface IdempotencyKeySlot {
+  fingerprint: string;
+  key: string;
+}
+
+/** Returns the slot's key for an unchanged payload, minting a fresh one otherwise. */
+const resolveIdempotencyKey = (slot: { current: IdempotencyKeySlot | null }, fingerprint: string): string => {
+  const existing = slot.current;
+  if (existing !== null && existing.fingerprint === fingerprint) {
+    return existing.key;
+  }
+  const key = createIdempotencyKey();
+  slot.current = { fingerprint, key };
+  return key;
+};
+
 interface ScoutReturnFormProps {
   group: ScoutCustodyGroup;
+  isLoading: boolean;
   onReturn: (group: ScoutCustodyGroup, items: ReturnStockItem[], reason: string) => Promise<void>;
 }
 
 /** One scout's inline "Return to Unit stock" form: a quantity field per held product. */
-const ScoutReturnForm: React.FC<ScoutReturnFormProps> = ({ group, onReturn }) => {
+const ScoutReturnForm: React.FC<ScoutReturnFormProps> = ({ group, isLoading, onReturn }) => {
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -127,11 +145,19 @@ const ScoutReturnForm: React.FC<ScoutReturnFormProps> = ({ group, onReturn }) =>
             label={`${item.productName} to return`}
             value={draft[item.productId] ?? ''}
             onChange={(event) => handleChange(item.productId, event.target.value)}
+            disabled={isLoading}
           />
         ))}
-        <TextField label="Reason" value={reason} onChange={(event) => setReason(event.target.value)} multiline rows={2} />
+        <TextField
+          label="Reason"
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+          disabled={isLoading}
+          multiline
+          rows={2}
+        />
       </Stack>
-      <Button onClick={() => { void handleSubmit(); }} variant="outlined">
+      <Button onClick={() => { void handleSubmit(); }} variant="outlined" disabled={isLoading}>
         Return to Unit stock
       </Button>
     </Stack>
@@ -140,11 +166,12 @@ const ScoutReturnForm: React.FC<ScoutReturnFormProps> = ({ group, onReturn }) =>
 
 interface ScoutCustodyGroupViewProps {
   group: ScoutCustodyGroup;
+  isLoading: boolean;
   onReturn: (group: ScoutCustodyGroup, items: ReturnStockItem[], reason: string) => Promise<void>;
 }
 
 /** One scout's custody card: name, total in custody, per-product rows, and the return form. */
-const ScoutCustodyGroupView: React.FC<ScoutCustodyGroupViewProps> = ({ group, onReturn }) => (
+const ScoutCustodyGroupView: React.FC<ScoutCustodyGroupViewProps> = ({ group, isLoading, onReturn }) => (
   <Stack spacing={1} sx={{ py: 1, borderBottom: 1, borderColor: 'divider' }}>
     <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
       {group.sellerName ?? `Profile ${group.profileId}`}
@@ -158,7 +185,7 @@ const ScoutCustodyGroupView: React.FC<ScoutCustodyGroupViewProps> = ({ group, on
         </Typography>
       ))}
     </Stack>
-    <ScoutReturnForm group={group} onReturn={onReturn} />
+    <ScoutReturnForm group={group} isLoading={isLoading} onReturn={onReturn} />
   </Stack>
 );
 
@@ -202,6 +229,8 @@ interface IssueStockDialogProps {
   roster: RosterMember[];
   products: ProductOption[];
   isLoading: boolean;
+  errorMessage: string | null;
+  onClearError: () => void;
   onClose: () => void;
   onSubmit: (profileId: string, campaignId: string, productId: string, quantity: number, reason: string) => Promise<void>;
 }
@@ -211,12 +240,26 @@ interface IssueStockDialogProps {
  * and an optional reason. The parent mounts it only while it is open, so every
  * open starts with fresh form state.
  */
-const IssueStockDialog: React.FC<IssueStockDialogProps> = ({ roster, products, isLoading, onClose, onSubmit }) => {
+const IssueStockDialog: React.FC<IssueStockDialogProps> = ({
+  roster,
+  products,
+  isLoading,
+  errorMessage,
+  onClearError,
+  onClose,
+  onSubmit,
+}) => {
   const [selectedMember, setSelectedMember] = useState<RosterMember | undefined>(undefined);
   const [selectedProduct, setSelectedProduct] = useState<ProductOption | undefined>(undefined);
   const [quantityRaw, setQuantityRaw] = useState('');
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  const alertMessage = formError ?? errorMessage;
+  const handleDismissAlert = () => {
+    setFormError(null);
+    onClearError();
+  };
 
   const handleSubmit = async () => {
     const submission = validateIssueSubmission(selectedMember, selectedProduct, quantityRaw);
@@ -229,18 +272,26 @@ const IssueStockDialog: React.FC<IssueStockDialogProps> = ({ roster, products, i
       await onSubmit(submission.profileId, submission.campaignId, submission.productId, submission.quantity, reason.trim());
       onClose();
     } catch {
-      // The parent surfaces mutation errors via its alert; keep the dialog open.
+      // The parent surfaces the mutation error inside this dialog; keep it open.
     }
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth>
+    <Dialog
+      open
+      onClose={() => {
+        if (!isLoading) {
+          onClose();
+        }
+      }}
+      fullWidth
+    >
       <DialogTitle>Issue Stock to Scout</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
-          {formError !== null && (
-            <Alert severity="error" onClose={() => setFormError(null)}>
-              {formError}
+          {alertMessage !== null && (
+            <Alert severity="error" onClose={handleDismissAlert}>
+              {alertMessage}
             </Alert>
           )}
           <TextField
@@ -310,27 +361,38 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
   onChanged,
 }) => {
   const [issueOpen, setIssueOpen] = useState(false);
-  const [mutationError, setMutationError] = useState<string | null>(null);
-
-  const handleError = (error: Error) => {
-    setMutationError(error.message);
-  };
+  const [issueError, setIssueError] = useState<string | null>(null);
+  const [returnError, setReturnError] = useState<string | null>(null);
+  const issueKeySlotRef = useRef<IdempotencyKeySlot | null>(null);
+  const returnKeySlotRef = useRef<IdempotencyKeySlot | null>(null);
 
   const [issueStock, { loading: issuing }] = useMutation(ISSUE_STOCK_TO_SCOUT, {
     onCompleted: () => {
+      issueKeySlotRef.current = null;
+      setIssueError(null);
       onChanged();
     },
-    onError: handleError,
+    onError: (error: Error) => {
+      setIssueError(error.message);
+      onChanged();
+    },
   });
 
-  const [returnStock] = useMutation(RETURN_STOCK_FROM_SCOUT, {
+  const [returnStock, { loading: returning }] = useMutation(RETURN_STOCK_FROM_SCOUT, {
     onCompleted: () => {
+      returnKeySlotRef.current = null;
+      setReturnError(null);
       onChanged();
     },
-    onError: handleError,
+    onError: (error: Error) => {
+      setReturnError(error.message);
+      onChanged();
+    },
   });
 
-  const groups = groupCustodyByScout(scoutCustody.map(toCustodyRow));
+  const groups = groupCustodyByScout(
+    scoutCustody.filter((row) => row.withScoutQty > 0).map(toCustodyRow),
+  );
 
   const handleIssue = async (
     profileId: string,
@@ -339,6 +401,9 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
     quantity: number,
     reason: string,
   ) => {
+    setIssueError(null);
+    const fingerprint = `${profileId}:${campaignId}:${productId}:${quantity}:${reason}`;
+    const idempotencyKey = resolveIdempotencyKey(issueKeySlotRef, fingerprint);
     await issueStock({
       variables: {
         input: {
@@ -348,13 +413,16 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
           productId,
           quantity,
           reason: reason || undefined,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey,
         },
       },
     });
   };
 
   const handleReturn = async (group: ScoutCustodyGroup, items: ReturnStockItem[], reason: string) => {
+    setReturnError(null);
+    const fingerprint = JSON.stringify([group.profileId, group.campaignId, items, reason]);
+    const idempotencyKey = resolveIdempotencyKey(returnKeySlotRef, fingerprint);
     await returnStock({
       variables: {
         input: {
@@ -363,22 +431,33 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
           campaignId: group.campaignId,
           items,
           reason: reason || undefined,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey,
         },
       },
     });
   };
 
+  const handleOpenIssue = () => {
+    issueKeySlotRef.current = null;
+    setIssueError(null);
+    setIssueOpen(true);
+  };
+
+  const handleCloseIssue = () => {
+    setIssueError(null);
+    setIssueOpen(false);
+  };
+
   return (
     <Stack spacing={2}>
-      {mutationError && (
-        <Alert severity="error" onClose={() => setMutationError(null)}>
-          {mutationError}
+      {returnError !== null && (
+        <Alert severity="error" onClose={() => setReturnError(null)}>
+          {returnError}
         </Alert>
       )}
 
       <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
-        <Button variant="contained" onClick={() => setIssueOpen(true)} disabled={issuing}>
+        <Button variant="contained" onClick={handleOpenIssue} disabled={issuing}>
           Issue Stock to Scout
         </Button>
       </Stack>
@@ -390,7 +469,12 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
       ) : (
         <Stack spacing={0}>
           {groups.map((group) => (
-            <ScoutCustodyGroupView key={group.profileId} group={group} onReturn={handleReturn} />
+            <ScoutCustodyGroupView
+              key={group.profileId}
+              group={group}
+              isLoading={returning}
+              onReturn={handleReturn}
+            />
           ))}
         </Stack>
       )}
@@ -400,7 +484,9 @@ export const ScoutCustodySection: React.FC<ScoutCustodySectionProps> = ({
           roster={roster}
           products={products}
           isLoading={issuing}
-          onClose={() => setIssueOpen(false)}
+          errorMessage={issueError}
+          onClearError={() => setIssueError(null)}
+          onClose={handleCloseIssue}
           onSubmit={handleIssue}
         />
       )}

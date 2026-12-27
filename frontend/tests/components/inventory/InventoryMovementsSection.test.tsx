@@ -12,7 +12,7 @@
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
@@ -119,15 +119,6 @@ const movementsErrorMock: MockedResponse = {
   error: new Error('movements refused'),
 };
 
-const twoRowMock: MockedResponse = {
-  request: { query: INVENTORY_MOVEMENTS, variables: () => true },
-  result: {
-    data: {
-      inventoryMovements: { items: [makeMovement(), makeUnknownMovement()], nextToken: null },
-    },
-  },
-};
-
 const secondPageErrorMock: MockedResponse = {
   request: {
     query: INVENTORY_MOVEMENTS,
@@ -143,6 +134,15 @@ function renderMovements(mocks: MockedResponse[], products: ProductOption[] = PR
     </MockedProvider>,
   );
 }
+
+const formatExpectedLocal = (iso: string): string =>
+  new Intl.DateTimeFormat('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(new Date(iso));
 
 describe('InventoryMovementsSection', () => {
   beforeEach(() => {
@@ -172,12 +172,26 @@ describe('InventoryMovementsSection', () => {
     expect(screen.queryByRole('button', { name: 'Load More' })).not.toBeInTheDocument();
   });
 
-  test('renders rows with type, product, change, reason, and actor fallbacks', async () => {
-    renderMovements([twoRowMock]);
+  test('renders rows with local date-time, type, product, change, reason, and actor fallbacks', async () => {
+    const withTime: MockedResponse = {
+      request: { query: INVENTORY_MOVEMENTS, variables: () => true },
+      result: {
+        data: {
+          inventoryMovements: {
+            items: [
+              makeMovement({ occurredAt: '2026-03-15T18:45:00.000Z' }),
+              makeUnknownMovement(),
+            ],
+            nextToken: null,
+          },
+        },
+      },
+    };
+    renderMovements([withTime]);
     await screen.findByText('actor-1');
 
-    // mov-1: known product, mixed deltas, a reason.
-    expect(screen.getByText('1/1/2026')).toBeInTheDocument();
+    // mov-1: known product, local date AND time (not date-only), mixed deltas.
+    expect(screen.getByText(formatExpectedLocal('2026-03-15T18:45:00.000Z'))).toBeInTheDocument();
     expect(screen.getByText('Receipt')).toBeInTheDocument();
     expect(screen.getByText('Popcorn')).toBeInTheDocument();
     expect(screen.getByText('Physical +4, On Order -1, Custody +2')).toBeInTheDocument();
@@ -185,7 +199,7 @@ describe('InventoryMovementsSection', () => {
     expect(screen.getByText('actor-1')).toBeInTheDocument();
 
     // mov-x: unknown product (id fallback), all-zero deltas, null reason.
-    expect(screen.getByText('2/2/2026')).toBeInTheDocument();
+    expect(screen.getByText(formatExpectedLocal('2026-02-02T00:00:00.000Z'))).toBeInTheDocument();
     expect(screen.getByText('Stock Adjustment')).toBeInTheDocument();
     expect(screen.getByText('prod-x')).toBeInTheDocument();
     expect(screen.getByText('No stock changes')).toBeInTheDocument();
@@ -263,5 +277,155 @@ describe('InventoryMovementsSection', () => {
     await waitFor(() => {
       expect(screen.queryByText('page refused')).not.toBeInTheDocument();
     });
+  });
+
+  test('tracks pagination via hasLoadedMore even when an appended page is empty', async () => {
+    const user = userEvent.setup();
+    const requestedTokens: (string | null | undefined)[] = [];
+    const makePage = (token: string | null | undefined, items: GqlInventoryMovementFieldsFragment[], nextToken: string | null): MockedResponse => ({
+      request: {
+        query: INVENTORY_MOVEMENTS,
+        variables: (vars: GqlInventoryMovementsQueryVariables) => {
+          if (vars.nextToken !== undefined) requestedTokens.push(vars.nextToken);
+          return vars.nextToken === token;
+        },
+      },
+      result: { data: { inventoryMovements: { items, nextToken } } },
+    });
+    renderMovements([
+      makePage(undefined, [makeMovement()], 'tok-empty'),
+      makePage('tok-empty', [], 'tok-third'),
+      makePage('tok-third', [makeMovement({ movementId: 'mov-3', actorAccountId: 'third-actor' })], null),
+    ]);
+    await screen.findByText('actor-1');
+
+    await user.click(screen.getByRole('button', { name: 'Load More' }));
+    // After an empty appended page, the next Load More must follow the LAST page's token (tok-third).
+    await screen.findByRole('button', { name: 'Load More' });
+    await user.click(screen.getByRole('button', { name: 'Load More' }));
+
+    await screen.findByText('third-actor');
+    expect(requestedTokens).toEqual(['tok-empty', 'tok-third']);
+  });
+
+  test('resets pagination state when unitCampaignId changes', async () => {
+    const user = userEvent.setup();
+    const loadMoreVars: GqlInventoryMovementsQueryVariables[] = [];
+    const mocks: MockedResponse[] = [
+      {
+        request: {
+          query: INVENTORY_MOVEMENTS,
+          variables: (vars: GqlInventoryMovementsQueryVariables) => vars.unitCampaignId === 'uc-1' && vars.nextToken === undefined,
+        },
+        result: { data: { inventoryMovements: { items: [makeMovement()], nextToken: 'tok-uc1-2' } } },
+      },
+      {
+        request: {
+          query: INVENTORY_MOVEMENTS,
+          variables: (vars: GqlInventoryMovementsQueryVariables) => {
+            if (vars.nextToken === 'tok-uc1-2') loadMoreVars.push(vars);
+            return vars.nextToken === 'tok-uc1-2';
+          },
+        },
+        result: {
+          data: {
+            inventoryMovements: {
+              items: [makeMovement({ movementId: 'mov-2', actorAccountId: 'uc1-page2-actor' })],
+              nextToken: null,
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: INVENTORY_MOVEMENTS,
+          variables: (vars: GqlInventoryMovementsQueryVariables) => vars.unitCampaignId === 'uc-2' && vars.nextToken === undefined,
+        },
+        result: {
+          data: {
+            inventoryMovements: {
+              items: [makeMovement({ movementId: 'mov-uc2', unitCampaignId: 'uc-2', actorAccountId: 'uc2-actor' })],
+              nextToken: 'tok-uc2-2',
+            },
+          },
+        },
+      },
+      {
+        request: {
+          query: INVENTORY_MOVEMENTS,
+          variables: (vars: GqlInventoryMovementsQueryVariables) => vars.nextToken === 'tok-uc2-2',
+        },
+        result: {
+          data: {
+            inventoryMovements: {
+              items: [makeMovement({ movementId: 'mov-uc2-2', unitCampaignId: 'uc-2', actorAccountId: 'uc2-page2-actor' })],
+              nextToken: null,
+            },
+          },
+        },
+      },
+    ];
+    const view = render(
+      <MockedProvider mocks={mocks}>
+        <InventoryMovementsSection unitCampaignId="uc-1" products={PRODUCTS} />
+      </MockedProvider>,
+    );
+    await screen.findByText('actor-1');
+
+    await user.click(screen.getByRole('button', { name: 'Load More' }));
+    await screen.findByText('uc1-page2-actor');
+
+    view.rerender(
+      <MockedProvider mocks={mocks}>
+        <InventoryMovementsSection unitCampaignId="uc-2" products={PRODUCTS} />
+      </MockedProvider>,
+    );
+
+    await screen.findByText('uc2-actor');
+    expect(screen.queryByText('uc1-page2-actor')).not.toBeInTheDocument();
+    expect(screen.queryByText('actor-1')).not.toBeInTheDocument();
+
+    // Pagination token reset back to the new campaign's first-page token.
+    await user.click(await screen.findByRole('button', { name: 'Load More' }));
+    await screen.findByText('uc2-page2-actor');
+    expect(loadMoreVars[0]?.nextToken).toBe('tok-uc1-2');
+    expect(loadMoreVars).toHaveLength(1);
+  });
+
+  test('ignores an in-flight Load More response after the filter changes', async () => {
+    const user = userEvent.setup();
+    const mocks: MockedResponse[] = [
+      firstPageMock(),
+      secondPageMock(500), // resolves late with actor-2, nextToken null
+      {
+        request: {
+          query: INVENTORY_MOVEMENTS,
+          variables: (vars: GqlInventoryMovementsQueryVariables) => vars.productId === 'prod-2',
+        },
+        result: {
+          data: {
+            inventoryMovements: {
+              items: [makeMovement({ movementId: 'mov-cookie', productId: 'prod-2', actorAccountId: 'cookie-actor' })],
+              nextToken: null,
+            },
+          },
+        },
+      },
+    ];
+    renderMovements(mocks);
+    await screen.findByText('actor-1');
+
+    await user.click(screen.getByRole('button', { name: 'Load More' }));
+    await screen.findByRole('button', { name: 'Loading…' });
+
+    await user.click(screen.getByRole('combobox', { name: /^Product$/i }));
+    await user.click(await screen.findByRole('option', { name: /^Cookies$/ }));
+
+    await screen.findByText('cookie-actor');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+    });
+    expect(screen.queryByText('actor-2')).not.toBeInTheDocument();
+    expect(screen.getByText('cookie-actor')).toBeInTheDocument();
   });
 });

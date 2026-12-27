@@ -9,7 +9,7 @@
  * bumps the version the sections send as their expectedVersion.
  */
 
-import React, { useState, type SyntheticEvent } from 'react';
+import React, { useEffect, useState, type SyntheticEvent } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
 import { Box, Tabs, Tab } from '@mui/material';
@@ -84,39 +84,75 @@ const UnitTabs: React.FC<UnitTabsProps> = ({ tabValue, onTabChange }) => (
   </Box>
 );
 
+const getErrorText = (err: unknown, fallback: string): string =>
+  err instanceof Error && err.message ? err.message : fallback;
+
+const getBackgroundError = (refetchError: string | null, queryError: Error | undefined): string | null =>
+  refetchError ?? queryError?.message ?? null;
+
+const RefreshErrorBanner: React.FC<{ message: string | null }> = ({ message }) =>
+  message ? <ErrorAlert message={`Failed to refresh unit: ${message}`} /> : null;
+
+interface UnitDetailStateViewProps {
+  unitId: string | undefined;
+  loading: boolean;
+  error: Error | undefined;
+  unit: GqlUnitFieldsFragment | null | undefined;
+  onBack: () => void;
+}
+
+const getUnitInitialState = ({
+  unitId,
+  loading,
+  error,
+  unit,
+  onBack,
+}: UnitDetailStateViewProps): React.ReactNode | null => {
+  if (unit) {
+    return null;
+  }
+  if (loading) {
+    return <LoadingState />;
+  }
+  if (error) {
+    return <ErrorAlert message={`Failed to load unit: ${error.message}`} />;
+  }
+  return <UnitNotFoundState unitId={unitId} onBack={onBack} />;
+};
+
 export const UnitDetailPage: React.FC = () => {
   const { unitId } = useParams<{ unitId: string }>();
   const navigate = useNavigate();
   const [tabValue, setTabValue] = useState<UnitTabValue>('settings');
+  const [refetchError, setRefetchError] = useState<string | null>(null);
 
   const { data, loading, error, refetch } = useQuery<{ unit: GqlUnitFieldsFragment | null }>(GET_UNIT, {
     variables: { unitId },
     fetchPolicy: 'network-only',
   });
 
-  if (loading) {
-    return <LoadingState />;
-  }
-
-  if (error) {
-    return <ErrorAlert message={`Failed to load unit: ${error.message}`} />;
-  }
+  useEffect(() => {
+    setRefetchError(null);
+  }, [unitId]);
 
   const unit = data?.unit;
-
-  if (!unit) {
-    return (
-      <UnitNotFoundState
-        unitId={unitId}
-        onBack={() => {
-          void navigate('/units');
-        }}
-      />
-    );
+  const goToUnits = () => {
+    void navigate('/units');
+  };
+  const initialState = getUnitInitialState({ unitId, loading, error, unit, onBack: goToUnits });
+  if (initialState || !unit) {
+    return initialState;
   }
 
   const handleTabChange = (_event: SyntheticEvent, newValue: string) => {
     setTabValue(newValue as UnitTabValue);
+  };
+
+  const handleUnitChanged = () => {
+    setRefetchError(null);
+    void refetch().catch((err: unknown) => {
+      setRefetchError(getErrorText(err, 'Failed to refresh unit.'));
+    });
   };
 
   const ActiveSection = TAB_SECTIONS[tabValue];
@@ -126,16 +162,11 @@ export const UnitDetailPage: React.FC = () => {
       <PageHeader
         title={getUnitDisplayName(unit)}
         subtitle={`${unit.unitType} ${unit.unitNumber} · ${unit.city}, ${unit.state}`}
-        backButton={{
-          onClick: () => {
-            void navigate('/units');
-          },
-          label: 'Back',
-          'aria-label': 'Back to units',
-        }}
+        backButton={{ onClick: goToUnits, label: 'Back', 'aria-label': 'Back to units' }}
       />
+      <RefreshErrorBanner message={getBackgroundError(refetchError, error)} />
       <UnitTabs tabValue={tabValue} onTabChange={handleTabChange} />
-      <ActiveSection unit={unit} onUnitChanged={() => { void refetch(); }} />
+      <ActiveSection unit={unit} onUnitChanged={handleUnitChanged} />
     </Box>
   );
 };

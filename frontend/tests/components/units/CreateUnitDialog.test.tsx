@@ -15,9 +15,10 @@ import type { MockedResponse } from '@apollo/client/testing';
 import { CreateUnitDialog } from '../../../src/components/units/CreateUnitDialog';
 import { CREATE_UNIT } from '../../../src/lib/unitGraphql';
 
-// Fixed idempotency key so the captured CREATE_UNIT input is deterministic.
+// Controllable idempotency key so tests can assert reuse and rotation.
+const mockCreateIdempotencyKey = vi.fn(() => 'test-idempotency-key');
 vi.mock('../../../src/lib/idempotency', () => ({
-  createIdempotencyKey: () => 'test-idempotency-key',
+  createIdempotencyKey: () => mockCreateIdempotencyKey(),
 }));
 
 /** The timezone the dialog pre-fills: the browser's zone or America/Denver. */
@@ -315,36 +316,93 @@ describe('CreateUnitDialog', () => {
     });
   });
 
-  test('dismisses the duplicate-metadata warning with the alert close button', async () => {
+  test('blocks Escape and backdrop close while create mutation is in flight', async () => {
     const user = userEvent.setup();
-    const { onClose, onCreated } = renderDialog({ mocks: [createUnitMock(true)] });
+    const delayedMock: MockedResponse = {
+      request: {
+        query: CREATE_UNIT,
+        variables: () => true,
+      },
+      error: new Error('slow fail'),
+      delay: 1000,
+    };
+    const { onClose } = renderDialog({ mocks: [delayedMock] });
 
     await fillValidUnitFields(user);
     await user.click(screen.getByRole('button', { name: /^create unit$/i }));
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/another Unit already shares the same type, number, city, and state/i),
-      ).toBeInTheDocument();
+      expect(screen.getByRole('progressbar')).toBeInTheDocument();
     });
 
-    await user.click(within(screen.getByRole('alert')).getByRole('button'));
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+
+    const backdrop = document.querySelector('.MuiBackdrop-root');
+    if (backdrop) {
+      await user.click(backdrop);
+    }
+    expect(onClose).not.toHaveBeenCalled();
 
     await waitFor(() => {
-      expect(
-        screen.queryByText(/another Unit already shares the same type, number, city, and state/i),
-      ).not.toBeInTheDocument();
+      expect(screen.getByText('slow fail')).toBeInTheDocument();
     });
-    expect(onCreated).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  test('shows the duplicate-metadata warning and keeps the dialog open', async () => {
+  test('reuses the idempotency key on retry and rotates it when an input changes', async () => {
+    const user = userEvent.setup();
+    const capturedKeys: string[] = [];
+    let keyCounter = 0;
+    mockCreateIdempotencyKey.mockImplementation(() => `key-${++keyCounter}`);
+
+    const captureErrorMock: MockedResponse = {
+      request: {
+        query: CREATE_UNIT,
+        variables: (vars: { input: { idempotencyKey: string } }) => {
+          capturedKeys.push(vars.input.idempotencyKey);
+          return true;
+        },
+      },
+      error: new Error('network error'),
+    };
+    const captureSuccessMock: MockedResponse = {
+      request: {
+        query: CREATE_UNIT,
+        variables: (vars: { input: { idempotencyKey: string } }) => {
+          capturedKeys.push(vars.input.idempotencyKey);
+          return true;
+        },
+      },
+      result: { data: { createUnit: makeCreatedUnit(false) } },
+    };
+
+    renderDialog({ mocks: [captureErrorMock, { ...captureErrorMock }, captureSuccessMock] });
+    await fillValidUnitFields(user);
+
+    await user.click(screen.getByRole('button', { name: /^create unit$/i }));
+    await waitFor(() => expect(screen.getByText('network error')).toBeInTheDocument());
+
+    // Retrying with unchanged inputs reuses the same key.
+    await user.click(screen.getByRole('button', { name: /^create unit$/i }));
+    await waitFor(() => expect(capturedKeys).toHaveLength(2));
+    expect(capturedKeys[0]).toBe('key-1');
+    expect(capturedKeys[1]).toBe('key-1');
+    await waitFor(() => expect(screen.getByLabelText(/^Display Name/)).toBeEnabled());
+
+    // Editing a field rotates to a fresh key.
+    await user.type(screen.getByLabelText(/^Display Name/), 'Edited');
+    await user.click(screen.getByRole('button', { name: /^create unit$/i }));
+    await waitFor(() => expect(capturedKeys).toHaveLength(3));
+    expect(capturedKeys[2]).toBe('key-2');
+    mockCreateIdempotencyKey.mockImplementation(() => 'test-idempotency-key');
+  });
+
+  test('calls onCreated, disables re-submit, and shows only Close on duplicate-metadata warning', async () => {
     const user = userEvent.setup();
     const { onClose, onCreated } = renderDialog({ mocks: [createUnitMock(true)] });
 
     await fillValidUnitFields(user);
-
     await user.click(screen.getByRole('button', { name: /^create unit$/i }));
 
     await waitFor(() => {
@@ -353,8 +411,14 @@ describe('CreateUnitDialog', () => {
       ).toBeInTheDocument();
     });
 
-    expect(onCreated).not.toHaveBeenCalled();
+    expect(onCreated).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /^create unit$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^cancel$/i })).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/^City/)).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /^close$/i }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   test('surfaces a mutation error and keeps the dialog open', async () => {

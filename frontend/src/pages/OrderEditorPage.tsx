@@ -54,7 +54,7 @@ import { formatPhoneNumber } from '../lib/api-utils';
 import { formatCents } from '../lib/money';
 import { createIdempotencyKey } from '../lib/idempotency';
 import { useOrderForm, type OrderFormState, type LineItemInput } from '../hooks/useOrderForm';
-import type { GqlProduct, GqlCatalog, GqlAddress, GqlLineItem } from '../types';
+import type { GqlProduct, GqlCatalog, GqlAddress, GqlLineItem, GqlOrderFulfillment } from '../types';
 
 // Payment method interface for dynamic payment methods
 interface PaymentMethodOption {
@@ -85,7 +85,16 @@ interface OrderData {
   paymentMethod?: string;
   notes?: string;
   lineItems: GqlLineItem[];
+  fulfillments?: GqlOrderFulfillment[] | null;
 }
+
+interface CreateAttempt {
+  signature: string;
+  idempotencyKey: string;
+  orderDate: string;
+}
+
+type CreateAttemptRef = { current: CreateAttempt | null };
 
 // ============================================================================
 // Helper Functions
@@ -190,11 +199,51 @@ function buildAddressInput(formState: OrderFormState): AddressInput | null {
   };
 }
 
+function buildCreateSignature(
+  formState: OrderFormState,
+  validLineItems: LineItemInput[],
+  dbProfileId: string,
+  dbCampaignId: string,
+): string {
+  return JSON.stringify({
+    dbProfileId,
+    dbCampaignId,
+    customerName: formState.customerName,
+    customerPhone: formState.customerPhone,
+    street: formState.street,
+    city: formState.city,
+    state: formState.state,
+    zipCode: formState.zipCode,
+    paymentMethod: formState.paymentMethod,
+    consumeScoutCustody: formState.consumeScoutCustody,
+    notes: formState.notes,
+    lineItems: validLineItems.map((item) => ({ productId: item.productId, quantity: item.quantity })),
+  });
+}
+
+function resolveCreateAttempt(ref: CreateAttemptRef, signature: string): CreateAttempt {
+  if (ref.current?.signature === signature) {
+    return ref.current;
+  }
+  const attempt: CreateAttempt = {
+    signature,
+    idempotencyKey: createIdempotencyKey(),
+    orderDate: new Date().toISOString(),
+  };
+  ref.current = attempt;
+  return attempt;
+}
+
+function getFulfillmentLineIds(order: OrderData | undefined): ReadonlySet<string> {
+  return new Set((order?.fulfillments ?? []).map((record) => record.lineItemId));
+}
+
 function buildCreateOrderInput(
   formState: OrderFormState,
   dbProfileId: string,
   dbCampaignId: string,
   validLineItems: LineItemInput[],
+  attempt: Pick<CreateAttempt, 'idempotencyKey' | 'orderDate'>,
 ) {
   return {
     profileId: dbProfileId,
@@ -202,13 +251,13 @@ function buildCreateOrderInput(
     customerName: formState.customerName.trim(),
     customerPhone: formState.customerPhone.trim() || null,
     customerAddress: buildAddressInput(formState),
-    orderDate: new Date().toISOString(),
+    orderDate: attempt.orderDate,
     paymentMethod: formState.paymentMethod,
     // New orders consume scout custody stock unless the editor toggle opts
     // out; the mode is create-only (updateOrder has no such field).
     fulfillmentMode: formState.consumeScoutCustody ? 'CONSUME_SCOUT_CUSTODY' : 'NONE',
-    // One key per create: a replayed request replays the original write.
-    idempotencyKey: createIdempotencyKey(),
+    // One key per logical create attempt: retries replay the original request.
+    idempotencyKey: attempt.idempotencyKey,
     // GraphQL LineItemInput carries only productId/quantity — never leak the
     // form's lineItemId/fulfilledQuantity bookkeeping into it.
     lineItems: validLineItems.map((item) => ({ productId: item.productId, quantity: item.quantity })),
@@ -359,12 +408,20 @@ function hasFulfilledQuantity(item: LineItemInput): boolean {
   return getFulfilledQuantity(item) > 0;
 }
 
-function isProductSelectDisabled(item: LineItemInput, loading: boolean): boolean {
-  return loading || hasFulfilledQuantity(item);
+function hasFulfillmentHistory(item: LineItemInput, fulfillmentLineIds: ReadonlySet<string>): boolean {
+  return item.lineItemId !== undefined && fulfillmentLineIds.has(item.lineItemId);
 }
 
-function isRemoveDisabled(item: LineItemInput, loading: boolean, canRemove: boolean): boolean {
-  return loading || !canRemove || hasFulfilledQuantity(item);
+function isLineLocked(item: LineItemInput, lineHasHistory: boolean): boolean {
+  return lineHasHistory || hasFulfilledQuantity(item);
+}
+
+function isProductSelectDisabled(item: LineItemInput, loading: boolean, lineHasHistory: boolean): boolean {
+  return loading || isLineLocked(item, lineHasHistory);
+}
+
+function isRemoveDisabled(item: LineItemInput, loading: boolean, canRemove: boolean, lineHasHistory: boolean): boolean {
+  return loading || !canRemove || isLineLocked(item, lineHasHistory);
 }
 
 interface FulfilledQuantityCaptionProps {
@@ -384,6 +441,7 @@ interface LineItemRowProps {
   products: GqlProduct[];
   loading: boolean;
   canRemove: boolean;
+  lineHasHistory: boolean;
   onProductChange: (value: string) => void;
   onQuantityChange: (value: string) => void;
   onRemove: () => void;
@@ -395,6 +453,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
   products,
   loading,
   canRemove,
+  lineHasHistory,
   onProductChange,
   onQuantityChange,
   onRemove,
@@ -410,7 +469,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           fullWidth
           value={item.productId}
           onChange={(e) => onProductChange(e.target.value)}
-          disabled={isProductSelectDisabled(item, loading)}
+          disabled={isProductSelectDisabled(item, loading, lineHasHistory)}
           size="small"
         >
           {products.map((p) => (
@@ -438,7 +497,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
         <IconButton
           size="small"
           onClick={onRemove}
-          disabled={isRemoveDisabled(item, loading, canRemove)}
+          disabled={isRemoveDisabled(item, loading, canRemove, lineHasHistory)}
           color="error"
           aria-label="Remove product"
         >
@@ -453,6 +512,7 @@ interface LineItemsTableProps {
   lineItems: LineItemInput[];
   products: GqlProduct[];
   loading: boolean;
+  fulfillmentLineIds: ReadonlySet<string>;
   onAddItem: () => void;
   onRemoveItem: (index: number) => void;
   onItemChange: (index: number, field: 'productId' | 'quantity', value: string) => void;
@@ -462,6 +522,7 @@ const LineItemsTable: React.FC<LineItemsTableProps> = ({
   lineItems,
   products,
   loading,
+  fulfillmentLineIds,
   onAddItem,
   onRemoveItem,
   onItemChange,
@@ -498,6 +559,7 @@ const LineItemsTable: React.FC<LineItemsTableProps> = ({
                 products={products}
                 loading={loading}
                 canRemove={canRemoveItems}
+                lineHasHistory={hasFulfillmentHistory(item, fulfillmentLineIds)}
                 onProductChange={(v) => onItemChange(index, 'productId', v)}
                 onQuantityChange={(v) => onItemChange(index, 'quantity', v)}
                 onRemove={() => onRemoveItem(index)}
@@ -809,6 +871,7 @@ interface SubmitOrderParams {
   createOrder: (options: { variables: { input: ReturnType<typeof buildCreateOrderInput> } }) => Promise<unknown>;
   updateOrder: (options: { variables: { input: ReturnType<typeof buildUpdateOrderInput> } }) => Promise<unknown>;
   navigate: (path: string) => void;
+  createAttemptRef: CreateAttemptRef;
 }
 
 async function submitOrder({
@@ -817,6 +880,7 @@ async function submitOrder({
   createOrder,
   updateOrder,
   navigate,
+  createAttemptRef,
 }: SubmitOrderParams): Promise<void> {
   formState.setError(null);
 
@@ -834,7 +898,14 @@ async function submitOrder({
   formState.setLoading(true);
 
   try {
-    await executeOrderMutation(formState, urlParams, validation.validLineItems, createOrder, updateOrder);
+    await executeOrderMutation(
+      formState,
+      urlParams,
+      validation.validLineItems,
+      createOrder,
+      updateOrder,
+      createAttemptRef,
+    );
     navigate(urlParams.ordersUrl);
   } catch (err: unknown) {
     const error = err as { message?: string };
@@ -849,14 +920,18 @@ async function executeOrderMutation(
   validLineItems: LineItemInput[],
   createOrder: SubmitOrderParams['createOrder'],
   updateOrder: SubmitOrderParams['updateOrder'],
+  createAttemptRef: CreateAttemptRef,
 ): Promise<void> {
   if (urlParams.isEditing) {
     const input = buildUpdateOrderInput(formState, urlParams.dbOrderId, validLineItems);
     await updateOrder({ variables: { input } });
-  } else {
-    const input = buildCreateOrderInput(formState, urlParams.dbProfileId, urlParams.dbCampaignId, validLineItems);
-    await createOrder({ variables: { input } });
+    return;
   }
+  const signature = buildCreateSignature(formState, validLineItems, urlParams.dbProfileId, urlParams.dbCampaignId);
+  const attempt = resolveCreateAttempt(createAttemptRef, signature);
+  const input = buildCreateOrderInput(formState, urlParams.dbProfileId, urlParams.dbCampaignId, validLineItems, attempt);
+  await createOrder({ variables: { input } });
+  createAttemptRef.current = null;
 }
 
 // ============================================================================
@@ -995,6 +1070,7 @@ export const OrderEditorPage: React.FC = () => {
 
   const { loadFromOrder, setPaymentMethod } = formState;
   const loadedOrderIdRef = useRef<string | undefined>(undefined);
+  const createAttemptRef = useRef<CreateAttempt | null>(null);
 
   // Only load order data into the form when the order ID changes. Apollo can re-emit the same
   // order with a new object identity (for example, after a cache write), and reloading would
@@ -1035,6 +1111,7 @@ export const OrderEditorPage: React.FC = () => {
       urlParams,
       createOrder,
       updateOrder,
+      createAttemptRef,
       navigate: (path) => {
         void navigate(path);
       },
@@ -1057,6 +1134,7 @@ export const OrderEditorPage: React.FC = () => {
       paymentMethods={paymentMethods}
       paymentMethodsLoading={paymentMethodsLoading}
       isOwnerOrWrite={isOwnerOrWrite}
+      fulfillmentLineIds={getFulfillmentLineIds(orderData)}
       navigate={(path) => {
         void navigate(path);
       }}
@@ -1081,6 +1159,7 @@ interface OrderEditorContentProps {
   paymentMethods: PaymentMethodOption[];
   paymentMethodsLoading: boolean;
   isOwnerOrWrite: boolean;
+  fulfillmentLineIds: ReadonlySet<string>;
   navigate: (path: string) => void;
   handleCancel: () => void;
   handleSubmit: () => void;
@@ -1093,6 +1172,7 @@ const OrderEditorContent: React.FC<OrderEditorContentProps> = ({
   paymentMethods,
   paymentMethodsLoading,
   isOwnerOrWrite,
+  fulfillmentLineIds,
   navigate,
   handleCancel,
   handleSubmit,
@@ -1118,6 +1198,7 @@ const OrderEditorContent: React.FC<OrderEditorContentProps> = ({
         lineItems={formState.lineItems}
         products={products}
         loading={formState.loading}
+        fulfillmentLineIds={fulfillmentLineIds}
         onAddItem={formState.addLineItem}
         onRemoveItem={formState.removeLineItem}
         onItemChange={formState.updateLineItem}

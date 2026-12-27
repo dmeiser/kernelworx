@@ -152,6 +152,25 @@ class TestMethodView:
         assert str(view["qrCodeUrl"]).startswith("https://")
 
 
+class TestRefreshReplayQr:
+    """_refresh_replay_qr: a replayed view re-mints its URL from current metadata."""
+
+    def test_match_refreshes_url(self) -> None:
+        replay: Dict[str, Any] = {"hasQrCode": True, "qrCodeUrl": "https://stale.example/x", "paymentMethodId": PM_ID}
+        metadata: Dict[str, Any] = {"paymentMethods": [_method_entry(qr_key=ATTACH_KEY)]}
+        refreshed = ops._refresh_replay_qr(replay, metadata, UNIT)
+        assert refreshed["qrCodeUrl"] != "https://stale.example/x"
+
+    def test_method_gone_returns_replay(self) -> None:
+        replay: Dict[str, Any] = {"hasQrCode": True, "qrCodeUrl": "https://stale.example/x", "paymentMethodId": PM_ID}
+        metadata: Dict[str, Any] = {"paymentMethods": [{"paymentMethodId": "PM#other"}]}
+        assert ops._refresh_replay_qr(replay, metadata, UNIT) is replay
+
+    def test_no_methods_returns_replay(self) -> None:
+        replay: Dict[str, Any] = {"hasQrCode": True, "qrCodeUrl": None, "paymentMethodId": PM_ID}
+        assert ops._refresh_replay_qr(replay, {}, UNIT) is replay
+
+
 class TestRequireCustomMethod:
     """_require_custom_method: built-ins refused, customs copied, misses NOT_FOUND."""
 
@@ -204,7 +223,22 @@ class TestDrainPendingCleanup:
     def test_failure_is_swallowed(self) -> None:
         client = MagicMock()
         client.delete_object.side_effect = RuntimeError("boom")
-        ops._drain_pending_cleanup({"pendingCleanupS3Keys": ["k1"]}, BUCKET, client)
+        failed = ops._drain_pending_cleanup({"pendingCleanupS3Keys": ["k1"]}, BUCKET, client)
+        assert failed == ["k1"]
+
+
+class TestBestEffortDelete:
+    """_best_effort_delete: the delete lands; a failure is logged, never raised."""
+
+    def test_deletes(self) -> None:
+        client = MagicMock()
+        ops._best_effort_delete(client, BUCKET, "k1")
+        client.delete_object.assert_called_once_with(Bucket=BUCKET, Key="k1")
+
+    def test_failure_is_swallowed(self) -> None:
+        client = MagicMock()
+        client.delete_object.side_effect = RuntimeError("boom")
+        ops._best_effort_delete(client, BUCKET, "k1")
 
 
 class TestDownloadUpload:
@@ -501,9 +535,13 @@ class TestConfirmUnitPaymentMethodQrUpload:
     def test_replay(self, dynamodb_table: Any, s3_bucket: Any) -> None:
         _seed_unit(methods=[_method_entry()])
         s3_bucket.put_object(Bucket=BUCKET, Key=UPLOAD_KEY, Body=PNG_BYTES)
-        first = ops.confirm_unit_payment_method_qr_upload(_upload_args(), SUB)
+        ops.confirm_unit_payment_method_qr_upload(_upload_args(), SUB)
         second = ops.confirm_unit_payment_method_qr_upload(_upload_args(), SUB)
-        assert second["qrCodeUrl"] == first["qrCodeUrl"]
+        # The replay re-mints the presigned URL from current metadata (a cached URL can
+        # expire), so it may differ from the first call's byte-for-byte; what must hold
+        # is that it is a presigned URL for the stored attachment and the row is untouched.
+        assert second["hasQrCode"] is True
+        assert "attachments/" in str(second["qrCodeUrl"])
         assert _stored_methods()[0]["version"] == 2
 
     def test_replay_conflict(self, dynamodb_table: Any, s3_bucket: Any) -> None:

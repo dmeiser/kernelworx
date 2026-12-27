@@ -908,7 +908,7 @@ class TestShowSellQueries:
         api_calls.attach()
         opportunities = _ss_dispatch("scoutCampaignOpportunities", {"campaignId": "camp-1"})
         assert opportunities[0]["showAndSellId"] == EVENT_ID
-        assert opportunities[0]["campaignName"] == "Fall"
+        assert opportunities[0]["campaignName"] == "Spring"
         assert opportunities[0]["unitDisplayName"] == "Pack 158"
         assert opportunities[0]["mySignups"][0]["status"] == "ACTIVE"
         assert set(opportunities[0]) == _OPPORTUNITY_KEYS, "the opportunity projection widened"

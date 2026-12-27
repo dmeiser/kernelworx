@@ -48,6 +48,22 @@ describe('campaign_total_revenue_resolver response', () => {
         assert.strictEqual(response({ result: { items: [] } }), 0);
     });
 
+    it('skips an order whose projected totalAmountCents is missing', () => {
+        // The projection asks only for totalAmountCents; a legacy order row
+        // without it yields undefined, which must not poison the sum into NaN.
+        const result = response({
+            result: { items: [{ totalAmountCents: 10 }, {}, { totalAmountCents: 20 }] },
+        });
+        assert.strictEqual(result, 30);
+    });
+
+    it('skips a non-finite totalAmountCents instead of returning NaN', () => {
+        const result = response({
+            result: { items: [{ totalAmountCents: 10 }, { totalAmountCents: Number.NaN }, { totalAmountCents: Infinity }] },
+        });
+        assert.strictEqual(result, 10);
+    });
+
     it('propagates a data source error', () => {
         assert.throws(
             () => response({ error: { message: 'boom', type: 'DynamoDB:ValidationException' } }),

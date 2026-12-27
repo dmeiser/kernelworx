@@ -316,6 +316,45 @@ const buildRoundingDrafts = (draft: EventRow['roundingDraft']): Record<string, s
   return drafts;
 };
 
+/** Resolves the approved finalization snapshot using dataset fallback order. */
+const resolveApprovedFinalization = (
+  dataset: DatasetRow,
+  event: EventRow,
+): FinalizationRow | null =>
+  dataset.selectedFinalization ??
+  dataset.finalizations.find((f) => f.finalizationId === event.approvedFinalizationId) ??
+  dataset.finalizations.find((f) => f.status === 'APPROVED') ??
+  null;
+
+/** Rejects non-empty rounding inputs that are not non-negative whole numbers. */
+const validateRoundingDrafts = (
+  scouts: CreditRow[],
+  roundingDrafts: Record<string, string>,
+): string | null => {
+  for (const scout of scouts) {
+    const raw = (roundingDrafts[scout.profileId] ?? '').trim();
+    if (raw !== '' && parseWholeNumber(raw) === null) {
+      return `Rounding Cents for ${scoutLabel(scout)} must be a non-negative whole number.`;
+    }
+  }
+  return null;
+};
+
+/** Builds rounding assignments, returning [] when no cents need rounding. */
+const buildRoundingAssignments = (
+  scouts: CreditRow[],
+  roundingDrafts: Record<string, string>,
+  unassignedCents: number,
+): Array<{ profileId: string; cents: number }> => {
+  if (unassignedCents === 0) {
+    return [];
+  }
+  return scouts.map((scout) => ({
+    profileId: scout.profileId,
+    cents: parseWholeNumber(roundingDrafts[scout.profileId] ?? '') ?? 0,
+  }));
+};
+
 /** Everything the finalize click validates and submits. */
 interface FinalizeContext {
   rows: ReturnRow[];
@@ -325,6 +364,7 @@ interface FinalizeContext {
   countedCashCents: number;
   scouts: CreditRow[];
   roundingDrafts: Record<string, string>;
+  unassignedCents: number;
   remainingCents: number;
 }
 
@@ -332,6 +372,7 @@ interface FinalizeContext {
 const validateFinalizeDraft = (context: FinalizeContext): string | null =>
   validateReturnRows(context.rows) ??
   validateCashForm(context.cash, context.calculatedCents) ??
+  validateRoundingDrafts(context.scouts, context.roundingDrafts) ??
   roundingBlockMessage(context.remainingCents);
 
 /** The finalize mutation input built from the validated draft. */
@@ -348,10 +389,7 @@ const buildFinalizeInput = (context: FinalizeContext, event: EventRow): GqlFinal
   manualCashAdjustmentCents: context.adjustmentCents,
   manualCashAdjustmentReason: toNullableText(context.cash.adjustmentReason),
   cashDiscrepancyExplanation: toNullableText(context.cash.explanation),
-  roundingAssignments: context.scouts.map((scout) => ({
-    profileId: scout.profileId,
-    cents: parseWholeNumber(context.roundingDrafts[scout.profileId] ?? '') ?? 0,
-  })),
+  roundingAssignments: buildRoundingAssignments(context.scouts, context.roundingDrafts, context.unassignedCents),
 });
 
 /** The parenthetical annotation for optional reason text; empty when absent. */
@@ -866,13 +904,13 @@ const ReopenDialog: React.FC<ReopenDialogProps> = ({ isLoading, onClose, onSubmi
     try {
       await onSubmit(trimmed);
       onClose();
-    } catch {
-      // The parent surfaces mutation errors via its alert; keep the dialog open.
+    } catch (caught) {
+      setFormError(caught instanceof Error ? caught.message : 'Failed to reopen Show & Sell.');
     }
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth>
+    <Dialog open onClose={() => { if (!isLoading) onClose(); }} fullWidth>
       <DialogTitle>Reopen Show &amp; Sell</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -928,16 +966,15 @@ const FinalizedView: React.FC<FinalizedViewProps> = ({ status, finalization, onR
   if (status !== 'FINALIZED') {
     return null;
   }
-  if (finalization === null || finalization === undefined) {
-    return (
-      <Typography variant="body2" color="text.secondary">
-        No approved finalization snapshot is available.
-      </Typography>
-    );
-  }
   return (
     <Stack spacing={2}>
-      <FinalizationSnapshot finalization={finalization} />
+      {finalization === null || finalization === undefined ? (
+        <Typography variant="body2" color="text.secondary">
+          No approved finalization snapshot is available.
+        </Typography>
+      ) : (
+        <FinalizationSnapshot finalization={finalization} />
+      )}
       <Button variant="outlined" onClick={onReopen}>
         Reopen Show &amp; Sell
       </Button>
@@ -1014,10 +1051,10 @@ const ReconciliationView: React.FC<ReconciliationViewProps> = ({
         onRoundingChange={onRoundingChange}
       />
       <Stack direction="row" spacing={2}>
-        <Button variant="outlined" onClick={onRoundingSave} disabled={savingDraft}>
+        <Button variant="outlined" onClick={onRoundingSave} disabled={savingDraft || finalizing}>
           Save Rounding Draft
         </Button>
-        <Button variant="contained" onClick={onFinalize} disabled={finalizing}>
+        <Button variant="contained" onClick={onFinalize} disabled={savingDraft || finalizing}>
           Finalize Show &amp; Sell
         </Button>
       </Stack>
@@ -1068,7 +1105,6 @@ export const EventFinalizationSection: React.FC<EventFinalizationSectionProps> =
   const [reopenEvent, { loading: reopening }] = useMutation<GqlReopenShowAndSellMutation>(
     REOPEN_SHOW_AND_SELL,
     {
-      onError: (caught: Error) => setErrorMessage(caught.message),
       onCompleted: () => {
         setErrorMessage(null);
         onChanged();
@@ -1080,6 +1116,7 @@ export const EventFinalizationSection: React.FC<EventFinalizationSectionProps> =
   const roundingMap = buildRoundingMap(preview.scoutPreviews, roundingDrafts);
   const splitPreview = computeLocalSplitPreview(preview.wholePoolCents, preview.splitMethod, preview.scoutPreviews, roundingMap);
   const { adjustmentCents, countedCashCents } = cashDrafts(cashForm);
+  const approvedFinalization = resolveApprovedFinalization(dataset, event);
 
   const finalizeContext: FinalizeContext = {
     rows: returnRows,
@@ -1089,6 +1126,7 @@ export const EventFinalizationSection: React.FC<EventFinalizationSectionProps> =
     countedCashCents,
     scouts: preview.scoutPreviews,
     roundingDrafts,
+    unassignedCents: splitPreview.unassignedCents,
     remainingCents: splitPreview.remainingUnassignedCents,
   };
 
@@ -1127,6 +1165,11 @@ export const EventFinalizationSection: React.FC<EventFinalizationSectionProps> =
   };
 
   const handleSubmitRoundingSave = async (): Promise<void> => {
+    const validationError = validateRoundingDrafts(preview.scoutPreviews, roundingDrafts);
+    if (validationError !== null) {
+      setErrorMessage(validationError);
+      return;
+    }
     try {
       await updateRoundingDraft({
         variables: {
@@ -1134,10 +1177,11 @@ export const EventFinalizationSection: React.FC<EventFinalizationSectionProps> =
             showAndSellId: event.showAndSellId,
             expectedVersion: event.version,
             idempotencyKey: createIdempotencyKey(),
-            roundingAssignments: preview.scoutPreviews.map((scout) => ({
-              profileId: scout.profileId,
-              cents: parseWholeNumber(roundingDrafts[scout.profileId] ?? '') ?? 0,
-            })),
+            roundingAssignments: buildRoundingAssignments(
+              preview.scoutPreviews,
+              roundingDrafts,
+              splitPreview.unassignedCents,
+            ),
           },
         },
       });
@@ -1148,8 +1192,7 @@ export const EventFinalizationSection: React.FC<EventFinalizationSectionProps> =
   };
 
   const handleSubmitReopen = async (reason: string): Promise<void> => {
-    // Deliberately NOT catching: the dialog's own catch keeps it open on a
-    // refused reopen, while onError above surfaces the message via the alert.
+    // Deliberately NOT catching: the dialog renders the error and stays open.
     await reopenEvent({
       variables: {
         input: {
@@ -1171,7 +1214,7 @@ export const EventFinalizationSection: React.FC<EventFinalizationSectionProps> =
       <StatusNotice status={event.effectiveStatus} />
       <FinalizedView
         status={event.effectiveStatus}
-        finalization={dataset.selectedFinalization}
+        finalization={approvedFinalization}
         onReopen={() => setReopenOpen(true)}
       />
       <ReconciliationView

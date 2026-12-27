@@ -12,6 +12,7 @@ documents for tests -- except the default-client path, which is exercised
 through a patched shared resource.
 """
 
+import json
 import time
 from decimal import Decimal
 from typing import Any, Dict, List
@@ -24,6 +25,7 @@ from src.storage.uow import (
     _MAX_TRANSACTION_ITEMS,
     DEFAULT_MARKER_TTL_SECONDS,
     TransactUnitOfWork,
+    _normalize_decimals,
     build_idempotency_key,
     check_idempotency_replay,
     compute_request_fingerprint,
@@ -154,6 +156,58 @@ class TestCheckIdempotencyReplay:
         with pytest.raises(AppError) as exc_info:
             self._replay(item)
         assert exc_info.value.error_code == ErrorCode.CONFLICT
+
+    def test_replay_normalizes_decimal_payloads(self) -> None:
+        """A Decimal money field never reaches the caller's json.dumps as a raw Decimal."""
+        item = {
+            "requestFingerprint": "fp",
+            "resultId": "R1",
+            "resultPayload": {
+                "totalCents": Decimal("1000"),
+                "fee": Decimal("1.50"),
+                "lines": [{"subtotal": Decimal("2.25")}],
+                "orderId": "ORDER#1",
+            },
+        }
+        result = self._replay(item)
+        assert result == {
+            "totalCents": 1000,
+            "fee": 1.5,
+            "lines": [{"subtotal": 2.25}],
+            "orderId": "ORDER#1",
+        }
+        # The Lambda runtime's serializer has no Decimal encoder: the
+        # normalized payload must survive json.dumps untouched.
+        assert json.dumps(result) is not None
+
+
+class TestNormalizeDecimals:
+    """Decimal leaves become JSON-native numbers at any container depth."""
+
+    def test_whole_decimal_becomes_int(self) -> None:
+        result = _normalize_decimals(Decimal("1000"))
+        assert result == 1000
+        assert isinstance(result, int)
+
+    def test_fractional_decimal_becomes_float(self) -> None:
+        result = _normalize_decimals(Decimal("1.50"))
+        assert result == 1.5
+        assert isinstance(result, float)
+
+    def test_zero_and_negative_decimals_normalize(self) -> None:
+        assert _normalize_decimals(Decimal("0")) == 0
+        assert _normalize_decimals(Decimal("-2.50")) == -2.5
+
+    def test_containers_are_walked(self) -> None:
+        assert _normalize_decimals({"a": Decimal("1.5"), "b": [Decimal("2"), {"c": Decimal("2.25")}]}) == {
+            "a": 1.5,
+            "b": [2, {"c": 2.25}],
+        }
+
+    def test_non_decimal_values_pass_through(self) -> None:
+        assert _normalize_decimals("ORDER#1") == "ORDER#1"
+        assert _normalize_decimals(None) is None
+        assert _normalize_decimals(42) == 42
 
 
 class TestVersionCondition:
@@ -372,14 +426,48 @@ class TestCommit:
         assert exc_info.value.error_code == ErrorCode.DATABASE_ERROR
 
     def test_cancellation_callback_sees_the_reasons_before_the_raise(self) -> None:
+        """A conditional-conflict cancellation reports its reasons, then raises CONFLICT."""
         unit = _unit_with_one_put()
         client = MagicMock()
-        error = _canceled(["TransactionConflict"])
+        error = _canceled(["ConditionalCheckFailed"])
         client.transact_write_items.side_effect = error
+        callback = MagicMock()
+        with pytest.raises(AppError) as exc_info:
+            unit.commit(client, on_cancellation=callback)
+        callback.assert_called_once_with(error.response["CancellationReasons"], error)
+        assert exc_info.value.error_code == ErrorCode.CONFLICT
+
+    def test_callback_is_silent_for_transient_cancellation(self) -> None:
+        """A retryable cancellation is not a conflict: no callback, RESOURCE_BUSY."""
+        unit = _unit_with_one_put()
+        client = MagicMock()
+        client.transact_write_items.side_effect = _canceled(["TransactionConflict"])
+        callback = MagicMock()
+        with pytest.raises(AppError) as exc_info:
+            unit.commit(client, on_cancellation=callback)
+        callback.assert_not_called()
+        assert exc_info.value.error_code == ErrorCode.RESOURCE_BUSY
+
+    def test_callback_is_silent_for_other_cancellation_reasons(self) -> None:
+        """Reasons that are neither transient nor conditional are not reported either."""
+        unit = _unit_with_one_put()
+        client = MagicMock()
+        client.transact_write_items.side_effect = _canceled(["ItemCollectionSizeLimitExceeded"])
         callback = MagicMock()
         with pytest.raises(AppError):
             unit.commit(client, on_cancellation=callback)
-        callback.assert_called_once_with(error.response["CancellationReasons"], error)
+        callback.assert_not_called()
+
+    def test_callback_is_silent_without_cancellation_reasons(self) -> None:
+        """A bare cancellation carries no reasons: nothing to report, DATABASE_ERROR."""
+        unit = _unit_with_one_put()
+        client = MagicMock()
+        client.transact_write_items.side_effect = _client_error("TransactionCanceledException")
+        callback = MagicMock()
+        with pytest.raises(AppError) as exc_info:
+            unit.commit(client, on_cancellation=callback)
+        callback.assert_not_called()
+        assert exc_info.value.error_code == ErrorCode.DATABASE_ERROR
 
     def test_cancellation_without_callback_still_raises(self) -> None:
         unit = _unit_with_one_put()
@@ -389,11 +477,21 @@ class TestCommit:
             unit.commit(client)
         assert exc_info.value.error_code == ErrorCode.RESOURCE_BUSY
 
+    def test_classified_error_is_chained_from_the_client_error(self) -> None:
+        """The typed error leaving commit remembers the wire failure that caused it."""
+        unit = _unit_with_one_put()
+        client = MagicMock()
+        error = _canceled(["ConditionalCheckFailed"])
+        client.transact_write_items.side_effect = error
+        with pytest.raises(AppError) as exc_info:
+            unit.commit(client, conflict_message="Row moved on")
+        assert exc_info.value.__cause__ is error
+
     def test_raising_callback_error_wins(self) -> None:
         """The callback may raise; its error is what leaves commit."""
         unit = _unit_with_one_put()
         client = MagicMock()
-        client.transact_write_items.side_effect = _canceled(["TransactionConflict"])
+        client.transact_write_items.side_effect = _canceled(["ConditionalCheckFailed"])
 
         def explode(reasons: List[Dict[str, Any]], error: ClientError) -> None:
             raise ValueError("reporting failed")

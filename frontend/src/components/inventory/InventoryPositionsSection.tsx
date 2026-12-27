@@ -8,8 +8,9 @@
  * Unfulfilled Demand, and BOTH council needs (the unit's basis reading is the
  * primary highlight via getCouncilNeedsSummary; the other reading stays
  * visible as the secondary) — and hosts three ledger writes, each opened as a
- * clean dialog that validates cleanly, sends a fresh createIdempotencyKey(),
- * surfaces mutation errors via an Alert, and calls onChanged on success:
+ * clean dialog that validates cleanly, reuses one idempotency key per dialog
+ * open/payload, surfaces mutation errors inside the dialog via an Alert, and
+ * calls onChanged on success:
  *
  * - Record Receipt -> RECORD_INVENTORY_RECEIPT (positive whole-number
  *   quantity, optional reason)
@@ -19,7 +20,7 @@
  *   delta, optional reason, expectedVersion: position.version)
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import {
   Alert,
@@ -94,6 +95,43 @@ const validateSignedDelta = (raw: string): ValidatedNumber => {
     : { ok: true, value };
 };
 
+/** Maximum trimmed reason length accepted by the ledger domain. */
+const MAX_REASON_LENGTH = 300;
+
+/** Validates the trimmed reason: required when flagged and at most 300 chars. */
+const validateReason = (reason: string, required: boolean): string | null => {
+  if (required && reason === '') {
+    return 'A reason is required for this adjustment.';
+  }
+  if (reason.length > MAX_REASON_LENGTH) {
+    return `Reason must be at most ${MAX_REASON_LENGTH} characters.`;
+  }
+  return null;
+};
+
+interface IdempotencyKeySlot {
+  fingerprint: string;
+  key: string;
+}
+
+/** Returns the slot's key for an unchanged payload, minting a fresh one otherwise. */
+const resolveIdempotencyKey = (slot: { current: IdempotencyKeySlot | null }, fingerprint: string): string => {
+  const existing = slot.current;
+  if (existing !== null && existing.fingerprint === fingerprint) {
+    return existing.key;
+  }
+  const key = createIdempotencyKey();
+  slot.current = { fingerprint, key };
+  return key;
+};
+
+/** Reads the position's latest snapshot from the positions prop (fresh OCC version). */
+const freshPositionFor = (
+  positions: GqlInventoryPositionFieldsFragment[],
+  fallback: GqlInventoryPositionFieldsFragment,
+): GqlInventoryPositionFieldsFragment =>
+  positions.find((position) => position.productId === fallback.productId) ?? fallback;
+
 /** The dialog copy and validation for one position action. */
 interface ActionConfig {
   title: string;
@@ -113,6 +151,8 @@ interface PositionActionDialogProps {
   config: ActionConfig;
   productLabel: string;
   isLoading: boolean;
+  mutationError: string | null;
+  onClearMutationError: () => void;
   onClose: () => void;
   onSubmit: (value: number, reason: string) => Promise<void>;
 }
@@ -126,12 +166,20 @@ const PositionActionDialog: React.FC<PositionActionDialogProps> = ({
   config,
   productLabel,
   isLoading,
+  mutationError,
+  onClearMutationError,
   onClose,
   onSubmit,
 }) => {
   const [quantityRaw, setQuantityRaw] = useState('');
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+
+  const alertMessage = formError ?? mutationError;
+  const handleDismissAlert = () => {
+    setFormError(null);
+    onClearMutationError();
+  };
 
   const handleSubmit = async () => {
     const validated = config.validate(quantityRaw);
@@ -140,8 +188,9 @@ const PositionActionDialog: React.FC<PositionActionDialogProps> = ({
       return;
     }
     const trimmedReason = reason.trim();
-    if (config.reasonRequired && trimmedReason === '') {
-      setFormError('A reason is required for this adjustment.');
+    const reasonError = validateReason(trimmedReason, config.reasonRequired);
+    if (reasonError !== null) {
+      setFormError(reasonError);
       return;
     }
     setFormError(null);
@@ -149,18 +198,26 @@ const PositionActionDialog: React.FC<PositionActionDialogProps> = ({
       await onSubmit(validated.value, trimmedReason);
       onClose();
     } catch {
-      // The parent surfaces mutation errors via its alert; keep the dialog open.
+      // The parent surfaces the mutation error inside this dialog; keep it open.
     }
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth>
+    <Dialog
+      open
+      onClose={() => {
+        if (!isLoading) {
+          onClose();
+        }
+      }}
+      fullWidth
+    >
       <DialogTitle>{config.title}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
-          {formError && (
-            <Alert severity="error" onClose={() => setFormError(null)}>
-              {formError}
+          {alertMessage !== null && (
+            <Alert severity="error" onClose={handleDismissAlert}>
+              {alertMessage}
             </Alert>
           )}
           <TextField
@@ -323,40 +380,39 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
 }) => {
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
+  const keySlotRef = useRef<IdempotencyKeySlot | null>(null);
 
+  const handleCompleted = () => {
+    setMutationError(null);
+    onChanged();
+  };
   const handleError = (error: Error) => {
     setMutationError(error.message);
   };
 
   const [recordReceipt, { loading: recording }] = useMutation(RECORD_INVENTORY_RECEIPT, {
-    onCompleted: () => {
-      onChanged();
-    },
+    onCompleted: handleCompleted,
     onError: handleError,
   });
 
   const [adjustInventory, { loading: adjusting }] = useMutation(ADJUST_INVENTORY, {
-    onCompleted: () => {
-      onChanged();
-    },
+    onCompleted: handleCompleted,
     onError: handleError,
   });
 
   const [adjustCouncilOnOrder, { loading: adjustingOnOrder }] = useMutation(ADJUST_COUNCIL_ON_ORDER, {
-    onCompleted: () => {
-      onChanged();
-    },
+    onCompleted: handleCompleted,
     onError: handleError,
   });
 
   const busy = anyWriteBusy(recording, adjusting, adjustingOnOrder);
 
-  // One dispatcher per action; each builds its input around the pending position.
+  // One dispatcher per action; each builds its input around the fresh position.
   const dispatchers: Record<
     PositionAction,
-    (position: GqlInventoryPositionFieldsFragment, value: number, reason: string) => Promise<void>
+    (position: GqlInventoryPositionFieldsFragment, value: number, reason: string, idempotencyKey: string) => Promise<void>
   > = {
-    receipt: async (position, value, reason) => {
+    receipt: async (position, value, reason, idempotencyKey) => {
       await recordReceipt({
         variables: {
           input: {
@@ -364,12 +420,12 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
             productId: position.productId,
             quantity: value,
             reason: reason || undefined,
-            idempotencyKey: createIdempotencyKey(),
+            idempotencyKey,
           },
         },
       });
     },
-    adjust: async (position, value, reason) => {
+    adjust: async (position, value, reason, idempotencyKey) => {
       await adjustInventory({
         variables: {
           input: {
@@ -378,12 +434,12 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
             quantityDelta: value,
             reason,
             expectedVersion: position.version,
-            idempotencyKey: createIdempotencyKey(),
+            idempotencyKey,
           },
         },
       });
     },
-    onOrder: async (position, value, reason) => {
+    onOrder: async (position, value, reason, idempotencyKey) => {
       await adjustCouncilOnOrder({
         variables: {
           input: {
@@ -392,7 +448,7 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
             quantityDelta: value,
             reason: reason || undefined,
             expectedVersion: position.version,
-            idempotencyKey: createIdempotencyKey(),
+            idempotencyKey,
           },
         },
       });
@@ -405,21 +461,30 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
       return;
     }
     /* v8 ignore stop */
-    await dispatchers[pending.action](pending.position, value, reason);
+    setMutationError(null);
+    const position = freshPositionFor(positions, pending.position);
+    const fingerprint = `${pending.action}:${position.productId}:${value}:${reason}`;
+    const idempotencyKey = resolveIdempotencyKey(keySlotRef, fingerprint);
+    await dispatchers[pending.action](position, value, reason, idempotencyKey);
+  };
+
+  const handleOpenAction = (position: GqlInventoryPositionFieldsFragment, action: PositionAction) => {
+    keySlotRef.current = null;
+    setMutationError(null);
+    setPending({ position, action });
+  };
+
+  const handleCloseDialog = () => {
+    setMutationError(null);
+    setPending(null);
   };
 
   return (
     <Stack spacing={2}>
-      {mutationError !== null && (
-        <Alert severity="error" onClose={() => setMutationError(null)}>
-          {mutationError}
-        </Alert>
-      )}
-
       <PositionsOrEmpty
         positions={positions}
         councilNeedBasis={councilNeedBasis}
-        onAction={(position, action) => setPending({ position, action })}
+        onAction={handleOpenAction}
       />
 
       {pending !== null && (
@@ -427,7 +492,9 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
           config={ACTION_CONFIGS[pending.action]}
           productLabel={pending.position.productName}
           isLoading={busy}
-          onClose={() => setPending(null)}
+          mutationError={mutationError}
+          onClearMutationError={() => setMutationError(null)}
+          onClose={handleCloseDialog}
           onSubmit={handleSubmit}
         />
       )}

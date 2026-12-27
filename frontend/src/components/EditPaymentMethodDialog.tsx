@@ -10,12 +10,11 @@
  *   UNIT_RESERVED_NAMES to also reject 'other'. The wrapper re-validates
  *   with the forwarded reservedNames in its submit handler because the
  *   shared dialog validates against the default list only; an invalid name
- *   throws so the dialog stays open and the message is shown beside it.
+ *   throws so the dialog stays open and the message is shown inside the dialog content.
  * - Loading state during update
  */
 
 import React, { useEffect, useState } from 'react';
-import { Alert } from '@mui/material';
 import { PaymentMethodDialog } from './PaymentMethodDialog';
 import { RESERVED_NAMES, validatePaymentMethodName } from '../lib/paymentMethodValidation';
 
@@ -41,9 +40,9 @@ export const EditPaymentMethodDialog: React.FC<EditPaymentMethodDialogProps> = (
 }) => {
   const [nameError, setNameError] = useState<string | null>(null);
 
-  // Clear a stale validation error whenever the dialog closes.
+  // Clear a stale validation error whenever the dialog opens or closes.
   useEffect(() => {
-    if (!open) setNameError(null);
+    setNameError(null);
   }, [open]);
 
   const handleSubmit = async (newName: string): Promise<void> => {
@@ -53,25 +52,25 @@ export const EditPaymentMethodDialog: React.FC<EditPaymentMethodDialogProps> = (
       throw new Error(result.error);
     }
     setNameError(null);
-    await onUpdate(currentName, newName);
+    try {
+      await onUpdate(currentName, newName);
+    } catch (err) {
+      setNameError(err instanceof Error ? err.message : 'Failed to update payment method');
+      throw err;
+    }
   };
 
   return (
-    <>
-      {nameError && (
-        <Alert severity="error" sx={{ mb: 2 }}>
-          {nameError}
-        </Alert>
-      )}
-      <PaymentMethodDialog
-        mode="edit"
-        open={open}
-        onClose={onClose}
-        onSubmit={handleSubmit}
-        existingNames={existingNames}
-        currentName={currentName}
-        isLoading={isLoading}
-      />
-    </>
+    <PaymentMethodDialog
+      mode="edit"
+      open={open}
+      onClose={onClose}
+      onSubmit={handleSubmit}
+      existingNames={existingNames}
+      currentName={currentName}
+      isLoading={isLoading}
+      externalError={nameError}
+      onExternalErrorClear={() => setNameError(null)}
+    />
   );
 };

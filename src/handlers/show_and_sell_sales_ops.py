@@ -109,26 +109,36 @@ def _require_open_allocation(allocation: OptRow, delta: int) -> None:
         raise AppError(ErrorCode.CONFLICT, _MSG_ALLOCATION)
 
 
-def _require_handoff(balance: Row, allocation: OptRow, delta: int, pre_finalized: bool) -> None:
+def _require_handoff(balance: Row, allocation: OptRow, delta: int, pre_finalized: bool, rel_q: int = 0) -> None:
     """An immediate sell must fit the sellable stock and, pre-finalized, the OPEN allocation."""
     if delta > 0:
         sellable = store._int_of(balance.get("kernelPhysicalQty")) - store._int_of(balance.get("soldInPossessionQty"))
-        if sellable < delta:
+        if sellable + rel_q < delta:
             raise AppError(ErrorCode.CONFLICT, _MSG_SELLABLE)
         if pre_finalized:
             _require_open_allocation(allocation, delta)
 
 
-def _allocation_update(allocation: Row, delta: int, pre_finalized: bool, now: str) -> Row:
-    """The ALLOC# rewrite an immediate handoff produces under the row's version guard."""
-    sold_qty = max(0, store._int_of(allocation.get("soldQty")) + delta)
-    updated: Row = {**allocation, "soldQty": sold_qty, "version": store._int_of(allocation.get("version")) + 1}
-    updated["updatedAt"] = now
-    if pre_finalized:
-        updated["remainingQty"] = max(0, store._int_of(allocation.get("remainingQty")) - delta)
+def _apply_alloc_state(updated: Row, remaining: int, released: int, delta: int, released_row: bool) -> None:
+    if released_row and delta < 0:
+        updated.update({"status": "RELEASED", "remainingQty": 0, "releasedQty": released - delta})
     else:
-        updated["status"] = "RELEASED"
-        updated["remainingQty"] = 0
+        updated["remainingQty"] = max(0, remaining - delta)
+
+
+def _allocation_update(allocation: Row, delta: int, pre_finalized: bool, now: str) -> OptRow:
+    """The ALLOC# rewrite an immediate handoff produces under the row's version guard."""
+    released_row = str(allocation.get("status", "")) == "RELEASED"
+    if not pre_finalized and released_row:
+        return None
+    sold_qty = max(0, store._int_of(allocation.get("soldQty")) + delta)
+    remaining, released = store._int_of(allocation.get("remainingQty")), store._int_of(allocation.get("releasedQty"))
+    version = store._int_of(allocation.get("version")) + 1
+    updated: Row = {**allocation, "soldQty": sold_qty, "version": version, "updatedAt": now}
+    if pre_finalized:
+        _apply_alloc_state(updated, remaining, released, delta, released_row)
+    else:
+        updated.update({"status": "RELEASED", "remainingQty": 0, "releasedQty": released + remaining})
     return updated
 
 
@@ -152,11 +162,10 @@ def _owed_update(stored: Row, new_we_owe: int, buyer: Row, now: str) -> Tuple[Ro
     status = sales_rules.WE_OWE_STATUS_CLOSED if remaining == 0 else sales_rules.WE_OWE_STATUS_OPEN
     close_reason = sales_rules.WE_OWE_CLOSE_FULFILLED if fulfilled > 0 else sales_rules.WE_OWE_CLOSE_CANCELLED
     updated: Row = {**stored, "originalQty": original, "cancelledQty": original - fulfilled - remaining}
-    updated.update({"remainingQty": remaining, "reservedQty": kept, "uncoveredQty": remaining - kept})
+    updated.update({"remainingQty": remaining, "reservedQty": kept, "uncoveredQty": remaining - kept, "updatedAt": now})
     updated.update({"status": status, "closeReason": close_reason if remaining == 0 else None})
-    updated.update({"buyerName": _owed_buyer_name(stored, buyer, remaining)})
-    updated.update({"buyerPhone": buyer["buyerPhone"], "buyerEmail": buyer["buyerEmail"]})
-    updated.update({"version": store._int_of(stored.get("version")) + 1, "updatedAt": now})
+    updated.update({"buyerName": _owed_buyer_name(stored, buyer, remaining), "buyerPhone": buyer["buyerPhone"]})
+    updated.update({"buyerEmail": buyer["buyerEmail"], "version": store._int_of(stored.get("version")) + 1})
     return updated, reserved - kept
 
 
@@ -169,8 +178,7 @@ def _minted_owed_pair(ctx: Row, sale_id: str, line: Row, buyer: Row) -> Rows:
     row.update({"productId": str(line["productId"]), "productNameSnapshot": line.get("productNameSnapshot")})
     row.update({"unitPriceCentsSnapshot": line.get("unitPriceCentsSnapshot"), "lineItemId": str(line["lineItemId"])})
     row.update({"showAndSellId": event_id, "saleId": sale_id, "locationName": str(event.get("locationName", ""))})
-    row.update({"unitId": str(bundle["unitId"]), "unitCampaignId": str(bundle["ucId"])})
-    row.update(buyer)
+    row.update({"unitId": str(bundle["unitId"]), "unitCampaignId": str(bundle["ucId"]), **buyer})
     row.update({"originalQty": qty, "fulfilledQty": 0, "cancelledQty": 0, "remainingQty": qty})
     row.update({"reservedQty": 0, "uncoveredQty": qty, "status": sales_rules.WE_OWE_STATUS_OPEN})
     row.update({"closeReason": None, "fulfillments": [], "version": 1, "createdAt": now, "updatedAt": now})
@@ -203,7 +211,7 @@ def _product_effect(ctx: Row, pid: str, old_q: int, new_q: int, rel_q: int, mov:
     allocation = store._get_item(store._ledger(), {"pk": bundle["pk"], "sk": store._alloc_sk(pid, ctx["event_id"])})
     pre_finalized = not event.get("latestFinalizationId")
     delta = new_q - old_q
-    _require_handoff(balance, allocation, delta, pre_finalized)
+    _require_handoff(balance, allocation, delta, pre_finalized, rel_q)
     tags: Dict[str, Any] = {"showAndSellId": ctx["event_id"], "reason": reason}
 
     def mov_row(mid: str, movement_type: str, deltas: Tuple[int, int, int, int]) -> Row:

@@ -26,7 +26,7 @@
  * refetches the event list.
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useQuery, useMutation } from '@apollo/client/react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -316,11 +316,23 @@ const ShowAndSellEventsList: React.FC<EventsListProps> = ({ loading, error, even
   );
 };
 
+/** Returns the same idempotency key while the payload matches, else creates a new one. */
+const resolveDialogKey = (
+  ref: React.MutableRefObject<{ fingerprint: string; key: string } | null>,
+  payload: unknown,
+): string => {
+  const fingerprint = JSON.stringify(payload);
+  if (ref.current?.fingerprint !== fingerprint) {
+    ref.current = { fingerprint, key: createIdempotencyKey() };
+  }
+  return ref.current.key;
+};
+
 interface CreateShowAndSellDialogProps {
   defaultSplitMethod: GqlSplitMethod;
   isLoading: boolean;
   onClose: () => void;
-  onSubmit: (submission: CreateSubmission) => Promise<void>;
+  onSubmit: (submission: CreateSubmission, idempotencyKey: string) => Promise<void>;
 }
 
 /** The create dialog: location, address, start/end window, split method, and we-owe flag. */
@@ -337,6 +349,13 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
   const [splitMethod, setSplitMethod] = useState<GqlSplitMethod>(defaultSplitMethod);
   const [weOweEnabled, setWeOweEnabled] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const handleClose = (): void => {
+    if (!isLoading) {
+      onClose();
+    }
+  };
 
   const handleSubmit = async () => {
     const validated = validateCreateForm(locationName, address, startRaw, endRaw, splitMethod, weOweEnabled);
@@ -345,16 +364,17 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
       return;
     }
     setFormError(null);
+    const idempotencyKey = resolveDialogKey(idempotencyRef, validated.submission);
     try {
-      await onSubmit(validated.submission);
+      await onSubmit(validated.submission, idempotencyKey);
       onClose();
-    } catch {
-      // The parent surfaces mutation errors via its alert; keep the dialog open.
+    } catch (caught) {
+      setFormError(caught instanceof Error ? caught.message : 'Failed to create Show & Sell.');
     }
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth>
+    <Dialog open onClose={handleClose} fullWidth>
       <DialogTitle>Create Show & Sell</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -418,7 +438,7 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={isLoading}>
+        <Button onClick={handleClose} disabled={isLoading}>
           Cancel
         </Button>
         <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading}>
@@ -433,7 +453,7 @@ interface EditShowAndSellDialogProps {
   event: EventRow;
   isLoading: boolean;
   onClose: () => void;
-  onSubmit: (event: EventRow, submission: EditSubmission) => Promise<void>;
+  onSubmit: (event: EventRow, submission: EditSubmission, idempotencyKey: string) => Promise<void>;
 }
 
 /**
@@ -447,6 +467,13 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({ event, is
   const [splitMethod, setSplitMethod] = useState<GqlSplitMethod>(event.splitMethod);
   const [weOweEnabled, setWeOweEnabled] = useState(event.weOweEnabled);
   const [formError, setFormError] = useState<string | null>(null);
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const handleClose = (): void => {
+    if (!isLoading) {
+      onClose();
+    }
+  };
 
   const handleSubmit = async () => {
     const validated = validateEditForm(locationName, address);
@@ -455,16 +482,21 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({ event, is
       return;
     }
     setFormError(null);
+    const submission: EditSubmission = { ...validated.submission, splitMethod, weOweEnabled };
+    const idempotencyKey = resolveDialogKey(idempotencyRef, {
+      showAndSellId: event.showAndSellId,
+      ...submission,
+    });
     try {
-      await onSubmit(event, { ...validated.submission, splitMethod, weOweEnabled });
+      await onSubmit(event, submission, idempotencyKey);
       onClose();
-    } catch {
-      // The parent surfaces mutation errors via its alert; keep the dialog open.
+    } catch (caught) {
+      setFormError(caught instanceof Error ? caught.message : 'Failed to update Show & Sell.');
     }
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth>
+    <Dialog open onClose={handleClose} fullWidth>
       <DialogTitle>Edit Show & Sell</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -512,7 +544,7 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({ event, is
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={isLoading}>
+        <Button onClick={handleClose} disabled={isLoading}>
           Cancel
         </Button>
         <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading}>
@@ -527,13 +559,20 @@ interface CancelShowAndSellDialogProps {
   event: EventRow;
   isLoading: boolean;
   onClose: () => void;
-  onSubmit: (event: EventRow, reason: string) => Promise<void>;
+  onSubmit: (event: EventRow, reason: string, idempotencyKey: string) => Promise<void>;
 }
 
 /** The cancel dialog: a reason is required because a cancellation must be explainable. */
 const CancelShowAndSellDialog: React.FC<CancelShowAndSellDialogProps> = ({ event, isLoading, onClose, onSubmit }) => {
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const handleClose = (): void => {
+    if (!isLoading) {
+      onClose();
+    }
+  };
 
   const handleSubmit = async () => {
     const trimmed = reason.trim();
@@ -542,16 +581,20 @@ const CancelShowAndSellDialog: React.FC<CancelShowAndSellDialogProps> = ({ event
       return;
     }
     setFormError(null);
+    const idempotencyKey = resolveDialogKey(idempotencyRef, {
+      showAndSellId: event.showAndSellId,
+      reason: trimmed,
+    });
     try {
-      await onSubmit(event, trimmed);
+      await onSubmit(event, trimmed, idempotencyKey);
       onClose();
-    } catch {
-      // The parent surfaces mutation errors via its alert; keep the dialog open.
+    } catch (caught) {
+      setFormError(caught instanceof Error ? caught.message : 'Failed to cancel Show & Sell.');
     }
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth>
+    <Dialog open onClose={handleClose} fullWidth>
       <DialogTitle>Cancel Show & Sell</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -572,7 +615,7 @@ const CancelShowAndSellDialog: React.FC<CancelShowAndSellDialogProps> = ({ event
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={isLoading}>
+        <Button onClick={handleClose} disabled={isLoading}>
           Cancel
         </Button>
         <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading}>
@@ -594,9 +637,9 @@ interface ShowAndSellDialogsProps {
   onCloseCreate: () => void;
   onCloseEdit: () => void;
   onCloseCancel: () => void;
-  onSubmitCreate: (submission: CreateSubmission) => Promise<void>;
-  onSubmitEdit: (event: EventRow, submission: EditSubmission) => Promise<void>;
-  onSubmitCancel: (event: EventRow, reason: string) => Promise<void>;
+  onSubmitCreate: (submission: CreateSubmission, idempotencyKey: string) => Promise<void>;
+  onSubmitEdit: (event: EventRow, submission: EditSubmission, idempotencyKey: string) => Promise<void>;
+  onSubmitCancel: (event: EventRow, reason: string, idempotencyKey: string) => Promise<void>;
 }
 
 /** The three dialogs, each rendered only while its trigger is active. */
@@ -670,12 +713,14 @@ export const ShowAndSellsSection: React.FC<ShowAndSellsSectionProps> = ({
     },
   );
 
-  const handleError = (caught: Error) => {
-    setMutationError(caught.message);
+  const handleError = () => {
+    // Dialogs surface mutation errors directly; refetch so event versions stay fresh.
+    void refetch();
   };
 
   // A create/edit/cancel rewrites the event list, so refresh it once the write lands.
   const refreshEvents = () => {
+    setMutationError(null);
     void refetch();
   };
 
@@ -698,39 +743,42 @@ export const ShowAndSellsSection: React.FC<ShowAndSellsSectionProps> = ({
     );
   };
 
-  const handleCreateSubmit = async (submission: CreateSubmission) => {
+  const handleCreateSubmit = async (submission: CreateSubmission, idempotencyKey: string) => {
+    setMutationError(null);
     await createEvent({
       variables: {
         input: {
           ...submission,
           unitCampaignId,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey,
         },
       },
     });
   };
 
-  const handleEditSubmit = async (event: EventRow, submission: EditSubmission) => {
+  const handleEditSubmit = async (event: EventRow, submission: EditSubmission, idempotencyKey: string) => {
+    setMutationError(null);
     await updateEvent({
       variables: {
         input: {
           ...submission,
           showAndSellId: event.showAndSellId,
           expectedVersion: event.version,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey,
         },
       },
     });
   };
 
-  const handleCancelSubmit = async (event: EventRow, reason: string) => {
+  const handleCancelSubmit = async (event: EventRow, reason: string, idempotencyKey: string) => {
+    setMutationError(null);
     await cancelEvent({
       variables: {
         input: {
           showAndSellId: event.showAndSellId,
           reason,
           expectedVersion: event.version,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey,
         },
       },
     });

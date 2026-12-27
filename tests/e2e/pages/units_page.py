@@ -3,6 +3,7 @@
 import pathlib
 import time
 import urllib.parse
+from collections.abc import Callable
 
 from playwright.sync_api import Locator, Page, expect
 
@@ -13,9 +14,26 @@ _ALERT_TIMEOUT_MS: int = 15_000
 _DIALOG_TIMEOUT_MS: int = 10_000
 _ROW_TIMEOUT_MS: int = 10_000
 _UPLOAD_TIMEOUT_MS: int = 20_000
+_MUTATION_TIMEOUT_MS: int = 15_000
 _CREATE_SETTLE_TIMEOUT_S: float = 15.0
 _SETTLE_TIMEOUT_S: float = 15.0
 _REFETCH_TIMEOUT_S: float = 20.0
+
+
+def _graphql_response_for(operation: str) -> Callable:
+    """Return a predicate matching a GraphQL response whose body names *operation*.
+
+    Mirrors :mod:`tests.e2e.pages.public_order_page`'s predicate: the response
+    must be a ``/graphql`` call whose request body carries *operation*.
+    """
+
+    def matches(response) -> bool:
+        if "/graphql" not in response.url:
+            return False
+        body = response.request.post_data or ""
+        return operation in body
+
+    return matches
 
 
 class UnitsPage(BasePage):
@@ -33,11 +51,13 @@ class UnitsPage(BasePage):
 
     * Rows are targeted by scoping to ``div.MuiCard-root`` filtered by exact
       text (the same pattern as :mod:`tests.e2e.pages.payment_page`).
-    * MUI ``Typography`` renders a ``<span>`` when it carries no variant and no
-      component, a ``<p>`` for ``body1``/``body2``/``caption``, and the heading
-      tag for ``h1``-``h6``.  The invite-code and join-code rows are therefore
-      ``span``/``p`` text nodes; row-level actions are reached through
-      ``xpath=ancestor::div[1]`` from the row's action button.
+    * MUI ``Typography`` maps its variant to a tag: ``body1``/``body2``
+      render a ``<p>`` (``body1`` is the variant-less default), ``subtitle1``
+      / ``subtitle2`` an ``<h6>``, and ``caption`` a ``<span>``; the ``h1``-
+      ``h6`` variants render their heading tag.  The invite code and campaign
+      header rows are therefore ``p``/``h6`` text nodes; row-level actions
+      are reached through ``xpath=ancestor::div[1]`` from the row's action
+      button.
     * MUI ``Alert`` severity classes carry the severity (``error`` ->
       ``MuiAlert-standardError``); every Alert has ``role="alert"``.
     * The payment-methods section reuses the account page's
@@ -237,9 +257,11 @@ class UnitsPage(BasePage):
     def create_unit(self, unit_type: str, unit_number: int, city: str, state: str, display_name: str = "") -> bool:
         """Create a unit through the *Create Unit* dialog.
 
-        Waits for either outcome: a clean create (the dialog closes and the
-        list refetches) or the duplicate-metadata warning (the dialog stays
-        open — the unit was still created server-side with a fresh id).
+        Waits for the ``CreateUnit`` mutation's GraphQL response: a clean
+        create closes the dialog and refetches the list, the duplicate-
+        metadata warning keeps the dialog open (the unit was still created
+        server-side with a fresh id), and a mutation error fails the test
+        with the server's message.
 
         Args:
             unit_type: One of the dialog's unit types (e.g. ``"Pack"``).
@@ -251,6 +273,10 @@ class UnitsPage(BasePage):
         Returns:
             ``True`` for a clean create, ``False`` when the server warned about
             duplicate metadata (the dialog remains open).
+
+        Raises:
+            AssertionError: When the ``CreateUnit`` mutation answers with
+                GraphQL errors.
         """
         self.get_by_role_button(self._CREATE_BTN).click()
         dialog = self.wait_for_dialog(self._CREATE_DIALOG_TITLE)
@@ -260,16 +286,20 @@ class UnitsPage(BasePage):
         self.page.get_by_label(self._STATE_LABEL).fill(state)
         if display_name:
             self.page.get_by_label(self._DISPLAY_NAME_LABEL).fill(display_name)
-        dialog.get_by_role("button", name=self._CREATE_SUBMIT_BTN, exact=True).click()
-        deadline = time.monotonic() + _CREATE_SETTLE_TIMEOUT_S
-        while time.monotonic() < deadline:
-            if self.has_duplicate_warning():
-                return False
-            if dialog.is_hidden():
-                self.wait_for_loading()
-                return True
-            self.page.wait_for_timeout(100)
-        raise AssertionError("Create Unit neither closed the dialog nor warned about duplicate metadata")
+        with self.page.expect_response(
+            _graphql_response_for("mutation CreateUnit"), timeout=_MUTATION_TIMEOUT_MS
+        ) as response_info:
+            dialog.get_by_role("button", name=self._CREATE_SUBMIT_BTN, exact=True).click()
+        payload = response_info.value.json()
+        errors = payload.get("errors") or []
+        assert not errors, f"CreateUnit failed: {errors}"
+        result = (payload.get("data") or {}).get("createUnit") or {}
+        if result.get("duplicateMetadataWarning"):
+            expect(self.page.get_by_text(self._DUPLICATE_WARNING_FRAGMENT).first).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+            return False
+        expect(dialog).to_be_hidden(timeout=_ROW_TIMEOUT_MS)
+        self.wait_for_loading()
+        return True
 
     def save_settings(self, display_name: str = "") -> None:
         """Save the Settings tab form after editing the display name.
@@ -335,8 +365,9 @@ class UnitsPage(BasePage):
         """Return the codes of every pending invite, in DOM order.
 
         Each invite row carries a *Copy Code* button; the code itself is the
-        row's first ``Typography`` (a ``span`` — MUI renders variant-less
-        Typography as a span).
+        row's variant-less ``Typography``, which MUI renders as a ``p`` (the
+        default variant is ``body1``).  The row's ``span`` is the *expires*
+        caption, so scoping to ``span`` would harvest expiry dates instead.
 
         Returns:
             List of invite code strings.
@@ -345,7 +376,7 @@ class UnitsPage(BasePage):
         codes: list[str] = []
         for index in range(buttons.count()):
             row = buttons.nth(index).locator("xpath=ancestor::div[1]")
-            code = row.locator("span").first.inner_text().strip()
+            code = row.locator("p").first.inner_text().strip()
             if code:
                 codes.append(code)
         return codes
@@ -356,7 +387,7 @@ class UnitsPage(BasePage):
         Args:
             invite_code: Exact invite code rendered on a pending row.
         """
-        code = self.page.locator("span", has_text=invite_code).first
+        code = self.page.locator("p", has_text=invite_code).first
         return code.locator("xpath=ancestor::div[1]")
 
     def revoke_invite(self, invite_code: str) -> None:
@@ -459,12 +490,13 @@ class UnitsPage(BasePage):
         """Return the campaign header row containing *campaign_name*.
 
         The row carries the name, the Active/Inactive chip, the catalog/seller
-        caption, and the row actions.
+        caption, and the row actions.  The campaign header is a ``subtitle1``
+        Typography (an ``h6``), so the match accepts ``h6`` or ``p``.
 
         Args:
             campaign_name: Substring of the campaign name.
         """
-        heading = self.page.locator("p", has_text=campaign_name).first
+        heading = self.page.locator("h6, p", has_text=campaign_name).first
         return heading.locator("xpath=ancestor::div[1]")
 
     def has_campaign(self, campaign_name: str) -> bool:
@@ -473,7 +505,7 @@ class UnitsPage(BasePage):
         Args:
             campaign_name: Substring of the campaign name.
         """
-        heading = self.page.locator("p", has_text=campaign_name)
+        heading = self.page.locator("h6, p", has_text=campaign_name)
         return heading.first.is_visible()
 
     def get_join_codes(self) -> list[str]:
@@ -528,11 +560,12 @@ class UnitsPage(BasePage):
         return False
 
     def remove_membership(self, seller_name: str) -> None:
-        """Click *Remove* on *seller_name*'s membership row and await the refetch.
+        """Click *Remove* on *seller_name*'s membership row and await the response.
 
-        The mutation ends with a fragment refetch that renders the route-level
-        loading spinner; this waits for that spinner to appear and then for the
-        refetched DOM to settle, so callers observe the post-removal state.
+        The mutation's GraphQL response is awaited and asserted error-free.
+        The refetched DOM then replaces the row's *Remove* action with a
+        *Removed* chip (or drops the row), which callers observe through
+        :meth:`wait_for_membership_removed`.
 
         Args:
             seller_name: Seller profile name on the membership row.
@@ -541,11 +574,13 @@ class UnitsPage(BasePage):
         for index in range(buttons.count()):
             row = buttons.nth(index).locator("xpath=ancestor::div[1]")
             if seller_name in row.inner_text():
-                buttons.nth(index).click()
-                deadline = time.monotonic() + _REFETCH_TIMEOUT_S
-                while time.monotonic() < deadline and not self.has_visible_spinner():
-                    self.page.wait_for_timeout(100)
-                self.wait_for_loading()
+                with self.page.expect_response(
+                    _graphql_response_for("mutation RemoveUnitCampaignMembership"), timeout=_MUTATION_TIMEOUT_MS
+                ) as response_info:
+                    buttons.nth(index).click()
+                payload = response_info.value.json()
+                errors = payload.get("errors") or []
+                assert not errors, f"RemoveUnitCampaignMembership failed: {errors}"
                 return
         raise AssertionError(f"No membership row for seller {seller_name!r}")
 

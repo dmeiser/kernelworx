@@ -2,7 +2,7 @@
  * Tests for CreatePaymentMethodDialog component
  */
 
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { CreatePaymentMethodDialog } from '../src/components/CreatePaymentMethodDialog';
@@ -319,6 +319,64 @@ describe('CreatePaymentMethodDialog', () => {
       render(<CreatePaymentMethodDialog {...defaultProps} isLoading={true} />);
 
       expect(screen.getByLabelText('Payment method name')).toBeDisabled();
+    });
+  });
+
+  describe('in-dialog errors and close protection', () => {
+    it('renders reserved nameError inside DialogContent and clears it on input edit', async () => {
+      const user = userEvent.setup();
+      render(<CreatePaymentMethodDialog {...defaultProps} reservedNames={UNIT_RESERVED_NAMES} />);
+
+      const input = screen.getByLabelText('Payment method name');
+      await user.type(input, 'Other');
+      await user.click(screen.getByRole('button', { name: /create/i }));
+
+      const dialog = screen.getByRole('dialog');
+      await waitFor(() => {
+        expect(within(dialog).getByText(/"Other" is a reserved payment method name/i)).toBeInTheDocument();
+      });
+
+      await user.type(input, 's');
+      expect(within(dialog).queryByText(/is a reserved payment method name/i)).not.toBeInTheDocument();
+    });
+
+    it('renders external onCreate rejection inside DialogContent, keeps dialog open, and clears on edit', async () => {
+      const user = userEvent.setup();
+      const onCreate = vi.fn().mockRejectedValue(new Error('Duplicate on server'));
+      const onClose = vi.fn();
+      render(<CreatePaymentMethodDialog {...defaultProps} onCreate={onCreate} onClose={onClose} />);
+
+      const input = screen.getByLabelText('Payment method name');
+      await user.type(input, 'Zelle');
+      await user.click(screen.getByRole('button', { name: /create/i }));
+
+      const dialog = screen.getByRole('dialog');
+      await waitFor(() => {
+        expect(within(dialog).getByText('Duplicate on server')).toBeInTheDocument();
+      });
+      expect(onClose).not.toHaveBeenCalled();
+
+      await user.type(input, '2');
+      await waitFor(() => {
+        expect(within(dialog).queryByText('Duplicate on server')).not.toBeInTheDocument();
+      });
+    });
+
+    it('prevents Escape close while isLoading is true and allows it otherwise', async () => {
+      const onCloseLoading = vi.fn();
+      const { unmount } = render(
+        <CreatePaymentMethodDialog {...defaultProps} isLoading={true} onClose={onCloseLoading} />,
+      );
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape', code: 'Escape' });
+      expect(onCloseLoading).not.toHaveBeenCalled();
+      unmount();
+
+      const onCloseIdle = vi.fn();
+      render(<CreatePaymentMethodDialog {...defaultProps} isLoading={false} onClose={onCloseIdle} />);
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape', code: 'Escape' });
+      await waitFor(() => {
+        expect(onCloseIdle).toHaveBeenCalledTimes(1);
+      });
     });
   });
 });

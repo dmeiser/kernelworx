@@ -24,6 +24,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
+import { GraphQLError, print } from 'graphql';
 
 vi.mock('xlsx', async (importOriginal) => {
   const mod = await importOriginal<typeof import('xlsx')>();
@@ -50,8 +51,13 @@ vi.mock('../src/lib/reports', async (importOriginal) => {
 import * as XLSX from 'xlsx';
 import { CampaignReportsPage } from '../src/pages/CampaignReportsPage';
 import { MY_UNITS, GET_UNIT } from '../src/lib/unitGraphql';
-import { LIST_MY_PROFILES, LIST_CAMPAIGNS_BY_PROFILE, LIST_ORDERS_BY_CAMPAIGN } from '../src/lib/graphql';
-import { UNIT_CAMPAIGN_DATASET, UNIT_CAMPAIGN_ORDER_LINES, SCOUT_CAMPAIGN_DATASET } from '../src/lib/reportingGraphql';
+import { LIST_MY_PROFILES, LIST_CAMPAIGNS_BY_PROFILE } from '../src/lib/graphql';
+import {
+  UNIT_CAMPAIGN_DATASET,
+  UNIT_CAMPAIGN_ORDER_LINES,
+  SCOUT_CAMPAIGN_DATASET,
+  LIST_SCOUT_REPORT_ORDERS,
+} from '../src/lib/reportingGraphql';
 
 // The xlsx mock above replaces writeFile; every XLSX export ends here.
 const writeFileMock = vi.mocked(XLSX.writeFile);
@@ -321,11 +327,16 @@ const scoutDatasetMock = (campaignId: string, dataset: Overrides): MockedRespons
   result: () => ({ data: { __typename: 'Query', scoutCampaignDataset: dataset } }),
 });
 
-/** LIST_ORDERS_BY_CAMPAIGN returns the scout's own orders for one campaign. */
-const scoutOrdersMock = (campaignId: string, orders: Overrides[]): MockedResponse => ({
-  request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId } },
+/** LIST_SCOUT_REPORT_ORDERS returns one page of the scout's own orders for one campaign. */
+const scoutOrdersMock = (
+  campaignId: string,
+  orders: Overrides[],
+  nextToken: string | null = null,
+  responseNextToken: string | null = null,
+): MockedResponse => ({
+  request: { query: LIST_SCOUT_REPORT_ORDERS, variables: { campaignId, nextToken } },
   maxUsageCount: REUSABLE,
-  result: () => ({ data: { __typename: 'Query', listOrdersByCampaign: { orders, nextToken: null } } }),
+  result: () => ({ data: { __typename: 'Query', listOrdersByCampaign: { orders, nextToken: responseNextToken } } }),
 });
 
 /** A mock that never resolves: the query stays in its loading state (MockLink's delay: Infinity). */
@@ -517,7 +528,7 @@ describe('CampaignReportsPage — Unit Reports mode', () => {
     expect(screen.getByRole('combobox', { name: /unit campaign/i })).toHaveTextContent('Winter Fundraiser 2025');
 
     // Re-picking the preselected unit through its selector still works.
-    await pickOption(user, 0, 'Troop 456');
+    await pickOption(user, 0, /Troop 456/);
     expect(screen.getByTestId('report-generated-at')).toBeInTheDocument();
   });
 
@@ -562,7 +573,7 @@ describe('CampaignReportsPage — Unit Reports mode', () => {
     const firstText = firstGeneratedAt.textContent ?? '';
     expect(screen.getByRole('combobox', { name: /^unit$/i })).toHaveTextContent('Troop 123');
 
-    await pickOption(user, 0, 'Troop 456');
+    await pickOption(user, 0, /Troop 456/);
     await waitFor(() => expect(screen.getByTestId('report-generated-at').textContent).not.toBe(firstText));
   });
 
@@ -818,6 +829,68 @@ describe('CampaignReportsPage — Unit Reports mode', () => {
     await new Promise((resolve) => setTimeout(resolve, 2100));
     expect(screen.getByTestId('report-generated-at')).toBeInTheDocument();
   });
+
+  test('distinguishes duplicate unit type/number pairs via displayName or city, state', async () => {
+    const unitA = makeUnit({ unitId: 'unit-a', displayName: null, city: 'Springfield', state: 'IL' });
+    const unitB = makeUnit({ unitId: 'unit-b', displayName: null, city: 'Austin', state: 'TX' });
+    const unitC = makeUnit({ unitId: 'unit-c', displayName: 'Friendly Unit' });
+    renderPage([
+      myUnitsMock([unitA, unitB, unitC]),
+      getUnitMock('unit-a', unitA),
+      unitDatasetMock(UNIT_CAMPAIGN_ID, makeUnitDataset()),
+      orderLinesMock(UNIT_CAMPAIGN_ID, null, [makeOrderLine()]),
+    ]);
+
+    await screen.findByTestId('report-generated-at');
+    expect(screen.getByRole('combobox', { name: /^unit$/i })).toHaveTextContent('Troop 123 (Springfield, IL)');
+
+    fireEvent.mouseDown(screen.getAllByRole('combobox')[0]);
+    expect(await screen.findByRole('option', { name: 'Troop 123 (Springfield, IL)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Troop 123 (Austin, TX)' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Friendly Unit/ })).toBeInTheDocument();
+  });
+
+  test('keeps UnitReportsPanel mounted on the active tab during and after Refresh', async () => {
+    const user = userEvent.setup();
+    renderPage(unitModeMocks());
+
+    await screen.findByTestId('report-generated-at');
+    await user.click(screen.getByRole('tab', { name: 'Inventory & Council Needs' }));
+    expect(screen.getByTestId('unit-report-tab-inventory')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('council-need-basis-chip')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+
+    // Immediately after Refresh and once it settles: never bounced back to show-sell.
+    expect(screen.getByTestId('unit-report-tab-inventory')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('council-need-basis-chip')).toBeInTheDocument();
+    expect(screen.getByTestId('unit-report-tab-show-sell')).toHaveAttribute('aria-selected', 'false');
+
+    await user.click(screen.getByRole('tab', { name: 'Seller Report' }));
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(screen.getByTestId('unit-report-tab-seller')).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('table', { name: 'Seller summaries' })).toBeInTheDocument();
+  });
+
+  test('fails loudly when an order-line page resolves with GraphQL errors instead of partial data', async () => {
+    renderPage([
+      myUnitsMock([makeUnit()]),
+      getUnitMock(UNIT_ID, makeUnit()),
+      unitDatasetMock(UNIT_CAMPAIGN_ID, makeUnitDataset()),
+      {
+        request: { query: UNIT_CAMPAIGN_ORDER_LINES, variables: { unitCampaignId: UNIT_CAMPAIGN_ID, nextToken: null } },
+        maxUsageCount: REUSABLE,
+        result: {
+          data: { __typename: 'Query', unitCampaignOrderLines: { items: [makeOrderLine()], nextToken: null } },
+          errors: [new GraphQLError('GraphQL page failure')],
+        },
+      },
+    ]);
+
+    expect(await screen.findByText(/GraphQL page failure/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByTestId('report-generated-at')).not.toBeInTheDocument();
+  });
 });
 
 describe('CampaignReportsPage — My Scout Report mode', () => {
@@ -1004,7 +1077,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
       profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
       scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
       {
-        request: { query: LIST_ORDERS_BY_CAMPAIGN, variables: { campaignId: SCOUT_CAMPAIGN_ID } },
+        request: { query: LIST_SCOUT_REPORT_ORDERS, variables: { campaignId: SCOUT_CAMPAIGN_ID, nextToken: null } },
         error: new Error('Orders service unavailable'),
         maxUsageCount: 1,
       } as MockedResponse,
@@ -1061,5 +1134,80 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
 
     await user.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(screen.getByTestId('scout-report-generated-at').textContent).not.toBe(firstText));
+  });
+
+  test('walks every nextToken page of LIST_SCOUT_REPORT_ORDERS for the scout totals', async () => {
+    renderPage(
+      [
+        profilesMock([makeProfile()]),
+        profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
+        scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
+        scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()], null, 'scout-page-2'),
+        scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder({ orderId: 'order-2', totalAmountCents: 600 })], 'scout-page-2', null),
+      ],
+      '/campaign-reports?mode=scout',
+    );
+
+    expect(await screen.findByTestId('scout-report-generated-at')).toBeInTheDocument();
+    await waitFor(() => {
+      // 1800 + 600 cents from BOTH pages; plus 1200 cents approved credit = $36.00.
+      expect(screen.getByText(/Individual Sales: \$24\.00/)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Combined Total: \$36\.00/)).toBeInTheDocument();
+  });
+
+  test('fails loudly with retry when a scout orders page resolves with GraphQL errors', async () => {
+    renderPage(
+      [
+        profilesMock([makeProfile()]),
+        profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
+        scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
+        {
+          request: { query: LIST_SCOUT_REPORT_ORDERS, variables: { campaignId: SCOUT_CAMPAIGN_ID, nextToken: null } },
+          maxUsageCount: REUSABLE,
+          result: {
+            data: { __typename: 'Query', listOrdersByCampaign: { orders: [makeScoutOrder()], nextToken: null } },
+            errors: [new GraphQLError('Scout orders GraphQL failure')],
+          },
+        },
+      ],
+      '/campaign-reports?mode=scout',
+    );
+
+    expect(await screen.findByText(/Scout orders GraphQL failure/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
+
+  test('LIST_SCOUT_REPORT_ORDERS selects ONLY report fields — zero buyer PII and zero fulfillments', () => {
+    const queryText = print(LIST_SCOUT_REPORT_ORDERS);
+
+    for (const field of [
+      'orderId',
+      'orderDate',
+      'status',
+      'totalAmountCents',
+      'productId',
+      'productName',
+      'quantity',
+      'fulfilledQuantity',
+      'pricePerUnitCents',
+      'subtotalCents',
+      'nextToken',
+    ]) {
+      expect(queryText).toContain(field);
+    }
+    for (const forbidden of [
+      'fulfillments',
+      'actorAccountId',
+      'customerName',
+      'customerPhone',
+      'customerAddress',
+      'confirmedBy',
+      'paymentMethod',
+      'profileId',
+      'notes',
+    ]) {
+      expect(queryText).not.toContain(forbidden);
+    }
   });
 });

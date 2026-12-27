@@ -13,7 +13,7 @@
  * Every mutation carries a fresh `createIdempotencyKey()`.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation } from '@apollo/client/react';
 import {
@@ -39,7 +39,7 @@ import { createIdempotencyKey } from '../../lib/idempotency';
 import { useCatalogsData } from '../../hooks/useCatalogsData';
 import { CatalogSection } from '../CatalogSection';
 import { CampaignYearField } from '../CampaignYearField';
-import { CAMPAIGN_YEAR_MIN, isCampaignYearInRange } from '../../constants/campaign';
+import { isCampaignYearInRange } from '../../constants/campaign';
 import type { GqlCatalog, GqlUnitFieldsFragment } from '../../types';
 
 /** One campaign, as fetched by the unit fragment. */
@@ -48,6 +48,58 @@ type UnitCampaign = GqlUnitFieldsFragment['campaigns'][number];
 /** One seller membership, as fetched by the unit fragment. */
 type UnitCampaignMembership = GqlUnitFieldsFragment['campaigns'][number]['memberships'][number];
 
+/** Default campaign year for new campaigns. */
+const getDefaultCampaignYear = (): number => new Date().getFullYear();
+
+/** Extracts an error message from a rejected mutation. */
+const getMutationErrorMessage = (err: unknown): string =>
+  err instanceof Error && err.message ? err.message : 'Request failed. Please try again.';
+
+/** Retrieves or mints an idempotency key inside a keyed map ref. */
+const getOrCreateKey = (map: Map<string, string>, key: string): string => {
+  const existing = map.get(key);
+  if (existing) {
+    return existing;
+  }
+  const fresh = createIdempotencyKey();
+  map.set(key, fresh);
+  return fresh;
+};
+
+interface MembershipRowProps {
+  membership: UnitCampaignMembership;
+  busy: boolean;
+  onRemove: () => void;
+}
+
+/** One seller row; already-removed memberships show a status chip instead of Remove. */
+const MembershipRow: React.FC<MembershipRowProps> = ({ membership, busy, onRemove }) => {
+  const isRemoved = membership.status === 'REMOVED';
+  return (
+    <Stack direction="row" spacing={1} alignItems="center">
+      <Typography
+        variant="body2"
+        noWrap
+        sx={{ flexGrow: 1, minWidth: 0 }}
+        color={isRemoved ? 'text.secondary' : 'text.primary'}
+      >
+        {membership.sellerName ?? `Profile ${membership.profileId}`}
+      </Typography>
+      {isRemoved ? (
+        <Chip label="Removed" size="small" variant="outlined" />
+      ) : (
+        <Button
+          size="small"
+          color="error"
+          onClick={onRemove}
+          disabled={busy || membership.status !== 'ACTIVE'}
+        >
+          Remove
+        </Button>
+      )}
+    </Stack>
+  );
+};
 /** Counts the memberships a campaign currently has (status ACTIVE). */
 const countActiveMemberships = (campaign: UnitCampaign): number =>
   campaign.memberships.filter((membership) => membership.status === 'ACTIVE').length;
@@ -132,19 +184,12 @@ const CampaignRow: React.FC<CampaignRowProps> = ({
     </Stack>
     <Stack spacing={0}>
       {campaign.memberships.map((membership) => (
-        <Stack key={membership.unitCampaignId + membership.profileId} direction="row" spacing={1} alignItems="center">
-          <Typography variant="body2" noWrap sx={{ flexGrow: 1, minWidth: 0 }}>
-            {membership.sellerName ?? `Profile ${membership.profileId}`}
-          </Typography>
-          <Button
-            size="small"
-            color="error"
-            onClick={() => onRemoveMembership(campaign, membership)}
-            disabled={busy || membership.status !== 'ACTIVE'}
-          >
-            Remove
-          </Button>
-        </Stack>
+        <MembershipRow
+          key={membership.unitCampaignId + membership.profileId}
+          membership={membership}
+          busy={busy}
+          onRemove={() => onRemoveMembership(campaign, membership)}
+        />
       ))}
     </Stack>
   </Stack>
@@ -156,6 +201,9 @@ interface CreateUnitCampaignDialogProps {
   catalogsLoading: boolean;
   myCatalogs: GqlCatalog[];
   publicCatalogs: GqlCatalog[];
+  mutationError: string | null;
+  onDismissMutationError: () => void;
+  onInputChange: () => void;
   onSubmit: (campaignName: string, campaignYear: number, catalogId: string) => Promise<void>;
   isLoading?: boolean;
 }
@@ -167,11 +215,14 @@ const CreateUnitCampaignDialog: React.FC<CreateUnitCampaignDialogProps> = ({
   catalogsLoading,
   myCatalogs,
   publicCatalogs,
+  mutationError,
+  onDismissMutationError,
+  onInputChange,
   onSubmit,
   isLoading = false,
 }) => {
   const [campaignName, setCampaignName] = useState('');
-  const [campaignYear, setCampaignYear] = useState(CAMPAIGN_YEAR_MIN);
+  const [campaignYear, setCampaignYear] = useState(getDefaultCampaignYear);
   const [catalogId, setCatalogId] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -179,7 +230,7 @@ const CreateUnitCampaignDialog: React.FC<CreateUnitCampaignDialogProps> = ({
   useEffect(() => {
     if (open) {
       setCampaignName('');
-      setCampaignYear(CAMPAIGN_YEAR_MIN);
+      setCampaignYear(getDefaultCampaignYear());
       setCatalogId('');
       setFormError(null);
     }
@@ -196,7 +247,7 @@ const CreateUnitCampaignDialog: React.FC<CreateUnitCampaignDialogProps> = ({
       await onSubmit(campaignName.trim(), campaignYear, catalogId);
       onClose();
     } catch {
-      // The parent surfaces mutation errors via its alert; keep the dialog open.
+      // The parent stores the mutation error shown inside this dialog.
     }
   };
 
@@ -210,22 +261,36 @@ const CreateUnitCampaignDialog: React.FC<CreateUnitCampaignDialogProps> = ({
               {formError}
             </Alert>
           )}
+          {mutationError && (
+            <Alert severity="error" onClose={onDismissMutationError}>
+              {mutationError}
+            </Alert>
+          )}
           <TextField
             label="Campaign Name"
             value={campaignName}
-            onChange={(event) => setCampaignName(event.target.value)}
+            onChange={(event) => {
+              onInputChange();
+              setCampaignName(event.target.value);
+            }}
             disabled={isLoading}
             required
           />
           <CampaignYearField
             label="Campaign Year"
             value={campaignYear}
-            onChange={setCampaignYear}
+            onChange={(year) => {
+              onInputChange();
+              setCampaignYear(year);
+            }}
             disabled={isLoading}
           />
           <CatalogSection
             catalogId={catalogId}
-            onCatalogChange={setCatalogId}
+            onCatalogChange={(id) => {
+              onInputChange();
+              setCatalogId(id);
+            }}
             catalogsLoading={catalogsLoading}
             filteredPublicCatalogs={publicCatalogs}
             myCatalogs={myCatalogs}
@@ -247,6 +312,9 @@ const CreateUnitCampaignDialog: React.FC<CreateUnitCampaignDialogProps> = ({
 interface EditUnitCampaignDialogProps {
   campaign: UnitCampaign | null;
   onClose: () => void;
+  mutationError: string | null;
+  onDismissMutationError: () => void;
+  onInputChange: () => void;
   onSubmit: (campaignName: string, campaignYear: number) => Promise<void>;
   isLoading?: boolean;
 }
@@ -255,11 +323,14 @@ interface EditUnitCampaignDialogProps {
 const EditUnitCampaignDialog: React.FC<EditUnitCampaignDialogProps> = ({
   campaign,
   onClose,
+  mutationError,
+  onDismissMutationError,
+  onInputChange,
   onSubmit,
   isLoading = false,
 }) => {
   const [campaignName, setCampaignName] = useState('');
-  const [campaignYear, setCampaignYear] = useState(CAMPAIGN_YEAR_MIN);
+  const [campaignYear, setCampaignYear] = useState(getDefaultCampaignYear);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Pre-fill whenever a different campaign is selected for editing.
@@ -290,7 +361,7 @@ const EditUnitCampaignDialog: React.FC<EditUnitCampaignDialogProps> = ({
       await onSubmit(campaignName.trim(), campaignYear);
       onClose();
     } catch {
-      // The parent surfaces mutation errors via its alert; keep the dialog open.
+      // The parent stores the mutation error shown inside this dialog.
     }
   };
 
@@ -304,17 +375,28 @@ const EditUnitCampaignDialog: React.FC<EditUnitCampaignDialogProps> = ({
               {formError}
             </Alert>
           )}
+          {mutationError && (
+            <Alert severity="error" onClose={onDismissMutationError}>
+              {mutationError}
+            </Alert>
+          )}
           <TextField
             label="Campaign Name"
             value={campaignName}
-            onChange={(event) => setCampaignName(event.target.value)}
+            onChange={(event) => {
+              onInputChange();
+              setCampaignName(event.target.value);
+            }}
             disabled={isLoading}
             required
           />
           <CampaignYearField
             label="Campaign Year"
             value={campaignYear}
-            onChange={setCampaignYear}
+            onChange={(year) => {
+              onInputChange();
+              setCampaignYear(year);
+            }}
             disabled={isLoading}
           />
         </Stack>
@@ -333,7 +415,7 @@ const EditUnitCampaignDialog: React.FC<EditUnitCampaignDialogProps> = ({
 
 export interface UnitCampaignsSectionProps {
   unit: GqlUnitFieldsFragment;
-  /** Refreshes the parent page after a successful mutation. */
+  /** Refreshes the parent page after a mutation settles. */
   onUnitChanged: () => void;
 }
 
@@ -342,65 +424,117 @@ export const UnitCampaignsSection: React.FC<UnitCampaignsSectionProps> = ({ unit
   const [createOpen, setCreateOpen] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<UnitCampaign | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+
+  const createKeyRef = useRef<string | null>(null);
+  const editKeyRef = useRef<string | null>(null);
+  const toggleKeyMapRef = useRef<Map<string, string>>(new Map());
+  const removeKeyMapRef = useRef<Map<string, string>>(new Map());
 
   const { filteredPublicCatalogs, filteredMyCatalogs, catalogsLoading } = useCatalogsData();
 
-  const handleError = (error: Error) => {
-    setMutationError(error.message);
-  };
-
   const [createCampaign, { loading: creating }] = useMutation(CREATE_UNIT_CAMPAIGN, {
     onCompleted: () => {
+      createKeyRef.current = null;
       onUnitChanged();
     },
-    onError: handleError,
+    onError: () => {
+      onUnitChanged();
+    },
   });
 
   const [updateCampaign, { loading: updating }] = useMutation(UPDATE_UNIT_CAMPAIGN, {
     onCompleted: () => {
       onUnitChanged();
     },
-    onError: handleError,
+    onError: () => {
+      onUnitChanged();
+    },
   });
 
   const [removeMembership, { loading: removing }] = useMutation(REMOVE_UNIT_CAMPAIGN_MEMBERSHIP, {
     onCompleted: () => {
       onUnitChanged();
     },
-    onError: handleError,
+    onError: () => {
+      onUnitChanged();
+    },
   });
 
   const busy = creating || updating || removing;
 
+  const openCreateDialog = () => {
+    createKeyRef.current = null;
+    setCreateError(null);
+    setCreateOpen(true);
+  };
+
+  const closeCreateDialog = () => {
+    createKeyRef.current = null;
+    setCreateError(null);
+    setCreateOpen(false);
+  };
+
+  const openEditDialog = (campaign: UnitCampaign) => {
+    editKeyRef.current = null;
+    setEditError(null);
+    setEditingCampaign(campaign);
+  };
+
+  const closeEditDialog = () => {
+    editKeyRef.current = null;
+    setEditError(null);
+    setEditingCampaign(null);
+  };
+
   const handleCreateCampaign = async (campaignName: string, campaignYear: number, catalogId: string) => {
-    await createCampaign({
-      variables: {
-        input: {
-          unitId: unit.unitId,
-          campaignName,
-          campaignYear,
-          catalogId,
-          idempotencyKey: createIdempotencyKey(),
+    setCreateError(null);
+    createKeyRef.current ??= createIdempotencyKey();
+    try {
+      await createCampaign({
+        variables: {
+          input: {
+            unitId: unit.unitId,
+            campaignName,
+            campaignYear,
+            catalogId,
+            idempotencyKey: createKeyRef.current,
+          },
         },
-      },
-    });
+      });
+    } catch (err) {
+      setCreateError(getMutationErrorMessage(err));
+      throw err;
+    }
   };
 
   const handleUpdateCampaign = async (campaign: UnitCampaign, campaignName: string, campaignYear: number) => {
-    await updateCampaign({
-      variables: {
-        input: {
-          unitCampaignId: campaign.unitCampaignId,
-          expectedVersion: campaign.version,
-          campaignName,
-          campaignYear,
-          idempotencyKey: createIdempotencyKey(),
+    setEditError(null);
+    editKeyRef.current ??= createIdempotencyKey();
+    try {
+      await updateCampaign({
+        variables: {
+          input: {
+            unitCampaignId: campaign.unitCampaignId,
+            expectedVersion: campaign.version,
+            campaignName,
+            campaignYear,
+            idempotencyKey: editKeyRef.current,
+          },
         },
-      },
-    });
+      });
+      editKeyRef.current = null;
+    } catch (err) {
+      setEditError(getMutationErrorMessage(err));
+      throw err;
+    }
   };
 
   const handleToggleActive = async (campaign: UnitCampaign) => {
+    setMutationError(null);
+    const mapKey = `${campaign.unitCampaignId}:${campaign.version}:${String(!campaign.isActive)}`;
+    const idempotencyKey = getOrCreateKey(toggleKeyMapRef.current, mapKey);
     try {
       await updateCampaign({
         variables: {
@@ -408,17 +542,20 @@ export const UnitCampaignsSection: React.FC<UnitCampaignsSectionProps> = ({ unit
             unitCampaignId: campaign.unitCampaignId,
             expectedVersion: campaign.version,
             isActive: !campaign.isActive,
-            idempotencyKey: createIdempotencyKey(),
+            idempotencyKey,
           },
         },
       });
-    } catch {
-      // onError already surfaced the message; swallow the rejection so it does
-      // not surface as an unhandled promise rejection.
+      toggleKeyMapRef.current.delete(mapKey);
+    } catch (err) {
+      setMutationError(getMutationErrorMessage(err));
     }
   };
 
   const handleRemoveMembership = async (campaign: UnitCampaign, membership: UnitCampaignMembership) => {
+    setMutationError(null);
+    const mapKey = `${campaign.unitCampaignId}:${membership.profileId}:${membership.version}`;
+    const idempotencyKey = getOrCreateKey(removeKeyMapRef.current, mapKey);
     try {
       await removeMembership({
         variables: {
@@ -426,13 +563,13 @@ export const UnitCampaignsSection: React.FC<UnitCampaignsSectionProps> = ({ unit
             unitCampaignId: campaign.unitCampaignId,
             profileId: membership.profileId,
             expectedVersion: membership.version,
-            idempotencyKey: createIdempotencyKey(),
+            idempotencyKey,
           },
         },
       });
-    } catch {
-      // onError already surfaced the message; swallow the rejection so it does
-      // not surface as an unhandled promise rejection.
+      removeKeyMapRef.current.delete(mapKey);
+    } catch (err) {
+      setMutationError(getMutationErrorMessage(err));
     }
   };
 
@@ -445,7 +582,7 @@ export const UnitCampaignsSection: React.FC<UnitCampaignsSectionProps> = ({ unit
       )}
 
       <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
-        <Button variant="contained" onClick={() => setCreateOpen(true)} disabled={busy}>
+        <Button variant="contained" onClick={openCreateDialog} disabled={busy}>
           Create Unit Campaign
         </Button>
       </Stack>
@@ -461,7 +598,7 @@ export const UnitCampaignsSection: React.FC<UnitCampaignsSectionProps> = ({ unit
           campaign={campaign}
           busy={busy}
           onCopyJoinCode={(c) => copyToClipboard(c.joinCode)}
-          onEdit={setEditingCampaign}
+          onEdit={openEditDialog}
           onToggleActive={(c) => { void handleToggleActive(c); }}
           onRemoveMembership={(c, m) => { void handleRemoveMembership(c, m); }}
           onOpenCampaign={(c) => { void navigate(getCampaignDetailPath(unit.unitId, c.unitCampaignId)); }}
@@ -470,16 +607,26 @@ export const UnitCampaignsSection: React.FC<UnitCampaignsSectionProps> = ({ unit
 
       <CreateUnitCampaignDialog
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreateDialog}
         catalogsLoading={catalogsLoading}
         myCatalogs={filteredMyCatalogs}
         publicCatalogs={filteredPublicCatalogs}
+        mutationError={createError}
+        onDismissMutationError={() => setCreateError(null)}
+        onInputChange={() => {
+          createKeyRef.current = null;
+        }}
         onSubmit={handleCreateCampaign}
         isLoading={creating}
       />
       <EditUnitCampaignDialog
         campaign={editingCampaign}
-        onClose={() => setEditingCampaign(null)}
+        onClose={closeEditDialog}
+        mutationError={editError}
+        onDismissMutationError={() => setEditError(null)}
+        onInputChange={() => {
+          editKeyRef.current = null;
+        }}
         onSubmit={(name, year) => {
           /* v8 ignore start -- The edit dialog is closed when editingCampaign is null; the defensive fallback is unreachable in the UI */
           if (editingCampaign) {

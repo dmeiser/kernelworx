@@ -83,8 +83,13 @@ const findUnitCampaign = (
   unitCampaignId: string,
 ): GqlUnitCampaign | undefined => unit?.campaigns.find((entry) => entry.unitCampaignId === unitCampaignId);
 
-/** True while either of the page's two queries is still in flight. */
-const anyQueryLoading = (unitLoading: boolean, inventoryLoading: boolean): boolean => unitLoading || inventoryLoading;
+/** True only on initial load, before a unit and inventory snapshot exist. */
+const isInitialLoadPending = (
+  unitLoading: boolean,
+  inventoryLoading: boolean,
+  unit: GqlUnitFieldsFragment | null | undefined,
+  inventory: InventorySnapshot | undefined,
+): boolean => (unitLoading || inventoryLoading) && (!unit || !inventory);
 
 /** The first of the two query errors, if either query failed. */
 const firstQueryError = (unitError: Error | undefined, inventoryError: Error | undefined): Error | undefined =>
@@ -172,7 +177,7 @@ const SecondaryTabSections: React.FC<SecondaryTabSectionsProps> = ({
     return <InventoryMovementsSection unitCampaignId={unitCampaignId} products={products} />;
   }
   if (tab === 'orders') {
-    return <OrderFulfillmentSection unitCampaignId={unitCampaignId} />;
+    return <OrderFulfillmentSection unitCampaignId={unitCampaignId} onInventoryChanged={refetchInventory} />;
   }
   if (tab === 'showSells') {
     return (
@@ -328,6 +333,12 @@ const CampaignDetailView: React.FC<CampaignDetailViewProps> = ({
   );
 };
 
+/** A query error blocks the page only before the campaign view has resolved. */
+const blockingQueryError = (
+  error: Error | undefined,
+  pieces: CampaignViewPieces | null,
+): Error | undefined => (pieces === null ? error : undefined);
+
 export const UnitCampaignDetailPage: React.FC = () => {
   const params = useParams<{ unitId?: string; unitCampaignId?: string }>();
   const navigate = useNavigate();
@@ -349,12 +360,13 @@ export const UnitCampaignDetailPage: React.FC = () => {
   const queryError = firstQueryError(unitQuery.error, inventoryQuery.error);
   const pieces = resolveCampaignView(unit, inventory, campaign);
 
-  if (anyQueryLoading(unitQuery.loading, inventoryQuery.loading)) {
+  if (isInitialLoadPending(unitQuery.loading, inventoryQuery.loading, unit, inventory)) {
     return <LoadingState />;
   }
 
-  if (queryError !== undefined) {
-    return <ErrorAlert message={`Failed to load campaign inventory: ${queryError.message}`} />;
+  const blockingError = blockingQueryError(queryError, pieces);
+  if (blockingError !== undefined) {
+    return <ErrorAlert message={`Failed to load campaign inventory: ${blockingError.message}`} />;
   }
 
   if (pieces === null) {
@@ -388,7 +400,7 @@ export const UnitCampaignDetailPage: React.FC = () => {
         );
       }}
       refetchInventory={() => {
-        void inventoryQuery.refetch();
+        void inventoryQuery.refetch().catch(() => undefined);
       }}
     />
   );

@@ -151,6 +151,70 @@ export const UNIT_CAMPAIGN_ORDER_LINES = gql`
   }
 `;
 
+/** Variables for {@link LIST_SCOUT_REPORT_ORDERS}. */
+export interface ListScoutReportOrdersVariables {
+  campaignId: string;
+  limit?: number | null;
+  nextToken?: string | null;
+}
+
+/** One order line in {@link LIST_SCOUT_REPORT_ORDERS}: product/money fields only, zero buyer PII. */
+export interface ScoutReportOrderLine {
+  productId: string;
+  productName: string;
+  quantity: number;
+  fulfilledQuantity: number | null;
+  pricePerUnitCents: number;
+  subtotalCents: number;
+}
+
+/** One order in {@link LIST_SCOUT_REPORT_ORDERS}: participant report fields only (no PII, no fulfillments). */
+export interface ScoutReportOrder {
+  orderId: string;
+  orderDate: string;
+  status: string | null;
+  totalAmountCents: number;
+  lineItems: ScoutReportOrderLine[];
+}
+
+/** Result shape of {@link LIST_SCOUT_REPORT_ORDERS} (local interface; no codegen dependency). */
+export interface ListScoutReportOrdersQuery {
+  listOrdersByCampaign: {
+    orders: ScoutReportOrder[];
+    nextToken?: string | null;
+  };
+}
+
+/**
+ * The scout report's own-orders query: a narrow projection over
+ * `listOrdersByCampaign` selecting ONLY the fields `buildScoutCampaignReport`
+ * consumes. It deliberately selects NO buyer PII (`customerName`,
+ * `customerPhone`, `customerAddress`), NO `fulfillments { actorAccountId }`,
+ * and NO `confirmedBy` / `notes` — unlike the shared `LIST_ORDERS_BY_CAMPAIGN`
+ * document. Paginated via `nextToken`.
+ */
+export const LIST_SCOUT_REPORT_ORDERS = gql`
+  query ListScoutReportOrders($campaignId: ID!, $limit: Int, $nextToken: String) {
+    listOrdersByCampaign(campaignId: $campaignId, limit: $limit, nextToken: $nextToken) {
+      orders {
+        orderId
+        orderDate
+        status
+        totalAmountCents
+        lineItems {
+          productId
+          productName
+          quantity
+          fulfilledQuantity
+          pricePerUnitCents
+          subtotalCents
+        }
+      }
+      nextToken
+    }
+  }
+`;
+
 /** The scout's full reporting dataset for one seller campaign, as of one snapshot instant. */
 export const SCOUT_CAMPAIGN_DATASET = gql`
   ${SHOW_AND_SELL_OPPORTUNITY_FRAGMENT}

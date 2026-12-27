@@ -272,7 +272,9 @@ def _finalize_context(bundle: Row, arguments: Dict[str, Any], caller_id: str) ->
     cash = sales_rules.validate_cash_reconciliation(active_sales, manual_cents, manual_reason, actual, explanation)
     cash["adjustedExpectedCashCents"] = cash["calculatedExpectedCashCents"] + cash["manualAdjustmentCents"]
     views = [store._allocation_view(row, names) for row in alloc_rows]
-    expected = sales_rules.compute_expected_returns(views, active_sales, names, dataset._prior_for_preview(prior_row))
+    prior = dataset._prior_for_preview(prior_row)
+    we_owe_views = we_owe._event_we_owes(pk, event_id)
+    expected = sales_rules.compute_expected_returns(views, active_sales, names, prior, we_owe_views)
     validated = sales_rules.validate_return_reconciliation(arguments.get("returns"), expected)
     return_lines = [{**line, "productName": names.get(line["productId"], line["productId"])} for line in validated]
     ctx: Row = {"bundle": bundle, "event": event, "pk": pk, "event_id": event_id, "expected_version": expected_version}

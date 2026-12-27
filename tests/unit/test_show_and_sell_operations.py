@@ -137,6 +137,7 @@ def _seed_uc_row() -> None:
             "unitCampaignId": UC_ID,
             "unitId": UNIT,
             "catalogId": CATALOG_ID,
+            "campaignName": "Spring Festival",
             "isActive": True,
             "version": 1,
         }
@@ -798,6 +799,7 @@ class TestScoutCampaignOpportunities:
         _seed_seller_campaign()
         _seed_profile()
         _seed_join_guard()
+        _seed_uc_row()  # the uc row loads; the METADATA row is what is missing
         error = _expect_app_error(ErrorCode.NOT_FOUND, lambda: ops.scout_campaign_opportunities(_scout_input(), SUB))
         assert error.message == "Unit not found"
 
@@ -842,7 +844,7 @@ class TestScoutCampaignOpportunities:
         }
         assert opp["unitDisplayName"] == "Pack 12"
         assert opp["unitTimezone"] == "America/Chicago"
-        assert opp["campaignName"] == "Fall Festival"
+        assert opp["campaignName"] == "Spring Festival"  # the hosting unit campaign's name, not the seller's
         assert opp["effectiveStatus"] == "ACTIVE"
         assert opp["slots"] == [
             {

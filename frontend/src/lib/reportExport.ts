@@ -144,18 +144,37 @@ export function downloadTableCsv(headers: string[], rows: (string | number)[][],
 // Excel rejects these characters in sheet names, and caps sheet names at 31
 // characters; the community build of xlsx throws on either violation.
 const INVALID_SHEET_NAME_CHARS_RE = /[:\\/?*[\]]/g;
+const EDGE_APOSTROPHES_RE = /^'+|'+$/g;
 const MAX_SHEET_NAME_LENGTH = 31;
 const FALLBACK_SHEET_NAME = 'Sheet1';
 
 /**
  * Makes one sheet name Excel-safe: strips `: \ / ? * [ ]` (Excel's invalid
- * sheet-name characters), clamps the result to Excel's 31-character cap, and
- * falls back to `Sheet1` when nothing usable is left.
+ * sheet-name characters) and leading/trailing apostrophes, clamps the result
+ * to Excel's 31-character cap, and falls back to `Sheet1` when nothing usable
+ * is left.
  */
 function sanitizeSheetName(name: string): string {
-  const cleaned = name.replace(INVALID_SHEET_NAME_CHARS_RE, '');
+  const cleaned = name.replace(INVALID_SHEET_NAME_CHARS_RE, '').replace(EDGE_APOSTROPHES_RE, '');
   const clamped = cleaned.slice(0, MAX_SHEET_NAME_LENGTH);
   return clamped === '' ? FALLBACK_SHEET_NAME : clamped;
+}
+
+/**
+ * Picks an unused sheet name for `base`, suffixing ` (2)`, ` (3)`, ... while
+ * keeping the whole name within Excel's 31-character cap and never colliding
+ * with any previously assigned name.
+ */
+function uniqueSheetName(base: string, usedNames: Set<string>): string {
+  let candidate = base;
+  let suffixNumber = 2;
+  while (usedNames.has(candidate)) {
+    const suffix = ` (${suffixNumber})`;
+    candidate = `${base.slice(0, MAX_SHEET_NAME_LENGTH - suffix.length)}${suffix}`;
+    suffixNumber += 1;
+  }
+  usedNames.add(candidate);
+  return candidate;
 }
 
 /** One sheet of a workbook export: its name, header row, and data rows. */
@@ -170,16 +189,19 @@ export interface WorkbookSheetInput {
  * dynamically imported (awaited) so it stays out of the main application
  * bundle; every header and cell is passed through
  * {@link sanitizeReportValue}, and every sheet name is made Excel-safe by
- * {@link sanitizeSheetName}.
+ * {@link sanitizeSheetName} and deduplicated with a numeric suffix so Excel
+ * never rejects a workbook for duplicate sheet names.
  */
 export async function downloadWorkbookXlsx(sheets: WorkbookSheetInput[], filename: string): Promise<void> {
   const XLSX = await import('xlsx');
   const workbook = XLSX.utils.book_new();
+  const usedSheetNames = new Set<string>();
 
   for (const sheet of sheets) {
     const aoa = [sheet.headers.map(sanitizeReportValue), ...sheet.rows.map((row) => row.map(sanitizeReportValue))];
     const worksheet = XLSX.utils.aoa_to_sheet(aoa);
-    XLSX.utils.book_append_sheet(workbook, worksheet, sanitizeSheetName(sheet.name));
+    const sheetName = uniqueSheetName(sanitizeSheetName(sheet.name), usedSheetNames);
+    XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
   }
 
   XLSX.writeFile(workbook, filename);

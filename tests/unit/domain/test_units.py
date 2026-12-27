@@ -153,6 +153,11 @@ class TestValidateTimezone:
     def test_rejects_unknown_zone(self) -> None:
         _expect_app_error(ErrorCode.INVALID_INPUT, lambda: units.validate_timezone("Not/AZone"))
 
+    @pytest.mark.parametrize("bad", [None, 7, True, b"America/New_York"])
+    def test_rejects_non_string(self, bad: Any) -> None:
+        error = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: units.validate_timezone(bad))
+        assert error.message == "Timezone must be a string"
+
 
 class TestValidateIdempotencyKey:
     def test_accepts_and_trims(self) -> None:
@@ -289,6 +294,11 @@ class TestValidateUnitFields:
 
     def test_timezone_is_validated(self) -> None:
         _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._valid_call(timezone_name="Not/AZone"))
+
+    @pytest.mark.parametrize("field, bad", [("unit_type", 7), ("city", None), ("state", True)])
+    def test_rejects_non_string(self, field: str, bad: Any) -> None:
+        error = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._valid_call(**{field: bad}))
+        assert error.message.endswith("must be a string")
 
 
 class TestPaymentMethodUpsertCreate:
@@ -653,6 +663,15 @@ class TestVerifySha256:
     def test_empty_data(self) -> None:
         assert units.verify_sha256(b"", "") is False
         assert units.verify_sha256(b"", hashlib.sha256(b"").hexdigest()) is True
+
+    @pytest.mark.parametrize("bad", [None, 7, b"abc"])
+    def test_non_string_expected_fails_closed(self, bad: Any) -> None:
+        assert units.verify_sha256(b"qr-bytes", bad) is False
+
+    def test_non_ascii_expected_fails_closed(self) -> None:
+        # hmac.compare_digest raises TypeError on non-ASCII str, so the guard
+        # must fail closed before the comparison is ever reached.
+        assert units.verify_sha256(b"qr-bytes", SHA_256 + "\u00e9") is False
 
 
 class TestPublicPaymentMethods:

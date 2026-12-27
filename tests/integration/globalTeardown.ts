@@ -64,6 +64,10 @@ const CATALOGS_TABLE = resolveTableName('CATALOGS');
 const SHARES_TABLE = resolveTableName('SHARES');
 const INVITES_TABLE = resolveTableName('INVITES');
 const ACCOUNTS_TABLE = resolveTableName('ACCOUNTS');
+// The units tables are opt-in: the stage skips cleanly when either name is
+// unset (the units surfaces postdate the derived-name convention).
+const UNITS_TABLE = process.env.UNITS_TABLE_NAME;
+const UNIT_CAMPAIGN_LEDGER_TABLE = process.env.UNIT_CAMPAIGN_LEDGER_TABLE_NAME;
 const TEST_USER_POOL_ID = process.env.TEST_USER_POOL_ID;
 
 async function cleanupUnconfirmedSmokeUsers(): Promise<number> {
@@ -912,6 +916,158 @@ async function cleanupEmptyCampaigns(): Promise<number> {
   return deleted;
 }
 
+/**
+ * Query every row of one partition (paginating) and delete each item by its
+ * full pk/sk key.  Used for unit and ledger partition sweeps.
+ */
+async function purgePartition(tableName: string, pk: string): Promise<number> {
+  let deleted = 0;
+  let response = await dynamodb.send(new QueryCommand({
+    TableName: tableName,
+    KeyConditionExpression: 'pk = :pk',
+    ExpressionAttributeValues: {
+      ':pk': { S: pk },
+    },
+  }));
+
+  while (true) {
+    const items = response.Items || [];
+    for (const item of items) {
+      const itemPk = item.pk?.S;
+      const itemSk = item.sk?.S;
+      if (itemPk && itemSk) {
+        try {
+          await dynamodb.send(new DeleteItemCommand({
+            TableName: tableName,
+            Key: {
+              pk: { S: itemPk },
+              sk: { S: itemSk },
+            },
+          }));
+          deleted++;
+        } catch (error) {
+          console.error(`    Failed to delete ${tableName} row (${itemPk} / ${itemSk}):`, error);
+        }
+      }
+    }
+    const nextKey = response.LastEvaluatedKey;
+    if (!nextKey) break;
+    response = await dynamodb.send(new QueryCommand({
+      TableName: tableName,
+      KeyConditionExpression: 'pk = :pk',
+      ExpressionAttributeValues: {
+        ':pk': { S: pk },
+      },
+      ExclusiveStartKey: nextKey,
+    }));
+  }
+
+  return deleted;
+}
+
+/**
+ * Sweep the units and unit-campaign-ledger rows owned by the test accounts.
+ *
+ * Only GRANT rows carry both accountId and unitId, so the GSI query discovers
+ * each test account's units.  Per unit, the UNIT# partition's campaign rows
+ * (sk beginning UC# and carrying no #MEMBER#) name the ledger partitions to
+ * purge — ledgerPk = UC#<unitId>#<sk minus 'UC#'> — before every row of the
+ * unit's partition is deleted.  Invite pointer partitions (INVITE#<code>) and
+ * WE_OWE_LOOKUP harvests are deliberately out of scope.
+ */
+async function cleanupTestUnits(): Promise<number> {
+  if (!UNITS_TABLE || !UNIT_CAMPAIGN_LEDGER_TABLE) {
+    console.log('  UNITS_TABLE_NAME / UNIT_CAMPAIGN_LEDGER_TABLE_NAME not configured, skipping units cleanup');
+    return 0;
+  }
+
+  const testAccountIds = await getTestAccountIds();
+  if (testAccountIds.length === 0) {
+    console.log('  No test accounts found, skipping units cleanup');
+    return 0;
+  }
+
+  console.log('  Cleaning up test units and their ledger rows...');
+  let deleted = 0;
+
+  for (const accountId of testAccountIds) {
+    let discovery = await dynamodb.send(new QueryCommand({
+      TableName: UNITS_TABLE,
+      IndexName: 'accountId-unitId-index',
+      KeyConditionExpression: 'accountId = :accountId',
+      FilterExpression: 'begins_with(#sk, :grantPrefix)',
+      ExpressionAttributeNames: {
+        '#sk': 'sk',
+      },
+      ExpressionAttributeValues: {
+        ':accountId': { S: accountId },
+        ':grantPrefix': { S: 'GRANT#' },
+      },
+      ProjectionExpression: 'unitId',
+    }));
+
+    const unitIds = new Set<string>();
+    for (const item of discovery.Items || []) {
+      const unitId = item.unitId?.S;
+      if (unitId) unitIds.add(unitId);
+    }
+
+    for (const unitId of unitIds) {
+      // Harvest the ledger partitions this unit's campaigns wrote to, then
+      // delete every row of the unit's partition.
+      const ledgerPks = new Set<string>();
+      let partition = await dynamodb.send(new QueryCommand({
+        TableName: UNITS_TABLE,
+        KeyConditionExpression: 'pk = :pk',
+        ExpressionAttributeValues: {
+          ':pk': { S: `UNIT#${unitId}` },
+        },
+      }));
+
+      while (true) {
+        const items = partition.Items || [];
+        for (const item of items) {
+          const itemPk = item.pk?.S;
+          const itemSk = item.sk?.S;
+          if (itemSk && itemSk.startsWith('UC#') && !itemSk.includes('#MEMBER#')) {
+            ledgerPks.add(`UC#${unitId}#${itemSk.slice(3)}`);
+          }
+          if (itemPk && itemSk) {
+            try {
+              await dynamodb.send(new DeleteItemCommand({
+                TableName: UNITS_TABLE,
+                Key: {
+                  pk: { S: itemPk },
+                  sk: { S: itemSk },
+                },
+              }));
+              deleted++;
+            } catch (error) {
+              console.error(`    Failed to delete unit row (${itemPk} / ${itemSk}):`, error);
+            }
+          }
+        }
+        const nextKey = partition.LastEvaluatedKey;
+        if (!nextKey) break;
+        partition = await dynamodb.send(new QueryCommand({
+          TableName: UNITS_TABLE,
+          KeyConditionExpression: 'pk = :pk',
+          ExpressionAttributeValues: {
+            ':pk': { S: `UNIT#${unitId}` },
+          },
+          ExclusiveStartKey: nextKey,
+        }));
+      }
+
+      for (const ledgerPk of ledgerPks) {
+        deleted += await purgePartition(UNIT_CAMPAIGN_LEDGER_TABLE, ledgerPk);
+      }
+    }
+  }
+
+  return deleted;
+}
+
 export default async function globalTeardown(): Promise<void> {
   console.log('\n🧹 Running global test cleanup...');
 
@@ -999,6 +1155,8 @@ export default async function globalTeardown(): Promise<void> {
     counts.push(['Invites', await runStage('cleanupTestInvites', () => cleanupTestInvites(profileIds, testAccountIds))]);
     counts.push(['Shares', await runStage('cleanupTestShares', () => cleanupTestShares(profileIds, testAccountIds))]);
     counts.push(['Campaigns', await runStage('cleanupTestCampaigns', () => cleanupTestCampaigns(profileIds))]);
+    // Units and their ledger rows ride tables outside the profile-ownership graph.
+    counts.push(['Units', await runStage('cleanupTestUnits', cleanupTestUnits)]);
     counts.push(['Catalogs', await runStage('cleanupTestCatalogs', cleanupTestCatalogs)]);
     counts.push(['SellerProfiles', await runStage('cleanupTestProfiles', cleanupTestProfiles)]);
 

@@ -9,7 +9,7 @@
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
@@ -117,6 +117,35 @@ describe('UnitSettingsSection', () => {
       expect(screen.getByText('Unit number must be a positive whole number')).toBeInTheDocument();
     });
     expect(capturedUpdateInput).toBeUndefined();
+  });
+
+  test('rejects non-digit unit numbers and clears prior success and mutation alerts on validation failure', async () => {
+    const user = userEvent.setup();
+    renderSection(makeUnit(), [updateUnitMock()]);
+
+    // Trigger a success message first.
+    await user.click(screen.getByRole('button', { name: /^save settings$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Unit settings saved')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/^Unit Number/), { target: { value: '12.5' } });
+    await user.click(screen.getByRole('button', { name: /^save settings$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Unit number must be a positive whole number')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Unit settings saved')).not.toBeInTheDocument();
+  });
+
+  test('includes a custom unit.unitType in the Select options', async () => {
+    const user = userEvent.setup();
+    renderSection(makeUnit({ unitType: 'Brigade' }));
+
+    const select = screen.getByRole('combobox', { name: /unit type/i });
+    expect(select).toHaveTextContent('Brigade');
+    await user.click(select);
+    expect(await screen.findByRole('option', { name: 'Brigade' })).toBeInTheDocument();
   });
 
   test('rejects a missing city', async () => {
@@ -269,7 +298,7 @@ describe('UnitSettingsSection', () => {
     expect(capturedUpdateInput?.displayName).toBeNull();
   });
 
-  test('surfaces a mutation error and does not report success', async () => {
+  test('surfaces a mutation error, does not report success, and calls onUnitChanged for OCC recovery', async () => {
     const user = userEvent.setup();
     const onUnitChanged = vi.fn();
     renderSection(makeUnit(), [updateUnitErrorMock], onUnitChanged);
@@ -280,7 +309,7 @@ describe('UnitSettingsSection', () => {
       expect(screen.getByText('update refused')).toBeInTheDocument();
     });
     expect(screen.queryByText('Unit settings saved')).not.toBeInTheDocument();
-    expect(onUnitChanged).not.toHaveBeenCalled();
+    expect(onUnitChanged).toHaveBeenCalledTimes(1);
   });
 
   test('resyncs the form when the parent refetches a different unit', async () => {

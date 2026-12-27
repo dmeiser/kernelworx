@@ -35,7 +35,7 @@ export function response(ctx) {
 
     if (unitCampaigns.length > 0) {
         // Catalog is in use by unit campaigns - reject the delete
-        const message = 'Cannot delete catalog: ' + unitCampaigns.length + ' unit campaign(s) are using it. Please update or deactivate those unit campaigns first.';
+        const message = 'Cannot delete catalog: ' + unitCampaigns.length + ' unit campaign(s) still reference it.';
         util.error(message, 'CatalogInUse');
     }
 

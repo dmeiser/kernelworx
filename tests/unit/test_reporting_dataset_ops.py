@@ -19,6 +19,7 @@ import pytest
 from src.domain import inventory as inventory_rules
 from src.handlers import inventory_ledger_ops as ledger
 from src.handlers import reporting_dataset_ops as ops
+from src.handlers import show_and_sell_store as store
 from src.utils.dynamodb import tables
 from src.utils.errors import AppError, ErrorCode
 
@@ -440,7 +441,15 @@ def _seed_event(
     tables.unit_campaign_ledger.put_item(Item=row)
 
 
-def _seed_signup(event_id: str, slot_id: str, profile_id: str, *, minutes: int, status: str = "ACTIVE") -> None:
+def _seed_signup(
+    event_id: str,
+    slot_id: str,
+    profile_id: str,
+    *,
+    minutes: int,
+    status: str = "ACTIVE",
+    campaign_id: str = CAMPAIGN_ID,
+) -> None:
     """One ledger SIGNUP# row carrying the admin-visible audit fields."""
     tables.unit_campaign_ledger.put_item(
         Item={
@@ -450,7 +459,7 @@ def _seed_signup(event_id: str, slot_id: str, profile_id: str, *, minutes: int, 
             "slotId": slot_id,
             "unitCampaignId": UC_ID,
             "profileId": profile_id,
-            "campaignId": CAMPAIGN_ID,
+            "campaignId": campaign_id,
             "status": status,
             "actualMinutes": minutes,
             "confirmedByAccountId": DB_CALLER,
@@ -598,12 +607,12 @@ def _seed_finalization(event_id: str, version_number: int) -> None:
     )
 
 
-def _seed_credit_summary(entries: List[Dict[str, Any]]) -> None:
+def _seed_credit_summary(entries: List[Dict[str, Any]], *, campaign_id: str = CAMPAIGN_ID) -> None:
     """One ledger CREDIT_SUMMARY# row for the seller campaign."""
     tables.unit_campaign_ledger.put_item(
         Item={
             "pk": LEDGER_PK,
-            "sk": f"CREDIT_SUMMARY#{CAMPAIGN_ID}",
+            "sk": f"CREDIT_SUMMARY#{campaign_id}",
             "profileId": PROFILE_P1,
             "sellerName": "Sam Seller",
             "approvedAmountCents": 300,
@@ -688,18 +697,19 @@ def _member_row(profile_id: str, campaign_id: str, *, seller_name: Optional[str]
 def _patch_roster_query_pages(
     monkeypatch: pytest.MonkeyPatch, pages: List[Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]]
 ) -> List[Dict[str, Any]]:
-    """Canned pages for the units base-table roster queries; the GSI reads ride the real table."""
-    real_query_page = ledger._query_page
+    """Canned pages for the units base-table roster walk; the GSI reads ride the real table."""
     seen: List[Dict[str, Any]] = []
     queue = list(pages)
 
-    def fake(table: Any, kwargs: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
-        if "IndexName" not in kwargs:
-            seen.append(kwargs)
-            return queue.pop(0)
-        return real_query_page(table, kwargs)
+    def fake_query(**kwargs: Any) -> Dict[str, Any]:
+        seen.append(kwargs)
+        items, key = queue.pop(0)
+        response: Dict[str, Any] = {"Items": items}
+        if key is not None:
+            response["LastEvaluatedKey"] = key
+        return response
 
-    monkeypatch.setattr(ledger, "_query_page", fake)
+    monkeypatch.setattr(tables.units, "query", fake_query)
     return seen
 
 
@@ -834,7 +844,7 @@ class TestRosterRows:
                 ),
             ],
         )
-        roster = ops._roster_views(f"UNIT#{UNIT}", prefix)
+        roster = ops._roster_views(f"UNIT#{UNIT}", prefix, {})
         assert [member["profileId"] for member in roster] == [PROFILE_P3, PROFILE_P1, PROFILE_P2]
         assert len(seen) == 2
         assert "ExclusiveStartKey" not in seen[0]
@@ -1030,6 +1040,39 @@ class TestUnitCampaignDataset:
         assert type(widget["withScoutQty"]) is int
         stranger = next(v for v in custody if v["profileId"] == PROFILE_P2)
         assert stranger["sellerName"] is None
+
+    def test_seller_name_memoized_once_per_profile(self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Roster, signups, and custody balances share one seller-name lookup per distinct profile."""
+        self._seed_stack()
+        real = ledger._seller_name
+        calls: List[str] = []
+
+        def counting(profile_id: str) -> Optional[str]:
+            calls.append(profile_id)
+            return real(profile_id)
+
+        monkeypatch.setattr(ledger, "_seller_name", counting)
+        bundle = ops.unit_campaign_dataset({"unitCampaignId": UC_ID}, ADMIN_SUB)
+        assert len(bundle["roster"]) == 3
+        # Signups resolve p1 then p2 (p1's second signup rides the cache), the roster adds
+        # only p3, and every custody row hits the cache: three profiles, three lookups.
+        assert calls == [PROFILE_P1, PROFILE_P2, PROFILE_P3]
+        assert ledger._seller_name is counting  # the memo block restored the original
+
+    def test_seller_name_restored_after_a_memo_block_error(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failure inside the memoized block still restores ledger._seller_name (the finally arc)."""
+        self._seed_stack()
+        real = ledger._seller_name
+
+        def boom(row: Dict[str, Any]) -> Dict[str, Any]:
+            raise RuntimeError("signup view exploded")
+
+        monkeypatch.setattr(store, "_signup_view", boom)
+        with pytest.raises(RuntimeError):
+            ops.unit_campaign_dataset({"unitCampaignId": UC_ID}, ADMIN_SUB)
+        assert ledger._seller_name is real
 
     def test_non_admin_denied(self, dynamodb_table: Any) -> None:
         """A caller without the unit's GRANT row cannot read the bundle."""
@@ -1288,6 +1331,62 @@ class TestScoutCampaignDataset:
         assert result["pendingAllocations"] == []
         _assert_canonical_ts(result["snapshotAt"])
 
+    def test_unjoined_recovers_credits_and_custody_from_the_profile_ledger_rows(self, dynamodb_table: Any) -> None:
+        """With the membership removed, the dataset recovers this campaign's credits and custody
+        scopes from the profileId GSI, skipping unrelated campaigns and unrelated sort keys."""
+        _seed_campaign_row(PROFILE_P1, CAMPAIGN_ID)
+        _seed_profile(PROFILE_P1)
+        _seed_profile(PROFILE_P2, seller_name="Zeta Seller")
+        _seed_uc_row()
+        _seed_catalog()
+        _seed_ledger_stack(credit_row=False)
+        # The guard row exists but no longer points at a live unit campaign: membership removed.
+        tables.units.put_item(Item={"pk": f"CAMPAIGN_JOIN#{CAMPAIGN_ID}", "sk": "GUARD"})
+        # Two credit entries seeded out of window order; recovery re-sorts by (startAt, showAndSellId).
+        _seed_credit_summary(
+            [
+                {"showAndSellId": EVENT_C, "amountCents": 400, "actualMinutes": 60},
+                {"showAndSellId": EVENT_A, "amountCents": 300, "actualMinutes": 45},
+            ]
+        )
+        # Another campaign's credit summary shares the profile: its sk never matches, so it is skipped.
+        _seed_credit_summary(
+            [{"showAndSellId": EVENT_D, "amountCents": 250, "actualMinutes": 30}], campaign_id=OTHER_CAMPAIGN
+        )
+        result = ops.scout_campaign_dataset({"campaignId": CAMPAIGN_ID}, SELLER_SUB)
+        assert result["isJoinedToUnitCampaign"] is False
+        assert result["unitId"] is None
+        assert result["opportunities"] == []
+        assert result["commitments"] == []
+        assert result["pendingAllocations"] == []
+        credits = result["approvedCredits"]
+        assert [(c["showAndSellId"], c["startAt"]) for c in credits] == [
+            (EVENT_A, PAST_START),
+            (EVENT_C, LATER_PAST_START),
+        ]
+        assert credits[0] == {
+            "showAndSellId": EVENT_A,
+            "locationName": "Community Hall",
+            "startAt": PAST_START,
+            "endAt": PAST_END,
+            "amountCents": 300,
+            "actualMinutes": 45,
+        }
+        assert credits[1]["amountCents"] == 400
+        assert type(credits[1]["amountCents"]) is int
+        assert result["approvedCreditTotalCents"] == 700
+        # Custody scopes: the caller's same-campaign rows only, ordered by product name; the
+        # other campaign's Gadget row and the SIGNUP#/other-credit sk prefixes never ride.
+        scopes = result["custodyScopes"]
+        assert [(s["productName"], s["withScoutQty"]) for s in scopes] == [("Alpha", 1), ("Widget", 2)]
+        assert scopes[1]["productId"] == PRODUCT
+        assert type(scopes[1]["withScoutQty"]) is int
+        values: List[Any] = []
+        _collect_tree_values(result, values)
+        assert OTHER_CAMPAIGN not in values
+        assert "Gadget" not in values
+        _assert_no_leakage(result)
+
     def test_missing_unit_metadata(self, dynamodb_table: Any) -> None:
         """A joined campaign whose unit has no METADATA row is NOT_FOUND."""
         self._seed_scout_stack(metadata=False)
@@ -1415,6 +1514,23 @@ class TestScoutCampaignDataset:
         assert result["approvedCredits"] == []
         assert result["approvedCreditTotalCents"] == 0
         assert len(result["opportunities"]) == 3
+        _assert_no_leakage(result)
+
+    def test_foreign_campaign_signup_of_the_same_profile_is_ignored(self, dynamodb_table: Any) -> None:
+        """An ACTIVE signup of the caller's profile under ANOTHER seller campaign never rides."""
+        self._seed_scout_stack()
+        _seed_signup(EVENT_A, "slot-x", PROFILE_P1, minutes=30, campaign_id=OTHER_CAMPAIGN)
+        result = ops.scout_campaign_dataset({"campaignId": CAMPAIGN_ID}, SELLER_SUB)
+        morning = next(o for o in result["opportunities"] if o["showAndSellId"] == EVENT_A)
+        assert len(morning["mySignups"]) == 1
+        assert morning["mySignups"][0]["actualMinutes"] == 45
+        # The commitments and the pending allocation only count the caller's own campaign rows.
+        assert len(result["commitments"]) == 2
+        assert [c["showAndSellId"] for c in result["commitments"]] == [EVENT_C, EVENT_A]
+        assert result["pendingAllocations"][0]["actualMinutes"] == 45
+        values: List[Any] = []
+        _collect_tree_values(result, values)
+        assert OTHER_CAMPAIGN not in values
         _assert_no_leakage(result)
 
     def test_read_share_collaborator_allowed(self, dynamodb_table: Any) -> None:

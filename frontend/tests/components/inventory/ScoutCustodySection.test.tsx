@@ -6,13 +6,15 @@
  * selection validation, quantity validation, cancel, mutation-error alert with
  * the dialog staying open), and the per-scout inline return form (empty-batch
  * and per-line rejection messages, a successful batch with and without a
- * reason, draft retention on mutation error). Issue and return each carry the
- * roster member's campaign, the custody balance versions, and a fresh
- * idempotency key.
+ * reason, draft retention on mutation error, in-flight disabling). Zero-balance
+ * rows are filtered out before grouping. Issue and return each carry the
+ * roster member's campaign, the custody balance versions, and one reused
+ * idempotency key per logical submission. Errors call onChanged so OCC
+ * conflicts recover; issue errors render inside the issue dialog.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
@@ -26,11 +28,14 @@ import type {
   GqlInventoryPositionFieldsFragment,
 } from '../../../src/types';
 import type { RosterMember, ProductOption } from '../../../src/components/inventory/ScoutCustodySection';
+import { createIdempotencyKey } from '../../../src/lib/idempotency';
 
-// Fixed idempotency key so the captured mutation inputs are deterministic.
+// Controllable idempotency key mock so key reuse across retries is testable.
 vi.mock('../../../src/lib/idempotency', () => ({
-  createIdempotencyKey: () => 'test-idempotency-key',
+  createIdempotencyKey: vi.fn(() => 'test-idempotency-key'),
 }));
+
+const mockCreateIdempotencyKey = vi.mocked(createIdempotencyKey);
 
 /** One scout custody balance; overrides replace individual fields. */
 const makeCustody = (
@@ -180,6 +185,8 @@ const pickOption = async (
 describe('ScoutCustodySection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCreateIdempotencyKey.mockReset();
+    mockCreateIdempotencyKey.mockReturnValue('test-idempotency-key');
     capturedIssueInput = undefined;
     capturedReturnInput = undefined;
   });
@@ -189,6 +196,22 @@ describe('ScoutCustodySection', () => {
 
     expect(screen.getByText("No stock is in scouts' custody yet.")).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /return to unit stock/i })).not.toBeInTheDocument();
+  });
+
+  test('filters out zero-custody rows so fully-returned scouts render no ghost cards', () => {
+    renderSection([
+      makeCustody({ profileId: 'profile-zero', sellerName: 'Zero Scout', withScoutQty: 0 }),
+      makeCustody({ productId: 'prod-9', productName: 'Fudge', withScoutQty: 0 }),
+      makeCustody({ productId: 'prod-1', withScoutQty: 4 }),
+    ]);
+
+    expect(screen.queryByText(/Zero Scout/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Fudge: 0')).not.toBeInTheDocument();
+    expect(screen.getByText(/Alice Seller .* 4 in custody/)).toBeInTheDocument();
+
+    // And when only zero balances remain at all, the empty state renders.
+    renderSection([makeCustody({ profileId: 'profile-zero', withScoutQty: 0 })]);
+    expect(screen.getAllByText("No stock is in scouts' custody yet.")).toHaveLength(1);
   });
 
   test('renders one card per scout with grouped totals and name fallbacks', () => {
@@ -317,7 +340,7 @@ describe('ScoutCustodySection', () => {
     expect(capturedIssueInput).toBeUndefined();
   });
 
-  test('surfaces an issue mutation error, keeps the dialog open, and dismisses the alert', async () => {
+  test('surfaces an issue mutation error inside the dialog, recovers via onChanged, and dismisses the alert', async () => {
     const onChanged = vi.fn();
     renderSection(DEFAULT_CUSTODY, [issueErrorMock], onChanged);
 
@@ -328,18 +351,83 @@ describe('ScoutCustodySection', () => {
     await user.click(within(dialog).getByRole('button', { name: /^issue stock$/i }));
 
     await waitFor(() => {
-      expect(screen.getByText('issue refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('issue refused')).toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { name: 'Issue Stock to Scout' })).toBeInTheDocument();
-    expect(onChanged).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalled();
 
-    // The dialog stays open, and MUI's modal aria-hides non-modal siblings,
-    // so the section-level alert is only reachable with hidden: true.
-    const alert = screen.getByRole('alert', { hidden: true });
-    await user.click(within(alert).getByRole('button', { hidden: true }));
+    // The alert renders inside the dialog (not aria-hidden behind the backdrop).
+    const alert = within(dialog).getByRole('alert');
+    await user.click(within(alert).getByRole('button'));
     await waitFor(() => {
       expect(screen.queryByText('issue refused')).not.toBeInTheDocument();
     });
+  });
+
+  test('closes the issue dialog on Escape when idle but blocks Escape and backdrop close while loading', async () => {
+    renderSection(DEFAULT_CUSTODY, [{ ...issueMock(), delay: 60_000 }]);
+
+    const { user } = await openIssueDialog();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /^issue stock to scout$/i }));
+    const dialog2 = await screen.findByRole('dialog');
+    await pickOption(user, dialog2, /^scout$/i, 'Alice Seller');
+    await pickOption(user, dialog2, /^product$/i, 'Popcorn');
+    await user.type(within(dialog2).getByLabelText(/^Quantity/), '3');
+    await user.click(within(dialog2).getByRole('button', { name: /^issue stock$/i }));
+
+    const submitButton = await within(dialog2).findByRole('button', { name: /^issue stock$/i });
+    await waitFor(() => expect(submitButton).toBeDisabled());
+
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    const backdrop = document.querySelector('.MuiBackdrop-root') as HTMLElement;
+    fireEvent.click(backdrop);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  test('reuses one issue idempotency key for an unchanged retry and clears the error on resubmit', async () => {
+    mockCreateIdempotencyKey
+      .mockReturnValueOnce('issue-key-1')
+      .mockReturnValueOnce('issue-key-2');
+    const inputs: Record<string, unknown>[] = [];
+    const captureIssue = (error?: Error, delay?: number): MockedResponse => ({
+      ...(delay !== undefined ? { delay } : {}),
+      request: {
+        query: ISSUE_STOCK_TO_SCOUT,
+        variables: (vars: { input: Record<string, unknown> }) => {
+          inputs.push(vars.input);
+          return true;
+        },
+      },
+      ...(error !== undefined
+        ? { error }
+        : { result: { data: { issueStockToScout: makeCustody() } } }),
+    });
+    renderSection(DEFAULT_CUSTODY, [
+      captureIssue(new Error('occ conflict')),
+      captureIssue(new Error('occ conflict'), 1500),
+    ]);
+
+    const { user, dialog } = await openIssueDialog();
+    await pickOption(user, dialog, /^scout$/i, 'Alice Seller');
+    await pickOption(user, dialog, /^product$/i, 'Popcorn');
+    await user.type(within(dialog).getByLabelText(/^Quantity/), '3');
+    const submit = within(dialog).getByRole('button', { name: /^issue stock$/i });
+
+    await user.click(submit);
+    await waitFor(() => expect(within(dialog).getByText('occ conflict')).toBeInTheDocument());
+
+    await user.click(submit);
+    expect(within(dialog).queryByText('occ conflict')).toBeNull();
+    await waitFor(() => expect(inputs).toHaveLength(2));
+    expect(inputs[0]?.idempotencyKey).toBe('issue-key-1');
+    expect(inputs[1]?.idempotencyKey).toBe('issue-key-1');
+    await waitFor(() => expect(within(dialog).getByText('occ conflict')).toBeInTheDocument(), { timeout: 5000 });
+    expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
   });
 
   /** Alice's card is the first group; its return button is the first match. */
@@ -439,7 +527,7 @@ describe('ScoutCustodySection', () => {
     expect(capturedReturnInput?.reason).toBeUndefined();
   });
 
-  test('surfaces a return mutation error and keeps the draft for a retry', async () => {
+  test('surfaces a return mutation error, refreshes via onChanged for OCC recovery, and keeps the draft', async () => {
     const onChanged = vi.fn();
     renderSection(DEFAULT_CUSTODY, [returnErrorMock], onChanged);
 
@@ -450,8 +538,74 @@ describe('ScoutCustodySection', () => {
     await waitFor(() => {
       expect(screen.getByText('return refused')).toBeInTheDocument();
     });
-    expect(onChanged).not.toHaveBeenCalled();
+    expect(onChanged).toHaveBeenCalled();
     // The draft survives the failed batch for a retry.
     expect(screen.getByLabelText(/^Popcorn to return/)).toHaveValue('2');
+  });
+
+  test('disables ScoutReturnForm while a return is submitting', async () => {
+    renderSection(DEFAULT_CUSTODY, [{ ...returnMock(), delay: 60_000 }]);
+
+    const user = userEvent.setup();
+    const popcornInput = screen.getByLabelText(/^Popcorn to return/);
+    await user.type(popcornInput, '2');
+    await user.click(aliceReturnButton());
+
+    await waitFor(() => expect(aliceReturnButton()).toBeDisabled());
+    expect(screen.getByLabelText(/^Popcorn to return/)).toBeDisabled();
+    expect(screen.getAllByLabelText(/^Reason$/)[0]).toBeDisabled();
+  });
+
+  test('reuses the return idempotency key for a retried batch and rotates it when the batch changes', async () => {
+    mockCreateIdempotencyKey
+      .mockReturnValueOnce('return-key-1')
+      .mockReturnValueOnce('return-key-2');
+    const inputs: Record<string, unknown>[] = [];
+    const captureReturn = (error?: Error): MockedResponse => ({
+      request: {
+        query: RETURN_STOCK_FROM_SCOUT,
+        variables: (vars: { input: Record<string, unknown> }) => {
+          inputs.push(vars.input);
+          return true;
+        },
+      },
+      ...(error !== undefined
+        ? { error }
+        : {
+            result: {
+              data: {
+                returnStockFromScout: {
+                  positions: [makePosition()],
+                  custodyBalances: [makeCustody()],
+                },
+              },
+            },
+          }),
+    });
+    renderSection(DEFAULT_CUSTODY, [
+      captureReturn(new Error('occ conflict')),
+      captureReturn(new Error('occ conflict')),
+      captureReturn(),
+    ]);
+
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/^Popcorn to return/), '2');
+    await user.click(aliceReturnButton());
+    await screen.findByText('occ conflict');
+
+    // Identical retry reuses return-key-1 and does not mint a new key.
+    await user.click(aliceReturnButton());
+    await waitFor(() => expect(inputs).toHaveLength(2));
+    expect(inputs[0]?.idempotencyKey).toBe('return-key-1');
+    expect(inputs[1]?.idempotencyKey).toBe('return-key-1');
+    expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
+
+    // A changed payload is a new logical submission and mints a new key.
+    await waitFor(() => expect(screen.getByLabelText(/^Popcorn to return/)).toBeEnabled());
+    await user.clear(screen.getByLabelText(/^Popcorn to return/));
+    await user.type(screen.getByLabelText(/^Popcorn to return/), '1');
+    await user.click(aliceReturnButton());
+    await waitFor(() => expect(inputs).toHaveLength(3));
+    expect(inputs[2]?.idempotencyKey).toBe('return-key-2');
   });
 });

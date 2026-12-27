@@ -1,7 +1,4 @@
-"""Order-write Lambda handlers (Show & Sell slice 3E): authz, validation, custody draws, campaign totals.
-
-Self-contained ledger reads; ONE transaction per write; custody decrements carry the read-captured version.
-"""
+"""Order-write Lambda handlers (Show & Sell slice 3E): authz, validation, custody draws; one transaction per write."""
 
 import uuid
 from datetime import datetime, timezone
@@ -85,9 +82,7 @@ def _campaign_catalog(campaign: Dict[str, Any]) -> Products:
 def _unit_link(db_campaign_id: str) -> Optional[str]:
     row = _get_item(tables.units, {"pk": f"{_GUARD_PK_PREFIX}{db_campaign_id}", "sk": _GUARD_SK})
     active: str = str(row.get(_ACTIVE_UC_ATTR, "")) if row is not None else ""
-    if not active:
-        return None
-    return active
+    return active or None
 
 
 def _custody_state(unit_campaign_id: Optional[str], db_profile_id: str) -> Dict[str, Tuple[int, int]]:
@@ -113,11 +108,9 @@ def _resolve_payment_method(raw: Any, owner_account_id: str) -> str:
     if not isinstance(raw, str) or not raw.strip():
         raise AppError(ErrorCode.INVALID_INPUT, "Payment method is required")
     cleaned = raw.strip()
-    if cleaned.lower() in RESERVED_NAMES:
+    if cleaned.lower() in RESERVED_NAMES or cleaned.lower() in _account_payment_names(owner_account_id):
         return cleaned
-    if cleaned.lower() not in _account_payment_names(owner_account_id):
-        raise AppError(ErrorCode.INVALID_INPUT, f"Payment method '{raw}' does not exist for this account")
-    return cleaned
+    raise AppError(ErrorCode.INVALID_INPUT, f"Payment method '{raw}' does not exist for this account")
 
 
 def _create_idem_kwargs(db_caller: str, idem_key: str, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -126,13 +119,10 @@ def _create_idem_kwargs(db_caller: str, idem_key: str, payload: Dict[str, Any]) 
 
 
 def _create_replay(payload: Dict[str, Any], db_caller: str) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
-    raw = payload.get("idempotencyKey")
-    if raw is None:
+    if (raw := payload.get("idempotencyKey")) is None:
         return None, None
     idem_key: str = units.validate_idempotency_key(raw)
-    replay: Optional[Dict[str, Any]] = check_idempotency_replay(
-        tables.unit_campaign_ledger, **_create_idem_kwargs(db_caller, idem_key, payload)
-    )
+    replay = check_idempotency_replay(tables.unit_campaign_ledger, **_create_idem_kwargs(db_caller, idem_key, payload))
     return idem_key, replay
 
 
@@ -156,7 +146,10 @@ def _lookup_order(order_id: str) -> Optional[Dict[str, Any]]:
     parsed = order_keys.parse_order_id(order_id)
     if parsed is not None:
         return _get_item(tables.orders, {"campaignId": ids.ensure_campaign_id(parsed[0]), "orderId": order_id})
-    return _gsi_first(tables.orders, _ORDER_ID_GSI, "orderId", order_id)
+    if (row := _gsi_first(tables.orders, _ORDER_ID_GSI, "orderId", order_id)) is None:
+        return None
+    # The GSI is eventually consistent: re-read the base table strongly.
+    return _get_item(tables.orders, {"campaignId": str(row["campaignId"]), "orderId": str(row["orderId"])})
 
 
 def _queue_campaign_totals(
@@ -174,6 +167,7 @@ def _queue_campaign_totals(
 
 def _queue_order_ledger(
     unit: TransactUnitOfWork,
+    db_campaign_id: str,
     uc_id: Optional[str],
     db_profile_id: str,
     db_caller: str,
@@ -185,6 +179,9 @@ def _queue_order_ledger(
 ) -> None:
     if uc_id is None:
         return
+    # Race guard: the transaction fails unless the guard row still points at the captured uc_id.
+    guard: Dict[str, Any] = {"pk": f"{_GUARD_PK_PREFIX}{db_campaign_id}", "sk": _GUARD_SK}
+    unit.condition_check(tables.units.table_name, guard, f"{_ACTIVE_UC_ATTR} = :ucId", expr_values={":ucId": uc_id})
     pk: str = inventory.ledger_pk(uc_id)
     for product_id, qty in consumed.items():
         _, version = custody[product_id]
@@ -251,7 +248,9 @@ def _create_order(payload: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     unit = TransactUnitOfWork()
     unit.put(tables.orders.table_name, order_item, condition="attribute_not_exists(orderId)")
     _queue_campaign_totals(unit, db_profile_id, db_campaign_id, 1, total)
-    _queue_order_ledger(unit, uc_id, db_profile_id, db_caller, order_id, idem_key, fulfillments, consumed, custody)
+    _queue_order_ledger(
+        unit, db_campaign_id, uc_id, db_profile_id, db_caller, order_id, idem_key, fulfillments, consumed, custody
+    )
     if idem_key is not None:
         marker: Dict[str, Any] = _create_idem_kwargs(db_caller, idem_key, payload)
         marker["result_id"], marker["result_payload"] = order_item["orderId"], order_item
@@ -317,11 +316,15 @@ def _plan_line_items(plan: _UpdatePlan, payload: Dict[str, Any], order: Dict[str
 
 
 def _commit_update_write(plan: _UpdatePlan, order: Dict[str, Any], db_profile_id: str, db_campaign_id: str) -> None:
+    versioned = "fulfillmentVersion" in order
     condition = "attribute_exists(orderId)"
-    if "fulfillmentVersion" in order:
-        condition += " AND #fv = :expectedFv"
-        plan.names["#fv"] = "fulfillmentVersion"
+    condition += " AND #fv = :expectedFv" if versioned else " AND attribute_not_exists(#fv)"
+    plan.names["#fv"] = "fulfillmentVersion"
+    if versioned:
         plan.values[":expectedFv"] = int(order["fulfillmentVersion"])
+    # The SET always advances fulfillmentVersion; condition and SET bindings are distinct names for one attribute.
+    next_fv: int = int(order["fulfillmentVersion"]) + 1 if versioned else 1
+    plan.add("fulfillmentVersion", next_fv)
     key: Dict[str, Any] = {"campaignId": order["campaignId"], "orderId": order["orderId"]}
     updates: str = "SET " + ", ".join(plan.updates)
     unit = TransactUnitOfWork()
@@ -334,8 +337,7 @@ def _commit_update_write(plan: _UpdatePlan, order: Dict[str, Any], db_profile_id
 
 
 def _update_order(payload: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
-    db_caller: Optional[str] = ids.ensure_account_id(caller_id)
-    assert db_caller is not None  # pragma: no cover
+    assert (db_caller := ids.ensure_account_id(caller_id)) is not None  # pragma: no cover
     order = _lookup_order(_require_text(payload, "orderId"))
     if order is None:
         raise AppError(ErrorCode.NOT_FOUND, "Order not found")
@@ -356,13 +358,11 @@ def _update_order(payload: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
 
 
 def _delete_order_row(order: Dict[str, Any], db_campaign_id: str, db_profile_id: str) -> None:
+    versioned = "fulfillmentVersion" in order
     condition = "attribute_exists(orderId) AND attribute_not_exists(unitCampaignId)"
-    expr_names: Optional[Dict[str, str]] = None
-    expr_values: Optional[Dict[str, Any]] = None
-    if "fulfillmentVersion" in order:
-        condition += " AND #fv = :expectedFv"
-        expr_names = {"#fv": "fulfillmentVersion"}
-        expr_values = {":expectedFv": int(order["fulfillmentVersion"])}
+    condition += " AND #fv = :expectedFv" if versioned else ""
+    expr_names: Optional[Dict[str, str]] = {"#fv": "fulfillmentVersion"} if versioned else None
+    expr_values: Optional[Dict[str, Any]] = {":expectedFv": int(order["fulfillmentVersion"])} if versioned else None
     key: Dict[str, Any] = {"campaignId": order["campaignId"], "orderId": order["orderId"]}
     unit = TransactUnitOfWork()
     unit.delete(tables.orders.table_name, key, condition=condition, expr_names=expr_names, expr_values=expr_values)

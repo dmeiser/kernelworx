@@ -3,7 +3,7 @@
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { EditPaymentMethodDialog } from '../src/components/EditPaymentMethodDialog';
 import { UNIT_RESERVED_NAMES } from '../src/lib/paymentMethodValidation';
@@ -261,5 +261,61 @@ describe('EditPaymentMethodDialog', () => {
 
     await user.type(input, 'App');
     expect(screen.queryByText(/"Cash" is a reserved payment method name/)).not.toBeInTheDocument();
+  });
+
+  test('renders nameError inside DialogContent', async () => {
+    const user = userEvent.setup();
+    render(<EditPaymentMethodDialog {...defaultProps} reservedNames={UNIT_RESERVED_NAMES} />);
+
+    const input = screen.getByLabelText('Payment method name');
+    await user.clear(input);
+    await user.type(input, 'Other');
+    await user.click(screen.getByRole('button', { name: 'Update' }));
+
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole('dialog')).getByText(/"Other" is a reserved payment method name/),
+      ).toBeInTheDocument();
+    });
+  });
+
+  test('renders external onUpdate rejection inside DialogContent and clears it on input edit', async () => {
+    const user = userEvent.setup();
+    const onUpdate = vi.fn().mockRejectedValue(new Error('Name already taken'));
+    const onClose = vi.fn();
+    render(<EditPaymentMethodDialog {...defaultProps} onUpdate={onUpdate} onClose={onClose} />);
+
+    const input = screen.getByLabelText('Payment method name');
+    await user.clear(input);
+    await user.type(input, 'Zelle');
+    await user.click(screen.getByRole('button', { name: 'Update' }));
+
+    const dialog = screen.getByRole('dialog');
+    await waitFor(() => {
+      expect(within(dialog).getByText('Name already taken')).toBeInTheDocument();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.type(input, '!');
+    await waitFor(() => {
+      expect(within(dialog).queryByText('Name already taken')).not.toBeInTheDocument();
+    });
+  });
+
+  test('prevents Escape close while isLoading is true and allows it otherwise', async () => {
+    const onCloseLoading = vi.fn();
+    const { unmount } = render(
+      <EditPaymentMethodDialog {...defaultProps} isLoading={true} onClose={onCloseLoading} />,
+    );
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape', code: 'Escape' });
+    expect(onCloseLoading).not.toHaveBeenCalled();
+    unmount();
+
+    const onCloseIdle = vi.fn();
+    render(<EditPaymentMethodDialog {...defaultProps} isLoading={false} onClose={onCloseIdle} />);
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape', code: 'Escape' });
+    await waitFor(() => {
+      expect(onCloseIdle).toHaveBeenCalledTimes(1);
+    });
   });
 });

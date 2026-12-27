@@ -250,7 +250,7 @@ export const PaymentMethodsPage: React.FC = () => {
     return <ErrorAlert message={`Failed to load payment methods: ${queryError.message}`} />;
   }
 
-  const busy = [creating, updating, deleting, uploadingQR].some(Boolean);
+  const busy = [creating, updating, deleting, uploadingQR, Boolean(deletingQrId)].some(Boolean);
 
   return (
     <Box>

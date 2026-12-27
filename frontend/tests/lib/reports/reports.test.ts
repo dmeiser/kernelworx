@@ -313,6 +313,15 @@ describe('money.ts (pulled in by the reports imports)', () => {
     expect(centsToDollarInput(-500)).toBe('-5.00');
   });
 
+  it('renders non-finite money inputs as zero', () => {
+    expect(formatCents(NaN)).toBe('$0.00');
+    expect(formatCents(Infinity)).toBe('$0.00');
+    expect(formatCents(-Infinity)).toBe('$0.00');
+    expect(centsToDollarInput(NaN)).toBe('0.00');
+    expect(centsToDollarInput(Infinity)).toBe('0.00');
+    expect(centsToDollarInput(-Infinity)).toBe('0.00');
+  });
+
   it('parses dollar strings and numbers into exact integer cents', () => {
     expect(parseDollarsToCents('$12.50')).toBe(1250);
     expect(parseDollarsToCents('12.50')).toBe(1250);
@@ -435,6 +444,21 @@ describe('loadAllUnitOrderLines', () => {
 
     expect(error.name).toBe('AbortError');
     expect(callCount).toBe(1);
+  });
+
+  it('throws an AbortError after fetchPage resolves when it aborted on the final page, discarding its rows', async () => {
+    const controller = new AbortController();
+    const fetchPage = vi.fn(async () => {
+      controller.abort();
+      return { items: [line('o1')], nextToken: null };
+    });
+
+    const error = await captureError(
+      loadAllUnitOrderLines(fetchPage, 'uc-1', { signal: controller.signal }),
+    );
+
+    expect(error.name).toBe('AbortError');
+    expect(fetchPage).toHaveBeenCalledTimes(1);
   });
 
   it('propagates a failed page fetch loudly', async () => {
@@ -614,6 +638,52 @@ describe('buildShowAndSellReport', () => {
     expect(report.events.map((row) => row.showAndSellId)).toEqual(['event-1', 'event-2']);
   });
 
+  it('reconciles Expected Cash to adjustedExpectedCashCents when a manual cash adjustment exists', () => {
+    const adjustedEvent = event({
+      finalizations: [
+        finalization({
+          wholePoolCents: 5000,
+          cash: {
+            calculatedExpectedCashCents: 5000,
+            manualAdjustmentCents: -300,
+            adjustedExpectedCashCents: 4700,
+            actualCashCents: 4500,
+            discrepancyCents: -200,
+          },
+        }),
+      ],
+    });
+
+    const report = buildShowAndSellReport(unitDataset({ events: [adjustedEvent] }));
+
+    expect(report.events[0].cashExpectedCents).toBe(4700);
+    expect(report.events[0].actualCashCents - report.events[0].cashExpectedCents).toBe(report.events[0].discrepancyCents);
+    expect(report.table.rows[0][7]).toBe('$47.00');
+    expect(report.table.rows[0][9]).toBe('-$2.00');
+  });
+
+  it('accumulates prototype-named payment methods safely via Map without prototype pollution', () => {
+    const hostile = event({
+      approvedFinalizationId: null,
+      finalizations: [],
+      sales: [
+        sale({ saleId: 'p1', paymentMethodSnapshot: { methodCode: 'X', displayName: '__proto__' }, totalCents: 100 }),
+        sale({ saleId: 'p2', paymentMethodSnapshot: { methodCode: 'X', displayName: '__proto__' }, totalCents: 50 }),
+        sale({ saleId: 'p3', paymentMethodSnapshot: { methodCode: 'Y', displayName: 'constructor' }, totalCents: 200 }),
+        sale({ saleId: 'p4', paymentMethodSnapshot: { methodCode: 'Z', displayName: 'toString' }, totalCents: 300 }),
+      ],
+    });
+
+    const report = buildShowAndSellReport(unitDataset({ events: [hostile] }));
+    const breakdown = report.events[0].paymentMethodBreakdown;
+
+    expect(breakdown['__proto__']).toBe(150);
+    expect(breakdown['constructor']).toBe(200);
+    expect(breakdown['toString']).toBe(300);
+    expect(Object.keys(breakdown).sort()).toEqual(['__proto__', 'constructor', 'toString']);
+    expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
+  });
+
   it('handles an empty event list', () => {
     const report = buildShowAndSellReport(unitDataset());
     expect(report.events).toEqual([]);
@@ -742,6 +812,34 @@ describe('buildSellerReport', () => {
       ['Orders', 3],
       ['Order Lines', 4],
     ]);
+  });
+
+  it('upgrades a null sellerName when a later line for the same scout carries a non-null name', () => {
+    const lines = [
+      orderLine({ orderId: 'o1', profileId: 'profile-9', sellerName: null, productName: '__proto__' }),
+      orderLine({ orderId: 'o2', profileId: 'profile-9', sellerName: 'Late Name', productName: '__proto__' }),
+      orderLine({ orderId: 'o3', profileId: 'profile-9', sellerName: null, productName: 'constructor' }),
+      orderLine({ orderId: 'o4', profileId: 'profile-9', sellerName: 'Other Name', productName: 'constructor' }),
+    ];
+
+    const report = buildSellerReport(unitDataset(), lines);
+
+    expect(report.scouts).toHaveLength(1);
+    expect(report.scouts[0].sellerName).toBe('Late Name');
+    expect(report.scouts[0].productQuantities['__proto__']).toBe(4);
+    expect(report.scouts[0].productQuantities['constructor']).toBe(4);
+    expect(Object.keys(report.scouts[0].productQuantities).sort()).toEqual(['__proto__', 'constructor']);
+  });
+
+  it('keeps a null sellerName empty when every line for the scout has a null name', () => {
+    const lines = [
+      orderLine({ orderId: 'o1', profileId: 'profile-9', sellerName: null }),
+      orderLine({ orderId: 'o2', profileId: 'profile-9', sellerName: null }),
+    ];
+
+    const report = buildSellerReport(unitDataset(), lines);
+
+    expect(report.scouts[0].sellerName).toBe('');
   });
 
   it('handles empty order lines and credit summaries', () => {
@@ -1115,7 +1213,7 @@ describe('buildScoutCampaignReport', () => {
     expect(report.summary.sellerName).toBe('Alice');
     expect(report.summary.approvedCreditTotalCents).toBe(700);
     expect(report.summary.combinedTotalCents).toBe(700);
-    expect(report.sheets[1].rows).toEqual([['event-1', '2026-01-01T09:00:00.000Z', '$7.00', 40]]);
+    expect(report.sheets[1].rows).toEqual([['Community center', '2026-01-01T09:00:00.000Z', '$7.00', 40]]);
     expect(report.sheets[4].rows).toEqual([['Community center', 'Morning shift', '2026-01-01T09:00:00.000Z', '2026-01-01T13:00:00.000Z', 30]]);
   });
 
@@ -1187,11 +1285,11 @@ describe('buildScoutCampaignReport', () => {
     // The credit sheet has NO Finalization column: event, date, credit, minutes.
     expect(report.sheets[1].headers).toEqual(['Show & Sell Event', 'Date', 'Credit', 'Minutes']);
     expect(report.sheets[1].rows).toEqual([
-      ['event-1', '2026-01-01T09:00:00.000Z', '$7.00', 40],
-      ['event-2', '2026-02-01T09:00:00.000Z', '$5.00', 20],
+      ['Community center', '2026-01-01T09:00:00.000Z', '$7.00', 40],
+      ['School gym', '2026-02-01T09:00:00.000Z', '$5.00', 20],
     ]);
     expect(report.sheets[2].headers).toEqual(['Show & Sell Event', 'Date', 'Status', 'Confirmed Minutes']);
-    expect(report.sheets[2].rows).toEqual([['event-1', '2026-01-01T09:00:00.000Z', 'FINALIZED', 40]]);
+    expect(report.sheets[2].rows).toEqual([['Community center', '2026-01-01T09:00:00.000Z', 'FINALIZED', 40]]);
     expect(report.sheets[3].headers).toEqual(['Product', 'In Custody']);
     expect(report.sheets[3].rows).toEqual([['Cookies', 3], ['Chips', 2]]);
     // The slot column shows the slot's label when it has one, its ID otherwise.

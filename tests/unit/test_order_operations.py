@@ -370,6 +370,9 @@ class TestLookupOrder:
     def test_missing(self, dynamodb_table: Any) -> None:
         assert ops._lookup_order("ORDER#camp-1#ghost") is None
 
+    def test_gsi_miss_returns_none(self, dynamodb_table: Any) -> None:
+        assert ops._lookup_order("ORDER#ghost-legacy") is None
+
 
 class TestNewOrderId:
     """_new_order_id: the minted key, and the degenerate campaign id that cannot form one."""
@@ -670,6 +673,23 @@ class TestUpdateOrder:
             ),
         )
         assert "not found in catalog" in error.message
+
+    def test_update_advances_fulfillment_version(self, dynamodb_table: Any) -> None:
+        oid = self._created_order(dynamodb_table)
+        result = ops._update_order({"orderId": oid, "customerName": "Updated Buyer"}, SUB)
+        assert result["fulfillmentVersion"] == 1
+        stored = _row(tables.orders, {"campaignId": CAMPAIGN_ID, "orderId": oid})
+        assert stored is not None
+        assert stored["fulfillmentVersion"] == 1
+
+    def test_update_legacy_order_gets_fulfillment_version(self, dynamodb_table: Any) -> None:
+        _seed_profile()
+        _seed_order("ORDER#camp-1#legacy")
+        result = ops._update_order({"orderId": "ORDER#camp-1#legacy", "customerName": "Updated Buyer"}, SUB)
+        assert result["fulfillmentVersion"] == 1
+        stored = _row(tables.orders, {"campaignId": CAMPAIGN_ID, "orderId": "ORDER#camp-1#legacy"})
+        assert stored is not None
+        assert stored["fulfillmentVersion"] == 1
 
 
 class TestDeleteOrder:

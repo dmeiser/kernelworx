@@ -180,9 +180,11 @@ function useSignupActions(dbCampaignId: string, refetch: () => Promise<unknown>)
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [signupSlot, { loading: signupBusy }] = useMutation(SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT, {
     onError: (error) => setMutationError(error.message),
+    onCompleted: () => setMutationError(null),
   });
   const [cancelSignup, { loading: cancelBusy }] = useMutation(CANCEL_SHOW_AND_SELL_SIGNUP, {
     onError: (error) => setMutationError(error.message),
+    onCompleted: () => setMutationError(null),
   });
 
   const signUpForSlot = async (
@@ -190,6 +192,7 @@ function useSignupActions(dbCampaignId: string, refetch: () => Promise<unknown>)
     slot: GqlShowAndSellSlot,
     profileId: string,
   ) => {
+    setMutationError(null);
     try {
       await signupSlot({
         variables: {
@@ -210,6 +213,7 @@ function useSignupActions(dbCampaignId: string, refetch: () => Promise<unknown>)
   };
 
   const cancelSignupForSlot = async (opportunity: GqlShowAndSellOpportunity, signup: GqlParticipantSignup) => {
+    setMutationError(null);
     try {
       await cancelSignup({
         variables: {
@@ -264,11 +268,12 @@ const SlotTimeRow: React.FC<{ slot: GqlShowAndSellSlot; timeZone: string }> = ({
 interface SignedUpActionsProps {
   signup: GqlParticipantSignup;
   showCancel: boolean;
+  busy: boolean;
   onDownload: () => void;
   onCancel: () => void;
 }
 
-const SignedUpActions: React.FC<SignedUpActionsProps> = ({ signup, showCancel, onDownload, onCancel }) => (
+const SignedUpActions: React.FC<SignedUpActionsProps> = ({ signup, showCancel, busy, onDownload, onCancel }) => (
   <Stack direction="row" spacing={1} flexWrap="wrap" alignItems="center">
     <Chip label="Signed Up" size="small" color="success" />
     {signup.actualMinutes > 0 && <Chip label={`Confirmed: ${signup.actualMinutes} min`} size="small" />}
@@ -276,7 +281,7 @@ const SignedUpActions: React.FC<SignedUpActionsProps> = ({ signup, showCancel, o
       Download Calendar (.ics)
     </Button>
     {showCancel && (
-      <Button size="small" onClick={onCancel}>
+      <Button size="small" disabled={busy} onClick={onCancel}>
         Cancel Signup
       </Button>
     )}
@@ -302,6 +307,7 @@ const SlotRow: React.FC<SlotRowProps> = ({ slot, opportunity, busy, onSignUp, on
         <SignedUpActions
           signup={signup}
           showCancel={showCancel}
+          busy={busy}
           onDownload={() => downloadSignupIcs(buildIcsInput(opportunity, slot, signup))}
           onCancel={() => onCancel(signup)}
         />
@@ -352,10 +358,13 @@ const IncludePastControl: React.FC<{ includePast: boolean; onToggle: (value: boo
   />
 );
 
+const NoOpportunitiesState: React.FC = () => <EmptyState message={NO_OPPORTUNITIES_MESSAGE} />;
+
 interface ScoutOpportunitiesContentProps {
   campaign: GqlCampaign;
   opportunities: GqlShowAndSellOpportunity[];
   includePast: boolean;
+  error?: ErrorLike;
   onToggleIncludePast: (value: boolean) => void;
   actions: SignupActions;
 }
@@ -364,6 +373,7 @@ const ScoutOpportunitiesContent: React.FC<ScoutOpportunitiesContentProps> = ({
   campaign,
   opportunities,
   includePast,
+  error,
   onToggleIncludePast,
   actions,
 }) => {
@@ -386,22 +396,26 @@ const ScoutOpportunitiesContent: React.FC<ScoutOpportunitiesContentProps> = ({
           {actions.mutationError}
         </Alert>
       )}
-      <Stack spacing={2}>
-        {opportunities.map((opportunity) => (
-          <OpportunityCard
-            key={opportunity.showAndSellId}
-            opportunity={opportunity}
-            busy={actions.busy}
-            onSignUp={(slot) => void actions.signUpForSlot(opportunity, slot, campaign.profileId)}
-            onCancel={(signup) => void actions.cancelSignupForSlot(opportunity, signup)}
-          />
-        ))}
-      </Stack>
+      {error ? (
+        <ErrorAlert message={`Failed to load Show & Sell opportunities: ${error.message}`} />
+      ) : opportunities.length === 0 ? (
+        <NoOpportunitiesState />
+      ) : (
+        <Stack spacing={2}>
+          {opportunities.map((opportunity) => (
+            <OpportunityCard
+              key={opportunity.showAndSellId}
+              opportunity={opportunity}
+              busy={actions.busy}
+              onSignUp={(slot) => void actions.signUpForSlot(opportunity, slot, campaign.profileId)}
+              onCancel={(signup) => void actions.cancelSignupForSlot(opportunity, signup)}
+            />
+          ))}
+        </Stack>
+      )}
     </Box>
   );
 };
-
-const NoOpportunitiesState: React.FC = () => <EmptyState message={NO_OPPORTUNITIES_MESSAGE} />;
 
 // --- Main component ---
 
@@ -413,15 +427,20 @@ export const ScoutOpportunitiesPage: React.FC = () => {
   const { campaign, opportunities, loading, error, refetch } = useOpportunitiesQueries(dbCampaignId, includePast);
   const actions = useSignupActions(dbCampaignId, refetch);
 
-  if (loading) return <LoadingState />;
-  if (error) return <ErrorAlert message={`Failed to load Show & Sell opportunities: ${error.message}`} />;
-  if (!campaign || opportunities.length === 0) return <NoOpportunitiesState />;
+  // Only the initial load (campaign not resolved yet) replaces the page with a
+  // spinner; toggling Include past or refetching keeps the header and controls mounted.
+  if (!campaign) {
+    if (error) return <ErrorAlert message={`Failed to load Show & Sell opportunities: ${error.message}`} />;
+    if (loading) return <LoadingState />;
+    return <NoOpportunitiesState />;
+  }
 
   return (
     <ScoutOpportunitiesContent
       campaign={campaign}
       opportunities={opportunities}
       includePast={includePast}
+      error={error}
       onToggleIncludePast={setIncludePast}
       actions={actions}
     />

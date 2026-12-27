@@ -10,10 +10,11 @@ const CATALOG = {
 };
 
 describe('get_catalog_for_update_fn request', () => {
-    it('reads the catalog by the raw catalogId argument (the VTL keyed the write the same way)', () => {
+    it('reads the catalog by the raw catalogId argument with a strongly consistent read', () => {
         const result = request({ args: { catalogId: 'CATALOG#cat-1' } });
         assert.strictEqual(result.operation, 'GetItem');
         assert.deepStrictEqual(result.key, { catalogId: 'CATALOG#cat-1' });
+        assert.strictEqual(result.consistentRead, true);
     });
 });
 

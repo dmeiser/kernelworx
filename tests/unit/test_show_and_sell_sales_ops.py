@@ -672,6 +672,7 @@ class TestCreateShowAndSellSale:
         assert allocation["status"] == "RELEASED"
         assert allocation["remainingQty"] == 0
         assert allocation["soldQty"] == 2
+        assert allocation["releasedQty"] == 5
         assert allocation["version"] == 2
         balance = _balance_row()
         assert balance is not None
@@ -1423,3 +1424,92 @@ class TestVoidShowAndSellSale:
         event = _event_row()
         assert event is not None
         assert event["version"] == 2
+
+    def test_converting_we_owe_to_immediate_uses_released_reserved_stock(self, dynamodb_table: Any) -> None:
+        _seed_unit_stack()
+        _seed_catalog()
+        _seed_event()
+        _seed_balance(kernel=2, sold=2, version=5)
+        _seed_allocation(status="OPEN", allocated=5, sold=0, remaining=5, version=1)
+        _seed_sale_row(line_items=[_stored_line(PRODUCT, 0, 2)], total_cents=3000, revision=1)
+        _seed_obligation(status="OPEN", original=2, fulfilled=0, remaining=2, reserved=2, version=1)
+        view = ops.correct_show_and_sell_sale(
+            _correct_args(
+                lineItems=[_arg_line(PRODUCT, 2, 0)],
+                buyerName=None,
+                reason="Handed stock over now",
+                idempotencyKey="correct-convert",
+            ),
+            ADMIN_SUB,
+        )
+        assert view["lineItems"][0]["immediateQty"] == 2
+        assert view["lineItems"][0]["weOweQty"] == 0
+        balance = _balance_row()
+        assert balance is not None
+        assert balance["kernelPhysicalQty"] == 0
+        assert balance["soldInPossessionQty"] == 0
+        assert balance["version"] == 6
+
+    def test_reopened_event_skips_rewriting_released_allocation(self, dynamodb_table: Any) -> None:
+        _seed_unit_stack()
+        _seed_catalog()
+        _seed_event(status="REOPENED", latest_finalization_id="fin-1")
+        _seed_balance(kernel=10, sold=0, version=5)
+        tables.unit_campaign_ledger.put_item(
+            Item={
+                "pk": LEDGER_PK,
+                "sk": f"ALLOC#{PRODUCT}#{EVENT_ID}",
+                "productId": PRODUCT,
+                "showAndSellId": EVENT_ID,
+                "unitCampaignId": UC_ID,
+                "status": "RELEASED",
+                "allocatedQty": 5,
+                "soldQty": 1,
+                "releasedQty": 4,
+                "remainingQty": 0,
+                "version": 2,
+                "updatedAt": SEED_TS,
+            }
+        )
+        ops.create_show_and_sell_sale(_create_args(idempotencyKey="create-reopened-rel"), ADMIN_SUB)
+        allocation = _allocation_row()
+        assert allocation is not None
+        assert allocation["status"] == "RELEASED"
+        assert allocation["soldQty"] == 1
+        assert allocation["releasedQty"] == 4
+        assert allocation["remainingQty"] == 0
+        assert allocation["version"] == 2
+
+    def test_pre_finalized_negative_delta_on_released_allocation_credits_released_qty(
+        self, dynamodb_table: Any
+    ) -> None:
+        _seed_unit_stack()
+        _seed_catalog()
+        _seed_event()
+        _seed_balance(kernel=5, sold=0, version=5)
+        tables.unit_campaign_ledger.put_item(
+            Item={
+                "pk": LEDGER_PK,
+                "sk": f"ALLOC#{PRODUCT}#{EVENT_ID}",
+                "productId": PRODUCT,
+                "showAndSellId": EVENT_ID,
+                "unitCampaignId": UC_ID,
+                "status": "RELEASED",
+                "allocatedQty": 5,
+                "soldQty": 5,
+                "releasedQty": 0,
+                "remainingQty": 0,
+                "version": 2,
+                "updatedAt": SEED_TS,
+            }
+        )
+        _seed_sale_row(line_items=[_stored_line(PRODUCT, 3, 0)], total_cents=4500, revision=1)
+        ops.void_show_and_sell_sale(_void_args(idempotencyKey="void-released-alloc"), ADMIN_SUB)
+        allocation = _allocation_row()
+        assert allocation is not None
+        assert allocation["status"] == "RELEASED"
+        assert allocation["remainingQty"] == 0
+        assert allocation["soldQty"] == 2
+        assert allocation["releasedQty"] == 3
+        assert allocation["allocatedQty"] - allocation["soldQty"] - allocation["releasedQty"] == 0
+        assert allocation["version"] == 3

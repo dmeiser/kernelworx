@@ -161,9 +161,9 @@ describe('buildSignupIcs', () => {
       expect(ics).toContain('LOCATION:Library on Main\r\n');
     });
 
-    it('joins the location name and the trimmed address with a comma', () => {
+    it('joins the location name and the trimmed address with an escaped comma', () => {
       const ics = buildSignupIcs({ ...baseInput, address: '  123 Main St  ' });
-      expect(ics).toContain('LOCATION:Library on Main, 123 Main St\r\n');
+      expect(ics).toContain('LOCATION:Library on Main\\, 123 Main St\r\n');
     });
 
     it('treats a null or blank address as missing', () => {
@@ -173,9 +173,23 @@ describe('buildSignupIcs', () => {
       expect(blankAddress).toContain('LOCATION:Library on Main\r\n');
     });
 
-    it('escapes commas inside the address', () => {
-      const ics = buildSignupIcs({ ...baseInput, address: '123 Main, St' });
-      expect(ics).toContain('LOCATION:Library on Main, 123 Main\\, St\r\n');
+    it('escapes both the joining comma and commas inside the location and address once', () => {
+      const ics = buildSignupIcs({ ...baseInput, locationName: 'Hall, East', address: '123 Main, St' });
+      expect(ics).toContain('LOCATION:Hall\\, East\\, 123 Main\\, St\r\n');
+      expect(ics).not.toContain('\\\\,');
+    });
+
+    it('escapes slotLabel, unit, and campaign in DESCRIPTION exactly once', () => {
+      const ics = buildSignupIcs({
+        ...baseInput,
+        unitDisplayName: 'Unit, A',
+        campaignName: 'Fall; 2026',
+        slotLabel: 'AM, shift; 1\\2',
+      });
+      expect(unfold(ics)).toContain(
+        'DESCRIPTION:Unit: Unit\\, A\\nCampaign: Fall\\; 2026\\nSlot: AM\\, shift\\; 1\\\\2\r\n',
+      );
+      expect(unfold(ics)).not.toContain('Slot: AM\\\\,');
     });
   });
 

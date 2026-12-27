@@ -7,8 +7,8 @@
  * renders one card per order: the scout's name, the order date, every line item
  * (product, ordered qty, fulfilled qty, remaining via getLineRemainingQty), and
  * the order's fulfillment history (source, record type, quantity, timestamp).
- * Two writes live here, each carrying a fresh createIdempotencyKey() and the
- * order's fulfillmentVersion as expectedFulfillmentVersion:
+ * Two writes live here, each reusing one idempotency key per dialog open/payload
+ * and the order's fulfillmentVersion as expectedFulfillmentVersion:
  *
  * - Fulfill -> FULFILL_INDIVIDUAL_ORDER_LINE from a dialog that picks the stock
  *   source (KERNEL_STOCK or COUNCIL_DIRECT — never SCOUT_CUSTODY) and a quantity
@@ -18,7 +18,7 @@
  *   (isFulfillmentReversed)
  */
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useMutation, useApolloClient } from '@apollo/client/react';
 import {
   Alert,
@@ -113,13 +113,27 @@ const pageOrderRows = (data: GqlUnitScoutCampaignOrdersQuery | undefined): Order
 const pageOrderToken = (data: GqlUnitScoutCampaignOrdersQuery | undefined): string | null =>
   data?.unitScoutCampaignOrders.nextToken ?? null;
 
-/** The token to page forward from: the last appended page's, else the first page's. */
+/** The token to page forward from: the last appended page's once paged, else the first page's. */
 const ordersNextToken = (
   data: GqlUnitScoutCampaignOrdersQuery | undefined,
-  appendedOrderCount: number,
+  hasLoadedMore: boolean,
   lastAppendedToken: string | null,
 ): string | null =>
-  appendedOrderCount > 0 ? lastAppendedToken : pageOrderToken(data);
+  hasLoadedMore ? lastAppendedToken : pageOrderToken(data);
+
+interface IdempotencyKeySlot {
+  fingerprint: string;
+  key: string;
+}
+
+/** Returns the slot unchanged for an unchanged payload, else a fresh-keyed slot. */
+const resolveIdempotencySlot = (
+  existing: IdempotencyKeySlot | null,
+  fingerprint: string,
+): IdempotencyKeySlot =>
+  existing !== null && existing.fingerprint === fingerprint
+    ? existing
+    : { fingerprint, key: createIdempotencyKey() };
 
 /** The Load More button label: a progress hint while paging, the action label otherwise. */
 const loadMoreLabel = (loading: boolean): string => (loading ? 'Loading…' : 'Load More');
@@ -133,16 +147,31 @@ const toErrorMessage = (error: unknown, fallback: string): string =>
 interface FulfillDialogProps {
   line: OrderLine;
   isLoading: boolean;
+  errorMessage: string | null;
+  onClearError: () => void;
   onClose: () => void;
   onSubmit: (source: FulfillSource, quantity: number) => Promise<void>;
 }
 
 /** The fulfill dialog: pick the stock source and a quantity in 1..remaining. */
-const FulfillDialog: React.FC<FulfillDialogProps> = ({ line, isLoading, onClose, onSubmit }) => {
+const FulfillDialog: React.FC<FulfillDialogProps> = ({
+  line,
+  isLoading,
+  errorMessage,
+  onClearError,
+  onClose,
+  onSubmit,
+}) => {
   const [source, setSource] = useState('');
   const [quantityRaw, setQuantityRaw] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const remaining = getLineRemainingQty(line);
+  const alertMessage = formError ?? errorMessage;
+
+  const handleDismissAlert = () => {
+    setFormError(null);
+    onClearError();
+  };
 
   const handleSubmit = async () => {
     const validated = validateFulfill(source, quantityRaw, remaining);
@@ -155,7 +184,7 @@ const FulfillDialog: React.FC<FulfillDialogProps> = ({ line, isLoading, onClose,
       await onSubmit(validated.source, validated.quantity);
       onClose();
     } catch {
-      // The parent surfaces mutation errors via its alert; keep the dialog open.
+      // The parent surfaces the mutation error inside this dialog; keep it open.
     }
   };
 
@@ -164,9 +193,9 @@ const FulfillDialog: React.FC<FulfillDialogProps> = ({ line, isLoading, onClose,
       <DialogTitle>Fulfill Order Line</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
-          {formError && (
-            <Alert severity="error" onClose={() => setFormError(null)}>
-              {formError}
+          {alertMessage !== null && (
+            <Alert severity="error" onClose={handleDismissAlert}>
+              {alertMessage}
             </Alert>
           )}
           <Typography variant="body2" color="text.secondary">
@@ -210,14 +239,29 @@ const FulfillDialog: React.FC<FulfillDialogProps> = ({ line, isLoading, onClose,
 interface ReverseDialogProps {
   fulfillment: FulfillmentRecord;
   isLoading: boolean;
+  errorMessage: string | null;
+  onClearError: () => void;
   onClose: () => void;
   onSubmit: (reason: string) => Promise<void>;
 }
 
 /** The reverse dialog: a reason is required because a reversal must be explainable. */
-const ReverseDialog: React.FC<ReverseDialogProps> = ({ fulfillment, isLoading, onClose, onSubmit }) => {
+const ReverseDialog: React.FC<ReverseDialogProps> = ({
+  fulfillment,
+  isLoading,
+  errorMessage,
+  onClearError,
+  onClose,
+  onSubmit,
+}) => {
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const alertMessage = formError ?? errorMessage;
+
+  const handleDismissAlert = () => {
+    setFormError(null);
+    onClearError();
+  };
 
   const handleSubmit = async () => {
     const trimmed = reason.trim();
@@ -230,7 +274,7 @@ const ReverseDialog: React.FC<ReverseDialogProps> = ({ fulfillment, isLoading, o
       await onSubmit(trimmed);
       onClose();
     } catch {
-      // The parent surfaces mutation errors via its alert; keep the dialog open.
+      // The parent surfaces the mutation error inside this dialog; keep it open.
     }
   };
 
@@ -239,9 +283,9 @@ const ReverseDialog: React.FC<ReverseDialogProps> = ({ fulfillment, isLoading, o
       <DialogTitle>Reverse Fulfillment</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
-          {formError && (
-            <Alert severity="error" onClose={() => setFormError(null)}>
-              {formError}
+          {alertMessage !== null && (
+            <Alert severity="error" onClose={handleDismissAlert}>
+              {alertMessage}
             </Alert>
           )}
           <Typography variant="body2" color="text.secondary">
@@ -429,22 +473,27 @@ interface ReverseTarget {
 
 export interface OrderFulfillmentSectionProps {
   unitCampaignId: string;
+  /** Notifies the page so the inventory snapshot refreshes after fulfill/reverse. */
+  onInventoryChanged?: () => void;
 }
 
 export const OrderFulfillmentSection: React.FC<OrderFulfillmentSectionProps> = ({
   unitCampaignId,
+  onInventoryChanged,
 }) => {
   const client = useApolloClient();
   const [fulfillTarget, setFulfillTarget] = useState<FulfillTarget | null>(null);
   const [reverseTarget, setReverseTarget] = useState<ReverseTarget | null>(null);
   const [appendedOrders, setAppendedOrders] = useState<OrderRow[]>([]);
+  const [hasLoadedMore, setHasLoadedMore] = useState(false);
   const [lastAppendedToken, setLastAppendedToken] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [mutationError, setMutationError] = useState<string | null>(null);
-
-  const handleError = (error: Error) => {
-    setMutationError(error.message);
-  };
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [fulfillError, setFulfillError] = useState<string | null>(null);
+  const [reverseError, setReverseError] = useState<string | null>(null);
+  const fulfillKeySlotRef = useRef<IdempotencyKeySlot | null>(null);
+  const reverseKeySlotRef = useRef<IdempotencyKeySlot | null>(null);
+  const loadGenerationRef = useRef(0);
 
   const { data, loading, error, refetch } = useQuery<GqlUnitScoutCampaignOrdersQuery>(
     UNIT_SCOUT_CAMPAIGN_ORDERS,
@@ -454,27 +503,62 @@ export const OrderFulfillmentSection: React.FC<OrderFulfillmentSectionProps> = (
     },
   );
 
+  const resetPagination = useCallback(() => {
+    setAppendedOrders([]);
+    setHasLoadedMore(false);
+    setLastAppendedToken(null);
+    setLoadError(null);
+  }, []);
+
+  useEffect(() => {
+    loadGenerationRef.current += 1;
+    resetPagination();
+  }, [unitCampaignId, resetPagination]);
+
   // A fulfillment or reversal rewrites order bookkeeping, so refresh this
-  // section's own orders query once the mutation lands.
+  // section's own orders query and the page's inventory snapshot once it lands.
   const refreshOrders = () => {
-    void refetch();
+    resetPagination();
+    void refetch().catch(() => undefined);
+    onInventoryChanged?.();
   };
 
   const [fulfillLine, { loading: fulfilling }] = useMutation(FULFILL_INDIVIDUAL_ORDER_LINE, {
-    onCompleted: refreshOrders,
-    onError: handleError,
+    onCompleted: () => {
+      fulfillKeySlotRef.current = null;
+      setFulfillError(null);
+      refreshOrders();
+    },
+    onError: (mutationErr: Error) => {
+      setFulfillError(mutationErr.message);
+    },
   });
 
   const [reverseFulfillment, { loading: reversing }] = useMutation(REVERSE_INDIVIDUAL_ORDER_FULFILLMENT, {
-    onCompleted: refreshOrders,
-    onError: handleError,
+    onCompleted: () => {
+      reverseKeySlotRef.current = null;
+      setReverseError(null);
+      refreshOrders();
+    },
+    onError: (mutationErr: Error) => {
+      setReverseError(mutationErr.message);
+    },
   });
 
   const orders = [...pageOrderRows(data), ...appendedOrders];
-  const currentToken = ordersNextToken(data, appendedOrders.length, lastAppendedToken);
+  const currentToken = ordersNextToken(data, hasLoadedMore, lastAppendedToken);
 
-  // Binds the target order/line so the dialog submit carries the right ids.
-  const handleFulfillFor = (order: OrderRow, line: OrderLine) => async (source: FulfillSource, quantity: number) => {
+  const handleFulfillSubmit = async (source: FulfillSource, quantity: number) => {
+    /* v8 ignore start -- The dialog only mounts while fulfillTarget is set */
+    if (!fulfillTarget) {
+      return;
+    }
+    /* v8 ignore stop */
+    const { order, line } = fulfillTarget;
+    setFulfillError(null);
+    const fingerprint = `${order.orderId}:${line.lineItemId}:${source}:${quantity}`;
+    const slot = resolveIdempotencySlot(fulfillKeySlotRef.current, fingerprint);
+    fulfillKeySlotRef.current = slot;
     await fulfillLine({
       variables: {
         input: {
@@ -484,13 +568,23 @@ export const OrderFulfillmentSection: React.FC<OrderFulfillmentSectionProps> = (
           quantity,
           source,
           expectedFulfillmentVersion: order.fulfillmentVersion,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey: slot.key,
         },
       },
     });
   };
 
-  const handleReverseFor = (order: OrderRow, fulfillment: FulfillmentRecord) => async (reason: string) => {
+  const handleReverseSubmit = async (reason: string) => {
+    /* v8 ignore start -- The dialog only mounts while reverseTarget is set */
+    if (!reverseTarget) {
+      return;
+    }
+    /* v8 ignore stop */
+    const { order, fulfillment } = reverseTarget;
+    setReverseError(null);
+    const fingerprint = `${order.orderId}:${fulfillment.fulfillmentId}:${reason}`;
+    const slot = resolveIdempotencySlot(reverseKeySlotRef.current, fingerprint);
+    reverseKeySlotRef.current = slot;
     await reverseFulfillment({
       variables: {
         input: {
@@ -499,10 +593,22 @@ export const OrderFulfillmentSection: React.FC<OrderFulfillmentSectionProps> = (
           fulfillmentId: fulfillment.fulfillmentId,
           reason,
           expectedFulfillmentVersion: order.fulfillmentVersion,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey: slot.key,
         },
       },
     });
+  };
+
+  const handleOpenFulfill = (order: OrderRow, line: OrderLine) => {
+    fulfillKeySlotRef.current = null;
+    setFulfillError(null);
+    setFulfillTarget({ order, line });
+  };
+
+  const handleOpenReverse = (order: OrderRow, fulfillment: FulfillmentRecord) => {
+    reverseKeySlotRef.current = null;
+    setReverseError(null);
+    setReverseTarget({ order, fulfillment });
   };
 
   const handleLoadMore = async () => {
@@ -511,6 +617,7 @@ export const OrderFulfillmentSection: React.FC<OrderFulfillmentSectionProps> = (
       return;
     }
     /* v8 ignore stop */
+    const generation = loadGenerationRef.current;
     setLoadingMore(true);
     try {
       const result = await client.query<GqlUnitScoutCampaignOrdersQuery>({
@@ -518,10 +625,17 @@ export const OrderFulfillmentSection: React.FC<OrderFulfillmentSectionProps> = (
         variables: { unitCampaignId, limit: PAGE_SIZE, nextToken: currentToken },
         fetchPolicy: 'network-only',
       });
+      if (generation !== loadGenerationRef.current) {
+        return;
+      }
       setAppendedOrders((previous) => [...previous, ...pageOrderRows(result.data)]);
       setLastAppendedToken(pageOrderToken(result.data));
+      setHasLoadedMore(true);
     } catch (caught) {
-      setMutationError(toErrorMessage(caught, 'Failed to load more orders'));
+      if (generation !== loadGenerationRef.current) {
+        return;
+      }
+      setLoadError(toErrorMessage(caught, 'Failed to load more orders'));
     } finally {
       setLoadingMore(false);
     }
@@ -529,9 +643,9 @@ export const OrderFulfillmentSection: React.FC<OrderFulfillmentSectionProps> = (
 
   return (
     <Stack spacing={2}>
-      {mutationError && (
-        <Alert severity="error" onClose={() => setMutationError(null)}>
-          {mutationError}
+      {loadError !== null && (
+        <Alert severity="error" onClose={() => setLoadError(null)}>
+          {loadError}
         </Alert>
       )}
 
@@ -539,8 +653,8 @@ export const OrderFulfillmentSection: React.FC<OrderFulfillmentSectionProps> = (
         loading={loading}
         error={error}
         orders={orders}
-        onFulfill={(order, line) => setFulfillTarget({ order, line })}
-        onReverse={(order, fulfillment) => setReverseTarget({ order, fulfillment })}
+        onFulfill={handleOpenFulfill}
+        onReverse={handleOpenReverse}
       />
 
       {currentToken !== null && (
@@ -553,8 +667,10 @@ export const OrderFulfillmentSection: React.FC<OrderFulfillmentSectionProps> = (
         <FulfillDialog
           line={fulfillTarget.line}
           isLoading={fulfilling}
+          errorMessage={fulfillError}
+          onClearError={() => setFulfillError(null)}
           onClose={() => setFulfillTarget(null)}
-          onSubmit={handleFulfillFor(fulfillTarget.order, fulfillTarget.line)}
+          onSubmit={handleFulfillSubmit}
         />
       )}
 
@@ -562,8 +678,10 @@ export const OrderFulfillmentSection: React.FC<OrderFulfillmentSectionProps> = (
         <ReverseDialog
           fulfillment={reverseTarget.fulfillment}
           isLoading={reversing}
+          errorMessage={reverseError}
+          onClearError={() => setReverseError(null)}
           onClose={() => setReverseTarget(null)}
-          onSubmit={handleReverseFor(reverseTarget.order, reverseTarget.fulfillment)}
+          onSubmit={handleReverseSubmit}
         />
       )}
     </Stack>

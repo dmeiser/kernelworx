@@ -59,10 +59,20 @@ const TOTALS_HEADERS = ['Metric', 'Value'];
 
 /**
  * Groups order lines by `profileId` (first-seen order), then adds any scout
- * that appears only in the credit summaries. The first source to mention a
- * scout supplies its display name and campaign.
+ * that appears only in the credit summaries. The first line mentioning a
+ * scout supplies its campaign and initial display name (a later line with a
+ * non-null name upgrades a null name).
  */
-function collectScouts(orderLines: UnitCampaignOrderLineInput[], creditSummaries: ScoutCreditSummaryInput[]): ScoutAccumulator[] {
+/** Appends a line to an existing scout, upgrading a null sellerName from a later line. */
+function mergeScoutLine(existing: ScoutAccumulator, line: UnitCampaignOrderLineInput): void {
+  existing.lines.push(line);
+  if (existing.sellerName === null && line.sellerName !== null) {
+    existing.sellerName = line.sellerName;
+  }
+}
+
+/** Groups order lines by profileId (first-seen order), keeping each scout's lines. */
+function collectScoutsFromLines(orderLines: UnitCampaignOrderLineInput[]): Map<string, ScoutAccumulator> {
   const scouts = new Map<string, ScoutAccumulator>();
   for (const line of orderLines) {
     const existing = scouts.get(line.profileId);
@@ -74,30 +84,34 @@ function collectScouts(orderLines: UnitCampaignOrderLineInput[], creditSummaries
         lines: [line],
       });
     } else {
-      existing.lines.push(line);
+      mergeScoutLine(existing, line);
     }
   }
+  return scouts;
+}
+
+function collectScouts(orderLines: UnitCampaignOrderLineInput[], creditSummaries: ScoutCreditSummaryInput[]): ScoutAccumulator[] {
+  const scouts = collectScoutsFromLines(orderLines);
   for (const summary of creditSummaries) {
-    if (scouts.has(summary.profileId)) {
-      continue;
+    if (!scouts.has(summary.profileId)) {
+      scouts.set(summary.profileId, {
+        profileId: summary.profileId,
+        sellerName: summary.sellerName,
+        campaignId: summary.campaignId,
+        lines: [],
+      });
     }
-    scouts.set(summary.profileId, {
-      profileId: summary.profileId,
-      sellerName: summary.sellerName,
-      campaignId: summary.campaignId,
-      lines: [],
-    });
   }
   return Array.from(scouts.values());
 }
 
 /** Sums one scout's ordered quantity per product name (integer counts). */
 function sumQuantityByProduct(lines: UnitCampaignOrderLineInput[]): Record<string, number> {
-  const quantities: Record<string, number> = {};
+  const quantities = new Map<string, number>();
   for (const line of lines) {
-    quantities[line.productName] = (quantities[line.productName] ?? 0) + line.quantity;
+    quantities.set(line.productName, (quantities.get(line.productName) ?? 0) + line.quantity);
   }
-  return quantities;
+  return Object.fromEntries(quantities);
 }
 
 /** One scout's summary row: individual orders, approved credit, and their combination. */

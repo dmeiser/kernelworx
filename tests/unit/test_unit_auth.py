@@ -10,6 +10,7 @@ commits must ride a standalone ``boto3.client`` -- the same injection pattern
 
 from types import SimpleNamespace
 from typing import Any, Generator
+from unittest.mock import patch
 
 import boto3
 import pytest
@@ -274,6 +275,82 @@ class TestPreflightAndRevokeUnitGrants:
         revoked = unit_auth.preflight_and_revoke_unit_grants(ACCOUNT, client=units_stack.client)
         assert revoked == 1
         assert _get(units_stack, UNIT, f"GRANT#{ACCOUNT}") is None
+
+    def test_stale_gsi_grant_is_a_noop(self, units_stack: SimpleNamespace) -> None:
+        # The GSI still projects a grant that was already revoked; the strong
+        # base-table re-read proves it gone, so the sweep revokes nothing.
+        with patch(
+            "src.utils.unit_auth.query_all_items",
+            return_value=[{"accountId": ACCOUNT, "unitId": "u-gone", "sk": f"GRANT#{ACCOUNT}"}],
+        ):
+            revoked = unit_auth.preflight_and_revoke_unit_grants(
+                ACCOUNT, units_table=units_stack.table, client=units_stack.client
+            )
+        assert revoked == 0
+
+
+class TestAssertNotSoleUnitAdmin:
+    def test_no_grants_returns_empty(self, units_stack: SimpleNamespace) -> None:
+        # Another account's grant exists; this account has none: a no-op.
+        _seed_grant(units_stack, UNIT, account_id="ACCOUNT#other")
+        assert unit_auth.assert_not_sole_unit_admin(ACCOUNT, units_table=units_stack.table) == []
+
+    def test_co_admins_return_verified_unit_ids(self, units_stack: SimpleNamespace) -> None:
+        _seed_grant(units_stack, "u1")
+        _seed_metadata(units_stack, "u1", admin_count=2, version=1)
+        _seed_grant(units_stack, "u2")
+        _seed_metadata(units_stack, "u2", admin_count=3, version=1)
+        assert unit_auth.assert_not_sole_unit_admin(ACCOUNT, units_table=units_stack.table) == ["u1", "u2"]
+
+    def test_sole_admin_is_conflict(self, units_stack: SimpleNamespace) -> None:
+        _seed_grant(units_stack, UNIT)
+        _seed_metadata(units_stack, UNIT, admin_count=1, version=4)
+        raised = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: unit_auth.assert_not_sole_unit_admin(ACCOUNT, units_table=units_stack.table),
+        )
+        assert raised.message == SOLE_ADMIN_MESSAGE
+
+    def test_orphaned_grant_is_conflict(self, units_stack: SimpleNamespace) -> None:
+        # A grant whose METADATA row is gone reads as zero admins: an
+        # unverifiable grant must block, never pass the preflight.
+        _seed_grant(units_stack, UNIT)
+        _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: unit_auth.assert_not_sole_unit_admin(ACCOUNT, units_table=units_stack.table),
+        )
+
+    def test_stale_gsi_grant_is_treated_as_revoked(self, units_stack: SimpleNamespace) -> None:
+        # The GSI still projects a revoked grant; the strong base-table read
+        # proves it gone, so the preflight sees no grants at all.
+        with patch(
+            "src.utils.unit_auth.query_all_items",
+            return_value=[{"accountId": ACCOUNT, "unitId": "u-gone", "sk": f"GRANT#{ACCOUNT}"}],
+        ):
+            assert unit_auth.assert_not_sole_unit_admin(ACCOUNT, units_table=units_stack.table) == []
+
+    def test_mixed_stale_and_live_keeps_only_live(self, units_stack: SimpleNamespace) -> None:
+        _seed_grant(units_stack, "u-live")
+        _seed_metadata(units_stack, "u-live", admin_count=2, version=1)
+        with patch(
+            "src.utils.unit_auth.query_all_items",
+            return_value=[
+                {"accountId": ACCOUNT, "unitId": "u-live", "sk": f"GRANT#{ACCOUNT}"},
+                {"accountId": ACCOUNT, "unitId": "u-gone", "sk": f"GRANT#{ACCOUNT}"},
+            ],
+        ):
+            assert unit_auth.assert_not_sole_unit_admin(ACCOUNT, units_table=units_stack.table) == ["u-live"]
+
+    def test_blank_account_is_rejected(self, units_stack: SimpleNamespace) -> None:
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: unit_auth.assert_not_sole_unit_admin("", units_table=units_stack.table),
+        )
+
+    def test_default_table_path(self, units_stack: SimpleNamespace) -> None:
+        _seed_grant(units_stack, UNIT)
+        _seed_metadata(units_stack, UNIT, admin_count=2, version=1)
+        assert unit_auth.assert_not_sole_unit_admin(ACCOUNT) == [UNIT]
 
 
 def _seed_campaign(

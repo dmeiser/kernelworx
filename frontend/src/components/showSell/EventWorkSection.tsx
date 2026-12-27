@@ -108,7 +108,25 @@ const parseWholeMinutes = (raw: string): number | null => {
 /** The validated work entries, or the first rejection reason. */
 type WorkValidation = { ok: true; work: WorkEntry[] } | { ok: false; error: string };
 
-/** Validates every draft: whole minutes within 0..the slot's max minutes. */
+/** Maximum work confirmation entries submitted in a single mutation. */
+const MAX_WORK_BATCH = 98;
+
+/** Selects all entries when within batch limit, otherwise only changed entries. */
+const selectWorkBatch = (rows: WorkRow[], work: WorkEntry[]): WorkValidation => {
+  if (work.length <= MAX_WORK_BATCH) {
+    return { ok: true, work };
+  }
+  const changed = work.filter((entry, index) => entry.actualMinutes !== rows[index].signup.actualMinutes);
+  if (changed.length === 0) {
+    return { ok: false, error: 'Change at least one scout confirmation before saving.' };
+  }
+  if (changed.length > MAX_WORK_BATCH) {
+    return { ok: false, error: `Confirm at most ${MAX_WORK_BATCH} scout signups at a time.` };
+  }
+  return { ok: true, work: changed };
+};
+
+/** Validates every draft: whole minutes within 0..the slot's max minutes, capped at MAX_WORK_BATCH. */
 const validateWorkRows = (rows: WorkRow[]): WorkValidation => {
   const work: WorkEntry[] = [];
   for (const row of rows) {
@@ -121,7 +139,7 @@ const validateWorkRows = (rows: WorkRow[]): WorkValidation => {
     }
     work.push({ profileId: row.signup.profileId, slotId: row.signup.slotId, actualMinutes: minutes });
   }
-  return { ok: true, work };
+  return selectWorkBatch(rows, work);
 };
 
 /** The sum of the current drafts, counting unparseable drafts as zero. */
@@ -210,20 +228,16 @@ const WorkBody: React.FC<WorkBodyProps> = ({ rows, disabled, onDraftChange, onSu
 export interface EventWorkSectionProps {
   event: EventRow;
   signups: SignupRow[];
-  onChanged: () => void;
+  onChanged: () => Promise<unknown> | void;
 }
 
 /** The work confirmation section for one Show & Sell event. */
 export const EventWorkSection: React.FC<EventWorkSectionProps> = ({ event, signups, onChanged }) => {
   const [draftOverrides, setDraftOverrides] = useState<Record<string, string>>({});
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [confirmWork, { loading }] = useMutation(CONFIRM_SHOW_AND_SELL_WORK, {
-    onCompleted: () => {
-      // A landed confirmation re-seeds every draft from the refetched signups.
-      setDraftOverrides({});
-      onChanged();
-    },
     onError: (caught: Error) => {
       setError(caught.message);
     },
@@ -235,23 +249,37 @@ export const EventWorkSection: React.FC<EventWorkSectionProps> = ({ event, signu
     setDraftOverrides((prev) => ({ ...prev, [key]: value }));
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async (): Promise<void> => {
     const validated = validateWorkRows(rows);
     if (!validated.ok) {
       setError(validated.error);
       return;
     }
     setError(null);
-    void confirmWork({
-      variables: {
-        input: {
-          showAndSellId: event.showAndSellId,
-          work: validated.work,
-          expectedVersion: event.version,
-          idempotencyKey: createIdempotencyKey(),
+    try {
+      await confirmWork({
+        variables: {
+          input: {
+            showAndSellId: event.showAndSellId,
+            work: validated.work,
+            expectedVersion: event.version,
+            idempotencyKey: createIdempotencyKey(),
+          },
         },
-      },
-    });
+      });
+    } catch {
+      // onError already surfaced the message; keep the rejection from escaping.
+      return;
+    }
+    setRefreshing(true);
+    try {
+      await onChanged();
+      setDraftOverrides({});
+    } catch {
+      // Preserve draft overrides if the parent refresh fails.
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   return (
@@ -260,9 +288,9 @@ export const EventWorkSection: React.FC<EventWorkSectionProps> = ({ event, signu
       <StatusNotice status={event.effectiveStatus} />
       <WorkBody
         rows={rows}
-        disabled={!isConfirmable(event.effectiveStatus) || loading}
+        disabled={!isConfirmable(event.effectiveStatus) || loading || refreshing}
         onDraftChange={handleDraftChange}
-        onSubmit={handleSubmit}
+        onSubmit={() => { void handleSubmit(); }}
       />
     </Stack>
   );

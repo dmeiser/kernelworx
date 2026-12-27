@@ -1064,13 +1064,13 @@ class TestBatchDeleteKeys:
 class TestDeleteOrdersForCampaign:
     """Tests for delete_orders_for_campaign helper."""
 
-    def test_empty_orders_returns_zero(self) -> None:
+    def test_empty_orders_returns_zero(self, dynamodb_table: Any) -> None:
         """Test that a campaign with no orders returns 0."""
         with patch("src.handlers.campaign_operations._query_order_keys_for_campaign", return_value=[]):
             count = delete_orders_for_campaign("CAMPAIGN#empty")
             assert count == 0
 
-    def test_deletes_and_verifies_orders(self) -> None:
+    def test_deletes_and_verifies_orders(self, dynamodb_table: Any) -> None:
         """Test that orders are queried, batch-deleted, and verified."""
         orders = [{"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#1"}]
         mock_logger = MagicMock()
@@ -1085,7 +1085,7 @@ class TestDeleteOrdersForCampaign:
             mock_verify.assert_called_once_with(orders)
             mock_logger.info.assert_called_once()
 
-    def test_unit_linked_order_blocks_deletion_before_any_delete(self) -> None:
+    def test_unit_linked_order_blocks_deletion_before_any_delete(self, dynamodb_table: Any) -> None:
         """A blocking order raises CONFLICT and no delete or verify step runs."""
         orders = [
             {"campaignId": "CAMPAIGN#block", "orderId": "ORDER#plain"},
@@ -1105,6 +1105,81 @@ class TestDeleteOrdersForCampaign:
         )
         mock_delete.assert_not_called()
         mock_verify.assert_not_called()
+
+    def test_active_membership_blocks_zero_order_campaign(self, dynamodb_table: Any) -> None:
+        """The membership guard runs before the zero-order early return."""
+        campaign_id = "CAMPAIGN#guard-zero"
+        _units_table().put_item(
+            Item={
+                "pk": f"CAMPAIGN_JOIN#{campaign_id}",
+                "sk": "GUARD",
+                "activeUnitCampaignId": "UC#unit-1#uc-1",
+            }
+        )
+        with (
+            patch("src.handlers.campaign_operations._query_order_keys_for_campaign", return_value=[]) as mock_query,
+            pytest.raises(AppError) as exc_info,
+        ):
+            delete_orders_for_campaign(campaign_id)
+
+        assert exc_info.value.error_code == ErrorCode.CONFLICT
+        assert exc_info.value.message == (
+            "Cannot delete campaign while it has an active Unit Campaign membership. "
+            "Remove it from the Unit Campaign first."
+        )
+        # The guard refused before any order was even read.
+        mock_query.assert_not_called()
+
+    def test_scout_custody_blocks_zero_order_campaign(self, campaigns_table: Any) -> None:
+        """The custody guard runs before the zero-order early return."""
+        campaign_id = "CAMPAIGN#guard-custody-zero"
+        profile_id = "PROFILE#guard-custody-zero"
+        campaigns_table.put_item(
+            Item={
+                "profileId": profile_id,
+                "campaignId": campaign_id,
+                "campaignName": "Test Campaign",
+                "campaignYear": 2024,
+            }
+        )
+        _ledger_table().put_item(
+            Item={
+                "pk": "UC#unit-1#uc-1",
+                "sk": f"CUSTODY#{campaign_id}",
+                "profileId": profile_id,
+                "campaignId": campaign_id,
+                "withScoutQty": 2,
+            }
+        )
+        with (
+            patch("src.handlers.campaign_operations._query_order_keys_for_campaign", return_value=[]) as mock_query,
+            pytest.raises(AppError) as exc_info,
+        ):
+            delete_orders_for_campaign(campaign_id)
+
+        assert exc_info.value.error_code == ErrorCode.CONFLICT
+        assert exc_info.value.message == (
+            "Cannot delete campaign while the Scout still holds With Scout inventory custody."
+        )
+        mock_query.assert_not_called()
+
+    def test_campaign_row_without_profile_id_skips_custody(self, dynamodb_table: Any) -> None:
+        """A campaign row with no profileId cannot route the custody check: orders still delete."""
+        orders = [{"campaignId": "CAMPAIGN#c-noprofile", "orderId": "ORDER#1"}]
+        with (
+            patch(
+                "src.handlers.campaign_operations._get_campaign_by_id",
+                return_value={"campaignId": "CAMPAIGN#c-noprofile"},
+            ),
+            patch("src.handlers.campaign_operations._query_order_keys_for_campaign", return_value=orders),
+            patch("src.handlers.campaign_operations.batch_delete_keys", return_value=1) as mock_delete,
+            patch("src.handlers.campaign_operations._verify_order_keys_deleted") as mock_verify,
+        ):
+            count = delete_orders_for_campaign("CAMPAIGN#c-noprofile")
+
+        assert count == 1
+        mock_delete.assert_called_once()
+        mock_verify.assert_called_once_with(orders)
 
 
 class TestOrderBlocksDelete:

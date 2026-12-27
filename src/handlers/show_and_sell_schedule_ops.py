@@ -9,12 +9,14 @@ from typing import Any, Dict, List, Optional, Tuple, cast
 # Handle both Lambda (absolute) and unit test (relative) imports.
 try:  # pragma: no cover
     from domain import show_and_sell as ss_rules
+    from handlers import inventory_ledger_ops as ledger
     from handlers import show_and_sell_store as store
     from handlers import unit_payment_ops as payment
     from storage.uow import TransactUnitOfWork
     from utils import errors, ids
 except ModuleNotFoundError:  # pragma: no cover
     from ..domain import show_and_sell as ss_rules
+    from ..handlers import inventory_ledger_ops as ledger
     from ..handlers import show_and_sell_store as store
     from ..handlers import unit_payment_ops as payment
     from ..storage.uow import TransactUnitOfWork
@@ -41,15 +43,7 @@ def _admin_bundle(arguments: Dict[str, Any], caller_id: str) -> Row:
 
 def _slot_by_id(slots: Optional[Rows], slot_id: Optional[str]) -> OptRow:
     """The stored slot carrying ``slot_id``, or None."""
-    for slot in slots or []:
-        if str(slot.get("slotId", "")) == slot_id:
-            return slot
-    return None
-
-
-def _event_id_of(event: Row) -> str:
-    """The event row's own showAndSellId attribute."""
-    return str(event.get("showAndSellId", ""))
+    return next((slot for slot in slots or [] if str(slot.get("slotId", "")) == slot_id), None)
 
 
 def _resolve_slot_edit(event: Row, slots: Rows, arguments: Dict[str, Any], slot_id: Optional[str]) -> Row:
@@ -68,11 +62,6 @@ def _resolve_slot_edit(event: Row, slots: Rows, arguments: Dict[str, Any], slot_
     return write
 
 
-def _new_slot(write: Row) -> Row:
-    """A fresh slot's stored shape: empty, version 1, server-minted id."""
-    return {"slotId": str(uuid.uuid4()), "activeCount": 0, "version": 1, **write}
-
-
 def _edit_slot(slot: Row, write: Row) -> Row:
     """The edited slot's stored shape: new window/capacity/label, bumped version."""
     return {**slot, **write, "version": store._int_of(slot.get("version")) + 1}
@@ -81,7 +70,7 @@ def _edit_slot(slot: Row, write: Row) -> Row:
 def _next_slots(slots: Rows, slot_id: Optional[str], write: Row, old: OptRow) -> Rows:
     """The event's slot list after the create or in-place edit."""
     if old is None:
-        return slots + [_new_slot(write)]
+        return slots + [{"slotId": str(uuid.uuid4()), "activeCount": 0, "version": 1, **write}]
     return [_edit_slot(slot, write) if str(slot.get("slotId", "")) == slot_id else slot for slot in slots]
 
 
@@ -106,34 +95,42 @@ def _commit_row(db_profile_id: str, start_at: str, end_at: str, event_id: str, s
 def _require_no_commit_conflict(db_profile_id: str, start_at: str, end_at: str, event_id: str, slot_id: str) -> None:
     """Refuse a window that would overlap one of the scout's other ACTIVE commitments."""
     rows = store._commit_rows(db_profile_id)
-    conflict = ss_rules.find_conflicting_commitment(
-        rows, start_at, end_at, exclude_event_id=event_id, exclude_slot_id=slot_id
-    )
-    if conflict is not None:
+    if ss_rules.find_conflicting_commitment(rows, start_at, end_at, exclude_event_id=event_id, exclude_slot_id=slot_id):
         raise AppError(ErrorCode.CONFLICT, f"Scout {db_profile_id} already has a commitment overlapping this window")
 
 
-def _revalidate_edit_window(bundle: Row, event_id: str, old: OptRow, new_start: str, new_end: str) -> Rows:
-    """When an edit moves a slot's window, re-check its ACTIVE signups against other commitments."""
+def _guard_versions(signups: Rows) -> Dict[str, int]:
+    """The scout guard version of every signup row, keyed by profile id."""
+    return {str(s["profileId"]): store._guard_version(str(s["profileId"])) for s in signups}
+
+
+def _revalidate_edit_window(
+    bundle: Row, event_id: str, old: OptRow, new_start: str, new_end: str
+) -> Tuple[Rows, Dict[str, int]]:
+    """Re-check a moved slot's ACTIVE signups; guard versions are read before the scans."""
     if old is None or (new_start == str(old.get("startAt")) and new_end == str(old.get("endAt"))):
-        return []
+        return [], {}
     slot_id = str(old.get("slotId", ""))
     signups = _active_signups(bundle["pk"], f"{store._SIGNUP_PREFIX}{event_id}#{slot_id}#")
+    guards = _guard_versions(signups)
     for signup_row in signups:
         _require_no_commit_conflict(str(signup_row["profileId"]), new_start, new_end, event_id, slot_id)
-    return signups
+    return signups, guards
 
 
 def _queue_commit_move(
-    unit: TransactUnitOfWork, signup_row: Row, write: Row, event_id: str, old_start: str, now: str
+    unit: TransactUnitOfWork, signup_row: Row, write: Row, event_id: str, old_start: str, guard_version: int, now: str
 ) -> None:
-    """Replace one scout's commitment at the old start with one at the new start."""
+    """Replace one scout's commitment; the delete fires only when the start actually moves."""
     db_profile_id = str(signup_row.get("profileId"))
     slot_id = str(signup_row.get("slotId"))
     ledger = store._ledger().table_name
-    unit.delete(ledger, {"pk": store._commit_pk(db_profile_id), "sk": store._commit_sk(old_start, event_id, slot_id)})
-    unit.put(ledger, _commit_row(db_profile_id, str(write["startAt"]), str(write["endAt"]), event_id, slot_id))
-    store._queue_commit_guard_bump(unit, db_profile_id, store._guard_version(db_profile_id), now)
+    new_start = str(write["startAt"])
+    old_key = {"pk": store._commit_pk(db_profile_id), "sk": store._commit_sk(old_start, event_id, slot_id)}
+    if old_start != new_start:
+        unit.delete(ledger, old_key)
+    unit.put(ledger, _commit_row(db_profile_id, new_start, str(write["endAt"]), event_id, slot_id))
+    store._queue_commit_guard_bump(unit, db_profile_id, guard_version, now)
 
 
 def upsert_show_and_sell_slot(arguments: Dict[str, Any], caller_id: str) -> Any:
@@ -141,17 +138,14 @@ def upsert_show_and_sell_slot(arguments: Dict[str, Any], caller_id: str) -> Any:
     bundle = _admin_bundle(arguments, caller_id)
     if (replay := store._check_replay(arguments, caller_id, "upsertShowAndSellSlot")) is not None:
         return dict(replay)
-    event = bundle["event"]
-    now = store._now_canonical()
+    event, now = bundle["event"], store._now_canonical()
     ss_rules.require_scheduled(store._effective_status(event, now), "upsert slots")
     slots = list(event.get("slots") or [])
     slot_id = payment._clean_text(arguments, "slotId") if arguments.get("slotId") is not None else None
-    write = _resolve_slot_edit(event, slots, arguments, slot_id)
-    old = _slot_by_id(slots, slot_id)
-    event_id = _event_id_of(event)
-    new_start, new_end = str(write["startAt"]), str(write["endAt"])
+    write, old = _resolve_slot_edit(event, slots, arguments, slot_id), _slot_by_id(slots, slot_id)
+    new_start, new_end, event_id = str(write["startAt"]), str(write["endAt"]), str(event.get("showAndSellId", ""))
     new_slots = _next_slots(slots, slot_id, write, old)
-    signups = _revalidate_edit_window(bundle, event_id, old, new_start, new_end)
+    signups, guards = _revalidate_edit_window(bundle, event_id, old, new_start, new_end)
     expected_version = store._require_non_neg_int(arguments.get("expectedEventVersion"), "expectedEventVersion")
     result_id = f"{event_id}#{slot_id or 'new'}"
 
@@ -160,7 +154,8 @@ def upsert_show_and_sell_slot(arguments: Dict[str, Any], caller_id: str) -> Any:
         if old is not None:
             old_start = str(old.get("startAt", ""))
             for signup_row in signups:
-                _queue_commit_move(unit, signup_row, write, event_id, old_start, now)
+                db_profile_id = str(signup_row["profileId"])
+                _queue_commit_move(unit, signup_row, write, event_id, old_start, guards[db_profile_id], now)
         updated = {**event, "slots": new_slots, "version": expected_version + 1, "updatedAt": now}
         return store._event_view(updated, now), None
 
@@ -172,14 +167,12 @@ def delete_show_and_sell_slot(arguments: Dict[str, Any], caller_id: str) -> Any:
     bundle = _admin_bundle(arguments, caller_id)
     if (replay := store._check_replay(arguments, caller_id, "deleteShowAndSellSlot")) is not None:
         return dict(replay)
-    event = bundle["event"]
-    now = store._now_canonical()
+    event, now = bundle["event"], store._now_canonical()
     ss_rules.require_scheduled(store._effective_status(event, now), "delete slots")
-    slot_id = payment._clean_text(arguments, "slotId")
-    slots = list(event.get("slots") or [])
+    slot_id, slots = payment._clean_text(arguments, "slotId"), list(event.get("slots") or [])
     ss_rules.validate_slot_delete(slots, slot_id)
     expected_version = store._require_non_neg_int(arguments.get("expectedVersion"), "expectedVersion")
-    event_id = _event_id_of(event)
+    event_id = str(event.get("showAndSellId", ""))
     remaining = [slot for slot in slots if str(slot.get("slotId", "")) != slot_id]
 
     def queue(unit: TransactUnitOfWork) -> Tuple[OptRow, None]:
@@ -233,13 +226,12 @@ def _signup_row(
 
 def _slots_with_active_shift(event: Row, slot_id: str, delta: int) -> Rows:
     """The event's slot list with one slot's activeCount shifted, floored at zero."""
-    shifted: Rows = []
-    for slot in event.get("slots") or []:
-        if str(slot.get("slotId", "")) == slot_id:
-            shifted.append({**slot, "activeCount": max(0, store._int_of(slot.get("activeCount")) + delta)})
-        else:
-            shifted.append(slot)
-    return shifted
+    return [
+        {**slot, "activeCount": max(0, store._int_of(slot.get("activeCount")) + delta)}
+        if str(slot.get("slotId", "")) == slot_id
+        else slot
+        for slot in event.get("slots") or []
+    ]
 
 
 def _queue_signup_guard(unit: TransactUnitOfWork, bundle: Row, db_profile_id: str, db_campaign_id: str) -> None:
@@ -258,22 +250,21 @@ def signup_scout_for_show_and_sell_slot(arguments: Dict[str, Any], caller_id: st
     store._authorize_unit_or_profile_write(bundle["unitId"], db_profile_id, caller_id)
     if (replay := store._check_replay(arguments, caller_id, "signupScoutForShowAndSellSlot")) is not None:
         return dict(replay)
-    event = bundle["event"]
-    now = store._now_canonical()
+    event, now = bundle["event"], store._now_canonical()
     ss_rules.require_scheduled(store._effective_status(event, now), "sign up")
-    slot_id = payment._clean_text(arguments, "slotId")
-    event_id = _event_id_of(event)
+    slot_id, event_id = payment._clean_text(arguments, "slotId"), str(event.get("showAndSellId", ""))
     _require_membership(bundle, db_profile_id, db_campaign_id)
     slot = _slot_by_id(event.get("slots"), slot_id)
     if slot is None or store._int_of(slot.get("activeCount")) >= store._int_of(slot.get("capacity")):
         raise AppError(ErrorCode.CONFLICT, "The slot does not exist or is already full")
     prev_version = _require_signup_free(bundle, event_id, slot_id, db_profile_id)
-    _require_no_commit_conflict(db_profile_id, str(slot["startAt"]), str(slot["endAt"]), event_id, slot_id)
+    # The guard version is read BEFORE the conflict scan: a concurrent commitment
+    # write between the two fails the transaction's CAS instead of ordering behind it.
     guard_version = store._guard_version(db_profile_id)
+    _require_no_commit_conflict(db_profile_id, str(slot["startAt"]), str(slot["endAt"]), event_id, slot_id)
     signup_row = _signup_row(bundle, event_id, slot_id, db_profile_id, db_campaign_id, prev_version, now)
     new_slots = _slots_with_active_shift(event, slot_id, 1)
-    event_version = store._int_of(event.get("version"))
-    result_id = f"{event_id}#{slot_id}#{db_profile_id}"
+    event_version, result_id = store._int_of(event.get("version")), f"{event_id}#{slot_id}#{db_profile_id}"
 
     def queue(unit: TransactUnitOfWork) -> Tuple[OptRow, None]:
         ledger = store._ledger().table_name
@@ -301,9 +292,8 @@ def _queue_commit_delete(unit: TransactUnitOfWork, event: Row, event_id: str, sl
     slot = _slot_by_id(list(event.get("slots") or []), slot_id)
     if slot is None:
         return
-    start = str(slot.get("startAt", ""))
-    key = {"pk": store._commit_pk(db_profile_id), "sk": store._commit_sk(start, event_id, slot_id)}
-    unit.delete(store._ledger().table_name, key)
+    start, table = str(slot.get("startAt", "")), store._ledger().table_name
+    unit.delete(table, {"pk": store._commit_pk(db_profile_id), "sk": store._commit_sk(start, event_id, slot_id)})
 
 
 def cancel_show_and_sell_signup(arguments: Dict[str, Any], caller_id: str) -> Any:
@@ -314,25 +304,21 @@ def cancel_show_and_sell_signup(arguments: Dict[str, Any], caller_id: str) -> An
     is_admin = store._authorize_unit_or_profile_write(bundle["unitId"], db_profile_id, caller_id)
     if (replay := store._check_replay(arguments, caller_id, "cancelShowAndSellSignup")) is not None:
         return dict(replay)
-    event = bundle["event"]
-    now = store._now_canonical()
+    event, now = bundle["event"], store._now_canonical()
     effective = store._effective_status(event, now)
     ss_rules.require_not_locked(effective, "cancel a signup")
     if not is_admin:
         ss_rules.require_scheduled(effective, "cancel a signup")
-    slot_id = payment._clean_text(arguments, "slotId")
-    event_id = _event_id_of(event)
+    slot_id, event_id = payment._clean_text(arguments, "slotId"), str(event.get("showAndSellId", ""))
     expected_version = store._require_non_neg_int(arguments.get("expectedVersion"), "expectedVersion")
     signup = _require_active_signup(bundle, event_id, slot_id, db_profile_id, expected_version)
-    guard_version = store._guard_version(db_profile_id)
+    guard_version, event_version = store._guard_version(db_profile_id), store._int_of(event.get("version"))
     new_slots = _slots_with_active_shift(event, slot_id, -1)
-    event_version = store._int_of(event.get("version"))
     result_id = f"{event_id}#{slot_id}#{db_profile_id}"
 
     def queue(unit: TransactUnitOfWork) -> Tuple[OptRow, None]:
         ledger = store._ledger().table_name
-        cond = store._version_clause(expected_version)
-        vals = {":expectedVersion": expected_version}
+        cond, vals = store._version_clause(expected_version), {":expectedVersion": expected_version}
         cancelled = {**signup, "status": _CANCELLED_STATUS, "actualMinutes": 0, "updatedAt": now}
         cancelled["version"] = expected_version + 1
         unit.put(ledger, cancelled, condition=cond, expr_names={"#v": "version"}, expr_values=vals)
@@ -361,13 +347,26 @@ def _require_work_signups(bundle: Row, event_id: str, entries: Entries, db_calle
 
 
 def _work_result_views(pk: str, event_id: str, confirmed: Rows) -> Rows:
-    """Every ACTIVE signup of the event, confirmed rows overlaid, sorted by (slotId, profileId)."""
+    """Every ACTIVE signup view, sorted by (slotId, profileId); seller names are memoized
+    per profile: M distinct profiles cost M profile-GSI reads, not N signups."""
     updated_map = {(str(row.get("slotId", "")), str(row.get("profileId", ""))): row for row in confirmed}
-    views: Rows = []
-    for row in _active_signups(pk, f"{store._SIGNUP_PREFIX}{event_id}#"):
-        key = (str(row.get("slotId", "")), str(row.get("profileId", "")))
-        views.append(store._signup_view(updated_map.get(key, row)))
-    views.sort(key=lambda view: (view["slotId"], view["profileId"]))
+    cache: Dict[str, Optional[str]] = {}
+    real = ledger._seller_name
+
+    def cached(profile_id: str) -> Optional[str]:
+        if profile_id not in cache:
+            cache[profile_id] = real(profile_id)
+        return cache[profile_id]
+
+    ledger._seller_name = cached
+    try:
+        views: Rows = []
+        for row in _active_signups(pk, f"{store._SIGNUP_PREFIX}{event_id}#"):
+            key = (str(row.get("slotId", "")), str(row.get("profileId", "")))
+            views.append(store._signup_view(updated_map.get(key, row)))
+        views.sort(key=lambda view: (view["slotId"], view["profileId"]))
+    finally:
+        ledger._seller_name = real
     return views
 
 
@@ -376,13 +375,12 @@ def confirm_show_and_sell_work(arguments: Dict[str, Any], caller_id: str) -> Any
     bundle = _admin_bundle(arguments, caller_id)
     if (replay := store._check_replay(arguments, caller_id, "confirmShowAndSellWork")) is not None:
         return replay["signups"]
-    event = bundle["event"]
-    now = store._now_canonical()
+    event, now = bundle["event"], store._now_canonical()
     db_caller = payment._db_caller(caller_id)
     ss_rules.require_work_confirmable(store._effective_status(event, now))
     slots_by_id = {str(slot.get("slotId", "")): slot for slot in event.get("slots") or []}
     entries = ss_rules.validate_work_entries(arguments.get("work"), slots_by_id)
-    event_id = _event_id_of(event)
+    event_id = str(event.get("showAndSellId", ""))
     expected_version = store._require_non_neg_int(arguments.get("expectedVersion"), "expectedVersion")
     confirmed = _require_work_signups(bundle, event_id, entries, db_caller, now)
     result_view = {"signups": _work_result_views(bundle["pk"], event_id, confirmed)}

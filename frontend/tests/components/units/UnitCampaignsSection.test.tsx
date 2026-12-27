@@ -28,9 +28,10 @@ import type {
   GqlUnitFieldsFragment,
 } from '../../../src/types';
 
-// Fixed idempotency key so the captured mutation inputs are deterministic.
+// Controllable idempotency key so tests can assert reuse and rotation.
+const mockCreateIdempotencyKey = vi.fn(() => 'test-idempotency-key');
 vi.mock('../../../src/lib/idempotency', () => ({
-  createIdempotencyKey: () => 'test-idempotency-key',
+  createIdempotencyKey: () => mockCreateIdempotencyKey(),
 }));
 
 // The row's "Open Campaign" action navigates to the campaign detail page.
@@ -155,11 +156,6 @@ const removeMembershipMock = (): MockedResponse => ({
   },
   result: { data: { removeUnitCampaignMembership: makeMembership() } },
 });
-
-const createCampaignErrorMock: MockedResponse = {
-  request: { query: CREATE_UNIT_CAMPAIGN, variables: () => true },
-  error: new Error('create refused'),
-};
 
 const updateCampaignErrorMock: MockedResponse = {
   request: { query: UPDATE_UNIT_CAMPAIGN, variables: () => true },
@@ -295,7 +291,7 @@ describe('UnitCampaignsSection', () => {
     expect(capturedCreateInput).toMatchObject({
       unitId: 'unit-1',
       campaignName: 'Summer Campaign',
-      campaignYear: 2020,
+      campaignYear: new Date().getFullYear(),
       catalogId: 'cat-1',
       idempotencyKey: 'test-idempotency-key',
     });
@@ -514,22 +510,65 @@ describe('UnitCampaignsSection', () => {
     });
   });
 
-  test('surfaces a mutation error and keeps the create dialog open when create is refused', async () => {
+  test('suppresses Remove action on REMOVED memberships and excludes them from active count', () => {
+    renderSection(
+      makeUnit({
+        campaigns: [
+          makeCampaign({
+            memberships: [
+              makeMembership({ sellerName: 'Alice Seller', profileId: 'p1', status: 'ACTIVE' }),
+              makeMembership({ sellerName: 'Bob Removed', profileId: 'p2', status: 'REMOVED' }),
+            ],
+          }),
+        ],
+      }),
+    );
+
+    expect(screen.getByText(/Catalog A .* 1 seller/)).toBeInTheDocument();
+    expect(screen.getByText('Bob Removed')).toBeInTheDocument();
+    expect(screen.getByText('Removed')).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /^remove$/i })).toHaveLength(1);
+  });
+
+  test('surfaces a mutation error inside the create dialog and triggers onUnitChanged for OCC recovery', async () => {
     const user = userEvent.setup();
     const onUnitChanged = vi.fn();
-    renderSection(makeUnit(), [createCampaignErrorMock], onUnitChanged);
+    const capturedKeys: string[] = [];
+    let counter = 0;
+    mockCreateIdempotencyKey.mockImplementation(() => `create-key-${++counter}`);
+
+    const makeCaptureErrorMock = (): MockedResponse => ({
+      request: {
+        query: CREATE_UNIT_CAMPAIGN,
+        variables: (vars: { input: { idempotencyKey: string } }) => {
+          capturedKeys.push(vars.input.idempotencyKey);
+          return true;
+        },
+      },
+      error: new Error('create refused'),
+    });
+
+    renderSection(makeUnit(), [makeCaptureErrorMock(), makeCaptureErrorMock()], onUnitChanged);
 
     await fillCreateDialog(user, 'Summer Campaign');
     await user.click(screen.getByRole('button', { name: /^create campaign$/i }));
 
+    const dialog = screen.getByRole('dialog');
     await waitFor(() => {
-      expect(screen.getByText('create refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('create refused')).toBeInTheDocument();
     });
-    expect(screen.getByRole('heading', { name: 'Create Unit Campaign' })).toBeInTheDocument();
-    expect(onUnitChanged).not.toHaveBeenCalled();
+    expect(within(dialog).getByRole('heading', { name: 'Create Unit Campaign' })).toBeInTheDocument();
+    expect(onUnitChanged).toHaveBeenCalledTimes(1);
+
+    // Retry reuses the same idempotency key.
+    await user.click(within(dialog).getByRole('button', { name: /^create campaign$/i }));
+    await waitFor(() => expect(capturedKeys).toHaveLength(2));
+    expect(capturedKeys[0]).toBe('create-key-1');
+    expect(capturedKeys[1]).toBe('create-key-1');
+    mockCreateIdempotencyKey.mockImplementation(() => 'test-idempotency-key');
   });
 
-  test('surfaces a mutation error and keeps the edit dialog open when update is refused', async () => {
+  test('surfaces a mutation error inside the edit dialog and triggers onUnitChanged for OCC recovery', async () => {
     const user = userEvent.setup();
     const onUnitChanged = vi.fn();
     renderSection(
@@ -543,17 +582,20 @@ describe('UnitCampaignsSection', () => {
     await user.type(screen.getByLabelText(/^Campaign Name/), 'Fall Campaign');
     await user.click(screen.getByRole('button', { name: /^save changes$/i }));
 
+    const dialog = screen.getByRole('dialog');
     await waitFor(() => {
-      expect(screen.getByText('update refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('update refused')).toBeInTheDocument();
     });
-    expect(onUnitChanged).not.toHaveBeenCalled();
+    expect(onUnitChanged).toHaveBeenCalledTimes(1);
   });
 
-  test('surfaces a mutation error when toggling a campaign is refused', async () => {
+  test('surfaces a mutation error when toggling a campaign is refused and triggers onUnitChanged', async () => {
     const user = userEvent.setup();
+    const onUnitChanged = vi.fn();
     renderSection(
       makeUnit({ campaigns: [makeCampaign({ isActive: true, version: 5 })] }),
       [updateCampaignErrorMock],
+      onUnitChanged,
     );
 
     await user.click(screen.getByRole('button', { name: /^deactivate$/i }));
@@ -561,10 +603,12 @@ describe('UnitCampaignsSection', () => {
     await waitFor(() => {
       expect(screen.getByText('update refused')).toBeInTheDocument();
     });
+    expect(onUnitChanged).toHaveBeenCalledTimes(1);
   });
 
-  test('surfaces a mutation error when removing a membership is refused', async () => {
+  test('surfaces a mutation error when removing a membership is refused and triggers onUnitChanged', async () => {
     const user = userEvent.setup();
+    const onUnitChanged = vi.fn();
     renderSection(
       makeUnit({
         campaigns: [
@@ -575,6 +619,7 @@ describe('UnitCampaignsSection', () => {
         ],
       }),
       [removeMembershipErrorMock],
+      onUnitChanged,
     );
 
     await user.click(screen.getByRole('button', { name: /^remove$/i }));
@@ -582,5 +627,6 @@ describe('UnitCampaignsSection', () => {
     await waitFor(() => {
       expect(screen.getByText('remove refused')).toBeInTheDocument();
     });
+    expect(onUnitChanged).toHaveBeenCalledTimes(1);
   });
 });

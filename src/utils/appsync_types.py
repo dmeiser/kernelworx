@@ -183,9 +183,15 @@ def dollars_to_cents(value: Any) -> Optional[int]:
     half-up to the cent, absorbing float noise (``0.30000000000000004`` is
     ``30`` cents), and a boolean, non-numeric, non-finite, or negative value
     is not money: None -- the same rejections :func:`as_cents` applies to a
-    stored count.
+    stored count. An extreme finite decimal (``1e27``) cannot be expressed at
+    cent precision within the Decimal context, so it is not money either:
+    None, never a leaked ``InvalidOperation``.
     """
     dollars = _dollars_decimal(value)
     if dollars is None or dollars < 0:
         return None
-    return int(dollars.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) * 100)
+    try:
+        cents = dollars.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        return None
+    return int(cents * 100)

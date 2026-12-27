@@ -3,7 +3,7 @@
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Button } from '@mui/material';
 import { PaymentMethodsPanel } from '../../src/components/PaymentMethodsPanel';
@@ -166,7 +166,7 @@ vi.mock('../../src/components/QRUploadDialog', () => ({
     uploadError,
   }: {
     open: boolean;
-    onClose: () => void;
+    onClose: (event?: unknown, reason?: string) => void;
     onUpload: (file: File) => Promise<void>;
     methodName: string;
     isLoading: boolean;
@@ -185,8 +185,14 @@ vi.mock('../../src/components/QRUploadDialog', () => ({
         >
           Upload
         </button>
-        <button data-testid="mock-qr-close" onClick={onClose}>
+        <button data-testid="mock-qr-close" onClick={() => onClose()}>
           Close
+        </button>
+        <button data-testid="mock-qr-backdrop" onClick={() => onClose({}, 'backdropClick')}>
+          Backdrop
+        </button>
+        <button data-testid="mock-qr-escape" onClick={() => onClose({}, 'escapeKeyDown')}>
+          Escape
         </button>
       </div>
     ) : null,
@@ -274,11 +280,71 @@ describe('PaymentMethodsPanel', () => {
       expect(screen.getByText('Inactive')).toBeInTheDocument();
     });
 
-    test('forwards busy, uploadingId, and deletingQrId to the cards', () => {
+    test('keeps isDeleting off global busy and ties it to QR deletion', () => {
       renderPanel({ busy: true, uploadingId: 'venmo', deletingQrId: 'paypal' });
       expect(screen.getByTestId('card-Venmo')).toHaveAttribute('data-uploading', 'true');
       expect(screen.getByTestId('card-PayPal')).toHaveAttribute('data-deleting', 'true');
-      expect(screen.getByTestId('card-Venmo')).toHaveAttribute('data-deleting', 'true');
+      expect(screen.getByTestId('card-Venmo')).toHaveAttribute('data-deleting', 'false');
+    });
+
+    test('does not mark cards deleting when only busy is true', () => {
+      renderPanel({ busy: true });
+      expect(screen.getByTestId('card-Venmo')).toHaveAttribute('data-deleting', 'false');
+      expect(screen.getByTestId('card-PayPal')).toHaveAttribute('data-deleting', 'false');
+    });
+
+    test('marks the target card deleting while method deletion is in flight', async () => {
+      const user = userEvent.setup();
+      let resolveDelete!: () => void;
+      const onDelete = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveDelete = resolve;
+          }),
+      );
+      renderPanel({ onDelete, busy: true });
+
+      await user.click(screen.getByTestId('delete-Venmo'));
+      await user.click(screen.getByTestId('mock-delete-confirm'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('card-Venmo')).toHaveAttribute('data-deleting', 'true');
+      });
+      expect(screen.getByTestId('card-PayPal')).toHaveAttribute('data-deleting', 'false');
+
+      resolveDelete();
+      await waitFor(() => {
+        expect(screen.getByTestId('card-Venmo')).toHaveAttribute('data-deleting', 'false');
+      });
+    });
+
+    test('renders Reactivate for inactive rows with onReactivate and suppresses Deactivate', async () => {
+      const user = userEvent.setup();
+      const onReactivate = vi.fn().mockResolvedValue(undefined);
+      const inactiveVenmo = { ...venmo, isActive: false };
+      renderPanel({
+        methods: [inactiveVenmo, paypal],
+        onReactivate,
+        deleteLabel: 'Deactivate',
+      });
+
+      expect(screen.getByText('Inactive')).toBeInTheDocument();
+      expect(screen.queryByTestId('delete-Venmo')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /deactivate venmo/i })).not.toBeInTheDocument();
+      expect(screen.getByTestId('delete-PayPal')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('button', { name: 'Reactivate' }));
+      expect(onReactivate).toHaveBeenCalledWith(expect.objectContaining({ id: 'venmo' }));
+    });
+
+    test('does not render Reactivate when onReactivate is omitted or row is active', () => {
+      const { unmount } = renderPanel({ methods: [{ ...venmo, isActive: false }], onReactivate: undefined });
+      expect(screen.queryByRole('button', { name: 'Reactivate' })).not.toBeInTheDocument();
+      unmount();
+
+      const onReactivate = vi.fn().mockResolvedValue(undefined);
+      renderPanel({ methods: [venmo], onReactivate });
+      expect(screen.queryByRole('button', { name: 'Reactivate' })).not.toBeInTheDocument();
     });
   });
 
@@ -294,6 +360,15 @@ describe('PaymentMethodsPanel', () => {
     test('does not count built-in items toward the cap', () => {
       const cash: PaymentMethodItem = { id: 'cash', name: 'Cash', qrCodeUrl: null, isBuiltIn: true };
       renderPanel({ methods: [cash, venmo, paypal], maxCustomMethods: 3 });
+      expect(addButton()).toBeEnabled();
+      expect(screen.queryByText(/Maximum of/)).not.toBeInTheDocument();
+    });
+
+    test('does not count inactive custom methods toward the cap', () => {
+      renderPanel({
+        methods: [{ ...venmo, isActive: false }],
+        maxCustomMethods: 1,
+      });
       expect(addButton()).toBeEnabled();
       expect(screen.queryByText(/Maximum of/)).not.toBeInTheDocument();
     });
@@ -410,6 +485,66 @@ describe('PaymentMethodsPanel', () => {
       renderPanel({ busy: true });
       await user.click(screen.getByRole('button', { name: /add payment method/i }));
       expect(screen.getByTestId('create-loading')).toHaveTextContent('true');
+    });
+
+    test('deletingQrId in flight marks dialogs loading', async () => {
+      const user = userEvent.setup();
+      renderPanel({ deletingQrId: 'venmo' });
+      await user.click(screen.getByRole('button', { name: /add payment method/i }));
+      expect(screen.getByTestId('create-loading')).toHaveTextContent('true');
+    });
+
+    test('catches onDeleteQr rejections and prevents overlapping QR deletes', async () => {
+      let rejectFirst!: (reason: unknown) => void;
+      const onDeleteQr = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((_resolve, reject) => {
+              rejectFirst = reject;
+            }),
+        )
+        .mockResolvedValue(undefined);
+      const unhandled = vi.fn();
+      window.addEventListener('unhandledrejection', unhandled);
+
+      try {
+        renderPanel({ onDeleteQr });
+        fireEvent.click(screen.getByTestId('delete-qr-Venmo'));
+        fireEvent.click(screen.getByTestId('delete-qr-PayPal'));
+        expect(onDeleteQr).toHaveBeenCalledTimes(1);
+
+        rejectFirst(new Error('QR delete rejected'));
+        await waitFor(() => {
+          expect(screen.getByTestId('delete-qr-Venmo')).toBeInTheDocument();
+        });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(unhandled).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByTestId('delete-qr-PayPal'));
+        await waitFor(() => {
+          expect(onDeleteQr).toHaveBeenCalledTimes(2);
+        });
+      } finally {
+        window.removeEventListener('unhandledrejection', unhandled);
+      }
+    });
+
+    test('blocks QR dialog Escape and backdrop close while loading but allows close after load', async () => {
+      const user = userEvent.setup();
+      const { unmount } = renderPanel({ busy: true });
+      await user.click(screen.getByTestId('upload-qr-PayPal'));
+      expect(screen.getByTestId('qr-loading')).toHaveTextContent('true');
+
+      await user.click(screen.getByTestId('mock-qr-backdrop'));
+      await user.click(screen.getByTestId('mock-qr-escape'));
+      expect(screen.getByText('QR Upload: PayPal')).toBeInTheDocument();
+      unmount();
+
+      renderPanel();
+      await user.click(screen.getByTestId('upload-qr-PayPal'));
+      await user.click(screen.getByTestId('mock-qr-backdrop'));
+      expect(screen.queryByText('QR Upload: PayPal')).not.toBeInTheDocument();
     });
   });
 

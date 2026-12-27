@@ -37,7 +37,8 @@ MAX_ALLOCATION_QTY = 1_000_000
 # One slot is reserved for the event row itself when the allocation write
 # is batched with it, keeping the batch under DynamoDB's 25-item cap.
 MAX_ALLOCATION_BATCH = 28
-MAX_WORK_BATCH = 100
+# 98 puts + 1 event update + 1 idempotency marker = 100, the exact DynamoDB tx cap.
+MAX_WORK_BATCH = 98
 
 # How a finalized event's stock movement is split between participants.
 VALID_SPLIT_METHODS = frozenset({"EQUAL", "TIME_WORKED"})
@@ -595,6 +596,14 @@ def find_conflicting_commitment(
     return None
 
 
+_PROFILE_ID_PREFIX = "PROFILE#"
+
+
+def _normalize_profile_id(profile_id: str) -> str:
+    """The stored-shape profile id: ``PROFILE#``-prefixed, and idempotent."""
+    return profile_id if profile_id.startswith(_PROFILE_ID_PREFIX) else f"{_PROFILE_ID_PREFIX}{profile_id}"
+
+
 def _require_work_ids(entry: dict[str, Any]) -> tuple[str, str]:
     """The slot and profile ids of one work entry must be non-blank text."""
     return (
@@ -629,7 +638,7 @@ def _validate_work_entry(entry: Any, slots_by_id: dict[str, dict[str, Any]]) -> 
     if slot is None:
         raise AppError(ErrorCode.NOT_FOUND, f"Slot {slot_id} does not exist on this event")
     minutes = _require_minutes_within_slot(entry.get("actualMinutes"), slot)
-    return slot_id, profile_id, minutes
+    return slot_id, _normalize_profile_id(profile_id), minutes
 
 
 def _reject_duplicate_work_pairs(validated: list[tuple[str, str, int]]) -> None:
@@ -647,7 +656,8 @@ def validate_work_entries(work: Any, slots_by_id: dict[str, dict[str, Any]]) -> 
 
     Every entry names a known slot, a non-blank profile id, and a true-int
     ``actualMinutes`` in 0..the slot's whole-minute duration; (slotId,
-    profileId) pairs are unique within the batch. The batch is a non-empty
+    profileId) pairs are unique within the batch after profile ids are
+    normalized to their stored ``PROFILE#`` shape. The batch is a non-empty
     list of at most MAX_WORK_BATCH entries.
     """
     if not isinstance(work, list) or not work:

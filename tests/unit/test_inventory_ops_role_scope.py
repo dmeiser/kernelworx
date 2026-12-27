@@ -49,13 +49,14 @@ PROFILES_TABLE = "kernelworx-profiles-v2-ue1-dev"
 SHARES_TABLE = "kernelworx-shares-ue1-dev"
 ACCOUNTS_TABLE = "kernelworx-accounts-ue1-dev"
 
-# The role's action sets, mirroring the three statements of
+# The role's action sets, mirroring the four statements of
 # data.aws_iam_policy_document.lambda_inventory_ops_dynamodb.
 WRITE_ACTIONS = {"GetItem", "PutItem", "UpdateItem", "DeleteItem", "ConditionCheckItem", "Query", "BatchGetItem"}
 CAMPAIGN_ACTIONS = {"GetItem", "UpdateItem", "ConditionCheckItem", "Query", "BatchGetItem"}
+UNIT_ACTIONS = {"GetItem", "ConditionCheckItem", "Query", "BatchGetItem"}
 READ_ONLY_ACTIONS = {"GetItem", "Query", "BatchGetItem"}
 WRITE_TABLES = {LEDGER_TABLE, ORDERS_TABLE}
-READ_ONLY_TABLES = {UNITS_TABLE, CATALOGS_TABLE, PROFILES_TABLE, SHARES_TABLE, ACCOUNTS_TABLE}
+READ_ONLY_TABLES = {CATALOGS_TABLE, PROFILES_TABLE, SHARES_TABLE, ACCOUNTS_TABLE}
 
 SUB = "inv-scope-sub-1"
 DB_CALLER = f"ACCOUNT#{SUB}"
@@ -157,6 +158,9 @@ def assert_within_inventory_ops_role_scope(recorder: ApiCallRecorder) -> None:
         elif table == CAMPAIGNS_TABLE:
             assert op not in {"PutItem", "DeleteItem"}, f"campaigns table write beyond reads/condition-update: {op}"
             assert op in CAMPAIGN_ACTIONS, f"campaigns table action beyond the role's grant: {op}"
+        elif table == UNITS_TABLE:
+            assert op not in {"PutItem", "UpdateItem", "DeleteItem"}, f"units write beyond reads/condition-check: {op}"
+            assert op in UNIT_ACTIONS, f"units table action beyond the role's grant: {op}"
         elif table in READ_ONLY_TABLES:
             assert op in READ_ONLY_ACTIONS, f"write action on a read-only joined table: {op} on {table}"
         else:
@@ -654,6 +658,7 @@ class TestOrderOperations:
 STATEMENT_ACTION_EXPECTATIONS = {
     "inventory_ops_write_arns": WRITE_ACTIONS,
     "inventory_ops_campaign_arns": CAMPAIGN_ACTIONS,
+    "inventory_ops_units_arns": UNIT_ACTIONS,
     "inventory_ops_read_arns": READ_ONLY_ACTIONS,
 }
 
@@ -675,7 +680,8 @@ class TestTofuRoleScopeTieIn:
         normalized = " ".join(IAM_MAIN_TF.read_text().split())
         assert 'inventory_ops_write_table_keys = ["unit_campaign_ledger", "orders"]' in normalized
         assert 'inventory_ops_campaign_table_keys = ["campaigns"]' in normalized
-        assert 'inventory_ops_read_table_keys = ["units", "catalogs", "profiles", "shares", "accounts"]' in normalized
+        assert 'inventory_ops_units_table_keys = ["units"]' in normalized
+        assert 'inventory_ops_read_table_keys = ["catalogs", "profiles", "shares", "accounts"]' in normalized
 
     def test_statement_action_sets(self) -> None:
         block = _inventory_ops_policy_block()

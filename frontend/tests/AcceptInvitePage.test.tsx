@@ -24,7 +24,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
-import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, Link } from 'react-router-dom';
 
 // Fixed idempotency key so the unit mutation mock can match variables exactly.
 const mockCreateIdempotencyKey = vi.fn(() => 'unit-test-idempotency-key');
@@ -41,6 +41,7 @@ vi.mock('react-router-dom', async () => {
 
 import {
   AcceptInvitePage,
+  normalizeCodeParam,
   resolveInviteMode,
   getInviteCopy,
   getInviteHelpText,
@@ -131,6 +132,11 @@ const getInviteCodeInput = () => screen.getByLabelText(/Invite Code/i) as HTMLIn
 describe('AcceptInvitePage helpers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  test('normalizeCodeParam trims whitespace and converts to uppercase', () => {
+    expect(normalizeCodeParam('  ab12cd  ')).toBe('AB12CD');
+    expect(normalizeCodeParam(null)).toBe('');
   });
 
   test('resolveInviteMode defaults everything except an exact "unit" to the profile flow', () => {
@@ -325,6 +331,68 @@ describe('AcceptInvitePage', () => {
     expect(getInviteCodeInput().value).toBe('');
 
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/units/UNIT#u1'), { timeout: 3500 });
+  });
+
+  test('syncs mode and normalized code when searchParams change', async () => {
+    const user = userEvent.setup();
+    render(
+      <MockedProvider mocks={[]}>
+        <MemoryRouter initialEntries={['/accept?code=abc123']}>
+          <Link to="/accept?mode=unit&code=%20unit999999999999%20">Switch to Unit</Link>
+          <Routes>
+            <Route path="/accept" element={<AcceptInvitePage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    expect(getInviteCodeInput().value).toBe('ABC123');
+    expect(screen.getByRole('heading', { name: 'Accept Scout Profile Invite' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('link', { name: 'Switch to Unit' }));
+
+    expect(await screen.findByRole('heading', { name: 'Accept Unit Admin Invite' })).toBeInTheDocument();
+    expect(getInviteCodeInput().value).toBe('UNIT999999999999');
+  });
+
+  test('reuses one idempotencyKey across retries of the same unit invite and rotates on code change', async () => {
+    const user = userEvent.setup();
+    const capturedKeys: string[] = [];
+    let counter = 0;
+    mockCreateIdempotencyKey.mockImplementation(() => `unit-key-${++counter}`);
+
+    const makeCaptureErrorMock = (): MockedResponse => ({
+      request: {
+        query: REDEEM_UNIT_INVITE,
+        variables: (vars: { input: { idempotencyKey: string } }) => {
+          capturedKeys.push(vars.input.idempotencyKey);
+          return true;
+        },
+      },
+      error: new Error('Unit invite rejected'),
+    });
+
+    renderPage(`/accept?mode=unit&code=${unitInviteCode}`, [
+      makeCaptureErrorMock(),
+      makeCaptureErrorMock(),
+      makeCaptureErrorMock(),
+    ]);
+
+    await user.click(screen.getByRole('button', { name: 'Accept Invite' }));
+    expect(await screen.findByText('Unit invite rejected')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Accept Invite' }));
+    await waitFor(() => expect(capturedKeys).toHaveLength(2));
+    expect(capturedKeys[0]).toBe('unit-key-1');
+    expect(capturedKeys[1]).toBe('unit-key-1');
+    await waitFor(() => expect(getInviteCodeInput()).toBeEnabled());
+
+    await user.clear(getInviteCodeInput());
+    await user.type(getInviteCodeInput(), 'UNIT999999999999');
+    await user.click(screen.getByRole('button', { name: 'Accept Invite' }));
+    await waitFor(() => expect(capturedKeys).toHaveLength(3));
+    expect(capturedKeys[2]).toBe('unit-key-2');
+    mockCreateIdempotencyKey.mockImplementation(() => 'unit-test-idempotency-key');
   });
 
   test('cancels the pending redirect when the page unmounts before it fires', async () => {

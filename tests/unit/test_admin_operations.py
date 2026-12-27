@@ -3182,6 +3182,8 @@ class TestAdminDeleteUserOrders:
             # Delete verification helpers use campaign_operations.tables
             mock_campaign_tables.orders.get_item.return_value = {}
             mock_campaign_tables.campaigns.get_item.return_value = {}
+            mock_campaign_tables.units.get_item.return_value = {}
+            mock_campaign_tables.campaigns.query.return_value = {"Items": []}
 
             result = admin_delete_user_orders(event, lambda_context)
 
@@ -3245,6 +3247,8 @@ class TestAdminDeleteUserOrders:
             # Delete verification helpers use campaign_operations.tables
             mock_campaign_tables.orders.get_item.return_value = {}
             mock_campaign_tables.campaigns.get_item.return_value = {}
+            mock_campaign_tables.units.get_item.return_value = {}
+            mock_campaign_tables.campaigns.query.return_value = {"Items": []}
 
             result = admin_delete_user_orders(event, lambda_context)
 
@@ -3289,6 +3293,8 @@ class TestAdminDeleteUserOrders:
             mock_campaign_tables.orders.query.return_value = {
                 "Items": [{"orderId": "order-1", "campaignId": "campaign-1"}]
             }
+            mock_campaign_tables.units.get_item.return_value = {}
+            mock_campaign_tables.campaigns.query.return_value = {"Items": []}
             error_response = {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "Throttled"}}
             mock_campaign_tables.orders.meta.client.batch_write_item.side_effect = ClientError(
                 error_response, "BatchWriteItem"

@@ -222,7 +222,7 @@ describe('ScoutOpportunitiesPage', () => {
     });
   });
 
-  it('shows the empty state when there are no opportunities', async () => {
+  it('shows the empty state below the header and Include past control when there are no opportunities', async () => {
     renderPage([
       campaignMock,
       {
@@ -233,6 +233,43 @@ describe('ScoutOpportunitiesPage', () => {
     await waitFor(() => {
       expect(screen.getByText('No Show & Sell opportunities available right now.')).toBeInTheDocument();
     });
+
+    expect(screen.getByRole('heading', { name: 'Show & Sell Opportunities' })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Include past Show & Sells' })).toBeInTheDocument();
+    expect(screen.queryByText('Fall 2026')).toBeInTheDocument();
+  });
+
+  it('keeps the header and toggle mounted while toggling Include past refetches', async () => {
+    const slowPastMock: MockedResponse = {
+      request: {
+        query: SCOUT_CAMPAIGN_OPPORTUNITIES,
+        variables: { campaignId: CAMPAIGN_DB, includePast: true },
+      },
+      delay: 200,
+      result: {
+        data: {
+          scoutCampaignOpportunities: [
+            opportunity({ showAndSellId: 'SHOWSELL#past-1', locationName: 'Old Armory', effectiveStatus: 'ENDED' }),
+          ],
+        },
+      },
+    };
+    renderPage([campaignMock, opportunitiesMock(false), slowPastMock]);
+
+    await waitFor(() => {
+      expect(screen.getByText('Community Library')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('switch'));
+
+    // Mid-refetch: no full-page spinner and header/toggle never unmounted.
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Show & Sell Opportunities' })).toBeInTheDocument();
+    expect(screen.getByRole('switch')).toBeChecked();
+
+    expect(await screen.findByText('Old Armory')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Show & Sell Opportunities' })).toBeInTheDocument();
+    expect(screen.getByRole('switch')).toBeChecked();
   });
 
   it('shows the empty state when the route carries no campaign id', async () => {
@@ -451,6 +488,79 @@ describe('ScoutOpportunitiesPage', () => {
     await waitFor(() => {
       expect(screen.queryByText('Cancel failed')).not.toBeInTheDocument();
     });
+  });
+
+  it('disables Cancel Signup while a cancel mutation is in flight', async () => {
+    const slowCancelMock: MockedResponse = {
+      request: { query: CANCEL_SHOW_AND_SELL_SIGNUP, variables: () => true },
+      delay: 200,
+      result: {
+        data: { cancelShowAndSellSignup: signup('SHOWSELL#evt-1', 'SLOT#morning', 'CANCELLED', 0, 5) },
+      },
+    };
+    const refetchMock = opportunitiesMock(false, {
+      scoutCampaignOpportunities: [
+        opportunity({
+          slots: [slot('SLOT#morning', 'Morning shift', 3, 0)],
+          mySignups: [],
+        }),
+      ],
+    });
+    await renderPopulatedPage([campaignMock, opportunitiesMock(false), slowCancelMock, refetchMock]);
+
+    const cancelButtons = screen.getAllByRole('button', { name: /cancel signup/i });
+    fireEvent.click(cancelButtons[0]);
+
+    await waitFor(() => {
+      for (const button of screen.getAllByRole('button', { name: /cancel signup/i })) {
+        expect(button).toBeDisabled();
+      }
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /cancel signup/i })).not.toBeInTheDocument();
+    }, { timeout: 3000 });
+  });
+
+  it('clears a previous mutation error on a new action and keeps it cleared on success', async () => {
+    const signupErrorOnce: MockedResponse = {
+      request: { query: SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT, variables: () => true },
+      error: new Error('Signup failed'),
+      maxUsageCount: 1,
+    };
+    const signupSuccess: MockedResponse = {
+      request: { query: SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT, variables: () => true },
+      result: {
+        data: { signupScoutForShowAndSellSlot: signup('SHOWSELL#evt-1', 'SLOT#evening', 'ACTIVE', 0, 1) },
+      },
+      maxUsageCount: 1,
+    };
+    const refetchMock = opportunitiesMock(false, {
+      scoutCampaignOpportunities: [
+        opportunity({
+          locationName: 'Refetched Library',
+          slots: [slot('SLOT#evening', null, 2, 1)],
+          mySignups: [signup('SHOWSELL#evt-1', 'SLOT#evening', 'ACTIVE', 0, 1)],
+        }),
+      ],
+    });
+    await renderPopulatedPage([campaignMock, opportunitiesMock(false), signupErrorOnce, signupSuccess, refetchMock]);
+
+    const openSignUpButton = () => {
+      const buttons = screen.getAllByRole('button', { name: /^sign up$/i }).filter((b) => !b.hasAttribute('disabled'));
+      return buttons[0];
+    };
+
+    fireEvent.click(openSignUpButton());
+    await waitFor(() => {
+      expect(screen.getByText('Signup failed')).toBeInTheDocument();
+    });
+
+    // Second attempt without dismissing the alert first: starts clean and succeeds.
+    fireEvent.click(openSignUpButton());
+    expect(screen.queryByText('Signup failed')).not.toBeInTheDocument();
+    expect(await screen.findByText('Refetched Library')).toBeInTheDocument();
+    expect(screen.queryByText('Signup failed')).not.toBeInTheDocument();
   });
 
   it('downloads the signup calendar file with the exact slot details', async () => {

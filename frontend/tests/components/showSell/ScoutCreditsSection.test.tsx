@@ -136,4 +136,21 @@ describe('ScoutCreditsSection', () => {
     // The total approved credit across all scouts.
     expect(screen.getByText('Total approved Show & Sell credit: $37.00')).toBeInTheDocument();
   });
+
+  test('renders multiple rows sharing a profileId across distinct campaigns without key collision', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      renderSection([
+        summariesMock([
+          makeSummary({ profileId: 'profile-1', campaignId: 'campaign-1', sellerName: 'Alice Fall' }),
+          makeSummary({ profileId: 'profile-1', campaignId: 'campaign-2', sellerName: 'Alice Spring' }),
+        ]),
+      ]);
+      expect(await screen.findByText('Alice Fall')).toBeInTheDocument();
+      expect(screen.getByText('Alice Spring')).toBeInTheDocument();
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

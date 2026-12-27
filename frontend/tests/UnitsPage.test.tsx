@@ -254,4 +254,26 @@ describe('UnitsPage', () => {
       expect(screen.getByText('Newly Created Unit')).toBeInTheDocument();
     });
   });
+
+  test('catches post-create refetch rejections and keeps the unit list visible', async () => {
+    const user = userEvent.setup();
+    const refetchErrorMock: MockedResponse = {
+      request: { query: MY_UNITS },
+      error: new Error('refresh boom'),
+    };
+
+    renderPage([unitsMock, refetchErrorMock]);
+
+    await waitFor(() => {
+      expect(screen.getByText('Springfield Troop 123')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /^create unit$/i }));
+    await user.click(screen.getByTestId('mock-dialog-created'));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Failed to refresh units: refresh boom/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText('Springfield Troop 123')).toBeInTheDocument();
+  });
 });

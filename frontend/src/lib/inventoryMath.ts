@@ -138,6 +138,9 @@ export interface ReturnStockDraftResult {
   error: string | null;
 }
 
+/** Maximum products per scout-return batch (matches the backend ledger cap). */
+export const MAX_RETURN_PRODUCTS = 29;
+
 /** Parses a typed draft quantity; null unless it is a positive whole number. */
 function parseDraftQuantity(raw: string): number | null {
   const trimmed = raw.trim();
@@ -189,6 +192,9 @@ export function buildReturnStockItems(
       return { items: [], error: line };
     }
     items.push(line);
+  }
+  if (items.length > MAX_RETURN_PRODUCTS) {
+    return { items: [], error: `A return batch is limited to ${MAX_RETURN_PRODUCTS} products.` };
   }
   return { items, error: null };
 }

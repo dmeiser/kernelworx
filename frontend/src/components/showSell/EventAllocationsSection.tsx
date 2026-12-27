@@ -57,6 +57,9 @@ import type {
 /** The largest target quantity the assignment input accepts. */
 const MAX_TARGET_QTY = 1_000_000;
 
+/** The largest batch size accepted by assignShowAndSellInventory. */
+const MAX_ALLOCATION_BATCH = 28;
+
 type PositionRow = GqlInventoryPositionFieldsFragment;
 type AllocationRow = GqlEventInventoryAllocationFieldsFragment;
 
@@ -108,36 +111,30 @@ const parseQuantity = (raw: string): number | null => {
   return value;
 };
 
-/** True when the user typed into the row or its draft drifted from the initial value. */
-const isSpecified = (raw: string, initial: string, touched: boolean): boolean =>
-  touched || raw !== initial;
+/** True when the user typed an override for this product. */
+const hasOverride = (overrides: Record<string, string>, productId: string): boolean =>
+  Object.prototype.hasOwnProperty.call(overrides, productId);
 
-/** The current draft and the initial draft for one product. */
-const draftPair = (
-  drafts: Record<string, string>,
+/** The current draft (user override or initial value) for one product. */
+const effectiveDraft = (
+  overrides: Record<string, string>,
   initialDrafts: Record<string, string>,
   productId: string,
-): { raw: string; initial: string } => ({
-  // `initialDrafts` is built from the same positions in the same render, so
-  // its key always exists; `drafts` (state) can miss a product a refetch added.
-  raw: drafts[productId] ?? '0',
-  initial: initialDrafts[productId],
-});
+): string => (hasOverride(overrides, productId) ? overrides[productId] : initialDrafts[productId]);
 
-/** Collects the specified products as assignment items; the first invalid draft names the product to reject. */
+/** Collects the overridden products as assignment items; the first invalid draft names the product to reject. */
 const collectItems = (
   positions: PositionRow[],
-  drafts: Record<string, string>,
+  overrides: Record<string, string>,
   initialDrafts: Record<string, string>,
-  touched: Record<string, boolean>,
 ): CollectedItems => {
   const items: GqlAllocationTargetInput[] = [];
   let invalidProduct: string | null = null;
   for (const position of positions) {
-    const { raw, initial } = draftPair(drafts, initialDrafts, position.productId);
-    if (!isSpecified(raw, initial, touched[position.productId] === true)) {
+    if (!hasOverride(overrides, position.productId)) {
       continue;
     }
+    const raw = effectiveDraft(overrides, initialDrafts, position.productId);
     const quantity = parseQuantity(raw);
     if (quantity === null) {
       invalidProduct ??= position.productName;
@@ -155,6 +152,9 @@ const validationMessageFor = (collected: CollectedItems): string | null => {
   }
   if (collected.items.length === 0) {
     return 'Change at least one target quantity before saving allocations.';
+  }
+  if (collected.items.length > MAX_ALLOCATION_BATCH) {
+    return `Save at most ${MAX_ALLOCATION_BATCH} products at a time.`;
   }
   return null;
 };
@@ -187,13 +187,13 @@ const deriveWarnings = (positions: PositionRow[]): WarningRow[] =>
       overageQty: position.assignmentOverageQty,
     }));
 
-/** Merges server warnings with derived ones, one row per product (the fresher data wins). */
+/** Merges derived warnings with server warnings, one row per product (fresh server warnings win). */
 const mergeWarnings = (serverRows: WarningRow[], derivedRows: WarningRow[]): WarningRow[] => {
   const merged = new Map<string, WarningRow>();
-  for (const row of serverRows) {
+  for (const row of derivedRows) {
     merged.set(row.productId, row);
   }
-  for (const row of derivedRows) {
+  for (const row of serverRows) {
     merged.set(row.productId, row);
   }
   return [...merged.values()];
@@ -235,7 +235,8 @@ const ProductAllocationRow: React.FC<ProductAllocationRowProps> = ({
 interface AllocationTableProps {
   positions: PositionRow[];
   allocations: AllocationRow[];
-  drafts: Record<string, string>;
+  draftOverrides: Record<string, string>;
+  initialDrafts: Record<string, string>;
   onDraftChange: (productId: string, value: string) => void;
   disabled: boolean;
 }
@@ -244,7 +245,8 @@ interface AllocationTableProps {
 const AllocationTable: React.FC<AllocationTableProps> = ({
   positions,
   allocations,
-  drafts,
+  draftOverrides,
+  initialDrafts,
   onDraftChange,
   disabled,
 }) => (
@@ -264,7 +266,7 @@ const AllocationTable: React.FC<AllocationTableProps> = ({
             key={position.productId}
             position={position}
             allocation={findAllocation(allocations, position.productId)}
-            value={drafts[position.productId] ?? '0'}
+            value={effectiveDraft(draftOverrides, initialDrafts, position.productId)}
             onChange={(value) => onDraftChange(position.productId, value)}
             disabled={disabled}
           />
@@ -342,20 +344,31 @@ export const EventAllocationsSection: React.FC<EventAllocationsSectionProps> = (
 }) => {
   const locked = isEventLocked(event);
   const initialDrafts = buildDrafts(positions, allocations);
-  const [drafts, setDrafts] = useState(initialDrafts);
-  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [prevEventId, setPrevEventId] = useState(event.showAndSellId);
+  const [draftOverrides, setDraftOverrides] = useState<Record<string, string>>({});
   const [serverWarnings, setServerWarnings] = useState<WarningRow[]>([]);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
 
+  if (event.showAndSellId !== prevEventId) {
+    setPrevEventId(event.showAndSellId);
+    setDraftOverrides({});
+    setServerWarnings([]);
+    setErrorMessage(null);
+  }
+
   const [assignInventory, { loading: saving }] = useMutation<GqlAssignShowAndSellInventoryMutation>(
     ASSIGN_SHOW_AND_SELL_INVENTORY,
     {
-      onError: (caught: Error) => setErrorMessage(caught.message),
+      onError: (caught: Error) => {
+        setErrorMessage(caught.message);
+        onChanged();
+      },
       // The warnings the assignment returned land here; the awaited mutate
       // promise only carries the write's success/failure for the click handler.
       onCompleted: (data) => {
         setServerWarnings(normalizeAssignmentWarnings(data.assignShowAndSellInventory.warnings));
+        setDraftOverrides({});
         setErrorMessage(null);
         onChanged();
       },
@@ -363,8 +376,7 @@ export const EventAllocationsSection: React.FC<EventAllocationsSectionProps> = (
   );
 
   const handleDraftChange = (productId: string, value: string): void => {
-    setDrafts((previous) => ({ ...previous, [productId]: value }));
-    setTouched((previous) => ({ ...previous, [productId]: true }));
+    setDraftOverrides((previous) => ({ ...previous, [productId]: value }));
   };
 
   const dismissError = (): void => {
@@ -376,7 +388,7 @@ export const EventAllocationsSection: React.FC<EventAllocationsSectionProps> = (
   };
 
   const handleSave = async (): Promise<void> => {
-    const collected = collectItems(positions, drafts, initialDrafts, touched);
+    const collected = collectItems(positions, draftOverrides, initialDrafts);
     const validationError = validationMessageFor(collected);
     if (validationError !== null) {
       setErrorMessage(validationError);
@@ -412,7 +424,8 @@ export const EventAllocationsSection: React.FC<EventAllocationsSectionProps> = (
       <AllocationTable
         positions={positions}
         allocations={allocations}
-        drafts={drafts}
+        draftOverrides={draftOverrides}
+        initialDrafts={initialDrafts}
         onDraftChange={handleDraftChange}
         disabled={locked || saving}
       />

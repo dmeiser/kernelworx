@@ -39,14 +39,12 @@ except ModuleNotFoundError:  # pragma: no cover
 
 # Row-key vocabulary inside the units table.
 _UC_ID_PREFIX, _JOIN_PK_PREFIX, _GUARD_PK_PREFIX = "UC#", "JOIN#", "CAMPAIGN_JOIN#"
-_GUARD_SK, _POINTER_SK = "GUARD", "POINTER"
-_MEMBER_SK_SEPARATOR, _EMPTY_ACTIVE = "#MEMBER#", ""
-_ACTIVE_STATUS, _REMOVED_STATUS = "ACTIVE", "REMOVED"
+_GUARD_SK, _POINTER_SK, _MEMBER_SK_SEPARATOR, _EMPTY_ACTIVE = "GUARD", "POINTER", "#MEMBER#", ""
+_ACTIVE_STATUS, _REMOVED_STATUS, _CONDITION_FAILED = "ACTIVE", "REMOVED", "ConditionalCheckFailed"
 # Campaign field bounds.
 _MAX_CAMPAIGN_NAME_LENGTH, _MIN_CAMPAIGN_YEAR, _MAX_CAMPAIGN_YEAR = 120, 2000, 2100
 
-# A write step returns the stored row plus the optional cancellation hook;
-# the router projects raw rows into the public GraphQL views.
+# A write step returns the stored row and cancellation hook; the router projects rows into public views.
 QueuedResult = Tuple[Optional[Dict[str, Any]], Optional[Callable[[List[Dict[str, Any]], ClientError], None]]]
 WriteQueue = Callable[[TransactUnitOfWork], QueuedResult]
 
@@ -144,21 +142,26 @@ def _catalog_name(catalog_id: str) -> Optional[str]:
     return str(row["catalogName"]) if row is not None and isinstance(row.get("catalogName"), str) else None
 
 
+def _is_condition_failed(reasons: List[Dict[str, Any]], idx: int) -> bool:
+    """True when the cancellation reason at ``idx`` is a conditional-check failure."""
+    return len(reasons) > idx and str(reasons[idx].get("Code", "")) == _CONDITION_FAILED
+
+
 def _join_cancellation(reasons: List[Dict[str, Any]], error: ClientError) -> None:
     """Map a cancelled join transaction to the membership conflict it hit."""
-    if str(reasons[0].get("Code", "")) != "None":
+    if _is_condition_failed(reasons, 0):
         raise AppError(
             ErrorCode.CONFLICT, "This seller campaign already has an active unit campaign membership"
         ) from error
-    if str(reasons[1].get("Code", "")) != "None":
+    if _is_condition_failed(reasons, 1):
         raise AppError(ErrorCode.CONFLICT, "This profile is already a member of this unit campaign") from error
 
 
 def _redeem_cancellation(reasons: List[Dict[str, Any]], error: ClientError) -> None:
     """Map a cancelled redeem transaction to the invite conflict it hit."""
-    if str(reasons[0].get("Code", "")) != "None" or str(reasons[1].get("Code", "")) != "None":
+    if _is_condition_failed(reasons, 0) or _is_condition_failed(reasons, 1):
         raise AppError(ErrorCode.INVITE_ALREADY_USED, "This invite has already been redeemed") from error
-    if str(reasons[2].get("Code", "")) != "None":
+    if _is_condition_failed(reasons, 2):
         raise AppError(ErrorCode.ALREADY_EXISTS, "This account already has access to this unit") from error
 
 
@@ -193,8 +196,7 @@ def create_unit_campaign(arguments: Dict[str, Any], caller_id: str) -> Any:
     """Create a unit campaign selling from the caller-usable catalog."""
     unit_id = _clean_text(arguments, "unitId")
     require_unit_admin(unit_id, caller_id)
-    name = _require_campaign_name(arguments)
-    year = _require_campaign_year(arguments)
+    name, year = _require_campaign_name(arguments), _require_campaign_year(arguments)
     catalog_id = _assert_catalog_usable(arguments, _db_caller(caller_id))
     return _commit_unit_write(
         arguments, caller_id, "createUnitCampaign", unit_id, lambda u: _queue_create(u, unit_id, name, year, catalog_id)
@@ -206,8 +208,7 @@ def _queue_create(unit: TransactUnitOfWork, unit_id: str, name: str, year: int, 
     uc_uuid = str(uuid.uuid4())
     unit_campaign_id = f"{_UC_ID_PREFIX}{unit_id}#{uc_uuid}"
     uc_sk = f"{_UC_ID_PREFIX}{uc_uuid}"
-    join_code = generate_join_code()
-    now_iso = _now_iso()
+    join_code, now_iso = generate_join_code(), _now_iso()
     row: Dict[str, Any] = {
         "pk": f"UNIT#{unit_id}",
         "sk": uc_sk,
@@ -249,7 +250,7 @@ def _queue_update(unit: TransactUnitOfWork, arguments: Dict[str, Any]) -> Queued
     given_name = arguments.get("campaignName")
     name = _require_campaign_name(arguments) if given_name is not None else str(row.get("campaignName", ""))
     given_year = arguments.get("campaignYear")
-    year = _require_campaign_year(arguments) if given_year is not None else row.get("campaignYear", _MIN_CAMPAIGN_YEAR)
+    year = int(row.get("campaignYear", _MIN_CAMPAIGN_YEAR)) if given_year is None else _require_campaign_year(arguments)
     active = arguments.get("isActive")
     resolved_active = bool(row.get("isActive", True)) if active is None else bool(active)
     now_iso = _now_iso()
@@ -280,11 +281,11 @@ def unit_campaign_join_info(arguments: Dict[str, Any]) -> Dict[str, Any]:
         "unitId": unit_id,
         "unitDisplayName": str(unit_metadata.get("displayName", "")),
         "unitType": unit_metadata.get("unitType"),
-        "unitNumber": unit_metadata.get("unitNumber"),
+        "unitNumber": int(unit_metadata["unitNumber"]) if unit_metadata.get("unitNumber") is not None else None,
         "city": unit_metadata.get("city"),
         "state": unit_metadata.get("state"),
         "campaignName": row.get("campaignName"),
-        "campaignYear": row.get("campaignYear"),
+        "campaignYear": int(row["campaignYear"]) if row.get("campaignYear") is not None else None,
         "catalogId": row.get("catalogId"),
         "catalogName": _catalog_name(str(row.get("catalogId", ""))),
         "isActive": row.get("isActive", True),
@@ -306,17 +307,18 @@ def _queue_join(unit: TransactUnitOfWork, arguments: Dict[str, Any], db_caller: 
     """Queue the seller-campaign guard and the membership row; return the view."""
     join_code = _clean_text(arguments, "joinCode").upper()
     db_profile_id = ensure_profile_id(_clean_text(arguments, "profileId"))
-    assert db_profile_id is not None
     db_campaign_id = ensure_campaign_id(_clean_text(arguments, "campaignId"))
-    assert db_campaign_id is not None
     unit_id, row = _load_join_target(join_code)
     if not row.get("isActive"):
         raise AppError(ErrorCode.NOT_FOUND, "This unit campaign is not accepting new sellers")
-    if tables.campaigns.get_item(Key={"profileId": db_profile_id, "campaignId": db_campaign_id}).get("Item") is None:
+    camp_key = {"profileId": db_profile_id, "campaignId": db_campaign_id}
+    if tables.campaigns.get_item(Key=camp_key, ConsistentRead=True).get("Item") is None:
         raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
     now_iso = _now_iso()
+    unit_pk = f"UNIT#{unit_id}"
+    existing = _get_item(tables.units, f"UNIT#{unit_id}", f"{row['sk']}{_MEMBER_SK_SEPARATOR}{db_profile_id}")
     member: Dict[str, Any] = {
-        "pk": f"UNIT#{unit_id}",
+        "pk": unit_pk,
         "sk": f"{row['sk']}{_MEMBER_SK_SEPARATOR}{db_profile_id}",
         "profileId": db_profile_id,
         "unitCampaignId": row["unitCampaignId"],
@@ -325,7 +327,7 @@ def _queue_join(unit: TransactUnitOfWork, arguments: Dict[str, Any], db_caller: 
         "status": _ACTIVE_STATUS,
         "joinedByAccountId": db_caller,
         "joinedAt": now_iso,
-        "version": 1,
+        "version": int(existing.get("version", 0)) + 1 if existing else 1,
     }
     unit.put(
         tables.units.table_name,
@@ -340,6 +342,9 @@ def _queue_join(unit: TransactUnitOfWork, arguments: Dict[str, Any], db_caller: 
         expr_names={"#status": "status"},
         expr_values={":removed": _REMOVED_STATUS},
     )
+    unit.condition_check(
+        tables.units.table_name, {"pk": unit_pk, "sk": row["sk"]}, "isActive = :true", expr_values={":true": True}
+    )
     return member, _join_cancellation
 
 
@@ -349,7 +354,6 @@ def remove_unit_campaign_membership(arguments: Dict[str, Any], caller_id: str) -
     unit_id, uc_sk = _split_unit_campaign_id(unit_campaign_id)
     require_unit_admin(unit_id, caller_id)
     db_profile_id = ensure_profile_id(_clean_text(arguments, "profileId"))
-    assert db_profile_id is not None
     db_caller = _db_caller(caller_id)
     member_sk = f"{uc_sk}{_MEMBER_SK_SEPARATOR}{db_profile_id}"
     result_id = f"{unit_campaign_id}#{db_profile_id}"
@@ -358,9 +362,7 @@ def remove_unit_campaign_membership(arguments: Dict[str, Any], caller_id: str) -
         member = _get_item(tables.units, f"UNIT#{unit_id}", member_sk)
         if member is None:
             raise AppError(ErrorCode.NOT_FOUND, "Membership not found")
-        assert member is not None
-        expected_version = _require_version(arguments)
-        now_iso = _now_iso()
+        expected_version, now_iso = _require_version(arguments), _now_iso()
         condition, names, values = version_condition(expected_version)
         names["#status"] = "status"
         values.update(

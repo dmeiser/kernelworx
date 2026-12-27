@@ -753,6 +753,53 @@ class TestExpectedReturns:
         )
         assert preview["expectedReturns"] == re_final_rows
 
+    def test_re_finalization_subtracts_reserved_we_owe_fulfillments_after_prior_approved_at(self):
+        prior = {
+            "approvedAt": "2026-01-15T12:00:00Z",
+            "returnLines": [{"productId": PRODUCT_ID, "actualReturnQty": 5}],
+            "sales": [],
+        }
+        obligations = [
+            {
+                "productId": PRODUCT_ID,
+                "fulfillments": [
+                    {"source": "RESERVED_KERNEL", "occurredAt": "2026-01-15T12:00:00Z", "quantity": 1},
+                    {"source": "RESERVED_KERNEL", "occurredAt": "2026-01-15T12:30:00Z", "quantity": 2},
+                    {"source": "COUNCIL_DIRECT", "occurredAt": "2026-01-15T12:30:00Z", "quantity": 3},
+                    {"source": "RESERVED_KERNEL", "occurredAt": None, "quantity": 4},
+                ],
+            },
+            {"fulfillments": [{"source": "RESERVED_KERNEL", "occurredAt": "2026-01-15T12:30:00Z", "quantity": 9}]},
+            {"productId": PRODUCT_ID, "fulfillments": None},
+        ]
+        current = [_sale_row(250, "CASH", [_sale_line(PRODUCT_ID, 0, 5)])]
+        rows = sales.compute_expected_returns([], current, NAMES, prior, obligations)
+        assert rows == [{"productId": PRODUCT_ID, "productName": "Kernels", "expectedReturnQty": 3}]
+
+    def test_re_finalization_we_owe_fulfillments_clamp_and_skip_without_cutoff(self):
+        obligations = [
+            {
+                "productId": PRODUCT_ID,
+                "fulfillments": [{"source": "RESERVED_KERNEL", "occurredAt": "2026-01-15T12:30:00Z", "quantity": 9}],
+            }
+        ]
+        current = [_sale_row(250, "CASH", [_sale_line(PRODUCT_ID, 0, 5)])]
+        prior_with_cutoff = {
+            "approvedAt": "2026-01-15T12:00:00Z",
+            "returnLines": [{"productId": PRODUCT_ID, "actualReturnQty": 5}],
+            "sales": [],
+        }
+        assert sales.compute_expected_returns([], current, NAMES, prior_with_cutoff, obligations) == [
+            {"productId": PRODUCT_ID, "productName": "Kernels", "expectedReturnQty": 0}
+        ]
+        prior_without_cutoff = {"returnLines": [{"productId": PRODUCT_ID, "actualReturnQty": 5}], "sales": []}
+        assert sales.compute_expected_returns([], current, NAMES, prior_without_cutoff, obligations) == [
+            {"productId": PRODUCT_ID, "productName": "Kernels", "expectedReturnQty": 5}
+        ]
+        assert sales.compute_expected_returns([], current, NAMES, prior_with_cutoff, []) == [
+            {"productId": PRODUCT_ID, "productName": "Kernels", "expectedReturnQty": 5}
+        ]
+
 
 class TestReturnReconciliation:
     def test_one_to_one_match_with_zero_variance(self):
@@ -953,6 +1000,24 @@ class TestAllocationReductions:
     def test_no_candidates_yields_no_plans(self):
         assert sales.plan_later_allocation_reductions(PRODUCT_ID, "Kernels", 5, EVENT_ID, MORNING_START, []) == ([], [])
 
+    def test_earlier_open_allocation_reduces_later_candidate_without_being_reduced(self):
+        earlier = _allocation("EVT#early", "2026-01-15T10:00:00Z", "2026-01-15T15:00:00Z", 2)
+        later = _allocation("EVT#late", "2026-01-15T13:30:00Z", "2026-01-15T16:00:00Z", 3)
+        reductions, warnings = sales.plan_later_allocation_reductions(
+            PRODUCT_ID, "Kernels", 3, EVENT_ID, AFTERNOON_START, [earlier, later]
+        )
+        assert reductions == [
+            {
+                "showAndSellId": "EVT#late",
+                "productId": PRODUCT_ID,
+                "newRemainingQty": 1,
+                "newReleasedQty": 2,
+                "newStatus": "OPEN",
+            }
+        ]
+        assert [warning["showAndSellId"] for warning in warnings] == ["EVT#late"]
+        assert warnings[0]["overageQty"] == 2
+
 
 class TestFinalizationPreview:
     def test_ended_event_with_confirmed_scouts_can_finalize(self):
@@ -1072,4 +1137,59 @@ class TestFinalizationPreview:
         )
         assert preview["openWeOweObligations"] == [
             {"weOweId": "WE_OWE#x", "status": "OPEN", "remainingQty": 0, "reservedQty": 0, "uncoveredQty": 0}
+        ]
+
+    def test_sanitize_rounding_draft_drops_stale_invalid_and_over_allocated_entries(self):
+        eligible = {"PROFILE#a", "PROFILE#b"}
+        assert sales.sanitize_rounding_draft(None, eligible, 2) == {}
+        assert sales.sanitize_rounding_draft({"PROFILE#a": 1}, eligible, 0) == {}
+        draft: dict[str, Any] = {
+            "PROFILE#ghost": 1,
+            "PROFILE#a": True,
+            "PROFILE#b": 1,
+            "PROFILE#c": 1,
+        }
+        assert sales.sanitize_rounding_draft(draft, eligible, 2) == {"PROFILE#b": 1}
+        assert sales.sanitize_rounding_draft({"PROFILE#a": 0, "PROFILE#b": 2}, eligible, 1) == {}
+        assert sales.sanitize_rounding_draft({"PROFILE#a": 1, "PROFILE#b": 2}, eligible, 2) == {"PROFILE#a": 1}
+        assert sales.sanitize_rounding_draft({"PROFILE#a": 1.5, "PROFILE#b": 1}, eligible, 2) == {"PROFILE#b": 1}  # type: ignore[dict-item]
+
+    def test_complete_rounding_draft_unblocks_preview_while_keeping_raw_unassigned(self):
+        signups = [_signup("PROFILE#a"), _signup("PROFILE#b"), _signup("PROFILE#c")]
+        preview = sales.build_finalization_preview(
+            _event(pool=10000, split="EQUAL"),
+            [],
+            signups,
+            [],
+            [],
+            NAMES,
+            "ENDED",
+            rounding_draft={"PROFILE#b": 1},
+        )
+        assert preview["unassignedCents"] == 1
+        assert preview["canFinalize"] is True
+        assert preview["blockingReasons"] == []
+
+    def test_preview_passes_we_owe_obligations_to_expected_returns(self):
+        prior = {
+            "approvedAt": "2026-01-15T12:00:00Z",
+            "returnLines": [{"productId": PRODUCT_ID, "actualReturnQty": 4}],
+            "sales": [],
+        }
+        obligations = [
+            {
+                "weOweId": "WE_OWE#owe-1",
+                "status": "OPEN",
+                "productId": PRODUCT_ID,
+                "remainingQty": 1,
+                "reservedQty": 1,
+                "fulfillments": [{"source": "RESERVED_KERNEL", "occurredAt": "2026-01-15T13:00:00Z", "quantity": 2}],
+            }
+        ]
+        current = [_sale_row(250, "CASH", [_sale_line(PRODUCT_ID, 0, 3)])]
+        preview = sales.build_finalization_preview(
+            _event(pool=0), [], [], current, obligations, NAMES, "REOPENED", prior
+        )
+        assert preview["expectedReturns"] == [
+            {"productId": PRODUCT_ID, "productName": "Kernels", "expectedReturnQty": 2}
         ]

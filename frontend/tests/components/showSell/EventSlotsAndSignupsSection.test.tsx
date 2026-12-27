@@ -359,6 +359,10 @@ describe('EventSlotsAndSignupsSection', () => {
     await user.click(screen.getByRole('button', { name: /^Add Slot$/ }));
     const dialog = await screen.findByRole('dialog');
 
+    const slotStartLocal = toDateTimeLocal('2026-01-15T18:00:00.000Z');
+    const slotEndLocal = toDateTimeLocal('2026-01-15T20:00:00.000Z');
+    const beforeStartLocal = toDateTimeLocal('2026-01-15T14:00:00.000Z');
+
     // Every validation branch, each error dismissed before the next attempt.
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
@@ -366,22 +370,30 @@ describe('EventSlotsAndSignupsSection', () => {
     });
     await dismissDialogAlert(user, dialog);
 
-    fillSlotForm(dialog, '2026-02-01T10:00', '', '');
+    fillSlotForm(dialog, slotStartLocal, '', '');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
       expect(screen.getByText('Enter a valid end time.')).toBeInTheDocument();
     });
     await dismissDialogAlert(user, dialog);
 
-    fillSlotForm(dialog, '2026-02-01T10:00', '2026-02-01T09:00', '');
+    fillSlotForm(dialog, slotEndLocal, slotStartLocal, '');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
       expect(screen.getByText('The start time must be before the end time.')).toBeInTheDocument();
     });
     await dismissDialogAlert(user, dialog);
 
+    // Outside the event's [startAt, endAt] window.
+    fillSlotForm(dialog, beforeStartLocal, slotEndLocal, '3');
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('The slot window must be within the Show & Sell start and end times.')).toBeInTheDocument();
+    });
+    await dismissDialogAlert(user, dialog);
+
     // A decimal capacity is not a whole number.
-    fillSlotForm(dialog, '2026-02-01T10:00', '2026-02-01T12:00', '1.5');
+    fillSlotForm(dialog, slotStartLocal, slotEndLocal, '1.5');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
       expect(screen.getByText('Capacity must be a whole number from 1 to 100.')).toBeInTheDocument();
@@ -389,7 +401,7 @@ describe('EventSlotsAndSignupsSection', () => {
     await dismissDialogAlert(user, dialog);
 
     // Above the 100 cap.
-    fillSlotForm(dialog, '2026-02-01T10:00', '2026-02-01T12:00', '101');
+    fillSlotForm(dialog, slotStartLocal, slotEndLocal, '101');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
       expect(screen.getAllByText(/Capacity must be a whole number from 1 to 100/).length).toBeGreaterThanOrEqual(1);
@@ -397,7 +409,7 @@ describe('EventSlotsAndSignupsSection', () => {
     await dismissDialogAlert(user, dialog);
 
     // Below 1.
-    fillSlotForm(dialog, '2026-02-01T10:00', '2026-02-01T12:00', '0');
+    fillSlotForm(dialog, slotStartLocal, slotEndLocal, '0');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
       expect(screen.getByText(/Capacity must be a whole number from 1 to 100/)).toBeInTheDocument();
@@ -405,7 +417,7 @@ describe('EventSlotsAndSignupsSection', () => {
     await dismissDialogAlert(user, dialog);
 
     // A valid form with no label: the optional label submits as null.
-    fillSlotForm(dialog, '2026-02-01T10:00', '2026-02-01T12:00', '3');
+    fillSlotForm(dialog, slotStartLocal, slotEndLocal, '3');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
 
     await waitFor(() => {
@@ -413,8 +425,8 @@ describe('EventSlotsAndSignupsSection', () => {
     });
     expect(capturedUpsertInput).toMatchObject({
       label: null,
-      startAt: new Date('2026-02-01T10:00').toISOString(),
-      endAt: new Date('2026-02-01T12:00').toISOString(),
+      startAt: '2026-01-15T18:00:00.000Z',
+      endAt: '2026-01-15T20:00:00.000Z',
       capacity: 3,
       showAndSellId: 'ss-1',
       expectedEventVersion: 3,
@@ -583,21 +595,22 @@ describe('EventSlotsAndSignupsSection', () => {
 
     await user.click(screen.getByRole('button', { name: /^Add Slot$/ }));
     const dialog = await screen.findByRole('dialog');
-    fillSlotForm(dialog, '2026-02-01T10:00', '2026-02-01T12:00', '3');
+    fillSlotForm(
+      dialog,
+      toDateTimeLocal('2026-01-15T18:00:00.000Z'),
+      toDateTimeLocal('2026-01-15T20:00:00.000Z'),
+      '3',
+    );
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
 
     await waitFor(() => {
-      expect(screen.getByText('upsert refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('upsert refused')).toBeInTheDocument();
     });
     // The dialog stays open after the error.
     expect(screen.getByRole('heading', { name: 'Add Slot' })).toBeInTheDocument();
 
-    // The section-level alert is queried inclusively while the dialog is open.
-    const alert = screen.getByRole('alert', { hidden: true });
-    await user.click(within(alert).getByRole('button', { hidden: true }));
-    await waitFor(() => {
-      expect(screen.queryByText('upsert refused')).not.toBeInTheDocument();
-    });
+    // The error alert is rendered inside the dialog and is dismissible.
+    await dismissDialogAlert(user, dialog);
     expect(screen.getByRole('heading', { name: 'Add Slot' })).toBeInTheDocument();
   });
 
@@ -613,14 +626,35 @@ describe('EventSlotsAndSignupsSection', () => {
     await user.click(within(dialog).getByRole('button', { name: /^Sign Up$/ }));
 
     await waitFor(() => {
-      expect(screen.getByText('signup refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('signup refused')).toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { name: 'Sign Up Scout' })).toBeInTheDocument();
 
-    const alert = screen.getByRole('alert', { hidden: true });
-    await user.click(within(alert).getByRole('button', { hidden: true }));
+    await dismissDialogAlert(user, dialog);
+    expect(within(dialog).queryByText('signup refused')).not.toBeInTheDocument();
+  });
+
+  test('filters already-signed-up scouts out of the SignupDialog roster and calls onChanged on error', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection([deleteErrorMock], {
+      roster: [
+        { profileId: 'PROFILE#p-1', campaignId: 'CAMPAIGN#c-1', sellerName: 'Alice' },
+        { profileId: 'PROFILE#p-2', campaignId: 'CAMPAIGN#c-2', sellerName: 'Bob' },
+      ],
+    });
+
+    await user.click(screen.getAllByRole('button', { name: /^Sign Up Scout$/ })[0]);
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('combobox', { name: /^scout$/i }));
+    expect(screen.queryByRole('option', { name: 'Alice' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('option', { name: 'Bob' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await user.click(within(dialog).getByRole('button', { name: /^Cancel$/ }));
+
+    await user.click(screen.getAllByRole('button', { name: /^Delete Slot$/ })[2]);
     await waitFor(() => {
-      expect(screen.queryByText('signup refused')).not.toBeInTheDocument();
+      expect(screen.getByText('delete refused')).toBeInTheDocument();
+      expect(onChanged).toHaveBeenCalledTimes(1);
     });
   });
 

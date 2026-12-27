@@ -4,14 +4,14 @@ Read-only views over one event's allocations, signups, sales, We Owe
 obligations, and finalization history, plus the rounding-draft write.
 """
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 # Handle both Lambda (absolute) and unit test (relative) imports.
 try:  # pragma: no cover
     from domain import money
     from domain import show_and_sell as ss_rules
     from domain import show_and_sell_sales as sales_rules
-    from domain.units import is_valid_unit_qr_attachment_key
+    from domain.units import BUILT_IN_UNIT_PAYMENT_METHODS, is_valid_unit_qr_attachment_key
     from handlers import inventory_ledger_ops as ledger
     from handlers import show_and_sell_store as store
     from handlers import show_and_sell_we_owe_ops as we_owe
@@ -23,7 +23,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..domain import money
     from ..domain import show_and_sell as ss_rules
     from ..domain import show_and_sell_sales as sales_rules
-    from ..domain.units import is_valid_unit_qr_attachment_key
+    from ..domain.units import BUILT_IN_UNIT_PAYMENT_METHODS, is_valid_unit_qr_attachment_key
     from ..handlers import inventory_ledger_ops as ledger
     from ..handlers import show_and_sell_store as store
     from ..handlers import show_and_sell_we_owe_ops as we_owe
@@ -137,20 +137,35 @@ def _credit_summary_view(row: Row) -> Row:
     return view
 
 
+def _payment_method_summary_row(method: Mapping[str, Any], unit_id: str) -> Row:
+    method_id = method.get("paymentMethodId")
+    qr_key = method.get("qrCodeS3Key")
+    return {
+        "paymentMethodId": method_id,
+        "displayName": method.get("displayName"),
+        "isBuiltIn": bool(method.get("isBuiltIn", False)),
+        "isActive": bool(method.get("isActive", False)),
+        "hasQrCode": bool(qr_key) and is_valid_unit_qr_attachment_key(str(qr_key), unit_id, str(method_id or "")),
+    }
+
+
+def _builtin_payment_methods(unit_id: str) -> Rows:
+    return [_payment_method_summary_row(method, unit_id) for method in BUILT_IN_UNIT_PAYMENT_METHODS]
+
+
+def _append_unique_method(rows: Rows, seen: set[Any], method: Mapping[str, Any], unit_id: str) -> None:
+    mid = method.get("paymentMethodId")
+    if mid is None or mid not in seen:
+        seen.add(mid)
+        rows.append(_payment_method_summary_row(method, unit_id))
+
+
 def _unit_payment_methods_summary(metadata: Row, unit_id: str) -> Rows:
-    return [
-        {
-            "paymentMethodId": method.get("paymentMethodId"),
-            "displayName": method.get("displayName"),
-            "isBuiltIn": bool(method.get("isBuiltIn", False)),
-            "isActive": bool(method.get("isActive", False)),
-            "hasQrCode": bool(method.get("qrCodeS3Key"))
-            and is_valid_unit_qr_attachment_key(
-                str(method.get("qrCodeS3Key")), unit_id, str(method.get("paymentMethodId", ""))
-            ),
-        }
-        for method in metadata.get("paymentMethods") or []
-    ]
+    rows = _builtin_payment_methods(unit_id)
+    seen: set[Any] = {row["paymentMethodId"] for row in rows}
+    for method in metadata.get("paymentMethods") or []:
+        _append_unique_method(rows, seen, method, unit_id)
+    return rows
 
 
 def _event_allocations(pk: str, event_id: str) -> Rows:
@@ -195,12 +210,16 @@ def _build_preview_view(
     split_method = str(event.get("splitMethod", ""))
     eligible = money.aggregate_eligible_scouts(signup_views)
     total_minutes = sum(int(scout["actualMinutes"]) for scout in eligible)
+    _, raw_unassigned = money.compute_base_shares(pool, split_method, eligible)
+    draft = sales_rules.sanitize_rounding_draft(
+        _rounding_draft_map(event), {scout["profileId"] for scout in eligible}, raw_unassigned
+    )
     override: Row = {**event, "wholePoolCents": pool, "splitMethod": split_method}
     prior = _prior_for_preview(prior_row)
     raw = sales_rules.build_finalization_preview(
-        override, alloc_views, signup_views, sale_views, we_owe_views, catalog_names, effective_status, prior
+        override, alloc_views, signup_views, sale_views, we_owe_views, catalog_names, effective_status, prior, draft
     )
-    scout_previews, _ = money.build_scout_credits(pool, split_method, eligible, _rounding_draft_map(event))
+    scout_previews, _ = money.build_scout_credits(pool, split_method, eligible, draft)
     open_we_owe_count = sum(1 for row in we_owe_views if row.get("status") == sales_rules.WE_OWE_STATUS_OPEN)
     return {
         "wholePoolCents": pool,

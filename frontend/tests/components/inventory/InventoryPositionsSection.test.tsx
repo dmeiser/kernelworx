@@ -6,13 +6,15 @@
  * RECORD_INVENTORY_RECEIPT, ADJUST_INVENTORY (reason required), and
  * ADJUST_COUNCIL_ON_ORDER — each opened through the shared position-action
  * dialog: quantity/delta validation messages, the required-reason guard,
- * cancel, mutation-error alerts (dialog stays open, alert dismissible), and
+ * reason length cap (300), cancel, mutation-error alerts inside the dialog
+ * (dialog stays open, alert dismissible, cleared on resubmit/success), and
  * the onChanged refresh callback on success. Every write carries the
- * position's version as expectedVersion and a fresh idempotency key.
+ * position's current version as expectedVersion and reuses one idempotency
+ * key per dialog open/payload.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
@@ -22,13 +24,16 @@ import {
   ADJUST_INVENTORY,
   ADJUST_COUNCIL_ON_ORDER,
 } from '../../../src/lib/inventoryGraphql';
+import { createIdempotencyKey } from '../../../src/lib/idempotency';
 import type { GqlInventoryPositionFieldsFragment } from '../../../src/types';
 import type { CouncilNeedBasis } from '../../../src/lib/inventoryMath';
 
-// Fixed idempotency key so the captured mutation inputs are deterministic.
+// Controllable idempotency key mock so key reuse across retries is testable.
 vi.mock('../../../src/lib/idempotency', () => ({
-  createIdempotencyKey: () => 'test-idempotency-key',
+  createIdempotencyKey: vi.fn(() => 'test-idempotency-key'),
 }));
+
+const mockCreateIdempotencyKey = vi.mocked(createIdempotencyKey);
 
 /** One inventory position; overrides replace individual fields. */
 const makePosition = (
@@ -133,6 +138,8 @@ const openActionDialog = async (actionName: RegExp) => {
 describe('InventoryPositionsSection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCreateIdempotencyKey.mockReset();
+    mockCreateIdempotencyKey.mockReturnValue('test-idempotency-key');
     capturedReceiptInput = undefined;
     capturedAdjustInput = undefined;
     capturedOnOrderInput = undefined;
@@ -264,7 +271,7 @@ describe('InventoryPositionsSection', () => {
     expect(capturedReceiptInput).toBeUndefined();
   });
 
-  test('surfaces a receipt mutation error, keeps the dialog open, and dismisses the alert', async () => {
+  test('surfaces a receipt mutation error inside the dialog, keeps it open, and dismisses the alert', async () => {
     const onChanged = vi.fn();
     renderSection([makePosition()], [receiptErrorMock], onChanged);
 
@@ -273,15 +280,14 @@ describe('InventoryPositionsSection', () => {
     await user.click(within(dialog).getByRole('button', { name: /^record receipt$/i }));
 
     await waitFor(() => {
-      expect(screen.getByText('receipt refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('receipt refused')).toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { name: 'Record Receipt' })).toBeInTheDocument();
     expect(onChanged).not.toHaveBeenCalled();
 
-    // The dialog stays open, and MUI's modal aria-hides non-modal siblings,
-    // so the section-level alert is only reachable with hidden: true.
-    const alert = screen.getByRole('alert', { hidden: true });
-    await user.click(within(alert).getByRole('button', { hidden: true }));
+    // The alert renders inside the dialog (not aria-hidden behind the backdrop).
+    const alert = within(dialog).getByRole('alert');
+    await user.click(within(alert).getByRole('button'));
     await waitFor(() => {
       expect(screen.queryByText('receipt refused')).not.toBeInTheDocument();
     });
@@ -390,9 +396,111 @@ describe('InventoryPositionsSection', () => {
     await user.click(within(dialog).getByRole('button', { name: /^adjust stock$/i }));
 
     await waitFor(() => {
-      expect(screen.getByText('adjustment refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('adjustment refused')).toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { name: 'Adjust Stock' })).toBeInTheDocument();
     expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  test('rejects a reason longer than 300 characters and accepts exactly 300', async () => {
+    renderSection([makePosition()], [adjustMock()]);
+
+    const { user, dialog } = await openActionDialog(/^adjust stock$/i);
+    await user.type(within(dialog).getByLabelText(/^Delta/), '+1');
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), {
+      target: { value: 'x'.repeat(301) },
+    });
+    await user.click(within(dialog).getByRole('button', { name: /^adjust stock$/i }));
+
+    await screen.findByText('Reason must be at most 300 characters.');
+    expect(capturedAdjustInput).toBeUndefined();
+
+    fireEvent.change(within(dialog).getByLabelText(/^Reason/), {
+      target: { value: 'y'.repeat(300) },
+    });
+    await user.click(within(dialog).getByRole('button', { name: /^adjust stock$/i }));
+
+    await waitFor(() => {
+      expect(capturedAdjustInput).toMatchObject({ reason: 'y'.repeat(300) });
+    });
+  });
+
+  test('reads the fresh position.version from the positions prop on submit', async () => {
+    const renderTree = (version: number) => (
+      <MockedProvider mocks={[adjustMock()]}>
+        <InventoryPositionsSection
+          unitCampaignId="uc-1"
+          positions={[makePosition({ version })]}
+          councilNeedBasis="PHYSICAL_STOCK"
+          onChanged={vi.fn()}
+        />
+      </MockedProvider>
+    );
+    const view = render(renderTree(2));
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole('button', { name: /^adjust stock$/i }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText(/^Delta/), '+2');
+    await user.type(within(dialog).getByLabelText(/^Reason/), 'restock check');
+
+    // The parent snapshot refreshes while the dialog is still open.
+    view.rerender(renderTree(9));
+    await user.click(within(dialog).getByRole('button', { name: /^adjust stock$/i }));
+
+    await waitFor(() => {
+      expect(capturedAdjustInput).toMatchObject({ expectedVersion: 9 });
+    });
+  });
+
+  test('reuses one idempotency key for an unchanged retry, clears error on resubmit, and rotates on new dialog open', async () => {
+    mockCreateIdempotencyKey
+      .mockReturnValueOnce('key-open-1')
+      .mockReturnValueOnce('key-open-2');
+    const inputs: Record<string, unknown>[] = [];
+    const captureMock = (error?: Error, delay?: number): MockedResponse => ({
+      ...(delay !== undefined ? { delay } : {}),
+      request: {
+        query: RECORD_INVENTORY_RECEIPT,
+        variables: (vars: { input: Record<string, unknown> }) => {
+          inputs.push(vars.input);
+          return true;
+        },
+      },
+      ...(error !== undefined
+        ? { error }
+        : { result: { data: { recordInventoryReceipt: makePosition() } } }),
+    });
+    renderSection([makePosition()], [
+      captureMock(new Error('occ conflict')),
+      captureMock(new Error('occ conflict'), 300),
+      captureMock(),
+    ]);
+
+    const { user, dialog } = await openActionDialog(/^record receipt$/i);
+    await user.type(within(dialog).getByLabelText(/^Quantity/), '5');
+    const submitButton = within(dialog).getByRole('button', { name: /^record receipt$/i });
+
+    await user.click(submitButton);
+    await waitFor(() => expect(screen.getByText('occ conflict')).toBeInTheDocument());
+    expect(inputs).toHaveLength(1);
+
+    // Retry the identical payload: clears the old alert immediately, then reuses the key.
+    await user.click(submitButton);
+    expect(screen.queryByText('occ conflict')).toBeNull();
+    await waitFor(() => expect(inputs).toHaveLength(2));
+    expect(inputs[0]?.idempotencyKey).toBe('key-open-1');
+    expect(inputs[1]?.idempotencyKey).toBe('key-open-1');
+    await waitFor(() => expect(screen.getByText('occ conflict')).toBeInTheDocument());
+
+    // Close and reopen the dialog for the same payload: a new dialog open gets a fresh key.
+    await user.click(within(dialog).getByRole('button', { name: /^cancel$/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const reopened = await openActionDialog(/^record receipt$/i);
+    await user.type(within(reopened.dialog).getByLabelText(/^Quantity/), '5');
+    await user.click(within(reopened.dialog).getByRole('button', { name: /^record receipt$/i }));
+
+    await waitFor(() => expect(inputs).toHaveLength(3));
+    expect(inputs[2]?.idempotencyKey).toBe('key-open-2');
   });
 });

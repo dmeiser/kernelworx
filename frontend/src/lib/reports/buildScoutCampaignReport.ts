@@ -80,14 +80,14 @@ function summaryRows(summary: ScoutCampaignSummary): (string | number)[][] {
   ];
 }
 
-/** The approved credits as sheet rows: event, date, credit, minutes — never a finalization ID. */
+/** The approved credits as sheet rows: event location, date, credit, minutes — never a finalization ID. */
 function creditRows(credits: ApprovedCredit[]): (string | number)[][] {
-  return credits.map((credit) => [credit.showAndSellId, credit.startAt, formatCents(credit.amountCents), credit.actualMinutes]);
+  return credits.map((credit) => [credit.locationName, credit.startAt, formatCents(credit.amountCents), credit.actualMinutes]);
 }
 
-/** The pending event allocations as sheet rows: event, date, status, confirmed minutes. */
+/** The pending event allocations as sheet rows: event location, date, status, confirmed minutes. */
 function pendingRows(allocations: PendingAllocation[]): (string | number)[][] {
-  return allocations.map((allocation) => [allocation.showAndSellId, allocation.startAt, allocation.effectiveStatus, allocation.actualMinutes]);
+  return allocations.map((allocation) => [allocation.locationName, allocation.startAt, allocation.effectiveStatus, allocation.actualMinutes]);
 }
 
 /** The custody scopes as sheet rows. */

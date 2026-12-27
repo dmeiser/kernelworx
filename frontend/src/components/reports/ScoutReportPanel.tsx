@@ -13,7 +13,7 @@
  * `formatCents`, so the screen, the CSV, and the XLSX carry identical amounts.
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Alert,
   Button,
@@ -33,6 +33,7 @@ import { downloadTableCsv, downloadWorkbookXlsx } from '../../lib/reportExport';
 import { downloadSignupIcs } from '../../lib/buildSignupIcs';
 import type { SignupIcsInput } from '../../lib/buildSignupIcs';
 import { buildScoutCampaignReport } from '../../lib/reports/buildScoutCampaignReport';
+import { formatPrintTimestamp } from '../../lib/printSheets';
 import type {
   ApprovedCredit,
   CustodyScope,
@@ -97,20 +98,20 @@ const COMMITMENT_HEADERS = ['Location', 'Slot', 'Start', 'End', 'Minutes Logged'
  * The approved credits as display rows: event, date, credit, minutes — the
  * participant-safe shape carries no finalization ID, and none is reintroduced.
  */
-function approvedCreditRows(credits: ApprovedCredit[]): (string | number)[][] {
+function approvedCreditRows(credits: ApprovedCredit[], timeZone: string): (string | number)[][] {
   return credits.map((credit) => [
     credit.locationName,
-    credit.startAt,
+    formatPrintTimestamp(credit.startAt, timeZone),
     formatCents(credit.amountCents),
     credit.actualMinutes,
   ]);
 }
 
 /** The pending allocations as display rows: event, date, status, confirmed minutes. */
-function pendingAllocationRows(allocations: PendingAllocation[]): (string | number)[][] {
+function pendingAllocationRows(allocations: PendingAllocation[], timeZone: string): (string | number)[][] {
   return allocations.map((allocation) => [
     allocation.locationName,
-    allocation.startAt,
+    formatPrintTimestamp(allocation.startAt, timeZone),
     allocation.effectiveStatus,
     allocation.actualMinutes,
   ]);
@@ -122,12 +123,12 @@ function custodyScopeRows(scopes: CustodyScope[]): (string | number)[][] {
 }
 
 /** The commitments as display rows: location, slot (its label when it has one), start, end, minutes logged. */
-function commitmentRows(commitments: ScoutCommitment[]): (string | number)[][] {
+function commitmentRows(commitments: ScoutCommitment[], timeZone: string): (string | number)[][] {
   return commitments.map((commitment) => [
     commitment.locationName,
     commitment.slotLabel ?? commitment.slotId,
-    commitment.startAt,
-    commitment.endAt,
+    formatPrintTimestamp(commitment.startAt, timeZone),
+    formatPrintTimestamp(commitment.endAt, timeZone),
     commitment.actualMinutes,
   ]);
 }
@@ -158,41 +159,58 @@ interface ScoutHeaderBarProps {
 }
 
 /** The panel header: campaign identity, generation time, Refresh, and the exports. */
-const ScoutHeaderBar: React.FC<ScoutHeaderBarProps> = ({ title, generatedAt, onRefresh, report, stem }) => (
-  <Paper variant="outlined" sx={{ p: 2 }}>
-    <Stack spacing={1}>
-      <Typography variant="h6">{title}</Typography>
-      <Typography variant="body2" color="text.secondary" data-testid="scout-report-generated-at">
-        {`Generated at: ${generatedAt}`}
-      </Typography>
-      <Stack direction="row" spacing={2} flexWrap="wrap">
-        <Button variant="outlined" onClick={onRefresh}>
-          Refresh
-        </Button>
-        <Button
-          variant="outlined"
-          data-testid="download-scout-csv"
-          onClick={() => downloadTableCsv(report.sheets[0].headers, report.sheets[0].rows, `${stem}-scout-summary.csv`)}
-        >
-          Download CSV
-        </Button>
-        <Button
-          variant="outlined"
-          data-testid="download-scout-xlsx"
-          onClick={() => void downloadWorkbookXlsx(report.sheets, `${stem}-scout-report.xlsx`)}
-        >
-          Download XLSX
-        </Button>
+const ScoutHeaderBar: React.FC<ScoutHeaderBarProps> = ({ title, generatedAt, onRefresh, report, stem }) => {
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const handleDownloadXlsx = () => {
+    setExportError(null);
+    try {
+      void Promise.resolve(downloadWorkbookXlsx(report.sheets, `${stem}-scout-report.xlsx`)).catch((err: unknown) => {
+        setExportError(err instanceof Error ? err.message : String(err));
+      });
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <Paper variant="outlined" sx={{ p: 2 }}>
+      <Stack spacing={1}>
+        <Typography variant="h6">{title}</Typography>
+        <Typography variant="body2" color="text.secondary" data-testid="scout-report-generated-at">
+          {`Generated at: ${generatedAt}`}
+        </Typography>
+        <Stack direction="row" spacing={2} flexWrap="wrap">
+          <Button variant="outlined" onClick={onRefresh}>
+            Refresh
+          </Button>
+          <Button
+            variant="outlined"
+            data-testid="download-scout-csv"
+            onClick={() => downloadTableCsv(report.sheets[0].headers, report.sheets[0].rows, `${stem}-scout-summary.csv`)}
+          >
+            Download CSV
+          </Button>
+          <Button variant="outlined" data-testid="download-scout-xlsx" onClick={handleDownloadXlsx}>
+            Download XLSX
+          </Button>
+        </Stack>
+        {exportError !== null && (
+          <Alert severity="error" onClose={() => setExportError(null)} data-testid="scout-xlsx-export-error">
+            {exportError}
+          </Alert>
+        )}
       </Stack>
-    </Stack>
-  </Paper>
-);
+    </Paper>
+  );
+};
 
 /** The participant-safe Scout Campaign report: summary chips, four tables, exports. */
 export const ScoutReportPanel: React.FC<ScoutReportPanelProps> = ({ dataset, orders, generatedAt, onRefresh }) => {
   const report = buildScoutCampaignReport(dataset, orders);
   const summary = report.summary;
   const stem = exportFileStem(dataset.campaignName, dataset.campaignYear);
+  const timeZone = dataset.unitTimezone ?? 'UTC';
 
   return (
     <Stack spacing={2}>
@@ -221,13 +239,13 @@ export const ScoutReportPanel: React.FC<ScoutReportPanelProps> = ({ dataset, ord
 
       <DisplayTable
         headers={APPROVED_CREDIT_HEADERS}
-        rows={approvedCreditRows(summary.approvedCredits)}
+        rows={approvedCreditRows(summary.approvedCredits, timeZone)}
         emptyMessage="No approved credits yet."
         ariaLabel="Approved credits"
       />
       <DisplayTable
         headers={PENDING_ALLOCATION_HEADERS}
-        rows={pendingAllocationRows(summary.pendingAllocations)}
+        rows={pendingAllocationRows(summary.pendingAllocations, timeZone)}
         emptyMessage="No pending Show & Sell hours yet."
         ariaLabel="Pending Show & Sell hours"
       />
@@ -239,7 +257,7 @@ export const ScoutReportPanel: React.FC<ScoutReportPanelProps> = ({ dataset, ord
       />
       <DisplayTable
         headers={COMMITMENT_HEADERS}
-        rows={commitmentRows(summary.commitments)}
+        rows={commitmentRows(summary.commitments, timeZone)}
         emptyMessage="No event commitments yet."
         ariaLabel="Event commitments"
       />
@@ -249,6 +267,7 @@ export const ScoutReportPanel: React.FC<ScoutReportPanelProps> = ({ dataset, ord
           <Button
             key={commitment.slotId}
             variant="outlined"
+            aria-label={`Download .ics for ${commitment.locationName}`}
             onClick={() => downloadSignupIcs(buildCommitmentIcsInput(commitment, dataset))}
           >
             Download .ics

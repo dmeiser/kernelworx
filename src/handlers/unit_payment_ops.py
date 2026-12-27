@@ -71,6 +71,7 @@ logger = get_logger(__name__)
 # Short-lived pre-signed GET URLs; missing objects can surface as 403/AccessDenied.
 _QR_URL_TTL_SECONDS = 3600
 _MISSING_OBJECT_CODES = frozenset({"404", "NoSuchKey", "403", "AccessDenied"})
+_CONTENT_TYPE_BY_EXT = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 
 
 def _db_caller(caller_id: str) -> str:
@@ -129,9 +130,8 @@ def _presigned_get_url(s3_key: str) -> str:
 def _method_view(method: Dict[str, Any], unit_id: str) -> Dict[str, Any]:
     """The public UnitPaymentMethod projection of one stored method."""
     qr_key = method.get("qrCodeS3Key")
-    has_qr = bool(qr_key) and is_valid_unit_qr_attachment_key(
-        str(qr_key), unit_id, str(method.get("paymentMethodId", ""))
-    )
+    method_id = str(method.get("paymentMethodId", ""))
+    has_qr = bool(qr_key) and is_valid_unit_qr_attachment_key(str(qr_key), unit_id, method_id)
     return {
         "paymentMethodId": method.get("paymentMethodId"),
         "displayName": method.get("displayName"),
@@ -143,6 +143,15 @@ def _method_view(method: Dict[str, Any], unit_id: str) -> Dict[str, Any]:
         "createdAt": method.get("createdAt"),
         "updatedAt": method.get("updatedAt"),
     }
+
+
+def _refresh_replay_qr(replay: Dict[str, Any], metadata: Dict[str, Any], unit_id: str) -> Dict[str, Any]:
+    """Re-mint a replayed QR view's URL from current metadata; a cached URL can expire."""
+    if replay.get("hasQrCode"):
+        for method in metadata.get("paymentMethods", []):
+            if method.get("paymentMethodId") == replay.get("paymentMethodId"):
+                return {**replay, "qrCodeUrl": _method_view(method, unit_id)["qrCodeUrl"]}
+    return replay
 
 
 def _require_custom_method(metadata: Dict[str, Any], payment_method_id: str) -> Dict[str, Any]:
@@ -160,13 +169,37 @@ def _replace_method(methods: List[Dict[str, Any]], method_id: str, updated: Dict
     return [updated if item.get("paymentMethodId") == method_id else item for item in methods]
 
 
-def _drain_pending_cleanup(method: Dict[str, Any], bucket: str, s3_client: Any) -> None:
-    """Best-effort delete of the S3 objects a committed write queued for cleanup."""
+def _stamp_updated(method: Dict[str, Any], qr_key: Optional[str], pending: List[str], db_caller: str) -> Dict[str, Any]:
+    """The stored method with a new QR state, bumped version, and queued cleanup keys."""
+    return {
+        **method,
+        "qrCodeS3Key": qr_key,
+        "hasQrCode": bool(qr_key),
+        "version": int(method.get("version", 0)) + 1,
+        "pendingCleanupS3Keys": pending,
+        "updatedAt": datetime.now(timezone.utc).isoformat(),
+        "updatedByAccountId": db_caller,
+    }
+
+
+def _drain_pending_cleanup(method: Dict[str, Any], bucket: str, s3_client: Any) -> List[str]:
+    """Best-effort delete of a method's queued S3 cleanup objects; returns the keys that failed."""
+    failed: List[str] = []
     for key in method.get("pendingCleanupS3Keys", []):
         try:
             s3_client.delete_object(Bucket=bucket, Key=str(key))
         except Exception:  # noqa: BLE001 — cleanup never fails the mutation
             logger.warning("Failed to clean up replaced QR object", s3_key=str(key))
+            failed.append(str(key))
+    return failed
+
+
+def _best_effort_delete(s3_client: Any, bucket: str, key: str) -> None:
+    """Best-effort delete of one orphaned S3 object; cleanup never fails the mutation."""
+    try:
+        s3_client.delete_object(Bucket=bucket, Key=key)
+    except Exception:  # noqa: BLE001 — cleanup never fails the mutation
+        logger.warning("Failed to clean up QR object", s3_key=key)
 
 
 def _download_upload(upload_key: str) -> bytes:
@@ -233,9 +266,10 @@ def upsert_unit_payment_method(arguments: Dict[str, Any], caller_id: str) -> Dic
     db_caller = _db_caller(caller_id)
     raw_method_id = arguments.get("paymentMethodId")
     method_id: Optional[str] = raw_method_id if isinstance(raw_method_id, str) else None
-    idem_key, fingerprint, replay = _check_payment_replay(db_caller, "upsertUnitPaymentMethod", arguments)
+    operation = "upsertUnitPaymentMethod"
+    idem_key, fingerprint, replay = _check_payment_replay(db_caller, operation, arguments)
     if replay is not None:
-        return replay
+        return _refresh_replay_qr(replay, metadata, unit_id)
     expected_version = _expected_unit_version(arguments)
     now_iso = datetime.now(timezone.utc).isoformat()
     methods, entry = validate_unit_payment_method_upsert(
@@ -247,16 +281,7 @@ def upsert_unit_payment_method(arguments: Dict[str, Any], caller_id: str) -> Dic
         now_iso=now_iso,
     )
     result = _method_view(entry, unit_id)
-    _commit_methods_update(
-        unit_id=unit_id,
-        db_caller=db_caller,
-        operation="upsertUnitPaymentMethod",
-        scope=idem_key,
-        fingerprint=fingerprint,
-        expected_version=expected_version,
-        methods=methods,
-        result=result,
-    )
+    _commit_methods_update(unit_id, db_caller, operation, idem_key, fingerprint, expected_version, methods, result)
     _drain_pending_cleanup(entry, get_required_env("EXPORTS_BUCKET"), get_s3_client())
     return result
 
@@ -295,45 +320,36 @@ def confirm_unit_payment_method_qr_upload(arguments: Dict[str, Any], caller_id: 
     db_caller = _db_caller(caller_id)
     method_id = _clean_text(arguments, "paymentMethodId")
     method = _require_custom_method(metadata, method_id)
-    idem_key, fingerprint, replay = _check_payment_replay(db_caller, "confirmUnitPaymentMethodQrUpload", arguments)
+    operation = "confirmUnitPaymentMethodQrUpload"
+    idem_key, fingerprint, replay = _check_payment_replay(db_caller, operation, arguments)
     if replay is not None:
-        return replay
+        return _refresh_replay_qr(replay, metadata, unit_id)
     upload_key = _clean_text(arguments, "uploadS3Key")
     _validate_upload_key(upload_key, unit_id, method_id)
     expected_sha = _clean_text(arguments, "expectedSha256Hex")
     expected_version = _expected_unit_version(arguments)
     data = _download_upload(upload_key)
-    _verify_upload(data, upload_key, expected_sha)
-    attachment_key = build_unit_qr_attachment_key(
-        unit_id, method_id, expected_sha.lower(), upload_key.rsplit(".", 1)[-1], str(uuid.uuid4())
-    )
+    ext = upload_key.rsplit(".", 1)[-1]
     bucket = get_required_env("EXPORTS_BUCKET")
     s3_client = get_s3_client()
-    s3_client.put_object(Bucket=bucket, Key=attachment_key, Body=data)
-    pending = [str(key) for key in method.get("pendingCleanupS3Keys", [])]
+    try:
+        _verify_upload(data, upload_key, expected_sha)
+    except Exception:  # noqa: BLE001
+        _best_effort_delete(s3_client, bucket, upload_key)
+        raise
+    attachment_key = build_unit_qr_attachment_key(unit_id, method_id, expected_sha.lower(), ext, str(uuid.uuid4()))
+    s3_client.put_object(Bucket=bucket, Key=attachment_key, Body=data, ContentType=_CONTENT_TYPE_BY_EXT[ext])
+    pending = _drain_pending_cleanup(method, bucket, s3_client)
     pending += [str(method["qrCodeS3Key"])] if method.get("qrCodeS3Key") else []
     pending.append(upload_key)
-    updated: Dict[str, Any] = {
-        **method,
-        "qrCodeS3Key": attachment_key,
-        "hasQrCode": True,
-        "version": int(method.get("version", 0)) + 1,
-        "pendingCleanupS3Keys": pending,
-        "updatedAt": datetime.now(timezone.utc).isoformat(),
-        "updatedByAccountId": db_caller,
-    }
+    updated = _stamp_updated(method, attachment_key, pending, db_caller)
     methods = _replace_method(metadata.get("paymentMethods", []), method_id, updated)
     result = _method_view(updated, unit_id)
-    _commit_methods_update(
-        unit_id=unit_id,
-        db_caller=db_caller,
-        operation="confirmUnitPaymentMethodQrUpload",
-        scope=idem_key,
-        fingerprint=fingerprint,
-        expected_version=expected_version,
-        methods=methods,
-        result=result,
-    )
+    try:
+        _commit_methods_update(unit_id, db_caller, operation, idem_key, fingerprint, expected_version, methods, result)
+    except Exception:  # noqa: BLE001
+        _best_effort_delete(s3_client, bucket, attachment_key)
+        raise
     _drain_pending_cleanup(updated, bucket, s3_client)
     return result
 
@@ -344,35 +360,21 @@ def delete_unit_payment_method_qr_code(arguments: Dict[str, Any], caller_id: str
     metadata = require_unit_admin(unit_id, caller_id)
     db_caller = _db_caller(caller_id)
     method_id = _clean_text(arguments, "paymentMethodId")
-    idem_key, fingerprint, replay = _check_payment_replay(db_caller, "deleteUnitPaymentMethodQrCode", arguments)
+    operation = "deleteUnitPaymentMethodQrCode"
+    idem_key, fingerprint, replay = _check_payment_replay(db_caller, operation, arguments)
     if replay is not None:
-        return replay
+        return _refresh_replay_qr(replay, metadata, unit_id)
     method = _require_custom_method(metadata, method_id)
     expected_version = _expected_unit_version(arguments)
-    pending = [str(key) for key in method.get("pendingCleanupS3Keys", [])]
+    bucket = get_required_env("EXPORTS_BUCKET")
+    s3_client = get_s3_client()
+    pending = _drain_pending_cleanup(method, bucket, s3_client)
     pending += [str(method["qrCodeS3Key"])] if method.get("qrCodeS3Key") else []
-    updated: Dict[str, Any] = {
-        **method,
-        "qrCodeS3Key": None,
-        "hasQrCode": False,
-        "version": int(method.get("version", 0)) + 1,
-        "pendingCleanupS3Keys": pending,
-        "updatedAt": datetime.now(timezone.utc).isoformat(),
-        "updatedByAccountId": db_caller,
-    }
+    updated = _stamp_updated(method, None, pending, db_caller)
     methods = _replace_method(metadata.get("paymentMethods", []), method_id, updated)
     result = _method_view(updated, unit_id)
-    _commit_methods_update(
-        unit_id=unit_id,
-        db_caller=db_caller,
-        operation="deleteUnitPaymentMethodQrCode",
-        scope=idem_key,
-        fingerprint=fingerprint,
-        expected_version=expected_version,
-        methods=methods,
-        result=result,
-    )
-    _drain_pending_cleanup(updated, get_required_env("EXPORTS_BUCKET"), get_s3_client())
+    _commit_methods_update(unit_id, db_caller, operation, idem_key, fingerprint, expected_version, methods, result)
+    _drain_pending_cleanup(updated, bucket, s3_client)
     return result
 
 

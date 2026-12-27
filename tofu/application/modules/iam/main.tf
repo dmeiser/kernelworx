@@ -1005,9 +1005,13 @@ resource "aws_iam_role_policy" "lambda_unit_ops_s3" {
 #   - campaigns: GetItem/UpdateItem/ConditionCheckItem/Query/BatchGetItem —
 #     the fulfillment path reads and conditions on the campaign row (the
 #     unit-scoped campaign's ledger pointer), no deletes.
-#   - units, catalogs, profiles, shares, accounts: read-only
-#     (GetItem/Query/BatchGetItem) for the access-grant and product-name
-#     resolution reads — plus their GSIs.
+#   - units: GetItem/ConditionCheckItem/Query/BatchGetItem — the membership and
+#     access-grant proof reads plus the order-create race guard (a
+#     ConditionCheckItem on the campaign's active-unit-campaign guard row); no
+#     writes, no Scan.
+#   - catalogs, profiles, shares, accounts: read-only
+#     (GetItem/Query/BatchGetItem) for the product-name resolution and join
+#     reads — plus their GSIs.
 #
 # No S3: neither handler touches the exports bucket. No Cognito: the handlers
 # read identity from the AppSync event, never the Cognito API.
@@ -1015,11 +1019,14 @@ resource "aws_iam_role_policy" "lambda_unit_ops_s3" {
 locals {
   inventory_ops_write_table_keys    = ["unit_campaign_ledger", "orders"]
   inventory_ops_campaign_table_keys = ["campaigns"]
-  inventory_ops_read_table_keys     = ["units", "catalogs", "profiles", "shares", "accounts"]
+  inventory_ops_units_table_keys    = ["units"]
+  inventory_ops_read_table_keys     = ["catalogs", "profiles", "shares", "accounts"]
   inventory_ops_write_arns          = [for k in local.inventory_ops_write_table_keys : var.dynamodb_table_arns[k]]
   inventory_ops_write_index_arns    = [for arn in local.inventory_ops_write_arns : "${arn}/index/*"]
   inventory_ops_campaign_arns       = [for k in local.inventory_ops_campaign_table_keys : var.dynamodb_table_arns[k]]
   inventory_ops_campaign_index_arns = [for arn in local.inventory_ops_campaign_arns : "${arn}/index/*"]
+  inventory_ops_units_arns          = [for k in local.inventory_ops_units_table_keys : var.dynamodb_table_arns[k]]
+  inventory_ops_units_index_arns    = [for arn in local.inventory_ops_units_arns : "${arn}/index/*"]
   inventory_ops_read_arns           = [for k in local.inventory_ops_read_table_keys : var.dynamodb_table_arns[k]]
   inventory_ops_read_index_arns     = [for arn in local.inventory_ops_read_arns : "${arn}/index/*"]
 }
@@ -1071,7 +1078,20 @@ data "aws_iam_policy_document" "lambda_inventory_ops_dynamodb" {
     resources = concat(local.inventory_ops_campaign_arns, local.inventory_ops_campaign_index_arns)
   }
 
-  # Read-only joins for the access-grant and product-resolution reads, plus
+  # The units table: membership and access-grant proof reads, plus the
+  # ConditionCheckItem for the order-create race guard. No writes, no Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.inventory_ops_units_arns, local.inventory_ops_units_index_arns)
+  }
+
+  # Read-only joins for the product-resolution and share/account lookups, plus
   # their GSIs.
   statement {
     effect = "Allow"

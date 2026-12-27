@@ -96,7 +96,7 @@ const CreditSummariesContent: React.FC<CreditSummariesContentProps> = ({ loading
   return (
     <Stack spacing={0}>
       {summaries.map((summary) => (
-        <ScoutCreditCard key={summary.profileId} summary={summary} />
+        <ScoutCreditCard key={`${summary.profileId}#${summary.campaignId}`} summary={summary} />
       ))}
     </Stack>
   );

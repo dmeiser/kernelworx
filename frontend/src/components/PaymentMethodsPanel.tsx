@@ -14,7 +14,7 @@
  * - Loading / query-error states reuse LoadingState and ErrorAlert
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Stack, Button, Typography, Box, Chip } from '@mui/material';
 import { Add as AddIcon } from '@mui/icons-material';
 
@@ -64,6 +64,7 @@ export interface PaymentMethodsPanelProps {
   onDelete: (method: PaymentMethodItem) => Promise<void>;
   onUploadQr: (method: PaymentMethodItem, file: File) => Promise<void>;
   onDeleteQr: (method: PaymentMethodItem) => Promise<void>;
+  onReactivate?: (method: PaymentMethodItem) => Promise<void>;
   /** Optional extra header content rendered beside the Add button. */
   headerAction?: React.ReactNode;
 }
@@ -120,13 +121,51 @@ const PanelHeader: React.FC<PanelHeaderProps> = ({ customMethodCount, maxCustomM
   );
 };
 
+const isQrOperationActive = (uploadingId?: string | null, deletingQrId?: string | null): boolean =>
+  uploadingId != null || deletingQrId != null;
+
+const computeDialogsLoading = (busy?: boolean, qrBusy?: boolean, methodDeleting?: boolean): boolean =>
+  Boolean(busy) || Boolean(qrBusy) || Boolean(methodDeleting);
+
+const isDialogDismissReason = (reason?: string): boolean =>
+  reason === 'backdropClick' || reason === 'escapeKeyDown';
+
+const guardLoadingDialogClose = (isLoading: boolean, onClose: () => void, reason?: string): void => {
+  if (isLoading && isDialogDismissReason(reason)) return;
+  onClose();
+};
+
+interface InactiveMethodRowProps {
+  name: string;
+  reactivateDisabled: boolean;
+  onReactivate?: () => void;
+}
+
+const InactiveMethodRow: React.FC<InactiveMethodRowProps> = ({ name, reactivateDisabled, onReactivate }) => (
+  <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 1, p: 2, opacity: 0.8 }}>
+    <Stack direction="row" spacing={2} alignItems="center" justifyContent="space-between" flexWrap="wrap">
+      <Stack direction="row" spacing={1} alignItems="center">
+        <Chip label="Inactive" size="small" color="default" variant="outlined" />
+        <Typography variant="h6">{name}</Typography>
+      </Stack>
+      {onReactivate && (
+        <Button variant="outlined" size="small" onClick={onReactivate} disabled={reactivateDisabled}>
+          Reactivate
+        </Button>
+      )}
+    </Stack>
+  </Box>
+);
+
 interface MethodRowProps {
   item: PaymentMethodItem;
   isBuiltIn: boolean;
   isDeleting: boolean;
   isUploadingQR: boolean;
+  actionsDisabled: boolean;
   onEdit: () => void;
   onDelete: () => void;
+  onReactivate?: () => void;
   onUploadQR: () => void;
   onDeleteQR: () => void;
 }
@@ -136,15 +175,24 @@ const MethodRow: React.FC<MethodRowProps> = ({
   isBuiltIn,
   isDeleting,
   isUploadingQR,
+  actionsDisabled,
   onEdit,
   onDelete,
+  onReactivate,
   onUploadQR,
   onDeleteQR,
-}) => (
-  <Box sx={item.isActive === false ? { opacity: 0.6 } : undefined}>
-    {item.isActive === false && (
-      <Chip label="Inactive" size="small" color="default" variant="outlined" sx={{ mb: 1 }} />
-    )}
+}) => {
+  if (item.isActive === false) {
+    return (
+      <InactiveMethodRow
+        name={item.name}
+        reactivateDisabled={actionsDisabled}
+        onReactivate={onReactivate}
+      />
+    );
+  }
+
+  return (
     <PaymentMethodCard
       method={{ name: item.name, qrCodeUrl: item.qrCodeUrl }}
       isReserved={isBuiltIn}
@@ -155,33 +203,37 @@ const MethodRow: React.FC<MethodRowProps> = ({
       isDeleting={isDeleting}
       isUploadingQR={isUploadingQR}
     />
-  </Box>
-);
+  );
+};
 
 interface PanelBodyProps {
   methods: PaymentMethodItem[];
   reservedNames: readonly string[];
-  busy?: boolean;
+  actionsDisabled: boolean;
+  deletingMethodId: string | null;
   uploadingId?: string | null;
   deletingQrId?: string | null;
   emptyTitle?: string;
   emptyMessage?: string;
   onEdit: (item: PaymentMethodItem) => void;
   onDelete: (item: PaymentMethodItem) => void;
+  onReactivate?: (item: PaymentMethodItem) => void;
   onUploadQR: (item: PaymentMethodItem) => void;
-  onDeleteQR: (item: PaymentMethodItem) => Promise<void>;
+  onDeleteQR: (item: PaymentMethodItem) => void;
 }
 
 const PanelBody: React.FC<PanelBodyProps> = ({
   methods,
   reservedNames,
-  busy,
+  actionsDisabled,
+  deletingMethodId,
   uploadingId,
   deletingQrId,
   emptyTitle = 'No Payment Methods Yet',
   emptyMessage = 'Cash and Check are always available. Add custom methods and QR codes for apps like Venmo or PayPal.',
   onEdit,
   onDelete,
+  onReactivate,
   onUploadQR,
   onDeleteQR,
 }) => {
@@ -196,14 +248,14 @@ const PanelBody: React.FC<PanelBodyProps> = ({
           key={item.id}
           item={item}
           isBuiltIn={isBuiltInItem(item, reservedNames)}
-          isDeleting={busy || deletingQrId === item.id}
+          isDeleting={deletingQrId === item.id || deletingMethodId === item.id}
           isUploadingQR={uploadingId === item.id}
+          actionsDisabled={actionsDisabled}
           onEdit={() => onEdit(item)}
           onDelete={() => onDelete(item)}
+          onReactivate={onReactivate ? () => onReactivate(item) : undefined}
           onUploadQR={() => onUploadQR(item)}
-          onDeleteQR={() => {
-            void onDeleteQR(item);
-          }}
+          onDeleteQR={() => onDeleteQR(item)}
         />
       ))}
 
@@ -270,14 +322,14 @@ interface PanelDialogsProps {
   qrOpen: boolean;
   selectedItem: PaymentMethodItem | null;
   existingNames: string[];
-  isLoading?: boolean;
+  isLoading: boolean;
   qrError?: string | null;
   reservedNames: readonly string[];
   deleteLabel?: string;
   onCreate: (name: string) => Promise<void>;
   onUpdate: (method: PaymentMethodItem, newName: string) => Promise<void>;
-  onDelete: (method: PaymentMethodItem) => Promise<void>;
-  onUploadQr: (method: PaymentMethodItem, file: File) => Promise<void>;
+  onConfirmDelete: () => Promise<void>;
+  onUploadFile: (file: File) => Promise<void>;
   onCloseCreate: () => void;
   onCloseEdit: () => void;
   onCloseDelete: () => void;
@@ -297,8 +349,8 @@ const PanelDialogs: React.FC<PanelDialogsProps> = ({
   deleteLabel,
   onCreate,
   onUpdate,
-  onDelete,
-  onUploadQr,
+  onConfirmDelete,
+  onUploadFile,
   onCloseCreate,
   onCloseEdit,
   onCloseDelete,
@@ -333,13 +385,15 @@ const PanelDialogs: React.FC<PanelDialogsProps> = ({
         deleteLabel={deleteLabel}
         isLoading={isLoading}
         onClose={onCloseDelete}
-        onConfirm={() => runOnSelected(selectedItem, onDelete)}
+        onConfirm={onConfirmDelete}
       />
 
       <QRUploadDialog
         open={qrOpen}
-        onClose={onCloseQr}
-        onUpload={(file) => runOnSelected(selectedItem, (item) => onUploadQr(item, file))}
+        onClose={(_event?: unknown, reason?: string) =>
+          guardLoadingDialogClose(isLoading, onCloseQr, reason)
+        }
+        onUpload={onUploadFile}
         methodName={selectedName}
         isLoading={isLoading}
         uploadError={qrError}
@@ -347,6 +401,9 @@ const PanelDialogs: React.FC<PanelDialogsProps> = ({
     </>
   );
 };
+
+const getDeletingMethodId = (inFlight: boolean, selectedItem: PaymentMethodItem | null): string | null =>
+  inFlight ? (selectedItem?.id ?? null) : null;
 
 export const PaymentMethodsPanel: React.FC<PaymentMethodsPanelProps> = ({
   methods,
@@ -365,6 +422,7 @@ export const PaymentMethodsPanel: React.FC<PaymentMethodsPanelProps> = ({
   onCreate,
   onUpdate,
   onDelete,
+  onReactivate,
   onUploadQr,
   onDeleteQr,
   headerAction,
@@ -374,12 +432,19 @@ export const PaymentMethodsPanel: React.FC<PaymentMethodsPanelProps> = ({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [selectedItem, setSelectedItem] = useState<PaymentMethodItem | null>(null);
+  const [isMethodDeleteInFlight, setIsMethodDeleteInFlight] = useState(false);
+  const qrOperationRef = useRef(false);
 
   const sortedMethods = [...methods].sort((a, b) =>
     a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }),
   );
   const existingNames = sortedMethods.map((item) => item.name);
-  const customMethodCount = sortedMethods.filter((item) => !isBuiltInItem(item, reservedNames)).length;
+  const customMethodCount = sortedMethods.filter(
+    (item) => !isBuiltInItem(item, reservedNames) && item.isActive !== false,
+  ).length;
+  const qrBusy = isQrOperationActive(uploadingId, deletingQrId);
+  const dialogsLoading = computeDialogsLoading(busy, qrBusy, isMethodDeleteInFlight);
+  const deletingMethodId = getDeletingMethodId(isMethodDeleteInFlight, selectedItem);
 
   const openCreate = () => {
     setCreateOpen(true);
@@ -396,9 +461,45 @@ export const PaymentMethodsPanel: React.FC<PaymentMethodsPanelProps> = ({
   };
 
   const openQr = (item: PaymentMethodItem) => {
+    if (qrBusy || qrOperationRef.current) return;
     setSelectedItem(item);
     setQrOpen(true);
     onClearQrError?.();
+  };
+
+  const handleDeleteQr = (item: PaymentMethodItem) => {
+    if (qrBusy || qrOperationRef.current) return;
+    qrOperationRef.current = true;
+    void onDeleteQr(item)
+      .catch(() => undefined)
+      .finally(() => {
+        qrOperationRef.current = false;
+      });
+  };
+
+  const handleUploadFile = (file: File): Promise<void> => {
+    if (qrBusy || qrOperationRef.current) {
+      return Promise.reject(new Error('A QR operation is already in progress'));
+    }
+    qrOperationRef.current = true;
+    return runOnSelected(selectedItem, (item) => onUploadQr(item, file)).finally(() => {
+      qrOperationRef.current = false;
+    });
+  };
+
+  const handleReactivate = (item: PaymentMethodItem) => {
+    if (!onReactivate || dialogsLoading) return;
+    void onReactivate(item).catch(() => undefined);
+  };
+
+  const handleDeleteConfirm = async () => {
+    if (!selectedItem || isMethodDeleteInFlight) return;
+    setIsMethodDeleteInFlight(true);
+    try {
+      await onDelete(selectedItem);
+    } finally {
+      setIsMethodDeleteInFlight(false);
+    }
   };
 
   const closeCreate = () => {
@@ -441,15 +542,17 @@ export const PaymentMethodsPanel: React.FC<PaymentMethodsPanelProps> = ({
       <PanelBody
         methods={sortedMethods}
         reservedNames={reservedNames}
-        busy={busy}
+        actionsDisabled={dialogsLoading}
+        deletingMethodId={deletingMethodId}
         uploadingId={uploadingId}
         deletingQrId={deletingQrId}
         emptyTitle={emptyTitle}
         emptyMessage={emptyMessage}
         onEdit={openEdit}
         onDelete={openDelete}
+        onReactivate={onReactivate ? handleReactivate : undefined}
         onUploadQR={openQr}
-        onDeleteQR={onDeleteQr}
+        onDeleteQR={handleDeleteQr}
       />
 
       <PanelDialogs
@@ -459,14 +562,14 @@ export const PaymentMethodsPanel: React.FC<PaymentMethodsPanelProps> = ({
         qrOpen={qrOpen}
         selectedItem={selectedItem}
         existingNames={existingNames}
-        isLoading={busy}
+        isLoading={dialogsLoading}
         qrError={qrError}
         reservedNames={reservedNames}
         deleteLabel={deleteLabel}
         onCreate={onCreate}
         onUpdate={onUpdate}
-        onDelete={onDelete}
-        onUploadQr={onUploadQr}
+        onConfirmDelete={handleDeleteConfirm}
+        onUploadFile={handleUploadFile}
         onCloseCreate={closeCreate}
         onCloseEdit={closeEdit}
         onCloseDelete={closeDelete}

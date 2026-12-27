@@ -1120,9 +1120,9 @@ def test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation(
     campaign.record_receipt("Chocolate", 4)
     campaign.record_receipt("Butter", 1)
 
-    # The We-Owe-disabled probe: the desk announces the disablement and the
-    # sale dialog carries no We Owe Qty field, so a 3-Chocolate we-owe sale
-    # cannot be entered at all.
+    # The We-Owe-disabled probe: the sale dialog announces the disablement
+    # and carries no We Owe Qty field, so a 3-Chocolate we-owe sale cannot
+    # be entered at all.
     sales.goto_campaign(unit_id, unit_campaign_id)
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SHOW_SELLS)
     blocked_id = sales.create_event(
@@ -1135,9 +1135,9 @@ def test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation(
     _show_sell_sales_cleaner.track_event(blocked_id)
     sales.goto_event(unit_id, unit_campaign_id, blocked_id)
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
-    notice = sales.we_owe_disabled_notice()
-    assert "We Owe is disabled for this Show & Sell" in notice, f"Desk must announce the disablement: {notice!r}"
     dialog = sales.open_record_sale()
+    notice = sales.we_owe_disabled_notice(dialog)
+    assert "We Owe is disabled for this Show & Sell" in notice, f"Sale dialog must announce the disablement: {notice!r}"
     assert not sales.has_we_owe_field(dialog, "Chocolate"), (
         "A disabled event's sale dialog must carry no We Owe Qty field"
     )
@@ -1481,7 +1481,7 @@ def test_reopen_suspends_credit_preserves_stock_and_refinalizes(
     sales.set_rounding_cents(pool_scouts[1]["name"], 0)
     sales.set_rounding_cents(pool_scouts[2]["name"], 1)
     sales.save_rounding_draft()
-    sales.finalize()
+    sales.finalize(expected_version=2)
     history = sales.finalization_history_text()
     assert "Version 1" in history and "SUPERSEDED" in history, f"Version 1 must be superseded: {history!r}"
     assert "Version 2" in history and "APPROVED" in history, f"Version 2 must be approved: {history!r}"

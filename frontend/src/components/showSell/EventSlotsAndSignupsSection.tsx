@@ -21,7 +21,7 @@
  * mutation errors surface in a dismissible `<Alert severity="error">`.
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import {
   Alert,
@@ -98,9 +98,35 @@ const slotWindowText = (slot: SlotRow, unitTimezone: string): string =>
 /** The name shown for a signup: the seller name when known, else the profile id. */
 const signupDisplayName = (signup: SignupRow): string => signup.sellerName ?? signup.profileId;
 
+/** Extracts an error message string from an unknown thrown value. */
+const caughtMessage = (caught: unknown, fallback: string): string =>
+  caught instanceof Error ? caught.message : fallback;
+
+/** Returns the same idempotency key while the payload matches, else creates a new one. */
+const resolveDialogKey = (
+  ref: React.MutableRefObject<{ fingerprint: string; key: string } | null>,
+  payload: unknown,
+): string => {
+  const fingerprint = JSON.stringify(payload);
+  if (ref.current?.fingerprint !== fingerprint) {
+    ref.current = { fingerprint, key: createIdempotencyKey() };
+  }
+  return ref.current.key;
+};
+
 /** The ACTIVE signups held for one slot. */
 const activeSignupsFor = (signups: SignupRow[], slotId: string): SignupRow[] =>
   signups.filter((signup) => signup.slotId === slotId && signup.status === 'ACTIVE');
+
+/** Roster scouts not already actively signed up for the given slot. */
+const availableRosterFor = (
+  roster: RosterScout[],
+  signups: SignupRow[],
+  slotId: string,
+): RosterScout[] => {
+  const taken = new Set(activeSignupsFor(signups, slotId).map((signup) => signup.profileId));
+  return roster.filter((scout) => !taken.has(scout.profileId));
+};
 
 /** Converts an ISO instant to a datetime-local input value (local time). */
 const toDateTimeLocal = (iso: string): string => {
@@ -151,13 +177,22 @@ interface SlotSubmission {
 /** The validated slot submission, or the rejection reason. */
 type SlotValidation = { ok: true; submission: SlotSubmission } | { ok: false; error: string };
 
-/** Validates the slot form: a valid window (start before end) and a capacity from 1 to 100. */
-const validateSlotForm = (
-  label: string,
+/** True when the slot window falls outside [eventStartAt, eventEndAt]. */
+const isOutsideEventWindow = (
+  startAt: string,
+  endAt: string,
+  eventStartAt: string,
+  eventEndAt: string,
+): boolean =>
+  Date.parse(startAt) < Date.parse(eventStartAt) || Date.parse(endAt) > Date.parse(eventEndAt);
+
+/** Validates that start and end parse, start < end, and the window stays inside the event. */
+const validateSlotWindow = (
   startRaw: string,
   endRaw: string,
-  capacityRaw: string,
-): SlotValidation => {
+  eventStartAt: string,
+  eventEndAt: string,
+): { ok: true; startAt: string; endAt: string } | { ok: false; error: string } => {
   const startAt = parseInstant(startRaw);
   if (startAt === null) {
     return { ok: false, error: 'Enter a valid start time.' };
@@ -169,11 +204,33 @@ const validateSlotForm = (
   if (new Date(startAt).getTime() >= new Date(endAt).getTime()) {
     return { ok: false, error: 'The start time must be before the end time.' };
   }
+  if (isOutsideEventWindow(startAt, endAt, eventStartAt, eventEndAt)) {
+    return { ok: false, error: 'The slot window must be within the Show & Sell start and end times.' };
+  }
+  return { ok: true, startAt, endAt };
+};
+
+/** Validates the slot form: a valid window inside the event and a capacity from 1 to 100. */
+const validateSlotForm = (
+  label: string,
+  startRaw: string,
+  endRaw: string,
+  capacityRaw: string,
+  eventStartAt: string,
+  eventEndAt: string,
+): SlotValidation => {
+  const window = validateSlotWindow(startRaw, endRaw, eventStartAt, eventEndAt);
+  if (!window.ok) {
+    return { ok: false, error: window.error };
+  }
   const capacity = parseCapacity(capacityRaw);
   if (capacity === null) {
     return { ok: false, error: 'Capacity must be a whole number from 1 to 100.' };
   }
-  return { ok: true, submission: { label: toNullableText(label), startAt, endAt, capacity } };
+  return {
+    ok: true,
+    submission: { label: toNullableText(label), startAt: window.startAt, endAt: window.endAt, capacity },
+  };
 };
 
 /** The scout the selection names, or null when no roster entry matches. */
@@ -196,37 +253,58 @@ const slotDialogInitials = (slot: SlotRow | null): { label: string; startRaw: st
 interface SlotDialogProps {
   title: string;
   slot: SlotRow | null;
+  eventStartAt: string;
+  eventEndAt: string;
   isLoading: boolean;
   onClose: () => void;
-  onSubmit: (slot: SlotRow | null, submission: SlotSubmission) => Promise<void>;
+  onSubmit: (slot: SlotRow | null, submission: SlotSubmission, idempotencyKey: string) => Promise<void>;
 }
 
 /** The slot dialog: optional label, start/end window, and capacity (1-100). */
-const SlotDialog: React.FC<SlotDialogProps> = ({ title, slot, isLoading, onClose, onSubmit }) => {
+const SlotDialog: React.FC<SlotDialogProps> = ({
+  title,
+  slot,
+  eventStartAt,
+  eventEndAt,
+  isLoading,
+  onClose,
+  onSubmit,
+}) => {
   const initials = slotDialogInitials(slot);
   const [label, setLabel] = useState(initials.label);
   const [startRaw, setStartRaw] = useState(initials.startRaw);
   const [endRaw, setEndRaw] = useState(initials.endRaw);
   const [capacityRaw, setCapacityRaw] = useState(initials.capacityRaw);
   const [formError, setFormError] = useState<string | null>(null);
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const handleClose = (): void => {
+    if (!isLoading) {
+      onClose();
+    }
+  };
 
   const handleSubmit = async (): Promise<void> => {
-    const validated = validateSlotForm(label, startRaw, endRaw, capacityRaw);
+    const validated = validateSlotForm(label, startRaw, endRaw, capacityRaw, eventStartAt, eventEndAt);
     if (!validated.ok) {
       setFormError(validated.error);
       return;
     }
     setFormError(null);
+    const idempotencyKey = resolveDialogKey(idempotencyRef, {
+      slotId: slot?.slotId ?? null,
+      ...validated.submission,
+    });
     try {
-      await onSubmit(slot, validated.submission);
+      await onSubmit(slot, validated.submission, idempotencyKey);
       onClose();
-    } catch {
-      // The parent surfaces mutation errors via its alert; keep the dialog open.
+    } catch (caught) {
+      setFormError(caughtMessage(caught, 'Failed to save slot.'));
     }
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth>
+    <Dialog open onClose={handleClose} fullWidth>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -263,7 +341,7 @@ const SlotDialog: React.FC<SlotDialogProps> = ({ title, slot, isLoading, onClose
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={isLoading}>
+        <Button onClick={handleClose} disabled={isLoading}>
           Cancel
         </Button>
         <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading}>
@@ -279,13 +357,20 @@ interface SignupDialogProps {
   roster: RosterScout[];
   isLoading: boolean;
   onClose: () => void;
-  onSubmit: (slot: SlotRow, scout: RosterScout) => Promise<void>;
+  onSubmit: (slot: SlotRow, scout: RosterScout, idempotencyKey: string) => Promise<void>;
 }
 
-/** The signup dialog: pick one of the unit's roster scouts for the slot. */
+/** The signup dialog: pick one of the unit's available roster scouts for the slot. */
 const SignupDialog: React.FC<SignupDialogProps> = ({ slot, roster, isLoading, onClose, onSubmit }) => {
   const [selectedProfileId, setSelectedProfileId] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const handleClose = (): void => {
+    if (!isLoading) {
+      onClose();
+    }
+  };
 
   const handleSubmit = async (): Promise<void> => {
     const scout = findRosterScout(roster, selectedProfileId);
@@ -294,16 +379,21 @@ const SignupDialog: React.FC<SignupDialogProps> = ({ slot, roster, isLoading, on
       return;
     }
     setFormError(null);
+    const idempotencyKey = resolveDialogKey(idempotencyRef, {
+      slotId: slot.slotId,
+      profileId: scout.profileId,
+      campaignId: scout.campaignId,
+    });
     try {
-      await onSubmit(slot, scout);
+      await onSubmit(slot, scout, idempotencyKey);
       onClose();
-    } catch {
-      // The parent surfaces mutation errors via its alert; keep the dialog open.
+    } catch (caught) {
+      setFormError(caught instanceof Error ? caught.message : 'Failed to sign up scout.');
     }
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth>
+    <Dialog open onClose={handleClose} fullWidth>
       <DialogTitle>Sign Up Scout</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -328,7 +418,7 @@ const SignupDialog: React.FC<SignupDialogProps> = ({ slot, roster, isLoading, on
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={isLoading}>
+        <Button onClick={handleClose} disabled={isLoading}>
           Cancel
         </Button>
         <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading}>
@@ -445,10 +535,10 @@ const SlotCard: React.FC<SlotCardProps> = ({
 interface SlotListProps {
   slots: SlotRow[];
   signups: SignupRow[];
+  roster: RosterScout[];
   unitTimezone: string;
   canCancel: boolean;
   scheduled: boolean;
-  rosterHasScouts: boolean;
   onCancelSignup: (signup: SignupRow) => void;
   onEdit: (slot: SlotRow) => void;
   onDelete: (slot: SlotRow) => void;
@@ -459,10 +549,10 @@ interface SlotListProps {
 const SlotList: React.FC<SlotListProps> = ({
   slots,
   signups,
+  roster,
   unitTimezone,
   canCancel,
   scheduled,
-  rosterHasScouts,
   onCancelSignup,
   onEdit,
   onDelete,
@@ -485,7 +575,10 @@ const SlotList: React.FC<SlotListProps> = ({
           unitTimezone={unitTimezone}
           canCancel={canCancel}
           scheduled={scheduled}
-          canSignup={rosterHasScouts && slot.activeCount < slot.capacity}
+          canSignup={
+            availableRosterFor(roster, signups, slot.slotId).length > 0 &&
+            slot.activeCount < slot.capacity
+          }
           onCancelSignup={onCancelSignup}
           onEdit={onEdit}
           onDelete={onDelete}
@@ -500,14 +593,17 @@ interface SlotDialogsProps {
   addOpen: boolean;
   editSlot: SlotRow | null;
   signupSlot: SlotRow | null;
+  eventStartAt: string;
+  eventEndAt: string;
+  signups: SignupRow[];
   roster: RosterScout[];
   savingSlot: boolean;
   signingUp: boolean;
   onCloseAdd: () => void;
   onCloseEdit: () => void;
   onCloseSignup: () => void;
-  onSubmitSlot: (slot: SlotRow | null, submission: SlotSubmission) => Promise<void>;
-  onSubmitSignup: (slot: SlotRow, scout: RosterScout) => Promise<void>;
+  onSubmitSlot: (slot: SlotRow | null, submission: SlotSubmission, idempotencyKey: string) => Promise<void>;
+  onSubmitSignup: (slot: SlotRow, scout: RosterScout, idempotencyKey: string) => Promise<void>;
 }
 
 /** The three dialogs, each rendered only while its trigger is active. */
@@ -515,6 +611,9 @@ const SlotDialogs: React.FC<SlotDialogsProps> = ({
   addOpen,
   editSlot,
   signupSlot,
+  eventStartAt,
+  eventEndAt,
+  signups,
   roster,
   savingSlot,
   signingUp,
@@ -526,13 +625,35 @@ const SlotDialogs: React.FC<SlotDialogsProps> = ({
 }) => (
   <>
     {addOpen && (
-      <SlotDialog title="Add Slot" slot={null} isLoading={savingSlot} onClose={onCloseAdd} onSubmit={onSubmitSlot} />
+      <SlotDialog
+        title="Add Slot"
+        slot={null}
+        eventStartAt={eventStartAt}
+        eventEndAt={eventEndAt}
+        isLoading={savingSlot}
+        onClose={onCloseAdd}
+        onSubmit={onSubmitSlot}
+      />
     )}
     {editSlot !== null && (
-      <SlotDialog title="Edit Slot" slot={editSlot} isLoading={savingSlot} onClose={onCloseEdit} onSubmit={onSubmitSlot} />
+      <SlotDialog
+        title="Edit Slot"
+        slot={editSlot}
+        eventStartAt={eventStartAt}
+        eventEndAt={eventEndAt}
+        isLoading={savingSlot}
+        onClose={onCloseEdit}
+        onSubmit={onSubmitSlot}
+      />
     )}
     {signupSlot !== null && (
-      <SignupDialog slot={signupSlot} roster={roster} isLoading={signingUp} onClose={onCloseSignup} onSubmit={onSubmitSignup} />
+      <SignupDialog
+        slot={signupSlot}
+        roster={availableRosterFor(roster, signups, signupSlot.slotId)}
+        isLoading={signingUp}
+        onClose={onCloseSignup}
+        onSubmit={onSubmitSignup}
+      />
     )}
   </>
 );
@@ -552,33 +673,42 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
   const [signupSlot, setSignupSlot] = useState<SlotRow | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
 
-  const handleError = (caught: Error): void => {
+  const handleSectionError = (caught: Error): void => {
     setMutationError(caught.message);
+    onChanged();
+  };
+
+  const handleDialogError = (): void => {
+    onChanged();
   };
 
   const [upsertSlot, { loading: savingSlot }] = useMutation<GqlUpsertShowAndSellSlotMutation>(
     UPSERT_SHOW_AND_SELL_SLOT,
-    { onError: handleError },
+    { onError: handleDialogError },
   );
   const [deleteSlot] = useMutation<GqlDeleteShowAndSellSlotMutation>(DELETE_SHOW_AND_SELL_SLOT, {
-    onError: handleError,
+    onError: handleSectionError,
   });
   const [signupScout, { loading: signingUp }] = useMutation<GqlSignupScoutForShowAndSellSlotMutation>(
     SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
-    { onError: handleError },
+    { onError: handleDialogError },
   );
   const [cancelSignup] = useMutation<GqlCancelShowAndSellSignupMutation>(CANCEL_SHOW_AND_SELL_SIGNUP, {
-    onError: handleError,
+    onError: handleSectionError,
   });
 
-  const handleSlotSubmit = async (slot: SlotRow | null, submission: SlotSubmission): Promise<void> => {
+  const handleSlotSubmit = async (
+    slot: SlotRow | null,
+    submission: SlotSubmission,
+    idempotencyKey: string,
+  ): Promise<void> => {
     const input: GqlUpsertShowAndSellSlotInput =
       slot === null
         ? {
             ...submission,
             showAndSellId: event.showAndSellId,
             expectedEventVersion: event.version,
-            idempotencyKey: createIdempotencyKey(),
+            idempotencyKey,
           }
         : {
             ...submission,
@@ -586,7 +716,7 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
             slotId: slot.slotId,
             expectedEventVersion: event.version,
             expectedSlotVersion: slot.version,
-            idempotencyKey: createIdempotencyKey(),
+            idempotencyKey,
           };
     await upsertSlot({ variables: { input } });
     onChanged();
@@ -611,7 +741,11 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
     }
   };
 
-  const handleSignupSubmit = async (slot: SlotRow, scout: RosterScout): Promise<void> => {
+  const handleSignupSubmit = async (
+    slot: SlotRow,
+    scout: RosterScout,
+    idempotencyKey: string,
+  ): Promise<void> => {
     await signupScout({
       variables: {
         input: {
@@ -619,7 +753,7 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
           slotId: slot.slotId,
           campaignId: scout.campaignId,
           profileId: scout.profileId,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey,
         },
       },
     });
@@ -664,10 +798,10 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
       <SlotList
         slots={event.slots}
         signups={signups}
+        roster={roster}
         unitTimezone={unitTimezone}
         canCancel={!locked}
         scheduled={scheduled}
-        rosterHasScouts={roster.length > 0}
         onCancelSignup={(signup) => { void handleCancelSignup(signup); }}
         onEdit={(slot) => setEditSlot(slot)}
         onDelete={(slot) => { void handleDeleteSlot(slot); }}
@@ -677,6 +811,9 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
         addOpen={addOpen}
         editSlot={editSlot}
         signupSlot={signupSlot}
+        eventStartAt={event.startAt}
+        eventEndAt={event.endAt}
+        signups={signups}
         roster={roster}
         savingSlot={savingSlot}
         signingUp={signingUp}

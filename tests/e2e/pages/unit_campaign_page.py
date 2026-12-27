@@ -26,8 +26,8 @@ Selector notes (mirroring :mod:`tests.e2e.pages.units_page`):
 """
 
 import re
-import time
 import urllib.parse
+from collections.abc import Callable
 
 from playwright.sync_api import Locator, Page, expect
 
@@ -37,11 +37,28 @@ from .base_page import BasePage
 _DIALOG_TIMEOUT_MS: int = 10_000
 _ROW_TIMEOUT_MS: int = 10_000
 _CREATE_SETTLE_TIMEOUT_MS: int = 15_000
+_MUTATION_TIMEOUT_MS: int = 15_000
 _REFETCH_TIMEOUT_S: float = 20.0
 
 # URL shape of the campaign detail route, for capturing the two ids after
 # navigation (both segments are percent-encoded in the URL).
 _DETAIL_URL_PATTERN = re.compile(r"/units/([^/]+)/campaigns/([^/]+)")
+
+
+def _graphql_response_for(operation: str) -> Callable:
+    """Return a predicate matching a GraphQL response whose body names *operation*.
+
+    Mirrors :mod:`tests.e2e.pages.public_order_page`'s predicate: the response
+    must be a ``/graphql`` call whose request body carries *operation*.
+    """
+
+    def matches(response) -> bool:
+        if "/graphql" not in response.url:
+            return False
+        body = response.request.post_data or ""
+        return operation in body
+
+    return matches
 
 
 class UnitCampaignPage(BasePage):
@@ -351,16 +368,36 @@ class UnitCampaignPage(BasePage):
         expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         return button
 
-    def _wait_write_settled(self, dialog: Locator) -> None:
-        """Wait for *dialog* to close and the refetched snapshot to render.
+    def _await_write(self, trigger: Callable[[], None], operation: str) -> None:
+        """Run *trigger* and wait for *operation*'s GraphQL response.
 
-        A successful inventory write closes its dialog and refetches the
-        campaign's inventory snapshot (the route-level spinner appears and
-        clears); this waits for both so callers observe the post-write state.
+        The response waiter is armed before ``trigger()`` fires, so the
+        mutation's response can never be missed; a GraphQL error fails the
+        test with the server's message instead of stalling on the dialog or
+        the spinner.
+        """
+        with self.page.expect_response(
+            _graphql_response_for(f"mutation {operation}"), timeout=_MUTATION_TIMEOUT_MS
+        ) as response_info:
+            trigger()
+        payload = response_info.value.json()
+        errors = payload.get("errors") or []
+        assert not errors, f"{operation} failed: {errors}"
+
+    def _wait_write_settled(self, dialog: Locator, submit: Locator, operation: str) -> None:
+        """Submit through *submit*, await *operation*'s response, then settle.
+
+        Awaiting the mutation's GraphQL response first turns a server-side
+        rejection into an immediate assertion failure carrying the server's
+        message; the dialog close and the refetched snapshot then follow, so
+        callers observe the post-write state.
 
         Args:
             dialog: The dialog whose submission is in flight.
+            submit: The dialog's submit button locator.
+            operation: The GraphQL mutation operation name.
         """
+        self._await_write(submit.click, operation)
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
         self.wait_for_loading()
 
@@ -383,12 +420,11 @@ class UnitCampaignPage(BasePage):
         expect(row).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         row.get_by_role("button", name=self._RECEIPT_BTN, exact=True).click()
         dialog = self.wait_for_dialog(self._RECEIPT_BTN)
-        self.page.get_by_label(self._QUANTITY_LABEL).fill(str(quantity))
+        dialog.get_by_label(self._QUANTITY_LABEL).fill(str(quantity))
         if reason:
-            self.page.get_by_label(self._REASON_LABEL).fill(reason)
+            dialog.get_by_label(self._REASON_LABEL).fill(reason)
         submit = self._submit_dialog(self._RECEIPT_BTN, self._RECEIPT_BTN)
-        submit.click()
-        self._wait_write_settled(dialog)
+        self._wait_write_settled(dialog, submit, "RecordInventoryReceipt")
         expect(self.position_row(product_name)).to_be_visible(timeout=_ROW_TIMEOUT_MS)
 
     def adjust_stock(self, product_name: str, delta: int, reason: str) -> None:
@@ -406,11 +442,10 @@ class UnitCampaignPage(BasePage):
         expect(row).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         row.get_by_role("button", name=self._ADJUST_BTN, exact=True).click()
         dialog = self.wait_for_dialog(self._ADJUST_DIALOG_TITLE)
-        self.page.get_by_label(self._DELTA_LABEL).fill(f"{delta:+d}")
-        self.page.get_by_label(self._REASON_LABEL).fill(reason)
+        dialog.get_by_label(self._DELTA_LABEL).fill(f"{delta:+d}")
+        dialog.get_by_label(self._REASON_LABEL).fill(reason)
         submit = self._submit_dialog(self._ADJUST_DIALOG_TITLE, self._ADJUST_DIALOG_TITLE)
-        submit.click()
-        self._wait_write_settled(dialog)
+        self._wait_write_settled(dialog, submit, "AdjustInventory")
         expect(self.position_row(product_name)).to_be_visible(timeout=_ROW_TIMEOUT_MS)
 
     def adjust_on_order(self, product_name: str, delta: int, reason: str = "") -> None:
@@ -427,12 +462,11 @@ class UnitCampaignPage(BasePage):
         expect(row).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         row.get_by_role("button", name=self._ON_ORDER_BTN, exact=True).click()
         dialog = self.wait_for_dialog(self._ON_ORDER_DIALOG_TITLE)
-        self.page.get_by_label(self._DELTA_LABEL).fill(f"{delta:+d}")
+        dialog.get_by_label(self._DELTA_LABEL).fill(f"{delta:+d}")
         if reason:
-            self.page.get_by_label(self._REASON_LABEL).fill(reason)
+            dialog.get_by_label(self._REASON_LABEL).fill(reason)
         submit = self._submit_dialog(self._ON_ORDER_DIALOG_TITLE, self._ON_ORDER_DIALOG_TITLE)
-        submit.click()
-        self._wait_write_settled(dialog)
+        self._wait_write_settled(dialog, submit, "AdjustCouncilOnOrder")
         expect(self.position_row(product_name)).to_be_visible(timeout=_ROW_TIMEOUT_MS)
 
     # ------------------------------------------------------------------
@@ -525,12 +559,11 @@ class UnitCampaignPage(BasePage):
         dialog = self.wait_for_dialog(self._ISSUE_DIALOG_TITLE)
         self._pick_select_option(self._SCOUT_LABEL, seller_name)
         self._pick_select_option(self._PRODUCT_LABEL, product_name)
-        self.page.get_by_label(self._QUANTITY_LABEL).fill(str(quantity))
+        dialog.get_by_label(self._QUANTITY_LABEL).fill(str(quantity))
         if reason:
-            self.page.get_by_label(self._REASON_LABEL).fill(reason)
+            dialog.get_by_label(self._REASON_LABEL).fill(reason)
         submit = self._submit_dialog(self._ISSUE_DIALOG_TITLE, self._ISSUE_SUBMIT_BTN)
-        submit.click()
-        self._wait_write_settled(dialog)
+        self._wait_write_settled(dialog, submit, "IssueStockToScout")
 
     def return_to_unit_stock(self, seller_name: str, product_name: str, quantity: int, reason: str = "") -> None:
         """Return stock from a scout through the card's inline return form.
@@ -553,12 +586,10 @@ class UnitCampaignPage(BasePage):
         field.fill(str(quantity))
         if reason:
             card.get_by_label(self._REASON_LABEL).fill(reason)
-        card.get_by_role("button", name=self._RETURN_BTN, exact=True).click()
-        # The inline form has no dialog; wait for the refetch spinner to
-        # appear and clear so callers observe the post-return state.
-        deadline = time.monotonic() + _REFETCH_TIMEOUT_S
-        while time.monotonic() < deadline and not self.has_visible_spinner():
-            self.page.wait_for_timeout(100)
+        # The inline form has no dialog; the mutation's GraphQL response is
+        # awaited directly, then the refetched snapshot settles.
+        button = card.get_by_role("button", name=self._RETURN_BTN, exact=True)
+        self._await_write(button.click, "ReturnStockFromScout")
         self.wait_for_loading()
 
     # ------------------------------------------------------------------
@@ -801,11 +832,9 @@ class UnitCampaignPage(BasePage):
         row.get_by_role("button", name=self._FULFILL_BTN, exact=True).click()
         dialog = self.wait_for_dialog(self._FULFILL_DIALOG_TITLE)
         self._pick_select_option(self._SOURCE_LABEL, source_label)
-        self.page.get_by_label(self._QUANTITY_LABEL).fill(str(quantity))
+        dialog.get_by_label(self._QUANTITY_LABEL).fill(str(quantity))
         submit = self._submit_dialog(self._FULFILL_DIALOG_TITLE, self._FULFILL_SUBMIT_BTN)
-        submit.click()
-        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-        self.wait_for_loading()
+        self._wait_write_settled(dialog, submit, "FulfillIndividualOrderLine")
 
     def fulfillment_rows(self, seller_name: str) -> list[Locator]:
         """Return *seller_name*'s order fulfillment rows, in DOM order.
@@ -854,8 +883,6 @@ class UnitCampaignPage(BasePage):
         assert target is not None, f"No active {source_label} fulfillment row on {seller_name}'s order card"
         target.get_by_role("button", name=self._REVERSE_BTN, exact=True).click()
         dialog = self.wait_for_dialog(self._REVERSE_DIALOG_TITLE)
-        self.page.get_by_label(self._REASON_LABEL).fill(reason)
+        dialog.get_by_label(self._REASON_LABEL).fill(reason)
         submit = self._submit_dialog(self._REVERSE_DIALOG_TITLE, self._REVERSE_SUBMIT_BTN)
-        submit.click()
-        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-        self.wait_for_loading()
+        self._wait_write_settled(dialog, submit, "ReverseIndividualOrderFulfillment")

@@ -155,3 +155,11 @@ class TestDollarsToCents:
         assert dollars_to_cents(float("nan")) is None
         assert dollars_to_cents(Decimal("NaN")) is None
         assert dollars_to_cents(Decimal("Infinity")) is None
+
+    def test_extreme_magnitude_is_not_money(self) -> None:
+        # 1e27 cannot be expressed at cent precision within the Decimal
+        # context: quantize raises InvalidOperation, and the value is not
+        # money -- None, never a leaked InvalidOperation.
+        assert dollars_to_cents(Decimal("1e27")) is None
+        assert dollars_to_cents("1e27") is None
+        assert dollars_to_cents(1e27) is None

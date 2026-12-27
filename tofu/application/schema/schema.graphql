@@ -148,7 +148,7 @@ enum InventoryMovementType {
 enum ShowAndSellStatus {
   """Scheduled in the future; not yet active."""
   SCHEDULED
-  """The event's time window is open and accepting sales and signups."""
+  """The event's time window is open for sales; signups close once the window starts."""
   ACTIVE
   """The event's time window has passed; sales are closed."""
   ENDED
@@ -732,7 +732,7 @@ type Unit {
   displayName: String
   """The timezone the unit's schedules are interpreted in."""
   timezone: String!
-  """The split method new unit campaigns use by default."""
+  """The split method new Show & Sell events use by default."""
   splitDefault: SplitMethod!
   """The basis the unit uses to determine its council need."""
   councilNeedBasis: CouncilNeedBasis!
@@ -920,13 +920,13 @@ type InventoryPosition {
   productName: String!
   """Physical stock the unit has on hand (kernel stock)."""
   kernelPhysicalQty: Int!
-  """Stock issued to scouts and not yet sold or returned (sold in possession)."""
+  """Kernel stock reserved for the unit's outstanding we-owe obligations (sold in possession)."""
   soldInPossessionQty: Int!
-  """Kernel physical stock that is sellable (not reserved by assignments)."""
+  """Kernel physical stock sellable for assignments: kernelPhysicalQty - soldInPossessionQty."""
   sellableKernelQty: Int!
   """Stock assigned to seller campaigns and not yet sold."""
   assignedOpenQty: Int!
-  """Kernel physical stock not covered by any assignment."""
+  """Sellable kernel stock not covered by assignments, clamped at zero: max(0, sellableKernelQty - assignedOpenQty)."""
   unassignedKernelQty: Int!
   """Assigned stock exceeding what the kernel holds (an overage the ledger tracks)."""
   assignmentOverageQty: Int!
@@ -1638,11 +1638,11 @@ type FinalizeShowAndSellResult {
   positions: [InventoryPosition!]!
 }
 
-"""The result of reopening a finalized Show & Sell event: the reopened event and the finalization the reopening supersedes."""
+"""The result of reopening a finalized Show & Sell event: the reopened event and the finalization the reopening suspends."""
 type ReopenShowAndSellResult {
   """The event after reopening."""
   event: ShowAndSell!
-  """The finalization the reopening supersedes."""
+  """The approved finalization the reopening suspends; its status is SUSPENDED."""
   finalization: ShowAndSellFinalization!
 }
 
@@ -2527,7 +2527,7 @@ input FulfillIndividualOrderLineInput {
   lineItemId: ID!
   """How many units to fulfill (at least 1, at most the line's remaining quantity)."""
   quantity: Int!
-  """Where the fulfilled stock comes from."""
+  """Where the fulfilled stock comes from: KERNEL_STOCK or COUNCIL_DIRECT; SCOUT_CUSTODY is rejected with INVALID_INPUT."""
   source: OrderFulfillmentSource!
   """The order's fulfillment version the caller read; the write is refused when it is stale."""
   expectedFulfillmentVersion: Int!
@@ -2571,9 +2571,9 @@ input CreateShowAndSellInput {
   startAt: AWSDateTime!
   """The instant the event window closes."""
   endAt: AWSDateTime!
-  """How the event's sales are divided; omitted means the unit campaign's splitDefault."""
+  """How the event's sales are divided; omitted means the hosting unit's splitDefault."""
   splitMethod: SplitMethod
-  """Whether the event reserves stock for we-owe obligations; omitted means the unit campaign's default."""
+  """Whether the event reserves stock for we-owe obligations; omitted means false."""
   weOweEnabled: Boolean
   """A client-chosen key that makes the creation idempotent across retries."""
   idempotencyKey: String!
@@ -2857,7 +2857,7 @@ input FinalizationReturnInput {
   productId: ID!
   """The quantity actually returned."""
   actualReturnQty: Int!
-  """Free-text reason for the return variance, or null."""
+  """Free-text reason for the return variance; required non-blank text when the variance is non-zero, optional otherwise."""
   reason: String
 }
 
@@ -2865,17 +2865,17 @@ input FinalizationReturnInput {
 input FinalizeShowAndSellInput {
   """The event to finalize."""
   showAndSellId: ID!
-  """The products' actual returned quantities."""
+  """The products' actual returned quantities; must be a 1-to-1 match with expectedReturns, no missing, duplicate, or extra lines."""
   returns: [FinalizationReturnInput!]!
   """A manual adjustment to the expected cash, in cents."""
   manualCashAdjustmentCents: Int!
-  """Free-text reason for the manual adjustment, or null."""
+  """Free-text reason for the manual adjustment; required non-blank text when the adjustment is non-zero, optional otherwise."""
   manualCashAdjustmentReason: String
   """The cash actually counted at finalization, in cents."""
   actualCashCents: Int!
-  """Free-text explanation of the cash discrepancy, or null."""
+  """Free-text explanation of the cash discrepancy; required non-blank text when the discrepancy is non-zero, optional otherwise."""
   cashDiscrepancyExplanation: String
-  """The final rounding assignments applied to the split."""
+  """The final rounding assignments applied to the split; every eligible scout named exactly once, summing to the event's unassignedCents."""
   roundingAssignments: [RoundingAssignmentInput!]!
   """The event version the caller read; the write is refused when it is stale."""
   expectedVersion: Int!
@@ -2883,7 +2883,7 @@ input FinalizeShowAndSellInput {
   idempotencyKey: String!
 }
 
-"""Input for reopenShowAndSell. Reopens a finalized event for corrections; the approved finalization is superseded."""
+"""Input for reopenShowAndSell. Reopens a finalized event for corrections; the approved finalization is suspended."""
 input ReopenShowAndSellInput {
   """The event to reopen."""
   showAndSellId: ID!
@@ -3079,7 +3079,7 @@ type Query {
     """The event's ID."""
     showAndSellId: ID!
   ): ShowAndSellScheduleDetail!
-  """The Show & Sell events the caller's campaign can sign up for, as participant-safe opportunities. By default only events with a live signup window; includePast also returns events whose window has closed."""
+  """The Show & Sell events the caller's campaign can participate in, as participant-safe opportunities. Signups are open only while an event is scheduled; once its window opens the event accepts sales only. By default only events that are scheduled or active; includePast also returns events whose window has closed."""
   scoutCampaignOpportunities(
     """The caller's seller campaign."""
     campaignId: ID!,
@@ -3527,7 +3527,7 @@ type Mutation {
     """The event, returns, cash adjustment and count, discrepancy explanation, rounding assignments, expected version, and idempotency key."""
     input: FinalizeShowAndSellInput!
   ): FinalizeShowAndSellResult!
-  """Reopen a finalized event for corrections; the approved finalization is superseded. Returns the reopened event and the superseded finalization."""
+  """Reopen a finalized event for corrections; the approved finalization is suspended. Returns the reopened event and the suspended finalization."""
   reopenShowAndSell(
     """The event, reason, expected version, and idempotency key."""
     input: ReopenShowAndSellInput!

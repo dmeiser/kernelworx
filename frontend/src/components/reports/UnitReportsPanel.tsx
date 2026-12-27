@@ -42,7 +42,7 @@ import {
   Typography,
 } from '@mui/material';
 import { formatCents } from '../../lib/money';
-import { downloadTableCsv, downloadWorkbookXlsx } from '../../lib/reportExport';
+import { downloadTableCsv, downloadWorkbookXlsx, type WorkbookSheetInput } from '../../lib/reportExport';
 import { buildShowAndSellReport } from '../../lib/reports/buildShowAndSellReport';
 import { buildSellerReport } from '../../lib/reports/buildSellerReport';
 import { buildInventoryAndCouncilReport } from '../../lib/reports/buildInventoryAndCouncilReport';
@@ -60,13 +60,49 @@ import type {
 } from '../../lib/reports';
 
 /** The four report tabs, in the order the Tabs bar shows them. */
-type UnitReportTabValue = 'show-sell' | 'seller' | 'inventory' | 'we-owe';
+export type UnitReportTabValue = 'show-sell' | 'seller' | 'inventory' | 'we-owe';
 
 interface UnitReportsPanelProps {
   dataset: UnitCampaignDatasetInput;
   orderLines: UnitCampaignOrderLineInput[];
   generatedAt: string;
   onRefresh: () => void;
+  /** Controlled active tab (optional; falls back to internal state). */
+  activeTab?: UnitReportTabValue;
+  /** Notified when the user switches tabs (works in both controlled and uncontrolled modes). */
+  onTabChange?: (tab: UnitReportTabValue) => void;
+}
+
+type WorkbookDownloadHandler = (sheets: WorkbookSheetInput[], filename: string) => void;
+
+function toExportErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Runs an XLSX export and surfaces sync throws or async rejections as a dismissible message. */
+function useWorkbookDownload(): {
+  exportError: string | null;
+  clearExportError: () => void;
+  downloadWorkbook: WorkbookDownloadHandler;
+} {
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const downloadWorkbook: WorkbookDownloadHandler = (sheets, filename) => {
+    setExportError(null);
+    try {
+      void Promise.resolve(downloadWorkbookXlsx(sheets, filename)).catch((err: unknown) => {
+        setExportError(toExportErrorMessage(err));
+      });
+    } catch (err) {
+      setExportError(toExportErrorMessage(err));
+    }
+  };
+
+  return {
+    exportError,
+    clearExportError: () => setExportError(null),
+    downloadWorkbook,
+  };
 }
 
 /** Filesystem-safe stem for one campaign's export filenames. */
@@ -161,10 +197,11 @@ function showSellDisplayRows(events: ShowAndSellEventReportRow[]): (string | num
 
 interface ShowSellReportTabProps {
   dataset: UnitCampaignDatasetInput;
+  onDownloadXlsx: WorkbookDownloadHandler;
 }
 
 /** Tab 0: the Show & Sell report - event summary chips, the event table, exports. */
-const ShowSellReportTab: React.FC<ShowSellReportTabProps> = ({ dataset }) => {
+const ShowSellReportTab: React.FC<ShowSellReportTabProps> = ({ dataset, onDownloadXlsx }) => {
   const report = buildShowAndSellReport(dataset);
   const stem = exportFileStem(dataset.campaignName, dataset.campaignYear);
 
@@ -192,7 +229,7 @@ const ShowSellReportTab: React.FC<ShowSellReportTabProps> = ({ dataset }) => {
         <Button
           variant="outlined"
           data-testid="download-show-sell-xlsx"
-          onClick={() => void downloadWorkbookXlsx(report.sheets, `${stem}-show-sell.xlsx`)}
+          onClick={() => onDownloadXlsx(report.sheets, `${stem}-show-sell.xlsx`)}
         >
           Download XLSX
         </Button>
@@ -239,10 +276,11 @@ function orderDetailRows(details: SellerOrderDetailRow[]): (string | number)[][]
 interface SellerReportTabProps {
   dataset: UnitCampaignDatasetInput;
   orderLines: UnitCampaignOrderLineInput[];
+  onDownloadXlsx: WorkbookDownloadHandler;
 }
 
 /** Tab 1: the seller report - scout summary chips, both tables, and the exports. */
-const SellerReportTab: React.FC<SellerReportTabProps> = ({ dataset, orderLines }) => {
+const SellerReportTab: React.FC<SellerReportTabProps> = ({ dataset, orderLines, onDownloadXlsx }) => {
   const report = buildSellerReport(dataset, orderLines);
   const stem = exportFileStem(dataset.campaignName, dataset.campaignYear);
 
@@ -291,7 +329,7 @@ const SellerReportTab: React.FC<SellerReportTabProps> = ({ dataset, orderLines }
         <Button
           variant="outlined"
           data-testid="download-seller-xlsx"
-          onClick={() => void downloadWorkbookXlsx(report.sheets, `${stem}-seller-report.xlsx`)}
+          onClick={() => onDownloadXlsx(report.sheets, `${stem}-seller-report.xlsx`)}
         >
           Download XLSX
         </Button>
@@ -351,10 +389,11 @@ function basisChipLabel(basis: CouncilNeedBasis): string {
 
 interface InventoryReportTabProps {
   dataset: UnitCampaignDatasetInput;
+  onDownloadXlsx: WorkbookDownloadHandler;
 }
 
 /** Tab 2: inventory & council needs - the basis chip, both tables, exports. */
-const InventoryReportTab: React.FC<InventoryReportTabProps> = ({ dataset }) => {
+const InventoryReportTab: React.FC<InventoryReportTabProps> = ({ dataset, onDownloadXlsx }) => {
   const report = buildInventoryAndCouncilReport(dataset);
   const stem = exportFileStem(dataset.campaignName, dataset.campaignYear);
 
@@ -391,7 +430,7 @@ const InventoryReportTab: React.FC<InventoryReportTabProps> = ({ dataset }) => {
         <Button
           variant="outlined"
           data-testid="download-inventory-xlsx"
-          onClick={() => void downloadWorkbookXlsx(report.sheets, `${stem}-inventory.xlsx`)}
+          onClick={() => onDownloadXlsx(report.sheets, `${stem}-inventory.xlsx`)}
         >
           Download XLSX
         </Button>
@@ -438,10 +477,11 @@ function weOweDisplayRows(rows: WeOweReportRow[]): (string | number)[][] {
 
 interface WeOweReportTabProps {
   dataset: UnitCampaignDatasetInput;
+  onDownloadXlsx: WorkbookDownloadHandler;
 }
 
 /** Tab 3: we owe - the status filter, summary chips, the obligations table, exports. */
-const WeOweReportTab: React.FC<WeOweReportTabProps> = ({ dataset }) => {
+const WeOweReportTab: React.FC<WeOweReportTabProps> = ({ dataset, onDownloadXlsx }) => {
   const [filter, setFilter] = useState<WeOweReportFilter>('ALL');
   const report = buildWeOweReport(dataset, filter);
   const stem = exportFileStem(dataset.campaignName, dataset.campaignYear);
@@ -485,7 +525,7 @@ const WeOweReportTab: React.FC<WeOweReportTabProps> = ({ dataset }) => {
         <Button
           variant="outlined"
           data-testid="download-we-owe-xlsx"
-          onClick={() => void downloadWorkbookXlsx(report.sheets, `${stem}-we-owe.xlsx`)}
+          onClick={() => onDownloadXlsx(report.sheets, `${stem}-we-owe.xlsx`)}
         >
           Download XLSX
         </Button>
@@ -494,9 +534,43 @@ const WeOweReportTab: React.FC<WeOweReportTabProps> = ({ dataset }) => {
   );
 };
 
+/** Renders the active tab's panel (kept outside the component to keep cyclomatic complexity low). */
+function renderActiveTabContent(
+  tab: UnitReportTabValue,
+  dataset: UnitCampaignDatasetInput,
+  orderLines: UnitCampaignOrderLineInput[],
+  onDownloadXlsx: WorkbookDownloadHandler,
+): React.ReactNode {
+  switch (tab) {
+    case 'seller':
+      return <SellerReportTab dataset={dataset} orderLines={orderLines} onDownloadXlsx={onDownloadXlsx} />;
+    case 'inventory':
+      return <InventoryReportTab dataset={dataset} onDownloadXlsx={onDownloadXlsx} />;
+    case 'we-owe':
+      return <WeOweReportTab dataset={dataset} onDownloadXlsx={onDownloadXlsx} />;
+    default:
+      return <ShowSellReportTab dataset={dataset} onDownloadXlsx={onDownloadXlsx} />;
+  }
+}
+
 /** The four unit report tabs over one shared campaign snapshot. */
-export const UnitReportsPanel: React.FC<UnitReportsPanelProps> = ({ dataset, orderLines, generatedAt, onRefresh }) => {
-  const [tab, setTab] = useState<UnitReportTabValue>('show-sell');
+export const UnitReportsPanel: React.FC<UnitReportsPanelProps> = ({
+  dataset,
+  orderLines,
+  generatedAt,
+  onRefresh,
+  activeTab,
+  onTabChange,
+}) => {
+  const [internalTab, setInternalTab] = useState<UnitReportTabValue>('show-sell');
+  const tab = activeTab ?? internalTab;
+  const { exportError, clearExportError, downloadWorkbook } = useWorkbookDownload();
+
+  const handleTabChange = (_event: React.SyntheticEvent, newValue: string) => {
+    const nextTab = newValue as UnitReportTabValue;
+    setInternalTab(nextTab);
+    onTabChange?.(nextTab);
+  };
 
   return (
     <Stack spacing={2}>
@@ -505,22 +579,20 @@ export const UnitReportsPanel: React.FC<UnitReportsPanelProps> = ({ dataset, ord
         generatedAt={generatedAt}
         onRefresh={onRefresh}
       />
+      {exportError !== null && (
+        <Alert severity="error" onClose={clearExportError} data-testid="unit-xlsx-export-error">
+          {exportError}
+        </Alert>
+      )}
       <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
-        <Tabs
-          value={tab}
-          onChange={(_, newValue) => setTab(newValue as UnitReportTabValue)}
-          aria-label="Unit Report Tabs"
-        >
+        <Tabs value={tab} onChange={handleTabChange} aria-label="Unit Report Tabs">
           <Tab label="Show & Sell" value="show-sell" data-testid="unit-report-tab-show-sell" />
           <Tab label="Seller Report" value="seller" data-testid="unit-report-tab-seller" />
           <Tab label="Inventory & Council Needs" value="inventory" data-testid="unit-report-tab-inventory" />
           <Tab label="We Owe" value="we-owe" data-testid="unit-report-tab-we-owe" />
         </Tabs>
       </Box>
-      {tab === 'show-sell' ? <ShowSellReportTab dataset={dataset} /> : null}
-      {tab === 'seller' ? <SellerReportTab dataset={dataset} orderLines={orderLines} /> : null}
-      {tab === 'inventory' ? <InventoryReportTab dataset={dataset} /> : null}
-      {tab === 'we-owe' ? <WeOweReportTab dataset={dataset} /> : null}
+      {renderActiveTabContent(tab, dataset, orderLines, downloadWorkbook)}
     </Stack>
   );
 };

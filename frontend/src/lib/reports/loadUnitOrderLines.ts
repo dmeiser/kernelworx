@@ -104,7 +104,7 @@ function assertNoCycle(seenTokens: Set<string>, token: string): void {
   }
 }
 
-/** An aborted signal stops the walk before the next fetch; throw an AbortError. */
+/** An aborted signal stops the walk around each fetch; throw an AbortError. */
 function assertNotAborted(options: LoadUnitOrderLinesOptions): void {
   if (options.signal?.aborted === true) {
     throw abortError();
@@ -125,6 +125,7 @@ async function walkPage(
   assertNotAborted(options);
   assertPageBudget(options, state.pagesLoaded);
   const page = await fetchPage(unitCampaignId, token);
+  assertNotAborted(options);
   assertWellFormedPage(page);
   state.lines.push(...page.items);
   state.pagesLoaded += 1;

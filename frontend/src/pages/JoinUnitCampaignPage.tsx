@@ -35,18 +35,27 @@ import { Check as CheckIcon } from '@mui/icons-material';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { LoadingState } from '../components/LoadingState';
 import { PageHeader } from '../components/PageHeader';
-import { LIST_CAMPAIGNS_BY_PROFILE } from '../lib/graphql';
+import type { ApolloClient } from '@apollo/client';
+import { isNotFoundError } from '../lib/api-utils';
+import { LIST_CAMPAIGNS_BY_PROFILE, LIST_MY_SHARES } from '../lib/graphql';
 import { createIdempotencyKey } from '../lib/idempotency';
 import { fetchAllMyProfiles, type MyProfile } from '../lib/myProfiles';
 import { JOIN_UNIT_CAMPAIGN, UNIT_CAMPAIGN_JOIN_INFO } from '../lib/unitGraphql';
 import type {
   GqlJoinUnitCampaignMutation,
   GqlListCampaignsByProfileQuery,
+  GqlListMySharesQuery,
   GqlUnitCampaignJoinInfoQuery,
 } from '../types/graphql-generated';
 
 export type JoinInfo = NonNullable<GqlUnitCampaignJoinInfoQuery['unitCampaignJoinInfo']>;
 export type CampaignOption = GqlListCampaignsByProfileQuery['listCampaignsByProfile']['campaigns'][number];
+export interface JoinableProfile {
+  profileId: string;
+  sellerName: string;
+  isOwner?: boolean | null;
+  permissions?: ReadonlyArray<string> | null;
+}
 
 const NOT_FOUND_MESSAGE = "We couldn't find a unit campaign for that join code. Check the code and try again.";
 const LOOKUP_FALLBACK_MESSAGE = 'Failed to look up the join code. Please try again.';
@@ -79,16 +88,64 @@ const getErrorMessage = (err: unknown, fallback: string): string => {
  * A profile is joinable when the caller owns it or was shared WRITE access —
  * read-only shares cannot be linked to a unit campaign.
  */
-const canJoinWithProfile = (profile: MyProfile): boolean =>
+const canJoinWithProfile = (profile: JoinableProfile): boolean =>
   profile.isOwner === true || (profile.permissions ?? []).includes('WRITE');
 
 /** Keeps only the profiles the caller may join a campaign with. */
-const accessibleProfiles = (profiles: MyProfile[]): MyProfile[] => profiles.filter(canJoinWithProfile);
+const accessibleProfiles = (profiles: JoinableProfile[]): JoinableProfile[] => profiles.filter(canJoinWithProfile);
+
+/** Merges owned profiles and shared profiles by profileId (owned wins on overlap). */
+const mergeProfiles = (
+  owned: MyProfile[],
+  shared: GqlListMySharesQuery['listMyShares'],
+): JoinableProfile[] => {
+  const byId = new Map<string, JoinableProfile>();
+  for (const profile of owned) {
+    byId.set(profile.profileId, profile);
+  }
+  for (const share of shared) {
+    if (!byId.has(share.profileId)) {
+      byId.set(share.profileId, { ...share, isOwner: false });
+    }
+  }
+  return Array.from(byId.values());
+};
+
+/** Fetches owned profiles and shared profiles together, then returns joinable ones. */
+async function fetchAllJoinableProfiles(client: ApolloClient): Promise<JoinableProfile[]> {
+  const [owned, sharesResult] = await Promise.all([
+    fetchAllMyProfiles(client),
+    client.query<GqlListMySharesQuery>({ query: LIST_MY_SHARES, fetchPolicy: 'network-only' }),
+  ]);
+  if (sharesResult.error) {
+    throw sharesResult.error;
+  }
+  return accessibleProfiles(mergeProfiles(owned, sharesResult.data?.listMyShares ?? []));
+}
 
 export interface LookupOutcome {
   info: JoinInfo | null;
   message: string;
 }
+
+/** Loads campaigns for a profile and throws on GraphQL error. */
+async function fetchCampaignsForProfile(client: ApolloClient, profileId: string): Promise<CampaignOption[]> {
+  const { data, error } = await client.query<GqlListCampaignsByProfileQuery>({
+    query: LIST_CAMPAIGNS_BY_PROFILE,
+    variables: { profileId },
+    fetchPolicy: 'network-only',
+  });
+  if (error) {
+    throw error;
+  }
+  return extractCampaigns(data);
+}
+
+/**
+ * Maps a lookup error onto a user-facing message, handling NOT_FOUND distinctly.
+ */
+const resolveLookupError = (error: unknown): string =>
+  isNotFoundError(error) ? NOT_FOUND_MESSAGE : getErrorMessage(error, LOOKUP_FALLBACK_MESSAGE);
 
 /**
  * Maps a finished lookup (data, error, or neither) onto what the page shows:
@@ -96,13 +153,10 @@ export interface LookupOutcome {
  */
 const resolveLookupOutcome = (data: GqlUnitCampaignJoinInfoQuery | undefined, error: unknown): LookupOutcome => {
   if (error) {
-    return { info: null, message: getErrorMessage(error, LOOKUP_FALLBACK_MESSAGE) };
+    return { info: null, message: resolveLookupError(error) };
   }
   const info = data?.unitCampaignJoinInfo ?? null;
-  if (info === null) {
-    return { info: null, message: NOT_FOUND_MESSAGE };
-  }
-  return { info, message: '' };
+  return info === null ? { info: null, message: NOT_FOUND_MESSAGE } : { info, message: '' };
 };
 
 /** The join button only makes sense against an active campaign. */
@@ -148,7 +202,7 @@ const extractCampaigns = (data: GqlListCampaignsByProfileQuery | null | undefine
   data?.listCampaignsByProfile.campaigns ?? [];
 
 /** Profile option label, flagged with the caller's relationship to it. */
-const describeProfileOption = (profile: MyProfile): string =>
+const describeProfileOption = (profile: JoinableProfile): string =>
   `${profile.sellerName}${profile.isOwner === true ? ' (Owner)' : ' (Shared)'}`;
 
 /** Campaign option label: name and year. */
@@ -222,7 +276,7 @@ const UnitCampaignInfoPanel: React.FC<{ info: JoinInfo | null }> = ({ info }) =>
 };
 
 const ProfileSection: React.FC<{
-  profiles: MyProfile[];
+  profiles: JoinableProfile[];
   loading: boolean;
   value: string;
   onChange: (profileId: string) => void;
@@ -261,15 +315,24 @@ const ProfileSection: React.FC<{
 const CampaignSection: React.FC<{
   campaigns: CampaignOption[];
   loading: boolean;
+  hasError: boolean;
   value: string;
   onChange: (campaignId: string) => void;
   disabled: boolean;
-}> = ({ campaigns, loading, value, onChange, disabled }) => {
+}> = ({ campaigns, loading, hasError, value, onChange, disabled }) => {
   if (loading) {
     return (
       <Stack spacing={1}>
         <Typography variant="h6">Select Campaign</Typography>
         <LoadingState minHeight="80px" size={30} />
+      </Stack>
+    );
+  }
+  if (hasError) {
+    return (
+      <Stack spacing={1}>
+        <Typography variant="h6">Select Campaign</Typography>
+        <Typography color="text.secondary">Campaigns could not be loaded.</Typography>
       </Stack>
     );
   }
@@ -331,12 +394,13 @@ export const JoinUnitCampaignPage: React.FC = () => {
   const navigate = useNavigate();
   const apolloClient = useApolloClient();
   const [searchParams] = useSearchParams();
-  const initialCode = searchParams.get('code') ?? '';
+  const urlCode = searchParams.get('code') ?? '';
 
-  const [joinCode, setJoinCode] = useState(initialCode);
+  const [joinCode, setJoinCode] = useState(urlCode);
+  const [verifiedCode, setVerifiedCode] = useState('');
   const [joinInfo, setJoinInfo] = useState<JoinInfo | null>(null);
   const [lookupMessage, setLookupMessage] = useState('');
-  const [profiles, setProfiles] = useState<MyProfile[]>([]);
+  const [profiles, setProfiles] = useState<JoinableProfile[]>([]);
   const [profilesLoading, setProfilesLoading] = useState(true);
   const [profilesMessage, setProfilesMessage] = useState('');
   const [selectedProfileId, setSelectedProfileId] = useState('');
@@ -346,14 +410,27 @@ export const JoinUnitCampaignPage: React.FC = () => {
   const [selectedCampaignId, setSelectedCampaignId] = useState('');
   const [joinMessage, setJoinMessage] = useState('');
   const [joinError, setJoinError] = useState('');
-  const autoLookupRef = useRef(false);
+  const lastUrlCodeRef = useRef<string | null>(null);
+  const pendingLookupCodeRef = useRef('');
+  const campaignsRequestIdRef = useRef(0);
+  const joinIdempotencyKeyRef = useRef<string | null>(null);
+
+  const rotateJoinIdempotencyKey = useCallback(() => {
+    joinIdempotencyKeyRef.current = null;
+  }, []);
+
+  const getJoinIdempotencyKey = (): string => {
+    joinIdempotencyKeyRef.current ??= createIdempotencyKey();
+    return joinIdempotencyKeyRef.current;
+  };
 
   const [lookupJoinInfo, { data: lookupData, error: lookupError, loading: lookupLoading }] =
     useLazyQuery<GqlUnitCampaignJoinInfoQuery>(UNIT_CAMPAIGN_JOIN_INFO);
 
   const handleJoinCompleted = (data: { joinUnitCampaign: { campaignName?: string | null } }) => {
-    setJoinMessage(buildJoinSuccessMessage(data.joinUnitCampaign.campaignName));
+    setJoinMessage(buildJoinSuccessMessage(joinInfo?.campaignName ?? data.joinUnitCampaign.campaignName));
     setJoinError('');
+    rotateJoinIdempotencyKey();
   };
 
   const handleJoinError = (err: Error) => {
@@ -366,35 +443,48 @@ export const JoinUnitCampaignPage: React.FC = () => {
   });
 
   const runLookup = useCallback((code: string) => {
+    const normalized = trimCode(code);
+    pendingLookupCodeRef.current = normalized;
     setJoinInfo(null);
+    setVerifiedCode('');
     setLookupMessage('');
-    void lookupJoinInfo({ variables: { joinCode: trimCode(code) } });
-  }, [lookupJoinInfo]);
+    rotateJoinIdempotencyKey();
+    void lookupJoinInfo({ variables: { joinCode: normalized } });
+  }, [lookupJoinInfo, rotateJoinIdempotencyKey]);
 
-  // Auto-run the lookup once when the URL carries a join code (?code=...).
+  // Sync the input and trigger a lookup whenever ?code= changes (including mount).
   useEffect(() => {
-    const shouldAutoLookup = initialCode !== '' && !autoLookupRef.current;
-    if (shouldAutoLookup) {
-      autoLookupRef.current = true;
-      void runLookup(initialCode);
+    if (urlCode === lastUrlCodeRef.current) {
+      return;
     }
-  }, [initialCode, runLookup]);
+    lastUrlCodeRef.current = urlCode;
+    setJoinCode(urlCode);
+    if (urlCode !== '') {
+      runLookup(urlCode);
+      return;
+    }
+    setJoinInfo(null);
+    setVerifiedCode('');
+    setLookupMessage('');
+    rotateJoinIdempotencyKey();
+  }, [urlCode, runLookup, rotateJoinIdempotencyKey]);
 
   // Apply each finished lookup (found, not found, or error) to the page state.
   useEffect(() => {
-    if (!lookupData && !lookupError) {
+    if (lookupLoading || (!lookupData && !lookupError)) {
       return;
     }
     const outcome = resolveLookupOutcome(lookupData, lookupError);
     setJoinInfo(outcome.info);
+    setVerifiedCode(outcome.info ? pendingLookupCodeRef.current : '');
     setLookupMessage(outcome.message);
-  }, [lookupData, lookupError]);
+  }, [lookupData, lookupError, lookupLoading]);
 
   const loadProfiles = useCallback(async () => {
     setProfilesLoading(true);
     setProfilesMessage('');
     try {
-      setProfiles(accessibleProfiles(await fetchAllMyProfiles(apolloClient)));
+      setProfiles(await fetchAllJoinableProfiles(apolloClient));
     } catch (err) {
       setProfilesMessage(getErrorMessage(err, PROFILES_FALLBACK_MESSAGE));
     } finally {
@@ -407,23 +497,24 @@ export const JoinUnitCampaignPage: React.FC = () => {
   }, [loadProfiles]);
 
   const loadCampaigns = useCallback(async (profileId: string) => {
+    const requestId = ++campaignsRequestIdRef.current;
+    const isCurrent = () => requestId === campaignsRequestIdRef.current;
     setCampaigns([]);
     setCampaignsMessage('');
     setCampaignsLoading(true);
     try {
-      const { data, error } = await apolloClient.query<GqlListCampaignsByProfileQuery>({
-        query: LIST_CAMPAIGNS_BY_PROFILE,
-        variables: { profileId },
-        fetchPolicy: 'network-only',
-      });
-      if (error) {
-        throw error;
+      const nextCampaigns = await fetchCampaignsForProfile(apolloClient, profileId);
+      if (isCurrent()) {
+        setCampaigns(nextCampaigns);
       }
-      setCampaigns(extractCampaigns(data));
     } catch (err) {
-      setCampaignsMessage(getErrorMessage(err, CAMPAIGNS_FALLBACK_MESSAGE));
+      if (isCurrent()) {
+        setCampaignsMessage(getErrorMessage(err, CAMPAIGNS_FALLBACK_MESSAGE));
+      }
     } finally {
-      setCampaignsLoading(false);
+      if (isCurrent()) {
+        setCampaignsLoading(false);
+      }
     }
   }, [apolloClient]);
 
@@ -434,9 +525,23 @@ export const JoinUnitCampaignPage: React.FC = () => {
     }
   }, [selectedProfileId, loadCampaigns]);
 
+  const handleCodeChange = (nextCode: string) => {
+    setJoinCode(nextCode);
+    setJoinInfo(null);
+    setVerifiedCode('');
+    setLookupMessage('');
+    rotateJoinIdempotencyKey();
+  };
+
   const handleProfileChange = (profileId: string) => {
     setSelectedProfileId(profileId);
     setSelectedCampaignId('');
+    rotateJoinIdempotencyKey();
+  };
+
+  const handleCampaignChange = (campaignId: string) => {
+    setSelectedCampaignId(campaignId);
+    rotateJoinIdempotencyKey();
   };
 
   const handleSubmit = async () => {
@@ -445,10 +550,10 @@ export const JoinUnitCampaignPage: React.FC = () => {
       await joinUnitCampaign({
         variables: {
           input: {
-            joinCode: trimCode(joinCode),
+            joinCode: verifiedCode,
             profileId: selectedProfileId,
             campaignId: selectedCampaignId,
-            idempotencyKey: createIdempotencyKey(),
+            idempotencyKey: getJoinIdempotencyKey(),
           },
         },
       });
@@ -458,7 +563,7 @@ export const JoinUnitCampaignPage: React.FC = () => {
     }
   };
 
-  const selectionReady = isSelectionReady(joinInfo, selectedProfileId, selectedCampaignId);
+  const selectionReady = isSelectionReady(joinInfo, selectedProfileId, selectedCampaignId) && verifiedCode !== '';
 
   return (
     <Container maxWidth="sm" sx={{ py: 3 }}>
@@ -471,7 +576,7 @@ export const JoinUnitCampaignPage: React.FC = () => {
 
         <JoinCodeForm
           code={joinCode}
-          onCodeChange={setJoinCode}
+          onCodeChange={handleCodeChange}
           onLookup={() => {
             void runLookup(joinCode);
           }}
@@ -492,8 +597,9 @@ export const JoinUnitCampaignPage: React.FC = () => {
         <CampaignSection
           campaigns={campaigns}
           loading={campaignsLoading}
+          hasError={campaignsMessage !== ''}
           value={selectedCampaignId}
-          onChange={setSelectedCampaignId}
+          onChange={handleCampaignChange}
           disabled={joining || selectedProfileId === ''}
         />
 
@@ -525,6 +631,7 @@ export {
   getErrorMessage,
   canJoinWithProfile,
   accessibleProfiles,
+  mergeProfiles,
   resolveLookupOutcome,
   hasActiveCampaign,
   isSelectionReady,

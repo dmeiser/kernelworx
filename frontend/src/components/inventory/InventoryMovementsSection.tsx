@@ -13,7 +13,7 @@
  * helper so this component's own branches stay well under the complexity gate.
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useQuery, useApolloClient } from '@apollo/client/react';
 import {
   Alert,
@@ -32,7 +32,6 @@ import {
 
 import { INVENTORY_MOVEMENTS } from '../../lib/inventoryGraphql';
 import { formatMovementDelta } from '../../lib/inventoryMath';
-import { formatDisplayDate } from '../../lib/date-utils';
 import { LoadingState } from '../LoadingState';
 import { ErrorAlert } from '../ErrorAlert';
 import type {
@@ -118,13 +117,23 @@ const displayedMovementRows = (
   appendedRows: MovementRow[],
 ): MovementRow[] => [...pageMovementRows(data), ...appendedRows];
 
-/** The token to page forward from: the last appended page's, else the first page's. */
+/** The token to page forward from: the last appended page's once paged, else the first page's. */
 const movementNextToken = (
   data: GqlInventoryMovementsQuery | undefined,
-  appendedRowCount: number,
+  hasLoadedMore: boolean,
   lastAppendedToken: string | null,
 ): string | null =>
-  appendedRowCount > 0 ? lastAppendedToken : pageMovementToken(data);
+  hasLoadedMore ? lastAppendedToken : pageMovementToken(data);
+
+/** Formats an ISO timestamp in the viewer's local date and time. */
+const formatLocalTimestamp = (iso: string): string =>
+  new Intl.DateTimeFormat('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(new Date(iso));
 
 /** Turns a caught error into a user-facing message. */
 /* v8 ignore start -- Apollo normalizes link rejections to Error instances; the non-Error fallback is a defensive catch-all */
@@ -140,7 +149,7 @@ interface MovementRowCellProps {
 /** One movement row: timestamp, type, product, change, reason, actor. */
 const MovementRowCell: React.FC<MovementRowCellProps> = ({ row, products }) => (
   <TableRow key={row.movementId}>
-    <TableCell>{formatDisplayDate(row.occurredAt)}</TableCell>
+    <TableCell>{formatLocalTimestamp(row.occurredAt)}</TableCell>
     <TableCell>{movementTypeLabel(row.movementType)}</TableCell>
     <TableCell>{productNameFor(row.productId, products)}</TableCell>
     <TableCell>{formatMovementDelta(row)}</TableCell>
@@ -256,28 +265,33 @@ export const InventoryMovementsSection: React.FC<InventoryMovementsSectionProps>
   const [productId, setProductId] = useState<string | undefined>(undefined);
   const [movementType, setMovementType] = useState<GqlInventoryMovementType | undefined>(undefined);
   const [appendedRows, setAppendedRows] = useState<MovementRow[]>([]);
+  const [hasLoadedMore, setHasLoadedMore] = useState(false);
   const [lastAppendedToken, setLastAppendedToken] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const loadGenerationRef = useRef(0);
 
   const { data, loading, error } = useQuery<GqlInventoryMovementsQuery>(INVENTORY_MOVEMENTS, {
     variables: buildMovementsVariables(unitCampaignId, productId, movementType, null),
     fetchPolicy: 'network-only',
   });
 
-  const resetPagination = () => {
+  useEffect(() => {
+    loadGenerationRef.current += 1;
     setAppendedRows([]);
+    setHasLoadedMore(false);
     setLastAppendedToken(null);
     setLoadError(null);
-  };
+  }, [unitCampaignId, productId, movementType]);
 
   const handleLoadMore = async () => {
+    const nextToken = movementNextToken(data, hasLoadedMore, lastAppendedToken);
     /* v8 ignore start -- The Load More button only renders while a nextToken exists; the guard is unreachable in the UI */
-    if (movementNextToken(data, appendedRows.length, lastAppendedToken) === null) {
+    if (nextToken === null) {
       return;
     }
     /* v8 ignore stop */
-    const nextToken = movementNextToken(data, appendedRows.length, lastAppendedToken);
+    const generation = loadGenerationRef.current;
     setLoadingMore(true);
     setLoadError(null);
     try {
@@ -286,17 +300,24 @@ export const InventoryMovementsSection: React.FC<InventoryMovementsSectionProps>
         variables: buildMovementsVariables(unitCampaignId, productId, movementType, nextToken),
         fetchPolicy: 'network-only',
       });
+      if (generation !== loadGenerationRef.current) {
+        return;
+      }
       const page = result.data;
       setAppendedRows((previous) => [...previous, ...pageMovementRows(page)]);
       setLastAppendedToken(pageMovementToken(page));
+      setHasLoadedMore(true);
     } catch (caught) {
+      if (generation !== loadGenerationRef.current) {
+        return;
+      }
       setLoadError(toErrorMessage(caught, 'Failed to load more movements'));
     } finally {
       setLoadingMore(false);
     }
   };
 
-  const nextToken = movementNextToken(data, appendedRows.length, lastAppendedToken);
+  const nextToken = movementNextToken(data, hasLoadedMore, lastAppendedToken);
 
   return (
     <Stack spacing={2}>
@@ -310,14 +331,8 @@ export const InventoryMovementsSection: React.FC<InventoryMovementsSectionProps>
         productId={productId}
         movementType={movementType}
         products={products}
-        onProductChange={(value) => {
-          setProductId(optionalFilter(value));
-          resetPagination();
-        }}
-        onMovementTypeChange={(value) => {
-          setMovementType(optionalMovementType(value));
-          resetPagination();
-        }}
+        onProductChange={(value) => setProductId(optionalFilter(value))}
+        onMovementTypeChange={(value) => setMovementType(optionalMovementType(value))}
       />
 
       <MovementsList loading={loading} error={error} rows={displayedMovementRows(data, appendedRows)} products={products} />

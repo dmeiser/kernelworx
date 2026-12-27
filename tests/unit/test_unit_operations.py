@@ -235,9 +235,12 @@ def _seed_invite(unit_id: str = UNIT, code: str = CODE, *, expired: bool = False
     )
 
 
-def _seed_invite_pointer(code: str = CODE, unit_id: str = UNIT) -> None:
-    """Seed the invite's POINTER row (what create_unit_invite writes)."""
-    tables.units.put_item(Item={"pk": f"INVITE#{code}", "sk": "POINTER", "unitId": unit_id})
+def _seed_invite_pointer(code: str = CODE, unit_id: str = UNIT, *, expired: bool = False) -> None:
+    """Seed the invite's POINTER row; ``expired`` stamps a past expiry like a lapsed invite."""
+    item: Dict[str, Any] = {"pk": f"INVITE#{code}", "sk": "POINTER", "unitId": unit_id}
+    if expired:
+        item["expiresAtEpoch"] = int(time.time()) - 100
+    tables.units.put_item(Item=item)
 
 
 def _seed_join_pointer(code: str = JOIN_CODE, unit_campaign_id: str = f"UC#{UNIT}#row-1") -> None:
@@ -319,7 +322,7 @@ class TestMyUnits:
     def test_lists_granted_units(self, dynamodb_table: Any) -> None:
         _seed_account()
         _seed_unit()
-        _seed_metadata("unit-2")
+        _seed_metadata("unit-2", metadata_key="pack#159#springfield#il")  # distinct key: no warning
         _seed_grant("unit-2")
         views = _call("myUnits")
         assert isinstance(views, list)
@@ -333,6 +336,14 @@ class TestMyUnits:
             assert len(view["grants"]) == 1
             assert view["grants"][0]["email"] == "caller@example.com"
             assert view["grants"][0]["displayName"] == "Callie Caller"
+
+    def test_duplicate_metadata_warning(self, dynamodb_table: Any) -> None:
+        _seed_account()
+        _seed_unit()
+        _seed_metadata("unit-2")  # same default metadataKey as UNIT
+        _seed_grant("unit-2")
+        views = _call("myUnits")
+        assert all(view["duplicateMetadataWarning"] is True for view in views)
 
     def test_skips_grant_without_metadata(self, dynamodb_table: Any) -> None:
         _seed_account()
@@ -420,6 +431,7 @@ class TestGetUnit:
         _seed_invite()
         view = _call("unit", {"unitId": UNIT})
         assert [invite["inviteCode"] for invite in view["invites"]] == [CODE]
+        assert view["activeInviteCount"] == 1
 
     def test_membership_names_when_rows_missing(self, dynamodb_table: Any) -> None:
         _seed_account()
@@ -601,6 +613,7 @@ class TestCreateUnitInvite:
         assert invite["expiresAtEpoch"] > int(time.time())
         pointer = tables.units.get_item(Key={"pk": f"INVITE#{view['inviteCode']}", "sk": "POINTER"})
         assert pointer.get("Item", {}).get("unitId") == UNIT
+        assert int(pointer.get("Item", {}).get("expiresAtEpoch", 0)) > int(time.time())
         metadata = _row(UNIT, "METADATA")
         assert metadata is not None
         assert metadata["activeInviteCount"] == 1
@@ -630,9 +643,34 @@ class TestCreateUnitInvite:
 
     def test_cap_conflict(self, dynamodb_table: Any) -> None:
         _seed_account()
-        _seed_unit(invites=rules.MAX_ACTIVE_UNIT_INVITES)
+        _seed_unit(version=1)
+        for i in range(rules.MAX_ACTIVE_UNIT_INVITES):
+            _seed_invite(code=f"LIVE#{i}")  # the cap counts LIVE rows, not the metadata counter
         message = _expect_error(ErrorCode.CONFLICT, _call("createUnitInvite", {"unitId": UNIT, "idempotencyKey": "i1"}))
         assert "maximum number of active invites" in message
+
+    def test_cap_ignores_stale_counter_and_expired_rows(self, dynamodb_table: Any) -> None:
+        _seed_account()
+        _seed_unit(invites=rules.MAX_ACTIVE_UNIT_INVITES, version=1)  # stale metadata counter
+        _seed_invite(code="EXPIRED#1", expired=True)
+        _seed_invite(code="EXPIRED#2", expired=True)
+        view = _call("createUnitInvite", {"unitId": UNIT, "idempotencyKey": "i1"})
+        assert len(view["inviteCode"]) == 16
+        metadata = _row(UNIT, "METADATA")
+        assert metadata is not None
+        assert metadata["activeInviteCount"] == 1  # reconciled to the live rows, not the stale 20
+        assert metadata["version"] == 2
+
+    def test_second_invite_bumps_version_again(self, dynamodb_table: Any) -> None:
+        _seed_account()
+        _seed_unit(version=1)
+        first = _call("createUnitInvite", {"unitId": UNIT, "idempotencyKey": "i1"})
+        second = _call("createUnitInvite", {"unitId": UNIT, "idempotencyKey": "i2"})
+        assert second["inviteCode"] != first["inviteCode"]
+        metadata = _row(UNIT, "METADATA")
+        assert metadata is not None
+        assert metadata["activeInviteCount"] == 2
+        assert metadata["version"] == 3
 
     def test_replay(self, dynamodb_table: Any) -> None:
         _seed_account()
@@ -767,6 +805,14 @@ class TestRedeemUnitInvite:
             ErrorCode.INVITE_ALREADY_USED, _call("redeemUnitInvite", {"inviteCode": CODE, "idempotencyKey": "d1"})
         )
         assert message == "This invite has already been redeemed"
+
+    def test_expired_pointer_no_invite_row(self, dynamodb_table: Any) -> None:
+        _seed_account()
+        _seed_invite_pointer(expired=True)  # expired stamp; the INVITE row is gone
+        message = _expect_error(
+            ErrorCode.INVITE_EXPIRED, _call("redeemUnitInvite", {"inviteCode": CODE, "idempotencyKey": "d1"})
+        )
+        assert message == "This invite has expired"
 
     def test_expired_invite(self, dynamodb_table: Any) -> None:
         _seed_account()

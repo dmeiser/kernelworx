@@ -9,7 +9,7 @@
  * Every mutation carries a fresh `createIdempotencyKey()`.
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import {
   Alert,
@@ -54,8 +54,12 @@ const copyToClipboard = (text: string): void => {
 
 /** Validates the invite-expiry input; returns an error message or null. */
 const validateInviteDays = (text: string): string | null => {
-  const days = Number.parseInt(text, 10);
-  if (!Number.isInteger(days) || days < MIN_INVITE_DAYS || days > MAX_INVITE_DAYS) {
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return `Invite expiry must be between ${MIN_INVITE_DAYS} and ${MAX_INVITE_DAYS} days`;
+  }
+  const days = Number(trimmed);
+  if (days < MIN_INVITE_DAYS || days > MAX_INVITE_DAYS) {
     return `Invite expiry must be between ${MIN_INVITE_DAYS} and ${MAX_INVITE_DAYS} days`;
   }
   return null;
@@ -187,6 +191,16 @@ export const UnitAccessSection: React.FC<UnitAccessSectionProps> = ({ unit, onUn
   const [inviteDaysText, setInviteDaysText] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
+  const inviteIdempotencyKeyRef = useRef<string | null>(null);
+
+  const rotateInviteIdempotencyKey = () => {
+    inviteIdempotencyKeyRef.current = null;
+  };
+
+  const getInviteIdempotencyKey = (): string => {
+    inviteIdempotencyKeyRef.current ??= createIdempotencyKey();
+    return inviteIdempotencyKeyRef.current;
+  };
 
   const handleError = (error: Error) => {
     setMutationError(error.message);
@@ -209,6 +223,7 @@ export const UnitAccessSection: React.FC<UnitAccessSectionProps> = ({ unit, onUn
   const [createInvite, { loading: creatingInvite }] = useMutation(CREATE_UNIT_INVITE, {
     onCompleted: () => {
       setInviteDaysText('');
+      rotateInviteIdempotencyKey();
       onUnitChanged();
     },
     onError: handleError,
@@ -255,6 +270,11 @@ export const UnitAccessSection: React.FC<UnitAccessSectionProps> = ({ unit, onUn
     }
   };
 
+  const handleInviteDaysChange = (value: string) => {
+    rotateInviteIdempotencyKey();
+    setInviteDaysText(value);
+  };
+
   const handleCreateInvite = async () => {
     const validationError = validateInviteDays(inviteDaysText);
     if (validationError) {
@@ -268,8 +288,8 @@ export const UnitAccessSection: React.FC<UnitAccessSectionProps> = ({ unit, onUn
         variables: {
           input: {
             unitId: unit.unitId,
-            expiresInDays: Number.parseInt(inviteDaysText, 10),
-            idempotencyKey: createIdempotencyKey(),
+            expiresInDays: Number(inviteDaysText.trim()),
+            idempotencyKey: getInviteIdempotencyKey(),
           },
         },
       });
@@ -332,7 +352,7 @@ export const UnitAccessSection: React.FC<UnitAccessSectionProps> = ({ unit, onUn
         daysText={inviteDaysText}
         disabled={atInviteCap}
         loading={creatingInvite}
-        onDaysChange={setInviteDaysText}
+        onDaysChange={handleInviteDaysChange}
         onSubmit={() => { void handleCreateInvite(); }}
       />
     </Stack>

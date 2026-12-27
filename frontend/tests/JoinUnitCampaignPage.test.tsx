@@ -16,7 +16,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
-import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, Link } from 'react-router-dom';
 
 // Fixed idempotency key so the join mutation mock can match variables exactly.
 const mockCreateIdempotencyKey = vi.fn(() => 'test-idempotency-key');
@@ -31,6 +31,7 @@ vi.mock('react-router-dom', async () => {
   return { ...actual, useNavigate: () => mockNavigate };
 });
 
+import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import {
   JoinUnitCampaignPage,
   trimCode,
@@ -38,6 +39,7 @@ import {
   getErrorMessage,
   canJoinWithProfile,
   accessibleProfiles,
+  mergeProfiles,
   resolveLookupOutcome,
   hasActiveCampaign,
   isSelectionReady,
@@ -56,7 +58,7 @@ import {
   buildJoinSuccessMessage,
   type JoinInfo,
 } from '../src/pages/JoinUnitCampaignPage';
-import { LIST_MY_PROFILES, LIST_CAMPAIGNS_BY_PROFILE } from '../src/lib/graphql';
+import { LIST_MY_PROFILES, LIST_MY_SHARES, LIST_CAMPAIGNS_BY_PROFILE } from '../src/lib/graphql';
 import { UNIT_CAMPAIGN_JOIN_INFO, JOIN_UNIT_CAMPAIGN } from '../src/lib/unitGraphql';
 import type { GqlListCampaignsByProfileQuery } from '../src/types/graphql-generated';
 
@@ -124,6 +126,47 @@ const profileCampaign = {
   catalogId: 'CATALOG#cat1',
   createdAt: TIMESTAMP,
   updatedAt: TIMESTAMP,
+};
+
+const emptySharesMock: MockedResponse = {
+  request: { query: LIST_MY_SHARES },
+  result: { data: { listMyShares: [] } },
+};
+
+const sharesMock: MockedResponse = {
+  request: { query: LIST_MY_SHARES },
+  result: {
+    data: {
+      listMyShares: [
+        {
+          __typename: 'SharedProfile',
+          profileId: 'PROFILE#s-write',
+          ownerAccountId: 'acct-9',
+          sellerName: 'Shared Write Scout',
+          unitType: 'Pack',
+          unitNumber: 10,
+          createdAt: TIMESTAMP,
+          updatedAt: TIMESTAMP,
+          isOwner: false,
+          permissions: ['WRITE'],
+          latestCampaign: null,
+        },
+        {
+          __typename: 'SharedProfile',
+          profileId: 'PROFILE#s-read',
+          ownerAccountId: 'acct-8',
+          sellerName: 'Shared Read Scout',
+          unitType: 'Pack',
+          unitNumber: 11,
+          createdAt: TIMESTAMP,
+          updatedAt: TIMESTAMP,
+          isOwner: false,
+          permissions: ['READ'],
+          latestCampaign: null,
+        },
+      ],
+    },
+  },
 };
 
 const profilesMock: MockedResponse = {
@@ -242,9 +285,44 @@ describe('JoinUnitCampaignPage helpers', () => {
     expect(accessible.map((p) => p.sellerName)).toEqual(['Scout Alpha', 'Scout Beta']);
   });
 
-  test('resolveLookupOutcome surfaces errors, not-found, and found campaigns', () => {
+  test('mergeProfiles combines owned and shared profiles and gives owned precedence', () => {
+    const merged = mergeProfiles([ownedProfile], [
+      {
+        __typename: 'SharedProfile',
+        profileId: ownedProfile.profileId,
+        ownerAccountId: 'other',
+        sellerName: 'Duplicate Shared Name',
+        createdAt: TIMESTAMP,
+        updatedAt: TIMESTAMP,
+        isOwner: false,
+        permissions: ['READ'],
+      },
+      {
+        __typename: 'SharedProfile',
+        profileId: 'PROFILE#s1',
+        ownerAccountId: 'acct-9',
+        sellerName: 'Shared Write',
+        createdAt: TIMESTAMP,
+        updatedAt: TIMESTAMP,
+        isOwner: false,
+        permissions: ['WRITE'],
+      },
+    ]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0].sellerName).toBe('Scout Alpha');
+    expect(merged[1]).toMatchObject({ profileId: 'PROFILE#s1', isOwner: false });
+  });
+
+  test('resolveLookupOutcome surfaces errors, NOT_FOUND errors, not-found data, and found campaigns', () => {
     const errored = resolveLookupOutcome(undefined, new Error('Lookup service unavailable'));
     expect(errored).toEqual({ info: null, message: 'Lookup service unavailable' });
+
+    const notFoundErr = new CombinedGraphQLErrors({
+      errors: [{ message: 'Unit campaign not found', extensions: { errorCode: 'NOT_FOUND' } }],
+    });
+    const notFoundFromErr = resolveLookupOutcome(undefined, notFoundErr);
+    expect(notFoundFromErr.info).toBeNull();
+    expect(notFoundFromErr.message).toMatch(/couldn't find/i);
 
     const notFound = resolveLookupOutcome({ unitCampaignJoinInfo: null }, undefined);
     expect(notFound.info).toBeNull();
@@ -331,7 +409,7 @@ describe('JoinUnitCampaignPage', () => {
   });
 
   test('auto-looks-up the campaign when the URL carries ?code=', async () => {
-    renderPage('/join?code=JOIN123', [profilesMock, joinInfoMock]);
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock]);
 
     // The code field is pre-filled and the lookup runs without a click.
     const codeInput = await screen.findByLabelText(/Join Code/i);
@@ -345,7 +423,7 @@ describe('JoinUnitCampaignPage', () => {
 
   test('manual lookup: Look Up is disabled until a code is entered, then resolves', async () => {
     const user = userEvent.setup();
-    renderPage('/join', [profilesMock, joinInfoMock]);
+    renderPage('/join', [profilesMock, emptySharesMock, joinInfoMock]);
 
     const lookUpButton = await screen.findByRole('button', { name: /Look Up/i });
     expect(lookUpButton).toBeDisabled();
@@ -363,7 +441,7 @@ describe('JoinUnitCampaignPage', () => {
       request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'MISSING1' } },
       result: { data: { unitCampaignJoinInfo: null } },
     };
-    renderPage('/join?code=MISSING1', [profilesMock, notFoundMock]);
+    renderPage('/join?code=MISSING1', [profilesMock, emptySharesMock, notFoundMock]);
 
     expect(await screen.findByText(/couldn't find a unit campaign/i)).toBeInTheDocument();
     expect(screen.queryByText('Springfield Pack')).not.toBeInTheDocument();
@@ -378,7 +456,7 @@ describe('JoinUnitCampaignPage', () => {
         },
       },
     };
-    renderPage('/join?code=OLD123', [profilesMock, inactiveMock]);
+    renderPage('/join?code=OLD123', [profilesMock, emptySharesMock, inactiveMock]);
 
     expect(await screen.findByText('Status: Inactive')).toBeInTheDocument();
     expect(screen.getByText(/no longer active/i)).toBeInTheDocument();
@@ -392,13 +470,13 @@ describe('JoinUnitCampaignPage', () => {
       request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'FAILED1' } },
       error: new Error('Lookup service unavailable'),
     };
-    renderPage('/join?code=FAILED1', [profilesMock, errorMock]);
+    renderPage('/join?code=FAILED1', [profilesMock, emptySharesMock, errorMock]);
 
     expect(await screen.findByText(/Lookup service unavailable/i)).toBeInTheDocument();
   });
 
-  test('filters read-only shared profiles out of the profile picker', async () => {
-    renderPage('/join?code=JOIN123', [profilesMock, joinInfoMock]);
+  test('merges LIST_MY_SHARES WRITE profiles and filters out READ shares', async () => {
+    renderPage('/join?code=JOIN123', [profilesMock, sharesMock, joinInfoMock]);
 
     await screen.findByText('Springfield Pack');
     const combobox = await screen.findByRole('combobox', { name: /Scout Profile/i });
@@ -408,7 +486,9 @@ describe('JoinUnitCampaignPage', () => {
     const optionTexts = options.map((o) => o.textContent ?? '');
     expect(optionTexts).toContain('Scout Alpha (Owner)');
     expect(optionTexts).toContain('Scout Beta (Shared)');
+    expect(optionTexts).toContain('Shared Write Scout (Shared)');
     expect(optionTexts).not.toContain('Read Only Scout (Shared)');
+    expect(optionTexts).not.toContain('Shared Read Scout (Shared)');
   });
 
   test('shows the no-joinable-profiles message when every share is read-only', async () => {
@@ -423,7 +503,7 @@ describe('JoinUnitCampaignPage', () => {
         },
       },
     };
-    renderPage('/join?code=JOIN123', [readOnlyOnlyMock, joinInfoMock]);
+    renderPage('/join?code=JOIN123', [readOnlyOnlyMock, emptySharesMock, joinInfoMock]);
 
     expect(await screen.findByText(/don't have any Scout profiles with write access/i)).toBeInTheDocument();
   });
@@ -433,13 +513,33 @@ describe('JoinUnitCampaignPage', () => {
       request: { query: LIST_MY_PROFILES },
       error: new Error('Profiles unavailable'),
     };
-    renderPage('/join?code=JOIN123', [profilesErrorMock, joinInfoMock]);
+    renderPage('/join?code=JOIN123', [profilesErrorMock, emptySharesMock, joinInfoMock]);
 
     expect(await screen.findByText(/Profiles unavailable/i)).toBeInTheDocument();
   });
 
-  test('joins successfully with an idempotency key and links to /scouts', async () => {
-    renderPage('/join?code=JOIN123', [profilesMock, joinInfoMock, campaignsMock, joinSuccessMock]);
+  test('joins successfully with an idempotency key, shows unit campaignName, and links to /scouts', async () => {
+    const differentNameJoinMock: MockedResponse = {
+      request: { query: JOIN_UNIT_CAMPAIGN, variables: { input: joinInput } },
+      result: {
+        data: {
+          joinUnitCampaign: {
+            __typename: 'UnitCampaignMembership',
+            unitCampaignId: 'UNITCAMPAIGN#uc1',
+            unitId: 'UNIT#u1',
+            profileId: 'PROFILE#p1',
+            campaignId: 'CAMPAIGN#c1',
+            sellerName: 'Scout Alpha',
+            campaignName: 'Personal Campaign Name',
+            status: 'ACTIVE',
+            joinedByAccountId: 'acct-1',
+            joinedAt: TIMESTAMP,
+            version: 1,
+          },
+        },
+      },
+    };
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, campaignsMock, differentNameJoinMock]);
 
     await screen.findByText('Springfield Pack');
     expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled();
@@ -450,8 +550,7 @@ describe('JoinUnitCampaignPage', () => {
     await waitFor(() => expect(joinButton).toBeEnabled());
     await userEvent.click(joinButton);
 
-    // Exact-variable mock match proves joinCode/profileId/campaignId AND the
-    // idempotency key all landed in the mutation input.
+    // Displays joinInfo.campaignName ("Fall 2026"), not the seller's personal campaign name.
     expect(await screen.findByText('Successfully joined Fall 2026!')).toBeInTheDocument();
     expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
 
@@ -459,34 +558,65 @@ describe('JoinUnitCampaignPage', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/scouts');
   });
 
-  test('surfaces a join mutation error', async () => {
-    const joinErrorMock: MockedResponse = {
-      request: { query: JOIN_UNIT_CAMPAIGN, variables: { input: joinInput } },
+  test('clears joinInfo when joinCode changes and reuses idempotencyKey on join retry', async () => {
+    const user = userEvent.setup();
+    const capturedKeys: string[] = [];
+    let counter = 0;
+    mockCreateIdempotencyKey.mockImplementation(() => `join-key-${++counter}`);
+
+    const makeJoinErrorMock = (): MockedResponse => ({
+      request: {
+        query: JOIN_UNIT_CAMPAIGN,
+        variables: (vars: { input: { idempotencyKey: string; joinCode: string } }) => {
+          capturedKeys.push(`${vars.input.joinCode}:${vars.input.idempotencyKey}`);
+          return true;
+        },
+      },
       error: new Error('Join refused by the unit'),
-    };
-    renderPage('/join?code=JOIN123', [profilesMock, joinInfoMock, campaignsMock, joinErrorMock]);
+    });
+
+    renderPage('/join?code=JOIN123', [
+      profilesMock,
+      emptySharesMock,
+      joinInfoMock,
+      campaignsMock,
+      makeJoinErrorMock(),
+      makeJoinErrorMock(),
+    ]);
 
     await screen.findByText('Springfield Pack');
     await selectProfileAndCampaign();
 
     const joinButton = await screen.findByRole('button', { name: /Join Campaign/i });
     await waitFor(() => expect(joinButton).toBeEnabled());
-    await userEvent.click(joinButton);
-
+    await user.click(joinButton);
     expect(await screen.findByText(/Join refused by the unit/i)).toBeInTheDocument();
+
+    await user.click(joinButton);
+    await waitFor(() => expect(capturedKeys).toHaveLength(2));
+    expect(capturedKeys[0]).toBe('JOIN123:join-key-1');
+    expect(capturedKeys[1]).toBe('JOIN123:join-key-1');
+
+    // Editing the join code clears verified info and disables Join until re-verified.
+    await user.type(screen.getByLabelText(/Join Code/i), 'X');
+    expect(screen.queryByText('Springfield Pack')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled();
+    mockCreateIdempotencyKey.mockImplementation(() => 'test-idempotency-key');
   });
 
-  test('surfaces a campaigns load error after profile selection', async () => {
+  test('surfaces a campaigns load error distinctly from an empty campaigns state', async () => {
     const campaignsErrorMock: MockedResponse = {
       request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
       error: new Error('Campaigns unavailable'),
     };
-    renderPage('/join?code=JOIN123', [profilesMock, joinInfoMock, campaignsErrorMock]);
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, campaignsErrorMock]);
 
     await screen.findByText('Springfield Pack');
     await selectProfile(/Scout Alpha/i);
 
     expect(await screen.findByText(/Campaigns unavailable/i)).toBeInTheDocument();
+    expect(screen.getByText(/Campaigns could not be loaded/i)).toBeInTheDocument();
+    expect(screen.queryByText(/This profile has no campaigns yet/i)).not.toBeInTheDocument();
   });
 
   test('shows the no-campaigns message for a profile without campaigns', async () => {
@@ -502,7 +632,7 @@ describe('JoinUnitCampaignPage', () => {
         },
       },
     };
-    renderPage('/join?code=JOIN123', [profilesMock, joinInfoMock, emptyCampaignsMock]);
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, emptyCampaignsMock]);
 
     await screen.findByText('Springfield Pack');
     await selectProfile(/Scout Alpha/i);
@@ -519,8 +649,77 @@ describe('JoinUnitCampaignPage', () => {
         },
       },
     };
-    renderPage('/join?code=NOCAT1', [profilesMock, noCatalogMock]);
+    renderPage('/join?code=NOCAT1', [profilesMock, emptySharesMock, noCatalogMock]);
 
     expect(await screen.findByText('Fall 2026 (2026)')).toBeInTheDocument();
+  });
+
+  test('ignores stale loadCampaigns responses when switching profiles quickly', async () => {
+    const slowP1Mock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      delay: 80,
+      result: {
+        data: {
+          listCampaignsByProfile: {
+            __typename: 'CampaignConnection',
+            campaigns: [{ ...profileCampaign, campaignName: 'Stale Alpha Campaign' }],
+            nextToken: null,
+          },
+        },
+      },
+    };
+    const fastP2Mock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p2' } },
+      delay: 0,
+      result: {
+        data: {
+          listCampaignsByProfile: {
+            __typename: 'CampaignConnection',
+            campaigns: [{ ...profileCampaign, profileId: 'PROFILE#p2', campaignId: 'CAMPAIGN#c2', campaignName: 'Beta Campaign' }],
+            nextToken: null,
+          },
+        },
+      },
+    };
+
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, slowP1Mock, fastP2Mock]);
+    await screen.findByText('Springfield Pack');
+
+    await selectProfile(/Scout Alpha/i);
+    await selectProfile(/Scout Beta/i);
+
+    const campaignCombobox = await screen.findByRole('combobox', { name: /^Campaign$/i });
+    await userEvent.click(campaignCombobox);
+    expect(await screen.findByRole('option', { name: /Beta Campaign/i })).toBeInTheDocument();
+
+    // Wait past the delayed stale profile #1 response; Beta Campaign must remain.
+    await new Promise((r) => setTimeout(r, 120));
+    expect(screen.queryByRole('option', { name: /Stale Alpha Campaign/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Beta Campaign/i })).toBeInTheDocument();
+  });
+
+  test('syncs joinCode and re-looks up when ?code= search param changes', async () => {
+    const user = userEvent.setup();
+    const secondJoinMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'SECOND9' } },
+      result: { data: { unitCampaignJoinInfo: { ...baseJoinInfo, unitDisplayName: 'Shelbyville Troop' } } },
+    };
+    render(
+      <MockedProvider mocks={[profilesMock, emptySharesMock, joinInfoMock, secondJoinMock]}>
+        <MemoryRouter initialEntries={['/join?code=JOIN123']}>
+          <Link to="/join?code=SECOND9">Switch Code</Link>
+          <Routes>
+            <Route path="/join" element={<JoinUnitCampaignPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+    expect(await screen.findByText('Springfield Pack')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('link', { name: 'Switch Code' }));
+
+    expect(await screen.findByText('Shelbyville Troop')).toBeInTheDocument();
+    expect((screen.getByLabelText(/Join Code/i) as HTMLInputElement).value).toBe('SECOND9');
+    expect(joinSuccessMock).toBeDefined();
   });
 });

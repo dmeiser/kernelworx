@@ -851,6 +851,69 @@ describe('UnitReportsPanel', () => {
       expect(screen.getByText('Total Value: $0.00')).toBeInTheDocument();
     });
   });
+
+  it('supports controlled activeTab/onTabChange and keeps the controlled tab selected', async () => {
+    const onTabChange = vi.fn();
+    const { rerender } = render(
+      <UnitReportsPanel
+        dataset={populatedDataset()}
+        orderLines={populatedOrderLines}
+        generatedAt={GENERATED_AT}
+        onRefresh={vi.fn()}
+        activeTab="show-sell"
+        onTabChange={onTabChange}
+      />,
+    );
+
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId('unit-report-tab-inventory'));
+    expect(onTabChange).toHaveBeenCalledWith('inventory');
+    // Controlled prop not yet updated -> still on Show & Sell.
+    expect(screen.getByText('Total Pool: $50.00')).toBeInTheDocument();
+
+    rerender(
+      <UnitReportsPanel
+        dataset={populatedDataset()}
+        orderLines={populatedOrderLines}
+        generatedAt={GENERATED_AT}
+        onRefresh={vi.fn()}
+        activeTab="inventory"
+        onTabChange={onTabChange}
+      />,
+    );
+    expect(screen.getByTestId('council-need-basis-chip')).toBeInTheDocument();
+    expect(screen.getByTestId('unit-report-tab-inventory')).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('catches rejected and synchronously throwing XLSX exports and shows a dismissible error', async () => {
+    const user = userEvent.setup();
+    mocks.downloadWorkbookXlsx.mockRejectedValueOnce(new Error('XLSX write failed'));
+    renderUnitPanel(populatedDataset());
+
+    await user.click(screen.getByTestId('download-show-sell-xlsx'));
+    expect(await screen.findByTestId('unit-xlsx-export-error')).toHaveTextContent('XLSX write failed');
+
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByTestId('unit-xlsx-export-error')).not.toBeInTheDocument();
+
+    // A sync throw and a non-Error rejection are also caught cleanly on other tabs.
+    mocks.downloadWorkbookXlsx.mockImplementationOnce(() => {
+      throw new Error('sync xlsx boom');
+    });
+    await user.click(screen.getByTestId('download-show-sell-xlsx'));
+    expect(await screen.findByTestId('unit-xlsx-export-error')).toHaveTextContent('sync xlsx boom');
+
+    await openUnitTab('unit-report-tab-seller');
+    mocks.downloadWorkbookXlsx.mockRejectedValueOnce('string failure');
+    await user.click(screen.getByTestId('download-seller-xlsx'));
+    await openUnitTab('unit-report-tab-inventory');
+    expect(await screen.findByText('string failure')).toBeInTheDocument();
+
+    await openUnitTab('unit-report-tab-we-owe');
+    mocks.downloadWorkbookXlsx.mockRejectedValueOnce(new Error('we-owe xlsx failure'));
+    await user.click(screen.getByTestId('download-we-owe-xlsx'));
+    expect(await screen.findByText('we-owe xlsx failure')).toBeInTheDocument();
+  });
 });
 
 describe('ScoutReportPanel', () => {
@@ -948,7 +1011,7 @@ describe('ScoutReportPanel', () => {
     expect(screen.getByText('No pending Show & Sell hours yet.')).toBeInTheDocument();
     expect(screen.getByText('No products in custody yet.')).toBeInTheDocument();
     expect(screen.getByText('No event commitments yet.')).toBeInTheDocument();
-    expect(screen.queryAllByRole('button', { name: 'Download .ics' })).toHaveLength(0);
+    expect(screen.queryAllByRole('button', { name: /^Download \.ics/ })).toHaveLength(0);
     expect(screen.getByText('Individual Sales: $0.00')).toBeInTheDocument();
     expect(screen.getByText('Approved Show & Sell Credits: $0.00')).toBeInTheDocument();
     expect(screen.getByText('Combined Total: $0.00')).toBeInTheDocument();
@@ -1010,8 +1073,11 @@ describe('ScoutReportPanel', () => {
     );
 
     const user = userEvent.setup();
-    const buttons = screen.getAllByRole('button', { name: 'Download .ics' });
-    expect(buttons).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: /^Download \.ics for / })).toHaveLength(2);
+    const buttons = [
+      screen.getByRole('button', { name: 'Download .ics for Community center' }),
+      screen.getByRole('button', { name: 'Download .ics for School gym' }),
+    ];
 
     await user.click(buttons[0]);
     expect(mocks.downloadSignupIcs).toHaveBeenCalledWith({
@@ -1042,5 +1108,51 @@ describe('ScoutReportPanel', () => {
       startAt: '2026-02-01T09:00:00.000Z',
       endAt: '2026-02-01T17:00:00.000Z',
     });
+  });
+
+  it('formats credit, pending, and commitment timestamps in dataset.unitTimezone, falling back to UTC', () => {
+    const { rerender } = render(
+      <ScoutReportPanel
+        dataset={scoutDataset()}
+        orders={populatedScoutOrders}
+        generatedAt={GENERATED_AT}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    const credits = screen.getByRole('table', { name: 'Approved credits' });
+    const commitments = screen.getByRole('table', { name: 'Event commitments' });
+    expect(within(credits).getByText('Jan 1, 2026, 3:00 AM CST')).toBeInTheDocument();
+    expect(within(commitments).getByText('Jan 1, 2026, 3:00 AM CST')).toBeInTheDocument();
+    expect(within(commitments).getByText('Jan 1, 2026, 11:00 AM CST')).toBeInTheDocument();
+    expect(screen.queryByText('2026-01-01T09:00:00.000Z')).not.toBeInTheDocument();
+
+    rerender(
+      <ScoutReportPanel
+        dataset={scoutDataset({ unitTimezone: null })}
+        orders={populatedScoutOrders}
+        generatedAt={GENERATED_AT}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    expect(within(screen.getByRole('table', { name: 'Approved credits' })).getByText('Jan 1, 2026, 9:00 AM UTC')).toBeInTheDocument();
+    expect(within(screen.getByRole('table', { name: 'Event commitments' })).getByText('Jan 1, 2026, 5:00 PM UTC')).toBeInTheDocument();
+  });
+
+  it('catches XLSX export rejections cleanly on Download XLSX', async () => {
+    mocks.downloadWorkbookXlsx.mockRejectedValueOnce(new Error('Scout XLSX failed'));
+    render(
+      <ScoutReportPanel
+        dataset={scoutDataset()}
+        orders={populatedScoutOrders}
+        generatedAt={GENERATED_AT}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId('download-scout-xlsx'));
+    expect(await screen.findByTestId('scout-xlsx-export-error')).toHaveTextContent('Scout XLSX failed');
   });
 });

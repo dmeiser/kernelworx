@@ -306,4 +306,35 @@ describe('UnitDetailPage', () => {
       expect(screen.getByRole('heading', { name: 'Renamed Troop' })).toBeInTheDocument();
     });
   });
+
+  test('background refetch keeps active tab mounted while loading and surfaces refetch errors non-destructively', async () => {
+    const user = userEvent.setup();
+    const delayedRefetchErrorMock: MockedResponse = {
+      request: { query: GET_UNIT, variables: { unitId: UNIT_ID } },
+      error: new Error('refetch boom'),
+      delay: 50,
+    };
+
+    renderPage([getUnitMock, delayedRefetchErrorMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-section')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('tab', { name: /campaigns/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('campaigns-section')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('campaigns-section-changed'));
+
+    // Active tab stays mounted even while refetch is in flight.
+    expect(screen.getByTestId('campaigns-section')).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText(/Failed to refresh unit: refetch boom/i)).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('campaigns-section')).toBeInTheDocument();
+  });
 });

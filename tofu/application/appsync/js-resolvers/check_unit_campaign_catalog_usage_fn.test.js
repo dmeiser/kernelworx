@@ -87,7 +87,7 @@ describe('check_unit_campaign_catalog_usage_fn response', () => {
 
         assert.throws(
             () => response(ctx),
-            /CatalogInUse: Cannot delete catalog: 1 unit campaign\(s\) are using it\. Please update or deactivate those unit campaigns first\./
+            /CatalogInUse: Cannot delete catalog: 1 unit campaign\(s\) still reference it\./
         );
     });
 
@@ -105,7 +105,7 @@ describe('check_unit_campaign_catalog_usage_fn response', () => {
 
         assert.throws(
             () => response(ctx),
-            /CatalogInUse: Cannot delete catalog: 3 unit campaign\(s\) are using it\. Please update or deactivate those unit campaigns first\./
+            /CatalogInUse: Cannot delete catalog: 3 unit campaign\(s\) still reference it\./
         );
     });
 

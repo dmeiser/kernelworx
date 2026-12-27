@@ -58,6 +58,9 @@ const UNIT_COPY: InviteCopy = {
 // Helpers (exported for unit tests)
 // ---------------------------------------------------------------------------
 
+/** Normalizes a URL invite code parameter for display and submission. */
+const normalizeCodeParam = (raw: string | null): string => (raw ?? '').trim().toUpperCase();
+
 /** `?mode=unit` selects the unit flow; anything else keeps the profile flow. */
 const resolveInviteMode = (modeParam: string | null): InviteMode => (modeParam === 'unit' ? 'unit' : 'profile');
 
@@ -115,13 +118,38 @@ const getSubmitIcon = (loading: boolean) => (loading ? <CircularProgress size={2
 export const AcceptInvitePage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const initialCode = searchParams.get('code') ?? '';
+  const urlMode = resolveInviteMode(searchParams.get('mode'));
+  const urlCode = normalizeCodeParam(searchParams.get('code'));
+  const searchParamsKey = `${urlMode}:${urlCode}`;
 
-  const [inviteCode, setInviteCode] = useState(initialCode);
-  const [mode, setMode] = useState<InviteMode>(resolveInviteMode(searchParams.get('mode')));
+  const [inviteCode, setInviteCode] = useState(urlCode);
+  const [mode, setMode] = useState<InviteMode>(urlMode);
   const [successMessage, setSuccessMessage] = useState('');
   const [error, setError] = useState('');
   const redirectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unitIdempotencyKeyRef = useRef<string | null>(null);
+  const lastSearchParamsRef = useRef(searchParamsKey);
+
+  const rotateUnitIdempotencyKey = () => {
+    unitIdempotencyKeyRef.current = null;
+  };
+
+  const getUnitIdempotencyKey = (): string => {
+    unitIdempotencyKeyRef.current ??= createIdempotencyKey();
+    return unitIdempotencyKeyRef.current;
+  };
+
+  useEffect(() => {
+    if (searchParamsKey === lastSearchParamsRef.current) {
+      return;
+    }
+    lastSearchParamsRef.current = searchParamsKey;
+    setMode(urlMode);
+    setInviteCode(urlCode);
+    setError('');
+    setSuccessMessage('');
+    rotateUnitIdempotencyKey();
+  }, [searchParamsKey, urlMode, urlCode]);
 
   useEffect(() => {
     return () => {
@@ -150,6 +178,7 @@ export const AcceptInvitePage: React.FC = () => {
   const handleUnitSuccess = (data: GqlRedeemUnitInviteMutation) => {
     setSuccessMessage(buildUnitSuccessMessage());
     setInviteCode('');
+    rotateUnitIdempotencyKey();
     scheduleRedirect(buildUnitRedirectPath(data.redeemUnitInvite.unitId));
   };
 
@@ -164,6 +193,7 @@ export const AcceptInvitePage: React.FC = () => {
     setMode(resolveInviteMode(newValue));
     setError('');
     setSuccessMessage('');
+    rotateUnitIdempotencyKey();
   };
 
   const [redeemInvite, { loading: profileLoading }] = useMutation<{
@@ -188,14 +218,14 @@ export const AcceptInvitePage: React.FC = () => {
       return;
     }
 
-    const code = inviteCode.trim();
+    const code = inviteCode.trim().toUpperCase();
     try {
       if (mode === 'unit') {
         await redeemUnitInvite({
           variables: {
             input: {
               inviteCode: code,
-              idempotencyKey: createIdempotencyKey(),
+              idempotencyKey: getUnitIdempotencyKey(),
             },
           },
         });
@@ -310,7 +340,10 @@ export const AcceptInvitePage: React.FC = () => {
                   label="Invite Code"
                   placeholder="Enter the code from your invite"
                   value={inviteCode}
-                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                  onChange={(e) => {
+                    rotateUnitIdempotencyKey();
+                    setInviteCode(e.target.value.toUpperCase());
+                  }}
                   disabled={inputDisabled}
                   autoFocus
                   variant="outlined"
@@ -349,6 +382,7 @@ export const AcceptInvitePage: React.FC = () => {
 
 /* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
 export {
+  normalizeCodeParam,
   resolveInviteMode,
   getInviteCopy,
   getInviteHelpText,

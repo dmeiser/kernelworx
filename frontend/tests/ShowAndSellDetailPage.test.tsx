@@ -851,4 +851,55 @@ describe('ShowAndSellDetailPage', () => {
       expect(screen.getByTestId('allocations-position-count')).toHaveTextContent('2');
     });
   });
+
+  test('renders not-found when dataset unitId or unitCampaignId does not match the route', async () => {
+    const mismatchedDatasetMock: MockedResponse = {
+      request: { query: SHOW_AND_SELL_DATASET, variables: { showAndSellId: SHOW_AND_SELL_ID } },
+      result: {
+        data: {
+          showAndSellDataset: makeDataset({ unitCampaignId: 'uc-other' }),
+        },
+      },
+    };
+    renderPage([getUnitMock, getInventoryMock, mismatchedDatasetMock]);
+
+    await waitFor(() => {
+      expect(screen.getByText('Show & Sell Not Found')).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(
+        `Show & Sell "${SHOW_AND_SELL_ID}" does not belong to unit "${UNIT_ID}" and campaign "${UNIT_CAMPAIGN_ID}".`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  test('refetchAll keeps the active tab and dialog mounted even when a refetch fails', async () => {
+    const user = userEvent.setup();
+    const datasetRefetchErrorMock: MockedResponse = {
+      request: { query: SHOW_AND_SELL_DATASET, variables: { showAndSellId: SHOW_AND_SELL_ID } },
+      error: new Error('refetch failed'),
+    };
+    const inventoryRefetchMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+      result: { data: { unitCampaignInventory: makeInventory() } },
+      delay: 100,
+    };
+
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock, datasetRefetchErrorMock, inventoryRefetchMock]);
+    await waitForLoaded();
+
+    await user.click(screen.getByRole('tab', { name: /sales desk/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('sales-section')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('sales-section-changed'));
+
+    // Never unmounts to the loading spinner or error alert; active tab stays mounted.
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('sales-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Failed to load Show & Sell schedule/)).not.toBeInTheDocument();
+  });
 });

@@ -108,23 +108,51 @@ const UnitsContent: React.FC<UnitsContentProps> = ({ units, onCreate }) =>
     <UnitList units={units} />
   );
 
+const getErrorText = (err: unknown, fallback: string): string =>
+  err instanceof Error && err.message ? err.message : fallback;
+
+const getBackgroundError = (refetchError: string | null, queryError: Error | undefined): string | null =>
+  refetchError ?? queryError?.message ?? null;
+
+const RefreshErrorBanner: React.FC<{ message: string | null }> = ({ message }) =>
+  message ? <ErrorAlert message={`Failed to refresh units: ${message}`} /> : null;
+
+const getUnitsInitialState = (
+  hasData: boolean,
+  loading: boolean,
+  error: Error | undefined,
+): React.ReactNode | null => {
+  if (hasData) {
+    return null;
+  }
+  if (loading) {
+    return <LoadingState />;
+  }
+  return error ? <ErrorAlert message={`Failed to load units: ${error.message}`} /> : null;
+};
+
 export const UnitsPage: React.FC = () => {
   const navigate = useNavigate();
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
+  const [refetchError, setRefetchError] = useState<string | null>(null);
 
   const { data, loading, error, refetch } = useQuery<{ myUnits: GqlUnitFieldsFragment[] }>(MY_UNITS, {
     fetchPolicy: 'network-only',
   });
 
-  if (loading) {
-    return <LoadingState />;
-  }
-
-  if (error) {
-    return <ErrorAlert message={`Failed to load units: ${error.message}`} />;
+  const initialState = getUnitsInitialState(Boolean(data), loading, error);
+  if (initialState) {
+    return initialState;
   }
 
   const units = data?.myUnits ?? [];
+
+  const handleCreated = () => {
+    setRefetchError(null);
+    void refetch().catch((err: unknown) => {
+      setRefetchError(getErrorText(err, 'Failed to refresh units.'));
+    });
+  };
 
   return (
     <Box>
@@ -140,13 +168,12 @@ export const UnitsPage: React.FC = () => {
           />
         }
       />
+      <RefreshErrorBanner message={getBackgroundError(refetchError, error)} />
       <UnitsContent units={units} onCreate={() => setCreateDialogOpen(true)} />
       <CreateUnitDialog
         open={createDialogOpen}
         onClose={() => setCreateDialogOpen(false)}
-        onCreated={() => {
-          void refetch();
-        }}
+        onCreated={handleCreated}
       />
     </Box>
   );

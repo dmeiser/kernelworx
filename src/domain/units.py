@@ -133,6 +133,8 @@ def normalize_metadata_key(unit_type: str, unit_number: int, city: str, state: s
 
 def validate_timezone(timezone_name: str) -> str:
     """Return the stripped IANA timezone name; blank or unknown zones are rejected."""
+    if not isinstance(timezone_name, str):
+        raise AppError(ErrorCode.INVALID_INPUT, "Timezone must be a string")
     name = timezone_name.strip()
     if not name:
         raise AppError(ErrorCode.INVALID_INPUT, "Timezone must not be blank")
@@ -183,6 +185,8 @@ def _require_positive_int(value: Any, field: str) -> int:
 
 def _require_bounded_text(value: str, field: str, max_length: int) -> str:
     """Require non-blank text within the length bound; return it stripped."""
+    if not isinstance(value, str):
+        raise AppError(ErrorCode.INVALID_INPUT, f"{field} must be a string")
     cleaned = value.strip()
     if not cleaned:
         raise AppError(ErrorCode.INVALID_INPUT, f"{field} must not be blank")
@@ -196,6 +200,8 @@ def _require_bounded_text(value: str, field: str, max_length: int) -> str:
 
 def _require_state_code(state: str) -> str:
     """Require a two-letter uppercase state code; return it stripped."""
+    if not isinstance(state, str):
+        raise AppError(ErrorCode.INVALID_INPUT, "State must be a string")
     cleaned = state.strip()
     if not _STATE_CODE_PATTERN.fullmatch(cleaned):
         raise AppError(ErrorCode.INVALID_INPUT, "State must be a two-letter uppercase code")
@@ -531,7 +537,13 @@ def verify_qr_magic_bytes(data: bytes, ext: str) -> bool:
 
 
 def verify_sha256(data: bytes, expected_hex: str) -> bool:
-    """Constant-time comparison of the bytes' digest against the expected hex."""
+    """Constant-time comparison of the bytes' digest against the expected hex.
+
+    A non-string or non-ASCII expected digest fails closed as False: only
+    ASCII hex reaches ``hmac.compare_digest``, which rejects non-ASCII input.
+    """
+    if not isinstance(expected_hex, str) or not expected_hex.isascii():
+        return False
     return hmac.compare_digest(hashlib.sha256(data).hexdigest(), expected_hex.lower())
 
 

@@ -134,4 +134,16 @@ describe('useCreateCampaignPageSetup', () => {
 
     expect(result.current.formState).toBe(initialFormState);
   });
+
+  it('keeps the profile refetch callback reference stable across rerenders', async () => {
+    const { result, rerender } = renderHook(() => useCreateCampaignPageSetup());
+    await waitFor(() => expect(result.current.profilesLoading).toBe(false));
+
+    const firstCallback = mockUseProfileRefetch.mock.calls.at(-1)?.[0];
+    rerender();
+    rerender();
+
+    const lastCallback = mockUseProfileRefetch.mock.calls.at(-1)?.[0];
+    expect(lastCallback).toBe(firstCallback);
+  });
 });

@@ -41,7 +41,7 @@
  * `onOpenPrintableSheets`, the header offers "Printable Sheets".
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import {
   Alert,
@@ -502,6 +502,59 @@ const QuantityFields: React.FC<QuantityFieldsProps> = ({
   </>
 );
 
+/** Returns the same idempotency key while the payload matches, else creates a new one. */
+const resolveDialogKey = (
+  ref: React.MutableRefObject<{ fingerprint: string; key: string } | null>,
+  payload: unknown,
+): string => {
+  const fingerprint = JSON.stringify(payload);
+  if (ref.current?.fingerprint !== fingerprint) {
+    ref.current = { fingerprint, key: createIdempotencyKey() };
+  }
+  return ref.current.key;
+};
+
+/** Sale line items whose productId is missing from the current catalog. */
+const findMissingCatalogLines = (
+  sale: SaleRow | null,
+  products: ProductRow[],
+): SaleRow['lineItems'] => {
+  if (sale === null) {
+    return [];
+  }
+  const productIds = new Set(products.map((product) => product.productId));
+  return sale.lineItems.filter((item) => !productIds.has(item.productId));
+};
+
+/** True when correcting a sale on a we-owe-disabled event that carries stored we-owe qty. */
+const hasDroppedStoredWeOwe = (sale: SaleRow | null, weOweEnabled: boolean): boolean =>
+  sale !== null && !weOweEnabled && sale.lineItems.some((item) => item.weOweQty > 0);
+
+/** Trimmed Other payment details from a sale snapshot, or null when blank. */
+const saleOtherDetails = (sale: SaleRow): string | null =>
+  trimOrNull(editableText(sale.paymentMethodSnapshot.otherDetails));
+
+/** Alerts for sale corrections that drop stored we-owe or reference missing products. */
+const SaleCorrectionAlerts: React.FC<{
+  dropsWeOwe: boolean;
+  missingProducts: SaleRow['lineItems'];
+}> = ({ dropsWeOwe, missingProducts }) => (
+  <>
+    {dropsWeOwe && (
+      <Alert severity="warning">
+        We Owe is disabled for this Show &amp; Sell. Saving this correction will set stored We Owe quantities to 0.
+      </Alert>
+    )}
+    {missingProducts.length > 0 && (
+      <Alert severity="error">
+        {`Cannot correct this sale because these products are missing from the catalog: ${missingProducts
+          .map((item) => item.productNameSnapshot)
+          .join(', ')}.`}
+      </Alert>
+    )}
+  </>
+);
+
 interface SaleFormDialogProps {
   /** The sale being corrected; null records a new sale. */
   sale: SaleRow | null;
@@ -513,7 +566,7 @@ interface SaleFormDialogProps {
   weOweEnabled: boolean;
   isLoading: boolean;
   onClose: () => void;
-  onSubmit: (submission: SaleSubmission) => Promise<void>;
+  onSubmit: (submission: SaleSubmission, idempotencyKey: string) => Promise<void>;
 }
 
 /** The sale entry dialog: payment method, buyer fields, quantity drafts, and the correction reason. */
@@ -534,6 +587,17 @@ const SaleFormDialog: React.FC<SaleFormDialogProps> = ({
   const [drafts, setDrafts] = useState(initial.drafts);
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const missingProducts = findMissingCatalogLines(sale, products);
+  const dropsWeOwe = hasDroppedStoredWeOwe(sale, weOweEnabled);
+  const blocked = missingProducts.length > 0;
+
+  const handleClose = (): void => {
+    if (!isLoading) {
+      onClose();
+    }
+  };
 
   const handleFormChange = (key: keyof SaleFormValues, value: string): void => {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -544,6 +608,9 @@ const SaleFormDialog: React.FC<SaleFormDialogProps> = ({
   };
 
   const handleSubmit = async (): Promise<void> => {
+    if (blocked) {
+      return;
+    }
     const reasonError = validateCorrectionReason(reason, sale !== null);
     if (reasonError !== null) {
       setFormError(reasonError);
@@ -555,8 +622,10 @@ const SaleFormDialog: React.FC<SaleFormDialogProps> = ({
       return;
     }
     setFormError(null);
+    const submission: SaleSubmission = { ...validated.submission, reason: resolveReason(reason) };
+    const idempotencyKey = resolveDialogKey(idempotencyRef, submission);
     try {
-      await onSubmit({ ...validated.submission, reason: resolveReason(reason) });
+      await onSubmit(submission, idempotencyKey);
       onClose();
     } catch (caught) {
       setFormError((caught as Error).message);
@@ -564,7 +633,7 @@ const SaleFormDialog: React.FC<SaleFormDialogProps> = ({
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth>
+    <Dialog open onClose={handleClose} fullWidth>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -573,6 +642,7 @@ const SaleFormDialog: React.FC<SaleFormDialogProps> = ({
               {formError}
             </Alert>
           )}
+          <SaleCorrectionAlerts dropsWeOwe={dropsWeOwe} missingProducts={missingProducts} />
           <PaymentFields
             options={initial.paymentOptions}
             form={form}
@@ -600,10 +670,10 @@ const SaleFormDialog: React.FC<SaleFormDialogProps> = ({
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={isLoading}>
+        <Button onClick={handleClose} disabled={isLoading}>
           Cancel
         </Button>
-        <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading}>
+        <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading || blocked}>
           {submitLabel}
         </Button>
       </DialogActions>
@@ -615,22 +685,31 @@ interface VoidSaleDialogProps {
   sale: SaleRow;
   isLoading: boolean;
   onClose: () => void;
-  onSubmit: (sale: SaleRow, reason: string) => Promise<void>;
+  onSubmit: (sale: SaleRow, reason: string, idempotencyKey: string) => Promise<void>;
 }
 
 /** The void dialog: the required void reason and the void action. */
 const VoidSaleDialog: React.FC<VoidSaleDialogProps> = ({ sale, isLoading, onClose, onSubmit }) => {
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const handleClose = (): void => {
+    if (!isLoading) {
+      onClose();
+    }
+  };
 
   const handleSubmit = async (): Promise<void> => {
-    if (reason.trim() === '') {
+    const trimmed = reason.trim();
+    if (trimmed === '') {
       setFormError('Void Reason must not be blank.');
       return;
     }
     setFormError(null);
+    const idempotencyKey = resolveDialogKey(idempotencyRef, { saleId: sale.saleId, reason: trimmed });
     try {
-      await onSubmit(sale, reason.trim());
+      await onSubmit(sale, trimmed, idempotencyKey);
       onClose();
     } catch (caught) {
       setFormError((caught as Error).message);
@@ -638,7 +717,7 @@ const VoidSaleDialog: React.FC<VoidSaleDialogProps> = ({ sale, isLoading, onClos
   };
 
   return (
-    <Dialog open onClose={onClose} fullWidth>
+    <Dialog open onClose={handleClose} fullWidth>
       <DialogTitle>Void Sale</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -656,7 +735,7 @@ const VoidSaleDialog: React.FC<VoidSaleDialogProps> = ({ sale, isLoading, onClos
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={isLoading}>
+        <Button onClick={handleClose} disabled={isLoading}>
           Cancel
         </Button>
         <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={isLoading}>
@@ -695,29 +774,37 @@ interface SaleRowCardProps {
   onVoid: (sale: SaleRow) => void;
 }
 
-/** One recorded sale: buyer, markers, payment, time, total, lines, and actions. */
-const SaleRowCard: React.FC<SaleRowCardProps> = ({ sale, unitTimezone, saleOpen, onCorrect, onVoid }) => (
-  <Stack spacing={1} sx={{ py: 1, borderBottom: 1, borderColor: 'divider' }}>
-    <Stack direction="row" spacing={1} alignItems="center">
-      <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-        {sale.buyerName ?? 'Walk-up'}
+/** One recorded sale: buyer, markers, payment, other details, time, total, lines, and actions. */
+const SaleRowCard: React.FC<SaleRowCardProps> = ({ sale, unitTimezone, saleOpen, onCorrect, onVoid }) => {
+  const otherDetails = saleOtherDetails(sale);
+  return (
+    <Stack spacing={1} sx={{ py: 1, borderBottom: 1, borderColor: 'divider' }}>
+      <Stack direction="row" spacing={1} alignItems="center">
+        <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+          {sale.buyerName ?? 'Walk-up'}
+        </Typography>
+        {sale.revision > 1 && <Chip label={`Rev ${sale.revision}`} size="small" variant="outlined" />}
+        {sale.status === 'VOIDED' && <Chip label="Voided" size="small" color="secondary" />}
+      </Stack>
+      <Typography variant="body2" color="text.secondary">
+        {`${formatInTimezone(sale.saleAt, unitTimezone)} · ${sale.paymentMethodSnapshot.displayName} · ${formatCents(sale.totalCents)}`}
       </Typography>
-      {sale.revision > 1 && <Chip label={`Rev ${sale.revision}`} size="small" variant="outlined" />}
-      {sale.status === 'VOIDED' && <Chip label="Voided" size="small" color="secondary" />}
+      {otherDetails !== null && (
+        <Typography variant="body2" color="text.secondary">
+          {otherDetails}
+        </Typography>
+      )}
+      {sale.lineItems.map((line) => (
+        <Typography key={line.lineItemId} variant="body2">
+          {saleLineLabel(line)}
+        </Typography>
+      ))}
+      <Stack direction="row" spacing={1}>
+        <SaleActions sale={sale} saleOpen={saleOpen} onCorrect={onCorrect} onVoid={onVoid} />
+      </Stack>
     </Stack>
-    <Typography variant="body2" color="text.secondary">
-      {`${formatInTimezone(sale.saleAt, unitTimezone)} · ${sale.paymentMethodSnapshot.displayName} · ${formatCents(sale.totalCents)}`}
-    </Typography>
-    {sale.lineItems.map((line) => (
-      <Typography key={line.lineItemId} variant="body2">
-        {saleLineLabel(line)}
-      </Typography>
-    ))}
-    <Stack direction="row" spacing={1}>
-      <SaleActions sale={sale} saleOpen={saleOpen} onCorrect={onCorrect} onVoid={onVoid} />
-    </Stack>
-  </Stack>
-);
+  );
+};
 
 interface SalesStatusNoticeProps {
   event: EventRow;
@@ -748,9 +835,9 @@ interface SalesDialogsProps {
   onCloseRecord: () => void;
   onCloseCorrect: () => void;
   onCloseVoid: () => void;
-  onSubmitRecord: (submission: SaleSubmission) => Promise<void>;
-  onSubmitCorrect: (sale: SaleRow, submission: SaleSubmission) => Promise<void>;
-  onSubmitVoid: (sale: SaleRow, reason: string) => Promise<void>;
+  onSubmitRecord: (submission: SaleSubmission, idempotencyKey: string) => Promise<void>;
+  onSubmitCorrect: (sale: SaleRow, submission: SaleSubmission, idempotencyKey: string) => Promise<void>;
+  onSubmitVoid: (sale: SaleRow, reason: string, idempotencyKey: string) => Promise<void>;
 }
 
 /** The record, correct, and void dialogs, each rendered only while its trigger is active. */
@@ -798,7 +885,7 @@ const SalesDialogs: React.FC<SalesDialogsProps> = ({
         weOweEnabled={weOweEnabled}
         isLoading={correcting}
         onClose={onCloseCorrect}
-        onSubmit={(submission) => onSubmitCorrect(correctSale, submission)}
+        onSubmit={(submission, idempotencyKey) => onSubmitCorrect(correctSale, submission, idempotencyKey)}
       />
     )}
     {voidSale !== null && (
@@ -869,17 +956,24 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
   const [correctSale, setCorrectSale] = useState<SaleRow | null>(null);
   const [voidSale, setVoidSale] = useState<SaleRow | null>(null);
 
+  const handleMutationError = (): void => {
+    onChanged();
+  };
+
   const [createSale, { loading: recording }] = useMutation<GqlCreateShowAndSellSaleMutation>(
     CREATE_SHOW_AND_SELL_SALE,
+    { onError: handleMutationError },
   );
   const [correctSaleWrite, { loading: correcting }] = useMutation<GqlCorrectShowAndSellSaleMutation>(
     CORRECT_SHOW_AND_SELL_SALE,
+    { onError: handleMutationError },
   );
   const [voidSaleWrite, { loading: voiding }] = useMutation<GqlVoidShowAndSellSaleMutation>(
     VOID_SHOW_AND_SELL_SALE,
+    { onError: handleMutationError },
   );
 
-  const handleRecordSubmit = async (submission: SaleSubmission): Promise<void> => {
+  const handleRecordSubmit = async (submission: SaleSubmission, idempotencyKey: string): Promise<void> => {
     await createSale({
       variables: {
         input: {
@@ -891,14 +985,18 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
           buyerEmail: submission.buyerEmail,
           lineItems: submission.lineItems,
           expectedEventVersion: event.version,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey,
         },
       },
     });
     onChanged();
   };
 
-  const handleCorrectSubmit = async (sale: SaleRow, submission: SaleSubmission): Promise<void> => {
+  const handleCorrectSubmit = async (
+    sale: SaleRow,
+    submission: SaleSubmission,
+    idempotencyKey: string,
+  ): Promise<void> => {
     await correctSaleWrite({
       variables: {
         input: {
@@ -913,14 +1011,14 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
           reason: submission.reason,
           expectedEventVersion: event.version,
           expectedSaleVersion: sale.version,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey,
         },
       },
     });
     onChanged();
   };
 
-  const handleVoidSubmit = async (sale: SaleRow, reason: string): Promise<void> => {
+  const handleVoidSubmit = async (sale: SaleRow, reason: string, idempotencyKey: string): Promise<void> => {
     await voidSaleWrite({
       variables: {
         input: {
@@ -929,7 +1027,7 @@ export const EventSalesSection: React.FC<EventSalesSectionProps> = ({
           reason,
           expectedEventVersion: event.version,
           expectedSaleVersion: sale.version,
-          idempotencyKey: createIdempotencyKey(),
+          idempotencyKey,
         },
       },
     });

@@ -74,12 +74,14 @@ function isCountedSale(sale: SaleInput): boolean {
  * history. Keys keep first-seen order; the table cell sorts them.
  */
 function paymentMethodBreakdown(countedSales: SaleInput[]): Record<string, number> {
-  const totals: Record<string, number> = {};
+  const totals = new Map<string, number>();
   for (const sale of countedSales) {
     const name = sale.paymentMethodSnapshot.displayName;
-    totals[name] = (totals[name] ?? 0) + sale.totalCents;
+    totals.set(name, (totals.get(name) ?? 0) + sale.totalCents);
   }
-  return totals;
+  // Object.fromEntries defines own data properties (even for "__proto__"),
+  // never invoking Object.prototype setters.
+  return Object.fromEntries(totals);
 }
 
 /** Reads the event's approved finalization, or zeros when none is approved. */
@@ -90,7 +92,9 @@ function finalizationMoney(event: ShowAndSellEventInput): FinalizationMoney {
   }
   return {
     wholePoolCents: approved.wholePoolCents,
-    cashExpectedCents: approved.cash.calculatedExpectedCashCents,
+    // Expected Cash must reconcile with Actual Cash and Discrepancy (which the
+    // schema defines against the adjusted expected cash, after manual adjustments).
+    cashExpectedCents: approved.cash.adjustedExpectedCashCents,
     actualCashCents: approved.cash.actualCashCents,
     discrepancyCents: approved.cash.discrepancyCents,
     totalConfirmedMinutes: approved.totalConfirmedMinutes,

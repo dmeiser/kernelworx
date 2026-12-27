@@ -174,23 +174,15 @@ def _revoke_grants(table_name: str, unit_ids: list[str], db_account_id: str, cli
         unit.commit(client=client)
 
 
-def preflight_and_revoke_unit_grants(account_id: str, *, units_table: Any = None, client: Any = None) -> int:
-    """Sweep one account's unit grants ahead of account deletion.
+def _verified_grant_unit_ids(table: Any, db_account_id: str) -> list[str]:
+    """The account's granted unit ids whose GRANT rows still exist on the base table.
 
-    Queries the account's rows on ``accountId-unitId-index`` (paginated),
-    keeps the grant rows, and strongly consistent-reads the METADATA of
-    every granted unit BEFORE mutating anything: any unit at ``adminCount``
-    <= 1 refuses the whole sweep with CONFLICT (the account is a sole Unit
-    Admin and may not leave). Otherwise one transaction per chunk of 50
-    units deletes each ``GRANT#<accountId>`` row (conditioned on the row
-    existing) and decrements each METADATA ``adminCount``/bumps ``version``
-    (conditioned on ``adminCount > 1``), so a concurrent admin change
-    cancels the batch as CONFLICT instead of half-applying. Returns the
-    number of grants revoked; an account with no index rows returns 0
-    without touching the table.
+    The ``accountId-unitId-index`` GSI is eventually consistent and can keep
+    projecting a grant that was just revoked, so every candidate grant row is
+    re-read strongly against the base table and only the grants that still
+    exist count. A retry after a partial sweep therefore treats an absent
+    grant as gone instead of failing or double-revoking it.
     """
-    table = _resolve_units_table(units_table)
-    db_account_id = _require_account_id(account_id)
     grants = query_all_items(
         table,
         {
@@ -199,9 +191,59 @@ def preflight_and_revoke_unit_grants(account_id: str, *, units_table: Any = None
             "ExpressionAttributeValues": {":accountId": db_account_id},
         },
     )
-    if not grants:
+    verified: list[str] = []
+    for unit_id in _granted_unit_ids(grants):
+        response: dict[str, Any] = table.get_item(
+            Key={"pk": f"UNIT#{unit_id}", "sk": f"{_GRANT_SK_PREFIX}{db_account_id}"},
+            ConsistentRead=True,
+        )
+        if response.get("Item") is not None:
+            verified.append(unit_id)
+    return verified
+
+
+def assert_not_sole_unit_admin(account_id: str, *, units_table: Any = None) -> list[str]:
+    """Read-only sole-Unit-Admin preflight; returns the account's verified grants.
+
+    Queries ``accountId-unitId-index`` for the account's rows, keeps the grant
+    rows whose GRANT still exists on the base table (strongly consistent --
+    a just-revoked grant the GSI still projects is treated as gone), and
+    refuses with CONFLICT when any verified unit is at ``adminCount`` <= 1.
+    Nothing is revoked: the caller decides what the verified set means (the
+    deletion sweep revokes it). An account with no surviving grants returns an
+    empty list -- a no-op, never a failure.
+    """
+    table = _resolve_units_table(units_table)
+    db_account_id = _require_account_id(account_id)
+    verified_unit_ids = _verified_grant_unit_ids(table, db_account_id)
+    if not verified_unit_ids:
+        return []
+    _assert_not_sole_admin(table, verified_unit_ids)
+    return verified_unit_ids
+
+
+def preflight_and_revoke_unit_grants(account_id: str, *, units_table: Any = None, client: Any = None) -> int:
+    """Sweep one account's unit grants ahead of account deletion.
+
+    Queries the account's rows on ``accountId-unitId-index`` (paginated),
+    keeps the grant rows whose GRANT still exists on the base table (the GSI
+    is eventually consistent and can project a just-revoked grant; the strong
+    base-table re-read is the membership proof), and strongly consistent-reads
+    the METADATA of every verified grant BEFORE mutating anything: any unit at
+    ``adminCount`` <= 1 refuses the whole sweep with CONFLICT (the account is
+    a sole Unit Admin and may not leave). Otherwise one transaction per chunk
+    of 50 units deletes each ``GRANT#<accountId>`` row (conditioned on the row
+    existing) and decrements each METADATA ``adminCount``/bumps ``version``
+    (conditioned on ``adminCount > 1``), so a concurrent admin change cancels
+    the batch as CONFLICT instead of half-applying. Returns the number of
+    grants revoked; an account with no index rows -- or none whose grant still
+    exists -- returns 0 without touching the table.
+    """
+    table = _resolve_units_table(units_table)
+    db_account_id = _require_account_id(account_id)
+    unit_ids = _verified_grant_unit_ids(table, db_account_id)
+    if not unit_ids:
         return 0
-    unit_ids = _granted_unit_ids(grants)
     _assert_not_sole_admin(table, unit_ids)
     _revoke_grants(table.table_name, unit_ids, db_account_id, client)
     return len(unit_ids)

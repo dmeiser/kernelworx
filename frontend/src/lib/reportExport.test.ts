@@ -213,17 +213,70 @@ describe('downloadWorkbookXlsx', () => {
     expect(mockBookAppendSheet).toHaveBeenCalledWith(expect.anything(), expect.anything(), 'X'.repeat(31));
   });
 
-  it('falls back to Sheet1 when nothing usable is left in the name', async () => {
+  it('falls back to Sheet1 when nothing usable is left in the name and deduplicates the fallback', async () => {
     await downloadWorkbookXlsx(
       [
         { name: '', headers: ['H'], rows: [['v']] },
         { name: '///', headers: ['H'], rows: [['v']] },
+        { name: "''", headers: ['H'], rows: [['v']] },
       ],
       'report.xlsx',
     );
 
     expect(mockBookAppendSheet).toHaveBeenNthCalledWith(1, expect.anything(), expect.anything(), 'Sheet1');
-    expect(mockBookAppendSheet).toHaveBeenNthCalledWith(2, expect.anything(), expect.anything(), 'Sheet1');
+    expect(mockBookAppendSheet).toHaveBeenNthCalledWith(2, expect.anything(), expect.anything(), 'Sheet1 (2)');
+    expect(mockBookAppendSheet).toHaveBeenNthCalledWith(3, expect.anything(), expect.anything(), 'Sheet1 (3)');
+  });
+
+  it('strips leading and trailing apostrophes from sheet names', async () => {
+    await downloadWorkbookXlsx(
+      [{ name: "'=Summary'", headers: ['H'], rows: [['v']] }],
+      'report.xlsx',
+    );
+
+    expect(mockBookAppendSheet).toHaveBeenCalledWith(expect.anything(), expect.anything(), '=Summary');
+  });
+
+  it('deduplicates identical and post-sanitization-colliding sheet names', async () => {
+    await downloadWorkbookXlsx(
+      [
+        { name: 'Summary', headers: ['H'], rows: [['a']] },
+        { name: 'Summary', headers: ['H'], rows: [['b']] },
+        { name: 'Sum/mary', headers: ['H'], rows: [['c']] },
+        { name: 'Sum?mary', headers: ['H'], rows: [['d']] },
+      ],
+      'report.xlsx',
+    );
+
+    expect(mockBookAppendSheet).toHaveBeenNthCalledWith(1, expect.anything(), expect.anything(), 'Summary');
+    expect(mockBookAppendSheet).toHaveBeenNthCalledWith(2, expect.anything(), expect.anything(), 'Summary (2)');
+    expect(mockBookAppendSheet).toHaveBeenNthCalledWith(3, expect.anything(), expect.anything(), 'Summary (3)');
+    expect(mockBookAppendSheet).toHaveBeenNthCalledWith(4, expect.anything(), expect.anything(), 'Summary (4)');
+  });
+
+  it('suffixes duplicate 31-character sheet names within the 31-character cap', async () => {
+    const longName = 'L'.repeat(31);
+    await downloadWorkbookXlsx(
+      [
+        { name: longName, headers: ['H'], rows: [['a']] },
+        { name: longName, headers: ['H'], rows: [['b']] },
+        { name: 'Taken (2)', headers: ['H'], rows: [['c']] },
+        { name: 'Taken', headers: ['H'], rows: [['d']] },
+        { name: 'Taken', headers: ['H'], rows: [['e']] },
+      ],
+      'report.xlsx',
+    );
+
+    const names = mockBookAppendSheet.mock.calls.map((call) => call[2] as string);
+    expect(names[0]).toBe(longName);
+    expect(names[1]).toBe(`${'L'.repeat(27)} (2)`);
+    expect(names[1]).toHaveLength(31);
+    // 'Taken (2)' was already taken by sheet 3, so 'Taken' skips straight to 'Taken (3)'.
+    expect(names.slice(2)).toEqual(['Taken (2)', 'Taken', 'Taken (3)']);
+    expect(new Set(names).size).toBe(names.length);
+    for (const name of names) {
+      expect(name.length).toBeLessThanOrEqual(31);
+    }
   });
 });
 

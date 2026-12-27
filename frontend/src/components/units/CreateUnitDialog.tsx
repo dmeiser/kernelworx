@@ -12,7 +12,7 @@
  * warning alert instead of reporting a plain success.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import {
   Alert,
@@ -72,7 +72,7 @@ const createEmptyUnitForm = (): CreateUnitFormState => ({
 
 /** Shown when the server warns that another unit shares this metadata. */
 const DUPLICATE_METADATA_MESSAGE =
-  'Warning: another Unit already shares the same type, number, city, and state. Double-check the unit list before creating another.';
+  'Unit created. Warning: another Unit already shares the same type, number, city, and state. Double-check the unit list before creating another.';
 
 /** Validates the unit identity fields; returns an error message or null. */
 const validateUnitIdentity = (form: CreateUnitFormState): string | null => {
@@ -97,8 +97,8 @@ const validateUnitLocation = (form: CreateUnitFormState): string | null => {
   return null;
 };
 
-/** Builds the CREATE_UNIT input from the form, minting a fresh idempotency key. */
-const buildCreateUnitInput = (form: CreateUnitFormState) => ({
+/** Builds the CREATE_UNIT input from the form with the submission's idempotency key. */
+const buildCreateUnitInput = (form: CreateUnitFormState, idempotencyKey: string) => ({
   unitType: form.unitType,
   unitNumber: Number.parseInt(form.unitNumber, 10),
   city: form.city.trim(),
@@ -107,7 +107,7 @@ const buildCreateUnitInput = (form: CreateUnitFormState) => ({
   timezone: form.timezone.trim(),
   splitDefault: form.splitDefault,
   councilNeedBasis: form.councilNeedBasis,
-  idempotencyKey: createIdempotencyKey(),
+  idempotencyKey,
 });
 
 interface DialogAlertsProps {
@@ -115,7 +115,6 @@ interface DialogAlertsProps {
   mutationError: string | null;
   duplicateWarning: string | null;
   onDismissMutationError: () => void;
-  onDismissWarning: () => void;
 }
 
 /** Stacks the validation, mutation-error, and duplicate-metadata alerts. */
@@ -124,7 +123,6 @@ const DialogAlerts: React.FC<DialogAlertsProps> = ({
   mutationError,
   duplicateWarning,
   onDismissMutationError,
-  onDismissWarning,
 }) => (
   <Stack spacing={1}>
     {formError && (
@@ -137,11 +135,7 @@ const DialogAlerts: React.FC<DialogAlertsProps> = ({
         {mutationError}
       </Alert>
     )}
-    {duplicateWarning && (
-      <Alert severity="warning" onClose={onDismissWarning}>
-        {duplicateWarning}
-      </Alert>
-    )}
+    {duplicateWarning && <Alert severity="warning">{duplicateWarning}</Alert>}
   </Stack>
 );
 
@@ -251,29 +245,70 @@ export interface CreateUnitDialogProps {
   onCreated: () => void;
 }
 
+interface DialogFooterActionsProps {
+  createdWithWarning: boolean;
+  loading: boolean;
+  onClose: () => void;
+  onSubmit: () => void;
+}
+
+/** Footer actions: only Close after a duplicate-warning create so it cannot re-submit. */
+const DialogFooterActions: React.FC<DialogFooterActionsProps> = ({
+  createdWithWarning,
+  loading,
+  onClose,
+  onSubmit,
+}) =>
+  createdWithWarning ? (
+    <Button onClick={onClose} variant="contained">
+      Close
+    </Button>
+  ) : (
+    <>
+      <Button onClick={onClose} disabled={loading}>
+        Cancel
+      </Button>
+      <Button onClick={onSubmit} variant="contained" disabled={loading}>
+        {loading ? <CircularProgress size={20} /> : 'Create Unit'}
+      </Button>
+    </>
+  );
+
 export const CreateUnitDialog: React.FC<CreateUnitDialogProps> = ({ open, onClose, onCreated }) => {
   const [form, setForm] = useState<CreateUnitFormState>(createEmptyUnitForm);
   const [formError, setFormError] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [duplicateWarning, setDuplicateWarning] = useState<string | null>(null);
+  const idempotencyKeyRef = useRef<string | null>(null);
 
-  // Reset every field and alert whenever the dialog opens.
+  const rotateIdempotencyKey = () => {
+    idempotencyKeyRef.current = null;
+  };
+
+  const getIdempotencyKey = (): string => {
+    idempotencyKeyRef.current ??= createIdempotencyKey();
+    return idempotencyKeyRef.current;
+  };
+
+  // Reset every field, alert, and idempotency key whenever the dialog opens.
   useEffect(() => {
     if (open) {
       setForm(createEmptyUnitForm());
       setFormError(null);
       setMutationError(null);
       setDuplicateWarning(null);
+      rotateIdempotencyKey();
     }
   }, [open]);
 
   const [createUnit, { loading }] = useMutation<{ createUnit: GqlUnitFieldsFragment }>(CREATE_UNIT, {
     onCompleted: (data) => {
+      onCreated();
+      rotateIdempotencyKey();
       if (data.createUnit.duplicateMetadataWarning) {
         setDuplicateWarning(DUPLICATE_METADATA_MESSAGE);
         return;
       }
-      onCreated();
       onClose();
     },
     onError: (error) => {
@@ -281,19 +316,31 @@ export const CreateUnitDialog: React.FC<CreateUnitDialogProps> = ({ open, onClos
     },
   });
 
+  const handleClose = () => {
+    if (!loading) {
+      onClose();
+    }
+  };
+
   const handleFieldChange = (field: keyof CreateUnitFormState, value: string) => {
+    rotateIdempotencyKey();
     setForm((current) => ({ ...current, [field]: value }));
   };
 
   const handleSplitDefaultChange = (value: GqlSplitMethod) => {
+    rotateIdempotencyKey();
     setForm((current) => ({ ...current, splitDefault: value }));
   };
 
   const handleCouncilNeedBasisChange = (value: GqlCouncilNeedBasis) => {
+    rotateIdempotencyKey();
     setForm((current) => ({ ...current, councilNeedBasis: value }));
   };
 
   const handleSubmit = async () => {
+    if (duplicateWarning !== null) {
+      return;
+    }
     const identityError = validateUnitIdentity(form);
     const locationError = identityError ?? validateUnitLocation(form);
     if (locationError) {
@@ -301,16 +348,19 @@ export const CreateUnitDialog: React.FC<CreateUnitDialogProps> = ({ open, onClos
       return;
     }
     setFormError(null);
+    setMutationError(null);
     try {
-      await createUnit({ variables: { input: buildCreateUnitInput(form) } });
+      await createUnit({ variables: { input: buildCreateUnitInput(form, getIdempotencyKey()) } });
     } catch {
       // onError already surfaced the message; swallow the rejection so it does
       // not surface as an unhandled promise rejection.
     }
   };
 
+  const createdWithWarning = duplicateWarning !== null;
+
   return (
-    <Dialog open={open} onClose={onClose} fullWidth>
+    <Dialog open={open} onClose={handleClose} fullWidth>
       <DialogTitle>Create Unit</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
@@ -322,11 +372,10 @@ export const CreateUnitDialog: React.FC<CreateUnitDialogProps> = ({ open, onClos
               setFormError(null);
               setMutationError(null);
             }}
-            onDismissWarning={() => setDuplicateWarning(null)}
           />
           <FormFields
             form={form}
-            disabled={loading}
+            disabled={loading || createdWithWarning}
             onFieldChange={handleFieldChange}
             onSplitDefaultChange={handleSplitDefaultChange}
             onCouncilNeedBasisChange={handleCouncilNeedBasisChange}
@@ -334,12 +383,12 @@ export const CreateUnitDialog: React.FC<CreateUnitDialogProps> = ({ open, onClos
         </Stack>
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose} disabled={loading}>
-          Cancel
-        </Button>
-        <Button onClick={() => { void handleSubmit(); }} variant="contained" disabled={loading}>
-          {loading ? <CircularProgress size={20} /> : 'Create Unit'}
-        </Button>
+        <DialogFooterActions
+          createdWithWarning={createdWithWarning}
+          loading={loading}
+          onClose={handleClose}
+          onSubmit={() => { void handleSubmit(); }}
+        />
       </DialogActions>
     </Dialog>
   );

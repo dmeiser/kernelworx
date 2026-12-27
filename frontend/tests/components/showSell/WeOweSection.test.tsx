@@ -657,4 +657,33 @@ describe('WeOweSection', () => {
     });
     expect(screen.getByRole('heading', { name: 'Fulfill We Owe' })).toBeInTheDocument();
   });
+
+  test('defaults fulfill source to Council Direct when reservedQty is 0 and validates against uncoveredQty', async () => {
+    const user = userEvent.setup();
+    renderSection([
+      obligationsMock([
+        makeObligation({
+          weOweId: 'we-owe-zero-reserved',
+          buyerName: 'Zero Reserved Buyer',
+          remainingQty: 4,
+          reservedQty: 0,
+          uncoveredQty: 2,
+        }),
+      ]),
+    ]);
+    await screen.findByText('Zero Reserved Buyer');
+
+    await user.click(screen.getByRole('button', { name: /^fulfill$/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('combobox', { name: /^stock source$/i })).toHaveTextContent('Council Direct');
+
+    fireEvent.change(within(dialog).getByLabelText(/^Fulfill Quantity/), { target: { value: '3' } });
+    await user.click(within(dialog).getByRole('button', { name: /^deliver stock$/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByText('Fulfill Quantity from Council Direct must be a whole number from 1 to 2.'),
+      ).toBeInTheDocument();
+    });
+    expect(capturedFulfillInput).toBeUndefined();
+  });
 });

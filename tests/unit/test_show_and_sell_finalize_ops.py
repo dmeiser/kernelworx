@@ -1148,6 +1148,97 @@ class TestFinalizeAfterReopen:
         assert marker is not None
         _assert_uuid(str(marker["resultId"]))
 
+    def test_re_finalization_subtracts_reserved_we_owe_fulfillments_after_prior_approved_at(
+        self, dynamodb_table: Any
+    ) -> None:
+        _seed_unit_stack()
+        _seed_catalog()
+        _seed_profiles()
+        _seed_event(
+            status="REOPENED",
+            version=3,
+            latest_finalization_id=PRIOR_FINAL_ID,
+            rounding_draft={OTHER_PROFILE: 1},
+        )
+        _seed_signup(EVENT_ID, "slot-1", PROFILE_ID, actual_minutes=30)
+        _seed_signup(EVENT_ID, "slot-2", OTHER_PROFILE, actual_minutes=10)
+        _seed_signup(EVENT_ID, "slot-3", THIRD_PROFILE, actual_minutes=20)
+        _seed_sale()
+        _seed_balance()
+        _seed_allocation(status="RELEASED", remaining=0, released=2, version=2)
+        tables.unit_campaign_ledger.put_item(
+            Item={
+                "pk": LEDGER_PK,
+                "sk": f"FINAL#{EVENT_ID}#0001",
+                "finalizationId": PRIOR_FINAL_ID,
+                "showAndSellId": EVENT_ID,
+                "versionNumber": 1,
+                "sourceEventVersion": 1,
+                "wholePoolCents": 1000,
+                "saleCount": 1,
+                "totalConfirmedMinutes": 60,
+                "status": "SUSPENDED",
+                "approvedAt": "2026-01-15T10:00:00.000000Z",
+                "credits": _credit_rows(),
+                "returnLines": [
+                    {
+                        "productId": PRODUCT,
+                        "productName": "Widget",
+                        "expectedReturnQty": 4,
+                        "actualReturnQty": 4,
+                        "varianceQty": 0,
+                        "reason": None,
+                    }
+                ],
+                "salesSnapshot": [_sale_snapshot_entry()],
+                "createdAt": SEED_TS,
+                "updatedAt": SEED_TS,
+            }
+        )
+        tables.unit_campaign_ledger.put_item(
+            Item={
+                "pk": LEDGER_PK,
+                "sk": "WE_OWE#owe-1",
+                "weOweId": "owe-1",
+                "showAndSellId": EVENT_ID,
+                "productId": PRODUCT,
+                "status": "OPEN",
+                "unitPriceCentsSnapshot": PRICE_CENTS,
+                "originalQty": 2,
+                "fulfilledQty": 2,
+                "cancelledQty": 0,
+                "remainingQty": 0,
+                "reservedQty": 0,
+                "version": 2,
+                "createdAt": SEED_TS,
+                "updatedAt": SEED_TS,
+                "fulfillments": [
+                    {
+                        "fulfillmentId": "f-1",
+                        "source": "RESERVED_KERNEL",
+                        "quantity": 2,
+                        "occurredAt": "2026-01-16T10:00:00.000000Z",
+                    }
+                ],
+            }
+        )
+        _seed_credit_summary(entries=_stored_summary_entries())
+        result = ops.finalize_show_and_sell(
+            _finalize_args(
+                expectedVersion=3,
+                idempotencyKey="finalize-we-owe",
+                manualCashAdjustmentCents=0,
+                manualCashAdjustmentReason=None,
+                actualCashCents=1000,
+                cashDiscrepancyExplanation=None,
+                returns=[{"productId": PRODUCT, "actualReturnQty": 2}],
+            ),
+            ADMIN_SUB,
+        )
+        line = result["finalization"]["returnLines"][0]
+        assert line["expectedReturnQty"] == 2
+        assert line["varianceQty"] == 0
+
 
 class TestReopen:
     """reopenShowAndSell: suspend the APPROVED finalization, seed the rounding draft, roll back credits."""

@@ -22,7 +22,10 @@ import { normalizeIdOrPrefix } from './lib/ids.js';
 export function request(ctx) {
     return {
         operation: 'GetItem',
-        key: util.dynamodb.toMapValues({ catalogId: ctx.args.catalogId })
+        key: util.dynamodb.toMapValues({ catalogId: ctx.args.catalogId }),
+        // Strongly consistent: the authorization read must not observe a stale
+        // snapshot of a catalog a concurrent writer already changed.
+        consistentRead: true
     };
 }
 

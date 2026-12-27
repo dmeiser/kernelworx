@@ -64,16 +64,29 @@ const buildSettingsFormFromUnit = (unit: GqlUnitFieldsFragment): SettingsFormSta
   councilNeedBasis: unit.councilNeedBasis,
 });
 
+/** Returns the selectable unit types, preserving a custom existing value. */
+const getUnitTypeOptions = (currentUnitType: string) => {
+  if (!currentUnitType || SETTINGS_UNIT_TYPES.some((unitType) => unitType.value === currentUnitType)) {
+    return SETTINGS_UNIT_TYPES;
+  }
+  return [...SETTINGS_UNIT_TYPES, { value: currentUnitType, label: currentUnitType }];
+};
+
+/** Validates a unit number as strictly positive whole digits. */
+const validateUnitNumber = (text: string): string | null => {
+  const trimmed = text.trim();
+  if (!/^\d+$/.test(trimmed) || Number(trimmed) <= 0) {
+    return 'Unit number must be a positive whole number';
+  }
+  return null;
+};
+
 /** Validates the unit identity fields; returns an error message or null. */
 const validateUnitIdentity = (form: SettingsFormState): string | null => {
   if (!form.unitType) {
     return 'Unit type is required';
   }
-  const unitNumber = Number.parseInt(form.unitNumber, 10);
-  if (!Number.isInteger(unitNumber) || unitNumber <= 0) {
-    return 'Unit number must be a positive whole number';
-  }
-  return null;
+  return validateUnitNumber(form.unitNumber);
 };
 
 /** Validates the location fields; returns an error message or null. */
@@ -92,7 +105,7 @@ const buildUpdateUnitInput = (unit: GqlUnitFieldsFragment, form: SettingsFormSta
   unitId: unit.unitId,
   expectedVersion: unit.version,
   unitType: form.unitType,
-  unitNumber: Number.parseInt(form.unitNumber, 10),
+  unitNumber: Number(form.unitNumber.trim()),
   city: form.city.trim(),
   state: form.state.trim(),
   displayName: form.displayName.trim() || null,
@@ -132,6 +145,7 @@ const SettingsAlerts: React.FC<SettingsAlertsProps> = ({ formError, mutationErro
 
 interface FormFieldsProps {
   form: SettingsFormState;
+  currentUnitType: string;
   disabled: boolean;
   onFieldChange: (field: keyof SettingsFormState, value: string) => void;
   onSplitDefaultChange: (value: GqlSplitMethod) => void;
@@ -141,27 +155,30 @@ interface FormFieldsProps {
 /** The settings form's editable fields. */
 const FormFields: React.FC<FormFieldsProps> = ({
   form,
+  currentUnitType,
   disabled,
   onFieldChange,
   onSplitDefaultChange,
   onCouncilNeedBasisChange,
-}) => (
-  <Stack spacing={2}>
-    <FormControl fullWidth required disabled={disabled}>
-      <InputLabel id="unit-settings-type-label">Unit Type</InputLabel>
-      <Select
-        labelId="unit-settings-type-label"
-        value={form.unitType}
-        onChange={(event: SelectChangeEvent<string>) => onFieldChange('unitType', event.target.value)}
-        label="Unit Type"
-      >
-        {SETTINGS_UNIT_TYPES.map((unitType) => (
-          <MenuItem key={unitType.value} value={unitType.value}>
-            {unitType.label}
-          </MenuItem>
-        ))}
-      </Select>
-    </FormControl>
+}) => {
+  const unitTypeOptions = getUnitTypeOptions(currentUnitType);
+  return (
+    <Stack spacing={2}>
+      <FormControl fullWidth required disabled={disabled}>
+        <InputLabel id="unit-settings-type-label">Unit Type</InputLabel>
+        <Select
+          labelId="unit-settings-type-label"
+          value={form.unitType}
+          onChange={(event: SelectChangeEvent<string>) => onFieldChange('unitType', event.target.value)}
+          label="Unit Type"
+        >
+          {unitTypeOptions.map((unitType) => (
+            <MenuItem key={unitType.value} value={unitType.value}>
+              {unitType.label}
+            </MenuItem>
+          ))}
+        </Select>
+      </FormControl>
     <TextField
       label="Unit Number"
       type="number"
@@ -226,7 +243,8 @@ const FormFields: React.FC<FormFieldsProps> = ({
       </Select>
     </FormControl>
   </Stack>
-);
+  );
+};
 
 export interface UnitSettingsSectionProps {
   unit: GqlUnitFieldsFragment;
@@ -253,6 +271,7 @@ export const UnitSettingsSection: React.FC<UnitSettingsSectionProps> = ({ unit, 
     },
     onError: (error) => {
       setMutationError(error.message);
+      onUnitChanged();
     },
   });
 
@@ -269,6 +288,8 @@ export const UnitSettingsSection: React.FC<UnitSettingsSectionProps> = ({ unit, 
   };
 
   const handleSave = async () => {
+    setSuccessMessage(null);
+    setMutationError(null);
     const identityError = validateUnitIdentity(form);
     const locationError = identityError ?? validateUnitLocation(form);
     if (locationError) {
@@ -276,8 +297,6 @@ export const UnitSettingsSection: React.FC<UnitSettingsSectionProps> = ({ unit, 
       return;
     }
     setFormError(null);
-    setSuccessMessage(null);
-    setMutationError(null);
     try {
       await updateUnit({ variables: { input: buildUpdateUnitInput(unit, form) } });
     } catch {
@@ -303,6 +322,7 @@ export const UnitSettingsSection: React.FC<UnitSettingsSectionProps> = ({ unit, 
       />
       <FormFields
         form={form}
+        currentUnitType={unit.unitType}
         disabled={loading}
         onFieldChange={handleFieldChange}
         onSplitDefaultChange={handleSplitDefaultChange}

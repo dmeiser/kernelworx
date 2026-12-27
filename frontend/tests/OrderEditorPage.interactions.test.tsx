@@ -270,6 +270,7 @@ const mockUpdateOrderResult = {
 type CapturedCreateInput = {
   fulfillmentMode?: string;
   idempotencyKey?: string;
+  orderDate?: string;
   lineItems?: Array<{ productId: string; quantity: number }>;
 };
 
@@ -1211,6 +1212,94 @@ describe('OrderEditorPage - Scout custody stock toggle (create mode)', () => {
     expect(capturedInput.fulfillmentMode).toBe('NONE');
     expect(typeof capturedInput.idempotencyKey).toBe('string');
   }, 25000);
+
+  test('reuses the same idempotencyKey and orderDate on network-error retry', async () => {
+    const capturedInputs: CapturedCreateInput[] = [];
+    const recordVariables = (vars: Record<string, any>) => {
+      capturedInputs.push(vars.input as CapturedCreateInput);
+      return true;
+    };
+    const failCreateMock: MockedResponse = {
+      request: { query: CREATE_ORDER, variables: recordVariables },
+      error: new Error('Network connection lost'),
+    };
+    const successCreateMock: MockedResponse = {
+      request: { query: CREATE_ORDER, variables: recordVariables },
+      result: { data: { createOrder: mockCreatedOrder } },
+    };
+
+    renderCreateOrder(baseMocks([failCreateMock, successCreateMock]));
+    await fillCreateForm();
+
+    fireEvent.click(screen.getByRole('button', { name: /create order/i }));
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Network connection lost/i)).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /create order/i })).toBeEnabled();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /create order/i }));
+    await waitFor(
+      () => {
+        expect(mockNavigate).toHaveBeenCalledWith(
+          `/scouts/${encodeURIComponent(PROFILE_RAW)}/campaigns/${encodeURIComponent(CAMPAIGN_RAW)}/orders`,
+        );
+      },
+      { timeout: 5000 },
+    );
+
+    expect(capturedInputs).toHaveLength(2);
+    expect(capturedInputs[0].idempotencyKey).toBeTruthy();
+    expect(capturedInputs[1].idempotencyKey).toBe(capturedInputs[0].idempotencyKey);
+    expect(capturedInputs[0].orderDate).toBeTruthy();
+    expect(capturedInputs[1].orderDate).toBe(capturedInputs[0].orderDate);
+  }, 25000);
+
+  test('rotates idempotencyKey and orderDate when create inputs change after a failed attempt', async () => {
+    const capturedInputs: CapturedCreateInput[] = [];
+    const recordVariables = (vars: Record<string, any>) => {
+      capturedInputs.push(vars.input as CapturedCreateInput);
+      return true;
+    };
+    const failFirst: MockedResponse = {
+      request: { query: CREATE_ORDER, variables: recordVariables },
+      error: new Error('First network failure'),
+    };
+    const failSecond: MockedResponse = {
+      request: { query: CREATE_ORDER, variables: recordVariables },
+      error: new Error('Second network failure'),
+    };
+
+    renderCreateOrder(baseMocks([failFirst, failSecond]));
+    await fillCreateForm();
+
+    fireEvent.click(screen.getByRole('button', { name: /create order/i }));
+    await waitFor(
+      () => {
+        expect(screen.getByText(/First network failure/i)).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /create order/i })).toBeEnabled();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Notes/i), { target: { value: 'Please leave at porch' } });
+    fireEvent.click(screen.getByRole('button', { name: /create order/i }));
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Second network failure/i)).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+
+    expect(capturedInputs).toHaveLength(2);
+    expect(capturedInputs[0].idempotencyKey).not.toBe(capturedInputs[1].idempotencyKey);
+  }, 25000);
 });
 
 describe('OrderEditorPage - Edit Order', () => {
@@ -1758,6 +1847,84 @@ describe('OrderEditorPage - Edit Order line item mapping', () => {
       },
       { timeout: 3000 },
     );
+  }, 25000);
+
+  test('locks product swap and remove on a reversed line with fulfilledQuantity 0 via order.fulfillments', async () => {
+    const reversedOrder = {
+      getOrder: {
+        ...mockExistingOrder.getOrder,
+        lineItems: [
+          {
+            __typename: 'OrderLineItem',
+            lineItemId: 'LINE~reversed',
+            productId: 'PROD~A',
+            productName: 'Caramel Corn',
+            quantity: 2,
+            pricePerUnitCents: 1000,
+            subtotalCents: 2000,
+            fulfilledQuantity: 0,
+          },
+          {
+            __typename: 'OrderLineItem',
+            lineItemId: 'LINE~untouched',
+            productId: 'PROD~B',
+            productName: 'Butter Popcorn',
+            quantity: 1,
+            pricePerUnitCents: 2000,
+            subtotalCents: 2000,
+            fulfilledQuantity: 0,
+          },
+        ],
+        fulfillments: [
+          {
+            __typename: 'OrderFulfillment',
+            fulfillmentId: 'FUL~1',
+            lineItemId: 'LINE~reversed',
+            productId: 'PROD~A',
+            quantity: 2,
+            source: 'SCOUT_CUSTODY',
+            recordType: 'FULFILLMENT',
+            reversalOfFulfillmentId: null,
+            occurredAt: '2025-10-02T00:00:00Z',
+            actorAccountId: 'ACCOUNT#owner',
+            movementId: null,
+          },
+          {
+            __typename: 'OrderFulfillment',
+            fulfillmentId: 'FUL~2',
+            lineItemId: 'LINE~reversed',
+            productId: 'PROD~A',
+            quantity: -2,
+            source: 'SCOUT_CUSTODY',
+            recordType: 'REVERSAL',
+            reversalOfFulfillmentId: 'FUL~1',
+            occurredAt: '2025-10-03T00:00:00Z',
+            actorAccountId: 'ACCOUNT#owner',
+            movementId: null,
+          },
+        ],
+      },
+    };
+
+    renderEditOrder(orderMocks({ data: reversedOrder }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByDisplayValue('Jane Smith')).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+
+    const productSelects = screen.getAllByRole('combobox', { name: 'Select' });
+    expect(productSelects[0]).toBeDisabled();
+    expect(productSelects[1]).toBeEnabled();
+
+    const deleteButtons = screen
+      .getAllByRole('button')
+      .filter((btn) => btn.querySelector('svg[data-testid="DeleteIcon"]'));
+    expect(deleteButtons).toHaveLength(2);
+    expect(deleteButtons[0]).toBeDisabled();
+    expect(deleteButtons[1]).toBeEnabled();
   }, 25000);
 });
 

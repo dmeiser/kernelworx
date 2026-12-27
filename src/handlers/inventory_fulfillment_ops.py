@@ -44,6 +44,12 @@ _ORDER_RECORD_KEYS = (
     "movementId",
 )
 
+# Membership row layout + the statuses a Scout return accepts (a removed scout
+# may still return stock it holds). Mirrors unit_campaign_ops; the ledger module
+# is not owned here, so the two constants are redefined locally.
+_MEMBER_SK_SEP = "#MEMBER#"
+_RETURNABLE_STATUSES = frozenset({"ACTIVE", "REMOVED"})
+
 
 def _find_line(order: Dict[str, Any], line_id: str) -> Dict[str, Any]:
     for line in order.get("lineItems") or []:
@@ -84,12 +90,18 @@ def _append_record(order: Dict[str, Any], record: Dict[str, Any]) -> List[Dict[s
 
 
 def _queue_fulfill_ledger(
-    unit: TransactUnitOfWork, ctx: Dict[str, Any], product_id: str, quantity: int, source: str, now: str
+    unit: TransactUnitOfWork,
+    ctx: Dict[str, Any],
+    product_id: str,
+    quantity: int,
+    source: str,
+    now: str,
+    bal_v: int,
+    sold: int,
 ) -> Tuple[Tuple[int, int, int, int], str]:
     """Queue the source-specific balance write (none for COUNCIL_DIRECT); return (deltas, movement_type)."""
     if source == "KERNEL_STOCK":
-        sold = ledger._int_of(ledger._read_balance(ctx["pk"], product_id).get("soldInPossessionQty"))
-        ledger._queue_balance(unit, ctx["pk"], product_id, "kernelPhysicalQty", -quantity, None, now, min_after=sold)
+        ledger._queue_balance(unit, ctx["pk"], product_id, "kernelPhysicalQty", -quantity, bal_v, now, min_after=sold)
         return (-quantity, 0, 0, 0), "ORDER_KERNEL_FULFILLMENT"
     return (0, 0, 0, 0), "ORDER_COUNCIL_FULFILLMENT"
 
@@ -113,13 +125,21 @@ def _queue_reversal_ledger(
     return (quantity, 0, 0, 0), None
 
 
+def _require_return_membership(ctx: Dict[str, Any], profile_id: str) -> None:
+    """A scout may return held stock while ACTIVE or REMOVED; the stored campaignId is not re-checked."""
+    sk = f"{ctx['ucSk']}{_MEMBER_SK_SEP}{profile_id}"
+    member = ledger._get_item(ledger.tables.units, {"pk": f"UNIT#{ctx['unitId']}", "sk": sk})
+    if member is None or member.get("status") not in _RETURNABLE_STATUSES:
+        raise AppError(ErrorCode.NOT_FOUND, "Scout is not a member of this unit campaign")
+
+
 def return_stock_from_scout(arguments: Dict[str, Any], caller_id: str) -> Dict[str, Any]:
     """Return a scout's held stock to the kernel ledger; the batch is all-or-nothing."""
     ctx = ledger._unit_context(arguments, caller_id)
     if (replay := ledger._check_replay(arguments, caller_id, "returnStockFromScout")) is not None:
         return dict(replay)
     profile_id, campaign_id = ledger._scout_pair(arguments)
-    ledger._require_membership(ctx["unitId"], ctx["ucSk"], profile_id, campaign_id)
+    _require_return_membership(ctx, profile_id)
     validated = inventory_rules.validate_return_batch(arguments.get("items"), _scout_custody(ctx, profile_id))
     actor = payment._db_caller(caller_id)
     idem = validate_idempotency_key(arguments.get("idempotencyKey"))
@@ -128,6 +148,8 @@ def return_stock_from_scout(arguments: Dict[str, Any], caller_id: str) -> Dict[s
     pair = (profile_id, campaign_id)
     reason = inventory_rules.validate_optional_reason(arguments.get("reason"))
     names = ledger._catalog_products(ctx["catalogId"])
+    seller = ledger._seller_name(profile_id)
+    alloc, owed, scout, unfulfilled = ledger._demand_sums(ctx)
 
     def queue(unit: TransactUnitOfWork) -> Tuple[Dict[str, Any], None]:
         positions: List[Dict[str, Any]] = []
@@ -145,12 +167,40 @@ def return_stock_from_scout(arguments: Dict[str, Any], caller_id: str) -> Dict[s
                     ctx, mid, "SCOUT_RETURN", product_id, deltas, now, actor, idem, profileId=profile_id, reason=reason
                 ),
             )
-            positions.append(ledger._position_view(ctx, product_id, balance, deltas, now))
+            sums = {
+                "assigned": alloc.get(product_id, 0),
+                "owed": owed.get(product_id, 0),
+                "scout": scout.get(product_id, 0) + deltas[3],
+                "unfulfilled": unfulfilled.get(product_id, 0),
+            }
+            after_balance = {
+                **balance,
+                "kernelPhysicalQty": ledger._int_of(balance.get("kernelPhysicalQty")) + deltas[0],
+                "soldInPossessionQty": ledger._int_of(balance.get("soldInPossessionQty")) + deltas[1],
+                "councilOnOrderQty": ledger._int_of(balance.get("councilOnOrderQty")) + deltas[2],
+                "version": ledger._int_of(balance.get("version")) + 1,
+                "updatedAt": now,
+            }
+            positions.append(ledger._position_from(product_id, names.get(product_id, product_id), after_balance, sums))
             after = dict(row)
             after["withScoutQty"] = ledger._int_of(row.get("withScoutQty")) - quantity
             after["version"] = ledger._int_of(row.get("version")) + 1
             after["updatedAt"] = now
-            custody.append(ledger._custody_view(ctx, after, names))
+            after["campaignId"] = campaign_id
+            pid = str(after.get("productId", ""))
+            custody.append(
+                {
+                    "unitCampaignId": ctx["ucId"],
+                    "profileId": str(after.get("profileId", "")),
+                    "sellerName": seller,
+                    "campaignId": str(after.get("campaignId", "")),
+                    "productId": pid,
+                    "productName": names.get(pid, pid),
+                    "withScoutQty": ledger._int_of(after.get("withScoutQty")),
+                    "version": ledger._int_of(after.get("version")),
+                    "updatedAt": str(after.get("updatedAt", "")),
+                }
+            )
         return {"positions": positions, "custodyBalances": custody}, None
 
     result: Dict[str, Any] = ledger._commit_ledger_write(
@@ -167,12 +217,18 @@ def fulfill_individual_order_line(arguments: Dict[str, Any], caller_id: str) -> 
     order = ledger._get_order(payment._clean_text(arguments, "orderId"), ctx["ucId"])
     line = _find_line(order, payment._clean_text(arguments, "lineItemId"))
     product_id = str(line.get("productId", ""))
+    balance = ledger._read_balance(ctx["pk"], product_id)
+    sold = ledger._int_of(balance.get("soldInPossessionQty"))
+    sellable = ledger._int_of(balance.get("kernelPhysicalQty")) - sold
+    alloc, _, _, _ = ledger._demand_sums(ctx)
+    unassigned = max(0, sellable - alloc.get(product_id, 0))
+    bal_v = ledger._int_of(balance.get("version"))
     remaining = ledger._int_of(line.get("quantity")) - ledger._int_of(line.get("fulfilledQuantity"))
     quantity, source = inventory_rules.validate_fulfillment(
         quantity=arguments.get("quantity"),
         remaining_qty=remaining,
         source=arguments.get("source"),
-        unassigned_kernel_qty=ledger._unassigned_kernel(ctx, product_id),
+        unassigned_kernel_qty=unassigned,
     )
     actor = payment._db_caller(caller_id)
     idem = validate_idempotency_key(arguments.get("idempotencyKey"))
@@ -193,7 +249,7 @@ def fulfill_individual_order_line(arguments: Dict[str, Any], caller_id: str) -> 
 
     def queue(unit: TransactUnitOfWork) -> Tuple[Dict[str, Any], None]:
         ledger._queue_order_update(unit, _order_key(order), lines, records, expected)
-        deltas, movement_type = _queue_fulfill_ledger(unit, ctx, product_id, quantity, source, now)
+        deltas, movement_type = _queue_fulfill_ledger(unit, ctx, product_id, quantity, source, now, bal_v, sold)
         unit.put(
             ledger._ledger().table_name,
             ledger._movement_row(
@@ -240,6 +296,10 @@ def reverse_individual_order_fulfillment(arguments: Dict[str, Any], caller_id: s
     mid = str(uuid.uuid4())
     rid = str(uuid.uuid4())
     pair = (str(order.get("profileId", "")), str(order.get("campaignId", "")))
+    if source == "SCOUT_CUSTODY":
+        stored_campaign = str(ledger._read_custody(ctx["pk"], pair[0], product_id).get("campaignId", ""))
+        if stored_campaign:
+            pair = (pair[0], stored_campaign)
     line_id = str(target.get("lineItemId", ""))
     lines = _next_lines(order, line_id, -quantity)
     record = dict(

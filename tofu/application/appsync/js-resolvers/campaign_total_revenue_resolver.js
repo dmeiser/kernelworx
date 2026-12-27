@@ -36,7 +36,9 @@ export function response(ctx) {
 
     let total = 0;
     for (const order of ctx.result.items) {
-        total += order.totalAmountCents;
+        if (typeof order.totalAmountCents === 'number' && Number.isFinite(order.totalAmountCents)) {
+            total += order.totalAmountCents;
+        }
     }
     return total;
 }

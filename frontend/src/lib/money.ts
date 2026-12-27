@@ -13,17 +13,18 @@
 /**
  * Format integer cents as a USD display string.
  *
- * Null/undefined renders as `$0.00` (absent money is zero money in every
+ * Null/undefined and non-finite numbers (`NaN`, `Infinity`, `-Infinity`)
+ * render as `$0.00` (absent or non-finite money is zero money in every
  * surface that uses this). Negative cents render as `-$5.00`, matching
  * `Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })`
  * output for the equivalent dollar amount, including thousands separators
  * (`$1,234.56`).
  *
- * @param cents - Integer cents (GraphQL `Int` fields); null/undefined -> `$0.00`
+ * @param cents - Integer cents (GraphQL `Int` fields); null/undefined/non-finite -> `$0.00`
  * @returns Formatted currency string, e.g. `1250` -> `"$12.50"`
  */
 export function formatCents(cents: number | null | undefined): string {
-  if (cents === null || cents === undefined) {
+  if (cents === null || cents === undefined || !Number.isFinite(cents)) {
     return '$0.00';
   }
   const isNegative = cents < 0;
@@ -40,14 +41,14 @@ export function formatCents(cents: number | null | undefined): string {
  * no thousands separators), suitable for `<input type="text">` fields that
  * feed {@link parseDollarsToCents} back on save.
  *
- * Null/undefined renders as `0.00`; negative cents keep their sign
- * (`-500` -> `"-5.00"`).
+ * Null/undefined and non-finite numbers (`NaN`, `Infinity`, `-Infinity`)
+ * render as `0.00`; negative cents keep their sign (`-500` -> `"-5.00"`).
  *
- * @param cents - Integer cents (GraphQL `Int` fields); null/undefined -> `"0.00"`
+ * @param cents - Integer cents (GraphQL `Int` fields); null/undefined/non-finite -> `"0.00"`
  * @returns Dollar input string, e.g. `1250` -> `"12.50"`
  */
 export function centsToDollarInput(cents: number | null | undefined): string {
-  if (cents === null || cents === undefined) {
+  if (cents === null || cents === undefined || !Number.isFinite(cents)) {
     return '0.00';
   }
   const isNegative = cents < 0;

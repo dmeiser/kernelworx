@@ -252,6 +252,24 @@ describe('lib/inventoryMath', () => {
         error: 'Enter a positive whole number for product prod-b.',
       });
     });
+
+    it('accepts a batch of exactly 29 products and rejects 30', () => {
+      const manyBalances = Array.from({ length: 30 }, (_, index) => ({
+        ...balances[0],
+        productId: `prod-${index}`,
+      }));
+      const draft = (count: number) =>
+        Object.fromEntries(Array.from({ length: count }, (_, index) => [`prod-${index}`, '1']));
+
+      const ok = buildReturnStockItems(draft(29), manyBalances);
+      expect(ok.error).toBeNull();
+      expect(ok.items).toHaveLength(29);
+
+      expect(buildReturnStockItems(draft(30), manyBalances)).toEqual({
+        items: [],
+        error: 'A return batch is limited to 29 products.',
+      });
+    });
   });
 
   describe('formatMovementDelta', () => {

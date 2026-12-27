@@ -82,7 +82,7 @@ def test_contract_constants():
     assert sas.MAX_SLOT_CAPACITY == 100
     assert sas.MAX_ALLOCATION_QTY == 1_000_000
     assert sas.MAX_ALLOCATION_BATCH == 28
-    assert sas.MAX_WORK_BATCH == 100
+    assert sas.MAX_WORK_BATCH == 98
     assert sas.VALID_SPLIT_METHODS == frozenset({"EQUAL", "TIME_WORKED"})
     assert sas.LOCKED_STATUSES == frozenset({"FINALIZED", "CANCELLED"})
     assert sas.WORK_CONFIRMABLE_STATUSES == frozenset({"ACTIVE", "ENDED", "REOPENED"})
@@ -705,7 +705,28 @@ class TestWorkEntries:
 
     def test_refuses_oversized_batches(self):
         slots = self._slots_by_id(_slot(SLOT_ID))
-        work = [{"slotId": SLOT_ID, "profileId": f"PROFILE#p{i}", "actualMinutes": 10} for i in range(101)]
+        work = [{"slotId": SLOT_ID, "profileId": f"PROFILE#p{i}", "actualMinutes": 10} for i in range(99)]
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_work_entries(work, slots))
+
+    def test_batch_at_the_work_cap_passes(self):
+        # 98 entries is the exact cap: 98 puts + 1 event update + 1 marker = the 100-item tx limit.
+        slots = self._slots_by_id(_slot(SLOT_ID))
+        work = [{"slotId": SLOT_ID, "profileId": f"PROFILE#p{i}", "actualMinutes": 10} for i in range(98)]
+        assert len(sas.validate_work_entries(work, slots)) == 98
+
+    def test_normalizes_bare_profile_ids(self):
+        slots = self._slots_by_id(_slot(SLOT_ID))
+        work = [{"slotId": SLOT_ID, "profileId": "p1", "actualMinutes": 10}]
+        assert sas.validate_work_entries(work, slots) == [(SLOT_ID, PROFILE_ID, 10)]
+
+    def test_bare_and_prefixed_ids_of_one_profile_are_duplicates(self):
+        # Normalization happens BEFORE the duplicate check: "p1" and "PROFILE#p1"
+        # are the same scout and may not sign the same slot twice.
+        slots = self._slots_by_id(_slot(SLOT_ID))
+        work = [
+            {"slotId": SLOT_ID, "profileId": "p1", "actualMinutes": 10},
+            {"slotId": SLOT_ID, "profileId": PROFILE_ID, "actualMinutes": 20},
+        ]
         _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_work_entries(work, slots))
 
     def test_refuses_duplicate_slot_profile_pairs(self):

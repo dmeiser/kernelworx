@@ -314,9 +314,14 @@ def _verify_campaign_deleted(profile_id: str, campaign_id: str) -> None:
 def delete_orders_for_campaign(campaign_id: str, *, logger: Any = None) -> int:
     """Delete all orders for a campaign and verify they are gone.
 
-    Orders linked to a Unit Campaign or carrying fulfillment history block
-    the deletion with CONFLICT before any order is deleted: destroying them
-    would orphan records the Unit Campaign fulfillment flow depends on.
+    The Slice 3C guards run FIRST, before any order is read or deleted: an
+    ACTIVE Unit Campaign membership on the campaign and Scout custody of With
+    Scout inventory for it each refuse with CONFLICT, so every deletion path
+    -- including the account-deletion cascades, which reach campaigns with
+    zero orders through this helper -- cannot bypass them. Orders linked to a
+    Unit Campaign or carrying fulfillment history block the deletion with
+    CONFLICT before any order is deleted: destroying them would orphan records
+    the Unit Campaign fulfillment flow depends on.
 
     Args:
         campaign_id: The campaign ID (with CAMPAIGN# prefix).
@@ -326,9 +331,11 @@ def delete_orders_for_campaign(campaign_id: str, *, logger: Any = None) -> int:
         Number of orders deleted.
 
     Raises:
-        AppError: CONFLICT when any order blocks deletion, or if a deleted
-            order is still present afterwards or deletion fails.
+        AppError: CONFLICT when a membership/custody guard is active or any
+            order blocks deletion, or if a deleted order is still present
+            afterwards or deletion fails.
     """
+    _assert_campaign_deletion_guards(campaign_id)
     orders = _query_order_keys_for_campaign(campaign_id)
     if not orders:
         return 0
@@ -385,6 +392,26 @@ def _assert_no_scout_custody(profile_id: str, db_campaign_id: str) -> None:
             raise AppError(ErrorCode.CONFLICT, _SCOUT_CUSTODY_MESSAGE)
 
 
+def _assert_campaign_deletion_guards(campaign_id: str) -> None:
+    """Run the Slice 3C membership and custody guards for one campaign.
+
+    Both guards refuse with CONFLICT: an ACTIVE Unit Campaign membership, and
+    Scout custody of With Scout inventory for the campaign. The custody check
+    keys on the campaign row's profileId, so it runs only when the
+    campaignId-index GSI still projects a row carrying one; the membership
+    guard reads the units table directly and always runs. Every order-deletion
+    path shares this pair -- including the account-deletion cascades, which
+    reach campaigns with zero orders -- so no caller can bypass it.
+    """
+    _assert_no_active_unit_membership(campaign_id)
+    campaign = _get_campaign_by_id(campaign_id)
+    if campaign is None:
+        return
+    profile_id = campaign.get("profileId")
+    if profile_id:
+        _assert_no_scout_custody(profile_id, campaign_id)
+
+
 @with_error_handling(error_message="Failed to delete campaign orders")
 def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     """Delete all orders for a campaign (AppSync Lambda resolver).
@@ -399,10 +426,11 @@ def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any
     campaign. This is enforced here in the handler so a resolver rewire or a
     second datasource cannot bypass it.
 
-    Slice 3C guards run after that authorization -- an unauthorized caller
-    still gets FORBIDDEN/NOT_FOUND with no existence leak -- and before any
-    order is deleted: an ACTIVE Unit Campaign membership on the campaign and
-    Scout custody of With Scout inventory for it each refuse with CONFLICT.
+    The Slice 3C guards -- an ACTIVE Unit Campaign membership on the campaign
+    and Scout custody of With Scout inventory for it, each refusing with
+    CONFLICT -- run inside ``delete_orders_for_campaign``, after this handler's
+    authorization (an unauthorized caller still gets FORBIDDEN/NOT_FOUND with
+    no existence leak) and before any order is deleted.
     """
     campaign_id_arg = event.get("arguments", {}).get("campaignId", "")
     if not campaign_id_arg:
@@ -424,9 +452,6 @@ def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any
         raise AppError(ErrorCode.NOT_FOUND, f"Campaign {campaign_id_arg} has no profile")
 
     require_profile_access(caller_account_id, profile_id, "WRITE")
-
-    _assert_no_active_unit_membership(db_campaign_id)
-    _assert_no_scout_custody(profile_id, db_campaign_id)
 
     deleted_count = delete_orders_for_campaign(db_campaign_id)
     return {"deletedCount": deleted_count}

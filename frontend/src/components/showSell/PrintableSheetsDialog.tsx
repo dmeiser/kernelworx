@@ -74,19 +74,33 @@ interface SaleSheetRowProps {
   sale: SaleRow;
 }
 
-/** One sale's sheet row: buyer, payment method, total, and its product lines. */
-const SaleSheetRow: React.FC<SaleSheetRowProps> = ({ sale }) => (
-  <Stack spacing={0.5}>
-    <Typography variant="body2">
-      {`${sale.buyerName ?? 'Walk-up'} · ${sale.paymentMethodSnapshot.displayName} · ${formatCents(sale.totalCents)}`}
-    </Typography>
-    {sale.lineItems.map((line) => (
-      <Typography key={line.lineItemId} variant="caption" color="text.secondary">
-        {`${line.productNameSnapshot} × ${line.immediateQty + line.weOweQty} · ${formatCents(line.subtotalCents)}`}
+/** Trimmed Other payment details when present, else null. */
+const paymentOtherDetails = (sale: SaleRow): string | null => {
+  const trimmed = (sale.paymentMethodSnapshot.otherDetails ?? '').trim();
+  return trimmed === '' ? null : trimmed;
+};
+
+/** One sale's sheet row: buyer, payment method, other details, total, and its product lines. */
+const SaleSheetRow: React.FC<SaleSheetRowProps> = ({ sale }) => {
+  const otherDetails = paymentOtherDetails(sale);
+  return (
+    <Stack spacing={0.5}>
+      <Typography variant="body2">
+        {`${sale.buyerName ?? 'Walk-up'} · ${sale.paymentMethodSnapshot.displayName} · ${formatCents(sale.totalCents)}`}
       </Typography>
-    ))}
-  </Stack>
-);
+      {otherDetails !== null && (
+        <Typography variant="caption" color="text.secondary">
+          {otherDetails}
+        </Typography>
+      )}
+      {sale.lineItems.map((line) => (
+        <Typography key={line.lineItemId} variant="caption" color="text.secondary">
+          {`${line.productNameSnapshot} × ${line.immediateQty + line.weOweQty} · ${formatCents(line.subtotalCents)}`}
+        </Typography>
+      ))}
+    </Stack>
+  );
+};
 
 interface SalesSheetPanelProps {
   sales: SaleRow[];
@@ -126,7 +140,13 @@ const PaymentHelpPanel: React.FC<PaymentHelpPanelProps> = ({ methods, qrDataUrls
       return (
         <Stack key={method.paymentMethodId} spacing={0.5}>
           <Typography variant="body2">{method.displayName}</Typography>
-          {dataUrl !== undefined && <img src={dataUrl} alt={`${method.displayName} QR code`} />}
+          {dataUrl !== undefined && (
+            <img
+              src={dataUrl}
+              alt={`${method.displayName} QR code`}
+              style={{ maxWidth: 200, maxHeight: 200 }}
+            />
+          )}
         </Stack>
       );
     })}
@@ -147,7 +167,9 @@ export const PrintableSheetsDialog: React.FC<PrintableSheetsDialogProps> = ({ op
   const [qrLoading, setQrLoading] = useState(false);
 
   useEffect(() => {
+    setQrDataUrls({});
     if (!open) {
+      setQrLoading(false);
       return;
     }
     const methods = qrMethodsFor(dataset.unitPaymentMethods);
@@ -155,6 +177,7 @@ export const PrintableSheetsDialog: React.FC<PrintableSheetsDialogProps> = ({ op
       setQrLoading(false);
       return;
     }
+    let cancelled = false;
     setQrLoading(true);
     void resolvePaymentQrDataUrls(methods, async (paymentMethodId) => {
       try {
@@ -170,9 +193,15 @@ export const PrintableSheetsDialog: React.FC<PrintableSheetsDialogProps> = ({ op
         return null;
       }
     }).then((urls) => {
+      if (cancelled) {
+        return;
+      }
       setQrDataUrls(urls);
       setQrLoading(false);
     });
+    return () => {
+      cancelled = true;
+    };
   }, [open, client, dataset]);
 
   const handlePrint = (): void => {
@@ -187,9 +216,9 @@ export const PrintableSheetsDialog: React.FC<PrintableSheetsDialogProps> = ({ op
           <Typography variant="caption" color="text.secondary">
             {`Generated ${formatPrintTimestamp(new Date().toISOString(), dataset.unitTimezone)}`}
           </Typography>
-          <Tabs value={tab} onChange={(_, newValue) => setTab(newValue)}>
-            <Tab label="Sales Sheet" data-testid="printable-sales-sheet" />
-            <Tab label="Payment Help Sheet" data-testid="printable-payment-help-sheet" />
+          <Tabs value={tab} onChange={(_, newValue: SheetTab) => setTab(newValue)}>
+            <Tab label="Sales Sheet" value="sales" data-testid="printable-sales-sheet" />
+            <Tab label="Payment Help Sheet" value="payment" data-testid="printable-payment-help-sheet" />
           </Tabs>
           {tab === 'sales' ? (
             <SalesSheetPanel sales={dataset.sales} />

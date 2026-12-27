@@ -16,6 +16,7 @@ cents end to end. Nothing in this module touches the network or a database.
 """
 
 import uuid
+from collections.abc import Collection
 from typing import Any
 
 from .inventory import canonical_utc_iso
@@ -594,10 +595,46 @@ def _first_return_row(
 
 
 def _refinalization_qty(
-    product_id: str, prior_returns: dict[str, int], prior_sold: dict[str, int], current_sold: dict[str, int]
+    product_id: str,
+    prior_returns: dict[str, int],
+    prior_sold: dict[str, int],
+    current_sold: dict[str, int],
+    fulfilled_since: dict[str, int],
 ) -> int:
-    """What should come back now: the prior actual minus what sold since."""
-    return max(0, prior_returns.get(product_id, 0) - (current_sold.get(product_id, 0) - prior_sold.get(product_id, 0)))
+    """What should come back now: prior actual minus sold and kernel We Owe deliveries since."""
+    sold_delta = current_sold.get(product_id, 0) - prior_sold.get(product_id, 0)
+    return max(0, prior_returns.get(product_id, 0) - sold_delta - fulfilled_since.get(product_id, 0))
+
+
+def _is_reserved_after(entry: dict[str, Any], cutoff: str) -> bool:
+    """True when a fulfillment drew RESERVED_KERNEL stock strictly after ``cutoff``."""
+    occurred = entry.get("occurredAt")
+    if entry.get("source") != WE_OWE_SOURCE_RESERVED or not occurred:
+        return False
+    return canonical_utc_iso(str(occurred)) > cutoff
+
+
+def _add_obligation_fulfilled_since(obligation: dict[str, Any], cutoff: str, totals: dict[str, int]) -> None:
+    """Accumulate one obligation's post-cutoff RESERVED_KERNEL fulfillments."""
+    pid = obligation.get("productId")
+    if not pid:
+        return
+    for entry in obligation.get("fulfillments") or []:
+        if _is_reserved_after(entry, cutoff):
+            totals[pid] = totals.get(pid, 0) + entry.get("quantity", 0)
+
+
+def _reserved_fulfilled_since(
+    we_owe_obligations: list[dict[str, Any]] | None, prior_approved_at: str | None
+) -> dict[str, int]:
+    """RESERVED_KERNEL We Owe quantities fulfilled strictly after ``prior_approved_at``."""
+    if not we_owe_obligations or not prior_approved_at:
+        return {}
+    cutoff = canonical_utc_iso(prior_approved_at)
+    totals: dict[str, int] = {}
+    for obligation in we_owe_obligations:
+        _add_obligation_fulfilled_since(obligation, cutoff, totals)
+    return totals
 
 
 def _refinalization_rows(
@@ -605,16 +642,20 @@ def _refinalization_rows(
     prior_finalization: dict[str, Any],
     active_sales: list[dict[str, Any]],
     catalog_names: dict[str, str],
+    we_owe_obligations: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The re-finalization expected-return rows for every touched product."""
     prior_returns = _prior_return_map(prior_finalization)
     prior_sold = _immediate_sold_by_product(prior_finalization.get("sales", []))
     current_sold = _immediate_sold_by_product(active_sales)
+    fulfilled_since = _reserved_fulfilled_since(we_owe_obligations, prior_finalization.get("approvedAt"))
     return [
         {
             "productId": product_id,
             "productName": catalog_names.get(product_id, ""),
-            "expectedReturnQty": _refinalization_qty(product_id, prior_returns, prior_sold, current_sold),
+            "expectedReturnQty": _refinalization_qty(
+                product_id, prior_returns, prior_sold, current_sold, fulfilled_since
+            ),
         }
         for product_id in product_ids
     ]
@@ -625,20 +666,22 @@ def compute_expected_returns(
     active_sales: list[dict[str, Any]],
     catalog_names: dict[str, str],
     prior_finalization: dict[str, Any] | None = None,
+    we_owe_obligations: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The products stock must come back for, sorted by productId.
 
     On the FIRST finalization every allocated product expects its whole
     remaining quantity back (zero when it has no allocation row). On a
     RE-finalization the prior finalization's actual returns are the baseline,
-    shrunk by whatever sold immediately since: the newly sold units are not
-    coming back, and the expectation never goes negative.
+    shrunk by whatever sold immediately since and any RESERVED_KERNEL We Owe
+    deliveries fulfilled after the prior finalization's ``approvedAt``, and
+    the expectation never goes negative.
     """
     product_ids = sorted(_union_product_ids(allocations, active_sales))
     if prior_finalization is None:
         remaining_by_product = _remaining_qty_by_product(allocations)
         return [_first_return_row(product_id, remaining_by_product, catalog_names) for product_id in product_ids]
-    return _refinalization_rows(product_ids, prior_finalization, active_sales, catalog_names)
+    return _refinalization_rows(product_ids, prior_finalization, active_sales, catalog_names, we_owe_obligations)
 
 
 def _validate_return_item(item: Any, expected_by_product: dict[str, int]) -> tuple[str, int, str | None]:
@@ -797,6 +840,19 @@ def _record_reduction(
     warnings.append(_reduction_warning(product_id, product_name, candidate, post_sellable_qty, old_qty, cap))
 
 
+def _earlier_open_windows(
+    open_allocations: list[dict[str, Any]], finalized_event_id: str, finalized_start_at: str
+) -> list[tuple[str, str, int]]:
+    """Other events' OPEN allocations starting before finalization, as half-open windows."""
+    return [
+        (canonical_utc_iso(allocation["startAt"]), canonical_utc_iso(allocation["endAt"]), allocation["remainingQty"])
+        for allocation in open_allocations
+        if allocation.get("status") == _STATUS_OPEN
+        and allocation.get("showAndSellId") != finalized_event_id
+        and canonical_utc_iso(allocation["startAt"]) < finalized_start_at
+    ]
+
+
 def plan_later_allocation_reductions(
     product_id: str,
     product_name: str,
@@ -809,17 +865,21 @@ def plan_later_allocation_reductions(
 
     Finalizing an event frees the stock it held; later events' OPEN
     allocations that start at or after the finalized event may have
-    over-committed what remains sellable. Walking them in priority order
-    (earliest start, then event id as the tie-break), each allocation is
-    capped at the stock left after the CONCURRENT load of the windows kept
-    before it -- sequential windows never contend, overlapping ones do. An
-    allocation above its cap is reduced to it, releasing the overage; driving
-    it to zero releases the whole remainder.
+    over-committed what remains sellable. Non-candidate earlier-start OPEN
+    allocations of other events seed the kept concurrent load so their
+    windows are subtracted without emitting reductions for them. Walking
+    candidates in priority order (earliest start, then event id as the
+    tie-break), each allocation is capped at the stock left after the
+    CONCURRENT load of the windows kept before it -- sequential windows
+    never contend, overlapping ones do. An allocation above its cap is
+    reduced to it, releasing the overage; driving it to zero releases the
+    whole remainder.
     """
-    candidates = _later_open_allocations(open_allocations, finalized_event_id, canonical_utc_iso(finalized_start_at))
+    start_cutoff = canonical_utc_iso(finalized_start_at)
+    candidates = _later_open_allocations(open_allocations, finalized_event_id, start_cutoff)
     reductions: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
-    kept: list[tuple[str, str, int]] = []
+    kept = _earlier_open_windows(open_allocations, finalized_event_id, start_cutoff)
     for candidate in candidates:
         start_at = canonical_utc_iso(candidate["startAt"])
         end_at = canonical_utc_iso(candidate["endAt"])
@@ -895,6 +955,34 @@ def _we_owe_preview(obligations: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def _is_valid_draft_entry(profile_id: str, cents: Any, eligible_profile_ids: Collection[str], remaining: int) -> bool:
+    """True when a draft entry names an eligible scout and fits within ``remaining``."""
+    return (
+        profile_id in eligible_profile_ids
+        and not isinstance(cents, bool)
+        and isinstance(cents, int)
+        and 0 < cents <= remaining
+    )
+
+
+def sanitize_rounding_draft(
+    rounding_draft: dict[str, int] | None,
+    eligible_profile_ids: Collection[str],
+    unassigned_cents: int,
+) -> dict[str, int]:
+    """Keep only eligible, positive draft entries that fit within ``unassigned_cents``."""
+    if not rounding_draft or unassigned_cents <= 0:
+        return {}
+    sanitized: dict[str, int] = {}
+    remaining = unassigned_cents
+    for profile_id in sorted(rounding_draft):
+        cents = rounding_draft[profile_id]
+        if _is_valid_draft_entry(profile_id, cents, eligible_profile_ids, remaining):
+            sanitized[profile_id] = cents
+            remaining -= cents
+    return sanitized
+
+
 def build_finalization_preview(
     event: dict[str, Any],
     allocations: list[dict[str, Any]],
@@ -904,6 +992,7 @@ def build_finalization_preview(
     catalog_names: dict[str, str],
     effective_status: str,
     prior_finalization: dict[str, Any] | None = None,
+    rounding_draft: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Assemble the ShowAndSellFinalizationPreview for one event (pure).
 
@@ -914,14 +1003,16 @@ def build_finalization_preview(
     and the open We Owe obligations ride along. ``canFinalize`` is true
     exactly when there are no blocking reasons: the status allows
     finalization, a non-zero pool has confirmed scouts, and no rounding
-    cents are left unassigned.
+    cents remain after applying the sanitized rounding draft.
     """
     active_sales = _active_sales(sales)
     scouts = aggregate_eligible_scouts(signups)
     pool = event.get("wholePoolCents", 0)
     split_method = event.get("splitMethod", SPLIT_EQUAL)
     base_rows, unassigned_cents = compute_base_shares(pool, split_method, scouts)
-    blocking = _finalization_blocking_reasons(event, signups, effective_status, unassigned_cents)
+    valid_draft = sanitize_rounding_draft(rounding_draft, {scout["profileId"] for scout in scouts}, unassigned_cents)
+    remaining_unassigned = unassigned_cents - sum(valid_draft.values())
+    blocking = _finalization_blocking_reasons(event, signups, effective_status, remaining_unassigned)
     return {
         "showAndSellId": event.get("showAndSellId"),
         "effectiveStatus": effective_status,
@@ -933,7 +1024,9 @@ def build_finalization_preview(
         "baseShares": base_rows,
         "unassignedCents": unassigned_cents,
         "expectedCashCents": _expected_cash_from_sales(active_sales),
-        "expectedReturns": compute_expected_returns(allocations, active_sales, catalog_names, prior_finalization),
+        "expectedReturns": compute_expected_returns(
+            allocations, active_sales, catalog_names, prior_finalization, we_owe_obligations
+        ),
         "openWeOweObligations": _we_owe_preview(we_owe_obligations),
         "allocations": allocations,
         "sales": active_sales,

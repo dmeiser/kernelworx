@@ -360,11 +360,11 @@ describe('EventAllocationsSection', () => {
       items: [{ productId: 'CATALOG#prod-1', quantity: 7 }],
     });
 
-    // The derived row (fresher positions data) wins for Popcorn, exactly one
-    // line; the mutation's Tacos warning joins it once the write lands.
+    // Fresh server-returned warnings win over prop-derived rows for Popcorn;
+    // Tacos joins it once the write lands.
     await waitFor(() => {
       expect(screen.getAllByText(/Popcorn: sellable/)).toHaveLength(1);
-      expect(screen.getByText('Popcorn: sellable 12, total assigned 14, overage 2')).toBeInTheDocument();
+      expect(screen.getByText('Popcorn: sellable 10, total assigned 12, overage 2')).toBeInTheDocument();
       expect(screen.getByText('Tacos: sellable 5, total assigned 8, overage 3')).toBeInTheDocument();
     });
   });
@@ -460,4 +460,52 @@ describe('EventAllocationsSection', () => {
       items: [{ productId: 'CATALOG#prod-1', quantity: 7 }],
     });
   });
+
+  test('calls onChanged on mutation error, rejects > 28 items, and resets overrides on event switch', async () => {
+    const user = userEvent.setup();
+    const { onChanged, rerender } = renderSection([assignErrorMock]);
+
+    typeDraft('Popcorn', '7');
+    await user.click(screen.getByRole('button', { name: /^Save Allocations$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('assign refused')).toBeInTheDocument();
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+
+    // Switching showAndSellId clears overrides and server error state.
+    rerender(
+      <MockedProvider mocks={[]}>
+        <EventAllocationsSection
+          event={makeEvent({ showAndSellId: 'ss-2' })}
+          allocations={DEFAULT_ALLOCATIONS}
+          positions={DEFAULT_POSITIONS}
+          onChanged={onChanged}
+        />
+      </MockedProvider>,
+    );
+    expect(targetInput('Popcorn')).toHaveValue(4);
+    expect(screen.queryByText('assign refused')).not.toBeInTheDocument();
+
+    // More than 28 modified products is blocked client-side.
+    const manyPositions = Array.from({ length: 29 }, (_, idx) =>
+      makePosition({ productId: `CATALOG#prod-${idx + 1}`, productName: `Item ${idx + 1}` }),
+    );
+    rerender(
+      <MockedProvider mocks={[]}>
+        <EventAllocationsSection
+          event={makeEvent({ showAndSellId: 'ss-3' })}
+          allocations={[]}
+          positions={manyPositions}
+          onChanged={onChanged}
+        />
+      </MockedProvider>,
+    );
+    for (const pos of manyPositions) {
+      typeDraft(pos.productName, '1');
+    }
+    await user.click(screen.getByRole('button', { name: /^Save Allocations$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Save at most 28 products at a time.')).toBeInTheDocument();
+    });
+  }, 45_000);
 });

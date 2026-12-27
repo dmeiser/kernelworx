@@ -696,15 +696,63 @@ class TestCreditSummaryView:
 
 
 class TestUnitPaymentMethodsSummary:
-    """The payment-method summary: QR key validity drives hasQrCode; flags pass through as bools."""
+    """The payment-method summary: built-ins prepended and deduplicated; QR validity drives hasQrCode."""
 
     def test_no_methods(self) -> None:
-        assert ops._unit_payment_methods_summary({}, UNIT) == []
-        assert ops._unit_payment_methods_summary({"paymentMethods": None}, UNIT) == []
+        expected = [
+            {
+                "paymentMethodId": "BUILTIN#CASH",
+                "displayName": "Cash",
+                "isBuiltIn": True,
+                "isActive": True,
+                "hasQrCode": False,
+            },
+            {
+                "paymentMethodId": "BUILTIN#CHECK",
+                "displayName": "Check",
+                "isBuiltIn": True,
+                "isActive": True,
+                "hasQrCode": False,
+            },
+            {
+                "paymentMethodId": "BUILTIN#OTHER",
+                "displayName": "Other",
+                "isBuiltIn": True,
+                "isActive": True,
+                "hasQrCode": False,
+            },
+        ]
+        assert ops._unit_payment_methods_summary({}, UNIT) == expected
+        assert ops._unit_payment_methods_summary({"paymentMethods": None}, UNIT) == expected
 
     def test_summary_rows(self) -> None:
-        rows = ops._unit_payment_methods_summary({"paymentMethods": PAYMENT_METHODS}, UNIT)
+        stored = [
+            {"paymentMethodId": "BUILTIN#CASH", "displayName": "Cash Dup", "isBuiltIn": True, "isActive": False},
+            *PAYMENT_METHODS,
+        ]
+        rows = ops._unit_payment_methods_summary({"paymentMethods": stored}, UNIT)
         assert rows == [
+            {
+                "paymentMethodId": "BUILTIN#CASH",
+                "displayName": "Cash",
+                "isBuiltIn": True,
+                "isActive": True,
+                "hasQrCode": False,
+            },
+            {
+                "paymentMethodId": "BUILTIN#CHECK",
+                "displayName": "Check",
+                "isBuiltIn": True,
+                "isActive": True,
+                "hasQrCode": False,
+            },
+            {
+                "paymentMethodId": "BUILTIN#OTHER",
+                "displayName": "Other",
+                "isBuiltIn": True,
+                "isActive": True,
+                "hasQrCode": False,
+            },
             {
                 "paymentMethodId": "cash-tender",
                 "displayName": "Cash",
@@ -796,14 +844,25 @@ class TestShowAndSellDataset:
         assert result["catalogId"] == CATALOG_ID
         # Catalog products in (sortOrder, productName, productId) order.
         assert [view["productId"] for view in result["catalogProducts"]] == [ALPHA_PRODUCT, OTHER_PRODUCT, PRODUCT]
-        # The payment-method summary mirrors the seeded metadata.
+        # The payment-method summary prepends built-ins before the seeded metadata.
         assert [row["paymentMethodId"] for row in result["unitPaymentMethods"]] == [
+            "BUILTIN#CASH",
+            "BUILTIN#CHECK",
+            "BUILTIN#OTHER",
             "cash-tender",
             "scan-pay",
             "old-scan",
             None,
         ]
-        assert [row["hasQrCode"] for row in result["unitPaymentMethods"]] == [False, True, False, False]
+        assert [row["hasQrCode"] for row in result["unitPaymentMethods"]] == [
+            False,
+            False,
+            False,
+            False,
+            True,
+            False,
+            False,
+        ]
         # The event view: the far-past window derives ENDED, no draft stored.
         event = result["event"]
         assert event["status"] == "SCHEDULED"
@@ -865,11 +924,20 @@ class TestShowAndSellDataset:
         assert [row["totalCreditCents"] for row in preview["scoutPreviews"]] == [333, 334, 333]
         assert preview["scoutPreviews"][1]["roundingCents"] == 1
         assert preview["scoutPreviews"][0]["roundingCents"] == 0
-        # The raw remainder is untouched by the draft: still one unassigned cent.
+        # The raw remainder stays visible while the complete draft clears the blocker.
         assert preview["unassignedCents"] == 1
-        assert preview["blockingReasons"] == [
-            "1 unassigned cent(s) remain; assign all rounding cents before finalizing"
-        ]
+        assert preview["canFinalize"] is True
+        assert preview["blockingReasons"] == []
+
+    def test_stale_and_over_allocated_rounding_draft_is_sanitized_in_preview(self, dynamodb_table: Any) -> None:
+        _seed_dataset_stack(event_draft={"PROFILE#ghost": 1, PROFILE_ID: 2, OTHER_PROFILE: 1})
+        result = ops.show_and_sell_dataset(_dataset_args(), ADMIN_SUB)
+        preview = result["finalizationPreview"]
+        assert sum(row["totalCreditCents"] for row in preview["scoutPreviews"]) == preview["wholePoolCents"]
+        assert [row["totalCreditCents"] for row in preview["scoutPreviews"]] == [333, 334, 333]
+        assert preview["unassignedCents"] == 1
+        assert preview["canFinalize"] is True
+        assert preview["blockingReasons"] == []
 
     def test_finalization_history_and_version_selection(self, dynamodb_table: Any) -> None:
         _seed_dataset_stack()

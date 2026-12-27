@@ -851,4 +851,63 @@ describe('EventSalesSection', () => {
     });
     expect(capturedCreateInput).toBeUndefined();
   });
+
+  test('warns when correcting stored we-owe on a disabled event, blocks missing products, and shows otherDetails', async () => {
+    const user = userEvent.setup();
+    renderSection(
+      {
+        event: makeEvent({ weOweEnabled: false }),
+        sales: [
+          makeSale({
+            paymentMethodSnapshot: {
+              __typename: 'PaymentMethodSnapshot',
+              methodCode: 'OTHER',
+              displayName: 'Other',
+              otherDetails: 'Split cash + check',
+            },
+            lineItems: [
+              makeSaleLine({
+                lineItemId: 'line-we-owe',
+                productId: 'prod-missing',
+                productNameSnapshot: 'Archived Popcorn',
+                immediateQty: 1,
+                weOweQty: 2,
+                subtotalCents: 300,
+              }),
+            ],
+            totalCents: 300,
+          }),
+        ],
+      },
+      [],
+    );
+
+    expect(screen.getByText('Split cash + check')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Correct$/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText(
+        /We Owe is disabled for this Show & Sell\. Saving this correction will set stored We Owe quantities to 0\./,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/Cannot correct this sale because these products are missing from the catalog: Archived Popcorn\./),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^Save Correction$/ })).toBeDisabled();
+  });
+
+  test('calls onChanged when a sale mutation fails', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection({}, [saleErrorMock(CREATE_SHOW_AND_SELL_SALE, 'sale refused')]);
+
+    const dialog = await openRecordDialog(user);
+    fillField(dialog, 'Immediate Qty for Cookie', '2');
+    await submitDialog(user, dialog, 'Save Sale');
+
+    await waitFor(() => {
+      expect(screen.getByText('sale refused')).toBeInTheDocument();
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+  });
 });

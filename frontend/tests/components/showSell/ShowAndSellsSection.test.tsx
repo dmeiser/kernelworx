@@ -376,15 +376,14 @@ describe('ShowAndSellsSection', () => {
     await user.click(within(dialog).getByRole('button', { name: /^create show & sell$/i }));
 
     await waitFor(() => {
-      expect(screen.getByText('create refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('create refused')).toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { name: 'Create Show & Sell' })).toBeInTheDocument();
 
-    // The section-level alert is aria-hidden while the dialog is open.
-    const alert = screen.getByRole('alert', { hidden: true });
-    await user.click(within(alert).getByRole('button', { hidden: true }));
+    const alert = within(dialog).getByRole('alert');
+    await user.click(within(alert).getByRole('button'));
     await waitFor(() => {
-      expect(screen.queryByText('create refused')).not.toBeInTheDocument();
+      expect(within(dialog).queryByText('create refused')).not.toBeInTheDocument();
     });
     // The dialog stays open after the error.
     expect(screen.getByRole('heading', { name: 'Create Show & Sell' })).toBeInTheDocument();
@@ -468,14 +467,14 @@ describe('ShowAndSellsSection', () => {
     await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
 
     await waitFor(() => {
-      expect(screen.getByText('update refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('update refused')).toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { name: 'Edit Show & Sell' })).toBeInTheDocument();
 
-    const alert = screen.getByRole('alert', { hidden: true });
-    await user.click(within(alert).getByRole('button', { hidden: true }));
+    const alert = within(dialog).getByRole('alert');
+    await user.click(within(alert).getByRole('button'));
     await waitFor(() => {
-      expect(screen.queryByText('update refused')).not.toBeInTheDocument();
+      expect(within(dialog).queryByText('update refused')).not.toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { name: 'Edit Show & Sell' })).toBeInTheDocument();
   });
@@ -537,14 +536,14 @@ describe('ShowAndSellsSection', () => {
     await user.click(within(dialog).getByRole('button', { name: /^cancel event$/i }));
 
     await waitFor(() => {
-      expect(screen.getByText('cancel refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('cancel refused')).toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { name: 'Cancel Show & Sell' })).toBeInTheDocument();
 
-    const alert = screen.getByRole('alert', { hidden: true });
-    await user.click(within(alert).getByRole('button', { hidden: true }));
+    const alert = within(dialog).getByRole('alert');
+    await user.click(within(alert).getByRole('button'));
     await waitFor(() => {
-      expect(screen.queryByText('cancel refused')).not.toBeInTheDocument();
+      expect(within(dialog).queryByText('cancel refused')).not.toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { name: 'Cancel Show & Sell' })).toBeInTheDocument();
   });

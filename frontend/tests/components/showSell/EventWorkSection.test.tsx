@@ -14,7 +14,7 @@
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
@@ -359,4 +359,58 @@ describe('EventWorkSection', () => {
     await dismissError(user);
     expect(onChanged).not.toHaveBeenCalled();
   });
+
+  test('keeps inputs disabled until async onChanged completes before clearing overrides', async () => {
+    const user = userEvent.setup();
+    let resolveRefresh!: () => void;
+    const onChanged = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+    renderSection(makeEvent(), [makeSignup({ actualMinutes: 45 })], [confirmMock()], onChanged);
+
+    const input = screen.getByLabelText('Minutes for Ada Scout (Morning)');
+    await user.clear(input);
+    await user.type(input, '60');
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+    expect(input).toBeDisabled();
+    expect(saveButton()).toBeDisabled();
+    expect(input).toHaveValue('60');
+
+    resolveRefresh();
+    await waitFor(() => {
+      expect(input).toBeEnabled();
+      expect(input).toHaveValue('45');
+    });
+  });
+
+  test('submits only changed entries when more than 98 active signups exist', async () => {
+    const user = userEvent.setup();
+    const signups = Array.from({ length: 99 }, (_, index) =>
+      makeSignup({
+        profileId: `profile-${index + 1}`,
+        sellerName: `Scout ${index + 1}`,
+        actualMinutes: 10,
+      }),
+    );
+    const { onChanged } = renderSection(makeEvent(), signups, [confirmMock()]);
+
+    const firstInput = screen.getByLabelText('Minutes for Scout 1 (Morning)');
+    fireEvent.change(firstInput, { target: { value: '20' } });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(capturedConfirmInput).toBeDefined();
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+    expect(capturedConfirmInput).toMatchObject({
+      work: [{ profileId: 'profile-1', slotId: 'slot-1', actualMinutes: 20 }],
+    });
+  }, 45_000);
 });

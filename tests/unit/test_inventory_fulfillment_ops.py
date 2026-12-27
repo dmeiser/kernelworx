@@ -149,14 +149,16 @@ def _seed_balance(qty: int = 10, sold: int = 0, version: int = 1, product: str =
     )
 
 
-def _seed_custody(qty: int = 5, version: int = 2, product: str = PRODUCT, profile: str = PROFILE_ID) -> None:
+def _seed_custody(
+    qty: int = 5, version: int = 2, product: str = PRODUCT, profile: str = PROFILE_ID, campaign: str = CAMPAIGN_ID
+) -> None:
     """Seed one Scout custody row."""
     tables.unit_campaign_ledger.put_item(
         Item={
             "pk": LEDGER_PK,
             "sk": f"CUSTODY#{profile}#{product}",
             "profileId": profile,
-            "campaignId": CAMPAIGN_ID,
+            "campaignId": campaign,
             "productId": product,
             "withScoutQty": qty,
             "version": version,
@@ -473,7 +475,8 @@ class TestReturnStockFromScout:
         assert error.message == "Scout is not a member of this unit campaign"
         assert _movements() == []
 
-    def test_removed_member_is_not_found(self, dynamodb_table: Any) -> None:
+    def test_removed_member_can_return_held_stock(self, dynamodb_table: Any) -> None:
+        """A REMOVED scout may still return stock it holds: the return gate accepts ACTIVE or REMOVED."""
         _seed_unit_stack()
         tables.units.put_item(
             Item={
@@ -487,6 +490,29 @@ class TestReturnStockFromScout:
         )
         _seed_catalog()
         _seed_profile()
+        _seed_balance(qty=10, sold=0, version=3)
+        _seed_custody(qty=5, version=2)
+        result = ops.return_stock_from_scout(_return_args(items=[{"productId": PRODUCT, "quantity": 2}]), SUB)
+        assert result["custodyBalances"][0]["withScoutQty"] == 3
+        assert _ledger_row(f"CUSTODY#{PROFILE_ID}#{PRODUCT}")["withScoutQty"] == 3
+        assert _ledger_row(f"BAL#{PRODUCT}")["kernelPhysicalQty"] == 12
+        assert len(_movements("SCOUT_RETURN")) == 1
+
+    def test_bogus_status_member_is_not_found(self, dynamodb_table: Any) -> None:
+        """A membership row with a status outside ACTIVE/REMOVED is not a returnable member."""
+        _seed_unit_stack()
+        tables.units.put_item(
+            Item={
+                "pk": f"UNIT#{UNIT}",
+                "sk": f"{UC_SK}#MEMBER#{PROFILE_ID}",
+                "profileId": PROFILE_ID,
+                "campaignId": CAMPAIGN_ID,
+                "status": "PENDING",
+                "version": 1,
+            }
+        )
+        _seed_catalog()
+        _seed_profile()
         _seed_balance()
         _seed_custody()
         error = _expect_app_error(
@@ -494,6 +520,20 @@ class TestReturnStockFromScout:
             lambda: ops.return_stock_from_scout(_return_args(), SUB),
         )
         assert error.message == "Scout is not a member of this unit campaign"
+        assert _movements() == []
+
+    def test_return_product_absent_from_catalog_falls_back_to_id(self, dynamodb_table: Any) -> None:
+        """A product dropped from the catalog can still be returned; productName falls back to productId."""
+        _seed_unit_stack()
+        _seed_catalog()  # seeds PRODUCT + PRODUCT2 only
+        _seed_profile()
+        orphan = "PROD#widget-3"  # holds custody but is absent from the catalog
+        _seed_balance(qty=10, sold=0, version=3, product=orphan)
+        _seed_custody(qty=5, version=2, product=orphan)
+        result = ops.return_stock_from_scout(_return_args(items=[{"productId": orphan, "quantity": 2}]), SUB)
+        assert result["positions"][0]["productName"] == orphan
+        assert result["custodyBalances"][0]["productName"] == orphan
+        assert _ledger_row(f"BAL#{orphan}")["kernelPhysicalQty"] == 12
 
     def test_idempotency_replay_returns_identical_payload(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
@@ -939,6 +979,51 @@ class TestReverseIndividualOrderFulfillment:
         assert m["profileId"] == PROFILE_ID
         assert m["reason"] == "Wrong bag issued"
         assert result["lineItems"][0]["fulfilledQuantity"] == 0
+
+    def test_scout_custody_reversal_keeps_the_stored_campaign_id(self, dynamodb_table: Any) -> None:
+        """The custody row's stored campaignId wins over the order's when reversing a SCOUT_CUSTODY draw."""
+        _seed_unit_stack()
+        _seed_catalog()
+        _seed_profile()
+        _seed_balance(qty=10, version=9)  # must stay untouched
+        other_campaign = "CAMPAIGN#camp-2"
+        _seed_custody(qty=3, version=4, campaign=other_campaign)
+        _seed_order(
+            line_items=[{"lineItemId": "L1", "productId": PRODUCT, "quantity": 3, "fulfilledQuantity": 2}],
+            fulfillments=[_fulfillment_record("f1", source="SCOUT_CUSTODY", quantity=2)],
+            fulfillment_version=1,
+        )
+        ops.reverse_individual_order_fulfillment(_reverse_args(), SUB)
+        row = _ledger_row(f"CUSTODY#{PROFILE_ID}#{PRODUCT}")
+        assert row["campaignId"] == other_campaign  # the stored campaign survives, not the order's
+        assert row["withScoutQty"] == 5
+
+    def test_scout_custody_reversal_without_stored_campaign_falls_back_to_order(self, dynamodb_table: Any) -> None:
+        """A custody row carrying no campaignId leaves the pair on the order's campaignId."""
+        _seed_unit_stack()
+        _seed_catalog()
+        _seed_profile()
+        _seed_balance(qty=10, version=9)  # must stay untouched
+        tables.unit_campaign_ledger.put_item(
+            Item={
+                "pk": LEDGER_PK,
+                "sk": f"CUSTODY#{PROFILE_ID}#{PRODUCT}",
+                "profileId": PROFILE_ID,
+                "productId": PRODUCT,
+                "withScoutQty": 3,
+                "version": 4,
+                "updatedAt": SEED_TS,
+            }
+        )  # deliberately no campaignId attribute
+        _seed_order(
+            line_items=[{"lineItemId": "L1", "productId": PRODUCT, "quantity": 3, "fulfilledQuantity": 2}],
+            fulfillments=[_fulfillment_record("f1", source="SCOUT_CUSTODY", quantity=2)],
+            fulfillment_version=1,
+        )
+        ops.reverse_individual_order_fulfillment(_reverse_args(), SUB)
+        row = _ledger_row(f"CUSTODY#{PROFILE_ID}#{PRODUCT}")
+        assert row["campaignId"] == CAMPAIGN_ID  # falls back to the order's campaignId
+        assert row["withScoutQty"] == 5
 
     def test_council_direct_reversal_touches_no_balances(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()

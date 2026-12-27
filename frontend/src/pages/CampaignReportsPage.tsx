@@ -16,9 +16,10 @@
  *    profile (LIST_MY_PROFILES), then one of its campaigns
  *    (LIST_CAMPAIGNS_BY_PROFILE); the page loads the participant-safe scout
  *    dataset (SCOUT_CAMPAIGN_DATASET) and the caller's own orders
- *    (LIST_ORDERS_BY_CAMPAIGN) and renders them through ScoutReportPanel.
- *    No finalization IDs, actor IDs, cash, or other scouts' data ever reach
- *    this surface (SEC-PARTICIPANT-PROJECTION).
+ *    (LIST_SCOUT_REPORT_ORDERS, walked across nextToken pages, a narrow
+ *    projection with zero buyer PII and zero fulfillments) and renders them
+ *    through ScoutReportPanel. No finalization IDs, actor IDs, cash, or other
+ *    scouts' data ever reach this surface (SEC-PARTICIPANT-PROJECTION).
  *
  * `?mode=scout` opens the scout tab; `?unitId` and `?unitCampaignId`
  * pre-select the unit and unit campaign (UnitCampaignDetailPage's "Open
@@ -33,11 +34,18 @@ import { PageHeader } from '../components/PageHeader';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { EmptyState } from '../components/EmptyState';
-import { UnitReportsPanel } from '../components/reports/UnitReportsPanel';
+import { UnitReportsPanel, type UnitReportTabValue } from '../components/reports/UnitReportsPanel';
 import { ScoutReportPanel } from '../components/reports/ScoutReportPanel';
 import { MY_UNITS, GET_UNIT } from '../lib/unitGraphql';
-import { LIST_MY_PROFILES, LIST_CAMPAIGNS_BY_PROFILE, LIST_ORDERS_BY_CAMPAIGN } from '../lib/graphql';
-import { UNIT_CAMPAIGN_DATASET, UNIT_CAMPAIGN_ORDER_LINES, SCOUT_CAMPAIGN_DATASET } from '../lib/reportingGraphql';
+import { LIST_MY_PROFILES, LIST_CAMPAIGNS_BY_PROFILE } from '../lib/graphql';
+import {
+  UNIT_CAMPAIGN_DATASET,
+  UNIT_CAMPAIGN_ORDER_LINES,
+  SCOUT_CAMPAIGN_DATASET,
+  LIST_SCOUT_REPORT_ORDERS,
+  type ListScoutReportOrdersQuery,
+  type ListScoutReportOrdersVariables,
+} from '../lib/reportingGraphql';
 import {
   adaptUnitCampaignDataset,
   loadAllUnitOrderLines,
@@ -53,7 +61,6 @@ import type {
   GqlScoutCampaignDatasetQuery,
   GqlListMyProfilesQuery,
   GqlListCampaignsByProfileQuery,
-  GqlListOrdersByCampaignQuery,
 } from '../types/graphql-generated';
 
 /** The two report modes behind the top tabs. */
@@ -71,8 +78,10 @@ type RawUnitDataset = GqlUnitCampaignDatasetQuery['unitCampaignDataset'];
 type RawOrderLine = GqlUnitCampaignOrderLinesQuery['unitCampaignOrderLines']['items'][number];
 /** The scout dataset exactly as SCOUT_CAMPAIGN_DATASET returns it. */
 type RawScoutDataset = GqlScoutCampaignDatasetQuery['scoutCampaignDataset'];
-/** One order exactly as LIST_ORDERS_BY_CAMPAIGN returns it. */
-type RawOrder = GqlListOrdersByCampaignQuery['listOrdersByCampaign']['orders'][number];
+/** One order exactly as LIST_SCOUT_REPORT_ORDERS returns it. */
+type RawOrder = ListScoutReportOrdersQuery['listOrdersByCampaign']['orders'][number];
+/** One orders connection page of LIST_SCOUT_REPORT_ORDERS. */
+type ScoutReportConnection = ListScoutReportOrdersQuery['listOrdersByCampaign'];
 
 /** The tab's mode for a search param: scout when ?mode=scout, unit otherwise. */
 const modeFromSearchParams = (searchParams: URLSearchParams): ReportMode =>
@@ -91,8 +100,9 @@ const pickUnitCampaignId = (campaigns: UnitCampaignRecord[], requestedCampaignId
   return (requested ?? campaigns[0]).unitCampaignId;
 };
 
-/** Dropdown label for a unit: its type and number. */
-const unitLabel = (unit: UnitRecord): string => `${unit.unitType} ${unit.unitNumber}`;
+/** Dropdown label for a unit: type + number plus display name (or `city, state`) so same-number units stay distinguishable. */
+const unitLabel = (unit: UnitRecord): string =>
+  `${unit.unitType} ${unit.unitNumber} (${unit.displayName || `${unit.city}, ${unit.state}`})`;
 
 /** Dropdown label for a campaign: its name and year. */
 const campaignLabel = (campaign: { campaignName: string; campaignYear: number }): string =>
@@ -267,7 +277,12 @@ const useOrderLinePageFetcher = () => {
       query: UNIT_CAMPAIGN_ORDER_LINES,
       variables: { unitCampaignId, nextToken },
       fetchPolicy: 'network-only',
+      errorPolicy: 'all',
     });
+    // With errorPolicy 'all' (and Apollo v4's non-throwing client.query), GraphQL errors land on result.error.
+    if (result.error) {
+      throw result.error;
+    }
     const connection = result.data?.unitCampaignOrderLines;
     if (connection === undefined) {
       throw new Error('Unit campaign order lines returned no data');
@@ -286,6 +301,9 @@ const useOrderLineWalk = (unitCampaignId: string | null) => {
 
   useEffect(() => {
     if (unitCampaignId === null) {
+      setOrderLines([]);
+      setLoading(false);
+      setError(undefined);
       return;
     }
     const controller = new AbortController();
@@ -293,6 +311,9 @@ const useOrderLineWalk = (unitCampaignId: string | null) => {
     setError(undefined);
     void loadAllUnitOrderLines(fetchPage, unitCampaignId, { signal: controller.signal })
       .then((lines) => {
+        if (controller.signal.aborted) {
+          return;
+        }
         setOrderLines(lines);
         setLoading(false);
       })
@@ -397,29 +418,136 @@ const useScoutDataset = (campaignId: string | null) =>
     fetchPolicy: 'network-only',
   });
 
-/** The caller's own orders query for one campaign, skipped while no campaign is selected. */
-const useScoutOrders = (campaignId: string | null) =>
-  useQuery<GqlListOrdersByCampaignQuery>(LIST_ORDERS_BY_CAMPAIGN, {
-    variables: { campaignId: campaignId ?? '' },
-    skip: campaignId === null,
-    fetchPolicy: 'network-only',
-  });
+type ScoutOrdersPageFetcher = (
+  campaignId: string,
+  nextToken: string | null,
+) => Promise<ScoutReportConnection>;
 
-/** The scout report: its dataset, the caller's orders, combined loading/error state, and refresh. */
+/** Fetches one page of the caller's scout-report orders through the narrow, PII-free query. */
+const useScoutOrdersPageFetcher = (): ScoutOrdersPageFetcher => {
+  const client = useApolloClient();
+
+  return useCallback(
+    async (campaignId: string, nextToken: string | null) => {
+      const result = await client.query<ListScoutReportOrdersQuery, ListScoutReportOrdersVariables>({
+        query: LIST_SCOUT_REPORT_ORDERS,
+        variables: { campaignId, nextToken },
+        fetchPolicy: 'network-only',
+        errorPolicy: 'all',
+      });
+      if (result.error) {
+        throw result.error;
+      }
+      const connection = result.data?.listOrdersByCampaign;
+      if (connection === undefined) {
+        throw new Error('Scout report orders returned no data');
+      }
+      return connection;
+    },
+    [client],
+  );
+};
+
+const isNonEmptyToken = (token: string | null | undefined): token is string =>
+  typeof token === 'string' && token !== '';
+
+interface ScoutOrdersWalkAccumulator {
+  orders: ScoutOrderInput[];
+  seenTokens: Set<string>;
+  nextToken: string | null;
+}
+
+/** Merges one fetched page into the walk accumulator, tracking continuation tokens and rejecting cycles. */
+function absorbScoutOrdersPage(acc: ScoutOrdersWalkAccumulator, connection: ScoutReportConnection): void {
+  acc.orders.push(...mapScoutOrders(connection.orders));
+  if (!isNonEmptyToken(connection.nextToken)) {
+    acc.nextToken = null;
+    return;
+  }
+  if (acc.seenTokens.has(connection.nextToken)) {
+    throw new Error(`Cyclic scout order pagination: "${connection.nextToken}"`);
+  }
+  acc.seenTokens.add(connection.nextToken);
+  acc.nextToken = connection.nextToken;
+}
+
+/** Walks every nextToken page of LIST_SCOUT_REPORT_ORDERS to completion (never truncating). */
+async function loadAllScoutOrders(
+  fetchPage: ScoutOrdersPageFetcher,
+  campaignId: string,
+  signal: AbortSignal,
+): Promise<ScoutOrderInput[]> {
+  const acc: ScoutOrdersWalkAccumulator = { orders: [], seenTokens: new Set(), nextToken: null };
+  do {
+    const page = await fetchPage(campaignId, acc.nextToken);
+    if (signal.aborted) {
+      return acc.orders;
+    }
+    absorbScoutOrdersPage(acc, page);
+  } while (acc.nextToken !== null && !signal.aborted);
+  return acc.orders;
+}
+
+/** The fully paginated scout orders walk for one campaign: its orders, loading state, failure, and restart. */
+const useScoutOrdersWalk = (campaignId: string | null) => {
+  const fetchPage = useScoutOrdersPageFetcher();
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [orders, setOrders] = useState<ScoutOrderInput[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<ReportFailure | undefined>(undefined);
+
+  useEffect(() => {
+    if (campaignId === null) {
+      setOrders([]);
+      setLoading(false);
+      setError(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setError(undefined);
+    void loadAllScoutOrders(fetchPage, campaignId, controller.signal)
+      .then((loaded) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setOrders(loaded);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setError(toWalkError(err));
+        setLoading(false);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [campaignId, refreshNonce, fetchPage]);
+
+  const restart = useCallback(() => {
+    setRefreshNonce((nonce) => nonce + 1);
+  }, []);
+
+  return { orders, loading, error, restart };
+};
+
+/** The scout report: its dataset, the caller's orders (all pages), combined loading/error state, and refresh. */
 const useScoutReport = (campaignId: string | null) => {
   const datasetQuery = useScoutDataset(campaignId);
-  const ordersQuery = useScoutOrders(campaignId);
+  const ordersWalk = useScoutOrdersWalk(campaignId);
 
   const refresh = () => {
     void datasetQuery.refetch();
-    void ordersQuery.refetch();
+    ordersWalk.restart();
   };
 
   return {
     dataset: datasetQuery.data?.scoutCampaignDataset,
-    orders: mapScoutOrders(ordersQuery.data?.listOrdersByCampaign.orders),
-    loading: datasetQuery.loading || ordersQuery.loading,
-    error: firstError(datasetQuery.error, ordersQuery.error),
+    orders: ordersWalk.orders,
+    loading: datasetQuery.loading || ordersWalk.loading,
+    error: firstError(datasetQuery.error, ordersWalk.error),
     refresh,
   };
 };
@@ -430,13 +558,23 @@ interface UnitReportAreaProps {
   loading: boolean;
   error: ReportFailure | undefined;
   refresh: () => void;
+  activeTab: UnitReportTabValue;
+  onTabChange: (tab: UnitReportTabValue) => void;
 }
 
-/** The unit report area: loading, a failed load with Retry, or the four report tabs. */
-const UnitReportArea: React.FC<UnitReportAreaProps> = ({ dataset, orderLines, loading, error, refresh }) => {
-  if (loading) {
-    return <LoadingState />;
-  }
+/**
+ * The unit report area: initial loading (no dataset yet), a failed load with
+ * Retry, or the four report tabs. While a Refresh is in flight the dataset is
+ * already loaded, so UnitReportsPanel stays mounted and never resets its tab.
+ */
+const UnitReportArea: React.FC<UnitReportAreaProps> = ({
+  dataset,
+  orderLines,
+  error,
+  refresh,
+  activeTab,
+  onTabChange,
+}) => {
   if (error !== undefined) {
     return <ReportErrorWithRetry message={error.message} onRetry={refresh} />;
   }
@@ -449,6 +587,8 @@ const UnitReportArea: React.FC<UnitReportAreaProps> = ({ dataset, orderLines, lo
       orderLines={orderLines}
       generatedAt={formatPrintTimestamp(dataset.snapshotAt, dataset.unitTimezone)}
       onRefresh={refresh}
+      activeTab={activeTab}
+      onTabChange={onTabChange}
     />
   );
 };
@@ -488,6 +628,8 @@ interface UnitCampaignSectionProps {
   campaignsError: ReportFailure | undefined;
   selectedCampaignId: string | null;
   onSelectCampaign: (campaignId: string) => void;
+  activeTab: UnitReportTabValue;
+  onTabChange: (tab: UnitReportTabValue) => void;
   report: {
     dataset: RawUnitDataset | undefined;
     orderLines: UnitCampaignOrderLineInput[];
@@ -504,6 +646,8 @@ const UnitCampaignSection: React.FC<UnitCampaignSectionProps> = ({
   campaignsError,
   selectedCampaignId,
   onSelectCampaign,
+  activeTab,
+  onTabChange,
   report,
 }) => {
   if (campaignsLoading) {
@@ -524,7 +668,7 @@ const UnitCampaignSection: React.FC<UnitCampaignSectionProps> = ({
         options={campaigns.map((campaign) => ({ id: campaign.unitCampaignId, label: campaignLabel(campaign) }))}
         onSelect={onSelectCampaign}
       />
-      <UnitReportArea {...report} />
+      <UnitReportArea {...report} activeTab={activeTab} onTabChange={onTabChange} />
     </Stack>
   );
 };
@@ -582,6 +726,7 @@ const UnitReportsMode: React.FC = () => {
   const { campaigns, loading: campaignsLoading, error: campaignsError, selectedCampaignId, selectCampaign } =
     useUnitCampaignSelection(selectedUnitId);
   const report = useUnitCampaignReport(selectedCampaignId);
+  const [activeTab, setActiveTab] = useState<UnitReportTabValue>('show-sell');
 
   if (unitsLoading) {
     return <LoadingState />;
@@ -607,6 +752,8 @@ const UnitReportsMode: React.FC = () => {
         campaignsError={campaignsError}
         selectedCampaignId={selectedCampaignId}
         onSelectCampaign={selectCampaign}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
         report={report}
       />
     </Stack>

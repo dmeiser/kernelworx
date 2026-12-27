@@ -1,11 +1,11 @@
 """Reporting dataset reads: the unit-campaign admin bundle, its order lines, and the scout dataset.
 
-Slice 6A's read-only replacement for the retired server-side reporting Lambda: each handler
-composes the Show & Sell ledger primitives into one GraphQL-shaped bundle -- GetItem/Query
-only, zero writes, zero S3, zero Cognito. Tables resolve per call, never at module level.
+Slice 6A's read-only replacement for the retired reporting Lambda: GetItem/Query only, zero
+writes, zero S3, zero Cognito; tables resolve per call, never at module level.
 """
 
-from typing import Any, Dict, List, Optional, Tuple, cast
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, cast
 
 # Handle both Lambda (absolute) and unit test (relative) imports.
 try:  # pragma: no cover
@@ -17,7 +17,7 @@ try:  # pragma: no cover
     from handlers import show_and_sell_we_owe_ops as we_owe
     from handlers import unit_campaign_ops as campaign
     from handlers import unit_payment_ops as payment
-    from utils import dynamodb, errors, ids
+    from utils import dynamodb, errors, ids, pagination
 except ModuleNotFoundError:  # pragma: no cover
     from ..domain import inventory as inventory_rules
     from ..domain import show_and_sell as ss_rules
@@ -27,53 +27,62 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..handlers import show_and_sell_we_owe_ops as we_owe
     from ..handlers import unit_campaign_ops as campaign
     from ..handlers import unit_payment_ops as payment
-    from ..utils import dynamodb, errors, ids
+    from ..utils import dynamodb, errors, ids, pagination
 
 AppError, ErrorCode = errors.AppError, errors.ErrorCode
 Row = Dict[str, Any]
 Rows = List[Dict[str, Any]]
 
-_CAMPAIGN_ID_GSI = "campaignId-index"
+_CAMPAIGN_ID_GSI, _PROFILE_GSI = "campaignId-index", "profileId-sk-index"
 _JOIN_PK_PREFIX, _ACTIVE_UC_ATTR = "CAMPAIGN_JOIN#", "activeUnitCampaignId"
 _CANCELLED_STATUS, _FINALIZED_STATUS, _ACTIVE_STATUS = "CANCELLED", "FINALIZED", "ACTIVE"
+# The order-line fields the view coerces to plain ints, in view order.
+_LINE_INT_FIELDS = ("quantity", "fulfilledQuantity", "pricePerUnitCents", "subtotalCents")
+
+
+def _cached_seller(pid: str, cache: Dict[str, Optional[str]], real: Callable[[str], Optional[str]]) -> Optional[str]:
+    """One seller name per profile: the cache, falling back to the captured real lookup."""
+    if pid not in cache:
+        cache[pid] = real(pid)
+    return cache[pid]
+
+
+@contextmanager
+def _seller_name_memo(cache: Dict[str, Optional[str]]) -> Iterator[None]:
+    """Route ledger._seller_name through the cache for the block: one GSI read per profile."""
+    real = ledger._seller_name
+    ledger._seller_name = lambda pid: _cached_seller(pid, cache, real)
+    try:
+        yield
+    finally:
+        ledger._seller_name = real
 
 
 def _roster_rows(pk: str, prefix: str) -> Rows:
     """Every membership row under one unit partition (strongly consistent, paginated)."""
-    rows: Rows = []
-    key: Optional[Dict[str, Any]] = None
-    while True:
-        spec: Dict[str, Any] = {"KeyConditionExpression": "pk = :pk AND begins_with(sk, :prefix)"}
-        spec.update({"ExpressionAttributeValues": {":pk": pk, ":prefix": prefix}, "ConsistentRead": True})
-        if key is not None:
-            spec["ExclusiveStartKey"] = key
-        page, key = ledger._query_page(store._units(), spec)
-        rows.extend(page)
-        if key is None:
-            return rows
+    spec: Row = {"KeyConditionExpression": "pk = :pk AND begins_with(sk, :prefix)"}
+    spec["ExpressionAttributeValues"] = {":pk": pk, ":prefix": prefix}
+    spec["ConsistentRead"] = True
+    return cast(Rows, pagination.query_all_items(store._units(), spec))
 
 
-def _roster_member(row: Row) -> Row:
+def _roster_member(row: Row, cache: Dict[str, Optional[str]]) -> Row:
     """One membership row as its UnitCampaignRosterMember view."""
     profile_id, campaign_id = str(row.get("profileId", "")), str(row.get("campaignId", ""))
     camp = ledger._gsi_first(dynamodb.tables.campaigns, _CAMPAIGN_ID_GSI, "campaignId", campaign_id)
-    view: Row = {
-        "profileId": profile_id,
-        "campaignId": campaign_id,
-        "sellerName": ledger._seller_name(profile_id) or row.get("sellerName"),
-        "campaignName": (camp or {}).get("campaignName"),
-        "scoutCampaignCatalogId": (camp or {}).get("catalogId"),
-        "status": str(row.get("status", "")),
-        "joinedAt": row.get("joinedAt"),
-        "removedAt": row.get("removedAt"),
-        "version": store._int_of(row.get("version")),
-    }
-    return view
+    camp_view = camp or {}
+    view: Row = {"profileId": profile_id, "campaignId": campaign_id}
+    view.update({"sellerName": _cached_seller(profile_id, cache, ledger._seller_name) or row.get("sellerName")})
+    view.update({"campaignName": camp_view.get("campaignName"), "scoutCampaignCatalogId": camp_view.get("catalogId")})
+    view.update(
+        {"status": str(row.get("status", "")), "joinedAt": row.get("joinedAt"), "removedAt": row.get("removedAt")}
+    )
+    return {**view, "version": store._int_of(row.get("version"))}
 
 
-def _roster_views(pk: str, prefix: str) -> Rows:
+def _roster_views(pk: str, prefix: str, cache: Dict[str, Optional[str]]) -> Rows:
     """The unit campaign's roster, sorted by seller name then profile id."""
-    views = [_roster_member(row) for row in _roster_rows(pk, prefix)]
+    views = [_roster_member(row, cache) for row in _roster_rows(pk, prefix)]
     views.sort(key=lambda view: (str(view.get("sellerName") or ""), str(view["profileId"])))
     return views
 
@@ -89,21 +98,23 @@ def _inventory_positions(bundle: Row, names: Dict[str, str]) -> Rows:
     return positions
 
 
-def _custody_balances(bundle: Row, names: Dict[str, str]) -> Rows:
+def _custody_balances(bundle: Row, names: Dict[str, str], cache: Dict[str, Optional[str]]) -> Rows:
     """Every custody balance of the unit campaign as its ScoutCustodyBalance view."""
-    rows = ledger._prefix_rows(bundle["pk"], ledger._CUSTODY_PREFIX)
-    return [ledger._custody_view(bundle, row, names) for row in rows]
+    with _seller_name_memo(cache):
+        rows = ledger._prefix_rows(bundle["pk"], ledger._CUSTODY_PREFIX)
+        return [ledger._custody_view(bundle, row, names) for row in rows]
 
 
-def _event_core_views(pk: str, names: Dict[str, str], now: str) -> Dict[str, Rows]:
+def _event_core_views(pk: str, names: Dict[str, str], now: str, cache: Dict[str, Optional[str]]) -> Dict[str, Rows]:
     """Events, allocations, signups, and sales of one unit campaign, in contract order."""
-    events = [store._event_view(row, now) for row in store._prefix_rows(pk, store._EVENT_PREFIX)]
-    events.sort(key=lambda view: view["startAt"])
-    allocations = [store._allocation_view(row, names) for row in store._prefix_rows(pk, store._ALLOC_PREFIX)]
-    signups = [store._signup_view(row) for row in store._prefix_rows(pk, store._SIGNUP_PREFIX)]
-    sales = [we_owe._sale_view(row) for row in store._prefix_rows(pk, we_owe._SALE_PREFIX)]
-    sales.sort(key=lambda view: (view["saleAt"], view["saleId"]))
-    return {"events": events, "allocations": allocations, "signups": signups, "sales": sales}
+    with _seller_name_memo(cache):
+        events = [store._event_view(row, now) for row in store._prefix_rows(pk, store._EVENT_PREFIX)]
+        events.sort(key=lambda view: view["startAt"])
+        allocations = [store._allocation_view(row, names) for row in store._prefix_rows(pk, store._ALLOC_PREFIX)]
+        signups = [store._signup_view(row) for row in store._prefix_rows(pk, store._SIGNUP_PREFIX)]
+        sales = [we_owe._sale_view(row) for row in store._prefix_rows(pk, we_owe._SALE_PREFIX)]
+        sales.sort(key=lambda view: (view["saleAt"], view["saleId"]))
+        return {"events": events, "allocations": allocations, "signups": signups, "sales": sales}
 
 
 def _event_late_views(pk: str) -> Dict[str, Rows]:
@@ -120,34 +131,25 @@ def _event_late_views(pk: str) -> Dict[str, Rows]:
 def unit_campaign_dataset(arguments: Dict[str, Any], caller_id: str) -> Row:
     """The full admin dataset bundle for one unit campaign: roster, inventory, and the event ledger."""
     bundle = store._unit_campaign_context(payment._clean_text(arguments, "unitCampaignId"), caller_id)
-    meta: Row = bundle["metadata"]
-    uc_row = campaign._load_unit_campaign(bundle["unitId"], bundle["ucSk"])
-    catalog_row = campaign._catalog_row(bundle["catalogId"])
-    names = ledger._catalog_products(bundle["catalogId"])
+    meta, uc_row = bundle["metadata"], campaign._load_unit_campaign(bundle["unitId"], bundle["ucSk"])
+    catalog_row, names = campaign._catalog_row(bundle["catalogId"]), ledger._catalog_products(bundle["catalogId"])
     assert catalog_row is not None  # pragma: no cover
     texts = {key: str(meta.get(key, "")) for key in ("unitType", "city", "state", "splitDefault", "councilNeedBasis")}
+    cache: Dict[str, Optional[str]] = {}
     pk, now = bundle["pk"], store._now_canonical()
-    core, late = _event_core_views(pk, names, now), _event_late_views(pk)
-    return {
-        "unitId": bundle["unitId"],
-        "unitDisplayName": dataset._unit_display_name(meta),
-        **texts,
-        "unitNumber": store._int_of(meta.get("unitNumber")),
-        "unitTimezone": str(meta.get("timezone", "")),
-        "unitCampaignId": bundle["ucId"],
-        "campaignName": str(uc_row.get("campaignName", "")),
-        "campaignYear": store._int_of(uc_row.get("campaignYear")),
-        "isActive": bool(uc_row.get("isActive", True)),
-        "catalogId": bundle["catalogId"],
-        "catalogName": catalog_row.get("catalogName"),
-        "catalogProducts": dataset._product_views(bundle["catalogId"]),
-        "roster": _roster_views(f"UNIT#{bundle['unitId']}", f"{bundle['ucSk']}{campaign._MEMBER_SK_SEPARATOR}"),
-        "inventoryPositions": _inventory_positions(bundle, names),
-        "custodyBalances": _custody_balances(bundle, names),
-        **core,
-        **late,
-        "snapshotAt": now,
-    }
+    core, late = _event_core_views(pk, names, now, cache), _event_late_views(pk)
+    view: Row = {"unitId": bundle["unitId"], "unitDisplayName": dataset._unit_display_name(meta), **texts}
+    view.update({"unitNumber": store._int_of(meta.get("unitNumber")), "unitTimezone": str(meta.get("timezone", ""))})
+    view.update({"unitCampaignId": bundle["ucId"], "campaignName": str(uc_row.get("campaignName", ""))})
+    view.update(
+        {"campaignYear": store._int_of(uc_row.get("campaignYear")), "isActive": bool(uc_row.get("isActive", True))}
+    )
+    view.update({"catalogId": bundle["catalogId"], "catalogName": catalog_row.get("catalogName")})
+    view.update({"catalogProducts": dataset._product_views(bundle["catalogId"])})
+    roster = _roster_views(f"UNIT#{bundle['unitId']}", f"{bundle['ucSk']}{campaign._MEMBER_SK_SEPARATOR}", cache)
+    view.update({"roster": roster, "inventoryPositions": _inventory_positions(bundle, names)})
+    view.update({"custodyBalances": _custody_balances(bundle, names, cache), **core, **late, "snapshotAt": now})
+    return view
 
 
 def _order_page(uc_id: str, key: Optional[Dict[str, Any]], limit: int) -> Tuple[Rows, Optional[Dict[str, Any]]]:
@@ -161,29 +163,18 @@ def _order_page(uc_id: str, key: Optional[Dict[str, Any]], limit: int) -> Tuple[
 def _order_line_view(order: Row, line: Row, idx: int, seller: Optional[str]) -> Row:
     """One strictly PII-redacted order line: identity, product, and quantities only."""
     order_id = str(order.get("orderId", ""))
-    view: Row = {
-        "orderId": order_id,
-        "lineItemId": str(line.get("lineItemId") or f"{order_id}#{idx}"),
-        "profileId": str(order.get("profileId", "")),
-        "campaignId": str(order.get("campaignId", "")),
-        "sellerName": seller,
-        "orderDate": order.get("orderDate"),
-        "productId": str(line.get("productId", "")),
-        "productName": str(line.get("productName") or ""),
-        "quantity": store._int_of(line.get("quantity")),
-        "fulfilledQuantity": store._int_of(line.get("fulfilledQuantity")),
-        "pricePerUnitCents": store._int_of(line.get("pricePerUnitCents")),
-        "subtotalCents": store._int_of(line.get("subtotalCents")),
-    }
+    line_ints = {field: store._int_of(line.get(field)) for field in _LINE_INT_FIELDS}
+    view: Row = {"orderId": order_id, "lineItemId": str(line.get("lineItemId") or f"{order_id}#{idx}")}
+    view.update({"profileId": str(order.get("profileId", "")), "campaignId": str(order.get("campaignId", ""))})
+    view.update({"sellerName": seller, "orderDate": order.get("orderDate")})
+    view.update({"productId": str(line.get("productId", "")), "productName": str(line.get("productName") or "")})
+    view.update(line_ints)
     return view
 
 
 def _order_line_views(row: Row, cache: Dict[str, Optional[str]]) -> Rows:
     """Every line of one order row, resolving the seller name once per profile."""
-    profile_id = str(row.get("profileId", ""))
-    if profile_id not in cache:
-        cache[profile_id] = ledger._seller_name(profile_id)
-    seller = cache[profile_id]
+    seller = _cached_seller(str(row.get("profileId", "")), cache, ledger._seller_name)
     return [_order_line_view(row, line, idx, seller) for idx, line in enumerate(row.get("lineItems") or [])]
 
 
@@ -194,9 +185,7 @@ def unit_campaign_order_lines(arguments: Dict[str, Any], caller_id: str) -> Row:
     key = inventory_rules.decode_cursor(bundle["ucId"], arguments.get("nextToken"))
     rows, last = _order_page(bundle["ucId"], key, limit)
     cache: Dict[str, Optional[str]] = {}
-    items: Rows = []
-    for row in rows:
-        items.extend(_order_line_views(row, cache))
+    items: Rows = [line for row in rows for line in _order_line_views(row, cache)]
     token = inventory_rules.encode_cursor(bundle["ucId"], last) if last else None
     return {"items": items, "nextToken": token}
 
@@ -223,12 +212,13 @@ def _participant_events(pk: str) -> Rows:
     return sorted(rows, key=lambda row: str(row.get("startAt", "")))
 
 
-def _own_active_signups_by_event(pk: str, profile_id: str) -> Dict[str, Rows]:
-    """The caller's ACTIVE signup rows of one ledger partition, grouped by event id."""
+def _own_active_signups_by_event(pk: str, profile_id: str, db_campaign_id: str) -> Dict[str, Rows]:
+    """The caller's ACTIVE signup rows of one ledger partition, for this seller campaign."""
     out: Dict[str, Rows] = {}
     for row in store._prefix_rows(pk, store._SIGNUP_PREFIX):
         if str(row.get("profileId", "")) == profile_id and row.get("status") == _ACTIVE_STATUS:
-            out.setdefault(str(row.get("showAndSellId", "")), []).append(row)
+            if str(row.get("campaignId", "")) == db_campaign_id:
+                out.setdefault(str(row.get("showAndSellId", "")), []).append(row)
     return out
 
 
@@ -255,20 +245,20 @@ def _opportunity_views(events: Rows, by_event: Dict[str, Rows], display: str, tz
     return views
 
 
-def _custody_scope_views(pk: str, profile_id: str, db_campaign_id: str, names: Dict[str, str]) -> Rows:
-    """The caller's custody balances for this seller campaign, ordered by product name then id."""
+def _own_custody_rows(pk: str, profile_id: str, db_campaign_id: str) -> Rows:
+    """The caller's custody rows for this seller campaign in one ledger partition."""
     prefix = f"{ledger._CUSTODY_PREFIX}{profile_id}#"
-    rows = [row for row in store._prefix_rows(pk, prefix) if row.get("campaignId") == db_campaign_id]
+    return [row for row in store._prefix_rows(pk, prefix) if row.get("campaignId") == db_campaign_id]
+
+
+def _custody_scope_views(rows: Rows, names: Dict[str, str]) -> Rows:
+    """The caller's custody balances for this seller campaign, ordered by product name then id."""
     views: Rows = []
     for row in rows:
         pid = str(row.get("productId", ""))
-        view: Row = {
-            "productId": pid,
-            "productName": names.get(pid, pid),
-            "withScoutQty": store._int_of(row.get("withScoutQty")),
-            "version": store._int_of(row.get("version")),
-            "updatedAt": str(row.get("updatedAt", "")),
-        }
+        view: Row = {"productId": pid, "productName": names.get(pid, pid)}
+        view.update({"withScoutQty": store._int_of(row.get("withScoutQty"))})
+        view.update({"version": store._int_of(row.get("version")), "updatedAt": str(row.get("updatedAt", ""))})
         views.append(view)
     views.sort(key=lambda view: (str(view["productName"]), str(view["productId"])))
     return views
@@ -279,18 +269,14 @@ def _approved_credit_views(events: Rows, credit_row: Optional[Row]) -> Rows:
     by_event_id = {str(row.get("showAndSellId", "")): row for row in events}
     views: Rows = []
     for entry in dataset._credit_summary_view(credit_row or {})["entries"]:
-        event = by_event_id.get(str(entry.get("showAndSellId", "")))
+        eid = str(entry.get("showAndSellId", ""))
+        event = by_event_id.get(eid)
         if event is not None:
-            views.append(
-                {
-                    "showAndSellId": str(entry.get("showAndSellId", "")),
-                    "locationName": str(event.get("locationName", "")),
-                    "startAt": str(event.get("startAt", "")),
-                    "endAt": str(event.get("endAt", "")),
-                    "amountCents": store._int_of(entry.get("amountCents")),
-                    "actualMinutes": store._int_of(entry.get("actualMinutes")),
-                }
-            )
+            view: Row = {"showAndSellId": eid, "amountCents": store._int_of(entry.get("amountCents"))}
+            view.update({"actualMinutes": store._int_of(entry.get("actualMinutes"))})
+            view.update({"locationName": str(event.get("locationName", "")), "startAt": str(event.get("startAt", ""))})
+            view.update({"endAt": str(event.get("endAt", ""))})
+            views.append(view)
     return views
 
 
@@ -301,16 +287,10 @@ def _pending_allocation_views(events: Rows, by_event: Dict[str, Rows], now: str)
         eid = str(row.get("showAndSellId", ""))
         minutes = sum(store._int_of(s.get("actualMinutes")) for s in by_event.get(eid, []))
         if minutes > 0 and str(row.get("status", "")) != _FINALIZED_STATUS:
-            views.append(
-                {
-                    "showAndSellId": eid,
-                    "locationName": str(row.get("locationName", "")),
-                    "startAt": str(row.get("startAt", "")),
-                    "endAt": str(row.get("endAt", "")),
-                    "effectiveStatus": store._effective_status(row, now),
-                    "actualMinutes": minutes,
-                }
-            )
+            view: Row = {"showAndSellId": eid, "locationName": str(row.get("locationName", ""))}
+            view.update({"startAt": str(row.get("startAt", "")), "endAt": str(row.get("endAt", ""))})
+            view.update({"effectiveStatus": store._effective_status(row, now), "actualMinutes": minutes})
+            views.append(view)
     return views
 
 
@@ -322,22 +302,56 @@ def _commitment_views(events: Rows, by_event: Dict[str, Rows], display: str, tz:
         slots = {str(slot.get("slotId", "")): slot for slot in row.get("slots") or []}
         for signup in by_event.get(eid, []):
             slot = slots.get(str(signup.get("slotId", "")), {})
-            view: Row = {
-                "showAndSellId": eid,
-                "slotId": str(signup.get("slotId", "")),
-                "slotLabel": slot.get("label"),
-                "locationName": str(row.get("locationName", "")),
-                "address": row.get("address"),
-                "unitDisplayName": display,
-                "unitTimezone": tz,
-                "startAt": str(slot.get("startAt", "")),
-                "endAt": str(slot.get("endAt", "")),
-                "actualMinutes": store._int_of(signup.get("actualMinutes")),
-                "status": str(signup.get("status", "")),
-            }
+            minutes = store._int_of(signup.get("actualMinutes"))
+            view: Row = {"showAndSellId": eid, "slotId": str(signup.get("slotId", ""))}
+            view.update({"slotLabel": slot.get("label"), "locationName": str(row.get("locationName", ""))})
+            view.update({"address": row.get("address"), "unitDisplayName": display, "unitTimezone": tz})
+            view.update({"startAt": str(slot.get("startAt", "")), "endAt": str(slot.get("endAt", ""))})
+            view.update({"actualMinutes": minutes, "status": str(signup.get("status", ""))})
             views.append(view)
     views.sort(key=lambda view: (str(view["startAt"]), str(view["showAndSellId"]), str(view["slotId"])))
     return views
+
+
+def _profile_ledger_rows(profile_id: str) -> Rows:
+    """Every ledger row projecting the profile id, across all partitions (the GSI walk)."""
+    spec: Row = {"IndexName": _PROFILE_GSI, "KeyConditionExpression": "profileId = :pid"}
+    spec["ExpressionAttributeValues"] = {":pid": profile_id}
+    return cast(Rows, pagination.query_all_items(store._ledger(), spec))
+
+
+def _credit_recovery(rows: Rows, db_campaign_id: str) -> Rows:
+    """The approved-credit views this campaign's credit summary rows yield, ordered by event window."""
+    credits: Rows = []
+    for row in rows:
+        if str(row.get("sk", "")) == f"{dataset._CREDIT_PREFIX}{db_campaign_id}":
+            credits.extend(_approved_credit_views(_participant_events(str(row["pk"])), row))
+    credits.sort(key=lambda credit: (str(credit["startAt"]), str(credit["showAndSellId"])))
+    return credits
+
+
+def _orphan_custody_scopes(rows: Rows, db_campaign_id: str) -> Rows:
+    """The caller's custody scope views for this campaign, resolved through each partition's catalog."""
+    groups: Dict[str, Rows] = {}
+    for row in rows:
+        if str(row.get("sk", "")).startswith(ledger._CUSTODY_PREFIX) and row.get("campaignId") == db_campaign_id:
+            groups.setdefault(str(row["pk"]), []).append(row)
+    scopes: Rows = []
+    for pk, group in groups.items():
+        unit_id, uc_sk = campaign._split_unit_campaign_id(pk)
+        names = ledger._catalog_products(str(campaign._load_unit_campaign(unit_id, uc_sk).get("catalogId", "")))
+        scopes.extend(_custody_scope_views(group, names))
+    scopes.sort(key=lambda scope: (str(scope["productName"]), str(scope["productId"])))
+    return scopes
+
+
+def _orphan_recovery(view: Row, profile_id: str, db_campaign_id: str) -> None:
+    """Recover the unjoined view's credits and custody scopes from the profile's ledger rows."""
+    rows = _profile_ledger_rows(profile_id)
+    credits = _credit_recovery(rows, db_campaign_id)
+    view["approvedCredits"] = credits
+    view["approvedCreditTotalCents"] = sum(int(credit["amountCents"]) for credit in credits)
+    view["custodyScopes"] = _orphan_custody_scopes(rows, db_campaign_id)
 
 
 def scout_campaign_dataset(arguments: Dict[str, Any], caller_id: str) -> Row:
@@ -348,38 +362,24 @@ def scout_campaign_dataset(arguments: Dict[str, Any], caller_id: str) -> Row:
     profile_id = str(camp.get("profileId", ""))
     store.require_profile_access(caller_id, profile_id, "READ")
     now = store._now_canonical()
-    view: Row = {
-        "profileId": profile_id,
-        "sellerName": ledger._seller_name(profile_id),
-        "campaignId": str(camp.get("campaignId", "")),
-        "campaignName": str(camp.get("campaignName", "")),
-        "campaignYear": store._int_of(camp.get("campaignYear")),
-        "isJoinedToUnitCampaign": False,
-        "unitId": None,
-        "unitDisplayName": None,
-        "unitTimezone": None,
-        "unitCampaignId": None,
-        "unitCampaignName": None,
-        "custodyScopes": [],
-        "opportunities": [],
-        "commitments": [],
-        "approvedCredits": [],
-        "approvedCreditTotalCents": 0,
-        "pendingAllocations": [],
-        "snapshotAt": now,
-    }
+    view: Row = {"profileId": profile_id, "sellerName": ledger._seller_name(profile_id)}
+    view.update({"campaignId": str(camp.get("campaignId", "")), "campaignName": str(camp.get("campaignName", ""))})
+    view.update({"campaignYear": store._int_of(camp.get("campaignYear")), "isJoinedToUnitCampaign": False})
+    view.update({"unitId": None, "unitDisplayName": None, "unitTimezone": None, "unitCampaignId": None})
+    view.update({"unitCampaignName": None, "custodyScopes": [], "opportunities": [], "commitments": []})
+    view.update({"approvedCredits": [], "approvedCreditTotalCents": 0, "pendingAllocations": [], "snapshotAt": now})
     guard = store._get_item(store._units(), {"pk": f"{_JOIN_PK_PREFIX}{db_campaign_id}", "sk": store._GUARD_SK})
     uc_id = str((guard or {}).get(_ACTIVE_UC_ATTR, ""))
     if not uc_id:
+        _orphan_recovery(view, profile_id, db_campaign_id)
         return view
     unit_id, uc_sk = campaign._split_unit_campaign_id(uc_id)
     uc_row = campaign._load_unit_campaign(unit_id, uc_sk)
-    meta = _unit_metadata(unit_id)
-    pk = inventory_rules.ledger_pk(uc_id)
+    meta, pk = _unit_metadata(unit_id), inventory_rules.ledger_pk(uc_id)
     names = ledger._catalog_products(str(uc_row.get("catalogId", "")))
     display, tz = dataset._unit_display_name(meta), str(meta.get("timezone", ""))
     events = _participant_events(pk)
-    by_event = _own_active_signups_by_event(pk, profile_id)
+    by_event = _own_active_signups_by_event(pk, profile_id, db_campaign_id)
     credit_row = store._get_item(store._ledger(), dataset._credit_key(pk, db_campaign_id))
     view["isJoinedToUnitCampaign"] = True
     view["unitId"] = unit_id
@@ -387,7 +387,7 @@ def scout_campaign_dataset(arguments: Dict[str, Any], caller_id: str) -> Row:
     view["unitTimezone"] = tz
     view["unitCampaignId"] = uc_id
     view["unitCampaignName"] = str(uc_row.get("campaignName", ""))
-    view["custodyScopes"] = _custody_scope_views(pk, profile_id, db_campaign_id, names)
+    view["custodyScopes"] = _custody_scope_views(_own_custody_rows(pk, profile_id, db_campaign_id), names)
     view["opportunities"] = _opportunity_views(events, by_event, display, tz, str(uc_row.get("campaignName", "")), now)
     view["commitments"] = _commitment_views(events, by_event, display, tz)
     view["approvedCredits"] = _approved_credit_views(events, credit_row)

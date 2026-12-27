@@ -13,7 +13,7 @@ import { Box, Typography, Grid, Card, CardActionArea, CardContent, Stack } from 
 import PersonIcon from '@mui/icons-material/Person';
 import PaymentIcon from '@mui/icons-material/Payment';
 import InventoryIcon from '@mui/icons-material/Inventory';
-import CampaignIcon from '@mui/icons-material/Campaign';
+import GroupIcon from '@mui/icons-material/Group';
 import { PageHeader } from '../components/PageHeader';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -117,11 +117,11 @@ export const HomePage: React.FC = () => {
         </Grid>
         <Grid size={{ xs: 12, sm: 6, md: 3 }}>
           <QuickActionTile
-            title="Shared Campaigns"
-            description="Join or manage shared fundraising campaigns."
-            icon={<CampaignIcon fontSize="large" />}
+            title="Units"
+            description="View and manage your units."
+            icon={<GroupIcon fontSize="large" />}
             onClick={() => {
-              void navigate('/shared-campaigns');
+              void navigate('/units');
             }}
           />
         </Grid>

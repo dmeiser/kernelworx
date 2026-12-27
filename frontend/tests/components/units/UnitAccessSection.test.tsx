@@ -27,9 +27,10 @@ import type {
   GqlUnitInvite,
 } from '../../../src/types';
 
-// Fixed idempotency key so the captured mutation inputs are deterministic.
+// Controllable idempotency key so tests can assert reuse and rotation.
+const mockCreateIdempotencyKey = vi.fn(() => 'test-idempotency-key');
 vi.mock('../../../src/lib/idempotency', () => ({
-  createIdempotencyKey: () => 'test-idempotency-key',
+  createIdempotencyKey: () => mockCreateIdempotencyKey(),
 }));
 
 /** One access grant; overrides replace individual fields. */
@@ -299,6 +300,59 @@ describe('UnitAccessSection', () => {
       ).toBeInTheDocument();
     });
     expect(capturedCreateInviteInput).toBeUndefined();
+  });
+
+  test('rejects non-digit expiry strings without mutating', async () => {
+    const user = userEvent.setup();
+    renderSection(makeUnit(), [createInviteMock()]);
+
+    const input = screen.getByLabelText(/^Days Until Invite Expires/);
+    fireEvent.change(input, { target: { value: '7.5' } });
+    await user.click(screen.getByRole('button', { name: /^create invite$/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Invite expiry must be between 1 and 14 days'),
+      ).toBeInTheDocument();
+    });
+    expect(capturedCreateInviteInput).toBeUndefined();
+  });
+
+  test('reuses the invite idempotency key across retries and rotates on input change', async () => {
+    const user = userEvent.setup();
+    const capturedKeys: string[] = [];
+    let counter = 0;
+    mockCreateIdempotencyKey.mockImplementation(() => `invite-key-${++counter}`);
+
+    const makeCaptureErrorMock = (): MockedResponse => ({
+      request: {
+        query: CREATE_UNIT_INVITE,
+        variables: (vars: { input: { idempotencyKey: string } }) => {
+          capturedKeys.push(vars.input.idempotencyKey);
+          return true;
+        },
+      },
+      error: new Error('create refused'),
+    });
+
+    renderSection(makeUnit(), [makeCaptureErrorMock(), makeCaptureErrorMock(), makeCaptureErrorMock()]);
+
+    await user.type(screen.getByLabelText(/^Days Until Invite Expires/), '7');
+    await user.click(screen.getByRole('button', { name: /^create invite$/i }));
+    await waitFor(() => expect(screen.getByText('create refused')).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /^create invite$/i }));
+    await waitFor(() => expect(capturedKeys).toHaveLength(2));
+    expect(capturedKeys[0]).toBe('invite-key-1');
+    expect(capturedKeys[1]).toBe('invite-key-1');
+    await waitFor(() => expect(screen.getByLabelText(/^Days Until Invite Expires/)).toBeEnabled());
+
+    await user.clear(screen.getByLabelText(/^Days Until Invite Expires/));
+    await user.type(screen.getByLabelText(/^Days Until Invite Expires/), '8');
+    await user.click(screen.getByRole('button', { name: /^create invite$/i }));
+    await waitFor(() => expect(capturedKeys).toHaveLength(3));
+    expect(capturedKeys[2]).toBe('invite-key-2');
+    mockCreateIdempotencyKey.mockImplementation(() => 'test-idempotency-key');
   });
 
   test('dismisses the alert with the alert close button', async () => {

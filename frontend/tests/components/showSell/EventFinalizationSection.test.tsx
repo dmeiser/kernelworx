@@ -485,11 +485,7 @@ describe('EventFinalizationSection', () => {
       manualCashAdjustmentCents: 0,
       manualCashAdjustmentReason: null,
       cashDiscrepancyExplanation: null,
-      roundingAssignments: [
-        { profileId: 'profile-1', cents: 0 },
-        { profileId: 'profile-2', cents: 0 },
-        { profileId: 'profile-3', cents: 0 },
-      ],
+      roundingAssignments: [],
     });
     await waitFor(() => {
       expect(rendered.onChanged).toHaveBeenCalledTimes(1);
@@ -531,10 +527,7 @@ describe('EventFinalizationSection', () => {
       manualCashAdjustmentCents: 0,
       manualCashAdjustmentReason: null,
       cashDiscrepancyExplanation: null,
-      roundingAssignments: [
-        { profileId: 'profile-1', cents: 0 },
-        { profileId: 'profile-2', cents: 0 },
-      ],
+      roundingAssignments: [],
     });
   });
 
@@ -626,10 +619,7 @@ describe('EventFinalizationSection', () => {
       manualCashAdjustmentCents: 1000,
       manualCashAdjustmentReason: 'Register found extra cash',
       cashDiscrepancyExplanation: 'Counted mid-shift',
-      roundingAssignments: [
-        { profileId: 'profile-1', cents: 0 },
-        { profileId: 'profile-2', cents: 0 },
-      ],
+      roundingAssignments: [],
     });
   });
 
@@ -875,11 +865,11 @@ describe('EventFinalizationSection', () => {
     expect(screen.queryByLabelText('Actual Return for Popcorn')).not.toBeInTheDocument();
   });
 
-  test('reports the missing approved snapshot for a finalized event', () => {
+  test('reports the missing approved snapshot for a finalized event and still allows reopening', () => {
     renderSection(makeDataset({ event: makeEvent({ status: 'FINALIZED', effectiveStatus: 'FINALIZED' }) }));
 
     expect(screen.getByText('No approved finalization snapshot is available.')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^Reopen Show & Sell$/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Reopen Show & Sell$/ })).toBeInTheDocument();
   });
 
   test('reopens through the dialog with a required reason', async () => {
@@ -940,23 +930,19 @@ describe('EventFinalizationSection', () => {
     expect(capturedReopenInput).toBeUndefined();
 
     await user.click(screen.getByRole('button', { name: /^Reopen Show & Sell$/ }));
-    await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('dialog');
     typeInto(/^Reopen Reason/, 'Needed to correct a sale');
     await user.click(screen.getByRole('button', { name: /^Reopen Event$/ }));
     await waitFor(() => {
-      expect(screen.getByText('reopen refused')).toBeInTheDocument();
+      expect(within(dialog).getByText('reopen refused')).toBeInTheDocument();
     });
     expect(rendered.onChanged).not.toHaveBeenCalled();
-    // The dialog stays open so the reason can be corrected.
+    // The dialog stays open so the reason can be corrected, and the error is dismissible inside it.
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-
-    // While the dialog is open the app container is aria-hidden, so close it
-    // before dismissing the section-level alert.
-    await user.click(screen.getByRole('button', { name: /^Cancel$/ }));
+    await user.click(within(within(dialog).getByRole('alert')).getByRole('button'));
     await waitFor(() => {
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(within(dialog).queryByText('reopen refused')).not.toBeInTheDocument();
     });
-    await dismissError(user);
   });
 
   test('renders every finalization history version with its chips and metadata', () => {
@@ -1056,23 +1042,63 @@ describe('EventFinalizationSection', () => {
     expect(screen.getByRole('heading', { name: 'Finalization History' })).toBeInTheDocument();
     expect(screen.getByText('Version 1')).toBeInTheDocument();
     expect(screen.getByText('Version 2')).toBeInTheDocument();
-    expect(screen.getByText('Version 3')).toBeInTheDocument();
+    // Version 3 is APPROVED so it appears both as the fallback approved snapshot and in history.
+    expect(screen.getAllByText('Version 3')).toHaveLength(2);
     expect(screen.getByText('SUSPENDED')).toBeInTheDocument();
     expect(screen.getByText('SUPERSEDED')).toBeInTheDocument();
-    expect(screen.getByText('APPROVED')).toBeInTheDocument();
+    expect(screen.getAllByText('APPROVED')).toHaveLength(2);
     expect(screen.getByText('Approved at 2026-03-02T10:00:00.000Z by admin-1')).toBeInTheDocument();
     expect(
       screen.getByText('Suspended at 2026-03-03T08:00:00.000Z by unknown (Awaiting corrected cash count)'),
     ).toBeInTheDocument();
     expect(screen.getByText('Approved at 2026-03-04T09:00:00.000Z by admin-2')).toBeInTheDocument();
-    expect(screen.getByText('Approved at 2026-03-05T10:00:00.000Z by admin-3')).toBeInTheDocument();
+    expect(screen.getAllByText('Approved at 2026-03-05T10:00:00.000Z by admin-3')).toHaveLength(2);
     expect(screen.getByText('Manual Adjustment: $10.00 (Register found extra cash)')).toBeInTheDocument();
-    expect(screen.getAllByText('Manual Adjustment: $0.00')).toHaveLength(2);
+    expect(screen.getAllByText('Manual Adjustment: $0.00')).toHaveLength(3);
     expect(screen.getByText('Cash Discrepancy: -$5.00')).toBeInTheDocument();
-    expect(screen.getAllByText('Cash Discrepancy: $0.00')).toHaveLength(2);
+    expect(screen.getAllByText('Cash Discrepancy: $0.00')).toHaveLength(3);
     expect(screen.getByText('Customer changed their mind')).toBeInTheDocument();
-    expect(screen.getAllByText('—')).toHaveLength(2);
-    expect(screen.getAllByText('Ada Scout')).toHaveLength(3);
-    expect(screen.getAllByText('$33.34')).toHaveLength(6);
+    expect(screen.getAllByText('—')).toHaveLength(3);
+    expect(screen.getAllByText('Ada Scout')).toHaveLength(4);
+    expect(screen.getAllByText('$33.34')).toHaveLength(8);
+  });
+
+  test('rejects invalid non-empty rounding inputs on draft save and finalize', async () => {
+    const user = userEvent.setup();
+    renderSection(makeDataset());
+
+    typeInto('Rounding Cents for Casey Scout', '1.5');
+    await user.click(draftButton());
+    await waitFor(() => {
+      expect(
+        screen.getByText('Rounding Cents for Casey Scout must be a non-negative whole number.'),
+      ).toBeInTheDocument();
+    });
+    expect(capturedDraftInput).toBeUndefined();
+    await dismissError(user);
+
+    await user.click(finalizeButton());
+    await waitFor(() => {
+      expect(
+        screen.getByText('Rounding Cents for Casey Scout must be a non-negative whole number.'),
+      ).toBeInTheDocument();
+    });
+    expect(capturedFinalizeInput).toBeUndefined();
+  });
+
+  test('disables both Save Rounding Draft and Finalize while a draft save is in flight', async () => {
+    const user = userEvent.setup();
+    const slowDraftMock: MockedResponse = {
+      request: { query: UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT, variables: () => true },
+      result: { data: { updateShowAndSellRoundingDraft: makeEvent() } },
+      delay: Infinity,
+    };
+    renderSection(makeDataset(), [slowDraftMock]);
+
+    await user.click(draftButton());
+    await waitFor(() => {
+      expect(draftButton()).toBeDisabled();
+      expect(finalizeButton()).toBeDisabled();
+    });
   });
 });

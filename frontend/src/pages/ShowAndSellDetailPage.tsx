@@ -143,24 +143,49 @@ interface DetailViewPieces {
   dataset: DatasetRow;
 }
 
-/** The resolved view pieces, or null when any of the four is missing. */
+/** True when the dataset exists and matches the route's unit and campaign. */
+const datasetMatchesRoute = (
+  dataset: DatasetRow | null | undefined,
+  unitId: string,
+  unitCampaignId: string,
+): dataset is DatasetRow =>
+  dataset !== null &&
+  dataset !== undefined &&
+  dataset.unitId === unitId &&
+  dataset.unitCampaignId === unitCampaignId;
+
+/** The resolved view pieces, or null when any of the four is missing or mismatched. */
 const resolveDetailView = (
   unit: GqlUnitFieldsFragment | null | undefined,
   campaign: GqlUnitCampaign | undefined,
-  inventory: InventorySnapshot | undefined,
-  dataset: DatasetRow | undefined,
+  inventory: InventorySnapshot | null | undefined,
+  dataset: DatasetRow | null | undefined,
+  unitId: string,
+  unitCampaignId: string,
 ): DetailViewPieces | null => {
-  if (!unit || !campaign || !inventory || !dataset) {
+  if (!unit || !campaign || !inventory || !datasetMatchesRoute(dataset, unitId, unitCampaignId)) {
     return null;
   }
   return { unit, campaign, inventory, dataset };
 };
 
-/** The not-found message for whichever piece of the event view is missing. */
+/** The not-found message for a missing or route-mismatched dataset. */
+const datasetNotFoundMessage = (
+  dataset: DatasetRow | null | undefined,
+  unitId: string,
+  unitCampaignId: string,
+  showAndSellId: string,
+): string =>
+  dataset !== null && dataset !== undefined && !datasetMatchesRoute(dataset, unitId, unitCampaignId)
+    ? `Show & Sell "${showAndSellId}" does not belong to unit "${unitId}" and campaign "${unitCampaignId}".`
+    : `No Show & Sell dataset is available for event "${showAndSellId}".`;
+
+/** The not-found message for whichever piece of the event view is missing or mismatched. */
 const getNotFoundMessage = (
   unit: GqlUnitFieldsFragment | null | undefined,
   campaign: GqlUnitCampaign | undefined,
-  inventory: InventorySnapshot | undefined,
+  inventory: InventorySnapshot | null | undefined,
+  dataset: DatasetRow | null | undefined,
   unitId: string,
   unitCampaignId: string,
   showAndSellId: string,
@@ -174,7 +199,7 @@ const getNotFoundMessage = (
   if (!inventory) {
     return `No inventory snapshot is available for unit campaign "${unitCampaignId}".`;
   }
-  return `No Show & Sell dataset is available for event "${showAndSellId}".`;
+  return datasetNotFoundMessage(dataset, unitId, unitCampaignId, showAndSellId);
 };
 
 interface ScheduleTabsProps {
@@ -185,7 +210,7 @@ interface ScheduleTabsProps {
 /** The five Show & Sell tabs, in workflow order. */
 const ScheduleTabs: React.FC<ScheduleTabsProps> = ({ tabValue, onTabChange }) => (
   <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 3 }}>
-    <Tabs value={tabValue} onChange={onTabChange}>
+    <Tabs value={tabValue} onChange={onTabChange} variant="scrollable" scrollButtons="auto">
       <Tab label="Allocations" value="allocations" icon={<AllocationsIcon />} iconPosition="start" />
       <Tab label="Slots & Signups" value="slots" icon={<SlotsIcon />} iconPosition="start" />
       <Tab label="Work Confirmation" value="work" icon={<WorkIcon />} iconPosition="start" />
@@ -208,13 +233,18 @@ interface SectionProps {
   unitPaymentMethods: DatasetRow['unitPaymentMethods'];
   dataset: DatasetRow;
   roster: RosterScout[];
-  refetchAll: () => void;
+  refetchAll: () => Promise<void>;
   onOpenPrintableSheets: () => void;
 }
 
 /** One renderer per tab value; each is a tiny function so the dispatch stays simple. */
 const renderAllocationsSection = ({ event, allocations, positions, refetchAll }: SectionProps) => (
-  <EventAllocationsSection event={event} allocations={allocations} positions={positions} onChanged={refetchAll} />
+  <EventAllocationsSection
+    event={event}
+    allocations={allocations}
+    positions={positions}
+    onChanged={() => { void refetchAll(); }}
+  />
 );
 
 const renderSlotsAndSignupsSection = ({ event, unitTimezone, signups, roster, refetchAll }: SectionProps) => (
@@ -223,7 +253,7 @@ const renderSlotsAndSignupsSection = ({ event, unitTimezone, signups, roster, re
     unitTimezone={unitTimezone}
     signups={signups}
     roster={roster}
-    onChanged={refetchAll}
+    onChanged={() => { void refetchAll(); }}
   />
 );
 
@@ -248,13 +278,13 @@ const renderSalesSection = ({
     unitPaymentMethods={unitPaymentMethods}
     allocations={allocations}
     sales={sales}
-    onChanged={refetchAll}
+    onChanged={() => { void refetchAll(); }}
     onOpenPrintableSheets={onOpenPrintableSheets}
   />
 );
 
 const renderFinalizationSection = ({ dataset, refetchAll }: SectionProps) => (
-  <EventFinalizationSection dataset={dataset} onChanged={refetchAll} />
+  <EventFinalizationSection dataset={dataset} onChanged={() => { void refetchAll(); }} />
 );
 
 /** The renderer type: every section renderer takes the full section props. */
@@ -280,7 +310,7 @@ interface EventDetailViewProps {
   onBackToUnits: () => void;
   onBackToUnit: () => void;
   onBackToCampaign: () => void;
-  refetchAll: () => void;
+  refetchAll: () => Promise<void>;
 }
 
 /** The resolved event view: breadcrumbs, header, tabs, sections, and the print dialog. */
@@ -379,21 +409,25 @@ export const ShowAndSellDetailPage: React.FC = () => {
   const inventory = queriedInventory(inventoryQuery.data);
   const dataset = queriedDataset(datasetQuery.data);
   const queryError = firstQueryError(unitQuery.error, inventoryQuery.error, datasetQuery.error);
-  const pieces = resolveDetailView(unit, campaign, inventory, dataset);
+  const pieces = resolveDetailView(unit, campaign, inventory, dataset, unitId, unitCampaignId);
 
-  if (anyQueryLoading(unitQuery.loading, inventoryQuery.loading, datasetQuery.loading)) {
-    return <LoadingState />;
-  }
-
-  if (queryError !== undefined) {
-    return <ErrorAlert message={`Failed to load Show & Sell schedule: ${queryError.message}`} />;
-  }
+  const refetchAll = async (): Promise<void> => {
+    await Promise.allSettled([datasetQuery.refetch(), inventoryQuery.refetch()]);
+  };
 
   if (pieces === null) {
+    if (anyQueryLoading(unitQuery.loading, inventoryQuery.loading, datasetQuery.loading)) {
+      return <LoadingState />;
+    }
+
+    if (queryError !== undefined) {
+      return <ErrorAlert message={`Failed to load Show & Sell schedule: ${queryError.message}`} />;
+    }
+
     return (
       <EmptyState
         title="Show & Sell Not Found"
-        message={getNotFoundMessage(unit, campaign, inventory, unitId, unitCampaignId, showAndSellId)}
+        message={getNotFoundMessage(unit, campaign, inventory, dataset, unitId, unitCampaignId, showAndSellId)}
         actionLabel="Back to Campaign"
         onAction={() => {
           void navigate(campaignPath(unitId, unitCampaignId));
@@ -417,10 +451,7 @@ export const ShowAndSellDetailPage: React.FC = () => {
       onBackToCampaign={() => {
         void navigate(campaignPath(unitId, unitCampaignId));
       }}
-      refetchAll={() => {
-        void datasetQuery.refetch();
-        void inventoryQuery.refetch();
-      }}
+      refetchAll={refetchAll}
     />
   );
 };

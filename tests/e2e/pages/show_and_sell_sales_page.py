@@ -28,8 +28,9 @@ Every MUI ``Alert`` carries ``role="alert"``; dialogs are located by title
 through :meth:`~tests.e2e.pages.base_page.BasePage.wait_for_dialog`.
 """
 
+import re
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from playwright.sync_api import Locator, Page, expect
 
@@ -38,6 +39,22 @@ from .base_page import BasePage
 _ROW_TIMEOUT_MS: int = 10_000
 _DIALOG_TIMEOUT_MS: int = 10_000
 _SETTLE_TIMEOUT_MS: int = 15_000
+
+
+def _graphql_response_for(operation: str) -> Callable:
+    """Return a predicate matching a GraphQL response whose body names *operation*.
+
+    Mirrors :mod:`tests.e2e.pages.public_order_page`'s predicate: the response
+    must be a ``/graphql`` call whose request body carries *operation*.
+    """
+
+    def matches(response) -> bool:
+        if "/graphql" not in response.url:
+            return False
+        body = response.request.post_data or ""
+        return operation in body
+
+    return matches
 
 
 class ShowAndSellSalesPage(BasePage):
@@ -236,8 +253,7 @@ class ShowAndSellSalesPage(BasePage):
         dialog.get_by_label(self._END_LABEL).fill(self._to_local_input(end_at))
         if split_method is not None:
             self._select_option(dialog, self._SPLIT_LABEL, self._SPLIT_METHOD_LABELS[split_method])
-        if we_owe_enabled:
-            dialog.get_by_text(self._WE_OWE_SWITCH_LABEL, exact=True).click()
+        self._set_we_owe_switch(dialog, we_owe_enabled)
         submit = dialog.get_by_role("button", name=self._CREATE_BTN, exact=True)
         submit.click()
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
@@ -263,9 +279,7 @@ class ShowAndSellSalesPage(BasePage):
         expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         card.get_by_role("button", name=self._EDIT_BTN, exact=True).click()
         dialog = self.wait_for_dialog(self._EDIT_DIALOG_TITLE)
-        switch = dialog.get_by_text(self._WE_OWE_SWITCH_LABEL, exact=True)
-        if enabled:
-            switch.click()
+        self._set_we_owe_switch(dialog, enabled)
         submit = dialog.get_by_role("button", name=self._EDIT_SUBMIT_BTN, exact=True)
         submit.click()
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
@@ -295,12 +309,28 @@ class ShowAndSellSalesPage(BasePage):
         combobox = container.get_by_role("combobox", name=combobox_name)
         expect(combobox).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         combobox.click()
-        listbox = container.get_by_role("listbox")
+        # MUI portals the listbox outside the dialog's DOM subtree, so the
+        # wait must scope to the whole page.
+        listbox = self.page.get_by_role("listbox")
         expect(listbox).to_be_visible(timeout=_DIALOG_TIMEOUT_MS)
         option = listbox.locator('[role="option"]', has_text=option_text).first
         expect(option).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         option.click()
         expect(listbox).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+
+    def _set_we_owe_switch(self, dialog: Locator, enabled: bool) -> None:
+        """Drive the dialog's *We Owe Enabled* switch to *enabled*'s state.
+
+        The MUI switch is a checkbox input under a ``FormControlLabel``, so
+        the label locates it; the click fires only when the current checked
+        state differs from the target, keeping the helper idempotent in both
+        directions (the create dialog starts off, the edit dialog may start
+        either way).
+        """
+        switch = dialog.get_by_label(self._WE_OWE_SWITCH_LABEL, exact=True)
+        expect(switch).to_be_visible(timeout=_DIALOG_TIMEOUT_MS)
+        if switch.is_checked() != enabled:
+            switch.click()
 
     def _to_local_input(self, iso: str) -> str:
         """Render a UTC ISO instant as a browser-local ``datetime-local`` value.
@@ -475,11 +505,14 @@ class ShowAndSellSalesPage(BasePage):
     def has_revision_chip(self, buyer_name: str) -> bool:
         """Return whether the sale row carries a *Rev N* chip.
 
+        The word-boundary regex pins *Rev N* to its own token so a product
+        line or buyer text that merely contains ``Rev`` cannot satisfy it.
+
         Args:
             buyer_name: The buyer's display name on the row.
         """
         text = self.sale_row_text(buyer_name)
-        return "Rev " in text and any(part.strip().isdigit() for part in text.split("Rev ")[1:])
+        return re.search(r"\bRev \d+\b", text) is not None
 
     def has_voided_chip(self, buyer_name: str) -> bool:
         """Return whether the sale row carries the *Voided* chip.
@@ -489,13 +522,17 @@ class ShowAndSellSalesPage(BasePage):
         """
         return "Voided" in self.sale_row_text(buyer_name)
 
-    def we_owe_disabled_notice(self) -> str:
-        """Return the Sales Desk's we-owe-disabled info notice, or ``""``.
+    def we_owe_disabled_notice(self, dialog: Locator) -> str:
+        """Return the sale dialog's we-owe-disabled info notice, or ``""``.
 
-        The notice reads *"We Owe is disabled for this Show & Sell"* while
-        the event's we-owe flag is off; nothing renders when it is on.
+        The notice (*"We Owe is disabled for this Show & Sell"*) renders
+        inside the open *Record Sale* dialog while the event's we-owe flag
+        is off; nothing renders when it is on.
+
+        Args:
+            dialog: The open *Record Sale* dialog.
         """
-        alert = self.page.locator("[class*='MuiAlert-standardInfo'], [class*='MuiAlert-filledInfo']").filter(
+        alert = dialog.locator("[class*='MuiAlert-standardInfo'], [class*='MuiAlert-filledInfo']").filter(
             has_text=self._WE_OWE_DISABLED_ALERT
         )
         return alert.first.inner_text() if alert.first.is_visible() else ""
@@ -507,10 +544,13 @@ class ShowAndSellSalesPage(BasePage):
     def open_printable_sheets(self) -> Locator:
         """Open the *Printable Sheets* dialog and return it.
 
+        Two *Printable Sheets* buttons render on the Sales Desk tab, so the
+        locator must take ``.first`` to avoid the strict-mode violation.
+
         Returns:
             Locator for the visible *Printable Sheets* dialog.
         """
-        self.get_by_role_button(self._PRINTABLE_SHEETS_BTN).click()
+        self.get_by_role_button(self._PRINTABLE_SHEETS_BTN).first.click()
         return self.wait_for_dialog(self._PRINTABLE_DIALOG_TITLE)
 
     def switch_sheet_tab(self, test_id: str) -> None:
@@ -646,24 +686,53 @@ class ShowAndSellSalesPage(BasePage):
     def save_rounding_draft(self) -> None:
         """Persist the rounding-cents draft through *Save Rounding Draft*.
 
-        The draft rides the event row, so it survives a page reload.
+        The draft rides the event row, so it survives a page reload.  The
+        click waits for the mutation's GraphQL response and asserts the
+        payload carries no errors before settling the spinner.
         """
-        self.get_by_role_button(self._SAVE_ROUNDING_DRAFT_BTN).click()
+        with self.page.expect_response(
+            _graphql_response_for("mutation UpdateShowAndSellRoundingDraft"), timeout=_SETTLE_TIMEOUT_MS
+        ) as response_info:
+            self.get_by_role_button(self._SAVE_ROUNDING_DRAFT_BTN).click()
+        response = response_info.value
+        assert response.ok, f"UpdateShowAndSellRoundingDraft HTTP failed: {response.status}"
+        payload = response.json()
+        errors = payload.get("errors") or []
+        assert not errors, f"UpdateShowAndSellRoundingDraft failed: {errors}"
         self.wait_for_loading()
 
-    def finalize(self) -> None:
+    def finalize(self, expected_version: int = 1) -> None:
         """Click *Finalize Show & Sell* and wait for the approved snapshot.
 
         The button is deliberately not disabled for unassigned cents — the
         click validates the draft first and surfaces a dismissible error
-        alert when the draft is incomplete.
+        alert when the draft is incomplete.  The mutation's GraphQL response
+        is awaited and asserted error-free before the snapshot view renders,
+        so a rejected finalize fails with the server's error text instead of
+        timing out on the snapshot.
+
+        Args:
+            expected_version: The version number the approved snapshot
+                history entry must carry (``Version {n}`` plus its
+                ``APPROVED`` chip).  The default keeps the plain
+                first-finalization callers working.
 
         Raises:
-            AssertionError: When the approved snapshot (*Approved at ...*)
-                does not render within the settle timeout.
+            AssertionError: When the mutation errors or the approved
+                snapshot (*Version {n}* / *APPROVED*) does not render within
+                the settle timeout.
         """
-        self.get_by_role_button(self._FINALIZE_BTN).click()
-        expect(self.page.get_by_text(self._APPROVED_AT_PREFIX).first).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+        with self.page.expect_response(
+            _graphql_response_for("mutation FinalizeShowAndSell"), timeout=_SETTLE_TIMEOUT_MS
+        ) as response_info:
+            self.get_by_role_button(self._FINALIZE_BTN).click()
+        payload = response_info.value.json()
+        errors = payload.get("errors") or []
+        assert not errors, f"FinalizeShowAndSell failed: {errors}"
+        expect(self.page.get_by_text(f"{self._VERSION_PREFIX}{expected_version}", exact=True).first).to_be_visible(
+            timeout=_SETTLE_TIMEOUT_MS
+        )
+        expect(self.page.get_by_text("APPROVED", exact=True).first).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
     def expect_finalize_blocked(self, message: str) -> None:
         """Click *Finalize Show & Sell* and assert the draft-rejection alert.

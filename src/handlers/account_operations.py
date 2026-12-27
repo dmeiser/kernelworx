@@ -11,7 +11,13 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 # Sibling handler modules use a same-package relative import, which resolves both
 # in the Lambda zip (package `handlers`) and in unit tests (package `src.handlers`).
-from .deletion_cascade import delete_all_user_data, run_deletion_steps
+from .campaign_operations import (
+    _assert_no_active_unit_membership,
+    _assert_no_scout_custody,
+    _query_order_keys_for_campaign,
+    order_blocks_delete,
+)
+from .deletion_cascade import delete_all_user_data, get_user_profiles, run_deletion_steps
 
 # Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
@@ -19,17 +25,31 @@ try:  # pragma: no cover
     from utils.boto import get_cognito_client
     from utils.cognito import is_transient_cognito_error, retry_on_transient_errors
     from utils.cognito_filters import cognito_user_filter
+    from utils.dynamodb import is_transient_client_error, tables
     from utils.errors import AppError, ErrorCode
+    from utils.ids import ensure_account_id
     from utils.logging import get_logger
-    from utils.unit_auth import preflight_and_revoke_unit_grants
+    from utils.pagination import query_all_items
+    from utils.unit_auth import (
+        assert_not_sole_unit_admin,
+        has_active_unit_campaign_membership,
+        preflight_and_revoke_unit_grants,
+    )
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import get_caller_id
     from ..utils.boto import get_cognito_client
     from ..utils.cognito import is_transient_cognito_error, retry_on_transient_errors
     from ..utils.cognito_filters import cognito_user_filter
+    from ..utils.dynamodb import is_transient_client_error, tables
     from ..utils.errors import AppError, ErrorCode
+    from ..utils.ids import ensure_account_id
     from ..utils.logging import get_logger
-    from ..utils.unit_auth import preflight_and_revoke_unit_grants
+    from ..utils.pagination import query_all_items
+    from ..utils.unit_auth import (
+        assert_not_sole_unit_admin,
+        has_active_unit_campaign_membership,
+        preflight_and_revoke_unit_grants,
+    )
 
 # The decorator stays typed for mypy via the relative import below; at runtime
 # the absolute import resolves in the Lambda zip (package `utils`) and the
@@ -44,6 +64,20 @@ else:  # pragma: no cover
 
 
 logger = get_logger(__name__)
+
+# The read-only deletion preflight refuses with these CONFLICT messages: each
+# names the state the caller must clear before the account may leave. The
+# RESOURCE_BUSY message is the retry prompt for a transient DynamoDB fault in
+# any preflight read or in the grant sweep.
+_ACTIVE_UNIT_MEMBERSHIP_MESSAGE = (
+    "Cannot delete account while one of your profiles has an active Unit Campaign "
+    "membership. Remove it from the Unit Campaign first."
+)
+_BLOCKING_ORDER_MESSAGE = (
+    "Cannot delete account while one of your campaigns has orders linked to a "
+    "Unit Campaign or with fulfillment history."
+)
+_BUSY_MESSAGE = "Account deletion temporarily busy; retry"
 
 
 def _lookup_cognito_user_with_retry(cognito: Any, user_pool_id: str, account_id: str) -> str | None:
@@ -108,6 +142,80 @@ def _lookup_cognito_user_for_deletion(cognito: Any, user_pool_id: str, account_i
     return username
 
 
+def _owned_campaign_ids(profile_id: str) -> list[str]:
+    """The campaign ids carried on one profile's campaigns-table rows.
+
+    Rows without a usable ``campaignId`` are skipped: the campaigns table's
+    sort key makes such a row unreachable in practice, and the deletion
+    cascade's key builder filters the same way.
+    """
+    campaigns = query_all_items(
+        tables.campaigns,
+        {
+            "KeyConditionExpression": "profileId = :pid",
+            "ExpressionAttributeValues": {":pid": profile_id},
+        },
+    )
+    return [str(campaign["campaignId"]) for campaign in campaigns if campaign.get("campaignId")]
+
+
+def _assert_profile_can_leave(profile_id: str) -> None:
+    """Refuse while the profile sits in an ACTIVE Unit Campaign membership.
+
+    The profileId-unitCampaignId-index GSI lists the profile's unit campaigns;
+    any row whose ``status`` is ``ACTIVE`` means the account may not leave
+    until the membership is removed or completed.
+    """
+    if has_active_unit_campaign_membership(profile_id):
+        raise AppError(ErrorCode.CONFLICT, _ACTIVE_UNIT_MEMBERSHIP_MESSAGE)
+
+
+def _assert_campaign_can_leave(campaign_id: str, profile_id: str) -> None:
+    """Refuse while the campaign holds a membership/custody guard or a blocking order.
+
+    The Slice 3C guards (an ACTIVE Unit Campaign membership on the campaign,
+    Scout custody of With Scout inventory for it) and the order block check --
+    an order linked to a Unit Campaign or carrying fulfillment history -- each
+    refuse with CONFLICT: destroying those records would orphan the Unit
+    Campaign fulfillment flow's data.
+    """
+    _assert_no_active_unit_membership(campaign_id)
+    _assert_no_scout_custody(profile_id, campaign_id)
+    orders = _query_order_keys_for_campaign(campaign_id)
+    if any(order_blocks_delete(order) for order in orders):
+        raise AppError(ErrorCode.CONFLICT, _BLOCKING_ORDER_MESSAGE)
+
+
+def _unit_and_campaign_preflight(account_id: str) -> None:
+    """Gate the account deletion on read-only state, then sweep the caller's unit grants.
+
+    The read-only checks run first and refuse with CONFLICT while nothing has
+    been mutated: a sole Unit Admin (``assert_not_sole_unit_admin``), an ACTIVE
+    Unit Campaign membership on any owned profile, and -- per owned campaign --
+    the Slice 3C membership/custody guards plus the order block check. Only
+    after all of them pass does the grant sweep revoke the caller's Unit
+    grants; the data cascade and the Cognito delete run after this helper
+    returns, so a refused deletion leaves every record intact.
+
+    A transient DynamoDB fault in any of these reads or in the sweep is
+    retryable RESOURCE_BUSY (the sweep is re-runnable, so a retry converges);
+    any other ClientError re-raises for the decorator's generic path; a typed
+    AppError -- a CONFLICT refusal included -- passes through unchanged.
+    """
+    try:
+        assert_not_sole_unit_admin(account_id)
+        for profile in get_user_profiles(ensure_account_id(account_id)):
+            profile_id = str(profile["profileId"])
+            _assert_profile_can_leave(profile_id)
+            for campaign_id in _owned_campaign_ids(profile_id):
+                _assert_campaign_can_leave(campaign_id, profile_id)
+        preflight_and_revoke_unit_grants(account_id)
+    except ClientError as error:
+        if is_transient_client_error(error):
+            raise AppError(ErrorCode.RESOURCE_BUSY, _BUSY_MESSAGE) from error
+        raise
+
+
 @with_error_handling(error_message="Failed to delete account")
 def delete_my_account(event: Dict[str, Any], context: Any) -> bool:
     """
@@ -115,9 +223,13 @@ def delete_my_account(event: Dict[str, Any], context: Any) -> bool:
 
     This is a self-service account deletion that:
     1. Verifies Cognito credentials and connectivity before deleting DynamoDB data
-    2. Sweeps the caller's Unit grants (Show & Sell): a sole Unit Admin is
-       refused with CONFLICT before anything is deleted; a co-admin's grants
-       are revoked atomically so the account can leave
+    2. Runs the read-only deletion preflight across the caller's units, owned
+       profiles, and owned campaigns -- a sole Unit Admin, an active Unit
+       Campaign membership on a profile, a membership/custody guard, or a
+       fulfillment-blocking order on a campaign each refuse with CONFLICT
+       before anything is deleted -- then sweeps the caller's Unit grants
+       (Show & Sell): a co-admin's grants are revoked atomically so the
+       account can leave
     3. Deletes all user data from DynamoDB (profiles, campaigns, orders, shares, invites; catalogs are preserved)
     4. Deletes the user from Cognito User Pool with retry on transient errors
 
@@ -129,11 +241,13 @@ def delete_my_account(event: Dict[str, Any], context: Any) -> bool:
         True if account was deleted successfully
 
     Raises:
-        AppError: If deletion error occurs, or if the caller is the sole Unit
-            Admin of a Unit (CONFLICT, raised before any mutation). When the
-            data sweep succeeded but the Cognito delete failed, the error names
-            the partial state so the caller knows the account needs a retry to
-            complete.
+        AppError: If deletion error occurs. The preflight refuses with CONFLICT
+            (sole Unit Admin, active Unit Campaign membership, membership/
+            custody guard, or blocking order) before any mutation, and a
+            transient DynamoDB fault in the preflight reads or the grant sweep
+            surfaces as retryable RESOURCE_BUSY. When the data sweep succeeded
+            but the Cognito delete failed, the error names the partial state so
+            the caller knows the account needs a retry to complete.
     """
     logger.info("delete_my_account handler invoked")
 
@@ -154,14 +268,17 @@ def delete_my_account(event: Dict[str, Any], context: Any) -> bool:
     # ClientError mapping.
     username = _lookup_cognito_user_for_deletion(cognito, user_pool_id, account_id, logger)
 
-    # Show & Sell slice 2: sweep the caller's Unit grants BEFORE any account
-    # data or Cognito user is deleted. A sole Unit Admin (adminCount <= 1 on
-    # any granted unit) is refused with CONFLICT before the first mutation --
-    # zero records are deleted. A co-admin's grants are revoked atomically
-    # (grant deletes plus adminCount decrements) and the deletion proceeds.
-    # The sweep runs after the read-only Cognito pre-check so a lookup failure
-    # leaves the grants intact; a retry after any failure converges.
-    preflight_and_revoke_unit_grants(account_id)
+    # Show & Sell slice 2 plus the read-only deletion preflight: every gate
+    # runs BEFORE any account data or Cognito user is deleted. A sole Unit
+    # Admin, an active Unit Campaign membership on an owned profile, a
+    # membership/custody guard, or a fulfillment-blocking order on an owned
+    # campaign each refuse with CONFLICT -- zero records are deleted. Only
+    # once all read-only gates pass does the grant sweep revoke a co-admin's
+    # grants atomically (grant deletes plus adminCount decrements) and the
+    # deletion proceeds. The whole gate runs after the read-only Cognito
+    # pre-check so a lookup failure leaves the grants intact; a retry after
+    # any failure converges.
+    _unit_and_campaign_preflight(account_id)
 
     # The data sweep runs before the Cognito delete and is safe to re-run, so a
     # retry after any failure below converges; a sweep failure leaves the

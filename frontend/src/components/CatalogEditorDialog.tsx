@@ -275,7 +275,7 @@ export const CatalogEditorDialog: React.FC<CatalogEditorDialogProps> = ({ open, 
                       fullWidth
                       required
                       size="small"
-                      inputMode="decimal"
+                      inputProps={{ inputMode: 'decimal' }}
                       placeholder="e.g., 12.50"
                     />
                   </Stack>

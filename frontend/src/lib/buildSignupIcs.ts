@@ -87,14 +87,13 @@ const buildSummary = (input: SignupIcsInput): string => {
 
 const buildLocation = (input: SignupIcsInput): string => {
   const trimmedAddress = input.address?.trim() ?? '';
-  return trimmedAddress
-    ? `${escapeIcsText(input.locationName)}, ${escapeIcsText(trimmedAddress)}`
-    : escapeIcsText(input.locationName);
+  const combined = trimmedAddress ? `${input.locationName}, ${trimmedAddress}` : input.locationName;
+  return escapeIcsText(combined);
 };
 
 const buildDescription = (input: SignupIcsInput): string => {
   const parts = [`Unit: ${input.unitDisplayName}`, `Campaign: ${input.campaignName}`];
-  if (input.slotLabel) parts.push(`Slot: ${escapeIcsText(input.slotLabel)}`);
+  if (input.slotLabel) parts.push(`Slot: ${input.slotLabel}`);
   return escapeIcsText(parts.join('\n'));
 };
 

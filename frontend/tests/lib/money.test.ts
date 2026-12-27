@@ -20,6 +20,12 @@ describe('lib/money', () => {
       expect(formatCents(undefined)).toBe('$0.00');
     });
 
+    it('renders non-finite inputs (NaN, Infinity, -Infinity) as $0.00', () => {
+      expect(formatCents(NaN)).toBe('$0.00');
+      expect(formatCents(Infinity)).toBe('$0.00');
+      expect(formatCents(-Infinity)).toBe('$0.00');
+    });
+
     it('formats negative cents with the sign before the currency symbol', () => {
       expect(formatCents(-500)).toBe('-$5.00');
       expect(formatCents(-1250)).toBe('-$12.50');
@@ -60,6 +66,12 @@ describe('lib/money', () => {
     it('renders null and undefined as 0.00', () => {
       expect(centsToDollarInput(null)).toBe('0.00');
       expect(centsToDollarInput(undefined)).toBe('0.00');
+    });
+
+    it('renders non-finite inputs (NaN, Infinity, -Infinity) as 0.00', () => {
+      expect(centsToDollarInput(NaN)).toBe('0.00');
+      expect(centsToDollarInput(Infinity)).toBe('0.00');
+      expect(centsToDollarInput(-Infinity)).toBe('0.00');
     });
 
     it('formats negative cents with a leading minus', () => {

@@ -85,7 +85,13 @@ vi.mock('../src/components/inventory/InventoryMovementsSection', () => ({
 }));
 
 vi.mock('../src/components/inventory/OrderFulfillmentSection', () => ({
-  OrderFulfillmentSection: () => <div data-testid="orders-section" />,
+  OrderFulfillmentSection: ({ onInventoryChanged }: { onInventoryChanged?: () => void }) => (
+    <div data-testid="orders-section">
+      <button data-testid="orders-section-changed" onClick={onInventoryChanged}>
+        Inventory Changed
+      </button>
+    </div>
+  ),
 }));
 
 // Stub the Show & Sells section: it renders the unit/campaign context it is
@@ -552,6 +558,53 @@ describe('UnitCampaignDetailPage', () => {
     await waitFor(() => {
       expect(screen.getByText('After Assignments')).toBeInTheDocument();
     });
+  });
+
+  test('a background inventory refetch never unmounts the active tab or shows full-page loading', async () => {
+    const user = userEvent.setup();
+    const delayedRefetchMock: MockedResponse = {
+      ...getInventoryMock,
+      delay: 300,
+      result: { data: { unitCampaignInventory: makeInventory({ councilNeedBasis: 'AFTER_ASSIGNMENTS' }) } },
+    };
+    renderPage([getUnitMock, getInventoryMock, delayedRefetchMock]);
+
+    await screen.findByTestId('positions-section');
+    await user.click(screen.getByRole('tab', { name: /order fulfillment/i }));
+    await screen.findByTestId('orders-section');
+
+    await user.click(screen.getByTestId('orders-section-changed'));
+
+    // While the refetch is in flight, the active tab stays mounted and no full-page spinner appears.
+    expect(screen.getByTestId('orders-section')).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Summer Campaign 2026' })).toBeInTheDocument();
+
+    // Once it completes, the view updates in place without ever having unmounted the tab.
+    await screen.findByText('After Assignments');
+    expect(screen.getByTestId('orders-section')).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+  });
+
+  test('OrderFulfillmentSection onInventoryChanged refetches inventory and swallows refetch rejections', async () => {
+    const user = userEvent.setup();
+    const errorRefetchMock: MockedResponse = {
+      ...getInventoryMock,
+      error: new Error('inventory refetch refused'),
+    };
+    renderPage([getUnitMock, getInventoryMock, errorRefetchMock]);
+
+    await screen.findByTestId('positions-section');
+    await user.click(screen.getByRole('tab', { name: /order fulfillment/i }));
+    await screen.findByTestId('orders-section');
+
+    // A rejecting refetch must be caught (no unhandled rejection) and keep the tab mounted.
+    await user.click(screen.getByTestId('orders-section-changed'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await waitFor(() => {
+      expect(screen.getByTestId('orders-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
   });
 
   test('the Scout Credits tab renders the section with the unit campaign id', async () => {

@@ -43,9 +43,10 @@ export const useCreateCampaignPageSetup = () => {
   useProfileEffects(formState.profileId, formState.setProfileId, profiles, profilesLoading);
 
   // Profile refetch effect (fires when returning from profile creation)
-  useProfileRefetch(() => {
+  const handleProfileRefetch = useCallback(() => {
     void loadProfiles();
-  });
+  }, [loadProfiles]);
+  useProfileRefetch(handleProfileRefetch);
 
   // Submit handler
   const { handleSubmit, isFormValid } = useCreateCampaignSubmitHandler(formState);

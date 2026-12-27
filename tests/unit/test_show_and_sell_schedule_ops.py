@@ -9,12 +9,14 @@ layers: the returned view, the stored rows, and the idempotency marker.
 """
 
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import boto3
 import pytest
 
+from src.handlers import inventory_ledger_ops as ledger
 from src.handlers import show_and_sell_schedule_ops as ops
+from src.handlers import show_and_sell_store as store
 from src.storage import uow
 from src.storage.uow import TransactUnitOfWork
 from src.utils.dynamodb import tables
@@ -48,6 +50,8 @@ SLOT1_START, SLOT1_END = "2099-06-01T09:00:00.000000Z", "2099-06-01T10:30:00.000
 SLOT2_START, SLOT2_END = "2099-06-01T10:30:00.000000Z", "2099-06-01T12:00:00.000000Z"
 SLOT3_START, SLOT3_END = "2099-06-01T12:00:00.000000Z", "2099-06-01T13:30:00.000000Z"
 MOVED_START, MOVED_END = "2099-06-01T13:00:00.000000Z", "2099-06-01T14:30:00.000000Z"
+# SLOT1's end extended while its start stays put: an endAt-only edit keeps the commitment key.
+SLOT1_END_EXT = "2099-06-01T11:00:00.000000Z"
 # A past-to-far-future window derives ACTIVE; a fully past window derives ENDED.
 ACTIVE_START = "2000-01-01T00:00:00.000000Z"
 ACTIVE_END = "2099-12-31T23:59:59.000000Z"
@@ -425,6 +429,42 @@ def _confirm_args(**overrides: Any) -> Dict[str, Any]:
     return args
 
 
+def _record_read_order(monkeypatch: pytest.MonkeyPatch) -> List[str]:
+    """Spy ``store._guard_version`` and ``store._commit_rows``; return the order they fired in."""
+    order: List[str] = []
+    real_guard, real_rows = store._guard_version, store._commit_rows
+
+    def guard(profile_id: str) -> int:
+        order.append("guard")
+        return real_guard(profile_id)
+
+    def rows(profile_id: str) -> List[Dict[str, Any]]:
+        order.append("rows")
+        return real_rows(profile_id)
+
+    monkeypatch.setattr(store, "_guard_version", guard)
+    monkeypatch.setattr(store, "_commit_rows", rows)
+    return order
+
+
+def _record_commit_ops(monkeypatch: pytest.MonkeyPatch) -> List[Tuple[str, str, Dict[str, Any]]]:
+    """Spy ``TransactUnitOfWork.put``/``delete``; return every queued (kind, table, item/key) triple."""
+    recorded: List[Tuple[str, str, Dict[str, Any]]] = []
+    real_put, real_delete = TransactUnitOfWork.put, TransactUnitOfWork.delete
+
+    def put(self: TransactUnitOfWork, table_name: str, item: Dict[str, Any], **kwargs: Any) -> None:
+        recorded.append(("put", table_name, item))
+        real_put(self, table_name, item, **kwargs)
+
+    def delete(self: TransactUnitOfWork, table_name: str, key: Dict[str, Any], **kwargs: Any) -> None:
+        recorded.append(("delete", table_name, key))
+        real_delete(self, table_name, key, **kwargs)
+
+    monkeypatch.setattr(TransactUnitOfWork, "put", put)
+    monkeypatch.setattr(TransactUnitOfWork, "delete", delete)
+    return recorded
+
+
 class TestUpsertShowAndSellSlot:
     """upsertShowAndSellSlot: creation, in-place edits, window moves, and the guards."""
 
@@ -556,6 +596,67 @@ class TestUpsertShowAndSellSlot:
         assert row["slots"][0]["startAt"] == SLOT1_START
         assert row["version"] == 1
         assert len(_commit_rows(PROFILE_ID)) == 1
+
+    def test_moving_a_window_reads_guard_versions_before_the_commit_scan(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The moved window's guard versions are read BEFORE the commitment conflict scans."""
+        _seed_unit_stack()
+        _seed_event(slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)])
+        _seed_signup()
+        order = _record_read_order(monkeypatch)
+        ops.upsert_show_and_sell_slot(
+            _edit_args(startAt=MOVED_START, endAt=MOVED_END, idempotencyKey="edit-move-order"), ADMIN_SUB
+        )
+        assert order == ["guard", "rows"]
+
+    def test_editing_only_end_at_rewrites_the_commitment_under_the_same_key(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Same startAt, longer endAt: Put + guard bump only -- no Delete of the same (pk, sk) key."""
+        _seed_unit_stack()
+        _seed_event(slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)])
+        _seed_signup()
+        _seed_commit()
+        recorded = _record_commit_ops(monkeypatch)
+        result = ops.upsert_show_and_sell_slot(
+            _edit_args(endAt=SLOT1_END_EXT, idempotencyKey="edit-end-only"), ADMIN_SUB
+        )
+        assert result["slots"][0]["startAt"] == SLOT1_START
+        assert result["slots"][0]["endAt"] == SLOT1_END_EXT
+        assert not any(kind == "delete" for kind, _, _ in recorded)
+        commit_puts = [item for kind, _, item in recorded if kind == "put" and str(item["sk"]).startswith("COMMIT#")]
+        assert len(commit_puts) == 1
+        assert commit_puts[0]["pk"] == f"SCOUT_COMMIT#{PROFILE_ID}"
+        assert commit_puts[0]["sk"] == f"COMMIT#{SLOT1_START}#{EVENT_ID}#{SLOT1}"
+        assert commit_puts[0]["endAt"] == SLOT1_END_EXT
+        # The stored commitment rewrote its window under the same key, and the GUARD bumped.
+        commits = _commit_rows(PROFILE_ID)
+        assert len(commits) == 1
+        assert commits[0]["endAt"] == SLOT1_END_EXT
+        assert _guard_row(PROFILE_ID)["version"] == 1
+
+    def test_moving_the_start_queues_a_delete_of_the_old_key_and_a_put_of_the_new(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A moved startAt replaces the commitment: Delete(old key) + Put(new key) for the same scout."""
+        _seed_unit_stack()
+        _seed_event(slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)])
+        _seed_signup()
+        _seed_commit()
+        recorded = _record_commit_ops(monkeypatch)
+        ops.upsert_show_and_sell_slot(
+            _edit_args(startAt=MOVED_START, endAt=MOVED_END, idempotencyKey="edit-move-key"), ADMIN_SUB
+        )
+        deletes = [key for kind, _, key in recorded if kind == "delete"]
+        assert len(deletes) == 1
+        assert deletes[0] == {"pk": f"SCOUT_COMMIT#{PROFILE_ID}", "sk": f"COMMIT#{SLOT1_START}#{EVENT_ID}#{SLOT1}"}
+        commit_puts = [item for kind, _, item in recorded if kind == "put" and str(item["sk"]).startswith("COMMIT#")]
+        assert len(commit_puts) == 1
+        assert commit_puts[0]["pk"] == f"SCOUT_COMMIT#{PROFILE_ID}"
+        assert commit_puts[0]["sk"] == f"COMMIT#{MOVED_START}#{EVENT_ID}#{SLOT1}"
+        assert commit_puts[0]["startAt"] == MOVED_START
+        assert commit_puts[0]["endAt"] == MOVED_END
 
     def test_edit_with_stale_slot_version_conflicts(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
@@ -778,6 +879,18 @@ class TestSignupScoutForShowAndSellSlot:
         assert condition == "#st = :active AND campaignId = :cid"
         assert names == {"#st": "status"}
         assert vals == {":active": "ACTIVE", ":cid": CAMPAIGN_ID}
+
+    def test_guard_version_is_read_before_the_commit_scan(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The guard version is read BEFORE the conflict scan: a concurrent commitment write
+        between the two fails the transaction's CAS instead of ordering behind it."""
+        _seed_unit_stack()
+        _seed_event(slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)])
+        _seed_profile()
+        order = _record_read_order(monkeypatch)
+        ops.signup_scout_for_show_and_sell_slot(_signup_args(), SCOUT_SUB)
+        assert order == ["guard", "rows"]
 
     @pytest.mark.parametrize("caller", [READER_SUB, OUTSIDER_SUB])
     def test_unauthorized_caller_is_refused(self, dynamodb_table: Any, caller: str) -> None:
@@ -1200,6 +1313,67 @@ class TestConfirmShowAndSellWork:
         assert marker is not None
         assert marker["resultId"] == EVENT_ID
         assert len(marker["resultPayload"]["signups"]) == 3
+
+    def test_confirm_memoizes_the_seller_name_per_profile(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One scout confirmed in two slots still costs one seller-name lookup per distinct profile."""
+        _seed_unit_stack()
+        _seed_event(
+            status="SCHEDULED",
+            start_at=ACTIVE_START,
+            end_at=ACTIVE_END,
+            slots=[_slot(SLOT1, SLOT1_START, SLOT1_END), _slot(SLOT2, SLOT2_START, SLOT2_END)],
+        )
+        _seed_signup()  # p1 on slot-1
+        _seed_signup(profile=PROFILE_ID, slot_id=SLOT2)  # p1 on slot-2: the same scout, a second slot
+        _seed_signup(profile=PROFILE2_ID, slot_id=SLOT1)  # p2 on slot-1
+        _seed_profile(profile=PROFILE_ID)
+        _seed_profile(profile=PROFILE2_ID, name="Zeta Seller")
+        real = ledger._seller_name
+        calls: List[str] = []
+
+        def counting(profile_id: str) -> Optional[str]:
+            calls.append(profile_id)
+            return real(profile_id)
+
+        monkeypatch.setattr(ledger, "_seller_name", counting)
+        result = ops.confirm_show_and_sell_work(
+            _confirm_args(
+                work=[
+                    {"slotId": SLOT1, "profileId": "p1", "actualMinutes": 45},
+                    {"slotId": SLOT2, "profileId": "p1", "actualMinutes": 30},
+                    {"slotId": SLOT1, "profileId": "p2", "actualMinutes": 20},
+                ]
+            ),
+            ADMIN_SUB,
+        )
+        assert len(result) == 3
+        # Three signup views across two distinct profiles: the third view rides the cache.
+        assert calls == [PROFILE_ID, PROFILE2_ID]
+        assert result[0]["sellerName"] == SELLER_NAME
+        assert result[1]["sellerName"] == "Zeta Seller"
+        assert result[2]["sellerName"] == SELLER_NAME
+        assert ledger._seller_name is counting
+
+    def test_confirm_restores_the_seller_name_after_a_view_error(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A failure inside the memoized block still restores ledger._seller_name (the finally arc)."""
+        _seed_unit_stack()
+        _seed_event(
+            status="SCHEDULED", start_at=ACTIVE_START, end_at=ACTIVE_END, slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)]
+        )
+        _seed_signup()
+        real = ledger._seller_name
+
+        def boom(row: Dict[str, Any]) -> Dict[str, Any]:
+            raise RuntimeError("signup view exploded")
+
+        monkeypatch.setattr(store, "_signup_view", boom)
+        with pytest.raises(RuntimeError):
+            ops.confirm_show_and_sell_work(_confirm_args(), ADMIN_SUB)
+        assert ledger._seller_name is real
 
     def test_confirm_at_and_beyond_slot_duration(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()

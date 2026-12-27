@@ -15,7 +15,7 @@
  * - QR delete -> DELETE_UNIT_PAYMENT_METHOD_QR_CODE
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useMutation } from '@apollo/client/react';
 import { Alert, Stack } from '@mui/material';
 
@@ -87,6 +87,7 @@ export const UnitPaymentMethodsSection: React.FC<UnitPaymentMethodsSectionProps>
   const [deletingQrId, setDeletingQrId] = useState<string | null>(null);
   const [qrError, setQrError] = useState<string | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
+  const qrOperationRef = useRef(false);
 
   const [upsertMethod, { loading: upsertLoading }] = useMutation(UPSERT_UNIT_PAYMENT_METHOD, {
     onCompleted: () => {
@@ -94,6 +95,7 @@ export const UnitPaymentMethodsSection: React.FC<UnitPaymentMethodsSectionProps>
     },
     onError: (error) => {
       setMutationError(toErrorMessage(error, 'Failed to update payment method'));
+      onUnitChanged();
     },
   });
 
@@ -106,7 +108,7 @@ export const UnitPaymentMethodsSection: React.FC<UnitPaymentMethodsSectionProps>
   const [deleteQr] = useMutation(DELETE_UNIT_PAYMENT_METHOD_QR_CODE);
 
   const panelMethods = toPanelItems(unit);
-  const busy = upsertLoading || uploadingId !== null;
+  const busy = upsertLoading || uploadingId !== null || deletingQrId !== null;
 
   const handleCreate = async (name: string) => {
     setMutationError(null);
@@ -153,7 +155,26 @@ export const UnitPaymentMethodsSection: React.FC<UnitPaymentMethodsSectionProps>
     });
   };
 
+  const handleReactivate = async (method: PaymentMethodItem) => {
+    setMutationError(null);
+    await upsertMethod({
+      variables: {
+        input: {
+          unitId: unit.unitId,
+          expectedUnitVersion: unit.version,
+          paymentMethodId: method.id,
+          isActive: true,
+          idempotencyKey: createIdempotencyKey(),
+        },
+      },
+    });
+  };
+
   const handleUploadQr = async (method: PaymentMethodItem, file: File) => {
+    if (qrOperationRef.current) {
+      throw new Error('A QR operation is already in progress');
+    }
+    qrOperationRef.current = true;
     setQrError(null);
     setUploadingId(method.id);
 
@@ -197,13 +218,19 @@ export const UnitPaymentMethodsSection: React.FC<UnitPaymentMethodsSectionProps>
       onUnitChanged();
     } catch (error) {
       setQrError(toErrorMessage(error, 'Failed to upload QR code'));
+      onUnitChanged();
       throw error;
     } finally {
+      qrOperationRef.current = false;
       setUploadingId(null);
     }
   };
 
   const handleDeleteQr = async (method: PaymentMethodItem) => {
+    if (qrOperationRef.current) {
+      return;
+    }
+    qrOperationRef.current = true;
     setDeletingQrId(method.id);
     try {
       await deleteQr({
@@ -219,7 +246,9 @@ export const UnitPaymentMethodsSection: React.FC<UnitPaymentMethodsSectionProps>
       onUnitChanged();
     } catch (error) {
       setMutationError(toErrorMessage(error, 'Failed to delete QR code'));
+      onUnitChanged();
     } finally {
+      qrOperationRef.current = false;
       setDeletingQrId(null);
     }
   };
@@ -246,6 +275,7 @@ export const UnitPaymentMethodsSection: React.FC<UnitPaymentMethodsSectionProps>
         onCreate={handleCreate}
         onUpdate={handleUpdate}
         onDelete={handleDeactivate}
+        onReactivate={handleReactivate}
         onUploadQr={handleUploadQr}
         onDeleteQr={handleDeleteQr}
       />
