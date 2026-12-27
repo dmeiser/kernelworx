@@ -187,7 +187,7 @@ class TestAdminShellAndSearchUi:
         )
         assert 'role="tablist"' in body
         assert body.count('role="tab"') == 3
-        assert 'id="kw-admin-tab-panel" class="kw-paper kw-paper--padded"' in body
+        assert 'id="kw-admin-tab-panel" class="kw-paper kw-paper--padded kw-paper--padded-fixed"' in body
         assert 'class="kw-admin-page-header"' in body
         assert 'class="kw-admin-tabpanel"' in body
         assert 'hx-get="/api/ui/admin/users/search"' in body
@@ -687,7 +687,10 @@ class TestUserDataUi:
         assert 'data-nav="/admin"' in body
         assert 'role="tablist"' in body
         assert body.count('role="tab"') == 4
-        assert 'id="kw-user-data-tab-panel" role="tabpanel" class="kw-paper kw-paper--padded"' in body
+        assert (
+            'id="kw-user-data-tab-panel" role="tabpanel" class="kw-paper kw-paper--padded kw-paper--padded-fixed"'
+            in body
+        )
         assert 'hx-target="#kw-user-data-tab-panel"' in body
         assert "Shared Campaigns" not in body
         assert "Shared Code" not in body
