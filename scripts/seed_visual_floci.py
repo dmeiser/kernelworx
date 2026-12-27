@@ -91,7 +91,15 @@ PRODUCTS: list[dict[str, Any]] = [
 #   empty-leaf      -> prof-1, camp-1, cat-1 (0 products), 0 orders/invites/shares/paymentMethods
 #   empty-campaigns -> prof-1 only, 0 campaigns, 0 catalogs
 #   empty-root      -> 0 owned profiles, 0 shared profiles, 0 campaigns
-VALID_MODES = ("populated", "populated-admin-user-data", "empty-leaf", "empty-campaigns", "empty-root", "cleanup")
+VALID_MODES = (
+    "populated",
+    "populated-admin-user-data",
+    "populated-public-receipt",
+    "empty-leaf",
+    "empty-campaigns",
+    "empty-root",
+    "cleanup",
+)
 
 
 def _tofu_outputs() -> dict[str, Any]:
@@ -478,7 +486,7 @@ def _seed_catalogs(ddb: Any, mode: str, user_acct: str, admin_acct: str) -> None
             "updatedAt": "2026-09-15T12:00:00Z",
         }
     )
-    if mode == "populated":
+    if mode in ("populated", "populated-public-receipt"):
         catalogs.put_item(
             Item={
                 "catalogId": "CATALOG#cat-2",
@@ -523,7 +531,7 @@ def _seed_profiles_campaigns_orders(
     if mode == "empty-campaigns":
         return
 
-    is_populated = mode == "populated"
+    is_populated = mode in ("populated", "populated-public-receipt")
     campaigns.put_item(
         Item={
             "profileId": "PROFILE#prof-1",
@@ -696,7 +704,7 @@ def _seed_profiles_campaigns_orders(
             ],
             "totalAmountCents": 6000,
             "notes": "Leave on porch.",
-            "status": "CONFIRMED",
+            "status": "NEW" if mode == "populated-public-receipt" else "CONFIRMED",
             "orderSource": "PUBLIC",
             "receiptToken": "rtok-1",
             "fulfillmentVersion": 0,
@@ -877,7 +885,7 @@ def _seed_mode(cfg: dict[str, str], clients: dict[str, Any], mode: str, state_di
         user,
         admin,
         collab,
-        with_payment_methods=(mode == "populated"),
+        with_payment_methods=(mode in ("populated", "populated-public-receipt")),
     )
     if mode == "populated-admin-user-data":
         _seed_admin_user_data(clients["ddb"])

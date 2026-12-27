@@ -159,6 +159,7 @@ def test_list_catalogs_tabs_in_use_empty_and_xss(ddb: Any) -> None:
     assert "CATALOG%23owned-1" in html
     assert "kw-table-wrap--borderless" in html
     assert "kw-callout--info-body2" in html
+    assert "visible to all users.<strong> Private catalogs</strong>" in html
     assert "kw-icon-btn--xs" in html
     assert "kw-row--sm kw-row--right" in html
     assert '<p class="kw-body1 kw-cell-medium">' in html
@@ -198,6 +199,7 @@ def test_preview_catalog_has_create_campaign_and_no_shared_button(ddb: Any) -> N
     assert "Public" in html
     assert "kw-chip--filled-default-md" in html
     assert '<th class="kw-text-right">Price</th>' in html
+    assert '<td class="kw-catalog-desc-cell">Sweet</td>' in html
     assert '<td class="kw-text-right">$15.99</td>' in html
     assert "Create Campaign" in html
     assert "kw-table-wrap--borderless" in html

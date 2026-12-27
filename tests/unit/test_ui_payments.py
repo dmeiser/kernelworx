@@ -90,6 +90,12 @@ def test_payments_page_renders_builtins_custom_qr_and_refresh_trigger(dynamodb_t
     assert qr_dialog.select("button") == []
     create_input = soup.select_one("#kw-create-method-name")
     assert create_input is not None and create_input.get("data-enable-submit-min") == "1"
+    create_field = soup.select_one("#kw-create-method-dialog .kw-field")
+    assert create_field is not None and "kw-field--filled" not in (create_field.get("class") or [])
+    create_helper = soup.select_one("#kw-create-method-dialog .kw-helper")
+    assert create_helper is not None and create_helper.get_text(strip=True) == (
+        "Enter a unique name for this payment method"
+    )
     create_submit = soup.select_one("#kw-create-method-dialog button[type='submit']")
     assert create_submit is not None and create_submit.has_attr("disabled")
     assert soup.select_one("button[aria-label='View QR code for Venmo']") is not None

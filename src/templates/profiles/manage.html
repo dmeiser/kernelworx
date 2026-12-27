@@ -4,6 +4,7 @@
   <div class="kw-stack kw-stack--lg" x-bind:aria-hidden="open">
     {{ page_header('Scout Management: ' ~ profile.get('sellerName', '')) }}
 
+    <div class="kw-manage-stack">
     <div class="kw-paper kw-card-content--padded">
       <h6 class="kw-h6 kw-gutter-bottom">Scout Information</h6>
       <form class="kw-stack" hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}" hx-target="#kw-scout-manage" hx-swap="outerHTML">
@@ -137,6 +138,7 @@
       <div>
         <button type="button" class="kw-btn kw-btn--secondary" commandfor="delete-profile-dialog" command="show-modal" x-on:click="toggle">Delete Scout</button>
       </div>
+    </div>
     </div>
   </div>
 

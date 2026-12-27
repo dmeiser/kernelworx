@@ -44,7 +44,7 @@
         {% for product in catalog.products %}
         <tr>
           <td class="kw-cell-medium">{{ product.productName }}</td>
-          <td>{{ product.get('description') or '-' }}</td>
+          <td class="kw-catalog-desc-cell">{{ product.get('description') or '-' }}</td>
           <td class="kw-text-right">{{ product.priceCents | format_cents }}</td>
         </tr>
         {% endfor %}

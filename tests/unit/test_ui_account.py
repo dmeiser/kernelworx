@@ -315,10 +315,16 @@ def test_security_accept_invite_and_units_placeholder(dynamodb_table: Any) -> No
     assert sec_resp["headers"]["Cache-Control"] == "no-store"
     sec_soup = BeautifulSoup(sec_resp["body"], "html.parser")
     assert sec_soup.select_one("button[data-nav='/account/settings']") is not None
+    for nav_path in ("/account/settings", "/scouts", "/payment-methods"):
+        quick_btn = sec_soup.select_one(f"button[data-nav='{nav_path}']")
+        assert quick_btn is not None and "kw-btn--align-left" in (quick_btn.get("class") or [])
+    sponsor_link = sec_soup.select_one("a[href='https://github.com/sponsors/dmeiser']")
+    assert sponsor_link is not None and "kw-btn--align-left" in (sponsor_link.get("class") or [])
     assert "<kw-security-settings>" not in sec_resp["body"]
     sec_text = sec_soup.get_text(" ", strip=True)
     for heading in ("Quick Actions", "Data & Privacy", "About KernelWorx", "Support KernelWorx", "Sign Out"):
         assert heading in sec_text
+    assert "Version: 0.0.0" in sec_text
     assert sec_soup.select_one("button[data-action='signout']") is not None
     signout_heading = sec_soup.select_one("h6.kw-danger-heading")
     assert signout_heading is not None and signout_heading.get_text(strip=True) == "Sign Out"
@@ -331,6 +337,8 @@ def test_security_accept_invite_and_units_placeholder(dynamodb_table: Any) -> No
         None,
     )
     assert "Admin Console" in sec_admin["body"]
+    admin_btn = BeautifulSoup(sec_admin["body"], "html.parser").select_one("button[data-nav='/admin']")
+    assert admin_btn is not None and "kw-btn--align-left" in (admin_btn.get("class") or [])
 
     invite_resp = rest_account.lambda_handler(_apigw_event("GET", "/api/ui/account/accept-invite"), None)
     assert invite_resp["statusCode"] == 200
@@ -340,6 +348,7 @@ def test_security_accept_invite_and_units_placeholder(dynamodb_table: Any) -> No
     assert form is not None and form.get("hx-post") == "/api/ui/profiles/invites/redeem"
     assert "Profile share" in invite_resp["body"]
     assert "16-character Unit Admin" in invite_resp["body"]
+    assert "Enter the invite code you received to gain access to a Scout Profile" in invite_resp["body"]
     invite_input = invite_soup.select_one("input[name='inviteCode']")
     assert invite_input is not None and invite_input.get("data-enable-submit-min") == "1"
     assert invite_soup.select_one("label.kw-label--floating[for='kw-invite-code']") is not None
