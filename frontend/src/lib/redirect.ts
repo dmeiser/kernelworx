@@ -2,16 +2,37 @@
  * Redirect validation utilities
  */
 
+const SENTINEL_ORIGIN = 'https://kernelworx.invalid';
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function hasSameSentinelOrigin(path: string): boolean {
+  try {
+    return new URL(path, SENTINEL_ORIGIN).origin === SENTINEL_ORIGIN;
+  } catch {
+    return false;
+  }
+}
+
+function isRelativePathSyntax(path: string): boolean {
+  return path.startsWith('/') && !path.startsWith('//') && !path.includes('\\');
+}
+
 /**
  * Validates that a redirect target is a same-origin relative path.
- * Only accepts strings that start with a single '/' and do not include a host.
+ * Only accepts strings that start with a single '/', contain no backslashes or
+ * control characters, and resolve to the same sentinel origin.
  */
 export function isSafeRedirect(path: string): boolean {
-  if (typeof path !== 'string') return false;
-  if (!path.startsWith('/')) return false;
-  if (path.startsWith('//')) return false;
-  if (path.includes('\\')) return false;
-  return true;
+  if (typeof path !== 'string' || !hasSameSentinelOrigin(path)) return false;
+  if (!isRelativePathSyntax(path)) return false;
+  return !hasControlChar(path);
 }
 
 /**
@@ -22,6 +43,13 @@ export function getSafeRedirect(path: string | null | undefined, fallback: strin
     return path;
   }
   return fallback;
+}
+
+/**
+ * Sanitizes a redirect path against same-origin relative path rules.
+ */
+export function sanitizeRedirect(path: string | null | undefined, fallback = '/home'): string {
+  return getSafeRedirect(path, fallback);
 }
 
 function formatQuery(search: unknown): string {
@@ -46,4 +74,3 @@ export function resolveRedirectFromState(state: unknown): string | undefined {
   if (typeof fromValue === 'string') return fromValue;
   return resolvePathFromObject(fromValue);
 }
-

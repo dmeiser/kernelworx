@@ -5,7 +5,31 @@
 import type { GqlOrder, GqlAddress } from '../types';
 
 /** Minimal order shape needed for report export (structurally satisfied by GqlOrder). */
-type ReportOrder = Pick<GqlOrder, 'customerName' | 'customerPhone' | 'customerAddress' | 'lineItems' | 'totalAmount'>;
+export type ReportOrder = Pick<GqlOrder, 'customerName' | 'customerPhone' | 'customerAddress' | 'lineItems'> & {
+  totalAmount?: number;
+  totalAmountCents?: number;
+};
+
+/**
+ * Formats integer cents as a fixed two-decimal string without floating-point division.
+ */
+export function formatCentsDecimal(cents: number): string {
+  const rounded = Math.round(cents);
+  const sign = rounded < 0 ? '-' : '';
+  const abs = Math.abs(rounded);
+  const rem = abs % 100;
+  const whole = (abs - rem) / 100;
+  return `${sign}${whole}.${String(rem).padStart(2, '0')}`;
+}
+
+/**
+ * Formats integer cents as a USD currency string without floating-point division.
+ */
+export function formatCents(cents: number): string {
+  const rounded = Math.round(cents);
+  const sign = rounded < 0 ? '-' : '';
+  return `${sign}$${formatCentsDecimal(Math.abs(rounded))}`;
+}
 
 export function formatPhone(phone?: string | null): string {
   if (!phone) return '';
@@ -35,14 +59,33 @@ function getUniqueProducts(orders: ReportOrder[]): string[] {
 }
 
 // Characters that spreadsheet applications interpret as formula triggers.
-const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
+const FORMULA_TRIGGER_RE = /^[=+\-@\t\r\n]/;
+
+function isFormulaTrigger(text: string): boolean {
+  const normalized = text.normalize('NFKC');
+  return FORMULA_TRIGGER_RE.test(normalized) || FORMULA_TRIGGER_RE.test(normalized.trimStart());
+}
 
 export function sanitizeReportValue(value: string | number): string | number {
   // Force text treatment for cells that would otherwise be interpreted as formulas.
-  if (typeof value === 'string' && FORMULA_TRIGGER_RE.test(value)) {
+  if (typeof value === 'string' && isFormulaTrigger(value)) {
     return `'${value}`;
   }
   return value;
+}
+
+function buildProductQuantityMap(order: ReportOrder): Map<string, number> {
+  const quantities = new Map<string, number>();
+  for (const item of order.lineItems) {
+    quantities.set(item.productName, (quantities.get(item.productName) ?? 0) + item.quantity);
+  }
+  return quantities;
+}
+
+function formatOrderTotal(order: ReportOrder): string {
+  const cents =
+    typeof order.totalAmountCents === 'number' ? order.totalAmountCents : Math.round((order.totalAmount ?? 0) * 100);
+  return formatCentsDecimal(cents);
 }
 
 function prepareReportData(orders: ReportOrder[]) {
@@ -52,22 +95,15 @@ function prepareReportData(orders: ReportOrder[]) {
   const rows = [
     headers,
     ...orders.map((order) => {
-      const quantities = order.lineItems.reduce<Record<string, number>>(
-        (acc, item) => ({
-          ...acc,
-          [item.productName]: (acc[item.productName] || 0) + item.quantity,
-        }),
-        {},
-      );
-
-      const productCounts = allProducts.map((product) => quantities[product] || '');
+      const quantities = buildProductQuantityMap(order);
+      const productCounts = allProducts.map((product) => quantities.get(product) || '');
 
       return [
         sanitizeReportValue(order.customerName),
         sanitizeReportValue(formatPhone(order.customerPhone ?? undefined)),
         sanitizeReportValue(formatAddress(order.customerAddress)),
         ...productCounts.map(sanitizeReportValue),
-        order.totalAmount,
+        formatOrderTotal(order),
       ];
     }),
   ];

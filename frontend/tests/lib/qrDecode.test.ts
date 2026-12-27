@@ -75,8 +75,18 @@ describe('sanitizeQrLink', () => {
     expect(sanitizeQrLink('example.com/pay')).toBeNull();
   });
 
-  it('trims surrounding whitespace', () => {
+  it('trims surrounding whitespace and rejects control chars or URLs without a host', () => {
     expect(sanitizeQrLink('  https://venmo.com/u/seller\n')).toBe('https://venmo.com/u/seller');
+    expect(sanitizeQrLink('https://venmo.com/\u202Eevil')).toBeNull();
+    expect(sanitizeQrLink('https://venmo.com/\u2066evil')).toBeNull();
+    expect(sanitizeQrLink('https://venmo.com/\u200Eevil')).toBeNull();
+    expect(sanitizeQrLink('https://venmo.com/\revil')).toBeNull();
+    expect(sanitizeQrLink('https://venmo.com/\x00evil')).toBeNull();
+    expect(sanitizeQrLink('https:')).toBeNull();
+    expect(sanitizeQrLink('https:no-host')).toBeNull();
+    expect(sanitizeQrLink('https:///path-only')).toBeNull();
+    expect(sanitizeQrLink('mailto:')).toBeNull();
+    expect(sanitizeQrLink('mailto:   ')).toBeNull();
   });
 });
 
@@ -106,16 +116,8 @@ describe('decodeQrLink', () => {
 
   it('refuses images above the decode dimension bound', () => {
     const context = makeContext(validImageData);
-    expect(
-      decodeQrLink(
-        makeImageElement(makeCanvas(context), QR_DECODE_MAX_DIMENSION + 1, IMAGE_SIZE),
-      ),
-    ).toBeNull();
-    expect(
-      decodeQrLink(
-        makeImageElement(makeCanvas(context), IMAGE_SIZE, QR_DECODE_MAX_DIMENSION + 1),
-      ),
-    ).toBeNull();
+    expect(decodeQrLink(makeImageElement(makeCanvas(context), QR_DECODE_MAX_DIMENSION + 1, IMAGE_SIZE))).toBeNull();
+    expect(decodeQrLink(makeImageElement(makeCanvas(context), IMAGE_SIZE, QR_DECODE_MAX_DIMENSION + 1))).toBeNull();
     expect(mockedJsQR).not.toHaveBeenCalled();
   });
 

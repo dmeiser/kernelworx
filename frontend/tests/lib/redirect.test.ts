@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isSafeRedirect, getSafeRedirect, resolveRedirectFromState } from '../../src/lib/redirect';
+import { isSafeRedirect, getSafeRedirect, resolveRedirectFromState, sanitizeRedirect } from '../../src/lib/redirect';
 
 describe('redirect validation', () => {
   describe('isSafeRedirect', () => {
@@ -22,10 +22,25 @@ describe('redirect validation', () => {
       expect(isSafeRedirect('/back\\slash')).toBe(false);
     });
 
-    it('rejects non-string and javascript values', () => {
+    it('rejects non-string, javascript, control chars, and malformed URLs', () => {
       expect(isSafeRedirect('javascript:alert(1)')).toBe(false);
       expect(isSafeRedirect('')).toBe(false);
       expect(isSafeRedirect(null as unknown as string)).toBe(false);
+      expect(isSafeRedirect('/home\x00')).toBe(false);
+      expect(isSafeRedirect('/home\r\nSet-Cookie: a=1')).toBe(false);
+      expect(isSafeRedirect('/home\tfoo')).toBe(false);
+      expect(isSafeRedirect('/home\x7f')).toBe(false);
+      expect(isSafeRedirect('http://[invalid')).toBe(false);
+      expect(isSafeRedirect('https://evil.com/x')).toBe(false);
+    });
+  });
+
+  describe('sanitizeRedirect', () => {
+    it('returns safe path or default /home fallback', () => {
+      expect(sanitizeRedirect('/scouts')).toBe('/scouts');
+      expect(sanitizeRedirect('//evil.com')).toBe('/home');
+      expect(sanitizeRedirect(null, '/login')).toBe('/login');
+      expect(sanitizeRedirect('/a\nb')).toBe('/home');
     });
   });
 
@@ -49,9 +64,9 @@ describe('redirect validation', () => {
     });
 
     it('resolves object from value with pathname and search query', () => {
-      expect(
-        resolveRedirectFromState({ from: { pathname: '/campaigns', search: '?tab=active&sort=desc' } }),
-      ).toBe('/campaigns?tab=active&sort=desc');
+      expect(resolveRedirectFromState({ from: { pathname: '/campaigns', search: '?tab=active&sort=desc' } })).toBe(
+        '/campaigns?tab=active&sort=desc',
+      );
     });
 
     it('adds leading question mark to search if missing', () => {
@@ -66,9 +81,9 @@ describe('redirect validation', () => {
     });
 
     it('does not duplicate query if pathname already contains search', () => {
-      expect(
-        resolveRedirectFromState({ from: { pathname: '/campaigns?tab=active', search: '?tab=active' } }),
-      ).toBe('/campaigns?tab=active');
+      expect(resolveRedirectFromState({ from: { pathname: '/campaigns?tab=active', search: '?tab=active' } })).toBe(
+        '/campaigns?tab=active',
+      );
     });
 
     it('returns undefined for non-objects or missing from', () => {

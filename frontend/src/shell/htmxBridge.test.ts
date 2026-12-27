@@ -1,3 +1,4 @@
+/* cspell:ignore appbar */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as amplifyAuth from 'aws-amplify/auth';
 import * as amplifyUtils from 'aws-amplify/utils';
@@ -6,6 +7,7 @@ import {
   authenticatedFetch,
   buildErrorPrefix,
   bumpShellCacheVersion,
+  clearAuthShellState,
   clearCachedToken,
   extractErrorMessage,
   GENERIC_ERROR_TOAST,
@@ -18,11 +20,14 @@ import {
   openMfaDialog,
   PUBLIC_UNAVAILABLE_BODY,
   PUBLIC_UNAVAILABLE_TITLE,
+  redirectToLogin,
   refreshIdToken,
   refreshShellFrame,
   renderInlineError,
   renderMfaRequiredState,
+  scrollActiveTabIntoView,
   SHELL_FRAME_ID,
+  wipeMfaDialogs,
 } from './htmxBridge';
 import * as router from './router';
 
@@ -43,11 +48,20 @@ vi.mock('./router', () => ({
 vi.mock('htmx.org', () => ({
   default: {
     ajax: vi.fn().mockResolvedValue(undefined),
+    process: vi.fn(),
     config: {},
   },
 }));
 
 describe('shell/htmxBridge', () => {
+  let disposeBridge: (() => void) | null = null;
+
+  const mountBridge = () => {
+    disposeBridge?.();
+    disposeBridge = installHtmxBridge();
+    return disposeBridge;
+  };
+
   beforeEach(() => {
     vi.clearAllMocks();
     document.body.innerHTML = '';
@@ -57,7 +71,11 @@ describe('shell/htmxBridge', () => {
     } as never);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    disposeBridge?.();
+    disposeBridge = null;
+    clearCachedToken();
+    await Promise.resolve();
     vi.unstubAllGlobals();
   });
 
@@ -67,19 +85,50 @@ describe('shell/htmxBridge', () => {
     expect(getShellCacheVersion()).toBe(start + 1);
   });
 
-  it('identifies auth API paths and excludes public paths', () => {
+  it('identifies same-origin auth API paths and excludes public, non-API, and cross-origin paths', () => {
     expect(isAuthApiPath('/api/ui/account/home')).toBe(true);
     expect(isAuthApiPath('/api/v1/profiles')).toBe(true);
+    expect(isAuthApiPath(`${window.location.origin}/api/v1/profiles`)).toBe(true);
+    expect(isAuthApiPath('https://evil.example/api/ui/account/home')).toBe(false);
     expect(isAuthApiPath('/api/public/offers/c/t')).toBe(false);
+    expect(isAuthApiPath('/home')).toBe(false);
+    expect(isAuthApiPath('')).toBe(false);
     expect(isAuthApiPath('http://[invalid')).toBe(false);
   });
 
-  it('refreshes id token and handles failures gracefully', async () => {
+  it('refreshes id token, ignores stale refreshes after clearCachedToken, and handles failures gracefully', async () => {
     expect(await refreshIdToken()).toBe('id-token-1');
     vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({ tokens: {} } as never);
     expect(await refreshIdToken(true)).toBeNull();
     vi.mocked(amplifyAuth.fetchAuthSession).mockRejectedValueOnce(new Error('offline'));
     expect(await refreshIdToken(true)).toBeNull();
+
+    let resolveLate!: (value: unknown) => void;
+    vi.mocked(amplifyAuth.fetchAuthSession).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveLate = resolve;
+      }) as never,
+    );
+    const inFlight = refreshIdToken(true);
+    clearCachedToken();
+    resolveLate({ tokens: { idToken: { toString: () => 'stale-token' } } });
+    expect(await inFlight).toBeNull();
+
+    let rejectLate!: (err: Error) => void;
+    vi.mocked(amplifyAuth.fetchAuthSession).mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectLate = reject;
+      }) as never,
+    );
+    const lateErr = refreshIdToken(true);
+    clearCachedToken();
+    rejectLate(new Error('stale fail'));
+    expect(await lateErr).toBeNull();
+
+    mountBridge();
+    const detail = { path: '/api/ui/account/home', headers: {} as Record<string, string> };
+    document.body.dispatchEvent(new CustomEvent('htmx:configRequest', { detail }));
+    expect(detail.headers.Authorization).toBeUndefined();
   });
 
   it('maps route paths to frozen baseline error prefixes', () => {
@@ -125,13 +174,34 @@ describe('shell/htmxBridge', () => {
     expect(dialog.open).toHaveBeenCalledTimes(1);
   });
 
-  it('creates kw-mfa-dialog if missing when opening', () => {
+  it('creates kw-mfa-dialog if missing, skips reopen when open, and wipes dialogs', () => {
     openMfaDialog();
-    expect(document.querySelector('kw-mfa-dialog')).not.toBeNull();
+    const mfa = document.querySelector('kw-mfa-dialog') as HTMLElement & {
+      open?: () => void;
+      close?: () => void;
+      wipeSensitiveContent?: () => void;
+    };
+    expect(mfa).not.toBeNull();
+    const openSpy = vi.fn();
+    mfa.open = openSpy;
+    const inner = document.createElement('dialog');
+    inner.setAttribute('open', '');
+    mfa.appendChild(inner);
+    openMfaDialog();
+    expect(openSpy).not.toHaveBeenCalled();
+
+    const wipeSpy = vi.fn();
+    const closeSpy = vi.fn();
+    mfa.wipeSensitiveContent = wipeSpy;
+    mfa.close = closeSpy;
+    wipeMfaDialogs();
+    expect(wipeSpy).toHaveBeenCalledTimes(1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('kw-mfa-dialog')).toBeNull();
   });
 
   it('clears cached id token so configRequest omits Authorization', async () => {
-    installHtmxBridge();
+    mountBridge();
     await refreshIdToken();
     clearCachedToken();
     const detail = { path: '/api/ui/account/home', headers: {} as Record<string, string> };
@@ -154,6 +224,13 @@ describe('shell/htmxBridge', () => {
     expect(campaignsTarget.querySelector('[role="alert"]')!.textContent).toBe('Failed to load campaigns: Timeout');
     expect(campaignsTarget.textContent).toContain('No Sales Campaigns Yet');
     expect(campaignsTarget.querySelector('nav.kw-breadcrumbs')).not.toBeNull();
+
+    const campaignsPanel = document.createElement('div');
+    campaignsPanel.id = 'kw-profile-campaigns-panel';
+    renderInlineError(campaignsPanel, 500, JSON.stringify({ message: 'Timeout' }), '/scouts/p-1/campaigns');
+    expect(campaignsPanel.querySelector('[role="alert"]')!.textContent).toBe('Failed to load campaigns: Timeout');
+    expect(campaignsPanel.textContent).toContain('No Sales Campaigns Yet');
+    expect(campaignsPanel.querySelector('nav.kw-breadcrumbs')).toBeNull();
 
     const adminPanel = document.createElement('div');
     adminPanel.id = 'kw-user-data-tab-panel';
@@ -200,28 +277,44 @@ describe('shell/htmxBridge', () => {
     expect(document.body.textContent).not.toContain(GENERIC_ERROR_TOAST);
   });
 
-  it('handles htmx configRequest, beforeSwap 422, responseError, and custom events', async () => {
-    const body = document.createElement('div');
-    const origBody = document.body;
-    installHtmxBridge();
+  it('handles htmx configRequest, beforeSwap HTML statuses, responseError, and custom events', async () => {
+    mountBridge();
     await refreshIdToken();
+
+    const origBody = document.body;
+    const htmlHeader = (name: string) => (name === 'Content-Type' ? 'text/html; charset=utf-8' : null);
 
     const authDetail = { path: '/api/ui/account/home', headers: {} as Record<string, string> };
     origBody.dispatchEvent(new CustomEvent('htmx:configRequest', { detail: authDetail }));
     expect(authDetail.headers.Authorization).toBe('Bearer id-token-1');
     expect(authDetail.headers['X-Requested-With']).toBe('fetch');
 
+    const crossOriginDetail = {
+      path: 'https://evil.example/api/ui/account/home',
+      headers: {} as Record<string, string>,
+    };
+    origBody.dispatchEvent(new CustomEvent('htmx:configRequest', { detail: crossOriginDetail }));
+    expect(crossOriginDetail.headers.Authorization).toBeUndefined();
+
     const pubDetail = { path: '/api/public/offers/c/t', headers: {} as Record<string, string> };
     origBody.dispatchEvent(new CustomEvent('htmx:configRequest', { detail: pubDetail }));
     expect(pubDetail.headers.Authorization).toBeUndefined();
 
-    const swap422 = { xhr: { status: 422 }, shouldSwap: false, isError: true };
+    const swap422 = { xhr: { status: 422, getResponseHeader: htmlHeader }, shouldSwap: false, isError: true };
     origBody.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swap422 }));
     expect(swap422.shouldSwap).toBe(true);
     expect(swap422.isError).toBe(false);
 
+    const swap422Json = {
+      xhr: { status: 422, getResponseHeader: () => 'application/json' },
+      shouldSwap: false,
+      isError: true,
+    };
+    origBody.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swap422Json }));
+    expect(swap422Json.shouldSwap).toBe(false);
+
     window.history.replaceState({}, '', '/o/camp-1/tok-1');
-    const swapPublic404 = { xhr: { status: 404 }, shouldSwap: false, isError: true };
+    const swapPublic404 = { xhr: { status: 404, getResponseHeader: htmlHeader }, shouldSwap: false, isError: true };
     origBody.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swapPublic404 }));
     expect(swapPublic404.shouldSwap).toBe(true);
     expect(swapPublic404.isError).toBe(false);
@@ -229,8 +322,9 @@ describe('shell/htmxBridge', () => {
 
     const swapTarget = document.createElement('div');
     const swap500 = {
-      xhr: { status: 500, responseText: JSON.stringify({ message: 'Server boom' }) },
+      xhr: { status: 500, responseText: JSON.stringify({ message: 'Server boom' }), getResponseHeader: htmlHeader },
       target: swapTarget,
+      requestConfig: { verb: 'get' },
       shouldSwap: true,
       isError: true,
     };
@@ -238,6 +332,20 @@ describe('shell/htmxBridge', () => {
     expect(swap500.shouldSwap).toBe(false);
     expect(swap500.isError).toBe(false);
     expect(swapTarget.textContent).toContain('Failed to load: Server boom');
+
+    const postTarget = document.createElement('div');
+    postTarget.textContent = 'Keep content';
+    const swapPost500 = {
+      xhr: { status: 500, responseText: 'boom', getResponseHeader: () => 'text/plain' },
+      target: postTarget,
+      requestConfig: { verb: 'post' },
+      shouldSwap: true,
+      isError: true,
+    };
+    origBody.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swapPost500 }));
+    expect(swapPost500.shouldSwap).toBe(false);
+    expect(swapPost500.isError).toBe(true);
+    expect(postTarget.textContent).toBe('Keep content');
 
     const target = document.createElement('div');
     target.id = MAIN_CONTENT_ID;
@@ -258,14 +366,17 @@ describe('shell/htmxBridge', () => {
     origBody.dispatchEvent(
       new CustomEvent('htmx:responseError', {
         detail: {
-          xhr: { status: 403, responseText: 'MFA_REQUIRED', getResponseHeader: () => '' },
+          xhr: { status: 403, responseText: 'MFA_REQUIRED', getResponseHeader: () => 'kw:mfa-required' },
           target,
           requestConfig: { verb: 'get', path: '/api/ui/admin/shell', headers: {} },
         },
       }),
     );
+    origBody.dispatchEvent(new CustomEvent('kw:mfa-required'));
     expect(target.querySelector('[data-testid="mfa-setup-required-state"]')).not.toBeNull();
+    expect(document.querySelector('kw-mfa-dialog')).toBeNull();
 
+    await Promise.resolve();
     window.history.replaceState({}, '', '/home');
     origBody.dispatchEvent(new CustomEvent('kw:mfa-required'));
     expect(document.querySelector('kw-mfa-dialog')).not.toBeNull();
@@ -273,15 +384,18 @@ describe('shell/htmxBridge', () => {
     const frame = document.createElement('div');
     frame.id = SHELL_FRAME_ID;
     origBody.appendChild(frame);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(`<header class="kw-appbar"></header><main id="${MAIN_CONTENT_ID}"></main>`, { status: 200 }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
     origBody.dispatchEvent(new CustomEvent('kw:shell-refresh'));
-    await Promise.resolve();
-    await refreshShellFrame();
-    expect(htmx.ajax).toHaveBeenCalled();
-    expect(body).toBeDefined();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
   });
 
-  it('retries 401 once via htmxBridge and ignores missing shell frame', async () => {
-    installHtmxBridge();
+  it('retries 401 once via htmxBridge on auth paths only and ignores missing shell frame', async () => {
+    mountBridge();
     const target = document.createElement('div');
     vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
       tokens: { idToken: { toString: () => 'fresh-token' } },
@@ -304,10 +418,24 @@ describe('shell/htmxBridge', () => {
         }),
       );
     });
+
+    vi.mocked(htmx.ajax).mockClear();
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 401, responseText: JSON.stringify({ message: 'No auth' }), getResponseHeader: () => '' },
+          target,
+          requestConfig: { verb: 'get', path: 'https://evil.example/api/ui/profiles', headers: {} },
+        },
+      }),
+    );
+    await Promise.resolve();
+    expect(htmx.ajax).not.toHaveBeenCalled();
+    expect(target.textContent).toContain('No auth');
     await refreshShellFrame();
   });
 
-  it('authenticatedFetch attaches headers and retries once on 401', async () => {
+  it('authenticatedFetch refuses cross-origin/non-API URLs, attaches headers, and retries once on 401', async () => {
     vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValue({
       tokens: { idToken: { toString: () => 'tok-2' } },
     } as never);
@@ -317,6 +445,10 @@ describe('shell/htmxBridge', () => {
       .mockResolvedValueOnce(new Response(null, { status: 401 }))
       .mockResolvedValueOnce(new Response('ok', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
+
+    await expect(authenticatedFetch('https://evil.example/api/v1/profiles')).rejects.toThrow('disallowed URL');
+    await expect(authenticatedFetch('/public/page')).rejects.toThrow('disallowed URL');
+    expect(fetchMock).not.toHaveBeenCalled();
 
     const res = await authenticatedFetch('/api/v1/profiles');
     expect(res.status).toBe(200);
@@ -334,18 +466,21 @@ describe('shell/htmxBridge', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('redirects on repeated 401 or failed token refresh', async () => {
-    const assignSpy = vi.fn();
-    vi.stubGlobal('location', { ...window.location, pathname: '/scouts', search: '?tab=1', assign: assignSpy });
+  it('navigates via SPA router on repeated 401 or failed token refresh and clears shell state', async () => {
+    window.history.replaceState({}, '', '/scouts?tab=1');
+    const frame = document.createElement('div');
+    frame.id = SHELL_FRAME_ID;
+    document.body.appendChild(frame);
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 401 }));
     vi.stubGlobal('fetch', fetchMock);
     vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValue({ tokens: {} } as never);
 
     await authenticatedFetch('/api/v1/profiles');
-    expect(assignSpy).toHaveBeenCalledWith(`/login?redirect=${encodeURIComponent('/scouts?tab=1')}`);
+    expect(router.navigate).toHaveBeenCalledWith(`/login?redirect=${encodeURIComponent('/scouts?tab=1')}`, true);
+    expect(document.getElementById(SHELL_FRAME_ID)).toBeNull();
 
-    assignSpy.mockClear();
-    installHtmxBridge();
+    vi.mocked(router.navigate).mockClear();
+    mountBridge();
     const target = document.createElement('div');
     document.body.appendChild(target);
     document.body.dispatchEvent(
@@ -357,9 +492,9 @@ describe('shell/htmxBridge', () => {
         },
       }),
     );
-    expect(assignSpy).toHaveBeenCalled();
+    expect(router.navigate).toHaveBeenCalledWith(`/login?redirect=${encodeURIComponent('/scouts?tab=1')}`, true);
 
-    assignSpy.mockClear();
+    vi.mocked(router.navigate).mockClear();
     vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({ tokens: {} } as never);
     document.body.dispatchEvent(
       new CustomEvent('htmx:responseError', {
@@ -370,32 +505,33 @@ describe('shell/htmxBridge', () => {
         },
       }),
     );
-    await vi.waitFor(() => expect(assignSpy).toHaveBeenCalled());
+    await vi.waitFor(() => expect(router.navigate).toHaveBeenCalled());
+
+    vi.mocked(router.navigate).mockClear();
+    redirectToLogin('/login?redirect=/home');
+    expect(router.navigate).toHaveBeenCalledWith('/login', true);
   });
 
-  it('handles non-500 response errors, missing main content, and redirectToLogin default', async () => {
-    const assignSpy = vi.fn();
-    vi.stubGlobal('location', { ...window.location, pathname: '/home', search: '', assign: assignSpy });
-    const { redirectToLogin } = await import('./htmxBridge');
+  it('handles GET 404 inline error, missing main content, and redirectToLogin default', async () => {
     redirectToLogin('/catalogs');
-    expect(assignSpy).toHaveBeenCalledWith(`/login?redirect=${encodeURIComponent('/catalogs')}`);
+    expect(router.navigate).toHaveBeenCalledWith(`/login?redirect=${encodeURIComponent('/catalogs')}`, true);
 
-    installHtmxBridge();
+    mountBridge();
     document.body.innerHTML = '';
     const target = document.createElement('div');
     document.body.dispatchEvent(
       new CustomEvent('htmx:responseError', {
         detail: {
-          xhr: { status: 404, responseText: 'not found', getResponseHeader: () => '' },
+          xhr: { status: 404, responseText: JSON.stringify({ message: 'not found' }), getResponseHeader: () => '' },
           target,
           requestConfig: { verb: 'get', path: '/api/ui/missing', headers: {} },
         },
       }),
     );
+    expect(target.textContent).toContain('Failed to load: not found');
     document.body.dispatchEvent(new CustomEvent('kw:mfa-required'));
     expect(document.querySelector('kw-mfa-dialog')).not.toBeNull();
 
-    assignSpy.mockClear();
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
@@ -415,7 +551,7 @@ describe('shell/htmxBridge', () => {
     document.body.dispatchEvent(new CustomEvent('htmx:configRequest', { detail: noTokDetail }));
     expect(noTokDetail.headers.Authorization).toBeUndefined();
 
-    const swap200 = { xhr: { status: 200 }, shouldSwap: true, isError: false };
+    const swap200 = { xhr: { status: 200, getResponseHeader: () => 'text/html' }, shouldSwap: true, isError: false };
     document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swap200 }));
     expect(swap200.shouldSwap).toBe(true);
 
@@ -423,12 +559,13 @@ describe('shell/htmxBridge', () => {
     await authenticatedFetch('/api/v1/no-token');
   });
 
-  it('redirects 422/409/429 HTML responses, preserves 401 retry payload and swap, handles 4xx errors, preserves toasts, and handles Auth Hub events', async () => {
-    installHtmxBridge();
+  it('redirects 422/409/429/404 HTML responses, preserves 401 retry payload, handles mutating errors, preserves toasts, and handles Auth Hub events', async () => {
+    mountBridge();
     document.body.innerHTML =
-      '<div id="err-422"></div><div id="err-409"></div><form hx-target-422="#err-422" hx-target-409="#err-409" hx-swap="outerHTML"><button type="submit" id="sub-btn">Save</button></form>';
+      '<div id="err-422"></div><div id="err-409"></div><div id="err-404"></div><form hx-target-422="#err-422" hx-target-409="#err-409" hx-target-404="#err-404" hx-swap="outerHTML"><button type="submit" id="sub-btn">Save</button></form>';
     const err422 = document.getElementById('err-422')!;
     const err409 = document.getElementById('err-409')!;
+    const err404 = document.getElementById('err-404')!;
     const btn = document.getElementById('sub-btn')!;
 
     const htmlXhr = (status: number) => ({
@@ -459,6 +596,18 @@ describe('shell/htmxBridge', () => {
     document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: d409 }));
     expect(d409.target).toBe(err409);
     expect(d409.swapOverride).toBe('innerHTML');
+
+    const d404: Record<string, unknown> = {
+      xhr: htmlXhr(404),
+      elt: btn,
+      target: document.body,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: d404 }));
+    expect(d404.target).toBe(err404);
+    expect(d404.swapOverride).toBe('innerHTML');
+    expect(d404.shouldSwap).toBe(true);
 
     const d429: Record<string, unknown> = {
       xhr: htmlXhr(429),
@@ -512,6 +661,16 @@ describe('shell/htmxBridge', () => {
     document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: noHeader409 }));
     expect(noHeader409.shouldSwap).toBe(false);
 
+    const plain404: Record<string, unknown> = {
+      xhr: htmlXhr(404),
+      elt: document.createElement('div'),
+      target: document.body,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: plain404 }));
+    expect(plain404.shouldSwap).toBe(false);
+
     vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
       tokens: { idToken: { toString: () => 'fresh-2' } },
     } as never);
@@ -547,19 +706,34 @@ describe('shell/htmxBridge', () => {
         },
       }),
     );
-    expect(mainTarget.textContent).toBe('');
-    expect(document.body.textContent).toContain('Forbidden');
+    expect(mainTarget.textContent).toContain('Forbidden');
 
     document.body.dispatchEvent(
       new CustomEvent('htmx:responseError', {
         detail: {
           xhr: { status: 403, responseText: JSON.stringify({ message: 'Toast err' }), getResponseHeader: () => '' },
+          elt: btn,
           target: btn,
           requestConfig: { verb: 'delete', path: '/api/v1/catalogs/1', headers: {} },
         },
       }),
     );
+    expect(err422.textContent).toContain('Toast err');
     expect(document.body.textContent).toContain('Toast err');
+
+    btn.textContent = 'Save';
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 503, responseText: 'down', getResponseHeader: () => '' },
+          elt: document.createElement('button'),
+          target: btn,
+          requestConfig: { verb: 'post', path: '/api/ui/orders', headers: {} },
+        },
+      }),
+    );
+    expect(btn.textContent).toBe('Save');
+    expect(document.body.textContent).toContain(GENERIC_ERROR_TOAST);
 
     document.getElementById('kw-toast-region')?.remove();
     const frame = document.createElement('div');
@@ -572,10 +746,14 @@ describe('shell/htmxBridge', () => {
     region.appendChild(toast);
     frame.appendChild(region);
     document.body.appendChild(frame);
-    vi.mocked(htmx.ajax).mockImplementationOnce(async (_v, _u, opts) => {
-      (opts as { target: HTMLElement }).target.innerHTML =
-        `<main id="${MAIN_CONTENT_ID}"></main><div id="kw-toast-region"></div>`;
-    });
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(`<main id="${MAIN_CONTENT_ID}"></main><div id="kw-toast-region"></div>`, { status: 200 }),
+        ),
+    );
     await refreshShellFrame();
     expect(document.getElementById('kw-toast-region')?.textContent).toContain('Keep me');
 
@@ -596,6 +774,54 @@ describe('shell/htmxBridge', () => {
     hubCallback!({ payload: { event: 'ignoredEvent' } });
   });
 
+  it('handles kw:navigate custom events, mobile active tab scrolling, and clearAuthShellState', async () => {
+    mountBridge();
+    const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const frame = document.createElement('div');
+    frame.id = SHELL_FRAME_ID;
+    document.body.appendChild(frame);
+
+    document.body.dispatchEvent(
+      new CustomEvent('kw:navigate', {
+        detail: { path: '/scouts', replace: true, toast: 'Saved!', severity: 'success', refreshShell: true },
+      }),
+    );
+    expect(router.navigate).toHaveBeenCalledWith('/scouts', true);
+    expect(document.body.textContent).toContain('Saved!');
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    vi.mocked(router.navigate).mockClear();
+    document.body.dispatchEvent(
+      new CustomEvent('kw:navigate', {
+        detail: { path: 'https://evil.example', severity: 'bogus' },
+      }),
+    );
+    expect(router.navigate).toHaveBeenCalledWith('/home', false);
+
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query === '(max-width: 599.95px)',
+        media: query,
+      })),
+    );
+    const tabs = document.createElement('div');
+    tabs.className = 'kw-tabs';
+    Object.defineProperty(tabs, 'scrollWidth', { value: 600, configurable: true });
+    Object.defineProperty(tabs, 'clientWidth', { value: 300, configurable: true });
+    const active = document.createElement('button');
+    active.className = 'kw-tab kw-tab--active';
+    active.scrollIntoView = vi.fn();
+    tabs.appendChild(active);
+    document.body.appendChild(tabs);
+    scrollActiveTabIntoView(document);
+    expect(active.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+
+    clearAuthShellState();
+    expect(document.getElementById(SHELL_FRAME_ID)).toBeNull();
+  });
+
   it('collapses orders summary below 900px and toggles on click', async () => {
     const { initOrdersSummaryToggle } = await import('./htmxBridge');
     const origMatchMedia = window.matchMedia;
@@ -608,7 +834,7 @@ describe('shell/htmxBridge', () => {
     );
     document.body.innerHTML =
       '<button type="button" aria-expanded="true" data-toggle-summary><span>Hide Summary</span></button><div id="kw-orders-summary-panel"></div>';
-    installHtmxBridge();
+    mountBridge();
     const btn = document.querySelector<HTMLButtonElement>('[data-toggle-summary]')!;
     const panel = document.querySelector<HTMLElement>('#kw-orders-summary-panel')!;
     expect(panel.hidden).toBe(true);
@@ -629,7 +855,7 @@ describe('shell/htmxBridge', () => {
     expect(btn.querySelector('span')?.textContent).toBe('Hide Summary');
   });
 
-  it('preserves existing main content across refreshShellFrame and emits kw:shell-refreshed', async () => {
+  it('preserves existing main content across refreshShellFrame, skips non-OK, and emits kw:shell-refreshed', async () => {
     const frame = document.createElement('div');
     frame.id = SHELL_FRAME_ID;
     const oldMain = document.createElement('main');
@@ -642,14 +868,39 @@ describe('shell/htmxBridge', () => {
 
     const refreshedSpy = vi.fn();
     document.addEventListener('kw:shell-refreshed', refreshedSpy);
-    vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
-      const target = (opts as { target: HTMLElement }).target;
-      target.innerHTML = `<div class="kw-drawer"></div><main id="${MAIN_CONTENT_ID}"></main>`;
-    });
 
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('error', { status: 500 })));
+    await refreshShellFrame();
+    expect(refreshedSpy).not.toHaveBeenCalled();
+    expect(document.getElementById(MAIN_CONTENT_ID)).toBe(oldMain);
+
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(`<div class="kw-drawer"></div><main id="${MAIN_CONTENT_ID}"></main>`, { status: 200 }),
+        ),
+    );
     await refreshShellFrame();
     expect(document.getElementById(MAIN_CONTENT_ID)).toBe(oldMain);
     expect(document.body.textContent).toContain('Account Information');
+    expect(htmx.process).toHaveBeenCalledWith(frame);
+    expect(refreshedSpy).toHaveBeenCalledTimes(1);
+
+    let resolveRes!: (r: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockReturnValueOnce(
+        new Promise<Response>((r) => {
+          resolveRes = r;
+        }),
+      ),
+    );
+    const pending = refreshShellFrame();
+    frame.remove();
+    resolveRes(new Response('<div></div>', { status: 200 }));
+    await pending;
     expect(refreshedSpy).toHaveBeenCalledTimes(1);
     document.removeEventListener('kw:shell-refreshed', refreshedSpy);
   });
@@ -661,7 +912,7 @@ describe('shell/htmxBridge', () => {
     drawer.setAttribute('data-kw-modal-aria-hidden', 'false');
     document.body.appendChild(drawer);
 
-    installHtmxBridge();
+    mountBridge();
     document.body.dispatchEvent(new CustomEvent('htmx:afterSwap'));
     expect(drawer.getAttribute('aria-hidden')).toBe('false');
     expect(drawer.hasAttribute('data-kw-modal-aria-hidden')).toBe(false);
@@ -684,9 +935,10 @@ describe('shell/htmxBridge', () => {
     const frame = document.createElement('div');
     frame.id = SHELL_FRAME_ID;
     document.body.appendChild(frame);
-    vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
-      (opts as { target: HTMLElement }).target.innerHTML = `<main id="${MAIN_CONTENT_ID}"></main>`;
-    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValueOnce(new Response(`<main id="${MAIN_CONTENT_ID}"></main>`, { status: 200 })),
+    );
     await refreshShellFrame();
     expect(document.getElementById(MAIN_CONTENT_ID)).not.toBeNull();
 
@@ -694,7 +946,7 @@ describe('shell/htmxBridge', () => {
     const origMatchMedia = window.matchMedia;
     vi.stubGlobal('matchMedia', undefined);
     document.body.innerHTML = '<button type="button" data-toggle-summary>Toggle</button>';
-    installHtmxBridge();
+    mountBridge();
     const btn = document.querySelector<HTMLButtonElement>('[data-toggle-summary]')!;
     btn.click();
     const panel = document.createElement('div');
@@ -706,7 +958,7 @@ describe('shell/htmxBridge', () => {
   });
 
   it('handles FormData 401 retry with source, network failure toast, stale renderSeq swap cancel, and shell refresh failure', async () => {
-    installHtmxBridge();
+    mountBridge();
     document.body.innerHTML =
       '<div id="err-fd"></div><form id="fd-form" hx-target-422="#err-fd"><button type="submit" id="fd-btn">Go</button></form>';
     const fdBtn = document.getElementById('fd-btn')!;
@@ -782,9 +1034,9 @@ describe('shell/htmxBridge', () => {
     region.appendChild(toast);
     frame.appendChild(region);
     document.body.appendChild(frame);
-    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('shell fail'));
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('shell fail')));
     document.body.dispatchEvent(new CustomEvent('kw:shell-refresh'));
-    await vi.waitFor(() => expect(document.getElementById('kw-toast-region')?.parentElement).toBe(document.body));
+    await vi.waitFor(() => expect(document.getElementById('kw-toast-region')?.parentElement).toBe(frame));
     expect(document.getElementById('kw-toast-region')?.textContent).toContain('Survive error');
   });
 });

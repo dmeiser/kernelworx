@@ -324,13 +324,18 @@ describe('reportExport utilities', () => {
       expect(sanitizeReportValue('plain text')).toBe('plain text');
     });
 
-    it('prefixes formula-triggering characters with an apostrophe', () => {
-      expect(sanitizeReportValue('=cmd|"/C calc"!A0')).toBe("'=cmd|\"/C calc\"!A0");
+    it('prefixes formula-triggering characters including NFKC, newline, and leading whitespace', () => {
+      expect(sanitizeReportValue('=cmd|"/C calc"!A0')).toBe('\'=cmd|"/C calc"!A0');
       expect(sanitizeReportValue('+123')).toBe("'+123");
       expect(sanitizeReportValue('-SUM(A:A)')).toBe("'-SUM(A:A)");
       expect(sanitizeReportValue('@SUM(A:A)')).toBe("'@SUM(A:A)");
       expect(sanitizeReportValue('\t= injection')).toBe("'\t= injection");
       expect(sanitizeReportValue('\r= injection')).toBe("'\r= injection");
+      expect(sanitizeReportValue('\n= injection')).toBe("'\n= injection");
+      expect(sanitizeReportValue('  =SUM(A:A)')).toBe("'  =SUM(A:A)");
+      expect(sanitizeReportValue('\u00A0+1')).toBe("'\u00A0+1");
+      expect(sanitizeReportValue('\uFF1D1+1')).toBe("'\uFF1D1+1");
+      expect(sanitizeReportValue('\uFF0B1')).toBe("'\uFF0B1");
     });
   });
 

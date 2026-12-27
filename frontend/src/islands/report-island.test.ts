@@ -62,7 +62,7 @@ describe('islands/report-island', () => {
               customerName: 'Morgan Ellis',
               customerPhone: '3035550101',
               customerAddress: { street: '142 Pine St', city: 'Denver', state: 'CO', zipCode: '80202' },
-              totalAmountCents: 6000,
+              totalAmountCents: 6005,
               lineItems: [{ productId: 'p1', productName: 'Caramel Corn', quantity: 2, unitPrice: 30 }],
             },
             {
@@ -116,7 +116,7 @@ describe('islands/report-island', () => {
     expect(node.textContent).toContain('Denver CO 80202');
     expect(node.textContent).toContain('88 Oak Ave');
     expect(node.textContent).toContain('Boulder CO 80301');
-    expect(node.textContent).toContain('$60.00');
+    expect(node.textContent).toContain('$60.05');
     expect(node.textContent).toContain('$65.00');
     expect(node.textContent).toContain('$40.00');
     expect(node.textContent).toContain('$0.00');
@@ -180,7 +180,19 @@ describe('islands/report-island', () => {
     await vi.waitFor(() =>
       expect(existingRegion.textContent).toContain('An internal error occurred. Please try again.'),
     );
-    expect(httpErr.textContent).toContain('No orders found for this campaign.');
+    expect(httpErr.textContent).toContain('Failed to load orders. Please try again.');
+    const retryBtn = httpErr.querySelector<HTMLButtonElement>('[data-testid="reports-retry"]')!;
+    expect(retryBtn).not.toBeNull();
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          orders: [{ orderId: 'o-retry', customerName: 'Retry Success', totalAmountCents: 1500, lineItems: [] }],
+        }),
+        { status: 200 },
+      ),
+    );
+    retryBtn.click();
+    await vi.waitFor(() => expect(httpErr.textContent).toContain('Retry Success'));
 
     existingRegion.innerHTML = '';
     vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce('offline');
@@ -190,6 +202,25 @@ describe('islands/report-island', () => {
     await vi.waitFor(() =>
       expect(existingRegion.textContent).toContain('An internal error occurred. Please try again.'),
     );
+
+    // Disconnecting cancels in-flight AbortController without emitting an error toast.
+    existingRegion.innerHTML = '';
+    let capturedSignal: AbortSignal | undefined;
+    let rejectPending!: (err: Error) => void;
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementationOnce((_url, init) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise((_resolve, reject) => {
+        rejectPending = reject;
+      });
+    });
+    const detached = document.createElement('kw-report-viewer');
+    detached.setAttribute('data-campaign-id', 'camp-abort');
+    document.body.appendChild(detached);
+    detached.remove();
+    expect(capturedSignal?.aborted).toBe(true);
+    rejectPending(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    await Promise.resolve();
+    expect(existingRegion.textContent).toBe('');
   });
 
   it('paginates orders across nextToken pages until exhausted', async () => {

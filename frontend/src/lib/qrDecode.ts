@@ -30,19 +30,49 @@ export const QR_DECODE_MAX_DIMENSION = 2048;
  */
 export const QR_DECODE_TARGET_DIMENSION = 640;
 
-const ALLOWED_LINK_SCHEMES = new Set(['https', 'mailto']);
+const DIRECTIONAL_CONTROL_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const STRICT_HTTPS_HOST_RE = /^https:\/\/[^/?#\s]/i;
+
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function hasUnsafeLinkChars(value: string): boolean {
+  return DIRECTIONAL_CONTROL_RE.test(value) || hasAsciiControlChar(value);
+}
+
+function isValidParsedQrUrl(trimmed: string, parsed: URL): boolean {
+  if (parsed.protocol === 'https:') {
+    return STRICT_HTTPS_HOST_RE.test(trimmed) && parsed.hostname.length > 0;
+  }
+  if (parsed.protocol === 'mailto:') {
+    return parsed.pathname.trim().length > 0;
+  }
+  return false;
+}
+
+function parseSafeQrUrl(trimmed: string): string | null {
+  try {
+    return isValidParsedQrUrl(trimmed, new URL(trimmed)) ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
- * Returns the link only when its scheme is in the https/mailto allowlist.
- * The scheme check is case-insensitive; surrounding whitespace is trimmed.
+ * Returns the link only when its scheme is in the https/mailto allowlist,
+ * contains no ASCII or directional control characters, and parses to a valid
+ * target with a host (https) or recipient (mailto).
  */
 export function sanitizeQrLink(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const schemeMatch = /^([a-z][a-z0-9+.-]*):/i.exec(trimmed);
-  if (!schemeMatch) return null;
-  return ALLOWED_LINK_SCHEMES.has(schemeMatch[1].toLowerCase()) ? trimmed : null;
+  if (!trimmed || hasUnsafeLinkChars(trimmed)) return null;
+  return parseSafeQrUrl(trimmed);
 }
 
 /** The image's natural dimensions, or null when absent or above the decode bound. */

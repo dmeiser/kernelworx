@@ -1,19 +1,29 @@
-import { signOut } from 'aws-amplify/auth';
+/* cspell:ignore appbar */
 import htmx from 'htmx.org';
+import { handleSignOutAndRedirect } from '../lib/authUtils';
+import { getSafeRedirect, sanitizeRedirect } from '../lib/redirect';
 import { mountDevFooter, unmountDevFooter } from './devFooter';
 import { clearEl, createSpinner, el, setRobotsNoIndex } from './dom';
 import {
-  clearCachedToken,
   getShellCacheVersion,
   MAIN_CONTENT_ID,
   redirectToLogin,
   refreshIdToken,
+  renderInlineError,
+  scrollActiveTabIntoView,
   SHELL_FRAME_ID,
 } from './htmxBridge';
 import { renderAuthPage, renderLandingPage, renderPrivacyPage, renderStoryPage } from './publicPages';
 
 const APP_ROOT_ID = 'app';
 const CAMPAIGN_PANEL_ID = 'kw-campaign-tab-panel';
+const PROFILE_CAMPAIGNS_PANEL_ID = 'kw-profile-campaigns-panel';
+const SILENT_INDICATOR_ATTR = 'hx-indicator';
+const PANEL_SELECTORS_BY_ID: Record<string, string> = {
+  'kw-campaign-tab-panel': '[data-kw-campaign-panel]',
+  'kw-profile-campaigns-panel': '[data-kw-profile-campaigns-panel]',
+  'kw-user-data-tab-panel': '[data-kw-admin-user-panel]',
+};
 let renderSeq = 0;
 const targetRenderSequenceMap = new WeakMap<Element, number>();
 
@@ -28,21 +38,77 @@ export function consumeTargetRenderSeq(target: Element | null | undefined): numb
   return seq;
 }
 
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: unknown }).name;
+  const message = (err as { message?: unknown }).message;
+  return name === 'AbortError' || (typeof message === 'string' && message.toLowerCase().includes('abort'));
+}
+
+function networkErrorMessage(err: unknown): string {
+  return err instanceof Error && err.message ? err.message : 'Network error. Please try again.';
+}
+
+function setSilentIndicator(target: HTMLElement): () => void {
+  const previous = target.getAttribute(SILENT_INDICATOR_ATTR);
+  target.setAttribute(SILENT_INDICATOR_ATTR, 'head');
+  return () => {
+    if (previous === null) {
+      target.removeAttribute(SILENT_INDICATOR_ATTR);
+    } else {
+      target.setAttribute(SILENT_INDICATOR_ATTR, previous);
+    }
+  };
+}
+
+function handleRenderAjaxError(target: HTMLElement, err: unknown, seq: number): void {
+  if (seq !== renderSeq || isAbortError(err)) return;
+  renderInlineError(target, 0, JSON.stringify({ message: networkErrorMessage(err) }), window.location.pathname);
+}
+
+function abortTarget(target: Element): void {
+  htmx.trigger?.(target, 'htmx:abort');
+}
+
+function buildRenderAjaxOptions(
+  target: HTMLElement,
+  options?: { headers?: Record<string, string>; silent?: boolean },
+): Record<string, unknown> {
+  const base: Record<string, unknown> = { target, source: target, swap: 'innerHTML' };
+  if (options?.headers) base.headers = options.headers;
+  return base;
+}
+
+function noopRestore(): void {}
+
+function maybeSilentIndicator(target: HTMLElement, silent?: boolean): () => void {
+  return silent ? setSilentIndicator(target) : noopRestore;
+}
+
 async function ajaxForRender(
   target: HTMLElement,
   url: string,
   seq: number,
-  extra?: { headers?: Record<string, string> },
-): Promise<void> {
-  htmx.trigger?.(target, 'htmx:abort');
+  options?: { headers?: Record<string, string>; silent?: boolean },
+): Promise<boolean> {
+  abortTarget(target);
   targetRenderSequenceMap.set(target, seq);
-  await htmx.ajax('get', url, { target, swap: 'innerHTML', ...extra });
+  const restoreIndicator = maybeSilentIndicator(target, options?.silent);
+  try {
+    await htmx.ajax('get', url, buildRenderAjaxOptions(target, options));
+    return seq === renderSeq;
+  } catch (err: unknown) {
+    handleRenderAjaxError(target, err, seq);
+    return false;
+  } finally {
+    restoreIndicator();
+  }
 }
 
 export type ResolvedRoute =
   | { kind: 'static'; page: 'landing' | 'privacy' | 'story' | 'login' | 'signup' | 'forgot-password' }
   | { kind: 'public-api'; apiPath: string }
-  | { kind: 'authed'; apiPath: string; shellPath?: string; panelId?: string }
+  | { kind: 'authed'; apiPath: string; shellPath?: string; panelId?: string; panelBootstrap?: boolean }
   | { kind: 'unknown' };
 
 function safeEncodeSegment(segment: string): string {
@@ -86,6 +152,7 @@ const EXACT_AUTHED_ROUTES: Record<string, string> = {
 };
 
 const CAMPAIGN_TAB_SUFFIXES = new Set(['orders', 'summary', 'reports', 'settings']);
+const BOOTSTRAP_TAB_SUFFIXES = new Set(['reports', 'settings']);
 
 function matchBareCampaignRoute(pathname: string): ResolvedRoute | null {
   const bareMatch = /^\/scouts\/[^/]+\/campaigns\/([^/]+)\/?$/.exec(pathname);
@@ -95,6 +162,16 @@ function matchBareCampaignRoute(pathname: string): ResolvedRoute | null {
     kind: 'authed',
     shellPath: `/api/ui/campaigns/${campId}/shell?tab=orders`,
     apiPath: `/api/ui/campaigns/${campId}/orders`,
+  };
+}
+
+function buildCampaignTabRoute(campIdRaw: string, tab: string): ResolvedRoute {
+  const campId = safeEncodeSegment(campIdRaw);
+  return {
+    kind: 'authed',
+    shellPath: `/api/ui/campaigns/${campId}/shell?tab=${tab}`,
+    apiPath: `/api/ui/campaigns/${campId}/${tab}`,
+    ...(BOOTSTRAP_TAB_SUFFIXES.has(tab) ? { panelBootstrap: true } : {}),
   };
 }
 
@@ -120,12 +197,7 @@ function resolveCampaignSubRoute(pathname: string): ResolvedRoute | null {
   }
   const tabMatch = /^\/scouts\/[^/]+\/campaigns\/([^/]+)\/([^/]+)\/?$/.exec(pathname);
   if (tabMatch && CAMPAIGN_TAB_SUFFIXES.has(tabMatch[2])) {
-    const campId = safeEncodeSegment(tabMatch[1]);
-    return {
-      kind: 'authed',
-      shellPath: `/api/ui/campaigns/${campId}/shell?tab=${tabMatch[2]}`,
-      apiPath: `/api/ui/campaigns/${campId}/${tabMatch[2]}`,
-    };
+    return buildCampaignTabRoute(tabMatch[1], tabMatch[2]);
   }
   return matchBareCampaignRoute(pathname);
 }
@@ -142,10 +214,15 @@ const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
       apiPath: `/api/public/receipts/${safeEncodeSegment(m[1])}/${safeEncodeSegment(m[2])}/${safeEncodeSegment(m[3])}`,
     })),
   (p) =>
-    matchRegex(p, /^\/scouts\/([^/]+)\/campaigns\/?$/, (m) => ({
-      kind: 'authed',
-      apiPath: `/api/ui/campaigns/by-profile/${safeEncodeSegment(m[1])}`,
-    })),
+    matchRegex(p, /^\/scouts\/([^/]+)\/campaigns\/?$/, (m) => {
+      const pid = safeEncodeSegment(m[1]);
+      return {
+        kind: 'authed',
+        shellPath: `/api/ui/profiles/${pid}/campaigns-shell`,
+        apiPath: `/api/ui/campaigns/by-profile/${pid}`,
+        panelId: PROFILE_CAMPAIGNS_PANEL_ID,
+      };
+    }),
   (p) =>
     matchRegex(p, /^\/scouts\/([^/]+)\/manage\/?$/, (m) => ({
       kind: 'authed',
@@ -228,30 +305,24 @@ async function renderPublicApiPage(root: HTMLElement, apiPath: string, seq: numb
   await ajaxForRender(root, apiPath, seq, { headers: { 'HX-Request': 'true' } });
 }
 
-async function ensureShellFrame(root: HTMLElement): Promise<HTMLElement> {
-  const existingFrame = document.getElementById(SHELL_FRAME_ID);
-  const existingMain = document.getElementById(MAIN_CONTENT_ID);
-  if (existingFrame && existingMain) {
+function findReadyShellMain(): HTMLElement | null {
+  const frame = document.getElementById(SHELL_FRAME_ID);
+  if (!frame || !frame.querySelector('.kw-appbar')) return null;
+  return frame.querySelector<HTMLElement>(`#${MAIN_CONTENT_ID}`);
+}
+
+async function ensureShellFrame(root: HTMLElement, seq: number): Promise<HTMLElement | null> {
+  const existingMain = findReadyShellMain();
+  if (existingMain) {
     return existingMain;
   }
   clearEl(root);
   const frame = el('div', { attrs: { id: SHELL_FRAME_ID } });
   root.appendChild(frame);
   frame.appendChild(createSpinner('Loading application'));
-  await htmx.ajax('get', `/api/ui/account/shell?_cv=${getShellCacheVersion()}`, {
-    target: frame,
-    swap: 'innerHTML',
-  });
-  const loadedMain = document.getElementById(MAIN_CONTENT_ID);
-  if (loadedMain) {
-    return loadedMain;
-  }
-  const fallbackMain = el('main', {
-    className: 'kw-main',
-    attrs: { id: MAIN_CONTENT_ID },
-  });
-  frame.appendChild(fallbackMain);
-  return fallbackMain;
+  const ok = await ajaxForRender(frame, `/api/ui/account/shell?_cv=${getShellCacheVersion()}`, seq, { silent: true });
+  if (!ok || seq !== renderSeq) return null;
+  return findReadyShellMain();
 }
 
 export function syncActiveNav(pathname: string): void {
@@ -264,9 +335,12 @@ export function syncActiveNav(pathname: string): void {
   }
 }
 
-function resolvePanelSlot(panelId: string | undefined, mainEl: HTMLElement): HTMLElement {
+function findMountedPanelSlot(mainEl: HTMLElement, panelId?: string): HTMLElement | null {
   const id = panelId ?? CAMPAIGN_PANEL_ID;
-  return document.getElementById(id) ?? mainEl;
+  const byId = mainEl.querySelector<HTMLElement>(`#${id}`);
+  if (byId) return byId;
+  const attrSelector = PANEL_SELECTORS_BY_ID[id];
+  return attrSelector ? mainEl.querySelector<HTMLElement>(attrSelector) : null;
 }
 
 function preparePanelSlot(bodySlot: HTMLElement): void {
@@ -303,34 +377,53 @@ async function loadSimpleAuthedPage(
   await ajaxForRender(mainEl, appendQueryString(apiPath, currentPath), seq);
 }
 
+async function loadPanelIntoSlot(
+  bodySlot: HTMLElement,
+  route: { apiPath: string; panelBootstrap?: boolean },
+  seq: number,
+): Promise<void> {
+  if (!route.panelBootstrap) {
+    preparePanelSlot(bodySlot);
+  }
+  await ajaxForRender(bodySlot, route.apiPath, seq, route.panelBootstrap ? { silent: true } : undefined);
+}
+
 async function loadShellAuthedPage(
   mainEl: HTMLElement,
-  route: { apiPath: string; shellPath: string; panelId?: string },
+  route: { apiPath: string; shellPath: string; panelId?: string; panelBootstrap?: boolean },
   seq: number,
 ): Promise<void> {
   clearEl(mainEl);
-  mainEl.appendChild(createSpinner('Loading campaign'));
-  await ajaxForRender(mainEl, route.shellPath, seq);
-  if (seq !== renderSeq) return;
-  const bodySlot = resolvePanelSlot(route.panelId, mainEl);
-  preparePanelSlot(bodySlot);
-  await ajaxForRender(bodySlot, route.apiPath, seq);
+  const shellOk = await ajaxForRender(mainEl, route.shellPath, seq, { silent: true });
+  if (!shellOk || seq !== renderSeq) return;
+  const bodySlot = findMountedPanelSlot(mainEl, route.panelId);
+  if (!bodySlot) return;
+  await loadPanelIntoSlot(bodySlot, route, seq);
+}
+
+async function requireAuthenticatedShell(
+  root: HTMLElement,
+  currentPath: string,
+  seq: number,
+): Promise<HTMLElement | null> {
+  const token = await refreshIdToken();
+  if (seq !== renderSeq) return null;
+  if (!token) {
+    redirectToLogin(currentPath);
+    return null;
+  }
+  const mainEl = await ensureShellFrame(root, seq);
+  return mainEl && seq === renderSeq ? mainEl : null;
 }
 
 async function renderAuthedRoute(
   root: HTMLElement,
-  route: { apiPath: string; shellPath?: string; panelId?: string },
+  route: { apiPath: string; shellPath?: string; panelId?: string; panelBootstrap?: boolean },
   currentPath: string,
   seq: number,
 ): Promise<void> {
-  const token = await refreshIdToken();
-  if (seq !== renderSeq) return;
-  if (!token) {
-    redirectToLogin(currentPath);
-    return;
-  }
-  const mainEl = await ensureShellFrame(root);
-  if (seq !== renderSeq) return;
+  const mainEl = await requireAuthenticatedShell(root, currentPath, seq);
+  if (!mainEl) return;
   syncActiveNav(currentPath);
   if (!route.shellPath) {
     await loadSimpleAuthedPage(mainEl, route.apiPath, currentPath, seq);
@@ -373,14 +466,21 @@ export async function renderCurrentRoute(pathname = window.location.pathname): P
     mountDevFooter();
   }
   await dispatchRoute(getAppRoot(), route, seq);
-  if (seq === renderSeq) scrollToCurrentHash();
+  if (seq === renderSeq) {
+    scrollActiveTabIntoView(document);
+    scrollToCurrentHash();
+  }
 }
 
 export function navigate(path: string, replace = false): void {
+  const safePath = sanitizeRedirect(path, '/home');
   if (replace) {
-    window.history.replaceState({}, '', path);
+    window.history.replaceState({}, '', safePath);
   } else {
-    window.history.pushState({}, '', path);
+    window.history.pushState({}, '', safePath);
+  }
+  if (!window.location.hash) {
+    window.scrollTo?.(0, 0);
   }
   void renderCurrentRoute(window.location.pathname);
 }
@@ -418,25 +518,17 @@ function shouldInterceptAnchor(anchor: HTMLAnchorElement, event: MouseEvent): bo
   return anchor.hasAttribute('data-nav') || isSameOriginAppPath(href);
 }
 
-function resolveNavTarget(navEl: Element): string | null {
-  const attr = navEl.getAttribute('data-nav');
-  if (attr && attr.startsWith('/')) return attr;
-  if (navEl instanceof HTMLAnchorElement) {
-    const url = new URL(navEl.href, window.location.origin);
-    return `${url.pathname}${url.search}${url.hash}`;
-  }
-  return null;
+function resolveAnchorNavTarget(anchor: HTMLAnchorElement): string | null {
+  const url = new URL(anchor.href, window.location.origin);
+  if (url.origin !== window.location.origin) return null;
+  return getSafeRedirect(`${url.pathname}${url.search}${url.hash}`, '') || null;
 }
 
-async function handleSignOut(): Promise<void> {
-  try {
-    await signOut();
-  } catch {
-    // Clear local session state even if remote sign-out fails.
-  }
-  clearCachedToken();
-  document.getElementById(SHELL_FRAME_ID)?.remove();
-  navigate('/login', true);
+function resolveNavTarget(navEl: Element): string | null {
+  const attr = navEl.getAttribute('data-nav');
+  if (attr) return getSafeRedirect(attr, '') || null;
+  if (navEl instanceof HTMLAnchorElement) return resolveAnchorNavTarget(navEl);
+  return null;
 }
 
 function canInterceptNavElement(navEl: Element, event: MouseEvent): boolean {
@@ -498,16 +590,28 @@ export function setModalDrawerHidden(dialog: HTMLDialogElement, hidden: boolean)
   restoreDrawerAfterModal(drawer, dialog);
 }
 
-function bindDialogCloseRestore(node: HTMLDialogElement): void {
+function cleanupClosedDialog(node: HTMLDialogElement): void {
+  setModalDrawerHidden(node, false);
+  if (node.dataset.kwRemoveOnClose === '1') {
+    node.remove();
+  }
+}
+
+function bindDialogCloseRestore(node: HTMLDialogElement, removeOnClose: boolean): void {
+  if (removeOnClose) node.dataset.kwRemoveOnClose = '1';
   if (node.dataset.kwCloseBound === '1') return;
   node.dataset.kwCloseBound = '1';
-  node.addEventListener('close', () => {
-    setModalDrawerHidden(node, false);
+  node.addEventListener('close', () => cleanupClosedDialog(node));
+  node.addEventListener('cancel', () => {
+    if (typeof node.close !== 'function') {
+      node.removeAttribute('open');
+      cleanupClosedDialog(node);
+    }
   });
 }
 
-function openDialogElement(node: HTMLDialogElement): void {
-  bindDialogCloseRestore(node);
+export function openModalDialog(node: HTMLDialogElement, removeOnClose = false): void {
+  bindDialogCloseRestore(node, removeOnClose);
   setModalDrawerHidden(node, true);
   if (typeof node.showModal !== 'function') {
     node.setAttribute('open', '');
@@ -516,10 +620,10 @@ function openDialogElement(node: HTMLDialogElement): void {
   if (!node.open) node.showModal();
 }
 
-function closeDialogElement(node: HTMLDialogElement): void {
+export function closeModalDialog(node: HTMLDialogElement): void {
   if (typeof node.close !== 'function') {
     node.removeAttribute('open');
-    setModalDrawerHidden(node, false);
+    cleanupClosedDialog(node);
     return;
   }
   node.close();
@@ -530,10 +634,10 @@ function handleDialogToggle(dialogId: string, open: boolean): void {
   const node = document.getElementById(dialogId);
   if (!(node instanceof HTMLDialogElement)) return;
   if (open) {
-    openDialogElement(node);
+    openModalDialog(node);
     return;
   }
-  closeDialogElement(node);
+  closeModalDialog(node);
 }
 
 function tryHandleDialogClick(target: Element, event: MouseEvent): boolean {
@@ -555,7 +659,7 @@ function tryHandleDialogClick(target: Element, event: MouseEvent): boolean {
 function tryHandleSignOutClick(target: Element, event: MouseEvent): boolean {
   if (!target.closest('[data-action="signout"]')) return false;
   event.preventDefault();
-  void handleSignOut();
+  void handleSignOutAndRedirect();
   return true;
 }
 
@@ -603,6 +707,7 @@ function syncClickedTab(target: Element): void {
     item.setAttribute('aria-selected', String(active));
     item.classList.toggle('kw-tab--active', active);
   }
+  scrollActiveTabIntoView(tablist.parentNode ?? document);
   prepareAdminTabLoading(tab);
 }
 
@@ -629,6 +734,12 @@ function handleDocumentInput(event: Event): void {
   if (target instanceof HTMLInputElement) updateSubmitMinState(target);
 }
 
+function handleDocumentChange(event: Event): void {
+  const target = event.target;
+  if (!(target instanceof HTMLSelectElement)) return;
+  target.closest('.kw-field--floating')?.classList.toggle('kw-field--filled', target.value.length > 0);
+}
+
 export function installRouterListeners(): () => void {
   const onPopState = () => {
     void renderCurrentRoute(window.location.pathname);
@@ -639,11 +750,13 @@ export function installRouterListeners(): () => void {
   window.addEventListener('popstate', onPopState);
   document.addEventListener('click', handleDocumentClick);
   document.addEventListener('input', handleDocumentInput);
+  document.addEventListener('change', handleDocumentChange);
   document.addEventListener('kw:shell-refreshed', onShellRefreshed);
   return () => {
     window.removeEventListener('popstate', onPopState);
     document.removeEventListener('click', handleDocumentClick);
     document.removeEventListener('input', handleDocumentInput);
+    document.removeEventListener('change', handleDocumentChange);
     document.removeEventListener('kw:shell-refreshed', onShellRefreshed);
   };
 }

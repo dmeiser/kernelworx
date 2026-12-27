@@ -4,6 +4,36 @@
 
 import { fetchAuthSession, signOut, type AuthSession } from 'aws-amplify/auth';
 
+type SignOutCleanup = () => void;
+
+type MfaDialogCleanupTarget = HTMLElement & {
+  wipeSensitiveContent?: () => void;
+  close?: () => void;
+};
+
+let signOutCleanup: SignOutCleanup | null = null;
+
+/**
+ * Registers the shell sign-out cleanup callback without importing htmx.org into lib/.
+ */
+export function registerSignOutCleanup(handler: SignOutCleanup | null): void {
+  signOutCleanup = handler;
+}
+
+function wipeFallbackMfaDialogs(): void {
+  for (const node of document.querySelectorAll<MfaDialogCleanupTarget>('kw-mfa-dialog')) {
+    node.wipeSensitiveContent?.();
+    node.close?.();
+    node.remove();
+  }
+}
+
+function runFallbackSignOutCleanup(): void {
+  wipeFallbackMfaDialogs();
+  document.getElementById('kw-shell-frame')?.remove();
+  window.history.replaceState({}, '', '/login');
+}
+
 const isValidIdentityItem = (item: unknown): boolean => {
   if (typeof item !== 'object' || item === null) return false;
   const providerName = (item as { providerName?: unknown }).providerName;
@@ -86,15 +116,16 @@ export async function attemptSignOut(): Promise<void> {
 }
 
 /**
- * Signs the user out and redirects to the login page
+ * Signs the user out, clears local auth/shell state, and navigates to login.
  */
 export async function handleSignOutAndRedirect(): Promise<void> {
   await attemptSignOut();
-  if (typeof window !== 'undefined') {
-    window.location.href = '/login';
+  if (signOutCleanup) {
+    signOutCleanup();
+    return;
   }
+  runFallbackSignOutCleanup();
 }
-
 
 /**
  * Shared password policy regex.

@@ -1,19 +1,29 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
+  attemptSignOut,
   isFederatedIdentitiesClaim,
   isFederatedTokenPayload,
   isFederatedSession,
   checkIsFederatedSession,
+  handleSignOutAndRedirect,
+  registerSignOutCleanup,
 } from '../../src/lib/authUtils';
 import * as amplifyAuth from 'aws-amplify/auth';
 
 vi.mock('aws-amplify/auth', () => ({
   fetchAuthSession: vi.fn(),
+  signOut: vi.fn(),
 }));
 
 describe('authUtils - federated identity detection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    registerSignOutCleanup(null);
+    document.body.innerHTML = '';
+    window.history.replaceState({}, '', '/');
   });
 
   describe('isFederatedIdentitiesClaim', () => {
@@ -28,10 +38,7 @@ describe('authUtils - federated identity detection', () => {
     });
 
     it('returns true for multiple providers if at least one valid providerName exists', () => {
-      const claim = [
-        { providerName: 'Google' },
-        { providerName: 'Facebook' },
-      ];
+      const claim = [{ providerName: 'Google' }, { providerName: 'Facebook' }];
       expect(isFederatedIdentitiesClaim(claim)).toBe(true);
     });
 
@@ -172,6 +179,59 @@ describe('authUtils - federated identity detection', () => {
 
       const result = await checkIsFederatedSession();
       expect(result).toBe(false);
+    });
+  });
+
+  describe('attemptSignOut and handleSignOutAndRedirect', () => {
+    it('falls back to local signOut when global signOut fails and swallows both errors', async () => {
+      vi.mocked(amplifyAuth.signOut).mockResolvedValueOnce(undefined);
+      await attemptSignOut();
+      expect(amplifyAuth.signOut).toHaveBeenCalledWith({ global: true });
+
+      vi.mocked(amplifyAuth.signOut).mockRejectedValueOnce(new Error('global fail')).mockResolvedValueOnce(undefined);
+      await attemptSignOut();
+      expect(amplifyAuth.signOut).toHaveBeenLastCalledWith();
+
+      vi.mocked(amplifyAuth.signOut)
+        .mockRejectedValueOnce(new Error('global fail'))
+        .mockRejectedValueOnce(new Error('local fail'));
+      await expect(attemptSignOut()).resolves.toBeUndefined();
+    });
+
+    it('invokes registered sign-out cleanup callback when present', async () => {
+      const cleanup = vi.fn();
+      registerSignOutCleanup(cleanup);
+      vi.mocked(amplifyAuth.signOut).mockResolvedValueOnce(undefined);
+      await handleSignOutAndRedirect();
+      expect(cleanup).toHaveBeenCalledTimes(1);
+    });
+
+    it('runs fallback cleanup when no sign-out handler is registered', async () => {
+      const shell = document.createElement('div');
+      shell.id = 'kw-shell-frame';
+      const richDialog = document.createElement('kw-mfa-dialog') as HTMLElement & {
+        wipeSensitiveContent: () => void;
+        close: () => void;
+      };
+      richDialog.wipeSensitiveContent = vi.fn();
+      richDialog.close = vi.fn();
+      const bareDialog = document.createElement('kw-mfa-dialog');
+      document.body.append(shell, richDialog, bareDialog);
+
+      vi.mocked(amplifyAuth.signOut).mockResolvedValueOnce(undefined);
+      await handleSignOutAndRedirect();
+
+      expect(richDialog.wipeSensitiveContent).toHaveBeenCalledTimes(1);
+      expect(richDialog.close).toHaveBeenCalledTimes(1);
+      expect(document.querySelectorAll('kw-mfa-dialog')).toHaveLength(0);
+      expect(document.getElementById('kw-shell-frame')).toBeNull();
+      expect(window.location.pathname).toBe('/login');
+    });
+
+    it('handles fallback cleanup when no shell frame or MFA dialog exists', async () => {
+      vi.mocked(amplifyAuth.signOut).mockResolvedValueOnce(undefined);
+      await handleSignOutAndRedirect();
+      expect(window.location.pathname).toBe('/login');
     });
   });
 });
