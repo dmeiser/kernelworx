@@ -5,17 +5,18 @@ from playwright.sync_api import Page, expect
 
 from tests.e2e.pages.dashboard_page import DashboardPage
 from tests.e2e.pages.login_page import LoginPage
-from tests.e2e.utils.auth import logout
+from tests.e2e.utils.auth import login_as_owner, logout
 
 
 @pytest.mark.smoke
-def test_login_success(owner_page: Page) -> None:
+def test_login_success(page: Page) -> None:
     """Verify the owner can log in and then navigate to the dashboard (``/scouts``).
 
     The app redirects to ``/home`` after successful login.  This test navigates
     explicitly to ``/scouts`` and asserts the authenticated dashboard is visible.
     """
-    dashboard = DashboardPage(owner_page)
+    login_as_owner(page)
+    dashboard = DashboardPage(page)
     dashboard.goto()
     dashboard.wait_for_loading()
     assert dashboard.is_visible(), "Dashboard (/scouts) must be visible after navigating from /home"
@@ -42,11 +43,12 @@ def test_login_invalid_credentials(page: Page) -> None:
 
 
 @pytest.mark.smoke
-def test_logout(owner_page: Page) -> None:
+def test_logout(page: Page) -> None:
     """Verify that after sign-out the browser is redirected to ``/login``.
 
     Relies on ``logout()`` from ``utils.auth``, which navigates to ``/home``
     and clicks the *Sign out* button in the AppBar.  The test then confirms the final URL.
     """
-    logout(owner_page)
-    assert "/login" in owner_page.url, "Browser must redirect to /login after the owner clicks 'Sign out'"
+    login_as_owner(page)
+    logout(page)
+    assert "/login" in page.url, "Browser must redirect to /login after the owner clicks 'Sign out'"

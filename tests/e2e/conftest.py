@@ -387,9 +387,22 @@ def _owner_storage_state(browser: Browser) -> dict[str, Any]:
     try:
         page: Page = context.new_page()
         login_as_owner(page)
-        return dict(context.storage_state())
+        return {"state": dict(context.storage_state())}
     finally:
         context.close()
+
+
+def _new_owner_context(browser: Browser, state_box: dict[str, Any]) -> tuple[BrowserContext, Page]:
+    context: BrowserContext = browser.new_context(storage_state=state_box["state"], ignore_https_errors=True)
+    page: Page = context.new_page()
+    page.goto(f"{_base_url()}/home")
+    appbar = page.locator("header.kw-appbar")
+    login_form = page.locator('kw-auth-form[data-mode="login"]')
+    expect(appbar.or_(login_form)).to_be_visible(timeout=15_000)
+    if "/login" in page.url:
+        login_as_owner(page)
+        state_box["state"] = dict(context.storage_state())
+    return context, page
 
 
 @pytest.fixture(scope="session")
@@ -420,8 +433,7 @@ def ensure_owner_profile(browser: Browser, _owner_storage_state: dict[str, Any])
     Yields:
         The seller name of a verified-owned profile on the owner dashboard.
     """
-    context: BrowserContext = browser.new_context(storage_state=_owner_storage_state, ignore_https_errors=True)
-    page: Page = context.new_page()
+    context, page = _new_owner_context(browser, _owner_storage_state)
     try:
         dashboard = DashboardPage(page)
         dashboard.goto()
@@ -485,8 +497,7 @@ def ensure_owner_catalog(browser: Browser, _owner_storage_state: dict[str, Any])
     Yields:
         ``None``
     """
-    context: BrowserContext = browser.new_context(storage_state=_owner_storage_state, ignore_https_errors=True)
-    page: Page = context.new_page()
+    context, page = _new_owner_context(browser, _owner_storage_state)
     try:
         catalogs = CatalogsPage(page)
         catalogs.goto()
@@ -627,9 +638,8 @@ def ensure_readonly_share(browser: Browser, _owner_storage_state: dict[str, Any]
     """
     readonly_email: str = os.getenv("TEST_READONLY_EMAIL", "")
 
-    owner_context: BrowserContext = browser.new_context(storage_state=_owner_storage_state, ignore_https_errors=True)
+    owner_context, owner_page_ = _new_owner_context(browser, _owner_storage_state)
     readonly_context: BrowserContext = browser.new_context(ignore_https_errors=True)
-    owner_page_: Page = owner_context.new_page()
     readonly_page_: Page = readonly_context.new_page()
 
     profile_id_for_teardown: str = ""
@@ -699,7 +709,9 @@ def public_orders_setup(
         The dict described by
         :func:`tests.e2e.utils.public_orders.setup_public_orders`.
     """
-    return setup_public_orders(browser, storage_state=_owner_storage_state)
+    probe_context, _probe_page = _new_owner_context(browser, _owner_storage_state)
+    probe_context.close()
+    return setup_public_orders(browser, storage_state=_owner_storage_state["state"])
 
 
 @pytest.fixture(scope="function")
@@ -707,12 +719,10 @@ def owner_page(
     browser: Browser, _owner_storage_state: dict[str, Any], request: pytest.FixtureRequest
 ) -> Generator[Page, None, None]:
     """Yield a browser Page already logged in as the owner test user."""
-    context: BrowserContext = browser.new_context(storage_state=_owner_storage_state, ignore_https_errors=True)
-    page: Page = context.new_page()
+    context, page = _new_owner_context(browser, _owner_storage_state)
     console_log: list[str] = []
     _attach_console_log(page, console_log)
     try:
-        page.goto(f"{_base_url()}/home")
         yield page
     finally:
         _dump_console_log_on_failure(request, console_log)
