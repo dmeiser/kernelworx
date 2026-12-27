@@ -230,6 +230,9 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
         query={"profileId": "PROFILE#p1", "catalogId": "CATALOG#cat1"},
     )
     assert status == 200
+    assert "kw-create-campaign-form" in html
+    assert "kw-create-section" in html
+    assert "kw-btn--min-120" in html
     assert "Ada (Owner)" in html
     assert "Shared Kid (Shared)" in html
     assert "Official (Official)" in html
@@ -304,6 +307,7 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
     _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#inactive", name="Old Sale", year=2024, is_active=False)
     s_list, html_list, _ = _call_ui("GET", "/api/ui/campaigns/by-profile/PROFILE%23p1")
     assert s_list == 200
+    assert "kw-card--elevated" in html_list
     assert "Active Campaigns" in html_list
     assert "Inactive Campaigns" in html_list
     assert "Old Sale 2024" in html_list
@@ -370,9 +374,10 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert "New Order" in html_orders
     assert 'data-testid="order-status-chip"' in html_orders
     assert "kw-chip--warning-filled" in html_orders
-    assert '<span class="kw-chip__label">Awaiting payment</span>' in html_orders
+    assert '<span class="kw-chip__label">New</span>' in html_orders
     assert 'data-testid="confirm-payment-button"' in html_orders
     assert "Payment confirmed" in html_orders
+    assert "kw-orders-summary-panel" in html_orders
     assert "kw-stat-grid-4" in html_orders
 
     _, html_reader_orders, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/orders", sub=READER_SUB)
@@ -417,7 +422,7 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert "Create Order" in html_new
     assert "Venmo" in html_new
     assert '<select class="kw-select" name="productId" title="Product">' in html_new
-    assert "kw-breadcrumbs--sm" not in html_new
+    assert "kw-breadcrumbs--sm" in html_new
     assert "kw-icon-btn--edge-start" not in html_new
 
     s_edit, html_edit, _ = _call_ui("GET", "/api/ui/campaigns/orders/ORDER%23c1%23o1/edit")
@@ -513,7 +518,8 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any) -> None:
     s_set, html_set, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/settings")
     assert s_set == 200
     assert "Shared Campaign" in html_set
-    assert 'class="kw-btn kw-btn--outlined"' in html_set
+    assert 'class="kw-btn kw-btn--text"' in html_set
+    assert "kw-paper--danger" in html_set
     assert "Manage Scout" in html_set
     assert 'hx-get="/api/ui/campaigns/CAMPAIGN%23c1/public-settings"' in html_set
     assert 'hx-trigger="load"' in html_set

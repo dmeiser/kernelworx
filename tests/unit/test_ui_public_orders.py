@@ -132,6 +132,8 @@ def test_public_offer_htmx_preserves_testids_and_escapes_xss() -> None:
     assert "qty-val-PRODUCT#p1" not in html
     assert "payment-qr-Cash" not in html
     assert "kw-public-offer-wrap" in html
+    assert "kw-divider--full" in html
+    assert "kw-paper kw-stack" not in html
 
 
 def test_public_offer_htmx_sold_out_no_methods_and_unavailable() -> None:
@@ -260,6 +262,7 @@ def test_public_receipt_htmx_and_error_states(monkeypatch: pytest.MonkeyPatch) -
     assert s_new == 200
     assert 'data-testid="receipt-status-chip"' in h_new
     assert '<span class="kw-chip__label">Awaiting payment confirmation</span>' in h_new
+    assert 'class="kw-body2 kw-gutter-bottom">Placed:' in h_new
 
     _table(ORDERS_TABLE).update_item(
         Key={"campaignId": "CAMPAIGN#c1", "orderId": created["orderId"]},

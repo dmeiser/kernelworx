@@ -691,6 +691,8 @@ class TestUserDataUi:
         assert "Scout One" in body
         assert "PROFILE#p1" in body
         assert "3/10/2026" in body
+        assert "kw-body2 kw-mono" in body
+        assert 'kw-row kw-row--right"><button type="button" class="kw-btn kw-btn--outlined kw-btn--sm"' in body
         assert ">Transfer</button>" in body
         assert "Transfer Profile Ownership" in body
         assert "New Owner Email" in body
