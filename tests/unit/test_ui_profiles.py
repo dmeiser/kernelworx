@@ -271,9 +271,9 @@ def test_profile_shell_for_owner_and_shared_and_missing() -> None:
     shell = _dispatch("GET", f"/api/ui/profiles/{encoded_pid}/shell")
     assert shell["statusCode"] == 200
     assert "Shell Scout" in shell["body"]
-    assert ">Scouts</a>" in shell["body"]
-    assert 'href="/scouts"' in shell["body"]
-    assert 'aria-label="Breadcrumb"' in shell["body"]
+    assert ">Scouts</button>" in shell["body"]
+    assert 'data-nav="/scouts"' in shell["body"]
+    assert 'aria-label="Breadcrumb"' not in shell["body"]
     assert f'href="/scouts/{encoded_pid}/manage"' in shell["body"]
     assert "kw-campaign-tab-panel" in shell["body"]
 
@@ -430,9 +430,9 @@ def test_invite_create_variants_and_delete() -> None:
     assert ui_profiles._expiry_days_value("14") == 14
     assert ui_profiles._expiry_days_value("bad") == "bad"
     assert ui_profiles._expiry_days_value(None) is None
-    assert ui_profiles._format_short_date("") == ""
-    assert ui_profiles._format_short_date("not-a-date") == ""
-    assert ui_profiles._format_short_date("2026-10-15T12:00:00Z") == "10/15/2026"
+    assert ui_profiles._format_numeric_date("") == ""
+    assert ui_profiles._format_numeric_date("not-a-date") == ""
+    assert ui_profiles._format_numeric_date("2026-10-15T12:00:00Z") == "10/15/2026"
 
     deleted = _dispatch("DELETE", f"{invites_path}/{first_code}")
     assert deleted["statusCode"] == 200

@@ -202,8 +202,8 @@ def _load_profile_row(db_profile_id: str) -> dict[str, Any]:
 
 
 def _format_date_range(start_date: str | None, end_date: str | None) -> str | None:
-    start = format_iso_date(start_date)
-    end = format_iso_date(end_date)
+    start = format_iso_date(start_date, style="long")
+    end = format_iso_date(end_date, style="long")
     if start and end:
         return f"{start} - {end}"
     return start or end or None

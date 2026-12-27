@@ -267,7 +267,7 @@ class TestAdminShellAndSearchUi:
         assert "Disabled" in body
         assert "Password Reset" in body or "OTHER" in body
         assert "Admin" in body and "User" in body
-        assert "Jan 5, 2026" in body
+        assert "1/5/2026" in body
         assert "—" in body
         assert "Found 4 users matching" in _plain_text(body)
 
@@ -679,7 +679,7 @@ class TestUserDataUi:
         assert "User Data Management" in body
         assert "Account ID: ACCOUNT#target" in body
         assert "User Data: target" in body
-        assert 'href="/admin"' in body
+        assert 'data-nav="/admin"' in body
         assert 'role="tablist"' in body
         assert body.count('role="tab"') == 4
         assert 'id="kw-user-data-tab-panel"' in body
@@ -689,7 +689,7 @@ class TestUserDataUi:
         assert "Seller Profiles" in body
         assert "Scout One" in body
         assert "PROFILE#p1" in body
-        assert "Mar 10, 2026" in body
+        assert "3/10/2026" in body
         assert ">Transfer</button>" in body
         assert "Transfer Profile Ownership" in body
         assert "New Owner Email" in body
@@ -704,6 +704,31 @@ class TestUserDataUi:
         raw_id = _call("GET", "/api/ui/admin/users/plain-id/shell")
         assert raw_id["statusCode"] == 200
         assert "Account ID: plain-id" in raw_id["body"]
+
+    def test_user_data_shell_defer_and_profiles_counts_oob(self) -> None:
+        self._seed_user_data()
+        with (
+            patch.object(rest_admin, "admin_get_user_profiles") as mp,
+            patch.object(rest_admin, "admin_get_user_catalogs") as mc,
+            patch.object(rest_admin, "admin_get_user_campaigns") as mca,
+        ):
+            deferred = _call("GET", "/api/ui/admin/users/ACCOUNT%23target/shell", query={"defer": "1"})
+        assert deferred["statusCode"] == 200
+        assert 'role="progressbar"' in deferred["body"]
+        assert "Profiles (0)" in deferred["body"]
+        assert "Catalogs (0)" in deferred["body"]
+        assert "Campaigns (0)" in deferred["body"]
+        assert 'id="user-data-tab-0-label"' in deferred["body"]
+        mp.assert_not_called()
+        mc.assert_not_called()
+        mca.assert_not_called()
+
+        tab_with_counts = _call("GET", "/api/ui/admin/users/ACCOUNT%23target/tab/profiles", query={"counts": "1"})
+        assert tab_with_counts["statusCode"] == 200
+        body = tab_with_counts["body"]
+        assert 'id="user-data-tab-0-label" hx-swap-oob="innerHTML">Profiles (2)</span>' in body
+        assert 'id="user-data-tab-1-label" hx-swap-oob="innerHTML">Catalogs (2)</span>' in body
+        assert 'id="user-data-tab-2-label" hx-swap-oob="innerHTML">Campaigns (3)</span>' in body
 
     def test_user_data_tab_profiles(self) -> None:
         self._seed_user_data()
@@ -746,7 +771,7 @@ class TestUserDataUi:
         assert "Fall Sale" in body
         assert "Secret" not in body and "SECRET-CODE" not in body
         assert "Shared Code" not in body
-        assert "Sep 1, 2026 - Oct 1, 2026" in _plain_text(body)
+        assert "9/1/2026 - 10/1/2026" in _plain_text(body)
         assert "Unnamed" in body
 
         p2_tab = _call(
@@ -810,7 +835,7 @@ class TestUserDataUi:
         assert "Select a profile to view and manage who has access to it." in body
         assert '<div class="kw-body2">friend1@example.com</div>' in body
         assert "Fri End" in body
-        assert "Feb 1, 2026" in body
+        assert "2/1/2026" in body
         assert "READ" in body and "WRITE" in body
         assert "Revoke" in body
         assert 'hx-delete="/api/v1/admin/profiles/PROFILE%23p1/shares/ACCOUNT%23friend1"' in body

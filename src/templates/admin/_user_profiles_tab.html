@@ -40,3 +40,8 @@
     <button type="button" class="kw-btn kw-btn--primary" popovertarget="kw-transfer-dialog" popovertargetaction="hide">Confirm Transfer</button>
   </div>
 </dialog>
+{% if include_counts is defined and include_counts %}
+<span id="user-data-tab-0-label" hx-swap-oob="innerHTML">Profiles ({{ profile_count }})</span>
+<span id="user-data-tab-1-label" hx-swap-oob="innerHTML">Catalogs ({{ catalog_count }})</span>
+<span id="user-data-tab-2-label" hx-swap-oob="innerHTML">Campaigns ({{ campaign_count }})</span>
+{% endif %}

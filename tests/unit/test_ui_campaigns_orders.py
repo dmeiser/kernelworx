@@ -328,14 +328,14 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert "Back to campaigns" in html_shell
     assert 'role="tablist"' in html_shell
     assert '<div id="kw-campaign-tab-panel"></div>' in html_shell
-    assert "Sep 1, 2026 - Oct 1, 2026" in html_shell
+    assert "September 1, 2026 - October 1, 2026" in html_shell
     assert "Settings" in html_shell
 
     _, html_reader_shell, _ = _call_ui(
         "GET", "/api/ui/campaigns/CAMPAIGN%23c-start/shell", query={"tab": "bogus"}, sub=READER_SUB
     )
     assert "Settings" not in html_reader_shell
-    assert "Sep 1, 2026" in html_reader_shell
+    assert "September 1, 2026" in html_reader_shell
 
     _, html_nodate, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c-no-date/shell")
     assert "Fall Sale 2026" in html_nodate

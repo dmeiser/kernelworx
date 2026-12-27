@@ -5,7 +5,7 @@ import html
 import json
 import re
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import parse_qs
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -87,6 +87,20 @@ _MONTH_ABBR: tuple[str, ...] = (
     "Nov",
     "Dec",
 )
+_MONTH_FULL: tuple[str, ...] = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
 _TOAST_SEVERITIES = frozenset({"success", "error", "info", "warning"})
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _NON_DIGIT_RE = re.compile(r"\D")
@@ -117,7 +131,7 @@ def format_phone(raw: str | None) -> str:
     return raw
 
 
-def format_iso_date(raw: str | None) -> str:
+def format_iso_date(raw: str | None, *, style: Literal["short", "long", "numeric"] = "short") -> str:
     if not raw:
         return ""
     date_part = raw.split("T", 1)[0].strip()
@@ -127,7 +141,10 @@ def format_iso_date(raw: str | None) -> str:
         parsed = datetime.date.fromisoformat(date_part)
     except ValueError:
         return ""
-    return f"{_MONTH_ABBR[parsed.month - 1]} {parsed.day}, {parsed.year}"
+    if style == "numeric":
+        return f"{parsed.month}/{parsed.day}/{parsed.year}"
+    months = _MONTH_FULL if style == "long" else _MONTH_ABBR
+    return f"{months[parsed.month - 1]} {parsed.day}, {parsed.year}"
 
 
 def hx_trigger_json(events: Mapping[str, Any]) -> str:

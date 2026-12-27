@@ -85,19 +85,23 @@ def test_format_phone() -> None:
 
 
 @pytest.mark.parametrize(
-    ("raw", "expected"),
+    ("raw", "style", "expected"),
     [
-        (None, ""),
-        ("", ""),
-        ("2026-09-01T00:00:00.000Z", "Sep 1, 2026"),
-        ("2026-10-12", "Oct 12, 2026"),
-        ("20260901", ""),
-        ("2026-02-30", ""),
-        ("not-a-date", ""),
+        (None, "short", ""),
+        ("", "short", ""),
+        ("2026-09-01T00:00:00.000Z", "short", "Sep 1, 2026"),
+        ("2026-10-12", "short", "Oct 12, 2026"),
+        ("2026-09-01T00:00:00.000Z", "long", "September 1, 2026"),
+        ("2026-01-15T12:00:00Z", "long", "January 15, 2026"),
+        ("2026-09-01T00:00:00.000Z", "numeric", "9/1/2026"),
+        ("2026-10-15T12:00:00Z", "numeric", "10/15/2026"),
+        ("20260901", "short", ""),
+        ("2026-02-30", "long", ""),
+        ("not-a-date", "numeric", ""),
     ],
 )
-def test_format_iso_date(raw: str | None, expected: str) -> None:
-    assert ui_helpers.format_iso_date(raw) == expected
+def test_format_iso_date(raw: str | None, style: str, expected: str) -> None:
+    assert ui_helpers.format_iso_date(raw, style=style) == expected  # type: ignore[arg-type]
 
 
 def test_hx_trigger_json() -> None:
@@ -163,6 +167,8 @@ def test_macros_render_without_xss(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert "&lt;script&gt;x&lt;/script&gt;" in html
     assert 'role="progressbar"' in html
     assert 'aria-current="page"' in html
+    assert 'data-nav="/home"' in html
+    assert 'aria-label="Breadcrumb"' not in html
     assert 'id="kw-toast-region"' in html
     assert 'id="dlg"' in html
 

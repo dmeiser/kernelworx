@@ -1,4 +1,4 @@
-{% from "partials/macros.html" import breadcrumbs %}
+{% from "partials/macros.html" import breadcrumbs, spinner %}
 {{ breadcrumbs(crumbs) }}
 <div class="kw-stack kw-stack--lg">
   <section class="kw-paper">
@@ -9,12 +9,12 @@
   </section>
   <div class="kw-paper">
     <div class="kw-tabs" role="tablist" aria-label="User data tabs">
-      <button type="button" role="tab" class="kw-tab kw-tab--active" id="user-data-tab-0" aria-selected="true" aria-controls="kw-user-data-tab-panel" hx-get="/api/ui/admin/users/{{ account_id | urlencode }}/tab/profiles" hx-target="#kw-user-data-tab-panel">Profiles ({{ profiles | length }})</button>
-      <button type="button" role="tab" class="kw-tab" id="user-data-tab-1" aria-selected="false" aria-controls="kw-user-data-tab-panel" hx-get="/api/ui/admin/users/{{ account_id | urlencode }}/tab/catalogs" hx-target="#kw-user-data-tab-panel">Catalogs ({{ catalog_count }})</button>
-      <button type="button" role="tab" class="kw-tab" id="user-data-tab-2" aria-selected="false" aria-controls="kw-user-data-tab-panel" hx-get="/api/ui/admin/users/{{ account_id | urlencode }}/tab/campaigns" hx-target="#kw-user-data-tab-panel">Campaigns ({{ campaign_count }})</button>
+      <button type="button" role="tab" class="kw-tab kw-tab--active" id="user-data-tab-0" aria-selected="true" aria-controls="kw-user-data-tab-panel" hx-get="/api/ui/admin/users/{{ account_id | urlencode }}/tab/profiles" hx-target="#kw-user-data-tab-panel"><span id="user-data-tab-0-label">Profiles ({{ profiles | length }})</span></button>
+      <button type="button" role="tab" class="kw-tab" id="user-data-tab-1" aria-selected="false" aria-controls="kw-user-data-tab-panel" hx-get="/api/ui/admin/users/{{ account_id | urlencode }}/tab/catalogs" hx-target="#kw-user-data-tab-panel"><span id="user-data-tab-1-label">Catalogs ({{ catalog_count }})</span></button>
+      <button type="button" role="tab" class="kw-tab" id="user-data-tab-2" aria-selected="false" aria-controls="kw-user-data-tab-panel" hx-get="/api/ui/admin/users/{{ account_id | urlencode }}/tab/campaigns" hx-target="#kw-user-data-tab-panel"><span id="user-data-tab-2-label">Campaigns ({{ campaign_count }})</span></button>
       <button type="button" role="tab" class="kw-tab" id="user-data-tab-3" aria-selected="false" aria-controls="kw-user-data-tab-panel" hx-get="/api/ui/admin/users/{{ account_id | urlencode }}/tab/shares" hx-target="#kw-user-data-tab-panel">Shares</button>
     </div>
   </div>
-  <div id="kw-user-data-tab-panel" role="tabpanel" class="kw-paper kw-card-content--padded" aria-labelledby="user-data-tab-0">{% include "admin/_user_profiles_tab.html" %}</div>
+  <div id="kw-user-data-tab-panel" role="tabpanel" class="kw-paper kw-card-content--padded" aria-labelledby="user-data-tab-0">{% if defer_tab_load is defined and defer_tab_load %}<h6 class="kw-h6 kw-mb-2">Seller Profiles</h6>{{ spinner() }}{% else %}{% include "admin/_user_profiles_tab.html" %}{% endif %}</div>
 </div>
 <div id="kw-toast-region" class="kw-toast-region" aria-live="polite"></div>

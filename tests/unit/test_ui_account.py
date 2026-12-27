@@ -208,7 +208,7 @@ def test_settings_profile_and_preferences_roundtrip(dynamodb_table: Any) -> None
     assert soup.select_one("input#kw-profile-state[maxlength='2']") is not None
     assert soup.select_one("button[aria-label='Back to settings']") is not None
     assert "Admin" in resp["body"]
-    assert "Jan 15, 2026" in resp["body"]
+    assert "January 15, 2026" in resp["body"]
 
     form_body = urlencode(
         {

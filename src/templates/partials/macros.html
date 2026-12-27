@@ -47,12 +47,12 @@
 {%- endmacro %}
 
 {% macro breadcrumbs(items) -%}
-<nav aria-label="Breadcrumb" class="kw-breadcrumbs">
+<nav class="kw-breadcrumbs">
   <ol class="kw-breadcrumbs__list">
     {%- for item in items %}
     <li class="kw-breadcrumbs__item">
       {%- if item.href and not loop.last %}
-      <a class="kw-breadcrumbs__link" href="{{ item.href }}">{{ item.label }}</a>
+      <button type="button" class="kw-breadcrumbs__link" data-nav="{{ item.href }}">{{ item.label }}</button>
       {%- else %}
       <span class="kw-breadcrumbs__current"{% if loop.last %} aria-current="page"{% endif %}>{{ item.label }}</span>
       {%- endif %}

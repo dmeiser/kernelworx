@@ -88,8 +88,8 @@ def _settings_context(account: Mapping[str, Any], *, is_admin: bool) -> dict[str
         "unit_type": _text_field(account, "unitType"),
         "unit_number": account.get("unitNumber"),
         "is_admin": is_admin,
-        "created_at_display": format_iso_date(_text_field(account, "createdAt")),
-        "updated_at_display": format_iso_date(_text_field(account, "updatedAt")),
+        "created_at_display": format_iso_date(_text_field(account, "createdAt"), style="long"),
+        "updated_at_display": format_iso_date(_text_field(account, "updatedAt"), style="long"),
         "show_read_only_profiles": _read_show_read_only(account),
         "unit_types": _UNIT_TYPES,
     }

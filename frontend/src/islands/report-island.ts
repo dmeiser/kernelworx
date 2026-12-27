@@ -1,7 +1,8 @@
 import { downloadAsCSV, downloadAsXLSX } from '../lib/reportExport';
-import type { GqlOrder } from '../types';
-import { clearEl, createCallout, createIcon, createSpinner, el } from '../shell/dom';
+import type { GqlAddress, GqlOrder } from '../types';
+import { clearEl, createIcon, createSpinner, el } from '../shell/dom';
 import { authenticatedFetch } from '../shell/htmxBridge';
+import { showToast } from '../shell/toast';
 
 type ReportOrder = Pick<
   GqlOrder,
@@ -11,155 +12,272 @@ type ReportOrder = Pick<
   paymentMethod?: string;
 };
 
+type RawReportOrder = Omit<ReportOrder, 'lineItems' | 'totalAmount'> & {
+  lineItems?: ReportOrder['lineItems'];
+  totalAmount?: number;
+  totalAmountCents?: number;
+};
+
+type OrdersPayload = { orders?: RawReportOrder[] } | RawReportOrder[];
+
+const DESKTOP_BREAKPOINT = 900;
+
 function formatCurrency(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
-function summarizeOrders(orders: ReportOrder[]): { totalOrders: number; totalItems: number; totalSales: number } {
-  let totalItems = 0;
-  let totalSales = 0;
-  for (const order of orders) {
-    totalSales += order.totalAmount;
-    for (const item of order.lineItems) {
-      totalItems += item.quantity;
-    }
+function formatPhone(phone?: string | null): string {
+  if (!phone) return '';
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length === 10) {
+    return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
   }
-  return { totalOrders: orders.length, totalItems, totalSales };
+  if (digits.length === 11) {
+    const last10 = digits.slice(-10);
+    return `(${last10.slice(0, 3)}) ${last10.slice(3, 6)}-${last10.slice(6)}`;
+  }
+  return phone;
 }
 
-function buildSummaryTile(label: string, value: string): HTMLDivElement {
-  return el('div', {
-    className: 'kw-card kw-card-body',
-    children: [el('div', { className: 'kw-caption', text: label }), el('div', { className: 'kw-h4', text: value })],
+function formatCityStateZip(address?: GqlAddress | null): string {
+  return [address?.city, address?.state, address?.zipCode].filter(Boolean).join(' ');
+}
+
+function buildAddressLines(address: GqlAddress): HTMLDivElement[] {
+  const lines: HTMLDivElement[] = [];
+  if (address.street) lines.push(el('div', { text: address.street }));
+  const cityStateZip = formatCityStateZip(address);
+  if (cityStateZip) lines.push(el('div', { text: cityStateZip }));
+  return lines;
+}
+
+function buildAddressCellContent(address?: GqlAddress | null): Node | string {
+  if (!address) return '-';
+  const lines = buildAddressLines(address);
+  if (lines.length === 0) return '-';
+  return el('div', { className: 'kw-reports-address', children: lines });
+}
+
+function normalizeOrder(raw: RawReportOrder): ReportOrder {
+  const totalAmount = typeof raw.totalAmountCents === 'number' ? raw.totalAmountCents / 100 : (raw.totalAmount ?? 0);
+  const lineItems = Array.isArray(raw.lineItems) ? raw.lineItems : [];
+  return { ...raw, lineItems, totalAmount };
+}
+
+function parseOrdersPayload(payload: OrdersPayload): ReportOrder[] {
+  const items = Array.isArray(payload) ? payload : (payload.orders ?? []);
+  return items.map(normalizeOrder);
+}
+
+function getAllProducts(orders: ReportOrder[]): string[] {
+  return Array.from(new Set(orders.flatMap((order) => order.lineItems.map((item) => item.productName)))).sort();
+}
+
+function sumProductQuantity(order: ReportOrder, product: string): number {
+  return order.lineItems.filter((item) => item.productName === product).reduce((sum, item) => sum + item.quantity, 0);
+}
+
+function buildProductCell(order: ReportOrder, product: string): HTMLTableCellElement {
+  const totalQuantity = sumProductQuantity(order, product);
+  return el('td', {
+    className: 'kw-text-center',
+    text: totalQuantity > 0 ? String(totalQuantity) : '-',
+  });
+}
+
+function buildOrderRow(order: ReportOrder, allProducts: string[]): HTMLTableRowElement {
+  return el('tr', {
+    children: [
+      el('td', { text: order.customerName }),
+      el('td', { text: formatPhone(order.customerPhone) }),
+      el('td', { children: [buildAddressCellContent(order.customerAddress)] }),
+      ...allProducts.map((product) => buildProductCell(order, product)),
+      el('td', { className: 'kw-text-right kw-font-bold', text: formatCurrency(order.totalAmount) }),
+    ],
+  });
+}
+
+function buildTableHead(allProducts: string[]): HTMLTableSectionElement {
+  const headerCells = [
+    el('th', { children: [el('strong', { text: 'Name' })] }),
+    el('th', { children: [el('strong', { text: 'Phone' })] }),
+    el('th', { children: [el('strong', { text: 'Address' })] }),
+    ...allProducts.map((product) =>
+      el('th', { className: 'kw-text-center', children: [el('strong', { text: product })] }),
+    ),
+    el('th', { className: 'kw-text-right', children: [el('strong', { text: 'Total' })] }),
+  ];
+  return el('thead', {
+    children: [el('tr', { className: 'kw-table-head-muted', children: headerCells })],
   });
 }
 
 function buildOrdersTable(orders: ReportOrder[]): HTMLDivElement {
-  const rows = orders.map((order) => {
-    const qty = order.lineItems.reduce((sum, item) => sum + item.quantity, 0);
-    return el('tr', {
-      children: [
-        el('td', { text: order.customerName }),
-        el('td', { text: String(qty) }),
-        el('td', { text: order.paymentMethod || '-' }),
-        el('td', { text: formatCurrency(order.totalAmount) }),
-      ],
-    });
-  });
+  const allProducts = getAllProducts(orders);
+  const rows = orders.map((order) => buildOrderRow(order, allProducts));
   return el('div', {
     className: 'kw-table-wrap',
     children: [
       el('table', {
-        className: 'kw-table',
+        className: 'kw-table kw-table--compact',
+        children: [buildTableHead(allProducts), el('tbody', { children: rows })],
+      }),
+    ],
+  });
+}
+
+function buildAboutSection(): HTMLDivElement {
+  return el('div', {
+    className: 'kw-paper kw-reports-about',
+    children: [
+      el('h6', { className: 'kw-h6 kw-reports-section-title', text: 'About Reports' }),
+      el('ul', {
+        className: 'kw-reports-about-list',
         children: [
-          el('thead', {
+          el('li', {
             children: [
-              el('tr', {
-                children: [
-                  el('th', { text: 'Customer' }),
-                  el('th', { text: 'Items' }),
-                  el('th', { text: 'Payment' }),
-                  el('th', { text: 'Total' }),
-                ],
-              }),
+              el('strong', { text: 'Excel (XLSX):' }),
+              ' Formatted spreadsheet with product columns, suitable for further analysis and pivot tables.',
             ],
           }),
-          el('tbody', { children: rows }),
+          el('li', {
+            children: [
+              el('strong', { text: 'CSV:' }),
+              ' Plain text file, compatible with all spreadsheet programs and databases.',
+            ],
+          }),
         ],
       }),
     ],
   });
 }
 
-function parseOrdersPayload(payload: { orders?: ReportOrder[] } | ReportOrder[]): ReportOrder[] {
-  return Array.isArray(payload) ? payload : (payload.orders ?? []);
+function buildMobileWarning(): HTMLDivElement {
+  return el('div', {
+    className: 'kw-reports-mobile-note',
+    children: [
+      el('p', {
+        className: 'kw-body2',
+        children: [
+          '💡 ',
+          el('strong', { text: 'Note:' }),
+          ' The order table below is designed for desktop viewing. For the best experience viewing and editing detailed order data, please use a larger screen.',
+        ],
+      }),
+    ],
+  });
 }
 
 export class KwReportViewer extends HTMLElement {
   private campaignId = '';
   private orders: ReportOrder[] = [];
+  private loading = true;
+  private tableExpanded = false;
 
   connectedCallback(): void {
     this.campaignId = this.getAttribute('data-campaign-id') ?? '';
+    this.tableExpanded = window.innerWidth >= DESKTOP_BREAKPOINT;
+    this.loading = true;
+    this.orders = [];
+    this.render();
     void this.loadOrders();
   }
 
   private async loadOrders(): Promise<void> {
-    clearEl(this);
-    this.appendChild(createSpinner('Loading report'));
     try {
       const res = await authenticatedFetch(`/api/v1/campaigns/${encodeURIComponent(this.campaignId)}/orders`);
       if (!res.ok) throw new Error(`Failed to load orders (${res.status})`);
-      this.orders = parseOrdersPayload((await res.json()) as { orders?: ReportOrder[] } | ReportOrder[]);
-      this.renderReport();
-    } catch (err: unknown) {
-      this.renderLoadError(err);
+      this.orders = parseOrdersPayload((await res.json()) as OrdersPayload);
+    } catch {
+      this.orders = [];
+      showToast('An internal error occurred. Please try again.', 'error');
+    } finally {
+      this.loading = false;
+      this.render();
     }
   }
 
-  private renderLoadError(err: unknown): void {
-    clearEl(this);
-    const message = err instanceof Error ? err.message : 'Unable to load report';
-    this.appendChild(createCallout('error', `Failed to load orders: ${message}`));
+  private async handleDownloadXLSX(): Promise<void> {
+    try {
+      await downloadAsXLSX(this.orders, this.campaignId);
+    } catch {
+      showToast('Failed to download Excel file. Please try again.', 'error');
+    }
   }
 
-  private renderReport(): void {
-    clearEl(this);
-    const summary = summarizeOrders(this.orders);
+  private buildDownloadButtons(): HTMLDivElement | null {
+    if (this.loading || this.orders.length === 0) return null;
     const csvBtn = el('button', {
-      className: 'kw-btn kw-btn--outlined',
-      attrs: { type: 'button', disabled: this.orders.length === 0 },
-      children: [createIcon('Download', 'kw-icon--sm'), 'Download CSV'],
+      className: 'kw-btn kw-btn--outlined kw-btn--sm',
+      attrs: { type: 'button' },
+      children: [createIcon('Download', 'kw-icon--sm'), 'CSV'],
     });
     const xlsxBtn = el('button', {
-      className: 'kw-btn kw-btn--primary',
-      attrs: { type: 'button', disabled: this.orders.length === 0 },
-      children: [createIcon('Download', 'kw-icon--sm'), 'Download Excel'],
+      className: 'kw-btn kw-btn--outlined kw-btn--sm',
+      attrs: { type: 'button' },
+      children: [createIcon('Download', 'kw-icon--sm'), 'XLSX'],
     });
     csvBtn.addEventListener('click', () => {
       downloadAsCSV(this.orders, this.campaignId);
     });
     xlsxBtn.addEventListener('click', () => {
-      void downloadAsXLSX(this.orders, this.campaignId);
+      void this.handleDownloadXLSX();
     });
-    const isDesktop = window.innerWidth >= 900;
-    const tableSection = el('details', {
-      className: 'kw-accordion',
-      attrs: { open: isDesktop },
+    return el('div', { className: 'kw-row kw-row--sm', children: [csvBtn, xlsxBtn] });
+  }
+
+  private buildTableContent(): HTMLElement {
+    if (this.loading) {
+      return el('div', { className: 'kw-reports-loading', children: [createSpinner()] });
+    }
+    if (this.orders.length === 0) {
+      return el('p', { className: 'kw-body2 kw-text-muted', text: 'No orders found for this campaign.' });
+    }
+    return buildOrdersTable(this.orders);
+  }
+
+  private buildTableSection(): HTMLDivElement {
+    const toggleBtn = el('button', {
+      className: 'kw-btn kw-btn--text kw-btn--sm kw-reports-toggle',
+      attrs: { type: 'button' },
       children: [
-        el('summary', {
-          children: ['All Orders', el('span', { className: 'kw-accordion-icon', children: [createIcon('Add')] })],
-        }),
-        el('div', {
-          className: 'kw-accordion-body',
-          children: [
-            this.orders.length > 0
-              ? buildOrdersTable(this.orders)
-              : el('p', { className: 'kw-body2', text: 'No orders recorded for this campaign yet.' }),
-          ],
-        }),
+        createIcon(this.tableExpanded ? 'ExpandLess' : 'ExpandMore', 'kw-icon--sm'),
+        this.tableExpanded ? 'Hide Order Table' : 'Show Order Table',
       ],
     });
-    this.append(
-      el('div', {
-        className: 'kw-stack kw-stack--lg',
-        children: [
-          el('div', {
-            className: 'kw-row kw-row--right kw-no-print',
-            children: [csvBtn, xlsxBtn],
-          }),
-          el('div', {
-            className: 'kw-grid-3',
-            children: [
-              buildSummaryTile('Total Orders', String(summary.totalOrders)),
-              buildSummaryTile('Total Items', String(summary.totalItems)),
-              buildSummaryTile('Total Sales', formatCurrency(summary.totalSales)),
-            ],
-          }),
-          tableSection,
-        ],
-      }),
-    );
+    toggleBtn.addEventListener('click', () => {
+      this.tableExpanded = !this.tableExpanded;
+      this.render();
+    });
+    const children: Node[] = [toggleBtn];
+    if (this.tableExpanded) {
+      const header = el('div', {
+        className: 'kw-row kw-row--between kw-reports-table-header',
+        children: [el('h6', { className: 'kw-h6', text: 'All Orders' }), this.buildDownloadButtons()],
+      });
+      children.push(
+        el('div', {
+          className: 'kw-reports-table-scroll',
+          children: [
+            el('div', {
+              className: 'kw-paper kw-reports-table-paper',
+              children: [header, this.buildTableContent()],
+            }),
+          ],
+        }),
+      );
+    }
+    return el('div', { className: 'kw-reports-table-section', children });
+  }
+
+  private render(): void {
+    clearEl(this);
+    const children: Node[] = [buildAboutSection()];
+    if (window.innerWidth < DESKTOP_BREAKPOINT) {
+      children.push(buildMobileWarning());
+    }
+    children.push(this.buildTableSection());
+    this.appendChild(el('div', { className: 'kw-reports-root', children }));
   }
 }
 

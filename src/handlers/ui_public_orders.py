@@ -170,7 +170,7 @@ def render_receipt_htmx(receipt: Mapping[str, Any]) -> HttpResponse:
         "public_orders/receipt.html",
         cache_control=NO_STORE,
         receipt=receipt,
-        placed_date=format_iso_date(str(receipt.get("orderDate") or "")),
+        placed_date=format_iso_date(str(receipt.get("orderDate") or ""), style="long"),
         status_variant=status_variant,
         status_label=status_label,
     )

@@ -143,7 +143,7 @@ def _status_chip(status: Any, enabled: Any) -> tuple[str, str]:
 
 def _user_row_view(user: Mapping[str, Any]) -> dict[str, Any]:
     status_label, status_variant = _status_chip(user.get("status"), user.get("enabled"))
-    created = format_iso_date(_str(user.get("createdAt")))
+    created = format_iso_date(_str(user.get("createdAt")), style="numeric")
     is_admin = user.get("isAdmin") is True
     return {
         "account_id": _str(user.get("accountId")),
@@ -174,7 +174,7 @@ def _catalog_row_view(item: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _profile_view(profile: Mapping[str, Any]) -> dict[str, Any]:
-    created = format_iso_date(_str(profile.get("createdAt")))
+    created = format_iso_date(_str(profile.get("createdAt")), style="numeric")
     return {
         "profile_id": _str(profile.get("profileId")),
         "seller_name": _str_or_default(profile.get("sellerName"), "Unnamed"),
@@ -209,8 +209,8 @@ def _campaign_matches(campaign: Mapping[str, Any], selected_profile_id: str) -> 
 
 
 def _campaign_view(campaign: Mapping[str, Any]) -> dict[str, Any]:
-    start = format_iso_date(_str(campaign.get("startDate")))
-    end = format_iso_date(_str(campaign.get("endDate")))
+    start = format_iso_date(_str(campaign.get("startDate")), style="numeric")
+    end = format_iso_date(_str(campaign.get("endDate")), style="numeric")
     dates = f"{_str_or_dash(start)} - {_str_or_dash(end)}"
     year = campaign.get("campaignYear")
     return {
@@ -243,7 +243,7 @@ def _account_identity(target_account_id: str) -> tuple[str, str]:
 def _share_view(share: Mapping[str, Any]) -> dict[str, Any]:
     target_id = _str(share.get("targetAccountId"))
     email, full_name = _account_identity(target_id)
-    created = format_iso_date(_str(share.get("createdAt")))
+    created = format_iso_date(_str(share.get("createdAt")), style="numeric")
     return {
         "target_id": target_id,
         "email": email,
@@ -517,16 +517,32 @@ def _user_profiles(account_id: str, request: HttpRequest) -> list[dict[str, Any]
 
 def _user_data_shell(request: HttpRequest) -> HttpResponse:
     account_id = request.path_params["accountId"]
-    profiles = [_profile_view(row) for row in _user_profiles(account_id, request)]
-    catalogs = cast(
-        list[dict[str, Any]],
-        _invoke(_rest_admin().admin_get_user_catalogs, request, {"accountId": account_id}, "adminGetUserCatalogs"),
-    )
     short_id = account_id.removeprefix("ACCOUNT#")
     crumbs = [
         {"label": "Admin Console", "href": "/admin"},
         {"label": f"User Data: {short_id}", "href": ""},
     ]
+    if request.query_params.get("defer") == "1":
+        return render_ui(
+            "admin/user_data_shell.html",
+            account_id=account_id,
+            account_short_id=short_id,
+            crumbs=crumbs,
+            profiles=[],
+            catalog_count=0,
+            campaign_count=0,
+            defer_tab_load=True,
+            cache_control="no-store",
+        )
+    profiles = [_profile_view(row) for row in _user_profiles(account_id, request)]
+    catalogs = cast(
+        list[dict[str, Any]],
+        _invoke(_rest_admin().admin_get_user_catalogs, request, {"accountId": account_id}, "adminGetUserCatalogs"),
+    )
+    campaigns = cast(
+        list[dict[str, Any]],
+        _invoke(_rest_admin().admin_get_user_campaigns, request, {"accountId": account_id}, "adminGetUserCampaigns"),
+    )
     return render_ui(
         "admin/user_data_shell.html",
         account_id=account_id,
@@ -534,14 +550,33 @@ def _user_data_shell(request: HttpRequest) -> HttpResponse:
         crumbs=crumbs,
         profiles=profiles,
         catalog_count=len(catalogs),
-        campaign_count=0,
+        campaign_count=len(campaigns),
+        defer_tab_load=False,
         cache_control="no-store",
     )
 
 
 def _profiles_tab_response(request: HttpRequest, account_id: str) -> HttpResponse:
     profiles = [_profile_view(row) for row in _user_profiles(account_id, request)]
-    return render_ui("admin/_user_profiles_tab.html", profiles=profiles, cache_control="no-store")
+    if request.query_params.get("counts") != "1":
+        return render_ui("admin/_user_profiles_tab.html", profiles=profiles, cache_control="no-store")
+    catalogs = cast(
+        list[dict[str, Any]],
+        _invoke(_rest_admin().admin_get_user_catalogs, request, {"accountId": account_id}, "adminGetUserCatalogs"),
+    )
+    campaigns = cast(
+        list[dict[str, Any]],
+        _invoke(_rest_admin().admin_get_user_campaigns, request, {"accountId": account_id}, "adminGetUserCampaigns"),
+    )
+    return render_ui(
+        "admin/_user_profiles_tab.html",
+        profiles=profiles,
+        include_counts=True,
+        profile_count=len(profiles),
+        catalog_count=len(catalogs),
+        campaign_count=len(campaigns),
+        cache_control="no-store",
+    )
 
 
 def _catalogs_tab_response(request: HttpRequest, account_id: str) -> HttpResponse:
