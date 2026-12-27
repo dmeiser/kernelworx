@@ -87,7 +87,7 @@ def test_payments_page_renders_builtins_custom_qr_and_refresh_trigger(dynamodb_t
     assert soup.select_one("kw-qr-uploader[data-method-name='Apple Pay']") is not None
     qr_dialog = soup.select_one("dialog[id^='kw-qr-upload-dialog-']")
     assert qr_dialog is not None
-    assert [b.get_text(strip=True) for b in qr_dialog.select("button")] == ["Cancel"]
+    assert qr_dialog.select("button") == []
     create_input = soup.select_one("#kw-create-method-name")
     assert create_input is not None and create_input.get("data-enable-submit-min") == "1"
     create_submit = soup.select_one("#kw-create-method-dialog button[type='submit']")

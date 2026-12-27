@@ -1330,6 +1330,10 @@ h6 {
   background-color: var(--kw-fill-tertiary);
 }
 
+.kw-link {
+  color: var(--kw-link);
+}
+
 .kw-link-btn {
   background: transparent;
   border: 0;
@@ -2443,7 +2447,7 @@ dialog.kw-dialog::backdrop {
 
 .kw-auth-card--wide {
   max-width: 500px;
-  margin: 0 auto;
+  margin: 32px auto 0;
 }
 
 .kw-auth-header {
@@ -3653,6 +3657,31 @@ dialog.kw-dialog::backdrop {
 
 .kw-reports-address {
   font-size: 0.875rem;
+}
+
+.kw-campaign-name-year {
+  flex-wrap: nowrap;
+}
+
+.kw-field--grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.kw-field--year {
+  flex: 0 0 120px;
+  width: 120px;
+}
+
+@media (max-width: 599.95px) {
+  .kw-campaign-name-year {
+    flex-wrap: wrap;
+  }
+
+  .kw-field--year {
+    flex: 1 1 100%;
+    width: 100%;
+  }
 }
 
 @media (max-width: 600px) {
