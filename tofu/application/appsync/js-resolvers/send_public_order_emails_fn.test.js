@@ -9,8 +9,8 @@ const ORDER_ITEM = {
     customerLastName: "O'Brien",
     customerEmail: 'ada@example.com',
     paymentMethod: 'Cash',
-    lineItems: [{ productName: 'Cookies', quantity: 2, subtotal: 10 }],
-    totalAmount: 10,
+    lineItems: [{ productName: 'Cookies', quantity: 2, subtotalCents: 1000 }],
+    totalAmountCents: 1000,
     receiptToken: 'rtok',
     sellerName: 'Troops R Us',
 };
@@ -25,7 +25,7 @@ const STASH = {
 const RECEIPT = {
     orderId: 'ORDER#c1#s1',
     receiptUrl: '/r/c1/s1/rtok',
-    totalAmount: 10,
+    totalAmountCents: 1000,
     buyerEmailProvided: true,
     confirmationEmailSent: false,
 };

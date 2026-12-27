@@ -3,7 +3,7 @@
  */
 
 import '@testing-library/jest-dom';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
@@ -24,7 +24,7 @@ const CATALOG = {
       productId: 'p1',
       productName: 'Widget',
       description: 'A widget',
-      price: 1.25,
+      priceCents: 125,
       sortOrder: 1,
     },
   ],
@@ -119,7 +119,7 @@ describe('CatalogPreviewPage', () => {
     await user.click(createButtons[0]);
   });
 
-  it('handles create shared campaign button', async () => {
+  it('invokes the onCreateCampaign callback', async () => {
     const mocks: MockedResponse[] = [
       {
         request: { query: GET_CATALOG, variables: { catalogId: 'CATALOG#abc' } },
@@ -127,37 +127,14 @@ describe('CatalogPreviewPage', () => {
       },
     ];
 
-    renderPage('/catalogs/abc/preview', mocks);
-
-    await waitFor(() => {
-      expect(screen.getByText('Preview Catalog')).toBeInTheDocument();
-    });
-
-    const user = userEvent.setup();
-    const sharedButtons = screen.getAllByRole('button', { name: /Create Shared Campaign/i });
-    await user.click(sharedButtons[0]);
-  });
-
-  it('invokes onCreateCampaign and onCreateSharedCampaign callbacks', async () => {
-    const mocks: MockedResponse[] = [
-      {
-        request: { query: GET_CATALOG, variables: { catalogId: 'CATALOG#abc' } },
-        result: { data: { getCatalog: CATALOG } },
-      },
-    ];
-
+    const onCreateCampaign = vi.fn();
     render(
       <MockedProvider mocks={mocks}>
         <MemoryRouter initialEntries={['/catalogs/abc/preview']}>
           <Routes>
             <Route
               path="/catalogs/:catalogId?/preview"
-              element={
-                <CatalogPreviewPage
-                  onCreateCampaign={() => undefined}
-                  onCreateSharedCampaign={() => undefined}
-                />
-              }
+              element={<CatalogPreviewPage onCreateCampaign={onCreateCampaign} />}
             />
           </Routes>
         </MemoryRouter>
@@ -172,8 +149,7 @@ describe('CatalogPreviewPage', () => {
     const createButtons = screen.getAllByRole('button', { name: /Create Campaign/i });
     await user.click(createButtons[0]);
 
-    const sharedButtons = screen.getAllByRole('button', { name: /Create Shared Campaign/i });
-    await user.click(sharedButtons[0]);
+    expect(onCreateCampaign).toHaveBeenCalledWith('CATALOG#abc');
   });
 
   it('renders admin-managed public catalog with no products', async () => {

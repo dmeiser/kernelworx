@@ -1,0 +1,550 @@
+/**
+ * Tests for ShowAndSellsSection (Show & Sell, slice 3B).
+ *
+ * Covers the loading / query-error / empty states, the event cards (location,
+ * optional address, the timezone-formatted window, status chip, slot count,
+ * the "We Owe Enabled" chip, and the status-gated Open Event / Edit / Cancel
+ * Event actions), Open Event navigation with encoded route params, the create
+ * dialog (window validation, cancel, submit with captured idempotency input,
+ * refetch, mutation-error alert), the edit dialog (prefill from the event,
+ * cancel, validation, submit, mutation-error alert), and the cancel dialog
+ * (required reason, cancel, submit, mutation-error alert).
+ */
+
+import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MockedProvider } from '@apollo/client/testing/react';
+import type { MockedResponse } from '@apollo/client/testing';
+import { ShowAndSellsSection } from '../../../src/components/showSell/ShowAndSellsSection';
+import {
+  UNIT_CAMPAIGN_SHOW_AND_SELLS,
+  CREATE_SHOW_AND_SELL,
+  UPDATE_SHOW_AND_SELL,
+  CANCEL_SHOW_AND_SELL,
+} from '../../../src/lib/showAndSellGraphql';
+import type { GqlShowAndSellFieldsFragment } from '../../../src/types';
+import type { ShowAndSellsSectionProps } from '../../../src/components/showSell/ShowAndSellsSection';
+
+// Fixed idempotency key so the captured mutation inputs are deterministic.
+vi.mock('../../../src/lib/idempotency', () => ({
+  createIdempotencyKey: () => 'test-idempotency-key',
+}));
+
+// Mock navigate so Open Event asserts the route it builds.
+const mockNavigate = vi.fn();
+vi.mock('react-router-dom', async () => {
+  const actual = await vi.importActual('react-router-dom');
+  return {
+    ...actual,
+    useNavigate: () => mockNavigate,
+  };
+});
+
+/** One event row as fetched by the query; overrides replace individual fields. */
+type EventRow = GqlShowAndSellFieldsFragment;
+type SlotRow = EventRow['slots'][number];
+
+/** One time slot; overrides replace individual fields. */
+const makeSlot = (overrides: Partial<SlotRow> = {}): SlotRow => ({
+  __typename: 'ShowAndSellSlot',
+  slotId: 'slot-1',
+  label: 'Morning',
+  startAt: '2026-03-01T09:00:00.000Z',
+  endAt: '2026-03-01T12:00:00.000Z',
+  capacity: 5,
+  activeCount: 0,
+  version: 1,
+  ...overrides,
+});
+
+/** One Show & Sell event; overrides replace individual fields. */
+const makeEvent = (overrides: Partial<EventRow> = {}): EventRow => ({
+  __typename: 'ShowAndSell',
+  showAndSellId: 'ss-1',
+  unitId: 'unit-1',
+  unitCampaignId: 'uc-1',
+  locationName: 'Community Center',
+  address: '123 Main St',
+  startAt: '2026-03-01T15:00:00.000Z',
+  endAt: '2026-03-01T23:00:00.000Z',
+  status: 'SCHEDULED',
+  effectiveStatus: 'SCHEDULED',
+  splitMethod: 'EQUAL',
+  weOweEnabled: true,
+  productIds: [],
+  approvedFinalizationId: null,
+  latestFinalizationId: null,
+  cancellationReason: null,
+  version: 3,
+  createdAt: '2026-02-01T00:00:00.000Z',
+  updatedAt: '2026-02-02T00:00:00.000Z',
+  slots: [makeSlot()],
+  ...overrides,
+});
+
+/**
+ * The list used by most tests: a SCHEDULED event with everything set (Edit +
+ * Cancel Event, address, we-owe chip, two slots), an ACTIVE event without an
+ * address or we-owe (Edit only, one slot), and FINALIZED / CANCELLED events
+ * that offer neither action.
+ */
+const LIST_EVENTS: EventRow[] = [
+  makeEvent({
+    slots: [makeSlot(), makeSlot({ slotId: 'slot-2', label: 'Evening' })],
+  }),
+  makeEvent({
+    showAndSellId: 'ss-2',
+    locationName: 'Fairgrounds',
+    address: null,
+    effectiveStatus: 'ACTIVE',
+    status: 'ACTIVE',
+    weOweEnabled: false,
+  }),
+  makeEvent({
+    showAndSellId: 'ss-3',
+    locationName: 'School Gym',
+    address: null,
+    effectiveStatus: 'FINALIZED',
+    status: 'FINALIZED',
+    weOweEnabled: false,
+  }),
+  makeEvent({
+    showAndSellId: 'ss-4',
+    locationName: 'Park Pavilion',
+    address: null,
+    effectiveStatus: 'CANCELLED',
+    status: 'CANCELLED',
+    weOweEnabled: false,
+  }),
+];
+
+/** Captured mutation inputs, reset between tests. */
+let capturedCreateInput: Record<string, unknown> | undefined;
+let capturedUpdateInput: Record<string, unknown> | undefined;
+let capturedCancelInput: Record<string, unknown> | undefined;
+
+/** An events list matching any request, yielding the given events. */
+const eventsMock = (events: EventRow[]): MockedResponse => ({
+  request: { query: UNIT_CAMPAIGN_SHOW_AND_SELLS, variables: () => true },
+  result: { data: { unitCampaignShowAndSells: events } },
+});
+
+const eventsErrorMock: MockedResponse = {
+  request: { query: UNIT_CAMPAIGN_SHOW_AND_SELLS, variables: () => true },
+  error: new Error('show&sells refused'),
+};
+
+const createMock = (): MockedResponse => ({
+  request: {
+    query: CREATE_SHOW_AND_SELL,
+    variables: (vars: { input: Record<string, unknown> }) => {
+      capturedCreateInput = vars.input;
+      return true;
+    },
+  },
+  result: { data: { createShowAndSell: makeEvent() } },
+});
+
+const updateMock = (): MockedResponse => ({
+  request: {
+    query: UPDATE_SHOW_AND_SELL,
+    variables: (vars: { input: Record<string, unknown> }) => {
+      capturedUpdateInput = vars.input;
+      return true;
+    },
+  },
+  result: { data: { updateShowAndSell: makeEvent() } },
+});
+
+const cancelMock = (): MockedResponse => ({
+  request: {
+    query: CANCEL_SHOW_AND_SELL,
+    variables: (vars: { input: Record<string, unknown> }) => {
+      capturedCancelInput = vars.input;
+      return true;
+    },
+  },
+  result: { data: { cancelShowAndSell: makeEvent() } },
+});
+
+const createErrorMock: MockedResponse = {
+  request: { query: CREATE_SHOW_AND_SELL, variables: () => true },
+  error: new Error('create refused'),
+};
+
+const updateErrorMock: MockedResponse = {
+  request: { query: UPDATE_SHOW_AND_SELL, variables: () => true },
+  error: new Error('update refused'),
+};
+
+const cancelErrorMock: MockedResponse = {
+  request: { query: CANCEL_SHOW_AND_SELL, variables: () => true },
+  error: new Error('cancel refused'),
+};
+
+/** The refetched list after a successful write: one renamed event. */
+const refetchedMock = (): MockedResponse =>
+  eventsMock([makeEvent({ showAndSellId: 'ss-9', locationName: 'Refetched Center' })]);
+
+/** Picks a select option inside an open dialog by the option's accessible name. */
+const pickOption = async (
+  user: ReturnType<typeof userEvent.setup>,
+  container: HTMLElement,
+  selectName: RegExp,
+  optionName: string,
+) => {
+  await user.click(within(container).getByRole('combobox', { name: selectName }));
+  const option = await screen.findByRole('option', { name: optionName });
+  await user.click(option);
+};
+
+/** Fills the create dialog's required fields with valid values. */
+const fillCreateForm = async (user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement) => {
+  await user.type(within(dialog).getByLabelText(/^Location Name/), 'Popcorn Stand');
+  fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '2026-04-01T10:00' } });
+  fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '2026-04-01T18:00' } });
+};
+
+function renderSection(mocks: MockedResponse[], overrides: Partial<ShowAndSellsSectionProps> = {}) {
+  return render(
+    <MockedProvider mocks={mocks}>
+      <ShowAndSellsSection
+        unitId="unit-1"
+        unitCampaignId="uc-1"
+        unitTimezone="America/Chicago"
+        defaultSplitMethod="EQUAL"
+        {...overrides}
+      />
+    </MockedProvider>,
+  );
+}
+
+describe('ShowAndSellsSection', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    capturedCreateInput = undefined;
+    capturedUpdateInput = undefined;
+    capturedCancelInput = undefined;
+  });
+
+  test('shows the loading spinner while the events query is in flight', () => {
+    renderSection([eventsMock(LIST_EVENTS)]);
+    expect(screen.getByRole('progressbar')).toBeInTheDocument();
+  });
+
+  test('surfaces a query error as an alert', async () => {
+    renderSection([eventsErrorMock]);
+    await screen.findByText(/Failed to load Show & Sells: show&sells refused/);
+  });
+
+  test('shows the empty state when no Show & Sells are scheduled', async () => {
+    renderSection([eventsMock([])]);
+    await screen.findByText('No Show & Sells scheduled yet.');
+  });
+
+  test('renders the event cards with status-gated actions', async () => {
+    renderSection([eventsMock(LIST_EVENTS)]);
+    await screen.findByText('Community Center');
+
+    // Locations and the one address (only the first event carries one).
+    expect(screen.getByText('Community Center')).toBeInTheDocument();
+    expect(screen.getByText('Fairgrounds')).toBeInTheDocument();
+    expect(screen.getByText('School Gym')).toBeInTheDocument();
+    expect(screen.getByText('Park Pavilion')).toBeInTheDocument();
+    expect(screen.getByText('123 Main St')).toBeInTheDocument();
+
+    // The window formatted in the unit's timezone (America/Chicago), once per card.
+    expect(screen.getAllByText('Mar 1, 2026, 9:00 AM – Mar 1, 2026, 5:00 PM')).toHaveLength(4);
+
+    // Status chips, slot counts (pluralized), and the we-owe chip (first event only).
+    expect(screen.getByText('Scheduled')).toBeInTheDocument();
+    expect(screen.getByText('Active')).toBeInTheDocument();
+    expect(screen.getByText('Finalized')).toBeInTheDocument();
+    expect(screen.getByText('Cancelled')).toBeInTheDocument();
+    expect(screen.getByText('2 slots')).toBeInTheDocument();
+    expect(screen.getAllByText('1 slot')).toHaveLength(3);
+    expect(screen.getAllByText('We Owe Enabled')).toHaveLength(1);
+
+    // Actions: Open Event on every card; Edit on SCHEDULED/ACTIVE only;
+    // Cancel Event on SCHEDULED only.
+    expect(screen.getAllByRole('button', { name: /^Open Event$/ })).toHaveLength(4);
+    expect(screen.getAllByRole('button', { name: /^Edit$/ })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: /^Cancel Event$/ })).toHaveLength(1);
+  });
+
+  test('Open Event navigates to the event route with encoded params', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock([makeEvent({ showAndSellId: 'ss/2' })])], {
+      unitCampaignId: 'uc/1',
+    });
+
+    await screen.findByText('Community Center');
+    await user.click(screen.getByRole('button', { name: /^Open Event$/ }));
+
+    expect(mockNavigate).toHaveBeenCalledWith('/units/unit-1/campaigns/uc%2F1/show-sells/ss%2F2');
+  });
+
+  test('creates a Show & Sell: validates the window, submits, refetches, and closes', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), createMock(), refetchedMock()]);
+    await screen.findByText('Community Center');
+
+    // The header button opens the dialog; the dialog's Cancel button closes it.
+    await user.click(screen.getByRole('button', { name: /^create show & sell$/i }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /^Cancel$/ }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    // Reopen and walk every validation branch.
+    await user.click(screen.getByRole('button', { name: /^create show & sell$/i }));
+    const reopened = await screen.findByRole('dialog');
+
+    await user.click(within(reopened).getByRole('button', { name: /^create show & sell$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('A location name is required.')).toBeInTheDocument();
+    });
+    await user.click(within(screen.getByRole('alert')).getByRole('button'));
+    await waitFor(() => {
+      expect(screen.queryByText('A location name is required.')).not.toBeInTheDocument();
+    });
+
+    await user.type(within(reopened).getByLabelText(/^Location Name/), 'Popcorn Stand');
+    await user.click(within(reopened).getByRole('button', { name: /^create show & sell$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Enter a valid start time.')).toBeInTheDocument();
+    });
+
+    // An unparseable start fails the same validation (the NaN path).
+    fireEvent.change(within(reopened).getByLabelText(/^Start/), { target: { value: 'not-a-date' } });
+    await user.click(within(reopened).getByRole('button', { name: /^create show & sell$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Enter a valid start time.')).toBeInTheDocument();
+    });
+
+    fireEvent.change(within(reopened).getByLabelText(/^Start/), { target: { value: '2026-04-01T10:00' } });
+    await user.click(within(reopened).getByRole('button', { name: /^create show & sell$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Enter a valid end time.')).toBeInTheDocument();
+    });
+
+    // An end at or before the start is refused.
+    fireEvent.change(within(reopened).getByLabelText(/^End/), { target: { value: '2026-04-01T09:00' } });
+    await user.click(within(reopened).getByRole('button', { name: /^create show & sell$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('The start time must be before the end time.')).toBeInTheDocument();
+    });
+
+    // A valid window, an optional address left blank, a non-default split
+    // method, and the we-owe switch on.
+    fireEvent.change(within(reopened).getByLabelText(/^End/), { target: { value: '2026-04-01T18:00' } });
+    await user.type(within(reopened).getByLabelText(/^Address/), '789 Elm St');
+    await user.clear(within(reopened).getByLabelText(/^Address/));
+    await pickOption(user, reopened, /^split method$/i, 'Split by Actual Time Worked');
+    await user.click(within(reopened).getByRole('switch'));
+    await user.click(within(reopened).getByRole('button', { name: /^create show & sell$/i }));
+
+    await waitFor(() => {
+      expect(capturedCreateInput).toBeDefined();
+    });
+    expect(capturedCreateInput).toMatchObject({
+      locationName: 'Popcorn Stand',
+      address: null,
+      startAt: new Date('2026-04-01T10:00').toISOString(),
+      endAt: new Date('2026-04-01T18:00').toISOString(),
+      splitMethod: 'TIME_WORKED',
+      weOweEnabled: true,
+      unitCampaignId: 'uc-1',
+      idempotencyKey: 'test-idempotency-key',
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    await screen.findByText('Refetched Center');
+  });
+
+  test('surfaces a create mutation error, keeps the dialog open, and dismisses the alert', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), createErrorMock]);
+    await screen.findByText('Community Center');
+
+    await user.click(screen.getByRole('button', { name: /^create show & sell$/i }));
+    const dialog = await screen.findByRole('dialog');
+    await fillCreateForm(user, dialog);
+    await user.click(within(dialog).getByRole('button', { name: /^create show & sell$/i }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('create refused')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('heading', { name: 'Create Show & Sell' })).toBeInTheDocument();
+
+    const alert = within(dialog).getByRole('alert');
+    await user.click(within(alert).getByRole('button'));
+    await waitFor(() => {
+      expect(within(dialog).queryByText('create refused')).not.toBeInTheDocument();
+    });
+    // The dialog stays open after the error.
+    expect(screen.getByRole('heading', { name: 'Create Show & Sell' })).toBeInTheDocument();
+  });
+
+  test('the edit dialog prefills from the event and its Cancel button closes without writing', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS)]);
+
+    // The first Edit button belongs to ss-1 (Community Center, the full event).
+    await screen.findByText('Community Center');
+    await user.click(screen.getAllByRole('button', { name: /^Edit$/ })[0]);
+    const dialog = await screen.findByRole('dialog');
+
+    expect(screen.getByRole('heading', { name: 'Edit Show & Sell' })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText(/^Location Name/)).toHaveValue('Community Center');
+    expect(within(dialog).getByLabelText(/^Address/)).toHaveValue('123 Main St');
+    expect(within(dialog).getByRole('switch')).toBeChecked();
+
+    await user.click(within(dialog).getByRole('button', { name: /^Cancel$/ }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(capturedUpdateInput).toBeUndefined();
+  });
+
+  test('edits a Show & Sell: validates, submits with the new split and we-owe, refetches, and closes', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), updateMock(), refetchedMock()]);
+
+    // The second Edit button belongs to ss-2 (Fairgrounds, no address, ACTIVE).
+    await screen.findByText('Fairgrounds');
+    await user.click(screen.getAllByRole('button', { name: /^Edit$/ })[1]);
+    const dialog = await screen.findByRole('dialog');
+
+    // The null address prefills as empty text.
+    expect(within(dialog).getByLabelText(/^Address/)).toHaveValue('');
+
+    // An empty location name is refused (the prefill is cleared first).
+    await user.clear(within(dialog).getByLabelText(/^Location Name/));
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('A location name is required.')).toBeInTheDocument();
+    });
+    await user.click(within(screen.getByRole('alert')).getByRole('button'));
+    await waitFor(() => {
+      expect(screen.queryByText('A location name is required.')).not.toBeInTheDocument();
+    });
+
+    await user.type(within(dialog).getByLabelText(/^Location Name/), 'New Location');
+    await user.type(within(dialog).getByLabelText(/^Address/), '456 Oak Ave');
+    await pickOption(user, dialog, /^split method$/i, 'Split by Actual Time Worked');
+    await user.click(within(dialog).getByRole('switch'));
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+
+    await waitFor(() => {
+      expect(capturedUpdateInput).toBeDefined();
+    });
+    expect(capturedUpdateInput).toMatchObject({
+      locationName: 'New Location',
+      address: '456 Oak Ave',
+      splitMethod: 'TIME_WORKED',
+      weOweEnabled: true,
+      showAndSellId: 'ss-2',
+      expectedVersion: 3,
+      idempotencyKey: 'test-idempotency-key',
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    await screen.findByText('Refetched Center');
+  });
+
+  test('surfaces an edit mutation error, keeps the dialog open, and dismisses the alert', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), updateErrorMock]);
+    await screen.findByText('Fairgrounds');
+
+    await user.click(screen.getAllByRole('button', { name: /^Edit$/ })[1]);
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('update refused')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('heading', { name: 'Edit Show & Sell' })).toBeInTheDocument();
+
+    const alert = within(dialog).getByRole('alert');
+    await user.click(within(alert).getByRole('button'));
+    await waitFor(() => {
+      expect(within(dialog).queryByText('update refused')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('heading', { name: 'Edit Show & Sell' })).toBeInTheDocument();
+  });
+
+  test('cancels a Show & Sell: requires a reason, submits, refetches, and closes', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), cancelMock(), refetchedMock()]);
+    await screen.findByText('Community Center');
+
+    // Only the SCHEDULED event offers Cancel Event.
+    await user.click(screen.getByRole('button', { name: /^cancel event$/i }));
+    const dialog = await screen.findByRole('dialog');
+
+    // The dialog's Cancel button closes it without writing.
+    await user.click(within(dialog).getByRole('button', { name: /^Cancel$/ }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    expect(capturedCancelInput).toBeUndefined();
+
+    await user.click(screen.getByRole('button', { name: /^cancel event$/i }));
+    const reopened = await screen.findByRole('dialog');
+
+    await user.click(within(reopened).getByRole('button', { name: /^cancel event$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('A reason is required to cancel a Show & Sell.')).toBeInTheDocument();
+    });
+    await user.click(within(screen.getByRole('alert')).getByRole('button'));
+    await waitFor(() => {
+      expect(screen.queryByText('A reason is required to cancel a Show & Sell.')).not.toBeInTheDocument();
+    });
+
+    await user.type(within(reopened).getByLabelText(/^Reason/), 'Weather forecast');
+    await user.click(within(reopened).getByRole('button', { name: /^cancel event$/i }));
+
+    await waitFor(() => {
+      expect(capturedCancelInput).toBeDefined();
+    });
+    expect(capturedCancelInput).toMatchObject({
+      showAndSellId: 'ss-1',
+      reason: 'Weather forecast',
+      expectedVersion: 3,
+      idempotencyKey: 'test-idempotency-key',
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    await screen.findByText('Refetched Center');
+  });
+
+  test('surfaces a cancel mutation error, keeps the dialog open, and dismisses the alert', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), cancelErrorMock]);
+    await screen.findByText('Community Center');
+
+    await user.click(screen.getByRole('button', { name: /^cancel event$/i }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText(/^Reason/), 'Weather forecast');
+    await user.click(within(dialog).getByRole('button', { name: /^cancel event$/i }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('cancel refused')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('heading', { name: 'Cancel Show & Sell' })).toBeInTheDocument();
+
+    const alert = within(dialog).getByRole('alert');
+    await user.click(within(alert).getByRole('button'));
+    await waitFor(() => {
+      expect(within(dialog).queryByText('cancel refused')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('heading', { name: 'Cancel Show & Sell' })).toBeInTheDocument();
+  });
+});

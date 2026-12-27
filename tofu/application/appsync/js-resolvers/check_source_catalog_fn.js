@@ -1,12 +1,10 @@
 /**
- * First step of the Campaign.catalog / SharedCampaign.catalog pipeline field
- * resolvers (see #332).
+ * First step of the Campaign.catalog pipeline field resolver (see #332).
  *
- * List-query pipelines (listCampaignsByProfile, listMySharedCampaigns,
- * findSharedCampaigns) attach `catalog` to every campaign via a single
- * BatchGetItem. This function surfaces that pre-resolved value so the
- * follow-up GetItem function can skip its DynamoDB read. Singular queries
- * (getCampaign, getSharedCampaign, the campaign mutations, latestCampaign)
+ * List-query pipelines (listCampaignsByProfile) attach `catalog` to every
+ * campaign via a single BatchGetItem. This function surfaces that
+ * pre-resolved value so the follow-up GetItem function can skip its DynamoDB
+ * read. Singular queries (getCampaign, the campaign mutations, latestCampaign)
  * leave `catalog` off the source object; this function then returns
  * undefined and the GetItem step runs exactly as the old VTL field resolver
  * did.

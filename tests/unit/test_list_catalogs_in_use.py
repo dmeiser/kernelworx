@@ -932,10 +932,10 @@ class TestAsyncGetSharedCampaignCatalogIds:
         and every profile must still be processed and aggregated.
         """
         from src.handlers import list_catalogs_in_use as module
-        from src.handlers.campaign_reporting import _ORDER_QUERY_CONCURRENCY, _PROFILE_BATCH_LIMIT
+        from src.utils.batch_limits import ORDER_QUERY_CONCURRENCY, PROFILE_BATCH_LIMIT
 
-        profile_count = _PROFILE_BATCH_LIMIT + 25
-        cap = _ORDER_QUERY_CONCURRENCY
+        profile_count = PROFILE_BATCH_LIMIT + 25
+        cap = ORDER_QUERY_CONCURRENCY
 
         in_flight = 0
         peak = 0
@@ -970,6 +970,283 @@ class TestAsyncGetSharedCampaignCatalogIds:
         assert result == {f"CATALOG#{pid}" for pid in profile_ids}
 
 
+class TestGrantedUnitIds:
+    """Tests for the _granted_unit_ids grant filter."""
+
+    def test_returns_unit_ids_of_grant_rows(self) -> None:
+        from src.handlers.list_catalogs_in_use import _granted_unit_ids
+
+        result = _granted_unit_ids(
+            [
+                {"sk": "GRANT#ACCOUNT#user1", "unitId": "unit1"},
+                {"sk": "GRANT#ACCOUNT#user2", "unitId": "unit2"},
+            ]
+        )
+        assert result == ["unit1", "unit2"]
+
+    def test_filters_metadata_rows_from_the_all_projection(self) -> None:
+        """The accountId-unitId-index projection is ALL, so METADATA rows arrive too and must be dropped."""
+        from src.handlers.list_catalogs_in_use import _granted_unit_ids
+
+        result = _granted_unit_ids(
+            [
+                {"sk": "GRANT#ACCOUNT#user1", "unitId": "unit1"},
+                {"sk": "METADATA", "adminCount": 2},
+            ]
+        )
+        assert result == ["unit1"]
+
+    def test_skips_items_without_sort_key(self) -> None:
+        from src.handlers.list_catalogs_in_use import _granted_unit_ids
+
+        assert _granted_unit_ids([{"unitId": "unit1"}]) == []
+
+
+class TestAsyncGetGrantedUnitIds:
+    """Tests for _async_get_granted_unit_ids helper."""
+
+    @pytest.mark.asyncio
+    async def test_returns_unit_ids_from_grant_rows(self) -> None:
+        from src.handlers.list_catalogs_in_use import _async_get_granted_unit_ids
+
+        mock_table = AsyncMock()
+        mock_table.query.return_value = {
+            "Items": [
+                {"sk": "GRANT#ACCOUNT#test-user", "unitId": "unit1", "role": "UNIT_ADMIN"},
+                {"sk": "GRANT#ACCOUNT#test-user", "unitId": "unit2", "role": "UNIT_ADMIN"},
+            ]
+        }
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table.return_value = mock_table
+
+        result = await _async_get_granted_unit_ids(mock_dynamodb, "units-table", "ACCOUNT#test-user")
+
+        assert result == ["unit1", "unit2"]
+        # No ProjectionExpression: the ALL-projected GSI carries the sk the filter needs.
+        mock_table.query.assert_awaited_once_with(
+            IndexName="accountId-unitId-index",
+            KeyConditionExpression="accountId = :accountId",
+            ExpressionAttributeValues={":accountId": "ACCOUNT#test-user"},
+        )
+
+    @pytest.mark.asyncio
+    async def test_filters_metadata_rows(self) -> None:
+        from src.handlers.list_catalogs_in_use import _async_get_granted_unit_ids
+
+        mock_table = AsyncMock()
+        mock_table.query.return_value = {
+            "Items": [
+                {"sk": "GRANT#ACCOUNT#test-user", "unitId": "unit1"},
+                {"sk": "METADATA", "adminCount": 2},
+            ]
+        }
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table.return_value = mock_table
+
+        result = await _async_get_granted_unit_ids(mock_dynamodb, "units-table", "ACCOUNT#test-user")
+
+        assert result == ["unit1"]
+
+    @pytest.mark.asyncio
+    async def test_handles_pagination(self) -> None:
+        from src.handlers.list_catalogs_in_use import _async_get_granted_unit_ids
+
+        mock_table = AsyncMock()
+        mock_table.query.side_effect = [
+            {
+                "Items": [{"sk": "GRANT#ACCOUNT#test-user", "unitId": "unit1"}],
+                "LastEvaluatedKey": {"pk": "key1"},
+            },
+            {
+                "Items": [{"sk": "GRANT#ACCOUNT#test-user", "unitId": "unit2"}],
+            },
+        ]
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table.return_value = mock_table
+
+        result = await _async_get_granted_unit_ids(mock_dynamodb, "units-table", "ACCOUNT#test-user")
+
+        assert result == ["unit1", "unit2"]
+        assert mock_table.query.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_returns_empty_list_when_no_rows(self) -> None:
+        from src.handlers.list_catalogs_in_use import _async_get_granted_unit_ids
+
+        mock_table = AsyncMock()
+        mock_table.query.return_value = {"Items": []}
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table.return_value = mock_table
+
+        result = await _async_get_granted_unit_ids(mock_dynamodb, "units-table", "ACCOUNT#test-user")
+
+        assert result == []
+
+
+class TestAsyncGetUnitCampaignCatalogIds:
+    """Tests for _async_get_unit_campaign_catalog_ids helper."""
+
+    @pytest.mark.asyncio
+    async def test_returns_empty_set_for_empty_unit_list(self) -> None:
+        from src.handlers.list_catalogs_in_use import _async_get_unit_campaign_catalog_ids
+
+        mock_dynamodb = AsyncMock()
+        result = await _async_get_unit_campaign_catalog_ids(mock_dynamodb, "units-table", [])
+
+        assert result == set()
+        mock_dynamodb.Table.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_queries_each_unit_and_aggregates_catalog_ids(self) -> None:
+        """One base-table query per granted unit; catalogs deduplicate across units."""
+        from src.handlers.list_catalogs_in_use import _async_get_unit_campaign_catalog_ids
+
+        mock_table = AsyncMock()
+        # First unit returns cat1/cat2; second unit returns cat2/cat3.
+        mock_table.query.side_effect = [
+            {"Items": [{"catalogId": "CATALOG#cat1"}, {"catalogId": "CATALOG#cat2"}]},
+            {"Items": [{"catalogId": "CATALOG#cat2"}, {"catalogId": "CATALOG#cat3"}]},
+        ]
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table.return_value = mock_table
+
+        result = await _async_get_unit_campaign_catalog_ids(mock_dynamodb, "units-table", ["unit1", "unit2"])
+
+        # Should deduplicate cat2
+        assert result == {"CATALOG#cat1", "CATALOG#cat2", "CATALOG#cat3"}
+        # Each unit is queried on its own partition, scoped to UC# rows only.
+        mock_table.query.assert_any_call(
+            KeyConditionExpression="pk = :pk AND begins_with(sk, :campaign_prefix)",
+            ExpressionAttributeValues={":pk": "UNIT#unit1", ":campaign_prefix": "UC#"},
+            ProjectionExpression="catalogId",
+        )
+        mock_table.query.assert_any_call(
+            KeyConditionExpression="pk = :pk AND begins_with(sk, :campaign_prefix)",
+            ExpressionAttributeValues={":pk": "UNIT#unit2", ":campaign_prefix": "UC#"},
+            ProjectionExpression="catalogId",
+        )
+
+    @pytest.mark.asyncio
+    async def test_skips_items_without_catalog_id(self) -> None:
+        from src.handlers.list_catalogs_in_use import _async_get_unit_campaign_catalog_ids
+
+        mock_table = AsyncMock()
+        mock_table.query.return_value = {"Items": [{"catalogId": "CATALOG#cat1"}, {}, {"catalogId": None}]}
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table.return_value = mock_table
+
+        result = await _async_get_unit_campaign_catalog_ids(mock_dynamodb, "units-table", ["unit1"])
+
+        assert result == {"CATALOG#cat1"}
+
+    @pytest.mark.asyncio
+    async def test_skips_member_rows_under_the_uc_prefix(self) -> None:
+        """MEMBER rows ride the same UC# sk prefix but carry no catalogId."""
+        from src.handlers.list_catalogs_in_use import _async_get_unit_campaign_catalog_ids
+
+        mock_table = AsyncMock()
+        # The unit-campaign row and its membership row share the partition; only
+        # the campaign row projects a catalogId, so the member row is skipped.
+        mock_table.query.return_value = {
+            "Items": [
+                {"catalogId": "CATALOG#cat1"},
+                {"pk": "UNIT#unit1", "sk": "UC#row1#MEMBER#PROFILE#p1", "profileId": "PROFILE#p1"},
+            ]
+        }
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table.return_value = mock_table
+
+        result = await _async_get_unit_campaign_catalog_ids(mock_dynamodb, "units-table", ["unit1"])
+
+        assert result == {"CATALOG#cat1"}
+
+    @pytest.mark.asyncio
+    async def test_handles_pagination(self) -> None:
+        from src.handlers.list_catalogs_in_use import _async_get_unit_campaign_catalog_ids
+
+        mock_table = AsyncMock()
+        mock_table.query.side_effect = [
+            {
+                "Items": [{"catalogId": "CATALOG#cat1"}],
+                "LastEvaluatedKey": {"pk": "UNIT#unit1", "sk": "UC#camp1"},
+            },
+            {"Items": [{"catalogId": "CATALOG#cat2"}]},
+        ]
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table.return_value = mock_table
+
+        result = await _async_get_unit_campaign_catalog_ids(mock_dynamodb, "units-table", ["unit1"])
+
+        assert result == {"CATALOG#cat1", "CATALOG#cat2"}
+        assert mock_table.query.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_raises_resource_busy_when_a_unit_query_is_throttled(self) -> None:
+        """A failed per-unit query must not be swallowed into a partial answer (#556)."""
+        import botocore.exceptions
+
+        from src.handlers.list_catalogs_in_use import _async_get_unit_campaign_catalog_ids
+        from src.utils.errors import AppError, ErrorCode
+
+        call_count = 0
+
+        async def mock_query(**kwargs: object) -> Dict[str, List[Dict[str, str]]]:
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return {"Items": [{"catalogId": "CATALOG#cat1"}]}
+            raise botocore.exceptions.ClientError(
+                {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "throttled"}},
+                "Query",
+            )
+
+        mock_table = AsyncMock()
+        mock_table.query.side_effect = mock_query
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table.return_value = mock_table
+
+        with pytest.raises(AppError) as exc_info:
+            await _async_get_unit_campaign_catalog_ids(mock_dynamodb, "units-table", ["unit1", "unit2"])
+
+        assert exc_info.value.error_code == ErrorCode.RESOURCE_BUSY
+        assert isinstance(exc_info.value.__cause__, botocore.exceptions.ClientError)
+
+    @pytest.mark.asyncio
+    async def test_raises_internal_error_for_non_throttling_client_error(self) -> None:
+        """A permanent ClientError on the unit path is not retryable, so it maps to INTERNAL_ERROR."""
+        from botocore.exceptions import ClientError
+
+        from src.handlers.list_catalogs_in_use import _async_get_unit_campaign_catalog_ids
+        from src.utils.errors import AppError, ErrorCode
+
+        async def mock_query(**kwargs: object) -> Dict[str, List[Dict[str, str]]]:
+            raise ClientError(
+                {"Error": {"Code": "AccessDeniedException", "Message": "not authorized"}},
+                "Query",
+            )
+
+        mock_table = AsyncMock()
+        mock_table.query.side_effect = mock_query
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table.return_value = mock_table
+
+        with pytest.raises(AppError) as exc_info:
+            await _async_get_unit_campaign_catalog_ids(mock_dynamodb, "units-table", ["unit1", "unit2"])
+
+        assert exc_info.value.error_code == ErrorCode.INTERNAL_ERROR
+        assert isinstance(exc_info.value.__cause__, ClientError)
+
+
 class TestAsyncGetAllCatalogIds:
     """Tests for _async_get_all_catalog_ids orchestrator."""
 
@@ -995,12 +1272,17 @@ class TestAsyncGetAllCatalogIds:
             "Items": [{"profileId": "PROFILE#shared1", "permissions": ["READ"], "ownerAccountId": "ACCOUNT#owner1"}]
         }
 
+        mock_units_table = AsyncMock()
+        mock_units_table.query.return_value = {"Items": []}
+
         async def mock_table(table_name: str) -> AsyncMock:
             """Return the appropriate mock table based on name."""
             if "profiles" in table_name:
                 return mock_profiles_table
             if "campaigns" in table_name:
                 return mock_campaigns_table
+            if "units" in table_name:
+                return mock_units_table
             return mock_shares_table
 
         mock_dynamodb = AsyncMock()
@@ -1016,13 +1298,16 @@ class TestAsyncGetAllCatalogIds:
         original_session = module.aioboto3.Session
         module.aioboto3.Session = MagicMock(return_value=mock_session)
         try:
-            owned, shared_profiles, shared_catalogs = await module._async_get_all_catalog_ids("ACCOUNT#test-user")
+            owned, shared_profiles, shared_catalogs, unit_catalogs = await module._async_get_all_catalog_ids(
+                "ACCOUNT#test-user"
+            )
         finally:
             module.aioboto3.Session = original_session
 
         assert owned == {"CATALOG#cat1"}
         assert shared_profiles == ["PROFILE#shared1"]
         assert shared_catalogs == {"CATALOG#cat1"}
+        assert unit_catalogs == set()
 
     @pytest.mark.asyncio
     async def test_excludes_stale_shared_profile_catalogs_after_transfer(self) -> None:
@@ -1060,11 +1345,16 @@ class TestAsyncGetAllCatalogIds:
             ]
         }
 
+        mock_units_table = AsyncMock()
+        mock_units_table.query.return_value = {"Items": []}
+
         async def mock_table(table_name: str) -> AsyncMock:
             if "profiles" in table_name:
                 return mock_profiles_table
             if "campaigns" in table_name:
                 return mock_campaigns_table
+            if "units" in table_name:
+                return mock_units_table
             return mock_shares_table
 
         mock_dynamodb = AsyncMock()
@@ -1079,13 +1369,16 @@ class TestAsyncGetAllCatalogIds:
         original_session = module.aioboto3.Session
         module.aioboto3.Session = MagicMock(return_value=mock_session)
         try:
-            owned, shared_profiles, shared_catalogs = await module._async_get_all_catalog_ids("ACCOUNT#test-user")
+            owned, shared_profiles, shared_catalogs, unit_catalogs = await module._async_get_all_catalog_ids(
+                "ACCOUNT#test-user"
+            )
         finally:
             module.aioboto3.Session = original_session
 
         assert owned == set()
         assert shared_profiles == []
         assert shared_catalogs == set()
+        assert unit_catalogs == set()
         # The stale share never reached the campaigns table.
         mock_campaigns_table.query.assert_not_awaited()
 
@@ -1101,6 +1394,7 @@ class TestAsyncGetAllCatalogIds:
         os.environ["PROFILES_TABLE_NAME"] = "test-profiles"
         os.environ["CAMPAIGNS_TABLE_NAME"] = "test-campaigns"
         os.environ["SHARES_TABLE_NAME"] = "test-shares"
+        os.environ["UNITS_TABLE_NAME"] = "test-units"
 
         # Reload to ensure clean state
         importlib.reload(module)
@@ -1115,12 +1409,17 @@ class TestAsyncGetAllCatalogIds:
         mock_shares_table = AsyncMock()
         mock_shares_table.query.return_value = {"Items": []}  # No shares
 
+        mock_units_table = AsyncMock()
+        mock_units_table.query.return_value = {"Items": []}  # No grants
+
         async def mock_table(table_name: str) -> AsyncMock:
             """Return the appropriate mock table based on name."""
             if "profiles" in table_name:
                 return mock_profiles_table
             if "campaigns" in table_name:
                 return mock_campaigns_table
+            if "units" in table_name:
+                return mock_units_table
             return mock_shares_table
 
         mock_dynamodb = AsyncMock()
@@ -1136,13 +1435,83 @@ class TestAsyncGetAllCatalogIds:
         original_session = module.aioboto3.Session
         module.aioboto3.Session = MagicMock(return_value=mock_session)
         try:
-            owned, shared_profiles, shared_catalogs = await module._async_get_all_catalog_ids("ACCOUNT#test-user")
+            owned, shared_profiles, shared_catalogs, unit_catalogs = await module._async_get_all_catalog_ids(
+                "ACCOUNT#test-user"
+            )
         finally:
             module.aioboto3.Session = original_session
 
         assert owned == {"CATALOG#cat1"}
         assert shared_profiles == []
         assert shared_catalogs == set()
+        assert unit_catalogs == set()
+
+    @pytest.mark.asyncio
+    async def test_includes_unit_campaign_catalogs_of_granted_units(self) -> None:
+        """A granted unit's campaign catalogs join the returned unit set (slice 2).
+
+        The grants GSI query returns a GRANT# row plus the account's METADATA
+        row (the projection is ALL); only the grant's unit is queried, and its
+        campaign row's catalogId comes back in the unit set.
+        """
+        import importlib
+
+        import src.handlers.list_catalogs_in_use as module
+
+        importlib.reload(module)
+
+        mock_profiles_table = AsyncMock()
+        mock_profiles_table.query.return_value = {"Items": []}
+
+        mock_campaigns_table = AsyncMock()
+
+        mock_shares_table = AsyncMock()
+        mock_shares_table.query.return_value = {"Items": []}
+
+        mock_units_table = AsyncMock()
+        mock_units_table.query.side_effect = [
+            {
+                "Items": [
+                    {"sk": "GRANT#ACCOUNT#test-user", "unitId": "unit1"},
+                    {"sk": "METADATA", "adminCount": 1},
+                ]
+            },
+            {"Items": [{"catalogId": "CATALOG#unit-cat1"}]},
+        ]
+
+        async def mock_table(table_name: str) -> AsyncMock:
+            if "profiles" in table_name:
+                return mock_profiles_table
+            if "campaigns" in table_name:
+                return mock_campaigns_table
+            if "units" in table_name:
+                return mock_units_table
+            return mock_shares_table
+
+        mock_dynamodb = AsyncMock()
+        mock_dynamodb.Table = mock_table
+
+        mock_session = MagicMock()
+        mock_context_manager = AsyncMock()
+        mock_context_manager.__aenter__.return_value = mock_dynamodb
+        mock_context_manager.__aexit__.return_value = None
+        mock_session.resource.return_value = mock_context_manager
+
+        original_session = module.aioboto3.Session
+        module.aioboto3.Session = MagicMock(return_value=mock_session)
+        try:
+            owned, shared_profiles, shared_catalogs, unit_catalogs = await module._async_get_all_catalog_ids(
+                "ACCOUNT#test-user"
+            )
+        finally:
+            module.aioboto3.Session = original_session
+
+        assert owned == set()
+        assert shared_profiles == []
+        assert shared_catalogs == set()
+        assert unit_catalogs == {"CATALOG#unit-cat1"}
+        # The METADATA row was filtered out, so only unit1's campaigns were queried.
+        assert mock_units_table.query.call_count == 2
 
 
 class TestHandler:
@@ -1154,11 +1523,14 @@ class TestHandler:
 
         event = {"identity": {"sub": "test-user-id"}}
 
-        async def mock_get_all(account_id: str, request_logger: Any = None) -> tuple[Set[str], List[str], Set[str]]:
+        async def mock_get_all(
+            account_id: str, request_logger: Any = None
+        ) -> tuple[Set[str], List[str], Set[str], Set[str]]:
             return (
                 {"CATALOG#cat2", "CATALOG#cat1"},
                 ["PROFILE#prof1"],
                 {"CATALOG#cat3", "CATALOG#cat1"},
+                {"CATALOG#unit-cat"},
             )
 
         with patch(
@@ -1167,7 +1539,7 @@ class TestHandler:
         ):
             result = handler(event, None)
 
-        assert result == ["CATALOG#cat1", "CATALOG#cat2", "CATALOG#cat3"]
+        assert result == ["CATALOG#cat1", "CATALOG#cat2", "CATALOG#cat3", "CATALOG#unit-cat"]
 
     def test_handles_account_id_with_prefix(self) -> None:
         """Should handle account ID that already has ACCOUNT# prefix."""
@@ -1177,9 +1549,11 @@ class TestHandler:
 
         captured_account_id: List[str] = []
 
-        async def mock_get_all(account_id: str, request_logger: Any = None) -> tuple[Set[str], List[str], Set[str]]:
+        async def mock_get_all(
+            account_id: str, request_logger: Any = None
+        ) -> tuple[Set[str], List[str], Set[str], Set[str]]:
             captured_account_id.append(account_id)
-            return (set(), [], set())
+            return (set(), [], set(), set())
 
         with patch(
             "src.handlers.list_catalogs_in_use._async_get_all_catalog_ids",
@@ -1196,8 +1570,10 @@ class TestHandler:
 
         event = {"identity": {"sub": "test-user-id"}}
 
-        async def mock_get_all(account_id: str, request_logger: Any = None) -> tuple[Set[str], List[str], Set[str]]:
-            return (set(), [], set())
+        async def mock_get_all(
+            account_id: str, request_logger: Any = None
+        ) -> tuple[Set[str], List[str], Set[str], Set[str]]:
+            return (set(), [], set(), set())
 
         with patch(
             "src.handlers.list_catalogs_in_use._async_get_all_catalog_ids",
@@ -1323,7 +1699,9 @@ class TestHandler:
 
         event = {"identity": {"sub": "test-user-id"}}
 
-        async def mock_get_all(account_id: str, request_logger: Any = None) -> tuple[Set[str], List[str], Set[str]]:
+        async def mock_get_all(
+            account_id: str, request_logger: Any = None
+        ) -> tuple[Set[str], List[str], Set[str], Set[str]]:
             raise RuntimeError("Unexpected error")
 
         with patch(
@@ -1343,7 +1721,9 @@ class TestHandler:
 
         event = {"identity": {"sub": "test-user-id"}}
 
-        async def mock_get_all(account_id: str, request_logger: Any = None) -> tuple[Set[str], List[str], Set[str]]:
+        async def mock_get_all(
+            account_id: str, request_logger: Any = None
+        ) -> tuple[Set[str], List[str], Set[str], Set[str]]:
             raise AppError(ErrorCode.NOT_FOUND, "Not found")
 
         with patch(
@@ -1354,3 +1734,14 @@ class TestHandler:
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.NOT_FOUND
+
+    def test_returns_unauthorized_payload_without_identity(self) -> None:
+        """A missing caller identity is refused as UNAUTHORIZED before any query runs."""
+        from src.handlers.list_catalogs_in_use import handler
+        from src.utils.errors import ErrorCode
+
+        result = handler({"identity": None}, None)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.UNAUTHORIZED
+        assert result["message"] == "Authentication required"

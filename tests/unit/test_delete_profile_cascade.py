@@ -106,6 +106,41 @@ def _create_order(orders_table: Any, profile_id: str, campaign_id: str, order_id
     )
 
 
+def _create_unit_membership(units_table: Any, profile_id: str, campaign_id: str, status: str) -> None:
+    """Create one unit-campaign membership ledger row on the profileId GSI."""
+    units_table.put_item(
+        Item={
+            "pk": f"UNIT#{profile_id}#{campaign_id}",
+            "sk": f"CAMPAIGN#{campaign_id}",
+            "profileId": profile_id,
+            "unitCampaignId": campaign_id,
+            "status": status,
+        }
+    )
+
+
+def _ledger_table() -> Any:
+    """The moto unit-campaign ledger table (created by the dynamodb_table fixture)."""
+    return boto3.resource("dynamodb", region_name="us-east-1").Table(os.environ["UNIT_CAMPAIGN_LEDGER_TABLE_NAME"])
+
+
+def _create_order_with_state(orders_table: Any, profile_id: str, campaign_id: str, order_id: str, **state: Any) -> None:
+    """Create an order carrying extra fulfillment state fields (Slice 3C block tests)."""
+    orders_table.put_item(
+        Item={
+            "orderId": order_id,
+            "campaignId": campaign_id,
+            "profileId": profile_id,
+            "customerName": "Customer",
+            "paymentMethod": "CASH",
+            "lineItems": [],
+            "totalAmount": Decimal("0.0"),
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+            **state,
+        }
+    )
+
+
 class TestDeleteProfileCascade:
     """Tests for the single-Lambda cascade profile deletion."""
 
@@ -180,6 +215,8 @@ class TestDeleteProfileCascade:
         profile_id = "PROFILE#consistent-read"
 
         with patch("src.handlers.delete_profile_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.profiles.get_item.side_effect = [
                 {},
                 {"Item": {"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}},
@@ -584,11 +621,13 @@ class TestDeleteProfileCascade:
             mock_tables.profiles.get_item.return_value = {
                 "Item": {"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}
             }
+            mock_tables.units.query.return_value = {"Items": []}
             mock_tables.profiles.delete_item.side_effect = Exception("DynamoDB error")
             mock_tables.shares.query.return_value = {"Items": []}
             mock_tables.invites.query.return_value = {"Items": []}
             mock_tables.campaigns.query.return_value = {"Items": []}
             mock_tables.orders.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
 
             event = {
                 "arguments": {"profileId": profile_id},
@@ -629,6 +668,8 @@ class TestDeleteProfileCascade:
             patch("src.utils.dynamodb.get_dynamodb_resource") as mock_dynamo_resource,
         ):
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.profiles.get_item.return_value = {
                 "Item": {"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}
             }
@@ -677,6 +718,8 @@ class TestDeleteProfileCascade:
                 "Items": [{"profileId": profile_id, "targetAccountId": "ACCOUNT#user-1"}]
             }
             accept_batch_deletes(mock_tables.profiles, mock_tables.shares)
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.shares.meta.client.batch_write_item.side_effect = Exception("Batch write failed")
             mock_tables.invites.query.return_value = {"Items": []}
             mock_tables.campaigns.query.return_value = {"Items": []}
@@ -709,6 +752,8 @@ class TestDeleteProfileCascade:
         }
 
         with patch("src.handlers.delete_profile_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.profiles.get_item.return_value = {
                 "Item": {"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}
             }
@@ -747,6 +792,8 @@ class TestDeleteProfileCascade:
         }
 
         with patch("src.handlers.delete_profile_cascade.tables") as mock_tables:
+            mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.profiles.get_item.return_value = {
                 "Item": {"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}
             }
@@ -769,6 +816,240 @@ class TestDeleteProfileCascade:
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
 
             mock_tables.profiles.delete_item.assert_not_called()
+
+    def test_active_unit_membership_blocks_the_cascade(self, profiles_table: Any) -> None:
+        """An ACTIVE Unit Campaign membership refuses the cascade before anything is deleted (slice 2)."""
+        owner_id = "owner-123"
+        profile_id = "PROFILE#unit-member-active"
+        _create_profile(profiles_table, owner_id, profile_id)
+
+        units_table = boto3.resource("dynamodb", region_name="us-east-1").Table(os.environ["UNITS_TABLE_NAME"])
+        _create_unit_membership(units_table, profile_id, "camp-1", "ACTIVE")
+
+        event = {
+            "arguments": {"profileId": profile_id},
+            "identity": {"sub": owner_id},
+        }
+        result = lambda_handler(event, None)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == (
+            "Cannot delete SellerProfile while it has an active Unit Campaign membership. "
+            "Remove it from the Unit Campaign first."
+        )
+
+        # Nothing was deleted: the profile row survives the refusal.
+        assert "Item" in profiles_table.get_item(Key={"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id})
+
+    def test_removed_unit_membership_lets_the_cascade_proceed(self, profiles_table: Any) -> None:
+        """A non-ACTIVE membership does not block the cascade; deletion completes (slice 2)."""
+        owner_id = "owner-123"
+        profile_id = "PROFILE#unit-member-inactive"
+        _create_profile(profiles_table, owner_id, profile_id)
+
+        units_table = boto3.resource("dynamodb", region_name="us-east-1").Table(os.environ["UNITS_TABLE_NAME"])
+        _create_unit_membership(units_table, profile_id, "camp-1", "INACTIVE")
+
+        event = {
+            "arguments": {"profileId": profile_id},
+            "identity": {"sub": owner_id},
+        }
+        result = lambda_handler(event, None)
+        assert result is True
+
+        assert "Item" not in profiles_table.get_item(
+            Key={"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}
+        )
+
+    def test_scout_custody_blocks_the_cascade(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+    ) -> None:
+        """A CUSTODY# ledger row with withScoutQty refuses the cascade; nothing is deleted (slice 3C)."""
+        owner_id = "owner-123"
+        profile_id = "PROFILE#custody-block"
+        campaign_id = "CAMPAIGN#custody"
+        _create_profile(profiles_table, owner_id, profile_id)
+        _create_campaign(campaigns_table, profile_id, campaign_id)
+        _create_order(orders_table, profile_id, campaign_id, "ORDER#1")
+        _ledger_table().put_item(
+            Item={
+                "pk": "UC#unit-1#uc-1",
+                "sk": f"CUSTODY#{campaign_id}",
+                "profileId": profile_id,
+                "campaignId": campaign_id,
+                "withScoutQty": 3,
+            }
+        )
+
+        event = {
+            "arguments": {"profileId": profile_id},
+            "identity": {"sub": owner_id},
+        }
+        result = lambda_handler(event, None)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == "Cannot delete SellerProfile while the Scout holds With Scout inventory custody."
+        # Zero rows deleted: profile, campaign, and order all survive the refusal.
+        assert "Item" in profiles_table.get_item(Key={"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id})
+        campaigns_remaining = campaigns_table.query(
+            KeyConditionExpression="profileId = :pid",
+            ExpressionAttributeValues={":pid": profile_id},
+        )
+        assert len(campaigns_remaining.get("Items", [])) == 1
+        orders_remaining = orders_table.query(
+            KeyConditionExpression="campaignId = :cid",
+            ExpressionAttributeValues={":cid": campaign_id},
+        )
+        assert len(orders_remaining.get("Items", [])) == 1
+
+    def test_zero_scout_custody_lets_the_cascade_proceed(self, profiles_table: Any) -> None:
+        """A zero (or missing) withScoutQty does not block; the cascade completes (slice 3C)."""
+        owner_id = "owner-123"
+        profile_id = "PROFILE#custody-zero"
+        _create_profile(profiles_table, owner_id, profile_id)
+        ledger = _ledger_table()
+        ledger.put_item(
+            Item={
+                "pk": "UC#unit-1#uc-1",
+                "sk": "CUSTODY#CAMPAIGN#1",
+                "profileId": profile_id,
+                "campaignId": "CAMPAIGN#1",
+                "withScoutQty": 0,
+            }
+        )
+        ledger.put_item(
+            Item={
+                "pk": "UC#unit-1#uc-2",
+                "sk": "CUSTODY#CAMPAIGN#2",
+                "profileId": profile_id,
+                "campaignId": "CAMPAIGN#2",
+            }
+        )
+
+        event = {
+            "arguments": {"profileId": profile_id},
+            "identity": {"sub": owner_id},
+        }
+        result = lambda_handler(event, None)
+        assert result is True
+
+        assert "Item" not in profiles_table.get_item(
+            Key={"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id}
+        )
+
+    def test_unit_linked_order_blocks_the_cascade(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+    ) -> None:
+        """An order linked to a Unit Campaign refuses the cascade; nothing is deleted (slice 3C)."""
+        owner_id = "owner-123"
+        profile_id = "PROFILE#order-block-linked"
+        campaign_id = "CAMPAIGN#block"
+        _create_profile(profiles_table, owner_id, profile_id)
+        _create_campaign(campaigns_table, profile_id, campaign_id)
+        _create_order_with_state(orders_table, profile_id, campaign_id, "ORDER#1", unitCampaignId="UC#unit-1#uc-1")
+
+        event = {
+            "arguments": {"profileId": profile_id},
+            "identity": {"sub": owner_id},
+        }
+        result = lambda_handler(event, None)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == (
+            "Cannot delete SellerProfile with orders linked to a Unit Campaign or with fulfillment history."
+        )
+        # Zero rows deleted: profile, campaign, and order all survive the refusal.
+        assert "Item" in profiles_table.get_item(Key={"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id})
+        orders_remaining = orders_table.query(
+            KeyConditionExpression="campaignId = :cid",
+            ExpressionAttributeValues={":cid": campaign_id},
+        )
+        assert len(orders_remaining.get("Items", [])) == 1
+
+    def test_fulfilled_line_order_blocks_the_cascade(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+    ) -> None:
+        """An order with a fulfilled line item refuses the cascade; nothing is deleted (slice 3C)."""
+        owner_id = "owner-123"
+        profile_id = "PROFILE#order-block-fulfilled"
+        campaign_id = "CAMPAIGN#block"
+        _create_profile(profiles_table, owner_id, profile_id)
+        _create_campaign(campaigns_table, profile_id, campaign_id)
+        _create_order_with_state(
+            orders_table,
+            profile_id,
+            campaign_id,
+            "ORDER#1",
+            lineItems=[{"productId": "PROD#1", "quantity": 2, "fulfilledQuantity": 1}],
+        )
+
+        event = {
+            "arguments": {"profileId": profile_id},
+            "identity": {"sub": owner_id},
+        }
+        result = lambda_handler(event, None)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == (
+            "Cannot delete SellerProfile with orders linked to a Unit Campaign or with fulfillment history."
+        )
+        assert "Item" in profiles_table.get_item(Key={"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id})
+        orders_remaining = orders_table.query(
+            KeyConditionExpression="campaignId = :cid",
+            ExpressionAttributeValues={":cid": campaign_id},
+        )
+        assert len(orders_remaining.get("Items", [])) == 1
+
+    def test_fulfillments_list_order_blocks_the_cascade(
+        self,
+        profiles_table: Any,
+        campaigns_table: Any,
+        orders_table: Any,
+    ) -> None:
+        """An order carrying fulfillment history refuses the cascade; nothing is deleted (slice 3C)."""
+        owner_id = "owner-123"
+        profile_id = "PROFILE#order-block-fulfillments"
+        campaign_id = "CAMPAIGN#block"
+        _create_profile(profiles_table, owner_id, profile_id)
+        _create_campaign(campaigns_table, profile_id, campaign_id)
+        _create_order_with_state(
+            orders_table,
+            profile_id,
+            campaign_id,
+            "ORDER#1",
+            fulfillments=[{"fulfillmentId": "fulfillment-1", "status": "SHIPPED"}],
+        )
+
+        event = {
+            "arguments": {"profileId": profile_id},
+            "identity": {"sub": owner_id},
+        }
+        result = lambda_handler(event, None)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == (
+            "Cannot delete SellerProfile with orders linked to a Unit Campaign or with fulfillment history."
+        )
+        assert "Item" in profiles_table.get_item(Key={"ownerAccountId": f"ACCOUNT#{owner_id}", "profileId": profile_id})
+        orders_remaining = orders_table.query(
+            KeyConditionExpression="campaignId = :cid",
+            ExpressionAttributeValues={":cid": campaign_id},
+        )
+        assert len(orders_remaining.get("Items", [])) == 1
 
     def test_empty_shares_table(self, profiles_table: Any, shares_table: Any) -> None:
         """Test that an empty shares table is handled gracefully."""

@@ -45,13 +45,13 @@ resource "aws_appsync_resolver" "campaign_total_orders" {
   code = file("${local.js_resolvers_dir}/campaign_total_orders_resolver.js")
 }
 
-# Campaign.totalRevenue (JS, #746)
-# Same two paths as totalOrders; the fallback SUM is rounded to cents in JS
-# (the VTL float sum drifted: 19.99 * 3 = 59.970000000000006).
+# Campaign.totalRevenueCents (JS, #746)
+# Same two paths as totalOrders; the fallback SUM is rounded to integer cents
+# in JS (the VTL float sum drifted: 19.99 * 3 = 59.970000000000006).
 resource "aws_appsync_resolver" "campaign_total_revenue" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Campaign"
-  field       = "totalRevenue"
+  field       = "totalRevenueCents"
   data_source = aws_appsync_datasource.orders.name
 
   runtime {
@@ -158,34 +158,6 @@ resource "aws_appsync_resolver" "shared_profile_latest_campaign" {
   }
 
   code = file("${local.js_resolvers_dir}/seller_profile_latest_campaign_resolver.js")
-}
-
-# === SHARED CAMPAIGN FIELD RESOLVERS ===
-
-# SharedCampaign.catalog (JS pipeline, #332)
-# check_source_catalog surfaces a catalog already batch-resolved by a parent
-# list query (listMySharedCampaigns / findSharedCampaigns);
-# get_shared_campaign_catalog performs the single GetItem for singular
-# fetches, exactly as the removed VTL resolver.
-resource "aws_appsync_resolver" "shared_campaign_catalog" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "SharedCampaign"
-  field  = "catalog"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.check_source_catalog.function_id,
-      aws_appsync_function.get_shared_campaign_catalog.function_id,
-    ]
-  }
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/shared_campaign_catalog_pipeline_resolver.js")
 }
 
 # === SHARE FIELD RESOLVERS ===

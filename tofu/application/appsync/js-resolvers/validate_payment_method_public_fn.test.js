@@ -31,7 +31,7 @@ describe('validate_payment_method_public request', () => {
     // order cap.
     it('rejects a soft-deleted catalog before any datastore call', () => {
         const stash = {
-            catalog: { isDeleted: true, products: [{ productId: 'P1', price: 1.25 }] },
+            catalog: { isDeleted: true, products: [{ productId: 'P1', priceCents: 125 }] },
             publicOrder: { paymentMethod: 'Cash', lineItems: [{ productId: 'P1', quantity: 1 }] },
         };
         assert.throws(() => request({ stash }), /INVALID_INPUT: Catalog is not available for this campaign/);
@@ -39,15 +39,36 @@ describe('validate_payment_method_public request', () => {
 
     it('rejects an unknown productId before any datastore call, even for a global pseudo-method', () => {
         const stash = {
-            catalog: { products: [{ productId: 'P1', price: 1.25 }] },
+            catalog: { products: [{ productId: 'P1', priceCents: 125 }] },
             publicOrder: { paymentMethod: 'Cash', lineItems: [{ productId: 'P2', quantity: 1 }] },
         };
         assert.throws(() => request({ stash }), /INVALID_INPUT: Product P2 not found in catalog/);
     });
 
+    it('rejects a product whose priceCents is not a whole non-negative number', () => {
+        const stashFor = (product) => ({
+            stash: {
+                catalog: { products: [product] },
+                publicOrder: { paymentMethod: 'Cash', lineItems: [{ productId: 'P1', quantity: 1 }] },
+            },
+        });
+        assert.throws(
+            () => request(stashFor({ productId: 'P1', priceCents: 1.25 })),
+            /INVALID_INPUT: Product P1 has no valid price/
+        );
+        assert.throws(
+            () => request(stashFor({ productId: 'P1', priceCents: -5 })),
+            /INVALID_INPUT: Product P1 has no valid price/
+        );
+        assert.throws(
+            () => request(stashFor({ productId: 'P1' })),
+            /INVALID_INPUT: Product P1 has no valid price/
+        );
+    });
+
     it('passes a catalog-backed valid order through to the normal flow', () => {
         const stash = {
-            catalog: { products: [{ productId: 'P1', price: 1.25 }] },
+            catalog: { products: [{ productId: 'P1', priceCents: 125 }] },
             publicOrder: { paymentMethod: 'Cash', lineItems: [{ productId: 'P1', quantity: 2 }] },
         };
         const req = request({ stash });

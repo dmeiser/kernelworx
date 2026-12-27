@@ -12,7 +12,6 @@ AppSync handler mapping are unchanged.
 
 import uuid
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Dict
 
 from botocore.exceptions import ClientError
@@ -45,44 +44,38 @@ else:  # pragma: no cover
         from ..utils.handlers import lambda_handler as with_error_handling
 
 
-def _parse_product_price(price: Any) -> Decimal:
-    """Convert a product price (number or numeric string) to a validated Decimal.
+def _parse_product_price_cents(price_cents: Any) -> int:
+    """Validate a product's priceCents and return it as a plain int.
 
-    A missing price, a non-numeric/unparsable value, a non-finite value (Infinity/inf/NaN), or a negative price
-    raises INVALID_INPUT.
+    ``priceCents`` is the money contract of the rebuilt schema: a whole,
+    non-negative count of cents with no float in the path. A missing value, a
+    negative, a non-integer number (floats included -- a float priceCents is
+    a caller bug, not a price), and a boolean (``bool`` is an ``int``
+    subclass, and a boolean price is never a price) all raise INVALID_INPUT.
     """
-    if price is None:
-        raise AppError(ErrorCode.INVALID_INPUT, "Valid product price is required")
-
-    try:
-        price_decimal = Decimal(str(price))
-    except InvalidOperation, ValueError, TypeError:
-        raise AppError(ErrorCode.INVALID_INPUT, "Product price must be a valid number")
-
-    if not price_decimal.is_finite():
-        raise AppError(ErrorCode.INVALID_INPUT, "Product price must be a valid number")
-
-    if price_decimal < 0:
-        raise AppError(ErrorCode.INVALID_INPUT, "Valid product price is required")
-    return price_decimal
+    if price_cents is None:
+        raise AppError(ErrorCode.INVALID_INPUT, "Valid product priceCents is required")
+    if isinstance(price_cents, bool) or not isinstance(price_cents, int) or price_cents < 0:
+        raise AppError(ErrorCode.INVALID_INPUT, "Product priceCents must be a non-negative integer")
+    return price_cents
 
 
 def _validate_and_process_product(product: Dict[str, Any]) -> Dict[str, Any]:
-    """Validate and process a catalog product, returning processed product dict.
+    """Validate and process a catalog product, returning the processed product dict.
 
-    Price may arrive as a number or a numeric string (e.g. from AppSync JSON
-    deserialization); it is converted to Decimal before validation and storage.
-    Non-numeric or unparsable values raise INVALID_INPUT.
+    ``priceCents`` is the sole stored money field (a whole, non-negative count
+    of cents).
     """
     product_name = product.get("productName", "").strip()
 
     if not product_name:
         raise AppError(ErrorCode.INVALID_INPUT, "Product name is required")
 
+    price_cents = _parse_product_price_cents(product.get("priceCents"))
     processed_product: Dict[str, Any] = {
         "productId": f"PRODUCT#{uuid.uuid4()}",
         "productName": product_name,
-        "price": _parse_product_price(product.get("price")),
+        "priceCents": price_cents,
         "sortOrder": product.get("sortOrder", 0),
     }
 

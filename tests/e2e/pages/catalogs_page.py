@@ -47,7 +47,6 @@ class CatalogsPage(BasePage):
     # Preview page
     _PREVIEW_CATALOG_NAME_SEL: str = "h5"
     _CREATE_CAMPAIGN_BTN: str = "Create Campaign"
-    _CREATE_SHARED_CAMPAIGN_BTN: str = "Create Shared Campaign"
 
     def __init__(self, page: Page) -> None:
         """Store the Playwright Page instance."""
@@ -436,7 +435,3 @@ class CatalogsPage(BasePage):
     def get_preview_create_campaign_button_visible(self) -> bool:
         """Return ``True`` when the *Create Campaign* button is visible."""
         return self.page.get_by_role("button", name=self._CREATE_CAMPAIGN_BTN, exact=True).first.is_visible()
-
-    def get_preview_create_shared_campaign_button_visible(self) -> bool:
-        """Return ``True`` when the *Create Shared Campaign* button is visible."""
-        return self.page.get_by_role("button", name=self._CREATE_SHARED_CAMPAIGN_BTN, exact=True).first.is_visible()

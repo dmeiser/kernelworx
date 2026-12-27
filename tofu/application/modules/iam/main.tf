@@ -257,10 +257,9 @@ resource "aws_iam_role_policy" "lambda_admin_cloudfront" {
 # =============================================================================
 #
 # First scoped per-domain execution role, establishing the pattern the remaining
-# #326 chunks reuse. Assigned to the campaign-domain handlers via the lambda
+# #326 chunks reuse. Assigned to the campaign-domain handler via the lambda
 # module's domain-role map (lambda_domain_role_arns):
 #   - delete-campaign-orders (handlers/campaign_operations.py)
-#   - unit-reporting (handlers/campaign_reporting.py)
 #
 # DynamoDB scope was verified against the handler source (including the shared
 # auth helpers in src/utils/auth.py):
@@ -269,11 +268,11 @@ resource "aws_iam_role_policy" "lambda_admin_cloudfront" {
 #   - profiles:  Query / BatchGetItem via auth helpers (owner/share checks)
 #   - shares:    GetItem / BatchGetItem via auth helpers
 #
-# Read-only actions where the handlers only read; the single write action is
+# Read-only actions where the handler only reads; the single write action is
 # BatchWriteItem scoped to the orders table (the boto3 resource-style
 # batch_writer issues BatchWriteItem, which cannot be restricted to
 # delete-only at the IAM action level). No S3, CloudFront, or Cognito
-# permissions: neither handler touches those services. The monolithic shared
+# permissions: the handler touches none of those services. The monolithic shared
 # role was retired in #355 (chunk 5), the final chunk of the #326 split.
 
 locals {
@@ -317,6 +316,23 @@ data "aws_iam_policy_document" "lambda_campaign_dynamodb" {
     effect    = "Allow"
     actions   = ["dynamodb:BatchWriteItem"]
     resources = [var.dynamodb_table_arns["orders"]]
+  }
+
+  # Show & Sell slice 3A: the campaign handlers read the units table and the
+  # unit campaign ledger (and their GSIs) alongside the campaign-keyed rows.
+  # GetItem + Query only - no writes, no Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+    ]
+    resources = [
+      var.dynamodb_table_arns["units"],
+      "${var.dynamodb_table_arns["units"]}/index/*",
+      var.dynamodb_table_arns["unit_campaign_ledger"],
+      "${var.dynamodb_table_arns["unit_campaign_ledger"]}/index/*",
+    ]
   }
 }
 
@@ -424,6 +440,23 @@ data "aws_iam_policy_document" "lambda_profile_sharing_dynamodb" {
     effect    = "Allow"
     actions   = ["dynamodb:BatchWriteItem"]
     resources = local.profile_sharing_batch_write_table_arns
+  }
+
+  # Show & Sell slice 2: the cascade handlers read the units table (and its
+  # GSIs) alongside the profile-keyed rows. GetItem + Query only — no writes.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:GetItem", "dynamodb:Query"]
+    resources = [var.dynamodb_table_arns["units"], "${var.dynamodb_table_arns["units"]}/index/*"]
+  }
+
+  # Show & Sell slice 3A: the cascade handlers also read the unit campaign
+  # ledger (and its GSIs) — the custody rows a deleted seller's campaign
+  # leaves behind. GetItem + Query only — no writes.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:GetItem", "dynamodb:Query"]
+    resources = [var.dynamodb_table_arns["unit_campaign_ledger"], "${var.dynamodb_table_arns["unit_campaign_ledger"]}/index/*"]
   }
 }
 
@@ -593,11 +626,13 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 #
 # Fourth scoped per-domain execution role, reusing the wiring pattern #351
 # established (the lambda module's lambda_domain_role_arns map). Assigned to
-# the account/reporting-domain handlers:
-#   - request-report            (handlers/report_generation.py)
+# the account/reporting-domain handler:
 #   - list-catalogs-in-use      (handlers/list_catalogs_in_use.py)
-#   - list-unit-catalogs        (handlers/list_unit_catalogs.py)
-#   - list-unit-campaign-catalogs (handlers/list_unit_catalogs.py)
+#
+# The role originally also served list-unit-catalogs and
+# list-unit-campaign-catalogs (both in handlers/list_unit_catalogs.py);
+# those dead GraphQL operations were removed and are no longer part of
+# this domain.
 #
 # The account-lifecycle handler delete-account (handlers/account_operations.py)
 # is NOT attached here: it performs Cognito admin actions (AdminDeleteUser,
@@ -606,37 +641,19 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 #
 # DynamoDB scope was verified against the handler source (including the shared
 # helpers they invoke):
-#   - request-report: Query on campaigns campaignId-index GSI, Query on the
-#     orders base table (all orders for the campaign), and the single-profile
-#     auth path utils.auth.check_profile_access (strongly consistent GetItem
-#     on profiles base table, GetItem on shares, Query on profiles
-#     profileId-index GSI). Read-only.
 #   - list-catalogs-in-use: Query on the profiles base table (ownerAccountId),
 #     Query on shares targetAccountId-index GSI, per-share owner re-validation
 #     (#530, the #432 stale-share check) as a strongly consistent GetItem on
 #     the profiles base table plus a profileId-index GSI Query for legacy
 #     shares missing ownerAccountId, Query on the campaigns base table
 #     (profileId). Read-only.
-#   - list-unit-catalogs / list-unit-campaign-catalogs: Query on profiles
-#     unitType-unitNumber-index GSI or campaigns unitCampaignKey-index GSI,
-#     the batched auth path utils.auth.batch_check_profile_access
-#     (BatchGetItem on profiles and shares, plus a profiles profileId-index
-#     Query only for legacy shares without ownerAccountId), Query on the
-#     campaigns base table, and GetItem on catalogs. Read-only.
 #
 # Every handler in this domain is read-only on DynamoDB: no PutItem,
 # UpdateItem, DeleteItem, BatchWriteItem, or TransactWriteItems anywhere in
 # the traced call chains, so the role grants only GetItem/Query/BatchGetItem.
-#
-# S3 scope: request-report writes the generated report under
-# reports/<profileId>/<campaignId>/ in the exports bucket and returns a
-# pre-signed GET URL valid for 3 hours. s3:PutObject covers the upload; the
-# pre-signed download is authorized at request time against the signing
-# role's policy, so the role must also hold s3:GetObject on the reports
-# prefix (same reasoning as the #353 payment role's QR prefix). Scoped to
-# the reports/* prefix only. No CloudFront or Cognito permissions. The
-# monolithic shared role was retired in #355 (chunk 5), the final chunk of
-# the #326 split.
+# No S3, CloudFront, or Cognito permissions: the domain's remaining handlers
+# read only from DynamoDB. The monolithic shared role was retired in #355
+# (chunk 5), the final chunk of the #326 split.
 
 locals {
   account_reporting_table_keys = ["profiles", "shares", "campaigns", "orders", "catalogs"]
@@ -671,38 +688,21 @@ data "aws_iam_policy_document" "lambda_account_reporting_dynamodb" {
     ]
     resources = concat(local.account_reporting_table_arns, local.account_reporting_index_arns)
   }
+
+  # Show & Sell slice 2: unit campaigns reference catalogs, so the in-use
+  # listing reads the units table (catalogId-index) alongside the seller
+  # campaigns. GetItem + Query only — no writes.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:GetItem", "dynamodb:Query"]
+    resources = [var.dynamodb_table_arns["units"], "${var.dynamodb_table_arns["units"]}/index/*"]
+  }
 }
 
 resource "aws_iam_role_policy" "lambda_account_reporting_dynamodb" {
   name   = "dynamodb-access"
   role   = aws_iam_role.lambda_account_reporting_execution.id
   policy = data.aws_iam_policy_document.lambda_account_reporting_dynamodb.json
-}
-
-data "aws_iam_policy_document" "lambda_account_reporting_s3" {
-  # request-report uploads the generated report and returns a pre-signed GET
-  # URL; S3 authorizes the pre-signed request against the signing role's
-  # policy at request time, so the role must hold GetObject on the reports
-  # prefix. KICS flags scoped s3:GetObject as potential data exfiltration;
-  # the keys are written by this same handler under reports/<profileId>/ and
-  # access is ownership-validated in code, so this is expected access, not
-  # exfiltration.
-  # kics-scan disable-line
-  statement {
-    effect = "Allow"
-    # kics-scan ignore-line
-    actions = [
-      "s3:PutObject",
-      "s3:GetObject",
-    ]
-    resources = ["${var.exports_bucket_arn}/reports/*"]
-  }
-}
-
-resource "aws_iam_role_policy" "lambda_account_reporting_s3" {
-  name   = "s3-reports"
-  role   = aws_iam_role.lambda_account_reporting_execution.id
-  policy = data.aws_iam_policy_document.lambda_account_reporting_s3.json
 }
 
 # =============================================================================
@@ -839,7 +839,7 @@ data "aws_iam_policy_document" "lambda_public_orders_ses" {
   count = var.ses_order_emails_enabled ? 1 : 0
 
   statement {
-    effect = "Allow"
+    effect  = "Allow"
     actions = ["ses:SendTemplatedEmail"]
     # The module's own sending identity plus its two namespaced templates.
     resources = concat([var.ses_order_identity_arn], var.ses_order_template_arns)
@@ -852,6 +852,357 @@ resource "aws_iam_role_policy" "lambda_public_orders_ses" {
   name   = "ses-order-emails"
   role   = aws_iam_role.lambda_public_orders_execution.id
   policy = data.aws_iam_policy_document.lambda_public_orders_ses[0].json
+}
+
+# =============================================================================
+# Lambda Unit Operations Domain Execution Role (Show & Sell slice 2)
+# =============================================================================
+#
+# Scoped per-domain role for the unit-operations Lambda, reusing the wiring
+# pattern #351 established (the lambda module's lambda_domain_role_arns map).
+# Assigned to:
+#   - unit-operations  (handlers/unit_operations.py — the Show & Sell unit
+#                       surface: units, unit invites/grants, unit payment
+#                       methods + QR codes, and unit campaigns; the handler
+#                       dispatches on info.fieldName)
+#
+# The account-deletion handlers (delete-account, admin-operations) deliberately
+# do NOT land here: they run on the isolated admin role (#121), whose inline
+# policy already covers values(var.dynamodb_table_arns) — including the units
+# table the deletion cascade reads.
+#
+# DynamoDB scope:
+#   - units: full CRUD plus ConditionCheckItem (the optimistic-lock writes
+#     carry expectedVersion/expectedUnitVersion conditions) and BatchGetItem,
+#     with Query on the table and its GSIs (accountId-unitId-index,
+#     catalogId-index, profileId-unitCampaignId-index,
+#     metadataKey-createdAt-index). NO Scan anywhere in this domain.
+#   - public_order_throttles: GetItem + UpdateItem (the keyed idempotency/
+#     throttle window writes; the table has no GSIs).
+#   - accounts, catalogs, campaigns, profiles, shares: read-only
+#     (GetItem/Query/BatchGetItem) for the join/redeem authorization reads —
+#     the caller's account, the catalog a unit campaign sells from, and the
+#     profile/campaign/share rows a join links — plus their GSIs.
+#
+# S3 scope: unit payment-method QR codes live under
+# payment-qr-codes/units/<unitId>/ in the exports bucket. request-qr-upload
+# returns a pre-signed POST URL: S3 authorizes pre-signed requests against
+# the SIGNING principal's policy at request time (#353), so the role must
+# hold s3:PutObject on the prefix; the confirm step HEADs the uploaded object
+# (s3:GetObject covers HeadObject) and deletes the replaced object; the
+# delete step deletes the stored object. The prefix is unit-scoped.
+
+locals {
+  unit_ops_write_table_keys = ["units"]
+  unit_ops_read_table_keys  = ["accounts", "catalogs", "campaigns", "profiles", "shares"]
+  unit_ops_write_arns       = [for k in local.unit_ops_write_table_keys : var.dynamodb_table_arns[k]]
+  unit_ops_write_index_arns = [for arn in local.unit_ops_write_arns : "${arn}/index/*"]
+  unit_ops_read_arns        = [for k in local.unit_ops_read_table_keys : var.dynamodb_table_arns[k]]
+  unit_ops_read_index_arns  = [for arn in local.unit_ops_read_arns : "${arn}/index/*"]
+}
+
+resource "aws_iam_role" "lambda_unit_ops_execution" {
+  name = "${var.name_prefix}-lambda-unit-ops-exec${local.role_suffix}"
+
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_unit_ops_basic" {
+  role       = aws_iam_role.lambda_unit_ops_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_unit_ops_dynamodb" {
+  # The units table: full CRUD, the condition-check action for the
+  # optimistic-lock writes, BatchGetItem, and Query on the table and its
+  # GSIs. No Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.unit_ops_write_arns, local.unit_ops_write_index_arns)
+  }
+
+  # The idempotency/throttle window table: keyed GetItem + UpdateItem. The
+  # table has no GSIs, so there are no index arns here.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+    resources = [var.dynamodb_table_arns["public_order_throttles"]]
+  }
+
+  # Read-only joins for the authorization reads, plus their GSIs.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.unit_ops_read_arns, local.unit_ops_read_index_arns)
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_unit_ops_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_unit_ops_execution.id
+  policy = data.aws_iam_policy_document.lambda_unit_ops_dynamodb.json
+}
+
+data "aws_iam_policy_document" "lambda_unit_ops_s3" {
+  # KICS flags scoped s3:GetObject as potential data exfiltration; the keys
+  # are unit-scoped and ownership-validated in code, so this is expected
+  # access, not exfiltration (same treatment as the #353 payment role).
+  # kics-scan disable-line
+  statement {
+    effect = "Allow"
+    # kics-scan ignore-line
+    actions = [
+      "s3:PutObject",
+      "s3:GetObject",
+      "s3:DeleteObject",
+    ]
+    resources = ["${var.exports_bucket_arn}/payment-qr-codes/units/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_unit_ops_s3" {
+  name   = "s3-unit-qr-codes"
+  role   = aws_iam_role.lambda_unit_ops_execution.id
+  policy = data.aws_iam_policy_document.lambda_unit_ops_s3.json
+}
+
+# =============================================================================
+# Lambda Inventory & Order Operations Domain Execution Role (Show & Sell slice 3A)
+# =============================================================================
+#
+# Fourth scoped per-domain execution role, reusing the wiring pattern #351
+# established (the lambda module's lambda_domain_role_arns map). Assigned to
+# the inventory/order-domain handlers:
+#   - inventory-operations (handlers.inventory_operations.lambda_handler)
+#   - order-operations     (handlers.order_operations.lambda_handler)
+#
+# DynamoDB scope (no Scan anywhere in this domain):
+#   - unit_campaign_ledger, orders: full CRUD plus ConditionCheckItem (the
+#     optimistic-lock and idempotency writes carry version conditions) and
+#     BatchGetItem, with Query on the tables and their GSIs — the ledger
+#     positions/custody rows, the movement log, and the order rows plus their
+#     fulfillment records.
+#   - campaigns: GetItem/UpdateItem/ConditionCheckItem/Query/BatchGetItem —
+#     the fulfillment path reads and conditions on the campaign row (the
+#     unit-scoped campaign's ledger pointer), no deletes.
+#   - units: GetItem/ConditionCheckItem/Query/BatchGetItem — the membership and
+#     access-grant proof reads plus the order-create race guard (a
+#     ConditionCheckItem on the campaign's active-unit-campaign guard row); no
+#     writes, no Scan.
+#   - catalogs, profiles, shares, accounts: read-only
+#     (GetItem/Query/BatchGetItem) for the product-name resolution and join
+#     reads — plus their GSIs.
+#
+# No S3: neither handler touches the exports bucket. No Cognito: the handlers
+# read identity from the AppSync event, never the Cognito API.
+
+locals {
+  inventory_ops_write_table_keys    = ["unit_campaign_ledger", "orders"]
+  inventory_ops_campaign_table_keys = ["campaigns"]
+  inventory_ops_units_table_keys    = ["units"]
+  inventory_ops_read_table_keys     = ["catalogs", "profiles", "shares", "accounts"]
+  inventory_ops_write_arns          = [for k in local.inventory_ops_write_table_keys : var.dynamodb_table_arns[k]]
+  inventory_ops_write_index_arns    = [for arn in local.inventory_ops_write_arns : "${arn}/index/*"]
+  inventory_ops_campaign_arns       = [for k in local.inventory_ops_campaign_table_keys : var.dynamodb_table_arns[k]]
+  inventory_ops_campaign_index_arns = [for arn in local.inventory_ops_campaign_arns : "${arn}/index/*"]
+  inventory_ops_units_arns          = [for k in local.inventory_ops_units_table_keys : var.dynamodb_table_arns[k]]
+  inventory_ops_units_index_arns    = [for arn in local.inventory_ops_units_arns : "${arn}/index/*"]
+  inventory_ops_read_arns           = [for k in local.inventory_ops_read_table_keys : var.dynamodb_table_arns[k]]
+  inventory_ops_read_index_arns     = [for arn in local.inventory_ops_read_arns : "${arn}/index/*"]
+}
+
+resource "aws_iam_role" "lambda_inventory_ops_execution" {
+  name = "${var.name_prefix}-lambda-inventory-ops-exec${local.role_suffix}"
+
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_inventory_ops_basic" {
+  role       = aws_iam_role.lambda_inventory_ops_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_inventory_ops_dynamodb" {
+  # The ledger and orders tables: full CRUD, the condition-check action for
+  # the optimistic-lock and idempotency writes, BatchGetItem, and Query on
+  # the tables and their GSIs. No Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.inventory_ops_write_arns, local.inventory_ops_write_index_arns)
+  }
+
+  # The campaigns table: reads, the conditioned update the fulfillment path
+  # carries, and Query/BatchGetItem — no deletes, no Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.inventory_ops_campaign_arns, local.inventory_ops_campaign_index_arns)
+  }
+
+  # The units table: membership and access-grant proof reads, plus the
+  # ConditionCheckItem for the order-create race guard. No writes, no Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.inventory_ops_units_arns, local.inventory_ops_units_index_arns)
+  }
+
+  # Read-only joins for the product-resolution and share/account lookups, plus
+  # their GSIs.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.inventory_ops_read_arns, local.inventory_ops_read_index_arns)
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_inventory_ops_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_inventory_ops_execution.id
+  policy = data.aws_iam_policy_document.lambda_inventory_ops_dynamodb.json
+}
+
+# =============================================================================
+# Lambda Show & Sell Operations Domain Execution Role (slice 3B)
+# =============================================================================
+#
+# Scoped per-domain execution role for the show-and-sell-operations handler
+# (handlers.show_and_sell_operations.lambda_handler), mirroring the
+# inventory-ops role's wiring pattern.
+#
+# DynamoDB scope (no Scan anywhere in this domain):
+#   - unit_campaign_ledger: full CRUD plus ConditionCheckItem (the
+#     optimistic-lock and idempotency writes carry version conditions) and
+#     Query/BatchGetItem on the table and its GSIs — the event rows, slot
+#     rows, signup rows, and event allocation rows.
+#   - units: GetItem/ConditionCheckItem/Query/BatchGetItem — reads plus the
+#     conditioned atomic active-membership checks; no writes.
+#   - campaigns, catalogs, profiles, shares, orders: strictly read-only
+#     (GetItem/Query/BatchGetItem) for the product-resolution, campaign, and
+#     profile lookups — plus their GSIs.
+#
+# No S3, no Cognito: the handler reads identity from the AppSync event.
+
+locals {
+  show_sell_ops_write_table_keys      = ["unit_campaign_ledger"]
+  show_sell_ops_membership_keys       = ["units"]
+  show_sell_ops_read_table_keys       = ["campaigns", "catalogs", "profiles", "shares", "orders"]
+  show_sell_ops_write_arns            = [for k in local.show_sell_ops_write_table_keys : var.dynamodb_table_arns[k]]
+  show_sell_ops_write_index_arns      = [for arn in local.show_sell_ops_write_arns : "${arn}/index/*"]
+  show_sell_ops_membership_arns       = [for k in local.show_sell_ops_membership_keys : var.dynamodb_table_arns[k]]
+  show_sell_ops_membership_index_arns = [for arn in local.show_sell_ops_membership_arns : "${arn}/index/*"]
+  show_sell_ops_read_arns             = [for k in local.show_sell_ops_read_table_keys : var.dynamodb_table_arns[k]]
+  show_sell_ops_read_index_arns       = [for arn in local.show_sell_ops_read_arns : "${arn}/index/*"]
+}
+
+resource "aws_iam_role" "lambda_show_sell_ops_execution" {
+  name = "${var.name_prefix}-lambda-show-sell-ops-exec${local.role_suffix}"
+
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
+
+  lifecycle {
+    prevent_destroy = var.prevent_destroy
+  }
+}
+
+resource "aws_iam_role_policy_attachment" "lambda_show_sell_ops_basic" {
+  role       = aws_iam_role.lambda_show_sell_ops_execution.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+data "aws_iam_policy_document" "lambda_show_sell_ops_dynamodb" {
+  # The ledger: full CRUD plus the condition-check action for the
+  # optimistic-lock and idempotency writes, Query/BatchGetItem on the table
+  # and its GSIs. No Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.show_sell_ops_write_arns, local.show_sell_ops_write_index_arns)
+  }
+
+  # The units table: reads plus ConditionCheckItem for the atomic
+  # active-membership checks. No writes, no Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.show_sell_ops_membership_arns, local.show_sell_ops_membership_index_arns)
+  }
+
+  # Strictly read-only joins for the campaign, catalog, profile, share, and
+  # order lookups, plus their GSIs. No Scan.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:Query",
+      "dynamodb:BatchGetItem",
+    ]
+    resources = concat(local.show_sell_ops_read_arns, local.show_sell_ops_read_index_arns)
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_show_sell_ops_dynamodb" {
+  name   = "dynamodb-access"
+  role   = aws_iam_role.lambda_show_sell_ops_execution.id
+  policy = data.aws_iam_policy_document.lambda_show_sell_ops_dynamodb.json
 }
 
 # =============================================================================
@@ -997,12 +1348,12 @@ output "lambda_admin_execution_role_name" {
 }
 
 output "lambda_account_reporting_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the account/reporting domain (request-report, list-catalogs-in-use, list-unit-catalogs, list-unit-campaign-catalogs). Chunk 4 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the account/reporting domain (list-catalogs-in-use). Chunk 4 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_account_reporting_execution.arn
 }
 
 output "lambda_campaign_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the campaign domain (delete-campaign-orders, unit-reporting). First entry of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the campaign domain (delete-campaign-orders). First entry of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_campaign_execution.arn
 }
 
@@ -1019,6 +1370,36 @@ output "lambda_profile_sharing_execution_role_arn" {
 output "lambda_public_orders_execution_role_arn" {
   description = "ARN of the scoped Lambda execution role for the public-orders domain (public-orders). #679 public-orders offer slice; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_public_orders_execution.arn
+}
+
+output "lambda_unit_ops_execution_role_arn" {
+  description = "ARN of the scoped Lambda execution role for the unit-operations domain (Show & Sell unit CRUD). See lambda_domain_role_arns in the lambda module."
+  value       = aws_iam_role.lambda_unit_ops_execution.arn
+}
+
+output "lambda_unit_ops_execution_role_name" {
+  description = "Name of the unit-operations Lambda execution role"
+  value       = aws_iam_role.lambda_unit_ops_execution.name
+}
+
+output "lambda_inventory_ops_execution_role_arn" {
+  description = "ARN of the scoped Lambda execution role for the inventory/order-operations domain (Show & Sell slice 3A: inventory-operations, order-operations). See lambda_domain_role_arns in the lambda module."
+  value       = aws_iam_role.lambda_inventory_ops_execution.arn
+}
+
+output "lambda_inventory_ops_execution_role_name" {
+  description = "Name of the inventory-operations Lambda execution role"
+  value       = aws_iam_role.lambda_inventory_ops_execution.name
+}
+
+output "lambda_show_sell_ops_execution_role_arn" {
+  description = "ARN of the scoped Lambda execution role for the show-and-sell-operations domain (Show & Sell slice 3B). See lambda_domain_role_arns in the lambda module."
+  value       = aws_iam_role.lambda_show_sell_ops_execution.arn
+}
+
+output "lambda_show_sell_ops_execution_role_name" {
+  description = "Name of the show-and-sell-operations Lambda execution role"
+  value       = aws_iam_role.lambda_show_sell_ops_execution.name
 }
 
 output "appsync_service_role_arn" {

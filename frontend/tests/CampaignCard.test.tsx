@@ -32,7 +32,7 @@ describe('CampaignCard', () => {
           campaignName="Fall 2025 Popcorn Sale"
           campaignYear={2025}
           totalOrders={25}
-          totalRevenue={1250.5}
+          totalRevenueCents={125050}
         />
       </BrowserRouter>,
     );
@@ -153,7 +153,7 @@ describe('CampaignCard', () => {
     expect(screen.getByText('0 orders')).toBeInTheDocument();
   });
 
-  test('displays total revenue with 2 decimal places', () => {
+  test('displays total revenue formatted from integer cents', () => {
     render(
       <BrowserRouter>
         <CampaignCard
@@ -161,15 +161,15 @@ describe('CampaignCard', () => {
           profileId="profile-789"
           campaignName="Sale"
           campaignYear={2025}
-          totalRevenue={1234.567}
+          totalRevenueCents={123457}
         />
       </BrowserRouter>,
     );
 
-    expect(screen.getByText('$1234.57 in sales')).toBeInTheDocument();
+    expect(screen.getByText('$1,234.57 in sales')).toBeInTheDocument();
   });
 
-  test('displays zero revenue when totalRevenue not provided', () => {
+  test('displays zero revenue when totalRevenueCents not provided', () => {
     render(
       <BrowserRouter>
         <CampaignCard

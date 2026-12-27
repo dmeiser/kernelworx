@@ -1,13 +1,9 @@
 /**
  * CreateCampaignPage component - Page for creating a new sales campaign
- *
- * Supports two modes:
- * 1. Shared Campaign mode: Accessed via /c/:sharedCampaignCode - all fields locked except profile selection
- * 2. Manual mode: Accessed via /create-campaign - all fields editable with optional unit info
  */
 
 import React, { useEffect } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import {
   Box,
   Typography,
@@ -17,55 +13,22 @@ import {
   Container,
   CircularProgress,
   Alert,
-  AlertTitle,
   Divider,
   TextField,
   FormControl,
   InputLabel,
   Select,
   MenuItem,
-  Checkbox,
-  FormControlLabel,
 } from '@mui/material';
-import { ArrowBack as BackIcon, Save as SaveIcon } from '@mui/icons-material';
+import { Save as SaveIcon } from '@mui/icons-material';
 import { useCreateCampaignPageSetup } from '../hooks/useCreateCampaignPageSetup';
 import { CatalogSection } from '../components/CatalogSection';
 import { CampaignYearField } from '../components/CampaignYearField';
 import { PageHeader } from '../components/PageHeader';
-import { LoadingState } from '../components/LoadingState';
 import { UnitInfoSection } from '../components/UnitInfoSection';
-import { brand } from '../lib/theme';
-import type { GqlSharedCampaign, GqlSellerProfile } from '../types';
+import type { GqlSellerProfile } from '../types';
 
 type Profile = Pick<GqlSellerProfile, 'profileId' | 'sellerName' | 'isOwner'>;
-
-// ============================================================================
-// Loading & Error States
-// ============================================================================
-
-const CampaignNotFoundError: React.FC<{ onBack: () => void }> = ({ onBack }) => (
-  <Container maxWidth="md" sx={{ py: 3 }}>
-    <Button startIcon={<BackIcon />} onClick={onBack} sx={{ mb: 2 }}>
-      Back
-    </Button>
-    <Alert severity="error">
-      <AlertTitle>Campaign Not Found</AlertTitle>
-      This campaign link is no longer valid. The campaign may have been deactivated or the link may be incorrect.
-    </Alert>
-  </Container>
-);
-
-const CampaignErrorState: React.FC<{ error: Error; onBack: () => void }> = ({ error, onBack }) => (
-  <Container maxWidth="md" sx={{ py: 3 }}>
-    <Button startIcon={<BackIcon />} onClick={onBack} sx={{ mb: 2 }}>
-      Back
-    </Button>
-    <Alert severity="error">
-      <AlertTitle>Error Loading Campaign</AlertTitle>
-      {error.message}
-    </Alert>
-  </Container>
-);
 
 // ============================================================================
 // Form Sections
@@ -164,7 +127,6 @@ interface DateRangeSectionProps {
   endDate: string;
   onEndDateChange: (value: string) => void;
   submitting: boolean;
-  disabled?: boolean;
 }
 
 const DateRangeSection: React.FC<DateRangeSectionProps> = ({
@@ -173,7 +135,6 @@ const DateRangeSection: React.FC<DateRangeSectionProps> = ({
   endDate,
   onEndDateChange,
   submitting,
-  disabled = false,
 }) => (
   <Box>
     <Typography variant="h6" gutterBottom>
@@ -186,7 +147,7 @@ const DateRangeSection: React.FC<DateRangeSectionProps> = ({
         type="date"
         value={startDate}
         onChange={(e) => onStartDateChange(e.target.value)}
-        disabled={submitting || disabled}
+        disabled={submitting}
         InputLabelProps={{ shrink: true }}
       />
       <TextField
@@ -195,70 +156,10 @@ const DateRangeSection: React.FC<DateRangeSectionProps> = ({
         type="date"
         value={endDate}
         onChange={(e) => onEndDateChange(e.target.value)}
-        disabled={submitting || disabled}
+        disabled={submitting}
         InputLabelProps={{ shrink: true }}
       />
     </Stack>
-  </Box>
-);
-
-interface SharedCampaignSectionProps {
-  sharedCampaign: GqlSharedCampaign;
-}
-
-const SharedCampaignSection: React.FC<SharedCampaignSectionProps> = ({ sharedCampaign }) => (
-  <Box sx={{ bgcolor: 'info.light', p: 2, borderRadius: 1 }}>
-    <Typography variant="h6" color="info.dark" gutterBottom>
-      Campaign by {sharedCampaign.createdByName}
-    </Typography>
-    {sharedCampaign.creatorMessage && (
-      <Typography variant="body2" sx={{ mb: 2, fontStyle: 'italic' }}>
-        "{sharedCampaign.creatorMessage}"
-      </Typography>
-    )}
-    <Stack spacing={1}>
-      <TextField fullWidth label="Catalog" value={sharedCampaign.catalog?.catalogName ?? ''} disabled />
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
-        <TextField fullWidth label="Campaign" value={sharedCampaign.campaignName} disabled />
-        <TextField fullWidth label="Year" value={sharedCampaign.campaignYear} disabled />
-      </Stack>
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
-        <TextField fullWidth label="Unit Type" value={sharedCampaign.unitType} disabled />
-        <TextField fullWidth label="Unit Number" value={sharedCampaign.unitNumber} disabled />
-      </Stack>
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
-        <TextField fullWidth label="City" value={sharedCampaign.city} disabled />
-        <TextField fullWidth label="State" value={sharedCampaign.state} disabled />
-      </Stack>
-    </Stack>
-  </Box>
-);
-
-interface ShareWithCreatorSectionProps {
-  shareWithCreator: boolean;
-  onShareChange: (share: boolean) => void;
-  createdByName: string;
-  submitting: boolean;
-}
-
-const ShareWithCreatorSection: React.FC<ShareWithCreatorSectionProps> = ({
-  shareWithCreator,
-  onShareChange,
-  createdByName,
-  submitting,
-}) => (
-  <Box sx={{ bgcolor: brand.warning.bg, p: 2, borderRadius: 1 }}>
-    <FormControlLabel
-      control={
-        <Checkbox checked={shareWithCreator} onChange={(e) => onShareChange(e.target.checked)} disabled={submitting} />
-      }
-      label={`Share this profile with ${createdByName}`}
-    />
-    <Alert severity="warning" sx={{ mt: 1 }}>
-      <AlertTitle>Important</AlertTitle>
-      Sharing gives {createdByName} read access to ALL current and future campaigns for this profile. You can revoke
-      this access at any time from your profile settings.
-    </Alert>
   </Box>
 );
 
@@ -293,28 +194,11 @@ const ActionButtonsSection: React.FC<ActionButtonsSectionProps> = ({ onBack, onS
 // Form Content Components
 // ============================================================================
 
-interface SharedCampaignFormProps {
-  sharedCampaign: NonNullable<ReturnType<typeof useCreateCampaignPageSetup>['sharedCampaign']>;
-  formState: ReturnType<typeof useCreateCampaignPageSetup>['formState'];
-}
-
-const SharedCampaignForm: React.FC<SharedCampaignFormProps> = ({ sharedCampaign, formState }) => (
-  <>
-    <SharedCampaignSection sharedCampaign={sharedCampaign} />
-    <ShareWithCreatorSection
-      shareWithCreator={formState.shareWithCreator}
-      onShareChange={formState.setShareWithCreator}
-      createdByName={sharedCampaign?.createdByName || ''}
-      submitting={formState.submitting}
-    />
-  </>
-);
-
-interface ManualCampaignFormProps {
+interface CampaignFormProps {
   setup: ReturnType<typeof useCreateCampaignPageSetup>;
 }
 
-const ManualCampaignForm: React.FC<ManualCampaignFormProps> = ({ setup }) => (
+const CampaignForm: React.FC<CampaignFormProps> = ({ setup }) => (
   <>
     <CatalogSection
       catalogId={setup.formState.catalogId}
@@ -356,10 +240,9 @@ const ManualCampaignForm: React.FC<ManualCampaignFormProps> = ({ setup }) => (
 // Main Component
 // ============================================================================
 
-// eslint-disable-next-line complexity -- Multiple guard states with simple conditional returns
 export const CreateCampaignPage: React.FC = () => {
-  const { sharedCampaignCode } = useParams<{ sharedCampaignCode: string }>();
-  const setup = useCreateCampaignPageSetup(sharedCampaignCode);
+  const setup = useCreateCampaignPageSetup();
+  const navigate = useNavigate();
 
   // Cleanup aria-hidden on mount
   useEffect(() => {
@@ -369,47 +252,8 @@ export const CreateCampaignPage: React.FC = () => {
     }
   }, []);
 
-  // Guard states
-  const hasSharedCode = Boolean(setup.effectiveSharedCampaignCode);
-  const sharedCampaignLoading = hasSharedCode && setup.sharedCampaignLoading;
-  const sharedCampaignInactive = hasSharedCode && (!setup.sharedCampaign || !setup.sharedCampaign.isActive);
-
-  // Handle loading
-  if (sharedCampaignLoading) return <LoadingState minHeight="50vh" />;
-
-  // Handle error
-  if (setup.sharedCampaignError) {
-    const error =
-      setup.sharedCampaignError instanceof Error
-        ? setup.sharedCampaignError
-        : new Error(String(setup.sharedCampaignError));
-    return (
-      <CampaignErrorState
-        error={error}
-        onBack={() => {
-          void setup.navigate(-1);
-        }}
-      />
-    );
-  }
-
-  // Handle inactive campaign
-  if (sharedCampaignInactive) {
-    return (
-      <CampaignNotFoundError
-        onBack={() => {
-          void setup.navigate(-1);
-        }}
-      />
-    );
-  }
-
   const handleSubmitClick = async () => {
-    await setup.handleSubmit({
-      isSharedCampaignMode: setup.isSharedCampaignMode,
-      effectiveSharedCampaignCode: setup.effectiveSharedCampaignCode,
-      sharedCampaignCreatedByName: setup.sharedCampaign?.createdByName,
-    });
+    await setup.handleSubmit();
   };
 
   return (
@@ -428,7 +272,7 @@ export const CreateCampaignPage: React.FC = () => {
 
       <Paper sx={{ p: { xs: 2, sm: 3 } }}>
         <Stack spacing={3}>
-          {/* Profile Selection - Always visible */}
+          {/* Profile Selection */}
           <ProfileSection
             profileId={setup.formState.profileId}
             onProfileChange={setup.formState.setProfileId}
@@ -439,15 +283,8 @@ export const CreateCampaignPage: React.FC = () => {
 
           <Divider />
 
-          {/* Shared Campaign Mode */}
-          {setup.isSharedCampaignMode && setup.sharedCampaign && (
-            <SharedCampaignForm sharedCampaign={setup.sharedCampaign} formState={setup.formState} />
-          )}
+          <CampaignForm setup={setup} />
 
-          {/* Manual Campaign Mode */}
-          {!setup.isSharedCampaignMode && <ManualCampaignForm setup={setup} />}
-
-          {/* Date Range - Show for all modes */}
           <Divider />
 
           <DateRangeSection
@@ -456,7 +293,6 @@ export const CreateCampaignPage: React.FC = () => {
             endDate={setup.formState.endDate}
             onEndDateChange={setup.formState.setEndDate}
             submitting={setup.formState.submitting}
-            disabled={setup.isSharedCampaignMode}
           />
 
           <Divider />
@@ -470,6 +306,19 @@ export const CreateCampaignPage: React.FC = () => {
             isSubmitting={setup.formState.submitting}
             isFormValid={setup.isFormValid}
           />
+
+          {/* Alternative path: join a unit campaign that already exists */}
+          <Box sx={{ textAlign: 'center' }}>
+            <Button
+              variant="outlined"
+              disabled={setup.formState.submitting}
+              onClick={() => {
+                void navigate('/join');
+              }}
+            >
+              Join a Unit Campaign
+            </Button>
+          </Box>
         </Stack>
       </Paper>
 

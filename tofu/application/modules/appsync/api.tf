@@ -22,8 +22,8 @@ resource "aws_appsync_graphql_api" "main" {
   xray_enabled = false
 
   # Query depth / resolver count limits (issue #328). Measured basis:
-  # - Deepest legitimate frontend query is GetUnitReport:
-  #   getUnitReport -> sellers -> orders -> lineItems -> scalar = depth 5
+  # - Deepest legitimate frontend query is UnitCampaignDataset:
+  #   unitCampaignDataset -> sales -> priorRevisions -> lineItems -> scalar = depth 5
   #   (root field counts as level 1). The schema's theoretical maximum is 6.
   #   query_depth_limit = 10 gives ~2x headroom over both.
   # - Worst-case legitimate resolver fan-out is ListMyProfiles (frontend sends

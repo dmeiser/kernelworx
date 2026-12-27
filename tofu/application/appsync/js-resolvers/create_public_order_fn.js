@@ -54,7 +54,7 @@ const campaignsTableName = '${campaigns_table_name}';
 // as a TransactWriteItems with two operations (each transact item MUST carry
 // its own `operation` field - AppSync rejects an item without one):
 //   1. UpdateItem on the campaigns table: maintains the denormalized
-//      totalOrders/totalRevenue counters (#746) AND, through its condition,
+//      totalOrders/totalRevenueCents counters (#746) AND, through its condition,
 //      verifies the campaign item still exists (attribute_exists(campaignId)
 //      on the campaign's partition key) - the ARCH-1 existence guard. The
 //      guard lives ON this UpdateItem, not on a standalone ConditionCheck,
@@ -129,9 +129,18 @@ export function request(ctx) {
         orderDate: mapped.orderDate,
         paymentMethod: mapped.paymentMethod,
         lineItems: enriched.enrichedLineItems,
-        totalAmount: enriched.totalAmountCents / 100,
+        totalAmountCents: enriched.totalAmountCents,
         orderSource: 'PUBLIC',
         status: 'NEW',
+        // Show & Sell slice 3A: stamp the order's fulfillment state so every
+        // written row is well-formed for the inventory surface - version 0
+        // (nothing fulfilled yet) and an empty fulfillment list. The
+        // order-operations Lambda bumps fulfillmentVersion and appends
+        // fulfillment records on every fulfill/reverse write; the UnitOrder
+        // read type declares both fields non-null, so an unstamped row would
+        // break the unit admin's order list.
+        fulfillmentVersion: 0,
+        fulfillments: [],
         // Never selected by any Order field; the publicGetOrderReceipt read is
         // the only code path that reads it back.
         receiptToken: util.autoId(),
@@ -173,20 +182,20 @@ export function request(ctx) {
         transactItems: [
             {
                 // UpdateItem on the campaigns table (#746): maintains the
-                // denormalized totalOrders/totalRevenue counters, and through
-                // its condition verifies the campaign item still exists (the
-                // ARCH-1 guard). A concurrent deleteCampaign deletes this
-                // item, failing the condition and cancelling the entire
-                // transaction. DynamoDB forbids two operations on one item in
-                // a transaction, so the existence guard cannot be a separate
-                // ConditionCheck on this same item.
+                // denormalized totalOrders/totalRevenueCents counters (integer
+                // cents, no rounding), and through its condition verifies the
+                // campaign item still exists (the ARCH-1 guard). A concurrent
+                // deleteCampaign deletes this item, failing the condition and
+                // cancelling the entire transaction. DynamoDB forbids two
+                // operations on one item in a transaction, so the existence
+                // guard cannot be a separate ConditionCheck on this same item.
                 operation: 'UpdateItem',
                 table: campaignsTableName,
                 key: util.dynamodb.toMapValues({ profileId: profileId, campaignId: campaignId }),
                 update: {
-                    expression: 'ADD #totalOrders :one, #totalRevenue :amount',
-                    expressionNames: { '#totalOrders': 'totalOrders', '#totalRevenue': 'totalRevenue' },
-                    expressionValues: util.dynamodb.toMapValues({ ':one': 1, ':amount': orderItem.totalAmount })
+                    expression: 'ADD #totalOrders :one, #totalRevenueCents :amount',
+                    expressionNames: { '#totalOrders': 'totalOrders', '#totalRevenueCents': 'totalRevenueCents' },
+                    expressionValues: util.dynamodb.toMapValues({ ':one': 1, ':amount': orderItem.totalAmountCents })
                 },
                 condition: {
                     expression: 'attribute_exists(campaignId)'

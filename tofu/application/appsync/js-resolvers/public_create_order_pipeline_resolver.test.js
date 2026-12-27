@@ -15,11 +15,11 @@ describe('public_create_order_pipeline_resolver response', () => {
 
     it('fails loudly when the write step produced no receipt', () => {
         assert.throws(() => response({}), /INTERNAL_ERROR: Order could not be placed/);
-        assert.throws(() => response({ prev: { result: { totalAmount: 1 } } }), /INTERNAL_ERROR: Order could not be placed/);
+        assert.throws(() => response({ prev: { result: { totalAmountCents: 1 } } }), /INTERNAL_ERROR: Order could not be placed/);
     });
 
     it('passes the write step receipt through unchanged', () => {
-        const receipt = { orderId: 'ORDER#c1#s', receiptUrl: '/r/c1/s/t', totalAmount: 1 };
+        const receipt = { orderId: 'ORDER#c1#s', receiptUrl: '/r/c1/s/t', totalAmountCents: 1 };
         assert.strictEqual(response({ prev: { result: receipt } }), receipt);
     });
 });

@@ -321,45 +321,6 @@ describe('update_campaign_fn request', () => {
     assert.match(capturedError.message, /unitNumber is required/i);
   });
 
-  it('rejects unit field updates for shared campaigns', () => {
-    const ctx = {
-      stash: {
-        campaign: {
-          profileId: 'PROFILE#scout',
-          campaignId: 'CAMPAIGN#c1',
-          campaignName: 'Fall',
-          campaignYear: 2024,
-          sharedCampaignCode: 'SHARED-ABC',
-        },
-      },
-      args: {
-        input: {
-          unitType: 'Pack',
-          unitNumber: 158,
-          city: 'Springfield',
-          state: 'IL',
-        },
-      },
-    };
-
-    let capturedError = null;
-    const originalError = util.error;
-    util.error = (message, type) => {
-      capturedError = { message, type };
-      throw new Error(message);
-    };
-    try {
-      request(ctx);
-    } catch (_err) {
-      // expected
-    } finally {
-      util.error = originalError;
-    }
-
-    assert.ok(capturedError);
-    assert.match(capturedError.message, /cannot be changed for campaigns created from a shared campaign/i);
-  });
-
   it('does not add unitCampaignKey when unit fields are cleared', () => {
     const ctx = {
       stash: {

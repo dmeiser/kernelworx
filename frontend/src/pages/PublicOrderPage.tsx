@@ -21,7 +21,7 @@ import { ProductPicker } from '../components/public/ProductPicker';
 import { PaymentMethodChoice } from '../components/public/PaymentMethodChoice';
 import { NoEmailConfirmDialog } from '../components/public/NoEmailConfirmDialog';
 import { PublicOrderSuccess } from '../components/public/PublicOrderSuccess';
-import { formatCurrency } from '../lib/api-utils';
+import { formatCents } from '../lib/money';
 import { MAX_BUYER_NOTES_LENGTH } from '../lib/publicOrderValidation';
 import { usePublicOrderForm } from '../hooks/usePublicOrderForm';
 import { usePublicOrderOffer } from '../hooks/usePublicOrderOffer';
@@ -171,7 +171,7 @@ const FormView: React.FC<FormViewProps> = ({ offer, token, onQrExpired }) => {
       />
 
       <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }} data-testid="order-total">
-        Estimated total: {formatCurrency(order.totalAmount)}
+        Estimated total: {formatCents(order.totalAmountCents)}
       </Typography>
 
       <Divider sx={{ my: 3 }} />

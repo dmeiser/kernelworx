@@ -88,7 +88,7 @@ const CampaignsGrid: React.FC<CampaignsGridProps> = ({ campaigns, profileId, sec
               campaignYear={campaign.campaignYear}
               isActive={campaign.isActive ?? true}
               totalOrders={campaign.totalOrders ?? undefined}
-              totalRevenue={campaign.totalRevenue ?? undefined}
+              totalRevenueCents={campaign.totalRevenueCents ?? undefined}
               profileId={profileId}
             />
           </Grid>

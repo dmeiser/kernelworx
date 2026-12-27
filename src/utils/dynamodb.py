@@ -261,9 +261,19 @@ class TableAccessor:
         return self._get_table("invites")
 
     @property
-    def shared_campaigns(self) -> "Table":
-        """Get shared campaigns table instance."""
-        return self._get_table("shared_campaigns")
+    def units(self) -> "Table":
+        """Get units table instance (show-and-sell rebuild)."""
+        return self._get_table("units")
+
+    @property
+    def unit_campaign_ledger(self) -> "Table":
+        """Get unit-campaign ledger table instance (show-and-sell rebuild)."""
+        return self._get_table("unit_campaign_ledger")
+
+    @property
+    def public_order_throttles(self) -> "Table":
+        """Get public-order throttles table instance (SEC-6 abuse guard)."""
+        return self._get_table("public_order_throttles")
 
 
 # Singleton instance for import

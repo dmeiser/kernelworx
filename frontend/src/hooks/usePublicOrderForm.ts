@@ -72,7 +72,7 @@ function outcomeOfSubmission(
     receipt: {
       orderId: created.orderId,
       receiptUrl: created.receiptUrl,
-      totalAmount: created.totalAmount,
+      totalAmountCents: created.totalAmountCents,
       buyerEmailProvided: created.buyerEmailProvided,
       confirmationEmailSent: created.confirmationEmailSent,
     },
@@ -167,19 +167,20 @@ export function usePublicOrderForm({ offer, token }: UsePublicOrderFormArgs) {
 
   // Unit prices are looked up by id once per offer, not per line item per
   // keystroke; the estimate is built from exactly the items the submit path
-  // will send, so the two can never disagree.
-  const priceById = useMemo(
-    () => new Map(offer.products.map((product) => [product.productId, product.price])),
+  // will send, so the two can never disagree. Every operand is integer cents,
+  // so the total is exact — no float ever enters it.
+  const priceCentsById = useMemo(
+    () => new Map(offer.products.map((product) => [product.productId, product.priceCents])),
     [offer.products],
   );
 
-  const totalAmount = useMemo(
+  const totalAmountCents = useMemo(
     () =>
       submittedLineItems(form.lineItems).reduce(
-        (total, item) => total + (priceById.get(item.productId) ?? 0) * item.quantity,
+        (total, item) => total + (priceCentsById.get(item.productId) ?? 0) * item.quantity,
         0,
       ),
-    [form.lineItems, priceById],
+    [form.lineItems, priceCentsById],
   );
 
   return {
@@ -190,7 +191,7 @@ export function usePublicOrderForm({ offer, token }: UsePublicOrderFormArgs) {
     submitError,
     receipt,
     summary,
-    totalAmount,
+    totalAmountCents,
     setField,
     setAddressField,
     setQuantity,

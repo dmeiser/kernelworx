@@ -178,4 +178,3 @@ def test_catalog_preview_page(owner_page: Page) -> None:
     assert "Preview Product" in names, f"Expected Preview Product in table; got: {names}"
     assert catalogs.preview_has_product("Preview Product", 30.0)
     assert catalogs.get_preview_create_campaign_button_visible(), "Create Campaign button must be visible"
-    assert catalogs.get_preview_create_shared_campaign_button_visible(), "Create Shared Campaign button must be visible"

@@ -20,7 +20,7 @@ export const PUBLIC_GET_ORDER_OFFER = gql`
       products {
         productId
         productName
-        price
+        priceCents
         description
         sortOrder
       }
@@ -38,7 +38,7 @@ export const PUBLIC_CREATE_ORDER = gql`
     publicCreateOrder(input: $input) {
       orderId
       receiptUrl
-      totalAmount
+      totalAmountCents
       buyerEmailProvided
       confirmationEmailSent
     }
@@ -56,10 +56,10 @@ export const PUBLIC_GET_ORDER_RECEIPT = gql`
         productId
         productName
         quantity
-        pricePerUnit
-        subtotal
+        pricePerUnitCents
+        subtotalCents
       }
-      totalAmount
+      totalAmountCents
       paymentMethodName
       status
       buyerFirstName

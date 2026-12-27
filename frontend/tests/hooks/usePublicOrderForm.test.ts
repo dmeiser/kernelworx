@@ -40,8 +40,8 @@ const offer: PublicOfferView = {
   campaignId: 'CAMPAIGN#c1',
   campaignName: 'Spring Sale',
   products: [
-    { productId: 'PROD#1', productName: 'Cookie Box', price: 10 },
-    { productId: 'PROD#2', productName: 'Magazine', price: 4 },
+    { productId: 'PROD#1', productName: 'Cookie Box', priceCents: 1000 },
+    { productId: 'PROD#2', productName: 'Magazine', priceCents: 400 },
   ],
   paymentMethods: [{ name: 'Venmo', qrCodeUrl: null }],
 };
@@ -62,7 +62,7 @@ const successPayload = (overrides: Partial<GqlPublicCreateOrderMutation['publicC
     publicCreateOrder: {
       orderId: 'ORDER#c1#abc',
       receiptUrl: '/r/c1/abc',
-      totalAmount: 24,
+      totalAmountCents: 2400,
       buyerEmailProvided: true,
       confirmationEmailSent: true,
       ...overrides,
@@ -136,9 +136,9 @@ describe('usePublicOrderForm quantity clamping', () => {
   it('excludes an out-of-range quantity from the estimate rather than subtracting from it', () => {
     const { hook } = renderFormHook();
     act(() => hook.current.setQuantity('PROD#1', 1));
-    expect(hook.current.totalAmount).toBe(10);
+    expect(hook.current.totalAmountCents).toBe(1000);
     act(() => hook.current.setQuantity('PROD#1', -3));
-    expect(hook.current.totalAmount).toBe(0);
+    expect(hook.current.totalAmountCents).toBe(0);
   });
 
   it('estimates from the offer prices of the submitted items only', () => {
@@ -146,7 +146,7 @@ describe('usePublicOrderForm quantity clamping', () => {
     act(() => hook.current.setQuantity('PROD#1', 2));
     act(() => hook.current.setQuantity('PROD#2', 1));
     act(() => hook.current.setQuantity('PROD#GONE', 5));
-    expect(hook.current.totalAmount).toBe(24);
+    expect(hook.current.totalAmountCents).toBe(2400);
   });
 });
 
@@ -361,7 +361,7 @@ describe('usePublicOrderForm success state', () => {
     await waitFor(() => expect(hook.current.receipt).not.toBeNull());
     expect(hook.current.receipt?.orderId).toBe('ORDER#c1#abc');
     expect(hook.current.summary?.lineItems).toEqual([
-      { productId: 'PROD#1', productName: 'Cookie Box', quantity: 2, pricePerUnit: 10, subtotal: 20 },
+      { productId: 'PROD#1', productName: 'Cookie Box', quantity: 2, pricePerUnitCents: 1000, subtotalCents: 2000 },
     ]);
     expect(hook.current.summary?.paymentMethod).toBe('Venmo');
   });

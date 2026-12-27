@@ -14,7 +14,7 @@
 
 import { memo } from 'react';
 import { Alert, Box, Stack, TextField, Typography } from '@mui/material';
-import { formatCurrency } from '../../lib/api-utils';
+import { formatCents } from '../../lib/money';
 import { MAX_PUBLIC_QUANTITY } from '../../lib/publicOrderValidation';
 import type { PublicProductView } from './publicOrderTypes';
 
@@ -31,7 +31,7 @@ const ProductRow = memo<ProductRowProps>(({ product, quantity, onQuantityChange 
         {product.productName}
       </Typography>
       <Typography variant="body2" color="text.secondary">
-        {formatCurrency(product.price)}
+        {formatCents(product.priceCents)}
       </Typography>
       {product.description ? (
         <Typography variant="body2" color="text.secondary">

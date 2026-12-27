@@ -15,7 +15,7 @@ import { LoadingState } from './LoadingState';
 import { ErrorAlert } from './ErrorAlert';
 import { LIST_ORDERS_BY_CAMPAIGN } from '../lib/graphql';
 import { ensureCampaignId } from '../lib/ids';
-import { formatCurrency } from '../lib/api-utils';
+import { formatCents } from '../lib/money';
 import type { GqlOrder } from '../types';
 
 interface CampaignSummaryTilesProps {
@@ -38,7 +38,7 @@ export const CampaignSummaryTiles: React.FC<CampaignSummaryTilesProps> = ({ camp
 
   // Calculate statistics
   const totalOrders = orders.length;
-  const totalRevenue = orders.reduce((sum, order) => sum + order.totalAmount, 0);
+  const totalRevenueCents = orders.reduce((sum, order) => sum + order.totalAmountCents, 0);
   const uniqueCustomers = new Set(orders.map((order) => order.customerName)).size;
   const totalItemsSold = orders.reduce(
     (sum, order) => sum + order.lineItems.reduce((itemSum, item) => itemSum + item.quantity, 0),
@@ -74,7 +74,7 @@ export const CampaignSummaryTiles: React.FC<CampaignSummaryTilesProps> = ({ camp
           <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap">
             <AttachMoney color="success" sx={{ fontSize: 40 }} />
             <Box>
-              <Typography variant="h4">{formatCurrency(totalRevenue)}</Typography>
+              <Typography variant="h4">{formatCents(totalRevenueCents)}</Typography>
               <Typography variant="body2" color="text.secondary">
                 Total Sales
               </Typography>

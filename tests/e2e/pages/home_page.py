@@ -17,7 +17,6 @@ class HomePage(BasePage):
     _MY_SCOUTS_TILE: str = "My Scouts"
     _PAYMENT_METHODS_TILE: str = "Payment Methods"
     _CATALOGS_TILE: str = "Catalogs"
-    _SHARED_CAMPAIGNS_TILE: str = "Shared Campaigns"
 
     def __init__(self, page: Page) -> None:
         """Store the Playwright Page instance."""
@@ -68,9 +67,4 @@ class HomePage(BasePage):
     def click_catalogs(self) -> None:
         """Click the *Catalogs* quick-action tile."""
         self.page.get_by_role("heading", name=self._CATALOGS_TILE).first.click()
-        self.wait_for_loading()
-
-    def click_shared_campaigns(self) -> None:
-        """Click the *Shared Campaigns* quick-action tile."""
-        self.page.get_by_role("heading", name=self._SHARED_CAMPAIGNS_TILE).first.click()
         self.wait_for_loading()

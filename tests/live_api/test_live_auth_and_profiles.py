@@ -12,8 +12,8 @@ deviation is documented at the assertion (ADR-0001: comments explain why).
 
 Coverage:
 
-* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (28 Queries +
-  40 Mutations; the three ``@aws_api_key`` public-order operations excluded)
+* SEC-AUTH-ANON / SEC-AUTH-APIKEY — every Cognito-only operation (39 Queries +
+  74 Mutations; the three ``@aws_api_key`` public-order operations excluded)
   must be denied to an anonymous caller and to an API-key caller, and must
   never carry data. The schema admits any authenticated Cognito user to every
   default-mode field (AppSync resolver-only authorization posture), so auth
@@ -51,8 +51,30 @@ _SWEEP_CAMPAIGN_ID = "CAMPAIGN#live-auth-sweep-dummy"
 _SWEEP_CATALOG_ID = "CATALOG#live-auth-sweep-dummy"
 _SWEEP_ORDER_ID = "ORDER#live-auth-sweep-dummy"
 _SWEEP_PRODUCT_ID = "PRODUCT#live-auth-sweep-dummy"
-_SWEEP_SHARED_CODE = "LIVEAUTHSWEEPDUMMY"
+_SWEEP_INVITE_CODE = "LIVEAUTHSWEEPDUMMY"
 _SWEEP_EMAIL = "live-auth-sweep-dummy@example.com"
+# Show & Sell unit-surface dummy identifiers (rebuild slice 2). The values
+# never reach a resolver — the auth-mode sweep is denied before argument
+# validation — they only make the documents schema-complete.
+_SWEEP_UNIT_ID = "UNIT#live-auth-sweep-dummy"
+_SWEEP_UNIT_CAMPAIGN_ID = "unit-campaign#live-auth-sweep-dummy"
+_SWEEP_PAYMENT_METHOD_ID = "payment-method#live-auth-sweep-dummy"
+_SWEEP_JOIN_CODE = "live-auth-sweep-dummy"
+_SWEEP_SHA256_HEX = "0" * 64
+# Show & Sell inventory & fulfillment dummy identifiers (rebuild slice 3).
+# Like the unit-surface dummies above, these never reach a resolver — the
+# auth-mode sweep is denied before argument validation — they only make the
+# documents schema-complete.
+_SWEEP_LINE_ITEM_ID = "line-item#live-auth-sweep-dummy"
+_SWEEP_FULFILLMENT_ID = "fulfillment#live-auth-sweep-dummy"
+# Show & Sell scheduling dummy identifiers (rebuild slice 3B), same rule.
+_SWEEP_SHOW_AND_SELL_ID = "show-and-sell#live-auth-sweep-dummy"
+_SWEEP_SLOT_ID = "slot#live-auth-sweep-dummy"
+# Show & Sell sales/we-owe/finalization dummy identifiers (rebuild slice 4),
+# same rule: the auth-mode sweep rejects before argument validation, so these
+# only make the documents schema-complete.
+_SWEEP_SALE_ID = "sale#live-auth-sweep-dummy"
+_SWEEP_WE_OWE_ID = "we-owe#live-auth-sweep-dummy"
 
 # GSI locator convergence bounds: a sharer's profile reads authorize off the
 # eventually consistent profileId-index locator (fetch_profile step 2), so
@@ -61,15 +83,35 @@ _SWEEP_EMAIL = "live-auth-sweep-dummy@example.com"
 _GSI_TIMEOUT_SECONDS = 10.0
 _GSI_POLL_SECONDS = 0.5
 
-# The full Cognito-only surface: 28 Queries + 40 Mutations. The three
+# The full Cognito-only surface: 39 Queries + 74 Mutations. The three
 # @aws_api_key public-order operations (publicGetOrderOffer,
 # publicGetOrderReceipt, publicCreateOrder) are excluded by design — they are
 # SUPPOSED to answer API-key callers and are pinned by the public-orders suite.
 # Each entry is (operation name, document, variables); documents name their
 # operations and never use anonymous operation sets, and every selection set is
 # schema-valid (__typename suffices for object types; scalar leaves carry none).
+# The Show & Sell unit-surface documents follow the input-object shapes the
+# schema pins: every unit mutation takes ``input: XxxInput!`` (with its
+# required ``idempotencyKey``), ``myUnits`` has no arguments, and the scalar
+# returns (``AWSURL``, ``Boolean!``) carry no selection set. The slice-3
+# inventory documents follow the same rules: the three queries take their
+# required ``unitCampaignId`` as a top-level argument, the seven mutations
+# wrap every field in ``input: XxxInput!`` (with the required ``idempotencyKey``),
+# and the enum arguments (``movementType``, ``source``) carry valid enum values
+# so schema validation passes before the auth check rejects the call. The
+# slice-3B Show & Sell documents follow the same rules: the three queries take
+# their required identifiers as top-level arguments, and the nine mutations
+# wrap every field in ``input: XxxInput!`` (with the required ``idempotencyKey``
+# and ``expectedVersion`` guards, and valid AWSDateTime instants for the window
+# arguments). The slice-4 sales/we-owe/finalization documents follow the same
+# rules again: the three queries take their required identifiers as top-level
+# arguments, and the eight mutations wrap every field in ``input: XxxInput!``
+# (with the required ``idempotencyKey`` and version guards, a valid
+# ``WeOweFulfillmentSource`` enum value, and empty-but-typed lists for
+# ``roundingAssignments`` and ``returns`` so schema validation passes before
+# the auth check rejects the call).
 _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
-    # --- Queries (28) ---
+    # --- Queries (39) ---
     (
         "getMyAccount",
         """query GetMyAccount {
@@ -176,79 +218,6 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         {"profileId": _SWEEP_PROFILE_ID},
     ),
     (
-        "getSharedCampaign",
-        """query GetSharedCampaign($code: String!) {
-  getSharedCampaign(sharedCampaignCode: $code) { __typename }
-}""",
-        {"code": _SWEEP_SHARED_CODE},
-    ),
-    (
-        "listMySharedCampaigns",
-        """query ListMySharedCampaigns {
-  listMySharedCampaigns { __typename }
-}""",
-        {},
-    ),
-    (
-        "findSharedCampaigns",
-        """query FindSharedCampaigns(
-  $unitType: String!
-  $unitNumber: Int!
-  $city: String!
-  $state: String!
-  $campaignName: String!
-  $campaignYear: Int!
-) {
-  findSharedCampaigns(
-    unitType: $unitType
-    unitNumber: $unitNumber
-    city: $city
-    state: $state
-    campaignName: $campaignName
-    campaignYear: $campaignYear
-  ) { __typename }
-}""",
-        {
-            "unitType": "SweepTroop",
-            "unitNumber": 1,
-            "city": "Sweepville",
-            "state": "CA",
-            "campaignName": "SweepFall",
-            "campaignYear": 2024,
-        },
-    ),
-    (
-        "getUnitReport",
-        """query GetUnitReport(
-  $unitType: String!
-  $unitNumber: Int!
-  $city: String
-  $state: String
-  $campaignName: String!
-  $campaignYear: Int!
-  $catalogId: ID!
-) {
-  getUnitReport(
-    unitType: $unitType
-    unitNumber: $unitNumber
-    city: $city
-    state: $state
-    campaignName: $campaignName
-    campaignYear: $campaignYear
-    catalogId: $catalogId
-  ) { __typename }
-}""",
-        {
-            "unitType": "SweepTroop",
-            "unitNumber": 1,
-            "city": "Sweepville",
-            "state": "CA",
-            "campaignName": "SweepFall",
-            "campaignYear": 2024,
-            "catalogId": _SWEEP_CATALOG_ID,
-        },
-    ),
-    (
         "myPaymentMethods",
         """query MyPaymentMethods {
   myPaymentMethods { __typename }
@@ -298,20 +267,143 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         {"accountId": _SWEEP_ACCOUNT_ID},
     ),
     (
-        "adminGetUserSharedCampaigns",
-        """query AdminGetUserSharedCampaigns($accountId: ID!) {
-  adminGetUserSharedCampaigns(accountId: $accountId) { __typename }
-}""",
-        {"accountId": _SWEEP_ACCOUNT_ID},
-    ),
-    (
         "adminGetProfileShares",
         """query AdminGetProfileShares($profileId: ID!) {
   adminGetProfileShares(profileId: $profileId) { __typename }
 }""",
         {"profileId": _SWEEP_PROFILE_ID},
     ),
-    # --- Mutations (40) ---
+    # --- Show & Sell unit Queries (slice 2) ------------------------------------
+    (
+        "myUnits",
+        """query MyUnits {
+  myUnits { __typename }
+}""",
+        {},
+    ),
+    (
+        "unit",
+        """query Unit($unitId: ID!) {
+  unit(unitId: $unitId) { __typename }
+}""",
+        {"unitId": _SWEEP_UNIT_ID},
+    ),
+    (
+        "unitPaymentMethodQrDownloadUrl",
+        """query UnitPaymentMethodQrDownloadUrl($unitId: ID!, $paymentMethodId: ID!) {
+  unitPaymentMethodQrDownloadUrl(unitId: $unitId, paymentMethodId: $paymentMethodId)
+}""",
+        {"unitId": _SWEEP_UNIT_ID, "paymentMethodId": _SWEEP_PAYMENT_METHOD_ID},
+    ),
+    (
+        "unitCampaignJoinInfo",
+        """query UnitCampaignJoinInfo($joinCode: String!) {
+  unitCampaignJoinInfo(joinCode: $joinCode) { __typename }
+}""",
+        {"joinCode": _SWEEP_JOIN_CODE},
+    ),
+    # --- Inventory & fulfillment Queries (slice 3) -----------------------------
+    # The three inventory queries take their required ``unitCampaignId`` as a
+    # top-level argument; ``inventoryMovements`` also pins a valid
+    # ``movementType`` enum value so the document is schema-valid.
+    (
+        "unitCampaignInventory",
+        """query UnitCampaignInventory($unitCampaignId: ID!) {
+  unitCampaignInventory(unitCampaignId: $unitCampaignId) { __typename }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    (
+        "inventoryMovements",
+        """query InventoryMovements($unitCampaignId: ID!, $movementType: InventoryMovementType) {
+  inventoryMovements(unitCampaignId: $unitCampaignId, movementType: $movementType) { __typename }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID, "movementType": "RECEIPT"},
+    ),
+    (
+        "unitScoutCampaignOrders",
+        """query UnitScoutCampaignOrders($unitCampaignId: ID!) {
+  unitScoutCampaignOrders(unitCampaignId: $unitCampaignId) { __typename }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    # --- Show & Sell scheduling Queries (slice 3B) ------------------------------
+    # The three Show & Sell queries take their required identifiers as
+    # top-level arguments; ``includePast`` pins a valid Boolean so the
+    # document is schema-valid before the auth check rejects the call.
+    (
+        "unitCampaignShowAndSells",
+        """query UnitCampaignShowAndSells($unitCampaignId: ID!) {
+  unitCampaignShowAndSells(unitCampaignId: $unitCampaignId) { __typename }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    (
+        "showAndSellSchedule",
+        """query ShowAndSellSchedule($showAndSellId: ID!) {
+  showAndSellSchedule(showAndSellId: $showAndSellId) { __typename }
+}""",
+        {"showAndSellId": _SWEEP_SHOW_AND_SELL_ID},
+    ),
+    (
+        "scoutCampaignOpportunities",
+        """query ScoutCampaignOpportunities($campaignId: ID!, $includePast: Boolean) {
+  scoutCampaignOpportunities(campaignId: $campaignId, includePast: $includePast) { __typename }
+}""",
+        {"campaignId": _SWEEP_CAMPAIGN_ID, "includePast": False},
+    ),
+    # --- Show & Sell sales/we-owe/finalization Queries (slice 4) ----------------
+    # The three slice-4 queries take their required identifiers as top-level
+    # arguments; each selection set names one scalar leaf of its return type
+    # so the document is schema-valid before the auth check rejects the call.
+    (
+        "showAndSellDataset",
+        """query ShowAndSellDataset($showAndSellId: ID!) {
+  showAndSellDataset(showAndSellId: $showAndSellId) { unitId }
+}""",
+        {"showAndSellId": _SWEEP_SHOW_AND_SELL_ID},
+    ),
+    (
+        "unitCampaignWeOweObligations",
+        """query UnitCampaignWeOweObligations($unitCampaignId: ID!) {
+  unitCampaignWeOweObligations(unitCampaignId: $unitCampaignId) { weOweId }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    (
+        "unitCampaignCreditSummaries",
+        """query UnitCampaignCreditSummaries($unitCampaignId: ID!) {
+  unitCampaignCreditSummaries(unitCampaignId: $unitCampaignId) { campaignId }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    # --- Unit & scout campaign reporting datasets (slice 6A) --------------------
+    # The three reporting-dataset queries take their required identifiers as
+    # top-level arguments; each selection set names one scalar leaf of its
+    # return type so the document is schema-valid before the auth check
+    # rejects the call.
+    (
+        "unitCampaignDataset",
+        """query UnitCampaignDataset($unitCampaignId: ID!) {
+  unitCampaignDataset(unitCampaignId: $unitCampaignId) { unitId }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    (
+        "unitCampaignOrderLines",
+        """query UnitCampaignOrderLines($unitCampaignId: ID!) {
+  unitCampaignOrderLines(unitCampaignId: $unitCampaignId) { nextToken }
+}""",
+        {"unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID},
+    ),
+    (
+        "scoutCampaignDataset",
+        """query ScoutCampaignDataset($campaignId: ID!) {
+  scoutCampaignDataset(campaignId: $campaignId) { profileId }
+}""",
+        {"campaignId": _SWEEP_CAMPAIGN_ID},
+    ),
+    # --- Mutations (74) ---
     (
         "updateMyAccount",
         """mutation UpdateMyAccount($input: UpdateMyAccountInput!) {
@@ -399,7 +491,7 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             "input": {
                 "catalogName": "SweepCatalog",
                 "isPublic": False,
-                "products": [{"productName": "SweepProduct", "price": 1.0, "sortOrder": 1}],
+                "products": [{"productName": "SweepProduct", "priceCents": 100, "sortOrder": 1}],
             }
         },
     ),
@@ -413,7 +505,7 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             "input": {
                 "catalogName": "SweepCatalog",
                 "isPublic": False,
-                "products": [{"productName": "SweepProduct", "price": 1.0, "sortOrder": 1}],
+                "products": [{"productName": "SweepProduct", "priceCents": 100, "sortOrder": 1}],
             },
         },
     ),
@@ -455,37 +547,6 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         {"orderId": _SWEEP_ORDER_ID},
     ),
     (
-        "createSharedCampaign",
-        """mutation CreateSharedCampaign($input: CreateSharedCampaignInput!) {
-  createSharedCampaign(input: $input) { __typename }
-}""",
-        {
-            "input": {
-                "catalogId": _SWEEP_CATALOG_ID,
-                "campaignName": "SweepFall",
-                "campaignYear": 2024,
-                "unitType": "SweepTroop",
-                "unitNumber": 1,
-                "city": "Sweepville",
-                "state": "CA",
-            }
-        },
-    ),
-    (
-        "updateSharedCampaign",
-        """mutation UpdateSharedCampaign($input: UpdateSharedCampaignInput!) {
-  updateSharedCampaign(input: $input) { __typename }
-}""",
-        {"input": {"sharedCampaignCode": _SWEEP_SHARED_CODE, "isActive": True}},
-    ),
-    (
-        "deleteSharedCampaign",
-        """mutation DeleteSharedCampaign($code: String!) {
-  deleteSharedCampaign(sharedCampaignCode: $code)
-}""",
-        {"code": _SWEEP_SHARED_CODE},
-    ),
-    (
         "createProfileInvite",
         """mutation CreateProfileInvite($input: CreateProfileInviteInput!) {
   createProfileInvite(input: $input) { __typename }
@@ -497,14 +558,14 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         """mutation DeleteProfileInvite($profileId: ID!, $inviteCode: ID!) {
   deleteProfileInvite(profileId: $profileId, inviteCode: $inviteCode)
 }""",
-        {"profileId": _SWEEP_PROFILE_ID, "inviteCode": _SWEEP_SHARED_CODE},
+        {"profileId": _SWEEP_PROFILE_ID, "inviteCode": _SWEEP_INVITE_CODE},
     ),
     (
         "redeemProfileInvite",
         """mutation RedeemProfileInvite($input: RedeemProfileInviteInput!) {
   redeemProfileInvite(input: $input) { __typename }
 }""",
-        {"input": {"inviteCode": _SWEEP_SHARED_CODE}},
+        {"input": {"inviteCode": _SWEEP_INVITE_CODE}},
     ),
     (
         "shareProfileDirect",
@@ -621,13 +682,6 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         {"profileId": _SWEEP_PROFILE_ID, "targetAccountId": _SWEEP_ACCOUNT_ID},
     ),
     (
-        "adminUpdateCampaignSharedCode",
-        """mutation AdminUpdateCampaignSharedCode($campaignId: ID!, $sharedCampaignCode: String) {
-  adminUpdateCampaignSharedCode(campaignId: $campaignId, sharedCampaignCode: $sharedCampaignCode) { __typename }
-}""",
-        {"campaignId": _SWEEP_CAMPAIGN_ID, "sharedCampaignCode": _SWEEP_SHARED_CODE},
-    ),
-    (
         "createManagedCatalog",
         """mutation CreateManagedCatalog($input: CreateCatalogInput!) {
   createManagedCatalog(input: $input) { __typename }
@@ -636,7 +690,574 @@ _SWEEP_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
             "input": {
                 "catalogName": "SweepCatalog",
                 "isPublic": False,
-                "products": [{"productName": "SweepProduct", "price": 1.0, "sortOrder": 1}],
+                "products": [{"productName": "SweepProduct", "priceCents": 100, "sortOrder": 1}],
+            }
+        },
+    ),
+    # --- Show & Sell unit Mutations (slice 2) ----------------------------------
+    # Every mutation carries ``input: XxxInput!`` with the input's required
+    # fields; ``revokeUnitInvite`` / ``revokeUnitAccessGrant`` return
+    # ``Boolean!`` and so carry no selection set.
+    (
+        "createUnit",
+        """mutation CreateUnit($input: CreateUnitInput!) {
+  createUnit(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitType": "SweepTroop",
+                "unitNumber": 1,
+                "city": "Sweepville",
+                "state": "CA",
+                "timezone": "America/Los_Angeles",
+                "idempotencyKey": "live-auth-sweep-create-unit",
+            }
+        },
+    ),
+    (
+        "updateUnit",
+        """mutation UpdateUnit($input: UpdateUnitInput!) {
+  updateUnit(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-update-unit",
+            }
+        },
+    ),
+    (
+        "createUnitInvite",
+        """mutation CreateUnitInvite($input: CreateUnitInviteInput!) {
+  createUnitInvite(input: $input) { __typename }
+}""",
+        {"input": {"unitId": _SWEEP_UNIT_ID, "idempotencyKey": "live-auth-sweep-create-unit-invite"}},
+    ),
+    (
+        "revokeUnitInvite",
+        """mutation RevokeUnitInvite($input: RevokeUnitInviteInput!) {
+  revokeUnitInvite(input: $input)
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "inviteCode": _SWEEP_INVITE_CODE,
+                "idempotencyKey": "live-auth-sweep-revoke-unit-invite",
+            }
+        },
+    ),
+    (
+        "redeemUnitInvite",
+        """mutation RedeemUnitInvite($input: RedeemUnitInviteInput!) {
+  redeemUnitInvite(input: $input) { __typename }
+}""",
+        {"input": {"inviteCode": _SWEEP_INVITE_CODE, "idempotencyKey": "live-auth-sweep-redeem-unit-invite"}},
+    ),
+    (
+        "revokeUnitAccessGrant",
+        """mutation RevokeUnitAccessGrant($input: RevokeUnitAccessGrantInput!) {
+  revokeUnitAccessGrant(input: $input)
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "targetAccountId": _SWEEP_ACCOUNT_ID,
+                "idempotencyKey": "live-auth-sweep-revoke-unit-access-grant",
+            }
+        },
+    ),
+    (
+        "upsertUnitPaymentMethod",
+        """mutation UpsertUnitPaymentMethod($input: UpsertUnitPaymentMethodInput!) {
+  upsertUnitPaymentMethod(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "expectedUnitVersion": 1,
+                "displayName": "LiveAuthSweep",
+                "isActive": True,
+                "idempotencyKey": "live-auth-sweep-upsert-unit-payment-method",
+            }
+        },
+    ),
+    (
+        "requestUnitPaymentMethodQrUpload",
+        """mutation RequestUnitPaymentMethodQrUpload($input: RequestUnitPaymentMethodQrUploadInput!) {
+  requestUnitPaymentMethodQrUpload(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "paymentMethodId": _SWEEP_PAYMENT_METHOD_ID,
+                "contentType": "image/png",
+                "sha256Hex": _SWEEP_SHA256_HEX,
+                "fileSizeBytes": 1,
+                "idempotencyKey": "live-auth-sweep-request-unit-qr-upload",
+            }
+        },
+    ),
+    (
+        "confirmUnitPaymentMethodQrUpload",
+        """mutation ConfirmUnitPaymentMethodQrUpload($input: ConfirmUnitPaymentMethodQrUploadInput!) {
+  confirmUnitPaymentMethodQrUpload(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "paymentMethodId": _SWEEP_PAYMENT_METHOD_ID,
+                "expectedUnitVersion": 1,
+                "uploadS3Key": f"payment-qr-codes/units/{_SWEEP_UNIT_ID}/{_SWEEP_PAYMENT_METHOD_ID}/uploads/{_SWEEP_SHA256_HEX}-dummy.png",
+                "expectedSha256Hex": _SWEEP_SHA256_HEX,
+                "idempotencyKey": "live-auth-sweep-confirm-unit-qr-upload",
+            }
+        },
+    ),
+    (
+        "deleteUnitPaymentMethodQrCode",
+        """mutation DeleteUnitPaymentMethodQrCode($input: DeleteUnitPaymentMethodQrCodeInput!) {
+  deleteUnitPaymentMethodQrCode(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "paymentMethodId": _SWEEP_PAYMENT_METHOD_ID,
+                "expectedUnitVersion": 1,
+                "idempotencyKey": "live-auth-sweep-delete-unit-qr-code",
+            }
+        },
+    ),
+    (
+        "createUnitCampaign",
+        """mutation CreateUnitCampaign($input: CreateUnitCampaignInput!) {
+  createUnitCampaign(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitId": _SWEEP_UNIT_ID,
+                "campaignName": "SweepFall",
+                "campaignYear": 2024,
+                "catalogId": _SWEEP_CATALOG_ID,
+                "idempotencyKey": "live-auth-sweep-create-unit-campaign",
+            }
+        },
+    ),
+    (
+        "updateUnitCampaign",
+        """mutation UpdateUnitCampaign($input: UpdateUnitCampaignInput!) {
+  updateUnitCampaign(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-update-unit-campaign",
+            }
+        },
+    ),
+    (
+        "joinUnitCampaign",
+        """mutation JoinUnitCampaign($input: JoinUnitCampaignInput!) {
+  joinUnitCampaign(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "joinCode": _SWEEP_JOIN_CODE,
+                "profileId": _SWEEP_PROFILE_ID,
+                "campaignId": _SWEEP_CAMPAIGN_ID,
+                "idempotencyKey": "live-auth-sweep-join-unit-campaign",
+            }
+        },
+    ),
+    (
+        "removeUnitCampaignMembership",
+        """mutation RemoveUnitCampaignMembership($input: RemoveUnitCampaignMembershipInput!) {
+  removeUnitCampaignMembership(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "profileId": _SWEEP_PROFILE_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-remove-unit-campaign-membership",
+            }
+        },
+    ),
+    # --- Inventory & fulfillment Mutations (slice 3) ---------------------------
+    # Every inventory mutation wraps its fields in ``input: XxxInput!`` with
+    # the required ``idempotencyKey``; the two enum arguments (the fulfillment
+    # source) carry valid enum values so schema validation passes before the
+    # auth check rejects the call.
+    (
+        "recordInventoryReceipt",
+        """mutation RecordInventoryReceipt($input: RecordInventoryReceiptInput!) {
+  recordInventoryReceipt(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "productId": _SWEEP_PRODUCT_ID,
+                "quantity": 1,
+                "idempotencyKey": "live-auth-sweep-record-inventory-receipt",
+            }
+        },
+    ),
+    (
+        "adjustInventory",
+        """mutation AdjustInventory($input: AdjustInventoryInput!) {
+  adjustInventory(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "productId": _SWEEP_PRODUCT_ID,
+                "quantityDelta": 1,
+                "reason": "Live auth sweep correction",
+                "idempotencyKey": "live-auth-sweep-adjust-inventory",
+            }
+        },
+    ),
+    (
+        "adjustCouncilOnOrder",
+        """mutation AdjustCouncilOnOrder($input: AdjustCouncilOnOrderInput!) {
+  adjustCouncilOnOrder(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "productId": _SWEEP_PRODUCT_ID,
+                "quantityDelta": 1,
+                "idempotencyKey": "live-auth-sweep-adjust-council-on-order",
+            }
+        },
+    ),
+    (
+        "issueStockToScout",
+        """mutation IssueStockToScout($input: IssueStockToScoutInput!) {
+  issueStockToScout(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "profileId": _SWEEP_PROFILE_ID,
+                "campaignId": _SWEEP_CAMPAIGN_ID,
+                "productId": _SWEEP_PRODUCT_ID,
+                "quantity": 1,
+                "idempotencyKey": "live-auth-sweep-issue-stock-to-scout",
+            }
+        },
+    ),
+    (
+        "returnStockFromScout",
+        """mutation ReturnStockFromScout($input: ReturnStockFromScoutInput!) {
+  returnStockFromScout(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "profileId": _SWEEP_PROFILE_ID,
+                "campaignId": _SWEEP_CAMPAIGN_ID,
+                "items": [{"productId": _SWEEP_PRODUCT_ID, "quantity": 1}],
+                "idempotencyKey": "live-auth-sweep-return-stock-from-scout",
+            }
+        },
+    ),
+    (
+        "fulfillIndividualOrderLine",
+        """mutation FulfillIndividualOrderLine($input: FulfillIndividualOrderLineInput!) {
+  fulfillIndividualOrderLine(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "orderId": _SWEEP_ORDER_ID,
+                "lineItemId": _SWEEP_LINE_ITEM_ID,
+                "quantity": 1,
+                "source": "KERNEL_STOCK",
+                "expectedFulfillmentVersion": 1,
+                "idempotencyKey": "live-auth-sweep-fulfill-individual-order-line",
+            }
+        },
+    ),
+    (
+        "reverseIndividualOrderFulfillment",
+        """mutation ReverseIndividualOrderFulfillment($input: ReverseIndividualOrderFulfillmentInput!) {
+  reverseIndividualOrderFulfillment(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "orderId": _SWEEP_ORDER_ID,
+                "fulfillmentId": _SWEEP_FULFILLMENT_ID,
+                "reason": "Live auth sweep reversal",
+                "expectedFulfillmentVersion": 1,
+                "idempotencyKey": "live-auth-sweep-reverse-individual-order-fulfillment",
+            }
+        },
+    ),
+    # --- Show & Sell scheduling Mutations (slice 3B) ----------------------------
+    # Every Show & Sell mutation wraps its fields in ``input: XxxInput!`` with
+    # the required ``idempotencyKey``; the version guards carry true ints and
+    # the window arguments carry valid AWSDateTime instants, so schema
+    # validation passes before the auth check rejects the call.
+    (
+        "createShowAndSell",
+        """mutation CreateShowAndSell($input: CreateShowAndSellInput!) {
+  createShowAndSell(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "unitCampaignId": _SWEEP_UNIT_CAMPAIGN_ID,
+                "locationName": "Sweepville Community Center",
+                "startAt": "2026-01-01T09:00:00Z",
+                "endAt": "2026-01-01T17:00:00Z",
+                "idempotencyKey": "live-auth-sweep-create-show-and-sell",
+            }
+        },
+    ),
+    (
+        "updateShowAndSell",
+        """mutation UpdateShowAndSell($input: UpdateShowAndSellInput!) {
+  updateShowAndSell(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-update-show-and-sell",
+            }
+        },
+    ),
+    (
+        "cancelShowAndSell",
+        """mutation CancelShowAndSell($input: CancelShowAndSellInput!) {
+  cancelShowAndSell(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "expectedVersion": 1,
+                "reason": "Live auth sweep cancellation",
+                "idempotencyKey": "live-auth-sweep-cancel-show-and-sell",
+            }
+        },
+    ),
+    (
+        "assignShowAndSellInventory",
+        """mutation AssignShowAndSellInventory($input: AssignShowAndSellInventoryInput!) {
+  assignShowAndSellInventory(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "items": [{"productId": _SWEEP_PRODUCT_ID, "quantity": 1}],
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-assign-show-and-sell-inventory",
+            }
+        },
+    ),
+    (
+        "upsertShowAndSellSlot",
+        """mutation UpsertShowAndSellSlot($input: UpsertShowAndSellSlotInput!) {
+  upsertShowAndSellSlot(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "startAt": "2026-01-01T09:00:00Z",
+                "endAt": "2026-01-01T12:00:00Z",
+                "capacity": 1,
+                "expectedEventVersion": 1,
+                "idempotencyKey": "live-auth-sweep-upsert-show-and-sell-slot",
+            }
+        },
+    ),
+    (
+        "deleteShowAndSellSlot",
+        """mutation DeleteShowAndSellSlot($input: DeleteShowAndSellSlotInput!) {
+  deleteShowAndSellSlot(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "slotId": _SWEEP_SLOT_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-delete-show-and-sell-slot",
+            }
+        },
+    ),
+    (
+        "signupScoutForShowAndSellSlot",
+        """mutation SignupScoutForShowAndSellSlot($input: SignupScoutForShowAndSellSlotInput!) {
+  signupScoutForShowAndSellSlot(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "slotId": _SWEEP_SLOT_ID,
+                "campaignId": _SWEEP_CAMPAIGN_ID,
+                "profileId": _SWEEP_PROFILE_ID,
+                "idempotencyKey": "live-auth-sweep-signup-scout-show-and-sell-slot",
+            }
+        },
+    ),
+    (
+        "cancelShowAndSellSignup",
+        """mutation CancelShowAndSellSignup($input: CancelShowAndSellSignupInput!) {
+  cancelShowAndSellSignup(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "slotId": _SWEEP_SLOT_ID,
+                "profileId": _SWEEP_PROFILE_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-cancel-show-and-sell-signup",
+            }
+        },
+    ),
+    (
+        "confirmShowAndSellWork",
+        """mutation ConfirmShowAndSellWork($input: ConfirmShowAndSellWorkInput!) {
+  confirmShowAndSellWork(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "work": [{"slotId": _SWEEP_SLOT_ID, "profileId": _SWEEP_PROFILE_ID, "actualMinutes": 0}],
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-confirm-show-and-sell-work",
+            }
+        },
+    ),
+    # --- Show & Sell sales/we-owe/finalization Mutations (slice 4) --------------
+    # Same input-object rules as the slice-3B mutations: ``input: XxxInput!``
+    # with the required ``idempotencyKey`` and version guards. The slice-4
+    # payloads additionally carry a payment method code, sale lines, a valid
+    # ``WeOweFulfillmentSource`` enum value, and empty-but-typed lists for
+    # ``roundingAssignments`` and ``returns`` so schema validation passes
+    # before the auth check rejects the call.
+    (
+        "createShowAndSellSale",
+        """mutation CreateShowAndSellSale($input: CreateShowAndSellSaleInput!) {
+  createShowAndSellSale(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "paymentMethodCode": "CASH",
+                "lineItems": [{"productId": _SWEEP_PRODUCT_ID, "immediateQty": 1, "weOweQty": 0}],
+                "expectedEventVersion": 1,
+                "idempotencyKey": "live-auth-sweep-create-show-and-sell-sale",
+            }
+        },
+    ),
+    (
+        "correctShowAndSellSale",
+        """mutation CorrectShowAndSellSale($input: CorrectShowAndSellSaleInput!) {
+  correctShowAndSellSale(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "saleId": _SWEEP_SALE_ID,
+                "paymentMethodCode": "CASH",
+                "lineItems": [{"productId": _SWEEP_PRODUCT_ID, "immediateQty": 1, "weOweQty": 0}],
+                "reason": "probe",
+                "expectedSaleVersion": 1,
+                "expectedEventVersion": 1,
+                "idempotencyKey": "live-auth-sweep-correct-show-and-sell-sale",
+            }
+        },
+    ),
+    (
+        "voidShowAndSellSale",
+        """mutation VoidShowAndSellSale($input: VoidShowAndSellSaleInput!) {
+  voidShowAndSellSale(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "saleId": _SWEEP_SALE_ID,
+                "reason": "probe",
+                "expectedSaleVersion": 1,
+                "expectedEventVersion": 1,
+                "idempotencyKey": "live-auth-sweep-void-show-and-sell-sale",
+            }
+        },
+    ),
+    (
+        "setWeOweReservation",
+        """mutation SetWeOweReservation($input: SetWeOweReservationInput!) {
+  setWeOweReservation(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "weOweId": _SWEEP_WE_OWE_ID,
+                "reservedQty": 1,
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-set-we-owe-reservation",
+            }
+        },
+    ),
+    (
+        "fulfillWeOwe",
+        """mutation FulfillWeOwe($input: FulfillWeOweInput!) {
+  fulfillWeOwe(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "weOweId": _SWEEP_WE_OWE_ID,
+                "quantity": 1,
+                "source": "COUNCIL_DIRECT",
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-fulfill-we-owe",
+            }
+        },
+    ),
+    (
+        "updateShowAndSellRoundingDraft",
+        """mutation UpdateShowAndSellRoundingDraft($input: UpdateShowAndSellRoundingDraftInput!) {
+  updateShowAndSellRoundingDraft(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "roundingAssignments": [],
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-update-show-and-sell-rounding-draft",
+            }
+        },
+    ),
+    (
+        "finalizeShowAndSell",
+        """mutation FinalizeShowAndSell($input: FinalizeShowAndSellInput!) {
+  finalizeShowAndSell(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "returns": [],
+                "manualCashAdjustmentCents": 0,
+                "actualCashCents": 0,
+                "roundingAssignments": [],
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-finalize-show-and-sell",
+            }
+        },
+    ),
+    (
+        "reopenShowAndSell",
+        """mutation ReopenShowAndSell($input: ReopenShowAndSellInput!) {
+  reopenShowAndSell(input: $input) { __typename }
+}""",
+        {
+            "input": {
+                "showAndSellId": _SWEEP_SHOW_AND_SELL_ID,
+                "reason": "probe",
+                "expectedVersion": 1,
+                "idempotencyKey": "live-auth-sweep-reopen-show-and-sell",
             }
         },
     ),
@@ -844,7 +1465,7 @@ def _normalize_preferences(value: Any) -> Any:
 
 
 # ============================================================================
-# SEC-AUTH-ANON / SEC-AUTH-APIKEY: the 68-operation auth-mode sweep
+# SEC-AUTH-ANON / SEC-AUTH-APIKEY: the 113-operation auth-mode sweep
 # ============================================================================
 
 
@@ -1051,7 +1672,7 @@ def test_write_share_grants_campaign_write_but_not_profile_ownership(live_client
                 "input": {
                     "catalogName": f"LiveAuthWriteCatalog-{uuid.uuid4().hex[:8]}",
                     "isPublic": True,
-                    "products": [{"productName": "Kiosk", "price": 5.0, "sortOrder": 1}],
+                    "products": [{"productName": "Kiosk", "priceCents": 500, "sortOrder": 1}],
                 }
             },
         ),

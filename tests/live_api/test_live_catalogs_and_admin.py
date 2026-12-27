@@ -17,9 +17,11 @@ Coverage (SEC-CATALOG-ADMIN-MFA):
   is invisible to other authenticated callers; ``ownerAccountId`` (removed
   from the Catalog type but still stored in DynamoDB for the visibility check)
   never appears on the wire from any catalog read path.
-* Catalog integrity — a non-owner cannot update or delete a catalog, and an
-  in-use catalog refuses deletion with ``CatalogInUse``.
-* Admin MFA gate — all 16 admin operations are denied FORBIDDEN to
+* Catalog integrity — a non-owner cannot update or delete a catalog, an
+  in-use catalog refuses deletion with ``CatalogInUse``, and ``updateCatalog``
+  reconciles product IDs: an existing ID passes through, an omitted ID is
+  minted, and an unknown ID is rejected with ``INVALID_INPUT``.
+* Admin MFA gate — all 14 admin operations are denied FORBIDDEN to
   contributor/readonly BEFORE any argument validation (``require_admin_mfa``
   in ``src/utils/auth.py`` runs first in every handler), while the owner —
   whose session carries the ADMIN group claim and the injected ``mfa: true``
@@ -44,9 +46,7 @@ from tests.live_api.conftest import ResourceTracker
 # need to be schema-valid — the identity check rejects the call regardless.
 _ADMIN_DUMMY_ACCOUNT_ID = "ACCOUNT#live-admin-deny-dummy"
 _ADMIN_DUMMY_PROFILE_ID = "PROFILE#live-admin-deny-dummy"
-_ADMIN_DUMMY_CAMPAIGN_ID = "CAMPAIGN#live-admin-deny-dummy"
 _ADMIN_DUMMY_EMAIL = "live-admin-deny-dummy@example.com"
-_ADMIN_DUMMY_SHARED_CODE = "LIVEADMINDENYDUMMY"
 
 # Convergence bounds for eventually consistent index reads (the catalog
 # ownerAccountId-index, the campaign campaignId-index, and the in-use views):
@@ -98,6 +98,28 @@ _UPDATE_CATALOG_DOCUMENT = """mutation UpdateCatalog($catalogId: ID!, $input: Cr
   updateCatalog(catalogId: $catalogId, input: $input) {
     catalogId
     catalogName
+  }
+}"""
+
+_CREATE_CATALOG_WITH_PRODUCTS_DOCUMENT = """mutation CreateCatalog($input: CreateCatalogInput!) {
+  createCatalog(input: $input) {
+    catalogId
+    products {
+      productId
+      productName
+      priceCents
+    }
+  }
+}"""
+
+_UPDATE_CATALOG_PRODUCTS_DOCUMENT = """mutation UpdateCatalog($catalogId: ID!, $input: CreateCatalogInput!) {
+  updateCatalog(catalogId: $catalogId, input: $input) {
+    catalogId
+    products {
+      productId
+      productName
+      priceCents
+    }
   }
 }"""
 
@@ -163,14 +185,6 @@ _DELETE_CAMPAIGN_DOCUMENT = """mutation DeleteCampaign($campaignId: ID!) {
   deleteCampaign(campaignId: $campaignId)
 }"""
 
-_GET_CAMPAIGN_DOCUMENT = """query GetCampaign($campaignId: ID!) {
-  getCampaign(campaignId: $campaignId) {
-    campaignId
-    profileId
-    isActive
-  }
-}"""
-
 # ============================================================================
 # Admin documents (the denial matrix and the owner positive checks share them)
 # ============================================================================
@@ -215,13 +229,6 @@ _ADMIN_GET_USER_CAMPAIGNS_DOCUMENT = """query AdminGetUserCampaigns($accountId: 
   }
 }"""
 
-_ADMIN_GET_USER_SHARED_CAMPAIGNS_DOCUMENT = """query AdminGetUserSharedCampaigns($accountId: ID!) {
-  adminGetUserSharedCampaigns(accountId: $accountId) {
-    sharedCampaignCode
-    campaignName
-  }
-}"""
-
 _ADMIN_GET_PROFILE_SHARES_DOCUMENT = """query AdminGetProfileShares($profileId: ID!) {
   adminGetProfileShares(profileId: $profileId) {
     shareId
@@ -259,17 +266,7 @@ _ADMIN_DELETE_SHARE_DOCUMENT = """mutation AdminDeleteShare($profileId: ID!, $ta
   adminDeleteShare(profileId: $profileId, targetAccountId: $targetAccountId)
 }"""
 
-_ADMIN_UPDATE_SHARED_CODE_DOCUMENT = """mutation AdminUpdateCampaignSharedCode(
-  $campaignId: ID!,
-  $sharedCampaignCode: String
-) {
-  adminUpdateCampaignSharedCode(campaignId: $campaignId, sharedCampaignCode: $sharedCampaignCode) {
-    campaignId
-    sharedCampaignCode
-  }
-}"""
-
-# The full admin surface: 7 Queries + 9 Mutations. Every one of these fields
+# The full admin surface: 6 Queries + 8 Mutations. Every one of these fields
 # is Cognito-only AND gated by require_admin_mfa inside the shared
 # admin-operations Lambda (createManagedCatalog by admin_catalog_operations),
 # so a non-admin caller is denied before any argument is validated.
@@ -279,11 +276,6 @@ _ADMIN_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
     ("adminGetUserProfiles", _ADMIN_GET_USER_PROFILES_DOCUMENT, {"accountId": _ADMIN_DUMMY_ACCOUNT_ID}),
     ("adminGetUserCatalogs", _ADMIN_GET_USER_CATALOGS_DOCUMENT, {"accountId": _ADMIN_DUMMY_ACCOUNT_ID}),
     ("adminGetUserCampaigns", _ADMIN_GET_USER_CAMPAIGNS_DOCUMENT, {"accountId": _ADMIN_DUMMY_ACCOUNT_ID}),
-    (
-        "adminGetUserSharedCampaigns",
-        _ADMIN_GET_USER_SHARED_CAMPAIGNS_DOCUMENT,
-        {"accountId": _ADMIN_DUMMY_ACCOUNT_ID},
-    ),
     ("adminGetProfileShares", _ADMIN_GET_PROFILE_SHARES_DOCUMENT, {"profileId": _ADMIN_DUMMY_PROFILE_ID}),
     ("adminResetUserPassword", _ADMIN_RESET_PASSWORD_DOCUMENT, {"email": _ADMIN_DUMMY_EMAIL}),
     # profileIds: [] is schema-valid ([ID!]! permits the empty list); the
@@ -299,18 +291,13 @@ _ADMIN_OPERATIONS: tuple[tuple[str, str, dict[str, Any]], ...] = (
         {"profileId": _ADMIN_DUMMY_PROFILE_ID, "targetAccountId": _ADMIN_DUMMY_ACCOUNT_ID},
     ),
     (
-        "adminUpdateCampaignSharedCode",
-        _ADMIN_UPDATE_SHARED_CODE_DOCUMENT,
-        {"campaignId": _ADMIN_DUMMY_CAMPAIGN_ID, "sharedCampaignCode": _ADMIN_DUMMY_SHARED_CODE},
-    ),
-    (
         "createManagedCatalog",
         _CREATE_MANAGED_CATALOG_DOCUMENT,
         {
             "input": {
                 "catalogName": "AdminDenyDummy",
                 "isPublic": False,
-                "products": [{"productName": "DenyDummyProduct", "price": 1.0, "sortOrder": 1}],
+                "products": [{"productName": "DenyDummyProduct", "priceCents": 100, "sortOrder": 1}],
             }
         },
     ),
@@ -342,7 +329,7 @@ def _create_tracked_catalog(
             "input": {
                 "catalogName": catalog_name,
                 "isPublic": is_public,
-                "products": [{"productName": f"{catalog_name}Product", "price": 1.0, "sortOrder": 1}],
+                "products": [{"productName": f"{catalog_name}Product", "priceCents": 100, "sortOrder": 1}],
             }
         },
     )
@@ -403,21 +390,6 @@ def _wait_for_catalog_out_of_use(client: LiveGraphQLClient, catalog_id: str) -> 
     return _wait_for(converged)
 
 
-def _wait_for_campaign_readable(client: LiveGraphQLClient, campaign_id: str) -> bool:
-    """Wait until getCampaign returns the campaign (campaignId-index converged).
-
-    adminUpdateCampaignSharedCode locates the campaign through the same
-    campaignId-index GSI, so converging getCampaign first makes the admin
-    mutation's lookup deterministic instead of racing the projection.
-    """
-
-    def converged() -> bool:
-        result = client.execute(_GET_CAMPAIGN_DOCUMENT, {"campaignId": campaign_id})
-        return result.is_ok and result.data.get("getCampaign") is not None
-
-    return _wait_for(converged)
-
-
 def _delete_catalog_tolerating_read_lag(client: LiveGraphQLClient, catalog_id: str) -> bool:
     """deleteCatalog with a bounded retry for the post-write read-lag window.
 
@@ -460,7 +432,7 @@ def test_catalog_responses_never_disclose_owner_account_id(live_clients, resourc
             "input": {
                 "catalogName": f"LiveAdminLeakPin-{uuid.uuid4().hex[:8]}",
                 "isPublic": False,
-                "products": [{"productName": "LeakPinProduct", "price": 2.0, "sortOrder": 1}],
+                "products": [{"productName": "LeakPinProduct", "priceCents": 200, "sortOrder": 1}],
             }
         },
     )
@@ -530,21 +502,95 @@ def test_non_owners_cannot_modify_or_delete_catalog(live_clients, resource_track
     hostile_input = {
         "catalogName": "Hostile",
         "isPublic": True,
-        "products": [{"productName": "Hostile", "price": 1.0, "sortOrder": 1}],
+        "products": [{"productName": "Hostile", "priceCents": 100, "sortOrder": 1}],
     }
     for mode in ("contributor", "readonly"):
         client = live_clients[mode]
-        # updateCatalog enforces ownership with a conditional write
-        # (attribute_exists(catalogId) AND ownerAccountId = :ownerId), so a
-        # non-owner's attempt surfaces the raw DynamoDB ConditionalCheckFailed
-        # failure without a stable AppSync code vocabulary — the pin asserts
-        # denial, not spelling.
+        # updateCatalog's pipeline reads the catalog in step 1 and denies a
+        # caller who does not own it (get_catalog_for_update_fn.js) before
+        # the replacement write runs; the pin asserts denial, not the error
+        # spelling.
         denied_update = client.execute(_UPDATE_CATALOG_DOCUMENT, {"catalogId": catalog_id, "input": hostile_input})
         expect_denied(denied_update)
         # deleteCatalog's owner check answers FORBIDDEN "Not authorized to
         # delete this catalog" (get_catalog_for_delete_fn.js).
         denied_delete = client.execute(_DELETE_CATALOG_DOCUMENT, {"catalogId": catalog_id})
         expect_denied(denied_delete, {"FORBIDDEN"})
+
+
+@pytest.mark.live_api
+@security_contract("SEC-CATALOG-ADMIN-MFA")
+def test_update_catalog_product_id_contract(live_clients, resource_tracker):
+    """updateCatalog's productId contract on an owned catalog: an existing
+    product's ID passes through unchanged, an omitted ID is minted fresh, and
+    an unknown ID is rejected with INVALID_INPUT. The caller owns the catalog,
+    so visibility is not the gate here — the ID reconciliation is."""
+    owner = live_clients["owner"]
+    created = expect_data(
+        owner.execute(
+            _CREATE_CATALOG_WITH_PRODUCTS_DOCUMENT,
+            {
+                "input": {
+                    "catalogName": f"LiveAdminPidCat-{uuid.uuid4().hex[:8]}",
+                    "isPublic": False,
+                    "products": [{"productName": "Keep Corn", "priceCents": 100, "sortOrder": 1}],
+                }
+            },
+        ),
+        "createCatalog",
+    )
+    catalog_id = str(created["catalogId"])
+    resource_tracker.track_catalog(owner, catalog_id)
+    keep_product_id = str(created["products"][0]["productId"])
+
+    # An existing productId passes through; an omitted one is minted.
+    updated = expect_data(
+        owner.execute(
+            _UPDATE_CATALOG_PRODUCTS_DOCUMENT,
+            {
+                "catalogId": catalog_id,
+                "input": {
+                    "catalogName": "Pid Contract Catalog",
+                    "isPublic": False,
+                    "products": [
+                        {"productId": keep_product_id, "productName": "Keep Corn", "priceCents": 100, "sortOrder": 1},
+                        {"productName": "Minted Corn", "priceCents": 200, "sortOrder": 2},
+                    ],
+                },
+            },
+        ),
+        "updateCatalog",
+    )
+    products_by_name = {product["productName"]: str(product["productId"]) for product in updated["products"]}
+    assert products_by_name.get("Keep Corn") == keep_product_id, (
+        f"updateCatalog replaced the existing productId: {products_by_name}"
+    )
+    minted = products_by_name.get("Minted Corn")
+    assert minted and minted != keep_product_id and minted.startswith("PRODUCT#"), (
+        f"updateCatalog did not mint a fresh productId for the omitted product: {products_by_name}"
+    )
+
+    # An unknown productId is rejected with INVALID_INPUT.
+    hostile = owner.execute(
+        _UPDATE_CATALOG_PRODUCTS_DOCUMENT,
+        {
+            "catalogId": catalog_id,
+            "input": {
+                "catalogName": "Pid Contract Catalog",
+                "isPublic": False,
+                "products": [
+                    {"productId": keep_product_id, "productName": "Keep Corn", "priceCents": 100, "sortOrder": 1},
+                    {
+                        "productId": "PRODUCT#no-such-product",
+                        "productName": "Ghost Corn",
+                        "priceCents": 300,
+                        "sortOrder": 2,
+                    },
+                ],
+            },
+        },
+    )
+    expect_denied(hostile, {"INVALID_INPUT"})
 
 
 @pytest.mark.live_api
@@ -636,13 +682,12 @@ def test_owner_admin_read_operations(live_clients, resource_tracker):
     assert isinstance(searched, list) and searched, "adminSearchUser found nothing for the owner's account id"
     found_search = [user for user in searched if user.get("email") == owner.email or user.get("accountId") == owner.sub]
     assert found_search and found_search[0]["isAdmin"] is True
-    # The four per-account reads return lists (content is deployment-dependent;
+    # The three per-account reads return lists (content is deployment-dependent;
     # the shape and the admin gate are the contract).
     for document, field in (
         (_ADMIN_GET_USER_PROFILES_DOCUMENT, "adminGetUserProfiles"),
         (_ADMIN_GET_USER_CATALOGS_DOCUMENT, "adminGetUserCatalogs"),
         (_ADMIN_GET_USER_CAMPAIGNS_DOCUMENT, "adminGetUserCampaigns"),
-        (_ADMIN_GET_USER_SHARED_CAMPAIGNS_DOCUMENT, "adminGetUserSharedCampaigns"),
     ):
         items = expect_data(owner.execute(document, {"accountId": owner.account_id}), field)
         assert isinstance(items, list), f"{field} did not return a list"
@@ -659,7 +704,7 @@ def test_owner_admin_read_operations(live_clients, resource_tracker):
                 "input": {
                     "catalogName": f"LiveAdminManaged-{uuid.uuid4().hex[:8]}",
                     "isPublic": False,
-                    "products": [{"productName": "ManagedProduct", "price": 3.0, "sortOrder": 1}],
+                    "products": [{"productName": "ManagedProduct", "priceCents": 300, "sortOrder": 1}],
                 }
             },
         ),
@@ -673,27 +718,10 @@ def test_owner_admin_read_operations(live_clients, resource_tracker):
 
 @pytest.mark.live_api
 @security_contract("SEC-CATALOG-ADMIN-MFA")
-def test_owner_admin_share_and_campaign_management(live_clients, resource_tracker):
+def test_owner_admin_share_management(live_clients, resource_tracker):
     owner = live_clients["owner"]
     contributor = live_clients["contributor"]
-    catalog_id = _create_tracked_catalog(owner, resource_tracker, f"LiveAdminShareCat-{uuid.uuid4().hex[:8]}")
     profile_id = _create_tracked_profile(owner, resource_tracker, f"LiveAdminShareProfile-{uuid.uuid4().hex[:8]}")
-    campaign = expect_data(
-        owner.execute(
-            _CREATE_CAMPAIGN_DOCUMENT,
-            {
-                "input": {
-                    "profileId": profile_id,
-                    "campaignName": f"LiveAdminShareCamp-{uuid.uuid4().hex[:8]}",
-                    "campaignYear": 2024,
-                    "catalogId": catalog_id,
-                }
-            },
-        ),
-        "createCampaign",
-    )
-    campaign_id = str(campaign["campaignId"])
-    resource_tracker.track_campaign(owner, campaign_id)
     _share_and_track(owner, resource_tracker, profile_id, contributor, ["WRITE"])
     # adminGetProfileShares reads the shares table by PK (strongly consistent),
     # so the freshly created share is visible without any convergence wait.
@@ -714,19 +742,6 @@ def test_owner_admin_share_and_campaign_management(live_clients, resource_tracke
     # the profile, so the denial is null or NOT_FOUND — neither reveals content.
     after = contributor.execute(_GET_PROFILE_DOCUMENT, {"profileId": profile_id})
     expect_denied(after, {"NOT_FOUND"}, allow_null_field="getProfile")
-    # adminUpdateCampaignSharedCode accepts any code (it only stamps the field)
-    # but locates the campaign through the campaignId-index GSI — the same
-    # index getCampaign queries — so converging getCampaign first makes the
-    # admin mutation deterministic instead of racing the projection.
-    assert _wait_for_campaign_readable(owner, campaign_id), "campaign never became readable (campaignId-index lag)"
-    code = f"LIVEADMIN-{uuid.uuid4().hex[:8]}"
-    updated = expect_data(
-        owner.execute(_ADMIN_UPDATE_SHARED_CODE_DOCUMENT, {"campaignId": campaign_id, "sharedCampaignCode": code}),
-        "adminUpdateCampaignSharedCode",
-    )
-    assert updated["sharedCampaignCode"] == code, (
-        f"adminUpdateCampaignSharedCode stored {updated['sharedCampaignCode']}"
-    )
 
 
 @pytest.mark.live_api

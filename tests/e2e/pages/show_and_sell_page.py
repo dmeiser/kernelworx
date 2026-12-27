@@ -1,0 +1,796 @@
+"""Page object — Show & Sell scheduling surfaces (Show & Sell slices 3B/3C).
+
+Covers the three surfaces the Show & Sell smoke suite drives, mirroring the
+multi-surface pattern of :mod:`tests.e2e.pages.units_page`:
+
+* The unit campaign's *Show & Sells* tab (``ShowAndSellsSection.tsx``) — one
+  card per scheduled event, with the *Create Show & Sell*, *Edit*, and
+  *Cancel Event* dialogs.
+* The event schedule page
+  ``/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId``
+  (``ShowAndSellDetailPage.tsx``) — the *Allocations*, *Slots & Signups*, and
+  *Work Confirmation* tabs.
+* The scout campaign opportunities page
+  ``/campaigns/:campaignId/opportunities`` (``ScoutOpportunitiesPage.tsx``) —
+  opportunity cards with per-slot sign-up, cancellation, and the ``.ics``
+  calendar download.
+
+Selector notes:
+
+* Event cards, slot cards, signup rows, and work rows are MUI ``Stack``
+  sections whose header is a ``Typography`` with ``variant="subtitle1"`` or
+  ``"subtitle2"`` — MUI renders both as ``<h6>`` — so the locators accept
+  ``h6`` or ``p`` for variant-mapping robustness (the same pattern as
+  :mod:`tests.e2e.pages.unit_campaign_page`).  The ancestor depth differs per
+  component: the campaign-tab event card's header is a direct child of the
+  card Stack (``ancestor::div[1]``), while the event page's slot cards and
+  the opportunities page's slot rows nest their header one Stack deeper
+  (``ancestor::div[2]``).
+* Opportunity cards are MUI ``Card`` components (``div.MuiCard-root``),
+  targeted by location-name filtering.
+* ``datetime-local`` inputs are filled with browser-local wall-clock strings:
+  :meth:`ShowAndSellPage._to_local_input` converts a UTC instant in the page,
+  so window adjacency and ordering are deterministic regardless of the
+  browser's timezone.
+* Every MUI ``Alert`` carries ``role="alert"`` and its severity classes carry
+  the severity (``MuiAlert-standardWarning``); the over-assignment warning
+  panel pairs each warning with an accessible *Over-assignment help* toggle
+  (``aria-expanded`` / ``aria-controls="allocation-warning-help"``) that opens
+  a ``role="region"`` explanation by click or keyboard activation.
+"""
+
+import re
+import urllib.parse
+from collections.abc import Callable
+from pathlib import Path
+
+from playwright.sync_api import Locator, Page, expect
+
+from .base_page import BasePage
+
+_ROW_TIMEOUT_MS: int = 10_000
+_DIALOG_TIMEOUT_MS: int = 10_000
+_SETTLE_TIMEOUT_MS: int = 15_000
+
+
+def _graphql_response_for(operation: str) -> Callable:
+    """Return a predicate matching a GraphQL response whose body names *operation*.
+
+    Mirrors :mod:`tests.e2e.pages.public_order_page`'s predicate: the response
+    must be a ``/graphql`` call whose request body carries *operation*.
+    """
+
+    def matches(response) -> bool:
+        if "/graphql" not in response.url:
+            return False
+        body = response.request.post_data or ""
+        return operation in body
+
+    return matches
+
+
+class ShowAndSellPage(BasePage):
+    """Page object for the Show & Sell scheduling surfaces.
+
+    One class serves the campaign's *Show & Sells* tab, the event schedule
+    page's three tabs, and the scout campaign's opportunities page — the
+    surfaces share the event/slot/signup vocabulary but not their routes, so
+    each navigation helper takes the ids its route needs.
+
+    Usage::
+
+        page = ShowAndSellPage(browser_page)
+        page.goto_campaign(unit_id, unit_campaign_id)
+        page.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
+        page.create_event("Library on Main", start_iso, end_iso)
+        event_id = page.open_event("Library on Main")
+        page.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
+        page.add_slot("Morning Shift", slot_start_iso, slot_end_iso, 2)
+    """
+
+    # Campaign-detail tab label hosting the events list (UnitCampaignDetailPage.tsx).
+    TAB_SHOW_SELLS: str = "Show & Sells"
+
+    # Event-page tab labels (ShowAndSellDetailPage.tsx); Allocations is the
+    # default tab.
+    TAB_ALLOCATIONS: str = "Allocations"
+    TAB_SLOTS: str = "Slots & Signups"
+    TAB_WORK: str = "Work Confirmation"
+
+    # Event dialogs (ShowAndSellsSection.tsx).  The edit dialog deliberately
+    # carries no Start/End inputs — the event window is fixed once scheduled.
+    _CREATE_BTN: str = "Create Show & Sell"
+    _CREATE_DIALOG_TITLE: str = "Create Show & Sell"
+    _EDIT_BTN: str = "Edit"
+    _EDIT_DIALOG_TITLE: str = "Edit Show & Sell"
+    _EDIT_SUBMIT_BTN: str = "Save Changes"
+    _OPEN_EVENT_BTN: str = "Open Event"
+    _CANCEL_EVENT_BTN: str = "Cancel Event"
+    _CANCEL_DIALOG_TITLE: str = "Cancel Show & Sell"
+    _LOCATION_LABEL: str = "Location Name"
+    _ADDRESS_LABEL: str = "Address"
+    _START_LABEL: str = "Start"
+    _END_LABEL: str = "End"
+    _REASON_LABEL: str = "Reason"
+    _STATUS_SCHEDULED: str = "Scheduled"
+    _STATUS_CANCELLED: str = "Cancelled"
+    _EVENTS_EMPTY: str = "No Show & Sells scheduled yet."
+
+    # Allocations tab (EventAllocationsSection.tsx).  Column order: Product,
+    # Sellable Kernel Stock, Current Allocation, Target Quantity.
+    _TABLE_LABEL: str = "Show & Sell inventory allocations"
+    _COL_SELLABLE: int = 1
+    _COL_CURRENT: int = 2
+    _TARGET_LABEL_TEMPLATE: str = "Target Quantity for {product}"
+    _SAVE_ALLOCATIONS_BTN: str = "Save Allocations"
+    _HELP_BTN: str = "Over-assignment help"
+    _HELP_REGION_ID: str = "allocation-warning-help"
+    _HELP_SEQUENTIAL_TEXT: str = "Stock is assigned in sequence"
+    _HELP_CONCURRENT_TEXT: str = "blocked concurrently"
+    _HELP_PRIORITY_TEXT: str = "earlier event keeps priority"
+    _WARNING_ALERT_SELECTOR: str = "[class*='MuiAlert-standardWarning'], [class*='MuiAlert-filledWarning']"
+
+    # Slots & Signups tab (EventSlotsAndSignupsSection.tsx).  Slot dialog
+    # fields: Label, Start, End, Capacity; signup dialog: a Scout select.
+    _ADD_SLOT_BTN: str = "Add Slot"
+    _ADD_SLOT_DIALOG_TITLE: str = "Add Slot"
+    _EDIT_SLOT_BTN: str = "Edit Slot"
+    _EDIT_SLOT_DIALOG_TITLE: str = "Edit Slot"
+    _DELETE_SLOT_BTN: str = "Delete Slot"
+    _SAVE_SLOT_BTN: str = "Save Slot"
+    _SLOT_LABEL_FIELD: str = "Label"
+    _CAPACITY_LABEL: str = "Capacity"
+    _SIGNUP_SCOUT_BTN: str = "Sign Up Scout"
+    _SIGNUP_DIALOG_TITLE: str = "Sign Up Scout"
+    _SCOUT_LABEL: str = "Scout"
+    _SIGNUP_SUBMIT_BTN: str = "Sign Up"
+    _CANCEL_SIGNUP_BTN: str = "Cancel Signup"
+    _NO_SIGNUPS: str = "No signups yet."
+    _SLOTS_EMPTY: str = "No slots configured yet."
+
+    # Work Confirmation tab (EventWorkSection.tsx).  Work confirmation is
+    # gated: a SCHEDULED event shows the info notice and disables the inputs.
+    _SAVE_WORK_BTN: str = "Save Work Confirmation"
+    _WORK_MINUTES_TEMPLATE: str = "Minutes for {scout} ({slot})"
+    _WORK_TOTAL_PREFIX: str = "Total Confirmed Minutes:"
+    _SCHEDULED_WORK_NOTICE: str = "Work confirmation opens once the Show & Sell starts."
+    _INFO_ALERT_SELECTOR: str = "[class*='MuiAlert-standardInfo'], [class*='MuiAlert-filledInfo']"
+
+    # Opportunities page (ScoutOpportunitiesPage.tsx).
+    _PAGE_TITLE: str = "Show & Sell Opportunities"
+    _INCLUDE_PAST_LABEL: str = "Include past Show & Sells"
+    _SIGNED_UP_CHIP: str = "Signed Up"
+    _FULL_CHIP: str = "Full"
+    _DOWNLOAD_BTN: str = "Download Calendar (.ics)"
+    _SIGN_UP_BTN: str = "Sign Up"
+    _CANCEL_SIGNUP_BTN_OPPORTUNITY: str = "Cancel Signup"
+    _NO_OPPORTUNITIES: str = "No Show & Sell opportunities available right now."
+
+    def __init__(self, page: Page) -> None:
+        """Store the Playwright Page instance.
+
+        Args:
+            page: Active Playwright :class:`~playwright.sync_api.Page`.
+        """
+        super().__init__(page)
+
+    # ------------------------------------------------------------------
+    # Navigation
+    # ------------------------------------------------------------------
+
+    def goto_campaign(self, unit_id: str, unit_campaign_id: str) -> None:
+        """Navigate to the unit campaign detail page and wait for content to load.
+
+        Both ids are URL-encoded so identifiers containing ``#`` are
+        transmitted correctly (the same pattern as
+        :mod:`tests.e2e.pages.units_page`).
+
+        Args:
+            unit_id: Raw unit identifier string.
+            unit_campaign_id: Raw unit campaign identifier string.
+        """
+        enc_unit = urllib.parse.quote(unit_id, safe="")
+        enc_campaign = urllib.parse.quote(unit_campaign_id, safe="")
+        self.navigate(f"/units/{enc_unit}/campaigns/{enc_campaign}")
+        self.wait_for_loading()
+
+    def goto_event(self, unit_id: str, unit_campaign_id: str, show_and_sell_id: str) -> None:
+        """Navigate to one event's schedule page and wait for content to load.
+
+        Args:
+            unit_id: Raw unit identifier string.
+            unit_campaign_id: Raw unit campaign identifier string.
+            show_and_sell_id: The event's id (as returned by :meth:`open_event`).
+        """
+        enc_unit = urllib.parse.quote(unit_id, safe="")
+        enc_campaign = urllib.parse.quote(unit_campaign_id, safe="")
+        enc_event = urllib.parse.quote(show_and_sell_id, safe="")
+        self.navigate(f"/units/{enc_unit}/campaigns/{enc_campaign}/show-sells/{enc_event}")
+        self.wait_for_loading()
+
+    def goto_opportunities(self, campaign_id: str) -> None:
+        """Navigate to a scout campaign's Show & Sell opportunities page.
+
+        The page decodes the route param and re-prefixes bare ids
+        (``ensureCampaignId``), so either spelling works.
+
+        Args:
+            campaign_id: The scout seller campaign's id.
+        """
+        enc_campaign = urllib.parse.quote(campaign_id, safe="")
+        self.navigate(f"/campaigns/{enc_campaign}/opportunities")
+        self.wait_for_loading()
+
+    def switch_to_tab(self, label: str) -> None:
+        """Click the detail-page tab named *label* and wait for the section.
+
+        Args:
+            label: One of :attr:`TAB_SHOW_SELLS` (the campaign page) or the
+                event page's :attr:`TAB_ALLOCATIONS`, :attr:`TAB_SLOTS`, or
+                :attr:`TAB_WORK`.
+        """
+        tab = self.page.get_by_role("tab", name=label, exact=True)
+        expect(tab).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        tab.click()
+        self.wait_for_loading()
+
+    def has_page_title(self, title: str) -> bool:
+        """Return ``True`` when the page renders the *title* heading.
+
+        Args:
+            title: Page header text (e.g. :attr:`_PAGE_TITLE`).
+        """
+        heading = self.page.get_by_role("heading", name=title)
+        return heading.first.is_visible()
+
+    # ------------------------------------------------------------------
+    # Campaign tab: event cards and dialogs
+    # ------------------------------------------------------------------
+
+    def event_card(self, location_name: str) -> Locator:
+        """Return the event card for *location_name* on the Show & Sells tab.
+
+        The card's header (the location name) is a direct child of the card
+        Stack, so the Stack is the header's first ancestor div.  The header
+        match is anchored to the whole location name so a longer name that
+        merely starts with *location_name* cannot win it.
+
+        Args:
+            location_name: The event's location name.
+        """
+        heading = self.page.locator("h6, p").filter(has_text=re.compile(rf"^\s*{re.escape(location_name)}\s*$")).first
+        return heading.locator("xpath=ancestor::div[1]")
+
+    def has_events_empty(self) -> bool:
+        """Return ``True`` when the events list renders its empty state."""
+        return self.page.get_by_text(self._EVENTS_EMPTY).first.is_visible()
+
+    def create_event(self, location_name: str, start_at: str, end_at: str) -> None:
+        """Create an event through the *Create Show & Sell* dialog.
+
+        The start/end instants are ISO UTC strings; the dialog's
+        ``datetime-local`` inputs receive their browser-local wall-clock
+        rendering, so the submitted window is exactly the requested instants
+        regardless of the browser's timezone.
+
+        Args:
+            location_name: The event's location name (required).
+            start_at: ISO UTC instant for the window start.
+            end_at: ISO UTC instant for the window end (must run forward).
+        """
+        self.get_by_role_button(self._CREATE_BTN).click()
+        dialog = self.wait_for_dialog(self._CREATE_DIALOG_TITLE)
+        dialog.get_by_label(self._LOCATION_LABEL).fill(location_name)
+        dialog.get_by_label(self._START_LABEL).fill(self._to_local_input(start_at))
+        dialog.get_by_label(self._END_LABEL).fill(self._to_local_input(end_at))
+        submit = dialog.get_by_role("button", name=self._CREATE_BTN, exact=True)
+        submit.click()
+        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+        self.wait_for_loading()
+        expect(self.event_card(location_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+
+    def open_edit_dialog(self, location_name: str) -> Locator:
+        """Open the event card's *Edit Show & Sell* dialog and return it.
+
+        The dialog deliberately carries no Start/End inputs: the event window
+        is fixed once scheduled and no reschedule path exists.
+
+        Args:
+            location_name: The event's location name.
+
+        Returns:
+            Locator for the visible *Edit Show & Sell* dialog.
+        """
+        card = self.event_card(location_name)
+        expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        card.get_by_role("button", name=self._EDIT_BTN, exact=True).click()
+        return self.wait_for_dialog(self._EDIT_DIALOG_TITLE)
+
+    def cancel_event(self, location_name: str, reason: str) -> None:
+        """Cancel an event through the *Cancel Show & Sell* dialog.
+
+        The dialog refuses a blank reason before submitting.
+
+        Args:
+            location_name: The event's location name.
+            reason: The cancellation reason.
+        """
+        card = self.event_card(location_name)
+        expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        card.get_by_role("button", name=self._CANCEL_EVENT_BTN, exact=True).click()
+        dialog = self.wait_for_dialog(self._CANCEL_DIALOG_TITLE)
+        dialog.get_by_label(self._REASON_LABEL).fill(reason)
+        submit = dialog.get_by_role("button", name=self._CANCEL_EVENT_BTN, exact=True)
+        submit.click()
+        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+        self.wait_for_loading()
+        expect(self.event_card(location_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+
+    def open_event(self, location_name: str) -> str:
+        """Open the event card's schedule page and return the decoded event id.
+
+        Args:
+            location_name: The event's location name.
+
+        Returns:
+            The decoded ``showAndSellId`` from the schedule-page URL.
+        """
+        card = self.event_card(location_name)
+        expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        card.get_by_role("button", name=self._OPEN_EVENT_BTN, exact=True).click()
+        self.wait_for_url_contains("/show-sells/")
+        self.wait_for_loading()
+        return self._decode_event_id(self.page.url)
+
+    def _decode_event_id(self, url: str) -> str:
+        """Decode the ``showAndSellId`` segment of a schedule-page URL.
+
+        The raw URL percent-encodes ``#`` in the campaign segment, so cutting
+        the segment before decoding keeps the id intact.
+
+        Args:
+            url: The full browser URL string.
+
+        Returns:
+            The decoded event identifier.
+        """
+        segment = url.split("/show-sells/", 1)[1].split("?")[0].split("#")[0]
+        return urllib.parse.unquote(segment)
+
+    # ------------------------------------------------------------------
+    # Event page: allocations tab
+    # ------------------------------------------------------------------
+
+    def allocation_table(self) -> Locator:
+        """Return the event's inventory-allocations table."""
+        return self.page.get_by_role("table", name=self._TABLE_LABEL)
+
+    def allocation_row(self, product_name: str) -> Locator:
+        """Return the allocations-table row whose product cell is *product_name*.
+
+        Args:
+            product_name: Exact product name (case-sensitive).
+        """
+        return (
+            self.allocation_table()
+            .locator("tbody tr")
+            .filter(has=self.page.get_by_text(product_name, exact=True))
+            .first
+        )
+
+    def allocation_cell_text(self, product_name: str, column: int) -> str:
+        """Return the stripped text of one cell on the product's allocation row.
+
+        Args:
+            product_name: Exact product name (case-sensitive).
+            column: Zero-based cell index (Product 0, Sellable 1, Current 2).
+
+        Returns:
+            The cell's text.
+        """
+        return self.allocation_row(product_name).locator("td").nth(column).inner_text().strip()
+
+    def sellable_quantity(self, product_name: str) -> int:
+        """Return the product's *Sellable Kernel Stock* cell as an integer.
+
+        Args:
+            product_name: Exact product name (case-sensitive).
+
+        Returns:
+            The sellable quantity.
+        """
+        return int(self.allocation_cell_text(product_name, self._COL_SELLABLE))
+
+    def current_allocation(self, product_name: str) -> str:
+        """Return the product's *Current Allocation* cell text.
+
+        The cell reads ``"{remaining} remaining, {sold} sold ({STATUS})"`` for
+        an allocation and ``"No allocation"`` when the event holds none.
+
+        Args:
+            product_name: Exact product name (case-sensitive).
+
+        Returns:
+            The cell's text.
+        """
+        return self.allocation_cell_text(product_name, self._COL_CURRENT)
+
+    def set_target_quantity(self, product_name: str, quantity: int) -> None:
+        """Fill the row's *Target Quantity for <product>* input.
+
+        Args:
+            product_name: Exact product name (case-sensitive).
+            quantity: The target quantity to assign.
+        """
+        label = self._TARGET_LABEL_TEMPLATE.format(product=product_name)
+        field = self.page.get_by_label(label, exact=True)
+        expect(field).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        field.fill(str(quantity))
+
+    def save_allocations(self) -> None:
+        """Click *Save Allocations* and await the write's GraphQL response."""
+        self._await_write(self.get_by_role_button(self._SAVE_ALLOCATIONS_BTN).click, "AssignShowAndSellInventory")
+
+    def has_warning_alert(self) -> bool:
+        """Return ``True`` when a warning-severity alert is visible.
+
+        MUI Alert severity classes carry the severity (``warning`` renders
+        ``MuiAlert-standardWarning`` or ``MuiAlert-filledWarning``).
+        """
+        alert = self.page.locator(self._WARNING_ALERT_SELECTOR).first
+        return alert.is_visible()
+
+    def warning_alert_text(self) -> str:
+        """Return the visible warning alert's text, or ``""`` when none is visible.
+
+        The over-assignment panel reads ``"Over-assignment warnings"`` plus
+        one ``"{product}: sellable {n}, total assigned {n}, overage {n}"``
+        line per affected product.
+        """
+        alert = self.page.locator(self._WARNING_ALERT_SELECTOR).first
+        return alert.inner_text() if alert.is_visible() else ""
+
+    def over_assignment_help_button(self) -> Locator:
+        """Return the *Over-assignment help* toggle button.
+
+        The button carries ``aria-expanded`` and
+        ``aria-controls="allocation-warning-help"``; it activates by click or
+        by keyboard (Enter while focused).
+        """
+        return self.page.get_by_role("button", name=self._HELP_BTN, exact=True)
+
+    def help_region(self) -> Locator:
+        """Return the toggle's controlled explanation region.
+
+        The region (``id="allocation-warning-help"``, ``role="region"``) sits
+        inside the warning alert's Collapse and is hidden while collapsed.
+        """
+        return self.page.locator(f"#{self._HELP_REGION_ID}")
+
+    def open_help_by_keyboard(self) -> None:
+        """Focus the help toggle and activate it with the Enter key."""
+        button = self.over_assignment_help_button()
+        button.focus()
+        self.page.keyboard.press("Enter")
+
+    def toggle_help_by_click(self) -> None:
+        """Click the help toggle (the touch/mouse activation path)."""
+        self.over_assignment_help_button().click()
+
+    # ------------------------------------------------------------------
+    # Event page: slots & signups tab
+    # ------------------------------------------------------------------
+
+    def slot_card(self, slot_label: str) -> Locator:
+        """Return the slot card for *slot_label* on the Slots & Signups tab.
+
+        The slot card nests its header one Stack deeper than the campaign-tab
+        event card, so the card Stack is the header's second ancestor div.
+
+        Args:
+            slot_label: The slot's label (its header text).
+        """
+        heading = self.page.locator("h6, p").filter(has_text=slot_label).first
+        return heading.locator("xpath=ancestor::div[2]")
+
+    def has_slots_empty(self) -> bool:
+        """Return ``True`` when the slots list renders its empty state."""
+        return self.page.get_by_text(self._SLOTS_EMPTY).first.is_visible()
+
+    def add_slot(self, label: str, start_at: str, end_at: str, capacity: int) -> None:
+        """Create a slot through the *Add Slot* dialog.
+
+        Args:
+            label: The slot's label (optional in the dialog; kept required
+                here so every slot card has an identifying header).
+            start_at: ISO UTC instant for the slot window start.
+            end_at: ISO UTC instant for the slot window end.
+            capacity: Positive whole number of participants (1-100).
+        """
+        self.get_by_role_button(self._ADD_SLOT_BTN).click()
+        dialog = self.wait_for_dialog(self._ADD_SLOT_DIALOG_TITLE)
+        dialog.get_by_label(self._SLOT_LABEL_FIELD).fill(label)
+        dialog.get_by_label(self._START_LABEL).fill(self._to_local_input(start_at))
+        dialog.get_by_label(self._END_LABEL).fill(self._to_local_input(end_at))
+        dialog.get_by_label(self._CAPACITY_LABEL).fill(str(capacity))
+        submit = dialog.get_by_role("button", name=self._SAVE_SLOT_BTN, exact=True)
+        submit.click()
+        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+        self.wait_for_loading()
+        expect(self.slot_card(label)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+
+    def edit_slot(self, label: str, start_at: str, end_at: str, capacity: int) -> None:
+        """Edit a slot through the *Edit Slot* dialog (fields arrive prefilled).
+
+        Args:
+            label: The slot's label (its header text).
+            start_at: ISO UTC instant for the slot window start.
+            end_at: ISO UTC instant for the slot window end.
+            capacity: Positive whole number of participants (1-100).
+        """
+        card = self.slot_card(label)
+        expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        card.get_by_role("button", name=self._EDIT_SLOT_BTN, exact=True).click()
+        dialog = self.wait_for_dialog(self._EDIT_SLOT_DIALOG_TITLE)
+        dialog.get_by_label(self._SLOT_LABEL_FIELD).fill(label)
+        dialog.get_by_label(self._START_LABEL).fill(self._to_local_input(start_at))
+        dialog.get_by_label(self._END_LABEL).fill(self._to_local_input(end_at))
+        dialog.get_by_label(self._CAPACITY_LABEL).fill(str(capacity))
+        submit = dialog.get_by_role("button", name=self._SAVE_SLOT_BTN, exact=True)
+        submit.click()
+        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+        self.wait_for_loading()
+
+    def delete_slot(self, label: str) -> None:
+        """Delete a slot (no confirmation dialog) and wait for the refetch.
+
+        The button is disabled while the slot carries active signups.
+
+        Args:
+            label: The slot's label (its header text).
+        """
+        card = self.slot_card(label)
+        button = card.get_by_role("button", name=self._DELETE_SLOT_BTN, exact=True)
+        expect(button).to_be_enabled(timeout=_ROW_TIMEOUT_MS)
+        button.click()
+        self.wait_for_loading()
+
+    def signup_scout(self, slot_label: str, seller_name: str) -> None:
+        """Sign up a roster scout for a slot through the *Sign Up Scout* dialog.
+
+        Args:
+            slot_label: The slot's label (its header text).
+            seller_name: The roster scout's seller name (select option label).
+        """
+        card = self.slot_card(slot_label)
+        expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        card.get_by_role("button", name=self._SIGNUP_SCOUT_BTN, exact=True).click()
+        dialog = self.wait_for_dialog(self._SIGNUP_DIALOG_TITLE)
+        self._pick_select_option(self._SCOUT_LABEL, seller_name)
+        submit = dialog.get_by_role("button", name=self._SIGNUP_SUBMIT_BTN, exact=True)
+        submit.click()
+        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+        self.wait_for_loading()
+
+    def cancel_signup(self, slot_label: str, seller_name: str) -> None:
+        """Cancel *seller_name*'s signup on a slot card.
+
+        Args:
+            slot_label: The slot's label (its header text).
+            seller_name: The signed-up scout's seller name.
+        """
+        card = self.slot_card(slot_label)
+        row = card.locator("p").filter(has_text=seller_name).first.locator("xpath=ancestor::div[1]")
+        button = row.get_by_role("button", name=self._CANCEL_SIGNUP_BTN, exact=True)
+        expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        button.click()
+        self.wait_for_loading()
+
+    def has_no_signups(self, slot_label: str) -> bool:
+        """Return ``True`` when the slot card renders its empty signup state.
+
+        Args:
+            slot_label: The slot's label (its header text).
+        """
+        return self.slot_card(slot_label).get_by_text(self._NO_SIGNUPS).first.is_visible()
+
+    # ------------------------------------------------------------------
+    # Event page: work confirmation tab (exercised by the live suite; the
+    # smoke suite only pins the SCHEDULED gate)
+    # ------------------------------------------------------------------
+
+    def work_row(self, scout_name: str) -> Locator:
+        """Return the work-confirmation row for *scout_name*.
+
+        Args:
+            scout_name: The scout's display name on the row.
+        """
+        heading = self.page.locator("h6, p").filter(has_text=scout_name).first
+        return heading.locator("xpath=ancestor::div[1]")
+
+    def confirm_work(self, scout_name: str, slot_label: str, minutes: int) -> None:
+        """Fill a scout's minutes field and save the work confirmation.
+
+        Args:
+            scout_name: The scout's display name on the work row.
+            slot_label: The signup's slot label (the field's label carries it).
+            minutes: Whole minutes within 0..the slot's duration.
+        """
+        label = self._WORK_MINUTES_TEMPLATE.format(scout=scout_name, slot=slot_label)
+        field = self.page.get_by_label(label)
+        expect(field).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        field.fill(str(minutes))
+        self._await_write(self.get_by_role_button(self._SAVE_WORK_BTN).click, "ConfirmShowAndSellWork")
+
+    def work_total_minutes(self) -> int:
+        """Return the section's *Total Confirmed Minutes* reading.
+
+        Returns:
+            The total confirmed minutes across the visible work rows.
+        """
+        text = self.page.get_by_text(self._WORK_TOTAL_PREFIX).first.inner_text()
+        match = re.search(r"(\d+)\s*$", text)
+        assert match, f"Work total text {text!r} does not carry a number"
+        return int(match.group(1))
+
+    def scheduled_work_notice(self) -> str:
+        """Return the SCHEDULED info-alert text, or ``""`` when none is visible.
+
+        A scheduled event shows *"Work confirmation opens once the Show & Sell
+        starts."* and disables the minutes inputs.
+        """
+        alert = self.page.locator(self._INFO_ALERT_SELECTOR).first
+        return alert.inner_text() if alert.is_visible() else ""
+
+    # ------------------------------------------------------------------
+    # Opportunities page (scout side)
+    # ------------------------------------------------------------------
+
+    def opportunity_card(self, location_name: str) -> Locator:
+        """Return the opportunity card for *location_name*.
+
+        Args:
+            location_name: The event's location name (the card's header).
+        """
+        return self.page.locator("div.MuiCard-root").filter(has_text=location_name).first
+
+    def has_no_opportunities(self) -> bool:
+        """Return ``True`` when the page renders its empty state."""
+        return self.page.get_by_text(self._NO_OPPORTUNITIES).first.is_visible()
+
+    def opportunity_slot_row(self, location_name: str, slot_label: str) -> Locator:
+        """Return the slot row for *slot_label* inside *location_name*'s card.
+
+        The row's header (the slot label) nests one Stack deeper than the
+        card, so the row Stack carrying the actions is its second ancestor
+        div.
+
+        Args:
+            location_name: The opportunity's location name.
+            slot_label: The slot's label.
+        """
+        card = self.opportunity_card(location_name)
+        heading = card.locator("h6").filter(has_text=slot_label).first
+        return heading.locator("xpath=ancestor::div[2]")
+
+    def sign_up_slot(self, location_name: str, slot_label: str) -> None:
+        """Click the slot row's *Sign Up* button and wait for the refetch.
+
+        Args:
+            location_name: The opportunity's location name.
+            slot_label: The slot's label.
+        """
+        row = self.opportunity_slot_row(location_name, slot_label)
+        button = row.get_by_role("button", name=self._SIGN_UP_BTN, exact=True)
+        expect(button).to_be_enabled(timeout=_ROW_TIMEOUT_MS)
+        button.click()
+        self.wait_for_loading()
+
+    def cancel_signup_on_opportunities(self, location_name: str, slot_label: str) -> None:
+        """Click the slot row's *Cancel Signup* button and wait for the refetch.
+
+        Args:
+            location_name: The opportunity's location name.
+            slot_label: The slot's label.
+        """
+        row = self.opportunity_slot_row(location_name, slot_label)
+        button = row.get_by_role("button", name=self._CANCEL_SIGNUP_BTN_OPPORTUNITY, exact=True)
+        expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        button.click()
+        self.wait_for_loading()
+
+    def download_signup_ics(self, location_name: str, slot_label: str) -> tuple[str, str]:
+        """Download the signed-up slot's calendar file and read it back.
+
+        Args:
+            location_name: The opportunity's location name.
+            slot_label: The signed-up slot's label.
+
+        Returns:
+            Tuple of the browser-suggested filename and the ``.ics`` text.
+        """
+        row = self.opportunity_slot_row(location_name, slot_label)
+        button = row.get_by_role("button", name=self._DOWNLOAD_BTN, exact=True)
+        expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        with self.page.expect_download() as download_info:
+            button.click()
+        download = download_info.value
+        # read_bytes preserves the RFC 5545 CRLF line endings (read_text
+        # normalizes them to LF), which the ICS parser splits on.
+        text = Path(download.path()).read_bytes().decode("utf-8")
+        return download.suggested_filename, text
+
+    def toggle_include_past(self) -> None:
+        """Toggle the *Include past Show & Sells* switch and await the refetch.
+
+        The FormControlLabel's label text toggles the wrapped switch.
+        """
+        self.page.get_by_text(self._INCLUDE_PAST_LABEL).first.click()
+        self.wait_for_loading()
+
+    # ------------------------------------------------------------------
+    # Shared helpers
+    # ------------------------------------------------------------------
+
+    def _await_write(self, trigger: Callable[[], None], operation: str) -> None:
+        """Run *trigger* and wait for *operation*'s response, then the refetch.
+
+        Both ``expect_response`` waiters are armed BEFORE the context-manager
+        block opens, so the mutation response and the dataset refetch that
+        follows it can never be missed.  The GraphQL-error assertion runs
+        between the two exits: on a mutation error the assert fires while the
+        outer ``with`` is still open, and Playwright cancels the refetch
+        waiter instead of hanging until its timeout.
+        """
+        with self.page.expect_response(_graphql_response_for("ShowAndSellDataset"), timeout=_SETTLE_TIMEOUT_MS):
+            with self.page.expect_response(
+                _graphql_response_for(f"mutation {operation}"), timeout=_SETTLE_TIMEOUT_MS
+            ) as mutation_info:
+                trigger()
+            payload = mutation_info.value.json()
+            errors = payload.get("errors") or []
+            assert not errors, f"{operation} failed: {errors}"
+
+    def _pick_select_option(self, select_label: str, option_text: str) -> None:
+        """Open the *select_label* combobox and click the option matching *option_text*.
+
+        Mirrors :meth:`UnitsPage._pick_combobox_option`: the MUI Select renders
+        a visible combobox whose listbox options are ``role="option"`` entries.
+
+        Args:
+            select_label: Accessible name of the MUI Select combobox.
+            option_text: Substring of the option label to click.
+        """
+        combobox = self.page.get_by_role("combobox", name=select_label)
+        expect(combobox).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        combobox.click()
+        listbox = self.page.get_by_role("listbox")
+        expect(listbox).to_be_visible(timeout=_DIALOG_TIMEOUT_MS)
+        option = listbox.locator('[role="option"]', has_text=option_text).first
+        expect(option).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        option.click()
+        expect(listbox).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+
+    def _to_local_input(self, iso: str) -> str:
+        """Render a UTC ISO instant as a browser-local ``datetime-local`` value.
+
+        The dialog's ``datetime-local`` inputs parse their value as
+        browser-local time, so the caller's UTC instant is converted in-page
+        to the wall-clock string that round-trips to exactly that instant
+        regardless of the browser's timezone.
+
+        Args:
+            iso: ISO UTC instant (e.g. ``2026-09-12T08:00:00Z``).
+
+        Returns:
+            The ``YYYY-MM-DDTHH:MM`` local wall-clock string.
+        """
+        return self.page.evaluate(
+            """(iso) => {
+                const date = new Date(iso);
+                const pad = (value) => String(value).padStart(2, '0');
+                return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+                    `T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+            }""",
+            iso,
+        )

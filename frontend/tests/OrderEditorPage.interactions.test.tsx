@@ -68,7 +68,7 @@ const PRODUCT_A = {
   productId: 'PROD~A',
   productName: 'Caramel Corn',
   description: null,
-  price: 10,
+  priceCents: 1000,
   sortOrder: 0,
 };
 const PRODUCT_B = {
@@ -76,7 +76,7 @@ const PRODUCT_B = {
   productId: 'PROD~B',
   productName: 'Butter Popcorn',
   description: null,
-  price: 20,
+  priceCents: 2000,
   sortOrder: 1,
 };
 
@@ -94,12 +94,11 @@ const mockCampaign = {
     unitNumber: 42,
     city: 'Anytown',
     state: 'CA',
-    sharedCampaignCode: null,
     isActive: true,
     createdAt: '2025-01-01T00:00:00Z',
     updatedAt: '2025-01-01T00:00:00Z',
     totalOrders: 0,
-    totalRevenue: 0,
+    totalRevenueCents: 0,
     catalog: {
       __typename: 'Catalog',
       catalogId: 'CAT~cat1',
@@ -160,11 +159,11 @@ const mockExistingOrder = {
         productId: 'PROD~A',
         productName: 'Caramel Corn',
         quantity: 2,
-        pricePerUnit: 10,
-        subtotal: 20,
+        pricePerUnitCents: 1000,
+        subtotalCents: 2000,
       },
     ],
-    totalAmount: 20,
+    totalAmountCents: 2000,
     createdAt: '2025-10-01T00:00:00Z',
     updatedAt: '2025-10-01T00:00:00Z',
   },
@@ -186,14 +185,98 @@ const mockCreatedOrder = {
       productId: 'PROD~A',
       productName: 'Caramel Corn',
       quantity: 2,
-      pricePerUnit: 10,
-      subtotal: 20,
+      pricePerUnitCents: 1000,
+      subtotalCents: 2000,
     },
   ],
-  totalAmount: 20,
+  totalAmountCents: 2000,
   notes: null,
   createdAt: '2025-10-15T00:00:00Z',
   updatedAt: '2025-10-15T00:00:00Z',
+};
+
+// An existing order whose line carries a stable lineItemId — edit-mode
+// mapping tests assert it survives an update and that added lines omit it.
+const mockExistingOrderWithLineId = {
+  getOrder: {
+    ...mockExistingOrder.getOrder,
+    lineItems: [
+      {
+        __typename: 'OrderLineItem',
+        lineItemId: 'LINE~existing-1',
+        productId: 'PROD~A',
+        productName: 'Caramel Corn',
+        quantity: 2,
+        pricePerUnitCents: 1000,
+        subtotalCents: 2000,
+        fulfilledQuantity: 0,
+      },
+    ],
+  },
+};
+
+// An existing order with a partially fulfilled line — UI guard tests.
+const mockOrderWithFulfilledLine = {
+  getOrder: {
+    ...mockExistingOrder.getOrder,
+    lineItems: [
+      {
+        __typename: 'OrderLineItem',
+        lineItemId: 'LINE~fulfilled-1',
+        productId: 'PROD~A',
+        productName: 'Caramel Corn',
+        quantity: 3,
+        pricePerUnitCents: 1000,
+        subtotalCents: 3000,
+        fulfilledQuantity: 2,
+      },
+    ],
+    totalAmountCents: 3000,
+  },
+};
+
+// Successful updateOrder result for the mapping-guard tests.
+const mockUpdateOrderResult = {
+  updateOrder: {
+    __typename: 'Order',
+    orderId: ORDER_DB,
+    profileId: PROFILE_DB,
+    campaignId: CAMPAIGN_DB,
+    customerName: 'Jane Smith',
+    customerPhone: '555-987-6543',
+    customerAddress: { street: '123 Oak St', city: 'Springfield', state: 'IL', zipCode: '62701' },
+    paymentMethod: 'Venmo',
+    notes: 'Ring doorbell',
+    orderDate: '2025-10-01T00:00:00Z',
+    lineItems: [
+      {
+        __typename: 'OrderLineItem',
+        productId: 'PROD~A',
+        productName: 'Caramel Corn',
+        quantity: 2,
+        pricePerUnitCents: 1000,
+        subtotalCents: 2000,
+      },
+    ],
+    totalAmountCents: 2000,
+    createdAt: '2025-10-01T00:00:00Z',
+    updatedAt: '2025-10-01T00:00:00Z',
+  },
+};
+
+// Shapes of the mutation inputs captured by the variable matchers below:
+// deterministic assertions on fulfillmentMode / idempotencyKey / lineItemId
+// mapping without mocking createIdempotencyKey's random output.
+type CapturedCreateInput = {
+  fulfillmentMode?: string;
+  idempotencyKey?: string;
+  orderDate?: string;
+  lineItems?: Array<{ productId: string; quantity: number }>;
+};
+
+type CapturedUpdateInput = {
+  orderId?: string;
+  lineItems?: Array<{ lineItemId?: string; productId: string; quantity: number }>;
 };
 
 const mockProfileOwnerUndefinedPermissions = {
@@ -1011,6 +1094,214 @@ describe('OrderEditorPage - Create Order', () => {
   }, 15000);
 });
 
+describe('OrderEditorPage - Scout custody stock toggle (create mode)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  // Fills the create form to a submittable state (name, product, quantity)
+  // and waits for the payment-method default to land.
+  async function fillCreateForm(): Promise<void> {
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /create order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    await waitFor(
+      () => {
+        const paymentSelect = screen.getByRole('combobox', { name: /payment method/i });
+        expect((paymentSelect as HTMLSelectElement).value).toBe('Cash');
+      },
+      { timeout: 5000 },
+    );
+
+    fireEvent.change(screen.getByLabelText(/Customer Name/i), { target: { value: 'John Doe' } });
+
+    const productSelects = screen.getAllByRole('combobox', { name: 'Select' });
+    expect(productSelects.length).toBeGreaterThan(0);
+    fireEvent.change(productSelects[0], { target: { value: 'PROD~A' } });
+
+    const quantityInputs = screen.getAllByRole('spinbutton');
+    expect(quantityInputs.length).toBeGreaterThan(0);
+    fireEvent.change(quantityInputs[0], { target: { value: '2' } });
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('button', { name: /create order/i })).not.toBeDisabled();
+      },
+      { timeout: 3000 },
+    );
+  }
+
+  test('create order defaults to CONSUME_SCOUT_CUSTODY and carries an idempotency key', async () => {
+    // The matcher records the exact input the page sent, so assertions stay
+    // deterministic even though the idempotency key is random.
+    let capturedInput: CapturedCreateInput = { fulfillmentMode: '', idempotencyKey: '', lineItems: [] };
+    const createOrderMock: MockedResponse = {
+      request: {
+        query: CREATE_ORDER,
+        variables: (vars: Record<string, any>) => {
+          capturedInput = vars.input;
+          return true;
+        },
+      },
+      result: { data: { createOrder: mockCreatedOrder } },
+    };
+    renderCreateOrder(baseMocks([createOrderMock]));
+
+    await fillCreateForm();
+
+    // The toggle starts checked, so the default mode consumes custody stock.
+    expect(screen.getByLabelText(/consume with scout custody stock/i)).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: /create order/i }));
+
+    await waitFor(
+      () => {
+        expect(mockNavigate).toHaveBeenCalledWith(
+          `/scouts/${encodeURIComponent(PROFILE_RAW)}/campaigns/${encodeURIComponent(CAMPAIGN_RAW)}/orders`,
+        );
+      },
+      { timeout: 5000 },
+    );
+
+    expect(capturedInput.fulfillmentMode).toBe('CONSUME_SCOUT_CUSTODY');
+    expect(typeof capturedInput.idempotencyKey).toBe('string');
+    expect(capturedInput.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    // Strict LineItemInput mapping: no lineItemId/fulfilledQuantity leaks.
+    expect(capturedInput.lineItems).toEqual([{ productId: 'PROD~A', quantity: 2 }]);
+  }, 25000);
+
+  test('toggling the switch off sends fulfillmentMode NONE', async () => {
+    let capturedInput: CapturedCreateInput = { fulfillmentMode: '', idempotencyKey: '', lineItems: [] };
+    const createOrderMock: MockedResponse = {
+      request: {
+        query: CREATE_ORDER,
+        variables: (vars: Record<string, any>) => {
+          capturedInput = vars.input;
+          return true;
+        },
+      },
+      result: { data: { createOrder: mockCreatedOrder } },
+    };
+    renderCreateOrder(baseMocks([createOrderMock]));
+
+    await fillCreateForm();
+
+    const toggle = screen.getByLabelText(/consume with scout custody stock/i);
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      expect(toggle).not.toBeChecked();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /create order/i }));
+
+    await waitFor(
+      () => {
+        expect(mockNavigate).toHaveBeenCalledWith(
+          `/scouts/${encodeURIComponent(PROFILE_RAW)}/campaigns/${encodeURIComponent(CAMPAIGN_RAW)}/orders`,
+        );
+      },
+      { timeout: 5000 },
+    );
+
+    expect(capturedInput.fulfillmentMode).toBe('NONE');
+    expect(typeof capturedInput.idempotencyKey).toBe('string');
+  }, 25000);
+
+  test('reuses the same idempotencyKey and orderDate on network-error retry', async () => {
+    const capturedInputs: CapturedCreateInput[] = [];
+    const recordVariables = (vars: Record<string, any>) => {
+      capturedInputs.push(vars.input as CapturedCreateInput);
+      return true;
+    };
+    const failCreateMock: MockedResponse = {
+      request: { query: CREATE_ORDER, variables: recordVariables },
+      error: new Error('Network connection lost'),
+    };
+    const successCreateMock: MockedResponse = {
+      request: { query: CREATE_ORDER, variables: recordVariables },
+      result: { data: { createOrder: mockCreatedOrder } },
+    };
+
+    renderCreateOrder(baseMocks([failCreateMock, successCreateMock]));
+    await fillCreateForm();
+
+    fireEvent.click(screen.getByRole('button', { name: /create order/i }));
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Network connection lost/i)).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /create order/i })).toBeEnabled();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /create order/i }));
+    await waitFor(
+      () => {
+        expect(mockNavigate).toHaveBeenCalledWith(
+          `/scouts/${encodeURIComponent(PROFILE_RAW)}/campaigns/${encodeURIComponent(CAMPAIGN_RAW)}/orders`,
+        );
+      },
+      { timeout: 5000 },
+    );
+
+    expect(capturedInputs).toHaveLength(2);
+    expect(capturedInputs[0].idempotencyKey).toBeTruthy();
+    expect(capturedInputs[1].idempotencyKey).toBe(capturedInputs[0].idempotencyKey);
+    expect(capturedInputs[0].orderDate).toBeTruthy();
+    expect(capturedInputs[1].orderDate).toBe(capturedInputs[0].orderDate);
+  }, 25000);
+
+  test('rotates idempotencyKey and orderDate when create inputs change after a failed attempt', async () => {
+    const capturedInputs: CapturedCreateInput[] = [];
+    const recordVariables = (vars: Record<string, any>) => {
+      capturedInputs.push(vars.input as CapturedCreateInput);
+      return true;
+    };
+    const failFirst: MockedResponse = {
+      request: { query: CREATE_ORDER, variables: recordVariables },
+      error: new Error('First network failure'),
+    };
+    const failSecond: MockedResponse = {
+      request: { query: CREATE_ORDER, variables: recordVariables },
+      error: new Error('Second network failure'),
+    };
+
+    renderCreateOrder(baseMocks([failFirst, failSecond]));
+    await fillCreateForm();
+
+    fireEvent.click(screen.getByRole('button', { name: /create order/i }));
+    await waitFor(
+      () => {
+        expect(screen.getByText(/First network failure/i)).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /create order/i })).toBeEnabled();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Notes/i), { target: { value: 'Please leave at porch' } });
+    fireEvent.click(screen.getByRole('button', { name: /create order/i }));
+    await waitFor(
+      () => {
+        expect(screen.getByText(/Second network failure/i)).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+
+    expect(capturedInputs).toHaveLength(2);
+    expect(capturedInputs[0].idempotencyKey).not.toBe(capturedInputs[1].idempotencyKey);
+  }, 25000);
+});
+
 describe('OrderEditorPage - Edit Order', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -1166,11 +1457,11 @@ describe('OrderEditorPage - Edit Order', () => {
             productId: 'PROD~A',
             productName: 'Caramel Corn',
             quantity: 2,
-            pricePerUnit: 10,
-            subtotal: 20,
+            pricePerUnitCents: 1000,
+            subtotalCents: 2000,
           },
         ],
-        totalAmount: 20,
+        totalAmountCents: 2000,
         createdAt: '2025-10-01T00:00:00Z',
         updatedAt: '2025-10-01T00:00:00Z',
       },
@@ -1358,11 +1649,11 @@ describe('OrderEditorPage - Edit Order', () => {
             productId: 'PROD~A',
             productName: 'Caramel Corn',
             quantity: 2,
-            pricePerUnit: 10,
-            subtotal: 20,
+            pricePerUnitCents: 1000,
+            subtotalCents: 2000,
           },
         ],
-        totalAmount: 20,
+        totalAmountCents: 2000,
         createdAt: '2025-10-01T00:00:00Z',
         updatedAt: '2025-10-01T00:00:00Z',
       },
@@ -1426,6 +1717,214 @@ describe('OrderEditorPage - Edit Order', () => {
       },
       { timeout: 5000 },
     );
+  }, 25000);
+});
+
+describe('OrderEditorPage - Edit Order line item mapping', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function orderMocks(orderResult: { data: Record<string, any> }, extra: MockedResponse[] = []): MockedResponse[] {
+    return [
+      { request: { query: GET_CAMPAIGN, variables: { campaignId: CAMPAIGN_DB } }, result: { data: mockCampaign } },
+      { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: mockProfileOwner } },
+      {
+        request: { query: GET_PAYMENT_METHODS_FOR_PROFILE, variables: { profileId: PROFILE_DB } },
+        result: { data: mockPaymentMethods },
+      },
+      { request: { query: GET_ORDER, variables: { orderId: ORDER_DB } }, result: orderResult },
+      ...extra,
+    ];
+  }
+
+  test('update preserves lineItemId on existing lines and omits it on added lines', async () => {
+    const user = userEvent.setup();
+    let capturedInput: CapturedUpdateInput = { orderId: '', lineItems: [] };
+    const updateOrderMock: MockedResponse = {
+      request: {
+        query: UPDATE_ORDER,
+        variables: (vars: Record<string, any>) => {
+          capturedInput = vars.input;
+          return true;
+        },
+      },
+      result: { data: mockUpdateOrderResult },
+    };
+    renderEditOrder(orderMocks({ data: mockExistingOrderWithLineId }, [updateOrderMock]));
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /edit order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    await waitFor(
+      () => {
+        expect(screen.getByDisplayValue('Jane Smith')).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+
+    // Add a second line; the existing line keeps its stable lineItemId.
+    await user.click(screen.getByRole('button', { name: /add product/i }));
+
+    const productSelects = screen.getAllByRole('combobox', { name: 'Select' });
+    expect(productSelects.length).toBe(2);
+    fireEvent.change(productSelects[1], { target: { value: 'PROD~B' } });
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('button', { name: /update order/i })).not.toBeDisabled();
+      },
+      { timeout: 3000 },
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /update order/i }));
+
+    await waitFor(
+      () => {
+        expect(mockNavigate).toHaveBeenCalled();
+      },
+      { timeout: 5000 },
+    );
+
+    expect(capturedInput.orderId).toBe(ORDER_DB);
+    expect(capturedInput.lineItems).toEqual([
+      { lineItemId: 'LINE~existing-1', productId: 'PROD~A', quantity: 2 },
+      { productId: 'PROD~B', quantity: 1 },
+    ]);
+  }, 25000);
+
+  test('fulfilled line shows its count, locks product and remove, and clamps the quantity floor', async () => {
+    const user = userEvent.setup();
+    renderEditOrder(orderMocks({ data: mockOrderWithFulfilledLine }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByRole('heading', { name: /edit order/i })).toBeInTheDocument();
+      },
+      { timeout: 10000 },
+    );
+
+    await waitFor(
+      () => {
+        expect(screen.getByDisplayValue('Jane Smith')).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+
+    // The subtle caption marks the partially fulfilled line.
+    expect(screen.getByText('2 fulfilled')).toBeInTheDocument();
+
+    // Product swap is locked on the fulfilled line.
+    const productSelects = screen.getAllByRole('combobox', { name: 'Select' });
+    expect(productSelects[0]).toBeDisabled();
+
+    // Add an unlocked second line so removal is otherwise allowed...
+    await user.click(screen.getByRole('button', { name: /add product/i }));
+
+    const selectsAfterAdd = screen.getAllByRole('combobox', { name: 'Select' });
+    fireEvent.change(selectsAfterAdd[1], { target: { value: 'PROD~B' } });
+
+    // ...but the fulfilled line's Remove stays disabled while the new line's is not.
+    const deleteButtons = screen
+      .getAllByRole('button')
+      .filter((btn) => btn.querySelector('svg[data-testid="DeleteIcon"]'));
+    expect(deleteButtons.length).toBe(2);
+    expect(deleteButtons[0]).toBeDisabled();
+    expect(deleteButtons[1]).toBeEnabled();
+
+    // Quantity floor clamps to the fulfilled count.
+    const quantityInputs = screen.getAllByRole('spinbutton');
+    expect(quantityInputs[0]).toHaveAttribute('min', '2');
+    fireEvent.change(quantityInputs[0], { target: { value: '1' } });
+
+    await waitFor(
+      () => {
+        expect((quantityInputs[0] as HTMLInputElement).value).toBe('2');
+      },
+      { timeout: 3000 },
+    );
+  }, 25000);
+
+  test('locks product swap and remove on a reversed line with fulfilledQuantity 0 via order.fulfillments', async () => {
+    const reversedOrder = {
+      getOrder: {
+        ...mockExistingOrder.getOrder,
+        lineItems: [
+          {
+            __typename: 'OrderLineItem',
+            lineItemId: 'LINE~reversed',
+            productId: 'PROD~A',
+            productName: 'Caramel Corn',
+            quantity: 2,
+            pricePerUnitCents: 1000,
+            subtotalCents: 2000,
+            fulfilledQuantity: 0,
+          },
+          {
+            __typename: 'OrderLineItem',
+            lineItemId: 'LINE~untouched',
+            productId: 'PROD~B',
+            productName: 'Butter Popcorn',
+            quantity: 1,
+            pricePerUnitCents: 2000,
+            subtotalCents: 2000,
+            fulfilledQuantity: 0,
+          },
+        ],
+        fulfillments: [
+          {
+            __typename: 'OrderFulfillment',
+            fulfillmentId: 'FUL~1',
+            lineItemId: 'LINE~reversed',
+            productId: 'PROD~A',
+            quantity: 2,
+            source: 'SCOUT_CUSTODY',
+            recordType: 'FULFILLMENT',
+            reversalOfFulfillmentId: null,
+            occurredAt: '2025-10-02T00:00:00Z',
+            actorAccountId: 'ACCOUNT#owner',
+            movementId: null,
+          },
+          {
+            __typename: 'OrderFulfillment',
+            fulfillmentId: 'FUL~2',
+            lineItemId: 'LINE~reversed',
+            productId: 'PROD~A',
+            quantity: -2,
+            source: 'SCOUT_CUSTODY',
+            recordType: 'REVERSAL',
+            reversalOfFulfillmentId: 'FUL~1',
+            occurredAt: '2025-10-03T00:00:00Z',
+            actorAccountId: 'ACCOUNT#owner',
+            movementId: null,
+          },
+        ],
+      },
+    };
+
+    renderEditOrder(orderMocks({ data: reversedOrder }));
+
+    await waitFor(
+      () => {
+        expect(screen.getByDisplayValue('Jane Smith')).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+
+    const productSelects = screen.getAllByRole('combobox', { name: 'Select' });
+    expect(productSelects[0]).toBeDisabled();
+    expect(productSelects[1]).toBeEnabled();
+
+    const deleteButtons = screen
+      .getAllByRole('button')
+      .filter((btn) => btn.querySelector('svg[data-testid="DeleteIcon"]'));
+    expect(deleteButtons).toHaveLength(2);
+    expect(deleteButtons[0]).toBeDisabled();
+    expect(deleteButtons[1]).toBeEnabled();
   }, 25000);
 });
 

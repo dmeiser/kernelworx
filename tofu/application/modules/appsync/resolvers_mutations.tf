@@ -141,6 +141,9 @@ resource "aws_appsync_resolver" "update_campaign" {
       aws_appsync_function.verify_profile_write_access_step2.function_id,
       aws_appsync_function.check_share_permissions.function_id,
       aws_appsync_function.verify_update_catalog_access.function_id,
+      # A joined campaign cannot change its catalog: the membership binds the
+      # seller campaign to the unit campaign's catalog (joinUnitCampaign).
+      aws_appsync_function.check_campaign_unit_join.function_id,
       aws_appsync_function.update_campaign.function_id,
       # isActive can change which campaign is the latest active one;
       # recompute the profile's denormalized latestCampaignId (#331).
@@ -206,13 +209,10 @@ resource "aws_appsync_resolver" "create_campaign" {
       # query the GSI for the profile so the share check can run.
       aws_appsync_function.verify_profile_write_access_step2.function_id,
       aws_appsync_function.check_share_permissions.function_id,
-      aws_appsync_function.lookup_shared_campaign.function_id,
-      aws_appsync_function.verify_shared_campaign_catalog.function_id,
       aws_appsync_function.create_campaign.function_id,
       # Stamp the owning profile's denormalized latestCampaignId in the same
       # pipeline so it cannot drift (#331).
       aws_appsync_function.set_profile_latest_campaign.function_id,
-      aws_appsync_function.create_campaign_share.function_id,
     ]
   }
 
@@ -267,105 +267,57 @@ resource "aws_appsync_resolver" "update_campaign_public_order_settings" {
   code = file("${local.js_resolvers_dir}/update_campaign_public_order_settings_pipeline_resolver.js")
 }
 
-# === ORDER MUTATIONS ===
+# === ORDER MUTATIONS (Show & Sell slice 3A) ===
 
-# updateOrder Pipeline
+# createOrder/updateOrder/deleteOrder are Cognito-only UNIT resolvers on the
+# order-operations Lambda datasource: the handler owns the order write, the
+# fulfillment bookkeeping (fulfillmentVersion/fulfillments), and the #746
+# denormalized campaign-total maintenance that the retired AppSync pipelines
+# used to do step by step (the sync_campaign_totals and payment-validation
+# pipeline steps are gone with them). lambda_unit_resolver.js forwards the
+# whole context (so the handler reads event["arguments"] / event["identity"])
+# and surfaces the decorator's structured __isError payloads (#329/#337).
+
 resource "aws_appsync_resolver" "update_order" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Mutation"
-  field  = "updateOrder"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.lookup_order.function_id,
-      aws_appsync_function.verify_profile_write_access.function_id,
-      # Step 2 of the two-phase owner check (#438): runs only for non-owners to
-      # query the GSI for the profile so the share check can run.
-      aws_appsync_function.verify_profile_write_access_step2.function_id,
-      aws_appsync_function.check_share_permissions.function_id,
-      aws_appsync_function.validate_payment_method_appsync.function_id,
-      aws_appsync_function.get_catalog_for_update_order.function_id,
-      aws_appsync_function.fetch_catalog_for_update.function_id,
-      aws_appsync_function.update_order.function_id,
-      # #746: keep the denormalized campaign totals in sync when the edit
-      # changed lineItems (a zero/omitted delta makes this a pass-through).
-      aws_appsync_function.sync_campaign_totals.function_id,
-    ]
-  }
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "updateOrder"
+  data_source = aws_appsync_datasource.order_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
     runtime_version = "1.0.0"
   }
 
-  code = file("${local.js_resolvers_dir}/update_order_pipeline_resolver_v2.js")
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
 
-# deleteOrder Pipeline
 resource "aws_appsync_resolver" "delete_order" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Mutation"
-  field  = "deleteOrder"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.lookup_order_for_delete.function_id,
-      aws_appsync_function.verify_profile_write_access.function_id,
-      # Step 2 of the two-phase owner check (#438): runs only for non-owners to
-      # query the GSI for the profile so the share check can run.
-      aws_appsync_function.verify_profile_write_access_step2.function_id,
-      aws_appsync_function.check_share_permissions.function_id,
-      aws_appsync_function.delete_order.function_id,
-      # #746: decrement the denormalized campaign totals after the delete (a
-      # no-op delete stashes no delta and this passes through).
-      aws_appsync_function.sync_campaign_totals.function_id,
-      aws_appsync_function.verify_order_delete_propagation.function_id,
-    ]
-  }
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "deleteOrder"
+  data_source = aws_appsync_datasource.order_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
     runtime_version = "1.0.0"
   }
 
-  code = file("${local.js_resolvers_dir}/delete_order_pipeline_resolver_v2.js")
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
 
-# createOrder Pipeline
 resource "aws_appsync_resolver" "create_order" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Mutation"
-  field  = "createOrder"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.verify_profile_write_access.function_id,
-      # Step 2 of the two-phase owner check (#438): runs only for non-owners to
-      # query the GSI for the profile so the share check can run.
-      aws_appsync_function.verify_profile_write_access_step2.function_id,
-      aws_appsync_function.check_share_permissions.function_id,
-      aws_appsync_function.validate_payment_method_appsync.function_id,
-      aws_appsync_function.get_campaign_for_order.function_id,
-      aws_appsync_function.get_catalog.function_id,
-      aws_appsync_function.create_order.function_id,
-      # #746: increment the denormalized campaign totals after the write.
-      aws_appsync_function.sync_campaign_totals.function_id,
-    ]
-  }
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "createOrder"
+  data_source = aws_appsync_datasource.order_operations.name
 
   runtime {
     name            = "APPSYNC_JS"
     runtime_version = "1.0.0"
   }
 
-  code = file("${local.js_resolvers_dir}/create_order_pipeline_resolver.js")
-
-  lifecycle {
-    replace_triggered_by = [terraform_data.create_order_resolver_code]
-  }
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
 
 # === CATALOG MUTATIONS ===
@@ -381,15 +333,28 @@ resource "aws_appsync_resolver" "create_catalog" {
   response_template = file("${local.mapping_templates_dir}/create_catalog_response.vtl")
 }
 
-# updateCatalog (VTL)
+# updateCatalog Pipeline
+# Replaces the former VTL unit resolver: step 1 reads the existing catalog
+# consistently, step 2 writes the replacement (name, visibility, products).
 resource "aws_appsync_resolver" "update_catalog" {
-  api_id      = aws_appsync_graphql_api.main.id
-  type        = "Mutation"
-  field       = "updateCatalog"
-  data_source = aws_appsync_datasource.catalogs.name
+  api_id = aws_appsync_graphql_api.main.id
+  type   = "Mutation"
+  field  = "updateCatalog"
+  kind   = "PIPELINE"
 
-  request_template  = file("${local.mapping_templates_dir}/update_catalog_request.vtl")
-  response_template = file("${local.mapping_templates_dir}/update_catalog_response.vtl")
+  pipeline_config {
+    functions = [
+      aws_appsync_function.get_catalog_for_update.function_id,
+      aws_appsync_function.update_catalog_fn.function_id,
+    ]
+  }
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/update_catalog_pipeline_resolver.js")
 }
 
 # deleteCatalog Pipeline
@@ -403,7 +368,9 @@ resource "aws_appsync_resolver" "delete_catalog" {
     functions = [
       aws_appsync_function.get_catalog_for_delete.function_id,
       aws_appsync_function.check_catalog_usage.function_id,
-      aws_appsync_function.check_shared_campaign_usage.function_id,
+      # Show & Sell slice 2: unit campaigns reference catalogs too; a catalog
+      # they still use cannot be deleted (fails closed on a read error).
+      aws_appsync_function.check_unit_campaign_catalog_usage.function_id,
       aws_appsync_function.delete_catalog_fn.function_id,
     ]
   }
@@ -474,76 +441,6 @@ resource "aws_appsync_resolver" "delete_seller_profile" {
   }
 
   code = file("${local.js_resolvers_dir}/delete_seller_profile_resolver.js")
-}
-
-# === SHARED CAMPAIGN MUTATIONS ===
-
-# createSharedCampaign Pipeline
-resource "aws_appsync_resolver" "create_shared_campaign" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Mutation"
-  field  = "createSharedCampaign"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.count_user_shared_campaigns.function_id,
-      aws_appsync_function.get_catalog_for_shared_campaign.function_id,
-      aws_appsync_function.get_account_for_shared_campaign.function_id,
-      aws_appsync_function.create_shared_campaign.function_id,
-    ]
-  }
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/create_shared_campaign_pipeline_resolver.js")
-}
-
-# updateSharedCampaign Pipeline
-resource "aws_appsync_resolver" "update_shared_campaign" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Mutation"
-  field  = "updateSharedCampaign"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.get_shared_campaign_for_update.function_id,
-      aws_appsync_function.update_shared_campaign.function_id,
-    ]
-  }
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/update_shared_campaign_pipeline_resolver.js")
-}
-
-# deleteSharedCampaign Pipeline
-resource "aws_appsync_resolver" "delete_shared_campaign" {
-  api_id = aws_appsync_graphql_api.main.id
-  type   = "Mutation"
-  field  = "deleteSharedCampaign"
-  kind   = "PIPELINE"
-
-  pipeline_config {
-    functions = [
-      aws_appsync_function.get_shared_campaign_for_delete.function_id,
-      aws_appsync_function.delete_shared_campaign.function_id,
-    ]
-  }
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/delete_shared_campaign_pipeline_resolver.js")
 }
 
 # === ACCOUNT & PREFERENCES MUTATIONS ===
@@ -862,21 +759,6 @@ resource "aws_appsync_resolver" "admin_delete_share" {
   code = file("${local.js_resolvers_dir}/lambda_passthrough_resolver.js")
 }
 
-# adminUpdateCampaignSharedCode (Lambda)
-resource "aws_appsync_resolver" "admin_update_campaign_shared_code" {
-  api_id      = aws_appsync_graphql_api.main.id
-  type        = "Mutation"
-  field       = "adminUpdateCampaignSharedCode"
-  data_source = aws_appsync_datasource.admin_operations.name
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/lambda_passthrough_resolver.js")
-}
-
 # publicCreateOrder (#679 write slice, campaign-keyed rework): an APPSYNC_JS
 # pipeline on the DynamoDB datasources plus one Lambda invoke. Order:
 #   1 validate_public_token            (CampaignsDS, campaignId-index locator)
@@ -932,4 +814,573 @@ resource "aws_appsync_resolver" "public_create_order" {
   }
 
   code = file("${local.js_resolvers_dir}/public_create_order_pipeline_resolver.js")
+}
+
+# === UNIT OPERATIONS MUTATIONS (Show & Sell slice 2) ===
+
+# All 14 unit mutations are Cognito-only UNIT resolvers on the unit-operations
+# Lambda datasource: the handler dispatches on info.fieldName, and every input
+# carries the idempotencyKey that makes a retried request replay the original
+# write. lambda_unit_resolver.js forwards the whole context (so the handler
+# reads event["arguments"] / event["identity"]) and surfaces the decorator's
+# structured __isError payloads (#329/#337).
+
+resource "aws_appsync_resolver" "create_unit" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "createUnit"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "update_unit" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "updateUnit"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "create_unit_invite" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "createUnitInvite"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "revoke_unit_invite" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "revokeUnitInvite"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "redeem_unit_invite" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "redeemUnitInvite"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "revoke_unit_access_grant" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "revokeUnitAccessGrant"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "upsert_unit_payment_method" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "upsertUnitPaymentMethod"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "request_unit_payment_method_qr_upload" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "requestUnitPaymentMethodQrUpload"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "confirm_unit_payment_method_qr_upload" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "confirmUnitPaymentMethodQrUpload"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "delete_unit_payment_method_qr_code" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "deleteUnitPaymentMethodQrCode"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "create_unit_campaign" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "createUnitCampaign"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "update_unit_campaign" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "updateUnitCampaign"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "join_unit_campaign" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "joinUnitCampaign"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "remove_unit_campaign_membership" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "removeUnitCampaignMembership"
+  data_source = aws_appsync_datasource.unit_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+# === INVENTORY & FULFILLMENT MUTATIONS (Show & Sell slice 3A) ===
+
+# All 7 inventory mutations are Cognito-only UNIT resolvers on the
+# inventory-operations Lambda datasource: the handler dispatches on
+# info.fieldName, and every input carries the idempotencyKey that makes a
+# retried request replay the original write instead of recording a duplicate
+# movement. lambda_unit_resolver.js forwards the whole context (so the handler
+# reads event["arguments"] / event["identity"]) and surfaces the decorator's
+# structured __isError payloads (#329/#337).
+
+resource "aws_appsync_resolver" "record_inventory_receipt" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "recordInventoryReceipt"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "adjust_inventory" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "adjustInventory"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "adjust_council_on_order" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "adjustCouncilOnOrder"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "issue_stock_to_scout" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "issueStockToScout"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "return_stock_from_scout" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "returnStockFromScout"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "fulfill_individual_order_line" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "fulfillIndividualOrderLine"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "reverse_individual_order_fulfillment" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "reverseIndividualOrderFulfillment"
+  data_source = aws_appsync_datasource.inventory_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+# === SHOW & SELL MUTATIONS (slice 3B) ===
+
+# All 9 show-and-sell mutations are Cognito-only UNIT resolvers on the
+# show-and-sell-operations Lambda datasource: the handler dispatches on
+# info.fieldName and enforces the unit access-grant checks itself (schema-level
+# directives do not authorize). lambda_unit_resolver.js forwards the whole
+# context and surfaces the decorator's structured __isError payloads
+# (#329/#337).
+
+resource "aws_appsync_resolver" "create_show_and_sell" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "createShowAndSell"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "update_show_and_sell" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "updateShowAndSell"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "cancel_show_and_sell" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "cancelShowAndSell"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "assign_show_and_sell_inventory" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "assignShowAndSellInventory"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "upsert_show_and_sell_slot" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "upsertShowAndSellSlot"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "delete_show_and_sell_slot" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "deleteShowAndSellSlot"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "signup_scout_for_show_and_sell_slot" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "signupScoutForShowAndSellSlot"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "cancel_show_and_sell_signup" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "cancelShowAndSellSignup"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "confirm_show_and_sell_work" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "confirmShowAndSellWork"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+# === SHOW & SELL SALES, WE-OWE & FINALIZATION MUTATIONS (slice 4) ===
+
+# All 8 slice-4 mutations are Cognito-only UNIT resolvers on the
+# show-and-sell-operations Lambda datasource: the handler dispatches on
+# info.fieldName and enforces the unit access-grant checks itself (schema-level
+# directives do not authorize). lambda_unit_resolver.js forwards the whole
+# context and surfaces the decorator's structured __isError payloads
+# (#329/#337).
+
+resource "aws_appsync_resolver" "create_show_and_sell_sale" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "createShowAndSellSale"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "correct_show_and_sell_sale" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "correctShowAndSellSale"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "void_show_and_sell_sale" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "voidShowAndSellSale"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "set_we_owe_reservation" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "setWeOweReservation"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "fulfill_we_owe" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "fulfillWeOwe"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "update_show_and_sell_rounding_draft" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "updateShowAndSellRoundingDraft"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "finalize_show_and_sell" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "finalizeShowAndSell"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
+resource "aws_appsync_resolver" "reopen_show_and_sell" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "reopenShowAndSell"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }

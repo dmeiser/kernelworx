@@ -41,7 +41,7 @@ const baseOffer: PublicOfferView = {
   sellerName: 'Acme Troop',
   campaignId: 'CAMPAIGN#c1',
   campaignName: 'Spring Sale',
-  products: [{ productId: 'PROD#1', productName: 'Cookie Box', price: 10 }],
+  products: [{ productId: 'PROD#1', productName: 'Cookie Box', priceCents: 1000 }],
   paymentMethods: [{ name: 'Venmo', qrCodeUrl: null }],
 };
 
@@ -63,7 +63,7 @@ const stubForm = (overrides: Record<string, unknown> = {}) => {
     submitError: null,
     receipt: null,
     summary: null,
-    totalAmount: 0,
+    totalAmountCents: 0,
     setField: vi.fn(),
     setAddressField: vi.fn(),
     setQuantity: vi.fn(),
@@ -188,7 +188,7 @@ describe('PublicOrderPage form state passthrough', () => {
       receipt: {
         orderId: 'ORDER#c1#abc',
         receiptUrl: '/r/c1/abc',
-        totalAmount: 10,
+        totalAmountCents: 1000,
         buyerEmailProvided: false,
         confirmationEmailSent: false,
       },

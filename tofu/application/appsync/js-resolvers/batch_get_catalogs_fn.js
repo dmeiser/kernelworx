@@ -22,9 +22,6 @@ const BATCH_GET_LIMIT = 100;
  * so this function batches one page at a time and preserves nextToken.
  * Deleted-catalog contract matches the removed campaign_catalog_response.vtl
  * field resolver: the raw item is returned, soft-deleted catalogs included.
- * (The SharedCampaign variant — which mapped soft-deleted catalogs to null —
- * is batch_get_shared_campaign_catalogs_fn.js; those queries return plain
- * arrays.)
  */
 export function request(ctx) {
     // #362: prev.result is a CampaignConnection, not a bare array.
@@ -68,7 +65,7 @@ export function response(ctx) {
 
     const connection = ctx.prev.result || null;
     const campaigns = connection && Array.isArray(connection.campaigns) ? connection.campaigns : [];
-    const mapped = attachCatalogs(campaigns, tableData, false);
+    const mapped = attachCatalogs(campaigns, tableData);
     if (connection && Array.isArray(connection.campaigns)) {
         return { ...connection, campaigns: mapped };
     }

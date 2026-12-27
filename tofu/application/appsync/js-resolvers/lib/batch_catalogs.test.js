@@ -28,7 +28,7 @@ describe('extractUniqueCatalogIds', () => {
     });
 });
 
-describe('attachCatalogs (Campaign variant, treatDeletedAsNull = false)', () => {
+describe('attachCatalogs', () => {
     it('maps each campaign to its catalog from the batch result', () => {
         const campaigns = [
             { campaignId: 'C1', catalogId: 'CAT-A' },
@@ -39,7 +39,7 @@ describe('attachCatalogs (Campaign variant, treatDeletedAsNull = false)', () => 
             { catalogId: 'CAT-B', catalogName: 'Spring Sale' },
         ];
 
-        assert.deepStrictEqual(attachCatalogs(campaigns, tableData, false), [
+        assert.deepStrictEqual(attachCatalogs(campaigns, tableData), [
             { campaignId: 'C1', catalogId: 'CAT-A', catalog: { catalogId: 'CAT-A', catalogName: 'Fall Sale' } },
             { campaignId: 'C2', catalogId: 'CAT-B', catalog: { catalogId: 'CAT-B', catalogName: 'Spring Sale' } },
         ]);
@@ -54,37 +54,17 @@ describe('attachCatalogs (Campaign variant, treatDeletedAsNull = false)', () => 
             { catalogId: 'CAT-DELETED', isDeleted: true },
         ];
 
-        assert.deepStrictEqual(attachCatalogs(campaigns, tableData, false), [
+        assert.deepStrictEqual(attachCatalogs(campaigns, tableData), [
             { campaignId: 'C1', catalogId: 'CAT-MISSING', catalog: null },
             { campaignId: 'C2', catalogId: 'CAT-DELETED', catalog: { catalogId: 'CAT-DELETED', isDeleted: true } },
         ]);
     });
-});
 
-describe('attachCatalogs (SharedCampaign variant, treatDeletedAsNull = true)', () => {
-    it('maps soft-deleted catalogs to null', () => {
-        const campaigns = [{ campaignId: 'C1', catalogId: 'CAT-DELETED' }];
-        const tableData = [{ catalogId: 'CAT-DELETED', isDeleted: true }];
-
-        assert.deepStrictEqual(attachCatalogs(campaigns, tableData, true), [
-            { campaignId: 'C1', catalogId: 'CAT-DELETED', catalog: null },
-        ]);
-    });
-
-    it('maps missing catalogIds to null', () => {
+    it('maps an empty batch to null catalogs', () => {
         const campaigns = [{ campaignId: 'C1', catalogId: 'CAT-MISSING' }];
 
-        assert.deepStrictEqual(attachCatalogs(campaigns, [], true), [
+        assert.deepStrictEqual(attachCatalogs(campaigns, []), [
             { campaignId: 'C1', catalogId: 'CAT-MISSING', catalog: null },
-        ]);
-    });
-
-    it('maps active catalogs normally', () => {
-        const campaigns = [{ campaignId: 'C1', catalogId: 'CAT-A' }];
-        const tableData = [{ catalogId: 'CAT-A', catalogName: 'Fall Sale' }];
-
-        assert.deepStrictEqual(attachCatalogs(campaigns, tableData, true), [
-            { campaignId: 'C1', catalogId: 'CAT-A', catalog: { catalogId: 'CAT-A', catalogName: 'Fall Sale' } },
         ]);
     });
 
@@ -95,7 +75,7 @@ describe('attachCatalogs (SharedCampaign variant, treatDeletedAsNull = true)', (
         ];
         const tableData = [{ catalogId: 'CAT-A', catalogName: 'Fall Sale' }];
 
-        assert.deepStrictEqual(attachCatalogs(campaigns, tableData, true), [
+        assert.deepStrictEqual(attachCatalogs(campaigns, tableData), [
             { campaignId: 'C1', catalogId: 'CAT-A', catalog: { catalogId: 'CAT-A', catalogName: 'Fall Sale' } },
             { campaignId: 'C2', catalogId: 'CAT-A', catalog: { catalogId: 'CAT-A', catalogName: 'Fall Sale' } },
         ]);
@@ -104,6 +84,6 @@ describe('attachCatalogs (SharedCampaign variant, treatDeletedAsNull = true)', (
     it('passes campaigns without catalogId through unchanged', () => {
         const campaigns = [{ campaignId: 'C1' }];
 
-        assert.deepStrictEqual(attachCatalogs(campaigns, [], true), [{ campaignId: 'C1' }]);
+        assert.deepStrictEqual(attachCatalogs(campaigns, []), [{ campaignId: 'C1' }]);
     });
 });

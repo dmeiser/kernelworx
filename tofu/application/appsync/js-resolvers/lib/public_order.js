@@ -298,7 +298,7 @@ export function composePublicOrderReceipt(order) {
     return {
         orderId: order.orderId,
         receiptUrl: receiptUrl,
-        totalAmount: order.totalAmount,
+        totalAmountCents: order.totalAmountCents,
         buyerEmailProvided: typeof order.customerEmail === 'string' && order.customerEmail !== '',
         confirmationEmailSent: false
     };

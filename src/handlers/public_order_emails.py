@@ -40,11 +40,13 @@ import boto3
 from botocore.config import Config
 
 try:  # pragma: no cover
+    from utils.appsync_types import as_cents
     from utils.dynamodb import tables
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_account_id
     from utils.logging import get_logger
 except ModuleNotFoundError:  # pragma: no cover
+    from ..utils.appsync_types import as_cents
     from ..utils.dynamodb import tables
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_account_id
@@ -143,6 +145,20 @@ def _format_amount(value: Any) -> str:
         return str(value)
 
 
+def _stored_money(item: Dict[str, Any], cents_key: str, dollars_key: str) -> Any:
+    """Money for a template, in dollars.
+
+    The rebuilt contract stores ``*Cents`` integers; pre-rebuild rows store
+    dollars. The SES templates render dollars, so cents are converted here and
+    the legacy stored value passes through untouched; a row with neither is
+    None, which ``_format_amount`` renders as ``0.00``.
+    """
+    cents: Optional[int] = as_cents(item.get(cents_key))
+    if cents is not None:
+        return Decimal(cents) / 100
+    return item.get(dollars_key)
+
+
 def _line_item_template_data(order: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Line items for the templates, exactly as stored (server-priced)."""
     items = order.get("lineItems")
@@ -154,7 +170,7 @@ def _line_item_template_data(order: Dict[str, Any]) -> List[Dict[str, Any]]:
             {
                 "productName": str(item.get("productName") or ""),
                 "quantity": item.get("quantity"),
-                "subtotal": _format_amount(item.get("subtotal")),
+                "subtotal": _format_amount(_stored_money(item, "subtotalCents", "subtotal")),
             }
         )
     return shaped
@@ -166,7 +182,7 @@ def _buyer_template_data(order: Dict[str, Any], receipt_url: Optional[str], camp
         "orderId": str(order.get("orderId") or ""),
         "sellerName": str(order.get("sellerName") or ""),
         "campaignName": campaign_name,
-        "totalAmount": _format_amount(order.get("totalAmount")),
+        "totalAmount": _format_amount(_stored_money(order, "totalAmountCents", "totalAmount")),
         "paymentMethod": str(order.get("paymentMethod") or ""),
         "lineItems": _line_item_template_data(order),
         "receiptUrl": receipt_url or "",

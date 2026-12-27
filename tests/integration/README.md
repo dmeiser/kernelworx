@@ -14,7 +14,7 @@ exclusivity — instead of resolver happy paths.
 What remains in this directory is the canonical **cleanup harness**:
 
 - `globalTeardown.ts` deletes every resource the test users created (orders,
-  invites, shares, campaigns, catalogs, shared campaigns, seller profiles)
+  invites, shares, campaigns, catalogs, seller profiles)
   while preserving Account records and Cognito users, so test accounts are
   reusable across runs.
 - The E2E suite reuses it as the single source of truth for cleanup:

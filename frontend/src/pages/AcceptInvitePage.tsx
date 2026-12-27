@@ -1,18 +1,94 @@
 /**
- * AcceptInvitePage - Accept a profile invite code
+ * AcceptInvitePage - Accept a profile share invite or a unit admin invite
+ *
+ * One page, two invite kinds, switched with a toggle group (or pre-selected
+ * with `?mode=unit`):
+ *
+ * - Scout Share Invite (default): redeems a profile invite code
+ *   (`REDEEM_PROFILE_INVITE`) and lands the caller on /scouts, preserving the
+ *   original behavior exactly.
+ * - Unit Admin Invite: redeems a 16-character unit invite code
+ *   (`REDEEM_UNIT_INVITE`) with an idempotency key, then redirects to the
+ *   unit's page after the success message.
+ *
+ * An optional `?code=...` parameter pre-fills the invite code field for both
+ * modes, so invite-style links land straight on the form.
  */
 
 import React, { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation } from '@apollo/client/react';
-import { Box, Typography, TextField, Button, Alert, CircularProgress, Card, CardContent, Stack } from '@mui/material';
+import {
+  Box,
+  Typography,
+  TextField,
+  Button,
+  Alert,
+  CircularProgress,
+  Card,
+  CardContent,
+  Stack,
+  ToggleButtonGroup,
+  ToggleButton,
+} from '@mui/material';
 import { Check as CheckIcon } from '@mui/icons-material';
 import { REDEEM_PROFILE_INVITE } from '../lib/graphql';
+import { REDEEM_UNIT_INVITE } from '../lib/unitGraphql';
+import { createIdempotencyKey } from '../lib/idempotency';
+import type { GqlRedeemUnitInviteMutation } from '../types/graphql-generated';
 
-// Success message builder
+type InviteMode = 'profile' | 'unit';
+
+interface InviteCopy {
+  title: string;
+  subtitle: string;
+}
+
+const PROFILE_COPY: InviteCopy = {
+  title: 'Accept Scout Profile Invite',
+  subtitle: 'Enter the invite code you received to gain access to a Scout Profile',
+};
+
+const UNIT_COPY: InviteCopy = {
+  title: 'Accept Unit Admin Invite',
+  subtitle: 'Enter the 16-character invite code your unit administrator shared',
+};
+
+// ---------------------------------------------------------------------------
+// Helpers (exported for unit tests)
+// ---------------------------------------------------------------------------
+
+/** Normalizes a URL invite code parameter for display and submission. */
+const normalizeCodeParam = (raw: string | null): string => (raw ?? '').trim().toUpperCase();
+
+/** `?mode=unit` selects the unit flow; anything else keeps the profile flow. */
+const resolveInviteMode = (modeParam: string | null): InviteMode => (modeParam === 'unit' ? 'unit' : 'profile');
+
+/** Mode-specific header copy. */
+const getInviteCopy = (mode: InviteMode): InviteCopy => (mode === 'unit' ? UNIT_COPY : PROFILE_COPY);
+
+/** Mode-specific "don't have a code?" guidance. */
+const getInviteHelpText = (mode: InviteMode): string =>
+  mode === 'unit'
+    ? 'Ask a Unit Admin of the scout unit to send you one.'
+    : 'Ask the profile owner to send you one, or ask them to share the profile directly with your email address.';
+
+/** Whichever mutation the current mode drives owns the spinner state. */
+const isModeLoading = (mode: InviteMode, profileLoading: boolean, unitLoading: boolean): boolean =>
+  mode === 'unit' ? unitLoading : profileLoading;
+
+// Success message builder (profile share invite)
 const buildSuccessMessage = (permissions: string[]): string => {
   return `Successfully accepted! You now have ${permissions.join(' and ')} access.`;
 };
+
+// Success message builder (unit admin invite)
+const buildUnitSuccessMessage = (): string => {
+  return 'Successfully accepted! You are now a Unit Admin.';
+};
+
+// Where the unit flow lands after accepting
+const buildUnitRedirectPath = (unitId: string): string => `/units/${unitId}`;
 
 // Error message extractor
 const getRedeemErrorMessage = (err: Error): string => {
@@ -37,12 +113,43 @@ const getSubmitButtonText = (loading: boolean): string => {
   return loading ? 'Accepting...' : 'Accept Invite';
 };
 
+const getSubmitIcon = (loading: boolean) => (loading ? <CircularProgress size={20} /> : undefined);
+
 export const AcceptInvitePage: React.FC = () => {
   const navigate = useNavigate();
-  const [inviteCode, setInviteCode] = useState('');
+  const [searchParams] = useSearchParams();
+  const urlMode = resolveInviteMode(searchParams.get('mode'));
+  const urlCode = normalizeCodeParam(searchParams.get('code'));
+  const searchParamsKey = `${urlMode}:${urlCode}`;
+
+  const [inviteCode, setInviteCode] = useState(urlCode);
+  const [mode, setMode] = useState<InviteMode>(urlMode);
   const [successMessage, setSuccessMessage] = useState('');
   const [error, setError] = useState('');
   const redirectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unitIdempotencyKeyRef = useRef<string | null>(null);
+  const lastSearchParamsRef = useRef(searchParamsKey);
+
+  const rotateUnitIdempotencyKey = () => {
+    unitIdempotencyKeyRef.current = null;
+  };
+
+  const getUnitIdempotencyKey = (): string => {
+    unitIdempotencyKeyRef.current ??= createIdempotencyKey();
+    return unitIdempotencyKeyRef.current;
+  };
+
+  useEffect(() => {
+    if (searchParamsKey === lastSearchParamsRef.current) {
+      return;
+    }
+    lastSearchParamsRef.current = searchParamsKey;
+    setMode(urlMode);
+    setInviteCode(urlCode);
+    setError('');
+    setSuccessMessage('');
+    rotateUnitIdempotencyKey();
+  }, [searchParamsKey, urlMode, urlCode]);
 
   useEffect(() => {
     return () => {
@@ -52,26 +159,52 @@ export const AcceptInvitePage: React.FC = () => {
     };
   }, []);
 
-  const handleSuccess = (data: { redeemProfileInvite: { permissions: string[] } }) => {
-    const share = data.redeemProfileInvite;
-    setSuccessMessage(buildSuccessMessage(share.permissions));
-    setInviteCode('');
+  const scheduleRedirect = (path: string) => {
     if (redirectTimeoutRef.current) {
       clearTimeout(redirectTimeoutRef.current);
     }
     redirectTimeoutRef.current = setTimeout(() => {
-      void navigate('/scouts');
+      void navigate(path);
     }, 2000);
+  };
+
+  const handleProfileSuccess = (data: { redeemProfileInvite: { permissions: string[] } }) => {
+    const share = data.redeemProfileInvite;
+    setSuccessMessage(buildSuccessMessage(share.permissions));
+    setInviteCode('');
+    scheduleRedirect('/scouts');
+  };
+
+  const handleUnitSuccess = (data: GqlRedeemUnitInviteMutation) => {
+    setSuccessMessage(buildUnitSuccessMessage());
+    setInviteCode('');
+    rotateUnitIdempotencyKey();
+    scheduleRedirect(buildUnitRedirectPath(data.redeemUnitInvite.unitId));
   };
 
   const handleError = (err: Error) => {
     setError(getRedeemErrorMessage(err));
   };
 
-  const [redeemInvite, { loading }] = useMutation<{
+  const handleModeChange = (newValue: string | null) => {
+    if (newValue === null) {
+      return;
+    }
+    setMode(resolveInviteMode(newValue));
+    setError('');
+    setSuccessMessage('');
+    rotateUnitIdempotencyKey();
+  };
+
+  const [redeemInvite, { loading: profileLoading }] = useMutation<{
     redeemProfileInvite: { permissions: string[] };
   }>(REDEEM_PROFILE_INVITE, {
-    onCompleted: handleSuccess,
+    onCompleted: handleProfileSuccess,
+    onError: handleError,
+  });
+
+  const [redeemUnitInvite, { loading: unitLoading }] = useMutation<GqlRedeemUnitInviteMutation>(REDEEM_UNIT_INVITE, {
+    onCompleted: handleUnitSuccess,
     onError: handleError,
   });
 
@@ -85,20 +218,39 @@ export const AcceptInvitePage: React.FC = () => {
       return;
     }
 
-    await redeemInvite({
-      variables: {
-        input: {
-          inviteCode: inviteCode.trim(),
+    const code = inviteCode.trim().toUpperCase();
+    try {
+      if (mode === 'unit') {
+        await redeemUnitInvite({
+          variables: {
+            input: {
+              inviteCode: code,
+              idempotencyKey: getUnitIdempotencyKey(),
+            },
+          },
+        });
+        return;
+      }
+      await redeemInvite({
+        variables: {
+          input: {
+            inviteCode: code,
+          },
         },
-      },
-    });
+      });
+    } catch {
+      // The onError callback already surfaced the message; this catch only
+      // keeps the rejected mutate promise from escaping the submit handler.
+    }
   };
 
   const hasSuccess = successMessage.length > 0;
+  const loading = isModeLoading(mode, profileLoading, unitLoading);
   const inputDisabled = isInputDisabled(loading, hasSuccess);
   const submitDisabled = isSubmitDisabled(loading, inviteCode, hasSuccess);
   const buttonText = getSubmitButtonText(loading);
-  const buttonIcon = loading ? <CircularProgress size={20} /> : undefined;
+  const buttonIcon = getSubmitIcon(loading);
+  const copy = getInviteCopy(mode);
 
   return (
     <Box sx={{ maxWidth: 500, mx: 'auto', py: 4 }}>
@@ -142,12 +294,24 @@ export const AcceptInvitePage: React.FC = () => {
                   fontWeight: 700,
                 }}
               >
-                Accept Scout Profile Invite
+                {copy.title}
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                Enter the invite code you received to gain access to a Scout Profile
+                {copy.subtitle}
               </Typography>
             </Box>
+
+            <ToggleButtonGroup
+              exclusive
+              fullWidth
+              value={mode}
+              disabled={inputDisabled}
+              onChange={(_event, newValue) => handleModeChange(newValue)}
+              aria-label="Invite type"
+            >
+              <ToggleButton value="profile">Scout Share Invite</ToggleButton>
+              <ToggleButton value="unit">Unit Admin Invite</ToggleButton>
+            </ToggleButtonGroup>
 
             {successMessage && (
               <Alert
@@ -176,7 +340,10 @@ export const AcceptInvitePage: React.FC = () => {
                   label="Invite Code"
                   placeholder="Enter the code from your invite"
                   value={inviteCode}
-                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                  onChange={(e) => {
+                    rotateUnitIdempotencyKey();
+                    setInviteCode(e.target.value.toUpperCase());
+                  }}
                   disabled={inputDisabled}
                   autoFocus
                   variant="outlined"
@@ -203,8 +370,7 @@ export const AcceptInvitePage: React.FC = () => {
               }}
             >
               <Typography variant="caption" color="text.secondary">
-                <strong>Don't have an invite code?</strong> Ask the profile owner to send you one, or ask them to share
-                the profile directly with your email address.
+                <strong>Don't have an invite code?</strong> {getInviteHelpText(mode)}
               </Typography>
             </Box>
           </Stack>
@@ -213,3 +379,21 @@ export const AcceptInvitePage: React.FC = () => {
     </Box>
   );
 };
+
+/* eslint-disable react-refresh/only-export-components -- Helper functions exported for unit testing */
+export {
+  normalizeCodeParam,
+  resolveInviteMode,
+  getInviteCopy,
+  getInviteHelpText,
+  isModeLoading,
+  buildSuccessMessage,
+  buildUnitSuccessMessage,
+  buildUnitRedirectPath,
+  getRedeemErrorMessage,
+  isCodeEmpty,
+  isInputDisabled,
+  isSubmitDisabled,
+  getSubmitButtonText,
+};
+/* eslint-enable react-refresh/only-export-components */

@@ -202,7 +202,7 @@ import_ephemeral_resources() {
 
   # DynamoDB tables
   log "   Importing DynamoDB tables..."
-  for table in accounts catalogs profiles campaigns orders shares invites shared-campaigns public-order-throttles; do
+  for table in accounts catalogs profiles campaigns orders shares invites units unit-campaign-ledger public-order-throttles; do
     table_name="kernelworx-${table}${suffix}"
     resource_name=$(echo "$table" | tr '-' '_')
     if aws dynamodb describe-table --table-name "$table_name" --region "$region" >/dev/null 2>&1; then
@@ -242,6 +242,9 @@ import_ephemeral_resources() {
   local lambda_payment_exec_role="kernelworx-lambda-payment-exec${suffix}"
   local lambda_account_reporting_exec_role="kernelworx-lambda-account-reporting-exec${suffix}"
   local lambda_public_orders_exec_role="kernelworx-lambda-public-orders-exec${suffix}"
+  local lambda_unit_ops_exec_role="kernelworx-lambda-unit-ops-exec${suffix}"
+  local lambda_inventory_ops_exec_role="kernelworx-lambda-inventory-ops-exec${suffix}"
+  local lambda_show_sell_ops_exec_role="kernelworx-lambda-show-sell-ops-exec${suffix}"
   local appsync_role="kernelworx-appsync${suffix}"
   local cognito_sms_role="kernelworx${suffix}-UserPoolsmsRole"
   local appsync_logging_role="kernelworx-api${suffix}-logs"
@@ -255,6 +258,9 @@ import_ephemeral_resources() {
   import_resource "$run_id" "module.iam.aws_iam_role.lambda_payment_execution" "$lambda_payment_exec_role"
   import_resource "$run_id" "module.iam.aws_iam_role.lambda_account_reporting_execution" "$lambda_account_reporting_exec_role"
   import_resource "$run_id" "module.iam.aws_iam_role.lambda_public_orders_execution" "$lambda_public_orders_exec_role"
+  import_resource "$run_id" "module.iam.aws_iam_role.lambda_unit_ops_execution" "$lambda_unit_ops_exec_role"
+  import_resource "$run_id" "module.iam.aws_iam_role.lambda_inventory_ops_execution" "$lambda_inventory_ops_exec_role"
+  import_resource "$run_id" "module.iam.aws_iam_role.lambda_show_sell_ops_execution" "$lambda_show_sell_ops_exec_role"
   import_resource "$run_id" "module.iam.aws_iam_role.appsync_service" "$appsync_role"
   import_resource "$run_id" "module.appsync.aws_iam_role.appsync_logging" "$appsync_logging_role"
   import_resource "$run_id" "module.iam.aws_iam_role.cognito_sms" "$cognito_sms_role"
@@ -281,10 +287,22 @@ import_ephemeral_resources() {
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_payment_s3" "${lambda_payment_exec_role}:s3-qr-codes"
   import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_account_reporting_basic" "${lambda_account_reporting_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_account_reporting_dynamodb" "${lambda_account_reporting_exec_role}:dynamodb-access"
-  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_account_reporting_s3" "${lambda_account_reporting_exec_role}:s3-reports"
   import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_public_orders_basic" "${lambda_public_orders_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_public_orders_dynamodb" "${lambda_public_orders_exec_role}:dynamodb-access"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_public_orders_s3" "${lambda_public_orders_exec_role}:s3-qr-codes"
+  # Show & Sell slice 2: the unit-operations domain role and its two inline
+  # policies (dynamodb-access + s3-unit-qr-codes).
+  import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_unit_ops_basic" "${lambda_unit_ops_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_unit_ops_dynamodb" "${lambda_unit_ops_exec_role}:dynamodb-access"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_unit_ops_s3" "${lambda_unit_ops_exec_role}:s3-unit-qr-codes"
+  # Show & Sell slice 3A: the inventory-operations domain role and its two
+  # inline grants (basic execution + dynamodb-access; no S3 policy).
+  import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_inventory_ops_basic" "${lambda_inventory_ops_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_inventory_ops_dynamodb" "${lambda_inventory_ops_exec_role}:dynamodb-access"
+  # Show & Sell slice 3B: the show-and-sell-operations domain role and its two
+  # inline grants (basic execution + dynamodb-access; no S3 policy).
+  import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_show_sell_ops_basic" "${lambda_show_sell_ops_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_show_sell_ops_dynamodb" "${lambda_show_sell_ops_exec_role}:dynamodb-access"
   # KW-PUBLIC-ORDERS-SES-1: exists only where the SES module is instantiated
   # (dev); count is zero on ephemeral, so this import is expected to fail there
   # and import_resource tolerates that.

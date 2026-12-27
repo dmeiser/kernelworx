@@ -513,7 +513,7 @@ const CatalogsInfoAlert: React.FC = () => (
     <Typography variant="body2">
       <strong style={{ color: 'inherit' }}>Managed catalogs</strong> are admin-maintained catalogs visible to all users.
       <strong style={{ color: 'inherit' }}> Private catalogs</strong> are only visible to you and can be used for your
-      owned tracking and use in shared campaigns.
+      owned tracking.
     </Typography>
   </Alert>
 );

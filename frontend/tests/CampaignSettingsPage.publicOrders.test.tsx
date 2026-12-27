@@ -43,9 +43,8 @@ const CATALOG_ID = `CATALOG#catalog-1`;
 
 const shareUrlFor = (token: string) => `${window.location.origin}/o/${CAMPAIGN_ID_RAW}/${token}`;
 
-type CampaignFixture = Omit<Campaign, 'sharedCampaignCode' | 'catalogId' | 'startDate' | 'endDate'> & {
+type CampaignFixture = Omit<Campaign, 'catalogId' | 'startDate' | 'endDate'> & {
   __typename?: string;
-  sharedCampaignCode?: string | null;
   catalogId?: string | null;
   startDate?: string | null;
   endDate?: string | null;
@@ -64,10 +63,9 @@ const mockCampaign: CampaignFixture = {
   unitNumber: 101,
   city: 'Springfield',
   state: 'IL',
-  sharedCampaignCode: null,
   isActive: true,
   totalOrders: 0,
-  totalRevenue: 0,
+  totalRevenueCents: 0,
   createdAt: '2025-01-01T00:00:00.000Z',
   updatedAt: '2025-01-01T00:00:00.000Z',
 };

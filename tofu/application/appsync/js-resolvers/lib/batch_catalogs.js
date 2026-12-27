@@ -1,8 +1,7 @@
 /**
  * Pure helpers for the batch catalog resolution step (#332), shared by the
- * Campaign and SharedCampaign list-query pipelines. Kept in lib/ so the
- * deleted-catalog contract for both templatefile variants is unit-testable
- * without rendering Terraform.
+ * Campaign list-query pipelines. Kept in lib/ so the deleted-catalog contract
+ * is unit-testable without rendering Terraform.
  */
 
 /**
@@ -28,11 +27,11 @@ export function extractUniqueCatalogIds(campaigns) {
  * get catalog = null, so the catalog field-resolver pipeline short-circuits
  * without a redundant GetItem.
  *
- * treatDeletedAsNull mirrors the removed VTL field-resolver contracts:
- * Campaign.catalog returned the raw item (false), SharedCampaign.catalog
- * mapped soft-deleted/missing catalogs to null (true).
+ * The raw item is attached even when soft-deleted: Campaign.catalog returns
+ * the raw item, matching the removed campaign_catalog_response.vtl field
+ * resolver contract.
  */
-export function attachCatalogs(campaigns, tableData, treatDeletedAsNull) {
+export function attachCatalogs(campaigns, tableData) {
     const catalogMap = {};
     if (Array.isArray(tableData)) {
         for (const catalog of tableData) {
@@ -47,9 +46,6 @@ export function attachCatalogs(campaigns, tableData, treatDeletedAsNull) {
             return campaign;
         }
         const catalog = catalogMap[campaign.catalogId] || null;
-        if (catalog && treatDeletedAsNull && catalog.isDeleted == true) {
-            return { ...campaign, catalog: null };
-        }
         return { ...campaign, catalog: catalog };
     });
 }

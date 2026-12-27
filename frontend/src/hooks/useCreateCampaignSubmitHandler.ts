@@ -16,7 +16,6 @@ interface FormState {
   unitNumber: string;
   city: string;
   state: string;
-  shareWithCreator: boolean;
   submitting: boolean;
   toastMessage: {
     message: string;
@@ -32,7 +31,6 @@ interface FormState {
   setUnitNumber: (number: string) => void;
   setCity: (city: string) => void;
   setState: (state: string) => void;
-  setShareWithCreator: (share: boolean) => void;
   setSubmitting: (submitting: boolean) => void;
   setToastMessage: (
     message: {
@@ -42,19 +40,12 @@ interface FormState {
   ) => void;
 }
 
-interface SubmitParams {
-  isSharedCampaignMode: boolean;
-  effectiveSharedCampaignCode: string | undefined;
-  sharedCampaignCreatedByName: string | undefined;
-}
-
-export const useCreateCampaignSubmitHandler = (formState: FormState, isSharedCampaignMode: boolean = false) => {
+export const useCreateCampaignSubmitHandler = (formState: FormState) => {
   const { isFormValid, validateProfileSelection, validateUnitFields, validateCampaignYear } =
     useCreateCampaignValidation(
       formState.profileId,
       formState.campaignName,
       formState.catalogId,
-      isSharedCampaignMode,
       formState.unitType,
       formState.unitNumber,
       formState.city,
@@ -85,50 +76,43 @@ export const useCreateCampaignSubmitHandler = (formState: FormState, isSharedCam
     return null;
   }, [validateProfileSelection, validateUnitFields, validateCampaignYear]);
 
-  const handleSubmit = useCallback(
-    async (params: SubmitParams) => {
-      const validationError = firstValidationError();
-      if (validationError) {
-        handleValidationError(validationError);
-        return;
-      }
+  const handleSubmit = useCallback(async () => {
+    const validationError = firstValidationError();
+    if (validationError) {
+      handleValidationError(validationError);
+      return;
+    }
 
-      formState.setSubmitting(true);
-      try {
-        await submitCampaign({
-          profileId: formState.profileId,
-          campaignName: formState.campaignName,
-          campaignYear: formState.campaignYear,
-          catalogId: formState.catalogId,
-          unitType: formState.unitType,
-          unitNumber: formState.unitNumber,
-          city: formState.city,
-          state: formState.state,
-          startDate: formState.startDate,
-          endDate: formState.endDate,
-          isSharedCampaignMode: params.isSharedCampaignMode,
-          effectiveSharedCampaignCode: params.effectiveSharedCampaignCode,
-          shareWithCreator: formState.shareWithCreator,
-          sharedCampaignCreatedByName: params.sharedCampaignCreatedByName,
-          onSuccess: (message: string) => {
-            formState.setToastMessage({
-              message,
-              severity: 'success',
-            });
-          },
-          onError: (message: string) => {
-            formState.setToastMessage({
-              message,
-              severity: 'error',
-            });
-          },
-        });
-      } finally {
-        formState.setSubmitting(false);
-      }
-    },
-    [firstValidationError, submitCampaign, formState, handleValidationError],
-  );
+    formState.setSubmitting(true);
+    try {
+      await submitCampaign({
+        profileId: formState.profileId,
+        campaignName: formState.campaignName,
+        campaignYear: formState.campaignYear,
+        catalogId: formState.catalogId,
+        unitType: formState.unitType,
+        unitNumber: formState.unitNumber,
+        city: formState.city,
+        state: formState.state,
+        startDate: formState.startDate,
+        endDate: formState.endDate,
+        onSuccess: (message: string) => {
+          formState.setToastMessage({
+            message,
+            severity: 'success',
+          });
+        },
+        onError: (message: string) => {
+          formState.setToastMessage({
+            message,
+            severity: 'error',
+          });
+        },
+      });
+    } finally {
+      formState.setSubmitting(false);
+    }
+  }, [firstValidationError, submitCampaign, formState, handleValidationError]);
 
   return { handleSubmit, isFormValid };
 };

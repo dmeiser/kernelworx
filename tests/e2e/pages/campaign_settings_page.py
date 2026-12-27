@@ -2,10 +2,29 @@
 
 import re
 import urllib.parse
+from collections.abc import Callable
 
 from playwright.sync_api import Locator, Page, expect
 
 from .base_page import BasePage
+
+
+def _graphql_response_for(operation: str) -> Callable:
+    """Return a predicate matching a GraphQL response whose body names *operation*.
+
+    Mirrors :mod:`tests.e2e.pages.public_order_page`'s predicate: the response
+    must be a ``/graphql`` call whose request body carries *operation*.  The
+    ``mutation`` prefix keeps ``UpdateCampaign`` from matching the unrelated
+    ``UpdateUnitCampaign`` operation.
+    """
+
+    def matches(response) -> bool:
+        if "/graphql" not in response.url:
+            return False
+        body = response.request.post_data or ""
+        return operation in body
+
+    return matches
 
 
 class CampaignSettingsPage(BasePage):
@@ -25,8 +44,6 @@ class CampaignSettingsPage(BasePage):
     _DELETE_BTN: str = "Delete Campaign"
     _DELETE_DIALOG_TITLE: str = "Delete Campaign?"
     _CONFIRM_DELETE_BTN: str = "Delete Permanently"
-    _SHARED_CONFIRM_TITLE: str = "Confirm Changes to Shared Campaign"
-    _SAVE_ANYWAY_BTN: str = "Save Anyway"
 
     def __init__(self, page: Page) -> None:
         """Store the Playwright Page instance.
@@ -219,48 +236,21 @@ class CampaignSettingsPage(BasePage):
         else:
             switch.check()
 
-    def _wait_for_save_mutation(self) -> None:
-        """Wait for the Save button to enter and leave its saving state.
-
-        The button text changes to ``"Saving..."`` while the GraphQL mutation
-        is in flight.  Waiting for that state to appear and then disappear
-        ensures callers do not reload while an update is still pending.
-        """
-        saving_button = self.page.get_by_role("button", name="Saving...", exact=True)
-        save_button = self.get_by_role_button(self._SAVE_BTN)
-        # The saving state may already be present or may appear briefly; wait
-        # for it to be visible first, tolerating the case where it is already
-        # gone because the mutation finished instantly.
-        expect(saving_button.or_(save_button)).to_be_visible(timeout=5_000)
-        expect(save_button).to_be_visible(timeout=15_000)
-        self.wait_for_loading()
-
     def click_save(self) -> None:
-        """Click the *Save Changes* button and wait for the save to finish.
+        """Click the *Save Changes* button and await the save's response.
 
-        For shared campaigns a confirmation dialog opens before the mutation
-        actually runs; in that case we return immediately and let the caller
-        finish the workflow via :meth:`confirm_shared_campaign_changes`.
+        The click waits for the ``UpdateCampaign`` mutation's GraphQL
+        response and asserts the payload carries no errors before settling
+        the spinner, so a rejected save fails with the server's message.
         """
-        self.get_by_role_button(self._SAVE_BTN).click()
-
-        saving_button = self.page.get_by_role("button", name="Saving...", exact=True)
-        dialog = self.page.get_by_role("dialog")
-        expect(saving_button.or_(dialog)).to_be_visible(timeout=5_000)
-        if dialog.is_visible():
-            return
-
-        self._wait_for_save_mutation()
-
-    def confirm_shared_campaign_changes(self) -> None:
-        """Confirm the shared-campaign change warning dialog.
-
-        Clicks *Save Anyway* in the ``"Confirm Changes to Shared Campaign"``
-        dialog and waits for the save mutation to complete.
-        """
-        dialog = self.wait_for_dialog(self._SHARED_CONFIRM_TITLE)
-        dialog.get_by_role("button", name=self._SAVE_ANYWAY_BTN, exact=True).click()
-        self._wait_for_save_mutation()
+        with self.page.expect_response(
+            _graphql_response_for("mutation UpdateCampaign"), timeout=15_000
+        ) as response_info:
+            self.get_by_role_button(self._SAVE_BTN).click()
+        payload = response_info.value.json()
+        errors = payload.get("errors") or []
+        assert not errors, f"UpdateCampaign failed: {errors}"
+        self.wait_for_loading()
 
     def delete_campaign(self) -> None:
         """Open the delete dialog and confirm deletion.

@@ -283,6 +283,8 @@ class TestCoercionHelpers:
     def test_public_product_drops_a_non_finite_price(self) -> None:
         assert _public_product({"productId": "p", "productName": "N", "price": Decimal("NaN")}) is None
         assert _public_product({"productId": "p", "productName": "N", "price": Decimal("Infinity")}) is None
+        assert _public_product({"productId": "p", "productName": "N", "priceCents": Decimal("NaN")}) is None
+        assert _public_product({"productId": "p", "productName": "N", "priceCents": -5}) is None
 
     def test_as_int(self) -> None:
         assert _as_int(None) is None
@@ -297,17 +299,36 @@ class TestCoercionHelpers:
         assert _sort_key({}) > _sort_key({"sortOrder": 5})
 
     def test_public_product(self) -> None:
-        good = _public_product({"productId": "p", "productName": "N", "price": 4, "sortOrder": 1, "description": "d"})
-        assert good == {"productId": "p", "productName": "N", "price": 4.0, "description": "d", "sortOrder": 1}
-        assert _public_product({"productName": "N", "price": 1}) is None  # no product id
-        assert _public_product({"productId": "p", "price": 1}) is None  # no name
-        assert _public_product({"productId": "p", "productName": "N", "price": "nope"}) is None
+        good = _public_product(
+            {"productId": "p", "productName": "N", "priceCents": 400, "sortOrder": 1, "description": "d"}
+        )
+        assert good == {"productId": "p", "productName": "N", "priceCents": 400, "description": "d", "sortOrder": 1}
+        # A stored value is one or the other, never both: cents wins, and a
+        # legacy dollar row converts through the fallback.
+        assert _public_product({"productId": "p", "productName": "N", "priceCents": 400, "price": 999}) == {
+            "productId": "p",
+            "productName": "N",
+            "priceCents": 400,
+            "description": None,
+            "sortOrder": None,
+        }
+        assert _public_product({"productId": "p", "productName": "N", "price": 4}) == {
+            "productId": "p",
+            "productName": "N",
+            "priceCents": 400,
+            "description": None,
+            "sortOrder": None,
+        }
+        assert _public_product({"productName": "N", "priceCents": 1}) is None  # no product id
+        assert _public_product({"productId": "p", "priceCents": 1}) is None  # no name
+        assert _public_product({"productId": "p", "productName": "N", "priceCents": "nope"}) is None
+        assert _public_product({"productId": "p", "productName": "N"}) is None  # no money at all
         assert _public_product(
-            {"productId": "p", "productName": "N", "price": 1, "description": 7, "sortOrder": None}
+            {"productId": "p", "productName": "N", "priceCents": 1, "description": 7, "sortOrder": None}
         ) == {
             "productId": "p",
             "productName": "N",
-            "price": 1.0,
+            "priceCents": 1,
             "description": None,
             "sortOrder": None,
         }

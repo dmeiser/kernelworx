@@ -111,17 +111,19 @@ locals {
   payload_dir = var.lambda_payload_dir != "" ? var.lambda_payload_dir : "${path.module}/../../../.build/lambda"
 
   common_env = {
-    EXPORTS_BUCKET              = var.exports_bucket_name
-    POWERTOOLS_SERVICE_NAME     = var.name_prefix
-    LOG_LEVEL                   = "INFO"
-    ACCOUNTS_TABLE_NAME         = var.table_names.accounts
-    CATALOGS_TABLE_NAME         = var.table_names.catalogs
-    PROFILES_TABLE_NAME         = var.table_names.profiles
-    CAMPAIGNS_TABLE_NAME        = var.table_names.campaigns
-    ORDERS_TABLE_NAME           = var.table_names.orders
-    SHARES_TABLE_NAME           = var.table_names.shares
-    INVITES_TABLE_NAME          = var.table_names.invites
-    SHARED_CAMPAIGNS_TABLE_NAME = var.table_names.shared_campaigns
+    EXPORTS_BUCKET                    = var.exports_bucket_name
+    POWERTOOLS_SERVICE_NAME           = var.name_prefix
+    LOG_LEVEL                         = "INFO"
+    ACCOUNTS_TABLE_NAME               = var.table_names.accounts
+    CATALOGS_TABLE_NAME               = var.table_names.catalogs
+    PROFILES_TABLE_NAME               = var.table_names.profiles
+    CAMPAIGNS_TABLE_NAME              = var.table_names.campaigns
+    ORDERS_TABLE_NAME                 = var.table_names.orders
+    SHARES_TABLE_NAME                 = var.table_names.shares
+    INVITES_TABLE_NAME                = var.table_names.invites
+    UNITS_TABLE_NAME                  = var.table_names.units
+    UNIT_CAMPAIGN_LEDGER_TABLE_NAME   = var.table_names.unit_campaign_ledger
+    PUBLIC_ORDER_THROTTLES_TABLE_NAME = var.table_names.public_order_throttles
   }
 
   # Lambda functions configuration
@@ -130,11 +132,6 @@ locals {
       handler     = "handlers.list_catalogs_in_use.handler"
       timeout     = 30
       memory_size = 256
-    }
-    "unit-reporting" = {
-      handler     = "handlers.campaign_reporting.get_unit_report"
-      timeout     = 60
-      memory_size = 512
     }
     "delete-campaign-orders" = {
       handler     = "handlers.campaign_operations.delete_campaign_orders"
@@ -206,6 +203,41 @@ locals {
       # throttle_public_order_create_fn.js (5 creates/min per share token,
       # already wired as pipeline step 3). If the account quota is ever raised
       # via Service Quotas, restoring a cap here is a one-line change.
+    }
+    # Show & Sell slice 2: the unit-operations Lambda serves all 18 unit root
+    # fields (units, invites/grants, payment methods + QR codes, and unit
+    # campaigns); the handler dispatches on info.fieldName. Cognito-only —
+    # none of these fields carries the API-key auth mode.
+    "unit-operations" = {
+      handler     = "handlers.unit_operations.lambda_handler"
+      timeout     = 15
+      memory_size = 256
+    }
+    # Show & Sell slice 3A: the inventory-operations Lambda serves the unit
+    # campaign inventory surface (3 queries + 6 inventory mutations); the
+    # handler dispatches on info.fieldName. Cognito-only.
+    "inventory-operations" = {
+      handler     = "handlers.inventory_operations.lambda_handler"
+      timeout     = 15
+      memory_size = 256
+    }
+    # Show & Sell slice 3A: the order-operations Lambda serves the three
+    # authenticated order-write mutations (createOrder/updateOrder/deleteOrder)
+    # as UNIT resolvers; the handler owns the write, the fulfillment
+    # bookkeeping, and the #746 campaign-total maintenance. Cognito-only.
+    "order-operations" = {
+      handler     = "handlers.order_operations.lambda_handler"
+      timeout     = 15
+      memory_size = 256
+    }
+    # Show & Sell slice 3B: the show-and-sell-operations Lambda serves the
+    # event schedule, inventory assignment, slot create/edit, and scout signups
+    # (3 queries + 9 mutations); the handler dispatches on info.fieldName.
+    # Cognito-only.
+    "show-and-sell-operations" = {
+      handler     = "handlers.show_and_sell_operations.lambda_handler"
+      timeout     = 15
+      memory_size = 256
     }
   }
 

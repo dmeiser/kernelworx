@@ -32,9 +32,9 @@ const order = (overrides: Record<string, unknown>) => ({
   orderDate: '2026-03-01T00:00:00Z',
   paymentMethod: 'CASH',
   lineItems: [
-    { __typename: 'LineItem', productId: 'P1', productName: 'Cookies', quantity: 2, pricePerUnit: 5, subtotal: 10 },
+    { __typename: 'LineItem', productId: 'P1', productName: 'Cookies', quantity: 2, pricePerUnitCents: 500, subtotalCents: 1000 },
   ],
-  totalAmount: 10,
+  totalAmountCents: 1000,
   notes: null,
   createdAt: '2026-03-01T00:00:00Z',
   updatedAt: '2026-03-01T00:00:00Z',

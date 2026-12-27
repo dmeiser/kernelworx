@@ -1,22 +1,22 @@
 """Behavioral scope check for the #354 scoped account-and-reporting execution role.
 
-The account/reporting-domain Lambda functions (``request-report``,
-``list-catalogs-in-use``, ``list-unit-catalogs``, and
-``list-unit-campaign-catalogs``) run under the scoped per-domain role added in
-#354 (chunk 4 of the #326 IAM role split, reusing the wiring pattern #351
-established). That role grants DynamoDB read actions (GetItem/Query/
-BatchGetItem) on exactly the tables the handlers touch (profiles, shares,
-campaigns, orders, catalogs — via the shared ``utils.auth`` collaborator
-paths, and read directly by list-catalogs-in-use: its owned-profile query, its
-``targetAccountId-index`` shares query, and the per-share owner re-validation
-read on profiles, #530/#432), plus S3 PutObject / GetObject scoped to
-the ``reports/*`` prefix of the exports bucket (request-report uploads the
-generated report and returns a pre-signed GET URL, which S3 authorizes
-against the signing role's policy at request time). Every handler in this
-domain is read-only on DynamoDB: the role grants no write action. The
-account-lifecycle handler ``delete-account`` is deliberately NOT in this
-domain — it performs Cognito admin actions and stays on the isolated admin
-role (#121). See ``tofu/application/modules/iam/main.tf``.
+The account/reporting-domain Lambda functions run under the scoped per-domain
+role added in #354 (chunk 4 of the #326 IAM role split, reusing the wiring
+pattern #351 established). The domain's only remaining handler is
+``list-catalogs-in-use`` — the report and unit-catalog listings the role was
+also scoped for were retired with their GraphQL operations (#528). The role
+grants DynamoDB read actions (GetItem/Query/BatchGetItem) on exactly the
+tables that handler touches (profiles, shares, campaigns, orders, catalogs —
+via the shared ``utils.auth`` collaborator paths, and read directly by
+list-catalogs-in-use: its owned-profile query, its ``targetAccountId-index``
+shares query, the per-share owner re-validation read on profiles, #530/#432,
+and -- since Show & Sell slice 2 -- its unit-grants GSI query plus the granted
+units' campaign-row queries on units), and no DynamoDB write action anywhere.
+No handler in the domain writes to S3 anymore — the retired request-report
+upload was the domain's only S3 writer — so these tests assert zero S3 report
+writes. The account-lifecycle handler ``delete-account`` is deliberately NOT
+in this domain — it performs Cognito admin actions and stays on the isolated
+admin role (#121). See ``tofu/application/modules/iam/main.tf``.
 
 These tests invoke the real handlers (or the real async query helpers, in the
 list-catalogs-in-use aioboto3 case where moto cannot intercept) while
@@ -27,11 +27,9 @@ write anywhere, this test fails — the exact signal needed to re-scope the
 domain role.
 """
 
-import os
 from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import AsyncMock, MagicMock
 
-import boto3
 import botocore.client
 import pytest
 
@@ -40,21 +38,15 @@ SHARES_TABLE = "kernelworx-shares-ue1-dev"
 CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
 ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
 CATALOGS_TABLE = "kernelworx-catalogs-ue1-dev"
-EXPORTS_BUCKET = "kernelworx-exports-ue1-dev"
+UNITS_TABLE = "kernelworx-units-ue1-dev"
 
-# Tables the #354 account/reporting role grants read access to.
-DOMAIN_TABLES = {PROFILES_TABLE, SHARES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, CATALOGS_TABLE}
+# Tables the #354 account/reporting role grants read access to (units joined in
+# Show & Sell slice 2 for list-catalogs-in-use's grant and campaign-row reads).
+DOMAIN_TABLES = {PROFILES_TABLE, SHARES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, CATALOGS_TABLE, UNITS_TABLE}
 
 # DynamoDB actions the #354 role grants. This domain is read-only on
 # DynamoDB: no PutItem/UpdateItem/DeleteItem/BatchWriteItem anywhere.
 ALLOWED_DYNAMODB_ACTIONS = {"GetItem", "Query", "BatchGetItem"}
-
-# S3 API operations the #354 role permits, and the only object prefix the role
-# allows. The role also grants s3:GetObject (for the pre-signed report
-# download URL), but pre-signed URL generation is pure client-side signing, so
-# no GetObject call is ever recorded here.
-ALLOWED_S3_OPERATIONS = {"PutObject"}
-ALLOWED_S3_PREFIX = "reports/"
 
 OWNER_SUB = "owner-sub-001"
 FRIEND_SUB = "friend-sub-002"
@@ -71,11 +63,10 @@ class ApiCallRecorder:
     Hooks botocore's ``BaseClient._make_api_call`` so resource-style
     (Table.query/get_item) and client-style (batch_get_item) calls are
     captured with their real operation names. Seeding performed before
-    ``attach()`` is not recorded. Pre-signed URL generation never reaches
-    this layer (it is pure client-side signing), so no GetObject call is
-    recorded for request-report's reportUrl — but the role still grants
-    s3:GetObject on the reports prefix, because S3 authorizes the browser's
-    pre-signed GET against the signing role's policy at request time.
+    ``attach()`` is not recorded. The S3 side of the record exists to pin
+    that nothing in this domain writes reports to S3: the request-report
+    upload path was retired with ``requestCampaignReport`` (#528), and no
+    other handler here touches S3 at all.
     """
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -113,14 +104,6 @@ def api_calls(monkeypatch: pytest.MonkeyPatch) -> ApiCallRecorder:
     return ApiCallRecorder(monkeypatch)
 
 
-@pytest.fixture
-def exports_bucket(dynamodb_table: Any) -> Any:
-    """Create the exports bucket in moto inside the same mock context as the tables."""
-    s3 = boto3.client("s3", region_name="us-east-1")
-    s3.create_bucket(Bucket=os.environ["EXPORTS_BUCKET"])
-    return s3
-
-
 def assert_within_account_reporting_role_scope(recorder: ApiCallRecorder, expect_dynamodb: bool = True) -> None:
     """Assert recorded calls stay within the #354 scoped account/reporting role policy."""
     if expect_dynamodb:
@@ -133,9 +116,11 @@ def assert_within_account_reporting_role_scope(recorder: ApiCallRecorder, expect
     assert tables <= DOMAIN_TABLES, (
         f"handler touched tables outside the account/reporting role scope: {tables - DOMAIN_TABLES}"
     )
-    for op, key in recorder.s3_calls:
-        assert op in ALLOWED_S3_OPERATIONS, f"unexpected S3 operation: {op}"
-        assert key.startswith(ALLOWED_S3_PREFIX), f"S3 access outside reports/ prefix: {key!r}"
+    # The domain's only S3 writer — request-report's report upload — was
+    # retired with requestCampaignReport (#528): nothing here may write to S3.
+    assert not recorder.s3_calls, (
+        f"the account/reporting domain must issue no S3 report writes, got: {recorder.s3_calls}"
+    )
 
 
 def seed_profile(profiles_table: Any, owner_sub: str, profile_id: str, **extra: Any) -> None:
@@ -173,15 +158,6 @@ def seed_share(shares_table: Any, target_sub: str, permissions: List[str]) -> No
             "permissions": permissions,
         }
     )
-
-
-def report_event(caller_sub: str) -> Dict[str, Any]:
-    """AppSync event for requestCampaignReport as the given caller."""
-    return {
-        "arguments": {"input": {"campaignId": CAMPAIGN_ID, "format": "csv"}},
-        "identity": {"sub": caller_sub},
-        "requestId": "test-request",
-    }
 
 
 class RecordingAsyncTable:
@@ -234,14 +210,15 @@ def assert_async_reads_within_role_scope(calls: List[Tuple[str, str]]) -> None:
 
 
 class TestListCatalogsInUseScope:
-    """list-catalogs-in-use reads only profiles/shares/campaigns (aioboto3 path).
+    """list-catalogs-in-use reads only profiles/shares/campaigns/units (aioboto3 path).
 
     moto cannot intercept aiobotocore, so like tests/unit/test_list_catalogs_in_use.py
     this drives the real async orchestrator with a mocked aioboto3 session whose
     Table.query/Table.get_item record (operation, table) pairs; the scope
     assertions are the same contract the other domains check at the botocore
     layer. The real operation set is Query (owned profiles, shares
-    targetAccountId GSI, campaigns) plus the per-share owner re-validation read
+    targetAccountId GSI, campaigns, and the units grants GSI added by Show &
+    Sell slice 2) plus the per-share owner re-validation read
     on profiles (#530/#432): a strongly consistent GetItem for owner-bearing
     shares, or a profileId-index GSI Query for legacy shares without
     ownerAccountId.
@@ -249,7 +226,7 @@ class TestListCatalogsInUseScope:
 
     async def _orchestrate(
         self, tables_by_name: Dict[str, RecordingAsyncTable]
-    ) -> Tuple[Set[str], List[str], Set[str]]:
+    ) -> Tuple[Set[str], List[str], Set[str], Set[str]]:
         """Run the real orchestrator against the given table doubles."""
         import src.handlers.list_catalogs_in_use as module
 
@@ -275,15 +252,18 @@ class TestListCatalogsInUseScope:
     def _tables_by_name(
         calls: List[Tuple[str, str]], share: Dict[str, Any], profiles_items: List[Dict[str, Any]]
     ) -> Dict[str, RecordingAsyncTable]:
-        """Build the profiles/shares/campaigns doubles for one orchestrator run."""
+        """Build the profiles/shares/campaigns/units doubles for one orchestrator run."""
         return {
             "kernelworx-profiles-v2-ue1-dev": RecordingAsyncTable(PROFILES_TABLE, profiles_items, calls),
             "kernelworx-shares-ue1-dev": RecordingAsyncTable(SHARES_TABLE, [share], calls),
             "kernelworx-campaigns-v2-ue1-dev": RecordingAsyncTable(CAMPAIGNS_TABLE, [{"catalogId": CATALOG_ID}], calls),
+            # No unit grants seeded: the grants GSI query comes back empty and
+            # the unit-campaign fan-out issues no further queries.
+            "kernelworx-units-ue1-dev": RecordingAsyncTable(UNITS_TABLE, [], calls),
         }
 
     @pytest.mark.asyncio
-    async def test_owner_bearing_share_revalidates_with_consistent_getitem(self) -> None:
+    async def test_owner_bearing_share_revalidates_with_consistent_getitem(self, api_calls: ApiCallRecorder) -> None:
         calls: List[Tuple[str, str]] = []
         share = {"profileId": "PROFILE#shared-1", "permissions": ["READ"], "ownerAccountId": f"ACCOUNT#{OWNER_SUB}"}
         tables_by_name = self._tables_by_name(
@@ -295,11 +275,18 @@ class TestListCatalogsInUseScope:
             ],
         )
 
-        owned, shared_profiles, shared_catalogs = await self._orchestrate(tables_by_name)
+        # The botocore-layer recorder watches this path for any S3 report
+        # write (the async reads themselves bypass it inside _orchestrate);
+        # the domain must issue none.
+        api_calls.attach()
+        owned, shared_profiles, shared_catalogs, unit_catalogs = await self._orchestrate(tables_by_name)
 
         assert owned == {CATALOG_ID}
         assert shared_profiles == ["PROFILE#shared-1"]
         assert shared_catalogs == {CATALOG_ID}
+        assert unit_catalogs == set()
+        # The slice-2 grants GSI read happened inside the domain (empty grants).
+        assert ("Query", UNITS_TABLE) in calls
         # Real operation set: Query for the owned-profiles, shares-GSI and
         # campaigns reads, plus the strongly consistent GetItem on the profiles
         # base table that re-validates an owner-bearing share against the
@@ -319,9 +306,10 @@ class TestListCatalogsInUseScope:
             "the #432 owner re-validation read must be strongly consistent"
         )
         assert_async_reads_within_role_scope(calls)
+        assert_within_account_reporting_role_scope(api_calls, expect_dynamodb=False)
 
     @pytest.mark.asyncio
-    async def test_legacy_share_without_owner_never_issues_getitem(self) -> None:
+    async def test_legacy_share_without_owner_never_issues_getitem(self, api_calls: ApiCallRecorder) -> None:
         calls: List[Tuple[str, str]] = []
         # Legacy share with no ownerAccountId: there is no owner key to read
         # under, so the handler must not issue the base-table GetItem; the
@@ -331,11 +319,14 @@ class TestListCatalogsInUseScope:
             calls, share, [{"ownerAccountId": f"ACCOUNT#{OWNER_SUB}", "profileId": PROFILE_ID}]
         )
 
-        owned, shared_profiles, shared_catalogs = await self._orchestrate(tables_by_name)
+        # Same zero-S3-report-write watch as the owner-bearing test above.
+        api_calls.attach()
+        owned, shared_profiles, shared_catalogs, unit_catalogs = await self._orchestrate(tables_by_name)
 
         assert owned == {CATALOG_ID}
         assert shared_profiles == ["PROFILE#shared-1"]
         assert shared_catalogs == {CATALOG_ID}
+        assert unit_catalogs == set()
         profiles_table = tables_by_name["kernelworx-profiles-v2-ue1-dev"]
         assert profiles_table.last_get_item is None, "a share without ownerAccountId must not issue a GetItem"
         assert ("GetItem", PROFILES_TABLE) not in calls, (
@@ -344,3 +335,4 @@ class TestListCatalogsInUseScope:
         # The GSI existence check records as a Query on the profiles table.
         assert ("Query", PROFILES_TABLE) in calls
         assert_async_reads_within_role_scope(calls)
+        assert_within_account_reporting_role_scope(api_calls, expect_dynamodb=False)

@@ -2,10 +2,11 @@
  * Tests for CreatePaymentMethodDialog component
  */
 
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { CreatePaymentMethodDialog } from '../src/components/CreatePaymentMethodDialog';
+import { UNIT_RESERVED_NAMES } from '../src/lib/paymentMethodValidation';
 
 const defaultProps = {
   open: true,
@@ -152,6 +153,83 @@ describe('CreatePaymentMethodDialog', () => {
     });
   });
 
+  describe('unit reserved names', () => {
+    it('rejects "Other" when UNIT_RESERVED_NAMES is forwarded', async () => {
+      const user = userEvent.setup();
+      const onCreate = vi.fn().mockResolvedValue(undefined);
+      render(<CreatePaymentMethodDialog {...defaultProps} onCreate={onCreate} reservedNames={UNIT_RESERVED_NAMES} />);
+
+      const input = screen.getByLabelText('Payment method name');
+      await user.type(input, 'Other');
+      await user.click(screen.getByRole('button', { name: /create/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText(/"Other" is a reserved payment method name/i)).toBeInTheDocument();
+      });
+      expect(onCreate).not.toHaveBeenCalled();
+    });
+
+    it('rejects unit reserved names case-insensitively', async () => {
+      const user = userEvent.setup();
+      const onCreate = vi.fn().mockResolvedValue(undefined);
+      render(<CreatePaymentMethodDialog {...defaultProps} onCreate={onCreate} reservedNames={UNIT_RESERVED_NAMES} />);
+
+      const input = screen.getByLabelText('Payment method name');
+      await user.type(input, 'OTHER');
+      await user.click(screen.getByRole('button', { name: /create/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText(/"OTHER" is a reserved payment method name/i)).toBeInTheDocument();
+      });
+      expect(onCreate).not.toHaveBeenCalled();
+    });
+
+    it('allows "Other" when no reservedNames prop is given (Account default)', async () => {
+      const user = userEvent.setup();
+      const onCreate = vi.fn().mockResolvedValue(undefined);
+      render(
+        <CreatePaymentMethodDialog
+          open
+          onClose={vi.fn()}
+          onCreate={onCreate}
+          existingNames={['Venmo', 'PayPal']}
+        />,
+      );
+
+      const input = screen.getByLabelText('Payment method name');
+      await user.type(input, 'Other');
+      await user.click(screen.getByRole('button', { name: /create/i }));
+
+      await waitFor(() => {
+        expect(onCreate).toHaveBeenCalledWith('Other');
+      });
+    });
+
+    it('clears the validation error when the dialog closes', async () => {
+      const user = userEvent.setup();
+      const onCreate = vi.fn().mockResolvedValue(undefined);
+      const { rerender } = render(
+        <CreatePaymentMethodDialog {...defaultProps} onCreate={onCreate} reservedNames={UNIT_RESERVED_NAMES} />,
+      );
+
+      const input = screen.getByLabelText('Payment method name');
+      await user.type(input, 'Other');
+      await user.click(screen.getByRole('button', { name: /create/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText(/"Other" is a reserved payment method name/i)).toBeInTheDocument();
+      });
+
+      rerender(
+        <CreatePaymentMethodDialog {...defaultProps} onCreate={onCreate} reservedNames={UNIT_RESERVED_NAMES} open={false} />,
+      );
+
+      await waitFor(() => {
+        expect(screen.queryByText(/"Other" is a reserved payment method name/i)).not.toBeInTheDocument();
+      });
+    });
+  });
+
   describe('submission', () => {
     it('calls onCreate with trimmed name on submit', async () => {
       const user = userEvent.setup();
@@ -241,6 +319,64 @@ describe('CreatePaymentMethodDialog', () => {
       render(<CreatePaymentMethodDialog {...defaultProps} isLoading={true} />);
 
       expect(screen.getByLabelText('Payment method name')).toBeDisabled();
+    });
+  });
+
+  describe('in-dialog errors and close protection', () => {
+    it('renders reserved nameError inside DialogContent and clears it on input edit', async () => {
+      const user = userEvent.setup();
+      render(<CreatePaymentMethodDialog {...defaultProps} reservedNames={UNIT_RESERVED_NAMES} />);
+
+      const input = screen.getByLabelText('Payment method name');
+      await user.type(input, 'Other');
+      await user.click(screen.getByRole('button', { name: /create/i }));
+
+      const dialog = screen.getByRole('dialog');
+      await waitFor(() => {
+        expect(within(dialog).getByText(/"Other" is a reserved payment method name/i)).toBeInTheDocument();
+      });
+
+      await user.type(input, 's');
+      expect(within(dialog).queryByText(/is a reserved payment method name/i)).not.toBeInTheDocument();
+    });
+
+    it('renders external onCreate rejection inside DialogContent, keeps dialog open, and clears on edit', async () => {
+      const user = userEvent.setup();
+      const onCreate = vi.fn().mockRejectedValue(new Error('Duplicate on server'));
+      const onClose = vi.fn();
+      render(<CreatePaymentMethodDialog {...defaultProps} onCreate={onCreate} onClose={onClose} />);
+
+      const input = screen.getByLabelText('Payment method name');
+      await user.type(input, 'Zelle');
+      await user.click(screen.getByRole('button', { name: /create/i }));
+
+      const dialog = screen.getByRole('dialog');
+      await waitFor(() => {
+        expect(within(dialog).getByText('Duplicate on server')).toBeInTheDocument();
+      });
+      expect(onClose).not.toHaveBeenCalled();
+
+      await user.type(input, '2');
+      await waitFor(() => {
+        expect(within(dialog).queryByText('Duplicate on server')).not.toBeInTheDocument();
+      });
+    });
+
+    it('prevents Escape close while isLoading is true and allows it otherwise', async () => {
+      const onCloseLoading = vi.fn();
+      const { unmount } = render(
+        <CreatePaymentMethodDialog {...defaultProps} isLoading={true} onClose={onCloseLoading} />,
+      );
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape', code: 'Escape' });
+      expect(onCloseLoading).not.toHaveBeenCalled();
+      unmount();
+
+      const onCloseIdle = vi.fn();
+      render(<CreatePaymentMethodDialog {...defaultProps} isLoading={false} onClose={onCloseIdle} />);
+      fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape', code: 'Escape' });
+      await waitFor(() => {
+        expect(onCloseIdle).toHaveBeenCalledTimes(1);
+      });
     });
   });
 });

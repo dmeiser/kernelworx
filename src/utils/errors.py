@@ -67,3 +67,7 @@ class ErrorCode:
     DATABASE_ERROR = "DATABASE_ERROR"
     # Transient resource contention (e.g. DynamoDB/Cognito throttling); the client may retry
     RESOURCE_BUSY = "RESOURCE_BUSY"
+    # The caller crossed a per-actor rate limit (e.g. the public-order throttle
+    # window). Unlike RESOURCE_BUSY this is a policy verdict for this window,
+    # not a transient fault of the service.
+    RATE_LIMIT_EXCEEDED = "RATE_LIMIT_EXCEEDED"

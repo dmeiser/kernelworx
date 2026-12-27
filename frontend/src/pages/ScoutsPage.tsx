@@ -7,7 +7,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useLazyQuery, useMutation, useApolloClient } from '@apollo/client/react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Typography, Box, Button, Grid, Alert, Stack, Divider, FormControlLabel, Switch } from '@mui/material';
-import { Add as AddIcon, CardGiftcard as GiftIcon } from '@mui/icons-material';
+import { Add as AddIcon, CardGiftcard as GiftIcon, GroupAdd as GroupAddIcon } from '@mui/icons-material';
 import { ProfileCard } from '../components/ProfileCard';
 import { CreateProfileDialog } from '../components/CreateProfileDialog';
 import { LoadingState } from '../components/LoadingState';
@@ -50,7 +50,6 @@ const getPreferencesFromAccount = (
 // Type for location state
 interface LocationState {
   returnTo?: string;
-  sharedCampaignCode?: string;
   message?: string;
 }
 
@@ -307,12 +306,12 @@ export const ScoutsPage: React.FC = () => {
   const { isAuthenticated, loading: authLoading } = useAuth();
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
 
-  // Check for return navigation from campaign shared campaign flow
+  // Check for return navigation after profile creation
   const locationState = getLocationState(location.state as LocationState | null);
   const returnPath = locationState.returnTo;
   const infoMessage = locationState.message;
 
-  // Auto-open create dialog when arriving from shared campaign flow
+  // Auto-open create dialog when arriving back from profile creation
   React.useEffect(() => {
     const shouldOpen = shouldAutoOpenDialog(returnPath, createDialogOpen);
     maybeOpenDialog(shouldOpen, setCreateDialogOpen);
@@ -461,6 +460,15 @@ export const ScoutsPage: React.FC = () => {
                 }}
               >
                 Accept Invite
+              </Button>
+              <Button
+                variant="outlined"
+                startIcon={<GroupAddIcon />}
+                onClick={() => {
+                  void navigate('/join');
+                }}
+              >
+                Join a Unit Campaign
               </Button>
               <Button variant="contained" startIcon={<AddIcon />} onClick={() => setCreateDialogOpen(true)}>
                 Create Scout

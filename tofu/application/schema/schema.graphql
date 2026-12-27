@@ -46,6 +46,180 @@ enum CampaignState {
   INACTIVE
 }
 
+"""The role an account holds within a scout unit (Show & Sell)."""
+enum UnitRole {
+  """The unit's administrator: manages membership, payment methods, and campaigns."""
+  UNIT_ADMIN
+}
+
+"""How a unit campaign divides its sales among the members who joined it."""
+enum SplitMethod {
+  """Divided equally among the members."""
+  EQUAL
+  """Divided by the work each member actually did."""
+  TIME_WORKED
+}
+
+"""The basis a unit uses to determine its council need."""
+enum CouncilNeedBasis {
+  """From the physical stock on hand."""
+  PHYSICAL_STOCK
+  """From assignments made after the fact."""
+  AFTER_ASSIGNMENTS
+}
+
+"""Whether a seller's membership in a unit campaign is current."""
+enum UnitCampaignMembershipStatus {
+  """The seller currently participates in the unit campaign."""
+  ACTIVE
+  """The seller's membership was removed."""
+  REMOVED
+}
+
+"""How an order's line items are fulfilled against a unit campaign's inventory."""
+enum OrderFulfillmentMode {
+  """No fulfillment bookkeeping; the order is recorded but stock is not consumed."""
+  NONE
+  """Fulfillment consumes stock already issued to scouts (their custody)."""
+  CONSUME_SCOUT_CUSTODY
+}
+
+"""Where an order fulfillment's stock came from."""
+enum OrderFulfillmentSource {
+  """Stock issued to a scout and held in that scout's custody."""
+  SCOUT_CUSTODY
+  """Stock drawn from the unit's kernel physical stock."""
+  KERNEL_STOCK
+  """Stock sourced directly from the council on order."""
+  COUNCIL_DIRECT
+}
+
+"""The kind of an order fulfillment record."""
+enum OrderFulfillmentRecordType {
+  """A fulfillment record that consumed stock."""
+  FULFILLMENT
+  """A reversal record that returned stock a fulfillment consumed."""
+  REVERSAL
+}
+
+"""Every kind of inventory movement recorded on a unit campaign's ledger."""
+enum InventoryMovementType {
+  """Stock received into the unit campaign's ledger."""
+  RECEIPT
+  """A manual correction of the kernel physical stock."""
+  ADJUSTMENT
+  """A correction of the council on-order quantity."""
+  COUNCIL_ON_ORDER_ADJUSTMENT
+  """Stock issued from the kernel stock into a scout's custody."""
+  SCOUT_ISSUE
+  """Stock returned from a scout's custody back to the ledger."""
+  SCOUT_RETURN
+  """An order fulfillment that consumed stock from a scout's custody."""
+  ORDER_CUSTODY_FULFILLMENT
+  """An order fulfillment that consumed kernel physical stock."""
+  ORDER_KERNEL_FULFILLMENT
+  """An order fulfillment that consumed council on-order stock."""
+  ORDER_COUNCIL_FULFILLMENT
+  """A reversal of an order fulfillment, returning its stock."""
+  ORDER_FULFILLMENT_REVERSAL
+  """Stock assigned to a seller's campaign."""
+  EVENT_ASSIGN
+  """An assignment released back to unassigned stock."""
+  EVENT_RELEASE
+  """An assignment auto-reduced by the council-need rules."""
+  EVENT_AUTO_REDUCE
+  """A sale recorded against assigned stock."""
+  EVENT_SALE
+  """A correction of a recorded sale."""
+  EVENT_SALE_CORRECTION
+  """A sale voided entirely."""
+  EVENT_SALE_VOID
+  """A return's stock variance recorded against the sale."""
+  EVENT_RETURN_VARIANCE
+  """Stock reserved for the unit's outstanding we-owe obligations."""
+  WE_OWE_RESERVE
+  """A we-owe reserve released back to stock."""
+  WE_OWE_RELEASE
+  """A we-owe obligation fulfilled from its reserve."""
+  WE_OWE_FULFILL
+}
+
+"""The lifecycle state of a Show & Sell event."""
+enum ShowAndSellStatus {
+  """Scheduled in the future; not yet active."""
+  SCHEDULED
+  """The event's time window is open for sales; signups close once the window starts."""
+  ACTIVE
+  """The event's time window has passed; sales are closed."""
+  ENDED
+  """The event was finalized: sales are recorded and stock assignments settled."""
+  FINALIZED
+  """A finalized event was reopened for corrections."""
+  REOPENED
+  """The event was cancelled and will not occur."""
+  CANCELLED
+}
+
+"""The state of a product allocation reserved for a Show & Sell event."""
+enum EventAllocationStatus {
+  """Stock is assigned to the event and sellable for it."""
+  OPEN
+  """Stock was released back to unassigned stock."""
+  RELEASED
+  """The allocation was cancelled with the event."""
+  CANCELLED
+}
+
+"""Whether a scout's signup for a Show & Sell slot stands."""
+enum ShowAndSellSignupStatus {
+  """The scout is signed up for the slot."""
+  ACTIVE
+  """The signup was cancelled."""
+  CANCELLED
+}
+
+"""The lifecycle state of a Show & Sell sale."""
+enum ShowAndSellSaleStatus {
+  """The sale stands and counts toward the event's totals."""
+  ACTIVE
+  """The sale was voided and no longer counts toward the event's totals."""
+  VOIDED
+}
+
+"""Whether a we-owe obligation still expects stock to be delivered."""
+enum WeOweStatus {
+  """The obligation is open: some quantity remains to be fulfilled or cancelled."""
+  OPEN
+  """The obligation is closed: every quantity was fulfilled or cancelled."""
+  CLOSED
+}
+
+"""Why a we-owe obligation was closed."""
+enum WeOweCloseReason {
+  """The obligation's remaining quantity was fulfilled."""
+  FULFILLED
+  """The obligation's remaining quantity was cancelled."""
+  CANCELLED
+}
+
+"""Where a we-owe fulfillment's stock came from."""
+enum WeOweFulfillmentSource {
+  """Stock reserved from the unit campaign's kernel stock for the obligation."""
+  RESERVED_KERNEL
+  """Stock sourced directly from the council on order."""
+  COUNCIL_DIRECT
+}
+
+"""The outcome of a Show & Sell finalization."""
+enum FinalizationStatus {
+  """The finalization was approved and settled the event."""
+  APPROVED
+  """The finalization was suspended pending a correction."""
+  SUSPENDED
+  """The finalization was superseded by a later finalization."""
+  SUPERSEDED
+}
+
 # ============================================================================
 # Core Types
 # ============================================================================
@@ -184,9 +358,7 @@ type Campaign {
   city: String
   """The state, used (with unitType, unitNumber, and city) to identify the unit."""
   state: String
-  """Set when this campaign was created from a shared campaign; holds the shared campaign's code."""
-  sharedCampaignCode: String
-  """Whether the campaign is active. New campaigns are active by default; deactivating hides it from latest-campaign and shared lookups."""
+  """Whether the campaign is active. New campaigns are active by default; deactivating hides it from latest-campaign lookups."""
   isActive: Boolean!
   """When the campaign was created."""
   createdAt: AWSDateTime!
@@ -196,8 +368,8 @@ type Campaign {
   catalog: Catalog
   """The number of orders placed in this campaign."""
   totalOrders: Int
-  """The sum of totalAmount across this campaign's orders."""
-  totalRevenue: Float
+  """The sum of order totalAmountCents across this campaign's orders, in integer cents."""
+  totalRevenueCents: Int
 }
 
 """A catalog of products that campaigns sell from.
@@ -230,50 +402,10 @@ type Product @aws_cognito_user_pools {
   productName: String!
   """A free-text description of the product."""
   description: String
-  """The product's unit price."""
-  price: Float!
+  """The product's unit price in integer cents."""
+  priceCents: Int!
   """The display order of the product within the catalog."""
   sortOrder: Int!
-}
-
-"""A campaign shared by its creator so other scouts and units can clone it into their own campaigns.
-
-Looked up by its bearer `sharedCampaignCode` (getSharedCampaign) or by an exact unit-and-season match (findSharedCampaigns). Inactive shared campaigns resolve to null and are filtered out of lists."""
-type SharedCampaign {
-  """The shared campaign's code, the credential used to look up and redeem it."""
-  sharedCampaignCode: String!
-  """The ID of the catalog this shared campaign sells from."""
-  catalogId: ID!
-  """The catalog this shared campaign sells from; null if the catalog is soft-deleted or missing."""
-  catalog: Catalog
-  """The campaign's display name (for example "Fall" or "Spring")."""
-  campaignName: String!
-  """The campaign's year (for example 2024)."""
-  campaignYear: Int!
-  """The campaign's start date, if set."""
-  startDate: AWSDate
-  """The campaign's end date, if set."""
-  endDate: AWSDate
-  """The scout unit type."""
-  unitType: String!
-  """The scout unit number."""
-  unitNumber: Int!
-  """The city, part of the unit's identity."""
-  city: String!
-  """The state, part of the unit's identity."""
-  state: String!
-  """The ID of the account that created this shared campaign."""
-  createdBy: ID!
-  """The display name of the creator."""
-  createdByName: String!
-  """A message from the creator to whoever uses the shared campaign."""
-  creatorMessage: String
-  """A description of the campaign."""
-  description: String
-  """Whether the shared campaign is active. Inactive shared campaigns are not returned by lookups or lists."""
-  isActive: Boolean!
-  """When the shared campaign was created."""
-  createdAt: AWSDateTime!
 }
 
 """A customer order placed in a campaign."""
@@ -296,8 +428,8 @@ type Order {
   paymentMethod: String!
   """The ordered products and quantities, with prices captured from the catalog at order time."""
   lineItems: [LineItem!]!
-  """The order's total amount (the sum of the line-item subtotals)."""
-  totalAmount: Float!
+  """The order's total amount in integer cents (the sum of the line-item subtotalCents)."""
+  totalAmountCents: Int!
   """Free-text notes about the order."""
   notes: String
   """The order's payment-verification state. Absent on pre-feature rows; the public path always writes NEW."""
@@ -310,6 +442,14 @@ type Order {
   createdAt: AWSDateTime!
   """When the order was last updated."""
   updatedAt: AWSDateTime!
+  """The scout unit the order's campaign belongs to, when the campaign is unit-scoped."""
+  unitId: ID
+  """The unit campaign the order belongs to, when the campaign is a unit campaign."""
+  unitCampaignId: ID
+  """The order's fulfillment version; writes that change fulfillments bump it."""
+  fulfillmentVersion: Int
+  """The order's fulfillment records (consumed stock and reversals)."""
+  fulfillments: [OrderFulfillment!]
 }
 
 """A page of Order results from listOrdersByCampaign, with a token for fetching the next page."""
@@ -330,16 +470,44 @@ type CampaignConnection {
 
 """A single product line within an order."""
 type LineItem {
+  """The line item's ID, stable across updates so fulfillments can address it."""
+  lineItemId: ID
   """The ID of the product."""
   productId: ID!
   """The product's display name."""
   productName: String!
   """The quantity ordered."""
   quantity: Int!
-  """The product's unit price captured from the catalog at order time."""
-  pricePerUnit: Float!
-  """quantity times pricePerUnit."""
-  subtotal: Float!
+  """How much of the line's quantity has been fulfilled from stock."""
+  fulfilledQuantity: Int
+  """The product's unit price captured from the catalog at order time, in integer cents."""
+  pricePerUnitCents: Int!
+  """quantity times pricePerUnitCents."""
+  subtotalCents: Int!
+}
+
+"""One stock-consumption record against an order line (or its reversal)."""
+type OrderFulfillment {
+  """The fulfillment record's ID."""
+  fulfillmentId: ID!
+  """The order line the fulfillment consumed (or reversed)."""
+  lineItemId: ID!
+  """The product the fulfillment consumed."""
+  productId: ID!
+  """How many units the record consumed (positive) or returned (negative on REVERSAL)."""
+  quantity: Int!
+  """Where the fulfilled stock came from."""
+  source: OrderFulfillmentSource!
+  """Whether the record consumed stock (FULFILLMENT) or returned it (REVERSAL)."""
+  recordType: OrderFulfillmentRecordType!
+  """The fulfillment ID this reversal reverses; null on FULFILLMENT records."""
+  reversalOfFulfillmentId: ID
+  """When the record was written."""
+  occurredAt: AWSDateTime!
+  """The account that wrote the record."""
+  actorAccountId: ID!
+  """The inventory movement ID this record wrote, when one was recorded."""
+  movementId: ID
 }
 
 """A physical mailing address."""
@@ -420,72 +588,6 @@ type ProfileInvite {
   createdByAccountId: ID!
 }
 
-"""A unit-level sales report aggregating sellers (profiles) and their orders for a unit and season."""
-type UnitReport {
-  """The scout unit type the report covers."""
-  unitType: String!
-  """The scout unit number the report covers."""
-  unitNumber: Int!
-  """The campaign name the report covers (for example "Fall" or "Spring")."""
-  campaignName: String!
-  """The campaign year the report covers."""
-  campaignYear: Int!
-  """One summary per seller (profile) in the unit, limited to profiles the caller can read."""
-  sellers: [UnitSellerSummary!]!
-  """Total sales across all sellers in the report."""
-  totalSales: Float!
-  """Total orders across all sellers in the report."""
-  totalOrders: Int!
-}
-
-"""A per-seller (profile) summary within a unit report."""
-type UnitSellerSummary {
-  """The seller's profile ID."""
-  profileId: ID!
-  """The seller's display name."""
-  sellerName: String!
-  """The seller's total sales in the report."""
-  totalSales: Float!
-  """The number of orders the seller has in the report."""
-  orderCount: Int!
-  """The seller's individual orders in the report."""
-  orders: [UnitOrderDetail!]!
-}
-
-"""An individual order within a unit report."""
-type UnitOrderDetail {
-  """The order's unique ID."""
-  orderId: ID!
-  """The order's customer name."""
-  customerName: String!
-  """The buyer's email address, present only on orders that carry one (public order-page orders); null on authenticated and pre-feature orders. Unit reports carry it so the enable-time disclosure about buyer contact details appearing in reports and exports is true of the report itself."""
-  customerEmail: String
-  """When the order was placed."""
-  orderDate: AWSDateTime!
-  """The order's total amount."""
-  totalAmount: Float!
-  """The order's product lines."""
-  lineItems: [LineItem!]!
-}
-
-"""A generated report for a campaign (Excel or CSV), stored in S3 with a time-limited pre-signed download URL."""
-type CampaignReport {
-  """The report's unique ID (with the REPORT# prefix)."""
-  reportId: ID!
-  """The ID of the campaign the report covers."""
-  campaignId: ID!
-  """The ID of the profile that owns the campaign."""
-  profileId: ID!
-  """A pre-signed S3 URL to download the report (valid for a few hours)."""
-  reportUrl: AWSURL
-  """The report's generation status (COMPLETED once it has been generated and uploaded)."""
-  status: String!
-  """When the report was requested and generated."""
-  createdAt: AWSDateTime!
-  """When the pre-signed download URL expires."""
-  expiresAt: AWSDateTime
-}
-
 # ============================================================================
 # Public Order Placement Types
 # ============================================================================
@@ -536,8 +638,8 @@ type PublicProduct @aws_api_key {
   productId: ID!
   """The product's display name."""
   productName: String!
-  """The product's unit price."""
-  price: Float!
+  """The product's unit price in integer cents."""
+  priceCents: Int!
   """The product's description."""
   description: String
   """The product's position in the catalog; the offer is ordered by it."""
@@ -568,10 +670,10 @@ type PublicLineItem @aws_api_key {
   productName: String!
   """The quantity ordered."""
   quantity: Int!
-  """The product's unit price captured from the catalog at order time."""
-  pricePerUnit: Float!
-  """quantity times pricePerUnit."""
-  subtotal: Float!
+  """The product's unit price captured from the catalog at order time, in integer cents."""
+  pricePerUnitCents: Int!
+  """quantity times pricePerUnitCents."""
+  subtotalCents: Int!
 }
 
 """The receipt returned when publicCreateOrder succeeds."""
@@ -580,8 +682,8 @@ type PublicOrderReceipt @aws_api_key {
   orderId: ID!
   """The buyer's receipt link as a site-relative path (/r/<campaignId>/<orderSuffix>/<receiptToken>): a resolver has no site origin, so the success screen resolves it against its own origin. The emailed copy is composed absolutely in the email slice."""
   receiptUrl: String
-  """The order's total amount."""
-  totalAmount: Float!
+  """The order's total amount in integer cents."""
+  totalAmountCents: Int!
   """Whether the buyer supplied an email address."""
   buyerEmailProvided: Boolean!
   """Whether the confirmation email was sent. false also honestly covers \"not configured\" and \"send failed\"; email failure never fails the order."""
@@ -598,8 +700,8 @@ type PublicOrderReceiptLookup @aws_api_key {
   orderDate: AWSDateTime!
   """The ordered products and quantities."""
   lineItems: [PublicLineItem!]!
-  """The order's total amount."""
-  totalAmount: Float!
+  """The order's total amount in integer cents."""
+  totalAmountCents: Int!
   """The name of the payment method the buyer selected."""
   paymentMethodName: String!
   """The order's payment-verification state (NEW until the seller confirms payment)."""
@@ -608,6 +710,1256 @@ type PublicOrderReceiptLookup @aws_api_key {
   buyerFirstName: String!
   """The buyer's last name as submitted."""
   buyerLastName: String!
+}
+
+# ============================================================================
+# Unit Operations Types (Show & Sell)
+# ============================================================================
+
+"""A scout unit: the Show & Sell collaboration group whose members sell from the unit's campaigns."""
+type Unit {
+  """The unit's ID."""
+  unitId: ID!
+  """The scout unit type (for example Pack, Troop, Crew, Ship, Post)."""
+  unitType: String!
+  """The scout unit number (a positive integer)."""
+  unitNumber: Int!
+  """The city the unit is based in."""
+  city: String!
+  """The state the unit is based in."""
+  state: String!
+  """An optional friendly display name for the unit."""
+  displayName: String
+  """The timezone the unit's schedules are interpreted in."""
+  timezone: String!
+  """The split method new Show & Sell events use by default."""
+  splitDefault: SplitMethod!
+  """The basis the unit uses to determine its council need."""
+  councilNeedBasis: CouncilNeedBasis!
+  """How many accounts hold the UNIT_ADMIN role in this unit."""
+  adminCount: Int!
+  """How many invites are pending redemption for this unit."""
+  activeInviteCount: Int!
+  """The unit record's optimistic-locking version; writes carry expectedVersion."""
+  version: Int!
+  """When the unit was created."""
+  createdAt: AWSDateTime!
+  """When the unit was last modified."""
+  updatedAt: AWSDateTime!
+  """The unit's access grants (the accounts that may act on it)."""
+  grants: [UnitAccessGrant!]!
+  """The unit's pending invites."""
+  invites: [UnitInvite!]!
+  """The unit's payment methods."""
+  paymentMethods: [UnitPaymentMethod!]!
+  """The unit's campaigns."""
+  campaigns: [UnitCampaign!]!
+  """Whether the unit's stored metadata carries a duplicate warning."""
+  duplicateMetadataWarning: Boolean!
+}
+
+"""One account's access grant to a unit."""
+type UnitAccessGrant {
+  """The unit the grant belongs to."""
+  unitId: ID!
+  """The account the grant belongs to."""
+  accountId: ID!
+  """The role the account holds in the unit."""
+  role: UnitRole!
+  """The account's email, when known."""
+  email: String
+  """The account's display name, when known."""
+  displayName: String
+  """The account that created the grant."""
+  createdByAccountId: ID!
+  """When the grant was created."""
+  createdAt: AWSDateTime!
+}
+
+"""A pending invite to join a unit."""
+type UnitInvite {
+  """The invite's code, redeemed to join the unit."""
+  inviteCode: String!
+  """The unit the invite belongs to."""
+  unitId: ID!
+  """The account that created the invite."""
+  createdByAccountId: ID!
+  """When the invite was created."""
+  createdAt: AWSDateTime!
+  """When the invite expires."""
+  expiresAt: AWSDateTime!
+}
+
+"""A payment method a unit sells with."""
+type UnitPaymentMethod {
+  """The payment method's ID."""
+  paymentMethodId: ID!
+  """The method's display name."""
+  displayName: String!
+  """Whether the method is built in (for example Cash or Check)."""
+  isBuiltIn: Boolean!
+  """Whether the method is active for the unit."""
+  isActive: Boolean!
+  """Whether a QR code has been uploaded for the method."""
+  hasQrCode: Boolean!
+  """A pre-signed S3 GET URL for the method's QR code, or null when the method has no QR code or the caller may not view it."""
+  qrCodeUrl: AWSURL
+  """The payment method record's optimistic-locking version."""
+  version: Int!
+  """When the payment method was created."""
+  createdAt: AWSDateTime
+  """When the payment method was last modified."""
+  updatedAt: AWSDateTime
+}
+
+"""Pre-signed S3 POST credentials for uploading a unit payment method's QR code."""
+type UnitQrUploadResponse {
+  """The pre-signed S3 URL to POST the file to."""
+  uploadUrl: String!
+  """The form fields to include in the POST body (for example key, policy, and signature)."""
+  fields: AWSJSON!
+  """The S3 object key where the file will be stored; pass this back to confirmUnitPaymentMethodQrUpload."""
+  s3Key: String!
+  """The payment method the upload belongs to."""
+  paymentMethodId: ID!
+}
+
+"""A campaign run by a scout unit: sellers join it with a join code and sell from the unit's catalog."""
+type UnitCampaign {
+  """The unit campaign's ID."""
+  unitCampaignId: ID!
+  """The unit the campaign belongs to."""
+  unitId: ID!
+  """The campaign's name (for example "Fall" or "Spring")."""
+  campaignName: String!
+  """The campaign's year (for example 2024)."""
+  campaignYear: Int!
+  """The ID of the catalog the unit campaign sells from."""
+  catalogId: ID!
+  """The catalog's display name."""
+  catalogName: String
+  """The code sellers redeem to join the unit campaign."""
+  joinCode: String!
+  """Whether the unit campaign is active."""
+  isActive: Boolean!
+  """The unit campaign record's optimistic-locking version."""
+  version: Int!
+  """When the unit campaign was created."""
+  createdAt: AWSDateTime!
+  """When the unit campaign was last modified."""
+  updatedAt: AWSDateTime!
+  """The sellers who joined the unit campaign."""
+  memberships: [UnitCampaignMembership!]!
+}
+
+"""One seller's membership in a unit campaign."""
+type UnitCampaignMembership {
+  """The unit campaign the membership belongs to."""
+  unitCampaignId: ID!
+  """The unit the membership belongs to."""
+  unitId: ID!
+  """The seller profile that joined."""
+  profileId: ID!
+  """The seller's campaign the membership links to."""
+  campaignId: ID!
+  """The seller's display name, when known."""
+  sellerName: String
+  """The seller campaign's name, when known."""
+  campaignName: String
+  """Whether the membership is active or was removed."""
+  status: UnitCampaignMembershipStatus!
+  """The account that joined the seller to the unit campaign."""
+  joinedByAccountId: ID!
+  """When the seller joined."""
+  joinedAt: AWSDateTime!
+  """The account that removed the membership, when removed."""
+  removedByAccountId: ID
+  """When the membership was removed, when removed."""
+  removedAt: AWSDateTime
+  """The membership record's optimistic-locking version."""
+  version: Int!
+}
+
+"""The join page's data for a unit campaign, resolved from its join code."""
+type UnitCampaignJoinInfo {
+  """The unit campaign's ID."""
+  unitCampaignId: ID!
+  """The unit's ID."""
+  unitId: ID!
+  """The unit's display name."""
+  unitDisplayName: String!
+  """The scout unit type."""
+  unitType: String!
+  """The scout unit number."""
+  unitNumber: Int!
+  """The city the unit is based in."""
+  city: String!
+  """The state the unit is based in."""
+  state: String!
+  """The campaign's name."""
+  campaignName: String!
+  """The campaign's year."""
+  campaignYear: Int!
+  """The ID of the catalog the unit campaign sells from."""
+  catalogId: ID!
+  """The catalog's display name."""
+  catalogName: String
+  """Whether the unit campaign is active."""
+  isActive: Boolean!
+}
+
+# ============================================================================
+# Inventory & Fulfillment Types (Show & Sell slice 3A)
+# ============================================================================
+
+"""One product's inventory position on a unit campaign's ledger. Every quantity is an integer; the position is a derived snapshot, versioned so concurrent writers cannot lose an update."""
+type InventoryPosition {
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """Physical stock the unit has on hand (kernel stock)."""
+  kernelPhysicalQty: Int!
+  """Kernel stock reserved for the unit's outstanding we-owe obligations (sold in possession)."""
+  soldInPossessionQty: Int!
+  """Kernel physical stock sellable for assignments: kernelPhysicalQty - soldInPossessionQty."""
+  sellableKernelQty: Int!
+  """Stock assigned to seller campaigns and not yet sold."""
+  assignedOpenQty: Int!
+  """Sellable kernel stock not covered by assignments, clamped at zero: max(0, sellableKernelQty - assignedOpenQty)."""
+  unassignedKernelQty: Int!
+  """Assigned stock exceeding what the kernel holds (an overage the ledger tracks)."""
+  assignmentOverageQty: Int!
+  """Stock held in scouts' custody (issued, not yet sold or returned)."""
+  withScoutQty: Int!
+  """Total unit-owned stock not yet delivered to buyers."""
+  totalUnitOwnedUndeliveredQty: Int!
+  """Council on-order quantity (stock the council is expected to supply)."""
+  councilOnOrderQty: Int!
+  """Individual (non-council) demand not yet fulfilled."""
+  unfulfilledIndividualQty: Int!
+  """We-owe obligations not yet covered by reserved stock."""
+  uncoveredWeOweQty: Int!
+  """The council demand the position actually implies."""
+  actualCouncilDemandQty: Int!
+  """Council stock needed under the PHYSICAL_STOCK basis."""
+  physicalStockCouncilNeed: Int!
+  """Council stock needed under the AFTER_ASSIGNMENTS basis."""
+  afterAssignmentsCouncilNeed: Int!
+  """The position record's optimistic-locking version."""
+  version: Int!
+  """When the position was last modified."""
+  updatedAt: AWSDateTime
+}
+
+"""One scout's custody balance for a product on a unit campaign."""
+type ScoutCustodyBalance {
+  """The unit campaign the custody belongs to."""
+  unitCampaignId: ID!
+  """The seller profile holding the custody."""
+  profileId: ID!
+  """The seller's display name, when known."""
+  sellerName: String
+  """The seller campaign the custody is tied to."""
+  campaignId: ID!
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """Stock the scout holds in custody (issued, not yet sold or returned)."""
+  withScoutQty: Int!
+  """The custody record's optimistic-locking version."""
+  version: Int!
+  """When the custody record was last modified."""
+  updatedAt: AWSDateTime!
+}
+
+"""A unit campaign's full inventory snapshot: every position plus every scout custody balance."""
+type UnitCampaignInventorySnapshot {
+  """The unit campaign the snapshot belongs to."""
+  unitCampaignId: ID!
+  """The unit the campaign belongs to."""
+  unitId: ID!
+  """The basis the unit uses to determine its council need."""
+  councilNeedBasis: CouncilNeedBasis!
+  """Every product position on the campaign's ledger."""
+  positions: [InventoryPosition!]!
+  """Every scout custody balance on the campaign."""
+  scoutCustody: [ScoutCustodyBalance!]!
+}
+
+"""One inventory movement recorded on a unit campaign's ledger. Movements are append-only: the ledger's positions are the sum of their deltas."""
+type InventoryMovement {
+  """The movement's ID."""
+  movementId: ID!
+  """The unit campaign the movement belongs to."""
+  unitCampaignId: ID!
+  """The product the movement concerns."""
+  productId: ID!
+  """What kind of movement this was."""
+  movementType: InventoryMovementType!
+  """Change to the kernel physical stock (signed)."""
+  physicalDelta: Int!
+  """Change to sold-in-possession stock (signed)."""
+  soldInPossessionDelta: Int!
+  """Change to the council on-order quantity (signed)."""
+  councilOnOrderDelta: Int!
+  """Change to scout custody stock (signed)."""
+  custodyDelta: Int!
+  """The scout profile the movement concerns, when scout-keyed."""
+  profileId: ID
+  """The order the movement concerns, when order-keyed."""
+  orderId: ID
+  """The fulfillment the movement concerns, when fulfillment-keyed."""
+  fulfillmentId: ID
+  """The show-and-sell event the movement concerns, when event-keyed."""
+  showAndSellId: ID
+  """Free-text reason recorded with the movement."""
+  reason: String
+  """When the movement was recorded."""
+  occurredAt: AWSDateTime!
+  """The account that recorded the movement."""
+  actorAccountId: ID!
+  """The client-chosen key that made the write idempotent."""
+  idempotencyKey: String!
+}
+
+"""A page of InventoryMovement results, with a token for fetching the next page."""
+type InventoryMovementConnection {
+  """The movements on this page."""
+  items: [InventoryMovement!]!
+  """Token to pass to inventoryMovements to fetch the next page, or null if there are no more results."""
+  nextToken: String
+}
+
+"""One order line as shown on the unit's order list (PII-redacted)."""
+type UnitOrderLine {
+  """The line item's ID."""
+  lineItemId: ID!
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """The quantity ordered."""
+  quantity: Int!
+  """How much of the line's quantity has been fulfilled."""
+  fulfilledQuantity: Int!
+}
+
+"""An order as shown on the unit's order list, strictly PII-redacted: no buyer name, phone, address, or email, no payment method, notes, or total. Unit admins see WHAT was ordered and its fulfillment state, never WHO bought it or HOW it was paid for."""
+type UnitOrder {
+  """The order's ID."""
+  orderId: ID!
+  """The seller profile the order belongs to."""
+  profileId: ID!
+  """The seller campaign the order belongs to."""
+  campaignId: ID!
+  """The seller's display name, when known."""
+  sellerName: String
+  """The scout unit the order's campaign belongs to, when unit-scoped."""
+  unitId: ID
+  """The unit campaign the order belongs to."""
+  unitCampaignId: ID!
+  """When the order was placed."""
+  orderDate: AWSDateTime!
+  """The order's fulfillment version."""
+  fulfillmentVersion: Int!
+  """The order's lines, with fulfillment state."""
+  lineItems: [UnitOrderLine!]!
+  """The order's fulfillment records."""
+  fulfillments: [OrderFulfillment!]!
+}
+
+"""A page of UnitOrder results, with a token for fetching the next page."""
+type UnitOrderConnection {
+  """The orders on this page."""
+  items: [UnitOrder!]!
+  """Token to pass to unitScoutCampaignOrders to fetch the next page, or null if there are no more results."""
+  nextToken: String
+}
+
+"""The result of returnStockFromScout: the positions and custody balances the return rewrote."""
+type ReturnStockFromScoutResult {
+  """The product positions the return touched."""
+  positions: [InventoryPosition!]!
+  """The custody balances the return touched."""
+  custodyBalances: [ScoutCustodyBalance!]!
+}
+
+# ============================================================================
+# Show & Sell Types (slice 3B; Cognito-only)
+# ============================================================================
+
+"""One time slot within a Show & Sell event. Slots let a unit divide the event into shifts scouts can sign up for; capacity caps how many scouts may hold the slot."""
+type ShowAndSellSlot {
+  """The slot's ID."""
+  slotId: ID!
+  """A human-friendly label for the slot (for example "Morning shift")."""
+  label: String
+  """The instant the slot starts."""
+  startAt: AWSDateTime!
+  """The instant the slot ends."""
+  endAt: AWSDateTime!
+  """The maximum number of active signups the slot accepts."""
+  capacity: Int!
+  """The number of currently ACTIVE signups for the slot."""
+  activeCount: Int!
+  """The slot's version; concurrent writers cannot lose an update."""
+  version: Int!
+}
+
+"""A Show & Sell event hosted by a unit campaign: a scheduled selling window with inventory allocations, slots, and scout signups. `effectiveStatus` derives the stored `status` from the event's time window; `splitMethod` and `weOweEnabled` mirror the unit campaign's settings."""
+type ShowAndSell {
+  """The event's ID."""
+  showAndSellId: ID!
+  """The hosting unit's ID."""
+  unitId: ID!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """Where the event takes place (for example "Community center")."""
+  locationName: String!
+  """A street address for the location, or null."""
+  address: String
+  """The instant the event window opens."""
+  startAt: AWSDateTime!
+  """The instant the event window closes."""
+  endAt: AWSDateTime!
+  """The event's stored lifecycle state."""
+  status: ShowAndSellStatus!
+  """The stored status resolved against the event's time window (SCHEDULED/ACTIVE/ENDED) while the event is not finalized or cancelled."""
+  effectiveStatus: ShowAndSellStatus!
+  """How the event's sales are divided among the scouts who signed up."""
+  splitMethod: SplitMethod!
+  """Whether the event reserves stock for outstanding we-owe obligations."""
+  weOweEnabled: Boolean!
+  """The event's persisted draft rounding assignments (per-profile cent splits for the finalization), sorted by profileId."""
+  roundingDraft: [RoundingAssignment!]!
+  """The event's time slots."""
+  slots: [ShowAndSellSlot!]!
+  """The IDs of the products allocated to the event."""
+  productIds: [ID!]!
+  """The ID of the approved finalization record, or null while no finalization is approved."""
+  approvedFinalizationId: ID
+  """The ID of the most recent finalization attempt, or null."""
+  latestFinalizationId: ID
+  """Free-text reason recorded when the event was cancelled, or null."""
+  cancellationReason: String
+  """The event's version; concurrent writers cannot lose an update."""
+  version: Int!
+  """The instant the event was created."""
+  createdAt: AWSDateTime!
+  """The instant the event was last modified."""
+  updatedAt: AWSDateTime!
+}
+
+"""One product's stock allocation reserved for a Show & Sell event. `remainingQty` is what is still sellable; a sale reduces it as `soldQty` grows."""
+type EventInventoryAllocation {
+  """The unit campaign the allocation belongs to."""
+  unitCampaignId: ID!
+  """The Show & Sell event the allocation is reserved for."""
+  showAndSellId: ID!
+  """The allocated product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """The event window this allocation's sales fall within."""
+  startAt: AWSDateTime!
+  """The event window end this allocation's sales fall within."""
+  endAt: AWSDateTime!
+  """The allocation's state."""
+  status: EventAllocationStatus!
+  """The quantity assigned to the event."""
+  allocatedQty: Int!
+  """The quantity sold through the event."""
+  soldQty: Int!
+  """The quantity released back to unassigned stock."""
+  releasedQty: Int!
+  """The quantity still sellable (allocated minus sold minus released)."""
+  remainingQty: Int!
+  """The allocation's version; concurrent writers cannot lose an update."""
+  version: Int!
+  """The instant the allocation was last modified, or null."""
+  updatedAt: AWSDateTime
+}
+
+"""A warning surfaced when an inventory assignment over-allocates a product beyond its sellable kernel stock. Warnings are advisory: the assignment still lands."""
+type AllocationWarning {
+  """A stable machine-readable code identifying the warning."""
+  code: String!
+  """The over-allocated product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """The product's sellable kernel stock quantity."""
+  sellableKernelQty: Int!
+  """The total quantity being assigned across events."""
+  totalAssignedQty: Int!
+  """How far past the sellable stock the assignment reaches."""
+  overageQty: Int!
+  """A human-readable explanation of the overage."""
+  message: String!
+}
+
+"""The result of assigning inventory to a Show & Sell event: the updated event, its allocations, the touched positions, and any over-allocation warnings."""
+type AssignShowAndSellInventoryResult {
+  """The event whose allocations were written."""
+  event: ShowAndSell!
+  """Every allocation now recorded for the event."""
+  allocations: [EventInventoryAllocation!]!
+  """The inventory positions the assignment touched."""
+  positions: [InventoryPosition!]!
+  """Warnings raised by the assignment; empty when every product stayed within stock."""
+  warnings: [AllocationWarning!]!
+}
+
+"""A scout's signup for a time slot within a Show & Sell event. `actualMinutes` accumulates the work the scout logged while signed up; `confirmedByAccountId` records the unit admin who last confirmed the signup's work entry."""
+type ShowAndSellSignup {
+  """The event the signup belongs to."""
+  showAndSellId: ID!
+  """The slot the scout signed up for."""
+  slotId: ID!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """The scout profile that signed up."""
+  profileId: ID!
+  """The scout's display name at signup time."""
+  sellerName: String
+  """The scout's seller campaign the signup is tied to."""
+  campaignId: ID!
+  """Whether the signup stands."""
+  status: ShowAndSellSignupStatus!
+  """The work minutes logged against the signup."""
+  actualMinutes: Int!
+  """The account that confirmed the signup's work entry, or null while unconfirmed."""
+  confirmedByAccountId: ID
+  """The instant the work entry was confirmed, or null."""
+  confirmedAt: AWSDateTime
+  """The signup's version; concurrent writers cannot lose an update."""
+  version: Int!
+  """The instant the signup was created."""
+  createdAt: AWSDateTime!
+  """The instant the signup was last modified."""
+  updatedAt: AWSDateTime!
+}
+
+"""A scout signup as seen by participants: participant-safe, with no confirmation actor and no stock, sales, or cash fields."""
+type ParticipantSignup {
+  """The event the signup belongs to."""
+  showAndSellId: ID!
+  """The slot the scout signed up for."""
+  slotId: ID!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """The scout profile that signed up."""
+  profileId: ID!
+  """The scout's seller campaign the signup is tied to."""
+  campaignId: ID!
+  """Whether the signup stands."""
+  status: ShowAndSellSignupStatus!
+  """The work minutes logged against the signup."""
+  actualMinutes: Int!
+  """The signup's version."""
+  version: Int!
+}
+
+"""A Show & Sell event a scout can sign up for, as seen by that scout: participant-safe, with no stock, sales, buyer PII, cash, or actor IDs. `mySignups` lists the caller's own signups for the event."""
+type ShowAndSellOpportunity {
+  """The event's ID."""
+  showAndSellId: ID!
+  """The hosting unit's ID."""
+  unitId: ID!
+  """The hosting unit's display name."""
+  unitDisplayName: String!
+  """The hosting unit's timezone, used to render slot times locally."""
+  unitTimezone: String!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """The hosting unit campaign's name."""
+  campaignName: String!
+  """Where the event takes place."""
+  locationName: String!
+  """A street address for the location, or null."""
+  address: String
+  """The instant the event window opens."""
+  startAt: AWSDateTime!
+  """The instant the event window closes."""
+  endAt: AWSDateTime!
+  """The event's status resolved against its time window."""
+  effectiveStatus: ShowAndSellStatus!
+  """The event's time slots."""
+  slots: [ShowAndSellSlot!]!
+  """The caller's own signups for the event."""
+  mySignups: [ParticipantSignup!]!
+}
+
+"""The unit admin's schedule view for one Show & Sell event: the event itself, its inventory allocations, and every scout signup (admin-visible, not participant-safe)."""
+type ShowAndSellScheduleDetail {
+  """The event."""
+  event: ShowAndSell!
+  """The hosting unit's timezone, used to render slot times locally."""
+  unitTimezone: String!
+  """The event's inventory allocations."""
+  allocations: [EventInventoryAllocation!]!
+  """Every signup for the event, including cancelled ones."""
+  signups: [ShowAndSellSignup!]!
+}
+
+# ============================================================================
+# Show & Sell Sales, We-Owe, and Finalization Types (slice 4; Cognito-only)
+# ============================================================================
+
+"""One scout's share of an event's rounding cents: a persisted draft assignment that finalization applies to the split."""
+type RoundingAssignment {
+  """The scout profile the cents are assigned to."""
+  profileId: ID!
+  """The number of cents assigned to the profile."""
+  cents: Int!
+}
+
+"""The payment method a buyer paid with, captured at sale time so later edits to the method cannot rewrite sale history."""
+type PaymentMethodSnapshot {
+  """The payment method's code (for example "Cash" or a unit payment method's code)."""
+  methodCode: String!
+  """The method's display name at sale time."""
+  displayName: String!
+  """Free-text details the buyer supplied (for example a check number), or null."""
+  otherDetails: String
+}
+
+"""One product line of a Show & Sell sale: the product, its price at sale time, and the quantities sold immediately versus owed."""
+type ShowAndSellSaleLine {
+  """The line item's ID."""
+  lineItemId: ID!
+  """The sold product's ID."""
+  productId: ID!
+  """The product's display name at sale time."""
+  productNameSnapshot: String!
+  """The product's unit price in cents at sale time."""
+  unitPriceCentsSnapshot: Int!
+  """The quantity sold and paid immediately."""
+  immediateQty: Int!
+  """The quantity sold on we-owe (to be fulfilled later)."""
+  weOweQty: Int!
+  """The line's subtotal in cents."""
+  subtotalCents: Int!
+}
+
+"""One recorded correction to a sale: the full sale state as it stood at the correction, kept as history on the sale."""
+type ShowAndSellSaleRevision {
+  """The revision number (1 for the first correction)."""
+  revision: Int!
+  """The instant the corrected sale was recorded."""
+  saleAt: AWSDateTime!
+  """The buyer's name at the correction, or null."""
+  buyerName: String
+  """The buyer's phone number at the correction, or null."""
+  buyerPhone: String
+  """The buyer's email address at the correction, or null."""
+  buyerEmail: String
+  """The payment method the buyer paid with at the correction."""
+  paymentMethodSnapshot: PaymentMethodSnapshot!
+  """The sale's product lines at the correction."""
+  lineItems: [ShowAndSellSaleLine!]!
+  """The sale's total in cents at the correction."""
+  totalCents: Int!
+  """The account that recorded the correction."""
+  editedByAccountId: ID!
+  """The instant the correction was recorded."""
+  editedAt: AWSDateTime!
+  """Free-text reason for the correction."""
+  reason: String!
+}
+
+"""A sale recorded at a Show & Sell event. Corrections append to `priorRevisions`; voiding sets `status` to VOIDED and records who voided it and why."""
+type ShowAndSellSale {
+  """The sale's ID."""
+  saleId: ID!
+  """The Show & Sell event the sale was recorded at."""
+  showAndSellId: ID!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """The instant the sale was recorded."""
+  saleAt: AWSDateTime!
+  """Whether the sale stands or was voided."""
+  status: ShowAndSellSaleStatus!
+  """The sale's current revision number (1 for the original recording)."""
+  revision: Int!
+  """The buyer's name, or null."""
+  buyerName: String
+  """The buyer's phone number, or null."""
+  buyerPhone: String
+  """The buyer's email address, or null."""
+  buyerEmail: String
+  """The payment method the buyer paid with, captured at sale time."""
+  paymentMethodSnapshot: PaymentMethodSnapshot!
+  """The sale's product lines."""
+  lineItems: [ShowAndSellSaleLine!]!
+  """The sale's total in cents."""
+  totalCents: Int!
+  """Every recorded correction to the sale, oldest first."""
+  priorRevisions: [ShowAndSellSaleRevision!]!
+  """The account that entered the sale."""
+  enteredByAccountId: ID!
+  """The account that voided the sale, or null while the sale stands."""
+  voidedByAccountId: ID
+  """The instant the sale was voided, or null."""
+  voidedAt: AWSDateTime
+  """Free-text reason for the voiding, or null."""
+  voidReason: String
+  """The sale's version; concurrent writers cannot lose an update."""
+  version: Int!
+  """The instant the sale was created."""
+  createdAt: AWSDateTime!
+  """The instant the sale was last modified."""
+  updatedAt: AWSDateTime!
+}
+
+"""One fulfillment of a we-owe obligation: stock delivered against the obligation, from the event's reserve or directly from the council."""
+type WeOweFulfillment {
+  """The fulfillment's ID."""
+  fulfillmentId: ID!
+  """The quantity fulfilled by this entry."""
+  quantity: Int!
+  """Where the fulfilled stock came from."""
+  source: WeOweFulfillmentSource!
+  """The inventory movement the fulfillment wrote, or null."""
+  movementId: ID
+  """The instant the stock was delivered."""
+  occurredAt: AWSDateTime!
+  """The account that recorded the fulfillment."""
+  actorAccountId: ID!
+  """A free-text note about the fulfillment, or null."""
+  note: String
+}
+
+"""A we-owe obligation: stock a buyer was promised at a Show & Sell sale but has not yet received. Quantities track the original sale line against the fulfilled and cancelled entries."""
+type WeOweObligation {
+  """The obligation's ID."""
+  weOweId: ID!
+  """The unit that owes the stock."""
+  unitId: ID!
+  """The unit campaign hosting the sale."""
+  unitCampaignId: ID!
+  """The Show & Sell event the obligation came from."""
+  showAndSellId: ID!
+  """Where the sale took place (for example "Community center")."""
+  locationName: String!
+  """The sale that created the obligation."""
+  saleId: ID!
+  """The sale line item that created the obligation."""
+  lineItemId: ID!
+  """The owed product's ID."""
+  productId: ID!
+  """The product's display name at sale time."""
+  productNameSnapshot: String!
+  """The product's unit price in cents at sale time."""
+  unitPriceCentsSnapshot: Int!
+  """The buyer's name."""
+  buyerName: String!
+  """The buyer's phone number, or null."""
+  buyerPhone: String
+  """The buyer's email address, or null."""
+  buyerEmail: String
+  """The quantity the sale line owes in total."""
+  originalQty: Int!
+  """The quantity fulfilled so far."""
+  fulfilledQty: Int!
+  """The quantity cancelled so far."""
+  cancelledQty: Int!
+  """The quantity still to be fulfilled or cancelled."""
+  remainingQty: Int!
+  """The quantity reserved from kernel stock for the obligation."""
+  reservedQty: Int!
+  """The quantity not covered by a reservation (remaining minus reserved)."""
+  uncoveredQty: Int!
+  """The obligation's total value in cents."""
+  totalValueCents: Int!
+  """Whether the obligation is still open or closed."""
+  status: WeOweStatus!
+  """Why the obligation was closed, or null while it is open."""
+  closeReason: WeOweCloseReason
+  """Every fulfillment recorded against the obligation."""
+  fulfillments: [WeOweFulfillment!]!
+  """The obligation's version; concurrent writers cannot lose an update."""
+  version: Int!
+  """The instant the obligation was created."""
+  createdAt: AWSDateTime!
+  """The instant the obligation was last modified."""
+  updatedAt: AWSDateTime!
+}
+
+"""The result of a we-owe mutation: the updated obligation and the inventory position its stock movement touched."""
+type WeOweMutationResult {
+  """The obligation after the mutation."""
+  obligation: WeOweObligation!
+  """The inventory position the mutation's stock movement touched."""
+  position: InventoryPosition!
+}
+
+"""The cash summary of a finalization: the calculated expected cash, any manual adjustment, the counted actual cash, and the discrepancy between them."""
+type FinalizationCashSummary {
+  """The cash the sales' totals calculate to, in cents."""
+  calculatedExpectedCashCents: Int!
+  """A manual adjustment to the expected cash, in cents."""
+  manualAdjustmentCents: Int!
+  """Free-text reason for the manual adjustment, or null."""
+  manualAdjustmentReason: String
+  """The adjusted expected cash, in cents."""
+  adjustedExpectedCashCents: Int!
+  """The cash actually counted at finalization, in cents."""
+  actualCashCents: Int!
+  """The actual cash minus the adjusted expected cash, in cents."""
+  discrepancyCents: Int!
+  """Free-text explanation of the discrepancy, or null when it is zero."""
+  discrepancyExplanation: String
+}
+
+"""One product's return line at finalization: the expected and actual returned quantities and their variance."""
+type FinalizationReturnLine {
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """The quantity expected back."""
+  expectedReturnQty: Int!
+  """The quantity actually returned."""
+  actualReturnQty: Int!
+  """The variance between the actual and expected quantities."""
+  varianceQty: Int!
+  """Free-text reason for the variance, or null."""
+  reason: String
+}
+
+"""One scout's credit computed at finalization: the base share, the rounding cents, and the total credit."""
+type FinalizationScoutCredit {
+  """The credited scout profile's ID."""
+  profileId: ID!
+  """The scout's display name, or null."""
+  sellerName: String
+  """The scout's seller campaign the credit is tied to."""
+  campaignId: ID!
+  """The work minutes the scout logged for the event."""
+  actualMinutes: Int!
+  """The scout's base share of the pool, in cents."""
+  baseShareCents: Int!
+  """The rounding cents added to the base share."""
+  roundingCents: Int!
+  """The total credit: base share plus rounding cents."""
+  totalCreditCents: Int!
+}
+
+"""A Show & Sell finalization: the settled record of an event's sales, cash, returns, and scout credits. Suspending or superseding a finalization keeps the record for history."""
+type ShowAndSellFinalization {
+  """The finalization's ID."""
+  finalizationId: ID!
+  """The Show & Sell event being finalized."""
+  showAndSellId: ID!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """The finalization's version number within the event."""
+  versionNumber: Int!
+  """Whether the finalization was approved, suspended, or superseded."""
+  status: FinalizationStatus!
+  """The ID of the finalization this one supersedes, or null."""
+  previousFinalizationId: ID
+  """The event version the finalization was computed against."""
+  sourceEventVersion: Int!
+  """The cash pool being split, in cents."""
+  wholePoolCents: Int!
+  """How the pool is divided among the scouts who signed up."""
+  splitMethod: SplitMethod!
+  """The cash summary: expected, adjusted, actual, and discrepant cash."""
+  cash: FinalizationCashSummary!
+  """Every product's return variance at finalization."""
+  returnLines: [FinalizationReturnLine!]!
+  """Every scout's credit computed at finalization."""
+  credits: [FinalizationScoutCredit!]!
+  """Warnings raised during finalization; empty when nothing was out of order."""
+  warnings: [AllocationWarning!]!
+  """The number of sales the finalization settled."""
+  saleCount: Int!
+  """The total confirmed work minutes across the event's signups."""
+  totalConfirmedMinutes: Int!
+  """The account that approved the finalization."""
+  approvedByAccountId: ID!
+  """The instant the finalization was approved."""
+  approvedAt: AWSDateTime!
+  """The account that suspended the finalization, or null."""
+  suspendedByAccountId: ID
+  """The instant the finalization was suspended, or null."""
+  suspendedAt: AWSDateTime
+  """Free-text reason for the suspension, or null."""
+  suspensionReason: String
+}
+
+"""One product's expected return at finalization: the product and the quantity owed back."""
+type FinalizationExpectedReturn {
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """The quantity expected back from returns."""
+  expectedReturnQty: Int!
+}
+
+"""A dry-run preview of finalizing a Show & Sell event: the cash the sales calculate to, the split the finalization would apply, the returns and credits it would produce, and whether finalization is allowed yet."""
+type ShowAndSellFinalizationPreview {
+  """The cash pool being split, in cents."""
+  wholePoolCents: Int!
+  """The cash the sales' totals calculate to, in cents."""
+  calculatedExpectedCashCents: Int!
+  """How the pool would be divided among the scouts who signed up."""
+  splitMethod: SplitMethod!
+  """The total confirmed work minutes across the event's signups."""
+  totalConfirmedMinutes: Int!
+  """Cents the split cannot assign to any scout, in cents."""
+  unassignedCents: Int!
+  """Every product's expected return quantity."""
+  expectedReturns: [FinalizationExpectedReturn!]!
+  """Every scout's credit preview: base share, rounding, and total."""
+  scoutPreviews: [FinalizationScoutCredit!]!
+  """The number of the event's we-owe obligations still open."""
+  openWeOweCount: Int!
+  """Whether the event can be finalized now."""
+  canFinalize: Boolean!
+  """Reasons finalization is blocked; empty when canFinalize is true."""
+  blockingReasons: [String!]!
+}
+
+"""The result of finalizing a Show & Sell event: the finalized event, its approved finalization record, any warnings, and the inventory positions the settlement touched."""
+type FinalizeShowAndSellResult {
+  """The event after finalization."""
+  event: ShowAndSell!
+  """The approved finalization record."""
+  finalization: ShowAndSellFinalization!
+  """Warnings raised during finalization; empty when nothing was out of order."""
+  warnings: [AllocationWarning!]!
+  """The inventory positions the settlement touched."""
+  positions: [InventoryPosition!]!
+}
+
+"""The result of reopening a finalized Show & Sell event: the reopened event and the finalization the reopening suspends."""
+type ReopenShowAndSellResult {
+  """The event after reopening."""
+  event: ShowAndSell!
+  """The approved finalization the reopening suspends; its status is SUSPENDED."""
+  finalization: ShowAndSellFinalization!
+}
+
+"""One scout-credit event entry: a single finalization's credit to one scout profile, kept so campaign-level summaries can list every contribution."""
+type ScoutCreditEventEntry {
+  """The Show & Sell event the credit came from."""
+  showAndSellId: ID!
+  """The finalization that granted the credit."""
+  finalizationId: ID!
+  """The credit's amount in cents."""
+  amountCents: Int!
+  """The work minutes the scout logged for the event."""
+  actualMinutes: Int!
+}
+
+"""A scout's credit summary on a seller campaign: every finalization's credit to the scout profile, with the campaign-level total."""
+type ScoutCampaignCreditSummary {
+  """The unit campaign whose events credited the scout."""
+  unitCampaignId: ID!
+  """The scout's seller campaign the credits belong to."""
+  campaignId: ID!
+  """The credited scout profile's ID."""
+  profileId: ID!
+  """The scout's display name, or null."""
+  sellerName: String
+  """The campaign's total approved credit, in cents."""
+  approvedAmountCents: Int!
+  """Every finalization's credit entry behind the total."""
+  entries: [ScoutCreditEventEntry!]!
+  """The summary's version; concurrent writers cannot lose an update."""
+  version: Int!
+  """The instant the summary was last modified, or null."""
+  updatedAt: AWSDateTime
+}
+
+"""A unit campaign's payment method as shown on the Show & Sell dataset: the method, its state, and whether a QR code is uploaded."""
+type UnitPaymentMethodSummary {
+  """The payment method's ID."""
+  paymentMethodId: ID!
+  """The method's display name."""
+  displayName: String!
+  """Whether the method is one of the built-in methods (Cash or Check)."""
+  isBuiltIn: Boolean!
+  """Whether the method is active."""
+  isActive: Boolean!
+  """Whether a QR code is uploaded for the method."""
+  hasQrCode: Boolean!
+}
+
+"""The unit admin's full dataset for one Show & Sell event: the event, its allocations and signups, every sale, the we-owe obligations, the finalization preview, and the finalization history."""
+type ShowAndSellDataset {
+  """The hosting unit's ID."""
+  unitId: ID!
+  """The hosting unit's display name."""
+  unitDisplayName: String!
+  """The hosting unit's timezone, used to render times locally."""
+  unitTimezone: String!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """The hosting unit campaign's name."""
+  campaignName: String!
+  """The hosting unit campaign's year."""
+  campaignYear: Int!
+  """The event's catalog."""
+  catalogId: ID!
+  """The catalog's products available to the event."""
+  catalogProducts: [Product!]!
+  """The unit campaign's payment methods."""
+  unitPaymentMethods: [UnitPaymentMethodSummary!]!
+  """The event."""
+  event: ShowAndSell!
+  """The event's inventory allocations."""
+  allocations: [EventInventoryAllocation!]!
+  """Every signup for the event, including cancelled ones."""
+  signups: [ShowAndSellSignup!]!
+  """Every sale recorded at the event."""
+  sales: [ShowAndSellSale!]!
+  """Every we-owe obligation the event's sales created."""
+  weOweObligations: [WeOweObligation!]!
+  """A dry-run preview of finalizing the event."""
+  finalizationPreview: ShowAndSellFinalizationPreview!
+  """Every finalization recorded for the event."""
+  finalizations: [ShowAndSellFinalization!]!
+  """The finalization the query selected by version, or null when no version was requested or none matches."""
+  selectedFinalization: ShowAndSellFinalization
+}
+
+# ============================================================================
+# Unit Campaign & Scout Campaign Dataset Types (slice 6A; Cognito-only)
+# ============================================================================
+
+"""One seller's membership row on a unit campaign's roster, as the unit admin's reporting dataset sees it."""
+type UnitCampaignRosterMember {
+  """The seller's profile ID."""
+  profileId: ID!
+  """The seller's campaign the membership links to."""
+  campaignId: ID!
+  """The seller's display name, when known."""
+  sellerName: String
+  """The seller campaign's name, when known."""
+  campaignName: String
+  """The ID of the catalog the seller's campaign sells from, when the membership carries one."""
+  scoutCampaignCatalogId: ID
+  """Whether the membership is active or was removed."""
+  status: UnitCampaignMembershipStatus!
+  """When the seller joined."""
+  joinedAt: AWSDateTime!
+  """When the membership was removed, when removed."""
+  removedAt: AWSDateTime
+  """The membership record's optimistic-locking version."""
+  version: Int!
+}
+
+"""The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, we-owe obligations, and credit summaries, all as of one snapshot instant."""
+type UnitCampaignDataset {
+  """The unit's ID."""
+  unitId: ID!
+  """The unit's display name."""
+  unitDisplayName: String!
+  """The scout unit type (for example Pack, Troop, Crew, Ship, Post)."""
+  unitType: String!
+  """The scout unit number (a positive integer)."""
+  unitNumber: Int!
+  """The city the unit is based in."""
+  city: String!
+  """The state the unit is based in."""
+  state: String!
+  """The timezone the unit's schedules are interpreted in."""
+  unitTimezone: String!
+  """The split method new unit campaigns use by default."""
+  splitDefault: SplitMethod!
+  """The basis the unit uses to determine its council need."""
+  councilNeedBasis: CouncilNeedBasis!
+  """The unit campaign's ID."""
+  unitCampaignId: ID!
+  """The campaign's name (for example "Fall" or "Spring")."""
+  campaignName: String!
+  """The campaign's year (for example 2024)."""
+  campaignYear: Int!
+  """Whether the unit campaign is active."""
+  isActive: Boolean!
+  """The ID of the catalog the unit campaign sells from."""
+  catalogId: ID!
+  """The catalog's display name."""
+  catalogName: String
+  """The catalog's products available to the campaign."""
+  catalogProducts: [Product!]!
+  """The campaign's roster: every seller membership row, active and removed."""
+  roster: [UnitCampaignRosterMember!]!
+  """Every product's inventory position on the campaign's ledger."""
+  inventoryPositions: [InventoryPosition!]!
+  """Every scout custody balance recorded on the campaign."""
+  custodyBalances: [ScoutCustodyBalance!]!
+  """Every Show & Sell event scheduled on the campaign."""
+  events: [ShowAndSell!]!
+  """Every event's inventory allocations."""
+  allocations: [EventInventoryAllocation!]!
+  """Every signup for the campaign's events, including cancelled ones."""
+  signups: [ShowAndSellSignup!]!
+  """Every sale recorded at the campaign's events."""
+  sales: [ShowAndSellSale!]!
+  """Every finalization recorded for the campaign's events."""
+  finalizations: [ShowAndSellFinalization!]!
+  """Every we-owe obligation the campaign's sales created."""
+  weOweObligations: [WeOweObligation!]!
+  """Every scout's credit summary credited through the campaign's events."""
+  creditSummaries: [ScoutCampaignCreditSummary!]!
+  """The instant the dataset was assembled; every list is a snapshot as of this time."""
+  snapshotAt: AWSDateTime!
+}
+
+"""One PII-redacted order line from a seller campaign within a unit campaign: the product, quantities, and prices only. Buyer names, contact details, payment methods, and notes never appear."""
+type UnitCampaignOrderLine {
+  """The order's unique ID."""
+  orderId: ID!
+  """The line item's ID."""
+  lineItemId: ID!
+  """The selling seller's profile ID."""
+  profileId: ID!
+  """The seller campaign the order belongs to."""
+  campaignId: ID!
+  """The seller's display name, when known."""
+  sellerName: String
+  """When the order was placed."""
+  orderDate: AWSDateTime!
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """The quantity ordered."""
+  quantity: Int!
+  """How much of the line's quantity has been fulfilled."""
+  fulfilledQuantity: Int!
+  """The product's price per unit, in cents."""
+  pricePerUnitCents: Int!
+  """The line's subtotal, in cents."""
+  subtotalCents: Int!
+}
+
+"""A page of PII-redacted order lines from a unit campaign's seller campaigns, with a token for fetching the next page."""
+type UnitCampaignOrderLineConnection {
+  """The order lines on this page."""
+  items: [UnitCampaignOrderLine!]!
+  """Token to pass to unitCampaignOrderLines to fetch the next page, or null if there are no more results."""
+  nextToken: String
+}
+
+"""One product's custody balance a participant holds, as the participant-safe view sees it: the product, the quantity held with the scout, and the record's version."""
+type ParticipantCustodyBalance {
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """Stock the participant holds in custody (issued, not yet sold or returned)."""
+  withScoutQty: Int!
+  """The custody record's optimistic-locking version."""
+  version: Int!
+  """When the custody record was last modified."""
+  updatedAt: AWSDateTime!
+}
+
+"""One Show & Sell event a participant committed to, as the participant-safe view sees it: the slot, location, and timing, plus the participant's own minutes worked and signup status."""
+type ParticipantCommitment {
+  """The event's ID."""
+  showAndSellId: ID!
+  """The slot's ID."""
+  slotId: ID!
+  """A human-friendly label for the slot (for example "Morning shift"), or null."""
+  slotLabel: String
+  """Where the event takes place (for example "Community center")."""
+  locationName: String!
+  """A street address for the location, or null."""
+  address: String
+  """The hosting unit's display name."""
+  unitDisplayName: String!
+  """The hosting unit's timezone, used to render times locally."""
+  unitTimezone: String!
+  """The instant the event window opens."""
+  startAt: AWSDateTime!
+  """The instant the event window closes."""
+  endAt: AWSDateTime!
+  """The minutes the participant actually worked at the event."""
+  actualMinutes: Int!
+  """The participant's signup status for the event."""
+  status: ShowAndSellSignupStatus!
+}
+
+"""One approved credit a participant earned at a Show & Sell event, as the participant-safe view sees it: the event, location, and timing, the credit amount in cents, and the minutes worked. Finalization IDs and actor IDs never appear."""
+type ParticipantApprovedCredit {
+  """The event's ID."""
+  showAndSellId: ID!
+  """Where the event took place (for example "Community center")."""
+  locationName: String!
+  """The instant the event window opens."""
+  startAt: AWSDateTime!
+  """The instant the event window closes."""
+  endAt: AWSDateTime!
+  """The approved credit's amount, in cents."""
+  amountCents: Int!
+  """The minutes the participant actually worked at the event."""
+  actualMinutes: Int!
+}
+
+"""One Show & Sell event a participant has a pending allocation for, as the participant-safe view sees it: the event, location, and timing, the event's effective status, and the minutes worked. Pool shares, cash, sales totals, and other scouts' data never appear."""
+type ParticipantPendingAllocation {
+  """The event's ID."""
+  showAndSellId: ID!
+  """Where the event takes place (for example "Community center")."""
+  locationName: String!
+  """The instant the event window opens."""
+  startAt: AWSDateTime!
+  """The instant the event window closes."""
+  endAt: AWSDateTime!
+  """The event's stored status resolved against its time window."""
+  effectiveStatus: ShowAndSellStatus!
+  """The minutes the participant actually worked at the event."""
+  actualMinutes: Int!
+}
+
+"""The scout's full reporting dataset for one seller campaign: the campaign, its unit-campaign linkage, custody scopes, Show & Sell opportunities, commitments, approved credits, and pending allocations, all as of one snapshot instant."""
+type ScoutCampaignDataset {
+  """The scout's profile ID."""
+  profileId: ID!
+  """The scout's display name, or null."""
+  sellerName: String
+  """The seller campaign's ID."""
+  campaignId: ID!
+  """The campaign's name (for example "Fall" or "Spring")."""
+  campaignName: String!
+  """The campaign's year (for example 2024)."""
+  campaignYear: Int!
+  """Whether the campaign is joined to a unit campaign."""
+  isJoinedToUnitCampaign: Boolean!
+  """The joined unit's ID, or null when the campaign is not joined."""
+  unitId: ID
+  """The joined unit's display name, or null when the campaign is not joined."""
+  unitDisplayName: String
+  """The joined unit's timezone, or null when the campaign is not joined."""
+  unitTimezone: String
+  """The joined unit campaign's ID, or null when the campaign is not joined."""
+  unitCampaignId: ID
+  """The joined unit campaign's name, or null when the campaign is not joined."""
+  unitCampaignName: String
+  """Every product custody balance the scout holds, scoped to the participant-safe view."""
+  custodyScopes: [ParticipantCustodyBalance!]!
+  """Every Show & Sell event the campaign can sign up for, as participant-safe opportunities."""
+  opportunities: [ShowAndSellOpportunity!]!
+  """Every Show & Sell event the participant committed to."""
+  commitments: [ParticipantCommitment!]!
+  """Every approved credit the participant earned."""
+  approvedCredits: [ParticipantApprovedCredit!]!
+  """The total of the participant's approved credits, in cents."""
+  approvedCreditTotalCents: Int!
+  """Every Show & Sell event the participant has a pending allocation for."""
+  pendingAllocations: [ParticipantPendingAllocation!]!
+  """The instant the dataset was assembled; every list is a snapshot as of this time."""
+  snapshotAt: AWSDateTime!
 }
 
 # ============================================================================
@@ -628,21 +1980,19 @@ input UpdateSellerProfileInput {
   sellerName: String!
 }
 
-"""Input for createCampaign. Creates a new active campaign on a profile.
-
-Either provide `catalogId` directly, or provide `sharedCampaignCode` to copy the name, year, catalog, and unit details from an existing shared campaign."""
+"""Input for createCampaign. Creates a new active campaign on a profile."""
 input CreateCampaignInput {
   """The ID of the profile to create the campaign on (the caller must have WRITE access)."""
   profileId: ID!
-  """The campaign's display name (for example "Fall" or "Spring"). Required unless a shared campaign supplies it."""
+  """The campaign's display name (for example "Fall" or "Spring")."""
   campaignName: String
-  """The campaign's year (for example 2024). Required unless a shared campaign supplies it."""
+  """The campaign's year (for example 2024)."""
   campaignYear: Int
   """The campaign's start date."""
   startDate: AWSDateTime
   """The campaign's end date."""
   endDate: AWSDateTime
-  """The ID of the catalog the campaign sells from. Required unless a shared campaign supplies it."""
+  """The ID of the catalog the campaign sells from."""
   catalogId: ID
   """The scout unit type, to scope the campaign to a unit."""
   unitType: String
@@ -652,10 +2002,6 @@ input CreateCampaignInput {
   city: String
   """The state, with unitType, unitNumber, and city, to identify the unit."""
   state: String
-  """Create this campaign from the shared campaign with this code; name, year, catalog, and unit details are copied from it."""
-  sharedCampaignCode: String
-  """Used with sharedCampaignCode: also share the new campaign back to the shared campaign's creator."""
-  shareWithCreator: Boolean
 }
 
 """Input for updateCampaign. Only the provided fields are changed. An explicit null is rejected with INVALID_INPUT for campaignName, campaignYear, isActive, and catalogId, which the Campaign type declares non-null."""
@@ -696,12 +2042,14 @@ input CreateCatalogInput {
 
 """Input for a product within a catalog."""
 input ProductInput {
+  """The product's ID. Omit it to have one generated; pass the existing ID back on updateCatalog to preserve it."""
+  productId: ID
   """The product's display name."""
   productName: String!
   """A free-text description of the product."""
   description: String
-  """The product's unit price."""
-  price: Float!
+  """The product's unit price in integer cents."""
+  priceCents: Int!
   """The display order of the product within the catalog."""
   sortOrder: Int!
 }
@@ -726,6 +2074,10 @@ input CreateOrderInput {
   lineItems: [LineItemInput!]!
   """Free-text notes about the order."""
   notes: String
+  """How the order's line items are fulfilled against unit inventory; omitted means NONE (no fulfillment bookkeeping)."""
+  fulfillmentMode: OrderFulfillmentMode
+  """A client-chosen key that makes the create idempotent across retries; a replay returns the original order instead of writing a duplicate."""
+  idempotencyKey: String
 }
 
 """Input for updateOrder. Only the provided fields are changed; providing lineItems replaces all existing line items."""
@@ -752,6 +2104,8 @@ input UpdateOrderInput {
 
 """Input for a product line within an order; the price is looked up from the catalog."""
 input LineItemInput {
+  """The line item's ID. Omit it to have one generated; pass the existing ID back on updateOrder to preserve it so fulfillments keep addressing the same line."""
+  lineItemId: ID
   """The ID of the product to order."""
   productId: ID!
   """The quantity to order (at least 1)."""
@@ -768,44 +2122,6 @@ input AddressInput {
   state: String
   """ZIP/postal code."""
   zipCode: String
-}
-
-"""Input for createSharedCampaign. Publishes a campaign so other units can find and clone it."""
-input CreateSharedCampaignInput {
-  """The ID of the catalog the shared campaign sells from."""
-  catalogId: ID!
-  """The campaign's display name (for example "Fall" or "Spring")."""
-  campaignName: String!
-  """The campaign's year (for example 2024)."""
-  campaignYear: Int!
-  """The campaign's start date."""
-  startDate: AWSDate
-  """The campaign's end date."""
-  endDate: AWSDate
-  """The scout unit type."""
-  unitType: String!
-  """The scout unit number."""
-  unitNumber: Int!
-  """The city, part of the unit's identity."""
-  city: String!
-  """The state, part of the unit's identity."""
-  state: String!
-  """A message from the creator to whoever uses the shared campaign."""
-  creatorMessage: String
-  """A description of the campaign."""
-  description: String
-}
-
-"""Input for updateSharedCampaign. Only the provided fields are changed."""
-input UpdateSharedCampaignInput {
-  """The shared campaign's code."""
-  sharedCampaignCode: String!
-  """New creator message."""
-  creatorMessage: String
-  """New description."""
-  description: String
-  """Set to true or false to activate or deactivate the shared campaign."""
-  isActive: Boolean
 }
 
 """Input for createProfileInvite. Creates a redeemable invite to join a profile (owner only)."""
@@ -893,6 +2209,690 @@ input PublicCreateOrderInput {
   paymentMethod: String!             # Must be on campaign's public allowlist
   lineItems: [LineItemInput!]!       # 1..20 items, qty 1..999
   notes: String                      # Max length 500
+}
+
+# ============================================================================
+# Unit Operations Inputs (Show & Sell)
+# ============================================================================
+#
+# Every unit mutation input carries a required idempotencyKey so a retried
+# request replays the original write instead of creating a duplicate.
+
+"""Input for createUnit. Defines a new scout unit the caller administers."""
+input CreateUnitInput {
+  """The scout unit type (for example Pack, Troop, Crew, Ship, Post)."""
+  unitType: String!
+  """The scout unit number (a positive integer)."""
+  unitNumber: Int!
+  """The city the unit is based in."""
+  city: String!
+  """The state the unit is based in."""
+  state: String!
+  """An optional friendly display name for the unit."""
+  displayName: String
+  """The timezone the unit's schedules are interpreted in."""
+  timezone: String!
+  """The split method new unit campaigns use by default; the server default applies when omitted."""
+  splitDefault: SplitMethod
+  """The basis the unit uses to determine its council need; the server default applies when omitted."""
+  councilNeedBasis: CouncilNeedBasis
+  """A client-chosen key that makes the create idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for updateUnit. Only the provided fields are changed; expectedVersion guards against concurrent writes."""
+input UpdateUnitInput {
+  """The ID of the unit to update."""
+  unitId: ID!
+  """The unit record's version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """New scout unit type."""
+  unitType: String
+  """New scout unit number."""
+  unitNumber: Int
+  """New city."""
+  city: String
+  """New state."""
+  state: String
+  """New display name."""
+  displayName: String
+  """New timezone."""
+  timezone: String
+  """New default split method for the unit's campaigns."""
+  splitDefault: SplitMethod
+  """New council-need basis."""
+  councilNeedBasis: CouncilNeedBasis
+  """A client-chosen key that makes the update idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for createUnitInvite. Creates a redeemable invite to join a unit (admin only)."""
+input CreateUnitInviteInput {
+  """The ID of the unit to invite to (the caller must be its admin)."""
+  unitId: ID!
+  """How many days until the invite expires; the server default applies when omitted."""
+  expiresInDays: Int
+  """A client-chosen key that makes the create idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for revokeUnitInvite. Removes a pending invite from a unit (admin only)."""
+input RevokeUnitInviteInput {
+  """The ID of the unit the invite is on."""
+  unitId: ID!
+  """The invite's code."""
+  inviteCode: String!
+  """A client-chosen key that makes the revoke idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for redeemUnitInvite. Redeems an invite code to gain UNIT_ADMIN access to a unit."""
+input RedeemUnitInviteInput {
+  """The invite code to redeem."""
+  inviteCode: String!
+  """A client-chosen key that makes the redeem idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for revokeUnitAccessGrant. Removes an account's access grant to a unit (admin only)."""
+input RevokeUnitAccessGrantInput {
+  """The ID of the unit the grant is on."""
+  unitId: ID!
+  """The ID of the account whose access should be revoked."""
+  targetAccountId: ID!
+  """A client-chosen key that makes the revoke idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for upsertUnitPaymentMethod. Creates or updates one of the unit's payment methods; expectedUnitVersion guards against concurrent writes."""
+input UpsertUnitPaymentMethodInput {
+  """The ID of the unit (the caller must be its admin)."""
+  unitId: ID!
+  """The unit record's version the caller read; the write is refused when it is stale."""
+  expectedUnitVersion: Int!
+  """The payment method's ID; omit to create a new method, pass the existing ID back to update it."""
+  paymentMethodId: ID
+  """The method's display name."""
+  displayName: String
+  """Whether the method is active for the unit."""
+  isActive: Boolean
+  """A client-chosen key that makes the upsert idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for requestUnitPaymentMethodQrUpload. Requests pre-signed S3 POST credentials for a unit payment method's QR code."""
+input RequestUnitPaymentMethodQrUploadInput {
+  """The ID of the unit (the caller must be its admin)."""
+  unitId: ID!
+  """The payment method's ID."""
+  paymentMethodId: ID!
+  """The uploaded file's MIME type."""
+  contentType: String!
+  """The uploaded file's SHA-256 hex digest; the confirm step re-checks it."""
+  sha256Hex: String!
+  """The uploaded file's size in bytes."""
+  fileSizeBytes: Int!
+  """A client-chosen key that makes the request idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for confirmUnitPaymentMethodQrUpload. Confirms a QR code upload after the S3 upload completes."""
+input ConfirmUnitPaymentMethodQrUploadInput {
+  """The ID of the unit (the caller must be its admin)."""
+  unitId: ID!
+  """The payment method's ID."""
+  paymentMethodId: ID!
+  """The unit record's version the caller read; the write is refused when it is stale."""
+  expectedUnitVersion: Int!
+  """The S3 key returned by requestUnitPaymentMethodQrUpload."""
+  uploadS3Key: String!
+  """The uploaded file's SHA-256 hex digest; the confirm step re-checks it against the request."""
+  expectedSha256Hex: String!
+  """A client-chosen key that makes the confirm idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for deleteUnitPaymentMethodQrCode. Deletes the stored QR code for one of the unit's payment methods."""
+input DeleteUnitPaymentMethodQrCodeInput {
+  """The ID of the unit (the caller must be its admin)."""
+  unitId: ID!
+  """The payment method's ID."""
+  paymentMethodId: ID!
+  """The unit record's version the caller read; the write is refused when it is stale."""
+  expectedUnitVersion: Int!
+  """A client-chosen key that makes the delete idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for createUnitCampaign. Creates a unit campaign selling from the given catalog."""
+input CreateUnitCampaignInput {
+  """The ID of the unit (the caller must be its admin)."""
+  unitId: ID!
+  """The campaign's name (for example "Fall" or "Spring")."""
+  campaignName: String!
+  """The campaign's year (for example 2024)."""
+  campaignYear: Int!
+  """The ID of the catalog the unit campaign sells from."""
+  catalogId: ID!
+  """A client-chosen key that makes the create idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for updateUnitCampaign. Only the provided fields are changed; expectedVersion guards against concurrent writes."""
+input UpdateUnitCampaignInput {
+  """The ID of the unit campaign to update."""
+  unitCampaignId: ID!
+  """The unit campaign record's version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """New campaign name."""
+  campaignName: String
+  """New campaign year."""
+  campaignYear: Int
+  """Set to true or false to activate or deactivate the unit campaign."""
+  isActive: Boolean
+  """A client-chosen key that makes the update idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for joinUnitCampaign. Joins a unit campaign with its join code, linking one of the caller's profiles."""
+input JoinUnitCampaignInput {
+  """The unit campaign's join code."""
+  joinCode: String!
+  """The ID of the seller profile to link to the unit campaign."""
+  profileId: ID!
+  """The ID of the seller's campaign to link."""
+  campaignId: ID!
+  """A client-chosen key that makes the join idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for removeUnitCampaignMembership. Removes a seller's membership from a unit campaign (admin only); expectedVersion guards against concurrent writes."""
+input RemoveUnitCampaignMembershipInput {
+  """The ID of the unit campaign."""
+  unitCampaignId: ID!
+  """The ID of the seller profile whose membership should be removed."""
+  profileId: ID!
+  """The membership record's version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the remove idempotent across retries."""
+  idempotencyKey: String!
+}
+
+# ============================================================================
+# Inventory & Fulfillment Inputs (Show & Sell slice 3A)
+# ============================================================================
+#
+# Every inventory mutation input carries a required idempotencyKey so a retried
+# request replays the original write instead of recording a duplicate movement.
+# ReturnStockItemInput is the nested per-item input of ReturnStockFromScoutInput
+# and carries the parent's key instead.
+
+"""Input for recordInventoryReceipt. Adds received stock to a unit campaign's ledger."""
+input RecordInventoryReceiptInput {
+  """The unit campaign the receipt belongs to."""
+  unitCampaignId: ID!
+  """The product's ID."""
+  productId: ID!
+  """How many units were received (at least 1)."""
+  quantity: Int!
+  """Free-text reason recorded with the movement."""
+  reason: String
+  """A client-chosen key that makes the receipt idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for adjustInventory. Applies a signed correction to the kernel physical stock."""
+input AdjustInventoryInput {
+  """The unit campaign the adjustment belongs to."""
+  unitCampaignId: ID!
+  """The product's ID."""
+  productId: ID!
+  """Signed change to the kernel physical stock (nonzero)."""
+  quantityDelta: Int!
+  """Free-text reason; required because a correction must be explainable."""
+  reason: String!
+  """The position version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int
+  """A client-chosen key that makes the adjustment idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for adjustCouncilOnOrder. Applies a signed correction to the council on-order quantity."""
+input AdjustCouncilOnOrderInput {
+  """The unit campaign the adjustment belongs to."""
+  unitCampaignId: ID!
+  """The product's ID."""
+  productId: ID!
+  """Signed change to the council on-order quantity (nonzero)."""
+  quantityDelta: Int!
+  """Free-text reason recorded with the movement."""
+  reason: String
+  """The position version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int
+  """A client-chosen key that makes the adjustment idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for issueStockToScout. Moves stock from the kernel stock into a scout's custody."""
+input IssueStockToScoutInput {
+  """The unit campaign the issue belongs to."""
+  unitCampaignId: ID!
+  """The seller profile receiving the stock."""
+  profileId: ID!
+  """The seller campaign the stock is issued for."""
+  campaignId: ID!
+  """The product's ID."""
+  productId: ID!
+  """How many units are issued (at least 1)."""
+  quantity: Int!
+  """Free-text reason recorded with the movement."""
+  reason: String
+  """A client-chosen key that makes the issue idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""One product line of a returnStockFromScout request."""
+input ReturnStockItemInput {
+  """The product's ID."""
+  productId: ID!
+  """How many units are returned from the scout's custody (at least 1)."""
+  quantity: Int!
+  """The custody balance version the caller read; the write is refused when it is stale."""
+  expectedCustodyVersion: Int
+}
+
+"""Input for returnStockFromScout. Returns stock from a scout's custody back to the ledger, one call per return batch."""
+input ReturnStockFromScoutInput {
+  """The unit campaign the return belongs to."""
+  unitCampaignId: ID!
+  """The seller profile returning the stock."""
+  profileId: ID!
+  """The seller campaign the stock was issued for."""
+  campaignId: ID!
+  """The product lines being returned."""
+  items: [ReturnStockItemInput!]!
+  """Free-text reason recorded with the movements."""
+  reason: String
+  """A client-chosen key that makes the return idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for fulfillIndividualOrderLine. Consumes stock for one line of one order."""
+input FulfillIndividualOrderLineInput {
+  """The unit campaign the order belongs to."""
+  unitCampaignId: ID!
+  """The order's ID."""
+  orderId: ID!
+  """The line item to fulfill."""
+  lineItemId: ID!
+  """How many units to fulfill (at least 1, at most the line's remaining quantity)."""
+  quantity: Int!
+  """Where the fulfilled stock comes from: KERNEL_STOCK or COUNCIL_DIRECT; SCOUT_CUSTODY is rejected with INVALID_INPUT."""
+  source: OrderFulfillmentSource!
+  """The order's fulfillment version the caller read; the write is refused when it is stale."""
+  expectedFulfillmentVersion: Int!
+  """A client-chosen key that makes the fulfillment idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for reverseIndividualOrderFulfillment. Returns the stock one fulfillment consumed."""
+input ReverseIndividualOrderFulfillmentInput {
+  """The unit campaign the order belongs to."""
+  unitCampaignId: ID!
+  """The order's ID."""
+  orderId: ID!
+  """The fulfillment record to reverse."""
+  fulfillmentId: ID!
+  """Free-text reason; required because a reversal must be explainable."""
+  reason: String!
+  """The order's fulfillment version the caller read; the write is refused when it is stale."""
+  expectedFulfillmentVersion: Int!
+  """A client-chosen key that makes the reversal idempotent across retries."""
+  idempotencyKey: String!
+}
+
+# ============================================================================
+# Show & Sell Inputs (slice 3B; Cognito-only)
+# ============================================================================
+
+# Every Show & Sell mutation input carries a required idempotencyKey so a
+# retried request never double-applies; expectedVersion fields guard against
+# lost updates on concurrent writes.
+
+"""Input for createShowAndSell. Schedules a new Show & Sell event on a unit campaign."""
+input CreateShowAndSellInput {
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """Where the event takes place (required)."""
+  locationName: String!
+  """A street address for the location, or null."""
+  address: String
+  """The instant the event window opens."""
+  startAt: AWSDateTime!
+  """The instant the event window closes."""
+  endAt: AWSDateTime!
+  """How the event's sales are divided; omitted means the hosting unit's splitDefault."""
+  splitMethod: SplitMethod
+  """Whether the event reserves stock for we-owe obligations; omitted means false."""
+  weOweEnabled: Boolean
+  """A client-chosen key that makes the creation idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for updateShowAndSell. Edits a scheduled or active event; the event's time window is immutable once created."""
+input UpdateShowAndSellInput {
+  """The event to update."""
+  showAndSellId: ID!
+  """The event's new location name, when changing it."""
+  locationName: String
+  """The event's new street address, when changing it."""
+  address: String
+  """The event's new split method, when changing it."""
+  splitMethod: SplitMethod
+  """Whether the event now reserves stock for we-owe obligations, when changing it."""
+  weOweEnabled: Boolean
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the update idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for cancelShowAndSell. Cancels a scheduled or active event and releases its allocations."""
+input CancelShowAndSellInput {
+  """The event to cancel."""
+  showAndSellId: ID!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """Free-text reason; required because a cancellation must be explainable."""
+  reason: String!
+  """A client-chosen key that makes the cancellation idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""One product target in an inventory assignment: which product, and how much stock to reserve for the event."""
+input AllocationTargetInput {
+  """The product to allocate."""
+  productId: ID!
+  """The quantity to reserve; must be positive."""
+  quantity: Int!
+}
+
+"""Input for assignShowAndSellInventory. Assigns kernel stock to the event's products; over-assignment lands with warnings."""
+input AssignShowAndSellInventoryInput {
+  """The event to allocate stock for."""
+  showAndSellId: ID!
+  """The products and quantities to assign."""
+  items: [AllocationTargetInput!]!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the assignment idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for upsertShowAndSellSlot. Creates a new slot or edits an existing one; an omitted slotId creates a new slot."""
+input UpsertShowAndSellSlotInput {
+  """The event owning the slot."""
+  showAndSellId: ID!
+  """The slot's ID when editing an existing slot; omitted to create a new one."""
+  slotId: ID
+  """A human-friendly label for the slot."""
+  label: String
+  """The instant the slot starts."""
+  startAt: AWSDateTime!
+  """The instant the slot ends."""
+  endAt: AWSDateTime!
+  """The maximum number of active signups the slot accepts."""
+  capacity: Int!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedEventVersion: Int!
+  """The slot version the caller read when editing; omitted when creating."""
+  expectedSlotVersion: Int
+  """A client-chosen key that makes the upsert idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for deleteShowAndSellSlot. Removes a slot that has no active signups."""
+input DeleteShowAndSellSlotInput {
+  """The event owning the slot."""
+  showAndSellId: ID!
+  """The slot to delete."""
+  slotId: ID!
+  """The slot version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the delete idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for signupScoutForShowAndSellSlot. Signs one of the caller's profiles up for an event slot."""
+input SignupScoutForShowAndSellSlotInput {
+  """The event the scout signs up for."""
+  showAndSellId: ID!
+  """The slot the scout takes."""
+  slotId: ID!
+  """The scout's seller campaign the signup is tied to."""
+  campaignId: ID!
+  """The scout's profile that signs up; must belong to one of the caller's profiles in the event's unit campaign."""
+  profileId: ID!
+  """A client-chosen key that makes the signup idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for cancelShowAndSellSignup. Cancels a scout's signup, freeing slot capacity."""
+input CancelShowAndSellSignupInput {
+  """The event the signup belongs to."""
+  showAndSellId: ID!
+  """The slot the signup holds."""
+  slotId: ID!
+  """The scout profile whose signup is cancelled."""
+  profileId: ID!
+  """The signup version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the cancellation idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""One scout's work entry inside a Show & Sell work confirmation."""
+input ConfirmWorkEntryInput {
+  """The slot the work was done in."""
+  slotId: ID!
+  """The scout profile whose work is being confirmed."""
+  profileId: ID!
+  """The work minutes logged for the entry; must be non-negative."""
+  actualMinutes: Int!
+}
+
+"""Input for confirmShowAndSellWork. A unit admin confirms the work scouts logged for the event, one entry per scout slot."""
+input ConfirmShowAndSellWorkInput {
+  """The event whose work is being confirmed."""
+  showAndSellId: ID!
+  """The per-scout work entries to confirm."""
+  work: [ConfirmWorkEntryInput!]!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the confirmation idempotent across retries."""
+  idempotencyKey: String!
+}
+
+# ============================================================================
+# Show & Sell Sales, We-Owe, and Finalization Inputs (slice 4; Cognito-only)
+# ============================================================================
+
+# Every top-level mutation input carries a required idempotencyKey so a
+# retried request never double-applies; expectedVersion, expectedSaleVersion,
+# and expectedEventVersion fields guard against lost updates on concurrent
+# writes. Nested element inputs (sale lines, rounding assignments, return
+# lines) do not carry their own key.
+
+"""One product line in a sale input: which product, and how much is sold immediately versus owed."""
+input ShowAndSellSaleLineInput {
+  """The product to sell."""
+  productId: ID!
+  """The quantity sold and paid immediately."""
+  immediateQty: Int!
+  """The quantity sold on we-owe (to be fulfilled later)."""
+  weOweQty: Int!
+}
+
+"""Input for createShowAndSellSale. Records a sale at a Show & Sell event."""
+input CreateShowAndSellSaleInput {
+  """The event the sale is recorded at."""
+  showAndSellId: ID!
+  """The instant the sale was recorded; omitted means now."""
+  saleAt: AWSDateTime
+  """The payment method code the buyer paid with."""
+  paymentMethodCode: String!
+  """Free-text details the buyer supplied (for example a check number), or null."""
+  otherDetails: String
+  """The buyer's name, or null."""
+  buyerName: String
+  """The buyer's phone number, or null."""
+  buyerPhone: String
+  """The buyer's email address, or null."""
+  buyerEmail: String
+  """The sale's product lines."""
+  lineItems: [ShowAndSellSaleLineInput!]!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedEventVersion: Int!
+  """A client-chosen key that makes the sale idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for correctShowAndSellSale. Edits a recorded sale; the correction appends to the sale's revision history."""
+input CorrectShowAndSellSaleInput {
+  """The event owning the sale."""
+  showAndSellId: ID!
+  """The sale to correct."""
+  saleId: ID!
+  """The instant the sale was recorded; omitted keeps the sale's current saleAt."""
+  saleAt: AWSDateTime
+  """The payment method code the buyer paid with."""
+  paymentMethodCode: String!
+  """Free-text details the buyer supplied (for example a check number), or null."""
+  otherDetails: String
+  """The buyer's name, or null."""
+  buyerName: String
+  """The buyer's phone number, or null."""
+  buyerPhone: String
+  """The buyer's email address, or null."""
+  buyerEmail: String
+  """The sale's corrected product lines."""
+  lineItems: [ShowAndSellSaleLineInput!]!
+  """Free-text reason for the correction; required because a correction must be explainable."""
+  reason: String!
+  """The sale version the caller read; the write is refused when it is stale."""
+  expectedSaleVersion: Int!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedEventVersion: Int!
+  """A client-chosen key that makes the correction idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for voidShowAndSellSale. Voids a sale; it no longer counts toward the event's totals."""
+input VoidShowAndSellSaleInput {
+  """The event owning the sale."""
+  showAndSellId: ID!
+  """The sale to void."""
+  saleId: ID!
+  """Free-text reason for the voiding; required because a voiding must be explainable."""
+  reason: String!
+  """The sale version the caller read; the write is refused when it is stale."""
+  expectedSaleVersion: Int!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedEventVersion: Int!
+  """A client-chosen key that makes the voiding idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for setWeOweReservation. Sets the kernel stock reserved for a we-owe obligation."""
+input SetWeOweReservationInput {
+  """The obligation whose reservation is set."""
+  weOweId: ID!
+  """The quantity of kernel stock to reserve for the obligation."""
+  reservedQty: Int!
+  """The obligation version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the reservation idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for fulfillWeOwe. Delivers stock against a we-owe obligation, from the event's reserve or directly from the council."""
+input FulfillWeOweInput {
+  """The obligation being fulfilled."""
+  weOweId: ID!
+  """The quantity to fulfill."""
+  quantity: Int!
+  """Where the fulfilled stock comes from."""
+  source: WeOweFulfillmentSource!
+  """A free-text note about the fulfillment, or null."""
+  note: String
+  """The obligation version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the fulfillment idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""One scout's share of the event's rounding cents in a finalization input."""
+input RoundingAssignmentInput {
+  """The scout profile the cents are assigned to."""
+  profileId: ID!
+  """The number of cents assigned to the profile."""
+  cents: Int!
+}
+
+"""Input for updateShowAndSellRoundingDraft. Persists the event's draft rounding assignments before finalization."""
+input UpdateShowAndSellRoundingDraftInput {
+  """The event whose draft is updated."""
+  showAndSellId: ID!
+  """The draft's per-profile cent assignments."""
+  roundingAssignments: [RoundingAssignmentInput!]!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the update idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""One product's actual return in a finalization input."""
+input FinalizationReturnInput {
+  """The returned product."""
+  productId: ID!
+  """The quantity actually returned."""
+  actualReturnQty: Int!
+  """Free-text reason for the return variance; required non-blank text when the variance is non-zero, optional otherwise."""
+  reason: String
+}
+
+"""Input for finalizeShowAndSell. Settles the event's sales, cash, returns, and scout credits into an approved finalization."""
+input FinalizeShowAndSellInput {
+  """The event to finalize."""
+  showAndSellId: ID!
+  """The products' actual returned quantities; must be a 1-to-1 match with expectedReturns, no missing, duplicate, or extra lines."""
+  returns: [FinalizationReturnInput!]!
+  """A manual adjustment to the expected cash, in cents."""
+  manualCashAdjustmentCents: Int!
+  """Free-text reason for the manual adjustment; required non-blank text when the adjustment is non-zero, optional otherwise."""
+  manualCashAdjustmentReason: String
+  """The cash actually counted at finalization, in cents."""
+  actualCashCents: Int!
+  """Free-text explanation of the cash discrepancy; required non-blank text when the discrepancy is non-zero, optional otherwise."""
+  cashDiscrepancyExplanation: String
+  """The final rounding assignments applied to the split; every eligible scout named exactly once, summing to the event's unassignedCents."""
+  roundingAssignments: [RoundingAssignmentInput!]!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the finalization idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for reopenShowAndSell. Reopens a finalized event for corrections; the approved finalization is suspended."""
+input ReopenShowAndSellInput {
+  """The event to reopen."""
+  showAndSellId: ID!
+  """Free-text reason for the reopening; required because a reopening must be explainable."""
+  reason: String!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the reopening idempotent across retries."""
+  idempotencyKey: String!
 }
 
 # ============================================================================
@@ -1001,48 +3001,6 @@ type Query {
     profileId: ID!
   ): [ProfileInvite!]!
 
-  # Shared campaign queries
-  """Fetch a single shared campaign by its bearer code. Returns null when the code is unknown or the shared campaign is inactive."""
-  getSharedCampaign(
-    """The shared campaign's code."""
-    sharedCampaignCode: String!
-  ): SharedCampaign @aws_cognito_user_pools
-  """List the active shared campaigns the caller has created, most recent first."""
-  listMySharedCampaigns: [SharedCampaign!]!
-  """Find active shared campaigns that exactly match the given unit and season (unitType, unitNumber, city, state, campaignName, and campaignYear). Inactive shared campaigns are excluded."""
-  findSharedCampaigns(
-    """The scout unit type."""
-    unitType: String!,
-    """The scout unit number."""
-    unitNumber: Int!,
-    """The city."""
-    city: String!,
-    """The state."""
-    state: String!,
-    """The campaign name to match (for example "Fall" or "Spring")."""
-    campaignName: String!,
-    """The campaign year to match (for example 2024)."""
-    campaignYear: Int!
-  ): [SharedCampaign!]!
-
-  """Generate a unit-level sales report for a unit and season, covering only the sellers (profiles) the caller can read. catalogId is required so the report reflects a single catalog."""
-  getUnitReport(
-    """The scout unit type."""
-    unitType: String!,
-    """The scout unit number."""
-    unitNumber: Int!,
-    """The city, to identify the unit."""
-    city: String,
-    """The state, to identify the unit."""
-    state: String,
-    """The campaign name (for example "Fall" or "Spring")."""
-    campaignName: String!,
-    """The campaign year (for example 2024)."""
-    campaignYear: Int!,
-    """The catalog ID to build the report from."""
-    catalogId: ID!
-  ): UnitReport
-
   # Payment method queries
   """The payment methods available to the caller: the caller's stored custom methods plus the built-in "Cash" and "Check" methods, sorted by name."""
   myPaymentMethods: [PaymentMethod!]!
@@ -1051,6 +3009,125 @@ type Query {
     """The profile's ID."""
     profileId: ID!
   ): [PaymentMethod!]!
+
+  # Unit operations queries (Show & Sell; Cognito-only)
+  """List the scout units the caller belongs to (holds an access grant to)."""
+  myUnits: [Unit!]!
+  """Fetch a single unit by ID. Returns the unit when the caller holds an access grant to it, otherwise null."""
+  unit(
+    """The unit's ID."""
+    unitId: ID!
+  ): Unit
+  """A pre-signed S3 GET URL for one of the unit's payment method QR codes. The caller must hold an access grant to the unit."""
+  unitPaymentMethodQrDownloadUrl(
+    """The unit's ID."""
+    unitId: ID!,
+    """The payment method's ID."""
+    paymentMethodId: ID!
+  ): AWSURL
+  """Resolve a unit campaign's join page data from its join code."""
+  unitCampaignJoinInfo(
+    """The unit campaign's join code."""
+    joinCode: String!
+  ): UnitCampaignJoinInfo
+
+  # Inventory & fulfillment queries (Show & Sell slice 3A; Cognito-only)
+  """A unit campaign's full inventory snapshot: every product position plus every scout custody balance."""
+  unitCampaignInventory(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!
+  ): UnitCampaignInventorySnapshot!
+  """The inventory movements recorded on a unit campaign's ledger, newest first, with optional filters and pagination."""
+  inventoryMovements(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!,
+    """Restrict to one product."""
+    productId: ID,
+    """Restrict to one movement type."""
+    movementType: InventoryMovementType,
+    """Restrict to movements concerning one scout profile."""
+    profileId: ID,
+    """Only movements recorded at or after this instant."""
+    startAt: AWSDateTime,
+    """Only movements recorded before this instant."""
+    endAt: AWSDateTime,
+    """Maximum number of movements to return in the page."""
+    limit: Int,
+    """Opaque cursor from a previous page; omit to start from the first page."""
+    nextToken: String
+  ): InventoryMovementConnection!
+  """The PII-redacted orders of one seller campaign within a unit campaign, for the unit admin's order list."""
+  unitScoutCampaignOrders(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!,
+    """Restrict to one seller campaign."""
+    campaignId: ID,
+    """Maximum number of orders to return in the page."""
+    limit: Int,
+    """Opaque cursor from a previous page; omit to start from the first page."""
+    nextToken: String
+  ): UnitOrderConnection!
+
+  # Show & Sell queries (slice 3B; Cognito-only)
+  """The Show & Sell events scheduled on a unit campaign, ordered by start time."""
+  unitCampaignShowAndSells(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!
+  ): [ShowAndSell!]!
+  """The unit admin's schedule view for one Show & Sell event: the event, its inventory allocations, and every signup."""
+  showAndSellSchedule(
+    """The event's ID."""
+    showAndSellId: ID!
+  ): ShowAndSellScheduleDetail!
+  """The Show & Sell events the caller's campaign can participate in, as participant-safe opportunities. Signups are open only while an event is scheduled; once its window opens the event accepts sales only. By default only events that are scheduled or active; includePast also returns events whose window has closed."""
+  scoutCampaignOpportunities(
+    """The caller's seller campaign."""
+    campaignId: ID!,
+    """Include events whose time window has already passed (default false)."""
+    includePast: Boolean
+  ): [ShowAndSellOpportunity!]!
+
+  # Show & Sell sales, we-owe, and finalization queries (slice 4; Cognito-only)
+  """The unit admin's full dataset for one Show & Sell event: the event, its allocations, signups, sales, we-owe obligations, finalization preview, and finalization history. Pass finalizationVersion to select one finalization."""
+  showAndSellDataset(
+    """The event's ID."""
+    showAndSellId: ID!,
+    """The finalization version to select; omit to leave selectedFinalization null."""
+    finalizationVersion: Int
+  ): ShowAndSellDataset!
+  """Every we-owe obligation on a unit campaign, optionally filtered by status."""
+  unitCampaignWeOweObligations(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!,
+    """Restrict to obligations in one status; omit to return every obligation."""
+    status: WeOweStatus
+  ): [WeOweObligation!]!
+  """Every scout's credit summary on a seller campaign credited through the unit campaign's Show & Sell events."""
+  unitCampaignCreditSummaries(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!
+  ): [ScoutCampaignCreditSummary!]!
+
+  # Unit campaign & scout campaign reporting datasets (slice 6A; Cognito-only)
+  """The unit admin's full reporting dataset for one unit campaign: the unit, the campaign, its roster, inventory and custody snapshots, every Show & Sell event with its allocations, signups, sales, finalizations, we-owe obligations, and credit summaries."""
+  unitCampaignDataset(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!
+  ): UnitCampaignDataset!
+  """The unit admin's PII-redacted order lines from a unit campaign's seller campaigns, paginated. Buyer contact details, payment methods, and notes never appear."""
+  unitCampaignOrderLines(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!,
+    """Maximum number of order lines to return in the page."""
+    limit: Int,
+    """Opaque cursor from a previous page; omit to start from the first page."""
+    nextToken: String
+  ): UnitCampaignOrderLineConnection!
+  """The scout's full reporting dataset for one seller campaign: the campaign, its unit-campaign linkage, custody scopes, Show & Sell opportunities, commitments, approved credits, and pending allocations."""
+  scoutCampaignDataset(
+    """The seller campaign's ID."""
+    campaignId: ID!
+  ): ScoutCampaignDataset!
 
   # Admin queries (requires the ADMIN Cognito group)
   """List all Cognito users, merged with their stored Account data, with pagination (admin only)."""
@@ -1080,11 +3157,6 @@ type Query {
     """The account ID to look up."""
     accountId: ID!
   ): [Campaign!]!
-  """List all shared campaigns created by the given account (admin only)."""
-  adminGetUserSharedCampaigns(
-    """The account ID to look up."""
-    accountId: ID!
-  ): [SharedCampaign!]!
   """List all shares (access grants) on a profile (admin only)."""
   adminGetProfileShares(
     """The profile's ID."""
@@ -1193,26 +3265,6 @@ type Mutation {
     orderId: ID!
   ): Boolean!
 
-
-  # Shared campaign mutations
-  """Create a shared campaign so other units can find and clone it. Returns the created shared campaign."""
-  createSharedCampaign(
-    """The new shared campaign's details."""
-    input: CreateSharedCampaignInput!
-  ): SharedCampaign!
-
-  """Update a shared campaign the caller created. Only provided fields change. Returns the updated shared campaign."""
-  updateSharedCampaign(
-    """The shared campaign's code and fields to update."""
-    input: UpdateSharedCampaignInput!
-  ): SharedCampaign!
-
-  """Delete a shared campaign the caller created. Returns true on success."""
-  deleteSharedCampaign(
-    """The shared campaign's code."""
-    sharedCampaignCode: String!
-  ): Boolean!
-
   # Sharing mutations
   """Create a redeemable invite to join a profile the caller owns. Returns the created invite."""
   createProfileInvite(
@@ -1283,6 +3335,204 @@ type Mutation {
     paymentMethodName: String!
   ): Boolean!
 
+  # Unit operations mutations (Show & Sell; Cognito-only)
+  """Create a scout unit the caller administers. Returns the created unit."""
+  createUnit(
+    """The new unit's details."""
+    input: CreateUnitInput!
+  ): Unit!
+  """Update a unit the caller administers. Only provided fields change; expectedVersion guards against concurrent writes. Returns the updated unit."""
+  updateUnit(
+    """The unit ID, expected version, and fields to update."""
+    input: UpdateUnitInput!
+  ): Unit!
+  """Create a redeemable invite to join a unit the caller administers. Returns the created invite."""
+  createUnitInvite(
+    """The unit and invite options."""
+    input: CreateUnitInviteInput!
+  ): UnitInvite!
+  """Revoke a pending invite on a unit the caller administers. Returns true on success."""
+  revokeUnitInvite(
+    """The unit and the invite's code."""
+    input: RevokeUnitInviteInput!
+  ): Boolean!
+  """Redeem a unit invite code to gain UNIT_ADMIN access to the unit. Returns the created access grant."""
+  redeemUnitInvite(
+    """The invite code to redeem."""
+    input: RedeemUnitInviteInput!
+  ): UnitAccessGrant!
+  """Revoke an account's access grant to a unit the caller administers. Returns true on success."""
+  revokeUnitAccessGrant(
+    """The unit and the account whose access should be revoked."""
+    input: RevokeUnitAccessGrantInput!
+  ): Boolean!
+  """Create or update one of the unit's payment methods; expectedUnitVersion guards against concurrent writes. Returns the created or updated payment method."""
+  upsertUnitPaymentMethod(
+    """The unit, expected unit version, and payment method fields."""
+    input: UpsertUnitPaymentMethodInput!
+  ): UnitPaymentMethod!
+  """Get pre-signed S3 POST credentials to upload a QR code for one of the unit's payment methods."""
+  requestUnitPaymentMethodQrUpload(
+    """The unit, payment method, and upload metadata."""
+    input: RequestUnitPaymentMethodQrUploadInput!
+  ): UnitQrUploadResponse!
+  """Confirm a QR code upload for a unit payment method after the S3 upload completes. Returns the updated payment method."""
+  confirmUnitPaymentMethodQrUpload(
+    """The unit, payment method, expected version, and upload key/hash."""
+    input: ConfirmUnitPaymentMethodQrUploadInput!
+  ): UnitPaymentMethod!
+  """Delete the stored QR code for one of the unit's payment methods. Returns the updated payment method."""
+  deleteUnitPaymentMethodQrCode(
+    """The unit, payment method, and expected unit version."""
+    input: DeleteUnitPaymentMethodQrCodeInput!
+  ): UnitPaymentMethod!
+  """Create a unit campaign the caller administers, selling from the given catalog. Returns the created unit campaign."""
+  createUnitCampaign(
+    """The unit campaign's details."""
+    input: CreateUnitCampaignInput!
+  ): UnitCampaign!
+  """Update a unit campaign the caller administers. Only provided fields change; expectedVersion guards against concurrent writes. Returns the updated unit campaign."""
+  updateUnitCampaign(
+    """The unit campaign ID, expected version, and fields to update."""
+    input: UpdateUnitCampaignInput!
+  ): UnitCampaign!
+  """Join a unit campaign with its join code, linking one of the caller's profiles. Returns the created membership."""
+  joinUnitCampaign(
+    """The join code and the profile/campaign to link."""
+    input: JoinUnitCampaignInput!
+  ): UnitCampaignMembership!
+  """Remove a seller's membership from a unit campaign the caller administers. Returns the updated membership."""
+  removeUnitCampaignMembership(
+    """The unit campaign, profile, and expected version."""
+    input: RemoveUnitCampaignMembershipInput!
+  ): UnitCampaignMembership!
+
+  # Inventory & fulfillment mutations (Show & Sell slice 3A; Cognito-only)
+  """Record stock received into a unit campaign's ledger. Returns the updated position."""
+  recordInventoryReceipt(
+    """The receipt's unit campaign, product, quantity, and idempotency key."""
+    input: RecordInventoryReceiptInput!
+  ): InventoryPosition!
+  """Apply a signed correction to the kernel physical stock. Returns the updated position."""
+  adjustInventory(
+    """The adjustment's unit campaign, product, delta, reason, and idempotency key."""
+    input: AdjustInventoryInput!
+  ): InventoryPosition!
+  """Apply a signed correction to the council on-order quantity. Returns the updated position."""
+  adjustCouncilOnOrder(
+    """The adjustment's unit campaign, product, delta, reason, and idempotency key."""
+    input: AdjustCouncilOnOrderInput!
+  ): InventoryPosition!
+  """Move stock from the kernel stock into a scout's custody. Returns the updated custody balance."""
+  issueStockToScout(
+    """The issue's unit campaign, profile, campaign, product, quantity, and idempotency key."""
+    input: IssueStockToScoutInput!
+  ): ScoutCustodyBalance!
+  """Return stock from a scout's custody back to the ledger. Returns the positions and custody balances the return rewrote."""
+  returnStockFromScout(
+    """The return's unit campaign, profile, campaign, item lines, and idempotency key."""
+    input: ReturnStockFromScoutInput!
+  ): ReturnStockFromScoutResult!
+  """Consume stock for one line of one order and record the fulfillment. Returns the updated order."""
+  fulfillIndividualOrderLine(
+    """The fulfillment's unit campaign, order, line, quantity, source, expected version, and idempotency key."""
+    input: FulfillIndividualOrderLineInput!
+  ): UnitOrder!
+  """Reverse one order fulfillment, returning its stock. Returns the updated order."""
+  reverseIndividualOrderFulfillment(
+    """The reversal's unit campaign, order, fulfillment, reason, expected version, and idempotency key."""
+    input: ReverseIndividualOrderFulfillmentInput!
+  ): UnitOrder!
+
+  # Show & Sell mutations (slice 3B; Cognito-only)
+  """Schedule a new Show & Sell event on a unit campaign. Returns the created event."""
+  createShowAndSell(
+    """The event's unit campaign, location, window, and idempotency key."""
+    input: CreateShowAndSellInput!
+  ): ShowAndSell!
+  """Edit a scheduled or active Show & Sell event's location, split method, or we-owe flag. Returns the updated event."""
+  updateShowAndSell(
+    """The event ID, expected version, fields to update, and idempotency key."""
+    input: UpdateShowAndSellInput!
+  ): ShowAndSell!
+  """Cancel a scheduled or active Show & Sell event and release its allocations. Returns the updated event."""
+  cancelShowAndSell(
+    """The event ID, expected version, cancellation reason, and idempotency key."""
+    input: CancelShowAndSellInput!
+  ): ShowAndSell!
+  """Assign kernel stock to the event's products; over-assignment lands with warnings. Returns the updated event with its allocations, positions, and warnings."""
+  assignShowAndSellInventory(
+    """The event ID, product targets, expected version, and idempotency key."""
+    input: AssignShowAndSellInventoryInput!
+  ): AssignShowAndSellInventoryResult!
+  """Create or edit one time slot within the event. Returns the updated event."""
+  upsertShowAndSellSlot(
+    """The event ID, slot details, expected versions, and idempotency key."""
+    input: UpsertShowAndSellSlotInput!
+  ): ShowAndSell!
+  """Delete a slot with no active signups. Returns the updated event."""
+  deleteShowAndSellSlot(
+    """The event ID, slot ID, expected version, and idempotency key."""
+    input: DeleteShowAndSellSlotInput!
+  ): ShowAndSell!
+  """Sign one of the caller's profiles up for an event slot. Returns the participant-safe signup."""
+  signupScoutForShowAndSellSlot(
+    """The event ID, slot ID, campaign ID, profile ID, and idempotency key."""
+    input: SignupScoutForShowAndSellSlotInput!
+  ): ParticipantSignup!
+  """Cancel a scout's signup, freeing slot capacity. Returns the participant-safe signup."""
+  cancelShowAndSellSignup(
+    """The event ID, slot ID, profile ID, expected version, and idempotency key."""
+    input: CancelShowAndSellSignupInput!
+  ): ParticipantSignup!
+  """A unit admin confirms the work scouts logged for the event. Returns the updated signups."""
+  confirmShowAndSellWork(
+    """The event ID, per-scout work entries, expected version, and idempotency key."""
+    input: ConfirmShowAndSellWorkInput!
+  ): [ShowAndSellSignup!]!
+
+  # Show & Sell sales, we-owe, and finalization mutations (slice 4; Cognito-only)
+  """Record a sale at a Show & Sell event. Returns the created sale."""
+  createShowAndSellSale(
+    """The event, buyer, payment method, product lines, expected event version, and idempotency key."""
+    input: CreateShowAndSellSaleInput!
+  ): ShowAndSellSale!
+  """Correct a recorded sale; the correction appends to the sale's revision history. Returns the corrected sale."""
+  correctShowAndSellSale(
+    """The event, sale, corrected fields, reason, expected versions, and idempotency key."""
+    input: CorrectShowAndSellSaleInput!
+  ): ShowAndSellSale!
+  """Void a recorded sale; it no longer counts toward the event's totals. Returns the voided sale."""
+  voidShowAndSellSale(
+    """The event, sale, reason, expected versions, and idempotency key."""
+    input: VoidShowAndSellSaleInput!
+  ): ShowAndSellSale!
+  """Set the kernel stock reserved for a we-owe obligation. Returns the updated obligation and the touched position."""
+  setWeOweReservation(
+    """The obligation, reserved quantity, expected version, and idempotency key."""
+    input: SetWeOweReservationInput!
+  ): WeOweMutationResult!
+  """Deliver stock against a we-owe obligation. Returns the updated obligation and the touched position."""
+  fulfillWeOwe(
+    """The obligation, quantity, source, note, expected version, and idempotency key."""
+    input: FulfillWeOweInput!
+  ): WeOweMutationResult!
+  """Persist the event's draft rounding assignments before finalization. Returns the updated event."""
+  updateShowAndSellRoundingDraft(
+    """The event, rounding assignments, expected version, and idempotency key."""
+    input: UpdateShowAndSellRoundingDraftInput!
+  ): ShowAndSell!
+  """Settle the event's sales, cash, returns, and scout credits into an approved finalization. Returns the finalized event, its finalization, warnings, and touched positions."""
+  finalizeShowAndSell(
+    """The event, returns, cash adjustment and count, discrepancy explanation, rounding assignments, expected version, and idempotency key."""
+    input: FinalizeShowAndSellInput!
+  ): FinalizeShowAndSellResult!
+  """Reopen a finalized event for corrections; the approved finalization is suspended. Returns the reopened event and the suspended finalization."""
+  reopenShowAndSell(
+    """The event, reason, expected version, and idempotency key."""
+    input: ReopenShowAndSellInput!
+  ): ReopenShowAndSellResult!
+
   # Admin mutations (requires the ADMIN Cognito group)
   """Send a password-reset email to a user by email (admin only). Returns true once the reset is initiated."""
   adminResetUserPassword(
@@ -1323,13 +3573,6 @@ type Mutation {
     """The account whose access should be revoked."""
     targetAccountId: ID!
   ): Boolean!
-  """Set or clear a campaign's sharedCampaignCode, associating it with a shared campaign (admin only). Returns the updated campaign."""
-  adminUpdateCampaignSharedCode(
-    """The campaign's ID."""
-    campaignId: ID!,
-    """The shared campaign's code to associate, or null to clear it."""
-    sharedCampaignCode: String
-  ): Campaign!
   """Create an admin-managed global catalog available to all users (admin only). Returns the created catalog."""
   createManagedCatalog(
     """The new catalog's details and products."""

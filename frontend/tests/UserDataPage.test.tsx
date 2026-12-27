@@ -16,25 +16,20 @@ const state = vi.hoisted(() => ({
   profiles: [] as any[],
   catalogs: [] as any[],
   campaigns: [] as any[],
-  sharedCampaigns: [] as any[],
   shares: [] as any[],
   searchResults: [] as any[],
   profilesError: null as Error | null,
   catalogsError: null as Error | null,
   campaignsError: null as Error | null,
-  sharedCampaignsError: null as Error | null,
   profilesLoading: false,
   transferResult: { data: {} } as any,
   deleteShareResult: { data: {} } as any,
-  updateCodeResult: { data: {} } as any,
   searchResult: { data: { adminSearchUser: [] } } as any,
   transferMock: vi.fn().mockResolvedValue({ data: {} }),
   deleteShareMock: vi.fn().mockResolvedValue({ data: {} }),
-  updateCodeMock: vi.fn().mockResolvedValue({ data: {} }),
   searchExecuted: null as { variables: { query: string } } | null,
   transferOptions: null as any,
   deleteShareOptions: null as any,
-  updateCodeOptions: null as any,
 }));
 
 vi.mock('@apollo/client/react', async () => {
@@ -58,10 +53,6 @@ vi.mock('@apollo/client/react', async () => {
       state.campaignsError
         ? { data: undefined, loading: false, error: state.campaignsError, refetch: vi.fn() }
         : { data: { adminGetUserCampaigns: state.campaigns }, loading: false, error: undefined, refetch: vi.fn() },
-    AdminGetUserSharedCampaigns: () =>
-      state.sharedCampaignsError
-        ? { data: undefined, loading: false, error: state.sharedCampaignsError }
-        : { data: { adminGetUserSharedCampaigns: state.sharedCampaigns }, loading: false, error: undefined },
     AdminGetProfileShares: () => ({
       data: { adminGetProfileShares: state.shares },
       loading: false,
@@ -130,12 +121,6 @@ vi.mock('@apollo/client/react', async () => {
         state.deleteShareOptions = o;
       },
     },
-    AdminUpdateCampaignSharedCode: {
-      mock: state.updateCodeMock,
-      setOptions: (o: any) => {
-        state.updateCodeOptions = o;
-      },
-    },
   };
 
   const useMutation = (mutation: any, opts: any) => {
@@ -183,25 +168,20 @@ describe('UserDataPage', () => {
     state.profiles = [];
     state.catalogs = [];
     state.campaigns = [];
-    state.sharedCampaigns = [];
     state.shares = [];
     state.searchResults = [];
     state.profilesError = null;
     state.catalogsError = null;
     state.campaignsError = null;
-    state.sharedCampaignsError = null;
     state.profilesLoading = false;
     state.transferResult = { data: {} };
     state.deleteShareResult = { data: {} };
-    state.updateCodeResult = { data: {} };
     state.searchResult = { data: { adminSearchUser: [] } };
     state.searchExecuted = null;
     state.transferOptions = null;
     state.deleteShareOptions = null;
-    state.updateCodeOptions = null;
     state.transferMock.mockReset().mockResolvedValue({ data: {} });
     state.deleteShareMock.mockReset().mockResolvedValue({ data: {} });
-    state.updateCodeMock.mockReset().mockResolvedValue({ data: {} });
   });
 
   test('renders user data page initially', async () => {
@@ -240,15 +220,6 @@ describe('UserDataPage', () => {
 
   test('shows MFA setup required state when campaigns query returns MFA required error', async () => {
     state.campaignsError = new Error('MFA required');
-    renderPage();
-
-    await waitFor(() => {
-      expect(screen.getByTestId('mfa-setup-required-state')).toBeInTheDocument();
-    });
-  });
-
-  test('shows MFA setup required state when shared campaigns query returns MFA required error', async () => {
-    state.sharedCampaignsError = new Error('MFA required');
     renderPage();
 
     await waitFor(() => {
@@ -381,7 +352,6 @@ describe('UserDataPage', () => {
         catalogId: 'CAT#user-1',
         startDate: '2025-01-01T00:00:00Z',
         endDate: '2025-12-31T00:00:00Z',
-        sharedCampaignCode: 'CODE-ONE',
       },
     ];
     renderPage();
@@ -398,7 +368,6 @@ describe('UserDataPage', () => {
     expect(await screen.findByText('Alpha 2025')).toBeInTheDocument();
     expect(screen.getByText('2025')).toBeInTheDocument();
     expect(screen.getByText('CAT#user-1')).toBeInTheDocument();
-    expect(screen.getByText('CODE-ONE')).toBeInTheDocument();
   });
 
   test('shows the no-profiles empty state in the campaigns tab', async () => {
@@ -436,7 +405,6 @@ describe('UserDataPage', () => {
         catalogId: 'CAT#user-1',
         startDate: undefined,
         endDate: undefined,
-        sharedCampaignCode: undefined,
       },
     ];
     renderPage();
@@ -448,171 +416,6 @@ describe('UserDataPage', () => {
     expect(
       await screen.findByText('No campaigns found for this profile. (Total campaigns in system: 1)'),
     ).toBeInTheDocument();
-  });
-
-  test('edits a campaign shared code and saves it', async () => {
-    const user = userEvent.setup();
-    state.profiles = [profile(profileIdA, 'Scout Alpha')];
-    state.campaigns = [
-      {
-        campaignId: 'CAMP#one',
-        profileId: profileIdA,
-        campaignName: 'Alpha 2025',
-        campaignYear: 2025,
-        catalogId: 'CAT#user-1',
-        startDate: undefined,
-        endDate: undefined,
-        sharedCampaignCode: 'CODE-ONE',
-      },
-    ];
-    state.updateCodeResult = {
-      data: { adminUpdateCampaignSharedCode: { campaignId: 'CAMP#one', sharedCampaignCode: 'NEW-CODE' } },
-    };
-    renderPage();
-
-    const campaignsTab = await screen.findByRole('tab', { name: 'Campaigns (0)' });
-    await user.click(campaignsTab);
-    await user.click(screen.getByRole('button', { name: 'Scout Alpha' }));
-
-    const editButton = await screen.findByRole('button', { name: /Edit/ });
-    await user.click(editButton);
-
-    const input = screen.getByPlaceholderText(/Enter code or leave blank to remove/i);
-    expect(input).toHaveValue('CODE-ONE');
-
-    // Clear button appears once a value is present; clearing empties the field
-    await user.click(screen.getByRole('button', { name: 'Clear' }));
-    expect(input).toHaveValue('');
-    expect(screen.queryByRole('button', { name: 'Clear' })).not.toBeInTheDocument();
-
-    await user.type(input, 'NEW-CODE');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-
-    await waitFor(() => {
-      expect(state.updateCodeMock).toHaveBeenCalledWith({
-        variables: { campaignId: 'CAMP#one', sharedCampaignCode: 'NEW-CODE' },
-      });
-    });
-    // onCompleted closes the editor and restores the code cell
-    await waitFor(() => {
-      expect(screen.queryByPlaceholderText(/Enter code or leave blank to remove/i)).not.toBeInTheDocument();
-    });
-    expect(screen.getByText('CODE-ONE')).toBeInTheDocument();
-  });
-
-  test('saves a cleared shared code as null', async () => {
-    const user = userEvent.setup();
-    state.profiles = [profile(profileIdA, 'Scout Alpha')];
-    state.campaigns = [
-      {
-        campaignId: 'CAMP#one',
-        profileId: profileIdA,
-        campaignName: 'Alpha 2025',
-        campaignYear: 2025,
-        catalogId: 'CAT#user-1',
-        startDate: undefined,
-        endDate: undefined,
-        sharedCampaignCode: 'CODE-ONE',
-      },
-    ];
-    renderPage();
-
-    const campaignsTab = await screen.findByRole('tab', { name: 'Campaigns (0)' });
-    await user.click(campaignsTab);
-    await user.click(screen.getByRole('button', { name: 'Scout Alpha' }));
-
-    await user.click(await screen.findByRole('button', { name: /Edit/ }));
-    const input = screen.getByPlaceholderText(/Enter code or leave blank to remove/i);
-    await user.clear(input);
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-
-    await waitFor(() => {
-      expect(state.updateCodeMock).toHaveBeenCalledWith({
-        variables: { campaignId: 'CAMP#one', sharedCampaignCode: null },
-      });
-    });
-  });
-
-  test('cancels a shared code edit and restores the original value', async () => {
-    const user = userEvent.setup();
-    state.profiles = [profile(profileIdA, 'Scout Alpha')];
-    state.campaigns = [
-      {
-        campaignId: 'CAMP#one',
-        profileId: profileIdA,
-        campaignName: 'Alpha 2025',
-        campaignYear: 2025,
-        catalogId: 'CAT#user-1',
-        startDate: undefined,
-        endDate: undefined,
-        sharedCampaignCode: 'CODE-ONE',
-      },
-    ];
-    renderPage();
-
-    const campaignsTab = await screen.findByRole('tab', { name: 'Campaigns (0)' });
-    await user.click(campaignsTab);
-    await user.click(screen.getByRole('button', { name: 'Scout Alpha' }));
-
-    await user.click(await screen.findByRole('button', { name: /Edit/ }));
-    await user.type(screen.getByPlaceholderText(/Enter code or leave blank to remove/i), 'X');
-    await user.click(screen.getByRole('button', { name: 'Cancel' }));
-
-    expect(screen.queryByPlaceholderText(/Enter code or leave blank to remove/i)).not.toBeInTheDocument();
-    expect(screen.getByText('CODE-ONE')).toBeInTheDocument();
-    expect(state.updateCodeMock).not.toHaveBeenCalled();
-  });
-
-  test('renders the shared campaigns table', async () => {
-    const user = userEvent.setup();
-    state.sharedCampaigns = [
-      {
-        sharedCampaignCode: 'SHARED-1',
-        catalogId: 'CAT#managed-1',
-        campaignName: 'Shared 2025',
-        campaignYear: 2025,
-        startDate: '2025-06-01T00:00:00Z',
-        endDate: '2025-08-31T00:00:00Z',
-        unitType: 'Unit',
-        unitNumber: 7,
-        city: 'Burlington',
-        state: 'VT',
-        createdBy: 'ACCOUNT#creator',
-        createdByName: 'Creator Name',
-      },
-    ];
-    renderPage();
-
-    const sharedTab = await screen.findByRole('tab', { name: 'Shared Campaigns (1)' });
-    await user.click(sharedTab);
-
-    expect(await screen.findByText('SHARED-1')).toBeInTheDocument();
-    expect(screen.getByText('Shared 2025')).toBeInTheDocument();
-    expect(screen.getByText(/Unit #7/)).toBeInTheDocument();
-    expect(screen.getByText(/Burlington, VT/)).toBeInTheDocument();
-  });
-
-  test('shows the empty state when there are no shared campaigns', async () => {
-    const user = userEvent.setup();
-    renderPage();
-
-    const sharedTab = await screen.findByRole('tab', { name: 'Shared Campaigns (0)' });
-    await user.click(sharedTab);
-
-    expect(await screen.findByText('No shared campaigns found for this user.')).toBeInTheDocument();
-  });
-
-  test('shows an error alert when the shared campaigns query fails', async () => {
-    const user = userEvent.setup();
-    state.sharedCampaignsError = new Error('boom shared');
-    renderPage();
-
-    const sharedTab = await screen.findByRole('tab', { name: 'Shared Campaigns (0)' });
-    await user.click(sharedTab);
-
-    await waitFor(() => {
-      expect(screen.getByText('Error loading shared campaigns: boom shared')).toBeInTheDocument();
-    });
   });
 
   test('lists shares for a profile and revokes access after confirmation', async () => {
@@ -930,44 +733,6 @@ describe('UserDataPage', () => {
     expect(screen.getByText('Transfer Profile Ownership')).toBeInTheDocument();
     expect(consoleSpy).toHaveBeenCalled();
     consoleSpy.mockRestore();
-  });
-
-  test('logs shared code update failures and keeps the field in edit mode', async () => {
-    const user = userEvent.setup();
-    state.profiles = [profile(profileIdA, 'Scout Alpha')];
-    state.campaigns = [
-      {
-        campaignId: 'CAMP#one',
-        profileId: profileIdA,
-        campaignName: 'Alpha 2025',
-        campaignYear: 2025,
-        catalogId: 'CAT#user-1',
-        startDate: undefined,
-        endDate: undefined,
-        sharedCampaignCode: 'CODE-ONE',
-      },
-    ];
-    state.updateCodeMock.mockResolvedValue({ data: {}, error: new Error('code update failed') });
-    renderPage();
-
-    const campaignsTab = await screen.findByRole('tab', { name: 'Campaigns (0)' });
-    await user.click(campaignsTab);
-    await user.click(screen.getByRole('button', { name: 'Scout Alpha' }));
-
-    await user.click(await screen.findByRole('button', { name: /Edit/ }));
-    const input = screen.getByPlaceholderText(/Enter code or leave blank to remove/i);
-    await user.clear(input);
-    await user.type(input, 'BROKEN');
-
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-
-    await waitFor(() => {
-      expect(errorSpy).toHaveBeenCalledWith('Update shared code failed:', expect.anything());
-    });
-    // Edit mode is preserved so the user can retry
-    expect(screen.getByPlaceholderText(/Enter code or leave blank to remove/i)).toBeInTheDocument();
-    errorSpy.mockRestore();
   });
 
   test('shows Unknown for shares without a resolvable target account', async () => {

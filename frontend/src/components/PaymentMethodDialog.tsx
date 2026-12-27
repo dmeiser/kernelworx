@@ -33,6 +33,8 @@ export interface PaymentMethodDialogProps {
   existingNames: string[];
   currentName?: string;
   isLoading?: boolean;
+  externalError?: string | null;
+  onExternalErrorClear?: () => void;
 }
 
 /* eslint-disable complexity -- Complex dialog component with validation */
@@ -44,6 +46,8 @@ export const PaymentMethodDialog: React.FC<PaymentMethodDialogProps> = ({
   existingNames,
   currentName = '',
   isLoading = false,
+  externalError = null,
+  onExternalErrorClear,
 }) => {
   const isEdit = mode === 'edit';
   const [name, setName] = useState('');
@@ -64,6 +68,9 @@ export const PaymentMethodDialog: React.FC<PaymentMethodDialogProps> = ({
   };
 
   const handleSubmit = async () => {
+    if (isLoading) {
+      return;
+    }
     const validationError = validateName(name);
     if (validationError) {
       setError(validationError);
@@ -73,19 +80,16 @@ export const PaymentMethodDialog: React.FC<PaymentMethodDialogProps> = ({
     try {
       await onSubmit(name.trim());
       onClose();
-    } catch {
-      // Error handling is done in parent component
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : externalError);
     }
   };
 
   const handleNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const newValue = e.target.value;
     setName(newValue);
-
-    // Clear error when user types
-    if (error) {
-      setError(null);
-    }
+    setError(null);
+    onExternalErrorClear?.();
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -105,13 +109,15 @@ export const PaymentMethodDialog: React.FC<PaymentMethodDialogProps> = ({
       : ''
     : 'Enter a unique name for this payment method';
 
+  const displayError = error ?? externalError;
+
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+    <Dialog open={open} onClose={isLoading ? undefined : onClose} maxWidth="sm" fullWidth>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
-        {error && (
+        {displayError && (
           <Alert severity="error" sx={{ mb: 2 }}>
-            {error}
+            {displayError}
           </Alert>
         )}
         <TextField

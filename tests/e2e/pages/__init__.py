@@ -2,8 +2,8 @@
 
 from .admin_page import AdminPage
 from .base_page import BasePage
+from .browser_reports_page import BrowserReportsPage
 from .campaign_page import CampaignPage
-from .campaign_reports_page import CampaignReportsPage
 from .campaign_settings_page import CampaignSettingsPage
 from .catalogs_page import CatalogsPage
 from .dashboard_page import DashboardPage
@@ -15,15 +15,14 @@ from .payment_page import PaymentPage
 from .public_pages import PublicPages
 from .reports_page import ReportsPage
 from .share_page import SharePage
-from .shared_campaigns_page import SharedCampaignsPage
 from .user_data_page import UserDataPage
 from .user_settings_page import UserSettingsPage
 
 __all__ = [
     "AdminPage",
     "BasePage",
+    "BrowserReportsPage",
     "CampaignPage",
-    "CampaignReportsPage",
     "CampaignSettingsPage",
     "CatalogsPage",
     "DashboardPage",
@@ -35,7 +34,6 @@ __all__ = [
     "PublicPages",
     "ReportsPage",
     "SharePage",
-    "SharedCampaignsPage",
     "UserDataPage",
     "UserSettingsPage",
 ]

@@ -371,15 +371,6 @@ class TestSensitiveKeyRedaction:
         log_entry = json.loads(capsys.readouterr().out.strip())
         assert log_entry["items"] == [{"email": "u***@example.com"}, {"order_id": "ORDER#123"}]
 
-    def test_shared_campaign_code_is_redacted(self, capsys: Any) -> None:
-        """A bearer sharedCampaignCode is never emitted in the clear (#729)."""
-        logger = StructuredLogger("redact-shared-code", "test-id")
-
-        logger.info("Share", sharedCampaignCode="SECRET-CODE-123")
-
-        log_entry = json.loads(capsys.readouterr().out.strip())
-        assert log_entry["sharedCampaignCode"] == "***"
-
 
 class TestMaskEmail:
     """Tests for mask_email helper."""

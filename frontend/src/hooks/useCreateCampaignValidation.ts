@@ -13,7 +13,6 @@ export const useCreateCampaignValidation = (
   profileId: string,
   campaignName: string,
   catalogId: string,
-  isSharedCampaignMode: boolean,
   unitType: string,
   unitNumber: string,
   city: string,
@@ -31,7 +30,7 @@ export const useCreateCampaignValidation = (
   }, [profileId]);
 
   const validateUnitFields = useCallback((): ValidationResult => {
-    if (isSharedCampaignMode || !unitType) {
+    if (!unitType) {
       return { isValid: true, error: null };
     }
 
@@ -44,23 +43,21 @@ export const useCreateCampaignValidation = (
     }
 
     return { isValid: true, error: null };
-  }, [isSharedCampaignMode, unitType, unitNumber, city, state]);
+  }, [unitType, unitNumber, city, state]);
 
   // The year is range-checked at submit (like the unit fields) rather than in
   // `isFormValid`, so the user gets the reason the campaign cannot be created.
-  // In shared-campaign mode the year is copied from the campaign being joined
-  // rather than chosen here, so it is not range-checked at all.
   const validateCampaignYear = useCallback((): ValidationResult => {
-    if (isSharedCampaignMode || isCampaignYearInRange(campaignYear)) {
+    if (isCampaignYearInRange(campaignYear)) {
       return { isValid: true, error: null };
     }
     return {
       isValid: false,
       error: `Campaign year must be between ${CAMPAIGN_YEAR_MIN} and ${CAMPAIGN_YEAR_MAX}`,
     };
-  }, [isSharedCampaignMode, campaignYear]);
+  }, [campaignYear]);
 
-  const isFormValid = isSharedCampaignMode ? !!profileId : !!profileId && !!campaignName && !!catalogId;
+  const isFormValid = !!profileId && !!campaignName && !!catalogId;
 
   return {
     isFormValid,

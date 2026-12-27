@@ -6,14 +6,14 @@ import { useQuery } from '@apollo/client/react';
 import { LIST_MANAGED_CATALOGS, LIST_MY_CATALOGS } from '../lib/graphql';
 import type { GqlCatalog } from '../types';
 
-export const useCatalogsData = (isSharedCampaignMode: boolean) => {
+export const useCatalogsData = () => {
   const { data: publicCatalogsData, loading: publicLoading } = useQuery<{
     listManagedCatalogs: GqlCatalog[];
-  }>(LIST_MANAGED_CATALOGS, { skip: isSharedCampaignMode });
+  }>(LIST_MANAGED_CATALOGS);
 
   const { data: myCatalogsData, loading: myLoading } = useQuery<{
     listMyCatalogs: GqlCatalog[];
-  }>(LIST_MY_CATALOGS, { skip: isSharedCampaignMode });
+  }>(LIST_MY_CATALOGS);
 
   const { filteredPublicCatalogs, filteredMyCatalogs } = useMemo(() => {
     const publicCatalogs = publicCatalogsData?.listManagedCatalogs || [];

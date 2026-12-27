@@ -87,13 +87,13 @@ def test_two_phase_write_check_uses_distinct_functions() -> None:
     assert "verify_profile_write_or_owner" not in functions
     step1 = "${aws_appsync_function.verify_profile_write_access.function_id}"
     step2 = "${aws_appsync_function.verify_profile_write_access_step2.function_id}"
+    # Show & Sell slice 3A: createOrder/updateOrder/deleteOrder are no longer
+    # pipelines (UNIT resolvers on the order-operations Lambda), so only the
+    # campaign writes remain on this two-phase contract.
     write_mutations = (
         "create_campaign",
         "update_campaign",
         "delete_campaign",
-        "create_order",
-        "update_order",
-        "delete_order",
     )
     resolvers = _resolver_pipelines("resolvers_mutations.tf")
     for mutation in write_mutations:
@@ -156,47 +156,60 @@ def test_two_phase_read_owner_check_uses_distinct_functions() -> None:
         )
 
 
-def test_order_write_pipelines_sync_campaign_totals() -> None:
-    """#746: every order-write path keeps the denormalized
-    Campaign.totalOrders / Campaign.totalRevenue counters in sync.
+def test_order_write_mutations_are_unit_resolvers_on_order_operations() -> None:
+    """#746 + Show & Sell slice 3A: every order-write path keeps the
+    denormalized Campaign.totalOrders / Campaign.totalRevenue counters in
+    sync, but the mechanism changed.
 
-    The authenticated pipelines (createOrder, updateOrder, deleteOrder) run
-    the sync_campaign_totals step AFTER the write step, which stashes the
-    delta on ctx.stash.totalsDelta. publicCreateOrder cannot use that step:
-    its resolver already carries 10 functions, AppSync's hard cap (the
-    ephemeral apply fails with "A resolver can only be composed of 10
-    functions"), so its totals update rides INSIDE create_public_order's
-    TransactWriteItems instead - pinned by
-    create_public_order_fn.test.js. If a pipeline loses its sync step, list
-    views fall back to per-campaign COUNT/SUM queries - the 2*N pattern #746
-    removed.
-    """
-    sync = "${aws_appsync_function.sync_campaign_totals.function_id}"
-    write_step_by_pipeline = {
-        "create_order": "${aws_appsync_function.create_order.function_id}",
-        "update_order": "${aws_appsync_function.update_order.function_id}",
-        "delete_order": "${aws_appsync_function.delete_order.function_id}",
+    The authenticated mutations (createOrder, updateOrder, deleteOrder) are
+    no longer AppSync pipelines: they are UNIT resolvers on the
+    order-operations Lambda datasource, and the handler owns the write, the
+    fulfillment bookkeeping, and the counter maintenance. The
+    sync_campaign_totals pipeline step (and its function resource) is retired
+    with them. publicCreateOrder still cannot use a pipeline step: its
+    resolver is at AppSync's 10-function cap ("A resolver can only be
+    composed of 10 functions"), so its totals update continues to ride INSIDE
+    create_public_order's TransactWriteItems - pinned by
+    create_public_order_fn.test.js."""
+    doc = load_hcl(APPSYNC_DIR / "resolvers_mutations.tf")
+    resolvers = {
+        name: attrs
+        for resource in doc.get("resource", [])
+        for res_type, instances in resource.items()
+        if res_type == "aws_appsync_resolver"
+        for name, attrs in instances.items()
     }
-    resolvers = _resolver_pipelines("resolvers_mutations.tf")
-    for pipeline_name, write_step in write_step_by_pipeline.items():
-        pipeline = resolvers[pipeline_name]
-        assert pipeline.count(sync) == 1, f"{pipeline_name} must list sync_campaign_totals exactly once"
-        assert pipeline.index(write_step) < pipeline.index(sync), (
-            f"{pipeline_name} must run sync_campaign_totals AFTER the order write "
-            "(the delta is stashed by the write step)"
+    for mutation in ("create_order", "update_order", "delete_order"):
+        attrs = resolvers[mutation]
+        assert attrs.get("kind") is None, f"{mutation} must be a UNIT resolver, not a PIPELINE"
+        assert "pipeline_config" not in attrs, f"{mutation} must not carry a pipeline_config"
+        assert attrs.get("data_source") == "${aws_appsync_datasource.order_operations.name}", (
+            f"{mutation} must sit on the order-operations datasource"
         )
-    # publicCreateOrder is at AppSync's 10-function resolver cap; its totals
+        assert "lambda_unit_resolver.js" in str(attrs.get("code", "")), (
+            f"{mutation} must run the __isError-aware unit resolver code (#329/#337)"
+        )
+    # The sync step's function resource is retired with the pipelines.
+    functions: set[str] = set()
+    for path in sorted(APPSYNC_DIR.glob("functions_*.tf")):
+        doc = load_hcl(path)
+        for resource in doc.get("resource", []):
+            for res_type, instances in resource.items():
+                if res_type == "aws_appsync_function":
+                    functions.update(instances)
+    assert "sync_campaign_totals" not in functions, (
+        "sync_campaign_totals is retired: the order-operations Lambda maintains "
+        "the #746 counters, and publicCreateOrder carries them inside its "
+        "write transaction"
+    )
+    # publicCreateOrder is at AppSync's 10-function cap; its totals
     # update must stay inside the write transaction, not a pipeline step.
-    public_pipeline = resolvers["public_create_order"]
+    public_pipeline = _resolver_pipelines("resolvers_mutations.tf")["public_create_order"]
+    sync = "${aws_appsync_function.sync_campaign_totals.function_id}"
     assert sync not in public_pipeline, (
         "public_create_order is at AppSync's 10-function cap; the totals update must "
         "ride create_public_order's TransactWriteItems (see create_public_order_fn.js)"
     )
-    # The delete pipeline verifies propagation after the delete; the counter
-    # sync sits between the write and the verification, which reads the stash.
-    delete_pipeline = resolvers["delete_order"]
-    verify = "${aws_appsync_function.verify_order_delete_propagation.function_id}"
-    assert delete_pipeline.index(sync) < delete_pipeline.index(verify)
 
 
 def test_two_phase_fetch_profile_check_uses_distinct_functions() -> None:

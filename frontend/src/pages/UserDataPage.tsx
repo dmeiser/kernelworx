@@ -18,7 +18,6 @@ import {
   Box,
   Typography,
   Paper,
-  Stack,
   Tab,
   Tabs,
   Table,
@@ -44,18 +43,15 @@ import {
   ArrowBack as BackIcon,
   Search as SearchIcon,
   Delete as DeleteIcon,
-  Edit as EditIcon,
 } from '@mui/icons-material';
 import {
   ADMIN_GET_USER_PROFILES,
   ADMIN_GET_USER_CATALOGS,
   ADMIN_GET_USER_CAMPAIGNS,
-  ADMIN_GET_USER_SHARED_CAMPAIGNS,
   ADMIN_GET_PROFILE_SHARES,
   TRANSFER_PROFILE_OWNERSHIP,
   ADMIN_SEARCH_USER,
   ADMIN_DELETE_SHARE,
-  ADMIN_UPDATE_CAMPAIGN_SHARED_CODE,
 } from '../lib/graphql';
 import { LoadingState } from '../components/LoadingState';
 import { MfaSetupRequiredState } from '../components/MfaSetupRequiredState';
@@ -74,25 +70,8 @@ interface Campaign {
   catalogId: string;
   startDate?: string;
   endDate?: string;
-  sharedCampaignCode?: string;
   createdAt?: string;
   updatedAt?: string;
-}
-
-interface SharedCampaign {
-  sharedCampaignCode: string;
-  catalogId: string;
-  campaignName: string;
-  campaignYear: number;
-  startDate?: string;
-  endDate?: string;
-  unitType: string;
-  unitNumber: number;
-  city: string;
-  state: string;
-  createdBy: string;
-  createdByName: string;
-  createdAt?: string;
 }
 
 interface Share {
@@ -303,12 +282,6 @@ interface CampaignsTabProps {
   allCampaignsCount: number;
   selectedProfile: string | null;
   onSelectProfile: (profileId: string) => void;
-  editingCampaignId: string | null;
-  editingSharedCode: string;
-  onEditCode: (campaignId: string, code: string) => void;
-  onSaveCode: (campaignId: string, code: string | null) => void;
-  onCancelCode: () => void;
-  onClearCode: () => void;
 }
 
 const CampaignsTab: React.FC<CampaignsTabProps> = ({
@@ -319,12 +292,6 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({
   allCampaignsCount,
   selectedProfile,
   onSelectProfile,
-  editingCampaignId,
-  editingSharedCode,
-  onEditCode,
-  onSaveCode,
-  onCancelCode,
-  onClearCode,
 }) => (
   <>
     <Typography variant="h6" gutterBottom>
@@ -332,7 +299,7 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({
     </Typography>
 
     <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-      Select a profile to view and manage its campaigns.
+      Select a profile to view its campaigns.
     </Typography>
 
     <GuardedList
@@ -353,15 +320,7 @@ const CampaignsTab: React.FC<CampaignsTabProps> = ({
             No campaigns found for this profile. (Total campaigns in system: {allCampaignsCount})
           </Alert>
         ) : (
-          <CampaignsTable
-            campaigns={campaigns}
-            editingCampaignId={editingCampaignId}
-            editingSharedCode={editingSharedCode}
-            onEditCode={onEditCode}
-            onSaveCode={onSaveCode}
-            onCancelCode={onCancelCode}
-            onClearCode={onClearCode}
-          />
+          <CampaignsTable campaigns={campaigns} />
         ))}
     </GuardedList>
   </>
@@ -391,23 +350,9 @@ const ProfilePicker: React.FC<ProfilePickerProps> = ({ profiles, selected, onSel
 
 interface CampaignsTableProps {
   campaigns: Campaign[];
-  editingCampaignId: string | null;
-  editingSharedCode: string;
-  onEditCode: (campaignId: string, code: string) => void;
-  onSaveCode: (campaignId: string, code: string | null) => void;
-  onCancelCode: () => void;
-  onClearCode: () => void;
 }
 
-const CampaignsTable: React.FC<CampaignsTableProps> = ({
-  campaigns,
-  editingCampaignId,
-  editingSharedCode,
-  onEditCode,
-  onSaveCode,
-  onCancelCode,
-  onClearCode,
-}) => (
+const CampaignsTable: React.FC<CampaignsTableProps> = ({ campaigns }) => (
   <TableContainer sx={{ overflowX: 'auto' }}>
     <Table>
       <TableHead>
@@ -416,22 +361,11 @@ const CampaignsTable: React.FC<CampaignsTableProps> = ({
           <TableCell>Year</TableCell>
           <TableCell>Dates</TableCell>
           <TableCell>Catalog</TableCell>
-          <TableCell>Shared Code</TableCell>
-          <TableCell align="right">Actions</TableCell>
         </TableRow>
       </TableHead>
       <TableBody>
         {campaigns.map((campaign) => (
-          <CampaignRow
-            key={campaign.campaignId}
-            campaign={campaign}
-            editing={editingCampaignId === campaign.campaignId}
-            editingSharedCode={editingSharedCode}
-            onEditCode={onEditCode}
-            onSaveCode={onSaveCode}
-            onCancelCode={onCancelCode}
-            onClearCode={onClearCode}
-          />
+          <CampaignRow key={campaign.campaignId} campaign={campaign} />
         ))}
       </TableBody>
     </Table>
@@ -440,23 +374,9 @@ const CampaignsTable: React.FC<CampaignsTableProps> = ({
 
 interface CampaignRowProps {
   campaign: Campaign;
-  editing: boolean;
-  editingSharedCode: string;
-  onEditCode: (campaignId: string, code: string) => void;
-  onSaveCode: (campaignId: string, code: string | null) => void;
-  onCancelCode: () => void;
-  onClearCode: () => void;
 }
 
-const CampaignRow: React.FC<CampaignRowProps> = ({
-  campaign,
-  editing,
-  editingSharedCode,
-  onEditCode,
-  onSaveCode,
-  onCancelCode,
-  onClearCode,
-}) => (
+const CampaignRow: React.FC<CampaignRowProps> = ({ campaign }) => (
   <TableRow>
     <TableCell>{campaign.campaignName}</TableCell>
     <TableCell>{campaign.campaignYear}</TableCell>
@@ -470,151 +390,7 @@ const CampaignRow: React.FC<CampaignRowProps> = ({
         {campaign.catalogId}
       </Typography>
     </TableCell>
-    <TableCell>
-      <CampaignSharedCodeCell
-        campaign={campaign}
-        editing={editing}
-        editingSharedCode={editingSharedCode}
-        onEditCode={onEditCode}
-      />
-    </TableCell>
-    <TableCell align="right">
-      <CampaignActionsCell
-        campaign={campaign}
-        editing={editing}
-        editingSharedCode={editingSharedCode}
-        onEditCode={onEditCode}
-        onSaveCode={onSaveCode}
-        onCancelCode={onCancelCode}
-        onClearCode={onClearCode}
-      />
-    </TableCell>
   </TableRow>
-);
-
-// The Shared Code cell: inline editor while editing, the current code otherwise.
-const CampaignSharedCodeCell: React.FC<
-  Omit<CampaignRowProps, 'onSaveCode' | 'onCancelCode' | 'onClearCode'>
-> = ({
-  campaign,
-  editing,
-  editingSharedCode,
-  onEditCode,
-}) =>
-  editing ? (
-    <TextField
-      size="small"
-      value={editingSharedCode}
-      onChange={(e) => onEditCode(campaign.campaignId, e.target.value)}
-      placeholder="Enter code or leave blank to remove"
-      helperText="Clear field to unassociate"
-      fullWidth
-    />
-  ) : (
-    <Typography variant="body2" fontFamily="monospace">
-      {campaign.sharedCampaignCode || '—'}
-    </Typography>
-  );
-
-// The Actions cell: save/cancel/clear while editing, the Edit trigger otherwise.
-const CampaignActionsCell: React.FC<CampaignRowProps> = ({
-  campaign,
-  editing,
-  editingSharedCode,
-  onEditCode,
-  onSaveCode,
-  onCancelCode,
-  onClearCode,
-}) =>
-  editing ? (
-    <Stack direction="row" spacing={0.5} flexWrap="wrap" justifyContent="flex-end">
-      <Button size="small" onClick={() => onSaveCode(campaign.campaignId, editingSharedCode || null)}>
-        Save
-      </Button>
-      <Button size="small" onClick={onCancelCode}>
-        Cancel
-      </Button>
-      {editingSharedCode && (
-        <Button size="small" onClick={onClearCode} color="warning">
-          Clear
-        </Button>
-      )}
-    </Stack>
-  ) : (
-    <Button
-      size="small"
-      startIcon={<EditIcon />}
-      onClick={() => onEditCode(campaign.campaignId, campaign.sharedCampaignCode || '')}
-      variant="outlined"
-    >
-      Edit
-    </Button>
-  );
-
-interface SharedCampaignsTabProps {
-  loading: boolean;
-  error?: Error;
-  sharedCampaigns: SharedCampaign[];
-}
-
-const SharedCampaignsTab: React.FC<SharedCampaignsTabProps> = ({ loading, error, sharedCampaigns }) => (
-  <>
-    <Typography variant="h6" gutterBottom>
-      Shared Campaigns Created by User
-    </Typography>
-
-    <GuardedList
-      loading={loading}
-      error={error}
-      errorPrefix="Error loading shared campaigns: "
-      empty={sharedCampaigns.length === 0}
-      emptyMessage="No shared campaigns found for this user."
-    >
-      <SharedCampaignsTable sharedCampaigns={sharedCampaigns} />
-    </GuardedList>
-  </>
-);
-
-interface SharedCampaignsTableProps {
-  sharedCampaigns: SharedCampaign[];
-}
-
-const SharedCampaignsTable: React.FC<SharedCampaignsTableProps> = ({ sharedCampaigns }) => (
-  <TableContainer sx={{ overflowX: 'auto' }}>
-    <Table>
-      <TableHead>
-        <TableRow>
-          <TableCell>Shared Code</TableCell>
-          <TableCell>Campaign Name</TableCell>
-          <TableCell>Unit</TableCell>
-          <TableCell>Start Date</TableCell>
-          <TableCell>End Date</TableCell>
-        </TableRow>
-      </TableHead>
-      <TableBody>
-        {sharedCampaigns.map((sharedCampaign) => (
-          <TableRow key={sharedCampaign.sharedCampaignCode}>
-            <TableCell>
-              <Typography variant="body2" fontFamily="monospace" fontWeight="bold">
-                {sharedCampaign.sharedCampaignCode}
-              </Typography>
-            </TableCell>
-            <TableCell>{sharedCampaign.campaignName}</TableCell>
-            <TableCell>
-              <Typography variant="body2">
-                {sharedCampaign.unitType} #{sharedCampaign.unitNumber}
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                {sharedCampaign.city}, {sharedCampaign.state}
-              </Typography>
-            </TableCell>
-            <TableCell>{formatDisplayDate(sharedCampaign.startDate) || '—'}</TableCell>
-            <TableCell>{formatDisplayDate(sharedCampaign.endDate) || '—'}</TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  </TableContainer>
 );
 
 interface SharesTabProps {
@@ -912,8 +688,6 @@ const catalogsOf = (data: { adminGetUserCatalogs: GqlCatalog[] } | undefined): G
   data?.adminGetUserCatalogs || [];
 const campaignsOf = (data: { adminGetUserCampaigns: Campaign[] } | undefined): Campaign[] =>
   data?.adminGetUserCampaigns || [];
-const sharedCampaignsOf = (data: { adminGetUserSharedCampaigns: SharedCampaign[] } | undefined): SharedCampaign[] =>
-  data?.adminGetUserSharedCampaigns || [];
 const sharesOf = (data: { adminGetProfileShares: Share[] } | undefined): Share[] =>
   data?.adminGetProfileShares || [];
 const searchResultsOf = (data: { adminSearchUser: GqlAdminUser[] } | undefined): GqlAdminUser[] =>
@@ -953,26 +727,10 @@ function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) 
     data: campaignsData,
     loading: campaignsLoading,
     error: campaignsError,
-    refetch: refetchCampaigns,
   } = useQuery<{ adminGetUserCampaigns: Campaign[] }>(ADMIN_GET_USER_CAMPAIGNS, accountQueryOptions(accountId));
-
-  // Fetch user's shared campaigns
-  const {
-    data: sharedCampaignsData,
-    loading: sharedCampaignsLoading,
-    error: sharedCampaignsError,
-  } = useQuery<{ adminGetUserSharedCampaigns: SharedCampaign[] }>(
-    ADMIN_GET_USER_SHARED_CAMPAIGNS,
-    accountQueryOptions(accountId)
-  );
 
   const [selectedProfileForCampaigns, setSelectedProfileForCampaigns] = useState<string | null>(null);
   const [selectedProfileForShares, setSelectedProfileForShares] = useState<string | null>(null);
-
-  // Campaign shared-code editing state. Lives next to the mutation so a failed
-  // save keeps the field in edit mode for a retry (only onCompleted clears it).
-  const [editingCampaignId, setEditingCampaignId] = useState<string | null>(null);
-  const [editingSharedCode, setEditingSharedCode] = useState('');
 
   // Fetch shares for the selected profile
   const {
@@ -993,8 +751,7 @@ function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) 
 
   // Transfer ownership mutation. The transfer-dialog state lives next to it so
   // a failed transfer keeps the dialog open with the search and selection
-  // intact for a retry (only onCompleted closes and clears, matching the
-  // shared-code editing state above).
+  // intact for a retry (only onCompleted closes and clears).
   const [transferProfileId, setTransferProfileId] = useState<string | null>(null);
   const [newOwnerSearch, setNewOwnerSearch] = useState('');
   const [selectedNewOwner, setSelectedNewOwner] = useState<GqlAdminUser | null>(null);
@@ -1024,39 +781,6 @@ function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) 
     onError: (error) => logDevError('Revoke share failed:', error),
   });
 
-  // Update campaign shared code mutation
-  const [updateCampaignSharedCode] = useMutation(ADMIN_UPDATE_CAMPAIGN_SHARED_CODE, {
-    onCompleted: () => {
-      setEditingCampaignId(null);
-      setEditingSharedCode('');
-      void refetchCampaigns();
-    },
-    onError: (error) => logDevError('Update shared code failed:', error),
-  });
-
-  const editSharedCode = (campaignId: string, code: string) => {
-    setEditingCampaignId(campaignId);
-    setEditingSharedCode(code);
-  };
-
-  const saveSharedCode = (campaignId: string, code: string | null) => {
-    void updateCampaignSharedCode({
-      variables: {
-        campaignId,
-        sharedCampaignCode: code,
-      },
-    });
-  };
-
-  const cancelSharedCode = () => {
-    setEditingCampaignId(null);
-    setEditingSharedCode('');
-  };
-
-  const clearSharedCode = () => {
-    setEditingSharedCode('');
-  };
-
   const profiles = profilesOf(profilesData);
   const catalogs = catalogsOf(catalogsData);
   const allCampaigns = campaignsOf(campaignsData);
@@ -1064,11 +788,10 @@ function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) 
   // Filter campaigns by selected profile
   const campaigns = campaignsForProfile(allCampaigns, selectedProfileForCampaigns);
 
-  const sharedCampaigns = sharedCampaignsOf(sharedCampaignsData);
   const shares = sharesOf(sharesData);
   const searchResults = searchResultsOf(searchData);
 
-  const mfaRequired = isMfaRequired || anyMfaError(profilesError, catalogsError, campaignsError, sharedCampaignsError);
+  const mfaRequired = isMfaRequired || anyMfaError(profilesError, catalogsError, campaignsError);
 
   const searchOwner = (query: string) => {
     void searchNewOwner({ variables: { query: query.trim() } });
@@ -1143,9 +866,6 @@ function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) 
     campaigns,
     campaignsLoading,
     campaignsError,
-    sharedCampaigns,
-    sharedCampaignsLoading,
-    sharedCampaignsError,
     shares,
     sharesLoading,
     searchResults,
@@ -1170,12 +890,6 @@ function useUserDataData(accountId: string | undefined, isMfaRequired: boolean) 
     selectedProfileForShares,
     setSelectedProfileForShares,
     mfaRequired,
-    editingCampaignId,
-    editingSharedCode,
-    editSharedCode,
-    saveSharedCode,
-    cancelSharedCode,
-    clearSharedCode,
   };
 }
 
@@ -1184,9 +898,9 @@ export const UserDataPage: React.FC = () => {
   const { accountId } = useParams<{ accountId: string }>();
   const navigate = useNavigate();
 
-  // Data + derivations (profiles, catalogs, campaigns, shared campaigns, shares,
-  // search, MFA gate, and the transfer/revoke/shared-code mutations) live in
-  // useUserDataData so the page component body stays a flat coordinator.
+  // Data + derivations (profiles, catalogs, campaigns, shares, search,
+  // MFA gate, and the transfer/revoke mutations) live in useUserDataData so
+  // the page component body stays a flat coordinator.
   const {
     profiles,
     profilesLoading,
@@ -1198,9 +912,6 @@ export const UserDataPage: React.FC = () => {
     campaigns,
     campaignsLoading,
     campaignsError,
-    sharedCampaigns,
-    sharedCampaignsLoading,
-    sharedCampaignsError,
     shares,
     sharesLoading,
     searchResults,
@@ -1225,12 +936,6 @@ export const UserDataPage: React.FC = () => {
     selectedProfileForShares,
     setSelectedProfileForShares,
     mfaRequired,
-    editingCampaignId,
-    editingSharedCode,
-    editSharedCode,
-    saveSharedCode,
-    cancelSharedCode,
-    clearSharedCode,
   } = useUserDataData(accountId, isMfaRequired);
 
   const [currentTab, setCurrentTab] = useState(0);
@@ -1290,12 +995,7 @@ export const UserDataPage: React.FC = () => {
           <Tab id="user-data-tab-0" aria-controls="user-data-tabpanel-0" label={`Profiles (${profiles.length})`} />
           <Tab id="user-data-tab-1" aria-controls="user-data-tabpanel-1" label={`Catalogs (${catalogs.length})`} />
           <Tab id="user-data-tab-2" aria-controls="user-data-tabpanel-2" label={`Campaigns (${campaigns.length})`} />
-          <Tab
-            id="user-data-tab-3"
-            aria-controls="user-data-tabpanel-3"
-            label={`Shared Campaigns (${sharedCampaigns.length})`}
-          />
-          <Tab id="user-data-tab-4" aria-controls="user-data-tabpanel-4" label={`Shares`} />
+          <Tab id="user-data-tab-3" aria-controls="user-data-tabpanel-3" label={`Shares`} />
         </Tabs>
       </Paper>
 
@@ -1329,29 +1029,12 @@ export const UserDataPage: React.FC = () => {
             allCampaignsCount={allCampaigns.length}
             selectedProfile={selectedProfileForCampaigns}
             onSelectProfile={setSelectedProfileForCampaigns}
-            editingCampaignId={editingCampaignId}
-            editingSharedCode={editingSharedCode}
-            onEditCode={editSharedCode}
-            onSaveCode={saveSharedCode}
-            onCancelCode={cancelSharedCode}
-            onClearCode={clearSharedCode}
-          />
-        </Paper>
-      </TabPanel>
-
-      {/* Shared Campaigns Tab */}
-      <TabPanel value={currentTab} index={3}>
-        <Paper sx={{ p: 3 }}>
-          <SharedCampaignsTab
-            loading={sharedCampaignsLoading}
-            error={sharedCampaignsError}
-            sharedCampaigns={sharedCampaigns}
           />
         </Paper>
       </TabPanel>
 
       {/* Shares Tab */}
-      <TabPanel value={currentTab} index={4}>
+      <TabPanel value={currentTab} index={3}>
         <Paper sx={{ p: 3 }}>
           <SharesTab
             profiles={profiles}

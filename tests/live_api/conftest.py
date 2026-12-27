@@ -44,9 +44,6 @@ _DELETE_ORDER = """mutation DeleteOrder($orderId: ID!) {
 _DELETE_CAMPAIGN = """mutation DeleteCampaign($campaignId: ID!) {
   deleteCampaign(campaignId: $campaignId)
 }"""
-_DELETE_SHARED_CAMPAIGN = """mutation DeleteSharedCampaign($code: String!) {
-  deleteSharedCampaign(sharedCampaignCode: $code)
-}"""
 _DELETE_PROFILE_INVITE = """mutation DeleteProfileInvite($profileId: ID!, $inviteCode: ID!) {
   deleteProfileInvite(profileId: $profileId, inviteCode: $inviteCode)
 }"""
@@ -162,7 +159,6 @@ class ResourceTracker:
     def __init__(self) -> None:
         self._orders: list[tuple[LiveGraphQLClient, str]] = []
         self._campaigns: list[tuple[LiveGraphQLClient, str]] = []
-        self._shared_campaigns: list[tuple[LiveGraphQLClient, str]] = []
         self._invites: list[tuple[LiveGraphQLClient, str, str]] = []
         self._shares: list[tuple[LiveGraphQLClient, str, str]] = []
         self._payment_methods: list[tuple[LiveGraphQLClient, str]] = []
@@ -174,9 +170,6 @@ class ResourceTracker:
 
     def track_campaign(self, client: LiveGraphQLClient, campaign_id: str) -> None:
         self._campaigns.append((client, campaign_id))
-
-    def track_shared_campaign(self, client: LiveGraphQLClient, code: str) -> None:
-        self._shared_campaigns.append((client, code))
 
     def track_invite(self, client: LiveGraphQLClient, profile_id: str, invite_code: str) -> None:
         self._invites.append((client, profile_id, invite_code))
@@ -196,7 +189,7 @@ class ResourceTracker:
     def cleanup(self) -> list[str]:
         """Delete every tracked resource and return one failure string per failure.
 
-        Order: orders, campaigns, shared campaigns, invites, shares, payment
+        Order: orders, campaigns, invites, shares, payment
         methods, catalogs, then profiles last. Each list is drained newest
         first, so a resource created after its dependency is removed before
         it.
@@ -206,8 +199,6 @@ class ResourceTracker:
             self._delete(client, _DELETE_ORDER, {"orderId": order_id}, f"order {order_id}", failures)
         for client, campaign_id in reversed(self._campaigns):
             self._delete(client, _DELETE_CAMPAIGN, {"campaignId": campaign_id}, f"campaign {campaign_id}", failures)
-        for client, code in reversed(self._shared_campaigns):
-            self._delete(client, _DELETE_SHARED_CAMPAIGN, {"code": code}, f"shared campaign {code}", failures)
         for client, profile_id, invite_code in reversed(self._invites):
             self._delete(
                 client,

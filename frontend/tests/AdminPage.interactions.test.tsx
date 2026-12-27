@@ -79,7 +79,7 @@ const mockCatalog = {
       __typename: 'Product',
       productId: 'PROD~1',
       productName: 'Caramel Corn',
-      price: 20,
+      priceCents: 2000,
       description: null,
       sortOrder: 0,
     },
@@ -1100,7 +1100,7 @@ describe('AdminPage - Catalog Management', () => {
             input: {
               catalogName: 'New Test Catalog',
               isPublic: true,
-              products: [{ productName: 'Test Product', description: undefined, price: 10, sortOrder: 0 }],
+              products: [{ productName: 'Test Product', description: undefined, priceCents: 1000, sortOrder: 0 }],
             },
           },
         },
@@ -1146,7 +1146,7 @@ describe('AdminPage - Catalog Management', () => {
             input: {
               catalogName: 'Updated Test Catalog',
               isPublic: true,
-              products: [{ productName: 'Caramel Corn', description: undefined, price: 20, sortOrder: 0 }],
+              products: [{ productId: 'PROD~1', productName: 'Caramel Corn', description: undefined, priceCents: 2000, sortOrder: 0 }],
             },
           },
         },
@@ -1267,7 +1267,7 @@ describe('AdminPage - Catalog Management', () => {
             input: {
               catalogName: 'Bad Catalog',
               isPublic: true,
-              products: [{ productName: 'Test Product', description: undefined, price: 10, sortOrder: 0 }],
+              products: [{ productName: 'Test Product', description: undefined, priceCents: 1000, sortOrder: 0 }],
             },
           },
         },
@@ -1308,7 +1308,7 @@ describe('AdminPage - Catalog Management', () => {
             input: {
               catalogName: 'Bad Update',
               isPublic: true,
-              products: [{ productName: 'Caramel Corn', description: undefined, price: 20, sortOrder: 0 }],
+              products: [{ productId: 'PROD~1', productName: 'Caramel Corn', description: undefined, priceCents: 2000, sortOrder: 0 }],
             },
           },
         },

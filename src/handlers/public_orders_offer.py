@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
 from boto3.dynamodb.conditions import Key
 
 try:  # pragma: no cover
-    from utils.appsync_types import as_float
+    from utils.appsync_types import as_cents, as_float, dollars_to_cents
     from utils.dynamodb import tables
     from utils.errors import AppError, ErrorCode
     from utils.ids import (
@@ -52,7 +52,7 @@ try:  # pragma: no cover
     from utils.payment_methods import RESERVED_NAMES, generate_presigned_get_url
     from utils.tokens import constant_time_token_match
 except ModuleNotFoundError:  # pragma: no cover
-    from ..utils.appsync_types import as_float
+    from ..utils.appsync_types import as_cents, as_float, dollars_to_cents
     from ..utils.dynamodb import tables
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import (
@@ -298,25 +298,42 @@ def _sort_key(product: Dict[str, Any]) -> Tuple[int, float]:
     return (0, order) if order is not None else (1, 0.0)
 
 
+def _money_cents(item: Dict[str, Any], cents_key: str, dollars_key: str) -> Optional[int]:
+    """Read a money attribute as whole cents, or None when it is not money.
+
+    The rebuilt contract stores ``*Cents`` integers; pre-rebuild rows store
+    dollars. A stored value is one or the other, never both, so the cents
+    field wins and the legacy dollar field is the fallback for rows written
+    before the migration. Either way, a value that is not money (a malformed
+    or negative number) yields None -- the caller drops the item rather than
+    serving a coercion error.
+    """
+    cents: Optional[int] = as_cents(item.get(cents_key))
+    if cents is not None:
+        return cents
+    legacy: Optional[int] = dollars_to_cents(item.get(dollars_key))
+    return legacy
+
+
 def _public_product(product: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Shape one stored product for ``PublicProduct``, or None if unusable.
 
-    ``price`` is a non-null Float, so a product whose price is not a number is
+    ``priceCents`` is a non-null Int, so a product whose price is not money is
     dropped rather than served as a coercion error for the whole offer.
     """
     product_id = product.get("productId")
     name = product.get("productName")
     if not isinstance(product_id, str) or not product_id or not isinstance(name, str):
         return None
-    price = as_float(product.get("price"))
-    if price is None:
+    price_cents = _money_cents(product, "priceCents", "price")
+    if price_cents is None:
         return None
 
     description = product.get("description")
     return {
         "productId": product_id,
         "productName": name,
-        "price": price,
+        "priceCents": price_cents,
         "description": description if isinstance(description, str) else None,
         "sortOrder": _as_int(product.get("sortOrder")),
     }

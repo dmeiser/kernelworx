@@ -1,6 +1,6 @@
 /**
  * Custom hook for managing form state in CreateCampaignPage
- * Uses the same pattern as CreateSharedCampaignDialog with useFormState + memoized setters
+ * Uses useFormState + memoized setters
  */
 import { useMemo } from 'react';
 import { useLocation } from 'react-router-dom';
@@ -17,7 +17,6 @@ export interface FormStateValues {
   unitNumber: string;
   city: string;
   state: string;
-  shareWithCreator: boolean;
   unitSectionExpanded: boolean;
   submitting: boolean;
   toastMessage: {
@@ -37,7 +36,6 @@ interface FormSetters {
   setUnitNumber: (number: string) => void;
   setCity: (city: string) => void;
   setState: (state: string) => void;
-  setShareWithCreator: (share: boolean) => void;
   setUnitSectionExpanded: (expanded: boolean) => void;
   setSubmitting: (submitting: boolean) => void;
   setToastMessage: (message: { message: string; severity: 'success' | 'error' } | null) => void;
@@ -62,7 +60,6 @@ export const useCreateCampaignFormState = () => {
       unitNumber: '',
       city: '',
       state: '',
-      shareWithCreator: true,
       unitSectionExpanded: false,
       submitting: false,
       toastMessage: null,
@@ -90,7 +87,6 @@ export const useCreateCampaignFormState = () => {
       setUnitNumber: (v: string) => setValue('unitNumber', v),
       setCity: (v: string) => setValue('city', v),
       setState: (v: string) => setValue('state', v),
-      setShareWithCreator: (v: boolean) => setValue('shareWithCreator', v),
       setUnitSectionExpanded: (v: boolean) => setValue('unitSectionExpanded', v),
       setSubmitting: (v: boolean) => setValue('submitting', v),
       setToastMessage: (v: { message: string; severity: 'success' | 'error' } | null) => setValue('toastMessage', v),

@@ -280,7 +280,7 @@ test-data/
 local-data/
 
 # Reports and exports (generated)
-reports/
+/reports/
 exports/
 *.xlsx
 *.csv

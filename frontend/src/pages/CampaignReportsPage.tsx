@@ -1,1039 +1,979 @@
 /**
- * UnitReportsPage - Generate and view shared campaign sales reports
+ * CampaignReportsPage - generate and export unit and scout reports in the
+ * browser (Slice 6A reporting suite).
  *
- * Provides three report views:
- * 1. Campaign Summary - Overall campaign totals
- * 2. Seller Report - Totals by seller with product breakdown
- * 3. Order Details - Each seller with all their orders
+ * Two report modes behind the top tabs:
+ *
+ * 1. Unit Reports - the unit admin's view. Pick one of the caller's units
+ *    (MY_UNITS), then one of its campaigns (GET_UNIT); the page loads the
+ *    unit's full campaign snapshot (UNIT_CAMPAIGN_DATASET) together with the
+ *    fully paginated, PII-redacted order lines (UNIT_CAMPAIGN_ORDER_LINES,
+ *    walked to completion by loadAllUnitOrderLines) and renders them through
+ *    UnitReportsPanel. Money is integer cents everywhere; a failed or
+ *    malformed order-line page fails loudly instead of silently truncating.
+ *
+ * 2. My Scout Report - the participant's view. Pick the caller's seller
+ *    profile (LIST_MY_PROFILES), then one of its campaigns
+ *    (LIST_CAMPAIGNS_BY_PROFILE); the page loads the participant-safe scout
+ *    dataset (SCOUT_CAMPAIGN_DATASET) and the caller's own orders
+ *    (LIST_SCOUT_REPORT_ORDERS, walked across nextToken pages, a narrow
+ *    projection with zero buyer PII and zero fulfillments) and renders them
+ *    through ScoutReportPanel. No finalization IDs, actor IDs, cash, or other
+ *    scouts' data ever reach this surface (SEC-PARTICIPANT-PROJECTION).
+ *
+ * `?mode=scout` opens the scout tab; `?unitId` and `?unitCampaignId`
+ * pre-select the unit and unit campaign (UnitCampaignDetailPage's "Open
+ * Reports" button links here carrying both).
  */
 
-import React, { useMemo, useState, useEffect, useCallback } from 'react';
-import { useQuery } from '@apollo/client/react';
-import {
-  Box,
-  Typography,
-  Paper,
-  Stack,
-  Button,
-  CircularProgress,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  TextField,
-  MenuItem,
-  Alert,
-  Chip,
-  Snackbar,
-} from '@mui/material';
-import { Download as DownloadIcon, Assessment as ReportIcon } from '@mui/icons-material';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import type { ApolloClient } from '@apollo/client';
+import { useApolloClient, useQuery } from '@apollo/client/react';
+import { Alert, Box, Button, MenuItem, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
 import { PageHeader } from '../components/PageHeader';
-import { useSnackbar } from '../hooks/useSnackbar';
-import { GET_UNIT_REPORT, LIST_MY_SHARED_CAMPAIGNS } from '../lib/graphql';
-import { formatCurrency } from '../lib/api-utils';
-import { sanitizeReportValue } from '../lib/reportExport';
-import type { GqlSharedCampaign, GqlLineItem } from '../types';
+import { LoadingState } from '../components/LoadingState';
+import { ErrorAlert } from '../components/ErrorAlert';
+import { EmptyState } from '../components/EmptyState';
+import { UnitReportsPanel, type UnitReportTabValue } from '../components/reports/UnitReportsPanel';
+import { ScoutReportPanel } from '../components/reports/ScoutReportPanel';
+import { MY_UNITS, GET_UNIT } from '../lib/unitGraphql';
+import { LIST_MY_SHARES, LIST_CAMPAIGNS_BY_PROFILE } from '../lib/graphql';
+import { fetchAllMyProfiles, type MyProfile } from '../lib/myProfiles';
+import {
+  UNIT_CAMPAIGN_DATASET,
+  UNIT_CAMPAIGN_ORDER_LINES,
+  SCOUT_CAMPAIGN_DATASET,
+  LIST_SCOUT_REPORT_ORDERS,
+  type ListScoutReportOrdersQuery,
+  type ListScoutReportOrdersVariables,
+} from '../lib/reportingGraphql';
+import {
+  adaptUnitCampaignDataset,
+  loadAllUnitOrderLines,
+  type UnitCampaignOrderLineInput,
+  type ScoutOrderInput,
+} from '../lib/reports';
+import { formatPrintTimestamp } from '../lib/printSheets';
+import type {
+  GqlMyUnitsQuery,
+  GqlGetUnitQuery,
+  GqlUnitCampaignDatasetQuery,
+  GqlUnitCampaignOrderLinesQuery,
+  GqlScoutCampaignDatasetQuery,
+  GqlListMySharesQuery,
+  GqlListCampaignsByProfileQuery,
+} from '../types/graphql-generated';
 
-// Type alias for clarity in this module
-type LineItem = GqlLineItem;
+/** The two report modes behind the top tabs. */
+type ReportMode = 'unit' | 'scout';
 
-interface UnitOrderDetail {
-  orderId: string;
-  customerName: string;
-  orderDate: string;
-  totalAmount: number;
-  lineItems: LineItem[];
+/** One unit as MY_UNITS / GET_UNIT return it. */
+type UnitRecord = GqlMyUnitsQuery['myUnits'][number];
+/** One unit campaign of a unit. */
+type UnitCampaignRecord = UnitRecord['campaigns'][number];
+/** One campaign of a profile as LIST_CAMPAIGNS_BY_PROFILE returns it. */
+type ProfileCampaignRecord = GqlListCampaignsByProfileQuery['listCampaignsByProfile']['campaigns'][number];
+/** The unit campaign dataset exactly as UNIT_CAMPAIGN_DATASET returns it. */
+type RawUnitDataset = GqlUnitCampaignDatasetQuery['unitCampaignDataset'];
+/** One order line exactly as UNIT_CAMPAIGN_ORDER_LINES returns it. */
+type RawOrderLine = GqlUnitCampaignOrderLinesQuery['unitCampaignOrderLines']['items'][number];
+/** The scout dataset exactly as SCOUT_CAMPAIGN_DATASET returns it. */
+type RawScoutDataset = GqlScoutCampaignDatasetQuery['scoutCampaignDataset'];
+/** One order exactly as LIST_SCOUT_REPORT_ORDERS returns it. */
+type RawOrder = ListScoutReportOrdersQuery['listOrdersByCampaign']['orders'][number];
+/** One orders connection page of LIST_SCOUT_REPORT_ORDERS. */
+type ScoutReportConnection = ListScoutReportOrdersQuery['listOrdersByCampaign'];
+
+/** The tab's mode for a search param: scout when ?mode=scout, unit otherwise. */
+const modeFromSearchParams = (searchParams: URLSearchParams): ReportMode =>
+  searchParams.get('mode') === 'scout' ? 'scout' : 'unit';
+
+/** The unit id to preselect: the ?unitId match when present, else the first unit's id. */
+const pickUnitId = (units: UnitRecord[], requestedUnitId: string | null): string => {
+  const requested = requestedUnitId === null ? undefined : units.find((unit) => unit.unitId === requestedUnitId);
+  return (requested ?? units[0]).unitId;
+};
+
+/** The campaign id to preselect: the ?unitCampaignId match when present, else the first campaign's id. */
+const pickUnitCampaignId = (campaigns: UnitCampaignRecord[], requestedCampaignId: string | null): string => {
+  const requested =
+    requestedCampaignId === null ? undefined : campaigns.find((campaign) => campaign.unitCampaignId === requestedCampaignId);
+  return (requested ?? campaigns[0]).unitCampaignId;
+};
+
+/** Dropdown label for a unit: type + number plus display name (or `city, state`) so same-number units stay distinguishable. */
+const unitLabel = (unit: UnitRecord): string =>
+  `${unit.unitType} ${unit.unitNumber} (${unit.displayName || `${unit.city}, ${unit.state}`})`;
+
+/** Dropdown label for a campaign: its name and year. */
+const campaignLabel = (campaign: { campaignName: string; campaignYear: number }): string =>
+  `${campaign.campaignName} ${campaign.campaignYear}`;
+
+/** One order line as the report loader's structural input, sellerName normalized to null. */
+const toOrderLineInput = (item: RawOrderLine): UnitCampaignOrderLineInput => ({
+  orderId: item.orderId,
+  profileId: item.profileId,
+  campaignId: item.campaignId,
+  sellerName: item.sellerName ?? null,
+  orderDate: item.orderDate,
+  productId: item.productId,
+  productName: item.productName,
+  quantity: item.quantity,
+  fulfilledQuantity: item.fulfilledQuantity,
+  pricePerUnitCents: item.pricePerUnitCents,
+  subtotalCents: item.subtotalCents,
+});
+
+/** The caller's own orders as the scout report's structural inputs. */
+const mapScoutOrders = (orders: RawOrder[] | undefined): ScoutOrderInput[] =>
+  (orders ?? []).map((order) => ({
+    orderId: order.orderId,
+    orderDate: order.orderDate,
+    status: order.status ?? undefined,
+    totalAmountCents: order.totalAmountCents,
+    lineItems: order.lineItems.map((lineItem) => ({
+      productId: lineItem.productId,
+      productName: lineItem.productName,
+      quantity: lineItem.quantity,
+      pricePerUnitCents: lineItem.pricePerUnitCents,
+      subtotalCents: lineItem.subtotalCents,
+      fulfilledQuantity: lineItem.fulfilledQuantity ?? 0,
+    })),
+  }));
+
+/** The failure shape the report areas render: anything carrying a message (Apollo's ErrorLike and Error both satisfy it). */
+type ReportFailure = { message: string };
+
+/** The Error for any thrown value; a non-Error throw becomes an Error carrying its string form. */
+const toWalkError = (err: unknown): ReportFailure => (err instanceof Error ? err : new Error(String(err)));
+
+/** The first of two failures, if either failed (undefined when both are clean). */
+const firstError = (first: ReportFailure | undefined, second: ReportFailure | undefined): ReportFailure | undefined =>
+  first ?? second;
+
+interface SelectFieldProps {
+  label: string;
+  testId: string;
+  value: string | null;
+  options: Array<{ id: string; label: string }>;
+  onSelect: (id: string) => void;
 }
 
-interface UnitSellerSummary {
+/** One dropdown selector: a labelled MUI select over id/label options. */
+const SelectField: React.FC<SelectFieldProps> = ({ label, testId, value, options, onSelect }) => (
+  <TextField
+    select
+    label={label}
+    value={value ?? ''}
+    onChange={(event) => onSelect(event.target.value)}
+    inputProps={{ 'data-testid': testId }}
+    fullWidth
+  >
+    {options.map((option) => (
+      <MenuItem key={option.id} value={option.id}>
+        {option.label}
+      </MenuItem>
+    ))}
+  </TextField>
+);
+
+interface ReportErrorWithRetryProps {
+  message: string;
+  onRetry: () => void;
+}
+
+/** A failed report load: the error message beside a Retry button that restarts the load. */
+const ReportErrorWithRetry: React.FC<ReportErrorWithRetryProps> = ({ message, onRetry }) => (
+  <Alert severity="error">
+    <Stack direction="row" spacing={2} alignItems="center">
+      <Typography variant="body2">{message}</Typography>
+      <Button size="small" variant="outlined" onClick={onRetry}>
+        Retry
+      </Button>
+    </Stack>
+  </Alert>
+);
+
+interface ReportModeTabsProps {
+  mode: ReportMode;
+  onChange: (mode: ReportMode) => void;
+}
+
+/** The two report-mode tabs above the report content. */
+const ReportModeTabs: React.FC<ReportModeTabsProps> = ({ mode, onChange }) => (
+  <Box sx={{ borderBottom: 1, borderColor: 'divider' }}>
+    <Tabs value={mode} onChange={(_, newValue) => onChange(newValue as ReportMode)} aria-label="Report Mode Tabs">
+      <Tab label="Unit Reports" value="unit" data-testid="report-mode-tab-unit" />
+      <Tab label="My Scout Report" value="scout" data-testid="report-mode-tab-scout" />
+    </Tabs>
+  </Box>
+);
+
+/** The report mode from the URL, held in state so the tabs can switch it. */
+const useReportMode = (): { mode: ReportMode; setMode: (mode: ReportMode) => void } => {
+  const [searchParams] = useSearchParams();
+  const [mode, setMode] = useState<ReportMode>(modeFromSearchParams(searchParams));
+  return { mode, setMode };
+};
+
+/** The caller's units, the selected unit id (auto-selected from ?unitId or the first), and its query state. */
+const useUnitSelection = () => {
+  const [searchParams] = useSearchParams();
+  const { data, loading, error } = useQuery<GqlMyUnitsQuery>(MY_UNITS, { fetchPolicy: 'network-only' });
+  const units = useMemo(() => data?.myUnits ?? [], [data]);
+  const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (units.length === 0) {
+      return;
+    }
+    if (selectedUnitId !== null && units.some((unit) => unit.unitId === selectedUnitId)) {
+      return;
+    }
+    setSelectedUnitId(pickUnitId(units, searchParams.get('unitId')));
+  }, [units, selectedUnitId, searchParams]);
+
+  const selectUnit = useCallback((unitId: string) => {
+    setSelectedUnitId(unitId);
+  }, []);
+
+  return { units, loading, error, selectedUnitId, selectUnit };
+};
+
+/** The selected unit's campaigns, the selected campaign id (auto-selected from ?unitCampaignId or the first), and its query state. */
+const useUnitCampaignSelection = (selectedUnitId: string | null) => {
+  const [searchParams] = useSearchParams();
+  const { data, loading, error } = useQuery<GqlGetUnitQuery>(GET_UNIT, {
+    variables: { unitId: selectedUnitId ?? '' },
+    skip: selectedUnitId === null,
+    fetchPolicy: 'network-only',
+  });
+  const campaigns = useMemo(() => data?.unit?.campaigns ?? [], [data]);
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (campaigns.length === 0) {
+      setSelectedCampaignId(null);
+      return;
+    }
+    if (selectedCampaignId !== null && campaigns.some((campaign) => campaign.unitCampaignId === selectedCampaignId)) {
+      return;
+    }
+    setSelectedCampaignId(pickUnitCampaignId(campaigns, searchParams.get('unitCampaignId')));
+  }, [campaigns, selectedCampaignId, searchParams]);
+
+  const selectCampaign = useCallback((campaignId: string) => {
+    setSelectedCampaignId(campaignId);
+  }, []);
+
+  return { campaigns, loading, error, selectedCampaignId, selectCampaign };
+};
+
+/** One page of the unit campaign's order lines, fetched for the pagination loader. */
+const useOrderLinePageFetcher = () => {
+  const client = useApolloClient();
+
+  return useCallback(async (unitCampaignId: string, nextToken: string | null) => {
+    const result = await client.query<GqlUnitCampaignOrderLinesQuery>({
+      query: UNIT_CAMPAIGN_ORDER_LINES,
+      variables: { unitCampaignId, nextToken },
+      fetchPolicy: 'network-only',
+      errorPolicy: 'all',
+    });
+    // With errorPolicy 'all' (and Apollo v4's non-throwing client.query), GraphQL errors land on result.error.
+    if (result.error) {
+      throw result.error;
+    }
+    const connection = result.data?.unitCampaignOrderLines;
+    if (connection === undefined) {
+      throw new Error('Unit campaign order lines returned no data');
+    }
+    return { items: connection.items.map(toOrderLineInput), nextToken: connection.nextToken ?? null };
+  }, [client]);
+};
+
+/** The fully paginated order-line walk for one unit campaign: its lines, loading state, failure, and restart. */
+const useOrderLineWalk = (unitCampaignId: string | null) => {
+  const fetchPage = useOrderLinePageFetcher();
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [orderLines, setOrderLines] = useState<UnitCampaignOrderLineInput[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<ReportFailure | undefined>(undefined);
+
+  useEffect(() => {
+    if (unitCampaignId === null) {
+      setOrderLines([]);
+      setLoading(false);
+      setError(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setError(undefined);
+    void loadAllUnitOrderLines(fetchPage, unitCampaignId, { signal: controller.signal })
+      .then((lines) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setOrderLines(lines);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setError(toWalkError(err));
+        setLoading(false);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [unitCampaignId, refreshNonce, fetchPage]);
+
+  const restart = useCallback(() => {
+    setRefreshNonce((nonce) => nonce + 1);
+  }, []);
+
+  return { orderLines, loading, error, restart };
+};
+
+/** The unit campaign report: its snapshot, order lines, combined loading/error state, and refresh. */
+const useUnitCampaignReport = (unitCampaignId: string | null) => {
+  const datasetQuery = useQuery<GqlUnitCampaignDatasetQuery>(UNIT_CAMPAIGN_DATASET, {
+    variables: { unitCampaignId: unitCampaignId ?? '' },
+    skip: unitCampaignId === null,
+    fetchPolicy: 'network-only',
+  });
+  const walk = useOrderLineWalk(unitCampaignId);
+
+  const refresh = () => {
+    void datasetQuery.refetch();
+    walk.restart();
+  };
+
+  return {
+    dataset: datasetQuery.data?.unitCampaignDataset,
+    orderLines: walk.orderLines,
+    loading: datasetQuery.loading || walk.loading,
+    error: firstError(datasetQuery.error, walk.error),
+    refresh,
+  };
+};
+
+/** One seller profile selectable in My Scout Report (owned or READ/WRITE shared). */
+interface ScoutProfileOption {
   profileId: string;
   sellerName: string;
-  totalSales: number;
-  orderCount: number;
-  orders: UnitOrderDetail[];
+  isOwner?: boolean | null;
+  permissions?: ReadonlyArray<string> | null;
 }
 
-interface UnitReport {
-  unitType: string;
-  unitNumber: number;
-  campaignName: string;
-  campaignYear: number;
-  sellers: UnitSellerSummary[];
-  totalSales: number;
-  totalOrders: number;
+const isReadableShare = (share: GqlListMySharesQuery['listMyShares'][number]): boolean => {
+  const perms = share.permissions ?? [];
+  return perms.includes('READ') || perms.includes('WRITE');
+};
+
+/** Merges owned profiles and READ/WRITE shared profiles (owned wins on overlap). */
+const mergeAccessibleProfiles = (
+  owned: MyProfile[],
+  shared: GqlListMySharesQuery['listMyShares'],
+): ScoutProfileOption[] => {
+  const byId = new Map<string, ScoutProfileOption>();
+  for (const profile of owned) {
+    byId.set(profile.profileId, profile);
+  }
+  for (const share of shared) {
+    if (!byId.has(share.profileId) && isReadableShare(share)) {
+      byId.set(share.profileId, { ...share, isOwner: false });
+    }
+  }
+  return Array.from(byId.values());
+};
+
+/** Fetches all owned profiles (paginated) and shared profiles (READ/WRITE). */
+async function fetchAllScoutProfiles(client: ApolloClient): Promise<ScoutProfileOption[]> {
+  const [owned, sharesResult] = await Promise.all([
+    fetchAllMyProfiles(client),
+    client.query<GqlListMySharesQuery>({
+      query: LIST_MY_SHARES,
+      fetchPolicy: 'network-only',
+      errorPolicy: 'all',
+    }),
+  ]);
+  if (sharesResult.error) {
+    throw sharesResult.error;
+  }
+  return mergeAccessibleProfiles(owned, sharesResult.data?.listMyShares ?? []);
 }
 
-type ReportView = 'summary' | 'detailed' | 'unit';
+/** The caller's accessible seller profiles (owned + READ/WRITE shared) and selected profile id. */
+const useScoutProfileSelection = () => {
+  const client = useApolloClient();
+  const [profiles, setProfiles] = useState<ScoutProfileOption[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<ReportFailure | undefined>(undefined);
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
 
-type SellerOrder = UnitOrderDetail & { sellerName: string };
-
-type ProductTotals = Record<string, number>;
-
-const getActiveCampaigns = (data?: { listMySharedCampaigns: GqlSharedCampaign[] }) =>
-  data?.listMySharedCampaigns?.filter((campaign) => campaign.isActive) || [];
-
-const getProductList = (report?: UnitReport): string[] => {
-  if (!report) return [];
-  const allProducts = new Set<string>();
-  report.sellers.forEach((seller) => {
-    seller.orders.forEach((order) => {
-      order.lineItems.forEach((item) => allProducts.add(item.productName));
-    });
-  });
-  return Array.from(allProducts).sort();
-};
-
-const getAllOrders = (report?: UnitReport): SellerOrder[] => {
-  if (!report) return [];
-  return report.sellers.flatMap((seller) =>
-    seller.orders.map((order) => ({ ...order, sellerName: seller.sellerName })),
-  );
-};
-
-const calculateSellerProductTotals = (
-  seller: UnitSellerSummary,
-  productList: string[],
-): { totals: ProductTotals; totalItems: number } => {
-  const totals: ProductTotals = {};
-  let totalItems = 0;
-  seller.orders.forEach((order) => {
-    order.lineItems.forEach((item) => {
-      totals[item.productName] = (totals[item.productName] || 0) + item.quantity;
-      totalItems += item.quantity;
-    });
-  });
-  productList.forEach((product) => {
-    if (!totals[product]) totals[product] = 0;
-  });
-  return { totals, totalItems };
-};
-
-const calculateGrandTotals = (report: UnitReport, productList: string[]) => {
-  const grandTotals: ProductTotals = {};
-  let grandTotalItems = 0;
-  report.sellers.forEach((seller) => {
-    seller.orders.forEach((order) => {
-      order.lineItems.forEach((item) => {
-        grandTotals[item.productName] = (grandTotals[item.productName] || 0) + item.quantity;
-        grandTotalItems += item.quantity;
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(undefined);
+    void fetchAllScoutProfiles(client)
+      .then((loaded) => {
+        if (!active) {
+          return;
+        }
+        setProfiles(loaded);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (!active) {
+          return;
+        }
+        setError(toWalkError(err));
+        setLoading(false);
       });
-    });
-  });
-  productList.forEach((product) => {
-    if (!grandTotals[product]) grandTotals[product] = 0;
-  });
-  return { grandTotals, grandTotalItems };
+    return () => {
+      active = false;
+    };
+  }, [client]);
+
+  useEffect(() => {
+    if (profiles.length === 0) {
+      return;
+    }
+    if (selectedProfileId !== null && profiles.some((profile) => profile.profileId === selectedProfileId)) {
+      return;
+    }
+    setSelectedProfileId(profiles[0].profileId);
+  }, [profiles, selectedProfileId]);
+
+  const selectProfile = useCallback((profileId: string) => {
+    setSelectedProfileId(profileId);
+  }, []);
+
+  return { profiles, loading, error, selectedProfileId, selectProfile };
 };
 
-const calculateProductTotalsForOrders = (orders: SellerOrder[]) => {
-  const totals: ProductTotals = {};
-  orders.forEach((order) => {
-    order.lineItems.forEach((item) => {
-      totals[item.productName] = (totals[item.productName] || 0) + item.quantity;
-    });
-  });
-  return totals;
-};
+type ProfileCampaignConnection = GqlListCampaignsByProfileQuery['listCampaignsByProfile'];
 
-const calculateTotalItems = (report?: UnitReport): number => {
-  if (!report) return 0;
-  return report.sellers.reduce((sum, seller) => {
-    const sellerItems = seller.orders.reduce((orderSum, order) => {
-      return orderSum + order.lineItems.reduce((itemSum, item) => itemSum + item.quantity, 0);
-    }, 0);
-    return sum + sellerItems;
-  }, 0);
-};
-
-const getTopSellers = (report?: UnitReport) => {
-  if (!report) return [] as UnitSellerSummary[];
-  return [...report.sellers].sort((a, b) => b.totalSales - a.totalSales).slice(0, 5);
-};
-
-const buildSellerReportWorkbook = async (report: UnitReport, productList: string[]) => {
-  const XLSX = await import('xlsx');
-
-  const wb = XLSX.utils.book_new();
-
-  const headerRow = ['Scout Name', ...productList, 'Total Items', 'Total Sales'].map(sanitizeReportValue);
-
-  const dataRows = report.sellers.map((seller) => {
-    const { totals, totalItems } = calculateSellerProductTotals(seller, productList);
-    return [
-      sanitizeReportValue(seller.sellerName),
-      ...productList.map((product) => totals[product] || 0),
-      totalItems,
-      seller.totalSales,
-    ];
-  });
-
-  const { grandTotals, grandTotalItems } = calculateGrandTotals(report, productList);
-  const totalsRow = [
-    sanitizeReportValue('Total'),
-    ...productList.map((product) => grandTotals[product] || 0),
-    grandTotalItems,
-    report.totalSales,
-  ];
-
-  const sheetData = [headerRow, ...dataRows, totalsRow];
-  const sheet = XLSX.utils.aoa_to_sheet(sheetData);
-  XLSX.utils.book_append_sheet(wb, sheet, 'Seller Report');
-
-  const fileName = `${report.unitType}_${report.unitNumber}_${report.campaignName}_${report.campaignYear}_Seller_Report.xlsx`;
-  XLSX.writeFile(wb, fileName);
-};
-
-const buildOrderDetailsWorkbook = async (report: UnitReport, allOrders: SellerOrder[], allProducts: string[]) => {
-  const XLSX = await import('xlsx');
-
-  const wb = XLSX.utils.book_new();
-
-  const headerRow = ['Scout', 'Customer', ...allProducts, 'Total'].map(sanitizeReportValue);
-
-  const dataRows = allOrders.map((order) => {
-    const productQuantities = allProducts.map((product) => {
-      const totalQuantity = order.lineItems
-        .filter((li) => li.productName === product)
-        .reduce((sum, item) => sum + item.quantity, 0);
-      return totalQuantity || '';
-    });
-
-    return [
-      sanitizeReportValue(order.sellerName),
-      sanitizeReportValue(order.customerName),
-      ...productQuantities,
-      order.totalAmount,
-    ];
-  });
-
-  const productTotals = calculateProductTotalsForOrders(allOrders);
-  const totalsRow = [
-    sanitizeReportValue('Total'),
-    sanitizeReportValue(''),
-    ...allProducts.map((product) => productTotals[product] || 0),
-    report.totalSales,
-  ];
-
-  const sheetData = [headerRow, ...dataRows, totalsRow];
-  const sheet = XLSX.utils.aoa_to_sheet(sheetData);
-  XLSX.utils.book_append_sheet(wb, sheet, 'Order Details');
-
-  const fileName = `${report.unitType}_${report.unitNumber}_${report.campaignName}_${report.campaignYear}_Order_Details.xlsx`;
-  XLSX.writeFile(wb, fileName);
-};
-
-interface CampaignSelectorProps {
-  campaigns: GqlSharedCampaign[];
-  selectedCode: string;
-  loading: boolean;
-  selectedCampaign: GqlSharedCampaign | undefined;
-  onSelect: (code: string) => void;
-  onGenerate: () => void;
-  canGenerate: boolean;
-  loadingReport: boolean;
+interface CampaignsWalkAccumulator {
+  campaigns: ProfileCampaignRecord[];
+  seenTokens: Set<string>;
+  nextToken: string | null;
 }
 
-const CampaignSelectorCard: React.FC<CampaignSelectorProps> = ({
-  campaigns,
-  selectedCode,
-  loading,
-  selectedCampaign,
-  onSelect,
-  onGenerate,
-  canGenerate,
-  loadingReport,
+/** Merges one page of profile campaigns, rejecting cyclic continuation tokens. */
+function absorbCampaignsPage(acc: CampaignsWalkAccumulator, connection: ProfileCampaignConnection): void {
+  acc.campaigns.push(...connection.campaigns);
+  if (!isNonEmptyToken(connection.nextToken)) {
+    acc.nextToken = null;
+    return;
+  }
+  if (acc.seenTokens.has(connection.nextToken)) {
+    throw new Error(`Cyclic campaign pagination: "${connection.nextToken}"`);
+  }
+  acc.seenTokens.add(connection.nextToken);
+  acc.nextToken = connection.nextToken;
+}
+
+/** Fetches one page of LIST_CAMPAIGNS_BY_PROFILE for a profile. */
+async function fetchCampaignsPage(
+  client: ApolloClient,
+  profileId: string,
+  nextToken: string | null,
+): Promise<ProfileCampaignConnection> {
+  const variables = nextToken === null ? { profileId } : { profileId, nextToken };
+  const result = await client.query<GqlListCampaignsByProfileQuery>({
+    query: LIST_CAMPAIGNS_BY_PROFILE,
+    variables,
+    fetchPolicy: 'network-only',
+    errorPolicy: 'all',
+  });
+  if (result.error) {
+    throw result.error;
+  }
+  const connection = result.data?.listCampaignsByProfile;
+  if (connection === undefined) {
+    throw new Error('Profile campaigns returned no data');
+  }
+  return connection;
+}
+
+/** Walks every nextToken page of LIST_CAMPAIGNS_BY_PROFILE for one profile. */
+async function loadAllProfileCampaigns(
+  client: ApolloClient,
+  profileId: string,
+  signal: AbortSignal,
+): Promise<ProfileCampaignRecord[]> {
+  const acc: CampaignsWalkAccumulator = { campaigns: [], seenTokens: new Set(), nextToken: null };
+  do {
+    const page = await fetchCampaignsPage(client, profileId, acc.nextToken);
+    if (signal.aborted) {
+      return acc.campaigns;
+    }
+    absorbCampaignsPage(acc, page);
+  } while (acc.nextToken !== null && !signal.aborted);
+  return acc.campaigns;
+}
+
+/** The selected profile's campaigns (all nextToken pages) and selected campaign id. */
+const useScoutCampaignSelection = (selectedProfileId: string | null) => {
+  const client = useApolloClient();
+  const [campaigns, setCampaigns] = useState<ProfileCampaignRecord[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<ReportFailure | undefined>(undefined);
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (selectedProfileId === null) {
+      setCampaigns([]);
+      setLoading(false);
+      setError(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    setCampaigns([]);
+    setLoading(true);
+    setError(undefined);
+    void loadAllProfileCampaigns(client, selectedProfileId, controller.signal)
+      .then((loaded) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setCampaigns(loaded);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setError(toWalkError(err));
+        setLoading(false);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [client, selectedProfileId]);
+
+  useEffect(() => {
+    if (campaigns.length === 0) {
+      setSelectedCampaignId(null);
+      return;
+    }
+    if (selectedCampaignId !== null && campaigns.some((campaign) => campaign.campaignId === selectedCampaignId)) {
+      return;
+    }
+    setSelectedCampaignId(campaigns[0].campaignId);
+  }, [campaigns, selectedCampaignId]);
+
+  const selectCampaign = useCallback((campaignId: string) => {
+    setSelectedCampaignId(campaignId);
+  }, []);
+
+  return { campaigns, loading, error, selectedCampaignId, selectCampaign };
+};
+
+/** The scout dataset query for one campaign, skipped while no campaign is selected. */
+const useScoutDataset = (campaignId: string | null) =>
+  useQuery<GqlScoutCampaignDatasetQuery>(SCOUT_CAMPAIGN_DATASET, {
+    variables: { campaignId: campaignId ?? '' },
+    skip: campaignId === null,
+    fetchPolicy: 'network-only',
+  });
+
+type ScoutOrdersPageFetcher = (
+  campaignId: string,
+  nextToken: string | null,
+) => Promise<ScoutReportConnection>;
+
+/** Fetches one page of the caller's scout-report orders through the narrow, PII-free query. */
+const useScoutOrdersPageFetcher = (): ScoutOrdersPageFetcher => {
+  const client = useApolloClient();
+
+  return useCallback(
+    async (campaignId: string, nextToken: string | null) => {
+      const result = await client.query<ListScoutReportOrdersQuery, ListScoutReportOrdersVariables>({
+        query: LIST_SCOUT_REPORT_ORDERS,
+        variables: { campaignId, nextToken },
+        fetchPolicy: 'network-only',
+        errorPolicy: 'all',
+      });
+      if (result.error) {
+        throw result.error;
+      }
+      const connection = result.data?.listOrdersByCampaign;
+      if (connection === undefined) {
+        throw new Error('Scout report orders returned no data');
+      }
+      return connection;
+    },
+    [client],
+  );
+};
+
+const isNonEmptyToken = (token: string | null | undefined): token is string =>
+  typeof token === 'string' && token !== '';
+
+interface ScoutOrdersWalkAccumulator {
+  orders: ScoutOrderInput[];
+  seenTokens: Set<string>;
+  nextToken: string | null;
+}
+
+/** Merges one fetched page into the walk accumulator, tracking continuation tokens and rejecting cycles. */
+function absorbScoutOrdersPage(acc: ScoutOrdersWalkAccumulator, connection: ScoutReportConnection): void {
+  acc.orders.push(...mapScoutOrders(connection.orders));
+  if (!isNonEmptyToken(connection.nextToken)) {
+    acc.nextToken = null;
+    return;
+  }
+  if (acc.seenTokens.has(connection.nextToken)) {
+    throw new Error(`Cyclic scout order pagination: "${connection.nextToken}"`);
+  }
+  acc.seenTokens.add(connection.nextToken);
+  acc.nextToken = connection.nextToken;
+}
+
+/** Walks every nextToken page of LIST_SCOUT_REPORT_ORDERS to completion (never truncating). */
+async function loadAllScoutOrders(
+  fetchPage: ScoutOrdersPageFetcher,
+  campaignId: string,
+  signal: AbortSignal,
+): Promise<ScoutOrderInput[]> {
+  const acc: ScoutOrdersWalkAccumulator = { orders: [], seenTokens: new Set(), nextToken: null };
+  do {
+    const page = await fetchPage(campaignId, acc.nextToken);
+    if (signal.aborted) {
+      return acc.orders;
+    }
+    absorbScoutOrdersPage(acc, page);
+  } while (acc.nextToken !== null && !signal.aborted);
+  return acc.orders;
+}
+
+/** The fully paginated scout orders walk for one campaign: its orders, loading state, failure, and restart. */
+const useScoutOrdersWalk = (campaignId: string | null) => {
+  const fetchPage = useScoutOrdersPageFetcher();
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [orders, setOrders] = useState<ScoutOrderInput[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<ReportFailure | undefined>(undefined);
+
+  useEffect(() => {
+    if (campaignId === null) {
+      setOrders([]);
+      setLoading(false);
+      setError(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    setError(undefined);
+    void loadAllScoutOrders(fetchPage, campaignId, controller.signal)
+      .then((loaded) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setOrders(loaded);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setError(toWalkError(err));
+        setLoading(false);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [campaignId, refreshNonce, fetchPage]);
+
+  const restart = useCallback(() => {
+    setRefreshNonce((nonce) => nonce + 1);
+  }, []);
+
+  return { orders, loading, error, restart };
+};
+
+/** The scout report: its dataset, the caller's orders (all pages), combined loading/error state, and refresh. */
+const useScoutReport = (campaignId: string | null) => {
+  const datasetQuery = useScoutDataset(campaignId);
+  const ordersWalk = useScoutOrdersWalk(campaignId);
+
+  const refresh = () => {
+    void datasetQuery.refetch();
+    ordersWalk.restart();
+  };
+
+  return {
+    dataset: datasetQuery.data?.scoutCampaignDataset,
+    orders: ordersWalk.orders,
+    loading: datasetQuery.loading || ordersWalk.loading,
+    error: firstError(datasetQuery.error, ordersWalk.error),
+    refresh,
+  };
+};
+
+interface UnitReportAreaProps {
+  dataset: RawUnitDataset | undefined;
+  orderLines: UnitCampaignOrderLineInput[];
+  loading: boolean;
+  error: ReportFailure | undefined;
+  refresh: () => void;
+  activeTab: UnitReportTabValue;
+  onTabChange: (tab: UnitReportTabValue) => void;
+}
+
+/**
+ * The unit report area: initial loading (no dataset yet), a failed load with
+ * Retry, or the four report tabs. While a Refresh is in flight the dataset is
+ * already loaded, so UnitReportsPanel stays mounted and never resets its tab.
+ */
+const UnitReportArea: React.FC<UnitReportAreaProps> = ({
+  dataset,
+  orderLines,
+  error,
+  refresh,
+  activeTab,
+  onTabChange,
 }) => {
+  if (error !== undefined) {
+    return <ReportErrorWithRetry message={error.message} onRetry={refresh} />;
+  }
+  if (dataset === undefined) {
+    return <LoadingState />;
+  }
+  return (
+    <UnitReportsPanel
+      dataset={adaptUnitCampaignDataset(dataset)}
+      orderLines={orderLines}
+      generatedAt={formatPrintTimestamp(dataset.snapshotAt, dataset.unitTimezone)}
+      onRefresh={refresh}
+      activeTab={activeTab}
+      onTabChange={onTabChange}
+    />
+  );
+};
+
+interface ScoutReportAreaProps {
+  dataset: RawScoutDataset | undefined;
+  orders: ScoutOrderInput[];
+  loading: boolean;
+  error: ReportFailure | undefined;
+  refresh: () => void;
+}
+
+/** The scout report area: loading, a failed load with Retry, or the participant-safe report. */
+const ScoutReportArea: React.FC<ScoutReportAreaProps> = ({ dataset, orders, loading, error, refresh }) => {
   if (loading) {
-    return (
-      <CampaignSelectorShell>
-        <CircularProgress />
-      </CampaignSelectorShell>
-    );
+    return <LoadingState />;
   }
-
-  if (!campaigns.length) {
-    return (
-      <CampaignSelectorShell>
-        <Alert severity="info">
-          You don't have any active shared campaigns yet. Create one to start generating reports.
-        </Alert>
-      </CampaignSelectorShell>
-    );
+  if (error !== undefined) {
+    return <ReportErrorWithRetry message={error.message} onRetry={refresh} />;
   }
-
+  if (dataset === undefined) {
+    return <LoadingState />;
+  }
   return (
-    <CampaignSelectorShell>
-      <CampaignSelectorForm
-        campaigns={campaigns}
-        selectedCode={selectedCode}
-        selectedCampaign={selectedCampaign}
-        onSelect={onSelect}
-        onGenerate={onGenerate}
-        canGenerate={canGenerate}
-        loadingReport={loadingReport}
-      />
-    </CampaignSelectorShell>
+    <ScoutReportPanel
+      dataset={dataset}
+      orders={orders}
+      generatedAt={formatPrintTimestamp(dataset.snapshotAt, dataset.unitTimezone ?? 'UTC')}
+      onRefresh={refresh}
+    />
   );
 };
 
-const CampaignSelectorShell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <Paper sx={{ p: 3 }}>
+interface UnitCampaignSectionProps {
+  campaigns: UnitCampaignRecord[];
+  campaignsLoading: boolean;
+  campaignsError: ReportFailure | undefined;
+  selectedCampaignId: string | null;
+  onSelectCampaign: (campaignId: string) => void;
+  activeTab: UnitReportTabValue;
+  onTabChange: (tab: UnitReportTabValue) => void;
+  report: {
+    dataset: RawUnitDataset | undefined;
+    orderLines: UnitCampaignOrderLineInput[];
+    loading: boolean;
+    error: ReportFailure | undefined;
+    refresh: () => void;
+  };
+}
+
+/** The campaign selector plus the unit report area, behind the unit selector. */
+const UnitCampaignSection: React.FC<UnitCampaignSectionProps> = ({
+  campaigns,
+  campaignsLoading,
+  campaignsError,
+  selectedCampaignId,
+  onSelectCampaign,
+  activeTab,
+  onTabChange,
+  report,
+}) => {
+  if (campaignsLoading) {
+    return <LoadingState />;
+  }
+  if (campaignsError !== undefined) {
+    return <ErrorAlert message={`Failed to load unit campaigns: ${campaignsError.message}`} />;
+  }
+  if (campaigns.length === 0) {
+    return <EmptyState title="No unit campaigns yet" message="Create a unit campaign to view unit reports." />;
+  }
+  return (
     <Stack spacing={2}>
-      <Typography variant="h6">Select Shared Campaign</Typography>
-      {children}
+      <SelectField
+        label="Unit Campaign"
+        testId="report-unit-campaign-select"
+        value={selectedCampaignId}
+        options={campaigns.map((campaign) => ({ id: campaign.unitCampaignId, label: campaignLabel(campaign) }))}
+        onSelect={onSelectCampaign}
+      />
+      <UnitReportArea {...report} activeTab={activeTab} onTabChange={onTabChange} />
     </Stack>
-  </Paper>
-);
-
-const CampaignSelectorForm: React.FC<{
-  campaigns: GqlSharedCampaign[];
-  selectedCode: string;
-  selectedCampaign: GqlSharedCampaign | undefined;
-  onSelect: (code: string) => void;
-  onGenerate: () => void;
-  canGenerate: boolean;
-  loadingReport: boolean;
-}> = ({ campaigns, selectedCode, selectedCampaign, onSelect, onGenerate, canGenerate, loadingReport }) => (
-  <Stack spacing={2}>
-    <TextField
-      select
-      label="Shared Campaign"
-      value={selectedCode}
-      onChange={(event) => onSelect(event.target.value)}
-      fullWidth
-      helperText="Select a shared campaign to view its sales report"
-    >
-      {campaigns.map((campaign) => (
-        <MenuItem key={campaign.sharedCampaignCode} value={campaign.sharedCampaignCode}>
-          {campaign.unitType} {campaign.unitNumber} - {campaign.campaignName} {campaign.campaignYear} (
-          {campaign.catalog?.catalogName ?? 'Unknown'}){campaign.description ? ` - ${campaign.description}` : ''}
-        </MenuItem>
-      ))}
-    </TextField>
-
-    {selectedCampaign ? <CampaignDetails campaign={selectedCampaign} /> : null}
-
-    <Button
-      variant="contained"
-      onClick={onGenerate}
-      disabled={!canGenerate || loadingReport}
-      startIcon={loadingReport ? <CircularProgress size={20} /> : <ReportIcon />}
-    >
-      {loadingReport ? 'Generating...' : 'Generate Report'}
-    </Button>
-  </Stack>
-);
-
-const CampaignDetails: React.FC<{ campaign: GqlSharedCampaign }> = ({ campaign }) => (
-  <Paper variant="outlined" sx={{ p: 2, bgcolor: 'grey.50' }}>
-    <Typography variant="subtitle2" gutterBottom>
-      Campaign Details:
-    </Typography>
-    <Stack spacing={0.5}>
-      <Typography variant="body2">
-        <strong>Unit:</strong> {campaign.unitType} {campaign.unitNumber}
-      </Typography>
-      <Typography variant="body2">
-        <strong>Location:</strong> {campaign.city}, {campaign.state}
-      </Typography>
-      <Typography variant="body2">
-        <strong>Campaign:</strong> {campaign.campaignName} {campaign.campaignYear}
-      </Typography>
-      <Typography variant="body2">
-        <strong>Catalog:</strong> {campaign.catalog?.catalogName ?? 'Unknown'}
-      </Typography>
-    </Stack>
-  </Paper>
-);
-
-const ReportSummaryChips: React.FC<{ report: UnitReport }> = ({ report }) => (
-  <Stack direction="row" spacing={2} flexWrap="wrap">
-    <Chip label={`${report.sellers.length} Sellers`} color="primary" variant="outlined" />
-    <Chip label={`${report.totalOrders} Orders`} color="secondary" variant="outlined" />
-    <Chip label={`${formatCurrency(report.totalSales)} Total Sales`} color="success" variant="outlined" />
-  </Stack>
-);
-
-const ReportViewSelector: React.FC<{
-  view: ReportView;
-  onChange: (view: ReportView) => void;
-}> = ({ view, onChange }) => (
-  <Stack direction="row" spacing={1} flexWrap="wrap">
-    <Button variant={view === 'unit' ? 'contained' : 'outlined'} onClick={() => onChange('unit')}>
-      Unit Summary
-    </Button>
-    <Button variant={view === 'summary' ? 'contained' : 'outlined'} onClick={() => onChange('summary')}>
-      Seller Report
-    </Button>
-    <Button variant={view === 'detailed' ? 'contained' : 'outlined'} onClick={() => onChange('detailed')}>
-      Order Details
-    </Button>
-  </Stack>
-);
-
-const SellerReportSection: React.FC<{
-  report: UnitReport;
-  productList: string[];
-  onExport: () => void;
-}> = ({ report, productList, onExport }) => (
-  <Paper sx={{ p: { xs: 1.5, sm: 3 } }}>
-    <Box
-      sx={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        mb: 2,
-      }}
-    >
-      <Typography variant="h6">Seller Report</Typography>
-      <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={onExport}>
-        Export to Excel
-      </Button>
-    </Box>
-    <TableContainer sx={{ overflowX: 'auto' }}>
-      <Table size="small">
-        <TableHead>
-          <TableRow sx={{ bgcolor: 'grey.100' }}>
-            <TableCell>
-              <strong>Scout</strong>
-            </TableCell>
-            {productList.map((productName) => (
-              <TableCell key={productName} align="center">
-                <strong>{productName}</strong>
-              </TableCell>
-            ))}
-            <TableCell align="center">
-              <strong>Total Items</strong>
-            </TableCell>
-            <TableCell align="right">
-              <strong>Total Sales</strong>
-            </TableCell>
-          </TableRow>
-        </TableHead>
-        <TableBody>
-          {report.sellers.map((seller) => {
-            const { totals, totalItems } = calculateSellerProductTotals(seller, productList);
-            return (
-              <TableRow key={seller.profileId}>
-                <TableCell>{seller.sellerName}</TableCell>
-                {productList.map((productName) => (
-                  <TableCell key={productName} align="center">
-                    {totals[productName] || 0}
-                  </TableCell>
-                ))}
-                <TableCell align="center">
-                  <strong>{totalItems}</strong>
-                </TableCell>
-                <TableCell align="right">{formatCurrency(seller.totalSales)}</TableCell>
-              </TableRow>
-            );
-          })}
-          <SellerTotalsRow report={report} productList={productList} />
-        </TableBody>
-      </Table>
-    </TableContainer>
-  </Paper>
-);
-
-const SellerTotalsRow: React.FC<{
-  report: UnitReport;
-  productList: string[];
-}> = ({ report, productList }) => {
-  const { grandTotals, grandTotalItems } = calculateGrandTotals(report, productList);
-  return (
-    <TableRow sx={{ bgcolor: 'grey.100' }}>
-      <TableCell>
-        <strong>Total</strong>
-      </TableCell>
-      {productList.map((productName) => (
-        <TableCell key={productName} align="center">
-          <strong>{grandTotals[productName] || 0}</strong>
-        </TableCell>
-      ))}
-      <TableCell align="center">
-        <strong>{grandTotalItems}</strong>
-      </TableCell>
-      <TableCell align="right">
-        <strong>{formatCurrency(report.totalSales)}</strong>
-      </TableCell>
-    </TableRow>
   );
 };
 
-const OrderDetailsSection: React.FC<{
-  report: UnitReport;
-  allOrders: SellerOrder[];
-  allProducts: string[];
-  onExport: () => void;
-}> = ({ report, allOrders, allProducts, onExport }) => (
-  <Paper sx={{ p: { xs: 1.5, sm: 3 } }}>
-    <Box
-      sx={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        mb: 2,
-      }}
-    >
-      <Typography variant="h6">All Orders</Typography>
-      <Button size="small" variant="outlined" startIcon={<DownloadIcon />} onClick={onExport}>
-        Export to Excel
-      </Button>
-    </Box>
-    <TableContainer sx={{ overflowX: 'auto' }}>
-      <Table size="small">
-        <TableHead>
-          <TableRow sx={{ bgcolor: 'grey.100' }}>
-            <TableCell>
-              <strong>Scout</strong>
-            </TableCell>
-            <TableCell>
-              <strong>Customer</strong>
-            </TableCell>
-            {allProducts.map((product) => (
-              <TableCell key={product} align="center">
-                <strong>{product}</strong>
-              </TableCell>
-            ))}
-            <TableCell align="right">
-              <strong>Total</strong>
-            </TableCell>
-          </TableRow>
-        </TableHead>
-        <TableBody>
-          {allOrders.map((order) => (
-            <TableRow key={order.orderId}>
-              <TableCell>{order.sellerName}</TableCell>
-              <TableCell>{order.customerName}</TableCell>
-              {allProducts.map((product) => {
-                const totalQuantity = order.lineItems
-                  .filter((line) => line.productName === product)
-                  .reduce((sum, item) => sum + item.quantity, 0);
-                return (
-                  <TableCell key={product} align="center">
-                    {totalQuantity > 0 ? totalQuantity : '-'}
-                  </TableCell>
-                );
-              })}
-              <TableCell align="right" sx={{ fontWeight: 'bold' }}>
-                {formatCurrency(order.totalAmount)}
-              </TableCell>
-            </TableRow>
-          ))}
-          <OrderTotalsRow report={report} allOrders={allOrders} allProducts={allProducts} />
-        </TableBody>
-      </Table>
-    </TableContainer>
-  </Paper>
-);
+interface ScoutCampaignSectionProps {
+  campaigns: ProfileCampaignRecord[];
+  campaignsLoading: boolean;
+  campaignsError: ReportFailure | undefined;
+  selectedCampaignId: string | null;
+  onSelectCampaign: (campaignId: string) => void;
+  report: {
+    dataset: RawScoutDataset | undefined;
+    orders: ScoutOrderInput[];
+    loading: boolean;
+    error: ReportFailure | undefined;
+    refresh: () => void;
+  };
+}
 
-const OrderTotalsRow: React.FC<{
-  report: UnitReport;
-  allOrders: SellerOrder[];
-  allProducts: string[];
-}> = ({ report, allOrders, allProducts }) => {
-  const productTotals = calculateProductTotalsForOrders(allOrders);
+/** The campaign selector plus the scout report area, behind the profile selector. */
+const ScoutCampaignSection: React.FC<ScoutCampaignSectionProps> = ({
+  campaigns,
+  campaignsLoading,
+  campaignsError,
+  selectedCampaignId,
+  onSelectCampaign,
+  report,
+}) => {
+  if (campaignsLoading) {
+    return <LoadingState />;
+  }
+  if (campaignsError !== undefined) {
+    return <ErrorAlert message={`Failed to load campaigns: ${campaignsError.message}`} />;
+  }
+  if (campaigns.length === 0) {
+    return <EmptyState title="No campaigns yet" message="Create a campaign on this profile to view the scout report." />;
+  }
   return (
-    <TableRow sx={{ bgcolor: 'grey.100' }}>
-      <TableCell colSpan={2}>
-        <strong>Total</strong>
-      </TableCell>
-      {allProducts.map((product) => (
-        <TableCell key={product} align="center">
-          <strong>{productTotals[product] || 0}</strong>
-        </TableCell>
-      ))}
-      <TableCell align="right">
-        <strong>{formatCurrency(report.totalSales)}</strong>
-      </TableCell>
-    </TableRow>
+    <Stack spacing={2}>
+      <SelectField
+        label="Campaign"
+        testId="report-campaign-select"
+        value={selectedCampaignId}
+        options={campaigns.map((campaign) => ({ id: campaign.campaignId, label: campaignLabel(campaign) }))}
+        onSelect={onSelectCampaign}
+      />
+      <ScoutReportArea {...report} />
+    </Stack>
   );
 };
 
-const UnitSummarySection: React.FC<{
-  report: UnitReport;
-  totalItems: number;
-  topSellers: UnitSellerSummary[];
-}> = ({ report, totalItems, topSellers }) => (
-  <Paper sx={{ p: 3 }}>
-    <Stack spacing={3}>
-      <Typography variant="h6">Unit Overview</Typography>
+/** The Unit Reports mode: unit selector, campaign selector, and the unit report area. */
+const UnitReportsMode: React.FC = () => {
+  const { units, loading: unitsLoading, error: unitsError, selectedUnitId, selectUnit } = useUnitSelection();
+  const { campaigns, loading: campaignsLoading, error: campaignsError, selectedCampaignId, selectCampaign } =
+    useUnitCampaignSelection(selectedUnitId);
+  const report = useUnitCampaignReport(selectedCampaignId);
+  const [activeTab, setActiveTab] = useState<UnitReportTabValue>('show-sell');
 
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={3}>
-        <Box flex={1}>
-          <Typography variant="body2" color="text.secondary">
-            Total Sellers
-          </Typography>
-          <Typography variant="h4">{report.sellers.length}</Typography>
-        </Box>
-        <Box flex={1}>
-          <Typography variant="body2" color="text.secondary">
-            Total Orders
-          </Typography>
-          <Typography variant="h4">{report.totalOrders}</Typography>
-        </Box>
-        <Box flex={1}>
-          <Typography variant="body2" color="text.secondary">
-            Total Items
-          </Typography>
-          <Typography variant="h4">{totalItems}</Typography>
-        </Box>
-        <Box flex={1}>
-          <Typography variant="body2" color="text.secondary">
-            Total Sales
-          </Typography>
-          <Typography variant="h4" color="success.main">
-            {formatCurrency(report.totalSales)}
-          </Typography>
-        </Box>
-        <Box flex={1}>
-          <Typography variant="body2" color="text.secondary">
-            Avg per Seller
-          </Typography>
-          <Typography variant="h4">{formatCurrency(report.sellers.length > 0 ? report.totalSales / report.sellers.length : 0)}</Typography>
-        </Box>
-      </Stack>
-
-      <Typography variant="h6" sx={{ mt: 2 }}>
-        Top Sellers
-      </Typography>
-      <TableContainer sx={{ width: '100%', overflowX: 'auto' }}>
-        <Table>
-          <TableHead>
-            <TableRow>
-              <TableCell>Rank</TableCell>
-              <TableCell>Seller</TableCell>
-              <TableCell align="right">Items</TableCell>
-              <TableCell align="right">Sales</TableCell>
-              <TableCell align="right">% of Total</TableCell>
-            </TableRow>
-          </TableHead>
-          <TableBody>
-            {topSellers.map((seller, idx) => {
-              const sellerItems = seller.orders.reduce((orderSum, order) => {
-                return orderSum + order.lineItems.reduce((itemSum, item) => itemSum + item.quantity, 0);
-              }, 0);
-
-              return (
-                <TableRow key={seller.profileId}>
-                  <TableCell>{idx + 1}</TableCell>
-                  <TableCell>{seller.sellerName}</TableCell>
-                  <TableCell align="right">{sellerItems}</TableCell>
-                  <TableCell align="right">{formatCurrency(seller.totalSales)}</TableCell>
-                  <TableCell align="right">{report.totalSales > 0 ? ((seller.totalSales / report.totalSales) * 100).toFixed(1) : '0.0'}%</TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      </TableContainer>
+  if (unitsLoading) {
+    return <LoadingState />;
+  }
+  if (unitsError !== undefined) {
+    return <ErrorAlert message={`Failed to load units: ${unitsError.message}`} />;
+  }
+  if (units.length === 0) {
+    return <EmptyState title="No units available" message="Create or join a unit to view unit campaign reports." />;
+  }
+  return (
+    <Stack spacing={2}>
+      <SelectField
+        label="Unit"
+        testId="report-unit-select"
+        value={selectedUnitId}
+        options={units.map((unit) => ({ id: unit.unitId, label: unitLabel(unit) }))}
+        onSelect={selectUnit}
+      />
+      <UnitCampaignSection
+        campaigns={campaigns}
+        campaignsLoading={campaignsLoading}
+        campaignsError={campaignsError}
+        selectedCampaignId={selectedCampaignId}
+        onSelectCampaign={selectCampaign}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+        report={report}
+      />
     </Stack>
-  </Paper>
-);
+  );
+};
 
+/** The My Scout Report mode: profile selector, campaign selector, and the scout report area. */
+const ScoutReportsMode: React.FC = () => {
+  const { profiles, loading: profilesLoading, error: profilesError, selectedProfileId, selectProfile } =
+    useScoutProfileSelection();
+  const { campaigns, loading: campaignsLoading, error: campaignsError, selectedCampaignId, selectCampaign } =
+    useScoutCampaignSelection(selectedProfileId);
+  const report = useScoutReport(selectedCampaignId);
+
+  if (profilesLoading) {
+    return <LoadingState />;
+  }
+  if (profilesError !== undefined) {
+    return <ErrorAlert message={`Failed to load seller profiles: ${profilesError.message}`} />;
+  }
+  if (profiles.length === 0) {
+    return <EmptyState title="No seller profiles yet" message="Create a seller profile to view the scout campaign report." />;
+  }
+  return (
+    <Stack spacing={2}>
+      <SelectField
+        label="Seller Profile"
+        testId="report-profile-select"
+        value={selectedProfileId}
+        options={profiles.map((profile) => ({ id: profile.profileId, label: profile.sellerName }))}
+        onSelect={selectProfile}
+      />
+      <ScoutCampaignSection
+        campaigns={campaigns}
+        campaignsLoading={campaignsLoading}
+        campaignsError={campaignsError}
+        selectedCampaignId={selectedCampaignId}
+        onSelectCampaign={selectCampaign}
+        report={report}
+      />
+    </Stack>
+  );
+};
+
+/** Campaign Reports: the mode tabs over the unit and scout report modes. */
 export const CampaignReportsPage: React.FC = () => {
-  const {
-    campaigns,
-    sharedCampaignsLoading,
-    selectedSharedCampaignCode,
-    setSelectedSharedCampaignCode,
-    selectedCampaign,
-    canGenerateReport,
-    report,
-    loading,
-    error,
-    reportView,
-    setReportView,
-    productList,
-    allOrders,
-    allProducts,
-    totalItems,
-    topSellers,
-    handleGenerateReport,
-    handleExportSellerReport,
-    handleExportOrderDetails,
-    snackbarMessage,
-    snackbarOpen,
-    snackbarKey,
-    closeSnackbar,
-  } = useCampaignReportState();
+  const { mode, setMode } = useReportMode();
 
   return (
     <Box sx={{ p: 3 }}>
       <Stack spacing={3}>
-        <PageHeader
-          title="Shared Campaign Reports"
-          subtitle="View aggregated sales data for all sellers in your shared campaigns"
-          icon={ReportIcon}
-        />
-
-        <CampaignSelectorCard
-          campaigns={campaigns}
-          selectedCode={selectedSharedCampaignCode}
-          loading={sharedCampaignsLoading}
-          selectedCampaign={selectedCampaign}
-          onSelect={setSelectedSharedCampaignCode}
-          onGenerate={handleGenerateReport}
-          canGenerate={canGenerateReport}
-          loadingReport={loading}
-        />
-
-        {error ? <Alert severity="error">Error loading report: {error.message}</Alert> : null}
-
-        <ReportPanels
-          report={report}
-          reportView={reportView}
-          onChangeView={setReportView}
-          productList={productList}
-          allOrders={allOrders}
-          allProducts={allProducts}
-          totalItems={totalItems}
-          topSellers={topSellers}
-          onExportSellerReport={handleExportSellerReport}
-          onExportOrderDetails={handleExportOrderDetails}
-        />
+        <PageHeader title="Campaign Reports" subtitle="Generate and export unit and scout reports in your browser." />
+        <ReportModeTabs mode={mode} onChange={setMode} />
+        {mode === 'unit' ? <UnitReportsMode /> : <ScoutReportsMode />}
       </Stack>
-
-      <Snackbar
-        key={snackbarKey}
-        open={snackbarOpen}
-        autoHideDuration={4000}
-        onClose={closeSnackbar}
-        message={snackbarMessage}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
-      />
     </Box>
-  );
-};
-
-const useCampaignReportState = () => {
-  const [reportView, setReportView] = useState<ReportView>('unit');
-
-  const {
-    campaigns,
-    sharedCampaignsLoading,
-    selectedSharedCampaignCode,
-    setSelectedSharedCampaignCode,
-    selectedCampaign,
-    canGenerateReport,
-  } = useSharedCampaignSelection();
-
-  const { report, loading, error, refetch } = useUnitReport(selectedCampaign, canGenerateReport);
-  const { productList, allOrders, allProducts, totalItems, topSellers } = useReportDerivatives(report);
-
-  const { message, open, key, show, close } = useSnackbar();
-
-  const { handleGenerateReport, handleExportSellerReport, handleExportOrderDetails } = useReportActions({
-    canGenerateReport,
-    refetch,
-    report,
-    productList,
-    allOrders,
-    allProducts,
-    showSnackbar: show,
-  });
-
-  return {
-    campaigns,
-    sharedCampaignsLoading,
-    selectedSharedCampaignCode,
-    setSelectedSharedCampaignCode,
-    selectedCampaign,
-    canGenerateReport,
-    report,
-    loading,
-    error,
-    reportView,
-    setReportView,
-    productList,
-    allOrders,
-    allProducts,
-    totalItems,
-    topSellers,
-    handleGenerateReport,
-    handleExportSellerReport,
-    handleExportOrderDetails,
-    snackbarMessage: message,
-    snackbarOpen: open,
-    snackbarKey: key,
-    closeSnackbar: close,
-  };
-};
-
-const useSharedCampaignSelection = () => {
-  const [selectedSharedCampaignCode, setSelectedSharedCampaignCode] = useState<string>('');
-
-  const { data: sharedCampaignsData, loading: sharedCampaignsLoading } = useQuery<{
-    listMySharedCampaigns: GqlSharedCampaign[];
-  }>(LIST_MY_SHARED_CAMPAIGNS);
-
-  const campaigns = useMemo(() => getActiveCampaigns(sharedCampaignsData), [sharedCampaignsData]);
-
-  useEffect(() => {
-    if (campaigns.length === 1 && !selectedSharedCampaignCode) {
-      setSelectedSharedCampaignCode(campaigns[0].sharedCampaignCode);
-    }
-  }, [campaigns, selectedSharedCampaignCode]);
-
-  const selectedCampaign = useMemo(
-    () => campaigns.find((campaign) => campaign.sharedCampaignCode === selectedSharedCampaignCode),
-    [campaigns, selectedSharedCampaignCode],
-  );
-
-  return {
-    campaigns,
-    sharedCampaignsLoading,
-    selectedSharedCampaignCode,
-    setSelectedSharedCampaignCode,
-    selectedCampaign,
-    canGenerateReport: Boolean(selectedCampaign),
-  };
-};
-
-// Helper: Extract unit report variables from campaign
-const getUnitReportVariables = (campaign: GqlSharedCampaign | undefined) => {
-  if (!campaign) {
-    return {
-      unitType: undefined,
-      unitNumber: undefined,
-      city: undefined,
-      state: undefined,
-      campaignName: undefined,
-      campaignYear: undefined,
-      catalogId: undefined,
-    };
-  }
-  return {
-    unitType: campaign.unitType,
-    unitNumber: campaign.unitNumber,
-    city: campaign.city,
-    state: campaign.state,
-    campaignName: campaign.campaignName,
-    campaignYear: campaign.campaignYear,
-    catalogId: campaign.catalogId,
-  };
-};
-
-const useUnitReport = (selectedCampaign: GqlSharedCampaign | undefined, canGenerateReport: boolean) => {
-  const variables = getUnitReportVariables(selectedCampaign);
-  const { data, loading, error, refetch } = useQuery<{
-    getUnitReport: UnitReport;
-  }>(GET_UNIT_REPORT, {
-    variables,
-    skip: !canGenerateReport,
-  });
-
-  return { report: data?.getUnitReport, loading, error, refetch };
-};
-
-const useReportDerivatives = (report: UnitReport | undefined) =>
-  useMemo(() => {
-    const productList = getProductList(report);
-    const allOrders = getAllOrders(report);
-
-    return {
-      productList,
-      allOrders,
-      allProducts: productList,
-      totalItems: calculateTotalItems(report),
-      topSellers: getTopSellers(report),
-    };
-  }, [report]);
-
-// Helper: Create generate report handler
-const createGenerateHandler = (canGenerate: boolean, refetch: () => Promise<unknown>) => {
-  if (!canGenerate) return;
-  void refetch();
-};
-
-// Helper: Create export seller report handler
-const createExportSellerHandler = async (
-  report: UnitReport | undefined,
-  productList: string[],
-  showSnackbar: (message: string) => void,
-) => {
-  if (!report || !productList.length) return;
-  try {
-    await buildSellerReportWorkbook(report, productList);
-  } catch (err) {
-    if (import.meta.env.DEV) {
-      console.error('Failed to download seller report:', err);
-    }
-    showSnackbar('Failed to download Excel file. Please try again.');
-  }
-};
-
-const hasRequiredOrderData = (
-  report: UnitReport | undefined,
-  allOrders: SellerOrder[],
-  allProducts: string[],
-): boolean => Boolean(report && allOrders.length && allProducts.length);
-
-// Helper: Create export order details handler
-const createExportOrderHandler = async (
-  report: UnitReport | undefined,
-  allOrders: SellerOrder[],
-  allProducts: string[],
-  showSnackbar: (message: string) => void,
-) => {
-  if (!hasRequiredOrderData(report, allOrders, allProducts) || !report) return;
-  try {
-    await buildOrderDetailsWorkbook(report, allOrders, allProducts);
-  } catch (err) {
-    if (import.meta.env.DEV) {
-      console.error('Failed to download order details:', err);
-    }
-    showSnackbar('Failed to download Excel file. Please try again.');
-  }
-};
-
-const useReportActions = ({
-  canGenerateReport,
-  refetch,
-  report,
-  productList,
-  allOrders,
-  allProducts,
-  showSnackbar,
-}: {
-  canGenerateReport: boolean;
-  refetch: () => Promise<unknown>;
-  report: UnitReport | undefined;
-  productList: string[];
-  allOrders: SellerOrder[];
-  allProducts: string[];
-  showSnackbar: (message: string) => void;
-}) => {
-  const handleGenerateReport = useCallback(
-    () => createGenerateHandler(canGenerateReport, refetch),
-    [canGenerateReport, refetch],
-  );
-
-  const handleExportSellerReport = useCallback(() => {
-    void createExportSellerHandler(report, productList, showSnackbar);
-  }, [productList, report, showSnackbar]);
-
-  const handleExportOrderDetails = useCallback(() => {
-    void createExportOrderHandler(report, allOrders, allProducts, showSnackbar);
-  }, [allOrders, allProducts, report, showSnackbar]);
-
-  return {
-    handleGenerateReport,
-    handleExportSellerReport,
-    handleExportOrderDetails,
-  };
-};
-
-const ReportPanels: React.FC<{
-  report?: UnitReport;
-  reportView: ReportView;
-  onChangeView: (view: ReportView) => void;
-  productList: string[];
-  allOrders: SellerOrder[];
-  allProducts: string[];
-  totalItems: number;
-  topSellers: UnitSellerSummary[];
-  onExportSellerReport: () => void;
-  onExportOrderDetails: () => void;
-}> = ({
-  report,
-  reportView,
-  onChangeView,
-  productList,
-  allOrders,
-  allProducts,
-  totalItems,
-  topSellers,
-  onExportSellerReport,
-  onExportOrderDetails,
-}) => {
-  if (!report) return null;
-
-  const hasSellers = report.sellers.length > 0;
-
-  return (
-    <>
-      <ReportHeaderCard report={report} hasSellers={hasSellers} />
-      {hasSellers ? (
-        <ReportViewContent
-          report={report}
-          reportView={reportView}
-          onChangeView={onChangeView}
-          productList={productList}
-          allOrders={allOrders}
-          allProducts={allProducts}
-          totalItems={totalItems}
-          topSellers={topSellers}
-          onExportSellerReport={onExportSellerReport}
-          onExportOrderDetails={onExportOrderDetails}
-        />
-      ) : null}
-    </>
-  );
-};
-
-const ReportHeaderCard: React.FC<{
-  report: UnitReport;
-  hasSellers: boolean;
-}> = ({ report, hasSellers }) => (
-  <Paper sx={{ p: 3 }}>
-    <Stack spacing={2}>
-      <Typography variant="h5" sx={{ wordBreak: 'break-word' }}>
-        {report.unitType} {report.unitNumber} - {report.campaignName} {report.campaignYear}
-      </Typography>
-      <ReportSummaryChips report={report} />
-      {!hasSellers && (
-        <Alert severity="info">
-          No sales data found for this unit in {report.campaignYear}. Make sure sellers have set their unit type and
-          number on their profiles.
-        </Alert>
-      )}
-    </Stack>
-  </Paper>
-);
-
-const ReportViewContent: React.FC<{
-  report: UnitReport;
-  reportView: ReportView;
-  onChangeView: (view: ReportView) => void;
-  productList: string[];
-  allOrders: SellerOrder[];
-  allProducts: string[];
-  totalItems: number;
-  topSellers: UnitSellerSummary[];
-  onExportSellerReport: () => void;
-  onExportOrderDetails: () => void;
-}> = ({
-  report,
-  reportView,
-  onChangeView,
-  productList,
-  allOrders,
-  allProducts,
-  totalItems,
-  topSellers,
-  onExportSellerReport,
-  onExportOrderDetails,
-}) => {
-  const viewContent: Record<ReportView, React.ReactNode> = {
-    summary: <SellerReportSection report={report} productList={productList} onExport={onExportSellerReport} />,
-    detailed: (
-      <OrderDetailsSection
-        report={report}
-        allOrders={allOrders}
-        allProducts={allProducts}
-        onExport={onExportOrderDetails}
-      />
-    ),
-    unit: <UnitSummarySection report={report} totalItems={totalItems} topSellers={topSellers} />,
-  };
-
-  return (
-    <>
-      <ReportViewSelector view={reportView} onChange={onChangeView} />
-      {viewContent[reportView]}
-    </>
   );
 };

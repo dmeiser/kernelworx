@@ -33,18 +33,20 @@ vi.mock('react-router-dom', async () => {
 vi.mock('../src/components/PaymentMethodCard', () => ({
   PaymentMethodCard: ({
     method,
+    isReserved,
     onEdit,
     onDelete,
     onUploadQR,
     onDeleteQR,
   }: {
     method: { name: string; qrCodeUrl: string | null };
+    isReserved: boolean;
     onEdit: () => void;
     onDelete: () => void;
     onUploadQR: () => void;
     onDeleteQR: () => void;
   }) => (
-    <div data-testid={`card-${method.name}`}>
+    <div data-testid={`card-${method.name}`} data-reserved={isReserved}>
       {method.name}
       <button data-testid={`edit-${method.name}`} onClick={onEdit}>
         Edit
@@ -237,6 +239,27 @@ describe('PaymentMethodsPage', () => {
     });
     expect(screen.getByText('Venmo')).toBeInTheDocument();
     expect(screen.getByText('Zelle')).toBeInTheDocument();
+  });
+
+  test('marks reserved rows as built-in for the payment method card', async () => {
+    const builtInMock: MockedResponse = {
+      request: { query: GET_MY_PAYMENT_METHODS },
+      result: {
+        data: {
+          myPaymentMethods: [
+            { __typename: 'PaymentMethod', name: 'Cash', qrCodeUrl: null },
+            { __typename: 'PaymentMethod', name: 'Venmo', qrCodeUrl: null },
+          ],
+        },
+      },
+    };
+
+    renderPage([builtInMock]);
+    await waitFor(() => {
+      expect(screen.getByTestId('card-Cash')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('card-Cash')).toHaveAttribute('data-reserved', 'true');
+    expect(screen.getByTestId('card-Venmo')).toHaveAttribute('data-reserved', 'false');
   });
 
   test('renders add button', async () => {
@@ -605,6 +628,51 @@ describe('PaymentMethodsPage', () => {
     vi.useRealTimers();
   });
 
+  test('clears the pending success timeout when a second success arrives', async () => {
+    const user = userEvent.setup();
+    const createMock: MockedResponse = {
+      request: {
+        query: CREATE_PAYMENT_METHOD,
+        variables: { name: 'NewMethod' },
+      },
+      result: {
+        data: {
+          createPaymentMethod: { __typename: 'PaymentMethod', name: 'NewMethod', qrCodeUrl: null },
+        },
+      },
+    };
+    const deleteQRMock: MockedResponse = {
+      request: {
+        query: DELETE_PAYMENT_METHOD_QR_CODE,
+        variables: { paymentMethodName: 'Venmo' },
+      },
+      result: { data: { deletePaymentMethodQRCode: true } },
+    };
+    const refetchMock: MockedResponse = {
+      request: { query: GET_MY_PAYMENT_METHODS },
+      result: { data: { myPaymentMethods: paymentMethods } },
+    };
+    // Each mutation's onCompleted refetches, so two refetch responses are needed
+    const refetchMock2: MockedResponse = {
+      request: { query: GET_MY_PAYMENT_METHODS },
+      result: { data: { myPaymentMethods: paymentMethods } },
+    };
+
+    renderPage([successMock, createMock, deleteQRMock, refetchMock, refetchMock2]);
+    await waitFor(() => {
+      expect(screen.getByTestId('card-Venmo')).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: /add payment method/i }));
+    await user.click(screen.getByTestId('mock-create-submit'));
+    await waitFor(() => {
+      expect(screen.getByText(/created successfully/i)).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('delete-qr-Venmo'));
+    await waitFor(() => {
+      expect(screen.getByText(/QR code deleted successfully/i)).toBeInTheDocument();
+    });
+  });
+
   test('dismisses mutation error message', async () => {
     const user = userEvent.setup();
     const createErrorMock: MockedResponse = {
@@ -771,5 +839,62 @@ describe('PaymentMethodsPage', () => {
       'https://s3.example.com/upload',
       expect.objectContaining({ method: 'POST' }),
     );
+  });
+
+  test('surfaces a failed post-upload refetch as a query error', async () => {
+    const user = userEvent.setup();
+    const mockFetch = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('fetch', mockFetch);
+
+    // MockLink consumes each mock once, so the initial query matches this
+    // mock and the post-upload refetch falls through to the failing one.
+    const initialMock: MockedResponse = {
+      request: { query: GET_MY_PAYMENT_METHODS },
+      result: { data: { myPaymentMethods: paymentMethods } },
+    };
+    const requestUploadMock: MockedResponse = {
+      request: {
+        query: REQUEST_PAYMENT_METHOD_QR_UPLOAD,
+        variables: { paymentMethodName: 'PayPal' },
+      },
+      result: {
+        data: {
+          requestPaymentMethodQRCodeUpload: {
+            uploadUrl: 'https://s3.example.com/upload',
+            fields: JSON.stringify({ key: 'test-key', Policy: 'test-policy' }),
+            s3Key: 'qr-codes/paypal.png',
+          },
+        },
+      },
+    };
+    const confirmUploadMock: MockedResponse = {
+      request: {
+        query: CONFIRM_PAYMENT_METHOD_QR_UPLOAD,
+        variables: { paymentMethodName: 'PayPal', s3Key: 'qr-codes/paypal.png' },
+      },
+      result: {
+        data: {
+          confirmPaymentMethodQRCodeUpload: { __typename: 'PaymentMethod', name: 'PayPal', qrCodeUrl: 'https://example.com/paypal-qr.png' },
+        },
+      },
+    };
+    const failedRefetchMock: MockedResponse = {
+      request: { query: GET_MY_PAYMENT_METHODS },
+      error: new Error('refetch failed'),
+    };
+
+    renderPage([initialMock, requestUploadMock, confirmUploadMock, failedRefetchMock]);
+    await waitFor(() => {
+      expect(screen.getByTestId('card-PayPal')).toBeInTheDocument();
+    });
+    await user.click(screen.getByTestId('upload-qr-PayPal'));
+    await user.click(screen.getByTestId('mock-qr-upload'));
+    // The refetch rejection is swallowed by the upload flow, but Apollo still
+    // records it on the query, which surfaces as the load-error alert.
+    await waitFor(() => {
+      expect(screen.getByText(/Failed to load payment methods: refetch failed/i)).toBeInTheDocument();
+    });
+
+    vi.unstubAllGlobals();
   });
 });

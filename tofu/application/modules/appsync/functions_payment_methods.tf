@@ -111,18 +111,10 @@ resource "aws_appsync_function" "confirm_qr_upload" {
   code = file("${local.js_resolvers_dir}/confirm_qr_upload_fn.js")
 }
 
-resource "aws_appsync_function" "validate_payment_method_appsync" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.accounts.name
-  name        = "ValidatePaymentMethodFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/validate_payment_method_fn.js")
-}
+# Show & Sell slice 3A: validate_payment_method_appsync is retired with the
+# createOrder/updateOrder pipelines - payment-method validation now lives in
+# the order-operations Lambda handler. The publicCreateOrder no-oracle clone
+# (validate_payment_method_public_fn.js, functions_orders.tf) is unaffected.
 
 resource "aws_appsync_function" "validate_create_payment_method" {
   api_id      = aws_appsync_graphql_api.main.id

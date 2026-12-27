@@ -20,15 +20,11 @@ const CREATE_TEMPLATE = readFileSync(
   join(TEMPLATES_DIR, 'create_catalog_request.vtl'),
   'utf8'
 );
-const UPDATE_TEMPLATE = readFileSync(
-  join(TEMPLATES_DIR, 'update_catalog_request.vtl'),
-  'utf8'
-);
 
 interface ProductInput {
   productId?: string;
   productName?: unknown;
-  price?: unknown;
+  priceCents?: unknown;
   sortOrder?: number;
   description?: string;
 }
@@ -50,7 +46,7 @@ function makeCtx(input: {
 }
 
 function validProducts(): ProductInput[] {
-  return [{ productName: 'Popcorn', price: 10.0, sortOrder: 1 }];
+  return [{ productName: 'Popcorn', priceCents: 1000, sortOrder: 1 }];
 }
 
 function validInput(): { catalogName: string; isPublic: boolean; products: ProductInput[] } {
@@ -59,10 +55,6 @@ function validInput(): { catalogName: string; isPublic: boolean; products: Produ
 
 function renderCreate(input: ReturnType<typeof validInput>): any {
   return JSON.parse(renderVtlTemplate(CREATE_TEMPLATE, makeCtx(input)));
-}
-
-function renderUpdate(input: ReturnType<typeof validInput>): any {
-  return JSON.parse(renderVtlTemplate(UPDATE_TEMPLATE, makeCtx(input)));
 }
 
 function expectInvalidInput(render: () => unknown, message: string): void {
@@ -80,9 +72,11 @@ function expectInvalidInput(render: () => unknown, message: string): void {
   );
 }
 
+// Note: updateCatalog migrated from VTL to the 2-step APPSYNC_JS pipeline
+// (get_catalog_for_update_fn.js + update_catalog_fn.js), covered in
+// catalog_authorization_706.test.ts and the resolver *.test.js suites.
 const operations = [
   { name: 'create_catalog_request.vtl', render: renderCreate, operation: 'PutItem' },
-  { name: 'update_catalog_request.vtl', render: renderUpdate, operation: 'UpdateItem' },
 ] as const;
 
 describe('catalog request VTL templates — emitted DynamoDB request', () => {
@@ -94,61 +88,37 @@ describe('catalog request VTL templates — emitted DynamoDB request', () => {
         expect(request.version).toBe('2017-02-28');
         expect(request.operation).toBe(operation);
 
-        const product = request.attributeValues?.products?.L?.[0]?.M ?? request.update?.expressionValues?.[':products']?.L?.[0]?.M;
+        const product = request.attributeValues.products.L[0].M;
         expect(product.productName.S).toBe('Popcorn');
-        expect(product.price.N).toBe('10');
+        expect(product.priceCents.N).toBe('1000');
         expect(product.sortOrder.N).toBe('1');
         expect(product.productId.S).toMatch(/^PRODUCT#/);
 
-        const catalogName = request.attributeValues?.catalogName ?? request.update?.expressionValues?.[':catalogName'];
-        expect(catalogName.S).toBe('Campfire Catalog');
+        expect(request.attributeValues.catalogName.S).toBe('Campfire Catalog');
       });
 
       test('scopes the request to the caller identity and stamps timestamps', () => {
         const request = render(validInput());
 
-        const owner = request.attributeValues?.ownerAccountId ?? { S: 'ACCOUNT#user-sub-123' };
-        expect(owner.S).toBe('ACCOUNT#user-sub-123');
-        expect(request.attributeValues?.catalogType?.S ?? 'USER_CREATED').toBe('USER_CREATED');
-        expect(request.attributeValues?.isPublic?.BOOL ?? request.update?.expressionValues?.[':isPublic']?.BOOL).toBe(true);
+        expect(request.attributeValues.ownerAccountId.S).toBe('ACCOUNT#user-sub-123');
+        expect(request.attributeValues.catalogType.S).toBe('USER_CREATED');
+        expect(request.attributeValues.isPublic.BOOL).toBe(true);
       });
 
-      test('accepts a zero price (free item)', () => {
+      test('accepts a zero priceCents (free item)', () => {
         const input = validInput();
-        input.products = [{ productName: 'Free Sample', price: 0.0, sortOrder: 1 }];
+        input.products = [{ productName: 'Free Sample', priceCents: 0, sortOrder: 1 }];
         expect(() => render(input)).not.toThrow();
       });
 
-      if (operation === 'UpdateItem') {
-        test('preserves an existing productId and generates one when absent', () => {
-          const input = validInput();
-          input.products = [
-            { productId: 'PRODUCT#keep-me', productName: 'Existing', price: 3, sortOrder: 0 },
-            { productName: 'New', price: 4, sortOrder: 1 },
-          ];
-          const request = render(input);
-          const products = request.update.expressionValues[':products'].L.map(
-            (entry: any) => entry.M
-          );
-          expect(products[0].productId.S).toBe('PRODUCT#keep-me');
-          expect(products[1].productId.S).toMatch(/^PRODUCT#/);
-          expect(request.condition.expression).toBe(
-            'attribute_exists(catalogId) AND ownerAccountId = :ownerId'
-          );
-          expect(request.update.expressionValues[':ownerId']?.S ?? request.condition.expressionValues[':ownerId'].S).toBe(
-            'ACCOUNT#user-sub-123'
-          );
-        });
-      } else {
-        test('generates a catalogId and renders false isPublic when absent', () => {
-          const input = validInput();
-          input.isPublic = false;
-          const request = render(input);
-          expect(request.key.catalogId.S).toMatch(/^CATALOG#/);
-          expect(request.attributeValues.isPublic.BOOL).toBe(false);
-          expect(request.attributeValues.isPublicStr.S).toBe('false');
-        });
-      }
+      test('generates a catalogId and renders false isPublic when absent', () => {
+        const input = validInput();
+        input.isPublic = false;
+        const request = render(input);
+        expect(request.key.catalogId.S).toMatch(/^CATALOG#/);
+        expect(request.attributeValues.isPublic.BOOL).toBe(false);
+        expect(request.attributeValues.isPublicStr.S).toBe('false');
+      });
     });
   }
 });
@@ -206,70 +176,70 @@ describe('catalog request VTL templates — input validation behavior', () => {
     {
       name: 'empty productName',
       mutate: (input) => {
-        input.products = [{ productName: '', price: 10.0, sortOrder: 1 }];
+        input.products = [{ productName: '', priceCents: 1000, sortOrder: 1 }];
       },
       message: 'Product name is required',
     },
     {
       name: 'whitespace-only productName',
       mutate: (input) => {
-        input.products = [{ productName: '   ', price: 10.0, sortOrder: 1 }];
+        input.products = [{ productName: '   ', priceCents: 1000, sortOrder: 1 }];
       },
       message: 'Product name is required',
     },
     {
       name: 'non-string productName',
       mutate: (input) => {
-        input.products = [{ productName: 999, price: 10.0, sortOrder: 1 }];
+        input.products = [{ productName: 999, priceCents: 1000, sortOrder: 1 }];
       },
       message: 'Product name is required',
     },
     {
-      name: 'negative price',
+      name: 'negative priceCents',
       mutate: (input) => {
-        input.products = [{ productName: 'Bad Item', price: -5.0, sortOrder: 1 }];
+        input.products = [{ productName: 'Bad Item', priceCents: -500, sortOrder: 1 }];
       },
       message: 'Valid product price is required',
     },
     {
-      name: 'small negative price (-0.01)',
+      name: 'fractional priceCents (10.5)',
       mutate: (input) => {
-        input.products = [{ productName: 'Bad Item', price: -0.01, sortOrder: 1 }];
+        input.products = [{ productName: 'Bad Item', priceCents: 10.5, sortOrder: 1 }];
       },
       message: 'Valid product price is required',
     },
     {
-      name: 'NaN price',
+      name: 'NaN priceCents',
       mutate: (input) => {
-        input.products = [{ productName: 'Bad Item', price: NaN, sortOrder: 1 }];
+        input.products = [{ productName: 'Bad Item', priceCents: NaN, sortOrder: 1 }];
       },
       message: 'Valid product price is required',
     },
     {
-      name: 'Infinity price',
+      name: 'Infinity priceCents',
       mutate: (input) => {
-        input.products = [{ productName: 'Bad Item', price: Infinity, sortOrder: 1 }];
+        input.products = [{ productName: 'Bad Item', priceCents: Infinity, sortOrder: 1 }];
       },
       message: 'Valid product price is required',
     },
     {
-      name: '-Infinity price',
+      name: '-Infinity priceCents',
       mutate: (input) => {
-        input.products = [{ productName: 'Bad Item', price: -Infinity, sortOrder: 1 }];
+        input.products = [{ productName: 'Bad Item', priceCents: -Infinity, sortOrder: 1 }];
       },
       message: 'Valid product price is required',
     },
     {
-      name: 'non-numeric price',
+      name: 'non-numeric priceCents',
       mutate: (input) => {
-        input.products = [{ productName: 'Bad Item', price: 'not-a-number', sortOrder: 1 }];
+        input.products = [{ productName: 'Bad Item', priceCents: 'not-a-number', sortOrder: 1 }];
       },
       message: 'Valid product price is required',
     },
     {
-      name: 'null price',
+      name: 'null priceCents',
       mutate: (input) => {
-        input.products = [{ productName: 'Bad Item', price: null, sortOrder: 1 }];
+        input.products = [{ productName: 'Bad Item', priceCents: null, sortOrder: 1 }];
       },
       message: 'Valid product price is required',
     },

@@ -102,7 +102,8 @@ describe('HomePage', () => {
       expect(screen.getByText('My Scouts')).toBeInTheDocument();
       expect(screen.getByText('Payment Methods')).toBeInTheDocument();
       expect(screen.getByText('Catalogs')).toBeInTheDocument();
-      expect(screen.getByText('Shared Campaigns')).toBeInTheDocument();
+      expect(screen.getByText('Units')).toBeInTheDocument();
+      expect(screen.queryByText('Shared Campaigns')).not.toBeInTheDocument();
     });
   });
 
@@ -151,18 +152,18 @@ describe('HomePage', () => {
     });
   });
 
-  it('navigates to /shared-campaigns when Shared Campaigns tile clicked', async () => {
+  it('navigates to /units when Units tile clicked', async () => {
     const user = userEvent.setup();
     renderWithAuth();
 
     await waitFor(() => {
-      expect(screen.getByText('Shared Campaigns')).toBeInTheDocument();
+      expect(screen.getByText('Units')).toBeInTheDocument();
     });
 
-    await user.click(screen.getByText('Shared Campaigns'));
+    await user.click(screen.getByText('Units'));
 
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith('/shared-campaigns');
+      expect(mockNavigate).toHaveBeenCalledWith('/units');
     });
   });
 });

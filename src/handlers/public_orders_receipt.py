@@ -38,10 +38,10 @@ offer path scrubs the share token, because the decorator's generic line logs
 """
 
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Any, Dict, List, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 try:  # pragma: no cover
-    from utils.appsync_types import as_float
+    from utils.appsync_types import as_cents, as_float, dollars_to_cents
     from utils.dynamodb import tables
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_campaign_id
@@ -49,7 +49,7 @@ try:  # pragma: no cover
     from utils.order_keys import build_order_id, parse_order_id
     from utils.tokens import constant_time_token_match
 except ModuleNotFoundError:  # pragma: no cover
-    from ..utils.appsync_types import as_float
+    from ..utils.appsync_types import as_cents, as_float, dollars_to_cents
     from ..utils.dynamodb import tables
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_campaign_id
@@ -169,6 +169,23 @@ def _order_within_ttl(order: Dict[str, Any]) -> bool:
     return delta.days < RECEIPT_TTL_DAYS
 
 
+def _money_cents(item: Dict[str, Any], cents_key: str, dollars_key: str) -> Optional[int]:
+    """Read a money attribute as whole cents, or None when it is not money.
+
+    The rebuilt contract stores ``*Cents`` integers; pre-rebuild rows store
+    dollars. A stored value is one or the other, never both, so the cents
+    field wins and the legacy dollar field is the fallback for rows written
+    before the migration. Either way, a value that is not money (a malformed
+    or negative number) yields None -- the caller drops the item rather than
+    serving a coercion error.
+    """
+    cents: Optional[int] = as_cents(item.get(cents_key))
+    if cents is not None:
+        return cents
+    legacy: Optional[int] = dollars_to_cents(item.get(dollars_key))
+    return legacy
+
+
 def _line_items(order: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The stored line items shaped for ``PublicLineItem``.
 
@@ -183,17 +200,17 @@ def _line_items(order: Dict[str, Any]) -> List[Dict[str, Any]]:
         product_id = item.get("productId")
         name = item.get("productName")
         quantity = as_float(item.get("quantity"))
-        price = as_float(item.get("pricePerUnit"))
-        subtotal = as_float(item.get("subtotal"))
-        if not isinstance(product_id, str) or quantity is None or price is None or subtotal is None:
+        price_cents = _money_cents(item, "pricePerUnitCents", "pricePerUnit")
+        subtotal_cents = _money_cents(item, "subtotalCents", "subtotal")
+        if not isinstance(product_id, str) or quantity is None or price_cents is None or subtotal_cents is None:
             continue
         shaped.append(
             {
                 "productId": product_id,
                 "productName": name if isinstance(name, str) else "",
                 "quantity": int(quantity),
-                "pricePerUnit": price,
-                "subtotal": subtotal,
+                "pricePerUnitCents": price_cents,
+                "subtotalCents": subtotal_cents,
             }
         )
     return shaped
@@ -237,7 +254,7 @@ def _build_receipt(event: Dict[str, Any]) -> Dict[str, Any]:
         "orderId": order_id,
         "orderDate": _text(order.get("orderDate")),
         "lineItems": _line_items(order),
-        "totalAmount": as_float(order.get("totalAmount")) or 0.0,
+        "totalAmountCents": _money_cents(order, "totalAmountCents", "totalAmount") or 0,
         "paymentMethodName": _text(order.get("paymentMethod")),
         "status": _status(order),
         "buyerFirstName": _text(order.get("customerFirstName")),

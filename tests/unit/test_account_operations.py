@@ -1556,3 +1556,431 @@ class TestDeleteAllUserData:
             )
             with pytest.raises(ClientError):
                 delete_all_user_data("test-user")
+
+
+class TestDeleteMyAccountUnitGrants:
+    """Show & Sell slice 2: the unit-grant preflight gates delete_my_account.
+
+    The sweep runs BEFORE any account data or Cognito user is deleted: a sole
+    Unit Admin (adminCount <= 1) is refused with CONFLICT and zero records are
+    deleted; a co-admin's grants are revoked atomically (grant deletes plus
+    adminCount decrements) and the deletion proceeds normally.
+    """
+
+    def _seed_account_and_grant(self, sample_account_id: str, admin_count: int, version: int = 1) -> None:
+        """Seed the account row, one UNIT_ADMIN grant row, and the unit's METADATA row."""
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        account_id_key = f"ACCOUNT#{sample_account_id}"
+
+        dynamodb.Table("kernelworx-accounts-ue1-dev").put_item(
+            Item={
+                "accountId": account_id_key,
+                "email": "test@example.com",
+                "createdAt": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        units_table = dynamodb.Table("kernelworx-units-ue1-dev")
+        units_table.put_item(
+            Item={
+                "pk": "UNIT#u1",
+                "sk": f"GRANT#{account_id_key}",
+                "accountId": account_id_key,
+                "unitId": "u1",
+                "role": "UNIT_ADMIN",
+            }
+        )
+        units_table.put_item(
+            Item={
+                "pk": "UNIT#u1",
+                "sk": "METADATA",
+                "adminCount": admin_count,
+                "version": version,
+            }
+        )
+
+    def test_sole_unit_admin_refuses_deletion(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """A sole Unit Admin is refused with CONFLICT; zero records are deleted."""
+        from src.handlers.account_operations import delete_my_account
+
+        monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
+        monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
+
+        account_id_key = f"ACCOUNT#{sample_account_id}"
+        self._seed_account_and_grant(sample_account_id, admin_count=1, version=4)
+
+        orig_boto_client = boto3.client
+        with patch("boto3.client") as mock_boto_client:
+            mock_cognito = MagicMock()
+            mock_boto_client.side_effect = lambda svc, **kwargs: (
+                mock_cognito if svc == "cognito-idp" else orig_boto_client(svc, **kwargs)
+            )
+            mock_cognito.list_users.return_value = {"Users": [{"Username": "testuser@example.com"}]}
+
+            event = {**appsync_event, "identity": {"sub": sample_account_id}}
+            result = delete_my_account(event, lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert "sole Unit Admin" in result["message"]
+        # Zero records deleted: the account, the grant, and the metadata survive.
+        mock_cognito.admin_delete_user.assert_not_called()
+        accounts_table = boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-accounts-ue1-dev")
+        assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is not None
+        units_table = boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-units-ue1-dev")
+        assert units_table.get_item(Key={"pk": "UNIT#u1", "sk": f"GRANT#{account_id_key}"}).get("Item") is not None
+        meta = units_table.get_item(Key={"pk": "UNIT#u1", "sk": "METADATA"}).get("Item")
+        assert meta is not None
+        assert int(meta["adminCount"]) == 1
+        assert int(meta["version"]) == 4
+
+    def test_co_admin_grants_are_revoked_and_deletion_proceeds(
+        self,
+        dynamodb_table: Any,
+        s3_bucket: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """adminCount > 1: the grants are revoked atomically and the deletion completes."""
+        from src.handlers.account_operations import delete_my_account
+
+        monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
+        monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
+
+        account_id_key = f"ACCOUNT#{sample_account_id}"
+        self._seed_account_and_grant(sample_account_id, admin_count=2, version=1)
+
+        orig_boto_client = boto3.client
+        with patch("boto3.client") as mock_boto_client:
+            mock_cognito = MagicMock()
+            mock_boto_client.side_effect = lambda svc, **kwargs: (
+                mock_cognito if svc == "cognito-idp" else orig_boto_client(svc, **kwargs)
+            )
+            mock_cognito.list_users.return_value = {"Users": [{"Username": "testuser@example.com"}]}
+
+            event = {**appsync_event, "identity": {"sub": sample_account_id}}
+            result = delete_my_account(event, lambda_context)
+
+        assert result is True
+        # The account and its data are gone ...
+        accounts_table = boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-accounts-ue1-dev")
+        assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is None
+        # ... and the grant row was revoked with the metadata counter decremented.
+        units_table = boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-units-ue1-dev")
+        assert units_table.get_item(Key={"pk": "UNIT#u1", "sk": f"GRANT#{account_id_key}"}).get("Item") is None
+        meta = units_table.get_item(Key={"pk": "UNIT#u1", "sk": "METADATA"}).get("Item")
+        assert meta is not None
+        assert int(meta["adminCount"]) == 1
+        assert int(meta["version"]) == 2
+
+
+class TestDeleteMyAccountDeletionPreflight:
+    """The read-only deletion preflight gates delete_my_account on state.
+
+    Every gate -- a sole Unit Admin, an ACTIVE Unit Campaign membership on an
+    owned profile, the Slice 3C membership/custody guards, and a fulfillment-
+    blocking order on an owned campaign -- runs BEFORE any account data or
+    Cognito user is deleted: a CONFLICT refusal leaves zero records deleted.
+    A transient DynamoDB fault in the gates or the grant sweep is retryable
+    RESOURCE_BUSY; a permanent fault reaches the decorator's generic
+    INTERNAL_ERROR path.
+    """
+
+    def _seed_account(self, sample_account_id: str) -> str:
+        """Seed the account row and return its ACCOUNT# key."""
+        account_id_key = f"ACCOUNT#{sample_account_id}"
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        dynamodb.Table("kernelworx-accounts-ue1-dev").put_item(
+            Item={
+                "accountId": account_id_key,
+                "email": "test@example.com",
+                "createdAt": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        return account_id_key
+
+    def _seed_owned_profile(self, account_id_key: str, profile_id: str) -> None:
+        """Seed one profile owned by the account (the preflight walks owned profiles)."""
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        dynamodb.Table(os.environ["PROFILES_TABLE_NAME"]).put_item(
+            Item={
+                "ownerAccountId": account_id_key,
+                "profileId": profile_id,
+                "profileName": "Test Profile",
+            }
+        )
+
+    def _seed_owned_campaign(self, account_id_key: str, profile_id: str, campaign_id: str) -> None:
+        """Seed a campaign row on the owned profile (the preflight walks owned campaigns)."""
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        dynamodb.Table(os.environ["CAMPAIGNS_TABLE_NAME"]).put_item(
+            Item={
+                "profileId": profile_id,
+                "campaignId": campaign_id,
+                "campaignName": "Test Campaign",
+                "campaignYear": 2024,
+            }
+        )
+
+    def _run_deletion(
+        self,
+        appsync_event: Dict[str, Any],
+        sample_account_id: str,
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> tuple[Any, MagicMock]:
+        """Run delete_my_account with Cognito mocked; return (result, cognito mock).
+
+        The pre-check's list_users finds the user, so the run reaches the
+        preflight; ``admin_delete_user`` on the returned mock tells each test
+        whether the Cognito delete was ever attempted.
+        """
+        from src.handlers.account_operations import delete_my_account
+
+        monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
+        monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
+
+        orig_boto_client = boto3.client
+        with patch("boto3.client") as mock_boto_client:
+            mock_cognito = MagicMock()
+            mock_boto_client.side_effect = lambda svc, **kwargs: (
+                mock_cognito if svc == "cognito-idp" else orig_boto_client(svc, **kwargs)
+            )
+            mock_cognito.list_users.return_value = {"Users": [{"Username": "testuser@example.com"}]}
+            event = {**appsync_event, "identity": {"sub": sample_account_id}}
+            result = delete_my_account(event, lambda_context)
+        return result, mock_cognito
+
+    def _account_survives(self, account_id_key: str) -> None:
+        """The account row is still there: the refusal deleted nothing."""
+        accounts_table = boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-accounts-ue1-dev")
+        assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is not None
+
+    def test_active_unit_membership_on_profile_blocks(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """An ACTIVE unit-campaign membership on an owned profile refuses the deletion."""
+        account_id_key = self._seed_account(sample_account_id)
+        profile_id = "PROFILE#p1"
+        self._seed_owned_profile(account_id_key, profile_id)
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        dynamodb.Table(os.environ["UNITS_TABLE_NAME"]).put_item(
+            Item={
+                "pk": f"UNIT#{profile_id}#uc-1",
+                "sk": "CAMPAIGN#uc-1",
+                "profileId": profile_id,
+                "unitCampaignId": "uc-1",
+                "status": "ACTIVE",
+            }
+        )
+
+        result, mock_cognito = self._run_deletion(appsync_event, sample_account_id, lambda_context, monkeypatch)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == (
+            "Cannot delete account while one of your profiles has an active Unit "
+            "Campaign membership. Remove it from the Unit Campaign first."
+        )
+        mock_cognito.admin_delete_user.assert_not_called()
+        self._account_survives(account_id_key)
+
+    def test_campaign_unit_membership_guard_blocks(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """The campaign's CAMPAIGN_JOIN GUARD row refuses the deletion."""
+        account_id_key = self._seed_account(sample_account_id)
+        profile_id = "PROFILE#p1"
+        campaign_id = "CAMPAIGN#c1"
+        self._seed_owned_profile(account_id_key, profile_id)
+        self._seed_owned_campaign(account_id_key, profile_id, campaign_id)
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        dynamodb.Table(os.environ["UNITS_TABLE_NAME"]).put_item(
+            Item={
+                "pk": f"CAMPAIGN_JOIN#{campaign_id}",
+                "sk": "GUARD",
+                "activeUnitCampaignId": "UC#unit-1#uc-1",
+            }
+        )
+
+        result, mock_cognito = self._run_deletion(appsync_event, sample_account_id, lambda_context, monkeypatch)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == (
+            "Cannot delete campaign while it has an active Unit Campaign membership. "
+            "Remove it from the Unit Campaign first."
+        )
+        mock_cognito.admin_delete_user.assert_not_called()
+        self._account_survives(account_id_key)
+
+    def test_scout_custody_blocks(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """Scout custody of With Scout inventory for an owned campaign refuses."""
+        account_id_key = self._seed_account(sample_account_id)
+        profile_id = "PROFILE#p1"
+        campaign_id = "CAMPAIGN#c1"
+        self._seed_owned_profile(account_id_key, profile_id)
+        self._seed_owned_campaign(account_id_key, profile_id, campaign_id)
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        dynamodb.Table(os.environ["UNIT_CAMPAIGN_LEDGER_TABLE_NAME"]).put_item(
+            Item={
+                "pk": "UC#unit-1#uc-1",
+                "sk": f"CUSTODY#{campaign_id}",
+                "profileId": profile_id,
+                "campaignId": campaign_id,
+                "withScoutQty": 2,
+            }
+        )
+
+        result, mock_cognito = self._run_deletion(appsync_event, sample_account_id, lambda_context, monkeypatch)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == "Cannot delete campaign while the Scout still holds With Scout inventory custody."
+        mock_cognito.admin_delete_user.assert_not_called()
+        self._account_survives(account_id_key)
+
+    def test_unit_linked_order_blocks(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """An order linked to a Unit Campaign on an owned campaign refuses."""
+        account_id_key = self._seed_account(sample_account_id)
+        profile_id = "PROFILE#p1"
+        campaign_id = "CAMPAIGN#c1"
+        self._seed_owned_profile(account_id_key, profile_id)
+        self._seed_owned_campaign(account_id_key, profile_id, campaign_id)
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        dynamodb.Table(os.environ["ORDERS_TABLE_NAME"]).put_item(
+            Item={
+                "campaignId": campaign_id,
+                "orderId": "ORDER#1",
+                "unitCampaignId": "UC#unit-1#uc-1",
+                "customerName": "Customer",
+                "totalAmount": Decimal("10.0"),
+            }
+        )
+
+        result, mock_cognito = self._run_deletion(appsync_event, sample_account_id, lambda_context, monkeypatch)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert result["message"] == (
+            "Cannot delete account while one of your campaigns has orders linked to "
+            "a Unit Campaign or with fulfillment history."
+        )
+        mock_cognito.admin_delete_user.assert_not_called()
+        self._account_survives(account_id_key)
+
+    def test_transient_preflight_fault_is_retryable(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """A transient DynamoDB fault in the preflight reads is retryable RESOURCE_BUSY."""
+        from botocore.exceptions import ClientError
+
+        account_id_key = self._seed_account(sample_account_id)
+        self._seed_owned_profile(account_id_key, "PROFILE#p1")
+
+        with patch(
+            "src.utils.unit_auth.query_all_items",
+            side_effect=ClientError(
+                {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "slow down"}},
+                "Query",
+            ),
+        ):
+            result, mock_cognito = self._run_deletion(appsync_event, sample_account_id, lambda_context, monkeypatch)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.RESOURCE_BUSY
+        assert result["message"] == "Account deletion temporarily busy; retry"
+        mock_cognito.admin_delete_user.assert_not_called()
+        self._account_survives(account_id_key)
+
+    def test_permanent_preflight_fault_is_internal_error(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """A non-transient ClientError re-raises to the decorator's generic path."""
+        from botocore.exceptions import ClientError
+
+        account_id_key = self._seed_account(sample_account_id)
+        self._seed_owned_profile(account_id_key, "PROFILE#p1")
+
+        with patch(
+            "src.utils.unit_auth.query_all_items",
+            side_effect=ClientError({"Error": {"Code": "AccessDeniedException", "Message": "denied"}}, "Query"),
+        ):
+            result, mock_cognito = self._run_deletion(appsync_event, sample_account_id, lambda_context, monkeypatch)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
+        assert result["message"] == "Failed to delete account"
+        mock_cognito.admin_delete_user.assert_not_called()
+        self._account_survives(account_id_key)
+
+    def test_campaign_row_without_id_is_skipped_and_deletion_completes(
+        self,
+        dynamodb_table: Any,
+        s3_bucket: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """A campaigns row without a campaignId is skipped; the valid one passes and the deletion completes."""
+        account_id_key = self._seed_account(sample_account_id)
+        profile_id = "PROFILE#p1"
+        self._seed_owned_profile(account_id_key, profile_id)
+
+        with patch(
+            "src.handlers.account_operations.query_all_items",
+            return_value=[
+                {"profileId": profile_id},
+                {"profileId": profile_id, "campaignId": "CAMPAIGN#c1"},
+            ],
+        ):
+            result, mock_cognito = self._run_deletion(appsync_event, sample_account_id, lambda_context, monkeypatch)
+
+        assert result is True
+        # The account row is gone: the sweep, the cascade, and the Cognito delete ran.
+        accounts_table = boto3.resource("dynamodb", region_name="us-east-1").Table("kernelworx-accounts-ue1-dev")
+        assert accounts_table.get_item(Key={"accountId": account_id_key}).get("Item") is None
+        mock_cognito.admin_delete_user.assert_called_once()

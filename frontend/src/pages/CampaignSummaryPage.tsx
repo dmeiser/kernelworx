@@ -11,7 +11,7 @@ import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { LIST_ORDERS_BY_CAMPAIGN, GET_PAYMENT_METHODS_FOR_PROFILE } from '../lib/graphql';
 import { ensureCampaignId, ensureProfileId } from '../lib/ids';
-import { formatCurrency } from '../lib/api-utils';
+import { formatCents } from '../lib/money';
 import type { GqlOrder } from '../types';
 import type { GqlPaymentMethod } from '../types/graphql-generated';
 
@@ -26,9 +26,9 @@ const getOrders = (data: { listOrdersByCampaign: { orders: GqlOrder[] } } | unde
 const getActiveMethodNames = (methods: GqlPaymentMethod[]): Set<string> =>
   new Set(methods.map((m) => m.name.toLowerCase()));
 
-// Helper to calculate payment totals (dollar amounts) from orders
+// Helper to calculate payment totals (integer cents) from orders
 interface PaymentTotal {
-  amount: number;
+  amountCents: number;
   orderCount: number;
   isActive: boolean;
 }
@@ -39,12 +39,12 @@ const calculatePaymentTotals = (orders: GqlOrder[], activeMethodNames: Set<strin
       const methodName = order.paymentMethod;
       if (!acc[methodName]) {
         acc[methodName] = {
-          amount: 0,
+          amountCents: 0,
           orderCount: 0,
           isActive: activeMethodNames.has(methodName.toLowerCase()),
         };
       }
-      acc[methodName].amount += order.totalAmount;
+      acc[methodName].amountCents += order.totalAmountCents;
       acc[methodName].orderCount += 1;
       return acc;
     },
@@ -56,28 +56,28 @@ const getSortedPaymentTotals = (totals: Record<string, PaymentTotal>): [string, 
   Object.entries(totals).sort((a, b) => a[0].toLowerCase().localeCompare(b[0].toLowerCase()));
 
 // Helper to calculate product breakdown from orders
-const calculateProductBreakdown = (orders: GqlOrder[]): Record<string, { quantity: number; revenue: number }> =>
+const calculateProductBreakdown = (orders: GqlOrder[]): Record<string, { quantity: number; revenueCents: number }> =>
   orders.reduce(
     (acc, order) => {
       order.lineItems.forEach((item) => {
         if (!acc[item.productName]) {
-          acc[item.productName] = { quantity: 0, revenue: 0 };
+          acc[item.productName] = { quantity: 0, revenueCents: 0 };
         }
         acc[item.productName].quantity += item.quantity;
-        acc[item.productName].revenue += item.subtotal;
+        acc[item.productName].revenueCents += item.subtotalCents;
       });
       return acc;
     },
-    {} as Record<string, { quantity: number; revenue: number }>,
+    {} as Record<string, { quantity: number; revenueCents: number }>,
   );
 
 // Helper to get top products sorted by revenue
 const getTopProducts = (
-  productBreakdown: Record<string, { quantity: number; revenue: number }>,
+  productBreakdown: Record<string, { quantity: number; revenueCents: number }>,
   limit: number,
-): [string, { quantity: number; revenue: number }][] =>
+): [string, { quantity: number; revenueCents: number }][] =>
   Object.entries(productBreakdown)
-    .sort((a, b) => b[1].revenue - a[1].revenue)
+    .sort((a, b) => b[1].revenueCents - a[1].revenueCents)
     .slice(0, limit);
 
 // --- Sub-Components ---
@@ -118,7 +118,7 @@ const PaymentMethodItem: React.FC<PaymentMethodItemProps> = ({ method, totals })
       )}
     </Typography>
     <Typography variant="h6" color="primary">
-      {formatCurrency(totals.amount)}
+      {formatCents(totals.amountCents)}
     </Typography>
     <Typography variant="body2" color="text.secondary">
       {totals.orderCount} {totals.orderCount === 1 ? 'order' : 'orders'}
@@ -128,7 +128,7 @@ const PaymentMethodItem: React.FC<PaymentMethodItemProps> = ({ method, totals })
 
 interface TopProductItemProps {
   productName: string;
-  stats: { quantity: number; revenue: number };
+  stats: { quantity: number; revenueCents: number };
 }
 
 const TopProductItem: React.FC<TopProductItemProps> = ({ productName, stats }) => (
@@ -142,7 +142,7 @@ const TopProductItem: React.FC<TopProductItemProps> = ({ productName, stats }) =
           {stats.quantity} sold
         </Typography>
         <Typography variant="body1" fontWeight="medium">
-          {formatCurrency(stats.revenue)}
+          {formatCents(stats.revenueCents)}
         </Typography>
       </Stack>
     </Stack>
@@ -196,7 +196,7 @@ export const CampaignSummaryPage: React.FC = () => {
 
   // Calculate statistics
   const totalOrders = orders.length;
-  const totalRevenue = orders.reduce((sum, order) => sum + order.totalAmount, 0);
+  const totalRevenueCents = orders.reduce((sum, order) => sum + order.totalAmountCents, 0);
   const uniqueCustomers = new Set(orders.map((order) => order.customerName)).size;
 
   // Compute breakdowns using helpers
@@ -232,7 +232,7 @@ export const CampaignSummaryPage: React.FC = () => {
         <Grid size={{ xs: 12, sm: 6, md: 3 }}>
           <MetricCard
             icon={<AttachMoney color="success" sx={{ fontSize: 40 }} />}
-            value={formatCurrency(totalRevenue)}
+            value={formatCents(totalRevenueCents)}
             label="Total Sales"
           />
         </Grid>

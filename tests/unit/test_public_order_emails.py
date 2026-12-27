@@ -44,8 +44,8 @@ ORDER: Dict[str, Any] = {
     "customerPhone": BUYER_PHONE,
     "paymentMethod": "Cash",
     "sellerName": "Troops R Us",
-    "lineItems": [{"productId": "p1", "productName": "Cookies", "quantity": 2, "subtotal": 10.0}],
-    "totalAmount": 10.0,
+    "lineItems": [{"productId": "p1", "productName": "Cookies", "quantity": 2, "subtotalCents": 1000}],
+    "totalAmountCents": 1000,
     "receiptToken": RECEIPT_TOKEN,
 }
 
@@ -431,8 +431,8 @@ class TestEdgeCases:
     ) -> None:
         order = {
             **ORDER,
-            "lineItems": [{"productId": "p1", "productName": "Cookies", "quantity": 2, "subtotal": 12.5}],
-            "totalAmount": 12.5,
+            "lineItems": [{"productId": "p1", "productName": "Cookies", "quantity": 2, "subtotalCents": 1250}],
+            "totalAmountCents": 1250,
         }
 
         handle_send_order_emails(make_event(order=order), None)
@@ -447,9 +447,12 @@ class TestEdgeCases:
         """A stored amount ``Decimal`` cannot read is sent as stored, not as a failure.
 
         The email is best-effort: a row with a corrupt money value must still
-        produce a send rather than raise out of the template data.
+        produce a send rather than raise out of the template data. A legacy
+        dollar row (no cents attribute) exercises the stored-value fallback.
         """
-        order = {**ORDER, "lineItems": [], "totalAmount": "n/a"}
+        order = {key: value for key, value in ORDER.items() if key != "totalAmountCents"}
+        order["lineItems"] = []
+        order["totalAmount"] = "n/a"
 
         handle_send_order_emails(make_event(order=order), None)
 
@@ -466,8 +469,8 @@ class TestEdgeCases:
         """
         order = {
             **ORDER,
-            "lineItems": [{"productId": "p1", "productName": "Cookies", "quantity": 2, "subtotal": None}],
-            "totalAmount": None,
+            "lineItems": [{"productId": "p1", "productName": "Cookies", "quantity": 2, "subtotalCents": None}],
+            "totalAmountCents": None,
         }
 
         handle_send_order_emails(make_event(order=order), None)

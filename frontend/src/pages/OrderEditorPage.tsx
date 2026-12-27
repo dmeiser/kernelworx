@@ -28,6 +28,8 @@ import {
   DialogTitle,
   DialogContent,
   DialogActions,
+  FormControlLabel,
+  Switch,
 } from '@mui/material';
 import {
   Add as AddIcon,
@@ -48,9 +50,11 @@ import { StateAutocomplete } from '../components/StateAutocomplete';
 import { LoadingState } from '../components/LoadingState';
 import { NavBreadcrumbs } from '../components/NavBreadcrumbs';
 import { ensureProfileId, ensureCampaignId, ensureOrderId, toUrlId } from '../lib/ids';
-import { formatCurrency, formatPhoneNumber } from '../lib/api-utils';
+import { formatPhoneNumber } from '../lib/api-utils';
+import { formatCents } from '../lib/money';
+import { createIdempotencyKey } from '../lib/idempotency';
 import { useOrderForm, type OrderFormState, type LineItemInput } from '../hooks/useOrderForm';
-import type { GqlProduct, GqlCatalog, GqlAddress, GqlLineItem } from '../types';
+import type { GqlProduct, GqlCatalog, GqlAddress, GqlLineItem, GqlOrderFulfillment } from '../types';
 
 // Payment method interface for dynamic payment methods
 interface PaymentMethodOption {
@@ -81,16 +85,27 @@ interface OrderData {
   paymentMethod?: string;
   notes?: string;
   lineItems: GqlLineItem[];
+  fulfillments?: GqlOrderFulfillment[] | null;
 }
+
+interface CreateAttempt {
+  signature: string;
+  idempotencyKey: string;
+  orderDate: string;
+}
+
+type CreateAttemptRef = { current: CreateAttempt | null };
 
 // ============================================================================
 // Helper Functions
 // ============================================================================
 
-function calculateTotal(lineItems: LineItemInput[], products: GqlProduct[]): number {
+// Integer-cents arithmetic only: priceCents times a quantity is exact, and
+// formatCents renders the sum — no float ever touches a total.
+function calculateTotalCents(lineItems: LineItemInput[], products: GqlProduct[]): number {
   return lineItems.reduce((sum, item) => {
     const product = products.find((p) => p.productId === item.productId);
-    return sum + (product?.price || 0) * item.quantity;
+    return sum + (product?.priceCents ?? 0) * item.quantity;
   }, 0);
 }
 
@@ -184,11 +199,51 @@ function buildAddressInput(formState: OrderFormState): AddressInput | null {
   };
 }
 
+function buildCreateSignature(
+  formState: OrderFormState,
+  validLineItems: LineItemInput[],
+  dbProfileId: string,
+  dbCampaignId: string,
+): string {
+  return JSON.stringify({
+    dbProfileId,
+    dbCampaignId,
+    customerName: formState.customerName,
+    customerPhone: formState.customerPhone,
+    street: formState.street,
+    city: formState.city,
+    state: formState.state,
+    zipCode: formState.zipCode,
+    paymentMethod: formState.paymentMethod,
+    consumeScoutCustody: formState.consumeScoutCustody,
+    notes: formState.notes,
+    lineItems: validLineItems.map((item) => ({ productId: item.productId, quantity: item.quantity })),
+  });
+}
+
+function resolveCreateAttempt(ref: CreateAttemptRef, signature: string): CreateAttempt {
+  if (ref.current?.signature === signature) {
+    return ref.current;
+  }
+  const attempt: CreateAttempt = {
+    signature,
+    idempotencyKey: createIdempotencyKey(),
+    orderDate: new Date().toISOString(),
+  };
+  ref.current = attempt;
+  return attempt;
+}
+
+function getFulfillmentLineIds(order: OrderData | undefined): ReadonlySet<string> {
+  return new Set((order?.fulfillments ?? []).map((record) => record.lineItemId));
+}
+
 function buildCreateOrderInput(
   formState: OrderFormState,
   dbProfileId: string,
   dbCampaignId: string,
   validLineItems: LineItemInput[],
+  attempt: Pick<CreateAttempt, 'idempotencyKey' | 'orderDate'>,
 ) {
   return {
     profileId: dbProfileId,
@@ -196,10 +251,30 @@ function buildCreateOrderInput(
     customerName: formState.customerName.trim(),
     customerPhone: formState.customerPhone.trim() || null,
     customerAddress: buildAddressInput(formState),
-    orderDate: new Date().toISOString(),
+    orderDate: attempt.orderDate,
     paymentMethod: formState.paymentMethod,
-    lineItems: validLineItems,
+    // New orders consume scout custody stock unless the editor toggle opts
+    // out; the mode is create-only (updateOrder has no such field).
+    fulfillmentMode: formState.consumeScoutCustody ? 'CONSUME_SCOUT_CUSTODY' : 'NONE',
+    // One key per logical create attempt: retries replay the original request.
+    idempotencyKey: attempt.idempotencyKey,
+    // GraphQL LineItemInput carries only productId/quantity — never leak the
+    // form's lineItemId/fulfilledQuantity bookkeeping into it.
+    lineItems: validLineItems.map((item) => ({ productId: item.productId, quantity: item.quantity })),
     notes: formState.notes.trim() || null,
+  };
+}
+
+/**
+ * Map a form line to UpdateOrderInput's LineItemInput: keep `lineItemId` on
+ * existing rows so fulfillments keep addressing them, omit it on newly added
+ * rows so the backend generates one. Never pass `fulfilledQuantity`.
+ */
+function toUpdateLineItem(item: LineItemInput): { lineItemId?: string; productId: string; quantity: number } {
+  return {
+    ...(item.lineItemId ? { lineItemId: item.lineItemId } : {}),
+    productId: item.productId,
+    quantity: item.quantity,
   };
 }
 
@@ -215,7 +290,7 @@ function buildUpdateOrderInput(formState: OrderFormState, dbOrderId: string | nu
     customerPhone: formState.customerPhone.trim() || null,
     customerAddress: buildAddressInput(formState),
     paymentMethod: formState.paymentMethod,
-    lineItems: validLineItems,
+    lineItems: validLineItems.map(toUpdateLineItem),
     notes: formState.notes.trim() || null,
   };
 }
@@ -316,12 +391,57 @@ const CustomerInfoForm: React.FC<CustomerInfoFormProps> = ({ formState, loading 
   );
 };
 
+// ============================================================================
+// Line item fulfillment guards
+// ============================================================================
+
+/** How much of a line's quantity has already been fulfilled from stock. */
+function getFulfilledQuantity(item: LineItemInput): number {
+  return item.fulfilledQuantity ?? 0;
+}
+
+/**
+ * A line with fulfillment history is locked: swapping its product or removing
+ * it would orphan the fulfillment records that address it by lineItemId.
+ */
+function hasFulfilledQuantity(item: LineItemInput): boolean {
+  return getFulfilledQuantity(item) > 0;
+}
+
+function hasFulfillmentHistory(item: LineItemInput, fulfillmentLineIds: ReadonlySet<string>): boolean {
+  return item.lineItemId !== undefined && fulfillmentLineIds.has(item.lineItemId);
+}
+
+function isLineLocked(item: LineItemInput, lineHasHistory: boolean): boolean {
+  return lineHasHistory || hasFulfilledQuantity(item);
+}
+
+function isProductSelectDisabled(item: LineItemInput, loading: boolean, lineHasHistory: boolean): boolean {
+  return loading || isLineLocked(item, lineHasHistory);
+}
+
+function isRemoveDisabled(item: LineItemInput, loading: boolean, canRemove: boolean, lineHasHistory: boolean): boolean {
+  return loading || !canRemove || isLineLocked(item, lineHasHistory);
+}
+
+interface FulfilledQuantityCaptionProps {
+  quantity: number;
+}
+
+/** Subtle marker on a line that already has stock fulfilled against it. */
+const FulfilledQuantityCaption: React.FC<FulfilledQuantityCaptionProps> = ({ quantity }) => (
+  <Typography variant="caption" display="block" sx={{ color: 'text.secondary' }}>
+    {`${quantity} fulfilled`}
+  </Typography>
+);
+
 interface LineItemRowProps {
   item: LineItemInput;
   index: number;
   products: GqlProduct[];
   loading: boolean;
   canRemove: boolean;
+  lineHasHistory: boolean;
   onProductChange: (value: string) => void;
   onQuantityChange: (value: string) => void;
   onRemove: () => void;
@@ -333,12 +453,14 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
   products,
   loading,
   canRemove,
+  lineHasHistory,
   onProductChange,
   onQuantityChange,
   onRemove,
 }) => {
   const product = products.find((p) => p.productId === item.productId);
-  const subtotal = product ? product.price * item.quantity : 0;
+  const subtotalCents = product ? product.priceCents * item.quantity : 0;
+  const fulfilledQuantity = getFulfilledQuantity(item);
 
   return (
     <TableRow key={index}>
@@ -347,7 +469,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           fullWidth
           value={item.productId}
           onChange={(e) => onProductChange(e.target.value)}
-          disabled={loading}
+          disabled={isProductSelectDisabled(item, loading, lineHasHistory)}
           size="small"
         >
           {products.map((p) => (
@@ -356,6 +478,7 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
             </MenuItem>
           ))}
         </Select>
+        {hasFulfilledQuantity(item) && <FulfilledQuantityCaption quantity={fulfilledQuantity} />}
       </TableCell>
       <TableCell align="right">
         <TextField
@@ -365,16 +488,16 @@ const LineItemRow: React.FC<LineItemRowProps> = ({
           disabled={loading}
           size="small"
           sx={{ width: 80 }}
-          inputProps={{ min: 1, max: 99999, step: 1 }}
+          inputProps={{ min: Math.max(1, fulfilledQuantity), max: 99999, step: 1 }}
         />
       </TableCell>
-      <TableCell align="right">{product ? formatCurrency(product.price) : '—'}</TableCell>
-      <TableCell align="right">{formatCurrency(subtotal)}</TableCell>
+      <TableCell align="right">{product ? formatCents(product.priceCents) : '—'}</TableCell>
+      <TableCell align="right">{formatCents(subtotalCents)}</TableCell>
       <TableCell align="right">
         <IconButton
           size="small"
           onClick={onRemove}
-          disabled={loading || !canRemove}
+          disabled={isRemoveDisabled(item, loading, canRemove, lineHasHistory)}
           color="error"
           aria-label="Remove product"
         >
@@ -389,6 +512,7 @@ interface LineItemsTableProps {
   lineItems: LineItemInput[];
   products: GqlProduct[];
   loading: boolean;
+  fulfillmentLineIds: ReadonlySet<string>;
   onAddItem: () => void;
   onRemoveItem: (index: number) => void;
   onItemChange: (index: number, field: 'productId' | 'quantity', value: string) => void;
@@ -398,11 +522,12 @@ const LineItemsTable: React.FC<LineItemsTableProps> = ({
   lineItems,
   products,
   loading,
+  fulfillmentLineIds,
   onAddItem,
   onRemoveItem,
   onItemChange,
 }) => {
-  const total = calculateTotal(lineItems, products);
+  const totalCents = calculateTotalCents(lineItems, products);
   const canRemoveItems = lineItems.length > 1;
 
   return (
@@ -434,6 +559,7 @@ const LineItemsTable: React.FC<LineItemsTableProps> = ({
                 products={products}
                 loading={loading}
                 canRemove={canRemoveItems}
+                lineHasHistory={hasFulfillmentHistory(item, fulfillmentLineIds)}
                 onProductChange={(v) => onItemChange(index, 'productId', v)}
                 onQuantityChange={(v) => onItemChange(index, 'quantity', v)}
                 onRemove={() => onRemoveItem(index)}
@@ -446,7 +572,7 @@ const LineItemsTable: React.FC<LineItemsTableProps> = ({
       <Divider sx={{ my: 2 }} />
 
       <Box display="flex" justifyContent="flex-end">
-        <Typography variant="h6">Total: {formatCurrency(total)}</Typography>
+        <Typography variant="h6">Total: {formatCents(totalCents)}</Typography>
       </Box>
     </Paper>
   );
@@ -549,6 +675,23 @@ const QRButtonWithModal: React.FC<QRButtonWithModalProps> = ({ selectedMethod, c
   );
 };
 
+interface ScoutCustodyToggleProps {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled: boolean;
+}
+
+/**
+ * Create-mode opt-out of scout-custody stock consumption. Edit mode never
+ * renders it — updateOrder has no fulfillmentMode field.
+ */
+const ScoutCustodyToggle: React.FC<ScoutCustodyToggleProps> = ({ checked, onChange, disabled }) => (
+  <FormControlLabel
+    control={<Switch checked={checked} onChange={(_, next) => onChange(next)} disabled={disabled} />}
+    label="Consume With Scout custody stock"
+  />
+);
+
 interface PaymentNotesFormProps {
   paymentMethod: string;
   setPaymentMethod: (value: string) => void;
@@ -558,6 +701,9 @@ interface PaymentNotesFormProps {
   paymentMethods: PaymentMethodOption[];
   paymentMethodsLoading: boolean;
   canViewQR: boolean;
+  isEditing: boolean;
+  consumeScoutCustody: boolean;
+  setConsumeScoutCustody: (value: boolean) => void;
 }
 
 const PaymentNotesForm: React.FC<PaymentNotesFormProps> = ({
@@ -569,6 +715,9 @@ const PaymentNotesForm: React.FC<PaymentNotesFormProps> = ({
   paymentMethods,
   paymentMethodsLoading,
   canViewQR,
+  isEditing,
+  consumeScoutCustody,
+  setConsumeScoutCustody,
 }) => {
   const selectedMethod = paymentMethods.find((m) => m.name === paymentMethod) ?? null;
   // Only disable based on mutation loading, NOT query loading
@@ -599,6 +748,13 @@ const PaymentNotesForm: React.FC<PaymentNotesFormProps> = ({
           rows={3}
           disabled={loading}
         />
+        {!isEditing && (
+          <ScoutCustodyToggle
+            checked={consumeScoutCustody}
+            onChange={setConsumeScoutCustody}
+            disabled={loading}
+          />
+        )}
       </Stack>
     </Paper>
   );
@@ -715,6 +871,7 @@ interface SubmitOrderParams {
   createOrder: (options: { variables: { input: ReturnType<typeof buildCreateOrderInput> } }) => Promise<unknown>;
   updateOrder: (options: { variables: { input: ReturnType<typeof buildUpdateOrderInput> } }) => Promise<unknown>;
   navigate: (path: string) => void;
+  createAttemptRef: CreateAttemptRef;
 }
 
 async function submitOrder({
@@ -723,6 +880,7 @@ async function submitOrder({
   createOrder,
   updateOrder,
   navigate,
+  createAttemptRef,
 }: SubmitOrderParams): Promise<void> {
   formState.setError(null);
 
@@ -740,7 +898,14 @@ async function submitOrder({
   formState.setLoading(true);
 
   try {
-    await executeOrderMutation(formState, urlParams, validation.validLineItems, createOrder, updateOrder);
+    await executeOrderMutation(
+      formState,
+      urlParams,
+      validation.validLineItems,
+      createOrder,
+      updateOrder,
+      createAttemptRef,
+    );
     navigate(urlParams.ordersUrl);
   } catch (err: unknown) {
     const error = err as { message?: string };
@@ -755,14 +920,18 @@ async function executeOrderMutation(
   validLineItems: LineItemInput[],
   createOrder: SubmitOrderParams['createOrder'],
   updateOrder: SubmitOrderParams['updateOrder'],
+  createAttemptRef: CreateAttemptRef,
 ): Promise<void> {
   if (urlParams.isEditing) {
     const input = buildUpdateOrderInput(formState, urlParams.dbOrderId, validLineItems);
     await updateOrder({ variables: { input } });
-  } else {
-    const input = buildCreateOrderInput(formState, urlParams.dbProfileId, urlParams.dbCampaignId, validLineItems);
-    await createOrder({ variables: { input } });
+    return;
   }
+  const signature = buildCreateSignature(formState, validLineItems, urlParams.dbProfileId, urlParams.dbCampaignId);
+  const attempt = resolveCreateAttempt(createAttemptRef, signature);
+  const input = buildCreateOrderInput(formState, urlParams.dbProfileId, urlParams.dbCampaignId, validLineItems, attempt);
+  await createOrder({ variables: { input } });
+  createAttemptRef.current = null;
 }
 
 // ============================================================================
@@ -901,6 +1070,7 @@ export const OrderEditorPage: React.FC = () => {
 
   const { loadFromOrder, setPaymentMethod } = formState;
   const loadedOrderIdRef = useRef<string | undefined>(undefined);
+  const createAttemptRef = useRef<CreateAttempt | null>(null);
 
   // Only load order data into the form when the order ID changes. Apollo can re-emit the same
   // order with a new object identity (for example, after a cache write), and reloading would
@@ -941,6 +1111,7 @@ export const OrderEditorPage: React.FC = () => {
       urlParams,
       createOrder,
       updateOrder,
+      createAttemptRef,
       navigate: (path) => {
         void navigate(path);
       },
@@ -963,6 +1134,7 @@ export const OrderEditorPage: React.FC = () => {
       paymentMethods={paymentMethods}
       paymentMethodsLoading={paymentMethodsLoading}
       isOwnerOrWrite={isOwnerOrWrite}
+      fulfillmentLineIds={getFulfillmentLineIds(orderData)}
       navigate={(path) => {
         void navigate(path);
       }}
@@ -987,6 +1159,7 @@ interface OrderEditorContentProps {
   paymentMethods: PaymentMethodOption[];
   paymentMethodsLoading: boolean;
   isOwnerOrWrite: boolean;
+  fulfillmentLineIds: ReadonlySet<string>;
   navigate: (path: string) => void;
   handleCancel: () => void;
   handleSubmit: () => void;
@@ -999,6 +1172,7 @@ const OrderEditorContent: React.FC<OrderEditorContentProps> = ({
   paymentMethods,
   paymentMethodsLoading,
   isOwnerOrWrite,
+  fulfillmentLineIds,
   navigate,
   handleCancel,
   handleSubmit,
@@ -1024,6 +1198,7 @@ const OrderEditorContent: React.FC<OrderEditorContentProps> = ({
         lineItems={formState.lineItems}
         products={products}
         loading={formState.loading}
+        fulfillmentLineIds={fulfillmentLineIds}
         onAddItem={formState.addLineItem}
         onRemoveItem={formState.removeLineItem}
         onItemChange={formState.updateLineItem}
@@ -1038,6 +1213,9 @@ const OrderEditorContent: React.FC<OrderEditorContentProps> = ({
         paymentMethods={paymentMethods}
         paymentMethodsLoading={paymentMethodsLoading}
         canViewQR={isOwnerOrWrite}
+        isEditing={urlParams.isEditing}
+        consumeScoutCustody={formState.consumeScoutCustody}
+        setConsumeScoutCustody={formState.setConsumeScoutCustody}
       />
 
       <OrderActions

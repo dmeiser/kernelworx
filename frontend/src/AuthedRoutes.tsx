@@ -64,14 +64,22 @@ const CampaignReportsPage = lazyRoute(() =>
 const CreateCampaignPage = lazyRoute(() =>
   import('./pages/CreateCampaignPage').then((m) => ({ default: m.CreateCampaignPage })),
 );
-const SharedCampaignsPage = lazyRoute(() =>
-  import('./pages/SharedCampaignsPage').then((m) => ({ default: m.SharedCampaignsPage })),
-);
-const CreateSharedCampaignPage = lazyRoute(() =>
-  import('./pages/CreateSharedCampaignPage').then((m) => ({ default: m.CreateSharedCampaignPage })),
-);
 const PaymentMethodsPage = lazyRoute(() =>
   import('./pages/PaymentMethodsPage').then((m) => ({ default: m.PaymentMethodsPage })),
+);
+const UnitsPage = lazyRoute(() => import('./pages/UnitsPage').then((m) => ({ default: m.UnitsPage })));
+const UnitDetailPage = lazyRoute(() => import('./pages/UnitDetailPage').then((m) => ({ default: m.UnitDetailPage })));
+const UnitCampaignDetailPage = lazyRoute(() =>
+  import('./pages/UnitCampaignDetailPage').then((m) => ({ default: m.UnitCampaignDetailPage })),
+);
+const JoinUnitCampaignPage = lazyRoute(() =>
+  import('./pages/JoinUnitCampaignPage').then((m) => ({ default: m.JoinUnitCampaignPage })),
+);
+const ShowAndSellDetailPage = lazyRoute(() =>
+  import('./pages/ShowAndSellDetailPage').then((m) => ({ default: m.ShowAndSellDetailPage })),
+);
+const ScoutOpportunitiesPage = lazyRoute(() =>
+  import('./pages/ScoutOpportunitiesPage').then((m) => ({ default: m.ScoutOpportunitiesPage })),
 );
 const HomePage = lazyRoute(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
 const StoryPage = lazyRoute(() => import('./pages/StoryPage').then((m) => ({ default: m.StoryPage })));
@@ -187,16 +195,6 @@ function AuthedRoutes() {
                     <PublicRoute>
                       <StoryPage />
                     </PublicRoute>
-                  }
-                />
-
-                {/* Shared Campaign short-link route */}
-                <Route
-                  path="/c/:sharedCampaignCode"
-                  element={
-                    <ProtectedAppRoute>
-                      <CreateCampaignPage />
-                    </ProtectedAppRoute>
                   }
                 />
 
@@ -333,28 +331,68 @@ function AuthedRoutes() {
                 />
 
                 <Route
-                  path="/shared-campaigns"
-                  element={
-                    <ProtectedAppRoute>
-                      <SharedCampaignsPage />
-                    </ProtectedAppRoute>
-                  }
-                />
-
-                <Route
-                  path="/shared-campaigns/create"
-                  element={
-                    <ProtectedAppRoute>
-                      <CreateSharedCampaignPage />
-                    </ProtectedAppRoute>
-                  }
-                />
-
-                <Route
                   path="/payment-methods"
                   element={
                     <ProtectedAppRoute>
                       <PaymentMethodsPage />
+                    </ProtectedAppRoute>
+                  }
+                />
+
+                {/* Show & Sell unit pages (slice 2). NOTE: no route may start with
+                    lowercase "/l" — CloudFront's /l* behavior proxies those paths
+                    to the Cognito host, so /units, /units/:unitId, and /join are
+                    the unit routes by design. */}
+                <Route
+                  path="/units"
+                  element={
+                    <ProtectedAppRoute>
+                      <UnitsPage />
+                    </ProtectedAppRoute>
+                  }
+                />
+
+                <Route
+                  path="/units/:unitId"
+                  element={
+                    <ProtectedAppRoute>
+                      <UnitDetailPage />
+                    </ProtectedAppRoute>
+                  }
+                />
+
+                <Route
+                  path="/units/:unitId/campaigns/:unitCampaignId"
+                  element={
+                    <ProtectedAppRoute>
+                      <UnitCampaignDetailPage />
+                    </ProtectedAppRoute>
+                  }
+                />
+
+                <Route
+                  path="/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId"
+                  element={
+                    <ProtectedAppRoute>
+                      <ShowAndSellDetailPage />
+                    </ProtectedAppRoute>
+                  }
+                />
+
+                <Route
+                  path="/campaigns/:campaignId/opportunities"
+                  element={
+                    <ProtectedAppRoute>
+                      <ScoutOpportunitiesPage />
+                    </ProtectedAppRoute>
+                  }
+                />
+
+                <Route
+                  path="/join"
+                  element={
+                    <ProtectedAppRoute>
+                      <JoinUnitCampaignPage />
                     </ProtectedAppRoute>
                   }
                 />

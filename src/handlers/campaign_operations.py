@@ -38,6 +38,16 @@ _default_logger = logger
 
 BATCH_SIZE = 25
 
+# Slice 3C deletion guards: each message names the state that must be cleared
+# before a campaign's orders may be deleted.
+_ACTIVE_UNIT_MEMBERSHIP_MESSAGE = (
+    "Cannot delete campaign while it has an active Unit Campaign membership. Remove it from the Unit Campaign first."
+)
+_SCOUT_CUSTODY_MESSAGE = "Cannot delete campaign while the Scout still holds With Scout inventory custody."
+_ORDER_BLOCKS_DELETE_MESSAGE = (
+    "Cannot delete campaign with orders linked to a Unit Campaign or with fulfillment history."
+)
+
 # DynamoDB signals BatchWriteItem throttling primarily as UnprocessedItems in an
 # HTTP 200 response, not as an exception, so the retry has to be bounded here.
 # boto3's BatchWriter.__exit__ is `while self._items_buffer: self._flush()` and
@@ -67,16 +77,37 @@ def _get_campaign_by_id(campaign_id: str) -> Optional[Dict[str, Any]]:
 
 
 def _query_order_keys_for_campaign(campaign_id: str) -> List[Dict[str, Any]]:
-    """Return the order keys (campaignId, orderId) for a campaign."""
+    """Return the order rows (key plus fulfillment state) for a campaign.
+
+    The projection carries the fields ``order_blocks_delete`` reads, so the
+    block check runs off the same query that collects the delete keys.
+    """
     orders: List[Dict[str, Any]] = query_all_items(
         tables.orders,
         {
             "KeyConditionExpression": "campaignId = :cid",
             "ExpressionAttributeValues": {":cid": campaign_id},
-            "ProjectionExpression": "campaignId, orderId",
+            "ProjectionExpression": "campaignId, orderId, unitCampaignId, lineItems, fulfillments",
         },
     )
     return orders
+
+
+def order_blocks_delete(order: Dict[str, Any]) -> bool:
+    """True when an order's fulfillment state blocks campaign/profile deletion.
+
+    Deleting an order that is linked to a Unit Campaign (``unitCampaignId``),
+    carries fulfillment history (``fulfillments``), or has any line item with
+    a positive ``fulfilledQuantity`` would destroy records the Unit Campaign
+    fulfillment flow depends on. Both deletion paths (this module's
+    ``delete_orders_for_campaign`` and the profile cascade) share this one
+    check so the rule cannot drift between them.
+    """
+    if order.get("unitCampaignId"):
+        return True
+    if order.get("fulfillments"):
+        return True
+    return any(int(item.get("fulfilledQuantity", 0)) > 0 for item in order.get("lineItems") or [])
 
 
 def _raise_delete_error(table_name: str, exc: Exception, log: Any = None) -> NoReturn:
@@ -283,6 +314,15 @@ def _verify_campaign_deleted(profile_id: str, campaign_id: str) -> None:
 def delete_orders_for_campaign(campaign_id: str, *, logger: Any = None) -> int:
     """Delete all orders for a campaign and verify they are gone.
 
+    The Slice 3C guards run FIRST, before any order is read or deleted: an
+    ACTIVE Unit Campaign membership on the campaign and Scout custody of With
+    Scout inventory for it each refuse with CONFLICT, so every deletion path
+    -- including the account-deletion cascades, which reach campaigns with
+    zero orders through this helper -- cannot bypass them. Orders linked to a
+    Unit Campaign or carrying fulfillment history block the deletion with
+    CONFLICT before any order is deleted: destroying them would orphan records
+    the Unit Campaign fulfillment flow depends on.
+
     Args:
         campaign_id: The campaign ID (with CAMPAIGN# prefix).
         logger: Optional logger instance.
@@ -291,11 +331,17 @@ def delete_orders_for_campaign(campaign_id: str, *, logger: Any = None) -> int:
         Number of orders deleted.
 
     Raises:
-        AppError: If a deleted order is still present afterwards or deletion fails.
+        AppError: CONFLICT when a membership/custody guard is active or any
+            order blocks deletion, or if a deleted order is still present
+            afterwards or deletion fails.
     """
+    _assert_campaign_deletion_guards(campaign_id)
     orders = _query_order_keys_for_campaign(campaign_id)
     if not orders:
         return 0
+
+    if any(order_blocks_delete(order) for order in orders):
+        raise AppError(ErrorCode.CONFLICT, _ORDER_BLOCKS_DELETE_MESSAGE)
 
     log = logger if logger is not None else _default_logger
     deleted_count = delete_order_keys(orders, logger=log)
@@ -303,6 +349,67 @@ def delete_orders_for_campaign(campaign_id: str, *, logger: Any = None) -> int:
 
     log.info("Deleted orders for campaign", campaign_id=campaign_id, count=deleted_count)
     return deleted_count
+
+
+def _assert_no_active_unit_membership(db_campaign_id: str) -> None:
+    """Refuse deletion while the campaign holds an ACTIVE Unit Campaign membership.
+
+    Slice 3C: joining a Unit Campaign writes a ``CAMPAIGN_JOIN#<campaignId>``
+    GUARD row into the units table whose ``activeUnitCampaignId`` is cleared
+    when the membership is removed. A strongly consistent read of that row --
+    the same pattern the profile cascade's membership guard uses -- refuses
+    the deletion with CONFLICT while the membership is active, so the caller
+    must remove the campaign from its Unit Campaign first.
+    """
+    response = tables.units.get_item(
+        Key={"pk": f"CAMPAIGN_JOIN#{db_campaign_id}", "sk": "GUARD"},
+        ConsistentRead=True,
+    )
+    item = response.get("Item")
+    if item is not None and item.get("activeUnitCampaignId"):
+        raise AppError(ErrorCode.CONFLICT, _ACTIVE_UNIT_MEMBERSHIP_MESSAGE)
+
+
+def _assert_no_scout_custody(profile_id: str, db_campaign_id: str) -> None:
+    """Refuse deletion while the Scout holds With Scout inventory for this campaign.
+
+    Slice 3C: the unit-campaign ledger's ``profileId-sk-index`` GSI carries
+    the custody rows for a profile; a ``CUSTODY#`` row for this campaign with
+    a positive ``withScoutQty`` means the Scout still holds With Scout
+    inventory, so the campaign cannot be deleted until that custody is
+    cleared.
+    """
+    rows = query_all_items(
+        tables.unit_campaign_ledger,
+        {
+            "IndexName": "profileId-sk-index",
+            "KeyConditionExpression": "profileId = :pid AND begins_with(sk, :prefix)",
+            "ExpressionAttributeValues": {":pid": profile_id, ":prefix": "CUSTODY#"},
+        },
+    )
+    for row in rows:
+        if row.get("campaignId") == db_campaign_id and int(row.get("withScoutQty", 0)) > 0:
+            raise AppError(ErrorCode.CONFLICT, _SCOUT_CUSTODY_MESSAGE)
+
+
+def _assert_campaign_deletion_guards(campaign_id: str) -> None:
+    """Run the Slice 3C membership and custody guards for one campaign.
+
+    Both guards refuse with CONFLICT: an ACTIVE Unit Campaign membership, and
+    Scout custody of With Scout inventory for the campaign. The custody check
+    keys on the campaign row's profileId, so it runs only when the
+    campaignId-index GSI still projects a row carrying one; the membership
+    guard reads the units table directly and always runs. Every order-deletion
+    path shares this pair -- including the account-deletion cascades, which
+    reach campaigns with zero orders -- so no caller can bypass it.
+    """
+    _assert_no_active_unit_membership(campaign_id)
+    campaign = _get_campaign_by_id(campaign_id)
+    if campaign is None:
+        return
+    profile_id = campaign.get("profileId")
+    if profile_id:
+        _assert_no_scout_custody(profile_id, campaign_id)
 
 
 @with_error_handling(error_message="Failed to delete campaign orders")
@@ -318,6 +425,12 @@ def delete_campaign_orders(event: Dict[str, Any], context: Any) -> Dict[str, Any
     Authorization: the caller must have WRITE access to the profile that owns the
     campaign. This is enforced here in the handler so a resolver rewire or a
     second datasource cannot bypass it.
+
+    The Slice 3C guards -- an ACTIVE Unit Campaign membership on the campaign
+    and Scout custody of With Scout inventory for it, each refusing with
+    CONFLICT -- run inside ``delete_orders_for_campaign``, after this handler's
+    authorization (an unauthorized caller still gets FORBIDDEN/NOT_FOUND with
+    no existence leak) and before any order is deleted.
     """
     campaign_id_arg = event.get("arguments", {}).get("campaignId", "")
     if not campaign_id_arg:

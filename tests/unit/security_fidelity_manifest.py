@@ -25,7 +25,7 @@ replacement for those suites rather than a brand-new invention.
 
 from __future__ import annotations
 
-# The nine contracts the live suite must cover. Order is documentation only;
+# The fourteen contracts the live suite must cover. Order is documentation only;
 # membership is what the completeness gates assert.
 REQUIRED_CONTRACT_IDS: tuple[str, ...] = (
     "SEC-AUTH-ANON",
@@ -37,6 +37,11 @@ REQUIRED_CONTRACT_IDS: tuple[str, ...] = (
     "SEC-CAMPAIGN-ORDER-AUTHZ",
     "SEC-PAYMENT-QR-S3-OCC",
     "SEC-PUBLIC-ORDERS",
+    "SEC-UNIT-TENANT-ISOLATION",
+    "SEC-UNIT-INVITE-THROTTLE",
+    "SEC-UNIT-QR-S3-IMMUTABILITY",
+    "SEC-PARTICIPANT-PROJECTION",
+    "SEC-INVENTORY-CUSTODY-OCC",
 )
 
 # The only root operations reachable in the API's API-key auth mode. Every
@@ -48,7 +53,7 @@ PUBLIC_API_KEY_OPERATIONS: frozenset[str] = frozenset(
     {"publicGetOrderOffer", "publicGetOrderReceipt", "publicCreateOrder"}
 )
 
-# The 28 root Query fields with no @aws_api_key directive.
+# The 39 root Query fields with no @aws_api_key directive.
 COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
     {
         "getMyAccount",
@@ -66,10 +71,6 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
         "listOrdersByCampaign",
         "listSharesByProfile",
         "listInvitesByProfile",
-        "getSharedCampaign",
-        "listMySharedCampaigns",
-        "findSharedCampaigns",
-        "getUnitReport",
         "myPaymentMethods",
         "paymentMethodsForProfile",
         "adminListUsers",
@@ -77,12 +78,32 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
         "adminGetUserProfiles",
         "adminGetUserCatalogs",
         "adminGetUserCampaigns",
-        "adminGetUserSharedCampaigns",
         "adminGetProfileShares",
+        # Show & Sell unit surface (rebuild slice 2).
+        "myUnits",
+        "unit",
+        "unitPaymentMethodQrDownloadUrl",
+        "unitCampaignJoinInfo",
+        # Inventory & fulfillment (rebuild slice 3).
+        "unitCampaignInventory",
+        "inventoryMovements",
+        "unitScoutCampaignOrders",
+        # Show & Sell scheduling (rebuild slice 3B).
+        "unitCampaignShowAndSells",
+        "showAndSellSchedule",
+        "scoutCampaignOpportunities",
+        # Show & Sell sales, we-owe, and finalization (rebuild slice 4).
+        "showAndSellDataset",
+        "unitCampaignWeOweObligations",
+        "unitCampaignCreditSummaries",
+        # Unit & scout campaign reporting datasets (rebuild slice 6A).
+        "unitCampaignDataset",
+        "unitCampaignOrderLines",
+        "scoutCampaignDataset",
     }
 )
 
-# The 40 root Mutation fields with no @aws_api_key directive.
+# The 74 root Mutation fields with no @aws_api_key directive.
 COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
     {
         "updateMyAccount",
@@ -101,9 +122,6 @@ COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
         "createOrder",
         "updateOrder",
         "deleteOrder",
-        "createSharedCampaign",
-        "updateSharedCampaign",
-        "deleteSharedCampaign",
         "createProfileInvite",
         "deleteProfileInvite",
         "redeemProfileInvite",
@@ -123,8 +141,49 @@ COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
         "adminDeleteUserShares",
         "adminDeleteUserProfiles",
         "adminDeleteShare",
-        "adminUpdateCampaignSharedCode",
         "createManagedCatalog",
+        # Show & Sell unit surface (rebuild slice 2).
+        "createUnit",
+        "updateUnit",
+        "createUnitInvite",
+        "revokeUnitInvite",
+        "redeemUnitInvite",
+        "revokeUnitAccessGrant",
+        "upsertUnitPaymentMethod",
+        "requestUnitPaymentMethodQrUpload",
+        "confirmUnitPaymentMethodQrUpload",
+        "deleteUnitPaymentMethodQrCode",
+        "createUnitCampaign",
+        "updateUnitCampaign",
+        "joinUnitCampaign",
+        "removeUnitCampaignMembership",
+        # Inventory & fulfillment (rebuild slice 3).
+        "recordInventoryReceipt",
+        "adjustInventory",
+        "adjustCouncilOnOrder",
+        "issueStockToScout",
+        "returnStockFromScout",
+        "fulfillIndividualOrderLine",
+        "reverseIndividualOrderFulfillment",
+        # Show & Sell scheduling (rebuild slice 3B).
+        "createShowAndSell",
+        "updateShowAndSell",
+        "cancelShowAndSell",
+        "assignShowAndSellInventory",
+        "upsertShowAndSellSlot",
+        "deleteShowAndSellSlot",
+        "signupScoutForShowAndSellSlot",
+        "cancelShowAndSellSignup",
+        "confirmShowAndSellWork",
+        # Show & Sell sales, we-owe, and finalization (rebuild slice 4).
+        "createShowAndSellSale",
+        "correctShowAndSellSale",
+        "voidShowAndSellSale",
+        "setWeOweReservation",
+        "fulfillWeOwe",
+        "updateShowAndSellRoundingDraft",
+        "finalizeShowAndSell",
+        "reopenShowAndSell",
     }
 )
 
@@ -226,9 +285,88 @@ CONTRACT_DESCRIPTIONS: dict[str, str] = {
         "tests/integration/resolvers/publicOrders.integration.test.ts plus "
         "tests/e2e/test_smoke_public_orders.py."
     ),
+    "SEC-UNIT-TENANT-ISOLATION": (
+        "Unit tenancy: every Unit operation re-reads the caller's current "
+        "UnitAccessGrant, so an ID outside the caller's authorized Unit "
+        "answers NOT_FOUND without disclosing existence, a global application "
+        "ADMIN with no Unit grant gets no implicit access, a revoked grant "
+        "cuts access immediately for the revoked account's still-valid "
+        "session, the last grant of a Unit cannot be revoked (CONFLICT), a "
+        "READ-only profile share cannot join its Scout Campaign (FORBIDDEN), "
+        "and a Scout Campaign admits at most one active membership (the "
+        "second active join is CONFLICT). No legacy suite: the Show & Sell "
+        "design package (docs/specs/show_sell, commit 111bb574) is the "
+        "provenance and tests/live_api/test_live_units_and_campaigns.py is "
+        "the original coverage."
+    ),
+    "SEC-UNIT-INVITE-THROTTLE": (
+        "Unit-invite abuse limits: a single-use UnitInvite admits exactly one "
+        "redemption under a concurrent race (adminCount advances by exactly "
+        "one, never two), the eleventh failed redemption by one account "
+        "within one UTC hour answers RATE_LIMIT_EXCEEDED, and an idempotent "
+        "replay of a succeeded redemption returns the original grant without "
+        "consuming the account's failed-attempt budget. No legacy suite: the "
+        "Show & Sell design package is the provenance and the live suite is "
+        "the original coverage."
+    ),
+    "SEC-UNIT-QR-S3-IMMUTABILITY": (
+        "Unit payment-method QR containment and immutability: the upload "
+        "pre-sign targets the Unit's uploads/ prefix and the presigned POST "
+        "enforces content type and size at the S3 edge, the confirm step "
+        "re-validates the stored object (SHA-256 digest and image magic "
+        "bytes) and refuses another Unit's uploadS3Key, a confirmed QR lands "
+        "under the immutable attachments/ key, and the download URL is "
+        "signed only for a Unit Admin — a non-member gets NOT_FOUND. No "
+        "legacy suite: the Show & Sell design package is the provenance and "
+        "the live suite is the original coverage."
+    ),
+    "SEC-PARTICIPANT-PROJECTION": (
+        "Participant-safe projections: the scout-facing Show & Sell surface "
+        "(scoutCampaignOpportunities, signupScoutForShowAndSellSlot, "
+        "cancelShowAndSellSignup) returns whitelisted opportunity and signup "
+        "shapes only — a recursive scan of the raw participant response finds "
+        "no stock quantities (allocatedQty, remainingQty, "
+        "kernelPhysicalQty), buyer identity (customerName, customerPhone), "
+        "confirmation actors (confirmedByAccountId, confirmedAt, "
+        "actorAccountId, signedUpByAccountId), or other-scout data "
+        "(otherScoutProfileId, otherDetails, approvedFinalizationId) at any "
+        "depth; an unjoined scout is refused (NOT_FOUND/FORBIDDEN), a "
+        "READ-only share cannot sign up (FORBIDDEN), and a participant "
+        "cannot cancel another scout's signup or cancel once the event has "
+        "started. No legacy suite: the Show & Sell design package "
+        "(docs/specs/show_sell, commit 111bb574) is the provenance and "
+        "tests/live_api/test_live_show_and_sell.py is the original "
+        "coverage."
+    ),
+    "SEC-INVENTORY-CUSTODY-OCC": (
+        "Inventory custody and order-fulfillment integrity: the unit "
+        "campaign ledger is the only stock authority, so every inventory "
+        "operation re-reads the caller's UnitAccessGrant — a campaign id "
+        "outside the caller's authorized Unit answers NOT_FOUND without "
+        "disclosing existence, and a global application ADMIN with no Unit "
+        "grant gets no implicit access. Stock moves only through bounded "
+        "ledger rules: a receipt or adjustment that would drive physical "
+        "stock below zero or below the sold-in-possession balance is a "
+        "CONFLICT, a missing required reason is INVALID_INPUT, a council "
+        "on-order balance may never go negative, a Scout issue may not "
+        "exceed the unassigned kernel balance, a multi-product Scout "
+        "return batch is all-or-nothing, and a custody-consuming order "
+        "draws min(quantity, custody) — never negative, never deducting "
+        "kernel stock twice. The unit order view is strictly PII-redacted "
+        "(no buyer name, phone, address, email, payment method, notes, or "
+        "totals), fulfilled lines keep their identity under updates, "
+        "unit-linked or fulfilled orders refuse deletion, a fulfillment "
+        "admits at most one reversal with kernel stock restored only for "
+        "KERNEL_STOCK sources, and a concurrent fulfillment race yields "
+        "exactly one winner and one CONFLICT with no over-fulfillment. No "
+        "legacy suite: the Show & Sell design package (docs/specs/show_sell, "
+        "commit 111bb574) is the provenance and "
+        "tests/live_api/test_live_inventory_and_fulfillment.py is the "
+        "original coverage."
+    ),
 }
 
-# Every one of the 71 root operations mapped to the contract(s) whose security
+# Every one of the 116 root operations mapped to the contract(s) whose security
 # property governs it. The two boundary contracts (SEC-AUTH-ANON,
 # SEC-AUTH-APIKEY) map to the surfaces they define — the own-account operations
 # and the API-key operations respectively — while every domain operation maps
@@ -253,10 +391,6 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "listOrdersByCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
     "listSharesByProfile": ("SEC-SHARE-ESCALATION",),
     "listInvitesByProfile": ("SEC-SHARE-ESCALATION",),
-    "getSharedCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
-    "listMySharedCampaigns": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
-    "findSharedCampaigns": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
-    "getUnitReport": ("SEC-CAMPAIGN-ORDER-AUTHZ", "SEC-PROFILE-AUTHZ"),
     "myPaymentMethods": ("SEC-PAYMENT-QR-S3-OCC",),
     "paymentMethodsForProfile": ("SEC-PAYMENT-QR-S3-OCC", "SEC-PROFILE-AUTHZ"),
     "adminListUsers": ("SEC-CATALOG-ADMIN-MFA",),
@@ -264,7 +398,6 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "adminGetUserProfiles": ("SEC-CATALOG-ADMIN-MFA",),
     "adminGetUserCatalogs": ("SEC-CATALOG-ADMIN-MFA",),
     "adminGetUserCampaigns": ("SEC-CATALOG-ADMIN-MFA",),
-    "adminGetUserSharedCampaigns": ("SEC-CATALOG-ADMIN-MFA",),
     "adminGetProfileShares": ("SEC-CATALOG-ADMIN-MFA", "SEC-SHARE-ESCALATION"),
     # -- API-key Queries -------------------------------------------------------
     "publicGetOrderOffer": ("SEC-PUBLIC-ORDERS", "SEC-AUTH-APIKEY"),
@@ -286,9 +419,6 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "createOrder": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
     "updateOrder": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
     "deleteOrder": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
-    "createSharedCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
-    "updateSharedCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
-    "deleteSharedCampaign": ("SEC-CAMPAIGN-ORDER-AUTHZ",),
     "createProfileInvite": ("SEC-SHARE-ESCALATION",),
     "deleteProfileInvite": ("SEC-REVOCATION",),
     "redeemProfileInvite": ("SEC-SHARE-ESCALATION",),
@@ -308,8 +438,78 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "adminDeleteUserShares": ("SEC-CATALOG-ADMIN-MFA",),
     "adminDeleteUserProfiles": ("SEC-CATALOG-ADMIN-MFA",),
     "adminDeleteShare": ("SEC-CATALOG-ADMIN-MFA", "SEC-REVOCATION"),
-    "adminUpdateCampaignSharedCode": ("SEC-CATALOG-ADMIN-MFA", "SEC-CAMPAIGN-ORDER-AUTHZ"),
     "createManagedCatalog": ("SEC-CATALOG-ADMIN-MFA",),
+    # -- Show & Sell unit operations (rebuild slice 2) --------------------------
+    "myUnits": ("SEC-UNIT-TENANT-ISOLATION",),
+    "unit": ("SEC-UNIT-TENANT-ISOLATION",),
+    "createUnit": ("SEC-UNIT-TENANT-ISOLATION",),
+    "updateUnit": ("SEC-UNIT-TENANT-ISOLATION",),
+    "createUnitCampaign": ("SEC-UNIT-TENANT-ISOLATION",),
+    "updateUnitCampaign": ("SEC-UNIT-TENANT-ISOLATION",),
+    "unitCampaignJoinInfo": ("SEC-UNIT-TENANT-ISOLATION",),
+    "joinUnitCampaign": ("SEC-UNIT-TENANT-ISOLATION",),
+    "removeUnitCampaignMembership": ("SEC-UNIT-TENANT-ISOLATION",),
+    "revokeUnitAccessGrant": ("SEC-UNIT-TENANT-ISOLATION",),
+    "createUnitInvite": ("SEC-UNIT-INVITE-THROTTLE", "SEC-UNIT-TENANT-ISOLATION"),
+    "revokeUnitInvite": ("SEC-UNIT-INVITE-THROTTLE", "SEC-UNIT-TENANT-ISOLATION"),
+    "redeemUnitInvite": ("SEC-UNIT-INVITE-THROTTLE", "SEC-UNIT-TENANT-ISOLATION"),
+    "unitPaymentMethodQrDownloadUrl": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
+    "upsertUnitPaymentMethod": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
+    "requestUnitPaymentMethodQrUpload": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
+    "confirmUnitPaymentMethodQrUpload": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
+    "deleteUnitPaymentMethodQrCode": ("SEC-UNIT-QR-S3-IMMUTABILITY", "SEC-UNIT-TENANT-ISOLATION"),
+    # -- Inventory & fulfillment (rebuild slice 3) ------------------------------
+    "unitCampaignInventory": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "inventoryMovements": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "unitScoutCampaignOrders": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "recordInventoryReceipt": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "adjustInventory": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "adjustCouncilOnOrder": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "issueStockToScout": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "returnStockFromScout": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "fulfillIndividualOrderLine": ("SEC-INVENTORY-CUSTODY-OCC",),
+    "reverseIndividualOrderFulfillment": ("SEC-INVENTORY-CUSTODY-OCC",),
+    # -- Show & Sell scheduling (rebuild slice 3B) ------------------------------
+    # Unit-admin ops are grant-bound (tenant isolation) and move ledger stock
+    # (inventory custody); the three participant-facing ops are additionally
+    # held to the participant-safe projection contract.
+    "unitCampaignShowAndSells": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "showAndSellSchedule": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "createShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "updateShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "cancelShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "upsertShowAndSellSlot": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "deleteShowAndSellSlot": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "confirmShowAndSellWork": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "assignShowAndSellInventory": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "scoutCampaignOpportunities": ("SEC-PARTICIPANT-PROJECTION", "SEC-UNIT-TENANT-ISOLATION"),
+    "signupScoutForShowAndSellSlot": ("SEC-PARTICIPANT-PROJECTION", "SEC-UNIT-TENANT-ISOLATION"),
+    "cancelShowAndSellSignup": ("SEC-PARTICIPANT-PROJECTION", "SEC-UNIT-TENANT-ISOLATION"),
+    # -- Show & Sell sales, we-owe, and finalization (rebuild slice 4) -----------
+    # The three queries read the event's dataset, obligations, and scout credit
+    # summaries; the eight mutations record, correct, and void sales, reserve
+    # and fulfill we-owe stock, and settle or reopen the event. All eleven are
+    # grant-bound (tenant isolation) and move ledger stock or settle cash
+    # (inventory custody OCC).
+    "showAndSellDataset": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "unitCampaignWeOweObligations": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "unitCampaignCreditSummaries": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "createShowAndSellSale": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "correctShowAndSellSale": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "voidShowAndSellSale": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "setWeOweReservation": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "fulfillWeOwe": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "updateShowAndSellRoundingDraft": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "finalizeShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "reopenShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    # -- Unit & scout campaign reporting datasets (rebuild slice 6A) ------------
+    # Unit-admin dataset reads are grant-bound (tenant isolation) and read the
+    # campaign's ledger stock (inventory custody OCC); the scout-facing dataset
+    # read is the participant-safe projection of a seller campaign, gated by
+    # profile authorization.
+    "unitCampaignDataset": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "unitCampaignOrderLines": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "scoutCampaignDataset": ("SEC-PARTICIPANT-PROJECTION", "SEC-PROFILE-AUTHZ"),
     # -- API-key Mutation ------------------------------------------------------
     "publicCreateOrder": ("SEC-PUBLIC-ORDERS", "SEC-AUTH-APIKEY"),
 }

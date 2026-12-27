@@ -39,6 +39,25 @@ resource "aws_appsync_function" "verify_update_catalog_access" {
   code = file("${local.js_resolvers_dir}/verify_update_catalog_access_fn.js")
 }
 
+# updateCampaign catalog-change guard: joinUnitCampaign binds a membership to
+# the unit campaign's catalog, so a joined campaign cannot be re-pointed at
+# another catalog. Returns a NOOP read when the input leaves catalogId absent
+# or unchanged; otherwise it strongly-consistently reads the join guard row
+# (CAMPAIGN_JOIN#<campaignId>, sk GUARD) on the units table, failing closed
+# on a read error.
+resource "aws_appsync_function" "check_campaign_unit_join" {
+  api_id      = aws_appsync_graphql_api.main.id
+  data_source = aws_appsync_datasource.units.name
+  name        = "CheckCampaignUnitJoinFn${local.env_suffix}"
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/check_campaign_unit_join_fn.js")
+}
+
 resource "aws_appsync_function" "lookup_campaign_for_delete" {
   api_id      = aws_appsync_graphql_api.main.id
   data_source = aws_appsync_datasource.campaigns.name
@@ -130,137 +149,6 @@ resource "aws_appsync_function" "query_campaigns" {
   code = file("${local.js_resolvers_dir}/query_campaigns_fn.js")
 }
 
-# Shared Campaign Functions
-resource "aws_appsync_function" "count_user_shared_campaigns" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.shared_campaigns.name
-  name        = "CountUserSharedCampaignsFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/count_user_shared_campaigns_fn.js")
-}
-
-resource "aws_appsync_function" "get_catalog_for_shared_campaign" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.catalogs.name
-  name        = "GetCatalogForSharedCampaignFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/get_catalog_for_shared_campaign_fn.js")
-}
-
-resource "aws_appsync_function" "get_account_for_shared_campaign" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.accounts.name
-  name        = "GetAccountForSharedCampaignFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/get_account_for_shared_campaign_fn.js")
-}
-
-resource "aws_appsync_function" "create_shared_campaign" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.shared_campaigns.name
-  name        = "CreateSharedCampaignFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/create_shared_campaign_fn.js")
-}
-
-resource "aws_appsync_function" "get_shared_campaign_for_update" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.shared_campaigns.name
-  name        = "GetSharedCampaignForUpdateFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/get_shared_campaign_for_update_fn.js")
-}
-
-resource "aws_appsync_function" "update_shared_campaign" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.shared_campaigns.name
-  name        = "UpdateSharedCampaignFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/update_shared_campaign_fn.js")
-}
-
-resource "aws_appsync_function" "delete_shared_campaign" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.shared_campaigns.name
-  name        = "DeleteSharedCampaignFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/delete_shared_campaign_fn.js")
-}
-
-resource "aws_appsync_function" "get_shared_campaign_for_delete" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.shared_campaigns.name
-  name        = "GetSharedCampaignForDeleteFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/get_shared_campaign_for_delete_fn.js")
-}
-
-resource "aws_appsync_function" "lookup_shared_campaign" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.shared_campaigns.name
-  name        = "LookupSharedCampaignFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/lookup_shared_campaign_fn.js")
-}
-
-resource "aws_appsync_function" "verify_shared_campaign_catalog" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.catalogs.name
-  name        = "VerifySharedCampaignCatalogFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/verify_shared_campaign_catalog_fn.js")
-}
-
 resource "aws_appsync_function" "create_campaign" {
   api_id      = aws_appsync_graphql_api.main.id
   data_source = aws_appsync_datasource.campaigns.name
@@ -272,19 +160,6 @@ resource "aws_appsync_function" "create_campaign" {
   }
 
   code = file("${local.js_resolvers_dir}/create_campaign_fn.js")
-}
-
-resource "aws_appsync_function" "create_campaign_share" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.shares.name
-  name        = "CreateCampaignShareFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/create_campaign_share_fn.js")
 }
 
 
@@ -475,27 +350,4 @@ resource "aws_appsync_function" "increment_public_order_count" {
   }
 
   code = file("${local.js_resolvers_dir}/increment_public_order_count_fn.js")
-}
-
-# #746: maintain the denormalized Campaign.totalOrders / Campaign.totalRevenue
-# counters on the campaign item. Runs AFTER the order write in the
-# authenticated order-write pipelines (createOrder, updateOrder, deleteOrder);
-# each lists it at most once (#438), and the same function resource is
-# reusable across pipelines. The delta travels on ctx.stash.totalsDelta,
-# stashed by the preceding write step. publicCreateOrder cannot use this step
-# (its resolver is at AppSync's 10-function cap), so its totals update rides
-# inside create_public_order's TransactWriteItems instead. The VTL field
-# resolvers serve the counter when present and fall back to their old
-# per-campaign queries for unmigrated rows.
-resource "aws_appsync_function" "sync_campaign_totals" {
-  api_id      = aws_appsync_graphql_api.main.id
-  data_source = aws_appsync_datasource.campaigns.name
-  name        = "SyncCampaignTotalsFn${local.env_suffix}"
-
-  runtime {
-    name            = "APPSYNC_JS"
-    runtime_version = "1.0.0"
-  }
-
-  code = file("${local.js_resolvers_dir}/sync_campaign_totals_fn.js")
 }

@@ -27,9 +27,8 @@ const CATALOG_ID = `CATALOG#catalog-1`;
 const CATALOG_ID_2 = `CATALOG#catalog-2`;
 const CATALOG_ID_3 = `CATALOG#catalog-3`;
 
-type CampaignFixture = Omit<Campaign, 'sharedCampaignCode' | 'catalogId' | 'startDate' | 'endDate'> & {
+type CampaignFixture = Omit<Campaign, 'catalogId' | 'startDate' | 'endDate'> & {
   __typename?: string;
-  sharedCampaignCode?: string | null;
   catalogId?: string | null;
   startDate?: string | null;
   endDate?: string | null;
@@ -48,17 +47,11 @@ const mockCampaign: CampaignFixture = {
   unitNumber: 101,
   city: 'Springfield',
   state: 'IL',
-  sharedCampaignCode: null,
   isActive: true,
   totalOrders: 0,
-  totalRevenue: 0,
+  totalRevenueCents: 0,
   createdAt: '2025-01-01T00:00:00.000Z',
   updatedAt: '2025-01-01T00:00:00.000Z',
-};
-
-const mockSharedCampaign: CampaignFixture = {
-  ...mockCampaign,
-  sharedCampaignCode: 'SHARED-ABC',
 };
 
 const mockCatalogs = [
@@ -166,25 +159,6 @@ describe('CampaignSettingsPage', () => {
     expect(screen.getByRole('switch')).toBeChecked();
   });
 
-  it('shows shared campaign warning when applicable', async () => {
-    renderPage(createMocks(mockSharedCampaign));
-
-    await waitFor(() => {
-      expect(screen.getByText('Shared Campaign')).toBeInTheDocument();
-    });
-    expect(screen.getByText(/Changing the catalog, campaign name, or unit information/i)).toBeInTheDocument();
-  });
-
-  it('does not show shared campaign warning for non-shared campaigns', async () => {
-    renderPage(createMocks());
-
-    await waitFor(() => {
-      expect(screen.getByDisplayValue('Spring Sale')).toBeInTheDocument();
-    });
-
-    expect(screen.queryByText('Shared Campaign')).not.toBeInTheDocument();
-  });
-
   it('enables save button when form changes', async () => {
     const user = userEvent.setup();
     renderPage(createMocks());
@@ -240,76 +214,6 @@ describe('CampaignSettingsPage', () => {
 
     await waitFor(() => {
       expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
-    });
-  });
-
-  it('shows confirmation dialog for unit-related changes on shared campaigns', async () => {
-    const user = userEvent.setup();
-    const mocks = createMocks(mockSharedCampaign, [
-      {
-        request: {
-          query: UPDATE_CAMPAIGN,
-          variables: {
-            input: {
-              campaignId: CAMPAIGN_ID,
-              campaignName: 'Updated Sale',
-              catalogId: CATALOG_ID,
-              isActive: true,
-              startDate: '2025-03-01T00:00:00.000Z',
-              endDate: '2025-03-31T00:00:00.000Z',
-            },
-          },
-        },
-        result: {
-          data: { updateCampaign: { ...mockSharedCampaign, campaignName: 'Updated Sale' } },
-        },
-      },
-    ]);
-    renderPage(mocks);
-
-    await waitFor(() => {
-      expect(screen.getByDisplayValue('Spring Sale')).toBeInTheDocument();
-    });
-
-    const nameInput = screen.getByLabelText('Campaign Name');
-    await user.clear(nameInput);
-    await user.type(nameInput, 'Updated Sale');
-
-    await user.click(screen.getByRole('button', { name: /save changes/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText('Confirm Changes to Shared Campaign')).toBeInTheDocument();
-    });
-
-    await user.click(screen.getByRole('button', { name: /save anyway/i }));
-
-    await waitFor(() => {
-      expect(screen.queryByText('Confirm Changes to Shared Campaign')).not.toBeInTheDocument();
-    });
-  });
-
-  it('cancels unit-related changes confirmation dialog', async () => {
-    const user = userEvent.setup();
-    renderPage(createMocks(mockSharedCampaign));
-
-    await waitFor(() => {
-      expect(screen.getByDisplayValue('Spring Sale')).toBeInTheDocument();
-    });
-
-    const nameInput = screen.getByLabelText('Campaign Name');
-    await user.clear(nameInput);
-    await user.type(nameInput, 'Updated Sale');
-
-    await user.click(screen.getByRole('button', { name: /save changes/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText('Confirm Changes to Shared Campaign')).toBeInTheDocument();
-    });
-
-    await user.click(screen.getByRole('button', { name: /cancel/i }));
-
-    await waitFor(() => {
-      expect(screen.queryByText('Confirm Changes to Shared Campaign')).not.toBeInTheDocument();
     });
   });
 
@@ -562,33 +466,6 @@ describe('CampaignSettingsPage', () => {
 
     await waitFor(() => {
       expect(screen.queryByText('Delete Campaign?')).not.toBeInTheDocument();
-    });
-  });
-
-  it('closes unit change confirmation dialog via backdrop click', async () => {
-    const user = userEvent.setup();
-    renderPage(createMocks(mockSharedCampaign));
-
-    await waitFor(() => {
-      expect(screen.getByDisplayValue('Spring Sale')).toBeInTheDocument();
-    });
-
-    const nameInput = screen.getByLabelText('Campaign Name');
-    await user.clear(nameInput);
-    await user.type(nameInput, 'Updated Sale');
-
-    await user.click(screen.getByRole('button', { name: /save changes/i }));
-
-    await waitFor(() => {
-      expect(screen.getByText('Confirm Changes to Shared Campaign')).toBeInTheDocument();
-    });
-
-    const backdrop = document.querySelector('.MuiBackdrop-root');
-    expect(backdrop).not.toBeNull();
-    fireEvent.click(backdrop!);
-
-    await waitFor(() => {
-      expect(screen.queryByText('Confirm Changes to Shared Campaign')).not.toBeInTheDocument();
     });
   });
 
@@ -868,18 +745,6 @@ describe('CampaignSettingsPage', () => {
     await waitFor(() => {
       expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     });
-  });
-
-  it('disables unit information editing for shared campaigns', async () => {
-    renderPage(createMocks(mockSharedCampaign));
-
-    await waitFor(() => {
-      expect(screen.getByDisplayValue('Spring Sale')).toBeInTheDocument();
-    });
-
-    expect(
-      screen.getByText(/Unit information cannot be changed for campaigns created from a shared campaign link/i),
-    ).toBeInTheDocument();
   });
 
   describe('dateToISO helper', () => {
