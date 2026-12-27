@@ -321,9 +321,21 @@ class ShowAndSellPage(BasePage):
         dialog = self.wait_for_dialog(self._CANCEL_DIALOG_TITLE)
         dialog.get_by_label(self._REASON_LABEL).fill(reason)
         submit = dialog.get_by_role("button", name=self._CANCEL_EVENT_BTN, exact=True)
-        submit.click()
+        with self.page.expect_response(
+            _graphql_response_for("query UnitCampaignShowAndSells"), timeout=_SETTLE_TIMEOUT_MS
+        ) as list_info:
+            with self.page.expect_response(
+                _graphql_response_for("mutation CancelShowAndSell"), timeout=_SETTLE_TIMEOUT_MS
+            ) as mutation_info:
+                submit.click()
+            payload = mutation_info.value.json()
+            errors = payload.get("errors") or []
+            assert not errors, f"CancelShowAndSell failed: {errors}"
+        payload = list_info.value.json()
+        errors = payload.get("errors") or []
+        assert not errors, f"UnitCampaignShowAndSells refetch failed: {errors}"
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-        self.wait_for_loading()
+        self.page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
         expect(self.event_card(location_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
     def open_event(self, location_name: str) -> str:
@@ -621,6 +633,7 @@ class ShowAndSellPage(BasePage):
         expect(field).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         field.fill(str(minutes))
         self._await_write(self.get_by_role_button(self._SAVE_WORK_BTN).click, "ConfirmShowAndSellWork")
+        expect(self.get_by_role_button(self._SAVE_WORK_BTN)).to_be_enabled(timeout=_SETTLE_TIMEOUT_MS)
 
     def work_total_minutes(self) -> int:
         """Return the section's *Total Confirmed Minutes* reading.
@@ -742,7 +755,9 @@ class ShowAndSellPage(BasePage):
         outer ``with`` is still open, and Playwright cancels the refetch
         waiter instead of hanging until its timeout.
         """
-        with self.page.expect_response(_graphql_response_for("ShowAndSellDataset"), timeout=_SETTLE_TIMEOUT_MS):
+        with self.page.expect_response(
+            _graphql_response_for("query ShowAndSellDataset"), timeout=_SETTLE_TIMEOUT_MS
+        ) as dataset_info:
             with self.page.expect_response(
                 _graphql_response_for(f"mutation {operation}"), timeout=_SETTLE_TIMEOUT_MS
             ) as mutation_info:
@@ -750,6 +765,10 @@ class ShowAndSellPage(BasePage):
             payload = mutation_info.value.json()
             errors = payload.get("errors") or []
             assert not errors, f"{operation} failed: {errors}"
+        payload = dataset_info.value.json()
+        errors = payload.get("errors") or []
+        assert not errors, f"ShowAndSellDataset refetch failed: {errors}"
+        self.page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
     def _pick_select_option(self, select_label: str, option_text: str) -> None:
         """Open the *select_label* combobox and click the option matching *option_text*.
