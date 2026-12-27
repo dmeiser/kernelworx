@@ -92,7 +92,9 @@ def test_units_page_loads(owner_page: Page) -> None:
     """The /units page renders with its create and redeem header actions."""
     units = UnitsPage(owner_page)
     units.goto()
-    expect(units.get_by_role_button("Create Unit")).to_be_visible(timeout=15_000)
+    # "Create Unit" also renders in the empty-state prompt, so the locator can
+    # match the header button and the empty-state button.
+    expect(units.get_by_role_button("Create Unit").first).to_be_visible(timeout=15_000)
     expect(units.get_by_role_button("Redeem Unit Invite")).to_be_visible(timeout=15_000)
 
 

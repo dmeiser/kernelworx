@@ -393,6 +393,23 @@ jobs:
           echo "orders_table_name=$(tofu output -raw orders_table_name)" >> $GITHUB_OUTPUT
           echo "public_order_throttles_table_name=$(tofu output -raw public_order_throttles_table_name)" >> $GITHUB_OUTPUT
           echo "exports_bucket=$(tofu output -raw exports_bucket)" >> $GITHUB_OUTPUT
+          echo "catalogs_table_name=$(tofu output -raw catalogs_table_name)" >> $GITHUB_OUTPUT
+          echo "campaigns_table_name=$(tofu output -raw campaigns_table_name)" >> $GITHUB_OUTPUT
+
+      # One-time migration (Show & Sell integer-cents schema): pre-rebuild
+      # dev/prod tables may hold legacy catalogs/orders/campaigns written with
+      # dollar floats (price, pricePerUnit, subtotal, totalAmount, totalRevenue)
+      # instead of integer cents (priceCents, etc.). AppSync fails non-null Int!
+      # queries like listManagedCatalogs while any legacy row lacks priceCents.
+      # Safe idempotent no-op once every legacy row is converted.
+      - name: Migrate legacy dollar-float rows to integer cents
+        env:
+          CATALOGS_TABLE_NAME: ${{ steps.tofu_outputs.outputs.catalogs_table_name }}
+          ORDERS_TABLE_NAME: ${{ steps.tofu_outputs.outputs.orders_table_name }}
+          CAMPAIGNS_TABLE_NAME: ${{ steps.tofu_outputs.outputs.campaigns_table_name }}
+        run: |
+          uv run python scripts/migrate_money_to_cents.py
+          uv run python scripts/migrate_money_to_cents.py --verify
 
       - name: Build and deploy frontend
         env:
