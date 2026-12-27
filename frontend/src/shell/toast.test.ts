@@ -25,6 +25,7 @@ describe('shell/toast', () => {
     expect(toast.querySelector('script')).toBeNull();
 
     const closeBtn = toast.querySelector('button[aria-label="Close"]') as HTMLButtonElement;
+    expect(closeBtn.classList.contains('kw-icon-btn--xs')).toBe(true);
     closeBtn.click();
     expect(document.body.contains(toast)).toBe(false);
   });

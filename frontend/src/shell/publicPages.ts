@@ -145,10 +145,10 @@ function createBrowserFrame(imageSrc: string, alt: string, hero = false): HTMLDi
 
 function createSectionHead(kicker: string, title: string, subtitle: string): HTMLDivElement {
   return el('div', {
-    className: 'kw-section-head kw-stack kw-stack--sm',
+    className: 'kw-section-head',
     children: [
-      el('span', { className: 'kw-overline', text: kicker }),
-      el('h2', { text: title }),
+      el('span', { className: 'kw-overline kw-landing-overline', text: kicker }),
+      el('h2', { className: 'kw-landing-section-title', text: title }),
       subtitle ? el('p', { className: 'kw-subtitle1', text: subtitle }) : null,
     ],
   });
@@ -194,10 +194,10 @@ function createStepCard(step: StepItem): HTMLElement {
 
 function createFeatureZig(item: FeatureZigItem): HTMLElement {
   const copy = el('div', {
-    className: 'kw-feature-copy kw-stack kw-stack--sm',
+    className: 'kw-feature-copy',
     children: [
-      el('span', { className: 'kw-overline', text: item.kicker }),
-      el('h3', { text: item.title }),
+      el('span', { className: 'kw-overline kw-landing-overline', text: item.kicker }),
+      el('h3', { className: 'kw-landing-feature-title', text: item.title }),
       el('p', { className: 'kw-subtitle1', text: item.description }),
     ],
   });
@@ -534,10 +534,10 @@ export function renderPrivacyPage(): HTMLElement {
   const content = el('div', {
     className: 'kw-card-content kw-card-content--lg',
     children: [
-      el('span', { className: 'kw-overline', text: 'Legal' }),
-      el('h1', { className: 'kw-h4', text: 'Privacy Policy' }),
-      el('p', { className: 'kw-body2 kw-privacy-paragraph', text: 'Last Updated: January 23, 2026' }),
-      el('hr', { className: 'kw-divider kw-divider--full' }),
+      el('span', { className: 'kw-overline kw-landing-overline', text: 'Legal' }),
+      el('h1', { className: 'kw-h4 kw-privacy-title', text: 'Privacy Policy' }),
+      el('p', { className: 'kw-body2 kw-privacy-date', text: 'Last Updated: January 23, 2026' }),
+      el('hr', { className: 'kw-divider kw-divider--after-date' }),
       el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'About This Service' }),
       el('p', {
         className: 'kw-body1 kw-privacy-paragraph',
@@ -596,7 +596,7 @@ export function renderPrivacyPage(): HTMLElement {
           secondary: "Social login authentication - subject to Google's privacy policy",
         },
       ]),
-      el('hr', { className: 'kw-divider kw-divider--full' }),
+      el('hr', { className: 'kw-divider kw-divider--section' }),
       el('section', {
         className: 'kw-privacy-deletion-box',
         children: [
@@ -643,7 +643,7 @@ export function renderPrivacyPage(): HTMLElement {
           }),
         ],
       }),
-      el('hr', { className: 'kw-divider kw-divider--full' }),
+      el('hr', { className: 'kw-divider kw-divider--section' }),
       el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'Contact Us' }),
       el('p', {
         className: 'kw-body1 kw-privacy-paragraph',
@@ -694,7 +694,7 @@ export function renderStoryPage(): HTMLElement {
           el('div', {
             className: 'kw-text-center',
             children: [
-              el('span', { className: 'kw-overline', text: 'Our story' }),
+              el('span', { className: 'kw-overline kw-landing-overline', text: 'Our story' }),
               el('h1', { className: 'kw-h2 kw-story-title', text: 'The Story of KernelWorx' }),
               el('h6', {
                 className: 'kw-story-subtitle',

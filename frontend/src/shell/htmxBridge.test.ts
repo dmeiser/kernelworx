@@ -129,8 +129,16 @@ describe('shell/htmxBridge', () => {
   it('renders inline error callout and shows generic error toast', () => {
     const target = document.createElement('div');
     renderInlineError(target, 500, JSON.stringify({ message: 'DB down' }), '/scouts');
-    expect(target.querySelector('[role="alert"]')?.textContent).toBe('Failed to load profiles: DB down');
+    expect(target.querySelector('[role="alert"]')!.textContent).toBe('Failed to load profiles: DB down');
+    expect(target.textContent).toContain('My Scouts');
+    expect(target.textContent).toContain('No Scouts Yet');
     expect(document.body.textContent).toContain(GENERIC_ERROR_TOAST);
+
+    const campaignsTarget = document.createElement('div');
+    renderInlineError(campaignsTarget, 500, JSON.stringify({ message: 'Timeout' }), '/scouts/p-1/campaigns');
+    expect(campaignsTarget.querySelector('[role="alert"]')!.textContent).toBe('Failed to load campaigns: Timeout');
+    expect(campaignsTarget.textContent).toContain('No Sales Campaigns Yet');
+    expect(campaignsTarget.querySelector('nav.kw-breadcrumbs')).not.toBeNull();
 
     const adminPanel = document.createElement('div');
     adminPanel.id = 'kw-user-data-tab-panel';

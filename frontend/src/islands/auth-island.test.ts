@@ -223,8 +223,10 @@ describe('islands/auth-island', () => {
     dialog.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(dialog.textContent).toContain('MFA enabled'));
 
+    dialog.open();
+    dialog.querySelector('dialog')!.dispatchEvent(new Event('close'));
     dialog.close();
-    expect(dialog.querySelector('dialog')?.hasAttribute('open')).toBe(false);
+    expect(dialog.querySelector('dialog')!.hasAttribute('open')).toBe(false);
   });
 
   it('manages passkeys and security settings', async () => {
@@ -239,14 +241,16 @@ describe('islands/auth-island', () => {
 
     const oldPw = settings.querySelector('#kw-old-pw') as HTMLInputElement;
     const newPw = settings.querySelector('#kw-sec-new-pw') as HTMLInputElement;
+    const confirmPw = settings.querySelector('#kw-sec-confirm-pw') as HTMLInputElement;
     oldPw.value = 'OldPassword12345!';
     newPw.value = 'NewPassword12345!';
+    confirmPw.value = 'NewPassword12345!';
     vi.mocked(amplifyAuth.updatePassword).mockResolvedValueOnce(undefined);
     settings.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(settings.textContent).toContain('Password updated successfully'));
 
     const addBtn = Array.from(settings.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Add Passkey'),
+      b.textContent?.includes('Register'),
     ) as HTMLButtonElement;
     vi.mocked(amplifyAuth.associateWebAuthnCredential).mockResolvedValueOnce(undefined);
     addBtn.click();
@@ -405,9 +409,14 @@ describe('islands/auth-island', () => {
     await vi.waitFor(() => expect(settings.textContent).toContain('Set Up MFA'));
     (settings.querySelector('#kw-old-pw') as HTMLInputElement).value = 'old';
     (settings.querySelector('#kw-sec-new-pw') as HTMLInputElement).value = 'weak';
+    (settings.querySelector('#kw-sec-confirm-pw') as HTMLInputElement).value = 'weak';
     submitForm(settings);
     await vi.waitFor(() => expect(settings.textContent).toContain('15 characters'));
     (settings.querySelector('#kw-sec-new-pw') as HTMLInputElement).value = 'StrongPassword123!';
+    (settings.querySelector('#kw-sec-confirm-pw') as HTMLInputElement).value = 'MismatchPassword123!';
+    submitForm(settings);
+    await vi.waitFor(() => expect(settings.textContent).toContain('Passwords do not match'));
+    (settings.querySelector('#kw-sec-confirm-pw') as HTMLInputElement).value = 'StrongPassword123!';
     vi.mocked(amplifyAuth.updatePassword).mockRejectedValueOnce(new Error('bad old pw'));
     submitForm(settings);
     await vi.waitFor(() => expect(settings.textContent).toContain('bad old pw'));
@@ -485,7 +494,7 @@ describe('islands/auth-island', () => {
     (pk.querySelector('button') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(pk.textContent).toContain('del fail'));
 
-    const addBtn = findButton(pk, 'Add Passkey');
+    const addBtn = findButton(pk, 'Register');
     vi.mocked(amplifyAuth.associateWebAuthnCredential).mockRejectedValueOnce(new Error('reg fail'));
     addBtn.click();
     await vi.waitFor(() => expect(pk.textContent).toContain('reg fail'));
