@@ -278,7 +278,9 @@ class UnitsPage(BasePage):
             AssertionError: When the ``CreateUnit`` mutation answers with
                 GraphQL errors.
         """
-        self.get_by_role_button(self._CREATE_BTN).click()
+        # UnitsPage renders "Create Unit" in both the page header and the
+        # empty-state prompt, so the locator can match two buttons.
+        self.get_by_role_button(self._CREATE_BTN).first.click()
         dialog = self.wait_for_dialog(self._CREATE_DIALOG_TITLE)
         self._pick_combobox_option(self._UNIT_TYPE_LABEL, unit_type)
         self.page.get_by_label(self._UNIT_NUMBER_LABEL).fill(str(unit_number))

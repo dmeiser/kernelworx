@@ -481,3 +481,13 @@ output "public_order_throttles_table_name" {
   description = "Name of the public order throttles DynamoDB table"
   value       = module.dynamodb.public_order_throttles_table_name
 }
+
+output "catalogs_table_name" {
+  description = "Name of the catalogs DynamoDB table"
+  value       = module.dynamodb.catalogs_table_name
+}
+
+output "campaigns_table_name" {
+  description = "Name of the campaigns DynamoDB table"
+  value       = module.dynamodb.campaigns_table_name
+}
