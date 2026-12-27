@@ -214,6 +214,14 @@ function renderIcon(requireFromFrontend, React, renderToStaticMarkup, iconName) 
   return parseSvgMarkup(iconName, markup);
 }
 
+function toSingleQuotedTsLiteral(value) {
+  return `'${String(value)
+    .replaceAll('\\', '\\\\')
+    .replaceAll("'", "\\'")
+    .replaceAll('\n', '\\n')
+    .replaceAll('\r', '\\r')}'`;
+}
+
 function buildTsModule(sortedNames, manifest) {
   const lines = ['export const MUI_ICONS = {'];
   for (const name of sortedNames) {
@@ -222,8 +230,8 @@ function buildTsModule(sortedNames, manifest) {
     }
     const entry = manifest[name];
     lines.push(`  ${name}: {`);
-    lines.push(`    viewBox: ${JSON.stringify(entry.viewBox)},`);
-    lines.push(`    body: ${JSON.stringify(entry.inner)},`);
+    lines.push(`    viewBox: ${toSingleQuotedTsLiteral(entry.viewBox)},`);
+    lines.push(`    body: ${toSingleQuotedTsLiteral(entry.inner)},`);
     lines.push('  },');
   }
   lines.push('} as const;');

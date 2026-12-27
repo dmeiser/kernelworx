@@ -293,6 +293,22 @@ def _error_status(code: str, *, is_htmx: bool, path: str, ui_validation_status: 
     return _STATIC_ERROR_STATUS.get(code, 500)
 
 
+def _render_validation_alert(error: AppError) -> str:
+    if TYPE_CHECKING:  # pragma: no cover
+        from src.utils.jinja import render_template
+    else:  # pragma: no cover
+        try:
+            from utils.jinja import render_template
+        except ModuleNotFoundError:
+            from .jinja import render_template
+    return render_template(
+        "partials/validation_alert.html",
+        message=error.message,
+        code=error.error_code,
+        details=error.details,
+    )
+
+
 def _error_response(
     error: AppError,
     *,
@@ -303,6 +319,13 @@ def _error_response(
 ) -> HttpResponse:
     status = _error_status(error.error_code, is_htmx=is_htmx, path=path, ui_validation_status=ui_validation_status)
     extra_headers = {"HX-Trigger": _MFA_TRIGGER_HEADER} if error.error_code == ErrorCode.MFA_REQUIRED else None
+    if is_htmx and path.startswith("/api/ui/") and status == ui_validation_status:
+        return html_response(
+            _render_validation_alert(error),
+            status_code=status,
+            headers=extra_headers,
+            cache_control="no-store",
+        )
     payload = {
         "error": {
             "code": error.error_code,
@@ -520,9 +543,15 @@ class Router:
                 allow_header = ", ".join(sorted(allowed))
                 return None, json_response(
                     {
-                        "error": {"code": "METHOD_NOT_ALLOWED", "message": "Method not allowed", "details": {}},
+                        "error": {
+                            "code": "METHOD_NOT_ALLOWED",
+                            "message": "Method not allowed",
+                            "details": {},
+                            "requestId": request_id,
+                        },
                         "errorCode": "METHOD_NOT_ALLOWED",
                         "message": "Method not allowed",
+                        "requestId": request_id,
                     },
                     status_code=405,
                     headers={"Allow": allow_header},

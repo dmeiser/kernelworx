@@ -31,7 +31,7 @@ export {
   shouldFaultLiveRequest,
 };
 
-const LOOPBACK_FLOCI_ORIGINS = new Set(['http://localhost:4566', 'http://127.0.0.1:4566']);
+const LOOPBACK_FLOCI_ORIGINS = new Set(['http://localhost:4566', 'http://127.0.0.1:4566', 'http://[::1]:4566']);
 const LIVE_S3_EXPORT_HOST_RE = /^kernelworx-exports-[a-z0-9-]+\.s3(?:\.[a-z0-9-]+)?\.amazonaws\.com$/;
 
 function shouldFaultGraphqlBody(body, { url, pathname, routeSlug, state, liveFaultPattern, nextAccountCallCount }) {
@@ -972,14 +972,6 @@ export async function installNetworkMocks(
             return;
           }
           faultedUrls.add(parsedUrl.href);
-          if (pathname.startsWith('/api/ui/')) {
-            await route.fulfill({
-              status: 422,
-              contentType: 'text/html; charset=utf-8',
-              body: '<div role="alert" class="kw-callout kw-callout--error">Failed to load fixture data</div>',
-            });
-            return;
-          }
           await route.fulfill({
             status: 500,
             contentType: 'application/json',

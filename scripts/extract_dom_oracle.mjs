@@ -34,6 +34,8 @@ const ORACLE_SELECTORS = [
   '.MuiCard-root',
   '.kw-card',
   '.MuiDrawer-paper',
+  '.kw-drawer',
+  '[role="navigation"]',
   'a[href]',
   'button',
   '[role="button"]',
@@ -67,7 +69,7 @@ const CONTAINER_ROLES = new Set([
 const CONTAINER_TAGS = new Set(['main', 'header', 'nav', 'footer', 'section', 'article']);
 const RECT_AXES = ['x', 'y', 'width', 'height'];
 const ZERO_WIDTH_RE = /[\u200B-\u200D\uFEFF]/g;
-const LOOPBACK_ORIGIN_RE = /https?:\/\/(?:127\.0\.0\.1|localhost):\d+(?=\/|$)/g;
+const LOOPBACK_ORIGIN_RE = /https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+(?=\/|$)/g;
 
 export function sanitizeOracleText(raw) {
   return String(raw || '')
@@ -195,8 +197,10 @@ export async function extractDomOracle(page) {
         rect.right > 0 && rect.bottom > 0 && rect.left < window.innerWidth && rect.top < window.innerHeight;
 
       const pickPaintedSurface = (wrapper, isSwitchWrapper) => {
-        if (isSwitchWrapper) return wrapper.querySelector('.MuiSwitch-track') || wrapper;
-        if (wrapper.matches('.MuiCheckbox-root, .MuiRadio-root')) return wrapper.querySelector('svg') || wrapper;
+        if (isSwitchWrapper) return wrapper.querySelector('.MuiSwitch-track, .kw-switch-track') || wrapper;
+        if (wrapper.matches('.MuiCheckbox-root, .MuiRadio-root, .kw-checkbox, .kw-radio')) {
+          return wrapper.querySelector('svg') || wrapper;
+        }
         return wrapper;
       };
 
@@ -263,7 +267,7 @@ export async function extractDomOracle(page) {
           if (parts.length > 0) return parts.join(' ');
         }
 
-        const formControl = el.closest('.MuiFormControl-root');
+        const formControl = el.closest('.MuiFormControl-root, .kw-field');
         if (formControl) {
           const fcLabel = formControl.querySelector(':scope > label');
           if (fcLabel) {
@@ -285,18 +289,18 @@ export async function extractDomOracle(page) {
         const tag = el.tagName.toLowerCase();
         const explicitRole = el.getAttribute('role') || '';
         const inputType = tag === 'input' ? (el.getAttribute('type') || '').toLowerCase() : '';
-        const isDrawerNav = el.classList.contains('MuiDrawer-paper');
+        const isDrawerNav = el.classList.contains('MuiDrawer-paper') || el.classList.contains('kw-drawer');
         const isCard = el.classList.contains('MuiCard-root') || el.classList.contains('kw-card');
 
         if (isDrawerNav) {
-          if (el.closest('[aria-hidden="true"]') || el.closest('.MuiModal-hidden')) continue;
+          if (el.closest('[aria-hidden="true"]') || el.closest('.MuiModal-hidden') || el.closest('[hidden]')) continue;
           if (!isVisible(el)) continue;
           if (!intersectsViewport(el.getBoundingClientRect())) continue;
         }
 
         // Skip MUI's hidden duplicate select input when a visible combobox represents the same field box.
         if (el.classList.contains('MuiSelect-nativeInput')) {
-          const fieldBox = el.closest('.MuiInputBase-root');
+          const fieldBox = el.closest('.MuiInputBase-root, .kw-input-box');
           const visibleCombobox = fieldBox?.querySelector('[role="combobox"]');
           if (visibleCombobox && isVisible(visibleCombobox)) continue;
         }
@@ -307,11 +311,11 @@ export async function extractDomOracle(page) {
           explicitRole === 'checkbox' ||
           explicitRole === 'radio' ||
           explicitRole === 'switch';
-        const isSwitchWrapper = isCheckLike && Boolean(el.closest('.MuiSwitch-root'));
+        const isSwitchWrapper = isCheckLike && Boolean(el.closest('.MuiSwitch-root, .kw-switch'));
         const muiControlWrapper = isCheckLike
-          ? el.closest('.MuiSwitch-root') ||
-            el.closest('.MuiCheckbox-root') ||
-            el.closest('.MuiRadio-root') ||
+          ? el.closest('.MuiSwitch-root, .kw-switch') ||
+            el.closest('.MuiCheckbox-root, .kw-checkbox') ||
+            el.closest('.MuiRadio-root, .kw-radio') ||
             el.closest('.MuiButtonBase-root')
           : null;
 
@@ -332,7 +336,7 @@ export async function extractDomOracle(page) {
           tag === 'select' ||
           tag === 'textarea' ||
           (tag === 'input' && !isCheckLike);
-        const inputBox = isFieldControl ? el.closest('.MuiInputBase-root') : null;
+        const inputBox = isFieldControl ? el.closest('.MuiInputBase-root, .kw-input-box') : null;
         let geometryEl = inputBox || el;
         if (muiControlWrapper) {
           const paintedSurface = pickPaintedSurface(muiControlWrapper, isSwitchWrapper);

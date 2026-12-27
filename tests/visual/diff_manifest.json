@@ -15,6 +15,8 @@
         "role=link:Campaign Reports",
         "role=button:Units",
         "role=link:Units",
+        "role=button:Join Unit",
+        "role=link:Join Unit",
         "role=button:Unit Campaigns",
         "role=link:Unit Campaigns"
       ]
@@ -31,10 +33,17 @@
         "role=link:Create Shared Campaign",
         "role=tab:Shared Campaigns (1)",
         "role=tab:Shared Campaigns (0)",
-        "role=columnheader:Shared Code"
+        "role=columnheader:Shared Code",
+        "role=tab:Shares",
+        "role=button:Create Campaign",
+        "role=link:Create Campaign",
+        "role=heading:Units",
+        "role=button:Units Manage your scouting units and campaigns.",
+        "role=link:Units"
       ],
       "domMaskSelectors": [
-        "main .MuiGrid-container > .MuiGrid-root:nth-child(4) .MuiCard-root"
+        "main .MuiGrid-container > .MuiGrid-root:nth-child(4) .MuiCard-root",
+        "main .kw-quick-actions > .kw-quick-action-item:nth-child(4) .kw-card"
       ]
     },
     {

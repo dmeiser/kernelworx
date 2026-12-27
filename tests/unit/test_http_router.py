@@ -173,9 +173,17 @@ class TestRoutingAndParams:
         assert not_found["statusCode"] == 404
         assert not_found["headers"]["Cache-Control"] == "no-store"
 
-        method_not_allowed = router.dispatch(_event(method="DELETE", path="/api/v1/items"))
+        method_not_allowed = router.dispatch(_event(method="DELETE", path="/api/v1/items", request_id="req-405"))
         assert method_not_allowed["statusCode"] == 405
         assert method_not_allowed["headers"]["Allow"] == "GET, POST"
+        mna_body = json.loads(method_not_allowed["body"])
+        assert mna_body["error"] == {
+            "code": "METHOD_NOT_ALLOWED",
+            "message": "Method not allowed",
+            "details": {},
+            "requestId": "req-405",
+        }
+        assert mna_body["requestId"] == "req-405"
 
 
 class TestSecurityGatesAndBodies:
@@ -317,6 +325,9 @@ class TestSecurityGatesAndBodies:
             _event(method="POST", path="/api/ui/echo", claims=_claims(), headers={"HX-Request": "true"}, body="{bad")
         )
         assert bad_json_ui["statusCode"] == 422
+        assert bad_json_ui["headers"]["Content-Type"] == "text/html; charset=utf-8"
+        assert 'role="alert"' in bad_json_ui["body"]
+        assert "kw-callout--error" in bad_json_ui["body"]
 
     def test_error_mapping_and_unhandled_exception(self) -> None:
         router = Router()
@@ -368,6 +379,38 @@ class TestSecurityGatesAndBodies:
 
         ui_res = router.dispatch(_event(path=f"/api/ui/err/{ErrorCode.INVALID_INPUT}", headers={"HX-Request": "true"}))
         assert ui_res["statusCode"] == 422
+        assert ui_res["headers"]["Content-Type"] == "text/html; charset=utf-8"
+        assert ui_res["headers"]["Cache-Control"] == "no-store"
+        assert 'role="alert"' in ui_res["body"]
+        assert "kw-callout--error" in ui_res["body"]
+        assert "msg" in ui_res["body"]
+        assert "<svg " in ui_res["body"]
+
+        @router.route("GET", "/api/ui/xss", auth="public")
+        def fail_ui_xss(req: HttpRequest) -> HttpResponse:
+            raise AppError(ErrorCode.INVALID_INPUT, "<script>alert(1)</script>")
+
+        ui_xss = router.dispatch(_event(path="/api/ui/xss", headers={"HX-Request": "true"}))
+        assert ui_xss["statusCode"] == 422
+        assert "<script>" not in ui_xss["body"]
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in ui_xss["body"]
+
+        ui_non_htmx = router.dispatch(_event(path=f"/api/ui/err/{ErrorCode.INVALID_INPUT}"))
+        assert ui_non_htmx["statusCode"] == 400
+        assert ui_non_htmx["headers"]["Content-Type"] == "application/json"
+        assert json.loads(ui_non_htmx["body"])["errorCode"] == ErrorCode.INVALID_INPUT
+
+        api_htmx = router.dispatch(
+            _event(path=f"/api/v1/err/{ErrorCode.INVALID_INPUT}", headers={"HX-Request": "true"})
+        )
+        assert api_htmx["statusCode"] == 400
+        assert api_htmx["headers"]["Content-Type"] == "application/json"
+        assert json.loads(api_htmx["body"])["errorCode"] == ErrorCode.INVALID_INPUT
+
+        ui_conflict = router.dispatch(_event(path=f"/api/ui/err/{ErrorCode.CONFLICT}", headers={"HX-Request": "true"}))
+        assert ui_conflict["statusCode"] == 409
+        assert ui_conflict["headers"]["Content-Type"] == "application/json"
+        assert json.loads(ui_conflict["body"])["errorCode"] == ErrorCode.CONFLICT
 
         boom_res = router.dispatch(_event(path="/api/v1/boom"))
         assert boom_res["statusCode"] == 500

@@ -50,13 +50,18 @@ async function closeServer(server: http.Server): Promise<void> {
   });
 }
 
-function rawRequest(port: number, target: string, headers: Record<string, string> = {}): Promise<HttpResult> {
+function rawRequest(
+  port: number,
+  target: string,
+  headers: Record<string, string> = {},
+  { method = 'GET', body }: { method?: string; body?: string } = {},
+): Promise<HttpResult> {
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
         host: '127.0.0.1',
         port,
-        method: 'GET',
+        method,
         path: target,
         agent: false,
         headers: { connection: 'close', ...headers },
@@ -74,6 +79,7 @@ function rawRequest(port: number, target: string, headers: Record<string, string
       },
     );
     req.on('error', reject);
+    if (body !== undefined) req.write(body);
     req.end();
   });
 }
@@ -209,6 +215,17 @@ describe('CSP injection idempotency', () => {
     const noHead = '<p>fragment</p>';
     const fragOnce = injectCspOrigin(noHead, origin);
     expect(injectCspOrigin(fragOnce, origin)).toBe(fragOnce);
+
+    const singleQuoted =
+      '<html><head><meta http-equiv="Content-Security-Policy" content=\'default-src "self"; connect-src "self"\'></head><body>x</body></html>';
+    const doubleQuoted = injectCspOrigin(singleQuoted, origin);
+    expect(doubleQuoted).toContain('content="default-src');
+    expect(doubleQuoted).not.toContain("content='");
+
+    const headerOnly = '<header>nav</header><main>body</main>';
+    const headerInjected = injectCspOrigin(headerOnly, origin);
+    expect(headerInjected.startsWith('<meta ')).toBe(true);
+    expect(headerInjected).toContain('<header>nav</header>');
   });
 });
 
@@ -277,5 +294,106 @@ describe('local server HTTP behavior', () => {
       expect(result.status).toBe(400);
       expect(JSON.parse(result.body).error).toBe('BAD_REQUEST');
     }
+  });
+
+  it('proxies valid POST /__floci/cognito to upstream / without leaking x-origin-verify', async () => {
+    let captured: { method?: string; url?: string; headers: http.IncomingHttpHeaders; body: string } | null = null;
+    const upstream = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        captured = {
+          method: req.method,
+          url: req.url,
+          headers: req.headers,
+          body: Buffer.concat(chunks).toString('utf8'),
+        };
+        res.writeHead(200, { 'Content-Type': 'application/x-amz-json-1.1' });
+        res.end(JSON.stringify({ Username: 'alex' }));
+      });
+    });
+    const upstreamPort = await listen(upstream);
+    const server = createFlociServer({
+      apiId: 'api123',
+      endpointUrl: `http://127.0.0.1:${upstreamPort}`,
+      port: 0,
+      originVerifySecret: 'do-not-leak',
+    });
+    const port = await listen(server);
+
+    const payload = JSON.stringify({ AccessToken: 'tok-123' });
+    const ok = await rawRequest(
+      port,
+      '/__floci/cognito',
+      {
+        'content-type': 'application/x-amz-json-1.1',
+        'x-amz-target': 'AWSCognitoIdentityProviderService.GetUser',
+        'x-origin-verify': 'client-spoof',
+      },
+      { method: 'POST', body: payload },
+    );
+    expect(ok.status).toBe(200);
+    expect(JSON.parse(ok.body)).toEqual({ Username: 'alex' });
+    expect(captured).toMatchObject({
+      method: 'POST',
+      url: '/',
+      body: payload,
+    });
+    expect(captured?.headers['x-amz-target']).toBe('AWSCognitoIdentityProviderService.GetUser');
+    expect(captured?.headers['x-origin-verify']).toBeUndefined();
+
+    const wrongMethod = await rawRequest(port, '/__floci/cognito', {}, { method: 'GET' });
+    expect(wrongMethod.status).toBe(405);
+    expect(wrongMethod.headers.allow).toBe('POST');
+
+    const badContentType = await rawRequest(
+      port,
+      '/__floci/cognito',
+      {
+        'content-type': 'application/json',
+        'x-amz-target': 'AWSCognitoIdentityProviderService.GetUser',
+      },
+      { method: 'POST', body: '{}' },
+    );
+    expect(badContentType.status).toBe(400);
+
+    const badTarget = await rawRequest(
+      port,
+      '/__floci/cognito',
+      {
+        'content-type': 'application/x-amz-json-1.1',
+        'x-amz-target': 'DynamoDB_20120810.Scan',
+      },
+      { method: 'POST', body: '{}' },
+    );
+    expect(badTarget.status).toBe(400);
+
+    const missingTarget = await rawRequest(
+      port,
+      '/__floci/cognito',
+      { 'content-type': 'application/x-amz-json-1.1' },
+      { method: 'POST', body: '{}' },
+    );
+    expect(missingTarget.status).toBe(400);
+  });
+
+  it('returns 502 BAD_GATEWAY when Cognito upstream is unreachable', async () => {
+    const server = createFlociServer({
+      apiId: 'api123',
+      endpointUrl: 'http://127.0.0.1:1',
+      port: 0,
+    });
+    const port = await listen(server);
+    const res = await rawRequest(
+      port,
+      '/__floci/cognito',
+      {
+        'content-type': 'application/x-amz-json-1.1',
+        'x-amz-target': 'AWSCognitoIdentityProviderService.GetUser',
+      },
+      { method: 'POST', body: '{}' },
+    );
+    expect(res.status).toBe(502);
+    expect(JSON.parse(res.body).error).toBe('BAD_GATEWAY');
   });
 });

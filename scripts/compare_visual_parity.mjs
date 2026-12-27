@@ -236,11 +236,16 @@ function parseAllowedOrigins(raw) {
   const values = splitFilter(raw);
   if (!values) return [];
   return [...values].map((entry) => {
+    let parsed;
     try {
-      return new URL(entry).origin;
+      parsed = new URL(entry);
     } catch {
       throw new Error(`Invalid --allow-origin value: "${entry}"`);
     }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`Invalid --allow-origin protocol "${parsed.protocol}": expected http: or https:.`);
+    }
+    return parsed.origin;
   });
 }
 
@@ -519,16 +524,40 @@ async function runComparisonJob({
   }
 }
 
-export function remapStorageStateForOrigin(storageState, targetOrigin) {
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function isLoopbackOrigin(origin) {
+  try {
+    return LOOPBACK_HOSTNAMES.has(new URL(origin).hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function remapStorageStateForOrigin(storageState, targetOrigin, preferredOrigin = null) {
   if (!storageState || !Array.isArray(storageState.origins) || storageState.origins.length === 0) {
     return storageState;
   }
-  if (storageState.origins.some((entry) => entry.origin === targetOrigin)) {
-    return storageState;
+  const existingTarget = storageState.origins.find((entry) => entry.origin === targetOrigin);
+  if (existingTarget) {
+    return {
+      ...storageState,
+      origins: [existingTarget],
+    };
+  }
+  const sourceEntry =
+    (preferredOrigin && storageState.origins.find((entry) => entry.origin === preferredOrigin)) ||
+    storageState.origins[0];
+  const sourceUrl = new URL(sourceEntry.origin);
+  const targetUrl = new URL(targetOrigin);
+  if (sourceUrl.protocol === 'https:' && targetUrl.protocol === 'http:' && !isLoopbackOrigin(targetOrigin)) {
+    throw new Error(
+      `Refusing to downgrade storageState tokens from "${sourceEntry.origin}" to non-loopback cleartext origin "${targetOrigin}".`,
+    );
   }
   return {
     ...storageState,
-    origins: [...storageState.origins, { ...storageState.origins[0], origin: targetOrigin }],
+    origins: [{ ...sourceEntry, origin: targetOrigin }],
   };
 }
 
@@ -591,7 +620,9 @@ async function main() {
           : null;
         const jobBaseUrl = liveMode && state === 'empty' && emptyBaseUrl ? emptyBaseUrl : baseUrl;
         const storageState =
-          liveMode && rawStorageState ? remapStorageStateForOrigin(rawStorageState, new URL(jobBaseUrl).origin) : null;
+          liveMode && rawStorageState
+            ? remapStorageStateForOrigin(rawStorageState, new URL(jobBaseUrl).origin, new URL(baseUrl).origin)
+            : null;
         const result = await runComparisonJob({
           browser,
           context: sharedContext,

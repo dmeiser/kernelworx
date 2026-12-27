@@ -44,13 +44,15 @@ def _find_node_violations(node: ast.AST, path: Path) -> list[str]:
             violations.append(f"{path} calls Markup() outside allowlist")
         if name in _JINJA_CONSTRUCTORS and path != JINJA_UTILS_PATH:
             violations.append(f"{path} constructs {name}() outside src/utils/jinja.py")
-    elif isinstance(node, ast.ImportFrom) and node.module in _MARKUP_MODULES:
-        if path not in MARKUP_ALLOWLIST and any(alias.name == "Markup" for alias in node.names):
-            violations.append(f"{path} imports Markup outside allowlist")
-        if node.module == "jinja2" and path != JINJA_UTILS_PATH:
-            for alias in node.names:
-                if alias.name in _FORBIDDEN_JINJA_IMPORTS:
-                    violations.append(f"{path} imports {alias.name} outside src/utils/jinja.py")
+    elif isinstance(node, ast.ImportFrom):
+        top_module = (node.module or "").split(".")[0]
+        if top_module in _MARKUP_MODULES:
+            if path not in MARKUP_ALLOWLIST and any(alias.name == "Markup" for alias in node.names):
+                violations.append(f"{path} imports Markup outside allowlist")
+            if top_module == "jinja2" and path != JINJA_UTILS_PATH:
+                for alias in node.names:
+                    if alias.name in _FORBIDDEN_JINJA_IMPORTS:
+                        violations.append(f"{path} imports {alias.name} outside src/utils/jinja.py")
     elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "__html__":
         if path not in MARKUP_ALLOWLIST:
             violations.append(f"{path} defines __html__ outside allowlist")
@@ -84,6 +86,9 @@ def test_no_autoescape_false_or_unlisted_markup_in_src() -> None:
         ("from markupsafe import Markup as M\n", "imports Markup"),
         ("from jinja2 import Markup\n", "imports Markup"),
         ("from jinja2 import Environment as Env\n", "imports Environment"),
+        ("from jinja2.environment import Environment\n", "imports Environment"),
+        ("from jinja2.environment import Template\n", "imports Template"),
+        ("from markupsafe._speedups import Markup\n", "imports Markup"),
         ("from jinja2 import Template\n", "imports Template"),
         ("from jinja2 import Template as Tpl\n", "imports Template"),
         ("class SafeBox:\n    def __html__(self) -> str:\n        return '<x>'\n", "defines __html__"),

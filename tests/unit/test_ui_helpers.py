@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from src.utils import jinja as jinja_utils
+from src.utils import ui_helpers
+from src.utils.http_router import HttpRequest
+
+
+def _req(
+    *,
+    body_raw: str = "",
+    json_body: Any = None,
+    headers: dict[str, str] | None = None,
+) -> HttpRequest:
+    return HttpRequest(
+        method="POST",
+        path="/api/ui/test",
+        raw_path="/api/ui/test",
+        path_params={},
+        query_params={},
+        headers=headers or {},
+        body_raw=body_raw,
+        json_body=json_body,
+        claims={},
+        caller_sub="u1",
+        caller_account_id="ACCOUNT#u1",
+        is_admin=False,
+        has_mfa=True,
+        is_htmx=True,
+        request_id="req-1",
+    )
+
+
+def test_us_states_contains_50_states_plus_dc() -> None:
+    assert len(ui_helpers.US_STATES) == 51
+    assert len(set(ui_helpers.US_STATES)) == 51
+    assert "CO" in ui_helpers.US_STATES
+    assert "DC" in ui_helpers.US_STATES
+
+
+def test_parse_form_values_and_request_data() -> None:
+    assert ui_helpers.parse_form_values(_req()) == {}
+    assert ui_helpers.parse_request_data(_req()) == {}
+
+    assert ui_helpers.parse_form_values(_req(body_raw="a=1", json_body={"a": 1})) == {}
+    assert ui_helpers.parse_request_data(_req(body_raw="a=1", json_body={"a": 1})) == {"a": 1}
+
+    assert ui_helpers.parse_form_values(_req(body_raw="[1,2]", json_body=[1, 2])) == {}
+    assert ui_helpers.parse_request_data(_req(body_raw="[1,2]", json_body=[1, 2])) == {}
+
+    json_null_req = _req(body_raw="null", json_body=None, headers={"content-type": "application/json"})
+    assert ui_helpers.parse_form_values(json_null_req) == {}
+    assert ui_helpers.parse_request_data(json_null_req) == {}
+
+    form_req = _req(
+        body_raw="name=Alex+Rivera&tag=a&tag=b&empty=",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert ui_helpers.parse_form_values(form_req) == {
+        "name": ["Alex Rivera"],
+        "tag": ["a", "b"],
+        "empty": [""],
+    }
+    assert ui_helpers.parse_request_data(form_req) == {
+        "name": "Alex Rivera",
+        "tag": ["a", "b"],
+        "empty": "",
+    }
+
+
+def test_format_phone() -> None:
+    assert ui_helpers.format_phone(None) == "\u2014"
+    assert ui_helpers.format_phone("") == "\u2014"
+    assert ui_helpers.format_phone("5551234567") == "(555) 123-4567"
+    assert ui_helpers.format_phone("15551234567") == "(555) 123-4567"
+    assert ui_helpers.format_phone("(303) 555-0101") == "(303) 555-0101"
+    assert ui_helpers.format_phone("12345") == "12345"
+    assert ui_helpers.format_phone("25551234567") == "25551234567"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, ""),
+        ("", ""),
+        ("2026-09-01T00:00:00.000Z", "Sep 1, 2026"),
+        ("2026-10-12", "Oct 12, 2026"),
+        ("20260901", ""),
+        ("2026-02-30", ""),
+        ("not-a-date", ""),
+    ],
+)
+def test_format_iso_date(raw: str | None, expected: str) -> None:
+    assert ui_helpers.format_iso_date(raw) == expected
+
+
+def test_hx_trigger_json() -> None:
+    payload = ui_helpers.hx_trigger_json({"kw:toast": {"message": "Saved"}, "kw:refresh": True})
+    assert json.loads(payload) == {"kw:toast": {"message": "Saved"}, "kw:refresh": True}
+
+
+def test_render_ui_and_templates_render_safely() -> None:
+    res = ui_helpers.render_ui(
+        "partials/validation_alert.html",
+        status_code=422,
+        headers={"X-Custom": "1"},
+        cache_control="no-store",
+        vary="HX-Request",
+        message="<script>alert(1)</script>",
+    )
+    assert res.status_code == 422
+    assert res.headers["Content-Type"] == "text/html; charset=utf-8"
+    assert res.headers["X-Custom"] == "1"
+    assert res.headers["Cache-Control"] == "no-store"
+    assert res.headers["Vary"] == "HX-Request"
+    assert 'role="alert"' in res.body
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in res.body
+    assert "<script>" not in res.body
+
+
+def test_toast_oob_html() -> None:
+    for severity in ("success", "error", "info", "warning"):
+        rendered = ui_helpers.toast_oob_html("<img src=x onerror=alert(1)>", severity)
+        assert 'id="kw-toast-region"' in rendered
+        assert 'hx-swap-oob="innerHTML"' in rendered
+        assert f'class="kw-toast kw-toast--{severity}"' in rendered
+        assert "&lt;img src=x onerror=alert(1)&gt;" in rendered
+        assert "<img" not in rendered
+
+    with pytest.raises(ValueError, match="Unsupported toast severity"):
+        ui_helpers.toast_oob_html("oops", "critical")
+
+
+def test_macros_render_without_xss(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # cspell:ignore endcall
+    macros_src = Path(__file__).resolve().parents[2] / "src" / "templates" / "partials" / "macros.html"
+    tpl_dir = tmp_path / "partials"
+    tpl_dir.mkdir()
+    (tpl_dir / "macros.html").write_text(macros_src.read_text(encoding="utf-8"), encoding="utf-8")
+    consumer = tmp_path / "consumer.html"
+    consumer.write_text(
+        "{% from 'partials/macros.html' import callout, spinner, page_header, breadcrumbs, empty_state, chip, toast_oob, confirm_dialog_shell %}"
+        "{{ callout(msg, severity='warning', title='<b>T</b>') }}"
+        "{{ spinner(label=msg, size='sm') }}"
+        "{% call page_header(msg, subtitle='sub') %}<button>Go</button>{% endcall %}"
+        "{{ breadcrumbs([{'label': 'Home', 'href': '/home'}, {'label': msg, 'href': '/x'}]) }}"
+        "{% call empty_state(msg, message='none') %}<button>Add</button>{% endcall %}"
+        "{{ chip(msg, variant='success', icon_name='Check') }}"
+        "{{ toast_oob(msg, severity='info') }}"
+        "{% call confirm_dialog_shell('dlg', msg, body='Sure?') %}<span>extra</span>{% endcall %}",
+        encoding="utf-8",
+    )
+    env = jinja_utils.build_environment(tmp_path)
+    monkeypatch.setattr(jinja_utils, "_default_env", env)
+    html = jinja_utils.render_template("consumer.html", msg="<script>x</script>")
+    assert "<script>" not in html
+    assert "&lt;script&gt;x&lt;/script&gt;" in html
+    assert 'role="progressbar"' in html
+    assert 'aria-current="page"' in html
+    assert 'id="kw-toast-region"' in html
+    assert 'id="dlg"' in html
+
+
+def test_ui_helpers_does_not_import_boto3() -> None:
+    assert "src.utils.ui_helpers" in sys.modules
+    source = Path(ui_helpers.__file__).read_text(encoding="utf-8")
+    assert "boto3" not in source
+    assert "botocore" not in source

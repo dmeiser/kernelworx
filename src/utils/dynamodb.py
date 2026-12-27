@@ -37,21 +37,10 @@ _logger = get_logger(__name__)
 # single place that enforces it so every call site inherits the cap (#557).
 BATCH_GET_CHUNK_SIZE: int = 100
 
-# DynamoDB throttling codes. A throttled read is retryable, so it surfaces as a
-# retryable RESOURCE_BUSY rather than a non-retryable internal error (#557).
-_THROTTLING_ERROR_CODES = frozenset(
-    {
-        "ProvisionedThroughputExceededException",
-        "ThrottlingException",
-        "TooManyRequestsException",
-        "RequestLimitExceeded",
-    }
-)
-
 # AWS conditions that mean the same call may well succeed a moment later. Every
 # other condition (a failed ``ConditionExpression``, a missing table, a denied
 # permission) is permanent: retrying it produces the identical failure, so it
-# must not be reported to the caller as retryable (#549).
+# must not be reported to the caller as retryable (#549, #557).
 TRANSIENT_ERROR_CODES = frozenset(
     {
         "ProvisionedThroughputExceededException",
@@ -146,7 +135,7 @@ def _batch_get_attempt(
         response: Any = get_dynamodb_resource().batch_get_item(RequestItems=cast(Any, {table_name: key_spec}))
     except ClientError as exc:
         error_code = exc.response.get("Error", {}).get("Code", "")
-        if error_code in _THROTTLING_ERROR_CODES:
+        if error_code in TRANSIENT_ERROR_CODES:
             log.warning("BatchGetItem throttled", error=str(exc), error_code=error_code, table_name=table_name)
             raise AppError(ErrorCode.RESOURCE_BUSY, "Temporarily unable to load data. Please retry.") from exc
         log.error("BatchGetItem failed", error=str(exc), error_code=error_code, table_name=table_name)

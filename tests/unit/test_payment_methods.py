@@ -1608,8 +1608,6 @@ class TestErrorHandling:
         finally:
             payment_methods._s3_client_override = None
 
-        payment_methods._s3_client_override = None
-
     def test_update_payment_method_name_too_long(
         self, dynamodb_tables: Dict[str, Any], sample_account: Dict[str, Any], sample_account_id: str
     ) -> None:

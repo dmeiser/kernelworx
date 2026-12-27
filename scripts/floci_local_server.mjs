@@ -151,15 +151,14 @@ export function injectCspOrigin(html, origin) {
     const updatedTag = contentPattern.test(tag)
       ? tag.replace(contentPattern, (_full, _quoted, doubleValue, singleValue) => {
           const value = doubleValue !== undefined ? doubleValue : singleValue;
-          const quote = doubleValue !== undefined ? '"' : "'";
-          return `content=${quote}${mergeCspContent(value || '', origin)}${quote}`;
+          return `content="${mergeCspContent(value || '', origin)}"`;
         })
       : tag.replace(/\/?>$/, (end) => ` content="connect-src 'self' ${origin}; img-src 'self' ${origin}; form-action 'self' ${origin};"${end}`);
     return html.slice(0, match.index) + updatedTag + html.slice(match.index + tag.length);
   }
   const meta = `<meta http-equiv="Content-Security-Policy" content="connect-src 'self' ${origin}; img-src 'self' ${origin}; form-action 'self' ${origin};">`;
-  if (/<head[^>]*>/i.test(html)) {
-    return html.replace(/<head[^>]*>/i, (headTag) => `${headTag}${meta}`);
+  if (/<head\b[^>]*>/i.test(html)) {
+    return html.replace(/<head\b[^>]*>/i, (headTag) => `${headTag}${meta}`);
   }
   return `${meta}${html}`;
 }
@@ -259,10 +258,47 @@ function createStaticHandler(config) {
   };
 }
 
-function createApiProxyHandler(config) {
+function forwardToUpstream(config, req, res, targetPath, { injectOriginVerify }) {
   const transport = config.upstreamOrigin.protocol === 'https:' ? https : http;
   const upstreamPort = config.upstreamOrigin.port || (transport === https ? 443 : 80);
 
+  const headers = stripHopByHopHeaders(req.headers, req.headers.connection);
+  headers.host = config.upstreamOrigin.host;
+  delete headers['x-origin-verify'];
+  if (injectOriginVerify && config.originVerifySecret) {
+    headers['x-origin-verify'] = config.originVerifySecret;
+  }
+
+  const proxyReq = transport.request(
+    {
+      hostname: config.upstreamHostname,
+      port: upstreamPort,
+      path: targetPath,
+      method: req.method,
+      headers,
+      timeout: 60000,
+    },
+    (proxyRes) => {
+      const responseHeaders = stripHopByHopHeaders(proxyRes.headers, proxyRes.headers.connection);
+      res.writeHead(proxyRes.statusCode || 502, responseHeaders);
+      proxyRes.on('error', () => res.destroy());
+      proxyRes.pipe(res);
+    },
+  );
+
+  proxyReq.on('timeout', () => proxyReq.destroy(new Error('upstream timeout')));
+  proxyReq.on('error', () => {
+    if (!res.headersSent) sendJson(res, 502, { ok: false, error: 'BAD_GATEWAY' });
+    else res.destroy();
+  });
+  req.on('error', () => proxyReq.destroy());
+  res.on('close', () => {
+    proxyReq.destroy();
+  });
+  req.pipe(proxyReq);
+}
+
+function createApiProxyHandler(config) {
   return function proxyApi(req, res, rawUrl) {
     const queryIndex = rawUrl.indexOf('?');
     const rawPathname = queryIndex === -1 ? rawUrl : rawUrl.slice(0, queryIndex);
@@ -290,39 +326,28 @@ function createApiProxyHandler(config) {
       return;
     }
 
-    const headers = stripHopByHopHeaders(req.headers, req.headers.connection);
-    headers.host = config.upstreamOrigin.host;
-    delete headers['x-origin-verify'];
-    if (config.originVerifySecret) headers['x-origin-verify'] = config.originVerifySecret;
-
     const targetPath = `/restapis/${config.apiId}/${config.stage}/_user_request_${rawPathname}${rawSearch}`;
-    const proxyReq = transport.request(
-      {
-        hostname: config.upstreamHostname,
-        port: upstreamPort,
-        path: targetPath,
-        method: req.method,
-        headers,
-        timeout: 60000,
-      },
-      (proxyRes) => {
-        const responseHeaders = stripHopByHopHeaders(proxyRes.headers, proxyRes.headers.connection);
-        res.writeHead(proxyRes.statusCode || 502, responseHeaders);
-        proxyRes.on('error', () => res.destroy());
-        proxyRes.pipe(res);
-      },
-    );
+    forwardToUpstream(config, req, res, targetPath, { injectOriginVerify: true });
+  };
+}
 
-    proxyReq.on('timeout', () => proxyReq.destroy(new Error('upstream timeout')));
-    proxyReq.on('error', () => {
-      if (!res.headersSent) sendJson(res, 502, { ok: false, error: 'BAD_GATEWAY' });
-      else res.destroy();
-    });
-    req.on('error', () => proxyReq.destroy());
-    res.on('close', () => {
-      proxyReq.destroy();
-    });
-    req.pipe(proxyReq);
+function createCognitoProxyHandler(config) {
+  return function proxyCognito(req, res) {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { ok: false, error: 'METHOD_NOT_ALLOWED' }, { Allow: 'POST' });
+      return;
+    }
+    const contentType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'].trim().toLowerCase() : '';
+    if (!contentType.startsWith('application/x-amz-json-1.1')) {
+      sendJson(res, 400, { ok: false, error: 'BAD_REQUEST' });
+      return;
+    }
+    const target = typeof req.headers['x-amz-target'] === 'string' ? req.headers['x-amz-target'].trim() : '';
+    if (!target.startsWith('AWSCognitoIdentityProviderService.')) {
+      sendJson(res, 400, { ok: false, error: 'BAD_REQUEST' });
+      return;
+    }
+    forwardToUpstream(config, req, res, '/', { injectOriginVerify: false });
   };
 }
 
@@ -330,12 +355,17 @@ export function createFlociServer(options = {}) {
   const config = resolveConfig(options);
   const serveStatic = createStaticHandler(config);
   const proxyApi = createApiProxyHandler(config);
+  const proxyCognito = createCognitoProxyHandler(config);
 
   const server = http.createServer((req, res) => {
     const rawUrl = req.url || '/';
     const queryIndex = rawUrl.indexOf('?');
     const rawPathname = queryIndex === -1 ? rawUrl : rawUrl.slice(0, queryIndex);
 
+    if (rawPathname === '/__floci/cognito') {
+      proxyCognito(req, res);
+      return;
+    }
     if (
       rawPathname === '/api' ||
       rawPathname.startsWith('/api/') ||

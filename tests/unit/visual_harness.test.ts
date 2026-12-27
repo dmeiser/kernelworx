@@ -64,6 +64,7 @@ describe('extract_dom_oracle semantic helpers', () => {
     expect(sanitizeOracleText('\u200B')).toBe('');
     expect(sanitizeOracleText('http://127.0.0.1:41767/o/camp-1/tok-1')).toBe('http://127.0.0.1:0/o/camp-1/tok-1');
     expect(sanitizeOracleText('http://localhost:5173/o/camp-1/tok-1')).toBe('http://127.0.0.1:0/o/camp-1/tok-1');
+    expect(sanitizeOracleText('http://[::1]:4173/o/camp-1/tok-1')).toBe('http://127.0.0.1:0/o/camp-1/tok-1');
     expect(sanitizeOracleText('https://example.com:8443/path')).toBe('https://example.com:8443/path');
   });
 
@@ -355,6 +356,8 @@ describe('tests/visual/diff_manifest.json', () => {
     for (const replacement of [
       'role=button:Units',
       'role=link:Units',
+      'role=button:Join Unit',
+      'role=link:Join Unit',
       'role=button:Unit Campaigns',
       'role=link:Unit Campaigns',
     ]) {
@@ -372,6 +375,19 @@ describe('tests/visual/diff_manifest.json', () => {
     expect(surfacesEntry.routes).toEqual(['/home', '/catalogs/cat-1/preview', '/admin/user-data/acc-1']);
     expect(surfacesEntry.selectors).toContain('role=link:Create Shared Campaign');
     expect(surfacesEntry.selectors).toContain('role=columnheader:Shared Code');
+    for (const replacement of [
+      'role=tab:Shares',
+      'role=button:Create Campaign',
+      'role=link:Create Campaign',
+      'role=heading:Units',
+      'role=button:Units Manage your scouting units and campaigns.',
+      'role=link:Units',
+    ]) {
+      expect(surfacesEntry.selectors).toContain(replacement);
+    }
+    expect(surfacesEntry.domMaskSelectors).toContain(
+      'main .kw-quick-actions > .kw-quick-action-item:nth-child(4) .kw-card',
+    );
     expect(
       isIgnoredEntry(
         'button|Shared Campaigns Join or manage shared fundraising campaigns.#0',
@@ -597,12 +613,39 @@ describe('validateCliAndSelectJobs', () => {
       origins: [{ origin: 'http://127.0.0.1:8080', localStorage: [{ name: 'tok', value: 'abc' }] }],
     };
     const remapped = remapStorageStateForOrigin(source, 'http://127.0.0.1:8081');
-    expect(remapped.origins.map((o: { origin: string }) => o.origin)).toEqual([
-      'http://127.0.0.1:8080',
-      'http://127.0.0.1:8081',
+    expect(remapped.origins).toEqual([
+      { origin: 'http://127.0.0.1:8081', localStorage: [{ name: 'tok', value: 'abc' }] },
     ]);
     expect(source.origins).toHaveLength(1);
-    expect(remapStorageStateForOrigin(source, 'http://127.0.0.1:8080')).toBe(source);
+    const same = remapStorageStateForOrigin(source, 'http://127.0.0.1:8080');
+    expect(same.origins).toEqual([source.origins[0]]);
+
+    const multi = {
+      cookies: [],
+      origins: [
+        { origin: 'https://other.example.com', localStorage: [{ name: 'tok', value: 'wrong' }] },
+        { origin: 'https://app.example.com', localStorage: [{ name: 'tok', value: 'preferred' }] },
+      ],
+    };
+    const preferred = remapStorageStateForOrigin(multi, 'https://empty.example.com', 'https://app.example.com');
+    expect(preferred.origins).toEqual([
+      { origin: 'https://empty.example.com', localStorage: [{ name: 'tok', value: 'preferred' }] },
+    ]);
+    const loopbackFromHttps = remapStorageStateForOrigin(multi, 'http://127.0.0.1:8081', 'https://app.example.com');
+    expect(loopbackFromHttps.origins[0].origin).toBe('http://127.0.0.1:8081');
+    expect(() =>
+      remapStorageStateForOrigin(multi, 'http://insecure.example.com', 'https://app.example.com'),
+    ).toThrow(/downgrade/i);
+  });
+
+  it('rejects non-http(s) protocols in --allow-origin', () => {
+    expect(() =>
+      validateCliAndSelectJobs({
+        url: 'http://127.0.0.1:8080',
+        route: 'landing',
+        'allow-origin': 'ftp://localhost:4566',
+      }),
+    ).toThrow(/--allow-origin protocol/);
   });
 
   it('requires valid role-scoped storage state for authenticated live routes and allows public-only runs', () => {
@@ -674,7 +717,17 @@ describe('shouldFaultLiveRequest', () => {
       shouldFaultLiveRequest({ pathname: '/api/ui/account/me', routeSlug: 'account-settings', accountCallCount: 2 }),
     ).toBe(true);
     expect(shouldFaultLiveRequest({ pathname: '/api/ui/account/shell' })).toBe(false);
-    expect(shouldFaultLiveRequest({ pathname: '/api/ui/profiles/prof-1/shell' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/account/settings', routeSlug: 'account-settings', accountCallCount: 1 })).toBe(true);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/admin/shell', routeSlug: 'admin' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/admin/users/acc-1/shell', routeSlug: 'admin-user-data' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/campaigns/camp-1/reports', routeSlug: 'scouts-reports' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/campaigns/camp-1/orders', routeSlug: 'scouts-reports' })).toBe(true);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/campaigns/camp-1/settings', routeSlug: 'scouts-settings' })).toBe(false);
+    expect(shouldFaultLiveRequest({ pathname: '/api/v1/campaigns/camp-1/public-settings', routeSlug: 'scouts-settings' })).toBe(true);
+    expect(shouldFaultLiveRequest({ pathname: '/api/ui/profiles/prof-1/shell', routeSlug: 'scouts-campaigns', state: 'error' })).toBe(false);
+    expect(
+      shouldFaultLiveRequest({ pathname: '/api/ui/profiles/prof-1', routeSlug: 'scouts-campaigns', state: 'error' }),
+    ).toBe(false);
     expect(shouldFaultLiveRequest({ pathname: '/api/v1/campaigns/camp-1/nav' })).toBe(false);
     expect(shouldFaultLiveRequest({ pathname: '/api/ui/scouts/prof-1/campaigns/camp-1/shell' })).toBe(false);
     expect(shouldFaultLiveRequest({ pathname: '/api/v1/profiles/prof-1', routeSlug: 'scouts-orders' })).toBe(false);
