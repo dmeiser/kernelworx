@@ -91,7 +91,16 @@ describe('islands/auth-island', () => {
     expect(signup.querySelector('#kw-signup-last-name')).not.toBeNull();
     expect(signup.querySelector('#kw-signup-city')).not.toBeNull();
     expect(signup.querySelector('#kw-signup-state')).not.toBeNull();
-    expect(signup.querySelector('#kw-signup-unit-type')).not.toBeNull();
+    const unitTypeSelect = signup.querySelector('#kw-signup-unit-type') as HTMLSelectElement;
+    expect(unitTypeSelect).not.toBeNull();
+    const unitTypeWrapper = unitTypeSelect.closest('.kw-field') as HTMLElement;
+    expect(unitTypeWrapper.classList.contains('kw-field--filled')).toBe(false);
+    unitTypeSelect.value = 'Pack';
+    unitTypeSelect.dispatchEvent(new Event('change'));
+    expect(unitTypeWrapper.classList.contains('kw-field--filled')).toBe(true);
+    unitTypeSelect.value = '';
+    unitTypeSelect.dispatchEvent(new Event('change'));
+    expect(unitTypeWrapper.classList.contains('kw-field--filled')).toBe(false);
     expect(signup.querySelector('#kw-signup-unit-number')).not.toBeNull();
     expect(login.querySelectorAll('.kw-required-asterisk').length).toBe(2);
 
