@@ -1,0 +1,255 @@
+import { fetchAuthSession } from 'aws-amplify/auth';
+import htmx, { type HtmxBeforeSwapDetails, type HtmxRequestConfig, type HtmxResponseInfo } from 'htmx.org';
+import { getSafeRedirect } from '../lib/redirect';
+import { clearEl, createCallout, createIcon, el } from './dom';
+import { showToast } from './toast';
+
+export const SHELL_FRAME_ID = 'kw-shell-frame';
+export const MAIN_CONTENT_ID = 'kw-main-content';
+export const GENERIC_ERROR_TOAST = 'An internal error occurred. Please try again.';
+
+const RETRY_HEADER = 'X-KW-Retry';
+const AUTH_PATH_PREFIXES = ['/api/ui/', '/api/v1/'];
+
+let cachedIdToken: string | null = null;
+let shellCacheVersion = 0;
+
+export function getShellCacheVersion(): number {
+  return shellCacheVersion;
+}
+
+export function bumpShellCacheVersion(): number {
+  shellCacheVersion += 1;
+  return shellCacheVersion;
+}
+
+export function isAuthApiPath(rawPath: string): boolean {
+  const pathname = toPathname(rawPath);
+  return AUTH_PATH_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
+function toPathname(rawPath: string): string {
+  try {
+    return new URL(rawPath, window.location.origin).pathname;
+  } catch {
+    return rawPath;
+  }
+}
+
+function readIdToken(session: Awaited<ReturnType<typeof fetchAuthSession>>): string | null {
+  return session.tokens?.idToken?.toString() ?? null;
+}
+
+export async function refreshIdToken(forceRefresh = false): Promise<string | null> {
+  try {
+    const session = await fetchAuthSession(forceRefresh ? { forceRefresh: true } : undefined);
+    cachedIdToken = readIdToken(session);
+    return cachedIdToken;
+  } catch {
+    cachedIdToken = null;
+    return null;
+  }
+}
+
+export function redirectToLogin(currentPath?: string): void {
+  const raw = currentPath ?? `${window.location.pathname}${window.location.search}`;
+  const safe = getSafeRedirect(raw, '/home');
+  const encoded = encodeURIComponent(safe);
+  window.location.assign(`/login?redirect=${encoded}`);
+}
+
+const ERROR_PREFIX_RULES: readonly [RegExp, string][] = [
+  [/^\/scouts\/[^/]+\/campaigns\/[^/]+\/orders/, 'Failed to load orders'],
+  [/^\/scouts\/[^/]+\/campaigns\/[^/]+\/summary/, 'Failed to load summary'],
+  [/^\/scouts\/[^/]+\/campaigns\/?$/, 'Failed to load campaigns'],
+  [/^\/scouts\/?$/, 'Failed to load profiles'],
+  [/^\/catalogs/, 'Failed to load catalogs'],
+  [/^\/payment-methods/, 'Failed to load payment methods'],
+  [/^\/account\/settings/, 'Failed to load account information'],
+];
+
+export function buildErrorPrefix(pathname: string): string {
+  return ERROR_PREFIX_RULES.find(([pattern]) => pattern.test(pathname))?.[1] ?? 'Failed to load';
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+export function extractErrorMessage(bodyText: string, status: number): string {
+  try {
+    const parsed = JSON.parse(bodyText) as { message?: unknown; error?: unknown };
+    return nonEmptyString(parsed.message) ?? nonEmptyString(parsed.error) ?? `Request failed (${status})`;
+  } catch {
+    // Non-JSON response body; fall back to HTTP status.
+  }
+  return `Request failed (${status})`;
+}
+
+export function isMfaRequiredResponse(
+  xhr: Pick<XMLHttpRequest, 'status' | 'responseText' | 'getResponseHeader'>,
+): boolean {
+  if (xhr.status !== 403) return false;
+  const trigger = xhr.getResponseHeader('HX-Trigger') ?? '';
+  if (trigger.includes('kw:mfa-required')) return true;
+  return xhr.responseText.includes('MFA_REQUIRED');
+}
+
+export function renderMfaRequiredState(target: Element): void {
+  clearEl(target);
+  const setupBtn = el('button', {
+    className: 'kw-btn kw-btn--primary kw-btn--lg',
+    attrs: { type: 'button' },
+    children: [createIcon('QrCode2', 'kw-icon--sm'), 'Set Up MFA'],
+  });
+  setupBtn.addEventListener('click', () => {
+    openMfaDialog();
+  });
+  const card = el('div', {
+    className: 'kw-card kw-card--elevated kw-mfa-gate kw-stack',
+    attrs: { 'data-testid': 'mfa-setup-required-state' },
+    children: [
+      el('div', {
+        className: 'kw-row kw-row--center',
+        children: [createIcon('Security', 'kw-icon--xl')],
+      }),
+      el('h2', { className: 'kw-h5', text: 'MFA Setup Required' }),
+      createCallout(
+        'warning',
+        'Administrator Security Policy: Admin operations require Multi-Factor Authentication (MFA).',
+      ),
+      el('p', {
+        className: 'kw-body1 kw-text-muted',
+        text: 'Multi-Factor Authentication (MFA) is required to access administrator features and perform administrative operations. Please set up TOTP MFA on your account to continue.',
+      }),
+      el('div', { className: 'kw-row kw-row--center', children: [setupBtn] }),
+    ],
+  });
+  target.appendChild(card);
+}
+
+export function openMfaDialog(): void {
+  let dialog = document.querySelector('kw-mfa-dialog') as (HTMLElement & { open?: () => void }) | null;
+  if (!dialog) {
+    dialog = document.createElement('kw-mfa-dialog') as HTMLElement & { open?: () => void };
+    document.body.appendChild(dialog);
+  }
+  dialog.open?.();
+}
+
+export function renderInlineError(target: Element, status: number, bodyText: string, pathname: string): void {
+  const prefix = buildErrorPrefix(pathname);
+  const message = extractErrorMessage(bodyText, status);
+  clearEl(target);
+  target.appendChild(createCallout('error', `${prefix}: ${message}`));
+  showToast(GENERIC_ERROR_TOAST, 'error');
+}
+
+function handleConfigRequest(evt: Event): void {
+  const detail = (evt as CustomEvent<HtmxRequestConfig>).detail;
+  if (!isAuthApiPath(detail.path)) return;
+  detail.headers['X-Requested-With'] = 'fetch';
+  if (cachedIdToken) {
+    detail.headers.Authorization = `Bearer ${cachedIdToken}`;
+  }
+}
+
+function handleBeforeSwap(evt: Event): void {
+  const detail = (evt as CustomEvent<HtmxBeforeSwapDetails>).detail;
+  if (detail.xhr.status === 422) {
+    detail.shouldSwap = true;
+    detail.isError = false;
+  }
+}
+
+async function retryWithFreshToken(detail: HtmxResponseInfo): Promise<void> {
+  const alreadyRetried = detail.requestConfig.headers[RETRY_HEADER] === '1';
+  if (alreadyRetried) {
+    redirectToLogin();
+    return;
+  }
+  const fresh = await refreshIdToken(true);
+  if (!fresh) {
+    redirectToLogin();
+    return;
+  }
+  await htmx.ajax(detail.requestConfig.verb, detail.requestConfig.path, {
+    target: detail.target,
+    headers: {
+      Authorization: `Bearer ${fresh}`,
+      'X-Requested-With': 'fetch',
+      [RETRY_HEADER]: '1',
+    },
+  });
+}
+
+function handleResponseError(evt: Event): void {
+  const detail = (evt as CustomEvent<HtmxResponseInfo>).detail;
+  const { xhr, target } = detail;
+  if (xhr.status === 401) {
+    void retryWithFreshToken(detail);
+    return;
+  }
+  if (isMfaRequiredResponse(xhr)) {
+    handleMfaRequired(target);
+    return;
+  }
+  if (xhr.status >= 500) {
+    renderInlineError(target, xhr.status, xhr.responseText, window.location.pathname);
+  }
+}
+
+function handleMfaRequired(target: Element): void {
+  if (window.location.pathname.startsWith('/admin')) {
+    renderMfaRequiredState(target);
+    return;
+  }
+  openMfaDialog();
+}
+
+export async function refreshShellFrame(): Promise<void> {
+  const frame = document.getElementById(SHELL_FRAME_ID);
+  if (!frame) return;
+  const version = bumpShellCacheVersion();
+  await refreshIdToken();
+  await htmx.ajax('get', `/api/ui/account/shell?_cv=${version}`, {
+    target: frame,
+    swap: 'innerHTML',
+  });
+}
+
+export function installHtmxBridge(): void {
+  document.body.addEventListener('htmx:configRequest', handleConfigRequest);
+  document.body.addEventListener('htmx:beforeSwap', handleBeforeSwap);
+  document.body.addEventListener('htmx:responseError', handleResponseError);
+  document.body.addEventListener('kw:mfa-required', () => {
+    const target = document.getElementById(MAIN_CONTENT_ID) ?? document.body;
+    handleMfaRequired(target);
+  });
+  document.body.addEventListener('kw:shell-refresh', () => {
+    void refreshShellFrame();
+  });
+}
+
+function buildAuthHeaders(init: RequestInit | undefined, token: string | null): Headers {
+  const headers = new Headers(init?.headers);
+  headers.set('X-Requested-With', 'fetch');
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  return headers;
+}
+
+export async function authenticatedFetch(url: string, init?: RequestInit): Promise<Response> {
+  const token = cachedIdToken ?? (await refreshIdToken());
+  const first = await fetch(url, { ...init, headers: buildAuthHeaders(init, token) });
+  if (first.status !== 401) {
+    return first;
+  }
+  const fresh = await refreshIdToken(true);
+  if (!fresh) {
+    redirectToLogin();
+    return first;
+  }
+  return fetch(url, { ...init, headers: buildAuthHeaders(init, fresh) });
+}

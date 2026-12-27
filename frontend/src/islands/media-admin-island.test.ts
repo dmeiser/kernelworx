@@ -1,0 +1,335 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import QRCode from 'qrcode';
+import * as authUtils from '../lib/authUtils';
+import * as qrDecode from '../lib/qrDecode';
+import * as bridge from '../shell/htmxBridge';
+import * as router from '../shell/router';
+import {
+  KwAccountPurgeStepper,
+  KwQrPayment,
+  KwQrUploader,
+  KwShareQr,
+  registerMediaAdminIslands,
+} from './media-admin-island';
+
+vi.mock('htmx.org', () => ({
+  default: { ajax: vi.fn().mockResolvedValue(undefined), config: {} },
+}));
+
+vi.mock('qrcode', () => ({
+  default: { toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,SHARE_QR') },
+}));
+
+describe('islands/media-admin-island', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    document.body.innerHTML = '';
+    registerMediaAdminIslands();
+    vi.spyOn(router, 'navigate').mockImplementation(() => {});
+    vi.spyOn(authUtils, 'attemptSignOut').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('registers all media/admin custom elements idempotently', () => {
+    registerMediaAdminIslands();
+    expect(customElements.get('kw-qr-uploader')).toBe(KwQrUploader);
+    expect(customElements.get('kw-qr-payment')).toBe(KwQrPayment);
+    expect(customElements.get('kw-share-qr')).toBe(KwShareQr);
+    expect(customElements.get('kw-account-purge-stepper')).toBe(KwAccountPurgeStepper);
+  });
+
+  it('uploads QR code via presigned URL and dispatches refresh event', async () => {
+    const main = document.createElement('div');
+    main.id = bridge.MAIN_CONTENT_ID;
+    const refreshSpy = vi.fn();
+    main.addEventListener('kw:payment-methods-refresh', refreshSpy);
+    document.body.appendChild(main);
+
+    const createUrl = vi.fn().mockReturnValue('blob:preview-1');
+    const revokeUrl = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL: createUrl, revokeObjectURL: revokeUrl });
+
+    vi.spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ url: 'https://s3.example.com', fields: { key: 'k' } }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('kw-qr-uploader');
+    el.setAttribute('data-method-name', 'Venmo');
+    document.body.appendChild(el);
+
+    const input = el.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(['png'], 'venmo.png', { type: 'image/png' });
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    expect(createUrl).toHaveBeenCalledWith(file);
+
+    (el.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledTimes(1));
+    expect(el.textContent).toContain('QR code uploaded.');
+
+    el.remove();
+    expect(revokeUrl).toHaveBeenCalledWith('blob:preview-1');
+  });
+
+  it('renders kw-qr-payment states for missing QR, decoded link, and fallback hint', () => {
+    const empty = document.createElement('kw-qr-payment');
+    document.body.appendChild(empty);
+    expect(empty.querySelector('[data-testid="payment-no-qr"]')).not.toBeNull();
+
+    vi.spyOn(qrDecode, 'decodeQrLink').mockReturnValueOnce('https://pay.example.com/alice');
+    const withQr = document.createElement('kw-qr-payment');
+    withQr.setAttribute('data-qr-url', 'https://s3.example.com/qr.png');
+    withQr.setAttribute('data-method-name', 'Venmo');
+    document.body.appendChild(withQr);
+    const img = withQr.querySelector('img') as HTMLImageElement;
+    expect(img.referrerPolicy).toBe('no-referrer');
+    expect(img.getAttribute('crossorigin')).toBe('anonymous');
+    img.dispatchEvent(new Event('load'));
+    expect(withQr.querySelector('[data-testid="decoded-payment-link"]')?.textContent).toBe(
+      'https://pay.example.com/alice',
+    );
+
+    vi.spyOn(qrDecode, 'decodeQrLink').mockReturnValueOnce(null);
+    img.dispatchEvent(new Event('load'));
+    expect(withQr.querySelector('[data-testid="qr-no-link-hint"]')).not.toBeNull();
+  });
+
+  it('renders kw-share-qr with copy success/failure and fullscreen dialog', async () => {
+    const empty = document.createElement('kw-share-qr');
+    document.body.appendChild(empty);
+    expect(empty.textContent).toContain('Share link not available');
+
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'));
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+    const el = document.createElement('kw-share-qr');
+    el.setAttribute('data-share-url', 'https://kernelworx.app/o/camp/tok');
+    document.body.appendChild(el);
+    await vi.waitFor(() => expect(QRCode.toDataURL).toHaveBeenCalled());
+    expect(el.querySelector('[data-testid="share-url"]')?.textContent).toBe('https://kernelworx.app/o/camp/tok');
+    expect(el.querySelector('[data-testid="share-qr"]')).not.toBeNull();
+
+    const copyBtn = Array.from(el.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Copy Link',
+    ) as HTMLButtonElement;
+    copyBtn.click();
+    await vi.waitFor(() => expect(el.querySelector('[data-testid="copy-copied"]')).not.toBeNull());
+    copyBtn.click();
+    await vi.waitFor(() => expect(el.querySelector('[data-testid="copy-failed"]')).not.toBeNull());
+
+    const fullBtn = Array.from(el.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Fullscreen QR',
+    ) as HTMLButtonElement;
+    fullBtn.click();
+    expect(el.querySelector('[data-testid="fullscreen-share-qr"]')).not.toBeNull();
+    (el.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click();
+  });
+
+  it('runs admin account purge stepper in order while preserving catalogs', async () => {
+    const authFetch = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ profiles: [{ profileId: 'p-1' }] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    const el = document.createElement('kw-account-purge-stepper');
+    el.setAttribute('data-mode', 'admin');
+    el.setAttribute('data-account-id', 'acct-1');
+    el.setAttribute('data-email', 'user@example.com');
+    const refreshSpy = vi.fn();
+    el.addEventListener('kw:admin-users-refresh', refreshSpy);
+    document.body.appendChild(el);
+
+    (el.querySelector('button') as HTMLButtonElement).click();
+    expect(el.textContent).toContain('Catalogs are preserved');
+
+    const confirmBtn = Array.from(el.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Confirm Delete',
+    ) as HTMLButtonElement;
+    confirmBtn.click();
+
+    await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledTimes(1));
+    expect(authFetch.mock.calls.map((call) => call[0])).toEqual([
+      '/api/v1/admin/users/acct-1/profiles',
+      '/api/v1/admin/users/acct-1/orders',
+      '/api/v1/admin/users/acct-1/campaigns',
+      '/api/v1/admin/users/acct-1/shares',
+      '/api/v1/admin/users/acct-1/profiles',
+      '/api/v1/admin/users/acct-1/purge',
+    ]);
+  });
+
+  it('runs self-service account deletion stepper with DELETE confirmation', async () => {
+    const authFetch = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify([{ profileId: 'p-1', sellerName: 'Avery' }]), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify([{ profileId: 'p-1', sellerName: 'Avery' }]), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
+    const el = document.createElement('kw-account-purge-stepper');
+    el.setAttribute('data-mode', 'self');
+    document.body.appendChild(el);
+
+    (el.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(el.textContent).toContain('Avery'));
+    expect(el.textContent).toContain('Confirm Account Deletion');
+
+    const input = el.querySelector('input[placeholder="Type DELETE to confirm"]') as HTMLInputElement;
+    const deleteBtn = Array.from(el.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Delete Account',
+    ) as HTMLButtonElement;
+    expect(deleteBtn.disabled).toBe(true);
+
+    input.value = 'DELETE';
+    input.dispatchEvent(new Event('input'));
+    expect(deleteBtn.disabled).toBe(false);
+
+    deleteBtn.click();
+    await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/login', true));
+    expect(el.textContent).toContain('Account Deleted');
+    expect(authUtils.attemptSignOut).toHaveBeenCalledTimes(1);
+    expect(authFetch).toHaveBeenCalledWith('/api/v1/account/delete', { method: 'DELETE' });
+  });
+
+  it('covers uploader error paths, share QR error, dialog showModal/close, and purge error paths', async () => {
+    const showModal = vi.fn();
+    const close = vi.fn();
+    HTMLDialogElement.prototype.showModal = showModal;
+    HTMLDialogElement.prototype.close = close;
+
+    const createUrl = vi.fn().mockReturnValue('blob:p2');
+    const revokeUrl = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL: createUrl, revokeObjectURL: revokeUrl });
+
+    const uploader = document.createElement('kw-qr-uploader');
+    document.body.appendChild(uploader);
+    const input = uploader.querySelector('input[type="file"]') as HTMLInputElement;
+    input.dispatchEvent(new Event('change'));
+    const file = new File(['x'], 'a.png', { type: '' });
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    input.dispatchEvent(new Event('change'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(null, { status: 500 }));
+    (uploader.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(uploader.textContent).toContain('500'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ url: 'https://s3.example.com', fields: {} }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 403 })));
+    (uploader.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(uploader.textContent).toContain('403'));
+
+    vi.spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ url: 'https://s3.example.com', fields: {} }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 500 }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })));
+    (uploader.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(uploader.textContent).toContain('Confirm failed'));
+
+    vi.spyOn(QRCode, 'toDataURL').mockRejectedValueOnce(new Error('qr fail'));
+    const share = document.createElement('kw-share-qr');
+    share.setAttribute('data-share-url', 'https://kernelworx.app/o/c/t');
+    document.body.appendChild(share);
+    await vi.waitFor(() => expect(QRCode.toDataURL).toHaveBeenCalled());
+    const fullBtn = Array.from(share.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Fullscreen QR',
+    ) as HTMLButtonElement;
+    fullBtn.click();
+    expect(showModal).toHaveBeenCalled();
+    (share.querySelector('button[aria-label="Close"]') as HTMLButtonElement).click();
+    expect(close).toHaveBeenCalled();
+
+    const admin = document.createElement('kw-account-purge-stepper');
+    admin.setAttribute('data-mode', 'admin');
+    admin.setAttribute('data-account-id', 'acct-2');
+    document.body.appendChild(admin);
+    (admin.querySelector('button') as HTMLButtonElement).click();
+    const cancelBtn = Array.from(admin.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Cancel',
+    ) as HTMLButtonElement;
+    cancelBtn.click();
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(null, { status: 500 }));
+    const confirmBtn = Array.from(admin.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Confirm Delete',
+    ) as HTMLButtonElement;
+    confirmBtn.click();
+    await vi.waitFor(() => expect(admin.textContent).toContain('Failed to load profiles'));
+
+    const self = document.createElement('kw-account-purge-stepper');
+    document.body.appendChild(self);
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }));
+    (self.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(self.textContent).toContain('No profiles found'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce(new Error('self err'));
+    const selfDel = Array.from(self.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Delete Account',
+    ) as HTMLButtonElement;
+    selfDel.disabled = false;
+    selfDel.click();
+    await vi.waitFor(() => expect(self.textContent).toContain('self err'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce(new Error('preview err'));
+    (self.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(self.textContent).toContain('Unable to preview profiles'));
+
+    const cancelSelf = Array.from(self.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Cancel',
+    ) as HTMLButtonElement;
+    cancelSelf.click();
+
+    vi.spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ profiles: [{ profileId: 'p-1' }] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 409 }));
+    (admin.querySelector('button') as HTMLButtonElement).click();
+    confirmBtn.click();
+    await vi.waitFor(() => expect(admin.textContent).toContain('Purge failed (409)'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce('plain purge error');
+    confirmBtn.click();
+    await vi.waitFor(() => expect(admin.textContent).toContain('Purge failed'));
+
+    vi.spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }));
+    confirmBtn.click();
+    await vi.waitFor(() => expect(admin.textContent).toContain('Delete step failed'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(
+      new Response(JSON.stringify([{ profileId: 'p-only' }]), { status: 200 }),
+    );
+    (self.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(self.textContent).toContain('p-only'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce('plain self error');
+    selfDel.click();
+    await vi.waitFor(() => expect(self.textContent).toContain('Account deletion failed'));
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ url: 'https://s3.example.com', fields: {} }), { status: 200 }),
+    );
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce('network err'));
+    (uploader.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(uploader.textContent).toContain('Upload failed'));
+  });
+});

@@ -34,6 +34,7 @@
  * passkeyMfaFailureMessage() surfaces verbatim instead of hiding it.
  */
 import { fetchAuthSession, fetchMFAPreference } from 'aws-amplify/auth';
+import { resolveCognitoEndpoint } from './amplify';
 
 export const PASSKEY_MFA_ENABLE_FAILED_MESSAGE =
   'Passkey was registered, but passkey sign-in could not be enabled. Sign in with your other methods; contact support if passkey sign-in does not work.';
@@ -70,6 +71,10 @@ export function passkeyMfaFailureMessage(error: unknown): string {
  * deriving the region from the pool id prefix (`us-east-1_XXXXXXXX`).
  */
 export function getCognitoIdpEndpoint(): string {
+  const configured = resolveCognitoEndpoint(import.meta.env.VITE_COGNITO_ENDPOINT);
+  if (configured) {
+    return configured;
+  }
   const userPoolId = import.meta.env.VITE_COGNITO_USER_POOL_ID;
   if (!userPoolId || !userPoolId.includes('_')) {
     throw new Error('Cognito user pool id is not configured');
