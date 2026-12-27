@@ -769,6 +769,23 @@ def test_public_offers_and_receipts_htmx_vs_json_content_negotiation(ctx: LiveCo
     assert order_json.headers.get("content-type", "").startswith("application/json")
     _, _, order_suffix, receipt_token = order_json.body["receiptUrl"].strip("/").split("/")
 
+    missing_contact_html = _form_request(
+        ctx,
+        "POST",
+        f"/api/public/offers/{_seg(cid)}/{share_token}/orders",
+        form={
+            "acknowledgementsAccepted": "true",
+            "firstName": "Htmx",
+            "lastName": "Buyer",
+            "paymentMethod": "Cash",
+            f"qty_{prod_id}": "2",
+        },
+        csrf=False,
+        htmx=True,
+    )
+    _assert_html_ok(missing_contact_html, status=422)
+    assert "Please provide a phone number or a complete address" in missing_contact_html.raw
+
     order_html = _form_request(
         ctx,
         "POST",
@@ -777,6 +794,7 @@ def test_public_offers_and_receipts_htmx_vs_json_content_negotiation(ctx: LiveCo
             "acknowledgementsAccepted": "true",
             "firstName": "Htmx",
             "lastName": "Buyer",
+            "phone": "3035550199",
             "paymentMethod": "Cash",
             f"qty_{prod_id}": "2",
         },
