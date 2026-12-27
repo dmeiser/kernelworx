@@ -78,8 +78,12 @@ class OrderPage(BasePage):
     # ------------------------------------------------------------------
 
     def _new_order_button(self) -> Locator:
-        """Return locator for the *New Order* button in the page header."""
-        return self.get_by_role_button(self._NEW_ORDER_BTN)
+        """Return locator for the *New Order* link/button in the page header."""
+        return (
+            self.page.get_by_role("link", name=self._NEW_ORDER_BTN, exact=True)
+            .or_(self.get_by_role_button(self._NEW_ORDER_BTN))
+            .first
+        )
 
     def _customer_name_input(self) -> Locator:
         """Return locator for the *Customer Name* text field in the order form."""
@@ -106,13 +110,32 @@ class OrderPage(BasePage):
         return self.page.get_by_label(self._ZIP_CODE_LABEL)
 
     def _payment_method_select(self) -> Locator:
-        """Return locator for the *Payment Method* select in the order form.
+        """Return locator for the native *Payment Method* ``<select>``."""
+        return self.page.get_by_label(self._PAYMENT_METHOD_LABEL, exact=True)
 
-        MUI ``Select`` renders a visible combobox without an ``aria-label``;
-        the label is associated with a hidden input.  We scope the combobox
-        to the FormControl that contains the *Payment Method* label.
-        """
-        return self.page.locator('.MuiFormControl-root:has(label:has-text("Payment Method")) [role="combobox"]')
+    def _pick_product(
+        self,
+        row: Locator,
+        *,
+        product_name: str | None = None,
+        option_index: int = 0,
+    ) -> None:
+        """Select a product in a native product ``<select>`` within one table row."""
+        select = row.locator('select[name="productId"]')
+        expect(select).to_be_visible(timeout=10_000)
+        options = select.locator("option").evaluate_all(
+            "opts => opts.map(o => ({value: o.value, label: o.textContent.trim()}))"
+        )
+        non_empty = [entry for entry in options if entry["value"]]
+        if product_name is not None:
+            match = next((entry for entry in non_empty if entry["label"] == product_name), None)
+            assert match is not None, (
+                f"Product {product_name!r} not found; options: {[entry['label'] for entry in non_empty]}"
+            )
+            select.select_option(value=match["value"])
+            return
+        assert len(non_empty) > option_index, f"Product option index {option_index} unavailable; options: {non_empty}"
+        select.select_option(value=non_empty[option_index]["value"])
 
     def _notes_input(self) -> Locator:
         """Return locator for the *Notes* multiline field in the order form."""
@@ -154,10 +177,9 @@ class OrderPage(BasePage):
         if phone is not None:
             self._customer_phone_input().fill(phone)
         self._add_product_button().click()
-        product_row = self.page.get_by_role("row").nth(1)  # nth(0) is <thead>
-        product_row.get_by_role("combobox").click()
-        self.page.get_by_role("option").first.click()
-        product_row.locator('input[type="number"]').fill(str(qty))
+        product_row = self.page.locator("tr[data-line-item-row]").first
+        self._pick_product(product_row)
+        product_row.locator('input[name="quantity"]').fill(str(qty))
         self._create_order_button().click()
         # Wait for navigation from /orders/new back to the orders list.
         self.page.wait_for_url("**/orders", timeout=15_000)
@@ -176,10 +198,9 @@ class OrderPage(BasePage):
         self._customer_name_input().fill(customer_name)
         self._customer_phone_input().fill(phone)
         self._add_product_button().click()
-        product_row = self.page.get_by_role("row").nth(1)
-        product_row.get_by_role("combobox").click()
-        self.page.get_by_role("option").first.click()
-        product_row.locator('input[type="number"]').fill(str(qty))
+        product_row = self.page.locator("tr[data-line-item-row]").first
+        self._pick_product(product_row)
+        product_row.locator('input[name="quantity"]').fill(str(qty))
         self._create_order_button().click()
         # The form should stay on the creation page and show a validation alert.
         expect(self.page.get_by_role("alert")).to_be_visible(timeout=10_000)
@@ -257,12 +278,9 @@ class OrderPage(BasePage):
             product_name: Visible option text in the product Select.
             quantity: Quantity as a string.
         """
-        row = self.page.get_by_role("row").nth(index + 1)  # +1 to skip thead
-        # Product Select inside the row – there is one combobox per line item
-        row.get_by_role("combobox").click()
-        self.page.get_by_role("option", name=product_name).click()
-        # Quantity text field (type="number") inside the same row
-        row.locator('input[type="number"]').fill(quantity)
+        row = self.page.locator("tr[data-line-item-row]").nth(index)
+        self._pick_product(row, product_name=product_name)
+        row.locator('input[name="quantity"]').fill(quantity)
 
     def _fill_row_by_option_index(self, index: int, option_index: int, quantity: str) -> None:
         """Select the *option_index* product and set the quantity for row *index*.
@@ -275,10 +293,9 @@ class OrderPage(BasePage):
             option_index: Zero-based index in the opened product dropdown.
             quantity: Quantity as a string.
         """
-        row = self.page.get_by_role("row").nth(index + 1)  # +1 to skip thead
-        row.get_by_role("combobox").click()
-        self.page.get_by_role("option").nth(option_index).click()
-        row.locator('input[type="number"]').fill(quantity)
+        row = self.page.locator("tr[data-line-item-row]").nth(index)
+        self._pick_product(row, option_index=option_index)
+        row.locator('input[name="quantity"]').fill(quantity)
 
     def _set_line_item_quantity(self, index: int, quantity: str) -> None:
         """Update only the quantity for line-item row *index*.
@@ -335,10 +352,7 @@ class OrderPage(BasePage):
         """
         select = self._payment_method_select()
         expect(select).to_be_visible(timeout=10_000)
-        select.click()
-        option = self.page.get_by_role("option", name=payment_method)
-        expect(option).to_be_visible(timeout=10_000)
-        option.click()
+        select.select_option(label=payment_method)
 
     def fill_full_order_form(
         self,
@@ -503,10 +517,10 @@ class OrderPage(BasePage):
         Returns:
             Raw currency text (e.g. ``"$25.00"``), or ``""`` when the tile is not visible.
         """
-        tile = self.page.locator("div.MuiPaper-root").filter(has_text="Total Sales").first
+        tile = self.page.locator(".kw-card").filter(has_text="Total Sales").first
         if not tile.is_visible():
             return ""
-        return tile.locator("h4").first.inner_text()
+        return tile.locator(".kw-h4").first.inner_text()
 
     def get_selected_payment_method(self, timeout: int = 10_000) -> str:
         """Return the visible text of the selected *Payment Method* option.
@@ -527,25 +541,11 @@ class OrderPage(BasePage):
 
         deadline = time.monotonic() + (timeout / 1000.0)
         while True:
-            # MUI Select renders the selected value in the combobox text, but in
-            # some states the inner text is only a zero-width space.
-            text = select.inner_text().strip("\u200b\u200c\u200d\ufeff")
+            selected = select.locator("option:checked").first
+            text = selected.inner_text().strip() if selected.count() else ""
             if text:
                 return text
-
-            # Fall back to the hidden input value (which tracks the Select's
-            # ``value`` prop). The hidden input is a child of the combobox.
-            hidden_input = select.locator("input[type='hidden']")
-            if hidden_input.count() > 0:
-                value = hidden_input.input_value().strip()
-                if value:
-                    return value
-
-            aria = select.get_attribute("aria-valuetext") or ""
-            if aria.strip():
-                return aria.strip()
-
-            if time.monotonic() > deadline:
+            if time.monotonic() >= deadline:
                 break
             self.page.wait_for_timeout(200)
 

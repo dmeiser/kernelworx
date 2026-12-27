@@ -15,11 +15,10 @@ class PaymentPage(BasePage):
 
     Selector notes:
 
-    * Payment method names are rendered as ``<span>`` elements styled with
-      ``MUI Typography variant="h6"`` inside each ``PaymentMethodCard``.
-      Cards are targeted by scoping to ``div.MuiCard-root`` filtered by exact
+    * Payment method names are rendered in ``<h6>`` headings inside ``.kw-card``
+      cards; cards are targeted by scoping to ``.kw-card`` filtered by exact
       payment method name text.
-    * The *Add Payment Method* button is a plain MUI Button (no ``data-testid``).
+    * The *Add Payment Method* button is a native ``<button>`` (no ``data-testid``).
     * The ``CreatePaymentMethodDialog`` has a TextField with
       ``label="Payment Method Name"`` and a *Create* submit button.
     """
@@ -109,7 +108,7 @@ class PaymentPage(BasePage):
         Args:
             method_type: Exact payment method name (case-sensitive).
         """
-        return self.page.locator("div.MuiCard-root").filter(has=self.page.get_by_text(method_type, exact=True))
+        return self.page.locator(".kw-card").filter(has=self.page.get_by_text(method_type, exact=True))
 
     def _edit_button(self, method_type: str) -> Locator:
         """Return the *Edit* button for the card matching *method_type*."""
@@ -263,8 +262,7 @@ class PaymentPage(BasePage):
         Returns:
             List of method name strings in DOM order.
         """
-        # Each card has exactly one h6 span (the method name)
-        spans = self.page.locator("div.MuiCard-root h6")
+        spans = self.page.locator(".kw-card h6")
         return spans.all_inner_texts()
 
     def has_qr_code(self, method_type: str) -> bool:

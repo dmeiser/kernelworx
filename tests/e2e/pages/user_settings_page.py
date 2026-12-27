@@ -18,9 +18,8 @@ class UserSettingsPage(BasePage):
     * The *Edit Profile* button and *Save Changes* button use visible-text
       selectors because the production components have no ``data-testid``
       attributes.
-    * Account detail rows are rendered as MUI ``ListItem`` elements; the
-      secondary text (the field value) is read via the
-      ``MuiListItemText-secondary`` class.
+    * Account detail rows are ``li.kw-row`` entries; the label is in
+      ``.kw-subtitle2`` and the field value in ``.kw-body2``.
     """
 
     PATH: str = "/account/settings"
@@ -28,12 +27,13 @@ class UserSettingsPage(BasePage):
     _EDIT_PROFILE_BTN: str = "Edit Profile"
     _DIALOG_TITLE: str = "Edit Profile Information"
     _FIRST_NAME_LABEL: str = "First Name"
+    _GIVEN_NAME_DETAIL_LABEL: str = "Given Name"
     _LAST_NAME_LABEL: str = "Last Name"
     _CITY_LABEL: str = "City"
     _STATE_LABEL: str = "State"
     _SAVE_CHANGES_BTN: str = "Save Changes"
-    _DETAIL_ROW_SEL: str = "li"
-    _DETAIL_VALUE_SEL: str = ".MuiListItemText-secondary"
+    _DETAIL_ROW_SEL: str = "li.kw-row"
+    _DETAIL_VALUE_SEL: str = ".kw-body2"
 
     # Change password section
     _CURRENT_PASSWORD_LABEL: str = "Current Password"
@@ -87,32 +87,32 @@ class UserSettingsPage(BasePage):
         return self.get_by_role_button(self._SAVE_CHANGES_BTN)
 
     def _detail_row(self, label: str) -> Locator:
-        """Return the account detail ``<li>`` row whose primary text is *label*.
+        """Return the account detail row whose label text is *label*.
 
         Args:
-            label: Visible label of the detail row (e.g. ``"First Name"``).
+            label: Visible label of the detail row (e.g. ``"Given Name"``).
         """
-        return self.page.locator(self._DETAIL_ROW_SEL).filter(has_text=label).first
+        return self.page.locator(self._DETAIL_ROW_SEL).filter(has=self.page.get_by_text(label, exact=True)).first
 
     def _detail_value(self, label: str) -> Locator:
-        """Return the secondary value element for the row matching *label*.
+        """Return the value element for the detail row matching *label*.
 
         Args:
             label: Visible label of the detail row.
         """
-        return self._detail_row(label).locator(self._DETAIL_VALUE_SEL)
+        return self._detail_row(label).locator(self._DETAIL_VALUE_SEL).first
 
     # ------------------------------------------------------------------
     # State queries
     # ------------------------------------------------------------------
 
     def get_given_name(self) -> str:
-        """Return the displayed *First Name* value from the account details.
+        """Return the displayed *Given Name* value from the account details.
 
         Returns:
-            Inner text of the First Name row's secondary value.
+            Inner text of the Given Name row's value.
         """
-        value = self._detail_value(self._FIRST_NAME_LABEL)
+        value = self._detail_value(self._GIVEN_NAME_DETAIL_LABEL)
         expect(value).to_be_visible(timeout=10_000)
         return value.inner_text()
 

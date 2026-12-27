@@ -7,7 +7,8 @@ repository root.
 Cleanup policy
 --------------
 After the full test suite completes, all DynamoDB records created by test users
-are deleted by the TypeScript integration cleanup invoked by ``global_cleanup``.
+are deleted by ``global_cleanup`` — via the TypeScript integration cleanup on
+AWS environments, or via partition-key Python queries against loopback Floci.
 Persistent Cognito test users and Account records are intentionally preserved so
 the same accounts can be reused across multiple runs; throwaway ``smoke+``
 signup users are deleted in any confirmation state.
@@ -39,6 +40,7 @@ import urllib.parse
 import warnings
 from collections.abc import Generator
 from pathlib import Path
+from typing import Any
 
 import boto3
 import pluggy
@@ -118,6 +120,152 @@ def _handle_cleanup_error(message: str, exc: Exception) -> None:
     warnings.warn(formatted, stacklevel=2)
 
 
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
+_KNOWN_USER_EMAIL_ENV_KEYS: tuple[str, ...] = (
+    "TEST_OWNER_EMAIL",
+    "TEST_CONTRIBUTOR_EMAIL",
+    "TEST_READONLY_EMAIL",
+    "TEST_SMOKE_EMAIL",
+)
+
+
+def _is_loopback_endpoint(url: str | None) -> bool:
+    if not url:
+        return False
+    candidate = url if "://" in url else f"http://{url}"
+    hostname = (urllib.parse.urlparse(candidate).hostname or "").lower()
+    return hostname in _LOOPBACK_HOSTS
+
+
+def _loopback_aws_endpoint() -> str | None:
+    endpoint = os.getenv("AWS_ENDPOINT_URL", "").strip()
+    return endpoint if _is_loopback_endpoint(endpoint) else None
+
+
+def _boto3_endpoint_kwargs() -> dict[str, str]:
+    endpoint = _loopback_aws_endpoint()
+    if not endpoint:
+        return {}
+    return {
+        "endpoint_url": endpoint,
+        "aws_access_key_id": "test",
+        "aws_secret_access_key": "test",
+    }
+
+
+def _aws_cli_endpoint_args() -> list[str]:
+    endpoint = _loopback_aws_endpoint()
+    return ["--endpoint-url", endpoint] if endpoint else []
+
+
+def _aws_cli_env() -> dict[str, str] | None:
+    if not _loopback_aws_endpoint():
+        return None
+    env = dict(os.environ)
+    env.setdefault("AWS_ACCESS_KEY_ID", "test")
+    env.setdefault("AWS_SECRET_ACCESS_KEY", "test")
+    return env
+
+
+def _cleanup_table_name(logical_name: str) -> str:
+    explicit = os.getenv(f"{logical_name.upper()}_TABLE_NAME", "").strip()
+    if explicit:
+        return explicit
+    catalogs_table = os.getenv("CATALOGS_TABLE_NAME", "").strip()
+    if "-catalogs-" in catalogs_table:
+        return catalogs_table.replace("-catalogs-", f"-{logical_name}-", 1)
+    return f"kernelworx-{logical_name}-ue1-floci"
+
+
+def _query_partition(table: Any, **query_kwargs: Any) -> Generator[dict[str, Any], None, None]:
+    last_key: dict[str, Any] | None = None
+    while True:
+        if last_key is not None:
+            query_kwargs["ExclusiveStartKey"] = last_key
+        response = table.query(**query_kwargs)
+        yield from response.get("Items", [])
+        last_key = response.get("LastEvaluatedKey")
+        if not last_key:
+            return
+
+
+def _delete_profile_dependents(
+    profile_id: str,
+    shares: Any,
+    invites: Any,
+    campaigns: Any,
+    orders: Any,
+) -> None:
+    for share in _query_partition(shares, KeyConditionExpression=Key("profileId").eq(profile_id)):
+        shares.delete_item(Key={"profileId": share["profileId"], "targetAccountId": share["targetAccountId"]})
+
+    for invite in _query_partition(
+        invites,
+        IndexName="profileId-index",
+        KeyConditionExpression=Key("profileId").eq(profile_id),
+    ):
+        invites.delete_item(Key={"inviteCode": invite["inviteCode"]})
+
+    for campaign in _query_partition(campaigns, KeyConditionExpression=Key("profileId").eq(profile_id)):
+        campaign_id = campaign["campaignId"]
+        for order in _query_partition(orders, KeyConditionExpression=Key("campaignId").eq(campaign_id)):
+            orders.delete_item(Key={"campaignId": order["campaignId"], "orderId": order["orderId"]})
+        campaigns.delete_item(Key={"profileId": campaign["profileId"], "campaignId": campaign_id})
+
+
+def _run_floci_python_cleanup() -> None:
+    # Floci cleanup must stay O(partition size): scans over shared local tables
+    # are slow and can touch records owned by other local suites.
+    region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
+    dynamodb = boto3.resource("dynamodb", region_name=region, **_boto3_endpoint_kwargs())
+    accounts = dynamodb.Table(_cleanup_table_name("accounts"))
+    profiles = dynamodb.Table(_cleanup_table_name("profiles"))
+    campaigns = dynamodb.Table(_cleanup_table_name("campaigns"))
+    orders = dynamodb.Table(_cleanup_table_name("orders"))
+    shares = dynamodb.Table(_cleanup_table_name("shares"))
+    invites = dynamodb.Table(_cleanup_table_name("invites"))
+
+    emails = [email for key in _KNOWN_USER_EMAIL_ENV_KEYS if (email := os.getenv(key, "").strip())]
+    account_ids: set[str] = set()
+    for email in emails:
+        for item in _query_partition(
+            accounts,
+            IndexName="email-index",
+            KeyConditionExpression=Key("email").eq(email),
+        ):
+            if item.get("accountId"):
+                account_ids.add(item["accountId"])
+
+    for account_id in account_ids:
+        for share in _query_partition(
+            shares,
+            IndexName="targetAccountId-index",
+            KeyConditionExpression=Key("targetAccountId").eq(account_id),
+        ):
+            shares.delete_item(Key={"profileId": share["profileId"], "targetAccountId": share["targetAccountId"]})
+
+        account_item = accounts.get_item(Key={"accountId": account_id}).get("Item")
+        if account_item is not None:
+            prefs = dict(account_item.get("preferences") or {})
+            prefs["paymentMethods"] = []
+            accounts.update_item(
+                Key={"accountId": account_id},
+                UpdateExpression="SET preferences = :prefs",
+                ExpressionAttributeValues={":prefs": prefs},
+            )
+
+        for profile in _query_partition(profiles, KeyConditionExpression=Key("ownerAccountId").eq(account_id)):
+            _delete_profile_dependents(profile["profileId"], shares, invites, campaigns, orders)
+            profiles.delete_item(Key={"ownerAccountId": profile["ownerAccountId"], "profileId": profile["profileId"]})
+
+
+def _run_data_cleanup() -> None:
+    if _loopback_aws_endpoint():
+        _run_floci_python_cleanup()
+    else:
+        _run_typescript_cleanup()
+
+
 def _run_typescript_cleanup() -> None:
     """Run canonical TypeScript cleanup from ``tests/integration``.
 
@@ -176,9 +324,10 @@ def _cleanup_unconfirmed_smoke_users(user_pool_id: str) -> None:
         ]
         if region:
             cmd.extend(["--region", region])
+        cmd.extend(_aws_cli_endpoint_args())
         if next_token:
             cmd.extend(["--starting-token", next_token])
-        result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120)
+        result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120, env=_aws_cli_env())
         if result.returncode != 0:
             raise RuntimeError(f"aws list-users failed: {result.stderr}")
 
@@ -198,7 +347,10 @@ def _cleanup_unconfirmed_smoke_users(user_pool_id: str) -> None:
             ]
             if region:
                 delete_cmd.extend(["--region", region])
-            del_result = subprocess.run(delete_cmd, check=False, capture_output=True, text=True, timeout=120)
+            delete_cmd.extend(_aws_cli_endpoint_args())
+            del_result = subprocess.run(
+                delete_cmd, check=False, capture_output=True, text=True, timeout=120, env=_aws_cli_env()
+            )
             if del_result.returncode != 0:
                 stderr = del_result.stderr
                 # An already-deleted user between list and delete is benign in
@@ -273,8 +425,8 @@ def ensure_owner_profile(browser: Browser) -> Generator[str, None, None]:
             # No owned profiles — create one via the UI.
             dashboard._create_scout_button().click()
             dialog = page.get_by_role("dialog")
-            page.get_by_label("Scout Name").fill(_OWNER_ENSURE_PROFILE_NAME)
-            page.get_by_role("button", name="Create Scout").click()
+            dialog.get_by_label("Scout Name").fill(_OWNER_ENSURE_PROFILE_NAME)
+            dialog.get_by_role("button", name="Create Scout", exact=True).click()
             expect(dialog).to_be_hidden(timeout=15_000)
             dashboard.wait_for_loading()
             # Poll until the new profile appears in the owned section; the
@@ -382,25 +534,20 @@ def ensure_managed_catalog() -> Generator[None, None, None]:
         yield
         return
 
-    # Numeric, not str: catalog prices are DynamoDB N attributes (every catalog
-    # created through the API stores a number), and the order-create money path
-    # (lib/line_items.js enrichLineItems, shared by public and authenticated
-    # creates) rejects a String price with INVALID_INPUT. A str price here made
-    # every order placed against this campaign fail server-side while the offer
-    # page still rendered, because the Python offer read coerces stored values
-    # via as_float.
+    # Integer cents: the Phase 1 money path requires integer priceCents and
+    # rejects legacy float/decimal "price" attributes on order creation.
     canonical_products = [
         {
             "productId": "PRODUCT#e2e-managed-1",
             "productName": "E2E Managed Popcorn",
-            "price": 15,
+            "priceCents": 1500,
             "sortOrder": 1,
         }
     ]
 
     try:
         region = os.getenv("AWS_REGION", "us-east-1")
-        dynamodb = boto3.resource("dynamodb", region_name=region)
+        dynamodb = boto3.resource("dynamodb", region_name=region, **_boto3_endpoint_kwargs())
         table = dynamodb.Table(table_name)
 
         response = table.query(
@@ -584,16 +731,16 @@ def readonly_page(page: Page, request: pytest.FixtureRequest) -> Generator[Page,
 
 @pytest.fixture(scope="session", autouse=True)
 def global_setup() -> Generator[None, None, None]:
-    """Session-scoped autouse fixture that runs TypeScript cleanup BEFORE tests.
+    """Session-scoped autouse fixture that runs data cleanup BEFORE tests.
 
     This ensures each run starts from a clean state even if the previous
     run's post-suite cleanup failed (e.g., due to expired AWS credentials).
     """
     try:
-        _run_typescript_cleanup()
+        _run_data_cleanup()
     except Exception as exc:  # noqa: BLE001
         _handle_cleanup_error(
-            "E2E pre-suite TypeScript cleanup failed (AWS credentials or Node.js runtime may be unavailable)",
+            "E2E pre-suite cleanup failed (AWS credentials or cleanup runtime may be unavailable)",
             exc,
         )
 
@@ -612,18 +759,18 @@ def global_setup() -> Generator[None, None, None]:
 
 @pytest.fixture(scope="session", autouse=True)
 def global_cleanup() -> Generator[None, None, None]:
-    """Session-scoped autouse fixture that runs TypeScript cleanup after tests.
+    """Session-scoped autouse fixture that runs data cleanup after tests.
 
-    This reuses the canonical integration cleanup implementation so E2E and
-    integration suites share the same DynamoDB cleanup source of truth.
+    Uses TypeScript integration cleanup on AWS and partition-key Python cleanup
+    when ``AWS_ENDPOINT_URL`` points at loopback Floci.
     """
     yield  # ← all tests run here
 
     try:
-        _run_typescript_cleanup()
+        _run_data_cleanup()
     except Exception as exc:  # noqa: BLE001
         _handle_cleanup_error(
-            "E2E post-suite TypeScript cleanup failed (AWS credentials or Node.js runtime may be unavailable)",
+            "E2E post-suite cleanup failed (AWS credentials or cleanup runtime may be unavailable)",
             exc,
         )
 

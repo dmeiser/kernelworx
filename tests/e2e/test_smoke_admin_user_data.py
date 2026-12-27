@@ -1,9 +1,9 @@
 """Smoke tests for the admin user-data drill-down page.
 
 Exercises issue #83: seed known contributor data (profile, catalog, campaign,
-shared campaign, and share), then navigate to ``/admin/user-data/{accountId}``
-and assert that specific rows appear in each relevant tab instead of accepting
-all-empty results.
+and share), then navigate to ``/admin/user-data/{accountId}`` and assert that
+specific rows appear in each relevant tab instead of accepting all-empty
+results.
 """
 
 import os
@@ -20,7 +20,6 @@ from tests.e2e.pages.catalogs_page import CatalogsPage
 from tests.e2e.pages.dashboard_page import DashboardPage
 from tests.e2e.pages.manage_page import ManagePage
 from tests.e2e.pages.share_page import SharePage
-from tests.e2e.pages.shared_campaigns_page import SharedCampaignsPage
 from tests.e2e.pages.user_data_page import UserDataPage
 from tests.e2e.utils.auth import login_as_contributor, login_as_owner
 
@@ -33,7 +32,7 @@ def _extract_profile_id_from_url(url: str) -> str:
 
 
 def _seed_contributor_data(browser: Browser) -> dict[str, str]:
-    """Create a profile, catalog, campaign, shared campaign, and share as the contributor.
+    """Create a profile, catalog, campaign, and share as the contributor.
 
     Steps:
 
@@ -43,14 +42,12 @@ def _seed_contributor_data(browser: Browser) -> dict[str, str]:
     2. Contributor logs in and creates a private catalog.
     3. Contributor creates a campaign under the transferred profile using that
        catalog.
-    4. Contributor creates a shared campaign from the same catalog.
-    5. Contributor shares the profile with the owner so the Shares tab has a
+    4. Contributor shares the profile with the owner so the Shares tab has a
        row; the returned invite code must be accepted by the owner in the test.
 
     Returns:
         Dictionary with keys ``profile_name``, ``profile_id``, ``catalog_name``,
-        ``campaign_name``, ``shared_campaign_name``, ``shared_campaign_code``,
-        and ``share_invite_code``.
+        ``campaign_name``, and ``share_invite_code``.
     """
     owner_context: BrowserContext = browser.new_context(ignore_https_errors=True)
     owner_page: Page = owner_context.new_page()
@@ -67,8 +64,8 @@ def _seed_contributor_data(browser: Browser) -> dict[str, str]:
         profile_name = f"E2E UserData {int(time.time())}"
         dashboard._create_scout_button().click()
         dialog = owner_page.get_by_role("dialog")
-        owner_page.get_by_label("Scout Name").fill(profile_name)
-        owner_page.get_by_role("button", name="Create Scout").click()
+        dialog.get_by_label("Scout Name").fill(profile_name)
+        dialog.get_by_role("button", name="Create Scout", exact=True).click()
         expect(dialog).to_be_hidden(timeout=15_000)
         dashboard.wait_for_loading()
         dashboard.wait_for_profiles_loaded()
@@ -124,16 +121,6 @@ def _seed_contributor_data(browser: Browser) -> dict[str, str]:
         campaign_name = f"E2E UserData Campaign {int(time.time())}"
         campaigns.create_campaign_first_catalog(campaign_name, profile_id)
 
-        # Create a shared campaign from the same catalog.
-        shared = SharedCampaignsPage(contributor_page)
-        shared.goto()
-        shared.click_create()
-        shared_campaign_name = f"E2EU UserData Shared {int(time.time())}"
-        shared.create_shared_campaign(catalog_name, shared_campaign_name)
-        visible_codes = shared.get_visible_codes()
-        assert visible_codes, "Shared campaign code must be visible after creation"
-        shared_campaign_code = visible_codes[0]
-
         # Share the profile with owner so the Shares tab has a row.
         contrib_share = SharePage(contributor_page)
         contrib_share.goto(profile_id)
@@ -146,8 +133,6 @@ def _seed_contributor_data(browser: Browser) -> dict[str, str]:
             "profile_id": profile_id,
             "catalog_name": catalog_name,
             "campaign_name": campaign_name,
-            "shared_campaign_name": shared_campaign_name,
-            "shared_campaign_code": shared_campaign_code,
             "share_invite_code": share_invite_code,
         }
     finally:
@@ -175,7 +160,7 @@ def test_admin_user_data_tabs(owner_page: Page, browser: Browser) -> None:
 
     contributor_cell = owner_page.get_by_role("cell", name=contributor_email).first
     expect(contributor_cell).to_be_visible(timeout=10_000)
-    contributor_cell.click()
+    contributor_cell.get_by_role("link", name=contributor_email, exact=True).first.click()
     owner_page.wait_for_url("**/admin/user-data/**", timeout=10_000)
 
     user_data = UserDataPage(owner_page)
@@ -205,14 +190,6 @@ def test_admin_user_data_tabs(owner_page: Page, browser: Browser) -> None:
     campaign_names = user_data.get_campaign_names()
     assert seeded["campaign_name"] in campaign_names, (
         f"Campaigns tab must list seeded campaign {seeded['campaign_name']!r}; got: {campaign_names}"
-    )
-
-    # Shared Campaigns tab: seeded shared campaign must be present.
-    user_data.switch_to_shared_campaigns()
-    expect(user_data._tabpanel_heading("Shared Campaigns Created by User").first).to_be_visible(timeout=10_000)
-    shared_names = user_data.get_shared_campaign_names()
-    assert seeded["shared_campaign_name"] in shared_names, (
-        f"Shared Campaigns tab must list seeded shared campaign {seeded['shared_campaign_name']!r}; got: {shared_names}"
     )
 
     # Shares tab: select the seeded profile and assert the owner's share appears.

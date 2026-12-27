@@ -9,8 +9,9 @@ Verifies that:
 * The public order routes (``/o/<campaignId>/<token>``) stay reachable without a
   session while every protected route — including the campaign settings tab
   that carries the public-orders controls — still redirects (spec 10.5 item 12).
-* The public API key cannot reach the Cognito-only profile fields
-  (``getProfile`` / ``listMyProfiles``).
+* Unauthenticated HTTP probes cannot reach private profile/account APIs
+  (``/api/v1/profiles`` and ``/api/v1/account/me`` answer 401), while an unknown
+  public offer path answers 404 without exposing private data.
 
 Test ordering
 -------------
@@ -37,7 +38,6 @@ test (``test_owner_profile_id_for_boundary``) and passed to the contributor
 test via the module-scoped ``_auth_boundary_state`` dict.
 """
 
-import json
 import os
 import re
 import urllib.error
@@ -221,71 +221,32 @@ def test_anonymous_public_order_route_stays_accessible(page: Page, public_orders
 
 
 # ---------------------------------------------------------------------------
-# API-key reachability (spec 10.5 item 12, scripted half)
+# Unauthenticated REST reachability (spec 10.5 item 12, scripted half)
 # ---------------------------------------------------------------------------
 
 
-def _graphql_with_api_key(query: str, endpoint: str, api_key: str) -> dict[str, object]:
-    """POST one GraphQL query with ``x-api-key`` and return the decoded body.
-
-    Args:
-        query: GraphQL query text.
-        endpoint: AppSync GraphQL endpoint URL.
-        api_key: The stack's API_KEY-mode key.
-
-    Returns:
-        Decoded JSON response body.
-    """
-    request = urllib.request.Request(
-        endpoint,
-        data=json.dumps({"query": query}).encode("utf-8"),
-        headers={"Content-Type": "application/json", "x-api-key": api_key},
-        method="POST",
-    )
+def _unauthenticated_get(path: str) -> tuple[int, str]:
+    request = urllib.request.Request(f"{_base_url()}{path}", method="GET")
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            return json.loads(response.read().decode("utf-8"))
+            return response.status, response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
-        return json.loads(exc.read().decode("utf-8"))
+        return exc.code, exc.read().decode("utf-8")
 
 
 @pytest.mark.smoke
-@pytest.mark.parametrize(
-    ("query", "field"),
-    [
-        ('{ getProfile(profileId: "PROFILE#boundary-probe") { sellerName } }', "getProfile"),
-        ("{ listMyProfiles(limit: 1) { profiles { profileId } } }", "listMyProfiles"),
-    ],
-)
-def test_public_api_key_cannot_reach_cognito_only_fields(query: str, field: str) -> None:
-    """The public API key must not reach the profile fields the app reads with a session.
+@pytest.mark.parametrize("path", ["/api/v1/profiles", "/api/v1/account/me"])
+def test_unauthenticated_rest_probes_return_401(path: str) -> None:
+    """Private REST endpoints refuse an anonymous caller with HTTP 401."""
+    status, body = _unauthenticated_get(path)
+    assert status == 401, f"Anonymous GET {path} must return 401; got {status}: {body}"
 
-    These fields carry no auth directive, which in AppSync multi-auth means they
-    are reachable only through the DEFAULT (Cognito) mode — that exclusivity is
-    what keeps the public key out of every non-public field (measured in the
-    KW-PUBLIC-ORDERS-SPIKE-1 spike, and pinned at the schema level by
-    ``tests/unit/test_public_api_key_surface.py``).
 
-    The endpoint is whatever ``TEST_APPSYNC_ENDPOINT`` names: the direct AppSync
-    URL on an ephemeral run (``scripts/ephemeral-env.sh`` exports it), the site
-    origin's ``/graphql`` on a deploy smoke run — the distribution forwards the
-    key-only request, so the refusal is the same assertion one hop further out.
-    """
-    endpoint = os.environ.get("TEST_APPSYNC_ENDPOINT", "")
-    api_key = os.environ.get("TEST_APPSYNC_API_KEY", "")
-    if not endpoint or not api_key:
-        pytest.skip(
-            "TEST_APPSYNC_ENDPOINT / TEST_APPSYNC_API_KEY are exported by the ephemeral stack "
-            "(scripts/ephemeral-env.sh) and by the deploy smoke job; a stack whose state carries no "
-            "appsync_api_key output leaves them empty"
-        )
-
-    body = _graphql_with_api_key(query, endpoint, api_key)
-
-    errors = body.get("errors") or []
-    assert errors, f"An API-key caller must not reach {field}"
-    assert any("Unauthorized" in str(error.get("errorType", "")) for error in errors if isinstance(error, dict)), (
-        f"{field} must be refused at the auth layer; got: {errors}"
+@pytest.mark.smoke
+def test_public_offer_origin_probe_returns_404_without_private_data() -> None:
+    """An unknown public offer token yields 404 (not 401/500) and leaks no seller data."""
+    status, body = _unauthenticated_get("/api/public/offers/origin-probe/none")
+    assert status == 404, f"Unknown public offer must return 404; got {status}: {body}"
+    assert '"sellerName":' not in body and '"campaignId":' not in body, (
+        f"404 offer response must not expose offer fields: {body}"
     )
-    data = body.get("data") or {}
-    assert data.get(field) is None, f"{field} must return no value to an API-key caller; got: {data.get(field)!r}"

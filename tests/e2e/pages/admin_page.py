@@ -76,18 +76,14 @@ class AdminPage(BasePage):
         return self.get_by_role_button(self._SEARCH_BTN)
 
     def _catalog_card(self, name: str) -> Locator:
-        """Return the catalog card/paper whose title exactly matches *name*.
+        """Return the catalog card whose title exactly matches *name*.
 
-        Catalog cards are rendered with ``variant="outlined"`` inside the
-        Catalogs tab panel, so we scope to ``.MuiPaper-outlined`` to avoid
-        matching the surrounding tab panel paper.
+        Scoped to outlined cards so the surrounding tab panel card is excluded.
 
         Args:
             name: Catalog name text to match.
         """
-        return self.page.locator("div.MuiPaper-root.MuiPaper-outlined").filter(
-            has=self.page.get_by_text(name, exact=True)
-        )
+        return self.page.locator(".kw-card.kw-paper--outlined").filter(has=self.page.get_by_text(name, exact=True))
 
     def _catalog_name_input(self) -> Locator:
         """Return locator for the catalog name field inside the editor dialog."""

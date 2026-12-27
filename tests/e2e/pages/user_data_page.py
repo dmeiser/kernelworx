@@ -11,8 +11,8 @@ from .base_page import BasePage
 class UserDataPage(BasePage):
     """Page object for ``/admin/user-data/{accountId}``.
 
-    Covers the Profiles, Catalogs, Campaigns, Shared Campaigns, and Shares
-    tabs plus the *Transfer Profile Ownership* and *Revoke Access* dialogs.
+    Covers the Profiles, Catalogs, Campaigns, and Shares tabs plus the
+    *Transfer Profile Ownership* and *Revoke Access* dialogs.
     """
 
     PATH_PREFIX: str = "/admin/user-data"
@@ -21,14 +21,12 @@ class UserDataPage(BasePage):
     _PROFILES_TAB_RE: re.Pattern[str] = re.compile(r"^Profiles")
     _CATALOGS_TAB_RE: re.Pattern[str] = re.compile(r"^Catalogs")
     _CAMPAIGNS_TAB_RE: re.Pattern[str] = re.compile(r"^Campaigns")
-    _SHARED_CAMPAIGNS_TAB_RE: re.Pattern[str] = re.compile(r"^Shared Campaigns")
     _SHARES_TAB_TEXT: str = "Shares"
 
     # Section headings
     _PROFILES_HEADING: str = "Seller Profiles"
     _CATALOGS_HEADING: str = "Product Catalogs"
     _CAMPAIGNS_HEADING: str = "Profile Campaigns"
-    _SHARED_CAMPAIGNS_HEADING: str = "Shared Campaigns Created by User"
     _SHARES_HEADING: str = "Profile Shares"
 
     # Empty-state alerts
@@ -36,7 +34,6 @@ class UserDataPage(BasePage):
     _NO_CATALOGS_TEXT: str = "No catalogs found for this user."
     _NO_PROFILES_FOR_CAMPAIGNS_TEXT: str = "No profiles to manage campaigns for."
     _NO_CAMPAIGNS_FOR_PROFILE_TEXT: str = "No campaigns found for this profile."
-    _NO_SHARED_CAMPAIGNS_TEXT: str = "No shared campaigns found for this user."
     _NO_PROFILES_FOR_SHARES_TEXT: str = "No profiles to manage shares for."
     _NO_SHARES_TEXT: str = "No shares found for this profile."
 
@@ -79,10 +76,6 @@ class UserDataPage(BasePage):
     def _campaigns_tab(self) -> Locator:
         """Return locator for the *Campaigns* tab."""
         return self.page.get_by_role("tab", name=self._CAMPAIGNS_TAB_RE)
-
-    def _shared_campaigns_tab(self) -> Locator:
-        """Return locator for the *Shared Campaigns* tab."""
-        return self.page.get_by_role("tab", name=self._SHARED_CAMPAIGNS_TAB_RE)
 
     def _shares_tab(self) -> Locator:
         """Return locator for the *Shares* tab."""
@@ -177,13 +170,6 @@ class UserDataPage(BasePage):
         has_profile_buttons = self._active_tabpanel_buttons().count() > 0
         return bool(no_profiles.is_visible() or no_campaigns.is_visible() or table.is_visible() or has_profile_buttons)
 
-    def shared_campaigns_tab_has_content(self) -> bool:
-        """Return ``True`` when the Shared Campaigns tab heading and data/empty state render."""
-        heading = self._tabpanel_heading(self._SHARED_CAMPAIGNS_HEADING)
-        empty = self.page.get_by_text(self._NO_SHARED_CAMPAIGNS_TEXT)
-        table = self._data_table()
-        return bool(heading.first.is_visible() and (empty.first.is_visible() or table.is_visible()))
-
     def shares_tab_has_content(self) -> bool:
         """Return ``True`` when the Shares tab heading and data/empty state render."""
         heading = self._tabpanel_heading(self._SHARES_HEADING)
@@ -246,18 +232,6 @@ class UserDataPage(BasePage):
         table = self._wait_for_table_rows(timeout=timeout)
         return table.locator("tbody tr td:first-child").all_inner_texts()
 
-    def get_shared_campaign_names(self, timeout: int = 10_000) -> list[str]:
-        """Return campaign names from the Shared Campaigns tab table.
-
-        Args:
-            timeout: Maximum wait in milliseconds for rows to appear.
-
-        Returns:
-            List of ``Campaign Name`` cell texts in DOM order.
-        """
-        table = self._wait_for_table_rows(timeout=timeout)
-        return table.locator("tbody tr td:nth-child(2)").all_inner_texts()
-
     def get_share_emails(self, timeout: int = 10_000) -> list[str]:
         """Return target-account emails from the Shares tab table.
 
@@ -279,28 +253,27 @@ class UserDataPage(BasePage):
     # ------------------------------------------------------------------
 
     def switch_to_profiles(self) -> None:
-        """Click the *Profiles* tab."""
+        """Click the *Profiles* tab and wait for its panel to swap in."""
         self._profiles_tab().click()
+        expect(self._tabpanel_heading(self._PROFILES_HEADING).first).to_be_visible(timeout=10_000)
         self.wait_for_loading()
 
     def switch_to_catalogs(self) -> None:
-        """Click the *Catalogs* tab."""
+        """Click the *Catalogs* tab and wait for its panel to swap in."""
         self._catalogs_tab().click()
+        expect(self._tabpanel_heading(self._CATALOGS_HEADING).first).to_be_visible(timeout=10_000)
         self.wait_for_loading()
 
     def switch_to_campaigns(self) -> None:
-        """Click the *Campaigns* tab."""
+        """Click the *Campaigns* tab and wait for its panel to swap in."""
         self._campaigns_tab().click()
-        self.wait_for_loading()
-
-    def switch_to_shared_campaigns(self) -> None:
-        """Click the *Shared Campaigns* tab."""
-        self._shared_campaigns_tab().click()
+        expect(self._tabpanel_heading(self._CAMPAIGNS_HEADING).first).to_be_visible(timeout=10_000)
         self.wait_for_loading()
 
     def switch_to_shares(self) -> None:
-        """Click the *Shares* tab."""
+        """Click the *Shares* tab and wait for its panel to swap in."""
         self._shares_tab().click()
+        expect(self._tabpanel_heading(self._SHARES_HEADING).first).to_be_visible(timeout=10_000)
         self.wait_for_loading()
 
     # ------------------------------------------------------------------

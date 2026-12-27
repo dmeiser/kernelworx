@@ -27,14 +27,11 @@ the page reads its settings.
 
 Mutation-completion note
 ------------------------
-The campaign settings UI renders no spinner or success banner for the public
-orders actions, so :meth:`PublicOrderSettingsPage._await_mutation` waits on the
-GraphQL **response** for the operation it just triggered and asserts it carried
-no errors. Polling a DOM flag would race the refetch and could read the
-pre-mutation render.
+The campaign settings public-orders form submits over HTMX, so
+:meth:`PublicOrderSettingsPage._await_mutation` waits on the REST/HTMX response
+it triggered and asserts an HTTP success before reading the re-rendered DOM.
 """
 
-import json
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -68,16 +65,13 @@ ACK_DISCLOSURE_TEXT = (
 )
 
 
-def _graphql_response_for(operation: str) -> Callable:
-    """Return a predicate matching a GraphQL response whose body names *operation*."""
+_PUBLIC_API_PREFIXES: tuple[str, ...] = ("/api/ui/campaigns/", "/api/public/offers/", "/api/v1/campaigns/")
 
-    def matches(response) -> bool:
-        if "/graphql" not in response.url:
-            return False
-        body = response.request.post_data or ""
-        return operation in body
 
-    return matches
+def _public_mutation_response(response) -> bool:
+    return response.request.method in ("POST", "PUT", "PATCH", "DELETE") and any(
+        prefix in response.url for prefix in _PUBLIC_API_PREFIXES
+    )
 
 
 class PublicOrderSettingsPage(BasePage):
@@ -119,21 +113,18 @@ class PublicOrderSettingsPage(BasePage):
     # ------------------------------------------------------------------
 
     def _form_group_after_heading(self, heading: str) -> Locator:
-        """Return the checkbox group rendered directly after the *heading*.
+        """Return the ``.kw-stack`` group rendered directly after the *heading*.
 
-        The Public Orders section stacks five blocks, two of which are MUI
-        checkbox groups (acknowledgements, then payment methods). Both render
-        plain ``Checkbox`` controls with no ``data-testid``, so the block
-        heading is the only stable way to scope one group out of the other -
-        filtering on text alone would match both.
+        The Public Orders section renders plain checkbox labels with no
+        ``data-testid``, so scoping to the following sibling block of the group
+        heading separates acknowledgements from payment methods.
 
         Args:
             heading: Exact heading text (``Acknowledgements``,
                 ``Allowed Payment Methods``, ``Order Capacity``).
         """
-        return self.page.locator("h6", has_text=heading).locator(
-            'xpath=following-sibling::*[contains(@class,"MuiFormGroup-root")][1]'
-        )
+        section = self.page.locator("#kw-public-settings-section")
+        return section.locator("h6", has_text=heading).locator("xpath=following-sibling::div[1]")
 
     def ack_checkboxes(self) -> list[Locator]:
         """Return the two acknowledgement checkboxes in render order (payment, disclosure)."""
@@ -150,7 +141,7 @@ class PublicOrderSettingsPage(BasePage):
     def ack_texts(self) -> list[str]:
         """Return the two acknowledgement labels in render order."""
         group = self._form_group_after_heading("Acknowledgements")
-        return [label.inner_text() for label in group.locator("label.MuiFormControlLabel-root").all()]
+        return [label.inner_text().strip() for label in group.locator("label.kw-check-label").all()]
 
     # ------------------------------------------------------------------
     # Payment-method checklist
@@ -178,7 +169,7 @@ class PublicOrderSettingsPage(BasePage):
     def method_names(self) -> list[str]:
         """Return the payment-method labels the checklist offers, in render order."""
         group = self._form_group_after_heading("Allowed Payment Methods")
-        return [label.inner_text() for label in group.locator("label.MuiFormControlLabel-root").all()]
+        return [label.inner_text().strip() for label in group.locator("label.kw-check-label").all()]
 
     # ------------------------------------------------------------------
     # Actions
@@ -209,44 +200,31 @@ class PublicOrderSettingsPage(BasePage):
         """Return the *Rotate Share Token* button."""
         return self._button("Rotate Share Token")
 
-    def _await_mutation(self, trigger: Callable[[], None], operation: str) -> None:
-        """Click *trigger* and wait for the GraphQL response for *operation*.
-
-        Args:
-            trigger: Callable that performs the click.
-            operation: GraphQL operation name to match in the request body.
-
-        Raises:
-            AssertionError: When the mutation returned GraphQL errors.
-        """
-        with self.page.expect_response(_graphql_response_for(operation), timeout=30_000) as info:
+    def _await_mutation(self, trigger: Callable[[], None]) -> None:
+        """Click *trigger* and wait for the HTMX public-settings response to succeed."""
+        with self.page.expect_response(_public_mutation_response, timeout=30_000) as info:
             trigger()
-        payload = info.value.json()
-        errors = payload.get("errors") or []
-        assert not errors, f"{operation} failed: {errors}"
+        status = info.value.status
+        assert 200 <= status < 400, f"Public settings update failed with HTTP {status}"
         self.wait_for_loading()
+        self.page.wait_for_timeout(300)
 
     def enable(self) -> None:
-        """Click *Enable* and wait for the settings mutation to land."""
-        self._await_mutation(self.enable_button().click, "updateCampaignPublicOrderSettings")
+        """Click *Enable* and wait for the settings update to land."""
+        self._await_mutation(self.enable_button().click)
 
     def disable(self) -> None:
-        """Click *Disable* and wait until the share view disappears.
-
-        The share section renders only while a token exists, and the disable
-        keeps the token, so the completion signal is the *enabled* state: the
-        *Disable* button becoming disabled again (its rule is ``!enabled``).
-        """
-        self._await_mutation(self.disable_button().click, "updateCampaignPublicOrderSettings")
+        """Click *Disable* and wait until the Disable button reads disabled."""
+        self._await_mutation(self.disable_button().click)
         expect(self.disable_button()).to_be_disabled(timeout=20_000)
 
     def save(self) -> None:
-        """Click *Save* and wait for the settings mutation to land."""
-        self._await_mutation(self.save_button().click, "updateCampaignPublicOrderSettings")
+        """Click *Save* and wait for the settings update to land."""
+        self._await_mutation(self.save_button().click)
 
     def rotate_token(self) -> None:
-        """Click *Rotate Share Token* and wait for the mutation to land."""
-        self._await_mutation(self.rotate_button().click, "updateCampaignPublicOrderSettings")
+        """Click *Rotate Share Token* and wait for the settings update to land."""
+        self._await_mutation(self.rotate_button().click)
 
     # ------------------------------------------------------------------
     # State queries
@@ -494,8 +472,10 @@ class PublicOrderPage(BasePage):
         return link.get_attribute("href") or ""
 
     def confirmation_copy(self) -> str:
-        """Return the confirmation-email copy from the success alert."""
-        return self.page.get_by_test_id("public-order-success").locator(".MuiAlert-message p").inner_text()
+        """Return the confirmation-email copy from the success callout."""
+        return (
+            self.page.get_by_test_id("public-order-success").locator(".kw-callout-body p.kw-body2").first.inner_text()
+        )
 
     # ------------------------------------------------------------------
     # Static page assertions
@@ -537,19 +517,3 @@ class PublicReceiptPage(BasePage):
     def robots_meta_content(self) -> str:
         """Return the ``robots`` meta content, or ``""`` when absent."""
         return str(self.page.evaluate("() => document.querySelector('meta[name=\"robots\"]')?.content ?? ''"))
-
-
-def parse_graphql_payload(response) -> dict:
-    """Decode a GraphQL response body, tolerating a non-JSON transport error.
-
-    Args:
-        response: A Playwright ``Response`` for a ``/graphql`` request.
-
-    Returns:
-        The decoded body, or a dict carrying the raw text under ``raw`` when the
-        body is not JSON (an HTTP-layer refusal carries a plain body).
-    """
-    try:
-        return json.loads(response.text())
-    except ValueError, TypeError:
-        return {"raw": response.text()}
