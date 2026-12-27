@@ -1,79 +1,66 @@
-{# cspell:ignore hx kw #}
+{# cspell:ignore kw #}
+{% from 'partials/macros.html' import page_header %}
 <div class="kw-stack kw-stack--lg">
-  <section class="kw-card kw-card--elevated kw-card-body">
-    <h1 class="kw-h4">Welcome back{% if given_name %}, {{ given_name }}{% endif %}</h1>
-    <p class="kw-body2">Here's what's happening with your popcorn sale.</p>
-  </section>
+  {{ page_header(
+    'Welcome back, ' ~ given_name if given_name else 'Welcome back',
+    subtitle="Here's what's happening with your popcorn sale."
+  ) }}
 
-  <section class="kw-card kw-card-body kw-stack kw-stack--sm">
-    <h2 class="kw-h5">News &amp; Updates</h2>
-    <p class="kw-body1 kw-text-muted">
-      Welcome to KernelWorx. Watch this space for announcements, new features, and tips for managing your popcorn sales.
-    </p>
-  </section>
+  <div class="kw-card">
+    <div class="kw-card-content kw-stack kw-stack--sm">
+      <h2 class="kw-h5">News &amp; Updates</h2>
+      <p class="kw-body1 kw-text-muted">
+        Welcome to KernelWorx. Watch this space for announcements, new features, and tips for managing your popcorn sales.
+      </p>
+    </div>
+  </div>
 
   <section class="kw-stack">
     <h2 class="kw-h5">Quick Actions</h2>
     <div class="kw-quick-actions">
       <div class="kw-quick-action-item">
-        <button
-          type="button"
-          class="kw-card kw-card-body kw-btn--full kw-stack kw-stack--sm"
-          data-nav="/scouts"
-          hx-get="/api/ui/profiles"
-          hx-target="#kw-main-content"
-          hx-swap="innerHTML"
-          hx-push-url="/scouts"
-        >
-          <span class="kw-quick-action-icon">{{ icon('Person', class_name='kw-icon kw-icon--lg') }}</span>
-          <h2 class="kw-h6">My Scouts</h2>
-          <p class="kw-body2">View and manage your seller profiles.</p>
-        </button>
+        <div class="kw-card">
+          <button type="button" class="kw-card-action kw-btn--full" data-nav="/scouts">
+            <div class="kw-card-content kw-stack kw-stack--sm">
+              <span class="kw-quick-action-icon">{{ icon('Person', class_name='kw-icon kw-icon--lg') }}</span>
+              <h2 class="kw-h6">My Scouts</h2>
+              <p class="kw-body2">View and manage your seller profiles.</p>
+            </div>
+          </button>
+        </div>
       </div>
       <div class="kw-quick-action-item">
-        <button
-          type="button"
-          class="kw-card kw-card-body kw-btn--full kw-stack kw-stack--sm"
-          data-nav="/payment-methods"
-          hx-get="/api/ui/payments"
-          hx-target="#kw-main-content"
-          hx-swap="innerHTML"
-          hx-push-url="/payment-methods"
-        >
-          <span class="kw-quick-action-icon">{{ icon('Payment', class_name='kw-icon kw-icon--lg') }}</span>
-          <h2 class="kw-h6">Payment Methods</h2>
-          <p class="kw-body2">Set up how buyers can pay you.</p>
-        </button>
+        <div class="kw-card">
+          <button type="button" class="kw-card-action kw-btn--full" data-nav="/payment-methods">
+            <div class="kw-card-content kw-stack kw-stack--sm">
+              <span class="kw-quick-action-icon">{{ icon('Payment', class_name='kw-icon kw-icon--lg') }}</span>
+              <h2 class="kw-h6">Payment Methods</h2>
+              <p class="kw-body2">Set up how buyers can pay you.</p>
+            </div>
+          </button>
+        </div>
       </div>
       <div class="kw-quick-action-item">
-        <button
-          type="button"
-          class="kw-card kw-card-body kw-btn--full kw-stack kw-stack--sm"
-          data-nav="/catalogs"
-          hx-get="/api/ui/catalogs"
-          hx-target="#kw-main-content"
-          hx-swap="innerHTML"
-          hx-push-url="/catalogs"
-        >
-          <span class="kw-quick-action-icon">{{ icon('Inventory', class_name='kw-icon kw-icon--lg') }}</span>
-          <h2 class="kw-h6">Catalogs</h2>
-          <p class="kw-body2">Browse available product catalogs.</p>
-        </button>
+        <div class="kw-card">
+          <button type="button" class="kw-card-action kw-btn--full" data-nav="/catalogs">
+            <div class="kw-card-content kw-stack kw-stack--sm">
+              <span class="kw-quick-action-icon">{{ icon('Inventory', class_name='kw-icon kw-icon--lg') }}</span>
+              <h2 class="kw-h6">Catalogs</h2>
+              <p class="kw-body2">Browse available product catalogs.</p>
+            </div>
+          </button>
+        </div>
       </div>
       <div class="kw-quick-action-item">
-        <button
-          type="button"
-          class="kw-card kw-card-body kw-btn--full kw-stack kw-stack--sm"
-          data-nav="/units"
-          hx-get="/api/ui/account/units-placeholder"
-          hx-target="#kw-main-content"
-          hx-swap="innerHTML"
-          hx-push-url="/units"
-        >
-          <span class="kw-quick-action-icon">{{ icon('Campaign', class_name='kw-icon kw-icon--lg') }}</span>
-          <h2 class="kw-h6">Units</h2>
-          <p class="kw-body2">Manage scouting units and unit campaigns.</p>
-        </button>
+        <div class="kw-card">
+          <button type="button" class="kw-card-action kw-btn--full" data-nav="/units">
+            <div class="kw-card-content kw-stack kw-stack--sm">
+              <span class="kw-quick-action-icon">{{ icon('Campaign', class_name='kw-icon kw-icon--lg') }}</span>
+              <h2 class="kw-h6">Units</h2>
+              <p class="kw-body2">Manage scouting units and unit campaigns.</p>
+            </div>
+          </button>
+        </div>
       </div>
     </div>
   </section>

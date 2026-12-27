@@ -77,8 +77,11 @@ def test_payments_page_renders_builtins_custom_qr_and_refresh_trigger(dynamodb_t
     assert root is not None
     assert root.get("hx-trigger") == "kw:payment-methods-refresh from:#kw-main-content"
 
-    names = [el.get_text(strip=True) for el in soup.select(".kw-card h6")]
+    names = [el.get_text(strip=True) for el in soup.select(".kw-card .kw-h6")]
     assert names == ["Apple Pay", "Cash", "Check", "Venmo"]
+    assert soup.select_one("button[aria-label='Back to settings']") is not None
+    assert soup.select(".kw-btn.kw-icon-btn") == []
+    assert soup.select(".kw-card.kw-card-body") == []
     assert "Built-in" in resp["body"]
     assert soup.select_one("button[aria-label='Upload QR code for Apple Pay']") is not None
     assert soup.select_one("kw-qr-uploader[data-method-name='Apple Pay']") is not None
@@ -164,7 +167,7 @@ def test_payments_crud_and_qr_delete_and_validation(dynamodb_table: Any, s3_buck
     assert deleted["statusCode"] == 200
     assert "Payment method deleted successfully" in deleted["body"]
     deleted_soup = BeautifulSoup(deleted["body"], "html.parser")
-    remaining_names = [el.get_text(strip=True) for el in deleted_soup.select(".kw-card h6")]
+    remaining_names = [el.get_text(strip=True) for el in deleted_soup.select(".kw-card .kw-h6")]
     assert "Zelle" not in remaining_names
     assert remaining_names == ["Cash", "Check"]
 

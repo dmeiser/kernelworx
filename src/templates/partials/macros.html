@@ -17,19 +17,32 @@
 {%- endmacro %}
 
 {% macro spinner(label='Loading...', size='md') -%}
-<div class="kw-spinner kw-spinner--{{ size }}" role="progressbar" aria-label="{{ label }}">
-  <span class="kw-spinner__ring" aria-hidden="true"></span>
-</div>
+{%- set size_class = ' kw-spinner--sm' if size == 'sm' else '' -%}
+<div class="kw-loading-center"><span class="kw-spinner{{ size_class }}" role="progressbar"></span></div>
 {%- endmacro %}
 
-{% macro page_header(title, subtitle=None) -%}
-<header class="kw-page-header">
-  <div class="kw-page-header__content">
-    <h1 class="kw-page-header__title">{{ title }}</h1>
-    {%- if subtitle %}<p class="kw-page-header__subtitle">{{ subtitle }}</p>{% endif %}
+{% macro page_header(title, subtitle=None, back_href=None, back_label=None, back_aria_label=None, icon_name=None) -%}
+<div class="kw-card kw-page-header-card">
+  <div class="kw-card-content kw-page-header-content">
+    <div class="kw-page-header__row">
+      <div class="kw-page-header__main">
+        <div class="kw-page-header__title-row">
+          {%- if back_href %}
+            {%- if back_label %}
+            <button type="button" class="kw-btn kw-btn--text kw-btn--sm kw-page-header__back" data-nav="{{ back_href }}"{% if back_aria_label %} aria-label="{{ back_aria_label }}"{% endif %}>{{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}{{ back_label }}</button>
+            {%- else %}
+            <button type="button" class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--edge-start kw-page-header__back" data-nav="{{ back_href }}" aria-label="{{ back_aria_label or 'Back' }}">{{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}</button>
+            {%- endif %}
+          {%- endif %}
+          {%- if icon_name %}{{ icon(icon_name, class_name='kw-icon kw-page-header__icon') }}{% endif %}
+          <h1 class="kw-h4 kw-page-header__title">{{ title }}</h1>
+        </div>
+        {%- if subtitle %}<p class="kw-body1 kw-page-header__subtitle">{{ subtitle }}</p>{% endif %}
+      </div>
+      {%- if caller is defined %}<div class="kw-page-header__actions">{{ caller() }}</div>{% endif %}
+    </div>
   </div>
-  {%- if caller is defined %}<div class="kw-page-header__actions">{{ caller() }}</div>{% endif %}
-</header>
+</div>
 {%- endmacro %}
 
 {% macro breadcrumbs(items) -%}

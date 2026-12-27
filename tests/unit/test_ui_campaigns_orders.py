@@ -648,3 +648,44 @@ def test_load_profile_row_missing_raises(ddb: Any, monkeypatch: pytest.MonkeyPat
     with pytest.raises(AppError) as exc_info:
         ui._load_profile_row("PROFILE#missing")
     assert exc_info.value.error_code == ErrorCode.NOT_FOUND
+
+
+def test_edit_order_campaign_id_fallback_and_errors(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_campaign(ddb)
+    _seed_order(ddb, campaign_id="CAMPAIGN#c1", order_id="ORDER#c1#o-bare")
+
+    s_ok, html_ok, _ = _call_ui(
+        "GET",
+        "/api/ui/campaigns/orders/o-bare/edit",
+        query={"campaignId": "c1"},
+    )
+    assert s_ok == 200
+    assert "Edit Order" in html_ok
+
+    s_prefixed, html_prefixed, _ = _call_ui(
+        "GET",
+        "/api/ui/campaigns/orders/o-bare/edit",
+        query={"campaignId": "CAMPAIGN#c1"},
+    )
+    assert s_prefixed == 200
+    assert "Edit Order" in html_prefixed
+
+    s_no_camp, _, _ = _call_ui("GET", "/api/ui/campaigns/orders/missing/edit")
+    assert s_no_camp == 404
+
+    s_bad_composite, _, _ = _call_ui(
+        "GET",
+        "/api/ui/campaigns/orders/ORDER%23missing/edit",
+        query={"campaignId": "c1"},
+    )
+    assert s_bad_composite == 404
+
+    def _invalid_order(_order_id: str) -> dict[str, Any]:
+        raise AppError(ErrorCode.INVALID_INPUT, "bad order")
+
+    monkeypatch.setattr(mod, "_load_order", _invalid_order)
+    with pytest.raises(AppError) as exc_info:
+        ui._load_order_for_edit("o-bare", "c1")
+    assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
