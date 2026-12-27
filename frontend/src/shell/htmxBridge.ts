@@ -164,8 +164,40 @@ function renderPublicUnavailable(target: Element): void {
   target.appendChild(wrap);
 }
 
+function renderReceiptLoadError(target: Element): void {
+  const retryBtn = el('button', {
+    className: 'kw-btn kw-btn--primary kw-receipt-retry',
+    text: 'Try again',
+    attrs: { type: 'button', 'data-testid': 'receipt-retry' },
+  });
+  retryBtn.addEventListener('click', () => {
+    window.location.reload();
+  });
+  const card = el('div', {
+    className: 'kw-paper kw-public-receipt-error',
+    attrs: { 'data-testid': 'receipt-load-error' },
+    children: [
+      el('h4', { className: 'kw-h4 kw-receipt-error-title', text: 'We could not load your receipt' }),
+      el('p', {
+        className: 'kw-body2',
+        text: 'That is usually a connection problem rather than a problem with your link — your order is still placed.',
+      }),
+      retryBtn,
+    ],
+  });
+  const wrap = el('div', {
+    className: 'kw-public-receipt-wrap',
+    children: [card],
+  });
+  target.appendChild(wrap);
+}
+
 export function renderInlineError(target: Element, status: number, bodyText: string, pathname: string): void {
   clearEl(target);
+  if (pathname.startsWith('/r/')) {
+    renderReceiptLoadError(target);
+    return;
+  }
   if (isPublicBuyerPath(pathname)) {
     renderPublicUnavailable(target);
     return;

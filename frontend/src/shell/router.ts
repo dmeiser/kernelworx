@@ -372,9 +372,45 @@ function tryHandleAnchorClick(target: Element, event: MouseEvent): void {
   navigate(`${url.pathname}${url.search}${url.hash}`);
 }
 
+function handleDialogToggle(dialogId: string, open: boolean): void {
+  const node = document.getElementById(dialogId);
+  if (!(node instanceof HTMLDialogElement)) return;
+  if (open) {
+    if (typeof node.showModal === 'function') {
+      if (!node.open) node.showModal();
+    } else {
+      node.setAttribute('open', '');
+    }
+    return;
+  }
+  if (typeof node.close === 'function') {
+    node.close();
+  } else {
+    node.removeAttribute('open');
+  }
+}
+
 function handleDocumentClick(event: MouseEvent): void {
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
+  const openTrigger = target.closest('[data-dialog-open]');
+  if (openTrigger) {
+    const dialogId = openTrigger.getAttribute('data-dialog-open');
+    if (dialogId) {
+      event.preventDefault();
+      handleDialogToggle(dialogId, true);
+      return;
+    }
+  }
+  const closeTrigger = target.closest('[data-dialog-close]');
+  if (closeTrigger) {
+    const dialogId = closeTrigger.getAttribute('data-dialog-close');
+    if (dialogId) {
+      event.preventDefault();
+      handleDialogToggle(dialogId, false);
+      return;
+    }
+  }
   if (target.closest('[data-action="signout"]')) {
     event.preventDefault();
     void handleSignOut();

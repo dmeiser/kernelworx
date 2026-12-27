@@ -38,11 +38,11 @@
             {% if method.qr_code_url %}
             <button
               type="button"
-              class="kw-icon-btn kw-icon-btn--sm"
+              class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--primary"
               aria-label="View QR code for {{ method.name }}"
               data-dialog-open="kw-qr-view-dialog-{{ loop.index }}"
             >
-              {{ icon('QrCode', class_name='kw-icon kw-icon--sm') }}
+              {{ icon('QrCode', class_name='kw-icon') }}
             </button>
             {% endif %}
           </div>
@@ -52,13 +52,13 @@
             {% if method.qr_code_url %}
             <button
               type="button"
-              class="kw-icon-btn kw-icon-btn--sm"
+              class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--warning"
               aria-label="Delete QR code for {{ method.name }}"
               hx-delete="/api/ui/payments/methods/{{ method.encoded_name }}/qr"
               hx-target="#kw-main-content"
               hx-swap="innerHTML"
             >
-              {{ icon('DeleteForever', class_name='kw-icon kw-icon--sm') }}
+              {{ icon('DeleteForever', class_name='kw-icon') }}
             </button>
             {% else %}
             <button
@@ -67,7 +67,7 @@
               aria-label="Upload QR code for {{ method.name }}"
               data-dialog-open="kw-qr-upload-dialog-{{ loop.index }}"
             >
-              {{ icon('CloudUpload', class_name='kw-icon kw-icon--sm') }}
+              {{ icon('CloudUpload', class_name='kw-icon') }}
             </button>
             {% endif %}
             <button
@@ -76,15 +76,15 @@
               aria-label="Edit {{ method.name }}"
               data-dialog-open="kw-edit-method-dialog-{{ loop.index }}"
             >
-              {{ icon('Edit', class_name='kw-icon kw-icon--sm') }}
+              {{ icon('Edit', class_name='kw-icon') }}
             </button>
             <button
               type="button"
-              class="kw-icon-btn kw-icon-btn--sm"
+              class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--error"
               aria-label="Delete {{ method.name }}"
               data-dialog-open="kw-delete-method-dialog-{{ loop.index }}"
             >
-              {{ icon('Delete', class_name='kw-icon kw-icon--sm') }}
+              {{ icon('Delete', class_name='kw-icon') }}
             </button>
           </div>
           {% endif %}

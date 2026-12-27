@@ -18,7 +18,8 @@
 
 {% macro spinner(label='Loading...', size='md') -%}
 {%- set size_class = ' kw-spinner--sm' if size == 'sm' else '' -%}
-<div class="kw-loading-center"><span class="kw-spinner{{ size_class }}" role="progressbar"></span></div>
+{%- set ring_class = ' kw-spinner__ring--sm' if size == 'sm' else '' -%}
+<div class="kw-loading-center"><span class="kw-spinner{{ size_class }}" role="progressbar"><span class="kw-spinner__ring{{ ring_class }}"></span></span></div>
 {%- endmacro %}
 
 {% macro page_header(title, subtitle=None, back_href=None, back_label=None, back_aria_label=None, icon_name=None) -%}

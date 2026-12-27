@@ -1101,6 +1101,15 @@ h6 {
   font-size: 1.125rem;
 }
 
+.kw-btn--lg > .kw-icon:first-child {
+  font-size: 22px;
+}
+
+.kw-btn--sm > .kw-icon:first-child {
+  font-size: 18px;
+  margin-left: -2px;
+}
+
 .kw-btn--full {
   width: 100%;
 }
@@ -1256,6 +1265,18 @@ h6 {
   height: 34px;
 }
 
+.kw-icon-btn--primary {
+  color: var(--kw-primary);
+}
+
+.kw-icon-btn--warning {
+  color: var(--kw-warning);
+}
+
+.kw-icon-btn--error {
+  color: var(--kw-error);
+}
+
 .kw-icon-btn--edge-start {
   margin-left: -12px;
   margin-right: 4px;
@@ -1399,7 +1420,7 @@ h6 {
 
 .kw-label--floating {
   position: absolute;
-  left: 12px;
+  left: 14px;
   top: 7px;
   margin: 0;
   padding: 0 4px;
@@ -1721,6 +1742,12 @@ h6 {
   color: var(--kw-text);
 }
 
+.kw-chip--default {
+  background-color: transparent;
+  border: 1px solid #bdbdbd;
+  border-radius: 3px;
+}
+
 .kw-chip--primary {
   background-color: var(--kw-primary-dark);
   color: #ffffff;
@@ -1791,24 +1818,35 @@ dialog.kw-dialog::backdrop {
   display: flex;
   justify-content: center;
   align-items: center;
-  min-height: 160px;
-  padding: 24px;
+  min-height: 400px;
+  padding: 0;
 }
 
 .kw-spinner {
+  display: inline-flex;
+  width: 40px;
+  height: 40px;
+  border-radius: 0;
+  color: var(--kw-primary);
+}
+
+.kw-spinner__ring {
   display: inline-block;
   width: 40px;
   height: 40px;
   border: 3.6px solid var(--kw-primary-bg);
   border-top-color: var(--kw-primary);
   border-radius: 50%;
-  color: var(--kw-primary);
   animation: kw-spin 0.9s linear infinite;
 }
 
-.kw-spinner--sm {
+.kw-spinner--sm,
+.kw-spinner__ring--sm {
   width: 20px;
   height: 20px;
+}
+
+.kw-spinner__ring--sm {
   border-width: 2.5px;
 }
 
@@ -1870,6 +1908,38 @@ dialog.kw-dialog::backdrop {
   max-width: 600px;
   margin: 0 auto;
   padding: 32px 0;
+}
+
+.kw-public-receipt-wrap {
+  max-width: 700px;
+  margin: 0 auto;
+  padding: 24px 16px;
+}
+
+@media (min-width: 600px) {
+  .kw-public-receipt-wrap {
+    padding: 24px;
+  }
+}
+
+.kw-public-receipt-error {
+  padding: 16px;
+  box-shadow: none;
+}
+
+@media (min-width: 600px) {
+  .kw-public-receipt-error {
+    padding: 24px;
+  }
+}
+
+.kw-receipt-error-title {
+  margin: 0 0 7.7px;
+  letter-spacing: normal;
+}
+
+.kw-receipt-retry {
+  margin-top: 16px;
 }
 
 .kw-accordion {
@@ -1961,8 +2031,9 @@ dialog.kw-dialog::backdrop {
 .kw-dev-footer-text {
   color: #ffffff;
   cursor: help;
-  font-family: var(--kw-font-mono);
+  font-family: monospace;
   font-size: 0.7rem;
+  line-height: 1.5;
 }
 
 /* Layout helpers */
@@ -2136,6 +2207,7 @@ dialog.kw-dialog::backdrop {
   font-size: 22px;
   font-weight: 700;
   line-height: 27.5px;
+  letter-spacing: normal;
   color: var(--kw-text);
 }
 
@@ -2192,7 +2264,7 @@ dialog.kw-dialog::backdrop {
   content: '';
   flex: 1;
   height: 1px;
-  background-color: var(--kw-border);
+  background-color: rgba(0, 0, 0, 0.12);
 }
 
 .kw-landing {

@@ -49,11 +49,15 @@ function buildField(
     attrs: inputAttrs,
   });
   const id = typeof inputAttrs.id === 'string' ? inputAttrs.id : undefined;
+  const labelChildren: (Node | string)[] = [labelText];
+  if (inputAttrs.required) {
+    labelChildren.push(el('span', { className: 'kw-required-asterisk', text: '\u2009*', attrs: { 'aria-hidden': 'true' } }));
+  }
   const wrapper = el('div', {
     className: 'kw-field kw-field--floating',
     children: [
       el('div', { className: 'kw-input-box', children: [input] }),
-      el('label', { className: 'kw-label kw-label--floating', text: labelText, attrs: { for: id } }),
+      el('label', { className: 'kw-label kw-label--floating', attrs: { for: id }, children: labelChildren }),
       helperText ? el('span', { className: 'kw-helper', text: helperText }) : null,
     ],
   });
