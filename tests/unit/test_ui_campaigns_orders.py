@@ -233,6 +233,7 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
     assert "kw-create-campaign-form" in html
     assert "kw-create-section" in html
     assert "kw-btn--min-120" in html
+    assert html.count("kw-divider--full") == 5
     assert "Ada (Owner)" in html
     assert "Shared Kid (Shared)" in html
     assert "Official (Official)" in html
@@ -382,6 +383,11 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert "Payment confirmed" in html_orders
     assert "kw-orders-summary-panel" in html_orders
     assert "kw-stat-grid-4" in html_orders
+    assert "kw-stat-icon--primary" in html_orders
+    assert "kw-stat-icon--success" in html_orders
+    assert "kw-stat-icon--info" in html_orders
+    assert "kw-stat-icon--warning" in html_orders
+    assert '<span class="kw-chip"><span class="kw-chip__label">OldMethod</span></span>' in html_orders
 
     _, html_reader_orders, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/orders", sub=READER_SUB)
     assert "New Order" not in html_reader_orders
@@ -425,7 +431,8 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert "Create Order" in html_new
     assert "Venmo" in html_new
     assert '<select class="kw-select" name="productId" title="Product">' in html_new
-    assert "kw-breadcrumbs--sm" not in html_new
+    assert "kw-breadcrumbs--sm" in html_new
+    assert "kw-order-address-row" in html_new
     assert 'data-enable-submit-min="1"' in html_new
     assert "kw-icon-btn--xs" in html_new
     assert "kw-icon-btn--edge-start" not in html_new
@@ -501,6 +508,11 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert "Total Sales" in html_sum
     assert "Total Orders" in html_sum
     assert "kw-stat-grid-4" in html_sum
+    assert "kw-payment-methods-grid" in html_sum
+    assert "kw-top-products-metrics" in html_sum
+    assert "kw-stat-icon--primary" in html_sum
+    assert "kw-stat-icon--success" in html_sum
+    assert "kw-stat-icon--info" in html_sum
     assert "kw-gutter-bottom" in html_sum
     assert "(inactive)" in html_sum
     assert "$30.00" in html_sum
@@ -524,13 +536,14 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any) -> None:
     assert s_set == 200
     assert "Shared Campaign" in html_set
     assert 'class="kw-btn kw-btn--text"' in html_set
-    assert "kw-paper--danger" in html_set
+    assert "kw-paper--danger kw-paper--padded" in html_set
     assert "Manage Scout" in html_set
     assert 'hx-get="/api/ui/campaigns/CAMPAIGN%23c1/public-settings"' in html_set
     assert 'hx-trigger="load"' in html_set
 
     s_pub, html_pub, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/public-settings")
     assert s_pub == 200
+    assert "kw-paper kw-paper--padded kw-stack kw-stack--lg" in html_pub
     assert "Acknowledgements" in html_pub
     assert "Allowed Payment Methods" in html_pub
     assert "Venmo" in html_pub

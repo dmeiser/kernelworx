@@ -146,7 +146,7 @@
         <h6 class="kw-subtitle1 kw-gutter-bottom">Payment method</h6>
         <div class="kw-stack kw-stack--sm">
           {% for method in offer.paymentMethods %}
-          <div class="kw-stack kw-stack--sm" data-testid="payment-method-{{ method.name }}">
+          <div data-testid="payment-method-{{ method.name }}">
             <label class="kw-check-label" data-testid="payment-label-{{ method.name }}">
               <input class="kw-radio kw-checkbox-box" type="radio" name="paymentMethod" value="{{ method.name }}">
               <span class="kw-body1">{{ method.name }}</span>
@@ -158,7 +158,7 @@
 
       <div class="kw-field kw-field--floating kw-mb-3">
         <div class="kw-input-box kw-input-box--multiline">
-          <textarea id="kw-po-notes" class="kw-textarea" name="notes" rows="2" maxlength="500"></textarea>
+          <textarea id="kw-po-notes" class="kw-textarea kw-textarea--rows-2" name="notes" rows="2" maxlength="500"></textarea>
         </div>
         <label class="kw-label kw-label--floating" for="kw-po-notes">Notes (optional)</label>
         <span class="kw-helper">Anything the seller should know. Up to 500 characters.</span>
