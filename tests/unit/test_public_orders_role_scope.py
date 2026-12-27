@@ -42,10 +42,11 @@ PROFILES_TABLE = "kernelworx-profiles-v2-ue1-dev"
 CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
 CATALOGS_TABLE = "kernelworx-catalogs-ue1-dev"
 ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
+UNITS_TABLE = "kernelworx-units-ue1-dev"
 
 # Tables the role grants GetItem on, and the subset that also gets Query
 # (the two locator tables).
-GET_TABLES = {ACCOUNTS_TABLE, PROFILES_TABLE, CAMPAIGNS_TABLE, CATALOGS_TABLE, ORDERS_TABLE}
+GET_TABLES = {ACCOUNTS_TABLE, PROFILES_TABLE, CAMPAIGNS_TABLE, CATALOGS_TABLE, ORDERS_TABLE, UNITS_TABLE}
 QUERY_TABLES = {PROFILES_TABLE, CAMPAIGNS_TABLE}
 
 # Offer and receipt handlers under test still only read; the policy also
@@ -160,6 +161,7 @@ def test_local_table_scopes_match_the_declared_contracts() -> None:
         "accounts",
         "orders",
         "public_order_throttles",
+        "units",
     ]
     assert locals_by_key["public_orders_query_keys"] == ["profiles", "campaigns"]
 

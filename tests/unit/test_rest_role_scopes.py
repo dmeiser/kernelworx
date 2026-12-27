@@ -267,31 +267,12 @@ def assert_within_role_scope(
             )
 
 
-def _patched_table_schemas() -> list[dict[str, Any]]:
-    schemas = get_all_table_schemas()
-    for schema in schemas:
-        if schema["TableName"] == TABLE_NAMES["catalogs"]:
-            schema["AttributeDefinitions"] = [
-                {"AttributeName": "catalogId", "AttributeType": "S"},
-                {"AttributeName": "ownerAccountId", "AttributeType": "S"},
-                {"AttributeName": "isPublicStr", "AttributeType": "S"},
-                {"AttributeName": "createdAt", "AttributeType": "S"},
-            ]
-            for gsi in schema["GlobalSecondaryIndexes"]:
-                if gsi["IndexName"] == "isPublic-createdAt-index":
-                    gsi["KeySchema"] = [
-                        {"AttributeName": "isPublicStr", "KeyType": "HASH"},
-                        {"AttributeName": "createdAt", "KeyType": "RANGE"},
-                    ]
-    return schemas
-
-
 @pytest.fixture
 def aws_env(aws_credentials: None) -> Iterator[tuple[Any, Any]]:
     catalog_cache.clear()
     with mock_aws():
         ddb = boto3.resource("dynamodb", region_name=REGION)
-        for schema in _patched_table_schemas():
+        for schema in get_all_table_schemas():
             ddb.create_table(**schema).wait_until_exists()
         s3 = boto3.client("s3", region_name=REGION)
         s3.create_bucket(Bucket=os.environ["EXPORTS_BUCKET"])

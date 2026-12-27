@@ -70,7 +70,7 @@ def create_catalogs_table_schema() -> dict[str, Any]:
         "AttributeDefinitions": [
             {"AttributeName": "catalogId", "AttributeType": "S"},
             {"AttributeName": "ownerAccountId", "AttributeType": "S"},
-            {"AttributeName": "isPublic", "AttributeType": "S"},
+            {"AttributeName": "isPublicStr", "AttributeType": "S"},
             {"AttributeName": "createdAt", "AttributeType": "S"},
         ],
         "GlobalSecondaryIndexes": [
@@ -84,7 +84,7 @@ def create_catalogs_table_schema() -> dict[str, Any]:
             {
                 "IndexName": "isPublic-createdAt-index",
                 "KeySchema": [
-                    {"AttributeName": "isPublic", "KeyType": "HASH"},
+                    {"AttributeName": "isPublicStr", "KeyType": "HASH"},
                     {"AttributeName": "createdAt", "KeyType": "RANGE"},
                 ],
                 "Projection": {"ProjectionType": "ALL"},
@@ -149,7 +149,7 @@ def create_campaigns_table_schema() -> dict[str, Any]:
     GSIs:
     - campaignId-index: direct campaign lookup
     - catalogId-index: find campaigns using a specific catalog
-    - unitCampaignKey-index: find campaigns for a unit+campaign
+    - profileId-createdAt-index: list campaigns for a profile sorted by creation date
     """
     return {
         "TableName": "kernelworx-campaigns-v2-ue1-dev",
@@ -161,7 +161,7 @@ def create_campaigns_table_schema() -> dict[str, Any]:
             {"AttributeName": "profileId", "AttributeType": "S"},
             {"AttributeName": "campaignId", "AttributeType": "S"},
             {"AttributeName": "catalogId", "AttributeType": "S"},
-            {"AttributeName": "unitCampaignKey", "AttributeType": "S"},
+            {"AttributeName": "createdAt", "AttributeType": "S"},
         ],
         "GlobalSecondaryIndexes": [
             {
@@ -179,9 +179,10 @@ def create_campaigns_table_schema() -> dict[str, Any]:
                 "Projection": {"ProjectionType": "ALL"},
             },
             {
-                "IndexName": "unitCampaignKey-index",
+                "IndexName": "profileId-createdAt-index",
                 "KeySchema": [
-                    {"AttributeName": "unitCampaignKey", "KeyType": "HASH"},
+                    {"AttributeName": "profileId", "KeyType": "HASH"},
+                    {"AttributeName": "createdAt", "KeyType": "RANGE"},
                 ],
                 "Projection": {"ProjectionType": "ALL"},
             },

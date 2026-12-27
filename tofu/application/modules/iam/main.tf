@@ -731,7 +731,7 @@ resource "aws_iam_role_policy" "lambda_account_reporting_s3" {
 
 locals {
   public_orders_table_keys = [
-    "profiles", "campaigns", "catalogs", "accounts", "orders", "public_order_throttles",
+    "profiles", "campaigns", "catalogs", "accounts", "orders", "public_order_throttles", "units",
   ]
   public_orders_table_arns = [for k in local.public_orders_table_keys : var.dynamodb_table_arns[k]]
   public_orders_query_keys = ["profiles", "campaigns"]
@@ -841,7 +841,7 @@ resource "aws_iam_role_policy" "lambda_public_orders_ses" {
 }
 
 # =============================================================================
-# Phase 1 Unit, Inventory, Show-and-Sell, and Dataset Execution Roles
+# Phase 1 Unit, Inventory, Show & Sell, and Dataset Execution Roles
 # =============================================================================
 
 locals {
@@ -1248,7 +1248,7 @@ output "lambda_inventory_ops_execution_role_arn" {
 }
 
 output "lambda_show_sell_ops_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for show-and-sell operations"
+  description = "ARN of the scoped Lambda execution role for Show & Sell operations"
   value       = aws_iam_role.lambda_show_sell_ops_execution.arn
 }
 

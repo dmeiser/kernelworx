@@ -195,12 +195,6 @@ locals {
         USER_POOL_ID = var.user_pool_id
       }
     }
-    # Public buyer order offer + receipt (API key auth, #679) and the
-    # best-effort order-confirmation mailer (KW-PUBLIC-ORDERS-SES-1). One
-    # Lambda serves all three surfaces; the handler dispatches on
-    # info.fieldName for the reads and on the explicit operation
-    # discriminator for the pipeline's email invoke. The SES env arrives via
-    # local.ses_env and is absent entirely where no SES module exists.
     "account-operations" = {
       handler     = "handlers.rest_account.lambda_handler"
       timeout     = 15
@@ -226,6 +220,12 @@ locals {
       timeout     = 30
       memory_size = 256
     }
+    # Public buyer order offer + receipt (API key auth, #679) and the
+    # best-effort order-confirmation mailer (KW-PUBLIC-ORDERS-SES-1). One
+    # Lambda serves all three surfaces; the handler dispatches on
+    # info.fieldName for the reads and on the explicit operation
+    # discriminator for the pipeline's email invoke. The SES env arrives via
+    # local.ses_env and is absent entirely where no SES module exists.
     "public-orders" = {
       handler     = "handlers.public_orders_offer.handler"
       timeout     = 15

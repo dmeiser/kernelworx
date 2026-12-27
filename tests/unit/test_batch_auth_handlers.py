@@ -16,6 +16,22 @@ from src.handlers.campaign_reporting import get_unit_report
 from src.utils.dynamodb import get_dynamodb_resource
 
 
+def _attach_unit_campaign_key_gsi(table_name: str) -> None:
+    boto3.client("dynamodb", region_name="us-east-1").update_table(
+        TableName=table_name,
+        AttributeDefinitions=[{"AttributeName": "unitCampaignKey", "AttributeType": "S"}],
+        GlobalSecondaryIndexUpdates=[
+            {
+                "Create": {
+                    "IndexName": "unitCampaignKey-index",
+                    "KeySchema": [{"AttributeName": "unitCampaignKey", "KeyType": "HASH"}],
+                    "Projection": {"ProjectionType": "ALL"},
+                }
+            }
+        ],
+    )
+
+
 class TestCampaignReportingBatchAuth:
     """End-to-end batch authorization tests for campaign reporting."""
 
@@ -34,6 +50,7 @@ class TestCampaignReportingBatchAuth:
         dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
         profiles_table = dynamodb_table
         campaigns_table = dynamodb.Table("kernelworx-campaigns-v2-ue1-dev")
+        _attach_unit_campaign_key_gsi(campaigns_table.name)
         orders_table = dynamodb.Table("kernelworx-orders-v2-ue1-dev")
         shares_table = dynamodb.Table("kernelworx-shares-ue1-dev")
 

@@ -19,6 +19,7 @@ copy this test for their own domains.
 from decimal import Decimal
 from typing import Any, Dict, List, Tuple
 
+import boto3
 import botocore.client
 import pytest
 
@@ -91,6 +92,22 @@ def assert_within_campaign_role_scope(calls: List[Tuple[str, str]]) -> None:
     assert tables <= DOMAIN_TABLES, f"handler touched tables outside the campaign role scope: {tables - DOMAIN_TABLES}"
     batch_write_tables = {table for op, table in calls if op == "BatchWriteItem"}
     assert batch_write_tables <= {ORDERS_TABLE}, f"BatchWriteItem outside orders table: {batch_write_tables}"
+
+
+def _attach_unit_campaign_key_gsi(table_name: str) -> None:
+    boto3.client("dynamodb", region_name="us-east-1").update_table(
+        TableName=table_name,
+        AttributeDefinitions=[{"AttributeName": "unitCampaignKey", "AttributeType": "S"}],
+        GlobalSecondaryIndexUpdates=[
+            {
+                "Create": {
+                    "IndexName": "unitCampaignKey-index",
+                    "KeySchema": [{"AttributeName": "unitCampaignKey", "KeyType": "HASH"}],
+                    "Projection": {"ProjectionType": "ALL"},
+                }
+            }
+        ],
+    )
 
 
 def seed_campaign_with_orders(
@@ -210,6 +227,7 @@ class TestGetUnitReportScope:
         lambda_context: Any,
         dynamodb_calls: DynamoDbCallRecorder,
     ) -> None:
+        _attach_unit_campaign_key_gsi(campaigns_table.name)
         seed_campaign_with_orders(profiles_table, campaigns_table, orders_table)
         dynamodb_calls.attach()
 
@@ -230,6 +248,7 @@ class TestGetUnitReportScope:
         lambda_context: Any,
         dynamodb_calls: DynamoDbCallRecorder,
     ) -> None:
+        _attach_unit_campaign_key_gsi(campaigns_table.name)
         seed_campaign_with_orders(profiles_table, campaigns_table, orders_table)
         grant_share(shares_table, FRIEND_SUB, ["READ"])
         dynamodb_calls.attach()

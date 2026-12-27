@@ -198,8 +198,6 @@ class TestEveryFunctionHasScopedRole:
 
 
 class TestPhase1TableAndRoleConsolidation:
-    """Phase 1 Wave 1: 10 DynamoDB tables and scoped REST execution roles."""
-
     def test_ten_tables_and_map_outputs(self) -> None:
         tables = {label for label, _ in resources(DYNAMODB_DOC, "aws_dynamodb_table")}
         assert tables == {

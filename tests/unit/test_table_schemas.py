@@ -17,6 +17,7 @@ from tests.unit.table_schemas import (
     create_units_table_schema,
     get_all_table_schemas,
 )
+from tests.unit.test_edge_security import TF_APP, load_hcl, resources
 
 
 class TestAccountsTableSchema:
@@ -62,6 +63,17 @@ class TestCatalogsTableSchema:
         gsi_names = [gsi["IndexName"] for gsi in schema["GlobalSecondaryIndexes"]]
         assert "ownerAccountId-index" in gsi_names
         assert "isPublic-createdAt-index" in gsi_names
+
+    def test_public_index_uses_is_public_str_attribute(self):
+        schema = create_catalogs_table_schema()
+        attr_types = {a["AttributeName"]: a["AttributeType"] for a in schema["AttributeDefinitions"]}
+        assert attr_types["isPublicStr"] == "S"
+        assert "isPublic" not in attr_types
+        gsi_map = {gsi["IndexName"]: gsi for gsi in schema["GlobalSecondaryIndexes"]}
+        assert gsi_map["isPublic-createdAt-index"]["KeySchema"] == [
+            {"AttributeName": "isPublicStr", "KeyType": "HASH"},
+            {"AttributeName": "createdAt", "KeyType": "RANGE"},
+        ]
 
 
 class TestProfilesTableSchema:
@@ -109,6 +121,19 @@ class TestCampaignsTableSchema:
         gsi_names = [gsi["IndexName"] for gsi in schema["GlobalSecondaryIndexes"]]
         assert "campaignId-index" in gsi_names
         assert "catalogId-index" in gsi_names
+        assert "profileId-createdAt-index" in gsi_names
+        assert "unitCampaignKey-index" not in gsi_names
+
+    def test_profile_created_at_index_and_attributes(self):
+        schema = create_campaigns_table_schema()
+        attr_types = {a["AttributeName"]: a["AttributeType"] for a in schema["AttributeDefinitions"]}
+        assert attr_types["createdAt"] == "S"
+        assert "unitCampaignKey" not in attr_types
+        gsi_map = {gsi["IndexName"]: gsi for gsi in schema["GlobalSecondaryIndexes"]}
+        assert gsi_map["profileId-createdAt-index"]["KeySchema"] == [
+            {"AttributeName": "profileId", "KeyType": "HASH"},
+            {"AttributeName": "createdAt", "KeyType": "RANGE"},
+        ]
 
 
 class TestOrdersTableSchema:
@@ -278,6 +303,49 @@ class TestGetAllTableSchemas:
         schemas = get_all_table_schemas()
         for schema in schemas:
             assert schema["BillingMode"] == "PAY_PER_REQUEST"
+
+    def test_hcl_dynamodb_schema_parity(self):
+        def key_schema_from_names(hash_key: str, range_key: str | None) -> list[dict[str, str]]:
+            keys = [{"AttributeName": hash_key, "KeyType": "HASH"}]
+            if range_key is not None:
+                keys.append({"AttributeName": range_key, "KeyType": "RANGE"})
+            return keys
+
+        def key_schema_from_hcl(entries: list[dict[str, str]]) -> list[dict[str, str]]:
+            by_type = {e["key_type"]: e["attribute_name"] for e in entries}
+            return key_schema_from_names(by_type["HASH"], by_type.get("RANGE"))
+
+        def gsi_projection(gsi: dict) -> dict:
+            return {
+                "KeySchema": gsi["KeySchema"],
+                "ProjectionType": gsi["Projection"]["ProjectionType"],
+            }
+
+        doc = load_hcl(TF_APP / "modules" / "dynamodb" / "main.tf")
+        hcl_tables = dict(resources(doc, "aws_dynamodb_table"))
+        schema_by_name = {schema["TableName"]: schema for schema in get_all_table_schemas()}
+        python_tables = {label: schema_by_name[name] for label, name in TABLE_NAMES.items()}
+
+        assert set(hcl_tables) == set(TABLE_NAMES) == set(python_tables)
+        assert len(hcl_tables) == 10
+
+        for label, table in hcl_tables.items():
+            schema = python_tables[label]
+            assert schema["BillingMode"] == table["billing_mode"] == "PAY_PER_REQUEST"
+            assert schema["KeySchema"] == key_schema_from_names(table["hash_key"], table.get("range_key"))
+            assert {a["AttributeName"]: a["AttributeType"] for a in schema["AttributeDefinitions"]} == {
+                a["name"]: a["type"] for a in table["attribute"]
+            }
+
+            hcl_gsis = {
+                gsi["name"]: {
+                    "KeySchema": key_schema_from_hcl(gsi["key_schema"]),
+                    "ProjectionType": gsi["projection_type"],
+                }
+                for gsi in table.get("global_secondary_index", [])
+            }
+            python_gsis = {gsi["IndexName"]: gsi_projection(gsi) for gsi in schema.get("GlobalSecondaryIndexes", [])}
+            assert python_gsis == hcl_gsis
 
 
 class TestTableNames:

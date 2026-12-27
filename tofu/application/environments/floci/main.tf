@@ -209,7 +209,7 @@ resource "aws_lambda_function" "floci_probe" {
   function_name    = "${local.name_prefix}-floci-probe-${var.region_abbrev}-${var.environment}"
   role             = aws_iam_role.floci_probe.arn
   handler          = "handlers.floci_probe.lambda_handler"
-  runtime          = "python3.14"
+  runtime          = module.lambda.python_runtime
   architectures    = ["arm64"]
   timeout          = 15
   memory_size      = 256
