@@ -4,6 +4,8 @@ import htmx from 'htmx.org';
 import * as devFooter from './devFooter';
 import * as bridge from './htmxBridge';
 import {
+  consumeTargetRenderSeq,
+  getCurrentRenderSeq,
   installRouterListeners,
   navigate,
   renderCurrentRoute,
@@ -655,6 +657,13 @@ describe('shell/router', () => {
     document.body.appendChild(tablist);
     bareTab.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
     expect(bareTab.getAttribute('aria-selected')).toBe('true');
+
+    vi.mocked(htmx.ajax).mockClear();
+    await renderCurrentRoute('/catalogs');
+    const firstSeq = consumeTargetRenderSeq(document.getElementById('kw-main-content'));
+    expect(firstSeq).toBe(getCurrentRenderSeq());
+    expect(consumeTargetRenderSeq(null)).toBeUndefined();
+    expect(consumeTargetRenderSeq(document.body)).toBeUndefined();
 
     cleanup();
   });

@@ -36,6 +36,8 @@ vi.mock('aws-amplify/utils', () => ({
 
 vi.mock('./router', () => ({
   navigate: vi.fn(),
+  consumeTargetRenderSeq: vi.fn(),
+  getCurrentRenderSeq: vi.fn(() => 0),
 }));
 
 vi.mock('htmx.org', () => ({
@@ -526,6 +528,7 @@ describe('shell/htmxBridge', () => {
     await vi.waitFor(() => {
       expect(htmx.ajax).toHaveBeenCalledWith('patch', '/api/ui/orders/1', {
         target: document.body,
+        source: btn,
         swap: 'outerHTML',
         values: { status: 'CONFIRMED' },
         headers: { Authorization: 'Bearer fresh-2', 'X-Requested-With': 'fetch', 'X-KW-Retry': '1' },
@@ -544,7 +547,8 @@ describe('shell/htmxBridge', () => {
         },
       }),
     );
-    expect(mainTarget.textContent).toContain('Forbidden');
+    expect(mainTarget.textContent).toBe('');
+    expect(document.body.textContent).toContain('Forbidden');
 
     document.body.dispatchEvent(
       new CustomEvent('htmx:responseError', {
@@ -699,5 +703,88 @@ describe('shell/htmxBridge', () => {
     initOrdersSummaryToggle(document);
     expect(panel.hidden).toBe(false);
     vi.stubGlobal('matchMedia', origMatchMedia);
+  });
+
+  it('handles FormData 401 retry with source, network failure toast, stale renderSeq swap cancel, and shell refresh failure', async () => {
+    installHtmxBridge();
+    document.body.innerHTML =
+      '<div id="err-fd"></div><form id="fd-form" hx-target-422="#err-fd"><button type="submit" id="fd-btn">Go</button></form>';
+    const fdBtn = document.getElementById('fd-btn')!;
+
+    const formData = new FormData();
+    formData.append('name', 'Ada');
+    formData.append('tag', 'a');
+    formData.append('tag', 'b');
+    formData.append('tag', 'c');
+
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'fresh-fd' } },
+    } as never);
+    vi.mocked(htmx.ajax).mockResolvedValueOnce(undefined);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 401, responseText: '', getResponseHeader: () => '' },
+          elt: fdBtn,
+          target: document.body,
+          requestConfig: { verb: 'post', path: '/api/ui/profiles', headers: {}, parameters: formData },
+        },
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(htmx.ajax).toHaveBeenCalledWith('post', '/api/ui/profiles', {
+        target: document.body,
+        source: fdBtn,
+        values: { name: 'Ada', tag: ['a', 'b', 'c'] },
+        headers: { Authorization: 'Bearer fresh-fd', 'X-Requested-With': 'fetch', 'X-KW-Retry': '1' },
+      });
+    });
+
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'fresh-net' } },
+    } as never);
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('offline'));
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 401, responseText: '', getResponseHeader: () => '' },
+          elt: null,
+          target: document.body,
+          requestConfig: { verb: 'post', path: '/api/ui/profiles', headers: {}, parameters: new FormData() },
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(document.body.textContent).toContain('network error'));
+
+    const staleXhr = { status: 200, responseText: '<p>old</p>' };
+    vi.spyOn(router, 'consumeTargetRenderSeq').mockReturnValueOnce(1);
+    vi.spyOn(router, 'getCurrentRenderSeq').mockReturnValueOnce(2);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', { detail: { target: document.body, xhr: staleXhr } }),
+    );
+    const staleSwap: Record<string, unknown> = {
+      xhr: staleXhr,
+      target: document.body,
+      shouldSwap: true,
+      isError: false,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: staleSwap }));
+    expect(staleSwap.shouldSwap).toBe(false);
+
+    document.getElementById('kw-toast-region')?.remove();
+    const frame = document.createElement('div');
+    frame.id = SHELL_FRAME_ID;
+    const region = document.createElement('div');
+    region.id = 'kw-toast-region';
+    const toast = document.createElement('div');
+    toast.className = 'kw-toast';
+    toast.textContent = 'Survive error';
+    region.appendChild(toast);
+    frame.appendChild(region);
+    document.body.appendChild(frame);
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('shell fail'));
+    document.body.dispatchEvent(new CustomEvent('kw:shell-refresh'));
+    await vi.waitFor(() => expect(document.getElementById('kw-toast-region')?.parentElement).toBe(document.body));
+    expect(document.getElementById('kw-toast-region')?.textContent).toContain('Survive error');
   });
 });

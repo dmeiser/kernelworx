@@ -65,13 +65,17 @@ async function saveSignupOptionalFields(fields: SignupOptionalFields | null): Pr
   const payload = buildOptionalProfilePayload(fields);
   if (Object.keys(payload).length === 0) return;
   try {
-    await authenticatedFetch('/api/v1/account/profile', {
+    const response = await authenticatedFetch('/api/v1/account/profile', {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
     });
+    if (!response.ok) throw new Error(`Profile save failed (${response.status})`);
   } catch {
-    // Do not block navigation when optional profile hydration fails.
+    showToast(
+      'Account created, but some optional profile details could not be saved. You can add them in Settings.',
+      'info',
+    );
   }
 }
 
@@ -898,9 +902,10 @@ export class KwMfaDialog extends HTMLElement {
     try {
       await verifyTOTPSetup({ code });
       await updateMFAPreference({ totp: 'PREFERRED' });
-      document.dispatchEvent(new CustomEvent('kw:mfa-updated'));
+      await attemptSignOut();
       this.close();
-      showToast('MFA enabled — sign in again', 'success');
+      navigate('/login', true);
+      showToast('MFA enabled — please sign in again.', 'success');
     } catch (err: unknown) {
       setBanner(this.alertSlot, 'error', errorText(err, 'Invalid verification code'));
     }
@@ -1453,9 +1458,9 @@ export class KwChangeEmailDialog extends HTMLElement {
     try {
       await confirmUserAttribute({ userAttributeKey: 'email', confirmationCode: code });
       this.closeParent();
-      showToast('Email verified! Please sign back in with your new email address.', 'success');
       await attemptSignOut();
       navigate('/login', true);
+      showToast('Email verified! Please sign back in with your new email address.', 'success');
     } catch (err: unknown) {
       setBanner(this.alertSlot, 'error', errorText(err, 'Invalid verification code'));
     }

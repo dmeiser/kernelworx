@@ -360,6 +360,9 @@ describe('islands/media-admin-island', () => {
     await vi.waitFor(() => expect(self.textContent).toContain('p-only'));
 
     vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce('plain self error');
+    const selfInputEl = self.querySelector('dialog input[type="text"]') as HTMLInputElement;
+    selfInputEl.value = 'DELETE';
+    selfInputEl.dispatchEvent(new Event('input'));
     selfDel.click();
     await vi.waitFor(() => expect(self.textContent).toContain('Account deletion failed'));
 
@@ -461,12 +464,22 @@ describe('islands/media-admin-island', () => {
     const selfConfirm = Array.from(self.querySelectorAll('dialog button')).find(
       (b) => b.textContent === 'Delete Account',
     ) as HTMLButtonElement;
-    selfConfirm.disabled = false;
+    const selfInput = self.querySelector('dialog input[type="text"]') as HTMLInputElement;
+    selfInput.value = 'DELETE';
+    selfInput.dispatchEvent(new Event('input'));
+    expect(selfConfirm.disabled).toBe(false);
     selfConfirm.click();
     expect(selfConfirm.disabled).toBe(true);
+    expect(selfInput.disabled).toBe(true);
     selfConfirm.click();
     expect(selfFetch).toHaveBeenCalledTimes(3);
     resolveSelf(new Response(null, { status: 500 }));
-    await vi.waitFor(() => expect(selfConfirm.disabled).toBe(false));
+    await vi.waitFor(() => expect(selfInput.disabled).toBe(false));
+    expect(selfConfirm.disabled).toBe(false);
+    selfInput.value = '';
+    selfFetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+    selfConfirm.click();
+    await vi.waitFor(() => expect(selfInput.disabled).toBe(false));
+    expect(selfConfirm.disabled).toBe(true);
   });
 });

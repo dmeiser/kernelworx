@@ -3,7 +3,7 @@ import { Hub } from 'aws-amplify/utils';
 import htmx, { type HtmxBeforeSwapDetails, type HtmxRequestConfig, type HtmxResponseInfo } from 'htmx.org';
 import { getSafeRedirect } from '../lib/redirect';
 import { clearEl, createCallout, createIcon, el } from './dom';
-import { navigate } from './router';
+import { consumeTargetRenderSeq, getCurrentRenderSeq, navigate } from './router';
 import { showToast } from './toast';
 
 export const SHELL_FRAME_ID = 'kw-shell-frame';
@@ -436,16 +436,23 @@ function handleConfigRequest(evt: Event): void {
 }
 
 const ERROR_TARGET_STATUSES = new Set([409, 422, 429]);
-const INLINE_CLIENT_ERROR_TARGETS = new Set([MAIN_CONTENT_ID, 'kw-admin-tab-panel', 'kw-user-data-tab-panel']);
+const xhrRenderSequenceMap = new WeakMap<XMLHttpRequest, number>();
+
+type ExtendedBeforeRequestDetails = {
+  target?: Element | null;
+  xhr?: XMLHttpRequest;
+};
 
 type ExtendedBeforeSwapDetails = HtmxBeforeSwapDetails & {
   elt?: Element | null;
   swapOverride?: string;
 };
 
-type ExtendedResponseInfo = HtmxResponseInfo & {
+type ExtendedResponseInfo = Omit<HtmxResponseInfo, 'requestConfig'> & {
   elt?: Element | null;
-  requestConfig: HtmxResponseInfo['requestConfig'] & { parameters?: Record<string, unknown> };
+  requestConfig: Omit<HtmxResponseInfo['requestConfig'], 'parameters'> & {
+    parameters?: FormData | Record<string, unknown>;
+  };
 };
 
 function isHtmlXhr(xhr: Pick<XMLHttpRequest, 'getResponseHeader'>): boolean {
@@ -484,8 +491,26 @@ function applyErrorTarget(detail: ExtendedBeforeSwapDetails): void {
   detail.swapOverride = 'innerHTML';
 }
 
+function handleBeforeRequest(evt: Event): void {
+  const detail = (evt as CustomEvent<ExtendedBeforeRequestDetails>).detail;
+  const seq = consumeTargetRenderSeq(detail?.target);
+  if (seq !== undefined && detail?.xhr) {
+    xhrRenderSequenceMap.set(detail.xhr, seq);
+  }
+}
+
+function isStaleRenderSwap(xhr: XMLHttpRequest): boolean {
+  const seq = xhrRenderSequenceMap.get(xhr);
+  return seq !== undefined && seq !== getCurrentRenderSeq();
+}
+
 function handleBeforeSwap(evt: Event): void {
   const detail = (evt as CustomEvent<ExtendedBeforeSwapDetails>).detail;
+  if (isStaleRenderSwap(detail.xhr)) {
+    detail.shouldSwap = false;
+    detail.isError = false;
+    return;
+  }
   const pathname = window.location.pathname;
   if (isSwappableHtmlStatus(detail.xhr, pathname)) {
     applyErrorTarget(detail);
@@ -500,18 +525,51 @@ function handleBeforeSwap(evt: Event): void {
   }
 }
 
-function extractRetryValues(params: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+function appendFormEntry(values: Record<string, unknown>, key: string, value: FormDataEntryValue): void {
+  const prev = values[key];
+  if (prev === undefined) {
+    values[key] = value;
+  } else {
+    values[key] = Array.isArray(prev) ? [...prev, value] : [prev, value];
+  }
+}
+
+function nonEmptyValues(values: Record<string, unknown>): Record<string, unknown> | undefined {
+  return Object.keys(values).length > 0 ? values : undefined;
+}
+
+function extractRetryValues(
+  params: FormData | Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
   if (!params) return undefined;
-  return Object.keys(params).length > 0 ? params : undefined;
+  if (!(params instanceof FormData)) return nonEmptyValues(params);
+  const values: Record<string, unknown> = {};
+  for (const [key, value] of params.entries()) appendFormEntry(values, key, value);
+  return nonEmptyValues(values);
 }
 
 function resolveRetrySwap(elt: Element | null | undefined): string | undefined {
   return elt?.closest('[hx-swap]')?.getAttribute('hx-swap') ?? undefined;
 }
 
+function buildRetryOptions(detail: ExtendedResponseInfo, freshToken: string): Record<string, unknown> {
+  const values = extractRetryValues(detail.requestConfig.parameters);
+  const swap = resolveRetrySwap(detail.elt);
+  return {
+    target: detail.target,
+    ...(detail.elt ? { source: detail.elt } : {}),
+    ...(swap ? { swap } : {}),
+    ...(values ? { values } : {}),
+    headers: {
+      Authorization: `Bearer ${freshToken}`,
+      'X-Requested-With': 'fetch',
+      [RETRY_HEADER]: '1',
+    },
+  };
+}
+
 async function retryWithFreshToken(detail: ExtendedResponseInfo): Promise<void> {
-  const alreadyRetried = detail.requestConfig.headers[RETRY_HEADER] === '1';
-  if (alreadyRetried) {
+  if (detail.requestConfig.headers[RETRY_HEADER] === '1') {
     redirectToLogin();
     return;
   }
@@ -520,25 +578,14 @@ async function retryWithFreshToken(detail: ExtendedResponseInfo): Promise<void> 
     redirectToLogin();
     return;
   }
-  const values = extractRetryValues(detail.requestConfig.parameters);
-  const swap = resolveRetrySwap(detail.elt);
-  await htmx.ajax(detail.requestConfig.verb, detail.requestConfig.path, {
-    target: detail.target,
-    ...(swap ? { swap } : {}),
-    ...(values ? { values } : {}),
-    headers: {
-      Authorization: `Bearer ${fresh}`,
-      'X-Requested-With': 'fetch',
-      [RETRY_HEADER]: '1',
-    },
-  });
+  try {
+    await htmx.ajax(detail.requestConfig.verb, detail.requestConfig.path, buildRetryOptions(detail, fresh));
+  } catch {
+    showToast('Request failed due to a network error. Please try again.', 'error');
+  }
 }
 
-function handleClientError(target: Element, xhr: XMLHttpRequest): void {
-  if (INLINE_CLIENT_ERROR_TARGETS.has(target.id)) {
-    renderInlineError(target, xhr.status, xhr.responseText, window.location.pathname);
-    return;
-  }
+function handleClientError(_target: Element, xhr: XMLHttpRequest): void {
   showToast(extractErrorMessage(xhr.responseText, xhr.status), 'error');
 }
 
@@ -570,37 +617,40 @@ function handleMfaRequired(target: Element): void {
   openMfaDialog();
 }
 
-function detachToastNodes(): Node[] {
+function liftToastRegionToBody(): HTMLElement | null {
   const region = document.getElementById('kw-toast-region');
-  if (!region) return [];
-  const nodes = Array.from(region.childNodes);
-  nodes.forEach((node) => node.parentNode?.removeChild(node));
-  return nodes;
+  if (region) document.body.appendChild(region);
+  return region;
 }
 
-function restoreToastNodes(nodes: Node[]): void {
-  if (nodes.length === 0) return;
-  const region = document.getElementById('kw-toast-region');
-  if (!region) return;
-  for (const node of nodes) {
-    region.appendChild(node);
+function restoreToastRegion(frame: HTMLElement, savedRegion: HTMLElement | null): void {
+  if (!savedRegion) return;
+  savedRegion.remove();
+  const freshRegion = frame.querySelector('#kw-toast-region');
+  if (freshRegion) {
+    while (savedRegion.firstChild) freshRegion.appendChild(savedRegion.firstChild);
+    return;
   }
+  document.body.appendChild(savedRegion);
 }
 
 export async function refreshShellFrame(): Promise<void> {
   const frame = document.getElementById(SHELL_FRAME_ID);
   if (!frame) return;
   const existingMain = document.getElementById(MAIN_CONTENT_ID);
-  const savedToasts = detachToastNodes();
-  const version = bumpShellCacheVersion();
-  await refreshIdToken();
-  await htmx.ajax('get', `/api/ui/account/shell?_cv=${version}`, {
-    target: frame,
-    swap: 'innerHTML',
-  });
-  restoreMainContent(existingMain);
-  restoreToastNodes(savedToasts);
-  document.dispatchEvent(new CustomEvent('kw:shell-refreshed'));
+  const savedRegion = liftToastRegionToBody();
+  try {
+    const version = bumpShellCacheVersion();
+    await refreshIdToken();
+    await htmx.ajax('get', `/api/ui/account/shell?_cv=${version}`, {
+      target: frame,
+      swap: 'innerHTML',
+    });
+    restoreMainContent(existingMain);
+    document.dispatchEvent(new CustomEvent('kw:shell-refreshed'));
+  } finally {
+    restoreToastRegion(frame, savedRegion);
+  }
 }
 
 function handleOAuthRedirectComplete(): void {
@@ -681,6 +731,7 @@ function handleSummaryToggleClick(evt: Event): void {
 
 export function installHtmxBridge(): void {
   document.body.addEventListener('htmx:configRequest', handleConfigRequest);
+  document.body.addEventListener('htmx:beforeRequest', handleBeforeRequest);
   document.body.addEventListener('htmx:beforeSwap', handleBeforeSwap);
   document.body.addEventListener('htmx:afterSwap', () => {
     initOrdersSummaryToggle(document);
@@ -693,7 +744,7 @@ export function installHtmxBridge(): void {
     handleMfaRequired(target);
   });
   document.body.addEventListener('kw:shell-refresh', () => {
-    void refreshShellFrame();
+    void refreshShellFrame().catch(() => {});
   });
   initOrdersSummaryToggle(document);
 }

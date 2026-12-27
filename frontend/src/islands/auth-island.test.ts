@@ -245,14 +245,14 @@ describe('islands/auth-island', () => {
     expect(dialog.textContent).toContain('SECRET123');
 
     (dialog.querySelector('#kw-mfa-setup-code') as HTMLInputElement).value = '111222';
+    const signOutSpy = vi.spyOn(authUtils, 'attemptSignOut').mockResolvedValueOnce(undefined);
     vi.mocked(amplifyAuth.verifyTOTPSetup).mockResolvedValueOnce(undefined);
     vi.mocked(amplifyAuth.updateMFAPreference).mockResolvedValueOnce(undefined);
-    const updatedSpy = vi.fn();
-    document.addEventListener('kw:mfa-updated', updatedSpy);
     dialog.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await vi.waitFor(() => expect(updatedSpy).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/login', true));
+    expect(signOutSpy).toHaveBeenCalled();
     expect(dialog.querySelector('dialog')!.hasAttribute('open')).toBe(false);
-    document.removeEventListener('kw:mfa-updated', updatedSpy);
+    expect(document.body.textContent).toContain('MFA enabled');
 
     dialog.open();
     dialog.querySelector('dialog')!.dispatchEvent(new Event('close'));
@@ -689,6 +689,7 @@ describe('islands/auth-island', () => {
     vi.mocked(amplifyAuth.confirmUserAttribute).mockResolvedValueOnce(undefined);
     submitForm(changeEmail);
     await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/login', true));
+    expect(document.body.textContent).toContain('Email verified!');
     wrap.remove();
 
     const bareEmailWrap = document.createElement('dialog');
@@ -716,7 +717,8 @@ describe('islands/auth-island', () => {
     bareEmailWrap.remove();
 
     signup.remove();
-    vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce(new Error('profile err'));
+    vi.mocked(router.navigate).mockClear();
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(null, { status: 500 }));
     const signupErr = document.createElement('kw-auth-form');
     signupErr.setAttribute('data-mode', 'signup');
     document.body.appendChild(signupErr);
@@ -736,6 +738,7 @@ describe('islands/auth-island', () => {
     vi.mocked(amplifyAuth.autoSignIn).mockResolvedValueOnce({ isSignedIn: true } as never);
     submitForm(signupErr);
     await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/home', true));
+    expect(document.body.textContent).toContain('optional profile details could not be saved');
 
     login.remove();
     const loginEmailStep = document.createElement('kw-auth-form');

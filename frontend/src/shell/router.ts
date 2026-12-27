@@ -15,6 +15,29 @@ import { renderAuthPage, renderLandingPage, renderPrivacyPage, renderStoryPage }
 const APP_ROOT_ID = 'app';
 const CAMPAIGN_PANEL_ID = 'kw-campaign-tab-panel';
 let renderSeq = 0;
+const targetRenderSequenceMap = new WeakMap<Element, number>();
+
+export function getCurrentRenderSeq(): number {
+  return renderSeq;
+}
+
+export function consumeTargetRenderSeq(target: Element | null | undefined): number | undefined {
+  if (!target) return undefined;
+  const seq = targetRenderSequenceMap.get(target);
+  if (seq !== undefined) targetRenderSequenceMap.delete(target);
+  return seq;
+}
+
+async function ajaxForRender(
+  target: HTMLElement,
+  url: string,
+  seq: number,
+  extra?: { headers?: Record<string, string> },
+): Promise<void> {
+  htmx.trigger?.(target, 'htmx:abort');
+  targetRenderSequenceMap.set(target, seq);
+  await htmx.ajax('get', url, { target, swap: 'innerHTML', ...extra });
+}
 
 export type ResolvedRoute =
   | { kind: 'static'; page: 'landing' | 'privacy' | 'story' | 'login' | 'signup' | 'forgot-password' }
@@ -202,12 +225,7 @@ async function renderPublicApiPage(root: HTMLElement, apiPath: string, seq: numb
   setRobotsNoIndex(true);
   clearEl(root);
   root.appendChild(el('div', { className: 'kw-public-loading', children: [createSpinner('Loading')] }));
-  await htmx.ajax('get', apiPath, {
-    target: root,
-    swap: 'innerHTML',
-    headers: { 'HX-Request': 'true' },
-  });
-  if (seq !== renderSeq) return;
+  await ajaxForRender(root, apiPath, seq, { headers: { 'HX-Request': 'true' } });
 }
 
 async function ensureShellFrame(root: HTMLElement): Promise<HTMLElement> {
@@ -270,14 +288,19 @@ function appendQueryString(apiPath: string, currentPath: string): string {
   return `${apiPath}${sep}${query}`;
 }
 
-async function loadSimpleAuthedPage(mainEl: HTMLElement, apiPath: string, currentPath: string): Promise<void> {
+async function loadSimpleAuthedPage(
+  mainEl: HTMLElement,
+  apiPath: string,
+  currentPath: string,
+  seq: number,
+): Promise<void> {
   clearEl(mainEl);
   const spinner = createSpinner('Loading page');
   if (apiPath === '/api/ui/catalogs') {
     spinner.classList.add('kw-loading-center--sm');
   }
   mainEl.appendChild(spinner);
-  await htmx.ajax('get', appendQueryString(apiPath, currentPath), { target: mainEl, swap: 'innerHTML' });
+  await ajaxForRender(mainEl, appendQueryString(apiPath, currentPath), seq);
 }
 
 async function loadShellAuthedPage(
@@ -287,11 +310,11 @@ async function loadShellAuthedPage(
 ): Promise<void> {
   clearEl(mainEl);
   mainEl.appendChild(createSpinner('Loading campaign'));
-  await htmx.ajax('get', route.shellPath, { target: mainEl, swap: 'innerHTML' });
+  await ajaxForRender(mainEl, route.shellPath, seq);
   if (seq !== renderSeq) return;
   const bodySlot = resolvePanelSlot(route.panelId, mainEl);
   preparePanelSlot(bodySlot);
-  await htmx.ajax('get', route.apiPath, { target: bodySlot, swap: 'innerHTML' });
+  await ajaxForRender(bodySlot, route.apiPath, seq);
 }
 
 async function renderAuthedRoute(
@@ -310,7 +333,7 @@ async function renderAuthedRoute(
   if (seq !== renderSeq) return;
   syncActiveNav(currentPath);
   if (!route.shellPath) {
-    await loadSimpleAuthedPage(mainEl, route.apiPath, currentPath);
+    await loadSimpleAuthedPage(mainEl, route.apiPath, currentPath, seq);
     return;
   }
   await loadShellAuthedPage(mainEl, { ...route, shellPath: route.shellPath }, seq);

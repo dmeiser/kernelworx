@@ -447,11 +447,21 @@ export class KwAccountPurgeStepper extends HTMLElement {
     return dialog;
   }
 
+  private syncConfirmInputBusy(dialog: HTMLDialogElement, busy: boolean): void {
+    const confirmInput = dialog.querySelector<HTMLInputElement>('input[type="text"]');
+    if (!confirmInput) return;
+    confirmInput.disabled = busy;
+    if (busy) return;
+    const deleteBtn = dialog.querySelector<HTMLButtonElement>('.kw-dialog-actions button:last-child');
+    if (deleteBtn) deleteBtn.disabled = confirmInput.value.trim() !== 'DELETE';
+  }
+
   private setDialogBusy(dialog: HTMLDialogElement, busy: boolean): void {
     this.inFlight = busy;
     for (const btn of dialog.querySelectorAll<HTMLButtonElement>('.kw-dialog-actions button')) {
       btn.disabled = busy;
     }
+    this.syncConfirmInputBusy(dialog, busy);
   }
 
   private async runAdminPurge(dialog: HTMLDialogElement): Promise<void> {

@@ -2490,8 +2490,8 @@ dialog.kw-dialog::backdrop {
 }
 
 .kw-toast:not([class*='kw-callout--']) {
-  background-color: var(--kw-surface-paper);
-  color: var(--kw-text-primary);
+  background-color: var(--kw-bg-container, #ffffff);
+  color: var(--kw-text, #1a1a1a);
 }
 
 .kw-toast > .kw-callout-icon .kw-icon {
