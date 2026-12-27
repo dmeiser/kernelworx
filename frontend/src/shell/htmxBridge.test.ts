@@ -421,7 +421,7 @@ describe('shell/htmxBridge', () => {
     await authenticatedFetch('/api/v1/no-token');
   });
 
-  it('retargets 422/409/429 HTML responses, preserves 401 retry payload and swap, handles 4xx errors, preserves toasts, and handles Auth Hub events', async () => {
+  it('redirects 422/409/429 HTML responses, preserves 401 retry payload and swap, handles 4xx errors, preserves toasts, and handles Auth Hub events', async () => {
     installHtmxBridge();
     document.body.innerHTML =
       '<div id="err-422"></div><div id="err-409"></div><form hx-target-422="#err-422" hx-target-409="#err-409" hx-swap="outerHTML"><button type="submit" id="sub-btn">Save</button></form>';

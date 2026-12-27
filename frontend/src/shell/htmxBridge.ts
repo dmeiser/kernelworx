@@ -435,7 +435,7 @@ function handleConfigRequest(evt: Event): void {
   }
 }
 
-const RETARGETABLE_STATUSES = new Set([409, 422, 429]);
+const ERROR_TARGET_STATUSES = new Set([409, 422, 429]);
 const INLINE_CLIENT_ERROR_TARGETS = new Set([MAIN_CONTENT_ID, 'kw-admin-tab-panel', 'kw-user-data-tab-panel']);
 
 type ExtendedBeforeSwapDetails = HtmxBeforeSwapDetails & {
@@ -475,12 +475,12 @@ function findErrorTargetSelector(elt: Element | null | undefined, status: number
   return readClosestAttr(elt, `hx-target-${status}`) ?? readClosestAttr(elt, 'hx-target-422');
 }
 
-function applyErrorRetarget(detail: ExtendedBeforeSwapDetails): void {
-  if (!RETARGETABLE_STATUSES.has(detail.xhr.status)) return;
+function applyErrorTarget(detail: ExtendedBeforeSwapDetails): void {
+  if (!ERROR_TARGET_STATUSES.has(detail.xhr.status)) return;
   const selector = findErrorTargetSelector(detail.elt, detail.xhr.status);
-  const retargetEl = selector ? document.querySelector(selector) : null;
-  if (!retargetEl) return;
-  detail.target = retargetEl;
+  const targetEl = selector ? document.querySelector(selector) : null;
+  if (!targetEl) return;
+  detail.target = targetEl;
   detail.swapOverride = 'innerHTML';
 }
 
@@ -488,7 +488,7 @@ function handleBeforeSwap(evt: Event): void {
   const detail = (evt as CustomEvent<ExtendedBeforeSwapDetails>).detail;
   const pathname = window.location.pathname;
   if (isSwappableHtmlStatus(detail.xhr, pathname)) {
-    applyErrorRetarget(detail);
+    applyErrorTarget(detail);
     detail.shouldSwap = true;
     detail.isError = false;
     return;

@@ -344,14 +344,14 @@ def _missing_order_products(
     order: Mapping[str, Any],
     products_map: Mapping[str, Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    seen_pids = set(products_map.keys())
+    seen_product_ids = set(products_map.keys())
     extra: list[dict[str, Any]] = []
     for line in _order_lines(order):
         if not isinstance(line, Mapping):
             continue
         pid = str(line.get("productId") or "")
-        if pid and pid not in seen_pids:
-            seen_pids.add(pid)
+        if pid and pid not in seen_product_ids:
+            seen_product_ids.add(pid)
             extra.append(
                 {
                     "productId": pid,
