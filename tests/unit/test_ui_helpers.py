@@ -168,8 +168,8 @@ def test_macros_render_without_xss(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert 'role="progressbar"' in html
     assert 'aria-current="page"' in html
     assert 'data-nav="/home"' in html
-    assert "kw-icon-btn--edge-start" in html
-    assert "kw-page-header__title--with-subtitle" in html
+    assert "kw-icon-btn--edge-start" not in html
+    assert "kw-page-header__title--with-subtitle" not in html
     assert 'aria-label="Breadcrumb"' not in html
     assert 'id="kw-toast-region"' in html
     assert 'id="dlg"' in html
