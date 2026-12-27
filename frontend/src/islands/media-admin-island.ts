@@ -484,9 +484,9 @@ export class KwAccountPurgeStepper extends HTMLElement {
   private renderSelfTrigger(): void {
     const dialog = this.buildSelfDialog();
     const openBtn = el('button', {
-      className: 'kw-btn kw-btn--outlined-danger',
-      text: 'Delete My Account',
+      className: 'kw-btn kw-btn--outlined-danger kw-btn--lg',
       attrs: { type: 'button' },
+      children: [createIcon('Delete', 'kw-icon--sm'), 'Delete My Account'],
     });
     openBtn.addEventListener('click', () => {
       showDialogModal(dialog);

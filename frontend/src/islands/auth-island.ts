@@ -84,14 +84,20 @@ function buildSelectField(
     children: options.map((opt) => el('option', { text: opt.label, attrs: { value: opt.value } })),
   });
   const id = typeof selectAttrs.id === 'string' ? selectAttrs.id : undefined;
-  return el('div', {
-    className: 'kw-field kw-field--floating kw-field--filled kw-auth-field--normal',
+  const wrapper = el('div', {
+    className: 'kw-field kw-field--floating kw-auth-field--normal',
     children: [
       el('div', { className: 'kw-input-box', children: [select] }),
       el('label', { className: 'kw-label kw-label--floating', attrs: { for: id }, text: labelText }),
       helperText ? el('span', { className: 'kw-helper', text: helperText }) : null,
     ],
   });
+  const syncFilled = () => {
+    wrapper.classList.toggle('kw-field--filled', select.value.length > 0);
+  };
+  select.addEventListener('change', syncFilled);
+  syncFilled();
+  return wrapper;
 }
 
 function buildSignupNormalField(
@@ -932,7 +938,7 @@ export class KwSecuritySettings extends HTMLElement {
       void this.handlePasswordChange(oldPw.input.value, newPw.input.value, confirmPw.input.value);
     });
     return el('section', {
-      className: 'kw-paper kw-settings-section kw-mb-3',
+      className: 'kw-paper kw-settings-section',
       children: [
         el('div', {
           className: 'kw-settings-section-head',
@@ -974,7 +980,7 @@ export class KwSecuritySettings extends HTMLElement {
 
   private buildMfaSection(): HTMLElement {
     return el('section', {
-      className: 'kw-paper kw-settings-section kw-mb-3',
+      className: 'kw-paper kw-settings-section',
       children: [
         el('div', {
           className: 'kw-settings-section-head',
