@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -8,7 +9,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.http_router import HttpRequest, HttpResponse, Router, html_response
     from src.utils.jinja import render_template
     from src.utils.ui_helpers import (
-        US_STATES,
         format_iso_date,
         hx_trigger_json,
         parse_request_data,
@@ -21,7 +21,6 @@ else:  # pragma: no cover
         from utils.http_router import HttpRequest, HttpResponse, Router, html_response
         from utils.jinja import render_template
         from utils.ui_helpers import (
-            US_STATES,
             format_iso_date,
             hx_trigger_json,
             parse_request_data,
@@ -32,7 +31,6 @@ else:  # pragma: no cover
         from ..utils.http_router import HttpRequest, HttpResponse, Router, html_response
         from ..utils.jinja import render_template
         from ..utils.ui_helpers import (
-            US_STATES,
             format_iso_date,
             hx_trigger_json,
             parse_request_data,
@@ -93,7 +91,6 @@ def _settings_context(account: Mapping[str, Any], *, is_admin: bool) -> dict[str
         "created_at_display": format_iso_date(_text_field(account, "createdAt")),
         "updated_at_display": format_iso_date(_text_field(account, "updatedAt")),
         "show_read_only_profiles": _read_show_read_only(account),
-        "us_states": US_STATES,
         "unit_types": _UNIT_TYPES,
     }
 
@@ -185,8 +182,17 @@ def _post_preferences(req: HttpRequest) -> HttpResponse:
     )
 
 
+def _app_version() -> str:
+    return os.environ.get("APP_VERSION") or os.environ.get("APPLICATION_VERSION") or "1.0.0"
+
+
 def _get_security(req: HttpRequest) -> HttpResponse:
-    return render_ui("account/security.html", cache_control="no-store", is_admin=req.is_admin)
+    return render_ui(
+        "account/security.html",
+        cache_control="no-store",
+        is_admin=req.is_admin,
+        version=_app_version(),
+    )
 
 
 def _get_accept_invite(req: HttpRequest) -> HttpResponse:

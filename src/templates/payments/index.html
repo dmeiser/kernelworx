@@ -1,5 +1,5 @@
 {# cspell:ignore crossorigin endcall hx kw referrerpolicy #}
-{% from 'partials/macros.html' import callout, chip, empty_state, page_header %}
+{% from 'partials/macros.html' import callout, chip, page_header %}
 <div
   class="kw-stack kw-stack--lg"
   hx-get="/api/ui/payments"
@@ -100,17 +100,7 @@
       aria-modal="true"
       aria-labelledby="kw-edit-method-dialog-title-{{ loop.index }}"
     >
-      <div class="kw-dialog-title">
-        <span id="kw-edit-method-dialog-title-{{ loop.index }}">Edit Payment Method</span>
-        <button
-          type="button"
-          class="kw-icon-btn kw-icon-btn--sm"
-          aria-label="Close"
-          data-dialog-close="kw-edit-method-dialog-{{ loop.index }}"
-        >
-          {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
-        </button>
-      </div>
+      <h2 id="kw-edit-method-dialog-title-{{ loop.index }}" class="kw-dialog-title">Edit Payment Method</h2>
       <form
         hx-post="/api/ui/payments/methods/{{ method.encoded_name }}"
         hx-target="#kw-main-content"
@@ -154,17 +144,7 @@
       aria-modal="true"
       aria-labelledby="kw-delete-method-dialog-title-{{ loop.index }}"
     >
-      <div class="kw-dialog-title">
-        <span id="kw-delete-method-dialog-title-{{ loop.index }}">Delete Payment Method</span>
-        <button
-          type="button"
-          class="kw-icon-btn kw-icon-btn--sm"
-          aria-label="Close"
-          data-dialog-close="kw-delete-method-dialog-{{ loop.index }}"
-        >
-          {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
-        </button>
-      </div>
+      <h2 id="kw-delete-method-dialog-title-{{ loop.index }}" class="kw-dialog-title">Delete Payment Method</h2>
       <div class="kw-dialog-content kw-stack">
         {{ callout('This action cannot be undone.', severity='warning') }}
         <p class="kw-body1">
@@ -202,17 +182,7 @@
       aria-modal="true"
       aria-labelledby="kw-qr-view-dialog-title-{{ loop.index }}"
     >
-      <div class="kw-dialog-title">
-        <span id="kw-qr-view-dialog-title-{{ loop.index }}">QR Code for {{ method.name }}</span>
-        <button
-          type="button"
-          class="kw-icon-btn kw-icon-btn--sm"
-          aria-label="Close"
-          data-dialog-close="kw-qr-view-dialog-{{ loop.index }}"
-        >
-          {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
-        </button>
-      </div>
+      <h2 id="kw-qr-view-dialog-title-{{ loop.index }}" class="kw-dialog-title">QR Code for {{ method.name }}</h2>
       <div class="kw-dialog-content kw-row kw-row--center">
         <img
           class="kw-qr-img"
@@ -240,17 +210,7 @@
       aria-modal="true"
       aria-labelledby="kw-qr-upload-dialog-title-{{ loop.index }}"
     >
-      <div class="kw-dialog-title">
-        <span id="kw-qr-upload-dialog-title-{{ loop.index }}">Upload QR Code for {{ method.name }}</span>
-        <button
-          type="button"
-          class="kw-icon-btn kw-icon-btn--sm"
-          aria-label="Close"
-          data-dialog-close="kw-qr-upload-dialog-{{ loop.index }}"
-        >
-          {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
-        </button>
-      </div>
+      <h2 id="kw-qr-upload-dialog-title-{{ loop.index }}" class="kw-dialog-title">Upload QR Code for {{ method.name }}</h2>
       <div class="kw-dialog-content">
         <kw-qr-uploader data-method-name="{{ method.name }}"></kw-qr-uploader>
       </div>
@@ -269,7 +229,12 @@
     {% endfor %}
   </div>
   {% else %}
-  {{ empty_state('No Payment Methods Yet', 'Cash and Check are always available. Add custom methods and QR codes for apps like Venmo or PayPal.') }}
+  <div class="kw-card">
+    <div class="kw-card-content kw-card-body--lg kw-text-center">
+      <h6 class="kw-h6 kw-text-muted">No Payment Methods Yet</h6>
+      <p class="kw-body1 kw-text-muted">Cash and Check are always available. Add custom methods and QR codes for apps like Venmo or PayPal.</p>
+    </div>
+  </div>
   {% endif %}
 
   <dialog
@@ -279,17 +244,7 @@
     aria-modal="true"
     aria-labelledby="kw-create-method-dialog-title"
   >
-    <div class="kw-dialog-title">
-      <span id="kw-create-method-dialog-title">Create Payment Method</span>
-      <button
-        type="button"
-        class="kw-icon-btn kw-icon-btn--sm"
-        aria-label="Close"
-        data-dialog-close="kw-create-method-dialog"
-      >
-        {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
-      </button>
-    </div>
+    <h2 id="kw-create-method-dialog-title" class="kw-dialog-title">Create Payment Method</h2>
     <form
       hx-post="/api/ui/payments/methods"
       hx-target="#kw-main-content"
@@ -316,7 +271,7 @@
       <div class="kw-dialog-actions">
         <button
           type="button"
-          class="kw-btn kw-btn--outlined"
+          class="kw-btn kw-btn--text"
           data-dialog-close="kw-create-method-dialog"
         >
           Cancel

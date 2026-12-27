@@ -1,29 +1,81 @@
-{# cspell:ignore hx kw #}
+{# cspell:ignore hx kw signout #}
+{% from 'partials/macros.html' import page_header %}
 <div class="kw-stack kw-stack--lg">
-  <section class="kw-card kw-card--elevated kw-card-body">
-    <h1 class="kw-h4">Account Settings</h1>
-    <p class="kw-body2">Manage your password, multi-factor authentication, passkeys, and account preferences.</p>
-  </section>
+  {{ page_header('Account Settings') }}
 
-  <section class="kw-card kw-card-body kw-stack">
-    <h2 class="kw-h6">Quick Actions</h2>
-    <div class="kw-stack kw-stack--sm">
-      <a class="kw-btn kw-btn--outlined kw-btn--full" href="/account/settings" data-nav="/account/settings">
+  <div class="kw-paper kw-card-content--padded kw-stack">
+    <h6 class="kw-h6">Quick Actions</h6>
+    <div class="kw-stack">
+      <button type="button" class="kw-btn kw-btn--outlined kw-btn--full" data-nav="/account/settings">
         User Settings
-      </a>
-      <a class="kw-btn kw-btn--outlined kw-btn--full" href="/scouts" data-nav="/scouts">
+      </button>
+      <button type="button" class="kw-btn kw-btn--outlined kw-btn--full" data-nav="/scouts">
         Manage My Scouts
-      </a>
-      <a class="kw-btn kw-btn--outlined kw-btn--full" href="/payment-methods" data-nav="/payment-methods">
+      </button>
+      <button type="button" class="kw-btn kw-btn--outlined kw-btn--full" data-nav="/payment-methods">
         Payment Methods
-      </a>
+      </button>
       {% if is_admin %}
-      <a class="kw-btn kw-btn--outlined-danger kw-btn--full" href="/admin" data-nav="/admin">
+      <button type="button" class="kw-btn kw-btn--outlined-danger kw-btn--full" data-nav="/admin">
         Admin Console
-      </a>
+      </button>
       {% endif %}
     </div>
-  </section>
+  </div>
 
-  <kw-security-settings></kw-security-settings>
+  <div class="kw-paper kw-card-content--padded kw-stack">
+    <h6 class="kw-h6">Data &amp; Privacy</h6>
+    <div class="kw-stack">
+      <p class="kw-body2">
+        Your data is encrypted at rest and in transit. We collect only the information necessary to provide the popcorn sales management service.
+      </p>
+      <p class="kw-body2">&bull; Customer names, phone numbers, and addresses are stored securely</p>
+      <p class="kw-body2">&bull; Order and sales data is private to you and those you explicitly share with</p>
+      <p class="kw-body2">&bull; We do not sell or share your data with third parties</p>
+      <p class="kw-body2">&bull; Authentication is handled by AWS Cognito with industry-standard security</p>
+    </div>
+  </div>
+
+  <div class="kw-paper kw-card-content--padded kw-stack">
+    <h6 class="kw-h6">About KernelWorx</h6>
+    <div class="kw-stack">
+      <p class="kw-body2">
+        KernelWorx is a free, open-source tool built for Scouting America volunteers to manage popcorn sales fundraisers.
+      </p>
+      <p class="kw-body2"><strong>Version:</strong> {{ version }}</p>
+      <p class="kw-body2"><strong>License:</strong> MIT (Open Source)</p>
+      <p class="kw-body2">
+        <strong>Repository:</strong>
+        <a href="https://github.com/dmeiser/kernelworx" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </p>
+    </div>
+  </div>
+
+  <div class="kw-paper kw-card-content--padded kw-stack">
+    <h6 class="kw-h6">Support KernelWorx</h6>
+    <div class="kw-stack">
+      <p class="kw-body2">
+        KernelWorx is volunteer-built and free to use. If you find it valuable, consider sponsoring development through GitHub Sponsors.
+      </p>
+      <a
+        class="kw-btn kw-btn--outlined kw-btn--full"
+        href="https://github.com/sponsors/dmeiser"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        Sponsor on GitHub
+      </a>
+    </div>
+  </div>
+
+  <div class="kw-paper kw-card-content--padded kw-stack">
+    <h6 class="kw-h6 kw-text-error">Sign Out</h6>
+    <p class="kw-body2">Sign out of your account. You'll need to log in again to access your data.</p>
+    <div>
+      <button type="button" class="kw-btn kw-btn--outlined-danger" data-action="signout">
+        {{ icon('Logout', class_name='kw-icon kw-icon--sm') }}
+        Sign Out
+      </button>
+    </div>
+  </div>
 </div>

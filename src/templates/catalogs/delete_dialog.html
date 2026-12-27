@@ -1,10 +1,5 @@
 <dialog id="{{ del_dialog_id }}" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="{{ del_dialog_id }}-title">
-  <div class="kw-dialog-title">
-    <h2 id="{{ del_dialog_id }}-title" class="kw-h6">Delete catalog?</h2>
-    <button type="button" class="kw-btn kw-btn--icon kw-btn--sm" aria-label="Close" data-dialog-close="{{ del_dialog_id }}">
-      {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
-    </button>
-  </div>
+  <h2 id="{{ del_dialog_id }}-title" class="kw-dialog-title">Delete catalog?</h2>
   <div class="kw-dialog-content">
     <p class="kw-body1">Are you sure you want to delete "{{ cat.catalogName }}"? This action cannot be undone.</p>
   </div>

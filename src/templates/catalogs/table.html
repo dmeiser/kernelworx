@@ -57,11 +57,9 @@
   </div>
 </div>
 {% else %}
-<div class="kw-card">
-  <div class="kw-card-content kw-card-body--lg kw-text-center">
-    <p class="kw-body1 kw-text-muted">
-      {% if active_tab == 'mine' %}No catalogs yet. Create your first catalog!{% else %}No managed catalogs available.{% endif %}
-    </p>
-  </div>
+<div class="kw-paper kw-card-content--lg kw-text-center">
+  <p class="kw-body1 kw-text-muted">
+    {% if active_tab == 'mine' %}No catalogs yet. Create your first catalog!{% else %}No managed catalogs available.{% endif %}
+  </p>
 </div>
 {% endif %}

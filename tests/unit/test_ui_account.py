@@ -204,6 +204,9 @@ def test_settings_profile_and_preferences_roundtrip(dynamodb_table: Any) -> None
     assert soup.select_one("input#kw-pref-readonly[checked]") is not None
     assert soup.select_one("dialog.kw-dialog#kw-edit-profile-dialog") is not None
     assert soup.select_one("kw-account-purge-stepper[data-mode='self']") is not None
+    assert soup.select_one("kw-security-settings") is not None
+    assert soup.select_one("input#kw-profile-state[maxlength='2']") is not None
+    assert soup.select_one("button[aria-label='Back to settings']") is not None
     assert "Admin" in resp["body"]
     assert "Jan 15, 2026" in resp["body"]
 
@@ -287,7 +290,13 @@ def test_security_accept_invite_and_units_placeholder(dynamodb_table: Any) -> No
     sec_resp = rest_account.lambda_handler(_apigw_event("GET", "/api/ui/account/security"), None)
     assert sec_resp["statusCode"] == 200
     assert sec_resp["headers"]["Cache-Control"] == "no-store"
-    assert "<kw-security-settings>" in sec_resp["body"]
+    sec_soup = BeautifulSoup(sec_resp["body"], "html.parser")
+    assert sec_soup.select_one("button[data-nav='/account/settings']") is not None
+    assert "<kw-security-settings>" not in sec_resp["body"]
+    sec_text = sec_soup.get_text(" ", strip=True)
+    for heading in ("Quick Actions", "Data & Privacy", "About KernelWorx", "Support KernelWorx", "Sign Out"):
+        assert heading in sec_text
+    assert sec_soup.select_one("button[data-action='signout']") is not None
     assert "Admin Console" not in sec_resp["body"]
 
     sec_admin = rest_account.lambda_handler(
