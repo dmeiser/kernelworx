@@ -182,7 +182,8 @@ def test_payments_crud_and_qr_delete_and_validation(dynamodb_table: Any, s3_buck
     assert "Payment method deleted successfully" in deleted["body"]
     deleted_soup = BeautifulSoup(deleted["body"], "html.parser")
     remaining_names = [el.get_text(strip=True) for el in deleted_soup.select(".kw-card .kw-h6")]
-    assert remaining_names == ["No Payment Methods Yet"]
+    assert "Zelle" not in remaining_names
+    assert remaining_names == ["Cash", "Check"]
 
 
 def test_payments_escapes_xss_method_name(dynamodb_table: Any, s3_bucket: Any) -> None:

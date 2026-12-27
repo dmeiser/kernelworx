@@ -157,7 +157,7 @@ describe('shell/htmxBridge', () => {
     const adminCatalogsPanel = document.createElement('div');
     adminCatalogsPanel.id = 'kw-admin-tab-panel';
     renderInlineError(adminCatalogsPanel, 500, JSON.stringify({ message: 'Catalog boom' }), '/admin');
-    expect(adminCatalogsPanel.querySelector('section.kw-admin-users-section')).not.toBeNull();
+    expect(adminCatalogsPanel.querySelector('section.kw-stack')).not.toBeNull();
     expect(adminCatalogsPanel.querySelector('h6')?.textContent).toBe('Shared Product Catalogs');
     expect(adminCatalogsPanel.textContent).toContain('Manage admin-created product catalogs shared with all users.');
     expect(adminCatalogsPanel.querySelector('[role="alert"]')?.textContent).toBe('Failed to load: Catalog boom');
@@ -401,5 +401,38 @@ describe('shell/htmxBridge', () => {
 
     vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({ tokens: {} } as never);
     await authenticatedFetch('/api/v1/no-token');
+  });
+
+  it('collapses orders summary below 900px and toggles on click', async () => {
+    const { initOrdersSummaryToggle } = await import('./htmxBridge');
+    const origMatchMedia = window.matchMedia;
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query === '(max-width: 899.95px)',
+        media: query,
+      })),
+    );
+    document.body.innerHTML =
+      '<button type="button" aria-expanded="true" data-toggle-summary><span>Hide Summary</span></button><div id="kw-orders-summary-panel"></div>';
+    installHtmxBridge();
+    const btn = document.querySelector<HTMLButtonElement>('[data-toggle-summary]')!;
+    const panel = document.querySelector<HTMLElement>('#kw-orders-summary-panel')!;
+    expect(panel.hidden).toBe(true);
+    expect(btn.getAttribute('aria-expanded')).toBe('false');
+    expect(btn.querySelector('span')?.textContent).toBe('Show Summary');
+
+    btn.click();
+    expect(panel.hidden).toBe(false);
+    expect(btn.getAttribute('aria-expanded')).toBe('true');
+    expect(btn.querySelector('span')?.textContent).toBe('Hide Summary');
+
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap'));
+    expect(panel.hidden).toBe(true);
+
+    vi.stubGlobal('matchMedia', origMatchMedia);
+    initOrdersSummaryToggle(document);
+    expect(panel.hidden).toBe(false);
+    expect(btn.querySelector('span')?.textContent).toBe('Hide Summary');
   });
 });

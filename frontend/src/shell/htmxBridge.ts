@@ -221,10 +221,15 @@ function buildScoutsErrorFallback(alert: HTMLElement): HTMLDivElement {
             children: [
               el('div', {
                 className: 'kw-page-header__main',
-                children: [el('h1', { className: 'kw-page-header__title', text: 'My Scouts' })],
+                children: [
+                  el('div', {
+                    className: 'kw-page-header__title-row',
+                    children: [el('h1', { className: 'kw-h4 kw-page-header__title', text: 'My Scouts' })],
+                  }),
+                ],
               }),
               el('div', {
-                className: 'kw-page-header__actions kw-row kw-row--md',
+                className: 'kw-page-header__actions kw-scouts-header-actions',
                 children: [
                   el('label', {
                     className: 'kw-check-label',
@@ -244,15 +249,20 @@ function buildScoutsErrorFallback(alert: HTMLElement): HTMLDivElement {
                       'Show read-only',
                     ],
                   }),
-                  el('button', {
-                    className: 'kw-btn kw-btn--outlined',
-                    attrs: { type: 'button', 'data-nav': '/accept-invite' },
-                    children: [createIcon('CardGiftcard', 'kw-icon--sm'), 'Accept Invite'],
-                  }),
-                  el('button', {
-                    className: 'kw-btn kw-btn--primary',
-                    attrs: { type: 'button' },
-                    children: [createIcon('Add', 'kw-icon--sm'), 'Create Scout'],
+                  el('div', {
+                    className: 'kw-scouts-header-btns',
+                    children: [
+                      el('button', {
+                        className: 'kw-btn kw-btn--outlined',
+                        attrs: { type: 'button', 'data-nav': '/accept-invite' },
+                        children: [createIcon('CardGiftcard', 'kw-icon--sm'), 'Accept Invite'],
+                      }),
+                      el('button', {
+                        className: 'kw-btn kw-btn--primary',
+                        attrs: { type: 'button' },
+                        children: [createIcon('Add', 'kw-icon--sm'), 'Create Scout'],
+                      }),
+                    ],
                   }),
                 ],
               }),
@@ -262,13 +272,21 @@ function buildScoutsErrorFallback(alert: HTMLElement): HTMLDivElement {
       }),
     ],
   });
+  const emptyCard = el('div', {
+    className: 'kw-card',
+    children: [
+      el('div', {
+        className: 'kw-card-content kw-card-body--lg kw-empty-card-body kw-text-center kw-stack kw-stack--sm',
+        children: [
+          el('h6', { className: 'kw-h6 kw-text-muted', text: 'No Scouts Yet' }),
+          el('p', { className: 'kw-body2', text: 'Click "Create Scout" to add your first seller profile.' }),
+        ],
+      }),
+    ],
+  });
   return el('div', {
     className: 'kw-stack kw-stack--lg',
-    children: [
-      headerCard,
-      alert,
-      buildEmptyStateCard('No Scouts Yet', 'Create your first Scout profile or accept an invite to get started.'),
-    ],
+    children: [headerCard, alert, emptyCard],
   });
 }
 
@@ -346,7 +364,7 @@ function buildCampaignsErrorFallback(alert: HTMLElement): HTMLDivElement {
 
 function buildAdminCatalogsErrorFallback(alert: HTMLElement): HTMLElement {
   return el('section', {
-    className: 'kw-card-content kw-card-content--padded kw-admin-users-section kw-stack',
+    className: 'kw-stack',
     children: [
       el('div', {
         children: [
@@ -482,10 +500,42 @@ export async function refreshShellFrame(): Promise<void> {
   });
 }
 
+function setOrdersSummaryState(btn: HTMLElement, panel: HTMLElement, expanded: boolean): void {
+  panel.hidden = !expanded;
+  btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  const label = btn.querySelector('span');
+  if (label) {
+    label.textContent = expanded ? 'Hide Summary' : 'Show Summary';
+  }
+}
+
+function isCompactViewport(): boolean {
+  return window.matchMedia?.('(max-width: 899.95px)')?.matches ?? false;
+}
+
+export function initOrdersSummaryToggle(root: ParentNode = document): void {
+  const btn = root.querySelector<HTMLElement>('[data-toggle-summary]');
+  const panel = root.querySelector<HTMLElement>('#kw-orders-summary-panel');
+  if (!btn || !panel) return;
+  setOrdersSummaryState(btn, panel, !isCompactViewport());
+}
+
+function handleSummaryToggleClick(evt: Event): void {
+  const btn = (evt.target as Element | null)?.closest?.<HTMLElement>('[data-toggle-summary]');
+  if (!btn) return;
+  const panel = document.getElementById('kw-orders-summary-panel');
+  if (!panel) return;
+  setOrdersSummaryState(btn, panel, panel.hidden);
+}
+
 export function installHtmxBridge(): void {
   document.body.addEventListener('htmx:configRequest', handleConfigRequest);
   document.body.addEventListener('htmx:beforeSwap', handleBeforeSwap);
+  document.body.addEventListener('htmx:afterSwap', () => {
+    initOrdersSummaryToggle(document);
+  });
   document.body.addEventListener('htmx:responseError', handleResponseError);
+  document.body.addEventListener('click', handleSummaryToggleClick);
   document.body.addEventListener('kw:mfa-required', () => {
     const target = document.getElementById(MAIN_CONTENT_ID) ?? document.body;
     handleMfaRequired(target);
@@ -493,6 +543,7 @@ export function installHtmxBridge(): void {
   document.body.addEventListener('kw:shell-refresh', () => {
     void refreshShellFrame();
   });
+  initOrdersSummaryToggle(document);
 }
 
 function buildAuthHeaders(init: RequestInit | undefined, token: string | null): Headers {
