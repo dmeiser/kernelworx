@@ -150,6 +150,18 @@ def test_managed_catalogs_cache_and_filtering(ddb: Any, monkeypatch: pytest.Monk
     assert data2 == data
 
 
+def test_managed_catalogs_empty_result_not_cached(ddb: Any) -> None:
+    status, data, _ = _call("GET", "/api/v1/catalogs/managed")
+    assert status == 200
+    assert data == []
+    assert catalog_cache.get(mod.MANAGED_CACHE_KEY) is None
+
+    _seed_catalog(ddb, "CATALOG#managed-late", catalog_type="ADMIN_MANAGED", is_public=True)
+    status2, data2, _ = _call("GET", "/api/v1/catalogs/managed")
+    assert status2 == 200
+    assert [row["catalogId"] for row in data2] == ["CATALOG#managed-late"]
+
+
 def test_mine_catalogs_and_caller_id_branches(ddb: Any) -> None:
     _seed_catalog(ddb, "CATALOG#mine-1")
     _seed_catalog(ddb, "CATALOG#mine-del", is_deleted=True)

@@ -279,7 +279,8 @@ def list_managed_catalogs(req: HttpRequest) -> HttpResponse:
         for row in rows
         if row.get("catalogType") == "ADMIN_MANAGED" and not row.get("isDeleted")
     ]
-    catalog_cache.set(MANAGED_CACHE_KEY, items)
+    if items:
+        catalog_cache.set(MANAGED_CACHE_KEY, items)
     return json_response(items, cache_control=MANAGED_CACHE_CONTROL)
 
 
