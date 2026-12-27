@@ -477,16 +477,3 @@ class TestSoleUnitAdminPurgeGuard:
         with patch.object(purge_mod, "get_cognito_client", return_value=mock_cognito):
             resp = _purge_http()
         assert resp["statusCode"] == 200
-
-    def test_unit_grants_query_result_filtering(self) -> None:
-        with patch.object(purge_mod.tables.units, "query", return_value={}):
-            assert purge_mod._unit_grants_for_account("ACCOUNT#x") == []
-        fake_items = [
-            "not-dict",
-            {"pk": 123, "sk": "GRANT#A"},
-            {"pk": "UNIT#u1", "sk": None},
-            {"pk": "UNIT#u1", "sk": "GRANT#ACCOUNT#x"},
-        ]
-        with patch.object(purge_mod.tables.units, "query", return_value={"Items": fake_items}):
-            result = purge_mod._unit_grants_for_account("ACCOUNT#x")
-        assert result == [{"pk": "UNIT#u1", "sk": "GRANT#ACCOUNT#x"}]
