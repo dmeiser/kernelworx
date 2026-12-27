@@ -1,7 +1,8 @@
 <div class="kw-stack kw-stack--lg" id="kw-campaign-summary-page">
-  <h5 class="kw-h5">Campaign Summary</h5>
+  <div>
+    <h5 class="kw-h5 kw-gutter-bottom">Campaign Summary</h5>
 
-  <div class="kw-grid-3">
+    <div class="kw-stat-grid-4">
     <div class="kw-paper">
       <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
         {{ icon('ShoppingCart', class_name='kw-icon kw-icon--lg') }}
@@ -30,12 +31,13 @@
       </div>
     </div>
   </div>
+  </div>
 
   <div class="kw-paper">
-    <div class="kw-card-content kw-card-content--padded kw-stack kw-stack--sm">
-      <h6 class="kw-h6">Payment Methods</h6>
+    <div class="kw-card-content kw-card-content--padded">
+      <h6 class="kw-h6 kw-gutter-bottom">Payment Methods</h6>
       {% if payment_totals %}
-      <div class="kw-grid-3">
+      <div class="kw-stat-grid-4">
         {% for entry in payment_totals %}
         <div class="kw-stack kw-stack--sm">
           <p class="kw-body1">
@@ -54,8 +56,8 @@
   </div>
 
   <div class="kw-paper">
-    <div class="kw-card-content kw-card-content--padded kw-stack kw-stack--sm">
-      <h6 class="kw-h6">Top Products</h6>
+    <div class="kw-card-content kw-card-content--padded">
+      <h6 class="kw-h6 kw-gutter-bottom">Top Products</h6>
       {% if top_products %}
       <div class="kw-stack kw-stack--sm">
         {% for product in top_products %}

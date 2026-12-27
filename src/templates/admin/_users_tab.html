@@ -1,17 +1,19 @@
 <section class="kw-card-content kw-card-content--padded kw-admin-users-section kw-stack">
   <div>
-    <h6 class="kw-h6">User Management</h6>
+    <h6 class="kw-h6 kw-gutter-bottom">User Management</h6>
     <p class="kw-body2 kw-text-muted">Search for users by email address or account ID.</p>
   </div>
-  <form class="kw-admin-search-form" hx-get="/api/ui/admin/users/search" hx-target="#kw-admin-search-results" hx-swap="innerHTML">
-    <div class="kw-field kw-field--floating">
-      <div class="kw-input-box kw-input-box--adorned">
-        <span class="kw-input-adornment" aria-hidden="true">{{ icon('Search', class_name='kw-icon kw-icon--sm') }}</span>
-        <input class="kw-input" id="kw-admin-user-search" name="q" type="text" value="{{ query }}" placeholder="Search by email, name, or account ID (3+ characters)" autocomplete="off" data-enable-submit-min="3">
+  <div class="kw-stack kw-stack--lg">
+    <form class="kw-admin-search-form" hx-get="/api/ui/admin/users/search" hx-target="#kw-admin-search-results" hx-swap="innerHTML">
+      <div class="kw-field kw-field--floating">
+        <div class="kw-input-box kw-input-box--adorned">
+          <span class="kw-input-adornment" aria-hidden="true">{{ icon('Search', class_name='kw-icon kw-icon--sm') }}</span>
+          <input class="kw-input" id="kw-admin-user-search" name="q" type="text" value="{{ query }}" placeholder="Search by email, name, or account ID (3+ characters)" autocomplete="off" data-enable-submit-min="3">
+        </div>
+        <label class="kw-label kw-label--floating" for="kw-admin-user-search">Search User</label>
       </div>
-      <label class="kw-label kw-label--floating" for="kw-admin-user-search">Search User</label>
-    </div>
-    <button type="submit" class="kw-btn kw-btn--primary"{% if (query | default('')) | length < 3 %} disabled{% endif %}>Search</button>
-  </form>
-  <div id="kw-admin-search-results" class="kw-stack">{% include "admin/_user_search_results.html" %}</div>
+      <button type="submit" class="kw-btn kw-btn--primary"{% if (query | default('')) | length < 3 %} disabled{% endif %}>Search</button>
+    </form>
+    <div id="kw-admin-search-results" class="kw-stack">{% include "admin/_user_search_results.html" %}</div>
+  </div>
 </section>

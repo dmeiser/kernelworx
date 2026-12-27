@@ -1,5 +1,5 @@
 <div class="kw-stack kw-stack--lg" id="kw-order-editor-page">
-  <nav class="kw-breadcrumbs kw-breadcrumbs--sm">
+  <nav class="kw-breadcrumbs">
     <ol class="kw-breadcrumbs__list">
       <li class="kw-breadcrumbs__item">
         <button type="button" class="kw-breadcrumbs__link" data-nav="/scouts">Profiles</button>
@@ -16,19 +16,20 @@
     </ol>
   </nav>
 
-  <div class="kw-row kw-row--md">
-    <button
-      type="button"
-      class="kw-icon-btn kw-icon-btn--edge-start"
-      aria-label="Back to orders"
-      data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders"
-    >
-      {{ icon('ArrowBack', class_name='kw-icon') }}
-    </button>
-    <h4 class="kw-h4">{% if is_editing %}Edit Order{% else %}Create Order{% endif %}</h4>
+  <div>
+    <div class="kw-row kw-row--md">
+      <button
+        type="button"
+        class="kw-icon-btn"
+        aria-label="Back to orders"
+        data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders"
+      >
+        {{ icon('ArrowBack', class_name='kw-icon') }}
+      </button>
+      <h4 class="kw-h4">{% if is_editing %}Edit Order{% else %}Create Order{% endif %}</h4>
+    </div>
+    <div id="kw-order-editor-error"></div>
   </div>
-
-  <div id="kw-order-editor-error"></div>
 
   <form
     class="kw-stack kw-stack--lg"
@@ -44,21 +45,26 @@
     <div class="kw-paper">
       <div class="kw-card-content kw-card-content--padded kw-stack">
         <h6 class="kw-h6">Customer Information</h6>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-order-customer-name">Customer Name</label>
+        {% set customer_name = order.customerName if order else '' %}
+        {% set customer_phone = (order.get('customerPhone') or '') if order else '' %}
+        {% set customer_street = order.get('customerAddress', {}).get('street', '') if order and order.get('customerAddress') else '' %}
+        {% set customer_city = order.get('customerAddress', {}).get('city', '') if order and order.get('customerAddress') else '' %}
+        {% set selected_state = order.get('customerAddress', {}).get('state', '') if order and order.get('customerAddress') else '' %}
+        {% set customer_zip = order.get('customerAddress', {}).get('zipCode', '') if order and order.get('customerAddress') else '' %}
+        <div class="kw-field kw-field--floating{% if customer_name %} kw-field--filled{% endif %}">
           <div class="kw-input-box">
             <input
               id="kw-order-customer-name"
               class="kw-input"
               type="text"
               name="customerName"
-              value="{{ order.customerName if order else '' }}"
+              value="{{ customer_name }}"
               required
             >
           </div>
+          <label class="kw-label kw-label--floating" for="kw-order-customer-name">Customer Name</label>
         </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-order-phone">Phone Number</label>
+        <div class="kw-field kw-field--floating kw-field--filled">
           <div class="kw-input-box">
             <input
               id="kw-order-phone"
@@ -66,58 +72,58 @@
               type="tel"
               name="customerPhone"
               placeholder="(555) 123-4567"
-              value="{{ order.get('customerPhone') or '' if order else '' }}"
+              value="{{ customer_phone }}"
             >
           </div>
+          <label class="kw-label kw-label--floating" for="kw-order-phone">Phone Number</label>
         </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-order-street">Street Address</label>
+        <div class="kw-field kw-field--floating{% if customer_street %} kw-field--filled{% endif %}">
           <div class="kw-input-box">
             <input
               id="kw-order-street"
               class="kw-input"
               type="text"
               name="street"
-              value="{{ order.get('customerAddress', {}).get('street', '') if order and order.get('customerAddress') else '' }}"
+              value="{{ customer_street }}"
             >
           </div>
+          <label class="kw-label kw-label--floating" for="kw-order-street">Street Address</label>
         </div>
         <div class="kw-grid-3">
-          <div class="kw-field">
-            <label class="kw-label" for="kw-order-city">City</label>
+          <div class="kw-field kw-field--floating{% if customer_city %} kw-field--filled{% endif %}">
             <div class="kw-input-box">
               <input
                 id="kw-order-city"
                 class="kw-input"
                 type="text"
                 name="city"
-                value="{{ order.get('customerAddress', {}).get('city', '') if order and order.get('customerAddress') else '' }}"
+                value="{{ customer_city }}"
               >
             </div>
+            <label class="kw-label kw-label--floating" for="kw-order-city">City</label>
           </div>
-          <div class="kw-field">
-            <label class="kw-label" for="kw-order-state">State</label>
+          <div class="kw-field kw-field--floating kw-field--filled">
             <div class="kw-input-box">
               <select id="kw-order-state" class="kw-select" name="state">
                 <option value="">State</option>
-                {% set selected_state = order.get('customerAddress', {}).get('state', '') if order and order.get('customerAddress') else '' %}
                 {% for st in us_states %}
                 <option value="{{ st }}"{% if st == selected_state %} selected{% endif %}>{{ st }}</option>
                 {% endfor %}
               </select>
             </div>
+            <label class="kw-label kw-label--floating" for="kw-order-state">State</label>
           </div>
-          <div class="kw-field">
-            <label class="kw-label" for="kw-order-zip">Zip Code</label>
+          <div class="kw-field kw-field--floating{% if customer_zip %} kw-field--filled{% endif %}">
             <div class="kw-input-box">
               <input
                 id="kw-order-zip"
                 class="kw-input"
                 type="text"
                 name="zipCode"
-                value="{{ order.get('customerAddress', {}).get('zipCode', '') if order and order.get('customerAddress') else '' }}"
+                value="{{ customer_zip }}"
               >
             </div>
+            <label class="kw-label kw-label--floating" for="kw-order-zip">Zip Code</label>
           </div>
         </div>
       </div>
@@ -150,7 +156,7 @@
                   {% if line.get('lineItemId') %}
                   <input type="hidden" name="lineItemId" value="{{ line.get('lineItemId') }}">
                   {% endif %}
-                  <select class="kw-select" name="productId">
+                  <select class="kw-select" name="productId" title="Product">
                     <option value=""></option>
                     {% for product in products %}
                     <option value="{{ product.productId }}"{% if product.productId == line.get('productId') %} selected{% endif %}>
@@ -198,8 +204,8 @@
     <div class="kw-paper">
       <div class="kw-card-content kw-card-content--padded kw-stack">
         <h6 class="kw-h6">Payment &amp; Notes</h6>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-order-payment-method">Payment Method</label>
+        {% set order_notes = (order.get('notes') or '') if order else '' %}
+        <div class="kw-field kw-field--floating kw-field--filled">
           <div class="kw-input-box">
             <select id="kw-order-payment-method" class="kw-select" name="paymentMethod" required>
               {% if not payment_methods %}
@@ -211,12 +217,13 @@
               {% endif %}
             </select>
           </div>
+          <label class="kw-label kw-label--floating" for="kw-order-payment-method">Payment Method</label>
         </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-order-notes">Notes</label>
+        <div class="kw-field kw-field--floating{% if order_notes %} kw-field--filled{% endif %}">
           <div class="kw-input-box kw-input-box--multiline">
-            <textarea id="kw-order-notes" class="kw-textarea" name="notes" rows="3">{{ order.get('notes') or '' if order else '' }}</textarea>
+            <textarea id="kw-order-notes" class="kw-textarea" name="notes" rows="3">{{ order_notes }}</textarea>
           </div>
+          <label class="kw-label kw-label--floating" for="kw-order-notes">Notes</label>
         </div>
       </div>
     </div>

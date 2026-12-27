@@ -1,31 +1,33 @@
 <section class="kw-public-offer-wrap" id="kw-public-order-page">
   <div class="kw-paper kw-stack kw-stack--lg">
     <div>
-      <h4 class="kw-h4">{{ offer.sellerName }}</h4>
-      <p class="kw-body1 kw-text-muted">{{ offer.campaignName }}</p>
+      <div>
+        <h4 class="kw-h4 kw-gutter-bottom">{{ offer.sellerName }}</h4>
+        <p class="kw-body1 kw-text-muted kw-gutter-bottom">{{ offer.campaignName }}</p>
+      </div>
+
+      {% if no_methods %}
+      <div role="alert" class="kw-callout kw-callout--info kw-mb-2" data-testid="no-methods-alert">
+        {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
+        <div class="kw-callout-body">This seller has no payment methods available right now. Please check back later.</div>
+      </div>
+      {% endif %}
+
+      {% if offer.isSoldOut %}
+      <div role="alert" class="kw-callout kw-callout--warning kw-mb-2" data-testid="sold-out-alert">
+        {{ icon('ReportProblemOutlined', class_name='kw-icon kw-callout-icon') }}
+        <div class="kw-callout-body">This order link has reached its limit. The seller is not taking more orders here.</div>
+      </div>
+      {% endif %}
+
+      {% if offer.remainingOrders and offer.remainingOrders > 0 %}
+      <p class="kw-body2 kw-text-muted kw-mb-2" data-testid="remaining-orders">
+        {{ offer.remainingOrders }} order{% if offer.remainingOrders != 1 %}s{% endif %} still available on this link.
+      </p>
+      {% endif %}
+
+      <div id="kw-public-submit-error"></div>
     </div>
-
-    {% if no_methods %}
-    <div role="alert" class="kw-callout kw-callout--info" data-testid="no-methods-alert">
-      {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
-      <div class="kw-callout-body">This seller has no payment methods available right now. Please check back later.</div>
-    </div>
-    {% endif %}
-
-    {% if offer.isSoldOut %}
-    <div role="alert" class="kw-callout kw-callout--warning" data-testid="sold-out-alert">
-      {{ icon('ReportProblemOutlined', class_name='kw-icon kw-callout-icon') }}
-      <div class="kw-callout-body">This order link has reached its limit. The seller is not taking more orders here.</div>
-    </div>
-    {% endif %}
-
-    {% if offer.remainingOrders and offer.remainingOrders > 0 %}
-    <p class="kw-body2 kw-text-muted" data-testid="remaining-orders">
-      {{ offer.remainingOrders }} order{% if offer.remainingOrders != 1 %}s{% endif %} still available on this link.
-    </p>
-    {% endif %}
-
-    <div id="kw-public-submit-error"></div>
 
     <form
       class="kw-stack kw-stack--lg"
@@ -38,62 +40,62 @@
       <input type="hidden" name="acknowledgementsAccepted" value="true">
 
       <div class="kw-grid-2">
-        <div class="kw-field">
-          <label class="kw-label" for="kw-po-first-name">First name</label>
+        <div class="kw-field kw-field--floating">
           <div class="kw-input-box">
             <input id="kw-po-first-name" class="kw-input" type="text" name="firstName" maxlength="100" required>
           </div>
+          <label class="kw-label kw-label--floating" for="kw-po-first-name">First name</label>
           <span class="kw-helper">As it should appear on the order.</span>
         </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-po-last-name">Last name</label>
+        <div class="kw-field kw-field--floating">
           <div class="kw-input-box">
             <input id="kw-po-last-name" class="kw-input" type="text" name="lastName" maxlength="100" required>
           </div>
+          <label class="kw-label kw-label--floating" for="kw-po-last-name">Last name</label>
           <span class="kw-helper">As it should appear on the order.</span>
         </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-po-phone">Phone</label>
+        <div class="kw-field kw-field--floating">
           <div class="kw-input-box">
             <input id="kw-po-phone" class="kw-input" type="tel" name="phone">
           </div>
+          <label class="kw-label kw-label--floating" for="kw-po-phone">Phone</label>
           <span class="kw-helper">A 10-digit US phone number. Phone or a complete address is required.</span>
         </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-po-email">Email (optional)</label>
+        <div class="kw-field kw-field--floating">
           <div class="kw-input-box">
             <input id="kw-po-email" class="kw-input" type="email" name="email" maxlength="254">
           </div>
+          <label class="kw-label kw-label--floating" for="kw-po-email">Email (optional)</label>
           <span class="kw-helper">Optional. Without it you will not receive a confirmation email.</span>
         </div>
       </div>
 
       <div class="kw-stack kw-stack--sm">
-        <div class="kw-field">
-          <label class="kw-label" for="kw-po-street">Street address</label>
+        <div class="kw-field kw-field--floating">
           <div class="kw-input-box">
             <input id="kw-po-street" class="kw-input" type="text" name="street" maxlength="400">
           </div>
+          <label class="kw-label kw-label--floating" for="kw-po-street">Street address</label>
           <span class="kw-helper">Or fill in a full US address instead of a phone number: street, city, state and ZIP.</span>
         </div>
         <div class="kw-grid-3">
-          <div class="kw-field">
-            <label class="kw-label" for="kw-po-city">City</label>
+          <div class="kw-field kw-field--floating">
             <div class="kw-input-box">
               <input id="kw-po-city" class="kw-input" type="text" name="city" maxlength="400">
             </div>
+            <label class="kw-label kw-label--floating" for="kw-po-city">City</label>
           </div>
-          <div class="kw-field">
-            <label class="kw-label" for="kw-po-state">State</label>
+          <div class="kw-field kw-field--floating">
             <div class="kw-input-box">
               <input id="kw-po-state" class="kw-input" type="text" name="state" maxlength="400">
             </div>
+            <label class="kw-label kw-label--floating" for="kw-po-state">State</label>
           </div>
-          <div class="kw-field">
-            <label class="kw-label" for="kw-po-zip">ZIP code</label>
+          <div class="kw-field kw-field--floating">
             <div class="kw-input-box">
               <input id="kw-po-zip" class="kw-input" type="text" name="zipCode" maxlength="400">
             </div>
+            <label class="kw-label kw-label--floating" for="kw-po-zip">ZIP code</label>
             <span class="kw-helper">5 or 9 digits.</span>
           </div>
         </div>
@@ -149,11 +151,11 @@
         {% endfor %}
       </div>
 
-      <div class="kw-field">
-        <label class="kw-label" for="kw-po-notes">Notes (optional)</label>
+      <div class="kw-field kw-field--floating">
         <div class="kw-input-box kw-input-box--multiline">
           <textarea id="kw-po-notes" class="kw-textarea" name="notes" rows="2" maxlength="500"></textarea>
         </div>
+        <label class="kw-label kw-label--floating" for="kw-po-notes">Notes (optional)</label>
         <span class="kw-helper">Anything the seller should know. Up to 500 characters.</span>
       </div>
 

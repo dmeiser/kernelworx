@@ -1,18 +1,18 @@
 <section class="kw-public-receipt-card-wrap" id="kw-public-receipt-page">
-  <div class="kw-paper kw-stack kw-stack--lg">
-    <h4 class="kw-h4">Your order</h4>
+  <div class="kw-paper">
+    <h4 class="kw-h4 kw-gutter-bottom">Your order</h4>
 
-    <div class="kw-stack kw-stack--sm">
+    <div class="kw-mb-2">
       <p class="kw-body2">Seller: {{ receipt.sellerName }}</p>
       <p class="kw-body2">Buyer: {{ receipt.buyerFirstName }} {{ receipt.buyerLastName }}</p>
       <p class="kw-body2">Placed: {{ placed_date }}</p>
       <code class="kw-body2 kw-mono">Order reference: {{ receipt.orderId }}</code>
       <div>
-        <span class="kw-chip kw-chip--{{ status_variant }}" data-testid="receipt-status-chip">{{ status_label }}</span>
+        <span class="kw-chip kw-chip--{{ status_variant }}" data-testid="receipt-status-chip"><span class="kw-chip__label">{{ status_label }}</span></span>
       </div>
     </div>
 
-    <div class="kw-table-wrap kw-table-wrap--borderless">
+    <div class="kw-table-wrap kw-table-wrap--borderless kw-mb-2">
       <table class="kw-table kw-table--compact">
         <thead>
           <tr>
@@ -35,13 +35,15 @@
       </table>
     </div>
 
-    <hr class="kw-divider">
+    <div class="kw-stack kw-stack--sm">
+      <hr class="kw-divider">
 
-    <div class="kw-row kw-row--between">
-      <p class="kw-body1"><strong>Total ({{ receipt.paymentMethodName }})</strong></p>
-      <p class="kw-body1"><strong>{{ receipt.totalAmountCents | format_cents }}</strong></p>
+      <div class="kw-row kw-row--between">
+        <p class="kw-body1"><strong>Total ({{ receipt.paymentMethodName }})</strong></p>
+        <p class="kw-body1"><strong>{{ receipt.totalAmountCents | format_cents }}</strong></p>
+      </div>
+
+      <p class="kw-body2 kw-text-muted">The seller confirms payment separately — this page shows the order as the seller recorded it.</p>
     </div>
-
-    <p class="kw-body2 kw-text-muted">The seller confirms payment separately — this page shows the order as the seller recorded it.</p>
   </div>
 </section>
