@@ -1,7 +1,10 @@
-{% from "partials/macros.html" import page_header, callout %}
+{% from "partials/macros.html" import page_header %}
 <div class="kw-stack kw-stack--lg">
   {{ page_header('Admin Console') }}
-  {{ callout('Administrator Access: You have elevated privileges. Use this console responsibly.', severity='warning') }}
+  <div role="alert" class="kw-callout kw-callout--warning">
+    {{ icon('ReportProblemOutlined', class_name='kw-icon kw-callout__icon') }}
+    <div class="kw-callout__body"><strong>Administrator Access:</strong> You have elevated privileges. Use this console responsibly.</div>
+  </div>
   <div class="kw-paper">
     <div class="kw-tabs kw-tabs--fullwidth" role="tablist" aria-label="Admin sections">
       <button type="button" role="tab" class="kw-tab kw-tab--icon-start kw-tab--active" id="admin-tab-0" aria-selected="true" aria-controls="kw-admin-tab-panel" hx-get="/api/ui/admin/users/search" hx-target="#kw-admin-tab-panel">{{ icon('Person', class_name='kw-icon kw-icon--sm') }}<span>Users</span></button>

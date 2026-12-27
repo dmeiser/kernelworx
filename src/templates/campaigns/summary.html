@@ -39,7 +39,7 @@
       {% if payment_totals %}
       <div class="kw-stat-grid-4">
         {% for entry in payment_totals %}
-        <div class="kw-stack kw-stack--sm">
+        <div>
           <p class="kw-body1">
             {{ entry.name }}
             {% if not entry.is_active %}<span class="kw-body2 kw-text-muted">(inactive)</span>{% endif %}
@@ -59,7 +59,7 @@
     <div class="kw-card-content kw-card-content--padded">
       <h6 class="kw-h6 kw-gutter-bottom">Top Products</h6>
       {% if top_products %}
-      <div class="kw-stack kw-stack--sm">
+      <div class="kw-stack">
         {% for product in top_products %}
         <div class="kw-row kw-row--between">
           <span class="kw-body1">{{ product.name }}</span>

@@ -225,16 +225,24 @@ def _order_item_count(lines: list[Any]) -> int:
     return sum(int(line.get("quantity") or 0) for line in lines if isinstance(line, Mapping))
 
 
+_PAYMENT_CHIP_VARIANTS: dict[str, str] = {
+    "CASH": "success",
+    "CHECK": "primary",
+}
+
+
 def _decorate_order(order: Mapping[str, Any]) -> dict[str, Any]:
     lines = _order_lines(order)
     status = str(order["status"]) if order.get("status") else None
     status_variant, status_label = _status_presentation(status)
+    payment_method = str(order.get("paymentMethod") or "")
     return {
         **order,
         "dateDisplay": format_iso_date(order.get("orderDate")),
         "phoneDisplay": format_phone(order.get("customerPhone")),
         "itemCount": _order_item_count(lines),
-        "paymentLabel": str(order.get("paymentMethod") or "").replace("_", " "),
+        "paymentLabel": payment_method.replace("_", " "),
+        "paymentVariant": _PAYMENT_CHIP_VARIANTS.get(payment_method.upper()),
         "status": status,
         "statusVariant": status_variant,
         "statusLabel": status_label,
