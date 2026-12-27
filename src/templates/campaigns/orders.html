@@ -10,7 +10,7 @@
       <div class="kw-stat-grid-4">
         <div class="kw-paper">
           <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
-            {{ icon('ShoppingCart', class_name='kw-icon kw-icon--lg') }}
+            {{ icon('ShoppingCart', class_name='kw-icon kw-icon--lg kw-stat-icon--primary') }}
             <div>
               <h4 class="kw-h4">{{ total_orders }}</h4>
               <p class="kw-body2 kw-text-muted">Total Orders</p>
@@ -19,7 +19,7 @@
         </div>
         <div class="kw-paper">
           <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
-            {{ icon('AttachMoney', class_name='kw-icon kw-icon--lg kw-text-success') }}
+            {{ icon('AttachMoney', class_name='kw-icon kw-icon--lg kw-stat-icon--success') }}
             <div>
               <h4 class="kw-h4">{{ total_revenue_cents | format_cents }}</h4>
               <p class="kw-body2 kw-text-muted">Total Sales</p>
@@ -28,7 +28,7 @@
         </div>
         <div class="kw-paper">
           <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
-            {{ icon('People', class_name='kw-icon kw-icon--lg') }}
+            {{ icon('People', class_name='kw-icon kw-icon--lg kw-stat-icon--info') }}
             <div>
               <h4 class="kw-h4">{{ unique_customers }}</h4>
               <p class="kw-body2 kw-text-muted">Unique Customers</p>
@@ -37,7 +37,7 @@
         </div>
         <div class="kw-paper">
           <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
-            {{ icon('Inventory2', class_name='kw-icon kw-icon--lg') }}
+            {{ icon('Inventory2', class_name='kw-icon kw-icon--lg kw-stat-icon--warning') }}
             <div>
               <h4 class="kw-h4">{{ total_items_sold }}</h4>
               <p class="kw-body2 kw-text-muted">Items Sold</p>

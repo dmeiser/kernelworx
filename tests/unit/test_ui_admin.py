@@ -187,7 +187,9 @@ class TestAdminShellAndSearchUi:
         )
         assert 'role="tablist"' in body
         assert body.count('role="tab"') == 3
-        assert 'id="kw-admin-tab-panel"' in body
+        assert 'id="kw-admin-tab-panel" class="kw-paper kw-paper--padded"' in body
+        assert 'class="kw-admin-page-header"' in body
+        assert 'class="kw-admin-tabpanel"' in body
         assert 'hx-get="/api/ui/admin/users/search"' in body
         assert 'hx-get="/api/ui/admin/catalogs"' in body
         assert 'hx-get="/api/ui/admin/system-info"' in body
@@ -685,7 +687,7 @@ class TestUserDataUi:
         assert 'data-nav="/admin"' in body
         assert 'role="tablist"' in body
         assert body.count('role="tab"') == 4
-        assert 'id="kw-user-data-tab-panel"' in body
+        assert 'id="kw-user-data-tab-panel" role="tabpanel" class="kw-paper kw-paper--padded"' in body
         assert 'hx-target="#kw-user-data-tab-panel"' in body
         assert "Shared Campaigns" not in body
         assert "Shared Code" not in body
@@ -719,6 +721,7 @@ class TestUserDataUi:
         ):
             deferred = _call("GET", "/api/ui/admin/users/ACCOUNT%23target/shell", query={"defer": "1"})
         assert deferred["statusCode"] == 200
+        assert '<h6 class="kw-h6 kw-gutter-bottom">Seller Profiles</h6>' in deferred["body"]
         assert 'role="progressbar"' in deferred["body"]
         assert "Profiles (0)" in deferred["body"]
         assert "Catalogs (0)" in deferred["body"]

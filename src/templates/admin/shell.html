@@ -1,17 +1,19 @@
 {% from "partials/macros.html" import page_header %}
-<div class="kw-stack kw-stack--lg">
-  {{ page_header('Admin Console') }}
-  <div role="alert" class="kw-callout kw-callout--warning">
+<div>
+  <div class="kw-admin-page-header">{{ page_header('Admin Console') }}</div>
+  <div role="alert" class="kw-callout kw-callout--warning kw-mb-3">
     {{ icon('ReportProblemOutlined', class_name='kw-icon kw-callout__icon') }}
     <div class="kw-callout__body"><strong>Administrator Access:</strong> You have elevated privileges. Use this console responsibly.</div>
   </div>
-  <div class="kw-paper">
+  <div class="kw-paper kw-mb-3">
     <div class="kw-tabs kw-tabs--fullwidth" role="tablist" aria-label="Admin sections">
       <button type="button" role="tab" class="kw-tab kw-tab--icon-start kw-tab--active" id="admin-tab-0" aria-selected="true" aria-controls="kw-admin-tab-panel" hx-get="/api/ui/admin/users/search" hx-target="#kw-admin-tab-panel">{{ icon('Person', class_name='kw-icon kw-icon--sm') }}<span>Users</span></button>
       <button type="button" role="tab" class="kw-tab kw-tab--icon-start" id="admin-tab-1" aria-selected="false" aria-controls="kw-admin-tab-panel" hx-get="/api/ui/admin/catalogs" hx-target="#kw-admin-tab-panel">{{ icon('Inventory', class_name='kw-icon kw-icon--sm') }}<span>Catalogs</span></button>
       <button type="button" role="tab" class="kw-tab kw-tab--icon-start" id="admin-tab-2" aria-selected="false" aria-controls="kw-admin-tab-panel" hx-get="/api/ui/admin/system-info" hx-target="#kw-admin-tab-panel">{{ icon('Info', class_name='kw-icon kw-icon--sm') }}<span>System Info</span></button>
     </div>
   </div>
-  <div id="kw-admin-tab-panel" class="kw-paper" aria-labelledby="admin-tab-0">{% include "admin/_users_tab.html" %}</div>
+  <div class="kw-admin-tabpanel">
+    <div id="kw-admin-tab-panel" class="kw-paper kw-paper--padded" aria-labelledby="admin-tab-0">{% include "admin/_users_tab.html" %}</div>
+  </div>
 </div>
 <div id="kw-toast-region" class="kw-toast-region" aria-live="polite"></div>

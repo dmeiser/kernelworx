@@ -5,7 +5,7 @@
     <div class="kw-stat-grid-4">
     <div class="kw-paper">
       <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
-        {{ icon('ShoppingCart', class_name='kw-icon kw-icon--lg') }}
+        {{ icon('ShoppingCart', class_name='kw-icon kw-icon--lg kw-stat-icon--primary') }}
         <div>
           <h4 class="kw-h4">{{ total_orders }}</h4>
           <p class="kw-body2 kw-text-muted">Total Orders</p>
@@ -14,7 +14,7 @@
     </div>
     <div class="kw-paper">
       <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
-        {{ icon('AttachMoney', class_name='kw-icon kw-icon--lg kw-text-success') }}
+        {{ icon('AttachMoney', class_name='kw-icon kw-icon--lg kw-stat-icon--success') }}
         <div>
           <h4 class="kw-h4">{{ total_revenue_cents | format_cents }}</h4>
           <p class="kw-body2 kw-text-muted">Total Sales</p>
@@ -23,7 +23,7 @@
     </div>
     <div class="kw-paper">
       <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
-        {{ icon('People', class_name='kw-icon kw-icon--lg') }}
+        {{ icon('People', class_name='kw-icon kw-icon--lg kw-stat-icon--info') }}
         <div>
           <h4 class="kw-h4">{{ unique_customers }}</h4>
           <p class="kw-body2 kw-text-muted">Unique Customers</p>
@@ -37,7 +37,7 @@
     <div class="kw-card-content kw-card-content--padded">
       <h6 class="kw-h6 kw-gutter-bottom">Payment Methods</h6>
       {% if payment_totals %}
-      <div class="kw-stat-grid-4">
+      <div class="kw-payment-methods-grid">
         {% for entry in payment_totals %}
         <div>
           <p class="kw-body1">
@@ -63,7 +63,7 @@
         {% for product in top_products %}
         <div class="kw-row kw-row--between">
           <span class="kw-body1">{{ product.name }}</span>
-          <div class="kw-row kw-row--md">
+          <div class="kw-top-products-metrics">
             <span class="kw-body2 kw-text-muted">{{ product.quantity }} sold</span>
             <strong class="kw-body1">{{ product.revenue_cents | format_cents }}</strong>
           </div>
