@@ -469,7 +469,7 @@ def test_invites_crud_and_atomic_redeem(dynamodb_table: Any) -> None:
     )
     _invites().put_item(
         Item={
-            "inviteCode": "NOCREATOR",
+            "inviteCode": "NO-CREATOR",
             "profileId": "PROFILE#p1",
             "ownerAccountId": "ACCOUNT#owner-1",
             "permissions": ["READ"],
@@ -480,11 +480,11 @@ def test_invites_crud_and_atomic_redeem(dynamodb_table: Any) -> None:
     listed = lambda_handler(_apigw_event("GET", "/api/v1/profiles/PROFILE#p1/invites"), None)
     assert listed["statusCode"] == 200
     listed_by_code = {i["inviteCode"]: i for i in json.loads(listed["body"])}
-    assert set(listed_by_code) == {invite_code, "LEGACY123", "NOCREATOR"}
+    assert set(listed_by_code) == {invite_code, "LEGACY123", "NO-CREATOR"}
     assert listed_by_code["LEGACY123"]["createdByAccountId"] == "ACCOUNT#owner-1"
-    assert listed_by_code["NOCREATOR"]["createdByAccountId"] == ""
+    assert listed_by_code["NO-CREATOR"]["createdByAccountId"] == ""
     _invites().delete_item(Key={"inviteCode": "LEGACY123"})
-    _invites().delete_item(Key={"inviteCode": "NOCREATOR"})
+    _invites().delete_item(Key={"inviteCode": "NO-CREATOR"})
 
     bad_redeem = lambda_handler(_apigw_event("POST", "/api/v1/profiles/invites/redeem", body={"inviteCode": ""}), None)
     assert bad_redeem["statusCode"] == 400
