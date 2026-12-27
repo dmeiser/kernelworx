@@ -772,9 +772,9 @@ def test_rest_public_orders_stays_within_public_orders_role(
             "pk": "CAMPAIGN_JOIN#CAMPAIGN#c1",
             "sk": "GUARD",
             "activeUnitCampaignId": "UC#uc1",
-            "unitId": "UNIT#u1",
         }
     )
+    ddb.Table(TABLE_NAMES["units"]).put_item(Item={"pk": "UC#uc1", "sk": "METADATA", "unitId": "UNIT#u1"})
     recorder.attach()
 
     status, offer = _invoke(

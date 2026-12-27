@@ -9,27 +9,33 @@ from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import parse_request_cents
+    from src.utils.auth import _normalize_permissions
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
     from src.utils.ids import ensure_account_id, ensure_catalog_id
+    from src.utils.logging import get_logger
     from src.utils.memory_cache import catalog_cache
     from src.utils.pagination import query_all_items
 else:  # pragma: no cover
     try:
         from domain.money import parse_request_cents
+        from utils.auth import _normalize_permissions
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import Router, json_response
         from utils.ids import ensure_account_id, ensure_catalog_id
+        from utils.logging import get_logger
         from utils.memory_cache import catalog_cache
         from utils.pagination import query_all_items
     except ModuleNotFoundError:
         from ..domain.money import parse_request_cents
+        from ..utils.auth import _normalize_permissions
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import Router, json_response
         from ..utils.ids import ensure_account_id, ensure_catalog_id
+        from ..utils.logging import get_logger
         from ..utils.memory_cache import catalog_cache
         from ..utils.pagination import query_all_items
 
@@ -37,6 +43,7 @@ MANAGED_CACHE_KEY = "managed:all"
 MANAGED_CACHE_CONTROL = "private, max-age=300, stale-while-revalidate=600"
 NO_STORE = "no-store"
 
+logger = get_logger(__name__)
 router = Router()
 
 
@@ -197,12 +204,12 @@ def _invalidate_catalog_cache(db_id: str) -> None:
 
 
 def _valid_shared_profile_id(share: Mapping[str, Any]) -> str | None:
-    perms = share.get("permissions")
+    perms = _normalize_permissions(share.get("permissions", []))
     pid = share.get("profileId")
     owner = share.get("ownerAccountId")
-    if not isinstance(perms, list) or not pid or not owner:
+    if not perms or not pid or not owner:
         return None
-    if not any(isinstance(p, str) and p.upper() in ("READ", "WRITE") for p in perms):
+    if not any(p in ("READ", "WRITE") for p in perms):
         return None
     resp = tables.profiles.get_item(Key={"ownerAccountId": owner, "profileId": pid}, ConsistentRead=True)
     return str(pid) if "Item" in resp else None
@@ -317,13 +324,15 @@ def get_catalog(req: HttpRequest) -> HttpResponse:
     if cached is not None:
         return json_response(cached, cache_control=MANAGED_CACHE_CONTROL)
     item = tables.catalogs.get_item(Key={"catalogId": db_id}, ConsistentRead=True).get("Item")
-    if not item or not _can_read_catalog(item, _caller_id(req)):
+    caller_id = _caller_id(req)
+    if not item or not _can_read_catalog(item, caller_id):
         raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
     if _is_public_or_managed(item) and not item.get("isDeleted"):
         public_view = _project_catalog(item, include_owner=False)
         catalog_cache.set(cache_key, public_view)
         return json_response(public_view, cache_control=MANAGED_CACHE_CONTROL)
-    return json_response(_project_catalog(item, include_owner=True), cache_control=NO_STORE)
+    include_owner = item.get("ownerAccountId") == caller_id and item.get("catalogType") != "ADMIN_MANAGED"
+    return json_response(_project_catalog(item, include_owner=include_owner), cache_control=NO_STORE)
 
 
 @router.route("POST", "/api/v1/catalogs")
@@ -349,6 +358,29 @@ def create_catalog(req: HttpRequest) -> HttpResponse:
     return json_response(_project_catalog(item, include_owner=True), status_code=201)
 
 
+def _apply_catalog_public_flag(existing: Mapping[str, Any], body: Mapping[str, Any], updated: dict[str, Any]) -> None:
+    if existing.get("catalogType") != "ADMIN_MANAGED" or "isPublic" not in body:
+        return
+    is_public = body["isPublic"]
+    if not isinstance(is_public, bool):
+        raise AppError(ErrorCode.INVALID_INPUT, "isPublic must be a boolean")
+    updated["isPublic"] = is_public
+    updated["isPublicStr"] = "true" if is_public else "false"
+
+
+def _put_catalog_update(updated: Mapping[str, Any]) -> None:
+    try:
+        tables.catalogs.put_item(
+            Item=updated,
+            ConditionExpression="attribute_exists(catalogId) AND (attribute_not_exists(isDeleted) OR isDeleted = :false)",
+            ExpressionAttributeValues={":false": False},
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            raise AppError(ErrorCode.CONFLICT, "Catalog is deleted or was modified concurrently") from None
+        raise
+
+
 @router.route("PUT", "/api/v1/catalogs/{catalogId}", cache_control=NO_STORE)
 def update_catalog(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
@@ -366,33 +398,20 @@ def update_catalog(req: HttpRequest) -> HttpResponse:
         "products": [_build_updated_product(p, existing_ids, seen_ids) for p in raw_products],
         "updatedAt": _now_iso(),
     }
-    if existing.get("catalogType") == "ADMIN_MANAGED" and "isPublic" in body:
-        is_public = body["isPublic"]
-        if not isinstance(is_public, bool):
-            raise AppError(ErrorCode.INVALID_INPUT, "isPublic must be a boolean")
-        updated["isPublic"] = is_public
-        updated["isPublicStr"] = "true" if is_public else "false"
-    try:
-        tables.catalogs.put_item(
-            Item=updated,
-            ConditionExpression=(
-                "attribute_exists(catalogId) AND (attribute_not_exists(isDeleted) OR isDeleted = :false)"
-            ),
-            ExpressionAttributeValues={":false": False},
-        )
-    except ClientError as exc:
-        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
-            raise AppError(ErrorCode.CONFLICT, "Catalog is deleted or was modified concurrently") from None
-        raise
+    _apply_catalog_public_flag(existing, body, updated)
+    _put_catalog_update(updated)
     _invalidate_catalog_cache(db_id)
-    return json_response(_project_catalog(updated, include_owner=True), cache_control=NO_STORE)
+    if existing.get("catalogType") == "ADMIN_MANAGED":
+        logger.info("Admin catalog updated", catalog_id=db_id, actor_sub=req.caller_sub)
+    include_owner = updated.get("ownerAccountId") == caller_id and updated.get("catalogType") != "ADMIN_MANAGED"
+    return json_response(_project_catalog(updated, include_owner=include_owner), cache_control=NO_STORE)
 
 
 @router.route("DELETE", "/api/v1/catalogs/{catalogId}", cache_control=NO_STORE)
 def delete_catalog(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
     db_id = _db_catalog_id(req.path_params["catalogId"])
-    _catalog_for_write(db_id, req, caller_id, allow_admin_delete=True)
+    existing = _catalog_for_write(db_id, req, caller_id, allow_admin_delete=True)
     if _catalog_in_use(db_id):
         raise AppError(ErrorCode.CONFLICT, "Catalog is in use by a campaign or Unit Campaign")
     tables.catalogs.update_item(
@@ -401,6 +420,8 @@ def delete_catalog(req: HttpRequest) -> HttpResponse:
         ExpressionAttributeValues={":t": True, ":now": _now_iso()},
     )
     _invalidate_catalog_cache(db_id)
+    if existing.get("catalogType") == "ADMIN_MANAGED" or existing.get("ownerAccountId") != caller_id:
+        logger.info("Privileged catalog deleted", catalog_id=db_id, actor_sub=req.caller_sub)
     return json_response({"deleted": True}, cache_control=NO_STORE)
 
 

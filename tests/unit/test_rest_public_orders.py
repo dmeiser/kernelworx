@@ -831,8 +831,10 @@ class TestPublicRestIamScope:
                 "pk": "CAMPAIGN_JOIN#CAMPAIGN#c1",
                 "sk": "GUARD",
                 "activeUnitCampaignId": "uc-pub-1",
-                "unitId": "UNIT#pub-unit",
             }
+        )
+        _table("kernelworx-units-ue1-dev").put_item(
+            Item={"pk": "UC#uc-pub-1", "sk": "METADATA", "unitId": "UNIT#pub-unit"}
         )
         recorder = ApiCallRecorder(monkeypatch)
         recorder.attach()

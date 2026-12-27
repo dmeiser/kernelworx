@@ -1132,19 +1132,19 @@ def test_update_order_status_fields_and_line_preservation(ddb: Any) -> None:
         _call("PATCH", url, {"lineItems": [{"lineItemId": "LI#unknown", "productId": "PRODUCT#p1", "quantity": 1}]})[0]
         == 400
     )
-    assert (
-        _call(
-            "PATCH",
-            url,
-            {
-                "lineItems": [
-                    {"productId": "PRODUCT#p1", "quantity": 5},
-                    {"lineItemId": "LI#1", "productId": "PRODUCT#p1", "quantity": 5},
-                ]
-            },
-        )[0]
-        == 400
+    code_pre, pre_res = _call(
+        "PATCH",
+        url,
+        {
+            "lineItems": [
+                {"productId": "PRODUCT#p1", "quantity": 5},
+                {"lineItemId": "LI#1", "productId": "PRODUCT#p1", "quantity": 5},
+            ]
+        },
     )
+    assert code_pre == 200
+    assert pre_res["lineItems"][1]["lineItemId"] == "LI#1"
+    assert pre_res["lineItems"][0]["lineItemId"] != "LI#1"
     prod_change_fulfilled = _call(
         "PATCH",
         url,
@@ -1181,8 +1181,15 @@ def test_update_order_status_fields_and_line_preservation(ddb: Any) -> None:
     assert _call("PATCH", url, {"lineItems": [{"productId": "PRODUCT#nope", "quantity": 1}]})[0] == 400
 
     _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#no-key", total_cents=None)
-    ok_zero_delta = _call(
+    missing_total_upd = _call(
         "PATCH", "/api/v1/campaigns/orders/ORDER#c1#no-key", {"lineItems": [{"productId": "PRODUCT#p2", "quantity": 1}]}
+    )
+    assert missing_total_upd[0] == 409
+    _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#zero-total", total_cents=700)
+    ok_zero_delta = _call(
+        "PATCH",
+        "/api/v1/campaigns/orders/ORDER#c1#zero-total",
+        {"lineItems": [{"productId": "PRODUCT#p2", "quantity": 1}]},
     )
     assert ok_zero_delta[0] == 200
 
@@ -1659,3 +1666,216 @@ def test_public_settings_paused_campaign_with_enabled_blob_can_rotate_and_edit_m
     assert methods_update[0] == 200 and methods_update[1]["allowedPaymentMethods"] == ["Check"]
     rotated = _call("PUT", url, {"enabled": True, "rotateToken": True})
     assert rotated[0] == 200 and rotated[1]["shareToken"] != "keep-tok"
+
+
+@pytest.mark.parametrize(
+    "raw_date,expected_stored,expected_prefix",
+    [
+        (" 2026-05-01 ", "2026-05-01", "2026-05-01T00:00:00.000000Z"),
+        ("2026-05-01T10:30:00Z", "2026-05-01T10:30:00Z", "2026-05-01T10:30:00.000000Z"),
+        ("2026-05-01T10:30:00+02:00", "2026-05-01T10:30:00+02:00", "2026-05-01T08:30:00.000000Z"),
+        ("2026-05-01T08:30:00.123-05:00", "2026-05-01T08:30:00.123-05:00", "2026-05-01T13:30:00.123000Z"),
+        ("2026-05-01T08:30:00-0500", "2026-05-01T08:30:00-0500", "2026-05-01T13:30:00.000000Z"),
+        ("2026-05-01T08:30:00", "2026-05-01T08:30:00", "2026-05-01T08:30:00.000000Z"),
+    ],
+)
+def test_order_date_normalization_and_sort_key(
+    ddb: Any, raw_date: str, expected_stored: str, expected_prefix: str
+) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1")
+    orders_url = "/api/v1/campaigns/CAMPAIGN#c1/orders"
+
+    code, created = _call("POST", orders_url, _valid_order_body(orderDate=raw_date))
+    assert code == 201
+    assert created["orderDate"] == expected_stored
+    assert created["orderSortKey"] == f"{expected_prefix}#{created['orderId']}"
+
+    patch_code, patched = _call(
+        "PATCH",
+        f"/api/v1/campaigns/orders/{created['orderId']}",
+        {"orderDate": "2026-06-02T03:04:05+02:00"},
+    )
+    assert patch_code == 200
+    assert patched["orderDate"] == "2026-06-02T03:04:05+02:00"
+    assert patched["orderSortKey"] == f"2026-06-02T01:04:05.000000Z#{created['orderId']}"
+
+
+def test_order_date_invalid_values_rejected(ddb: Any) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1")
+    orders_url = "/api/v1/campaigns/CAMPAIGN#c1/orders"
+    _, created = _call("POST", orders_url, _valid_order_body())
+    patch_url = f"/api/v1/campaigns/orders/{created['orderId']}"
+
+    for bad_date in (
+        "",
+        "   ",
+        None,
+        123,
+        True,
+        "2026-02-30",
+        "2026-13-01",
+        "2026-13-01T10:00:00Z",
+        "not-a-date",
+        "2026-05-01 10:00:00",
+        "2026-05-01T25:00:00Z",
+        "2026-05-01T10:00",
+        "2026/05/01",
+    ):
+        post_code, post_body = _call("POST", orders_url, _valid_order_body(orderDate=bad_date))
+        assert post_code == 400 and post_body["message"] == "orderDate must be a valid ISO-8601 date"
+        patch_code, patch_body = _call("PATCH", patch_url, {"orderDate": bad_date})
+        assert patch_code == 400 and patch_body["message"] == "orderDate must be a valid ISO-8601 date"
+
+    assert _call("PATCH", patch_url, {"lineItems": ["not-a-dict"]})[0] == 400
+    assert (
+        _call("PATCH", patch_url, {"lineItems": [{"lineItemId": None, "productId": "PRODUCT#p1", "quantity": 1}]})[0]
+        == 200
+    )
+
+
+def test_update_campaign_remove_fields_and_catalog_join_guard(ddb: Any) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_catalog(ddb, "CATALOG#cat-2")
+    _seed_campaign(
+        ddb,
+        "PROFILE#p1",
+        "CAMPAIGN#c-clear",
+        startDate="2026-03-01",
+        endDate="2026-04-01",
+        unitType="Troop",
+        unitNumber=7,
+        city="Denver",
+        state="CO",
+    )
+    url = "/api/v1/campaigns/CAMPAIGN#c-clear"
+
+    code_only, data_only = _call("PATCH", url, {"startDate": None})
+    assert code_only == 200
+    assert "startDate" not in data_only and "startDate" not in _get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#c-clear")
+    assert data_only["endDate"] == "2026-04-01" and data_only["updatedAt"]
+
+    all_clear = {f: None for f in ("startDate", "endDate", "unitType", "unitNumber", "city", "state")}
+    code_all, data_all = _call("PATCH", url, all_clear)
+    assert code_all == 200
+    for field in all_clear:
+        assert field not in data_all and field not in _get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#c-clear")
+
+    _call("PATCH", url, {"city": "Boulder", "state": "CO"})
+    code_mix, data_mix = _call("PATCH", url, {"city": None, "state": "NY", "campaignName": "Mixed"})
+    assert (
+        code_mix == 200 and "city" not in data_mix and data_mix["state"] == "NY" and data_mix["campaignName"] == "Mixed"
+    )
+
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#c-clear", "sk": "GUARD", "activeUnitCampaignId": "uc-1"}
+    )
+    joined_code, joined_body = _call("PATCH", url, {"catalogId": "CATALOG#cat-2"})
+    assert joined_code == 409 and joined_body["errorCode"] == "CONFLICT"
+    assert joined_body["message"] == "Cannot change catalogId while campaign is joined to a Unit Campaign"
+    assert _call("PATCH", url, {"catalogId": "CATALOG#cat-1"})[0] == 200
+
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#c-clear", "sk": "GUARD", "activeUnitCampaignId": None}
+    )
+    assert _call("PATCH", url, {"catalogId": "CATALOG#cat-2"})[0] == 200
+
+
+def test_update_campaign_condition_failure_mapping(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c-cond", startDate="2026-03-01")
+    url = "/api/v1/campaigns/CAMPAIGN#c-cond"
+
+    orig_update = mod.tables.campaigns.update_item
+    seen_kwargs: list[dict[str, Any]] = []
+
+    def _delete_then_update(**kwargs: Any) -> Any:
+        seen_kwargs.append(kwargs)
+        ddb.Table(CAMPAIGNS_TABLE).delete_item(Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c-cond"})
+        return orig_update(**kwargs)
+
+    monkeypatch.setattr(mod.tables.campaigns, "update_item", _delete_then_update)
+    code_race, body_race = _call("PATCH", url, {"startDate": None})
+    assert code_race == 404 and body_race["errorCode"] == "NOT_FOUND" and body_race["message"] == "Campaign not found"
+    assert seen_kwargs[0]["ConditionExpression"] == "attribute_exists(campaignId)"
+
+    def _throttled(**kwargs: Any) -> Any:
+        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "UpdateItem")
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c-cond", startDate="2026-03-01")
+    monkeypatch.setattr(mod.tables.campaigns, "update_item", _throttled)
+    with pytest.raises(ClientError):
+        mod.update_campaign(_http_req(path_params={"campaignId": "CAMPAIGN#c-cond"}, body={"campaignName": "X"}))
+
+
+@pytest.mark.parametrize("mutation", ["total", "version"])
+@pytest.mark.parametrize("action", ["update", "delete"])
+def test_order_optimistic_conditions_block_concurrent_changes(
+    ddb: Any, monkeypatch: pytest.MonkeyPatch, action: str, mutation: str
+) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1", totalOrders=1, totalRevenueCents=1000)
+    oid = "ORDER#c1#race"
+    _seed_order_row(ddb, "CAMPAIGN#c1", oid, total_cents=1000, fulfillmentVersion=2)
+    order_url = f"/api/v1/campaigns/orders/{oid}"
+    orig_commit = mod.TransactUnitOfWork.commit
+
+    def _mutate_then_commit(self: Any, **kwargs: Any) -> Any:
+        attr = "totalAmountCents" if mutation == "total" else "fulfillmentVersion"
+        ddb.Table(ORDERS_TABLE).update_item(
+            Key={"campaignId": "CAMPAIGN#c1", "orderId": oid},
+            UpdateExpression=f"SET {attr} = :v",
+            ExpressionAttributeValues={":v": 777},
+        )
+        return orig_commit(self, **kwargs)
+
+    monkeypatch.setattr(mod.TransactUnitOfWork, "commit", _mutate_then_commit)
+    if action == "update":
+        code, body = _call("PATCH", order_url, {"notes": "changed"})
+    else:
+        code, body = _call("DELETE", order_url)
+    assert code == 409 and body["errorCode"] == "CONFLICT"
+    row = ddb.Table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": oid})["Item"]
+    assert int(row["totalAmountCents"]) == (777 if mutation == "total" else 1000)
+    assert row.get("notes") != "changed"
+
+
+def test_order_optimistic_condition_matching_version(ddb: Any) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1", totalOrders=1, totalRevenueCents=1000)
+    _seed_order_row(ddb, "CAMPAIGN#c1", "ORDER#c1#fv", total_cents=1000, fulfillmentVersion=3)
+    ok = _call("PATCH", "/api/v1/campaigns/orders/ORDER#c1#fv", {"notes": "with fv"})
+    assert ok[0] == 200 and ok[1]["notes"] == "with fv"
+
+    deleted = _call("DELETE", "/api/v1/campaigns/orders/ORDER#c1#fv")
+    assert deleted[0] == 200
+
+
+def test_delete_order_race_unit_campaign_blocks_delete(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1", totalOrders=1, totalRevenueCents=1000)
+    oid = "ORDER#c1#uc-race"
+    _seed_order_row(ddb, "CAMPAIGN#c1", oid, total_cents=1000)
+    orig_commit = mod.TransactUnitOfWork.commit
+
+    def _link_then_commit(self: Any, **kwargs: Any) -> Any:
+        ddb.Table(ORDERS_TABLE).update_item(
+            Key={"campaignId": "CAMPAIGN#c1", "orderId": oid},
+            UpdateExpression="SET unitCampaignId = :u",
+            ExpressionAttributeValues={":u": "uc-race"},
+        )
+        return orig_commit(self, **kwargs)
+
+    monkeypatch.setattr(mod.TransactUnitOfWork, "commit", _link_then_commit)
+    code, body = _call("DELETE", f"/api/v1/campaigns/orders/{oid}")
+    assert code == 409 and body["errorCode"] == "CONFLICT"
+    assert ddb.Table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": oid}).get("Item")
+    assert int(_get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#c1")["totalRevenueCents"]) == 1000

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import secrets
 import uuid
 from collections.abc import Callable, Mapping
@@ -30,6 +31,7 @@ if TYPE_CHECKING:  # pragma: no cover
     )
     from src.utils.order_keys import build_order_id
     from src.utils.pagination import query_all_items
+    from src.utils.validation import validate_unit_number
 else:  # pragma: no cover
     try:
         from domain.money import compute_line_subtotal_cents, parse_stored_cents
@@ -49,6 +51,7 @@ else:  # pragma: no cover
         )
         from utils.order_keys import build_order_id
         from utils.pagination import query_all_items
+        from utils.validation import validate_unit_number
     except ModuleNotFoundError:
         from ..domain.money import compute_line_subtotal_cents, parse_stored_cents
         from ..storage.uow import TransactUnitOfWork
@@ -67,6 +70,7 @@ else:  # pragma: no cover
         )
         from ..utils.order_keys import build_order_id
         from ..utils.pagination import query_all_items
+        from ..utils.validation import validate_unit_number
 
 from .campaign_operations import _verify_campaign_deleted, _verify_order_keys_deleted, delete_order_keys
 
@@ -89,6 +93,9 @@ FORBIDDEN_PRICE_FIELDS = frozenset(
 )
 NON_NULL_CAMPAIGN_FIELDS = ("campaignName", "campaignYear", "isActive", "catalogId")
 ADDRESS_REQUIRED_FIELDS = ("street", "city", "state", "zipCode")
+ORDER_DATE_ONLY_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
+ORDER_DATETIME_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
+ORDER_DATE_ERROR = "orderDate must be a valid ISO-8601 date"
 
 router = Router()
 
@@ -407,6 +414,16 @@ def _set_expression(values: Mapping[str, Any]) -> tuple[str, dict[str, str], dic
     return "SET " + ", ".join(clauses), names, expr_values
 
 
+def _set_remove_expression(
+    values: Mapping[str, Any], remove_fields: list[str]
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    expr, names, expr_values = _set_expression(values)
+    if not remove_fields:
+        return expr, names, expr_values
+    remove_names = {f"#r{i}": field for i, field in enumerate(remove_fields)}
+    return f"{expr} REMOVE {', '.join(remove_names)}", {**names, **remove_names}, expr_values
+
+
 def _stored_public_orders(campaign: Mapping[str, Any]) -> dict[str, Any]:
     blob = campaign.get("publicOrders")
     return dict(blob) if isinstance(blob, dict) else {}
@@ -601,19 +618,36 @@ def _find_line_index_by_product(existing: list[Any], matched: set[int], product_
     return None
 
 
-def _match_line_index(
-    raw_line: Mapping[str, Any],
+def _reserve_explicit_line_indices(
+    items: list[Any],
     existing: list[Any],
     matched: set[int],
-    seen_supplied_ids: set[str],
+) -> dict[int, int]:
+    seen_supplied_ids: set[str] = set()
+    explicit: dict[int, int] = {}
+    for pos, raw_line in enumerate(items):
+        if isinstance(raw_line, Mapping):
+            supplied = _validate_supplied_line_id(raw_line, seen_supplied_ids)
+            if supplied is not None:
+                idx = _existing_index_by_id(existing, supplied)
+                if idx is None:
+                    raise AppError(ErrorCode.INVALID_INPUT, f"Unknown lineItemId: {supplied}")
+                matched.add(idx)
+                explicit[pos] = idx
+    return explicit
+
+
+def _pass2_line_index(
+    pos: int,
+    raw_line: Any,
+    explicit: Mapping[int, int],
+    existing: list[Any],
+    matched: set[int],
 ) -> int | None:
-    supplied = _validate_supplied_line_id(raw_line, seen_supplied_ids)
-    if supplied is not None:
-        idx = _existing_index_by_id(existing, supplied)
-        if idx is None or idx in matched:
-            raise AppError(ErrorCode.INVALID_INPUT, f"Unknown lineItemId: {supplied}")
-        return idx
-    return _find_line_index_by_product(existing, matched, raw_line.get("productId"))
+    if pos in explicit:
+        return explicit[pos]
+    product_id = raw_line.get("productId") if isinstance(raw_line, Mapping) else None
+    return _find_line_index_by_product(existing, matched, product_id)
 
 
 def _build_updated_line(
@@ -621,11 +655,10 @@ def _build_updated_line(
     products_map: Mapping[str, dict[str, Any]],
     existing: list[Any],
     matched: set[int],
-    seen_supplied_ids: set[str],
+    idx: int | None,
 ) -> dict[str, Any]:
     _check_no_price_fields(raw_line)
     prod = _product_for_line(raw_line, products_map)
-    idx = _match_line_index(raw_line, existing, matched, seen_supplied_ids)
     if idx is None:
         line_id = str(uuid.uuid4())
         fulfilled = 0
@@ -667,8 +700,13 @@ def _build_updated_lines(
 ) -> tuple[list[dict[str, Any]], int]:
     items = _line_items_list(raw_items)
     matched: set[int] = set()
-    seen_supplied_ids: set[str] = set()
-    lines = [_build_updated_line(raw, products_map, existing, matched, seen_supplied_ids) for raw in items]
+    explicit = _reserve_explicit_line_indices(items, existing, matched)
+    lines = [
+        _build_updated_line(
+            raw, products_map, existing, matched, _pass2_line_index(pos, raw, explicit, existing, matched)
+        )
+        for pos, raw in enumerate(items)
+    ]
     _check_dropped_fulfilled(existing, matched)
     return lines, sum(int(line["subtotalCents"]) for line in lines)
 
@@ -704,10 +742,27 @@ def _validate_address(value: Any) -> dict[str, str]:
     return {field: value[field].strip() for field in ADDRESS_REQUIRED_FIELDS}
 
 
+def _normalize_order_date(value: Any) -> tuple[str, str]:
+    if not isinstance(value, str) or not value.strip():
+        raise AppError(ErrorCode.INVALID_INPUT, ORDER_DATE_ERROR)
+    text = value.strip()
+    try:
+        if ORDER_DATE_ONLY_PATTERN.fullmatch(text):
+            dt = datetime.fromisoformat(text).replace(tzinfo=UTC)
+        elif ORDER_DATETIME_PATTERN.fullmatch(text):
+            parsed = datetime.fromisoformat(text)
+            dt = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+        else:
+            raise ValueError("unsupported orderDate format")
+    except ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, ORDER_DATE_ERROR) from None
+    return text, dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
 def _create_customer_fields(body: Mapping[str, Any]) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "customerName": _non_blank_str(body.get("customerName"), "customerName"),
-        "orderDate": _non_blank_str(body.get("orderDate"), "orderDate"),
+        "orderDate": _normalize_order_date(body.get("orderDate"))[0],
         "paymentMethod": _non_blank_str(body.get("paymentMethod"), "paymentMethod"),
     }
     phone = _optional_phone(body.get("customerPhone"))
@@ -756,11 +811,13 @@ def _apply_status_patch(
     values["confirmedAt"] = _now_iso()
 
 
-def _patch_order_text_fields(body: Mapping[str, Any], values: dict[str, Any]) -> None:
+def _patch_order_text_fields(body: Mapping[str, Any], values: dict[str, Any], order_id: str) -> None:
     if "customerName" in body:
         values["customerName"] = _non_blank_str(body["customerName"], "customerName")
     if "orderDate" in body:
-        values["orderDate"] = _non_blank_str(body["orderDate"], "orderDate")
+        order_date, canonical_utc = _normalize_order_date(body["orderDate"])
+        values["orderDate"] = order_date
+        values["orderSortKey"] = f"{canonical_utc}#{order_id}"
     if "customerPhone" in body:
         values["customerPhone"] = _optional_phone(body["customerPhone"])
     if body.get("customerAddress") is not None:
@@ -778,7 +835,7 @@ def _order_patch_values(
 ) -> tuple[dict[str, Any], int]:
     values: dict[str, Any] = {}
     _apply_status_patch(body, order, caller_id, values)
-    _patch_order_text_fields(body, values)
+    _patch_order_text_fields(body, values, str(order["orderId"]))
     delta = 0
     if "lineItems" in body:
         campaign_row = tables.campaigns.get_item(
@@ -811,30 +868,43 @@ def _campaign_core_patch(body: Mapping[str, Any], caller_id: str, campaign: Mapp
         values["isActive"] = body["isActive"]
     if "catalogId" in body:
         normalized_cat = _norm_id(body["catalogId"], ensure_catalog_id, "catalogId")
-        values["catalogId"] = (
-            _require_readable_catalog(body["catalogId"], caller_id)
-            if normalized_cat != campaign.get("catalogId")
-            else normalized_cat
-        )
+        if normalized_cat != campaign.get("catalogId"):
+            _guard_catalog_change_not_joined(campaign)
+            values["catalogId"] = _require_readable_catalog(body["catalogId"], caller_id)
+        else:
+            values["catalogId"] = normalized_cat
     return values
+
+
+def _guard_catalog_change_not_joined(campaign: Mapping[str, Any]) -> None:
+    guard = tables.units.get_item(
+        Key={"pk": f"CAMPAIGN_JOIN#{campaign['campaignId']}", "sk": "GUARD"},
+        ConsistentRead=True,
+    ).get("Item")
+    if guard and guard.get("activeUnitCampaignId"):
+        raise AppError(ErrorCode.CONFLICT, "Cannot change catalogId while campaign is joined to a Unit Campaign")
 
 
 def _optional_unit_number(value: Any) -> int | None:
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+    if isinstance(value, bool) or not isinstance(value, int):
         raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a positive integer")
-    return value
+    return validate_unit_number(value, required=False)
 
 
-def _campaign_optional_patch(body: Mapping[str, Any]) -> dict[str, Any]:
+def _campaign_optional_patch(body: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     values: dict[str, Any] = {}
-    for field in ("startDate", "endDate", "unitType", "city", "state"):
-        if field in body and body[field] is not None:
-            values[field] = _optional_str(body[field], field)
-    if "unitNumber" in body and body["unitNumber"] is not None:
-        values["unitNumber"] = _optional_unit_number(body["unitNumber"])
-    return values
+    remove_fields: list[str] = []
+    for field in ("startDate", "endDate", "unitType", "city", "state", "unitNumber"):
+        if field in body:
+            if body[field] is None:
+                remove_fields.append(field)
+            elif field == "unitNumber":
+                values[field] = _optional_unit_number(body[field])
+            else:
+                values[field] = _optional_str(body[field], field)
+    return values, remove_fields
 
 
 def _has_fulfilled_lines(order: Mapping[str, Any]) -> bool:
@@ -933,12 +1003,21 @@ def update_order(req: HttpRequest) -> HttpResponse:
     _reject_explicit_nulls(body, ("paymentMethod", "status"))
     values, delta = _order_patch_values(body, order, caller_id)
     expr, names, expr_vals = _set_expression(values)
+    expr_vals.update(
+        {
+            ":expectedTotal": parse_stored_cents(order.get("totalAmountCents")),
+            ":expectedFv": _int_or_zero(order.get("fulfillmentVersion")),
+        }
+    )
     uow = TransactUnitOfWork()
     uow.update(
         tables.orders.table_name,
         {"campaignId": order["campaignId"], "orderId": order["orderId"]},
         expr,
-        condition_expression="attribute_exists(orderId)",
+        condition_expression=(
+            "attribute_exists(orderId) AND totalAmountCents = :expectedTotal "
+            "AND (attribute_not_exists(fulfillmentVersion) OR fulfillmentVersion = :expectedFv)"
+        ),
         expression_attribute_names=names,
         expression_attribute_values=expr_vals,
     )
@@ -965,7 +1044,16 @@ def delete_order(req: HttpRequest) -> HttpResponse:
     uow.delete(
         tables.orders.table_name,
         {"campaignId": order["campaignId"], "orderId": order["orderId"]},
-        condition_expression="attribute_exists(orderId)",
+        condition_expression=(
+            "attribute_exists(orderId) AND totalAmountCents = :expectedTotal "
+            "AND (attribute_not_exists(fulfillmentVersion) OR fulfillmentVersion = :expectedFv) "
+            "AND (attribute_not_exists(unitCampaignId) OR attribute_type(unitCampaignId, :nullType))"
+        ),
+        expression_attribute_values={
+            ":expectedTotal": old_total,
+            ":expectedFv": _int_or_zero(order.get("fulfillmentVersion")),
+            ":nullType": "NULL",
+        },
     )
     uow.update(
         tables.campaigns.table_name,
@@ -1049,7 +1137,8 @@ def create_order(req: HttpRequest) -> HttpResponse:
     campaign = _load_campaign_for_write(caller_id, req.path_params["campaignId"])
     body = _body(req)
     _check_no_price_fields(body)
-    customer_fields = _create_customer_fields(body)
+    order_date, canonical_utc = _normalize_order_date(body.get("orderDate"))
+    customer_fields = {**_create_customer_fields(body), "orderDate": order_date}
     products_map = _catalog_products_map(campaign)
     lines, total_cents = _build_create_lines(body.get("lineItems"), products_map)
     db_cid = str(campaign["campaignId"])
@@ -1064,7 +1153,7 @@ def create_order(req: HttpRequest) -> HttpResponse:
         "totalAmountCents": total_cents,
         "fulfillmentVersion": 0,
         "fulfillments": [],
-        "orderSortKey": f"{now}#{order_id}",
+        "orderSortKey": f"{canonical_utc}#{order_id}",
         "createdAt": now,
         "updatedAt": now,
         **customer_fields,
@@ -1096,20 +1185,27 @@ def update_campaign(req: HttpRequest) -> HttpResponse:
     campaign = _load_campaign_for_write(caller_id, req.path_params["campaignId"])
     body = _body(req)
     _reject_explicit_nulls(body, NON_NULL_CAMPAIGN_FIELDS)
-    values = {**_campaign_core_patch(body, caller_id, campaign), **_campaign_optional_patch(body)}
-    if not values:
+    optional_values, remove_fields = _campaign_optional_patch(body)
+    values = {**_campaign_core_patch(body, caller_id, campaign), **optional_values}
+    if not values and not remove_fields:
         raise AppError(ErrorCode.INVALID_INPUT, "At least one field must be provided")
     values["updatedAt"] = _now_iso()
-    expr, names, expr_vals = _set_expression(values)
-    tables.campaigns.update_item(
-        Key={"profileId": campaign["profileId"], "campaignId": campaign["campaignId"]},
-        UpdateExpression=expr,
-        ExpressionAttributeNames=names,
-        ExpressionAttributeValues=expr_vals,
-    )
+    expr, names, expr_vals = _set_remove_expression(values, remove_fields)
+    try:
+        tables.campaigns.update_item(
+            Key={"profileId": campaign["profileId"], "campaignId": campaign["campaignId"]},
+            UpdateExpression=expr,
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues=expr_vals,
+            ConditionExpression="attribute_exists(campaignId)",
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            raise AppError(ErrorCode.NOT_FOUND, "Campaign not found") from None
+        raise
     if "isActive" in values and values["isActive"] != campaign.get("isActive"):
         _refresh_latest_campaign(str(campaign["profileId"]))
-    updated = {**campaign, **values}
+    updated = {k: v for k, v in {**campaign, **values}.items() if k not in remove_fields}
     return json_response(_campaign_totals_view(updated), cache_control=NO_STORE)
 
 

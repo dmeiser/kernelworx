@@ -561,7 +561,7 @@ def test_admin_managed_write_requires_admin_and_mfa_and_updates_is_public(ddb: A
         assert ok.status_code == 200
         payload = json.loads(ok.body)
         assert payload["isPublic"] is flag and "isPublicStr" not in payload
-        assert payload["ownerAccountId"] == OWNER_ACCOUNT
+        assert "ownerAccountId" not in payload
         stored = ddb.Table("kernelworx-catalogs-ue1-dev").get_item(Key={"catalogId": "CATALOG#adm-managed"})["Item"]
         assert stored["isPublic"] is flag and stored["isPublicStr"] == expected_str
 
@@ -625,3 +625,77 @@ def test_update_catalog_conditional_write_failures(ddb: Any, monkeypatch: pytest
     monkeypatch.setattr(mod.tables.catalogs, "put_item", _raise_client("ProvisionedThroughputExceededException"))
     with pytest.raises(ClientError):
         mod.update_catalog(_http_req("PUT", body=body, path_params=path_params))
+
+
+def _log_entries(captured_out: str, message: str) -> list[dict[str, Any]]:
+    return [
+        entry
+        for line in captured_out.splitlines()
+        if line.startswith("{")
+        for entry in [json.loads(line)]
+        if entry.get("message") == message
+    ]
+
+
+def test_soft_deleted_catalog_owner_visibility_and_ss_permissions(ddb: Any) -> None:
+    _seed_catalog(ddb, "CATALOG#pub-del-2", is_public=True, is_deleted=True)
+    _seed_catalog(ddb, "CATALOG#adm-del-2", catalog_type="ADMIN_MANAGED", is_public=False, is_deleted=True)
+
+    status_owner, data_owner, _ = _call("GET", "/api/v1/catalogs/pub-del-2")
+    assert status_owner == 200 and data_owner["ownerAccountId"] == OWNER_ACCOUNT
+    status_stranger, data_stranger, _ = _call("GET", "/api/v1/catalogs/pub-del-2", sub="stranger")
+    assert status_stranger == 200 and "ownerAccountId" not in data_stranger
+
+    status_adm, data_adm, _ = _call("GET", "/api/v1/catalogs/adm-del-2")
+    assert status_adm == 200 and "ownerAccountId" not in data_adm
+
+    _seed_profile(ddb, "ACCOUNT#owner-ss", "PROFILE#p-ss")
+    ddb.Table("kernelworx-shares-ue1-dev").put_item(
+        Item={
+            "profileId": "PROFILE#p-ss",
+            "targetAccountId": OWNER_ACCOUNT,
+            "ownerAccountId": "ACCOUNT#owner-ss",
+            "permissions": {"write"},
+        }
+    )
+    ddb.Table("kernelworx-campaigns-v2-ue1-dev").put_item(
+        Item={"profileId": "PROFILE#p-ss", "campaignId": "CAMPAIGN#c-ss", "catalogId": "CATALOG#cat-ss"}
+    )
+    status_in_use, data_in_use, _ = _call("GET", "/api/v1/catalogs/in-use")
+    assert status_in_use == 200 and "CATALOG#cat-ss" in data_in_use
+    assert (
+        mod._valid_shared_profile_id(
+            {"profileId": "PROFILE#p-ss", "ownerAccountId": "ACCOUNT#owner-ss", "permissions": {"read"}}
+        )
+        == "PROFILE#p-ss"
+    )
+
+
+def test_admin_catalog_audit_logs_and_managed_update_without_flag(ddb: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    _seed_catalog(ddb, "CATALOG#adm-audit", owner=OWNER_ACCOUNT, catalog_type="ADMIN_MANAGED", is_public=True)
+    _seed_catalog(ddb, "CATALOG#user-other", owner=OTHER_ACCOUNT)
+    _seed_catalog(ddb, "CATALOG#user-mine", owner=OWNER_ACCOUNT)
+
+    body = {"catalogName": "Managed Edit", "products": [{"productName": "Popcorn", "priceCents": 300}]}
+    ok = mod.update_catalog(
+        _http_req("PUT", body=body, path_params={"catalogId": "CATALOG#adm-audit"}, sub="admin-sub-7", is_admin=True)
+    )
+    assert ok.status_code == 200
+    assert "ownerAccountId" not in json.loads(ok.body)
+    entries = _log_entries(capsys.readouterr().out, "Admin catalog updated")
+    assert len(entries) == 1
+    assert entries[0]["catalog_id"] == "CATALOG#adm-audit" and entries[0]["actor_sub"] == "admin-sub-7"
+
+    del_admin = mod.delete_catalog(
+        _http_req("DELETE", path_params={"catalogId": "CATALOG#user-other"}, sub="admin-sub-7", is_admin=True)
+    )
+    assert del_admin.status_code == 200
+    entries = _log_entries(capsys.readouterr().out, "Privileged catalog deleted")
+    assert len(entries) == 1
+    assert entries[0]["catalog_id"] == "CATALOG#user-other" and entries[0]["actor_sub"] == "admin-sub-7"
+
+    mod.update_catalog(_http_req("PUT", body=body, path_params={"catalogId": "CATALOG#user-mine"}))
+    mod.delete_catalog(_http_req("DELETE", path_params={"catalogId": "CATALOG#user-mine"}))
+    plain_out = capsys.readouterr().out
+    assert _log_entries(plain_out, "Admin catalog updated") == []
+    assert _log_entries(plain_out, "Privileged catalog deleted") == []

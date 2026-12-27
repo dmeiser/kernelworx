@@ -852,7 +852,7 @@ locals {
   unit_ops_table_arns = [for k in local.unit_ops_table_keys : var.dynamodb_table_arns[k]]
   unit_ops_index_arns = [for arn in local.unit_ops_table_arns : "${arn}/index/*"]
   unit_ops_write_table_arns = [
-    for k in ["units", "public_order_throttles"] : var.dynamodb_table_arns[k]
+    for k in ["units", "public_order_throttles", "campaigns"] : var.dynamodb_table_arns[k]
   ]
 
   inventory_ops_table_keys = [

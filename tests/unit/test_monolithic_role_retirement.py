@@ -272,6 +272,11 @@ class TestPhase1TableAndRoleConsolidation:
                 actions = {a for s in statements for a in s["actions"]}
                 assert "dynamodb:Scan" not in actions, f"{role_label}.{policy_label} grants Scan"
 
+    def test_unit_ops_write_tables_include_campaigns(self) -> None:
+        assert _locals(IAM_DOC)["unit_ops_write_table_arns"] == (
+            '${[for k in ["units", "public_order_throttles", "campaigns"] : var.dynamodb_table_arns[k]]}'
+        )
+
     def test_dataset_role_is_strictly_read_only_and_new_role_outputs_exist(self) -> None:
         attached = _inline_policy_statements(IAM_DOC, "lambda_dataset_execution")
         assert [label for label, _ in attached] == ["lambda_dataset_dynamodb"]
