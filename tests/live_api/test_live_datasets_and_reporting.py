@@ -1474,11 +1474,15 @@ def test_unit_campaign_dataset_and_order_lines_isolation_and_redaction(
         assert dataset["creditSummaries"][0]["entries"][0]["actualMinutes"] == 60
         assert isinstance(dataset["snapshotAt"], str) and dataset["snapshotAt"].endswith("Z")
 
-        # The order-line page: limit=1 walks one order row per page, so the two
-        # orders converge in exactly two pages ending at a None token; every
-        # line is integers-only and its subtotal is quantity x price.
+        # The order-line page: limit=1 walks one order row per non-empty page,
+        # ending at a None token (DynamoDB may emit one trailing empty page
+        # when Count == Limit on the final item); every line is integers-only
+        # and its subtotal is quantity x price.
         pages, items = _walk_order_lines_settled(owner, unit_campaign_id, 1, 4)
-        assert len(pages) == 2
+        non_empty_pages = [page for page in pages if page["items"]]
+        assert len(non_empty_pages) == 2
+        assert len(pages) in (2, 3)
+        assert pages[0]["nextToken"] is not None
         assert pages[-1]["nextToken"] is None
         assert len(items) == 4
         prices = {caramel_id: _CARAMEL_PRICE_CENTS, butter_id: _BUTTER_PRICE_CENTS}
