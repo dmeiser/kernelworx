@@ -253,9 +253,10 @@ class TestAdminShellAndSearchUi:
         assert "Alex &lt;b&gt;Scout&lt;/b&gt;" in body
         assert "Alex <b>Scout</b>" not in body
         assert 'href="/admin/user-data/ACCOUNT%23u1"' in body
-        assert ">View Data</a>" in body
         assert 'hx-post="/api/ui/admin/users/ACCOUNT%23u1/reset-password"' in body
-        assert "Reset Password" in body
+        assert 'aria-label="Reset password for alex@example.com"' in body
+        assert "kw-icon-btn kw-icon-btn--xs" in body
+        assert "kw-table-wrap--borderless" in body
         assert 'aria-label="Delete user alex@example.com"' in body
         assert (
             '<kw-account-purge-stepper data-mode="admin" data-account-id="ACCOUNT#u1" data-email="alex@example.com">'
@@ -279,7 +280,7 @@ class TestAdminShellAndSearchUi:
             resp = _call("GET", "/api/ui/admin/users/search", query={"q": "only"})
         assert resp["statusCode"] == 200
         assert "only@example.com" in resp["body"]
-        assert "Found " not in resp["body"]
+        assert "Found 1 users matching &#34;only&#34;" in _plain_text(resp["body"])
 
         with patch.object(rest_admin, "admin_search_user", return_value=[]):
             empty = _call("GET", "/api/ui/admin/users/search", query={"q": "nobody"})

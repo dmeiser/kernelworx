@@ -119,10 +119,6 @@ def test_public_offer_htmx_preserves_testids_and_escapes_xss() -> None:
         "order-total",
         "remaining-orders",
         "submit-order",
-        "qty-dec-PRODUCT#p1",
-        "qty-inc-PRODUCT#p1",
-        "qty-val-PRODUCT#p1",
-        "payment-qr-Cash",
         "payment-label-Cash",
         "payment-method-Cash",
         "no-email-continue",
@@ -130,7 +126,12 @@ def test_public_offer_htmx_preserves_testids_and_escapes_xss() -> None:
         "product-row-PRODUCT#p1",
     ):
         assert f'data-testid="{testid}"' in html
-    assert "<kw-qr-payment" in html
+    assert 'aria-label="Quantity for Kettle Corn"' in html
+    assert "qty-dec-PRODUCT#p1" not in html
+    assert "qty-inc-PRODUCT#p1" not in html
+    assert "qty-val-PRODUCT#p1" not in html
+    assert "payment-qr-Cash" not in html
+    assert "kw-public-offer-wrap" in html
 
 
 def test_public_offer_htmx_sold_out_no_methods_and_unavailable() -> None:

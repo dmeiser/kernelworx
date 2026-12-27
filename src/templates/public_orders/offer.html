@@ -1,5 +1,5 @@
-<section class="kw-container kw-container--sm kw-section" id="kw-public-order-page">
-  <div class="kw-paper kw-card-content--lg kw-stack kw-stack--lg">
+<section class="kw-public-offer-wrap" id="kw-public-order-page">
+  <div class="kw-paper kw-stack kw-stack--lg">
     <div>
       <h4 class="kw-h4">{{ offer.sellerName }}</h4>
       <p class="kw-body1 kw-text-muted">{{ offer.campaignName }}</p>
@@ -102,7 +102,7 @@
       <hr class="kw-divider">
 
       <div class="kw-stack kw-stack--sm">
-        <h6 class="kw-h6">Products</h6>
+        <h6 class="kw-subtitle1">Products</h6>
         {% if offer.products %}
           {% for product in offer.products %}
           <div class="kw-row kw-row--between" data-testid="product-row-{{ product.productId }}" data-price-cents="{{ product.priceCents }}">
@@ -113,14 +113,7 @@
               <p class="kw-body2 kw-text-muted">{{ product.get('description') }}</p>
               {% endif %}
             </div>
-            <div class="kw-row">
-              <button
-                type="button"
-                class="kw-btn kw-btn--outlined kw-btn--sm"
-                aria-label="Decrease quantity for {{ product.productName }}"
-                data-testid="qty-dec-{{ product.productId }}"
-                data-qty-step="-1"
-              >-</button>
+            <div class="kw-input-box">
               <input
                 class="kw-input"
                 type="number"
@@ -129,15 +122,7 @@
                 min="0"
                 max="999"
                 aria-label="Quantity for {{ product.productName }}"
-                data-testid="qty-val-{{ product.productId }}"
               >
-              <button
-                type="button"
-                class="kw-btn kw-btn--outlined kw-btn--sm"
-                aria-label="Increase quantity for {{ product.productName }}"
-                data-testid="qty-inc-{{ product.productId }}"
-                data-qty-step="1"
-              >+</button>
             </div>
           </div>
           {% endfor %}
@@ -153,16 +138,13 @@
       <hr class="kw-divider">
 
       <div class="kw-stack kw-stack--sm">
-        <h6 class="kw-h6">Payment method</h6>
+        <h6 class="kw-subtitle1">Payment method</h6>
         {% for method in offer.paymentMethods %}
         <div class="kw-stack kw-stack--sm" data-testid="payment-method-{{ method.name }}">
           <label class="kw-check-label" data-testid="payment-label-{{ method.name }}">
-            <input class="kw-radio" type="radio" name="paymentMethod" value="{{ method.name }}"{% if loop.first %} checked{% endif %}>
+            <input class="kw-radio" type="radio" name="paymentMethod" value="{{ method.name }}">
             <span>{{ method.name }}</span>
           </label>
-          <div data-testid="payment-qr-{{ method.name }}">
-            <kw-qr-payment data-qr-url="{{ method.get('qrCodeUrl') or '' }}" data-method-name="{{ method.name }}"></kw-qr-payment>
-          </div>
         </div>
         {% endfor %}
       </div>

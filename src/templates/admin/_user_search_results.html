@@ -4,13 +4,11 @@
 {% elif not users %}
 {{ callout('No user found matching "' ~ query ~ '".', severity='warning') }}
 {% else %}
-{% if users | length > 1 %}
 {{ callout('Found ' ~ (users | length) ~ ' users matching "' ~ query ~ '"', severity='info') }}
-{% endif %}
-<div class="kw-table-wrap">
+<div class="kw-table-wrap kw-table-wrap--borderless">
   <table class="kw-table">
     <thead>
-      <tr><th>Email</th><th>Name</th><th>Status</th><th>Role</th><th>Created</th><th>Actions</th></tr>
+      <tr><th>Email</th><th>Name</th><th>Status</th><th>Role</th><th>Created</th><th class="kw-text-right">Actions</th></tr>
     </thead>
     <tbody>
       {% for user in users %}
@@ -20,14 +18,11 @@
         <td><span class="kw-chip kw-chip--{{ user.status_variant }}">{{ user.status_label }}</span></td>
         <td>{% if user.is_admin %}<span class="kw-chip kw-chip--primary">Admin</span>{% else %}<span class="kw-chip">User</span>{% endif %}</td>
         <td>{{ user.created_display }}</td>
-        <td>
-          <div class="kw-row">
-            <a class="kw-btn kw-btn--outlined kw-btn--sm" href="/admin/user-data/{{ user.account_id | urlencode }}">View Data</a>
-            <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" hx-post="/api/ui/admin/users/{{ user.account_id | urlencode }}/reset-password" hx-vals='{"email": "{{ user.email }}"}' hx-swap="none" title="Reset password">Reset Password</button>
-            <div class="kw-row kw-row--sm">
-              <button type="button" class="kw-btn kw-btn--outlined-danger kw-btn--sm" aria-label="Delete user {{ user.email }}" title="Catalogs are preserved">Delete</button>
-              <kw-account-purge-stepper data-mode="admin" data-account-id="{{ user.account_id }}" data-email="{{ user.email }}"></kw-account-purge-stepper>
-            </div>
+        <td class="kw-text-right">
+          <div class="kw-row kw-row--xs kw-row--right">
+            <button type="button" class="kw-icon-btn kw-icon-btn--xs" hx-post="/api/ui/admin/users/{{ user.account_id | urlencode }}/reset-password" hx-vals='{"email": "{{ user.email }}"}' hx-swap="none" aria-label="Reset password for {{ user.email }}" title="Reset password">{{ icon('LockReset', class_name='kw-icon kw-icon--sm') }}</button>
+            <button type="button" class="kw-icon-btn kw-icon-btn--xs" aria-label="Delete user {{ user.email }}" title="Catalogs are preserved">{{ icon('Delete', class_name='kw-icon kw-icon--sm') }}</button>
+            <kw-account-purge-stepper data-mode="admin" data-account-id="{{ user.account_id }}" data-email="{{ user.email }}"></kw-account-purge-stepper>
           </div>
         </td>
       </tr>

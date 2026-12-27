@@ -1,5 +1,17 @@
-{% from "partials/macros.html" import breadcrumbs, spinner %}
-{{ breadcrumbs(crumbs) }}
+{% from "partials/macros.html" import spinner %}
+<nav class="kw-breadcrumbs">
+  <ol class="kw-breadcrumbs__list">
+    {%- for item in crumbs %}
+    <li class="kw-breadcrumbs__item">
+      {%- if item.href and not loop.last %}
+      <button type="button" class="kw-breadcrumbs__link" data-nav="{{ item.href }}">{% if loop.first %}{{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}{% endif %}{{ item.label }}</button>
+      {%- else %}
+      <span class="kw-breadcrumbs__current"{% if loop.last %} aria-current="page"{% endif %}>{{ item.label }}</span>
+      {%- endif %}
+    </li>
+    {%- endfor %}
+  </ol>
+</nav>
 <div class="kw-stack kw-stack--lg">
   <section class="kw-paper">
     <div class="kw-card-content kw-card-content--padded">
