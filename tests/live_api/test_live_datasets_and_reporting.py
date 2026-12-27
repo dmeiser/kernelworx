@@ -893,6 +893,33 @@ class _DatasetCleaner:
                 failures.append(f"purge {pk}: {error}")
         return failures
 
+    def _purge_scout_orders(self, campaign_id: str) -> list[str]:
+        """Query ORDERS_TABLE_NAME by campaignId (paginated, zero Scan) and DeleteItem every row."""
+        failures: list[str] = []
+        table = self._table(os.getenv("ORDERS_TABLE_NAME", ""))
+        if table is None:
+            return failures
+        bare = campaign_id.rsplit("#", 1)[-1]
+        for candidate in frozenset({campaign_id, f"CAMPAIGN#{bare}"}):
+            try:
+                key: dict[str, Any] | None = None
+                while True:
+                    kwargs: dict[str, Any] = {
+                        "KeyConditionExpression": "campaignId = :cid",
+                        "ExpressionAttributeValues": {":cid": candidate},
+                    }
+                    if key is not None:
+                        kwargs["ExclusiveStartKey"] = key
+                    response = table.query(**kwargs)
+                    for item in response.get("Items", []):
+                        table.delete_item(Key={"campaignId": item["campaignId"], "orderId": item["orderId"]})
+                    key = response.get("LastEvaluatedKey")
+                    if key is None:
+                        break
+            except Exception as error:  # noqa: BLE001
+                failures.append(f"purge orders {candidate}: {error}")
+        return failures
+
     def _pk_candidates(self, prefix: str, identifier: str) -> frozenset[str]:
         """Every plausible partition-key spelling for one identifier: the data
         model pins the prefix but not whether the identifier is stored bare or
@@ -913,6 +940,10 @@ class _DatasetCleaner:
             for pk in self._pk_candidates("JOIN#", join_code):
                 failures.extend(self._purge_partition(pk))
         for campaign_id in self._scout_campaigns:
+            # Unit-linked orders (the join guard stamps their unit link) must
+            # go BEFORE deleteSellerProfile, which refuses a profile that
+            # still holds them.
+            failures.extend(self._purge_scout_orders(campaign_id))
             for pk in self._pk_candidates("CAMPAIGN_JOIN#", campaign_id):
                 failures.extend(self._purge_partition(pk))
         for profile_id in self._scout_profiles:

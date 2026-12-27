@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -853,9 +854,19 @@ def inventory_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator[_Inv
     profile_result = contributor.execute(_DELETE_PROFILE, {"profileId": scout_profile_id})
     if not profile_result.is_ok:
         failures.append(f"deleteSellerProfile {scout_profile_id}: {profile_result.errors!r}")
-    catalog_result = owner.execute(_DELETE_CATALOG, {"catalogId": catalog_id})
-    if not catalog_result.is_ok:
-        failures.append(f"deleteCatalog {catalog_id}: {catalog_result.errors!r}")
+    # Soft-delete the catalog, retrying transient CatalogInUse errors from
+    # catalogId-index GSI lag (mirrors conftest's ResourceTracker._delete_catalog).
+    for attempt in range(15):
+        catalog_result = owner.execute(_DELETE_CATALOG, {"catalogId": catalog_id})
+        if catalog_result.is_ok:
+            break
+        in_use = "CatalogInUse" in catalog_result.error_codes or any(
+            "using it" in msg.lower() for msg in catalog_result.error_messages
+        )
+        if not in_use or attempt == 14:
+            failures.append(f"deleteCatalog {catalog_id}: {catalog_result.errors!r}")
+            break
+        time.sleep(0.5)
     if failures:
         detail = "; ".join(failures)
         if os.getenv("LIVE_API_FAIL_ON_CLEANUP_ERROR") == "1":

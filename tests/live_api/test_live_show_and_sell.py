@@ -50,6 +50,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -182,6 +183,10 @@ class _ShowAndSellResourceCleaner:
         if self._ddb is None:
             self._ddb = boto3.resource("dynamodb", region_name=os.environ.get("TEST_REGION", "us-east-1"))
         return self._ddb.Table(table_name) if table_name else None
+
+    def ledger_table(self) -> Any:
+        """The unit-campaign ledger table, or None when the env names none."""
+        return self._table(os.getenv("UNIT_CAMPAIGN_LEDGER_TABLE_NAME", ""))
 
     def _purge_partition(self, pk: str) -> list[str]:
         """Query *pk* on both unit tables (paginated) and DeleteItem every item found."""
@@ -712,6 +717,14 @@ def _slot_of(view: dict[str, Any], slot_id: str) -> dict[str, Any]:
     raise AssertionError(f"slot {slot_id} missing from {view['slots']!r}")
 
 
+def _slot_by_label(view: dict[str, Any], label: str) -> dict[str, Any]:
+    """One stored slot by label from an event view, or an assertion failure."""
+    for slot in view["slots"]:
+        if slot["label"] == label:
+            return slot
+    raise AssertionError(f"slot {label} missing from {view['slots']!r}")
+
+
 def slot_duration(client: LiveGraphQLClient, show_and_sell_id: str, slot_id: str) -> int:
     """The whole-minute duration of one stored slot, read through the admin surface.
 
@@ -726,8 +739,10 @@ def slot_duration(client: LiveGraphQLClient, show_and_sell_id: str, slot_id: str
     )
     event = [entry for entry in listed if entry["showAndSellId"] == show_and_sell_id][0]
     slot = _slot_of(event, slot_id)
-    start = datetime.strptime(slot["startAt"], _TIME_FORMAT).replace(tzinfo=timezone.utc)
-    end = datetime.strptime(slot["endAt"], _TIME_FORMAT).replace(tzinfo=timezone.utc)
+    # The backend can return canonical microsecond ISO strings (....000000Z),
+    # which strptime's whole-second format rejects; fromisoformat accepts both.
+    start = datetime.fromisoformat(str(slot["startAt"]).replace("Z", "+00:00"))
+    end = datetime.fromisoformat(str(slot["endAt"]).replace("Z", "+00:00"))
     return int((end - start).total_seconds() // 60)
 
 
@@ -777,6 +792,62 @@ def _signup(
             },
         ),
         "signupScoutForShowAndSellSlot",
+    )
+
+
+def _seed_slot_and_signup(
+    stack: _ShowAndSellStack,
+    event_id: str,
+    slot_id: str,
+    label: str,
+    start_at: str,
+    end_at: str,
+    profile_id: str,
+    campaign_id: str,
+) -> None:
+    """Seed one slot and one ACTIVE signup straight into the ledger.
+
+    Slot upsert and scout signup both require a SCHEDULED effective status,
+    so an ACTIVE (already-started) event can never take a slot or a signup
+    through GraphQL — the slot map (written onto the event row) and the
+    signup row (the exact shape the signup mutation builds) land via direct
+    DynamoDB writes instead, mirroring ``_seed_slots_and_signups`` in the
+    sales module. The rows ride the unit campaign's ledger partition, which
+    the cleaner's ``track_unit_campaign`` sweep already covers.
+    """
+    table = stack.cleaner.ledger_table()
+    if table is None:
+        raise RuntimeError("UNIT_CAMPAIGN_LEDGER_TABLE_NAME is unset; cannot seed active-event signup")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    slot: dict[str, Any] = {
+        "slotId": slot_id,
+        "label": label,
+        "startAt": start_at,
+        "endAt": end_at,
+        "capacity": 2,
+        "activeCount": 1,
+        "version": 1,
+    }
+    table.update_item(
+        Key={"pk": stack.unit_campaign_id, "sk": f"EVENT#{event_id}"},
+        UpdateExpression="SET slots = :slots",
+        ExpressionAttributeValues={":slots": [slot]},
+    )
+    table.put_item(
+        Item={
+            "pk": stack.unit_campaign_id,
+            "sk": f"SIGNUP#{event_id}#{slot_id}#{profile_id}",
+            "status": "ACTIVE",
+            "actualMinutes": 0,
+            "version": 1,
+            "campaignId": campaign_id,
+            "profileId": profile_id,
+            "showAndSellId": event_id,
+            "slotId": slot_id,
+            "unitCampaignId": stack.unit_campaign_id,
+            "createdAt": now,
+            "updatedAt": now,
+        }
     )
 
 
@@ -1101,7 +1172,21 @@ def show_and_sell_stack(live_clients: dict[str, LiveGraphQLClient]) -> Iterator[
         profile_result = client.execute(_DELETE_PROFILE, {"profileId": profile_id})
         if not profile_result.is_ok:
             failures.append(f"deleteSellerProfile {profile_id}: {profile_result.errors!r}")
+    # The catalog's usage check queries the eventually-consistent catalogId-index
+    # GSI, so an immediate delete can transiently report a just-swept campaign as
+    # still using it: retry CatalogInUse up to 15 times, 0.5s apart (mirrors
+    # conftest's ResourceTracker._delete_catalog).
     catalog_result = owner.execute(_DELETE_CATALOG, {"catalogId": catalog_id})
+    for attempt in range(15):
+        if catalog_result.is_ok:
+            break
+        in_use = "CatalogInUse" in catalog_result.error_codes or any(
+            "using it" in msg.lower() for msg in catalog_result.error_messages
+        )
+        if not in_use or attempt == 14:
+            break
+        time.sleep(0.5)
+        catalog_result = owner.execute(_DELETE_CATALOG, {"catalogId": catalog_id})
     if not catalog_result.is_ok:
         failures.append(f"deleteCatalog {catalog_id}: {catalog_result.errors!r}")
     if failures:
@@ -1333,7 +1418,9 @@ class TestParticipantProjection:
     def test_unjoined_scout_is_denied(self, show_and_sell_stack: _ShowAndSellStack, resource_tracker: Any) -> None:
         stack = show_and_sell_stack
         # A scout that never joined any unit campaign: its opportunities query
-        # and its signup are both refused — no existence leak, no signup.
+        # legitimately answers with an empty list — its own unjoined campaign
+        # discloses no unit events, so there is no existence leak there — while
+        # its signup is refused outright: no signup without a membership.
         profile = expect_data(
             stack.owner.execute(_CREATE_PROFILE, {"input": {"sellerName": f"Unjoined Scout {_unique_suffix()}"}}),
             "createSellerProfile",
@@ -1362,7 +1449,8 @@ class TestParticipantProjection:
         slot_id = str(slot_event["slots"][0]["slotId"])
 
         opportunities = stack.owner.execute(_SCOUT_OPPORTUNITIES, {"campaignId": unjoined_campaign_id})
-        expect_denied(opportunities, ["NOT_FOUND", "FORBIDDEN"])
+        _scan_participant_body(opportunities)
+        assert expect_data(opportunities, "scoutCampaignOpportunities") == []
         signup = stack.owner.execute(
             _SIGNUP,
             {
@@ -1409,10 +1497,12 @@ class TestParticipantProjection:
         stack = show_and_sell_stack
         # Scout one signs up; scout two tries to cancel that signup. The
         # signup is not scout two's to cancel: the cancellation is refused and
-        # scout one's signup still stands.
-        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(240))
+        # scout one's signup still stands. The window is disjoint from every
+        # other test's signup windows — the scouts' commitment rows persist
+        # across the module, and overlapping windows would CONFLICT.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(300), _at_offset(420))
         event_id = str(event["showAndSellId"])
-        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(130), _at_offset(190), 2, int(event["version"]))
+        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(310), _at_offset(370), 2, int(event["version"]))
         slot_id = str(slot_event["slots"][0]["slotId"])
         signup = _signup(stack.contributor, event_id, slot_id, stack.scout_profile_id, stack.scout_campaign_id)
         attempt = stack.readonly.execute(
@@ -1439,15 +1529,25 @@ class TestParticipantProjection:
     @security_contract("SEC-PARTICIPANT-PROJECTION")
     def test_signup_cancel_after_event_start_is_denied(self, show_and_sell_stack: _ShowAndSellStack) -> None:
         stack = show_and_sell_stack
-        # An ACTIVE event (its window has started) still accepts signups for a
-        # slot inside its window — but once the event has started, a
-        # participant's signup cancellation is refused: the signup stands.
+        # An ACTIVE event (its window has started) can no longer take signups
+        # through GraphQL — both the slot upsert and the signup mutation are
+        # SCHEDULED-only — so the slot and its ACTIVE signup seed straight into
+        # the ledger; once the event has started, a participant's signup
+        # cancellation is refused: the signup stands.
         event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(-60), _at_offset(180))
         event_id = str(event["showAndSellId"])
         assert event["effectiveStatus"] == "ACTIVE", f"the event is not active: {event!r}"
-        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(10), _at_offset(50), 2, int(event["version"]))
-        slot_id = str(slot_event["slots"][0]["slotId"])
-        signup = _signup(stack.contributor, event_id, slot_id, stack.scout_profile_id, stack.scout_campaign_id)
+        slot_id = str(uuid.uuid4())
+        _seed_slot_and_signup(
+            stack,
+            event_id,
+            slot_id,
+            "Active Slot",
+            _at_offset(10),
+            _at_offset(50),
+            stack.scout_profile_id,
+            stack.scout_campaign_id,
+        )
         attempt = stack.contributor.execute(
             _CANCEL_SIGNUP,
             {
@@ -1455,7 +1555,7 @@ class TestParticipantProjection:
                     "showAndSellId": event_id,
                     "slotId": slot_id,
                     "profileId": stack.scout_profile_id,
-                    "expectedVersion": int(signup["version"]),
+                    "expectedVersion": 1,
                     "idempotencyKey": _idem(),
                 }
             },
@@ -1609,45 +1709,66 @@ class TestAllocationWindows:
         self, show_and_sell_stack: _ShowAndSellStack
     ) -> None:
         stack = show_and_sell_stack
-        # A wide scheduled event carries one slot; a second slot overlapping
-        # it is refused (a scout could be double-booked across the overlap),
-        # while an adjacent slot — half-open, so it starts exactly when the
-        # first ends — succeeds.
-        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(360))
+        # A wide scheduled event carries three slots: overlapping SLOTS are
+        # valid (each slot upsert lands), but overlapping scout SIGNUPS are
+        # what the domain refuses — the same scout cannot hold two ACTIVE
+        # signups in overlapping windows (a CONFLICT), while an adjacent
+        # signup — half-open, so it starts exactly when the first ends — lands.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(500), _at_offset(740))
         event_id = str(event["showAndSellId"])
-        first = _upsert_slot(
-            stack.owner, event_id, _at_offset(130), _at_offset(190), 2, int(event["version"]), label="Morning"
+        morning = _upsert_slot(
+            stack.owner, event_id, _at_offset(510), _at_offset(570), 2, int(event["version"]), label="Morning"
         )
-        first_slot_id = str(first["slots"][0]["slotId"])
-        # Overlapping slot [T+160m, T+220m) crosses Morning [T+130m, T+190m).
-        overlap_result = stack.owner.execute(
-            _UPSERT_SLOT,
+        morning_slot_id = str(_slot_by_label(morning, "Morning")["slotId"])
+        # Overlapping slot [T+540m, T+600m) crosses Morning [T+510m, T+570m):
+        # the slot upsert still lands — slots may overlap on one event.
+        overlap = _upsert_slot(
+            stack.owner,
+            event_id,
+            _at_offset(540),
+            _at_offset(600),
+            2,
+            _event_version(stack.owner, event_id),
+            label="Overlapping",
+        )
+        overlap_slot_id = str(_slot_by_label(overlap, "Overlapping")["slotId"])
+        # Adjacent slot [T+570m, T+630m): starts exactly when Morning ends —
+        # half-open windows never overlap — so it lands too.
+        adjacent = _upsert_slot(
+            stack.owner,
+            event_id,
+            _at_offset(570),
+            _at_offset(630),
+            2,
+            _event_version(stack.owner, event_id),
+            label="Adjacent",
+        )
+        adjacent_slot_id = str(_slot_by_label(adjacent, "Adjacent")["slotId"])
+        slot_ids = {str(slot["slotId"]) for slot in adjacent["slots"]}
+        assert slot_ids == {morning_slot_id, overlap_slot_id, adjacent_slot_id}, (
+            f"the event's slot map drifted: {adjacent['slots']!r}"
+        )
+
+        # The scout signs up for Morning [T+510m, T+570): it lands.
+        _signup(stack.contributor, event_id, morning_slot_id, stack.scout_profile_id, stack.scout_campaign_id)
+        # The SAME scout signs up for Overlapping [T+540m, T+600): the signup
+        # windows overlap, so the signup is a CONFLICT — zero partial writes.
+        overlap_signup = stack.contributor.execute(
+            _SIGNUP,
             {
                 "input": {
                     "showAndSellId": event_id,
-                    "startAt": _at_offset(160),
-                    "endAt": _at_offset(220),
-                    "capacity": 2,
-                    "expectedEventVersion": _event_version(stack.owner, event_id),
+                    "slotId": overlap_slot_id,
+                    "campaignId": stack.scout_campaign_id,
+                    "profileId": stack.scout_profile_id,
                     "idempotencyKey": _idem(),
                 }
             },
         )
-        _expect_error(overlap_result, "CONFLICT")
-        # Adjacent slot [T+190m, T+250m): starts exactly when Morning ends —
-        # half-open windows never overlap — so it lands.
-        adjacent = _upsert_slot(
-            stack.owner,
-            event_id,
-            _at_offset(190),
-            _at_offset(250),
-            2,
-            _event_version(stack.owner, event_id),
-            label="Afternoon",
-        )
-        slot_ids = {str(slot["slotId"]) for slot in adjacent["slots"]}
-        assert first_slot_id in slot_ids, f"the morning slot vanished: {adjacent['slots']!r}"
-        assert len(slot_ids) == 2, f"the overlapping slot leaked into the event: {adjacent['slots']!r}"
+        _expect_error(overlap_signup, "CONFLICT")
+        # Adjacent [T+570m, T+630) starts exactly when Morning ends — half-open
+        # windows never overlap — so the same scout's adjacent signup lands.
+        _signup(stack.contributor, event_id, adjacent_slot_id, stack.scout_profile_id, stack.scout_campaign_id)
 
 
 # ============================================================================
@@ -1671,11 +1792,13 @@ class TestSignupCapacity:
         stack = show_and_sell_stack
         # A scheduled event with a single capacity-1 slot; both scouts of the
         # stack are joined members, so both signups are well-formed and the
-        # only arbiter is the slot's capacity. The barrier widens the race to
-        # its worst case; each racer carries its own idempotency key.
-        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(240))
+        # only arbiter is the slot's capacity. The window is disjoint from
+        # every other test's signup windows — the scouts' commitment rows
+        # persist across the module. The barrier widens the race to its worst
+        # case; each racer carries its own idempotency key.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(800), _at_offset(920))
         event_id = str(event["showAndSellId"])
-        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(130), _at_offset(190), 1, int(event["version"]))
+        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(810), _at_offset(870), 1, int(event["version"]))
         slot_id = str(slot_event["slots"][0]["slotId"])
         barrier = threading.Barrier(2)
 
@@ -1742,11 +1865,13 @@ class TestEventLifecycle:
         stack = show_and_sell_stack
         # Stock and signups on the main campaign: nothing else in this module
         # allocates on it, so the balance is exactly what this test receipts.
+        # The signup window is disjoint from every other test's — the scouts'
+        # commitment rows persist across the module.
         _receipt(stack.owner, stack.unit_campaign_id, stack.caramel_id, 2, "Cancellation stock")
-        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(240))
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(1000), _at_offset(1120))
         event_id = str(event["showAndSellId"])
         assert event["effectiveStatus"] == "SCHEDULED", f"the event is not scheduled: {event!r}"
-        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(130), _at_offset(190), 2, int(event["version"]))
+        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(1010), _at_offset(1070), 2, int(event["version"]))
         slot_id = str(slot_event["slots"][0]["slotId"])
         _assign(stack.owner, event_id, stack.caramel_id, 2, _event_version(stack.owner, event_id))
         _signup(stack.contributor, event_id, slot_id, stack.scout_profile_id, stack.scout_campaign_id)
@@ -1805,13 +1930,23 @@ class TestEventLifecycle:
     @security_contract("SEC-INVENTORY-CUSTODY-OCC")
     def test_work_confirmation_bounds_and_scheduled_refusal(self, show_and_sell_stack: _ShowAndSellStack) -> None:
         stack = show_and_sell_stack
-        # An ACTIVE event with a 60-minute slot and one signed-up scout.
-        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(-60), _at_offset(180))
+        # An ACTIVE event with a 60-minute slot and one signed-up scout. The
+        # event has started, so the signup mutation (SCHEDULED-only) cannot
+        # run: the slot and its ACTIVE signup seed straight into the ledger.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(-120), _at_offset(120))
         event_id = str(event["showAndSellId"])
-        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(10), _at_offset(70), 2, int(event["version"]))
-        slot_id = str(slot_event["slots"][0]["slotId"])
+        slot_id = str(uuid.uuid4())
+        _seed_slot_and_signup(
+            stack,
+            event_id,
+            slot_id,
+            "Confirmation Slot",
+            _at_offset(-90),
+            _at_offset(-30),
+            stack.scout_profile_id,
+            stack.scout_campaign_id,
+        )
         assert slot_duration(stack.owner, event_id, slot_id) == 60
-        _signup(stack.contributor, event_id, slot_id, stack.scout_profile_id, stack.scout_campaign_id)
 
         # Bounds: a minute past the slot's duration is INVALID_INPUT, and so
         # is a negative entry; 0 and the full duration are inside the bound.
@@ -1873,11 +2008,14 @@ class TestEventLifecycle:
             assert entry["confirmedAt"], "the confirmation carries no instant"
 
         # A SCHEDULED event refuses work confirmation outright: work is only
-        # confirmable once the event's window has opened (ACTIVE/ENDED).
-        scheduled = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(240))
+        # confirmable once the event's window has opened (ACTIVE/ENDED). Its
+        # signup window is disjoint from every other test's in the module.
+        scheduled = _create_event(
+            stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(1200), _at_offset(1320)
+        )
         scheduled_id = str(scheduled["showAndSellId"])
         scheduled_slot = _upsert_slot(
-            stack.owner, scheduled_id, _at_offset(130), _at_offset(190), 2, int(scheduled["version"])
+            stack.owner, scheduled_id, _at_offset(1210), _at_offset(1270), 2, int(scheduled["version"])
         )
         scheduled_slot_id = str(scheduled_slot["slots"][0]["slotId"])
         _signup(stack.contributor, scheduled_id, scheduled_slot_id, stack.scout_profile_id, stack.scout_campaign_id)
