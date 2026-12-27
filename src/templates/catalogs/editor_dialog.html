@@ -1,0 +1,106 @@
+<dialog id="{{ dialog_id }}" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="{{ dialog_id }}-title">
+  <div class="kw-dialog-title">
+    <h2 id="{{ dialog_id }}-title" class="kw-h6">{{ dialog_title }}</h2>
+    <button type="button" class="kw-btn kw-btn--icon kw-btn--sm" aria-label="Close" data-dialog-close="{{ dialog_id }}">
+      {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
+    </button>
+  </div>
+  <form
+    {% if dialog_method == 'put' %}hx-put="{{ dialog_action }}"{% else %}hx-post="{{ dialog_action }}"{% endif %}
+    hx-target="#kw-catalogs-page"
+    hx-swap="outerHTML"
+    hx-target-422="#{{ dialog_id }}-error"
+  >
+    <div class="kw-dialog-content kw-stack">
+      <div id="{{ dialog_id }}-error"></div>
+      <div class="kw-field">
+        <label class="kw-label" for="{{ dialog_id }}-name">Catalog Name</label>
+        <div class="kw-input-box">
+          <input
+            id="{{ dialog_id }}-name"
+            class="kw-input"
+            type="text"
+            name="catalogName"
+            value="{{ catalog.catalogName if catalog else '' }}"
+            required
+          >
+        </div>
+      </div>
+
+      <input type="hidden" name="tab" value="{{ active_tab }}">
+
+      <div class="kw-stack kw-stack--sm" data-product-list>
+        <div class="kw-row kw-row--between">
+          <span class="kw-subtitle2">Products</span>
+          <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-add-product-row="{{ dialog_id }}">
+            {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
+            Add Product
+          </button>
+        </div>
+        {% set products = catalog.products if (catalog and catalog.products) else [{'productId': '', 'productName': '', 'description': '', 'priceCents': 0}] %}
+        {% for product in products %}
+        <div class="kw-card kw-card-body kw-stack kw-stack--sm" data-product-row>
+          {% if product.get('productId') %}
+          <input type="hidden" name="productId" value="{{ product.get('productId') }}">
+          {% endif %}
+          <div class="kw-row kw-row--between">
+            <span class="kw-caption">Product {{ loop.index }}</span>
+            <button
+              type="button"
+              class="kw-btn kw-btn--icon kw-btn--sm kw-text-error"
+              aria-label="Remove product {{ loop.index }}"
+              data-remove-product-row
+            >
+              {{ icon('Delete', class_name='kw-icon kw-icon--sm') }}
+            </button>
+          </div>
+          <div class="kw-field">
+            <label class="kw-label" for="{{ dialog_id }}-pname-{{ loop.index }}">Product Name</label>
+            <div class="kw-input-box">
+              <input
+                id="{{ dialog_id }}-pname-{{ loop.index }}"
+                class="kw-input"
+                type="text"
+                name="productName"
+                value="{{ product.productName }}"
+                required
+              >
+            </div>
+          </div>
+          <div class="kw-field">
+            <label class="kw-label" for="{{ dialog_id }}-pdesc-{{ loop.index }}">Description (optional)</label>
+            <div class="kw-input-box">
+              <input
+                id="{{ dialog_id }}-pdesc-{{ loop.index }}"
+                class="kw-input"
+                type="text"
+                name="description"
+                value="{{ product.get('description') or '' }}"
+              >
+            </div>
+          </div>
+          <div class="kw-field">
+            <label class="kw-label" for="{{ dialog_id }}-pprice-{{ loop.index }}">Price</label>
+            <div class="kw-input-box">
+              <input
+                id="{{ dialog_id }}-pprice-{{ loop.index }}"
+                class="kw-input"
+                type="number"
+                name="price"
+                step="0.01"
+                min="0"
+                value="{{ product.priceCents | format_cents_decimal if catalog else '' }}"
+                required
+              >
+            </div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="kw-dialog-actions">
+      <button type="button" class="kw-btn kw-btn--text" data-dialog-close="{{ dialog_id }}">Cancel</button>
+      <button type="submit" class="kw-btn kw-btn--primary">Save Catalog</button>
+    </div>
+  </form>
+</dialog>

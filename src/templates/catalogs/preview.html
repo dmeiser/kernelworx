@@ -1,0 +1,59 @@
+{% from "partials/macros.html" import chip %}
+<div class="kw-stack kw-stack--lg" id="kw-catalog-preview">
+  <div class="kw-row">
+    <a class="kw-btn kw-btn--outlined" href="/catalogs">
+      {{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}
+      Back
+    </a>
+    <div>
+      <h5 class="kw-h5">{{ catalog.catalogName }}</h5>
+      <p class="kw-body2 kw-text-muted">{{ product_count }} product{% if product_count != 1 %}s{% endif %}</p>
+    </div>
+  </div>
+
+  <div class="kw-card kw-card-body">
+    <div class="kw-row kw-row--between">
+      <div class="kw-row">
+        {% if catalog.catalogType == 'ADMIN_MANAGED' %}
+          {{ chip('Admin-Managed', variant='primary') }}
+        {% else %}
+          {{ chip('User-Created', variant='default') }}
+        {% endif %}
+        {% if catalog.get('isPublic') %}
+          {{ chip('Public', variant='primary') }}
+        {% endif %}
+      </div>
+      <a class="kw-btn kw-btn--primary" href="/create-campaign?catalogId={{ catalog.catalogId | urlencode }}">
+        {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
+        Create Campaign
+      </a>
+    </div>
+  </div>
+
+  {% if catalog.products %}
+  <div class="kw-card kw-table-wrap">
+    <table class="kw-table">
+      <thead>
+        <tr>
+          <th>Product Name</th>
+          <th>Description</th>
+          <th>Price</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for product in catalog.products %}
+        <tr>
+          <td><strong>{{ product.productName }}</strong></td>
+          <td>{{ product.get('description') or '-' }}</td>
+          <td>{{ product.priceCents | format_cents }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="kw-card kw-card-body kw-card-body--lg kw-text-center">
+    <p class="kw-body1 kw-text-muted">No products in this catalog</p>
+  </div>
+  {% endif %}
+</div>

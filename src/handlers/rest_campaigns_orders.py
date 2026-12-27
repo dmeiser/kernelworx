@@ -73,6 +73,7 @@ else:  # pragma: no cover
         from ..utils.validation import validate_unit_number
 
 from .campaign_operations import _verify_campaign_deleted, _verify_order_keys_deleted, delete_order_keys
+from .ui_campaigns_orders import register_ui_routes
 
 PUBLIC_ORDER_ACK_VERSION = 1
 MAX_ALLOWED_PAYMENT_METHODS = 25
@@ -759,10 +760,10 @@ def _normalize_order_date(value: Any) -> tuple[str, str]:
     return text, dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _create_customer_fields(body: Mapping[str, Any]) -> dict[str, Any]:
+def _create_customer_fields(body: Mapping[str, Any], order_date: str) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "customerName": _non_blank_str(body.get("customerName"), "customerName"),
-        "orderDate": _normalize_order_date(body.get("orderDate"))[0],
+        "orderDate": order_date,
         "paymentMethod": _non_blank_str(body.get("paymentMethod"), "paymentMethod"),
     }
     phone = _optional_phone(body.get("customerPhone"))
@@ -993,6 +994,22 @@ def get_order(req: HttpRequest) -> HttpResponse:
     return json_response(_order_view(order), cache_control=NO_STORE)
 
 
+def _order_update_condition(
+    values: Mapping[str, Any],
+    names: dict[str, str],
+    expr_vals: dict[str, Any],
+) -> str:
+    condition = (
+        "attribute_exists(orderId) AND totalAmountCents = :expectedTotal "
+        "AND (attribute_not_exists(fulfillmentVersion) OR fulfillmentVersion = :expectedFv)"
+    )
+    if values.get("status") == "CONFIRMED":
+        names["#status"] = "status"
+        expr_vals[":confirmed"] = "CONFIRMED"
+        condition += " AND #status <> :confirmed"
+    return condition
+
+
 @router.route("PATCH", "/api/v1/campaigns/orders/{orderId}", cache_control=NO_STORE)
 def update_order(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
@@ -1009,15 +1026,13 @@ def update_order(req: HttpRequest) -> HttpResponse:
             ":expectedFv": _int_or_zero(order.get("fulfillmentVersion")),
         }
     )
+    condition = _order_update_condition(values, names, expr_vals)
     uow = TransactUnitOfWork()
     uow.update(
         tables.orders.table_name,
         {"campaignId": order["campaignId"], "orderId": order["orderId"]},
         expr,
-        condition_expression=(
-            "attribute_exists(orderId) AND totalAmountCents = :expectedTotal "
-            "AND (attribute_not_exists(fulfillmentVersion) OR fulfillmentVersion = :expectedFv)"
-        ),
+        condition_expression=condition,
         expression_attribute_names=names,
         expression_attribute_values=expr_vals,
     )
@@ -1138,7 +1153,7 @@ def create_order(req: HttpRequest) -> HttpResponse:
     body = _body(req)
     _check_no_price_fields(body)
     order_date, canonical_utc = _normalize_order_date(body.get("orderDate"))
-    customer_fields = {**_create_customer_fields(body), "orderDate": order_date}
+    customer_fields = _create_customer_fields(body, order_date)
     products_map = _catalog_products_map(campaign)
     lines, total_cents = _build_create_lines(body.get("lineItems"), products_map)
     db_cid = str(campaign["campaignId"])
@@ -1257,4 +1272,5 @@ def delete_campaign(req: HttpRequest) -> HttpResponse:
     return json_response({"deleted": True}, cache_control=NO_STORE)
 
 
+register_ui_routes(router)
 lambda_handler = router.as_lambda_handler()

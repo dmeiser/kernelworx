@@ -1,0 +1,650 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from typing import Any
+from urllib.parse import urlencode
+
+import boto3
+import pytest
+from moto import mock_aws
+
+from src.handlers import rest_campaigns_orders as mod
+from src.handlers import ui_campaigns_orders as ui
+from src.utils.dynamodb import reset_dynamodb_resource
+from src.utils.errors import AppError, ErrorCode
+from src.utils.http_router import HttpRequest
+from src.utils.memory_cache import catalog_cache
+from tests.unit.table_schemas import get_all_table_schemas
+
+OWNER_ACCOUNT = "ACCOUNT#user-1"
+OWNER_SUB = "user-1"
+WRITER_ACCOUNT = "ACCOUNT#writer-1"
+WRITER_SUB = "writer-1"
+READER_ACCOUNT = "ACCOUNT#reader-1"
+READER_SUB = "reader-1"
+STRANGER_SUB = "stranger-1"
+
+
+@pytest.fixture
+def ddb(aws_credentials: None) -> Iterator[Any]:
+    with mock_aws():
+        resource = boto3.resource("dynamodb", region_name="us-east-1")
+        for schema in get_all_table_schemas():
+            resource.create_table(**schema).wait_until_exists()
+        reset_dynamodb_resource()
+        catalog_cache.clear()
+        yield resource
+        catalog_cache.clear()
+        reset_dynamodb_resource()
+
+
+def _seed_account(ddb: Any, account_id: str = OWNER_ACCOUNT, methods: list[dict[str, Any]] | None = None) -> None:
+    ddb.Table("kernelworx-accounts-ue1-dev").put_item(
+        Item={
+            "accountId": account_id,
+            "preferences": {
+                "paymentMethods": methods
+                if methods is not None
+                else [{"name": "Venmo"}, {"name": "venmo"}, {"name": " "}, "bad-entry"]
+            },
+        }
+    )
+
+
+def _seed_profile(ddb: Any, owner: str = OWNER_ACCOUNT, profile_id: str = "PROFILE#p1", name: str = "Ada") -> None:
+    ddb.Table("kernelworx-profiles-v2-ue1-dev").put_item(
+        Item={"ownerAccountId": owner, "profileId": profile_id, "sellerName": name}
+    )
+
+
+def _seed_share(
+    ddb: Any,
+    profile_id: str,
+    target_account: str,
+    owner_account: str,
+    permissions: list[str],
+) -> None:
+    ddb.Table("kernelworx-shares-ue1-dev").put_item(
+        Item={
+            "profileId": profile_id,
+            "targetAccountId": target_account,
+            "ownerAccountId": owner_account,
+            "permissions": permissions,
+        }
+    )
+
+
+def _seed_catalog(
+    ddb: Any,
+    catalog_id: str = "CATALOG#cat1",
+    *,
+    name: str = "Fall Catalog",
+    owner: str = OWNER_ACCOUNT,
+    catalog_type: str = "USER_CREATED",
+    is_public: bool = False,
+) -> None:
+    ddb.Table("kernelworx-catalogs-ue1-dev").put_item(
+        Item={
+            "catalogId": catalog_id,
+            "catalogName": name,
+            "catalogType": catalog_type,
+            "ownerAccountId": owner,
+            "isPublic": is_public,
+            "isPublicStr": "true" if is_public else "false",
+            "products": [
+                {"productId": "PRODUCT#p1", "productName": "Popcorn", "priceCents": 1000, "sortOrder": 0},
+                {"productId": "PRODUCT#p2", "productName": "Caramel", "priceCents": 1500, "sortOrder": 1},
+            ],
+            "isDeleted": False,
+            "createdAt": "2026-01-01T00:00:00.000000Z",
+        }
+    )
+
+
+def _seed_campaign(
+    ddb: Any,
+    profile_id: str = "PROFILE#p1",
+    campaign_id: str = "CAMPAIGN#c1",
+    *,
+    name: str = "Fall Sale",
+    year: int = 2026,
+    is_active: bool = True,
+    catalog_id: str = "CATALOG#cat1",
+    **extra: Any,
+) -> None:
+    ddb.Table("kernelworx-campaigns-v2-ue1-dev").put_item(
+        Item={
+            "profileId": profile_id,
+            "campaignId": campaign_id,
+            "campaignName": name,
+            "campaignYear": year,
+            "catalogId": catalog_id,
+            "isActive": is_active,
+            "totalOrders": 0,
+            "totalRevenueCents": 0,
+            **extra,
+        }
+    )
+
+
+def _seed_order(
+    ddb: Any,
+    campaign_id: str = "CAMPAIGN#c1",
+    order_id: str = "ORDER#c1#o1",
+    profile_id: str = "PROFILE#p1",
+    **extra: Any,
+) -> None:
+    ddb.Table("kernelworx-orders-v2-ue1-dev").put_item(
+        Item={
+            "campaignId": campaign_id,
+            "orderId": order_id,
+            "profileId": profile_id,
+            "customerName": "Grace Hopper",
+            "customerPhone": "+15551234567",
+            "orderDate": "2026-09-10",
+            "paymentMethod": "Cash",
+            "lineItems": [
+                {
+                    "lineItemId": "li-1",
+                    "productId": "PRODUCT#p1",
+                    "productName": "Popcorn",
+                    "quantity": 2,
+                    "pricePerUnitCents": 1000,
+                    "subtotalCents": 2000,
+                    "fulfilledQuantity": 0,
+                }
+            ],
+            "totalAmountCents": 2000,
+            "fulfillmentVersion": 0,
+            "fulfillments": [],
+            **extra,
+        }
+    )
+
+
+def _call_ui(
+    method: str,
+    path: str,
+    *,
+    form: list[tuple[str, str]] | None = None,
+    json_body: Any = None,
+    query: dict[str, str] | None = None,
+    headers_extra: dict[str, str] | None = None,
+    sub: str = OWNER_SUB,
+) -> tuple[int, str, dict[str, str]]:
+    headers = {"hx-request": "true", "x-requested-with": "fetch", **(headers_extra or {})}
+    if json_body is not None:
+        headers["content-type"] = "application/json"
+        body = json.dumps(json_body)
+    elif form is not None:
+        headers["content-type"] = "application/x-www-form-urlencoded"
+        body = urlencode(form)
+    else:
+        body = ""
+    event = {
+        "httpMethod": method,
+        "path": path,
+        "headers": headers,
+        "queryStringParameters": query or {},
+        "requestContext": {"authorizer": {"claims": {"sub": sub, "token_use": "id", "mfa": False}}, "requestId": "r1"},
+        "body": body,
+    }
+    resp = mod.lambda_handler(event, None)
+    return resp["statusCode"], resp.get("body", ""), resp["headers"]
+
+
+def test_ui_campaign_routes_are_no_store_no_mfa_and_static_first() -> None:
+    specs = [s for s in mod.router.list_routes() if s.pattern.startswith("/api/ui/campaigns")]
+    for spec in specs:
+        assert spec.cache_control == "no-store"
+        assert spec.require_mfa is False
+    patterns = [s.pattern for s in specs]
+    assert patterns.index("/api/ui/campaigns/create") < patterns.index("/api/ui/campaigns/{campaignId}/shell")
+    assert patterns.index("/api/ui/campaigns/by-profile/{profileId}") < patterns.index(
+        "/api/ui/campaigns/{campaignId}/shell"
+    )
+    assert patterns.index("/api/ui/campaigns/orders/{orderId}/edit") < patterns.index(
+        "/api/ui/campaigns/{campaignId}/orders"
+    )
+
+
+def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1", "Ada")
+    _seed_profile(ddb, "ACCOUNT#other", "PROFILE#p2", "Shared Kid")
+    _seed_share(ddb, "PROFILE#p2", OWNER_ACCOUNT, "ACCOUNT#other", ["WRITE"])
+    _seed_share(ddb, "PROFILE#p3", OWNER_ACCOUNT, "ACCOUNT#other", ["READ"])
+    _seed_share(ddb, "PROFILE#p4", OWNER_ACCOUNT, "", ["WRITE"])
+    _seed_share(ddb, "PROFILE#p5", OWNER_ACCOUNT, "ACCOUNT#other", ["WRITE"])
+    _seed_catalog(ddb, "CATALOG#cat1", name="Mine")
+    _seed_catalog(
+        ddb, "CATALOG#cat-m", name="Official", owner="ACCOUNT#admin", catalog_type="ADMIN_MANAGED", is_public=True
+    )
+    _seed_catalog(
+        ddb, "CATALOG#cat-m-own", name="Own Official", owner=OWNER_ACCOUNT, catalog_type="ADMIN_MANAGED", is_public=True
+    )
+
+    status, html, _ = _call_ui(
+        "GET",
+        "/api/ui/campaigns/create",
+        query={"profileId": "PROFILE#p1", "catalogId": "CATALOG#cat1"},
+    )
+    assert status == 200
+    assert "Ada (Owner)" in html
+    assert "Shared Kid (Shared)" in html
+    assert "Official (Official)" in html
+
+    s_post, _, h_post = _call_ui(
+        "POST",
+        "/api/ui/campaigns",
+        form=[
+            ("profileId", "PROFILE#p1"),
+            ("catalogId", "CATALOG#cat1"),
+            ("campaignName", "Spring Sale"),
+            ("campaignYear", "2026"),
+            ("startDate", "2026-03-01"),
+            ("unitType", "Pack"),
+            ("unitNumber", "42"),
+            ("city", "Austin"),
+            ("state", "TX"),
+        ],
+    )
+    assert s_post == 201
+    assert "HX-Redirect" in h_post
+    assert "PROFILE%23p1" in h_post["HX-Redirect"]
+    assert "CAMPAIGN%23" in h_post["HX-Redirect"]
+
+    s_post_min, _, _ = _call_ui(
+        "POST",
+        "/api/ui/campaigns",
+        form=[
+            ("profileId", "PROFILE#p1"),
+            ("catalogId", "CATALOG#cat1"),
+            ("campaignName", "Minimal Sale"),
+            ("campaignYear", "2026"),
+        ],
+    )
+    assert s_post_min == 201
+
+    s_json, _, h_json = _call_ui(
+        "POST",
+        "/api/ui/campaigns",
+        json_body={
+            "profileId": "PROFILE#p1",
+            "catalogId": "CATALOG#cat1",
+            "campaignName": "JSON Sale",
+            "campaignYear": 2026,
+        },
+    )
+    assert s_json == 201 and "HX-Redirect" in h_json
+
+    s_bad_int, _, _ = _call_ui(
+        "POST",
+        "/api/ui/campaigns",
+        form=[
+            ("profileId", "PROFILE#p1"),
+            ("catalogId", "CATALOG#cat1"),
+            ("campaignName", "Bad"),
+            ("campaignYear", "abc"),
+        ],
+    )
+    assert s_bad_int == 422
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#inactive", name="Old Sale", year=2024, is_active=False)
+    s_list, html_list, _ = _call_ui("GET", "/api/ui/campaigns/by-profile/PROFILE%23p1")
+    assert s_list == 200
+    assert "Active Campaigns" in html_list
+    assert "Inactive Campaigns" in html_list
+    assert "Old Sale 2024" in html_list
+    assert "New Campaign" in html_list
+
+    s_nf, html_nf, _ = _call_ui("GET", "/api/ui/campaigns/by-profile/PROFILE%23p1", sub=STRANGER_SUB)
+    assert s_nf == 200
+    assert "Profile not found or you don't have access to this profile." in html_nf
+
+    def _boom(*_args: Any, **_kwargs: Any) -> str:
+        raise AppError(ErrorCode.INVALID_INPUT, "bad id")
+
+    monkeypatch.setattr(mod, "_require_profile_read", _boom)
+    s_err, _, _ = _call_ui("GET", "/api/ui/campaigns/by-profile/PROFILE%23p1")
+    assert s_err == 422
+
+
+def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_account(ddb)
+    _seed_profile(ddb)
+    _seed_share(ddb, "PROFILE#p1", READER_ACCOUNT, OWNER_ACCOUNT, ["READ"])
+    _seed_share(ddb, "PROFILE#p1", WRITER_ACCOUNT, OWNER_ACCOUNT, ["WRITE"])
+    _seed_catalog(ddb)
+    _seed_campaign(ddb, startDate="2026-09-01", endDate="2026-10-01")
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#c-start", startDate="2026-09-01")
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#c-no-date")
+
+    s_shell, html_shell, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/shell", query={"tab": "summary"})
+    assert s_shell == 200
+    assert "Scouts" in html_shell
+    assert "Ada" in html_shell
+    assert "Fall Sale 2026" in html_shell
+    assert "Back to campaigns" in html_shell
+    assert 'role="tablist"' in html_shell
+    assert '<div id="kw-campaign-tab-panel"></div>' in html_shell
+    assert "Sep 1, 2026 - Oct 1, 2026" in html_shell
+    assert "Settings" in html_shell
+
+    _, html_reader_shell, _ = _call_ui(
+        "GET", "/api/ui/campaigns/CAMPAIGN%23c-start/shell", query={"tab": "bogus"}, sub=READER_SUB
+    )
+    assert "Settings" not in html_reader_shell
+    assert "Sep 1, 2026" in html_reader_shell
+
+    _, html_nodate, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c-no-date/shell")
+    assert "Fall Sale 2026" in html_nodate
+
+    _seed_order(ddb, order_id="ORDER#c1#o1", orderSource="PUBLIC", status="NEW")
+    _seed_order(ddb, order_id="ORDER#c1#o2", customerName="Ada Two", paymentMethod="OldMethod", lineItems="bad")
+    _seed_order(
+        ddb,
+        order_id="ORDER#c1#o3",
+        customerName="Bob",
+        lineItems=[
+            "bad-line",
+            {"productId": "PRODUCT#p2", "productName": "Caramel", "quantity": 1, "subtotalCents": 1500},
+        ],
+        totalAmountCents=1500,
+        status="CONFIRMED",
+    )
+
+    s_orders, html_orders, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/orders")
+    assert s_orders == 200
+    assert "New Order" in html_orders
+    assert 'data-testid="order-status-chip"' in html_orders
+    assert 'data-testid="confirm-payment-button"' in html_orders
+    assert "Payment confirmed" in html_orders
+
+    _, html_reader_orders, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/orders", sub=READER_SUB)
+    assert "New Order" not in html_reader_orders
+
+    monkeypatch.setattr(
+        mod,
+        "list_campaign_orders",
+        lambda _req: (
+            mod.json_response({"orders": [], "nextToken": "tok"})
+            if "nextToken" not in _req.query_params
+            else mod.json_response({"orders": []})
+        ),
+    )
+    assert (
+        ui._load_all_orders(
+            HttpRequest(
+                method="GET",
+                path="/api/ui/campaigns/CAMPAIGN%23c1/orders",
+                raw_path="/api/ui/campaigns/CAMPAIGN%23c1/orders",
+                path_params={"campaignId": "CAMPAIGN#c1"},
+                query_params={},
+                headers={},
+                body_raw="",
+                json_body=None,
+                claims={},
+                caller_sub=OWNER_SUB,
+                caller_account_id=OWNER_ACCOUNT,
+                is_admin=False,
+                has_mfa=False,
+                is_htmx=True,
+                request_id="r",
+            ),
+            "CAMPAIGN#c1",
+        )
+        == []
+    )
+    monkeypatch.undo()
+
+    s_new, html_new, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/orders/new")
+    assert s_new == 200
+    assert "Create Order" in html_new
+    assert "Venmo" in html_new
+
+    s_edit, html_edit, _ = _call_ui("GET", "/api/ui/campaigns/orders/ORDER%23c1%23o1/edit")
+    assert s_edit == 200
+    assert "Edit Order" in html_edit
+    assert "Update Order" in html_edit
+
+    s_edit_empty, html_edit_empty, _ = _call_ui("GET", "/api/ui/campaigns/orders/ORDER%23c1%23o2/edit")
+    assert s_edit_empty == 200
+    assert "Edit Order" in html_edit_empty
+
+    s_create_o, _, h_create_o = _call_ui(
+        "POST",
+        "/api/ui/campaigns/CAMPAIGN%23c1/orders",
+        form=[
+            ("customerName", "Alan Turing"),
+            ("customerPhone", "555-222-3333"),
+            ("street", "1 Main St"),
+            ("city", "Austin"),
+            ("state", "TX"),
+            ("zipCode", "78701"),
+            ("paymentMethod", "Cash"),
+            ("productId", ""),
+            ("quantity", "1"),
+            ("lineItemId", ""),
+            ("productId", "PRODUCT#p1"),
+            ("quantity", "2"),
+            ("lineItemId", ""),
+            ("productId", "PRODUCT#p2"),
+            ("quantity", "1"),
+            ("lineItemId", "li-new"),
+            ("notes", "Leave at porch"),
+        ],
+    )
+    assert s_create_o == 201 and "HX-Redirect" in h_create_o
+
+    s_create_j, _, h_create_j = _call_ui(
+        "POST",
+        "/api/ui/campaigns/CAMPAIGN%23c1/orders",
+        json_body={
+            "customerName": "Json Buyer",
+            "orderDate": "2026-09-12",
+            "paymentMethod": "Cash",
+            "lineItems": [{"productId": "PRODUCT#p1", "quantity": 1}],
+        },
+    )
+    assert s_create_j == 201 and "HX-Redirect" in h_create_j
+
+    s_confirm, html_confirm, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/orders/ORDER%23c1%23o1",
+        json_body={"status": "CONFIRMED"},
+        sub=WRITER_SUB,
+    )
+    assert s_confirm == 200
+    assert "Payment confirmed." in html_confirm
+
+    s_patch_form, _, h_patch_form = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/orders/ORDER%23c1%23o1",
+        form=[("customerName", "Grace Updated"), ("paymentMethod", "Check")],
+    )
+    assert s_patch_form == 200 and "HX-Redirect" in h_patch_form
+
+    s_del, html_del, _ = _call_ui("DELETE", "/api/ui/campaigns/orders/ORDER%23c1%23o1")
+    assert s_del == 200
+    assert "Order deleted." in html_del
+
+    s_sum, html_sum, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/summary")
+    assert s_sum == 200
+    assert "Total Sales" in html_sum
+    assert "Total Orders" in html_sum
+    assert "(inactive)" in html_sum
+    assert "$30.00" in html_sum
+    assert "$80.00" in html_sum
+
+    s_rep, html_rep, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/reports")
+    assert s_rep == 200
+    assert "<h5" in html_rep and "Reports" in html_rep
+    assert "<kw-report-viewer" in html_rep
+    assert 'data-campaign-id="CAMPAIGN%23c1"' in html_rep
+    assert 'data-profile-id="PROFILE%23p1"' in html_rep
+
+
+def test_settings_public_settings_and_delete_campaign(ddb: Any) -> None:
+    _seed_account(ddb)
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_campaign(ddb, sharedCampaignCode="SHARED-1")
+
+    s_set, html_set, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/settings")
+    assert s_set == 200
+    assert "Shared Campaign" in html_set
+    assert 'hx-get="/api/ui/campaigns/CAMPAIGN%23c1/public-settings"' in html_set
+    assert 'hx-trigger="load"' in html_set
+
+    s_pub, html_pub, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/public-settings")
+    assert s_pub == 200
+    assert "Acknowledgements" in html_pub
+    assert "Allowed Payment Methods" in html_pub
+    assert "Venmo" in html_pub
+    assert "Share link not available." in html_pub
+
+    s_en, html_en, _ = _call_ui(
+        "PUT",
+        "/api/ui/campaigns/CAMPAIGN%23c1/public-settings",
+        form=[
+            ("action", "enable"),
+            ("paymentAckAccepted", "true"),
+            ("disclosureAckAccepted", "true"),
+            ("allowedPaymentMethods", "Cash"),
+            ("allowedPaymentMethods", "Venmo"),
+        ],
+        headers_extra={"host": "app.example.com", "x-forwarded-proto": "https"},
+    )
+    assert s_en == 200
+    assert "Public orders enabled." in html_en
+    assert "<kw-share-qr" in html_en
+    assert "https://app.example.com/o/c1/" in html_en
+
+    s_rot, html_rot, _ = _call_ui(
+        "PUT",
+        "/api/ui/campaigns/CAMPAIGN%23c1/public-settings",
+        form=[
+            ("action", "rotate"),
+            ("allowedPaymentMethods", "Cash"),
+        ],
+    )
+    assert s_rot == 200
+    assert "Share token rotated." in html_rot
+    assert "/o/c1/" in html_rot
+
+    s_dis, html_dis, _ = _call_ui(
+        "PUT",
+        "/api/ui/campaigns/CAMPAIGN%23c1/public-settings",
+        form=[("action", "disable"), ("allowedPaymentMethods", "Cash")],
+    )
+    assert s_dis == 200
+    assert "Public orders disabled." in html_dis
+
+    s_pj, html_pj, _ = _call_ui(
+        "PUT",
+        "/api/ui/campaigns/CAMPAIGN%23c1/public-settings",
+        json_body={"enabled": False, "allowedPaymentMethods": ["Cash"]},
+    )
+    assert s_pj == 200 and "Public order settings saved." in html_pj
+
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#c2", name="Regular")
+    s_up1, html_up1, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c2",
+        form=[
+            ("campaignName", "Regular Updated"),
+            ("catalogId", "CATALOG#cat1"),
+            ("isActive", "true"),
+            ("unitType", "Troop"),
+            ("unitNumber", "7"),
+            ("city", "Austin"),
+            ("state", "TX"),
+        ],
+    )
+    assert s_up1 == 200 and "Campaign updated." in html_up1
+
+    s_up2, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c2",
+        form=[("campaignName", "Cleared Unit"), ("catalogId", "CATALOG#cat1"), ("unitType", "")],
+    )
+    assert s_up2 == 200
+
+    s_up3, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c1",
+        form=[("campaignName", "Shared Updated"), ("catalogId", "CATALOG#cat1")],
+    )
+    assert s_up3 == 200
+
+    s_upj, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c2",
+        json_body={"campaignName": "JSON Updated"},
+    )
+    assert s_upj == 200
+
+    s_del, _, h_del = _call_ui("DELETE", "/api/ui/campaigns/CAMPAIGN%23c2")
+    assert s_del == 200
+    assert h_del["HX-Redirect"] == "/scouts/PROFILE%23p1/campaigns"
+
+
+def test_phase1_cleanups_concurrent_confirm_and_single_normalize(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_campaign(ddb)
+    _seed_order(ddb, order_id="ORDER#c1#pub1", orderSource="PUBLIC", status="NEW")
+
+    calls = 0
+    orig_norm = mod._normalize_order_date
+
+    def _counting_norm(val: Any) -> tuple[str, str]:
+        nonlocal calls
+        calls += 1
+        return orig_norm(val)
+
+    monkeypatch.setattr(mod, "_normalize_order_date", _counting_norm)
+    status_c, _, _ = _call_ui(
+        "POST",
+        "/api/ui/campaigns/CAMPAIGN%23c1/orders",
+        json_body={
+            "customerName": "Counted",
+            "orderDate": "2026-09-15",
+            "paymentMethod": "Cash",
+            "lineItems": [{"productId": "PRODUCT#p1", "quantity": 1}],
+        },
+    )
+    assert status_c == 201
+    assert calls == 1
+
+    orig_commit = mod.TransactUnitOfWork.commit
+
+    def _race_commit(self: Any) -> None:
+        ddb.Table("kernelworx-orders-v2-ue1-dev").update_item(
+            Key={"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#c1#pub1"},
+            UpdateExpression="SET #s = :c, confirmedBy = :cb",
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={":c": "CONFIRMED", ":cb": "ACCOUNT#other"},
+        )
+        orig_commit(self)
+
+    monkeypatch.setattr(mod.TransactUnitOfWork, "commit", _race_commit)
+    status_r, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/orders/ORDER%23c1%23pub1",
+        json_body={"status": "CONFIRMED"},
+    )
+    assert status_r == 409
+
+    row = ddb.Table("kernelworx-orders-v2-ue1-dev").get_item(
+        Key={"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#c1#pub1"}
+    )["Item"]
+    assert row["confirmedBy"] == "ACCOUNT#other"
+
+
+def test_load_profile_row_missing_raises(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mod, "_profile_owner_key", lambda _pid: "ACCOUNT#missing")
+    with pytest.raises(AppError) as exc_info:
+        ui._load_profile_row("PROFILE#missing")
+    assert exc_info.value.error_code == ErrorCode.NOT_FOUND

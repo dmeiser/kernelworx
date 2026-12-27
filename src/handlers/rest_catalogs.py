@@ -39,6 +39,8 @@ else:  # pragma: no cover
         from ..utils.memory_cache import catalog_cache
         from ..utils.pagination import query_all_items
 
+from .ui_catalogs import register_ui_routes
+
 MANAGED_CACHE_KEY = "managed:all"
 MANAGED_CACHE_CONTROL = "private, max-age=300, stale-while-revalidate=600"
 NO_STORE = "no-store"
@@ -425,4 +427,5 @@ def delete_catalog(req: HttpRequest) -> HttpResponse:
     return json_response({"deleted": True}, cache_control=NO_STORE)
 
 
+register_ui_routes(router)
 lambda_handler = router.as_lambda_handler()

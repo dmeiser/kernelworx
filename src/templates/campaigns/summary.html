@@ -1,0 +1,66 @@
+<div class="kw-stack kw-stack--lg" id="kw-campaign-summary-page">
+  <h5 class="kw-h5">Campaign Summary</h5>
+
+  <div class="kw-grid-3">
+    <div class="kw-card kw-card-body kw-row">
+      {{ icon('ShoppingCart', class_name='kw-icon kw-icon--lg') }}
+      <div>
+        <h4 class="kw-h4">{{ total_orders }}</h4>
+        <p class="kw-body2 kw-text-muted">Total Orders</p>
+      </div>
+    </div>
+    <div class="kw-card kw-card-body kw-row">
+      {{ icon('AttachMoney', class_name='kw-icon kw-icon--lg') }}
+      <div>
+        <h4 class="kw-h4">{{ total_revenue_cents | format_cents }}</h4>
+        <p class="kw-body2 kw-text-muted">Total Sales</p>
+      </div>
+    </div>
+    <div class="kw-card kw-card-body kw-row">
+      {{ icon('People', class_name='kw-icon kw-icon--lg') }}
+      <div>
+        <h4 class="kw-h4">{{ unique_customers }}</h4>
+        <p class="kw-body2 kw-text-muted">Unique Customers</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="kw-card kw-card-body kw-stack kw-stack--sm">
+    <h6 class="kw-h6">Payment Methods</h6>
+    {% if payment_totals %}
+    <div class="kw-grid-3">
+      {% for entry in payment_totals %}
+      <div class="kw-stack kw-stack--sm">
+        <p class="kw-body1">
+          {{ entry.name }}
+          {% if not entry.is_active %}<span class="kw-body2 kw-text-muted">(inactive)</span>{% endif %}
+        </p>
+        <p class="kw-h6">{{ entry.amount_cents | format_cents }}</p>
+        <p class="kw-body2 kw-text-muted">{{ entry.order_count }} {% if entry.order_count == 1 %}order{% else %}orders{% endif %}</p>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">No orders yet</p>
+    {% endif %}
+  </div>
+
+  <div class="kw-card kw-card-body kw-stack kw-stack--sm">
+    <h6 class="kw-h6">Top Products</h6>
+    {% if top_products %}
+    <div class="kw-stack kw-stack--sm">
+      {% for product in top_products %}
+      <div class="kw-row kw-row--between">
+        <span class="kw-body1">{{ product.name }}</span>
+        <div class="kw-row">
+          <span class="kw-body2 kw-text-muted">{{ product.quantity }} sold</span>
+          <strong class="kw-body1">{{ product.revenue_cents | format_cents }}</strong>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">No product sales yet</p>
+    {% endif %}
+  </div>
+</div>

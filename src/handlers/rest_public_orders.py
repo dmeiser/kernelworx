@@ -57,6 +57,15 @@ from .public_orders_offer import (
 )
 from .public_orders_receipt import _embedded_campaign_matches, _order_within_ttl
 from .rest_campaigns_orders import resolve_active_unit_origin
+from .ui_public_orders import (
+    parse_buyer_order_body,
+    render_offer_htmx,
+    render_order_success_htmx,
+    render_receipt_error_htmx,
+    render_receipt_htmx,
+    render_submit_error_htmx,
+    render_unavailable_htmx,
+)
 
 PUBLIC_ORDER_CAP = 500
 OFFER_UNAVAILABLE_MESSAGE = "Offer not available"
@@ -181,17 +190,29 @@ def _offer_payload(
     }
 
 
+def _load_offer_payload(request: HttpRequest, token: str) -> dict[str, Any]:
+    campaign, db_campaign_id = _confirm_public_campaign(request.path_params["campaignId"], token)
+    profile_id = ensure_profile_id(campaign.get("profileId"))
+    if not profile_id:
+        raise _offer_unavailable()
+    profile = _load_profile(profile_id, get_logger(__name__))
+    catalog = _load_catalog(campaign)
+    return _offer_payload(campaign, db_campaign_id, profile, catalog)
+
+
+def _is_htmx(request: HttpRequest) -> bool:
+    return bool(getattr(request, "is_htmx", False))
+
+
 def _get_offer(request: HttpRequest) -> HttpResponse:
     token = request.path_params["token"]
     try:
-        campaign, db_campaign_id = _confirm_public_campaign(request.path_params["campaignId"], token)
-        profile_id = ensure_profile_id(campaign.get("profileId"))
-        if not profile_id:
-            raise _offer_unavailable()
-        profile = _load_profile(profile_id, get_logger(__name__))
-        catalog = _load_catalog(campaign)
-        return json_response(_offer_payload(campaign, db_campaign_id, profile, catalog))
-    except AppError:
+        payload = _load_offer_payload(request, token)
+        return render_offer_htmx(payload, token) if _is_htmx(request) else json_response(payload)
+    except AppError as exc:
+        if _is_htmx(request):
+            status = 429 if exc.error_code == ErrorCode.PUBLIC_ORDER_LIMIT_EXCEEDED else 404
+            return render_unavailable_htmx(status_code=status)
         raise
     except Exception as exc:
         raise redact_secrets(exc, token) from None
@@ -526,38 +547,46 @@ def _send_emails_best_effort(
     return isinstance(result, dict) and result.get("confirmationEmailSent") is True
 
 
+def _execute_create_order(request: HttpRequest, token: str) -> tuple[dict[str, Any], str, bool, bool]:
+    raw_body = parse_buyer_order_body(request) if _is_htmx(request) else request.json_body
+    order_input = _validate_buyer_order(raw_body)
+    campaign, db_campaign_id = _confirm_public_campaign(request.path_params["campaignId"], token)
+    if _campaign_count(campaign) >= PUBLIC_ORDER_CAP:
+        get_logger(__name__).warning("PUBLIC_ORDER_CAP_REJECTED")
+        raise _limit_exceeded()
+    _enforce_create_throttle(token)
+    profile_id = ensure_profile_id(campaign.get("profileId"))
+    if not profile_id:
+        raise _offer_unavailable()
+    profile = _load_profile(profile_id, get_logger(__name__))
+    _verify_payment_method(profile, _settings_blob(campaign), order_input["paymentMethod"])
+    catalog = _load_catalog(campaign)
+    order_item, suffix = _build_order_item(campaign, profile, db_campaign_id, catalog, order_input)
+    _commit_order_transaction(campaign, order_item, token, order_item["totalAmountCents"])
+    receipt_url = f"/r/{strip_prefix(db_campaign_id)}/{suffix}/{order_item['receiptToken']}"
+    confirmation_sent = _send_emails_best_effort(order_item, profile, campaign, receipt_url, None)
+    return order_item, receipt_url, bool(order_input["email"]), confirmation_sent
+
+
 def _create_order(request: HttpRequest) -> HttpResponse:
     token = request.path_params["token"]
     try:
-        order_input = _validate_buyer_order(request.json_body)
-        campaign, db_campaign_id = _confirm_public_campaign(request.path_params["campaignId"], token)
-        if _campaign_count(campaign) >= PUBLIC_ORDER_CAP:
-            get_logger(__name__).warning("PUBLIC_ORDER_CAP_REJECTED")
-            raise _limit_exceeded()
-        _enforce_create_throttle(token)
-        profile_id = ensure_profile_id(campaign.get("profileId"))
-        if not profile_id:
-            raise _offer_unavailable()
-        profile = _load_profile(profile_id, get_logger(__name__))
-        _verify_payment_method(profile, _settings_blob(campaign), order_input["paymentMethod"])
-        catalog = _load_catalog(campaign)
-        order_item, suffix = _build_order_item(campaign, profile, db_campaign_id, catalog, order_input)
-        _commit_order_transaction(campaign, order_item, token, order_item["totalAmountCents"])
-        bare_campaign_id = strip_prefix(db_campaign_id)
-        receipt_token = order_item["receiptToken"]
-        receipt_url = f"/r/{bare_campaign_id}/{suffix}/{receipt_token}"
-        confirmation_sent = _send_emails_best_effort(order_item, profile, campaign, receipt_url, None)
+        order_item, receipt_url, email_provided, confirmation_sent = _execute_create_order(request, token)
+        if _is_htmx(request):
+            return render_order_success_htmx(order_item, receipt_url, confirmation_sent)
         return json_response(
             {
                 "orderId": order_item["orderId"],
                 "receiptUrl": receipt_url,
                 "totalAmountCents": order_item["totalAmountCents"],
-                "buyerEmailProvided": bool(order_input["email"]),
+                "buyerEmailProvided": email_provided,
                 "confirmationEmailSent": confirmation_sent,
             },
             status_code=201,
         )
-    except AppError:
+    except AppError as exc:
+        if _is_htmx(request):
+            return render_submit_error_htmx(exc)
         raise
     except Exception as exc:
         raise redact_secrets(exc, token) from None
@@ -600,24 +629,29 @@ def _receipt_payload(order: dict[str, Any], order_id: str) -> dict[str, Any]:
     }
 
 
+def _load_receipt_payload(request: HttpRequest, receipt_token: str) -> dict[str, Any]:
+    campaign_id = ensure_campaign_id(request.path_params["campaignId"])
+    order_id = build_order_id(campaign_id, request.path_params["orderSuffix"])
+    if not campaign_id or not order_id:
+        raise _receipt_unavailable()
+    order = tables.orders.get_item(Key={"campaignId": campaign_id, "orderId": order_id}, ConsistentRead=True).get(
+        "Item"
+    )
+    if not isinstance(order, dict) or not constant_time_token_match(order.get("receiptToken"), receipt_token):
+        raise _receipt_unavailable()
+    if not _embedded_campaign_matches(order, campaign_id) or not _order_within_ttl(order):
+        raise _receipt_unavailable()
+    return _receipt_payload(order, order_id)
+
+
 def _get_receipt(request: HttpRequest) -> HttpResponse:
     receipt_token = request.path_params["receiptToken"]
     try:
-        campaign_id = ensure_campaign_id(request.path_params["campaignId"])
-        order_id = build_order_id(campaign_id, request.path_params["orderSuffix"])
-        if not campaign_id or not order_id:
-            raise _receipt_unavailable()
-        order = tables.orders.get_item(Key={"campaignId": campaign_id, "orderId": order_id}, ConsistentRead=True).get(
-            "Item"
-        )
-        if not isinstance(order, dict):
-            raise _receipt_unavailable()
-        if not constant_time_token_match(order.get("receiptToken"), receipt_token):
-            raise _receipt_unavailable()
-        if not _embedded_campaign_matches(order, campaign_id) or not _order_within_ttl(order):
-            raise _receipt_unavailable()
-        return json_response(_receipt_payload(order, order_id))
-    except AppError:
+        payload = _load_receipt_payload(request, receipt_token)
+        return render_receipt_htmx(payload) if _is_htmx(request) else json_response(payload)
+    except AppError as exc:
+        if _is_htmx(request):
+            return render_receipt_error_htmx(request, exc)
         raise
     except Exception as exc:
         raise redact_secrets(exc, receipt_token) from None

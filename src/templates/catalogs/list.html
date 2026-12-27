@@ -1,0 +1,68 @@
+{# cspell:ignore endcall #}
+{% from "partials/macros.html" import chip, page_header %}
+<div class="kw-stack kw-stack--lg" id="kw-catalogs-page">
+  {% call page_header("Product Catalogs") %}
+    <button type="button" class="kw-btn kw-btn--primary" data-dialog-open="kw-catalog-dialog-new">
+      {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
+      New Catalog
+    </button>
+  {% endcall %}
+
+  <div role="alert" class="kw-callout kw-callout--info">
+    {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
+    <div class="kw-callout-body">
+      <p class="kw-body2">
+        <strong>Managed catalogs</strong> are admin-maintained catalogs visible to all users.
+        <strong>Private catalogs</strong> are only visible to you and can be used for your owned tracking and use in shared campaigns.
+      </p>
+    </div>
+  </div>
+
+  <div class="kw-card">
+    <div role="tablist" class="kw-tabs" aria-label="Catalog tabs">
+      <button
+        type="button"
+        role="tab"
+        aria-selected="{{ 'true' if active_tab == 'mine' else 'false' }}"
+        class="kw-tab{% if active_tab == 'mine' %} kw-tab--active{% endif %}"
+        hx-get="/api/ui/catalogs?tab=mine"
+        hx-target="#kw-catalogs-page"
+        hx-swap="outerHTML"
+      >My Catalogs</button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected="{{ 'true' if active_tab == 'managed' else 'false' }}"
+        class="kw-tab{% if active_tab == 'managed' %} kw-tab--active{% endif %}"
+        hx-get="/api/ui/catalogs?tab=managed"
+        hx-target="#kw-catalogs-page"
+        hx-swap="outerHTML"
+      >Managed Catalogs</button>
+    </div>
+  </div>
+
+  <div id="kw-catalogs-error"></div>
+
+  {% include "catalogs/table.html" %}
+
+  {% set dialog_id = "kw-catalog-dialog-new" %}
+  {% set dialog_title = "Create Catalog" %}
+  {% set dialog_action = "/api/ui/catalogs" %}
+  {% set dialog_method = "post" %}
+  {% set catalog = None %}
+  {% include "catalogs/editor_dialog.html" %}
+
+  {% for cat in catalogs %}
+    {% if cat.catalogId in owned_ids %}
+      {% set dialog_id = "kw-catalog-dialog-edit-" ~ loop.index %}
+      {% set dialog_title = "Edit Catalog" %}
+      {% set dialog_action = "/api/ui/catalogs/" ~ (cat.catalogId | urlencode) %}
+      {% set dialog_method = "put" %}
+      {% set catalog = cat %}
+      {% include "catalogs/editor_dialog.html" %}
+
+      {% set del_dialog_id = "kw-catalog-dialog-delete-" ~ loop.index %}
+      {% include "catalogs/delete_dialog.html" %}
+    {% endif %}
+  {% endfor %}
+</div>
