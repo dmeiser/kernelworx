@@ -2633,6 +2633,82 @@ class TestAdminPurgeUserAccount:
         assert result["errorCode"] == ErrorCode.INVALID_INPUT
         mock_cognito.list_users.assert_not_called()
 
+    def test_purge_blocks_sole_unit_admin_and_reuses_shared_preflight(
+        self,
+        dynamodb_table: Any,
+        admin_appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
+        target_account_id = "target-user-123"
+        account_key = f"ACCOUNT#{target_account_id}"
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        accounts_table = dynamodb.Table("kernelworx-accounts-ue1-dev")
+        units_table = dynamodb.Table("kernelworx-units-ue1-dev")
+        accounts_table.put_item(Item={"accountId": account_key, "email": "target@example.com"})
+        units_table.put_item(Item={"pk": "UNIT#u-many", "sk": "METADATA", "adminCount": 2, "version": 5})
+        units_table.put_item(
+            Item={"pk": "UNIT#u-many", "sk": f"GRANT#{account_key}", "accountId": account_key, "unitId": "u-many"}
+        )
+        units_table.put_item(Item={"pk": "UNIT#u-sole", "sk": "METADATA", "adminCount": 1, "version": 1})
+        units_table.put_item(
+            Item={"pk": "UNIT#u-sole", "sk": f"GRANT#{account_key}", "accountId": account_key, "unitId": "u-sole"}
+        )
+
+        event = {**admin_appsync_event, "arguments": {"accountId": target_account_id, "profileIds": []}}
+        with patch("src.handlers.admin_account_purge.get_cognito_client") as mock_get_client:
+            mock_cognito = self._mock_cognito(target_account_id)
+            mock_get_client.return_value = mock_cognito
+            result = admin_purge_user_account(event, lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert "sole Unit Admin" in result["message"]
+        assert units_table.get_item(Key={"pk": "UNIT#u-many", "sk": f"GRANT#{account_key}"}).get("Item") is not None
+        assert int(units_table.get_item(Key={"pk": "UNIT#u-many", "sk": "METADATA"})["Item"]["adminCount"]) == 2
+        mock_cognito.admin_delete_user.assert_not_called()
+
+    def test_purge_revokes_multi_admin_grants_across_batches_and_skips_stale(
+        self,
+        dynamodb_table: Any,
+        admin_appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+        s3_bucket: Any,
+    ) -> None:
+        monkeypatch.setenv("USER_POOL_ID", "test-pool-id")
+        target_account_id = "target-user-123"
+        account_key = f"ACCOUNT#{target_account_id}"
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        accounts_table = dynamodb.Table("kernelworx-accounts-ue1-dev")
+        units_table = dynamodb.Table("kernelworx-units-ue1-dev")
+        accounts_table.put_item(Item={"accountId": account_key, "email": "target@example.com"})
+        for idx in range(47):
+            unit_pk = f"UNIT#u-{idx:02d}"
+            units_table.put_item(Item={"pk": unit_pk, "sk": "METADATA", "adminCount": 2, "version": 3})
+            units_table.put_item(
+                Item={"pk": unit_pk, "sk": f"GRANT#{account_key}", "accountId": account_key, "unitId": unit_pk}
+            )
+        units_table.put_item(Item={"pk": "UNIT#stale", "sk": "METADATA", "adminCount": 1, "version": 1})
+        units_table.put_item(
+            Item={"pk": "UNIT#stale", "sk": f"GRANT#DUP#{account_key}", "accountId": account_key, "unitId": "stale"}
+        )
+
+        event = {**admin_appsync_event, "arguments": {"accountId": target_account_id, "profileIds": []}}
+        with patch("src.handlers.admin_account_purge.get_cognito_client") as mock_get_client:
+            mock_cognito = self._mock_cognito(target_account_id)
+            mock_get_client.return_value = mock_cognito
+            assert admin_purge_user_account(event, lambda_context) is True
+
+        for idx in range(47):
+            unit_pk = f"UNIT#u-{idx:02d}"
+            assert units_table.get_item(Key={"pk": unit_pk, "sk": f"GRANT#{account_key}"}).get("Item") is None
+            meta = units_table.get_item(Key={"pk": unit_pk, "sk": "METADATA"})["Item"]
+            assert int(meta["adminCount"]) == 1
+            assert int(meta["version"]) == 4
+        assert int(units_table.get_item(Key={"pk": "UNIT#stale", "sk": "METADATA"})["Item"]["adminCount"]) == 1
+
 
 class TestCreateManagedCatalog:
     """Tests for create_managed_catalog handler."""

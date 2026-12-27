@@ -71,6 +71,9 @@ def test_list_create_rename_delete_payment_methods(dynamodb_table: Any, s3_bucke
     assert bad_body["statusCode"] == 400
     empty_name = lambda_handler(_apigw_event("POST", "/api/v1/payments/methods", body={"name": "  "}), None)
     assert empty_name["statusCode"] == 400
+    for unsafe_name in ("Venmo/Personal", "Venmo\x00Pay"):
+        bad_create = lambda_handler(_apigw_event("POST", "/api/v1/payments/methods", body={"name": unsafe_name}), None)
+        assert bad_create["statusCode"] == 400
 
     created = lambda_handler(_apigw_event("POST", "/api/v1/payments/methods", body={"name": "Venmo"}), None)
     assert created["statusCode"] == 201
@@ -85,6 +88,12 @@ def test_list_create_rename_delete_payment_methods(dynamodb_table: Any, s3_bucke
         None,
     )
     assert reserved_rename["statusCode"] == 400
+    for unsafe_name in ("Zelle/Biz", "Zelle\x00Biz"):
+        bad_rename = lambda_handler(
+            _apigw_event("PATCH", "/api/v1/payments/methods/Venmo", body={"newName": unsafe_name}),
+            None,
+        )
+        assert bad_rename["statusCode"] == 400
 
     renamed = lambda_handler(
         _apigw_event("PATCH", "/api/v1/payments/methods/Venmo", body={"newName": "Zelle"}),

@@ -209,7 +209,8 @@ def _check_origin_verify(headers: Mapping[str, str]) -> None:
     if not expected:
         return
     provided = headers.get("x-origin-verify", "")
-    if not hmac.compare_digest(provided, expected):
+    # Encode as UTF-8 bytes so non-ASCII headers return 403 instead of TypeError.
+    if not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
         raise AppError(ErrorCode.FORBIDDEN, "Forbidden origin")
 
 
@@ -307,7 +308,7 @@ def _error_response(error: AppError, *, is_htmx: bool, path: str, ui_validation_
         "errorCode": error.error_code,
         "message": error.message,
     }
-    return json_response(payload, status_code=status, headers=extra_headers)
+    return json_response(payload, status_code=status, headers=extra_headers, cache_control="no-store")
 
 
 def _append_vary_tokens(value: str | None, seen: set[str], tokens: list[str]) -> None:

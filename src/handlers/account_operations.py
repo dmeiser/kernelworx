@@ -123,6 +123,37 @@ def _lookup_cognito_user_for_deletion(cognito: Any, user_pool_id: str, account_i
     return username
 
 
+def _unique_unit_ids(grants: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    seen_units: set[str] = set()
+    unique: list[tuple[str, str]] = []
+    for grant in grants:
+        unit_id = grant.get("unitId")
+        if not unit_id:
+            continue
+        unit_pk = ensure_unit_id(str(unit_id)) or ""
+        if unit_pk not in seen_units:
+            seen_units.add(unit_pk)
+            unique.append((unit_pk, str(unit_id)))
+    return unique
+
+
+def _check_unit_revocation(unit_pk: str, unit_id: str, grant_sk: str) -> bool:
+    # Confirm the canonical grant row consistently so stale GSI entries are skipped.
+    canonical_grant = tables.units.get_item(Key={"pk": unit_pk, "sk": grant_sk}, ConsistentRead=True).get("Item")
+    if canonical_grant is None:
+        return False
+    metadata = tables.units.get_item(Key={"pk": unit_pk, "sk": "METADATA"}, ConsistentRead=True).get("Item")
+    if metadata is None:
+        return False
+    if int(str(metadata.get("adminCount", 1))) <= 1:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Cannot delete account while sole Unit Admin of a Unit",
+            details={"subcode": "SOLE_UNIT_ADMIN", "unitId": unit_id},
+        )
+    return True
+
+
 def _collect_unit_revocations(db_account_id: str) -> list[tuple[str, str]]:
     grants = query_all_items(
         tables.units,
@@ -131,26 +162,12 @@ def _collect_unit_revocations(db_account_id: str) -> list[tuple[str, str]]:
             "KeyConditionExpression": Key("accountId").eq(db_account_id),
         },
     )
-    seen_units: set[str] = set()
-    revocations: list[tuple[str, str]] = []
-    for grant in grants:
-        unit_id = grant.get("unitId")
-        if not unit_id or unit_id in seen_units:
-            continue
-        seen_units.add(str(unit_id))
-        unit_pk = ensure_unit_id(str(unit_id)) or ""
-        metadata = tables.units.get_item(Key={"pk": unit_pk, "sk": "METADATA"}, ConsistentRead=True).get("Item")
-        if metadata is None:
-            continue
-        raw_count = metadata.get("adminCount", 1)
-        if int(str(raw_count)) <= 1:
-            raise AppError(
-                ErrorCode.CONFLICT,
-                "Cannot delete account while sole Unit Admin of a Unit",
-                details={"subcode": "SOLE_UNIT_ADMIN", "unitId": str(unit_id)},
-            )
-        revocations.append((unit_pk, f"GRANT#{db_account_id}"))
-    return revocations
+    grant_sk = f"GRANT#{db_account_id}"
+    return [
+        (unit_pk, grant_sk)
+        for unit_pk, unit_id in _unique_unit_ids(grants)
+        if _check_unit_revocation(unit_pk, unit_id, grant_sk)
+    ]
 
 
 def _preflight_and_revoke_unit_grants(account_id: str) -> None:

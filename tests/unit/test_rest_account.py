@@ -163,6 +163,19 @@ def test_update_profile_success_and_validation(dynamodb_table: Any) -> None:
     bool_unit = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"unitNumber": True}), None)
     assert bool_unit["statusCode"] == 400
 
+    frac_unit = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"unitNumber": 42.7}), None)
+    assert frac_unit["statusCode"] == 400
+
+    for raw_bad in ('{"unitNumber": NaN}', '{"unitNumber": Infinity}', '{"unitNumber": -Infinity}'):
+        bad_float_event = _apigw_event("PATCH", "/api/v1/account/profile")
+        bad_float_event["body"] = raw_bad
+        bad_float_resp = lambda_handler(bad_float_event, None)
+        assert bad_float_resp["statusCode"] == 400
+
+    int_float_unit = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"unitNumber": 7.0}), None)
+    assert int_float_unit["statusCode"] == 200
+    assert json.loads(int_float_unit["body"])["unitNumber"] == 7
+
     non_str = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"city": 123}), None)
     assert non_str["statusCode"] == 400
 
@@ -239,3 +252,25 @@ def test_update_preferences_preserves_payment_methods_and_locks(dynamodb_table: 
     ):
         err = lambda_handler(_apigw_event("PATCH", "/api/v1/account/preferences", body={"theme": "x"}), None)
     assert err["statusCode"] == 500
+
+
+def test_update_preferences_converts_floats_and_rejects_non_finite(dynamodb_table: Any) -> None:
+    _accounts_table().put_item(Item={"accountId": "ACCOUNT#user-123-456", "email": "a@example.com", "preferences": {}})
+    resp = lambda_handler(
+        _apigw_event(
+            "PATCH",
+            "/api/v1/account/preferences",
+            body={"goal": 125.5, "nested": {"ratio": 0.25}, "tiers": [1.5, 2]},
+        ),
+        None,
+    )
+    assert resp["statusCode"] == 200
+    prefs = json.loads(resp["body"])["preferences"]
+    assert prefs == {"goal": 125.5, "nested": {"ratio": 0.25}, "tiers": [1.5, 2]}
+
+    for raw_bad in ('{"goal": NaN}', '{"goal": Infinity}', '{"nested": {"x": -Infinity}}'):
+        event = _apigw_event("PATCH", "/api/v1/account/preferences")
+        event["body"] = raw_bad
+        bad = lambda_handler(event, None)
+        assert bad["statusCode"] == 400
+        assert json.loads(bad["body"])["error"]["message"] == "Preferences numbers must be finite"

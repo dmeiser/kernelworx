@@ -81,6 +81,13 @@ _PRESIGN_EXPIRY_SECONDS = 900
 _MAX_QR_UPLOAD_BYTES = 5 * 1024 * 1024
 
 
+def _validate_route_safe_name(name: str) -> str:
+    # Single-segment {name} routes cannot address names containing '/' or NUL.
+    if "/" in name or "\x00" in name:
+        raise AppError(ErrorCode.INVALID_INPUT, "Payment method name must not contain '/'")
+    return name
+
+
 def _require_str_field(body: Any, field: str) -> str:
     if not isinstance(body, dict):
         raise AppError(ErrorCode.INVALID_INPUT, "Request body must be a JSON object")
@@ -198,7 +205,7 @@ def list_profile_payment_methods(req: HttpRequest) -> HttpResponse:
 @router.route("POST", "/api/v1/payments/methods", auth="cognito", require_mfa=False, cache_control="no-store")
 def create_method(req: HttpRequest) -> HttpResponse:
     assert req.caller_sub is not None
-    name = _require_str_field(req.json_body, "name")
+    name = _validate_route_safe_name(_require_str_field(req.json_body, "name"))
     return json_response(create_payment_method(req.caller_sub, name), status_code=201)
 
 
@@ -208,7 +215,7 @@ def rename_method(req: HttpRequest) -> HttpResponse:
     old_name = req.path_params["name"].strip()
     if is_reserved_name(old_name):
         raise AppError(ErrorCode.INVALID_INPUT, f"Cannot modify reserved payment method '{old_name}'")
-    new_name = _require_str_field(req.json_body, "newName")
+    new_name = _validate_route_safe_name(_require_str_field(req.json_body, "newName"))
     updated = update_payment_method(req.caller_sub, old_name, new_name)
     qr_url = _sign_qr_url(req.caller_sub, updated["name"], updated.get("qrCodeUrl"))
     return json_response({"name": updated["name"], "qrCodeUrl": qr_url})

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from boto3.dynamodb.conditions import Key
@@ -73,6 +75,36 @@ def _get_or_create_account(account_id: str, claims: Mapping[str, Any]) -> dict[s
         return reread if reread is not None else new_item
 
 
+def _float_to_decimal(value: float) -> Decimal:
+    if not math.isfinite(value):
+        raise AppError(ErrorCode.INVALID_INPUT, "Preferences numbers must be finite")
+    return Decimal(str(value))
+
+
+def _normalize_preference_dict(value: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: _normalize_preference_value(item) for key, item in value.items()}
+
+
+def _normalize_preference_value(value: Any) -> Any:
+    if isinstance(value, float):
+        return _float_to_decimal(value)
+    if isinstance(value, dict):
+        return _normalize_preference_dict(value)
+    if isinstance(value, list):
+        return [_normalize_preference_value(item) for item in value]
+    return value
+
+
+def _validate_profile_unit_number(value: Any) -> int | None:
+    if isinstance(value, bool):
+        raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
+        value = int(value)
+    return validate_unit_number(value, required=False)
+
+
 def _extract_profile_updates(body: Mapping[str, Any]) -> dict[str, Any]:
     updates: dict[str, Any] = {}
     for field in _ALLOWED_PROFILE_FIELDS:
@@ -80,9 +112,7 @@ def _extract_profile_updates(body: Mapping[str, Any]) -> dict[str, Any]:
             continue
         value = body[field]
         if field == "unitNumber":
-            if isinstance(value, bool):
-                raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
-            validated = validate_unit_number(value, required=False)
+            validated = _validate_profile_unit_number(value)
             if validated is not None:
                 updates[field] = validated
         else:
@@ -188,7 +218,7 @@ def update_preferences(req: HttpRequest) -> HttpResponse:
         raise AppError(ErrorCode.NOT_FOUND, "Account not found")
 
     read_prefs = existing.get("preferences")
-    new_prefs = dict(body)
+    new_prefs = _normalize_preference_value(body)
     if "paymentMethods" not in new_prefs and isinstance(read_prefs, dict) and "paymentMethods" in read_prefs:
         new_prefs["paymentMethods"] = read_prefs["paymentMethods"]
 

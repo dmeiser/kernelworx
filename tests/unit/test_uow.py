@@ -196,7 +196,8 @@ class TestIdempotencyGuard:
         )
         uow.commit()
         put = client.transact_write_items.call_args.kwargs["TransactItems"][0]["Put"]
-        assert put["ConditionExpression"] == "attribute_not_exists(pk)"
+        assert put["ConditionExpression"] == "attribute_not_exists(pk) OR expiresAtEpoch <= :now"
+        assert put["ExpressionAttributeValues"] == {":now": {"N": "1000"}}
         assert put["Item"]["expiresAtEpoch"] == {"N": "4600"}
         assert put["Item"]["resultPayload"] == {"M": {"unitId": {"S": "UNIT#1"}}}
 
@@ -241,6 +242,34 @@ class TestIdempotencyGuard:
         fp, replay = guard.check(actor_id="a", op="op", scope="s", payload={"x": 1})
         assert replay is None
         assert fp == request_fingerprint({"x": 1})
+
+    def test_expired_entry_is_replaced_with_now_condition(self) -> None:
+        client = MagicMock()
+        client.get_item.return_value = {
+            "Item": {
+                "pk": {"S": "IDEM#a#op#s"},
+                "sk": {"S": "IDEM"},
+                "expiresAtEpoch": {"N": "1000"},
+                "requestFingerprint": {"S": "old"},
+                "resultPayload": {"M": {}},
+            }
+        }
+        uow = TransactUnitOfWork(client=client)
+        guard = IdempotencyGuard("units", ttl_seconds=60, client=client, clock=lambda: 1000.0)
+        replay = guard.check_or_prepare(
+            uow,
+            actor_id="a",
+            op="op",
+            scope="s",
+            payload={"x": 1},
+            result_payload={"ok": True},
+        )
+        assert replay is None
+        uow.commit()
+        put = client.transact_write_items.call_args.kwargs["TransactItems"][0]["Put"]
+        assert put["ConditionExpression"] == "attribute_not_exists(pk) OR expiresAtEpoch <= :now"
+        assert put["ExpressionAttributeValues"] == {":now": {"N": "1000"}}
+        assert put["Item"]["expiresAtEpoch"] == {"N": "1060"}
 
     def test_fingerprint_mismatch_raises_invalid_input(self) -> None:
         client = MagicMock()

@@ -266,14 +266,21 @@ class IdempotencyGuard:
         result_payload: dict[str, Any],
     ) -> None:
         key = _idempotency_key(actor_id, op, scope)
+        now_epoch = int(self._clock())
         item: dict[str, Any] = {
             **key,
             "status": "COMPLETED",
             "requestFingerprint": fingerprint,
             "resultPayload": result_payload,
-            "expiresAtEpoch": int(self._clock()) + self._ttl_seconds,
+            "expiresAtEpoch": now_epoch + self._ttl_seconds,
         }
-        uow.put(self._table_name, item, condition_expression="attribute_not_exists(pk)")
+        # Allow overwriting expired entries that DynamoDB TTL has not reaped yet.
+        uow.put(
+            self._table_name,
+            item,
+            condition_expression="attribute_not_exists(pk) OR expiresAtEpoch <= :now",
+            expression_attribute_values={":now": now_epoch},
+        )
 
     def check_or_prepare(
         self,

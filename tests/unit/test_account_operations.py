@@ -1669,3 +1669,50 @@ class TestRestDeleteMyAccountAndUnitGuards:
         assert int(metadata["adminCount"]) == 1
         assert int(metadata["version"]) == 4
         mock_cognito.admin_delete_user.assert_called_once()
+
+    def test_rest_delete_skips_stale_gsi_entry_without_canonical_grant(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        lambda_context: Any,
+        monkeypatch: Any,
+        s3_bucket: Any,
+    ) -> None:
+        import json
+
+        from src.handlers.account_operations import _unique_unit_ids, delete_my_account
+
+        assert _unique_unit_ids([{"unitId": ""}, {"unitId": "UNIT#a"}, {"unitId": "a"}]) == [("UNIT#a", "UNIT#a")]
+
+        monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
+        dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
+        accounts_table = dynamodb.Table("kernelworx-accounts-ue1-dev")
+        units_table = dynamodb.Table("kernelworx-units-ue1-dev")
+        account_id_key = f"ACCOUNT#{sample_account_id}"
+
+        accounts_table.put_item(Item={"accountId": account_id_key, "email": "admin@example.com"})
+        units_table.put_item(Item={"pk": "UNIT#stale", "sk": "METADATA", "adminCount": 1, "version": 1})
+        # Non-canonical GSI row simulates an already-deleted canonical grant projection.
+        units_table.put_item(
+            Item={
+                "pk": "UNIT#stale",
+                "sk": f"GRANT#DUP#{account_id_key}",
+                "accountId": account_id_key,
+                "unitId": "UNIT#stale",
+            }
+        )
+
+        orig_boto_client = boto3.client
+        with patch("boto3.client") as mock_boto_client:
+            mock_cognito = MagicMock()
+            mock_boto_client.side_effect = lambda svc, **kwargs: (
+                mock_cognito if svc == "cognito-idp" else orig_boto_client(svc, **kwargs)
+            )
+            mock_cognito.list_users.return_value = {"Users": [{"Username": "admin@example.com"}]}
+
+            resp = delete_my_account(self._rest_event("/api/v1/account/delete", sample_account_id), lambda_context)
+
+        assert resp["statusCode"] == 200
+        assert json.loads(resp["body"]) == {"deleted": True}
+        assert int(units_table.get_item(Key={"pk": "UNIT#stale", "sk": "METADATA"})["Item"]["adminCount"]) == 1
+        mock_cognito.admin_delete_user.assert_called_once()

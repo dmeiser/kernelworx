@@ -182,6 +182,8 @@ class TestSecurityGatesAndBodies:
         monkeypatch.setenv("ORIGIN_VERIFY_SECRET", "s3cr3t")
         denied = router.dispatch(_event(path="/api/v1/ping", headers={"X-Origin-Verify": "wrong"}))
         assert denied["statusCode"] == 403
+        non_ascii = router.dispatch(_event(path="/api/v1/ping", headers={"X-Origin-Verify": "café"}))
+        assert non_ascii["statusCode"] == 403
         allowed = router.dispatch(_event(path="/api/v1/ping", headers={"x-origin-verify": "s3cr3t"}))
         assert allowed["statusCode"] == 200
 
@@ -359,6 +361,22 @@ class TestSecurityGatesAndBodies:
         assert boom_res["statusCode"] == 500
         assert "secret-db-password" not in boom_res["body"]
 
+        @router.route("GET", "/api/v1/cached-auth", cache_control="private, max-age=300")
+        def cached_auth(req: HttpRequest) -> HttpResponse:
+            return json_response({"ok": True})
+
+        @router.route("GET", "/api/v1/cached-boom", auth="public", cache_control="private, max-age=300")
+        def cached_boom(req: HttpRequest) -> HttpResponse:
+            raise RuntimeError("boom")
+
         cc_res = router.dispatch(_event(path="/api/v1/custom-cc"))
         assert cc_res["headers"]["cache-control"] == "public, max-age=10"
         assert "Cache-Control" not in cc_res["headers"]
+
+        unauth_cached = router.dispatch(_event(path="/api/v1/cached-auth", include_authorizer=False))
+        assert unauth_cached["statusCode"] == 401
+        assert unauth_cached["headers"]["Cache-Control"] == "no-store"
+
+        boom_cached = router.dispatch(_event(path="/api/v1/cached-boom"))
+        assert boom_cached["statusCode"] == 500
+        assert boom_cached["headers"]["Cache-Control"] == "no-store"

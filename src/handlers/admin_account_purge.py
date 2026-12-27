@@ -57,14 +57,6 @@ else:  # pragma: no cover
     except ModuleNotFoundError:
         from ..utils.handlers import lambda_handler as with_error_handling
 
-if TYPE_CHECKING:  # pragma: no cover
-    from src.storage.uow import TransactUnitOfWork
-else:  # pragma: no cover
-    try:
-        from storage.uow import TransactUnitOfWork
-    except ModuleNotFoundError:
-        from ..storage.uow import TransactUnitOfWork
-
 
 def _find_cognito_user_by_sub(
     cognito: Any, user_pool_id: str, account_id: str, logger: Any
@@ -257,8 +249,10 @@ def admin_purge_user_account(event: Dict[str, Any], context: Any) -> bool:
     # The purge runs after the client's per-entity deletes (#521). It verifies
     # rather than trusts: while any supplied profile still exists the cascade
     # has not completed, so nothing is deleted and the account stays intact.
+    from .account_operations import _preflight_and_revoke_unit_grants
+
     _assert_profiles_deleted(account_id, profile_ids, logger, actor_sub)
-    _revoke_unit_admin_grants(account_id)
+    _preflight_and_revoke_unit_grants(account_id)
 
     profiles_for_sweep = [{"profileId": profile_id} for profile_id in profile_ids]
     # The sweep runs before the Cognito delete and before the accounts row, so
@@ -320,51 +314,6 @@ def _validate_profile_ids_argument(profile_ids: Any) -> list[str]:
     ):
         raise AppError(ErrorCode.INVALID_INPUT, "profileIds must be a list of profile IDs")
     return [ensure_profile_id(profile_id.strip()) for profile_id in profile_ids]
-
-
-def _unit_grants_for_account(db_account_id: str) -> list[Dict[str, Any]]:
-    response = tables.units.query(
-        IndexName="accountId-unitId-index",
-        KeyConditionExpression="accountId = :accountId",
-        ExpressionAttributeValues={":accountId": db_account_id},
-    )
-    items = response.get("Items")
-    if not isinstance(items, list):
-        return []
-    return [
-        item
-        for item in items
-        if isinstance(item, dict) and isinstance(item.get("pk"), str) and isinstance(item.get("sk"), str)
-    ]
-
-
-def _append_grant_revocation(uow: TransactUnitOfWork, table_name: str, pk: str, grant_sk: str) -> None:
-    uow.delete(table_name, {"pk": pk, "sk": grant_sk})
-    uow.update(
-        table_name,
-        {"pk": pk, "sk": "METADATA"},
-        "ADD #adminCount :negOne",
-        condition_expression="adminCount > :one",
-        expression_attribute_names={"#adminCount": "adminCount"},
-        expression_attribute_values={":negOne": -1, ":one": 1},
-    )
-
-
-def _revoke_unit_admin_grants(account_id: str) -> None:
-    # Reads and condition building finish before commit(), so a sole-admin hit
-    # aborts ahead of every write in the purge.
-    db_account_id = str(ensure_account_id(account_id))
-    grants = _unit_grants_for_account(db_account_id)
-    table_name = str(tables.units.name)
-    uow = TransactUnitOfWork()
-    for grant in grants:
-        metadata = tables.units.get_item(Key={"pk": grant["pk"], "sk": "METADATA"}, ConsistentRead=True).get("Item")
-        if not isinstance(metadata, dict):
-            continue
-        if int(metadata.get("adminCount", 1)) <= 1:
-            raise AppError(ErrorCode.CONFLICT, "Cannot purge account while sole Unit Admin of a Unit")
-        _append_grant_revocation(uow, table_name, grant["pk"], grant["sk"])
-    uow.commit()
 
 
 def _assert_profiles_deleted(account_id: str, profile_ids: list[str], logger: Any, actor_sub: str = "") -> None:

@@ -126,6 +126,24 @@ def test_list_create_get_update_profiles(dynamodb_table: Any) -> None:
     assert oob_limit["statusCode"] == 400
     bad_cursor = lambda_handler(_apigw_event("GET", "/api/v1/profiles", query={"nextToken": "not-base64!!!"}), None)
     assert bad_cursor["statusCode"] == 400
+    non_ascii_cursor = lambda_handler(_apigw_event("GET", "/api/v1/profiles", query={"nextToken": "café"}), None)
+    assert non_ascii_cursor["statusCode"] == 400
+    empty_pid_cursor = base64.urlsafe_b64encode(
+        json.dumps({"ownerAccountId": "ACCOUNT#owner-1", "profileId": ""}).encode()
+    ).decode()
+    assert (
+        lambda_handler(_apigw_event("GET", "/api/v1/profiles", query={"nextToken": empty_pid_cursor}), None)[
+            "statusCode"
+        ]
+        == 400
+    )
+    non_dict_cursor = base64.urlsafe_b64encode(b"[]").decode()
+    assert (
+        lambda_handler(_apigw_event("GET", "/api/v1/profiles", query={"nextToken": non_dict_cursor}), None)[
+            "statusCode"
+        ]
+        == 400
+    )
     wrong_owner_cursor = base64.urlsafe_b64encode(
         json.dumps({"ownerAccountId": "ACCOUNT#other", "profileId": p1_id}).encode()
     ).decode()
@@ -147,7 +165,9 @@ def test_list_create_get_update_profiles(dynamodb_table: Any) -> None:
 
     fetched = lambda_handler(_apigw_event("GET", f"/api/v1/profiles/{p1_id}"), None)
     assert fetched["statusCode"] == 200
-    assert json.loads(fetched["body"])["isOwner"] is True
+    fetched_body = json.loads(fetched["body"])
+    assert fetched_body["isOwner"] is True
+    assert fetched_body["latestCampaign"]["campaignId"] == "CAMPAIGN#c1"
 
     empty_patch = lambda_handler(_apigw_event("PATCH", f"/api/v1/profiles/{p1_id}", body={}), None)
     assert empty_patch["statusCode"] == 400
@@ -157,7 +177,41 @@ def test_list_create_get_update_profiles(dynamodb_table: Any) -> None:
         None,
     )
     assert patched["statusCode"] == 200
-    assert json.loads(patched["body"])["sellerName"] == "Samuel"
+    patched_body = json.loads(patched["body"])
+    assert patched_body["sellerName"] == "Samuel"
+    assert patched_body["latestCampaign"]["campaignId"] == "CAMPAIGN#c1"
+
+    _campaigns().update_item(
+        Key={"profileId": p1_id, "campaignId": "CAMPAIGN#c1"},
+        UpdateExpression="SET isActive = :inactive",
+        ExpressionAttributeValues={":inactive": False},
+    )
+    deactivated = lambda_handler(_apigw_event("GET", f"/api/v1/profiles/{p1_id}"), None)
+    assert deactivated["statusCode"] == 200
+    assert json.loads(deactivated["body"])["latestCampaign"] is None
+
+    with patch(
+        "src.handlers.rest_profiles.tables.profiles.update_item",
+        side_effect=ClientError(
+            {"Error": {"Code": "ConditionalCheckFailedException", "Message": "missing"}},
+            "UpdateItem",
+        ),
+    ):
+        missing_patch = lambda_handler(
+            _apigw_event("PATCH", f"/api/v1/profiles/{p1_id}", body={"sellerName": "Ghost"}),
+            None,
+        )
+    assert missing_patch["statusCode"] == 404
+
+    with patch(
+        "src.handlers.rest_profiles.tables.profiles.update_item",
+        side_effect=ClientError({"Error": {"Code": "InternalServerError", "Message": "boom"}}, "UpdateItem"),
+    ):
+        err_patch = lambda_handler(
+            _apigw_event("PATCH", f"/api/v1/profiles/{p1_id}", body={"sellerName": "Err"}),
+            None,
+        )
+    assert err_patch["statusCode"] == 500
 
     stranger = lambda_handler(_apigw_event("GET", f"/api/v1/profiles/{p1_id}", sub="stranger"), None)
     assert stranger["statusCode"] == 404
@@ -269,6 +323,26 @@ def test_shared_profiles_and_share_crud(dynamodb_table: Any) -> None:
             "permissions": ["READ"],
         }
     )
+    _profiles().put_item(
+        Item={"ownerAccountId": "ACCOUNT#owner-1", "profileId": "PROFILE#empty-perm", "sellerName": "E"}
+    )
+    _shares().put_item(
+        Item={
+            "profileId": "PROFILE#empty-perm",
+            "targetAccountId": "ACCOUNT#collab-1",
+            "ownerAccountId": "ACCOUNT#owner-1",
+            "permissions": [],
+        }
+    )
+    _profiles().put_item(Item={"ownerAccountId": "ACCOUNT#owner-1", "profileId": "PROFILE#bad-perm", "sellerName": "B"})
+    _shares().put_item(
+        Item={
+            "profileId": "PROFILE#bad-perm",
+            "targetAccountId": "ACCOUNT#collab-1",
+            "ownerAccountId": "ACCOUNT#owner-1",
+            "permissions": ["ADMIN"],
+        }
+    )
     shared = lambda_handler(_apigw_event("GET", "/api/v1/profiles/shared", sub="collab-1"), None)
     assert shared["statusCode"] == 200
     assert [p["profileId"] for p in json.loads(shared["body"])] == ["PROFILE#p1"]
@@ -276,6 +350,11 @@ def test_shared_profiles_and_share_crud(dynamodb_table: Any) -> None:
     collab_get = lambda_handler(_apigw_event("GET", "/api/v1/profiles/PROFILE#p1", sub="collab-1"), None)
     assert collab_get["statusCode"] == 200
     assert json.loads(collab_get["body"])["isOwner"] is False
+
+    empty_perm_get = lambda_handler(_apigw_event("GET", "/api/v1/profiles/PROFILE#empty-perm", sub="collab-1"), None)
+    assert empty_perm_get["statusCode"] == 404
+    bad_perm_get = lambda_handler(_apigw_event("GET", "/api/v1/profiles/PROFILE#bad-perm", sub="collab-1"), None)
+    assert bad_perm_get["statusCode"] == 404
 
     stale_get = lambda_handler(_apigw_event("GET", "/api/v1/profiles/PROFILE#stale", sub="collab-1"), None)
     assert stale_get["statusCode"] == 404
@@ -316,6 +395,18 @@ def test_shared_profiles_and_share_crud(dynamodb_table: Any) -> None:
     deleted = lambda_handler(_apigw_event("DELETE", "/api/v1/profiles/PROFILE#p1/shares/collab-1"), None)
     assert deleted["statusCode"] == 200
     assert json.loads(deleted["body"]) == {"deleted": True}
+
+    _accounts().put_item(Item={"accountId": "ACCOUNT#mixed-1", "email": "MixedCase@Example.com"})
+    mixed_share = lambda_handler(
+        _apigw_event(
+            "POST",
+            "/api/v1/profiles/PROFILE#p1/shares",
+            body={"targetAccountEmail": "  MixedCase@Example.com  ", "permissions": ["READ"]},
+        ),
+        None,
+    )
+    assert mixed_share["statusCode"] == 201
+    assert json.loads(mixed_share["body"])["targetAccountId"] == "mixed-1"
 
 
 def test_invites_crud_and_atomic_redeem(dynamodb_table: Any) -> None:
@@ -365,9 +456,35 @@ def test_invites_crud_and_atomic_redeem(dynamodb_table: Any) -> None:
             "used": False,
         }
     )
+    _invites().put_item(
+        Item={
+            "inviteCode": "LEGACY123",
+            "profileId": "PROFILE#p1",
+            "ownerAccountId": "ACCOUNT#owner-1",
+            "createdBy": "owner-1",
+            "permissions": ["READ"],
+            "expiresAt": int(time.time()) + 3600,
+            "used": False,
+        }
+    )
+    _invites().put_item(
+        Item={
+            "inviteCode": "NOCREATOR",
+            "profileId": "PROFILE#p1",
+            "ownerAccountId": "ACCOUNT#owner-1",
+            "permissions": ["READ"],
+            "expiresAt": int(time.time()) + 3600,
+            "used": False,
+        }
+    )
     listed = lambda_handler(_apigw_event("GET", "/api/v1/profiles/PROFILE#p1/invites"), None)
     assert listed["statusCode"] == 200
-    assert [i["inviteCode"] for i in json.loads(listed["body"])] == [invite_code]
+    listed_by_code = {i["inviteCode"]: i for i in json.loads(listed["body"])}
+    assert set(listed_by_code) == {invite_code, "LEGACY123", "NOCREATOR"}
+    assert listed_by_code["LEGACY123"]["createdByAccountId"] == "ACCOUNT#owner-1"
+    assert listed_by_code["NOCREATOR"]["createdByAccountId"] == ""
+    _invites().delete_item(Key={"inviteCode": "LEGACY123"})
+    _invites().delete_item(Key={"inviteCode": "NOCREATOR"})
 
     bad_redeem = lambda_handler(_apigw_event("POST", "/api/v1/profiles/invites/redeem", body={"inviteCode": ""}), None)
     assert bad_redeem["statusCode"] == 400
@@ -554,6 +671,29 @@ def test_transfer_ownership_paths(dynamodb_table: Any) -> None:
     )
     assert admin_no_mfa["statusCode"] == 403
     assert json.loads(admin_no_mfa["body"])["errorCode"] == ErrorCode.MFA_REQUIRED
+
+    admin_str_mfa = lambda_handler(
+        _apigw_event(
+            "POST",
+            "/api/v1/profiles/PROFILE#p1/transfer",
+            sub="admin-1",
+            groups=["ADMIN"],
+            mfa="true",  # type: ignore[arg-type]
+            body={"newOwnerAccountId": "new-owner"},
+        ),
+        None,
+    )
+    assert admin_str_mfa["statusCode"] == 200
+    _profiles().put_item(Item={"ownerAccountId": "ACCOUNT#owner-1", "profileId": "PROFILE#p1", "sellerName": "Sam"})
+    _profiles().delete_item(Key={"ownerAccountId": "ACCOUNT#new-owner", "profileId": "PROFILE#p1"})
+    _shares().put_item(
+        Item={
+            "profileId": "PROFILE#p1",
+            "targetAccountId": "ACCOUNT#new-owner",
+            "ownerAccountId": "ACCOUNT#owner-1",
+            "permissions": ["WRITE"],
+        }
+    )
 
     with (
         patch(

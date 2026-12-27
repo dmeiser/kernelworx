@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import json
 import secrets
 import time
@@ -171,16 +170,18 @@ def _encode_cursor(last_key: Mapping[str, Any]) -> str:
 
 def _decode_cursor(token: str, caller_account_id: str) -> dict[str, str]:
     try:
-        decoded = json.loads(base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8"))
-    except binascii.Error, UnicodeDecodeError, json.JSONDecodeError:
+        decoded = json.loads(base64.b64decode(token.encode("utf-8"), altchars=b"-_", validate=True).decode("utf-8"))
+    except ValueError:
         raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken") from None
+    profile_id = decoded.get("profileId") if isinstance(decoded, dict) else None
     if (
         not isinstance(decoded, dict)
         or decoded.get("ownerAccountId") != caller_account_id
-        or not isinstance(decoded.get("profileId"), str)
+        or not isinstance(profile_id, str)
+        or not profile_id
     ):
         raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken")
-    return {"ownerAccountId": caller_account_id, "profileId": decoded["profileId"]}
+    return {"ownerAccountId": caller_account_id, "profileId": profile_id}
 
 
 def _get_owned_profile(caller_account_id: str, db_profile_id: str) -> dict[str, Any] | None:
@@ -191,12 +192,17 @@ def _get_owned_profile(caller_account_id: str, db_profile_id: str) -> dict[str, 
     return dict(item) if isinstance(item, Mapping) else None
 
 
+def _has_accessible_permission(share: Mapping[str, Any]) -> bool:
+    permissions = _normalize_permissions(share.get("permissions", []))
+    return "READ" in permissions or "WRITE" in permissions
+
+
 def _get_valid_share(caller_account_id: str, db_profile_id: str) -> dict[str, Any] | None:
     share = tables.shares.get_item(
         Key={"profileId": db_profile_id, "targetAccountId": caller_account_id},
         ConsistentRead=True,
     ).get("Item")
-    if not isinstance(share, Mapping):
+    if not isinstance(share, Mapping) or not _has_accessible_permission(share):
         return None
     owner_id = share.get("ownerAccountId")
     if not isinstance(owner_id, str) or not owner_id:
@@ -231,6 +237,8 @@ def _load_latest_campaigns(profiles: list[dict[str, Any]]) -> dict[tuple[str, st
     loaded: dict[tuple[str, str], dict[str, Any]] = {}
 
     def _on_item(item: dict[str, Any]) -> None:
+        if item.get("isActive") is False:
+            return
         loaded[(str(item["profileId"]), str(item["campaignId"]))] = dict(item)
 
     batch_get_chunked(tables.campaigns.table_name, keys, _on_item)
@@ -333,12 +341,13 @@ def _public_account(item: Mapping[str, Any]) -> dict[str, Any]:
 def _format_invite(item: Mapping[str, Any]) -> dict[str, Any]:
     expires_raw = int(item.get("expiresAt", 0))
     created_by = item.get("createdByAccountId") or item.get("createdBy") or ""
+    normalized_creator = ensure_account_id(str(created_by)) if created_by else ""
     return {
         "inviteCode": str(item["inviteCode"]),
         "profileId": str(item["profileId"]),
         "permissions": list(item.get("permissions", [])),
         "expiresAt": _epoch_to_iso(expires_raw),
-        "createdByAccountId": str(created_by),
+        "createdByAccountId": normalized_creator or "",
         "createdAt": str(item.get("createdAt", "")),
     }
 
@@ -391,7 +400,12 @@ def list_shared_profiles(req: HttpRequest) -> HttpResponse:
     for share in shares:
         owner_id = share.get("ownerAccountId")
         pid = share.get("profileId")
-        if isinstance(owner_id, str) and isinstance(pid, str) and pid not in share_by_profile:
+        if (
+            isinstance(owner_id, str)
+            and isinstance(pid, str)
+            and pid not in share_by_profile
+            and _has_accessible_permission(share)
+        ):
             share_by_profile[pid] = dict(share)
             profile_keys.append({"ownerAccountId": owner_id, "profileId": pid})
 
@@ -533,16 +547,19 @@ def get_profile(req: HttpRequest) -> HttpResponse:
     db_profile_id = ensure_profile_id(req.path_params["profileId"]) or ""
     owned = _get_owned_profile(req.caller_account_id, db_profile_id)
     if owned is not None:
-        return json_response(_format_profile(owned, is_owner=True, permissions=["READ", "WRITE"]))
+        campaigns = _load_latest_campaigns([owned])
+        return json_response(_format_profile(owned, is_owner=True, permissions=["READ", "WRITE"], campaigns=campaigns))
 
     shared = _get_valid_share(req.caller_account_id, db_profile_id)
     if shared is None:
         raise AppError(ErrorCode.NOT_FOUND, f"Profile {req.path_params['profileId']} not found")
+    campaigns = _load_latest_campaigns([shared["profile"]])
     return json_response(
         _format_profile(
             shared["profile"],
             is_owner=False,
             permissions=_normalize_permissions(shared["share"].get("permissions", [])),
+            campaigns=campaigns,
         )
     )
 
@@ -569,14 +586,22 @@ def update_profile(req: HttpRequest) -> HttpResponse:
         values[f":{field}"] = value
         clauses.append(f"#{field} = :{field}")
 
-    response = tables.profiles.update_item(
-        Key={"ownerAccountId": req.caller_account_id, "profileId": db_profile_id},
-        UpdateExpression=f"SET {', '.join(clauses)}",
-        ExpressionAttributeNames=names,
-        ExpressionAttributeValues=values,
-        ReturnValues="ALL_NEW",
-    )
-    return json_response(_format_profile(response["Attributes"], is_owner=True, permissions=["READ", "WRITE"]))
+    try:
+        response = tables.profiles.update_item(
+            Key={"ownerAccountId": req.caller_account_id, "profileId": db_profile_id},
+            UpdateExpression=f"SET {', '.join(clauses)}",
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues=values,
+            ConditionExpression="attribute_exists(profileId)",
+            ReturnValues="ALL_NEW",
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            raise AppError(ErrorCode.NOT_FOUND, "Profile not found") from exc
+        raise
+    updated = dict(response["Attributes"])
+    campaigns = _load_latest_campaigns([updated])
+    return json_response(_format_profile(updated, is_owner=True, permissions=["READ", "WRITE"], campaigns=campaigns))
 
 
 @router.route("DELETE", "/api/v1/profiles/{profileId}", auth="cognito", require_mfa=False, cache_control="no-store")
@@ -629,6 +654,17 @@ def list_shares(req: HttpRequest) -> HttpResponse:
     return json_response(result)
 
 
+def _find_account_id_by_email(trimmed_email: str) -> str:
+    for candidate_email in dict.fromkeys((trimmed_email, trimmed_email.lower())):
+        matches = tables.accounts.query(
+            IndexName="email-index",
+            KeyConditionExpression=Key("email").eq(candidate_email),
+        ).get("Items", [])
+        if matches:
+            return str(matches[0]["accountId"])
+    raise AppError(ErrorCode.NOT_FOUND, "Target account not found")
+
+
 @router.route(
     "POST", "/api/v1/profiles/{profileId}/shares", auth="cognito", require_mfa=False, cache_control="no-store"
 )
@@ -641,16 +677,9 @@ def create_share(req: HttpRequest) -> HttpResponse:
     raw_email = body.get("targetAccountEmail")
     if not isinstance(raw_email, str) or not raw_email.strip():
         raise AppError(ErrorCode.INVALID_INPUT, "targetAccountEmail is required")
-    email = raw_email.strip().lower()
     permissions = _validate_permissions(body.get("permissions"))
 
-    matches = tables.accounts.query(
-        IndexName="email-index",
-        KeyConditionExpression=Key("email").eq(email),
-    ).get("Items", [])
-    if not matches:
-        raise AppError(ErrorCode.NOT_FOUND, "Target account not found")
-    target_account_id = str(matches[0]["accountId"])
+    target_account_id = _find_account_id_by_email(raw_email.strip())
     if target_account_id == req.caller_account_id:
         raise AppError(ErrorCode.INVALID_INPUT, "Cannot share a profile with yourself")
 
@@ -802,7 +831,7 @@ def transfer_ownership(req: HttpRequest) -> HttpResponse:
         raise AppError(ErrorCode.INVALID_INPUT, "newOwnerAccountId is required")
     db_new_owner_id = ensure_account_id(raw_new_owner.strip()) or ""
 
-    auth_event = {"identity": {"sub": req.caller_sub, "claims": req.claims}}
+    auth_event = {"identity": {"sub": req.caller_sub, "claims": {**req.claims, "mfa": req.has_mfa}}}
     profile = _get_and_verify_profile(db_profile_id, req.caller_account_id, auth_event)
     _verify_new_owner_has_share(db_profile_id, db_new_owner_id, req.is_admin and req.has_mfa)
     _execute_ownership_transfer(profile, db_profile_id, db_new_owner_id)
