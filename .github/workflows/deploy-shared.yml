@@ -235,6 +235,43 @@ jobs:
           # Single-line space-separated ids for the post-apply cleanup step.
           echo "retired_policy_ids=${retired_ids# }" >> "$GITHUB_OUTPUT"
 
+      # One-time migration (Show & Sell slice 1): aws_dynamodb_table.shared_campaigns
+      # was retired from configuration, but dev/prod tables were created with
+      # deletion_protection_enabled = true. OpenTofu cannot disable deletion
+      # protection on a resource removed from HCL before calling DeleteTable, so
+      # disable protection while the table is still in state. Safe no-op once deleted.
+      - name: Disable deletion protection on retired shared_campaigns table
+        env:
+          TF_VAR_encryption_passphrase: ${{ secrets.TF_VAR_ENCRYPTION_PASSPHRASE }}
+          TF_VAR_google_client_id: ${{ secrets.TF_VAR_GOOGLE_CLIENT_ID }}
+          TF_VAR_google_client_secret: ${{ secrets.TF_VAR_GOOGLE_CLIENT_SECRET }}
+          TF_VAR_github_token: ${{ github.token }}
+          TF_IN_AUTOMATION: "true"
+        working-directory: ${{ inputs.tofu-directory }}
+        run: |
+          addr="module.dynamodb.aws_dynamodb_table.shared_campaigns"
+          if ! tofu state list 2>/dev/null | grep -qx "$addr"; then
+            echo "Retired shared_campaigns table not in state; nothing to update."
+            exit 0
+          fi
+          table_name=$(tofu state show -no-color "$addr" | awk -F'"' '/^[ \t]*name[ \t]*=/ {print $2; exit}')
+          if [ -z "$table_name" ]; then
+            echo "Could not determine table name for $addr; skipping."
+            exit 0
+          fi
+          protected=$(aws dynamodb describe-table --table-name "$table_name" --query 'Table.DeletionProtectionEnabled' --output text 2>/dev/null || true)
+          if [ "$protected" = "True" ] || [ "$protected" = "true" ]; then
+            echo "Disabling deletion protection on retired DynamoDB table: $table_name"
+            aws dynamodb update-table --table-name "$table_name" --no-deletion-protection-enabled >/dev/null
+            for _ in $(seq 1 30); do
+              status=$(aws dynamodb describe-table --table-name "$table_name" --query 'Table.TableStatus' --output text 2>/dev/null || true)
+              [ "$status" = "ACTIVE" ] && break
+              sleep 2
+            done
+          else
+            echo "Deletion protection already disabled (or table absent) for $table_name."
+          fi
+
       # Runs after the state-forget migration above and immediately before the
       # saved plan is created: the guard itself applies every planned change
       # except the deferred AppSync destroys, so any pre-apply state surgery has
