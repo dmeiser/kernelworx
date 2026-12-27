@@ -281,7 +281,7 @@ function buildLandingMain(): HTMLElement {
               }),
             ],
           }),
-          el('p', { className: 'kw-caption', text: 'Always free · 2-minute setup' }),
+          el('span', { className: 'kw-caption kw-hero-caption', text: 'Always free · 2-minute setup' }),
         ],
       }),
       el('div', {
@@ -516,11 +516,15 @@ export function renderLandingPage(): HTMLElement {
   });
 }
 
-function createPrivacyList(items: readonly { primary: string; secondary?: string }[]): HTMLUListElement {
+function createPrivacyList(
+  items: readonly { primary: string; secondary?: string }[],
+  spaced = false,
+): HTMLUListElement {
   return el('ul', {
-    className: 'kw-privacy-list',
+    className: spaced ? 'kw-privacy-list kw-privacy-list--spaced' : 'kw-privacy-list',
     children: items.map((item) =>
       el('li', {
+        className: item.secondary ? 'kw-privacy-list__item--multiline' : 'kw-privacy-list__item',
         children: [
           el('span', { className: 'kw-privacy-list__primary', text: item.primary }),
           item.secondary ? el('span', { className: 'kw-privacy-list__secondary', text: item.secondary }) : null,
@@ -620,13 +624,16 @@ export function renderPrivacyPage(): HTMLElement {
           ]),
           el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'How to Delete Your Data' }),
           el('p', { className: 'kw-body1 kw-privacy-paragraph', text: 'Option 1: Self-Service (Recommended)' }),
-          createPrivacyList([
-            { primary: '1. Log in to your account' },
-            { primary: '2. Go to Settings (click your profile icon in the top right)' },
-            { primary: "3. Click 'Account Settings'" },
-            { primary: "4. Scroll to the bottom and click 'Delete My Account'" },
-            { primary: '5. Confirm the deletion (this action cannot be undone)' },
-          ]),
+          createPrivacyList(
+            [
+              { primary: '1. Log in to your account' },
+              { primary: '2. Go to Settings (click your profile icon in the top right)' },
+              { primary: "3. Click 'Account Settings'" },
+              { primary: "4. Scroll to the bottom and click 'Delete My Account'" },
+              { primary: '5. Confirm the deletion (this action cannot be undone)' },
+            ],
+            true,
+          ),
           el('p', { className: 'kw-body1 kw-privacy-paragraph', text: 'Option 2: Contact Us' }),
           el('p', {
             className: 'kw-body1 kw-privacy-paragraph',
@@ -731,9 +738,10 @@ export function renderStoryPage(): HTMLElement {
 export function renderAuthPage(mode: 'login' | 'signup' | 'forgot-password'): HTMLElement {
   const authForm = document.createElement('kw-auth-form');
   authForm.setAttribute('data-mode', mode);
+  const pageClass = mode === 'signup' ? 'kw-auth-page kw-auth-page--signup' : 'kw-auth-page';
   const cardClass = mode === 'signup' ? 'kw-card kw-auth-card kw-auth-card--wide' : 'kw-card kw-auth-card';
   return el('div', {
-    className: 'kw-auth-page',
+    className: pageClass,
     children: [
       el('div', {
         className: cardClass,

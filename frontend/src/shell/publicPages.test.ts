@@ -64,6 +64,7 @@ describe('shell/publicPages', () => {
     expect(login.querySelector('.kw-auth-card--wide')).toBeNull();
 
     const signup = renderAuthPage('signup');
+    expect(signup.classList.contains('kw-auth-page--signup')).toBe(true);
     expect(signup.querySelector('kw-auth-form')?.getAttribute('data-mode')).toBe('signup');
     expect(signup.querySelector('.kw-auth-card--wide')).not.toBeNull();
 

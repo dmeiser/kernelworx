@@ -506,8 +506,19 @@ function prepareAdminTabLoading(tab: Element): void {
   clearEl(panel);
   panel.appendChild(
     el('section', {
-      className: 'kw-card-content kw-card-content--padded kw-stack',
-      children: [el('h6', { className: 'kw-h6', text: 'Shared Product Catalogs' }), createSpinner('Loading catalogs')],
+      className: 'kw-card-content kw-card-content--padded kw-admin-users-section kw-stack',
+      children: [
+        el('div', {
+          children: [
+            el('h6', { className: 'kw-h6', text: 'Shared Product Catalogs' }),
+            el('p', {
+              className: 'kw-body2 kw-text-muted',
+              text: 'Manage admin-created product catalogs shared with all users.',
+            }),
+          ],
+        }),
+        createSpinner('Loading catalogs'),
+      ],
     }),
   );
 }
