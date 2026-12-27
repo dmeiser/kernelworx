@@ -43,9 +43,7 @@
         {% set product_desc = product.get('description') or '' %}
         {% set product_price = product.priceCents | format_cents_decimal if catalog else '' %}
         <div class="kw-paper kw-paper--outlined kw-product-editor-card kw-stack" data-product-row>
-          {% if product.get('productId') %}
-          <input type="hidden" name="productId" value="{{ product.get('productId') }}">
-          {% endif %}
+          <input type="hidden" name="productId" value="{{ product.get('productId') or '' }}">
           <div class="kw-row kw-row--between">
             <h6 class="kw-subtitle2">Product {{ loop.index }}</h6>
             {% if products | length > 1 %}

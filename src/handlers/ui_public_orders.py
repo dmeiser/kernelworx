@@ -8,29 +8,30 @@ from urllib.parse import quote
 if TYPE_CHECKING:  # pragma: no cover
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse
-    from src.utils.ui_helpers import format_iso_date, parse_form_values, render_ui
+    from src.utils.ui_helpers import form_first, format_iso_date, parse_form_values, render_ui
 else:  # pragma: no cover
     try:
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse
-        from utils.ui_helpers import format_iso_date, parse_form_values, render_ui
+        from utils.ui_helpers import form_first, format_iso_date, parse_form_values, render_ui
     except ModuleNotFoundError:
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse
-        from ..utils.ui_helpers import format_iso_date, parse_form_values, render_ui
+        from ..utils.ui_helpers import form_first, format_iso_date, parse_form_values, render_ui
 
 NO_STORE = "no-store"
 _RECEIPT_PATH_RE = re.compile(r"^/r/[^#/]+/[^#/]+/[^#/]+$")
 _HTMX_ERROR_STATUS = {
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.PUBLIC_ORDER_LIMIT_EXCEEDED: 429,
+    ErrorCode.RATE_LIMIT_EXCEEDED: 429,
     ErrorCode.INVALID_INPUT: 422,
+    ErrorCode.RESOURCE_BUSY: 503,
 }
 
 
 def _form_first(form: Mapping[str, list[str]], key: str) -> str:
-    values = form.get(key)
-    return values[0].strip() if values else ""
+    return form_first(form, key).strip()
 
 
 def _parse_qty(raw: str) -> int:
@@ -59,22 +60,12 @@ def _extract_form_address(form: Mapping[str, list[str]]) -> dict[str, str] | Non
     return fields if any(fields.values()) else None
 
 
-def _validate_form_contact(phone: str | None, address: dict[str, str] | None) -> None:
-    if not phone and address is None:
-        raise AppError(ErrorCode.INVALID_INPUT, "Please provide a phone number or a complete address")
-    if address is not None:
-        zip_digits = "".join(ch for ch in address["zipCode"].strip() if "0" <= ch <= "9")
-        if len(zip_digits) not in (5, 9):
-            raise AppError(ErrorCode.INVALID_INPUT, "ZIP code must be 5 or 9 digits")
-
-
 def parse_buyer_order_body(req: HttpRequest) -> Any:
     if isinstance(req.json_body, dict):
         return req.json_body
     form = parse_form_values(req)
     phone = _form_first(form, "phone") or None
     address = _extract_form_address(form)
-    _validate_form_contact(phone, address)
     return {
         "firstName": _form_first(form, "firstName"),
         "lastName": _form_first(form, "lastName"),

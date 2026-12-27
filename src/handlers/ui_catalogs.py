@@ -1,41 +1,38 @@
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
 from dataclasses import replace
-from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover
-    from src.domain.money import parse_request_cents
+    from src.domain.money import MAX_PRICE_CENTS, parse_dollars_to_cents, parse_request_cents
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router
     from src.utils.ids import strip_prefix
-    from src.utils.ui_helpers import format_iso_date, parse_form_values, render_ui, toast_oob_html
+    from src.utils.ui_helpers import format_iso_date, parse_form_values, parse_json_response, render_ui, toast_oob_html
 else:  # pragma: no cover
     try:
-        from domain.money import parse_request_cents
+        from domain.money import MAX_PRICE_CENTS, parse_dollars_to_cents, parse_request_cents
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router
         from utils.ids import strip_prefix
-        from utils.ui_helpers import format_iso_date, parse_form_values, render_ui, toast_oob_html
+        from utils.ui_helpers import format_iso_date, parse_form_values, parse_json_response, render_ui, toast_oob_html
     except ModuleNotFoundError:
-        from ..domain.money import parse_request_cents
+        from ..domain.money import MAX_PRICE_CENTS, parse_dollars_to_cents, parse_request_cents
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router
         from ..utils.ids import strip_prefix
-        from ..utils.ui_helpers import format_iso_date, parse_form_values, render_ui, toast_oob_html
-
-from . import rest_catalogs
+        from ..utils.ui_helpers import (
+            format_iso_date,
+            parse_form_values,
+            parse_json_response,
+            render_ui,
+            toast_oob_html,
+        )
 
 NO_STORE = "no-store"
-_MAX_CENTS = 99_999_999
 _EDITOR_DIALOG_CLASS_RE = re.compile(r'(<dialog id="kw-catalog-dialog-(?:new|edit-\d+)" )class="kw-dialog"')
-
-
-def _parse_json_response(resp: HttpResponse) -> Any:
-    return json.loads(resp.body) if resp.body else None
 
 
 def _decorate_catalog(item: Mapping[str, Any]) -> dict[str, Any]:
@@ -73,11 +70,22 @@ def _build_my_catalogs(
     return [*my_owned, *used_public]
 
 
-def _load_catalogs_context(req: HttpRequest, tab: str) -> dict[str, Any]:
-    managed = [_decorate_catalog(c) for c in _parse_json_response(rest_catalogs.list_managed_catalogs(req))]
-    my_owned = [_decorate_catalog(c) for c in _parse_json_response(rest_catalogs.list_my_catalogs(req))]
-    in_use = set(_parse_json_response(rest_catalogs.list_in_use_catalogs(req)))
+def _load_catalogs_context(req: HttpRequest, tab: str, *, ensure_owned_id: str | None = None) -> dict[str, Any]:
+    from . import rest_catalogs
+
+    managed = [_decorate_catalog(c) for c in parse_json_response(rest_catalogs.list_managed_catalogs(req))]
+    my_owned = [_decorate_catalog(c) for c in parse_json_response(rest_catalogs.list_my_catalogs(req))]
     owned_ids = {str(c["catalogId"]) for c in my_owned}
+    if ensure_owned_id and ensure_owned_id not in owned_ids:
+        confirmed = rest_catalogs.confirm_catalog_items(
+            [ensure_owned_id],
+            predicate=lambda item: item.get("ownerAccountId") == req.caller_account_id and not item.get("isDeleted"),
+        )
+        for row in confirmed:
+            decorated = _decorate_catalog(rest_catalogs._project_catalog(row, include_owner=True))
+            my_owned.append(decorated)
+            owned_ids.add(str(decorated["catalogId"]))
+    in_use = set(parse_json_response(rest_catalogs.list_in_use_catalogs(req)))
     catalogs = managed if tab == "managed" else _build_my_catalogs(my_owned, managed, in_use)
     return {
         "active_tab": tab,
@@ -87,24 +95,9 @@ def _load_catalogs_context(req: HttpRequest, tab: str) -> dict[str, Any]:
     }
 
 
-def _parse_dollar_decimal(raw: str) -> Decimal:
-    text = raw.strip().lstrip("$").replace(",", "")
-    if not text:
-        raise AppError(ErrorCode.INVALID_INPUT, "Product price is required")
-    try:
-        return Decimal(text)
-    except InvalidOperation:
-        raise AppError(ErrorCode.INVALID_INPUT, "Product price must be a valid number") from None
-
-
 def _decimal_dollars_to_cents(raw: str) -> int:
-    amount = _parse_dollar_decimal(raw)
-    if not amount.is_finite() or amount < 0:
-        raise AppError(ErrorCode.INVALID_INPUT, "Product price must be non-negative")
-    scaled = amount * 100
-    if scaled != scaled.to_integral_value():
-        raise AppError(ErrorCode.INVALID_INPUT, "Product price cannot have more than 2 decimal places")
-    return parse_request_cents(int(scaled), allow_zero=True, max_cents=_MAX_CENTS)
+    text = raw.strip().lstrip("$").replace(",", "")
+    return parse_dollars_to_cents(text, allow_zero=True, max_cents=MAX_PRICE_CENTS)
 
 
 def _int_cents_from_raw(raw: Any) -> int:
@@ -116,7 +109,7 @@ def _int_cents_from_raw(raw: Any) -> int:
             raw = int(text)
         except ValueError:
             raise AppError(ErrorCode.INVALID_INPUT, "priceCents must be an integer") from None
-    return parse_request_cents(raw, allow_zero=True, max_cents=_MAX_CENTS)
+    return parse_request_cents(raw, allow_zero=True, max_cents=MAX_PRICE_CENTS)
 
 
 def _list_at(values: list[str], index: int) -> str:
@@ -185,9 +178,15 @@ def _with_md_editor_dialogs(resp: HttpResponse) -> HttpResponse:
     return replace(resp, body=body)
 
 
-def _render_catalogs_with_toast(req: HttpRequest, message: str, *, status_code: int = 200) -> HttpResponse:
+def _render_catalogs_with_toast(
+    req: HttpRequest,
+    message: str,
+    *,
+    status_code: int = 200,
+    ensure_owned_id: str | None = None,
+) -> HttpResponse:
     tab = _active_tab(req)
-    context = _load_catalogs_context(req, tab)
+    context = _load_catalogs_context(req, tab, ensure_owned_id=ensure_owned_id)
     resp = _with_md_editor_dialogs(
         render_ui("catalogs/list.html", status_code=status_code, cache_control=NO_STORE, **context)
     )
@@ -201,7 +200,9 @@ def list_catalogs_ui(req: HttpRequest) -> HttpResponse:
 
 
 def preview_catalog_ui(req: HttpRequest) -> HttpResponse:
-    catalog = _decorate_catalog(_parse_json_response(rest_catalogs.get_catalog(req)))
+    from . import rest_catalogs
+
+    catalog = _decorate_catalog(parse_json_response(rest_catalogs.get_catalog(req)))
     return render_ui(
         "catalogs/preview.html",
         cache_control=NO_STORE,
@@ -211,18 +212,28 @@ def preview_catalog_ui(req: HttpRequest) -> HttpResponse:
 
 
 def create_catalog_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_catalogs
+
     payload = _parse_catalog_payload(req)
-    rest_catalogs.create_catalog(replace(req, json_body=payload))
-    return _render_catalogs_with_toast(req, "Catalog created.", status_code=201)
+    created = parse_json_response(rest_catalogs.create_catalog(replace(req, json_body=payload)))
+    return _render_catalogs_with_toast(
+        req, "Catalog created.", status_code=201, ensure_owned_id=str(created.get("catalogId") or "") or None
+    )
 
 
 def update_catalog_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_catalogs
+
     payload = _parse_catalog_payload(req)
-    rest_catalogs.update_catalog(replace(req, json_body=payload))
-    return _render_catalogs_with_toast(req, "Catalog updated.")
+    updated = parse_json_response(rest_catalogs.update_catalog(replace(req, json_body=payload)))
+    return _render_catalogs_with_toast(
+        req, "Catalog updated.", ensure_owned_id=str(updated.get("catalogId") or "") or None
+    )
 
 
 def delete_catalog_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_catalogs
+
     rest_catalogs.delete_catalog(req)
     return _render_catalogs_with_toast(req, "Catalog deleted.")
 

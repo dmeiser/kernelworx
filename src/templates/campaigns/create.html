@@ -22,8 +22,8 @@
               <option value=""></option>
               {% else %}
               {% for profile in profiles %}
-              <option value="{{ profile.profileId }}"{% if profile.profileId == selected_profile_id %} selected{% endif %}>
-                {{ profile.sellerName }}{% if profile.isOwner %} (Owner){% else %} (Shared){% endif %}
+              <option value="{{ profile.get('profileId', '') }}"{% if profile.get('profileId') == selected_profile_id %} selected{% endif %}>
+                {{ profile.get('sellerName', '') }}{% if profile.get('isOwner') %} (Owner){% else %} (Shared){% endif %}
               </option>
               {% endfor %}
               {% endif %}
@@ -45,8 +45,8 @@
               {% else %}
               <option value=""></option>
               {% for catalog in catalogs %}
-              <option value="{{ catalog.catalogId }}"{% if catalog.catalogId == selected_catalog_id %} selected{% endif %}>
-                {{ catalog.catalogName }}{% if catalog.catalogType == 'ADMIN_MANAGED' %} (Official){% endif %}
+              <option value="{{ catalog.get('catalogId', '') }}"{% if catalog.get('catalogId') == selected_catalog_id %} selected{% endif %}>
+                {{ catalog.get('catalogName', '') }}{% if catalog.get('catalogType') == 'ADMIN_MANAGED' %} (Official){% endif %}
               </option>
               {% endfor %}
               {% endif %}

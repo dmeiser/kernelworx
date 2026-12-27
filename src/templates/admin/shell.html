@@ -5,6 +5,15 @@
     {{ icon('ReportProblemOutlined', class_name='kw-icon kw-callout__icon') }}
     <div class="kw-callout__body"><strong>Administrator Access:</strong> You have elevated privileges. Use this console responsibly.</div>
   </div>
+  {% if has_amr_claim %}
+  <div role="alert" class="kw-callout kw-callout--error kw-mb-3" data-testid="amr-tripwire-banner">
+    {{ icon('ReportProblemOutlined', class_name='kw-icon kw-callout__icon') }}
+    <div class="kw-callout__body">
+      <strong>Unexpected AMR Claim Detected</strong>
+      <p class="kw-body2">This session token includes an amr claim. Review token configuration immediately.</p>
+    </div>
+  </div>
+  {% endif %}
   <div class="kw-paper kw-mb-3">
     <div class="kw-tabs kw-tabs--fullwidth" role="tablist" aria-label="Admin sections">
       <button type="button" role="tab" class="kw-tab kw-tab--icon-start kw-tab--active" id="admin-tab-0" aria-selected="true" aria-controls="kw-admin-tab-panel" hx-get="/api/ui/admin/users/search" hx-target="#kw-admin-tab-panel">{{ icon('Person', class_name='kw-icon kw-icon--sm') }}<span>Users</span></button>

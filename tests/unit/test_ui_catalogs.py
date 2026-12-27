@@ -14,7 +14,7 @@ from src.handlers import rest_catalogs as mod
 from src.handlers import ui_catalogs as ui
 from src.utils.dynamodb import reset_dynamodb_resource
 from src.utils.errors import AppError, ErrorCode
-from src.utils.http_router import HttpRequest
+from src.utils.http_router import HttpRequest, HttpResponse
 from src.utils.memory_cache import catalog_cache
 from tests.unit.table_schemas import get_all_table_schemas
 
@@ -353,3 +353,34 @@ def test_catalog_editor_dialogs_render_md_width_and_action_alignment(ddb: Any) -
     )
     assert status_c == 201
     assert '<dialog id="kw-catalog-dialog-new" class="kw-dialog kw-dialog--md"' in html_c
+
+
+def test_catalogs_gsi_lag_confirm_merge(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_catalog(ddb, "CATALOG#lagged", name="Lagged Catalog")
+    req = HttpRequest(
+        method="GET",
+        path="/api/ui/catalogs",
+        raw_path="/api/ui/catalogs",
+        path_params={},
+        query_params={},
+        headers={},
+        body_raw="",
+        json_body=None,
+        claims={},
+        caller_sub=OWNER_SUB,
+        caller_account_id=OWNER_ACCOUNT,
+        is_admin=False,
+        has_mfa=False,
+        is_htmx=True,
+        request_id="r-lag",
+    )
+    monkeypatch.setattr(mod, "list_my_catalogs", lambda _req: HttpResponse(status_code=200, body="[]"))
+    ctx = ui._load_catalogs_context(req, "mine", ensure_owned_id="CATALOG#lagged")
+    assert [c["catalogId"] for c in ctx["catalogs"]] == ["CATALOG#lagged"]
+
+    monkeypatch.setattr(
+        mod,
+        "batch_get_chunked",
+        lambda _tbl, _keys, on_item, **_kw: on_item({}),
+    )
+    assert mod.confirm_catalog_items(["CATALOG#missing"], predicate=lambda _item: True) == []

@@ -24,6 +24,7 @@ _EXPECTED_UI_ROUTES = {
     ("GET", "/api/ui/profiles"),
     ("POST", "/api/ui/profiles"),
     ("GET", "/api/ui/profiles/{profileId}/shell"),
+    ("GET", "/api/ui/profiles/{profileId}/campaigns-shell"),
     ("GET", "/api/ui/profiles/{profileId}/manage"),
     ("POST", "/api/ui/profiles/{profileId}"),
     ("DELETE", "/api/ui/profiles/{profileId}"),
@@ -528,6 +529,63 @@ def test_redeem_invite_success_code_aliases_and_validation_alerts() -> None:
     assert 'role="alert"' in invalid_code["body"]
     assert "Invite not found or expired" in invalid_code["body"]
 
+    from unittest.mock import patch
+
+    from src.handlers import rest_profiles
+    from src.utils.errors import AppError, ErrorCode
+
+    with patch.object(rest_profiles, "redeem_invite", side_effect=AppError(ErrorCode.RESOURCE_BUSY, "try again")):
+        busy = _dispatch(
+            "POST",
+            "/api/ui/profiles/invites/redeem",
+            sub="redeemer-busy",
+            body={"inviteCode": "ANY-CODE"},
+            form=False,
+        )
+    assert busy["statusCode"] == 503
+
+
+def test_campaigns_shell_and_invite_expires_at_iso() -> None:
+    profile = _create_owned_profile("Camp Scout")
+    pid = profile["profileId"]
+    _dispatch("POST", f"/api/v1/profiles/{quote(pid, safe='')}/invites", body={"permissions": ["READ"]})
+    invites_resp = _invites().scan()["Items"]
+    invite_code = invites_resp[0]["inviteCode"]
+    _invites().update_item(
+        Key={"inviteCode": invite_code},
+        UpdateExpression="SET expiresAtIso = :iso",
+        ExpressionAttributeValues={":iso": "2026-10-29T14:00:00Z"},
+    )
+    manage = _dispatch("GET", f"/api/ui/profiles/{quote(pid, safe='')}/manage")
+    assert manage["statusCode"] == 200
+    assert "10/29/2026" in manage["body"]
+
+    owner_shell = _dispatch("GET", f"/api/ui/profiles/{quote(pid, safe='')}/campaigns-shell")
+    assert owner_shell["statusCode"] == 200
+    assert 'id="kw-scout-campaigns-shell"' in owner_shell["body"]
+    assert 'id="kw-profile-campaigns-panel"' in owner_shell["body"]
+    assert "data-kw-profile-campaigns-panel" in owner_shell["body"]
+    assert "Profiles" in owner_shell["body"]
+    assert "Back to profiles" in owner_shell["body"]
+    assert "Sales Campaigns" in owner_shell["body"]
+    assert "New Campaign" in owner_shell["body"]
+
+    _shares().put_item(
+        Item={
+            "profileId": pid,
+            "ownerAccountId": _OWNER_ID,
+            "targetAccountId": "ACCOUNT#reader",
+            "permissions": ["READ"],
+            "createdAt": "2026-01-01T00:00:00Z",
+        }
+    )
+    reader_shell = _dispatch("GET", f"/api/ui/profiles/{quote(pid, safe='')}/campaigns-shell", sub="reader")
+    assert reader_shell["statusCode"] == 200
+    assert "New Campaign" not in reader_shell["body"]
+
+    missing_shell = _dispatch("GET", f"/api/ui/profiles/{quote(pid, safe='')}/campaigns-shell", sub="stranger")
+    assert missing_shell["statusCode"] == 404
+
 
 def test_revoke_share_transfer_and_delete_profile_redirects(s3_bucket: Any) -> None:
     profile = _create_owned_profile("Transferable Scout")
@@ -570,8 +628,16 @@ def test_revoke_share_transfer_and_delete_profile_redirects(s3_bucket: Any) -> N
     )
     assert transferred["statusCode"] == 200
     assert transferred["body"] == ""
-    assert transferred["headers"]["HX-Redirect"] == "/scouts"
-    assert json.loads(transferred["headers"]["HX-Trigger"])["kw:shell-refresh"] is True
+    assert "HX-Redirect" not in transferred["headers"]
+    assert json.loads(transferred["headers"]["HX-Trigger"]) == {
+        "kw:navigate": {
+            "path": "/scouts",
+            "replace": False,
+            "toast": "Ownership transferred",
+            "severity": "success",
+            "refreshShell": True,
+        }
+    }
     assert _profiles().get_item(Key={"ownerAccountId": "ACCOUNT#new-owner", "profileId": pid}).get("Item") is not None
 
     disposable = _create_owned_profile("Disposable Scout")
@@ -584,6 +650,14 @@ def test_revoke_share_transfer_and_delete_profile_redirects(s3_bucket: Any) -> N
     )
     assert deleted["statusCode"] == 200
     assert deleted["body"] == ""
-    assert deleted["headers"]["HX-Redirect"] == "/scouts"
-    assert "kw:shell-refresh" in deleted["headers"]["HX-Trigger"]
+    assert "HX-Redirect" not in deleted["headers"]
+    assert json.loads(deleted["headers"]["HX-Trigger"]) == {
+        "kw:navigate": {
+            "path": "/scouts",
+            "replace": False,
+            "toast": "Scout deleted",
+            "severity": "success",
+            "refreshShell": True,
+        }
+    }
     assert _profiles().get_item(Key={"ownerAccountId": _OWNER_ID, "profileId": disposable_id}).get("Item") is None

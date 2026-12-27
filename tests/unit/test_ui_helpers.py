@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 import json
 import sys
 from pathlib import Path
@@ -107,6 +108,79 @@ def test_format_iso_date(raw: str | None, style: str, expected: str) -> None:
 def test_hx_trigger_json() -> None:
     payload = ui_helpers.hx_trigger_json({"kw:toast": {"message": "Saved"}, "kw:refresh": True})
     assert json.loads(payload) == {"kw:toast": {"message": "Saved"}, "kw:refresh": True}
+
+
+def test_reference_now_respects_loopback_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("KW_VISUAL_REFERENCE_TIME", raising=False)
+    monkeypatch.delenv("DYNAMODB_ENDPOINT", raising=False)
+    assert ui_helpers.reference_now().tzinfo == datetime.UTC
+
+    monkeypatch.setenv("KW_VISUAL_REFERENCE_TIME", "2026-10-15T12:00:00Z")
+    assert ui_helpers.reference_now() != datetime.datetime(2026, 10, 15, 12, 0, tzinfo=datetime.UTC)
+    monkeypatch.setenv("DYNAMODB_ENDPOINT", "https://dynamodb.us-east-1.amazonaws.com")
+    now_remote = ui_helpers.reference_now()
+    assert now_remote != datetime.datetime(2026, 10, 15, 12, 0, tzinfo=datetime.UTC)
+
+    for endpoint in ("http://localhost:4566", "http://127.0.0.1:4566", "http://[::1]:4566"):
+        monkeypatch.setenv("DYNAMODB_ENDPOINT", endpoint)
+        assert ui_helpers.reference_now() == datetime.datetime(2026, 10, 15, 12, 0, tzinfo=datetime.UTC)
+
+    monkeypatch.setenv("KW_VISUAL_REFERENCE_TIME", "2026-08-01T10:30:00")
+    assert ui_helpers.reference_now() == datetime.datetime(2026, 8, 1, 10, 30, tzinfo=datetime.UTC)
+
+    monkeypatch.setenv("KW_VISUAL_REFERENCE_TIME", "2026-08-01T12:30:00+02:00")
+    assert ui_helpers.reference_now() == datetime.datetime(2026, 8, 1, 10, 30, tzinfo=datetime.UTC)
+
+    monkeypatch.setenv("KW_VISUAL_REFERENCE_TIME", "not-a-timestamp")
+    assert ui_helpers.reference_now().tzinfo == datetime.UTC
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, False),
+        (True, True),
+        (False, False),
+        ([], False),
+        (["false", "true"], True),
+        (["true", "false"], False),
+        ("", False),
+        ("false", False),
+        ("0", False),
+        ("off", False),
+        ("true", True),
+        ("on", True),
+        ("1", True),
+        ("yes", True),
+    ],
+)
+def test_parse_checkbox(value: Any, expected: bool) -> None:
+    assert ui_helpers.parse_checkbox(value) is expected
+
+
+def test_form_first_and_parse_json_response() -> None:
+    values = {"a": ["first", "second"], "empty": []}
+    assert ui_helpers.form_first(values, "a") == "first"
+    assert ui_helpers.form_first(values, "empty", "fallback") == "fallback"
+    assert ui_helpers.form_first(values, "missing", "fallback") == "fallback"
+
+    resp = ui_helpers.hx_navigate_response(
+        "/scouts", toast="Saved", severity="success", replace=True, refresh_shell=True
+    )
+    assert resp.status_code == 200
+    assert resp.body == ""
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert "HX-Redirect" not in resp.headers
+    assert json.loads(resp.headers["HX-Trigger"]) == {
+        "kw:navigate": {
+            "path": "/scouts",
+            "replace": True,
+            "toast": "Saved",
+            "severity": "success",
+            "refreshShell": True,
+        }
+    }
+    assert ui_helpers.parse_json_response(ui_helpers.html_response('{"ok": true}')) == {"ok": True}
 
 
 def test_render_ui_and_templates_render_safely() -> None:

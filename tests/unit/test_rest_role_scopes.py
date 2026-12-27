@@ -554,6 +554,16 @@ def test_rest_profiles_stays_within_profile_sharing_role(
     assert status == 200
     status, _ = _invoke_html(
         rest_profiles.lambda_handler,
+        _event(
+            "GET",
+            f"/api/ui/profiles/{encoded_pid}/campaigns-shell",
+            sub=COLLABORATOR_SUB,
+            headers={"hx-request": "true"},
+        ),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_profiles.lambda_handler,
         _event("GET", f"/api/ui/profiles/{encoded_pid}/manage", sub=COLLABORATOR_SUB, headers={"hx-request": "true"}),
     )
     assert status == 200
@@ -720,6 +730,11 @@ def test_rest_campaigns_orders_stays_within_campaign_role(
         _event("GET", f"/api/ui/campaigns/{encoded_cid}/orders", headers={"hx-request": "true"}),
     )
     assert status == 200
+    status, _ = _invoke_html(
+        rest_campaigns_orders.lambda_handler,
+        _event("GET", f"/api/ui/campaigns/{encoded_cid}/catalog-options", headers={"hx-request": "true"}),
+    )
+    assert status == 200
     status, _ = _invoke(
         rest_campaigns_orders.lambda_handler,
         _event(
@@ -861,6 +876,7 @@ def test_rest_public_orders_stays_within_public_orders_role(
             body={
                 "firstName": "Ada",
                 "lastName": "Buyer",
+                "phone": "3035550199",
                 "paymentMethod": "Venmo",
                 "acknowledgementsAccepted": True,
                 "lineItems": [{"productId": "prod1", "quantity": 2}],

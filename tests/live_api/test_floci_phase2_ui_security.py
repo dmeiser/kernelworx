@@ -274,6 +274,7 @@ def test_ui_payments_routes(ctx: LiveContext) -> None:
     "POST /api/ui/profiles",
     "POST /api/ui/profiles/invites/redeem",
     "GET /api/ui/profiles/{profileId}/shell",
+    "GET /api/ui/profiles/{profileId}/campaigns-shell",
     "GET /api/ui/profiles/{profileId}/manage",
     "POST /api/ui/profiles/{profileId}",
     "DELETE /api/ui/profiles/{profileId}",
@@ -308,6 +309,8 @@ def test_ui_profiles_routes_xss_and_cross_tenant_404(ctx: LiveContext) -> None:
 
     shell = _form_request(ctx, "GET", f"/api/ui/profiles/{_seg(pid)}/shell", token=owner.id_token)
     _assert_html_ok(shell)
+    campaigns_shell = _form_request(ctx, "GET", f"/api/ui/profiles/{_seg(pid)}/campaigns-shell", token=owner.id_token)
+    _assert_html_ok(campaigns_shell)
     manage = _form_request(ctx, "GET", f"/api/ui/profiles/{_seg(pid)}/manage", token=owner.id_token)
     _assert_html_ok(manage)
 
@@ -323,6 +326,7 @@ def test_ui_profiles_routes_xss_and_cross_tenant_404(ctx: LiveContext) -> None:
 
     outsider_checks = [
         _form_request(ctx, "GET", f"/api/ui/profiles/{_seg(pid)}/shell", token=outsider.id_token),
+        _form_request(ctx, "GET", f"/api/ui/profiles/{_seg(pid)}/campaigns-shell", token=outsider.id_token),
         _form_request(ctx, "GET", f"/api/ui/profiles/{_seg(pid)}/manage", token=outsider.id_token),
         _form_request(ctx, "POST", f"/api/ui/profiles/{_seg(pid)}", token=outsider.id_token, form={"sellerName": "X"}),
         _form_request(ctx, "DELETE", f"/api/ui/profiles/{_seg(pid)}", token=outsider.id_token),
@@ -397,11 +401,13 @@ def test_ui_profiles_routes_xss_and_cross_tenant_404(ctx: LiveContext) -> None:
         form={"newOwnerAccountId": collab.account_id},
     )
     _assert_html_ok(transferred)
-    assert transferred.headers.get("hx-redirect") == "/scouts"
+    assert "hx-redirect" not in transferred.headers
+    assert json.loads(transferred.headers["hx-trigger"])["kw:navigate"]["path"] == "/scouts"
 
     deleted = _form_request(ctx, "DELETE", f"/api/ui/profiles/{_seg(pid)}", token=collab.id_token)
     _assert_html_ok(deleted)
-    assert deleted.headers.get("hx-redirect") == "/scouts"
+    assert "hx-redirect" not in deleted.headers
+    assert json.loads(deleted.headers["hx-trigger"])["kw:navigate"]["path"] == "/scouts"
 
 
 @security_contract(
@@ -482,6 +488,7 @@ def test_ui_catalogs_routes(ctx: LiveContext) -> None:
     "GET /api/ui/campaigns/{campaignId}/summary",
     "GET /api/ui/campaigns/{campaignId}/reports",
     "GET /api/ui/campaigns/{campaignId}/settings",
+    "GET /api/ui/campaigns/{campaignId}/catalog-options",
     "GET /api/ui/campaigns/{campaignId}/public-settings",
     "PUT /api/ui/campaigns/{campaignId}/public-settings",
     "PATCH /api/ui/campaigns/{campaignId}",
@@ -511,8 +518,9 @@ def test_ui_campaigns_and_orders_routes_and_cross_tenant_404(ctx: LiveContext) -
             "campaignYear": "2026",
         },
     )
-    _assert_html_ok(created_camp, status=201)
-    assert created_camp.headers.get("hx-redirect", "").startswith("/scouts/")
+    _assert_html_ok(created_camp)
+    assert "hx-redirect" not in created_camp.headers
+    assert json.loads(created_camp.headers["hx-trigger"])["kw:navigate"]["path"].startswith("/scouts/")
 
     camps = ctx.request("GET", f"/api/v1/campaigns/by-profile/{_seg(pid)}", token=owner.id_token)
     assert camps.status == 200 and len(camps.body["campaigns"]) == 1
@@ -542,7 +550,9 @@ def test_ui_campaigns_and_orders_routes_and_cross_tenant_404(ctx: LiveContext) -
             ("quantity", "2"),
         ],
     )
-    _assert_html_ok(created_order, status=201)
+    _assert_html_ok(created_order)
+    assert "hx-redirect" not in created_order.headers
+    assert json.loads(created_order.headers["hx-trigger"])["kw:navigate"]["path"].endswith("/orders")
 
     orders_v1 = ctx.request("GET", f"/api/v1/campaigns/{_seg(cid)}/orders", token=owner.id_token)
     assert orders_v1.status == 200 and len(orders_v1.body["orders"]) == 1
@@ -568,7 +578,8 @@ def test_ui_campaigns_and_orders_routes_and_cross_tenant_404(ctx: LiveContext) -
         ],
     )
     _assert_html_ok(updated_order)
-    assert updated_order.headers.get("hx-redirect", "").endswith("/orders")
+    assert "hx-redirect" not in updated_order.headers
+    assert json.loads(updated_order.headers["hx-trigger"])["kw:navigate"]["path"].endswith("/orders")
 
     summary = _form_request(ctx, "GET", f"/api/ui/campaigns/{_seg(cid)}/summary", token=owner.id_token)
     _assert_html_ok(summary)
@@ -576,6 +587,8 @@ def test_ui_campaigns_and_orders_routes_and_cross_tenant_404(ctx: LiveContext) -
     _assert_html_ok(reports)
     settings = _form_request(ctx, "GET", f"/api/ui/campaigns/{_seg(cid)}/settings", token=owner.id_token)
     _assert_html_ok(settings)
+    catalog_opts = _form_request(ctx, "GET", f"/api/ui/campaigns/{_seg(cid)}/catalog-options", token=owner.id_token)
+    _assert_html_ok(catalog_opts)
     pub_get = _form_request(ctx, "GET", f"/api/ui/campaigns/{_seg(cid)}/public-settings", token=owner.id_token)
     _assert_html_ok(pub_get)
 
@@ -626,7 +639,8 @@ def test_ui_campaigns_and_orders_routes_and_cross_tenant_404(ctx: LiveContext) -
 
     del_camp = _form_request(ctx, "DELETE", f"/api/ui/campaigns/{_seg(cid)}", token=owner.id_token)
     _assert_html_ok(del_camp)
-    assert del_camp.headers.get("hx-redirect", "").endswith("/campaigns")
+    assert "hx-redirect" not in del_camp.headers
+    assert json.loads(del_camp.headers["hx-trigger"])["kw:navigate"]["path"].endswith("/campaigns")
 
 
 @security_contract(
@@ -635,6 +649,7 @@ def test_ui_campaigns_and_orders_routes_and_cross_tenant_404(ctx: LiveContext) -
     "POST /api/ui/admin/users/{accountId}/reset-password",
     "GET /api/ui/admin/catalogs",
     "POST /api/ui/admin/catalogs",
+    "PUT /api/ui/admin/catalogs/{catalogId}",
     "GET /api/ui/admin/system-info",
     "GET /api/ui/admin/users/{accountId}/shell",
     "GET /api/ui/admin/users/{accountId}/tab/{tabName}",
@@ -654,6 +669,11 @@ def test_ui_admin_rbac_mfa_routes_and_read_after_write(ctx: LiveContext, admin_m
         ("POST", f"/api/ui/admin/users/{target.sub}/reset-password", {"email": target.email}),
         ("GET", "/api/ui/admin/catalogs", None),
         ("POST", "/api/ui/admin/catalogs", {"catalogName": "Blocked", "productName": "P", "priceCents": "100"}),
+        (
+            "PUT",
+            f"/api/ui/admin/catalogs/{_seg(target_catalog['catalogId'])}",
+            {"catalogName": "Blocked", "productName": "P", "priceCents": "100"},
+        ),
         ("GET", "/api/ui/admin/system-info", None),
         ("GET", f"/api/ui/admin/users/{target.sub}/shell", None),
         ("GET", f"/api/ui/admin/users/{target.sub}/tab/profiles", None),
@@ -711,17 +731,34 @@ def test_ui_admin_rbac_mfa_routes_and_read_after_write(ctx: LiveContext, admin_m
     managed_id = unquote(match.group(0))
     ctx.catalog_ids.add(managed_id)
 
+    updated_name = f"{unique_name} Updated"
+    updated_cat = _form_request(
+        ctx,
+        "PUT",
+        f"/api/ui/admin/catalogs/{_seg(managed_id)}",
+        token=admin_mfa.id_token,
+        form=[
+            ("catalogName", updated_name),
+            ("isPublic", "true"),
+            ("productName", "Managed Tin Updated"),
+            ("description", "Fresh description"),
+            ("priceCents", "2600"),
+        ],
+    )
+    _assert_html_ok(updated_cat)
+    assert updated_name in updated_cat.raw
+
     cat_list = _form_request(ctx, "GET", "/api/ui/admin/catalogs", token=admin_mfa.id_token)
     _assert_html_ok(cat_list)
     assert cat_list.headers.get("cache-control") == "no-store"
-    assert unique_name in cat_list.raw
+    assert updated_name in cat_list.raw
 
     reset = _form_request(
         ctx,
         "POST",
         f"/api/ui/admin/users/{target.sub}/reset-password",
         token=admin_mfa.id_token,
-        form={"email": target.email},
+        form={},
     )
     _assert_html_ok(reset)
     assert "Password reset email sent" in reset.raw
@@ -760,6 +797,7 @@ def test_public_offers_and_receipts_htmx_vs_json_content_negotiation(ctx: LiveCo
             "acknowledgementsAccepted": True,
             "firstName": "Json",
             "lastName": "Buyer",
+            "phone": "3035550199",
             "paymentMethod": "Cash",
             "lineItems": [{"productId": prod_id, "quantity": 1}],
         },

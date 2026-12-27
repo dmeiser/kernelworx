@@ -34,7 +34,7 @@
   <form
     class="kw-stack kw-stack--lg"
     {% if is_editing %}
-    hx-patch="/api/ui/campaigns/orders/{{ order.orderId | urlencode }}"
+    hx-patch="/api/ui/campaigns/orders/{{ order.get('orderId', '') | urlencode }}"
     {% else %}
     hx-post="/api/ui/campaigns/{{ campaign_id | urlencode }}/orders"
     {% endif %}
@@ -46,7 +46,7 @@
       <div class="kw-card-content kw-card-content--padded">
         <h6 class="kw-h6 kw-gutter-bottom">Customer Information</h6>
         <div class="kw-stack">
-          {% set customer_name = order.customerName if order else '' %}
+          {% set customer_name = order.get('customerName', '') if order else '' %}
           {% set customer_phone = (order.get('customerPhone') or '') if order else '' %}
           {% set customer_street = order.get('customerAddress', {}).get('street', '') if order and order.get('customerAddress') else '' %}
           {% set customer_city = order.get('customerAddress', {}).get('city', '') if order and order.get('customerAddress') else '' %}
@@ -156,15 +156,13 @@
               {% for line in line_items %}
               <tr data-line-item-row>
                 <td>
-                  {% if line.get('lineItemId') %}
-                  <input type="hidden" name="lineItemId" value="{{ line.get('lineItemId') }}">
-                  {% endif %}
+                  <input type="hidden" name="lineItemId" value="{{ line.get('lineItemId') or '' }}">
                   <div class="kw-input-box kw-input-box--sm">
                     <select class="kw-select" name="productId" title="Product">
                       <option value=""></option>
                       {% for product in products %}
-                      <option value="{{ product.productId }}" data-price-cents="{{ product.priceCents }}"{% if product.productId == line.get('productId') %} selected{% endif %}>
-                        {{ product.productName }}
+                      <option value="{{ product.get('productId', '') }}" data-price-cents="{{ product.get('priceCents', 0) }}"{% if product.get('productId') == line.get('productId') %} selected{% endif %}>
+                        {{ product.get('productName', '') }}
                       </option>
                       {% endfor %}
                     </select>

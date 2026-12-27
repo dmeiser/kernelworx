@@ -1064,7 +1064,13 @@ def test_update_order_status_fields_and_line_preservation(ddb: Any) -> None:
     assert _call("PATCH", url, {"nonMutable": "x"})[1]["message"] == "At least one field must be provided"
     assert _call("PATCH", url, {"orderDate": ""})[0] == 400
     assert _call("PATCH", url, {"customerAddress": {"street": "x"}})[0] == 400
-    assert _call("PATCH", url, {"customerAddress": None})[0] == 400
+    cleared_addr_code, cleared_addr = _call("PATCH", url, {"customerAddress": None})
+    assert cleared_addr_code == 200
+    assert "customerAddress" not in cleared_addr
+    assert (
+        "customerAddress"
+        not in ddb.Table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": camp_oid})["Item"]
+    )
 
     _seed_catalog(ddb, "CATALOG#cat-1")
     ddb.Table(CATALOGS_TABLE).update_item(

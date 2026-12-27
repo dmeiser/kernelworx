@@ -222,6 +222,7 @@ def test_settings_profile_and_preferences_roundtrip(dynamodb_table: Any) -> None
     assert len(soup.select("ul.kw-account-info-list li.kw-account-info-item")) == 10
     assert soup.select_one(".kw-account-info-action button[data-dialog-open='kw-change-email-dialog']") is not None
     assert soup.select_one(".kw-account-info-mono") is not None
+    assert soup.select_one('span.kw-account-info-secondary.kw-mono[data-testid="account-id-value"]') is not None
     assert soup.select_one("button[data-dialog-open='kw-change-email-dialog']") is not None
     assert "Change" in [b.get_text(strip=True) for b in soup.select("button")]
     assert soup.select_one("h6.kw-danger-heading") is not None
@@ -254,8 +255,15 @@ def test_settings_profile_and_preferences_roundtrip(dynamodb_table: Any) -> None
     assert "Grace" in prof_resp["body"]
     assert "Arlington" in prof_resp["body"]
 
-    bad_prof = rest_account.lambda_handler(
+    cleared_prof = rest_account.lambda_handler(
         _apigw_event("POST", "/api/ui/account/profile", body=urlencode({"unitNumber": ""})),
+        None,
+    )
+    assert cleared_prof["statusCode"] == 200
+    assert "unitNumber" not in _accounts_table().get_item(Key={"accountId": "ACCOUNT#user-123-456"})["Item"]
+
+    bad_prof = rest_account.lambda_handler(
+        _apigw_event("POST", "/api/ui/account/profile", body=json.dumps({}), content_type="application/json"),
         None,
     )
     assert bad_prof["statusCode"] == 422
@@ -299,8 +307,9 @@ def test_settings_profile_and_preferences_roundtrip(dynamodb_table: Any) -> None
 
 
 def test_account_helper_edge_branches() -> None:
-    assert ui_account._read_show_read_only({}) is False
-    assert ui_account._read_show_read_only({"preferences": "not-a-dict"}) is False
+    assert ui_account._read_show_read_only({}) is True
+    assert ui_account._read_show_read_only({"preferences": "not-a-dict"}) is True
+    assert ui_account._read_show_read_only({"preferences": {"showReadOnlyProfiles": False}}) is False
     assert ui_account._is_truthy(True) is True
     assert ui_account._is_truthy(False) is False
     assert ui_account._is_truthy("yes") is True

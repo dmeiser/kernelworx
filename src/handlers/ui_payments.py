@@ -11,7 +11,6 @@ from .payment_methods_handlers import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover
-    from src.handlers import rest_payments
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, html_response
     from src.utils.jinja import render_template
@@ -27,7 +26,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.ui_helpers import parse_request_data, render_ui, toast_oob_html
 else:  # pragma: no cover
     try:
-        from handlers import rest_payments
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router, html_response
         from utils.jinja import render_template
@@ -55,7 +53,6 @@ else:  # pragma: no cover
             update_payment_method,
         )
         from ..utils.ui_helpers import parse_request_data, render_ui, toast_oob_html
-        from . import rest_payments
 
 logger = get_logger(__name__)
 
@@ -68,6 +65,8 @@ def _require_non_empty(data: Mapping[str, Any], field: str) -> str:
 
 
 def _build_method_views(caller_sub: str) -> list[dict[str, Any]]:
+    from . import rest_payments
+
     custom_methods = get_payment_methods(caller_sub)
     merged = rest_payments._merge_and_sort_methods(caller_sub, custom_methods, sign_qr=True)
     return [
@@ -95,6 +94,8 @@ def _get_payments(req: HttpRequest) -> HttpResponse:
 
 
 def _post_create_method(req: HttpRequest) -> HttpResponse:
+    from . import rest_payments
+
     assert req.caller_sub is not None
     name = rest_payments._validate_route_safe_name(_require_non_empty(parse_request_data(req), "name"))
     create_payment_method(req.caller_sub, name)
@@ -102,6 +103,8 @@ def _post_create_method(req: HttpRequest) -> HttpResponse:
 
 
 def _post_rename_method(req: HttpRequest) -> HttpResponse:
+    from . import rest_payments
+
     assert req.caller_sub is not None
     old_name = req.path_params["name"].strip()
     if is_reserved_name(old_name):

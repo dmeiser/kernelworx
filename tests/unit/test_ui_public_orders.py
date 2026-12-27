@@ -161,6 +161,15 @@ def test_public_offer_htmx_rate_limit_status(monkeypatch: pytest.MonkeyPatch) ->
     assert status == 429
     assert "This order link is not available." in html
 
+    def _busy(*_args: Any, **_kwargs: Any) -> Any:
+        raise AppError(ErrorCode.RESOURCE_BUSY, "temporarily busy")
+
+    monkeypatch.setattr(rest, "_load_offer_payload", _busy)
+    status_busy, _, _ = _call_htmx("GET", f"/api/public/offers/c1/{TOKEN}")
+    assert status_busy == 503
+    assert ui._error_status(AppError(ErrorCode.RESOURCE_BUSY, "busy")) == 503
+    assert ui._error_status(AppError(ErrorCode.RATE_LIMIT_EXCEEDED, "rate")) == 429
+
 
 def test_public_order_create_htmx_success_variants_and_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     _seed()

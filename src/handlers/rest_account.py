@@ -26,6 +26,8 @@ else:  # pragma: no cover
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from ..utils.validation import validate_unit_number
 
+from .ui_account import register_ui_routes, render_shell_html
+
 router = Router()
 
 _ALLOWED_PROFILE_FIELDS = ("givenName", "familyName", "city", "state", "unitType", "unitNumber")
@@ -101,29 +103,40 @@ def _normalize_preference_value(value: Any) -> Any:
     return value
 
 
-def _extract_profile_updates(body: Mapping[str, Any]) -> dict[str, Any]:
+def _extract_unit_number_field(value: Any, updates: dict[str, Any], remove_fields: list[str]) -> None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        remove_fields.append("unitNumber")
+        return
+    validated = validate_unit_number(value, required=True)
+    assert validated is not None
+    updates["unitNumber"] = validated
+
+
+def _extract_profile_updates(body: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     updates: dict[str, Any] = {}
+    remove_fields: list[str] = []
     for field in _ALLOWED_PROFILE_FIELDS:
-        if field not in body or body[field] is None:
+        if field not in body:
             continue
         value = body[field]
         if field == "unitNumber":
-            validated = validate_unit_number(value, required=False)
-            if validated is not None:
-                updates[field] = validated
-        else:
+            _extract_unit_number_field(value, updates, remove_fields)
+        elif value is not None:
             if not isinstance(value, str):
                 raise AppError(ErrorCode.INVALID_INPUT, f"{field} must be a string")
             updates[field] = value.strip()
-    if not updates:
+    if not updates and not remove_fields:
         raise AppError(
             ErrorCode.INVALID_INPUT,
             "At least one field must be provided (givenName, familyName, city, state, unitType, or unitNumber)",
         )
-    return updates
+    return updates, remove_fields
 
 
-def _build_profile_update_params(updates: Mapping[str, Any]) -> tuple[str, dict[str, str], dict[str, Any]]:
+def _build_profile_update_params(
+    updates: Mapping[str, Any],
+    remove_fields: list[str] | None = None,
+) -> tuple[str, dict[str, str], dict[str, Any]]:
     names: dict[str, str] = {"#updatedAt": "updatedAt"}
     values: dict[str, Any] = {":updatedAt": _utc_now_iso()}
     clauses = ["#updatedAt = :updatedAt"]
@@ -131,7 +144,14 @@ def _build_profile_update_params(updates: Mapping[str, Any]) -> tuple[str, dict[
         names[f"#{field}"] = field
         values[f":{field}"] = value
         clauses.append(f"#{field} = :{field}")
-    return f"SET {', '.join(clauses)}", names, values
+    expression = f"SET {', '.join(clauses)}"
+    if remove_fields:
+        remove_clauses = []
+        for field in remove_fields:
+            names[f"#{field}"] = field
+            remove_clauses.append(f"#{field}")
+        expression = f"{expression} REMOVE {', '.join(remove_clauses)}"
+    return expression, names, values
 
 
 def _build_display_name(account: Mapping[str, Any]) -> str:
@@ -187,8 +207,8 @@ def get_shell(req: HttpRequest) -> HttpResponse:
 
 
 def _apply_profile_update(account_id: str, body: Any) -> dict[str, Any]:
-    updates = _extract_profile_updates(_require_dict_body(body))
-    update_expression, expression_names, expression_values = _build_profile_update_params(updates)
+    updates, remove_fields = _extract_profile_updates(_require_dict_body(body))
+    update_expression, expression_names, expression_values = _build_profile_update_params(updates, remove_fields)
     try:
         response = tables.accounts.update_item(
             Key={"accountId": account_id},
@@ -254,8 +274,6 @@ def update_preferences(req: HttpRequest) -> HttpResponse:
     assert req.caller_account_id is not None
     return json_response(_apply_preferences_update(req.caller_account_id, req.json_body))
 
-
-from .ui_account import register_ui_routes, render_shell_html  # noqa: E402
 
 register_ui_routes(router)
 

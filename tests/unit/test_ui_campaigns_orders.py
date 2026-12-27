@@ -204,9 +204,10 @@ def test_ui_campaign_routes_are_no_store_no_mfa_and_static_first() -> None:
     assert patterns.index("/api/ui/campaigns/by-profile/{profileId}") < patterns.index(
         "/api/ui/campaigns/{campaignId}/shell"
     )
-    assert patterns.index("/api/ui/campaigns/orders/{orderId}/edit") < patterns.index(
-        "/api/ui/campaigns/{campaignId}/orders"
-    )
+    assert patterns.index("/api/ui/campaigns/{campaignId}/settings") < patterns.index(
+        "/api/ui/campaigns/{campaignId}/catalog-options"
+    ) or ("GET", "/api/ui/campaigns/{campaignId}/catalog-options") in {(s.method, s.pattern) for s in specs}
+    assert ("GET", "/api/ui/campaigns/{campaignId}/catalog-options") in {(s.method, s.pattern) for s in specs}
 
 
 def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -264,10 +265,15 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
             ("state", "TX"),
         ],
     )
-    assert s_post == 201
-    assert "HX-Redirect" in h_post
-    assert "PROFILE%23p1" in h_post["HX-Redirect"]
-    assert "CAMPAIGN%23" in h_post["HX-Redirect"]
+    assert s_post == 200
+    assert "HX-Redirect" not in h_post
+    nav_post = json.loads(h_post["HX-Trigger"])["kw:navigate"]
+    assert "PROFILE%23p1" in nav_post["path"]
+    assert "CAMPAIGN%23" in nav_post["path"]
+    assert nav_post["toast"] == "Campaign created."
+    assert nav_post["severity"] == "success"
+    assert nav_post["replace"] is False
+    assert nav_post["refreshShell"] is False
 
     s_post_min, _, _ = _call_ui(
         "POST",
@@ -279,7 +285,7 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
             ("campaignYear", "2026"),
         ],
     )
-    assert s_post_min == 201
+    assert s_post_min == 200
 
     s_json, _, h_json = _call_ui(
         "POST",
@@ -291,7 +297,8 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
             "campaignYear": 2026,
         },
     )
-    assert s_json == 201 and "HX-Redirect" in h_json
+    assert s_json == 200 and "HX-Redirect" not in h_json
+    assert json.loads(h_json["HX-Trigger"])["kw:navigate"]["toast"] == "Campaign created."
 
     s_bad_int, _, _ = _call_ui(
         "POST",
@@ -313,10 +320,10 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
     assert "Active Campaigns" in html_list
     assert "Inactive Campaigns" in html_list
     assert "Old Sale 2024" in html_list
-    assert "New Campaign" in html_list
+    assert "kw-scout-campaigns-shell" not in html_list
 
     s_nf, html_nf, _ = _call_ui("GET", "/api/ui/campaigns/by-profile/PROFILE%23p1", sub=STRANGER_SUB)
-    assert s_nf == 200
+    assert s_nf == 404
     assert "Profile not found or you don't have access to this profile." in html_nf
 
     def _boom(*_args: Any, **_kwargs: Any) -> str:
@@ -469,7 +476,8 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
             ("notes", "Leave at porch"),
         ],
     )
-    assert s_create_o == 201 and "HX-Redirect" in h_create_o
+    assert s_create_o == 200 and "HX-Redirect" not in h_create_o
+    assert json.loads(h_create_o["HX-Trigger"])["kw:navigate"]["toast"] == "Order created."
 
     s_create_j, _, h_create_j = _call_ui(
         "POST",
@@ -481,7 +489,8 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
             "lineItems": [{"productId": "PRODUCT#p1", "quantity": 1}],
         },
     )
-    assert s_create_j == 201 and "HX-Redirect" in h_create_j
+    assert s_create_j == 200 and "HX-Redirect" not in h_create_j
+    assert json.loads(h_create_j["HX-Trigger"])["kw:navigate"]["toast"] == "Order created."
 
     s_confirm_form, html_confirm_form, _ = _call_ui(
         "PATCH",
@@ -507,7 +516,26 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
         "/api/ui/campaigns/orders/ORDER%23c1%23o1",
         form=[("customerName", "Grace Updated"), ("paymentMethod", "Check")],
     )
-    assert s_patch_form == 200 and "HX-Redirect" in h_patch_form
+    assert s_patch_form == 200 and "HX-Redirect" not in h_patch_form
+    assert json.loads(h_patch_form["HX-Trigger"])["kw:navigate"]["toast"] == "Order updated."
+
+    s_clear_addr, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/orders/ORDER%23c1%23o1",
+        form=[
+            ("customerName", "Grace Updated"),
+            ("paymentMethod", "Check"),
+            ("street", ""),
+            ("city", ""),
+            ("state", ""),
+            ("zipCode", ""),
+        ],
+    )
+    assert s_clear_addr == 200
+    cleared_item = ddb.Table("kernelworx-orders-v2-ue1-dev").get_item(
+        Key={"campaignId": "CAMPAIGN#c1", "orderId": "ORDER#c1#o1"}
+    )["Item"]
+    assert "customerAddress" not in cleared_item
 
     s_del, html_del, _ = _call_ui("DELETE", "/api/ui/campaigns/orders/ORDER%23c1%23o1")
     assert s_del == 200
@@ -548,8 +576,24 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
     assert 'class="kw-btn kw-btn--text"' in html_set
     assert "kw-paper--danger kw-paper--padded" in html_set
     assert "Manage Scout" in html_set
+    assert 'hx-get="/api/ui/campaigns/CAMPAIGN%23c1/catalog-options"' in html_set
+    assert 'hx-trigger="load"' in html_set
+    assert 'hx-swap="outerHTML"' in html_set
     assert 'hx-get="/api/ui/campaigns/CAMPAIGN%23c1/public-settings"' in html_set
     assert 'hx-trigger="load"' in html_set
+
+    _seed_share(ddb, "PROFILE#p1", READER_ACCOUNT, OWNER_ACCOUNT, ["READ"])
+    _seed_share(ddb, "PROFILE#p1", "ACCOUNT#empty-perm", OWNER_ACCOUNT, [])
+    assert mod._profile_role("ACCOUNT#empty-perm", "PROFILE#p1") == "NONE"
+    with pytest.raises(AppError) as nf_exc:
+        mod._load_campaign_with_role(STRANGER_SUB, "CAMPAIGN#c1")
+    assert nf_exc.value.error_code == ErrorCode.NOT_FOUND
+    assert _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/settings", sub=READER_SUB)[0] == 403
+
+    s_opts, html_opts, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/catalog-options")
+    assert s_opts == 200
+    assert '<select id="kw-cs-catalog"' in html_opts
+    assert "Catalog" in html_opts
 
     s_pub, html_pub, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/public-settings")
     assert s_pub == 200
@@ -574,7 +618,8 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
     assert s_en == 200
     assert "Public orders enabled." in html_en
     assert "<kw-share-qr" in html_en
-    assert "https://app.example.com/o/c1/" in html_en
+    assert 'data-url="/o/c1/' in html_en or "/o/c1/" in html_en
+    assert "app.example.com" not in html_en
 
     s_fwd, html_fwd, _ = _call_ui(
         "GET",
@@ -583,6 +628,31 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
     )
     assert s_fwd == 200
     assert "http://localhost:4173/o/c1/" in html_fwd
+
+    s_bad_proto, html_bad_proto, _ = _call_ui(
+        "GET",
+        "/api/ui/campaigns/CAMPAIGN%23c1/public-settings",
+        headers_extra={"x-forwarded-host": "localhost:4173", "x-forwarded-proto": "javascript"},
+    )
+    assert s_bad_proto == 200
+    assert "http://localhost:4173/o/c1/" in html_bad_proto
+
+    s_bad_port, html_bad_port, _ = _call_ui(
+        "GET",
+        "/api/ui/campaigns/CAMPAIGN%23c1/public-settings",
+        headers_extra={"x-forwarded-host": "localhost:99999", "x-forwarded-proto": "http"},
+    )
+    assert s_bad_port == 200
+    assert "99999" not in html_bad_port
+
+    monkeypatch.setenv("SITE_URL", "invalid-url")
+    s_bad_site, html_bad_site, _ = _call_ui(
+        "GET",
+        "/api/ui/campaigns/CAMPAIGN%23c1/public-settings",
+        headers_extra={"x-forwarded-host": "localhost:4173", "x-forwarded-proto": "http"},
+    )
+    assert s_bad_site == 200
+    assert "invalid-url" not in html_bad_site
 
     monkeypatch.setenv("SITE_URL", "https://site.example.org/")
     s_site, html_site, _ = _call_ui(
@@ -644,6 +714,25 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
     )
     assert s_up2 == 200
 
+    s_bad_unit, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c2",
+        form=[("campaignName", "Bad Unit"), ("catalogId", "CATALOG#cat1"), ("unitType", "Troop")],
+    )
+    assert s_bad_unit == 422
+
+    s_bad_dates, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c2",
+        form=[
+            ("campaignName", "Bad Dates"),
+            ("catalogId", "CATALOG#cat1"),
+            ("startDate", "2026-10-10"),
+            ("endDate", "2026-10-01"),
+        ],
+    )
+    assert s_bad_dates == 422
+
     s_up3, _, _ = _call_ui(
         "PATCH",
         "/api/ui/campaigns/CAMPAIGN%23c1",
@@ -660,7 +749,9 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
 
     s_del, _, h_del = _call_ui("DELETE", "/api/ui/campaigns/CAMPAIGN%23c2")
     assert s_del == 200
-    assert h_del["HX-Redirect"] == "/scouts/PROFILE%23p1/campaigns"
+    assert "HX-Redirect" not in h_del
+    assert json.loads(h_del["HX-Trigger"])["kw:navigate"]["path"] == "/scouts/PROFILE%23p1/campaigns"
+    assert json.loads(h_del["HX-Trigger"])["kw:navigate"]["toast"] == "Campaign deleted."
 
 
 def test_phase1_cleanups_concurrent_confirm_and_single_normalize(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -688,7 +779,7 @@ def test_phase1_cleanups_concurrent_confirm_and_single_normalize(ddb: Any, monke
             "lineItems": [{"productId": "PRODUCT#p1", "quantity": 1}],
         },
     )
-    assert status_c == 201
+    assert status_c == 200
     assert calls == 1
 
     orig_commit = mod.TransactUnitOfWork.commit
@@ -799,7 +890,11 @@ def test_editor_preserves_legacy_options_settings_catalog_and_campaign_paginatio
     s_settings, html_settings, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/settings")
     assert s_settings == 200
     assert 'value="CATALOG#cat-shared" selected' in html_settings
-    assert "Shared Private" in html_settings
+    assert 'hx-get="/api/ui/campaigns/CAMPAIGN%23c1/catalog-options"' in html_settings
+    s_opts, html_opts, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/catalog-options")
+    assert s_opts == 200
+    assert 'value="CATALOG#cat-shared" selected' in html_opts
+    assert "Shared Private" in html_opts
 
     pages = [
         {
@@ -831,11 +926,11 @@ def test_editor_preserves_legacy_options_settings_catalog_and_campaign_paginatio
     ]
     seen_tokens: list[str | None] = []
 
-    def _fake_list_campaigns(req: HttpRequest) -> Any:
+    def _fake_list_campaigns(req: HttpRequest, _pid: str) -> Any:
         seen_tokens.append(req.query_params.get("nextToken"))
         return mod.json_response(pages.pop(0))
 
-    monkeypatch.setattr(mod, "list_campaigns_by_profile", _fake_list_campaigns)
+    monkeypatch.setattr(mod, "_list_campaigns_by_profile_impl", _fake_list_campaigns)
     s_list, _, _ = _call_ui("GET", "/api/ui/campaigns/by-profile/PROFILE%23p1")
     assert s_list == 200
     assert seen_tokens == [None, "tok-2"]

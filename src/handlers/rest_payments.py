@@ -70,6 +70,8 @@ else:  # pragma: no cover
             update_payment_method,
         )
 
+from .ui_payments import register_ui_routes
+
 router = Router()
 logger = get_logger(__name__)
 
@@ -300,8 +302,6 @@ def delete_qr_route(req: HttpRequest) -> HttpResponse:
     _clear_qr_url_in_payment_method(req.caller_sub, method_name)
     return json_response({"deleted": True})
 
-
-from .ui_payments import register_ui_routes  # noqa: E402
 
 register_ui_routes(router)
 

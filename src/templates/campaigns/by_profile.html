@@ -1,5 +1,4 @@
-{# cspell:ignore endcall #}
-{% from "partials/macros.html" import breadcrumbs, chip, page_header %}
+{% from "partials/macros.html" import chip %}
 <div class="kw-stack kw-stack--lg" id="kw-scout-campaigns-page">
   {% if not_found %}
   <div role="alert" class="kw-callout kw-callout--error">
@@ -7,17 +6,6 @@
     <div class="kw-callout-body">Profile not found or you don't have access to this profile.</div>
   </div>
   {% else %}
-  {{ breadcrumbs([{'label': 'Profiles', 'href': '/scouts'}, {'label': profile.sellerName, 'href': None}]) }}
-
-  {% call page_header(profile.sellerName, subtitle='Sales Campaigns', back_href='/scouts', back_aria_label='Back to profiles') %}
-    {% if can_edit %}
-    <button type="button" class="kw-btn kw-btn--primary" data-nav="/create-campaign?profileId={{ profile.profileId | urlencode }}">
-      {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
-      New Campaign
-    </button>
-    {% endif %}
-  {% endcall %}
-
   {% if active_campaigns %}
   <section>
     {% if inactive_campaigns %}
@@ -28,17 +16,17 @@
       <article class="kw-card kw-profile-card">
         <div class="kw-card-content kw-profile-card__content kw-stack">
           <div class="kw-row kw-row--between kw-gutter-bottom">
-            <h3 class="kw-h6 kw-profile-card__name">{{ campaign.campaignName }} {{ campaign.campaignYear }}</h3>
+            <h3 class="kw-h6 kw-profile-card__name">{{ campaign.get('campaignName', '') }} {{ campaign.get('campaignYear', '') }}</h3>
             {{ chip('Active', variant='success') }}
           </div>
           <div class="kw-stack kw-stack--sm">
             <div class="kw-row kw-row--sm">
               {{ icon('ShoppingCart', class_name='kw-icon kw-icon--sm kw-text-muted') }}
-              <p class="kw-body2">{{ campaign.totalOrders }} {% if campaign.totalOrders == 1 %}order{% else %}orders{% endif %}</p>
+              <p class="kw-body2">{{ campaign.get('totalOrders', 0) }} {% if campaign.get('totalOrders', 0) == 1 %}order{% else %}orders{% endif %}</p>
             </div>
             <div class="kw-row kw-row--sm">
               {{ icon('AttachMoney', class_name='kw-icon kw-icon--sm kw-text-muted') }}
-              <p class="kw-body2">{{ campaign.totalRevenueCents | format_cents }} in sales</p>
+              <p class="kw-body2">{{ campaign.get('totalRevenueCents', 0) | format_cents }} in sales</p>
             </div>
           </div>
         </div>
@@ -46,7 +34,7 @@
           <button
             type="button"
             class="kw-btn kw-btn--outlined kw-btn--sm kw-btn--full"
-            data-nav="/scouts/{{ profile.profileId | urlencode }}/campaigns/{{ campaign.campaignId | urlencode }}/orders"
+            data-nav="/scouts/{{ profile.get('profileId', '') | urlencode }}/campaigns/{{ campaign.get('campaignId', '') | urlencode }}/orders"
           >
             View Orders
           </button>
@@ -69,16 +57,16 @@
       <article class="kw-card kw-profile-card">
         <div class="kw-card-content kw-profile-card__content kw-stack">
           <div class="kw-row kw-row--between kw-gutter-bottom">
-            <h3 class="kw-h6 kw-profile-card__name">{{ campaign.campaignName }} {{ campaign.campaignYear }}</h3>
+            <h3 class="kw-h6 kw-profile-card__name">{{ campaign.get('campaignName', '') }} {{ campaign.get('campaignYear', '') }}</h3>
           </div>
           <div class="kw-stack kw-stack--sm">
             <div class="kw-row kw-row--sm">
               {{ icon('ShoppingCart', class_name='kw-icon kw-icon--sm kw-text-muted') }}
-              <p class="kw-body2">{{ campaign.totalOrders }} {% if campaign.totalOrders == 1 %}order{% else %}orders{% endif %}</p>
+              <p class="kw-body2">{{ campaign.get('totalOrders', 0) }} {% if campaign.get('totalOrders', 0) == 1 %}order{% else %}orders{% endif %}</p>
             </div>
             <div class="kw-row kw-row--sm">
               {{ icon('AttachMoney', class_name='kw-icon kw-icon--sm kw-text-muted') }}
-              <p class="kw-body2">{{ campaign.totalRevenueCents | format_cents }} in sales</p>
+              <p class="kw-body2">{{ campaign.get('totalRevenueCents', 0) | format_cents }} in sales</p>
             </div>
           </div>
         </div>
@@ -86,7 +74,7 @@
           <button
             type="button"
             class="kw-btn kw-btn--outlined kw-btn--sm kw-btn--full"
-            data-nav="/scouts/{{ profile.profileId | urlencode }}/campaigns/{{ campaign.campaignId | urlencode }}/orders"
+            data-nav="/scouts/{{ profile.get('profileId', '') | urlencode }}/campaigns/{{ campaign.get('campaignId', '') | urlencode }}/orders"
           >
             View Orders
           </button>

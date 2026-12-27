@@ -5,7 +5,6 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover
-    from src.handlers import rest_account
     from src.utils.http_router import HttpRequest, HttpResponse, Router, html_response
     from src.utils.jinja import render_template
     from src.utils.ui_helpers import (
@@ -17,7 +16,6 @@ if TYPE_CHECKING:  # pragma: no cover
     )
 else:  # pragma: no cover
     try:
-        from handlers import rest_account
         from utils.http_router import HttpRequest, HttpResponse, Router, html_response
         from utils.jinja import render_template
         from utils.ui_helpers import (
@@ -37,7 +35,6 @@ else:  # pragma: no cover
             render_ui,
             toast_oob_html,
         )
-        from . import rest_account
 
 _UNIT_TYPES: tuple[tuple[str, str], ...] = (
     ("", "None"),
@@ -53,6 +50,8 @@ _TRUTHY_VALUES = frozenset({"true", "1", "on", "yes"})
 
 
 def _extract_given_name(account: Mapping[str, Any]) -> str:
+    from . import rest_account
+
     given = str(account.get("givenName") or "").strip()
     if given:
         return given
@@ -62,9 +61,9 @@ def _extract_given_name(account: Mapping[str, Any]) -> str:
 
 def _read_show_read_only(account: Mapping[str, Any]) -> bool:
     prefs = account.get("preferences")
-    if isinstance(prefs, Mapping):
+    if isinstance(prefs, Mapping) and "showReadOnlyProfiles" in prefs:
         return bool(prefs.get("showReadOnlyProfiles"))
-    return False
+    return True
 
 
 def _is_truthy(value: Any) -> bool:
@@ -128,7 +127,16 @@ def _render_settings_with_toast(
     )
 
 
+def _profile_payload(data: Mapping[str, Any]) -> dict[str, Any]:
+    payload = dict(data)
+    if "unitNumber" in payload and isinstance(payload["unitNumber"], str) and not payload["unitNumber"].strip():
+        payload["unitNumber"] = None
+    return payload
+
+
 def render_shell_html(req: HttpRequest) -> HttpResponse:
+    from . import rest_account
+
     assert req.caller_account_id is not None
     account = rest_account._get_or_create_account(req.caller_account_id, req.claims)
     return render_ui(
@@ -140,6 +148,8 @@ def render_shell_html(req: HttpRequest) -> HttpResponse:
 
 
 def _get_home(req: HttpRequest) -> HttpResponse:
+    from . import rest_account
+
     assert req.caller_account_id is not None
     account = rest_account._get_or_create_account(req.caller_account_id, req.claims)
     return render_ui(
@@ -150,6 +160,8 @@ def _get_home(req: HttpRequest) -> HttpResponse:
 
 
 def _get_settings(req: HttpRequest) -> HttpResponse:
+    from . import rest_account
+
     assert req.caller_account_id is not None
     account = rest_account._get_or_create_account(req.caller_account_id, req.claims)
     return render_ui(
@@ -160,8 +172,10 @@ def _get_settings(req: HttpRequest) -> HttpResponse:
 
 
 def _post_profile(req: HttpRequest) -> HttpResponse:
+    from . import rest_account
+
     assert req.caller_account_id is not None
-    updated = rest_account._apply_profile_update(req.caller_account_id, parse_request_data(req))
+    updated = rest_account._apply_profile_update(req.caller_account_id, _profile_payload(parse_request_data(req)))
     return _render_settings_with_toast(
         updated,
         is_admin=req.is_admin,
@@ -171,6 +185,8 @@ def _post_profile(req: HttpRequest) -> HttpResponse:
 
 
 def _post_preferences(req: HttpRequest) -> HttpResponse:
+    from . import rest_account
+
     assert req.caller_account_id is not None
     existing = rest_account._get_account_consistent(req.caller_account_id)
     payload = _merge_ui_preferences(existing, parse_request_data(req))
