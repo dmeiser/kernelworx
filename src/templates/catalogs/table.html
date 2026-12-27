@@ -16,7 +16,7 @@
         {% for cat in catalogs %}
         {% set cat_preview_id = cat.previewId | urlencode %}
         <tr>
-          <td class="kw-cell-medium">{{ cat.catalogName }}</td>
+          <td><span class="kw-cell-medium">{{ cat.catalogName }}</span></td>
           <td class="kw-col-hide-sm">
             {% if cat.catalogId in in_use_ids %}
               {{ chip('In Use', variant='success') }}
@@ -25,7 +25,7 @@
           <td>{{ cat.products | length }} items</td>
           <td class="kw-col-hide-sm">{{ cat.createdDisplay or '—' }}</td>
           <td>
-            <div class="kw-row kw-row--right">
+            <div class="kw-row kw-row--sm kw-row--right">
               <button type="button" class="kw-btn kw-btn--text kw-btn--sm" data-nav="/catalogs/{{ cat_preview_id }}/preview">
                 {{ icon('Visibility', class_name='kw-icon kw-icon--sm') }}
                 View
@@ -33,7 +33,7 @@
               {% if cat.catalogId in owned_ids %}
               <button
                 type="button"
-                class="kw-icon-btn kw-icon-btn--sm"
+                class="kw-icon-btn kw-icon-btn--xs"
                 aria-label="Edit {{ cat.catalogName }}"
                 data-dialog-open="kw-catalog-dialog-edit-{{ loop.index }}"
               >
@@ -41,7 +41,7 @@
               </button>
               <button
                 type="button"
-                class="kw-icon-btn kw-icon-btn--sm kw-text-error"
+                class="kw-icon-btn kw-icon-btn--xs kw-text-error"
                 aria-label="Delete {{ cat.catalogName }}"
                 data-dialog-open="kw-catalog-dialog-delete-{{ loop.index }}"
               >

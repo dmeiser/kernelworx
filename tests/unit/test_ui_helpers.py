@@ -152,7 +152,7 @@ def test_macros_render_without_xss(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         "{% from 'partials/macros.html' import callout, spinner, page_header, breadcrumbs, empty_state, chip, toast_oob, confirm_dialog_shell %}"
         "{{ callout(msg, severity='warning', title='<b>T</b>') }}"
         "{{ spinner(label=msg, size='sm') }}"
-        "{% call page_header(msg, subtitle='sub') %}<button>Go</button>{% endcall %}"
+        "{% call page_header(msg, subtitle='sub', back_href='/home') %}<button>Go</button>{% endcall %}"
         "{{ breadcrumbs([{'label': 'Home', 'href': '/home'}, {'label': msg, 'href': '/x'}]) }}"
         "{% call empty_state(msg, message='none') %}<button>Add</button>{% endcall %}"
         "{{ chip(msg, variant='success', icon_name='Check') }}"
@@ -168,6 +168,8 @@ def test_macros_render_without_xss(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert 'role="progressbar"' in html
     assert 'aria-current="page"' in html
     assert 'data-nav="/home"' in html
+    assert "kw-icon-btn--edge-start" in html
+    assert "kw-page-header__title--with-subtitle" in html
     assert 'aria-label="Breadcrumb"' not in html
     assert 'id="kw-toast-region"' in html
     assert 'id="dlg"' in html

@@ -234,6 +234,8 @@ def test_scouts_list_filters_shared_by_read_only_preference_and_paginates() -> N
     assert "Owner" in show_all["body"] and "Editor" in show_all["body"] and "Read-only" in show_all["body"]
     assert "Latest Campaign:" in show_all["body"]
     assert "View Latest Campaign" in show_all["body"]
+    assert "kw-divider kw-divider--section" in show_all["body"]
+    assert "kw-gutter-bottom" in show_all["body"]
 
     override_false = _dispatch("GET", "/api/ui/profiles", query={"showReadOnlyProfiles": "off"})
     assert "Read Shared" not in override_false["body"]
@@ -333,6 +335,8 @@ def test_manage_view_update_and_access_checks() -> None:
     assert "kw-table--compact" in html
     assert "kw-icon-btn--xs" in html
     assert "kw-danger-heading" in html
+    assert "kw-checkbox-box" in html
+    assert "kw-gutter-bottom" in html
     assert "Invite Codes" in html and "Generate New Invite" in html
     assert "Read (view campaigns and orders)" in html
     assert "Write (edit campaigns and orders)" in html

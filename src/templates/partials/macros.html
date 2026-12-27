@@ -31,11 +31,11 @@
             {%- if back_label %}
             <button type="button" class="kw-btn kw-btn--text kw-btn--sm kw-page-header__back" data-nav="{{ back_href }}"{% if back_aria_label %} aria-label="{{ back_aria_label }}"{% endif %}>{{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}{{ back_label }}</button>
             {%- else %}
-            <button type="button" class="kw-icon-btn kw-icon-btn--sm kw-page-header__back" data-nav="{{ back_href }}" aria-label="{{ back_aria_label or 'Back' }}">{{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}</button>
+            <button type="button" class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--edge-start kw-page-header__back" data-nav="{{ back_href }}" aria-label="{{ back_aria_label or 'Back' }}">{{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}</button>
             {%- endif %}
           {%- endif %}
           {%- if icon_name %}{{ icon(icon_name, class_name='kw-icon kw-page-header__icon') }}{% endif %}
-          <h1 class="kw-h4 kw-page-header__title">{{ title }}</h1>
+          <h1 class="kw-h4 kw-page-header__title{% if subtitle %} kw-page-header__title--with-subtitle{% endif %}">{{ title }}</h1>
         </div>
         {%- if subtitle %}<p class="kw-body1 kw-page-header__subtitle">{{ subtitle }}</p>{% endif %}
       </div>

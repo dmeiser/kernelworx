@@ -4,8 +4,8 @@
   <div class="kw-stack kw-stack--lg" x-bind:aria-hidden="open">
     {{ page_header('Scout Management: ' ~ profile.get('sellerName', '')) }}
 
-    <div class="kw-paper kw-card-content--padded kw-stack kw-stack--sm">
-      <h6 class="kw-h6">Scout Information</h6>
+    <div class="kw-paper kw-card-content--padded">
+      <h6 class="kw-h6 kw-gutter-bottom">Scout Information</h6>
       <form class="kw-stack" hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}" hx-target="#kw-scout-manage" hx-swap="outerHTML">
         <div class="kw-field kw-field--filled">
           <label class="kw-label kw-label--floating" for="manage-seller-name">Seller Name</label>
@@ -19,12 +19,12 @@
       </form>
     </div>
 
-    <div class="kw-paper kw-card-content--padded kw-stack kw-stack--sm">
-      <h6 class="kw-h6">Invite Codes</h6>
-      <p class="kw-body2">Generate invite codes to share this profile with others. Codes expire after 14 days.</p>
+    <div class="kw-paper kw-card-content--padded">
+      <h6 class="kw-h6 kw-gutter-bottom">Invite Codes</h6>
+      <p class="kw-body2 kw-mb-2">Generate invite codes to share this profile with others. Codes expire after 14 days.</p>
 
       {%- if new_invite_code %}
-      <div role="alert" class="kw-callout kw-callout--success">
+      <div role="alert" class="kw-callout kw-callout--success kw-mb-2">
         {{ icon('SuccessOutlined', class_name='kw-icon kw-callout-icon') }}
         <div class="kw-callout-body kw-row kw-row--between">
           <span><strong>New Invite Code:</strong> {{ new_invite_code }}</span>
@@ -33,15 +33,15 @@
       </div>
       {%- endif %}
 
-      <form class="kw-stack" hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/invites" hx-target="#kw-scout-manage" hx-swap="outerHTML">
+      <form class="kw-stack{% if invites %} kw-mb-2{% endif %}" hx-post="/api/ui/profiles/{{ profile.get('profileId', '') | urlencode }}/invites" hx-target="#kw-scout-manage" hx-swap="outerHTML">
         <h6 class="kw-subtitle2">Permissions for new invites:</h6>
-        <div class="kw-row">
+        <div class="kw-row kw-row--md">
           <label class="kw-check-label" for="invite-permission-read">
-            <span class="kw-checkbox"><input id="invite-permission-read" type="checkbox" name="permissions" value="READ" checked></span>
+            <span class="kw-checkbox kw-checkbox-box"><input id="invite-permission-read" class="kw-checkbox-box" type="checkbox" name="permissions" value="READ" checked></span>
             <span>Read (view campaigns and orders)</span>
           </label>
           <label class="kw-check-label" for="invite-permission-write">
-            <span class="kw-checkbox"><input id="invite-permission-write" type="checkbox" name="permissions" value="WRITE"></span>
+            <span class="kw-checkbox kw-checkbox-box"><input id="invite-permission-write" class="kw-checkbox-box" type="checkbox" name="permissions" value="WRITE"></span>
             <span>Write (edit campaigns and orders)</span>
           </label>
         </div>
@@ -90,9 +90,9 @@
     </div>
 
     {%- if shares %}
-    <div class="kw-paper kw-card-content--padded kw-stack kw-stack--sm">
-      <h6 class="kw-h6">Who Has Access</h6>
-      <p class="kw-body2">Accounts with access to your profile (via share links or redeemed invites).</p>
+    <div class="kw-paper kw-card-content--padded">
+      <h6 class="kw-h6 kw-gutter-bottom">Who Has Access</h6>
+      <p class="kw-body2 kw-mb-2">Accounts with access to your profile (via share links or redeemed invites).</p>
       <div class="kw-table-wrap kw-table-wrap--borderless">
         <table class="kw-table kw-table--compact">
           <thead class="kw-table-head-muted">
@@ -131,9 +131,9 @@
     </div>
     {%- endif %}
 
-    <div class="kw-paper kw-card-content--padded kw-stack kw-stack--sm">
-      <h6 class="kw-h6 kw-danger-heading">Danger Zone</h6>
-      <p class="kw-body2">Permanently delete this Scout and all associated campaigns and orders. This action cannot be undone.</p>
+    <div class="kw-paper kw-card-content--padded">
+      <h6 class="kw-h6 kw-gutter-bottom kw-danger-heading">Danger Zone</h6>
+      <p class="kw-body2 kw-mb-2">Permanently delete this Scout and all associated campaigns and orders. This action cannot be undone.</p>
       <div>
         <button type="button" class="kw-btn kw-btn--secondary" commandfor="delete-profile-dialog" command="show-modal" x-on:click="toggle">Delete Scout</button>
       </div>
