@@ -372,50 +372,56 @@ function tryHandleAnchorClick(target: Element, event: MouseEvent): void {
   navigate(`${url.pathname}${url.search}${url.hash}`);
 }
 
+function openDialogElement(node: HTMLDialogElement): void {
+  if (typeof node.showModal !== 'function') {
+    node.setAttribute('open', '');
+    return;
+  }
+  if (!node.open) node.showModal();
+}
+
+function closeDialogElement(node: HTMLDialogElement): void {
+  if (typeof node.close !== 'function') {
+    node.removeAttribute('open');
+    return;
+  }
+  node.close();
+}
+
 function handleDialogToggle(dialogId: string, open: boolean): void {
   const node = document.getElementById(dialogId);
   if (!(node instanceof HTMLDialogElement)) return;
   if (open) {
-    if (typeof node.showModal === 'function') {
-      if (!node.open) node.showModal();
-    } else {
-      node.setAttribute('open', '');
-    }
+    openDialogElement(node);
     return;
   }
-  if (typeof node.close === 'function') {
-    node.close();
-  } else {
-    node.removeAttribute('open');
-  }
+  closeDialogElement(node);
 }
 
-function handleDocumentClick(event: MouseEvent): void {
-  const target = event.target instanceof Element ? event.target : null;
-  if (!target) return;
-  const openTrigger = target.closest('[data-dialog-open]');
-  if (openTrigger) {
-    const dialogId = openTrigger.getAttribute('data-dialog-open');
-    if (dialogId) {
-      event.preventDefault();
-      handleDialogToggle(dialogId, true);
-      return;
-    }
-  }
-  const closeTrigger = target.closest('[data-dialog-close]');
-  if (closeTrigger) {
-    const dialogId = closeTrigger.getAttribute('data-dialog-close');
-    if (dialogId) {
-      event.preventDefault();
-      handleDialogToggle(dialogId, false);
-      return;
-    }
-  }
-  if (target.closest('[data-action="signout"]')) {
+function tryHandleDialogClick(target: Element, event: MouseEvent): boolean {
+  const openId = target.closest('[data-dialog-open]')?.getAttribute('data-dialog-open');
+  if (openId) {
     event.preventDefault();
-    void handleSignOut();
-    return;
+    handleDialogToggle(openId, true);
+    return true;
   }
+  const closeId = target.closest('[data-dialog-close]')?.getAttribute('data-dialog-close');
+  if (closeId) {
+    event.preventDefault();
+    handleDialogToggle(closeId, false);
+    return true;
+  }
+  return false;
+}
+
+function tryHandleSignOutClick(target: Element, event: MouseEvent): boolean {
+  if (!target.closest('[data-action="signout"]')) return false;
+  event.preventDefault();
+  void handleSignOut();
+  return true;
+}
+
+function tryHandleNavClick(target: Element, event: MouseEvent): void {
   const navEl = target.closest('[data-nav]');
   if (navEl) {
     handleDataNavClick(navEl, event);
@@ -424,16 +430,26 @@ function handleDocumentClick(event: MouseEvent): void {
   tryHandleAnchorClick(target, event);
 }
 
+function handleDocumentClick(event: MouseEvent): void {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+  if (tryHandleDialogClick(target, event) || tryHandleSignOutClick(target, event)) return;
+  tryHandleNavClick(target, event);
+}
+
+function updateSubmitMinState(input: HTMLInputElement): void {
+  const rawMin = input.getAttribute('data-enable-submit-min');
+  const submit = rawMin ? input.form?.querySelector<HTMLButtonElement>('button[type="submit"]') : null;
+  if (submit) {
+    submit.disabled = input.value.trim().length < Number(rawMin);
+  }
+}
+
 function handleDocumentInput(event: Event): void {
   const input = event.target instanceof HTMLInputElement ? event.target : null;
   if (!input) return;
   input.closest('.kw-field--floating')?.classList.toggle('kw-field--filled', input.value.length > 0);
-  const rawMin = input.getAttribute('data-enable-submit-min');
-  if (!rawMin) return;
-  const submit = input.form?.querySelector<HTMLButtonElement>('button[type="submit"]');
-  if (submit) {
-    submit.disabled = input.value.trim().length < Number(rawMin);
-  }
+  updateSubmitMinState(input);
 }
 
 export function installRouterListeners(): () => void {

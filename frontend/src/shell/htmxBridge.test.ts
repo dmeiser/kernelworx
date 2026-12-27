@@ -131,18 +131,27 @@ describe('shell/htmxBridge', () => {
     expect(document.body.textContent).toContain(GENERIC_ERROR_TOAST);
   });
 
-  it('renders public buyer unavailable alert without toast on /o/ and /r/ routes', () => {
-    for (const path of ['/o/camp-1/tok-1', '/r/camp-1/ord-1/rcpt-1']) {
-      document.body.innerHTML = '';
-      const target = document.createElement('div');
-      document.body.appendChild(target);
-      renderInlineError(target, 404, 'Not Found', path);
-      const alert = target.querySelector('[role="alert"]');
-      expect(alert).not.toBeNull();
-      expect(alert?.querySelector('h6')?.textContent).toBe(PUBLIC_UNAVAILABLE_TITLE);
-      expect(alert?.textContent).toContain(PUBLIC_UNAVAILABLE_BODY);
-      expect(document.body.textContent).not.toContain(GENERIC_ERROR_TOAST);
-    }
+  it('renders public buyer unavailable alert on /o/ and retryable receipt error on /r/ without toast', () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    renderInlineError(target, 404, 'Not Found', '/o/camp-1/tok-1');
+    const alert = target.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.querySelector('h6')?.textContent).toBe(PUBLIC_UNAVAILABLE_TITLE);
+    expect(alert?.textContent).toContain(PUBLIC_UNAVAILABLE_BODY);
+    expect(document.body.textContent).not.toContain(GENERIC_ERROR_TOAST);
+
+    const reloadSpy = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload: reloadSpy });
+    document.body.innerHTML = '';
+    const receiptTarget = document.createElement('div');
+    document.body.appendChild(receiptTarget);
+    renderInlineError(receiptTarget, 500, 'Boom', '/r/camp-1/ord-1/rcpt-1');
+    expect(receiptTarget.querySelector('[data-testid="receipt-load-error"]')).not.toBeNull();
+    expect(receiptTarget.querySelector('h4')?.textContent).toBe('We could not load your receipt');
+    (receiptTarget.querySelector('[data-testid="receipt-retry"]') as HTMLButtonElement).click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain(GENERIC_ERROR_TOAST);
   });
 
   it('handles htmx configRequest, beforeSwap 422, responseError, and custom events', async () => {

@@ -95,18 +95,21 @@ export function createWordmark(href = '/', mode: WordmarkMode = 'button'): HTMLE
   });
 }
 
-export function createSpinner(label = 'Loading', small = false): HTMLDivElement {
-  void label;
+function buildSpinnerElement(small: boolean): HTMLSpanElement {
   const ring = el('span', { className: small ? 'kw-spinner__ring kw-spinner__ring--sm' : 'kw-spinner__ring' });
-  const spinner = el('span', {
+  return el('span', {
     className: small ? 'kw-spinner kw-spinner--sm' : 'kw-spinner',
     attrs: { role: 'progressbar' },
     children: [ring],
   });
-  if (small) {
-    return el('div', { children: [spinner] });
-  }
-  return el('div', { className: 'kw-loading-center', children: [spinner] });
+}
+
+export function createSpinner(label = 'Loading', small = false): HTMLDivElement {
+  void label;
+  const spinner = buildSpinnerElement(small);
+  return small
+    ? el('div', { children: [spinner] })
+    : el('div', { className: 'kw-loading-center', children: [spinner] });
 }
 
 export type CalloutSeverity = 'error' | 'success' | 'info' | 'warning';

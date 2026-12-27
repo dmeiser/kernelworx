@@ -74,6 +74,12 @@ describe('islands/media-admin-island', () => {
     document.body.appendChild(el);
 
     const input = el.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input.getAttribute('aria-label')).toBe('Select QR code image');
+    const dropzone = el.querySelector('.kw-qr-dropzone') as HTMLElement;
+    const clickSpy = vi.spyOn(input, 'click');
+    dropzone.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    dropzone.click();
+    expect(clickSpy).toHaveBeenCalledTimes(2);
     const file = new File(['png'], 'venmo.png', { type: 'image/png' });
     Object.defineProperty(input, 'files', { value: [file], configurable: true });
     input.dispatchEvent(new Event('change'));
@@ -169,7 +175,7 @@ describe('islands/media-admin-island', () => {
     expect(el.textContent).toContain('Catalogs are preserved');
 
     const confirmBtn = Array.from(el.querySelectorAll('button')).find(
-      (b) => b.textContent === 'Confirm Delete',
+      (b) => b.textContent === 'Delete User' && Boolean(b.closest('dialog')),
     ) as HTMLButtonElement;
     confirmBtn.click();
 
@@ -288,7 +294,7 @@ describe('islands/media-admin-island', () => {
     cancelBtn.click();
     vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(null, { status: 500 }));
     const confirmBtn = Array.from(admin.querySelectorAll('button')).find(
-      (b) => b.textContent === 'Confirm Delete',
+      (b) => b.textContent === 'Delete User' && Boolean(b.closest('dialog')),
     ) as HTMLButtonElement;
     confirmBtn.click();
     await vi.waitFor(() => expect(admin.textContent).toContain('Failed to load profiles'));
@@ -355,5 +361,32 @@ describe('islands/media-admin-island', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce('network err'));
     (uploader.querySelector('button') as HTMLButtonElement).click();
     await vi.waitFor(() => expect(uploader.textContent).toContain('Upload failed'));
+  });
+
+  it('wires admin sibling Delete user button to open the purge dialog and detaches on disconnect', () => {
+    const row = document.createElement('div');
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.setAttribute('aria-label', 'Delete user alex@example.com');
+    const stepper = document.createElement('kw-account-purge-stepper');
+    stepper.setAttribute('data-mode', 'admin');
+    stepper.setAttribute('data-account-id', 'acct-sibling');
+    stepper.setAttribute('data-email', 'alex@example.com');
+    row.append(deleteBtn, stepper);
+    document.body.appendChild(row);
+
+    const dialog = stepper.querySelector('dialog') as HTMLDialogElement;
+    const showModal = vi.fn(() => dialog.setAttribute('open', ''));
+    dialog.showModal = showModal;
+    expect(stepper.querySelectorAll('button').length).toBe(2);
+    deleteBtn.click();
+    expect(showModal).toHaveBeenCalledTimes(1);
+    expect(dialog.hasAttribute('open')).toBe(true);
+
+    stepper.remove();
+    dialog.removeAttribute('open');
+    showModal.mockClear();
+    deleteBtn.click();
+    expect(showModal).not.toHaveBeenCalled();
   });
 });

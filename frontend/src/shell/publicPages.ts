@@ -64,6 +64,7 @@ function createLandingHeader(isHome: boolean): HTMLElement {
 
 function createFooterColumn(heading: string, links: HTMLAnchorElement[]): HTMLElement {
   return el('div', {
+    className: 'kw-footer-col',
     children: [
       el('h6', { className: 'kw-footer-heading', text: heading }),
       el('div', { className: 'kw-footer-links', children: links }),
@@ -73,7 +74,7 @@ function createFooterColumn(heading: string, links: HTMLAnchorElement[]): HTMLEl
 
 function createLandingFooter(): HTMLElement {
   const brandCol = el('div', {
-    className: 'kw-stack kw-stack--sm',
+    className: 'kw-footer-brand',
     children: [
       el('h6', {
         className: 'kw-footer-wordmark',
@@ -176,16 +177,15 @@ function createStepCard(step: StepItem): HTMLElement {
     children: [
       el('div', { className: 'kw-step-illustration', children: [createStepSvg(step.number)] }),
       el('div', {
-        className: 'kw-stack kw-stack--sm',
         children: [
           el('div', {
-            className: 'kw-row',
+            className: 'kw-step-head',
             children: [
               el('span', { className: 'kw-step-badge', text: String(step.number) }),
               el('h5', { className: 'kw-h5', text: step.title }),
             ],
           }),
-          el('p', { className: 'kw-body2', text: step.description }),
+          el('p', { className: 'kw-body2 kw-step-desc', text: step.description }),
         ],
       }),
     ],
@@ -267,7 +267,7 @@ function buildLandingMain(): HTMLElement {
             text: 'Track orders, manage sellers, and generate reports for your Scouting America popcorn sale — all in one simple, secure place.',
           }),
           el('div', {
-            className: 'kw-row kw-row--center',
+            className: 'kw-row kw-row--center kw-hero-ctas',
             children: [
               el('button', {
                 className: 'kw-btn kw-btn--primary kw-btn--lg',
@@ -292,7 +292,7 @@ function buildLandingMain(): HTMLElement {
   });
 
   const trust = el('div', {
-    className: 'kw-container kw-text-center',
+    className: 'kw-container kw-text-center kw-landing-trust',
     children: [el('p', { className: 'kw-body2', text: 'Made by a Scout parent, for Scout parents.' })],
   });
 
@@ -317,12 +317,12 @@ function buildLandingMain(): HTMLElement {
                     className: 'kw-card-content',
                     children: [
                       el('div', {
-                        className: 'kw-row',
+                        className: 'kw-problem-row',
                         children: [
                           el('span', { className: 'kw-problem-dot' }),
                           el('div', {
                             children: [
-                              el('h5', { className: 'kw-h5', text: item.title }),
+                              el('h5', { className: 'kw-h5 kw-problem-title', text: item.title }),
                               el('p', { className: 'kw-body2', text: item.text }),
                             ],
                           }),
@@ -351,7 +351,7 @@ function buildLandingMain(): HTMLElement {
             'Seller profiles, orders, and payments — together, so you can focus on helping your Scout.',
           ),
           el('div', {
-            className: 'kw-grid-3',
+            className: 'kw-pillars-grid',
             children: VALUE_PILLARS.map((pillar) =>
               el('div', {
                 className: 'kw-card',
@@ -385,14 +385,14 @@ function buildLandingMain(): HTMLElement {
             'Up and running in three steps',
             'Set up your unit, add your Scouts, and start selling.',
           ),
-          el('div', { className: 'kw-grid-3', children: STEP_ITEMS.map(createStepCard) }),
+          el('div', { className: 'kw-steps-grid', children: STEP_ITEMS.map(createStepCard) }),
         ],
       }),
     ],
   });
 
   const midCta = el('div', {
-    className: 'kw-container',
+    className: 'kw-container kw-landing-mid-cta-wrap',
     children: [
       el('div', {
         className: 'kw-mid-cta',
@@ -418,14 +418,14 @@ function buildLandingMain(): HTMLElement {
     attrs: { id: 'features' },
     children: [
       el('div', {
-        className: 'kw-container kw-stack kw-stack--lg',
+        className: 'kw-container',
         children: [
           createSectionHead(
             'A closer look',
             'Built for the way real units work',
             'Designed to save time for parents, Scouts, and Pack volunteers.',
           ),
-          ...FEATURE_ZIGS.map(createFeatureZig),
+          el('div', { className: 'kw-feature-list', children: FEATURE_ZIGS.map(createFeatureZig) }),
         ],
       }),
     ],
@@ -438,7 +438,7 @@ function buildLandingMain(): HTMLElement {
         className: 'kw-container',
         children: [
           el('div', {
-            className: 'kw-grid-3 kw-text-center',
+            className: 'kw-stats-grid kw-text-center',
             children: STAT_ITEMS.map((stat) =>
               el('div', {
                 children: [
@@ -516,108 +516,154 @@ export function renderLandingPage(): HTMLElement {
   });
 }
 
-function createBulletList(items: readonly string[]): HTMLUListElement {
+function createPrivacyList(items: readonly { primary: string; secondary?: string }[]): HTMLUListElement {
   return el('ul', {
-    className: 'kw-list kw-body2',
-    children: items.map((text) => el('li', { text })),
+    className: 'kw-privacy-list',
+    children: items.map((item) =>
+      el('li', {
+        children: [
+          el('span', { className: 'kw-privacy-list__primary', text: item.primary }),
+          item.secondary ? el('span', { className: 'kw-privacy-list__secondary', text: item.secondary }) : null,
+        ],
+      }),
+    ),
   });
 }
 
 export function renderPrivacyPage(): HTMLElement {
   const content = el('div', {
-    className: 'kw-card-content kw-card-content--lg kw-stack',
+    className: 'kw-card-content kw-card-content--lg',
     children: [
       el('span', { className: 'kw-overline', text: 'Legal' }),
       el('h1', { className: 'kw-h4', text: 'Privacy Policy' }),
-      el('p', { className: 'kw-body2', text: 'Last Updated: January 23, 2026' }),
+      el('p', { className: 'kw-body2 kw-privacy-paragraph', text: 'Last Updated: January 23, 2026' }),
       el('hr', { className: 'kw-divider kw-divider--full' }),
-      el('h6', { className: 'kw-h6', text: 'About This Service' }),
+      el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'About This Service' }),
       el('p', {
-        className: 'kw-body1',
+        className: 'kw-body1 kw-privacy-paragraph',
         text: 'KernelWorx is a volunteer-run application designed to help Scouting America units manage their popcorn fundraising campaigns. This service is provided free of charge to support youth development programs.',
       }),
-      el('h6', { className: 'kw-h6', text: 'Information We Collect' }),
-      el('p', { className: 'kw-body1', text: 'We collect only the information necessary to provide the service:' }),
-      createBulletList([
-        'Account Information: Email address, name, and authentication credentials (if using email/password login)',
-        'Seller Profiles: Names of Scouts you create profiles for (first name, last name, optional unit/den information)',
-        'Campaign Data: Product catalogs, orders, customer information (names, amounts), and sales reports',
-        'Social Login: If you use Google or Facebook to sign in, we receive your email and name from those providers',
-      ]),
-      el('h6', { className: 'kw-h6', text: 'How We Use Your Information' }),
-      createBulletList([
-        'Provide the popcorn sales management service',
-        'Allow you to track and manage fundraising campaigns',
-        'Enable sharing of profiles with other adult leaders (when you grant permission)',
-        'Generate sales reports and QR codes for payment collection',
-      ]),
-      el('h6', { className: 'kw-h6', text: 'Data Storage and Security' }),
+      el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'Information We Collect' }),
       el('p', {
-        className: 'kw-body1',
+        className: 'kw-body1 kw-privacy-paragraph',
+        text: 'We collect only the information necessary to provide the service:',
+      }),
+      createPrivacyList([
+        {
+          primary: 'Account Information',
+          secondary: 'Email address, name, and authentication credentials (if using email/password login)',
+        },
+        {
+          primary: 'Seller Profiles',
+          secondary: 'Names of Scouts you create profiles for (first name, last name, optional unit/den information)',
+        },
+        {
+          primary: 'Campaign Data',
+          secondary: 'Product catalogs, orders, customer information (names, amounts), and sales reports',
+        },
+        {
+          primary: 'Social Login',
+          secondary: 'If you use Google or Facebook to sign in, we receive your email and name from those providers',
+        },
+      ]),
+      el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'How We Use Your Information' }),
+      el('p', { className: 'kw-body1 kw-privacy-paragraph', text: 'Your information is used solely to:' }),
+      createPrivacyList([
+        { primary: 'Provide the popcorn sales management service' },
+        { primary: 'Allow you to track and manage fundraising campaigns' },
+        { primary: 'Enable sharing of profiles with other adult leaders (when you grant permission)' },
+        { primary: 'Generate sales reports and QR codes for payment collection' },
+      ]),
+      el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'Data Storage and Security' }),
+      el('p', {
+        className: 'kw-body1 kw-privacy-paragraph',
         text: 'Your data is stored securely in AWS (Amazon Web Services) using industry-standard encryption. We do not sell, rent, or share your personal information with third parties except as required to operate the service (e.g., AWS hosting).',
       }),
-      el('h6', { className: 'kw-h6', text: 'Data Retention' }),
+      el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'Data Retention' }),
       el('p', {
-        className: 'kw-body1',
+        className: 'kw-body1 kw-privacy-paragraph',
         text: 'We retain your data for as long as you maintain an active account. You may delete your account and all associated data at any time (see "Your Data Deletion Rights" below).',
       }),
-      el('h6', { className: 'kw-h6', text: 'Third-Party Services' }),
-      createBulletList([
-        'Amazon Web Services (AWS): Cloud hosting, database, authentication (Cognito), and file storage',
-        "Google Sign-In (optional): Social login authentication - subject to Google's privacy policy",
+      el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'Third-Party Services' }),
+      el('p', { className: 'kw-body1 kw-privacy-paragraph', text: 'We use the following third-party services:' }),
+      createPrivacyList([
+        {
+          primary: 'Amazon Web Services (AWS)',
+          secondary: 'Cloud hosting, database, authentication (Cognito), and file storage',
+        },
+        {
+          primary: 'Google Sign-In (optional)',
+          secondary: "Social login authentication - subject to Google's privacy policy",
+        },
       ]),
       el('hr', { className: 'kw-divider kw-divider--full' }),
       el('section', {
-        className: 'kw-callout kw-callout--error',
+        className: 'kw-privacy-deletion-box',
         children: [
-          el('span', { className: 'kw-callout-icon', children: [createIcon('Delete', 'kw-icon--sm')] }),
           el('div', {
-            className: 'kw-callout-body kw-stack kw-stack--sm',
+            className: 'kw-privacy-deletion-head',
             children: [
-              el('h2', { className: 'kw-h5 kw-text-error', text: 'Your Data Deletion Rights' }),
-              el('p', {
-                className: 'kw-body1',
-                text: 'You have the right to delete your account and all associated data at any time. This will permanently remove:',
-              }),
-              createBulletList([
-                'Your account and login credentials',
-                'All seller profiles you created',
-                'All campaigns, orders, and customer data',
-                'All reports and uploaded files (QR codes, etc.)',
-                'All shares and invitations',
-              ]),
-              el('h6', { className: 'kw-h6', text: 'How to Delete Your Data' }),
-              el('p', { className: 'kw-body1', text: 'Option 1: Self-Service (Recommended)' }),
-              createBulletList([
-                '1. Log in to your account',
-                '2. Go to Settings (click your profile icon in the top right)',
-                "3. Click 'Account Settings'",
-                "4. Scroll to the bottom and click 'Delete My Account'",
-                '5. Confirm the deletion (this action cannot be undone)',
-              ]),
-              el('p', { className: 'kw-body1', text: 'Option 2: Contact Us' }),
-              el('p', { className: 'kw-mono kw-paper--outlined', text: PRIVACY_EMAIL }),
-              el('p', {
-                className: 'kw-body2 kw-text-error',
-                text: 'Important: You must send the email from the email address registered to your account. We verify account deletion requests by email address only.',
-              }),
+              el('span', { className: 'kw-privacy-deletion-icon', children: [createIcon('Delete')] }),
+              el('h2', { className: 'kw-h5 kw-privacy-deletion-title', text: 'Your Data Deletion Rights' }),
             ],
+          }),
+          el('p', {
+            className: 'kw-body1 kw-privacy-paragraph',
+            text: 'You have the right to delete your account and all associated data at any time. This will permanently remove:',
+          }),
+          createPrivacyList([
+            { primary: 'Your account and login credentials' },
+            { primary: 'All seller profiles you created' },
+            { primary: 'All campaigns, orders, and customer data' },
+            { primary: 'All reports and uploaded files (QR codes, etc.)' },
+            { primary: 'All shares and invitations' },
+          ]),
+          el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'How to Delete Your Data' }),
+          el('p', { className: 'kw-body1 kw-privacy-paragraph', text: 'Option 1: Self-Service (Recommended)' }),
+          createPrivacyList([
+            { primary: '1. Log in to your account' },
+            { primary: '2. Go to Settings (click your profile icon in the top right)' },
+            { primary: "3. Click 'Account Settings'" },
+            { primary: "4. Scroll to the bottom and click 'Delete My Account'" },
+            { primary: '5. Confirm the deletion (this action cannot be undone)' },
+          ]),
+          el('p', { className: 'kw-body1 kw-privacy-paragraph', text: 'Option 2: Contact Us' }),
+          el('p', {
+            className: 'kw-body1 kw-privacy-paragraph',
+            text: "If you're unable to access your account or prefer assistance, send an email to:",
+          }),
+          el('p', { className: 'kw-privacy-email', text: PRIVACY_EMAIL }),
+          el('p', {
+            className: 'kw-body1 kw-privacy-important',
+            text: '⚠️ Important: You must send the email from the email address registered to your account. We verify account deletion requests by email address only.',
+          }),
+          el('p', {
+            className: 'kw-body2 kw-privacy-note',
+            text: 'Note: Account deletion is permanent and cannot be undone. Please export any reports you need before deleting your account.',
           }),
         ],
       }),
-      el('h6', { className: 'kw-h6', text: 'Contact Us' }),
-      el('p', { className: 'kw-mono kw-paper--outlined', text: PRIVACY_EMAIL }),
-      el('h6', { className: 'kw-h6', text: 'Changes to This Policy' }),
+      el('hr', { className: 'kw-divider kw-divider--full' }),
+      el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'Contact Us' }),
       el('p', {
-        className: 'kw-body1',
+        className: 'kw-body1 kw-privacy-paragraph',
+        text: 'If you have questions about this privacy policy or your data, please contact us at:',
+      }),
+      el('p', { className: 'kw-privacy-email', text: PRIVACY_EMAIL }),
+      el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'Changes to This Policy' }),
+      el('p', {
+        className: 'kw-body1 kw-privacy-paragraph',
         text: 'We may update this privacy policy from time to time. The "Last Updated" date at the top will reflect any changes. Continued use of the service after changes constitutes acceptance of the updated policy.',
       }),
       el('div', {
-        className: 'kw-callout kw-callout--info',
+        className: 'kw-privacy-notice-box',
         children: [
-          el('div', {
-            className: 'kw-callout-body',
-            text: 'Volunteer Service: This application is provided as a free volunteer service to support Scouting America fundraising activities. While we strive to maintain the highest standards of data security and privacy, this service is provided "as is" without warranties.',
+          el('p', {
+            className: 'kw-body2',
+            children: [
+              el('strong', { text: 'Volunteer Service:' }),
+              ' This application is provided as a free volunteer service to support Scouting America fundraising activities. While we strive to maintain the highest standards of data security and privacy, this service is provided "as is" without warranties.',
+            ],
           }),
         ],
       }),
@@ -631,7 +677,7 @@ export function renderPrivacyPage(): HTMLElement {
     className: 'kw-landing',
     children: [
       createLandingHeader(false),
-      el('main', { className: 'kw-container kw-container--md', children: [card] }),
+      el('div', { className: 'kw-container kw-container--md kw-privacy-container', children: [card] }),
       createLandingFooter(),
     ],
   });
@@ -642,16 +688,16 @@ export function renderStoryPage(): HTMLElement {
     className: 'kw-landing',
     children: [
       createLandingHeader(false),
-      el('main', {
-        className: 'kw-container kw-container--md kw-stack kw-stack--lg',
+      el('div', {
+        className: 'kw-container kw-container--md kw-story-container kw-stack kw-stack--lg',
         children: [
           el('div', {
-            className: 'kw-text-center kw-stack kw-stack--sm',
+            className: 'kw-text-center',
             children: [
               el('span', { className: 'kw-overline', text: 'Our story' }),
               el('h1', { className: 'kw-h2 kw-story-title', text: 'The Story of KernelWorx' }),
               el('h6', {
-                className: 'kw-subtitle1',
+                className: 'kw-story-subtitle',
                 text: 'Built because popcorn season felt harder than it had to be.',
               }),
             ],
@@ -660,7 +706,7 @@ export function renderStoryPage(): HTMLElement {
             className: 'kw-card',
             children: [
               el('div', {
-                className: 'kw-card-content kw-stack',
+                className: 'kw-story-card-content kw-stack kw-stack--lg',
                 children: STORY_PARAGRAPHS.map((text) => el('p', { className: 'kw-body1', text })),
               }),
             ],
@@ -671,7 +717,7 @@ export function renderStoryPage(): HTMLElement {
               el('a', {
                 className: 'kw-btn kw-btn--primary kw-btn--lg kw-story-sponsor-btn',
                 attrs: { href: SPONSOR_URL, target: '_blank', rel: 'noopener noreferrer' },
-                children: [createIcon('Favorite', 'kw-icon--sm'), 'Sponsor KernelWorx'],
+                children: [createIcon('Favorite'), 'Sponsor KernelWorx'],
               }),
             ],
           }),

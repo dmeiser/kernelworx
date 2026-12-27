@@ -16,6 +16,7 @@ import {
   type AuthWebAuthnCredential,
 } from 'aws-amplify/auth';
 import QRCode from 'qrcode';
+import { UNIT_TYPES } from '../constants/unitTypes';
 import { PASSWORD_REGEX } from '../lib/authUtils';
 import { getMfaEnabledFromCognito } from '../lib/mfaStatus';
 import { enablePasskeyMfa, passkeyMfaFailureMessage } from '../lib/passkeyMfa';
@@ -51,7 +52,9 @@ function buildField(
   const id = typeof inputAttrs.id === 'string' ? inputAttrs.id : undefined;
   const labelChildren: (Node | string)[] = [labelText];
   if (inputAttrs.required) {
-    labelChildren.push(el('span', { className: 'kw-required-asterisk', text: '\u2009*', attrs: { 'aria-hidden': 'true' } }));
+    labelChildren.push(
+      el('span', { className: 'kw-required-asterisk', text: '\u2009*', attrs: { 'aria-hidden': 'true' } }),
+    );
   }
   const wrapper = el('div', {
     className: 'kw-field kw-field--floating',
@@ -67,6 +70,38 @@ function buildField(
   input.addEventListener('input', syncFilled);
   syncFilled();
   return { wrapper, input };
+}
+
+function buildSelectField(
+  labelText: string,
+  selectAttrs: Record<string, string | boolean | undefined>,
+  options: readonly { value: string; label: string }[],
+  helperText?: string,
+): HTMLDivElement {
+  const select = el('select', {
+    className: 'kw-select',
+    attrs: selectAttrs,
+    children: options.map((opt) => el('option', { text: opt.label, attrs: { value: opt.value } })),
+  });
+  const id = typeof selectAttrs.id === 'string' ? selectAttrs.id : undefined;
+  return el('div', {
+    className: 'kw-field kw-field--floating kw-field--filled kw-auth-field--normal',
+    children: [
+      el('div', { className: 'kw-input-box', children: [select] }),
+      el('label', { className: 'kw-label kw-label--floating', attrs: { for: id }, text: labelText }),
+      helperText ? el('span', { className: 'kw-helper', text: helperText }) : null,
+    ],
+  });
+}
+
+function buildSignupNormalField(
+  labelText: string,
+  inputAttrs: Record<string, string | boolean | undefined>,
+  helperText?: string,
+): { wrapper: HTMLDivElement; input: HTMLInputElement } {
+  const field = buildField(labelText, inputAttrs, helperText);
+  field.wrapper.classList.add('kw-auth-field--normal');
+  return field;
 }
 
 function renderAuthHeader(title: string, subtitle: string): HTMLDivElement {
@@ -345,18 +380,41 @@ export class KwAuthForm extends HTMLElement {
   }
 
   private renderSignup(): void {
-    const emailField = buildField('Email Address', {
+    const emailField = buildSignupNormalField('Email Address', {
       id: 'kw-signup-email',
       type: 'email',
       required: true,
       autocomplete: 'email',
     });
-    const passwordField = buildField(
+    const firstNameField = buildSignupNormalField(
+      'First Name',
+      { id: 'kw-signup-first-name', type: 'text' },
+      'Optional',
+    );
+    const lastNameField = buildSignupNormalField('Last Name', { id: 'kw-signup-last-name', type: 'text' }, 'Optional');
+    const cityField = buildSignupNormalField('City', { id: 'kw-signup-city', type: 'text' }, 'Optional');
+    const stateField = buildSignupNormalField(
+      'State',
+      { id: 'kw-signup-state', type: 'text', maxlength: '2' },
+      'Optional (e.g., CA, TX, NY)',
+    );
+    const unitTypeField = buildSelectField(
+      'Unit Type (Optional)',
+      { id: 'kw-signup-unit-type' },
+      UNIT_TYPES,
+      'Select the type of Scouting unit',
+    );
+    const unitNumberField = buildSignupNormalField(
+      'Unit Number (Optional)',
+      { id: 'kw-signup-unit-number', type: 'number', min: '1', step: '1' },
+      'Optional (e.g., 123, 456)',
+    );
+    const passwordField = buildSignupNormalField(
       'Password',
       { id: 'kw-signup-password', type: 'password', required: true, autocomplete: 'new-password' },
       'Minimum 15 characters with uppercase, lowercase, numbers, and symbols',
     );
-    const confirmField = buildField('Confirm Password', {
+    const confirmField = buildSignupNormalField('Confirm Password', {
       id: 'kw-signup-confirm',
       type: 'password',
       required: true,
@@ -364,7 +422,7 @@ export class KwAuthForm extends HTMLElement {
     });
     const ageInput = el('input', { attrs: { type: 'checkbox', required: true, id: 'kw-signup-age' } });
     const ageLabel = el('label', {
-      className: 'kw-check-label',
+      className: 'kw-check-label kw-auth-age-label',
       attrs: { for: 'kw-signup-age' },
       children: [
         el('span', { className: 'kw-checkbox', children: [ageInput] }),
@@ -372,13 +430,24 @@ export class KwAuthForm extends HTMLElement {
       ],
     });
     const submitBtn = el('button', {
-      className: 'kw-btn kw-btn--primary kw-btn--lg kw-btn--full',
+      className: 'kw-btn kw-btn--primary kw-btn--full kw-auth-signup-submit',
       text: 'Create Account',
       attrs: { type: 'submit' },
     });
     const form = el('form', {
-      className: 'kw-stack',
-      children: [emailField.wrapper, passwordField.wrapper, confirmField.wrapper, ageLabel, submitBtn],
+      className: 'kw-auth-fields--compact',
+      children: [
+        emailField.wrapper,
+        el('div', { className: 'kw-auth-field-row', children: [firstNameField.wrapper, lastNameField.wrapper] }),
+        cityField.wrapper,
+        stateField.wrapper,
+        unitTypeField,
+        unitNumberField.wrapper,
+        passwordField.wrapper,
+        confirmField.wrapper,
+        ageLabel,
+        submitBtn,
+      ],
     });
     form.noValidate = true;
     form.addEventListener('submit', (event) => {
@@ -395,7 +464,7 @@ export class KwAuthForm extends HTMLElement {
       this.alertSlot,
       form,
       el('p', {
-        className: 'kw-body2 kw-auth-signup',
+        className: 'kw-body2 kw-auth-signup--inline',
         children: [
           'Already have an account? ',
           el('button', {
@@ -480,34 +549,32 @@ export class KwAuthForm extends HTMLElement {
       autocomplete: 'email',
     });
     const sendBtn = el('button', {
-      className: 'kw-btn kw-btn--primary kw-btn--lg kw-btn--full',
+      className: 'kw-btn kw-btn--primary kw-btn--lg kw-btn--full kw-auth-submit',
       text: 'Send Reset Code',
       attrs: { type: 'submit' },
     });
     const form = el('form', {
-      className: 'kw-stack',
-      children: [emailField.wrapper, sendBtn],
+      children: [
+        el('div', { className: 'kw-auth-fields', children: [emailField.wrapper] }),
+        sendBtn,
+        el('p', {
+          className: 'kw-body2 kw-auth-signup--inline',
+          children: [
+            'Remember your password? ',
+            el('button', {
+              className: 'kw-link-btn',
+              text: 'Sign In',
+              attrs: { type: 'button', 'data-nav': '/login' },
+            }),
+          ],
+        }),
+      ],
     });
     form.addEventListener('submit', (event) => {
       event.preventDefault();
       void this.handleResetRequest(emailField.input.value.trim());
     });
-    this.append(
-      renderAuthHeader('Reset Password', 'Enter your email to receive a reset code'),
-      this.alertSlot,
-      form,
-      el('p', {
-        className: 'kw-body2 kw-auth-signup',
-        children: [
-          'Remember your password? ',
-          el('button', {
-            className: 'kw-link-btn',
-            text: 'Sign In',
-            attrs: { type: 'button', 'data-nav': '/login' },
-          }),
-        ],
-      }),
-    );
+    this.append(renderAuthHeader('Reset Password', 'Enter your email to receive a reset code'), this.alertSlot, form);
   }
 
   private async handleResetRequest(email: string): Promise<void> {
