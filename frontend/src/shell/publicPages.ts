@@ -623,7 +623,10 @@ export function renderPrivacyPage(): HTMLElement {
             { primary: 'All shares and invitations' },
           ]),
           el('h6', { className: 'kw-h6 kw-privacy-section-title', text: 'How to Delete Your Data' }),
-          el('p', { className: 'kw-body1 kw-privacy-paragraph', text: 'Option 1: Self-Service (Recommended)' }),
+          el('p', {
+            className: 'kw-body1 kw-privacy-paragraph kw-font-semibold',
+            text: 'Option 1: Self-Service (Recommended)',
+          }),
           createPrivacyList(
             [
               { primary: '1. Log in to your account' },
@@ -634,7 +637,7 @@ export function renderPrivacyPage(): HTMLElement {
             ],
             true,
           ),
-          el('p', { className: 'kw-body1 kw-privacy-paragraph', text: 'Option 2: Contact Us' }),
+          el('p', { className: 'kw-body1 kw-privacy-paragraph kw-font-semibold', text: 'Option 2: Contact Us' }),
           el('p', {
             className: 'kw-body1 kw-privacy-paragraph',
             text: "If you're unable to access your account or prefer assistance, send an email to:",

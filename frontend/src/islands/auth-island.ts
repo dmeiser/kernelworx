@@ -436,6 +436,7 @@ export class KwAuthForm extends HTMLElement {
       children: [
         el('span', { className: 'kw-checkbox', children: [ageInput] }),
         'I confirm that I am 13 years of age or older',
+        el('span', { className: 'kw-required-asterisk', text: '\u2009*', attrs: { 'aria-hidden': 'true' } }),
       ],
     });
     const submitBtn = el('button', {
