@@ -698,7 +698,7 @@ h6 {
   margin: 0;
 }
 
-.kw-divider--flush {
+#kw-public-receipt-page .kw-divider--flush {
   margin: 0 0 8px;
 }
 
@@ -778,6 +778,7 @@ h6 {
 @media (max-width: 599.95px) {
   .kw-card--home-news {
     padding: 16px;
+    margin-bottom: 0;
   }
 }
 
@@ -982,6 +983,7 @@ h6 {
   margin-top: -24px;
 }
 
+.kw-row.kw-catalog-actions,
 .kw-catalog-actions {
   align-items: flex-start;
 }
@@ -1136,7 +1138,6 @@ h6 {
   column-gap: 0;
   row-gap: 0;
   min-width: 0;
-  margin-bottom: 2px;
 }
 
 .kw-profile-card__body > :nth-child(2) {
@@ -1302,6 +1303,7 @@ h6 {
 }
 
 .kw-btn--secondary {
+  min-height: 32px;
   background-color: rgb(220, 0, 78);
   color: #ffffff;
   border: 0;
@@ -1495,7 +1497,7 @@ h6 {
   font-size: 0.875rem;
   font-weight: 600;
   line-height: 22px;
-  vertical-align: baseline;
+  vertical-align: middle;
   color: var(--kw-link);
   cursor: pointer;
   gap: normal;
@@ -2645,6 +2647,11 @@ dialog.kw-dialog::backdrop {
   margin-bottom: 16px;
 }
 
+.kw-landing .kw-accordion[open],
+.kw-landing .kw-accordion[data-open='true'] {
+  margin-bottom: 10px;
+}
+
 .kw-accordion-heading {
   margin: 0;
   font-family: var(--kw-font-body);
@@ -2659,7 +2666,7 @@ dialog.kw-dialog::backdrop {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 56px;
+  min-height: 57.14px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -2670,6 +2677,10 @@ dialog.kw-dialog::backdrop {
   text-align: left;
   cursor: pointer;
   list-style: none;
+}
+
+.kw-landing .kw-accordion-trigger {
+  min-height: 56px;
 }
 
 #kw-campaign-settings-page .kw-accordion-trigger {
@@ -2902,6 +2913,8 @@ dialog.kw-dialog::backdrop {
 }
 
 .kw-quick-action-icon {
+  display: inline-flex;
+  align-items: center;
   color: var(--kw-primary);
 }
 
@@ -2960,7 +2973,7 @@ dialog.kw-dialog::backdrop {
 }
 
 #kw-user-data-tab-panel .kw-loading-center {
-  min-height: 380px;
+  min-height: 400px;
 }
 
 .kw-auth-header {
@@ -4384,6 +4397,8 @@ dialog.kw-dialog::backdrop {
 }
 
 #kw-public-order-page [data-testid^='payment-label-'] {
+  display: flex;
+  width: 100%;
   gap: 8px;
   font-size: 1rem;
   line-height: 25.1429px;
@@ -4674,11 +4689,13 @@ dialog.kw-dialog--auto {
   margin: 0;
 }
 
+.kw-card-content.kw-empty-card-body,
 .kw-empty-card-body {
   padding: 24px;
 }
 
 @media (min-width: 600px) {
+  .kw-card-content.kw-empty-card-body,
   .kw-empty-card-body {
     padding: 32px;
   }
@@ -4719,6 +4736,22 @@ kw-security-settings div:has(> .kw-settings-mfa-btn) {
   gap: 2px;
 }
 
+#kw-public-receipt-page .kw-mb-2 > p.kw-gutter-bottom {
+  margin-bottom: 0;
+}
+
+#kw-public-receipt-page .kw-mb-2 > div {
+  margin-top: 4px;
+}
+
+#kw-public-receipt-page code.kw-body2 {
+  font-family: var(--kw-font-body);
+}
+
+.kw-paper > .kw-tabs {
+  border-bottom: 0;
+}
+
 #kw-public-receipt-page .kw-row--between strong {
   font-weight: 500;
 }
@@ -4732,13 +4765,13 @@ kw-security-settings div:has(> .kw-settings-mfa-btn) {
 }
 
 @media (max-width: 599.95px) {
-  #kw-orders-page > div:last-of-type > .kw-row--between {
+  #kw-orders-page > div:nth-child(2) > .kw-row--between {
     flex-direction: column;
     align-items: stretch;
     gap: 16px;
   }
 
-  #kw-orders-page > div:last-of-type > .kw-row--between button.kw-btn--primary {
+  #kw-orders-page > div:nth-child(2) > .kw-row--between button.kw-btn--primary {
     width: 100%;
   }
 }

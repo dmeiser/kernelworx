@@ -402,7 +402,7 @@ function renderStandardInlineError(target: Element, status: number, bodyText: st
     return;
   }
   if (target.id === 'kw-user-data-tab-panel') {
-    target.appendChild(el('h6', { className: 'kw-h6 kw-mb-2', text: 'Seller Profiles' }));
+    target.appendChild(el('h6', { className: 'kw-h6 kw-gutter-bottom', text: 'Seller Profiles' }));
   }
   const alert = createCallout('error', `${buildErrorPrefix(pathname)}: ${extractErrorMessage(bodyText, status)}`);
   appendStandardError(target, alert, pathname);

@@ -456,7 +456,7 @@ describe('shell/router', () => {
     document.body.append(tablist, panel);
 
     tab.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
-    expect(panel.querySelector('section.kw-admin-users-section')).not.toBeNull();
+    expect(panel.querySelector('section.kw-stack')).not.toBeNull();
     expect(panel.querySelector('h6')?.textContent).toBe('Shared Product Catalogs');
     expect(panel.textContent).toContain('Manage admin-created product catalogs shared with all users.');
     expect(panel.querySelector('[role="progressbar"]')).not.toBeNull();

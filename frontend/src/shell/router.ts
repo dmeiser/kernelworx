@@ -506,7 +506,7 @@ function prepareAdminTabLoading(tab: Element): void {
   clearEl(panel);
   panel.appendChild(
     el('section', {
-      className: 'kw-card-content kw-card-content--padded kw-admin-users-section kw-stack',
+      className: 'kw-stack',
       children: [
         el('div', {
           children: [
