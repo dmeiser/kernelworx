@@ -37,7 +37,7 @@ SITES = [
     ),
     (
         "src/utils/auth.py",
-        r'return "([^"]+)" in groups',
+        r'return "([^"]+)" in _parse_cognito_groups',
         "is_admin() (Python)",
     ),
     (

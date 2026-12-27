@@ -543,10 +543,15 @@ class TestOrderCreateFlow:
         assert int(throttle_item["expiresAt"]) == window_start + 120
         assert all(TOKEN not in k for k in [throttle_item["key"]])
 
-    def test_throttle_non_conditional_client_error_propagates_500(self) -> None:
+    def test_throttle_non_conditional_client_error_maps_transient_503_and_fatal_500(self) -> None:
         _seed_campaign()
-        err = ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "UpdateItem")
-        with patch.object(rest.tables.public_order_throttles, "update_item", side_effect=err):
+        transient = ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "UpdateItem")
+        with patch.object(rest.tables.public_order_throttles, "update_item", side_effect=transient):
+            resp = _call_create()
+            assert resp["statusCode"] == 503
+            assert json.loads(resp["body"])["errorCode"] == "RESOURCE_BUSY"
+        fatal = ClientError({"Error": {"Code": "InternalServerError"}}, "UpdateItem")
+        with patch.object(rest.tables.public_order_throttles, "update_item", side_effect=fatal):
             assert _call_create()["statusCode"] == 500
 
     def test_cap_pre_check_logs_and_raises_limit(self, capsys: pytest.CaptureFixture[str]) -> None:
