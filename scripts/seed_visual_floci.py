@@ -267,6 +267,11 @@ def _cleanup_all(cfg: dict[str, str], clients: dict[str, Any], state_dir: Path) 
         ):
             if cat.get("catalogId"):
                 catalog_ids.add(str(cat["catalogId"]))
+    for cat in _query_all(
+        catalogs, IndexName="isPublic-createdAt-index", KeyConditionExpression=Key("isPublicStr").eq("true")
+    ):
+        if cat.get("catalogType") == "ADMIN_MANAGED" and cat.get("catalogId"):
+            catalog_ids.add(str(cat["catalogId"]))
 
     _delete_seeded_profile_tree(ddb, profile_ids)
     for code in SEEDED_INVITE_CODES:

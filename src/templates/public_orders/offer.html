@@ -1,5 +1,6 @@
 <section class="kw-public-offer-wrap" id="kw-public-order-page">
   <div class="kw-paper">
+    <div class="kw-public-offer-inner">
     <div>
       <div>
         <h4 class="kw-h4 kw-gutter-bottom">{{ offer.sellerName }}</h4>
@@ -129,20 +130,19 @@
             </div>
           </div>
           {% endfor %}
-          <p class="kw-body2 kw-text-muted" data-testid="order-total">Estimated total: $0.00</p>
         </div>
         {% else %}
         <div role="alert" class="kw-callout kw-callout--info kw-mb-2">
           {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
           <div class="kw-callout-body">This seller has no products listed right now.</div>
         </div>
-        <p class="kw-body2 kw-text-muted" data-testid="order-total">Estimated total: $0.00</p>
         {% endif %}
+        <p class="kw-body2 kw-text-muted" data-testid="order-total">Estimated total: $0.00</p>
       </div>
 
       <hr class="kw-divider kw-divider--full">
 
-      <div>
+      <div class="kw-public-payment-section">
         <h6 class="kw-subtitle1 kw-gutter-bottom">Payment method</h6>
         <div class="kw-stack kw-stack--sm">
           {% for method in offer.paymentMethods %}
@@ -191,5 +191,6 @@
         </div>
       </dialog>
     </form>
+    </div>
   </div>
 </section>

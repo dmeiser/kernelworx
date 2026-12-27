@@ -423,6 +423,26 @@ def _delete_profile_dependents(
         campaigns.delete_item(Key={"profileId": campaign["profileId"], "campaignId": campaign_id})
 
 
+def _delete_e2e_catalogs(ddb: Any, tables: dict[str, str], account_ids: set[str]) -> None:
+    catalogs = ddb.Table(tables["catalogs"])
+    for flag in ("true", "false"):
+        for item in _query_partition(
+            catalogs,
+            IndexName="isPublic-createdAt-index",
+            KeyConditionExpression=Key("isPublicStr").eq(flag),
+        ):
+            catalog_id = str(item.get("catalogId", ""))
+            catalog_name = str(item.get("catalogName", ""))
+            owner_id = str(item.get("ownerAccountId", ""))
+            is_e2e_catalog = (
+                owner_id in account_ids
+                or catalog_id.startswith("CATALOG#e2e-managed-smoke-")
+                or catalog_name.startswith("E2E ")
+            )
+            if catalog_id and is_e2e_catalog:
+                catalogs.delete_item(Key={"catalogId": catalog_id})
+
+
 def cleanup_dynamodb_users(ddb: Any, tables: dict[str, str], emails: list[str], *, delete_accounts: bool) -> None:
     accounts = ddb.Table(tables["accounts"])
     profiles = ddb.Table(tables["profiles"])
@@ -459,6 +479,9 @@ def cleanup_dynamodb_users(ddb: Any, tables: dict[str, str], emails: list[str], 
 
         if delete_accounts:
             accounts.delete_item(Key={"accountId": account_id})
+
+    if delete_accounts:
+        _delete_e2e_catalogs(ddb, tables, set(account_items.keys()))
 
 
 def provision(endpoint: str, base_url: str) -> dict[str, str]:

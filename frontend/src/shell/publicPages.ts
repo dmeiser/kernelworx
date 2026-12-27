@@ -308,7 +308,7 @@ function buildLandingMain(): HTMLElement {
             'Most units still juggle paper forms, mixed payments, and the same question: are we sure these numbers are right?',
           ),
           el('div', {
-            className: 'kw-grid-3',
+            className: 'kw-problem-grid',
             children: PROBLEM_ITEMS.map((item) =>
               el('div', {
                 className: 'kw-card',
@@ -496,7 +496,7 @@ function buildLandingMain(): HTMLElement {
                   }),
                 ],
               }),
-              el('p', { className: 'kw-stats-label', text: 'Always free · Open source' }),
+              el('p', { className: 'kw-final-cta-caption', text: 'Always free · Open source' }),
             ],
           }),
         ],

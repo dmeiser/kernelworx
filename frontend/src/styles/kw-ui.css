@@ -1599,9 +1599,17 @@ h6 {
   background-size: 24px 24px;
 }
 
+.kw-input-box:has(> #kw-cs-state),
+.kw-input-box:has(> #kw-order-state) {
+  height: 32px;
+  padding: 9px 0;
+}
+
 #kw-cs-state,
 #kw-order-state {
-  padding: 9px 43px 9px 14px;
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 43px 0 14px;
 }
 
 @media (max-width: 600px) {
@@ -2541,9 +2549,31 @@ dialog.kw-dialog::backdrop {
 }
 
 .kw-public-offer-wrap {
+  padding: 16px;
+}
+
+#kw-public-order-page > .kw-paper {
+  padding: 16px;
+  box-shadow: none;
+}
+
+.kw-public-offer-inner {
   max-width: 640px;
   margin: 0 auto;
-  padding: 48px 0;
+}
+
+.kw-public-payment-section {
+  margin-bottom: 8px;
+}
+
+@media (min-width: 600px) {
+  .kw-public-offer-wrap {
+    padding: 24px;
+  }
+
+  #kw-public-order-page > .kw-paper {
+    padding: 24px;
+  }
 }
 
 .kw-public-receipt-card-wrap {
@@ -2553,7 +2583,6 @@ dialog.kw-dialog::backdrop {
 }
 
 @media (max-width: 599.95px) {
-  .kw-public-offer-wrap,
   .kw-public-receipt-card-wrap {
     padding: 16px;
   }
@@ -2934,6 +2963,10 @@ dialog.kw-dialog::backdrop {
 .kw-auth-page--signup {
   padding: 16px;
   align-items: flex-start;
+}
+
+.kw-auth-page--signup > .kw-auth-card {
+  margin: auto 0;
 }
 
 .kw-auth-card {
@@ -3459,6 +3492,19 @@ dialog.kw-dialog::backdrop {
   background-color: var(--kw-error);
 }
 
+.kw-problem-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+
+@media (min-width: 900px) {
+  .kw-problem-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+  }
+}
+
 .kw-pillars-grid {
   display: grid;
   grid-template-columns: 1fr;
@@ -3466,6 +3512,19 @@ dialog.kw-dialog::backdrop {
 }
 
 @media (min-width: 900px) {
+  .kw-problem-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  @media (min-width: 900px) {
+    .kw-problem-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 20px;
+    }
+  }
+
   .kw-pillars-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 24px;
@@ -3708,10 +3767,16 @@ dialog.kw-dialog::backdrop {
 
 .kw-final-cta-title {
   color: #ffffff;
-  font-size: clamp(1.75rem, 3.6vw, 2.75rem);
+  font-size: 1.75rem;
   line-height: 1.08;
   margin: 0 auto 16px;
   max-width: 20ch;
+}
+
+@media (min-width: 900px) {
+  .kw-final-cta-title {
+    font-size: 2.75rem;
+  }
 }
 
 .kw-final-cta-copy {
@@ -3719,6 +3784,14 @@ dialog.kw-dialog::backdrop {
   font-size: 1.125rem;
   max-width: 540px;
   margin: 0 auto 32px;
+}
+
+.kw-final-cta-caption {
+  display: block;
+  margin: 16px 0 0;
+  color: #ffffff;
+  font-size: 0.75rem;
+  line-height: 1.5;
 }
 
 .kw-footer {
@@ -4028,7 +4101,8 @@ dialog.kw-dialog::backdrop {
     line-height: 1.5714285714285714;
   }
 
-  .kw-landing .kw-body2 {
+  .kw-landing .kw-body2,
+  .kw-landing .kw-stats-label {
     font-size: 0.8125rem;
     line-height: 1.5714285714285714;
   }
@@ -4243,6 +4317,12 @@ dialog.kw-dialog::backdrop {
   border-radius: var(--kw-radius-md);
 }
 
+@media (min-width: 600px) {
+  .kw-reports-mobile-note {
+    padding: 16px;
+  }
+}
+
 .kw-reports-mobile-note p {
   margin: 0;
   color: var(--kw-primary);
@@ -4315,6 +4395,14 @@ dialog.kw-dialog::backdrop {
   }
 }
 
+.kw-stat-grid-4 .kw-card-content.kw-row--md {
+  gap: 0;
+}
+
+.kw-stat-grid-4 .kw-card-content.kw-row--md > :nth-child(2) {
+  margin-left: 16px;
+}
+
 .kw-gutter-bottom {
   margin-bottom: 0.35em;
 }
@@ -4342,8 +4430,15 @@ dialog.kw-dialog::backdrop {
 }
 
 #kw-create-campaign-page {
-  margin-top: -8px;
-  margin-bottom: -8px;
+  margin-top: 0;
+  margin-bottom: 0;
+  padding: 24px 16px;
+}
+
+@media (min-width: 600px) {
+  #kw-create-campaign-page {
+    padding: 24px;
+  }
 }
 
 .kw-create-campaign-form {
@@ -4388,7 +4483,8 @@ dialog.kw-dialog::backdrop {
 }
 
 #kw-public-order-page .kw-stack--sm:has([data-testid^='product-row-']) {
-  gap: 10px;
+  gap: 12px;
+  margin-bottom: 8px;
 }
 
 #kw-public-order-page .kw-stack--sm:has([data-testid^='payment-method-']) {
@@ -4410,21 +4506,41 @@ dialog.kw-dialog::backdrop {
 }
 
 #kw-public-order-page input.kw-radio {
+  margin: 0;
   border-radius: 0;
 }
 
+.kw-input-box--multiline:has(> #kw-po-notes) {
+  padding: 16.5px 14px;
+  min-height: 77px;
+}
+
 #kw-po-notes {
-  min-height: 79px;
-  padding: 16.5px 26px;
+  min-height: 0;
+  height: 42px;
+  padding: 0 12px;
+}
+
+.kw-input-box--multiline:has(> #kw-order-notes) {
+  padding: 16.5px 14px;
+  min-height: 99px;
 }
 
 #kw-order-notes {
-  min-height: 99px;
-  padding: 16.5px 26px;
+  min-height: 0;
+  padding: 0 12px;
 }
 
 @media (min-width: 600px) {
-  #kw-order-notes {
+  .kw-input-box--multiline:has(> #kw-po-notes) {
+    min-height: 79px;
+  }
+
+  #kw-po-notes {
+    height: 44px;
+  }
+
+  .kw-input-box--multiline:has(> #kw-order-notes) {
     min-height: 102px;
   }
 }
@@ -4531,6 +4647,11 @@ dialog.kw-dialog::backdrop {
 
   .kw-reports-about-list {
     padding-left: 20px;
+  }
+
+  .kw-reports-about-list li {
+    font-size: 0.8125rem;
+    line-height: 20.4286px;
   }
 
   .kw-reports-table-paper {
@@ -4779,13 +4900,18 @@ kw-security-settings div:has(> .kw-settings-mfa-btn) {
   #kw-orders-page > div:nth-child(2) > .kw-row--between button.kw-btn--primary {
     width: 100%;
   }
+
+  .kw-table.kw-orders-table th,
+  .kw-table.kw-orders-table td {
+    padding: 6px 8px;
+  }
 }
 
 #kw-orders-page > div:first-child:has(#kw-orders-summary-panel[hidden]) {
   margin-bottom: 8px;
 }
 
-#kw-profile-campaigns-page .kw-card .kw-row--between {
+#kw-scout-campaigns-page .kw-card .kw-row--between {
   gap: 0;
   margin-bottom: 8px;
 }
