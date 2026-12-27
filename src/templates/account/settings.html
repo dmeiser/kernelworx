@@ -1,0 +1,260 @@
+{# cspell:ignore hx kw readonly #}
+{% from 'partials/macros.html' import callout, chip %}
+<div class="kw-stack kw-stack--lg">
+  <section class="kw-card kw-card--elevated kw-card-body kw-row">
+    <a
+      class="kw-btn kw-btn--text kw-btn--sm"
+      href="/settings"
+      aria-label="Back to settings"
+      data-nav="/settings"
+    >
+      {{ icon('ArrowBack', class_name='kw-icon kw-icon--xs') }}
+      <span>Back</span>
+    </a>
+    <h1 class="kw-h4">User Settings</h1>
+  </section>
+
+  <section class="kw-card kw-card-body kw-stack">
+    <div class="kw-row kw-row--between">
+      <h2 class="kw-h6">Account Information</h2>
+      <button
+        type="button"
+        class="kw-btn kw-btn--outlined kw-btn--sm"
+        data-dialog-open="kw-edit-profile-dialog"
+      >
+        {{ icon('Edit', class_name='kw-icon kw-icon--xs') }}
+        <span>Edit Profile</span>
+      </button>
+    </div>
+
+    <ul class="kw-list kw-stack kw-stack--sm">
+      <li class="kw-row kw-row--between">
+        <span class="kw-subtitle2">Account</span>
+        <span class="kw-body2 kw-mono">{{ account_id }}</span>
+      </li>
+      {% if email %}
+      <li class="kw-row kw-row--between">
+        <span class="kw-subtitle2">Email Address</span>
+        <span class="kw-body2">{{ email }}</span>
+      </li>
+      {% endif %}
+      <li class="kw-row kw-row--between">
+        <span class="kw-subtitle2">Given Name</span>
+        <span class="kw-body2">{{ given_name or '—' }}</span>
+      </li>
+      <li class="kw-row kw-row--between">
+        <span class="kw-subtitle2">Family Name</span>
+        <span class="kw-body2">{{ family_name or '—' }}</span>
+      </li>
+      <li class="kw-row kw-row--between">
+        <span class="kw-subtitle2">City</span>
+        <span class="kw-body2">{{ city or '—' }}</span>
+      </li>
+      <li class="kw-row kw-row--between">
+        <span class="kw-subtitle2">State</span>
+        <span class="kw-body2">{{ state or '—' }}</span>
+      </li>
+      <li class="kw-row kw-row--between">
+        <span class="kw-subtitle2">Unit Type</span>
+        <span class="kw-body2">{{ unit_type or '—' }}</span>
+      </li>
+      <li class="kw-row kw-row--between">
+        <span class="kw-subtitle2">Unit Number</span>
+        <span class="kw-body2">{{ unit_number if unit_number is not none else '—' }}</span>
+      </li>
+      <li class="kw-row kw-row--between">
+        <span class="kw-subtitle2">Account Type</span>
+        <span class="kw-row kw-stack--sm">
+          <span class="kw-body2">{{ 'Administrator' if is_admin else 'Standard User' }}</span>
+          {% if is_admin %}{{ chip('Admin', variant='error') }}{% endif %}
+        </span>
+      </li>
+      {% if created_at_display %}
+      <li class="kw-row kw-row--between">
+        <span class="kw-subtitle2">Account Created</span>
+        <span class="kw-body2">{{ created_at_display }}</span>
+      </li>
+      {% endif %}
+      {% if updated_at_display %}
+      <li class="kw-row kw-row--between">
+        <span class="kw-subtitle2">Last Updated</span>
+        <span class="kw-body2">{{ updated_at_display }}</span>
+      </li>
+      {% endif %}
+    </ul>
+  </section>
+
+  <section class="kw-card kw-card-body kw-stack">
+    <h2 class="kw-h6">Preferences</h2>
+    <form
+      hx-post="/api/ui/account/preferences"
+      hx-target="#kw-main-content"
+      hx-swap="innerHTML"
+      hx-trigger="change"
+    >
+      <input type="hidden" name="showReadOnlyProfilesPresent" value="1">
+      <label class="kw-check-label" for="kw-pref-readonly">
+        <span class="kw-switch">
+          <input
+            id="kw-pref-readonly"
+            type="checkbox"
+            name="showReadOnlyProfiles"
+            value="true"
+            {% if show_read_only_profiles %}checked{% endif %}
+          >
+          <span class="kw-switch-track">
+            <span class="kw-switch-thumb"></span>
+          </span>
+        </span>
+        <span>Show read-only profiles</span>
+      </label>
+    </form>
+  </section>
+
+  <section class="kw-card kw-card-body kw-stack">
+    <div class="kw-row">
+      {{ icon('Delete', class_name='kw-icon kw-text-error') }}
+      <h2 class="kw-h6 kw-text-error">Delete Account</h2>
+    </div>
+    {{ callout('Warning: This action is permanent and cannot be undone!', severity='error') }}
+    <p class="kw-body2">Deleting your account will permanently remove all of your data, including:</p>
+    <ul class="kw-list kw-body2">
+      <li>Your account and login credentials</li>
+      <li>All seller profiles you created</li>
+      <li>All campaigns and campaign data</li>
+      <li>All orders and customer information</li>
+      <li>All shares and invitations</li>
+      <li>Custom payment methods &amp; QR codes</li>
+      <li>Custom catalogs (catalogs you created will be preserved and never deleted)</li>
+    </ul>
+    <p class="kw-body2">Please export any reports you need before proceeding.</p>
+    <div>
+      <kw-account-purge-stepper
+        data-mode="self"
+        data-account-id="{{ account_id }}"
+        data-email="{{ email }}"
+      ></kw-account-purge-stepper>
+    </div>
+  </section>
+
+  <dialog
+    id="kw-edit-profile-dialog"
+    class="kw-dialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="kw-edit-profile-dialog-title"
+  >
+    <div class="kw-dialog-title">
+      <span id="kw-edit-profile-dialog-title">Edit Profile Information</span>
+      <button
+        type="button"
+        class="kw-btn kw-btn--icon"
+        aria-label="Close"
+        data-dialog-close="kw-edit-profile-dialog"
+      >
+        {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
+      </button>
+    </div>
+    <form
+      hx-post="/api/ui/account/profile"
+      hx-target="#kw-main-content"
+      hx-swap="innerHTML"
+    >
+      <div class="kw-dialog-content kw-stack">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-profile-given-name">First Name</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-profile-given-name"
+              class="kw-input"
+              type="text"
+              name="givenName"
+              value="{{ given_name }}"
+            >
+          </div>
+          <span class="kw-helper">Optional</span>
+        </div>
+
+        <div class="kw-field">
+          <label class="kw-label" for="kw-profile-family-name">Last Name</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-profile-family-name"
+              class="kw-input"
+              type="text"
+              name="familyName"
+              value="{{ family_name }}"
+            >
+          </div>
+          <span class="kw-helper">Optional</span>
+        </div>
+
+        <div class="kw-field">
+          <label class="kw-label" for="kw-profile-city">City</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-profile-city"
+              class="kw-input"
+              type="text"
+              name="city"
+              value="{{ city }}"
+            >
+          </div>
+          <span class="kw-helper">Optional</span>
+        </div>
+
+        <div class="kw-field">
+          <label class="kw-label" for="kw-profile-state">State</label>
+          <div class="kw-input-box">
+            <select id="kw-profile-state" class="kw-select" name="state">
+              <option value="">Select state</option>
+              {% for code in us_states %}
+              <option value="{{ code }}"{% if state == code %} selected{% endif %}>{{ code }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <span class="kw-helper">Optional (e.g., CA, TX, NY)</span>
+        </div>
+
+        <div class="kw-field">
+          <label class="kw-label" for="kw-profile-unit-type">Unit Type</label>
+          <div class="kw-input-box">
+            <select id="kw-profile-unit-type" class="kw-select" name="unitType">
+              {% for value, label in unit_types %}
+              <option value="{{ value }}"{% if unit_type == value %} selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <span class="kw-helper">Optional</span>
+        </div>
+
+        <div class="kw-field">
+          <label class="kw-label" for="kw-profile-unit-number">Unit Number</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-profile-unit-number"
+              class="kw-input"
+              type="number"
+              name="unitNumber"
+              min="1"
+              step="1"
+              value="{{ unit_number if unit_number is not none else '' }}"
+            >
+          </div>
+          <span class="kw-helper">Optional</span>
+        </div>
+      </div>
+
+      <div class="kw-dialog-actions">
+        <button
+          type="button"
+          class="kw-btn kw-btn--outlined"
+          data-dialog-close="kw-edit-profile-dialog"
+        >
+          Cancel
+        </button>
+        <button type="submit" class="kw-btn kw-btn--primary">Save Changes</button>
+      </div>
+    </form>
+  </dialog>
+</div>

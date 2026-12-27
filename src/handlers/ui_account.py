@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # pragma: no cover
+    from src.handlers import rest_account
+    from src.utils.http_router import HttpRequest, HttpResponse, Router, html_response
+    from src.utils.jinja import render_template
+    from src.utils.ui_helpers import (
+        US_STATES,
+        format_iso_date,
+        hx_trigger_json,
+        parse_request_data,
+        render_ui,
+        toast_oob_html,
+    )
+else:  # pragma: no cover
+    try:
+        from handlers import rest_account
+        from utils.http_router import HttpRequest, HttpResponse, Router, html_response
+        from utils.jinja import render_template
+        from utils.ui_helpers import (
+            US_STATES,
+            format_iso_date,
+            hx_trigger_json,
+            parse_request_data,
+            render_ui,
+            toast_oob_html,
+        )
+    except ModuleNotFoundError:
+        from ..utils.http_router import HttpRequest, HttpResponse, Router, html_response
+        from ..utils.jinja import render_template
+        from ..utils.ui_helpers import (
+            US_STATES,
+            format_iso_date,
+            hx_trigger_json,
+            parse_request_data,
+            render_ui,
+            toast_oob_html,
+        )
+        from . import rest_account
+
+_UNIT_TYPES: tuple[tuple[str, str], ...] = (
+    ("", "None"),
+    ("Pack", "Pack"),
+    ("Troop", "Troop"),
+    ("Crew", "Crew"),
+    ("Ship", "Ship"),
+    ("Post", "Post"),
+    ("Club", "Club"),
+)
+_SHELL_CACHE_CONTROL = "private, max-age=60, stale-while-revalidate=120"
+_TRUTHY_VALUES = frozenset({"true", "1", "on", "yes"})
+
+
+def _extract_given_name(account: Mapping[str, Any]) -> str:
+    given = str(account.get("givenName") or "").strip()
+    if given:
+        return given
+    display = rest_account._build_display_name(account)
+    return display.split(" ", 1)[0] if display else ""
+
+
+def _read_show_read_only(account: Mapping[str, Any]) -> bool:
+    prefs = account.get("preferences")
+    if isinstance(prefs, Mapping):
+        return bool(prefs.get("showReadOnlyProfiles"))
+    return False
+
+
+def _is_truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in _TRUTHY_VALUES
+
+
+def _text_field(account: Mapping[str, Any], key: str) -> str:
+    return str(account.get(key) or "")
+
+
+def _settings_context(account: Mapping[str, Any], *, is_admin: bool) -> dict[str, Any]:
+    return {
+        "account_id": _text_field(account, "accountId"),
+        "email": _text_field(account, "email"),
+        "given_name": _text_field(account, "givenName"),
+        "family_name": _text_field(account, "familyName"),
+        "city": _text_field(account, "city"),
+        "state": _text_field(account, "state"),
+        "unit_type": _text_field(account, "unitType"),
+        "unit_number": account.get("unitNumber"),
+        "is_admin": is_admin,
+        "created_at_display": format_iso_date(_text_field(account, "createdAt")),
+        "updated_at_display": format_iso_date(_text_field(account, "updatedAt")),
+        "show_read_only_profiles": _read_show_read_only(account),
+        "us_states": US_STATES,
+        "unit_types": _UNIT_TYPES,
+    }
+
+
+def _base_preferences(existing: Mapping[str, Any] | None) -> dict[str, Any]:
+    raw_prefs = existing.get("preferences") if isinstance(existing, Mapping) else None
+    if not isinstance(raw_prefs, Mapping):
+        return {}
+    return {k: v for k, v in raw_prefs.items() if k != "paymentMethods"}
+
+
+def _merge_ui_preferences(existing: Mapping[str, Any] | None, data: Mapping[str, Any]) -> dict[str, Any]:
+    if "paymentMethods" in data:
+        return dict(data)
+    merged = _base_preferences(existing)
+    if "showReadOnlyProfilesPresent" in data:
+        merged["showReadOnlyProfiles"] = _is_truthy(data.get("showReadOnlyProfiles"))
+        return merged
+    merged.update(data)
+    return merged
+
+
+def _render_settings_with_toast(
+    account: Mapping[str, Any],
+    *,
+    is_admin: bool,
+    message: str,
+    headers: Mapping[str, str] | None = None,
+) -> HttpResponse:
+    body = render_template("account/settings.html", **_settings_context(account, is_admin=is_admin))
+    return html_response(
+        f"{body}{toast_oob_html(message, 'success')}",
+        headers=headers,
+        cache_control="no-store",
+    )
+
+
+def render_shell_html(req: HttpRequest) -> HttpResponse:
+    assert req.caller_account_id is not None
+    account = rest_account._get_or_create_account(req.caller_account_id, req.claims)
+    return render_ui(
+        "account/shell.html",
+        cache_control=_SHELL_CACHE_CONTROL,
+        display_name=rest_account._build_display_name(account),
+        is_admin=req.is_admin,
+    )
+
+
+def _get_home(req: HttpRequest) -> HttpResponse:
+    assert req.caller_account_id is not None
+    account = rest_account._get_or_create_account(req.caller_account_id, req.claims)
+    return render_ui(
+        "account/home.html",
+        cache_control="no-store",
+        given_name=_extract_given_name(account),
+    )
+
+
+def _get_settings(req: HttpRequest) -> HttpResponse:
+    assert req.caller_account_id is not None
+    account = rest_account._get_or_create_account(req.caller_account_id, req.claims)
+    return render_ui(
+        "account/settings.html",
+        cache_control="no-store",
+        **_settings_context(account, is_admin=req.is_admin),
+    )
+
+
+def _post_profile(req: HttpRequest) -> HttpResponse:
+    assert req.caller_account_id is not None
+    updated = rest_account._apply_profile_update(req.caller_account_id, parse_request_data(req))
+    return _render_settings_with_toast(
+        updated,
+        is_admin=req.is_admin,
+        message="Profile updated successfully",
+        headers={"HX-Trigger": hx_trigger_json({"kw:shell-refresh": True})},
+    )
+
+
+def _post_preferences(req: HttpRequest) -> HttpResponse:
+    assert req.caller_account_id is not None
+    existing = rest_account._get_account_consistent(req.caller_account_id)
+    payload = _merge_ui_preferences(existing, parse_request_data(req))
+    updated = rest_account._apply_preferences_update(req.caller_account_id, payload)
+    return _render_settings_with_toast(
+        updated,
+        is_admin=req.is_admin,
+        message="Preferences updated successfully",
+    )
+
+
+def _get_security(req: HttpRequest) -> HttpResponse:
+    return render_ui("account/security.html", cache_control="no-store", is_admin=req.is_admin)
+
+
+def _get_accept_invite(req: HttpRequest) -> HttpResponse:
+    del req
+    return render_ui("account/accept_invite.html", cache_control="no-store")
+
+
+def _get_units_placeholder(req: HttpRequest) -> HttpResponse:
+    del req
+    return render_ui("account/units_placeholder.html", cache_control="no-store")
+
+
+def register_ui_routes(router: Router) -> None:
+    router.route("GET", "/api/ui/account/home", auth="cognito", require_mfa=False, cache_control="no-store")(_get_home)
+    router.route("GET", "/api/ui/account/settings", auth="cognito", require_mfa=False, cache_control="no-store")(
+        _get_settings
+    )
+    router.route("POST", "/api/ui/account/profile", auth="cognito", require_mfa=False, cache_control="no-store")(
+        _post_profile
+    )
+    router.route("POST", "/api/ui/account/preferences", auth="cognito", require_mfa=False, cache_control="no-store")(
+        _post_preferences
+    )
+    router.route("GET", "/api/ui/account/security", auth="cognito", require_mfa=False, cache_control="no-store")(
+        _get_security
+    )
+    router.route("GET", "/api/ui/account/accept-invite", auth="cognito", require_mfa=False, cache_control="no-store")(
+        _get_accept_invite
+    )
+    router.route(
+        "GET",
+        "/api/ui/account/units-placeholder",
+        auth="cognito",
+        require_mfa=False,
+        cache_control="no-store",
+    )(_get_units_placeholder)

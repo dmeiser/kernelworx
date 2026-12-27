@@ -1,0 +1,344 @@
+{# cspell:ignore crossorigin hx kw referrerpolicy #}
+{% from 'partials/macros.html' import callout, chip, empty_state %}
+<div
+  class="kw-stack kw-stack--lg"
+  hx-get="/api/ui/payments"
+  hx-trigger="kw:payment-methods-refresh from:#kw-main-content"
+  hx-target="#kw-main-content"
+  hx-swap="innerHTML"
+>
+  <section class="kw-card kw-card--elevated kw-card-body kw-row kw-row--between">
+    <div class="kw-row">
+      <a
+        class="kw-btn kw-btn--text kw-btn--sm"
+        href="/settings"
+        aria-label="Back to settings"
+        data-nav="/settings"
+      >
+        {{ icon('ArrowBack', class_name='kw-icon kw-icon--xs') }}
+        <span>Back</span>
+      </a>
+      <div>
+        <h1 class="kw-h4">Payment Methods</h1>
+        <p class="kw-body2">
+          Cash and Check are always available. Create custom methods and add QR codes for apps like Venmo or PayPal.
+        </p>
+      </div>
+    </div>
+    <button
+      type="button"
+      class="kw-btn kw-btn--primary"
+      data-dialog-open="kw-create-method-dialog"
+    >
+      {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
+      <span>Add Payment Method</span>
+    </button>
+  </section>
+
+  {% if methods %}
+  <div class="kw-stack">
+    {% for method in methods %}
+    <div class="kw-card kw-card-body">
+      <div class="kw-row kw-row--between">
+        <div class="kw-row">
+          <h6 class="kw-h6">{{ method.name }}</h6>
+          {% if method.is_reserved %}
+          {{ chip('Built-in', variant='default') }}
+          {% endif %}
+          {% if method.qr_code_url %}
+          <button
+            type="button"
+            class="kw-btn kw-btn--icon"
+            aria-label="View QR code for {{ method.name }}"
+            data-dialog-open="kw-qr-view-dialog-{{ loop.index }}"
+          >
+            {{ icon('QrCode', class_name='kw-icon kw-icon--sm') }}
+          </button>
+          {% endif %}
+        </div>
+
+        {% if not method.is_reserved %}
+        <div class="kw-row kw-stack--sm">
+          {% if method.qr_code_url %}
+          <img
+            class="kw-qr-img kw-qr-img--payment"
+            src="{{ method.qr_code_url }}"
+            alt="QR code for {{ method.name }}"
+            referrerpolicy="no-referrer"
+            crossorigin="anonymous"
+          >
+          <button
+            type="button"
+            class="kw-btn kw-btn--icon"
+            aria-label="Delete QR code for {{ method.name }}"
+            hx-delete="/api/ui/payments/methods/{{ method.encoded_name }}/qr"
+            hx-target="#kw-main-content"
+            hx-swap="innerHTML"
+          >
+            {{ icon('DeleteForever', class_name='kw-icon kw-icon--sm') }}
+          </button>
+          {% else %}
+          <button
+            type="button"
+            class="kw-btn kw-btn--icon"
+            aria-label="Upload QR code for {{ method.name }}"
+            data-dialog-open="kw-qr-upload-dialog-{{ loop.index }}"
+          >
+            {{ icon('CloudUpload', class_name='kw-icon kw-icon--sm') }}
+          </button>
+          {% endif %}
+          <button
+            type="button"
+            class="kw-btn kw-btn--icon"
+            aria-label="Edit {{ method.name }}"
+            data-dialog-open="kw-edit-method-dialog-{{ loop.index }}"
+          >
+            {{ icon('Edit', class_name='kw-icon kw-icon--sm') }}
+          </button>
+          <button
+            type="button"
+            class="kw-btn kw-btn--icon"
+            aria-label="Delete {{ method.name }}"
+            data-dialog-open="kw-delete-method-dialog-{{ loop.index }}"
+          >
+            {{ icon('Delete', class_name='kw-icon kw-icon--sm') }}
+          </button>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+
+    {% if not method.is_reserved %}
+    <dialog
+      id="kw-edit-method-dialog-{{ loop.index }}"
+      class="kw-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="kw-edit-method-dialog-title-{{ loop.index }}"
+    >
+      <div class="kw-dialog-title">
+        <span id="kw-edit-method-dialog-title-{{ loop.index }}">Edit Payment Method</span>
+        <button
+          type="button"
+          class="kw-btn kw-btn--icon"
+          aria-label="Close"
+          data-dialog-close="kw-edit-method-dialog-{{ loop.index }}"
+        >
+          {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
+        </button>
+      </div>
+      <form
+        hx-post="/api/ui/payments/methods/{{ method.encoded_name }}"
+        hx-target="#kw-main-content"
+        hx-swap="innerHTML"
+      >
+        <div class="kw-dialog-content kw-stack">
+          <div class="kw-field">
+            <label class="kw-label" for="kw-edit-method-name-{{ loop.index }}">Payment Method Name</label>
+            <div class="kw-input-box">
+              <input
+                id="kw-edit-method-name-{{ loop.index }}"
+                class="kw-input"
+                type="text"
+                name="newName"
+                value="{{ method.name }}"
+                maxlength="50"
+                aria-label="Payment method name"
+                required
+              >
+            </div>
+            <span class="kw-helper">This will update the name for all orders using this payment method.</span>
+          </div>
+        </div>
+        <div class="kw-dialog-actions">
+          <button
+            type="button"
+            class="kw-btn kw-btn--outlined"
+            data-dialog-close="kw-edit-method-dialog-{{ loop.index }}"
+          >
+            Cancel
+          </button>
+          <button type="submit" class="kw-btn kw-btn--primary">Update</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog
+      id="kw-delete-method-dialog-{{ loop.index }}"
+      class="kw-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="kw-delete-method-dialog-title-{{ loop.index }}"
+    >
+      <div class="kw-dialog-title">
+        <span id="kw-delete-method-dialog-title-{{ loop.index }}">Delete Payment Method</span>
+        <button
+          type="button"
+          class="kw-btn kw-btn--icon"
+          aria-label="Close"
+          data-dialog-close="kw-delete-method-dialog-{{ loop.index }}"
+        >
+          {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
+        </button>
+      </div>
+      <div class="kw-dialog-content kw-stack">
+        {{ callout('This action cannot be undone.', severity='warning') }}
+        <p class="kw-body1">
+          Are you sure you want to delete the payment method <strong>"{{ method.name }}"</strong>?
+        </p>
+        <p class="kw-body2">
+          Existing orders using this payment method will keep their payment type unchanged.
+        </p>
+      </div>
+      <div class="kw-dialog-actions">
+        <button
+          type="button"
+          class="kw-btn kw-btn--outlined"
+          data-dialog-close="kw-delete-method-dialog-{{ loop.index }}"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          class="kw-btn kw-btn--secondary"
+          hx-delete="/api/ui/payments/methods/{{ method.encoded_name }}"
+          hx-target="#kw-main-content"
+          hx-swap="innerHTML"
+        >
+          Delete
+        </button>
+      </div>
+    </dialog>
+
+    {% if method.qr_code_url %}
+    <dialog
+      id="kw-qr-view-dialog-{{ loop.index }}"
+      class="kw-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="kw-qr-view-dialog-title-{{ loop.index }}"
+    >
+      <div class="kw-dialog-title">
+        <span id="kw-qr-view-dialog-title-{{ loop.index }}">QR Code for {{ method.name }}</span>
+        <button
+          type="button"
+          class="kw-btn kw-btn--icon"
+          aria-label="Close"
+          data-dialog-close="kw-qr-view-dialog-{{ loop.index }}"
+        >
+          {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
+        </button>
+      </div>
+      <div class="kw-dialog-content kw-row kw-row--center">
+        <img
+          class="kw-qr-img"
+          src="{{ method.qr_code_url }}"
+          alt="QR code for {{ method.name }}"
+          referrerpolicy="no-referrer"
+          crossorigin="anonymous"
+        >
+      </div>
+      <div class="kw-dialog-actions">
+        <button
+          type="button"
+          class="kw-btn kw-btn--outlined"
+          data-dialog-close="kw-qr-view-dialog-{{ loop.index }}"
+        >
+          Close
+        </button>
+      </div>
+    </dialog>
+    {% else %}
+    <dialog
+      id="kw-qr-upload-dialog-{{ loop.index }}"
+      class="kw-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="kw-qr-upload-dialog-title-{{ loop.index }}"
+    >
+      <div class="kw-dialog-title">
+        <span id="kw-qr-upload-dialog-title-{{ loop.index }}">Upload QR Code for {{ method.name }}</span>
+        <button
+          type="button"
+          class="kw-btn kw-btn--icon"
+          aria-label="Close"
+          data-dialog-close="kw-qr-upload-dialog-{{ loop.index }}"
+        >
+          {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
+        </button>
+      </div>
+      <div class="kw-dialog-content">
+        <kw-qr-uploader data-method-name="{{ method.name }}"></kw-qr-uploader>
+      </div>
+      <div class="kw-dialog-actions">
+        <button
+          type="button"
+          class="kw-btn kw-btn--outlined"
+          data-dialog-close="kw-qr-upload-dialog-{{ loop.index }}"
+        >
+          Close
+        </button>
+      </div>
+    </dialog>
+    {% endif %}
+    {% endif %}
+    {% endfor %}
+  </div>
+  {% else %}
+  {{ empty_state('No Payment Methods Yet', 'Cash and Check are always available. Add custom methods and QR codes for apps like Venmo or PayPal.') }}
+  {% endif %}
+
+  <dialog
+    id="kw-create-method-dialog"
+    class="kw-dialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="kw-create-method-dialog-title"
+  >
+    <div class="kw-dialog-title">
+      <span id="kw-create-method-dialog-title">Create Payment Method</span>
+      <button
+        type="button"
+        class="kw-btn kw-btn--icon"
+        aria-label="Close"
+        data-dialog-close="kw-create-method-dialog"
+      >
+        {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
+      </button>
+    </div>
+    <form
+      hx-post="/api/ui/payments/methods"
+      hx-target="#kw-main-content"
+      hx-swap="innerHTML"
+    >
+      <div class="kw-dialog-content kw-stack">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-create-method-name">Payment Method Name</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-create-method-name"
+              class="kw-input"
+              type="text"
+              name="name"
+              placeholder="e.g., Venmo, Zelle, PayPal"
+              maxlength="50"
+              aria-label="Payment method name"
+              required
+            >
+          </div>
+          <span class="kw-helper">Enter a unique name for this payment method.</span>
+        </div>
+      </div>
+      <div class="kw-dialog-actions">
+        <button
+          type="button"
+          class="kw-btn kw-btn--outlined"
+          data-dialog-close="kw-create-method-dialog"
+        >
+          Cancel
+        </button>
+        <button type="submit" class="kw-btn kw-btn--primary">Create</button>
+      </div>
+    </form>
+  </dialog>
+</div>

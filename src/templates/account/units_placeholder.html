@@ -1,0 +1,20 @@
+{# cspell:ignore hx kw #}
+{% from 'partials/macros.html' import callout %}
+<div class="kw-stack kw-stack--lg">
+  <section class="kw-card kw-card--elevated kw-card-body">
+    <h1 class="kw-h4">Units &amp; Unit Campaigns</h1>
+    <p class="kw-body2">Manage scouting units and unit fundraising campaigns in KernelWorx.</p>
+  </section>
+
+  <section class="kw-card kw-card-body kw-stack">
+    {{ callout('Units and Unit Campaigns are arriving in Phase 3 of the KernelWorx upgrade.', severity='info', title='Coming in Phase 3') }}
+    <p class="kw-body1 kw-text-muted">
+      You can continue managing your scout profiles, orders, catalogs, and payment methods right now. Unit management
+      and unit campaign joining will appear here once Phase 3 launches.
+    </p>
+    <div class="kw-row">
+      <a class="kw-btn kw-btn--primary" href="/home" data-nav="/home">Back to Home</a>
+      <a class="kw-btn kw-btn--outlined" href="/scouts" data-nav="/scouts">My Scouts</a>
+    </div>
+  </section>
+</div>

@@ -1,0 +1,80 @@
+{# cspell:ignore hx kw #}
+<div class="kw-stack kw-stack--lg">
+  <section class="kw-card kw-card--elevated kw-card-body">
+    <h1 class="kw-h4">Welcome back{% if given_name %}, {{ given_name }}{% endif %}</h1>
+    <p class="kw-body2">Here's what's happening with your popcorn sale.</p>
+  </section>
+
+  <section class="kw-card kw-card-body kw-stack kw-stack--sm">
+    <h2 class="kw-h5">News &amp; Updates</h2>
+    <p class="kw-body1 kw-text-muted">
+      Welcome to KernelWorx. Watch this space for announcements, new features, and tips for managing your popcorn sales.
+    </p>
+  </section>
+
+  <section class="kw-stack">
+    <h2 class="kw-h5">Quick Actions</h2>
+    <div class="kw-quick-actions">
+      <div class="kw-quick-action-item">
+        <button
+          type="button"
+          class="kw-card kw-card-body kw-btn--full kw-stack kw-stack--sm"
+          data-nav="/scouts"
+          hx-get="/api/ui/profiles"
+          hx-target="#kw-main-content"
+          hx-swap="innerHTML"
+          hx-push-url="/scouts"
+        >
+          <span class="kw-quick-action-icon">{{ icon('Person', class_name='kw-icon kw-icon--lg') }}</span>
+          <h2 class="kw-h6">My Scouts</h2>
+          <p class="kw-body2">View and manage your seller profiles.</p>
+        </button>
+      </div>
+      <div class="kw-quick-action-item">
+        <button
+          type="button"
+          class="kw-card kw-card-body kw-btn--full kw-stack kw-stack--sm"
+          data-nav="/payment-methods"
+          hx-get="/api/ui/payments"
+          hx-target="#kw-main-content"
+          hx-swap="innerHTML"
+          hx-push-url="/payment-methods"
+        >
+          <span class="kw-quick-action-icon">{{ icon('Payment', class_name='kw-icon kw-icon--lg') }}</span>
+          <h2 class="kw-h6">Payment Methods</h2>
+          <p class="kw-body2">Set up how buyers can pay you.</p>
+        </button>
+      </div>
+      <div class="kw-quick-action-item">
+        <button
+          type="button"
+          class="kw-card kw-card-body kw-btn--full kw-stack kw-stack--sm"
+          data-nav="/catalogs"
+          hx-get="/api/ui/catalogs"
+          hx-target="#kw-main-content"
+          hx-swap="innerHTML"
+          hx-push-url="/catalogs"
+        >
+          <span class="kw-quick-action-icon">{{ icon('Inventory', class_name='kw-icon kw-icon--lg') }}</span>
+          <h2 class="kw-h6">Catalogs</h2>
+          <p class="kw-body2">Browse available product catalogs.</p>
+        </button>
+      </div>
+      <div class="kw-quick-action-item">
+        <button
+          type="button"
+          class="kw-card kw-card-body kw-btn--full kw-stack kw-stack--sm"
+          data-nav="/units"
+          hx-get="/api/ui/account/units-placeholder"
+          hx-target="#kw-main-content"
+          hx-swap="innerHTML"
+          hx-push-url="/units"
+        >
+          <span class="kw-quick-action-icon">{{ icon('Campaign', class_name='kw-icon kw-icon--lg') }}</span>
+          <h2 class="kw-h6">Units</h2>
+          <p class="kw-body2">Manage scouting units and unit campaigns.</p>
+        </button>
+      </div>
+    </div>
+  </section>
+</div>

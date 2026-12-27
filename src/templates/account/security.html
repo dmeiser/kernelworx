@@ -1,0 +1,29 @@
+{# cspell:ignore hx kw #}
+<div class="kw-stack kw-stack--lg">
+  <section class="kw-card kw-card--elevated kw-card-body">
+    <h1 class="kw-h4">Account Settings</h1>
+    <p class="kw-body2">Manage your password, multi-factor authentication, passkeys, and account preferences.</p>
+  </section>
+
+  <section class="kw-card kw-card-body kw-stack">
+    <h2 class="kw-h6">Quick Actions</h2>
+    <div class="kw-stack kw-stack--sm">
+      <a class="kw-btn kw-btn--outlined kw-btn--full" href="/account/settings" data-nav="/account/settings">
+        User Settings
+      </a>
+      <a class="kw-btn kw-btn--outlined kw-btn--full" href="/scouts" data-nav="/scouts">
+        Manage My Scouts
+      </a>
+      <a class="kw-btn kw-btn--outlined kw-btn--full" href="/payment-methods" data-nav="/payment-methods">
+        Payment Methods
+      </a>
+      {% if is_admin %}
+      <a class="kw-btn kw-btn--outlined-danger kw-btn--full" href="/admin" data-nav="/admin">
+        Admin Console
+      </a>
+      {% endif %}
+    </div>
+  </section>
+
+  <kw-security-settings></kw-security-settings>
+</div>

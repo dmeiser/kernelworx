@@ -1,0 +1,219 @@
+{# cspell:ignore appbar hx kw signout #}
+<div class="kw-shell" x-data="kwDrawer">
+  <header class="kw-appbar">
+    <div class="kw-toolbar">
+      <div class="kw-toolbar-left">
+        <button
+          type="button"
+          class="kw-btn kw-btn--icon kw-drawer-toggle"
+          aria-label="open drawer"
+          x-on:click="toggle"
+        >
+          {{ icon('Menu', class_name='kw-icon') }}
+        </button>
+        <button
+          type="button"
+          class="kw-brand-btn"
+          data-nav="/home"
+          aria-label="KernelWorx"
+          hx-get="/api/ui/account/home"
+          hx-target="#kw-main-content"
+          hx-swap="innerHTML"
+          hx-push-url="/home"
+        >
+          <img class="kw-brand-logo" src="/kernelworx-logo.svg" alt="KernelWorx mark">
+          <span class="kw-wordmark">
+            <span class="kw-wordmark-kernel">Kernel</span><span class="kw-wordmark-worx">Worx</span>
+          </span>
+        </button>
+      </div>
+      <button
+        type="button"
+        class="kw-btn kw-btn--header-action"
+        aria-label="Sign out"
+        data-action="signout"
+      >
+        {{ icon('Logout', class_name='kw-icon kw-icon--sm') }}
+        <span class="kw-header-nav-label">Sign out</span>
+      </button>
+    </div>
+  </header>
+
+  <div
+    class="kw-drawer-backdrop"
+    aria-hidden="true"
+    x-bind:aria-hidden="isHidden()"
+    x-on:click="close"
+  ></div>
+
+  <nav
+    class="kw-drawer"
+    aria-label="Main navigation"
+    x-bind:class="{ 'kw-drawer--open': open }"
+    x-bind:aria-hidden="isHidden()"
+  >
+    <div class="kw-toolbar-spacer"></div>
+    <hr class="kw-divider">
+    <div class="kw-nav-list">
+      <button
+        type="button"
+        role="button"
+        class="kw-nav-item"
+        data-nav="/home"
+        hx-get="/api/ui/account/home"
+        hx-target="#kw-main-content"
+        hx-swap="innerHTML"
+        hx-push-url="/home"
+        x-on:click="close"
+      >
+        {{ icon('Home', class_name='kw-icon') }}
+        <span>Home</span>
+      </button>
+      <button
+        type="button"
+        role="button"
+        class="kw-nav-item"
+        data-nav="/scouts"
+        hx-get="/api/ui/profiles"
+        hx-target="#kw-main-content"
+        hx-swap="innerHTML"
+        hx-push-url="/scouts"
+        x-on:click="close"
+      >
+        {{ icon('Person', class_name='kw-icon') }}
+        <span>My Scouts</span>
+      </button>
+      <button
+        type="button"
+        role="button"
+        class="kw-nav-item"
+        data-nav="/catalogs"
+        hx-get="/api/ui/catalogs"
+        hx-target="#kw-main-content"
+        hx-swap="innerHTML"
+        hx-push-url="/catalogs"
+        x-on:click="close"
+      >
+        {{ icon('Inventory', class_name='kw-icon') }}
+        <span>Catalogs</span>
+      </button>
+      <button
+        type="button"
+        role="button"
+        class="kw-nav-item"
+        data-nav="/payment-methods"
+        hx-get="/api/ui/payments"
+        hx-target="#kw-main-content"
+        hx-swap="innerHTML"
+        hx-push-url="/payment-methods"
+        x-on:click="close"
+      >
+        {{ icon('Payment', class_name='kw-icon') }}
+        <span>Payment Methods</span>
+      </button>
+
+      <hr class="kw-divider">
+
+      <button
+        type="button"
+        role="button"
+        class="kw-nav-item"
+        data-nav="/units"
+        hx-get="/api/ui/account/units-placeholder"
+        hx-target="#kw-main-content"
+        hx-swap="innerHTML"
+        hx-push-url="/units"
+        x-on:click="close"
+      >
+        {{ icon('Campaign', class_name='kw-icon') }}
+        <span>Units</span>
+      </button>
+      <button
+        type="button"
+        role="button"
+        class="kw-nav-item"
+        data-nav="/join"
+        hx-get="/api/ui/account/units-placeholder"
+        hx-target="#kw-main-content"
+        hx-swap="innerHTML"
+        hx-push-url="/join"
+        x-on:click="close"
+      >
+        {{ icon('Assessment', class_name='kw-icon') }}
+        <span>Unit Campaigns</span>
+      </button>
+      <button
+        type="button"
+        role="button"
+        class="kw-nav-item"
+        data-nav="/accept-invite"
+        hx-get="/api/ui/account/accept-invite"
+        hx-target="#kw-main-content"
+        hx-swap="innerHTML"
+        hx-push-url="/accept-invite"
+        x-on:click="close"
+      >
+        {{ icon('CardGiftcard', class_name='kw-icon') }}
+        <span>Accept Invite</span>
+      </button>
+
+      <hr class="kw-divider">
+
+      <button
+        type="button"
+        role="button"
+        class="kw-nav-item"
+        data-nav="/settings"
+        hx-get="/api/ui/account/security"
+        hx-target="#kw-main-content"
+        hx-swap="innerHTML"
+        hx-push-url="/settings"
+        x-on:click="close"
+      >
+        {{ icon('Settings', class_name='kw-icon') }}
+        <span>Settings</span>
+      </button>
+
+      {% if is_admin %}
+      <hr class="kw-divider">
+      <button
+        type="button"
+        role="button"
+        class="kw-nav-item kw-nav-item--admin"
+        data-nav="/admin"
+        hx-get="/api/ui/admin/shell"
+        hx-target="#kw-main-content"
+        hx-swap="innerHTML"
+        hx-push-url="/admin"
+        x-on:click="close"
+      >
+        {{ icon('AdminPanelSettings', class_name='kw-icon') }}
+        <span>Admin Console</span>
+      </button>
+      {% endif %}
+    </div>
+
+    <div class="kw-nav-footer">
+      <button
+        type="button"
+        role="button"
+        class="kw-nav-item kw-nav-signout"
+        data-action="signout"
+      >
+        {{ icon('Logout', class_name='kw-icon') }}
+        <span class="kw-nav-signout-meta">
+          <span class="kw-nav-signout-title">Sign out</span>
+          {% if display_name %}
+          <span class="kw-nav-signout-name">{{ display_name }}</span>
+          {% endif %}
+        </span>
+      </button>
+    </div>
+  </nav>
+
+  <main class="kw-main">
+    <div class="kw-toolbar-spacer"></div>
+    <div class="kw-container" id="kw-main-content"></div>
+  </main>
+</div>
+<div id="kw-toast-region" class="kw-toast-region" aria-live="polite"></div>

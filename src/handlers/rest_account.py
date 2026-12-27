@@ -156,6 +156,8 @@ def get_me(req: HttpRequest) -> HttpResponse:
     cache_control="private, max-age=60, stale-while-revalidate=120",
 )
 def get_shell(req: HttpRequest) -> HttpResponse:
+    if req.is_htmx:
+        return render_shell_html(req)
     assert req.caller_account_id is not None
     account = _get_or_create_account(req.caller_account_id, req.claims)
     owned_count = int(
@@ -184,14 +186,12 @@ def get_shell(req: HttpRequest) -> HttpResponse:
     )
 
 
-@router.route("PATCH", "/api/v1/account/profile", auth="cognito", require_mfa=False, cache_control="no-store")
-def update_profile(req: HttpRequest) -> HttpResponse:
-    assert req.caller_account_id is not None
-    updates = _extract_profile_updates(_require_dict_body(req.json_body))
+def _apply_profile_update(account_id: str, body: Any) -> dict[str, Any]:
+    updates = _extract_profile_updates(_require_dict_body(body))
     update_expression, expression_names, expression_values = _build_profile_update_params(updates)
     try:
         response = tables.accounts.update_item(
-            Key={"accountId": req.caller_account_id},
+            Key={"accountId": account_id},
             UpdateExpression=update_expression,
             ExpressionAttributeNames=expression_names,
             ExpressionAttributeValues=expression_values,
@@ -202,21 +202,25 @@ def update_profile(req: HttpRequest) -> HttpResponse:
         if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
             raise AppError(ErrorCode.NOT_FOUND, "Account not found") from exc
         raise
-    return json_response(_project_account(response["Attributes"]))
+    return _project_account(response["Attributes"])
 
 
-@router.route("PATCH", "/api/v1/account/preferences", auth="cognito", require_mfa=False, cache_control="no-store")
-def update_preferences(req: HttpRequest) -> HttpResponse:
+@router.route("PATCH", "/api/v1/account/profile", auth="cognito", require_mfa=False, cache_control="no-store")
+def update_profile(req: HttpRequest) -> HttpResponse:
     assert req.caller_account_id is not None
-    body = _require_dict_body(req.json_body)
-    if "paymentMethods" in body:
+    return json_response(_apply_profile_update(req.caller_account_id, req.json_body))
+
+
+def _apply_preferences_update(account_id: str, body: Any) -> dict[str, Any]:
+    data = _require_dict_body(body)
+    if "paymentMethods" in data:
         raise AppError(ErrorCode.INVALID_INPUT, "paymentMethods must be managed via /api/v1/payments/methods")
-    existing = _get_account_consistent(req.caller_account_id)
+    existing = _get_account_consistent(account_id)
     if existing is None:
         raise AppError(ErrorCode.NOT_FOUND, "Account not found")
 
     read_prefs = existing.get("preferences")
-    new_prefs = _normalize_preference_value(body)
+    new_prefs = _normalize_preference_value(data)
     if isinstance(read_prefs, dict) and "paymentMethods" in read_prefs:
         new_prefs["paymentMethods"] = read_prefs["paymentMethods"]
 
@@ -229,7 +233,7 @@ def update_preferences(req: HttpRequest) -> HttpResponse:
 
     try:
         response = tables.accounts.update_item(
-            Key={"accountId": req.caller_account_id},
+            Key={"accountId": account_id},
             UpdateExpression="SET preferences = :preferences, updatedAt = :updatedAt",
             ExpressionAttributeValues=values,
             ConditionExpression=condition,
@@ -242,7 +246,17 @@ def update_preferences(req: HttpRequest) -> HttpResponse:
                 "Preferences were modified by another request. Please retry.",
             ) from exc
         raise
-    return json_response(_project_account(response["Attributes"]))
+    return _project_account(response["Attributes"])
 
+
+@router.route("PATCH", "/api/v1/account/preferences", auth="cognito", require_mfa=False, cache_control="no-store")
+def update_preferences(req: HttpRequest) -> HttpResponse:
+    assert req.caller_account_id is not None
+    return json_response(_apply_preferences_update(req.caller_account_id, req.json_body))
+
+
+from .ui_account import register_ui_routes, render_shell_html  # noqa: E402
+
+register_ui_routes(router)
 
 lambda_handler = router.as_lambda_handler()

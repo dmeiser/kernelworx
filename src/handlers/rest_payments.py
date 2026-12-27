@@ -301,4 +301,8 @@ def delete_qr_route(req: HttpRequest) -> HttpResponse:
     return json_response({"deleted": True})
 
 
+from .ui_payments import register_ui_routes  # noqa: E402
+
+register_ui_routes(router)
+
 lambda_handler = router.as_lambda_handler()
