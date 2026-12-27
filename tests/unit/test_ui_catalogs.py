@@ -158,7 +158,10 @@ def test_list_catalogs_tabs_in_use_empty_and_xss(ddb: Any) -> None:
     assert "In Use" in html
     assert "CATALOG%23owned-1" in html
     assert "kw-table-wrap--borderless" in html
-    assert "kw-cell-medium" in html
+    assert "kw-callout--info-body2" in html
+    assert "kw-icon-btn--xs" in html
+    assert "kw-row--sm kw-row--right" in html
+    assert '<span class="kw-cell-medium">' in html
     assert "/catalogs/owned-1/preview" in html
 
     status_m, html_m, _ = _call_ui("GET", "/api/ui/catalogs", query={"tab": "managed"})
@@ -191,7 +194,11 @@ def test_preview_catalog_has_create_campaign_and_no_shared_button(ddb: Any) -> N
     assert "1 product<" in html
     assert "$15.99" in html
     assert "Admin-Managed" in html
+    assert "kw-chip--outlined-primary-md" in html
     assert "Public" in html
+    assert "kw-chip--filled-default-md" in html
+    assert '<th class="kw-text-right">Price</th>' in html
+    assert '<td class="kw-text-right">$15.99</td>' in html
     assert "Create Campaign" in html
     assert "kw-table-wrap--borderless" in html
     assert "kw-cell-medium" in html
@@ -202,6 +209,7 @@ def test_preview_catalog_has_create_campaign_and_no_shared_button(ddb: Any) -> N
     assert status_e == 200
     assert "No products in this catalog" in html_e
     assert "User-Created" in html_e
+    assert "kw-chip--outlined-default-md" in html_e
 
 
 def test_create_update_delete_catalog_form_and_json(ddb: Any) -> None:

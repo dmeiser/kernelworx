@@ -153,6 +153,9 @@ def test_home_renders_welcome_news_and_quick_actions(dynamodb_table: Any) -> Non
     assert h1 is not None and h1.get_text(strip=True) == "Welcome back, Ada"
     assert "News & Updates" in soup.get_text(" ", strip=True)
     assert soup.select_one(".kw-card.kw-card--home-news") is not None
+    assert soup.select_one(".kw-card.kw-card--home-news h2.kw-gutter-bottom") is not None
+    assert soup.select_one("section h2.kw-gutter-bottom") is not None
+    assert soup.select(".kw-card-action .kw-paper") == []
     tiles = soup.select(".kw-quick-actions .kw-quick-action-item .kw-card button[data-nav]")
     assert len(tiles) == 4
     assert all(tile.get("hx-get") is None for tile in tiles)
@@ -200,10 +203,25 @@ def test_settings_profile_and_preferences_roundtrip(dynamodb_table: Any) -> None
     assert resp["statusCode"] == 200
     assert resp["headers"]["Cache-Control"] == "no-store"
     soup = BeautifulSoup(resp["body"], "html.parser")
-    for text in ("Account", "Given Name", "Family Name", "City", "State", "Unit Type", "Unit Number"):
+    for text in (
+        "Email Address",
+        "First Name",
+        "Last Name",
+        "City",
+        "State",
+        "Scouting Unit",
+        "Account Type",
+        "Account Created",
+        "Last Updated",
+        "Account ID",
+    ):
         assert text in resp["body"]
     assert "Show read-only profiles" not in resp["body"]
     assert soup.select_one("input#kw-pref-readonly") is None
+    assert soup.select_one("ul.kw-account-info-list") is not None
+    assert len(soup.select("ul.kw-account-info-list li.kw-account-info-item")) == 10
+    assert soup.select_one(".kw-account-info-action button[data-dialog-open='kw-change-email-dialog']") is not None
+    assert soup.select_one(".kw-account-info-mono") is not None
     assert soup.select_one("button[data-dialog-open='kw-change-email-dialog']") is not None
     assert "Change" in [b.get_text(strip=True) for b in soup.select("button")]
     assert soup.select_one("h6.kw-danger-heading") is not None
@@ -324,6 +342,7 @@ def test_security_accept_invite_and_units_placeholder(dynamodb_table: Any) -> No
     assert "16-character Unit Admin" in invite_resp["body"]
     invite_input = invite_soup.select_one("input[name='inviteCode']")
     assert invite_input is not None and invite_input.get("data-enable-submit-min") == "1"
+    assert invite_soup.select_one("label.kw-label--floating[for='kw-invite-code']") is not None
     invite_submit = invite_soup.select_one("button[type='submit']")
     assert invite_submit is not None
     assert invite_submit.get_text(strip=True) == "Accept Invite"

@@ -61,33 +61,37 @@
       </div>
     {% endcall %}
 
-    {%- if owned_profiles %}
-    <section class="kw-stack kw-stack--sm">
-      <h6 class="kw-h6">Scouts I Own</h6>
-      <div class="kw-grid-3">
-        {%- for profile in owned_profiles %}
-        {{ profile_card(profile) }}
-        {%- endfor %}
-      </div>
-    </section>
-    {%- endif %}
+    {%- if owned_profiles or shared_profiles %}
+    <div>
+      {%- if owned_profiles %}
+      <section>
+        <h6 class="kw-h6 kw-gutter-bottom">Scouts I Own</h6>
+        <div class="kw-grid-3">
+          {%- for profile in owned_profiles %}
+          {{ profile_card(profile) }}
+          {%- endfor %}
+        </div>
+      </section>
+      {%- endif %}
 
-    {%- if shared_profiles %}
-    <section class="kw-stack kw-stack--sm">
-      {%- if owned_profiles %}<hr class="kw-divider">{% endif %}
-      <h6 class="kw-h6">Scouts Shared With Me</h6>
-      <div class="kw-grid-3">
-        {%- for profile in shared_profiles %}
-        {{ profile_card(profile) }}
-        {%- endfor %}
-      </div>
-    </section>
+      {%- if shared_profiles %}
+      <section>
+        {%- if owned_profiles %}<hr class="kw-divider kw-divider--section">{% endif %}
+        <h6 class="kw-h6 kw-gutter-bottom">Scouts Shared With Me</h6>
+        <div class="kw-grid-3">
+          {%- for profile in shared_profiles %}
+          {{ profile_card(profile) }}
+          {%- endfor %}
+        </div>
+      </section>
+      {%- endif %}
+    </div>
     {%- endif %}
 
     {%- if not owned_profiles and not shared_profiles %}
     <div class="kw-card">
-      <div class="kw-card-body--lg kw-stack kw-stack--sm kw-text-center">
-        <h6 class="kw-h6 kw-text-muted">No Scouts Yet</h6>
+      <div class="kw-card-body--lg kw-text-center">
+        <h6 class="kw-h6 kw-gutter-bottom kw-text-muted">No Scouts Yet</h6>
         <p class="kw-body1 kw-text-muted">Click "Create Scout" to add your first seller profile.</p>
       </div>
     </div>

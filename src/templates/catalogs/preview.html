@@ -13,14 +13,14 @@
 
   <div class="kw-paper kw-card-content">
     <div class="kw-row kw-row--between">
-      <div class="kw-row">
+      <div class="kw-row kw-row--md">
         {% if catalog.catalogType == 'ADMIN_MANAGED' %}
-          {{ chip('Admin-Managed', variant='primary') }}
+          {{ chip('Admin-Managed', variant='outlined-primary-md') }}
         {% else %}
-          {{ chip('User-Created', variant='default') }}
+          {{ chip('User-Created', variant='outlined-default-md') }}
         {% endif %}
         {% if catalog.get('isPublic') %}
-          {{ chip('Public', variant='primary') }}
+          {{ chip('Public', variant='filled-default-md') }}
         {% endif %}
       </div>
       <button type="button" class="kw-btn kw-btn--primary" data-nav="/create-campaign?catalogId={{ catalog.catalogId | urlencode }}">
@@ -37,7 +37,7 @@
         <tr>
           <th>Product Name</th>
           <th>Description</th>
-          <th>Price</th>
+          <th class="kw-text-right">Price</th>
         </tr>
       </thead>
       <tbody>
@@ -45,7 +45,7 @@
         <tr>
           <td class="kw-cell-medium">{{ product.productName }}</td>
           <td>{{ product.get('description') or '-' }}</td>
-          <td>{{ product.priceCents | format_cents }}</td>
+          <td class="kw-text-right">{{ product.priceCents | format_cents }}</td>
         </tr>
         {% endfor %}
       </tbody>

@@ -8,8 +8,8 @@
     back_aria_label='Back to settings'
   ) }}
 
-  <div class="kw-paper kw-card-content--padded kw-stack">
-    <div class="kw-row kw-row--between">
+  <div class="kw-paper kw-card-content--padded">
+    <div class="kw-row kw-row--between kw-mb-2">
       <h6 class="kw-h6">Account Information</h6>
       <button
         type="button"
@@ -21,16 +21,15 @@
       </button>
     </div>
 
-    <ul class="kw-list kw-stack kw-stack--sm">
-      <li class="kw-row kw-row--between">
-        <span class="kw-subtitle2">Account</span>
-        <span class="kw-body2 kw-mono">{{ account_id }}</span>
-      </li>
+    <ul class="kw-account-info-list">
       {% if email %}
-      <li class="kw-row kw-row--between">
-        <span class="kw-subtitle2">Email Address</span>
-        <span class="kw-row kw-row--sm">
-          <span class="kw-body2">{{ email }}</span>
+      <li class="kw-account-info-item">
+        <span class="kw-account-info-icon">{{ icon('Email', class_name='kw-icon') }}</span>
+        <div class="kw-account-info-text">
+          <span class="kw-account-info-primary">Email Address</span>
+          <span class="kw-account-info-secondary">{{ email }}</span>
+        </div>
+        <div class="kw-account-info-action">
           <button
             type="button"
             class="kw-btn kw-btn--text kw-btn--sm"
@@ -39,50 +38,87 @@
             {{ icon('Edit', class_name='kw-icon kw-icon--xs') }}
             <span>Change</span>
           </button>
-        </span>
+        </div>
       </li>
       {% endif %}
-      <li class="kw-row kw-row--between">
-        <span class="kw-subtitle2">Given Name</span>
-        <span class="kw-body2">{{ given_name or '—' }}</span>
-      </li>
-      <li class="kw-row kw-row--between">
-        <span class="kw-subtitle2">Family Name</span>
-        <span class="kw-body2">{{ family_name or '—' }}</span>
-      </li>
-      <li class="kw-row kw-row--between">
-        <span class="kw-subtitle2">City</span>
-        <span class="kw-body2">{{ city or '—' }}</span>
-      </li>
-      <li class="kw-row kw-row--between">
-        <span class="kw-subtitle2">State</span>
-        <span class="kw-body2">{{ state or '—' }}</span>
-      </li>
-      <li class="kw-row kw-row--between">
-        <span class="kw-subtitle2">Unit Type</span>
-        <span class="kw-body2">{{ unit_type or '—' }}</span>
-      </li>
-      <li class="kw-row kw-row--between">
-        <span class="kw-subtitle2">Unit Number</span>
-        <span class="kw-body2">{{ unit_number if unit_number is not none else '—' }}</span>
-      </li>
-      <li class="kw-row kw-row--between">
-        <span class="kw-subtitle2">Account Type</span>
-        <span class="kw-row kw-stack--sm">
-          <span class="kw-body2">{{ 'Administrator' if is_admin else 'Standard User' }}</span>
-          {% if is_admin %}{{ chip('Admin', variant='error') }}{% endif %}
-        </span>
-      </li>
-      {% if created_at_display %}
-      <li class="kw-row kw-row--between">
-        <span class="kw-subtitle2">Account Created</span>
-        <span class="kw-body2">{{ created_at_display }}</span>
+      {% if given_name %}
+      <li class="kw-account-info-item">
+        <span class="kw-account-info-icon">{{ icon('Person', class_name='kw-icon') }}</span>
+        <div class="kw-account-info-text">
+          <span class="kw-account-info-primary">First Name</span>
+          <span class="kw-account-info-secondary">{{ given_name }}</span>
+        </div>
       </li>
       {% endif %}
-      {% if updated_at_display %}
-      <li class="kw-row kw-row--between">
-        <span class="kw-subtitle2">Last Updated</span>
-        <span class="kw-body2">{{ updated_at_display }}</span>
+      {% if family_name %}
+      <li class="kw-account-info-item">
+        <span class="kw-account-info-icon">{{ icon('Person', class_name='kw-icon') }}</span>
+        <div class="kw-account-info-text">
+          <span class="kw-account-info-primary">Last Name</span>
+          <span class="kw-account-info-secondary">{{ family_name }}</span>
+        </div>
+      </li>
+      {% endif %}
+      {% if city %}
+      <li class="kw-account-info-item">
+        <span class="kw-account-info-icon">{{ icon('Person', class_name='kw-icon') }}</span>
+        <div class="kw-account-info-text">
+          <span class="kw-account-info-primary">City</span>
+          <span class="kw-account-info-secondary">{{ city }}</span>
+        </div>
+      </li>
+      {% endif %}
+      {% if state %}
+      <li class="kw-account-info-item">
+        <span class="kw-account-info-icon">{{ icon('Person', class_name='kw-icon') }}</span>
+        <div class="kw-account-info-text">
+          <span class="kw-account-info-primary">State</span>
+          <span class="kw-account-info-secondary">{{ state }}</span>
+        </div>
+      </li>
+      {% endif %}
+      {% if unit_type and unit_number %}
+      <li class="kw-account-info-item">
+        <span class="kw-account-info-icon">{{ icon('Person', class_name='kw-icon') }}</span>
+        <div class="kw-account-info-text">
+          <span class="kw-account-info-primary">Scouting Unit</span>
+          <span class="kw-account-info-secondary">{{ unit_type }} {{ unit_number }}</span>
+        </div>
+      </li>
+      {% endif %}
+      <li class="kw-account-info-item">
+        <span class="kw-account-info-icon">{{ icon('AdminPanelSettings', class_name='kw-icon') }}</span>
+        <div class="kw-account-info-text">
+          <span class="kw-account-info-primary">Account Type</span>
+          <span class="kw-account-info-secondary">
+            <span class="kw-row kw-row--sm">
+              <span>{{ 'Administrator' if is_admin else 'Standard User' }}</span>
+              {% if is_admin %}{{ chip('Admin', variant='error') }}{% endif %}
+            </span>
+          </span>
+        </div>
+      </li>
+      <li class="kw-account-info-item">
+        <span class="kw-account-info-icon">{{ icon('Info', class_name='kw-icon') }}</span>
+        <div class="kw-account-info-text">
+          <span class="kw-account-info-primary">Account Created</span>
+          <span class="kw-account-info-secondary">{{ created_at_display or 'Unknown' }}</span>
+        </div>
+      </li>
+      <li class="kw-account-info-item">
+        <span class="kw-account-info-icon">{{ icon('Info', class_name='kw-icon') }}</span>
+        <div class="kw-account-info-text">
+          <span class="kw-account-info-primary">Last Updated</span>
+          <span class="kw-account-info-secondary">{{ updated_at_display or 'Unknown' }}</span>
+        </div>
+      </li>
+      {% if account_id %}
+      <li class="kw-account-info-item">
+        <span class="kw-account-info-icon">{{ icon('Person', class_name='kw-icon') }}</span>
+        <div class="kw-account-info-text">
+          <span class="kw-account-info-primary">Account ID</span>
+          <span class="kw-account-info-secondary"><span class="kw-account-info-mono">{{ account_id }}</span></span>
+        </div>
       </li>
       {% endif %}
     </ul>
@@ -91,7 +127,7 @@
   <kw-security-settings></kw-security-settings>
 
   <div class="kw-paper kw-paper--danger kw-card-content--padded kw-stack">
-    <div class="kw-row">
+    <div class="kw-row kw-row--sm">
       {{ icon('Delete', class_name='kw-icon kw-text-error') }}
       <h6 class="kw-h6 kw-danger-heading">Delete Account</h6>
     </div>

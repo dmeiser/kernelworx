@@ -2,7 +2,7 @@
 <div class="kw-auth-card--wide">
   <div class="kw-card">
     <div class="kw-card-content kw-stack kw-stack--lg">
-      <div class="kw-stack kw-stack--sm">
+      <div>
         <div class="kw-auth-brand">
           <img class="kw-brand-logo" src="/kernelworx-logo.svg" alt="KernelWorx mark">
           <h5 class="kw-wordmark">
@@ -11,43 +11,43 @@
         </div>
         <h1 class="kw-auth-title">Accept Invite</h1>
         <p class="kw-body2">
-          Enter a Scout Profile share code or a 16-character Unit Admin invite code to accept your invitation.
+          Enter the invite code you received to accept your invitation.
         </p>
       </div>
 
-      <div id="kw-accept-invite-result"></div>
+      <div>
+        <div id="kw-accept-invite-result"></div>
 
-      <form
-        class="kw-stack"
-        hx-post="/api/ui/profiles/invites/redeem"
-        hx-target="#kw-accept-invite-result"
-        hx-swap="innerHTML"
-      >
-        <div class="kw-field">
-          <label class="kw-label" for="kw-invite-code">Invite Code</label>
-          <div class="kw-input-box">
-            <input
-              id="kw-invite-code"
-              class="kw-input kw-mono"
-              type="text"
-              name="inviteCode"
-              placeholder="Enter the code from your invite"
-              autocomplete="off"
-              data-enable-submit-min="1"
-              required
-            >
+        <form
+          class="kw-stack"
+          hx-post="/api/ui/profiles/invites/redeem"
+          hx-target="#kw-accept-invite-result"
+          hx-swap="innerHTML"
+        >
+          <div class="kw-field">
+            <label class="kw-label kw-label--floating" for="kw-invite-code">Invite Code</label>
+            <div class="kw-input-box">
+              <input
+                id="kw-invite-code"
+                class="kw-input kw-mono"
+                type="text"
+                name="inviteCode"
+                autocomplete="off"
+                data-enable-submit-min="1"
+                required
+              >
+            </div>
           </div>
-          <span class="kw-helper">Supports both Profile share codes and 16-character Unit Admin codes.</span>
-        </div>
 
-        <button type="submit" class="kw-btn kw-btn--primary kw-btn--lg kw-btn--full" disabled>
-          Accept Invite
-        </button>
-      </form>
+          <button type="submit" class="kw-btn kw-btn--primary kw-btn--lg kw-btn--full" disabled>
+            Accept Invite
+          </button>
+        </form>
+      </div>
 
       <div class="kw-paper--outlined">
         <p class="kw-caption">
-          <strong>Don't have an invite code?</strong> Ask the profile owner to send you a share code, or ask your unit
+          <strong>Don't have an invite code?</strong> Ask the profile owner for a Profile share code, or ask your unit
           administrator for a 16-character Unit Admin invite code.
         </p>
       </div>
