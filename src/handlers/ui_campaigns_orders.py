@@ -324,11 +324,9 @@ def _editor_order_fields(order: Mapping[str, Any] | None, default_method: str) -
 
 
 def _load_editor_context(
-    req: HttpRequest,
     campaign: Mapping[str, Any],
     order: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    del req
     profile_id = str(campaign["profileId"])
     owner_key = rest_campaigns_orders._profile_owner_key(profile_id)
     products_map = rest_campaigns_orders._catalog_products_map(campaign)
@@ -613,16 +611,14 @@ def campaign_orders_ui(req: HttpRequest) -> HttpResponse:
 def new_order_ui(req: HttpRequest) -> HttpResponse:
     caller_id = rest_campaigns_orders._caller_id(req)
     campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, req.path_params["campaignId"])
-    return render_ui("campaigns/order_editor.html", cache_control=NO_STORE, **_load_editor_context(req, campaign, None))
+    return render_ui("campaigns/order_editor.html", cache_control=NO_STORE, **_load_editor_context(campaign, None))
 
 
 def edit_order_ui(req: HttpRequest) -> HttpResponse:
     caller_id = rest_campaigns_orders._caller_id(req)
     order = rest_campaigns_orders._load_order(req.path_params["orderId"])
     campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, str(order["campaignId"]))
-    return render_ui(
-        "campaigns/order_editor.html", cache_control=NO_STORE, **_load_editor_context(req, campaign, order)
-    )
+    return render_ui("campaigns/order_editor.html", cache_control=NO_STORE, **_load_editor_context(campaign, order))
 
 
 def create_order_ui(req: HttpRequest) -> HttpResponse:

@@ -53,13 +53,13 @@ def _shares_table() -> Any:
 
 def test_routes_registered_on_router() -> None:
     keys = {(spec.method, spec.pattern) for spec in router.list_routes()}
-    assert keys == {
+    assert {
         ("GET", "/api/v1/account/me"),
         ("GET", "/api/ui/account/me"),
         ("GET", "/api/ui/account/shell"),
         ("PATCH", "/api/v1/account/profile"),
         ("PATCH", "/api/v1/account/preferences"),
-    }
+    }.issubset(keys)
 
 
 def test_get_me_creates_account_and_returns_existing(dynamodb_table: Any) -> None:

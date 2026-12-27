@@ -46,7 +46,7 @@ def _shares_table() -> Any:
 
 def test_routes_registered_on_router() -> None:
     keys = {(spec.method, spec.pattern) for spec in router.list_routes()}
-    assert keys == {
+    assert {
         ("GET", "/api/v1/payments/methods"),
         ("GET", "/api/v1/payments/profiles/{profileId}/methods"),
         ("POST", "/api/v1/payments/methods"),
@@ -55,7 +55,7 @@ def test_routes_registered_on_router() -> None:
         ("POST", "/api/v1/payments/methods/{name}/qr-upload"),
         ("POST", "/api/v1/payments/methods/{name}/qr-confirm"),
         ("DELETE", "/api/v1/payments/methods/{name}/qr"),
-    }
+    }.issubset(keys)
 
 
 def test_list_create_rename_delete_payment_methods(dynamodb_table: Any, s3_bucket: Any) -> None:

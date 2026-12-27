@@ -7,16 +7,16 @@ from urllib.parse import quote
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.utils.errors import AppError, ErrorCode
-    from src.utils.http_router import HttpRequest, HttpResponse, Router
+    from src.utils.http_router import HttpRequest, HttpResponse
     from src.utils.ui_helpers import format_iso_date, parse_form_values, render_ui
 else:  # pragma: no cover
     try:
         from utils.errors import AppError, ErrorCode
-        from utils.http_router import HttpRequest, HttpResponse, Router
+        from utils.http_router import HttpRequest, HttpResponse
         from utils.ui_helpers import format_iso_date, parse_form_values, render_ui
     except ModuleNotFoundError:
         from ..utils.errors import AppError, ErrorCode
-        from ..utils.http_router import HttpRequest, HttpResponse, Router
+        from ..utils.http_router import HttpRequest, HttpResponse
         from ..utils.ui_helpers import format_iso_date, parse_form_values, render_ui
 
 NO_STORE = "no-store"
@@ -188,7 +188,3 @@ def render_receipt_error_htmx(req: HttpRequest, error: AppError) -> HttpResponse
         cache_control=NO_STORE,
         retry_url=f"/api/public/receipts/{cid}/{suffix}/{token}",
     )
-
-
-def register_ui_routes(router: Router) -> None:  # pragma: no cover
-    del router

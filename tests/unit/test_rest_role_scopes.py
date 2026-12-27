@@ -295,14 +295,18 @@ def _event(
     email: str = "owner@example.com",
     body: Any = None,
     query: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     claims: dict[str, Any] = {}
     if sub is not None:
         claims = {"sub": sub, "email": email, "token_use": "id", "mfa": False}
+    req_headers = {"content-type": "application/json", "x-requested-with": "fetch"}
+    if headers:
+        req_headers.update(headers)
     return {
         "httpMethod": method,
         "path": path,
-        "headers": {"content-type": "application/json", "x-requested-with": "fetch"},
+        "headers": req_headers,
         "queryStringParameters": query or {},
         "body": json.dumps(body) if body is not None else "",
         "requestContext": {"requestId": "req-scope", "authorizer": {"claims": claims}},
@@ -313,6 +317,11 @@ def _invoke(handler: Any, event: dict[str, Any]) -> tuple[int, Any]:
     response = handler(event, None)
     raw = response.get("body") or ""
     return response["statusCode"], json.loads(raw) if raw else None
+
+
+def _invoke_html(handler: Any, event: dict[str, Any]) -> tuple[int, str]:
+    response = handler(event, None)
+    return response["statusCode"], str(response.get("body") or "")
 
 
 def test_role_policy_verifier_rejects_out_of_scope_calls(recorder: DynamoDbAndS3CallRecorder) -> None:
@@ -349,6 +358,22 @@ def test_rest_account_stays_within_account_reporting_role(
     status, _ = _invoke(
         rest_account.lambda_handler,
         _event("PATCH", "/api/v1/account/preferences", body={"theme": "dark"}),
+    )
+    assert status == 200
+
+    status, _ = _invoke_html(
+        rest_account.lambda_handler,
+        _event("GET", "/api/ui/account/shell", headers={"hx-request": "true"}),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_account.lambda_handler,
+        _event("GET", "/api/ui/account/home", headers={"hx-request": "true"}),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_account.lambda_handler,
+        _event("GET", "/api/ui/account/settings", headers={"hx-request": "true"}),
     )
     assert status == 200
 
@@ -420,6 +445,12 @@ def test_rest_payments_stays_within_payment_role(
     )
     assert status == 200
     status, _ = _invoke(rest_payments.lambda_handler, _event("DELETE", "/api/v1/payments/methods/Zelle"))
+    assert status == 200
+
+    status, _ = _invoke_html(
+        rest_payments.lambda_handler,
+        _event("GET", "/api/ui/payments", headers={"hx-request": "true"}),
+    )
     assert status == 200
 
     assert ("s3:GetObject", _object_arn(new_key)) in recorder.s3_checks
@@ -516,6 +547,17 @@ def test_rest_profiles_stays_within_profile_sharing_role(
     )
     assert status == 200
 
+    status, _ = _invoke_html(
+        rest_profiles.lambda_handler,
+        _event("GET", "/api/ui/profiles", headers={"hx-request": "true"}),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_profiles.lambda_handler,
+        _event("GET", f"/api/ui/profiles/{encoded_pid}/manage", sub=COLLABORATOR_SUB, headers={"hx-request": "true"}),
+    )
+    assert status == 200
+
     with recorder.paused():
         ddb.Table(TABLE_NAMES["campaigns"]).put_item(
             Item={"profileId": profile_id, "campaignId": "CAMPAIGN#c1", "campaignName": "Fall"}
@@ -599,6 +641,17 @@ def test_rest_catalogs_stays_within_account_reporting_role(
     status, _ = _invoke(rest_catalogs.lambda_handler, _event("DELETE", f"/api/v1/catalogs/{encoded_cid}"))
     assert status == 200
 
+    status, _ = _invoke_html(
+        rest_catalogs.lambda_handler,
+        _event("GET", "/api/ui/catalogs", headers={"hx-request": "true"}),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_catalogs.lambda_handler,
+        _event("GET", "/api/ui/catalogs/CATALOG%23managed-1/preview", headers={"hx-request": "true"}),
+    )
+    assert status == 200
+
     assert ("PutItem", TABLE_NAMES["catalogs"]) in recorder.dynamodb_calls
     assert ("UpdateItem", TABLE_NAMES["catalogs"]) in recorder.dynamodb_calls
     assert_within_role_scope("lambda_account_reporting_execution", recorder)
@@ -650,6 +703,21 @@ def test_rest_campaigns_orders_stays_within_campaign_role(
     status, _ = _invoke(
         rest_campaigns_orders.lambda_handler,
         _event("PATCH", f"/api/v1/campaigns/{encoded_cid}", body={"campaignName": "Fall Renamed"}),
+    )
+    assert status == 200
+    status, _ = _invoke(
+        rest_campaigns_orders.lambda_handler,
+        _event("PATCH", f"/api/v1/campaigns/{encoded_cid}", body={"catalogId": "CATALOG#cat1"}),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_campaigns_orders.lambda_handler,
+        _event("GET", f"/api/ui/campaigns/{encoded_cid}/shell", headers={"hx-request": "true"}),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_campaigns_orders.lambda_handler,
+        _event("GET", f"/api/ui/campaigns/{encoded_cid}/orders", headers={"hx-request": "true"}),
     )
     assert status == 200
     status, _ = _invoke(
@@ -801,6 +869,13 @@ def test_rest_public_orders_stays_within_public_orders_role(
     )
     assert status == 201
     _, campaign_seg, suffix, receipt_token = created["receiptUrl"].strip("/").split("/")
+
+    status, html_offer = _invoke_html(
+        rest_public_orders.lambda_handler,
+        _event("GET", f"/api/public/offers/c1/{token}", sub=None, headers={"hx-request": "true"}),
+    )
+    assert status == 200
+    assert "order-total" in html_offer
 
     status, receipt = _invoke(
         rest_public_orders.lambda_handler,

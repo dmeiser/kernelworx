@@ -190,13 +190,11 @@ def _get_security(req: HttpRequest) -> HttpResponse:
 
 
 def _get_accept_invite(req: HttpRequest) -> HttpResponse:
-    del req
-    return render_ui("account/accept_invite.html", cache_control="no-store")
+    return render_ui("account/accept_invite.html", cache_control="no-store", is_admin=req.is_admin)
 
 
 def _get_units_placeholder(req: HttpRequest) -> HttpResponse:
-    del req
-    return render_ui("account/units_placeholder.html", cache_control="no-store")
+    return render_ui("account/units_placeholder.html", cache_control="no-store", is_admin=req.is_admin)
 
 
 def register_ui_routes(router: Router) -> None:

@@ -93,7 +93,7 @@ def _clean_caches(dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 class TestUiRouteRegistrationAndSecurity:
     def test_route_specs_exact_and_flags(self) -> None:
-        specs = rest_admin.ui_router.list_routes()
+        specs = [s for s in rest_admin.router.list_routes() if s.pattern.startswith("/api/ui/admin/")]
         assert len(specs) == 8
         assert {(s.method, s.pattern) for s in specs} == EXPECTED_UI_ROUTES
         for spec in specs:
@@ -103,9 +103,8 @@ class TestUiRouteRegistrationAndSecurity:
             assert spec.cache_control == "no-store"
 
     def test_phase1_router_untouched_and_v1_still_dispatches(self) -> None:
-        specs = rest_admin.router.list_routes()
+        specs = [s for s in rest_admin.router.list_routes() if s.pattern.startswith("/api/v1/admin/")]
         assert len(specs) == 14
-        assert all(s.pattern.startswith("/api/v1/admin/") for s in specs)
         with patch.object(rest_admin, "admin_list_users", return_value={"users": []}) as m:
             resp = _call("GET", "/api/v1/admin/users", htmx=False)
         assert resp["statusCode"] == 200
@@ -177,9 +176,6 @@ class TestUiRouteRegistrationAndSecurity:
 
         ui_v1 = rest_admin.lambda_handler(_event("GET", "/v1/api/ui/admin/system-info", stage="v1"), None)
         assert ui_v1["statusCode"] == 200
-
-        assert rest_admin._is_ui_event({"path": "/api/ui/admin/x"}) is True
-        assert rest_admin._is_ui_event({}) is False
 
 
 class TestAdminShellAndSearchUi:

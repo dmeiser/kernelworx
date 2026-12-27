@@ -67,13 +67,15 @@ def _table(name: str) -> Any:
 class TestAdminRouteSecurity:
     def test_all_routes_require_admin_mfa_and_no_store(self) -> None:
         specs = rest.router.list_routes()
-        assert len(specs) == 14
+        v1_specs = [s for s in specs if s.pattern.startswith("/api/v1/admin/")]
+        assert len(v1_specs) == 14
+        assert len(specs) == 22
         for spec in specs:
             assert spec.auth == "cognito"
             assert spec.require_admin is True
             assert spec.require_mfa is True
             assert spec.cache_control == "no-store"
-            assert spec.pattern.startswith("/api/v1/admin/")
+            assert spec.pattern.startswith(("/api/v1/admin/", "/api/ui/admin/"))
 
     def test_anonymous_is_401(self) -> None:
         resp = _call("GET", "/api/v1/admin/users", claims={})

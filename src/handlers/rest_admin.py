@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from .admin_account_purge import admin_purge_user_account
 from .admin_credential_reset import admin_reset_user_password
@@ -43,7 +43,6 @@ else:  # pragma: no cover
 
 logger = get_logger(__name__)
 router = Router()
-ui_router = Router()
 
 
 LegacyHandler = Callable[[dict[str, Any], Any], Any]
@@ -332,19 +331,5 @@ def _purge_user(request: HttpRequest) -> HttpResponse:
     return json_response(result)
 
 
-register_ui_routes(ui_router)
-_v1_dispatch = router.as_lambda_handler()
-_ui_dispatch = ui_router.as_lambda_handler()
-
-
-def _is_ui_event(event: Mapping[str, Any]) -> bool:
-    raw_path = str(event.get("path", ""))
-    request_context = event.get("requestContext")
-    stage = str(request_context.get("stage", "")) if isinstance(request_context, dict) else ""
-    path = raw_path.removeprefix(f"/{stage}") if stage else raw_path
-    return path.startswith("/api/ui/")
-
-
-def lambda_handler(event: Mapping[str, Any], context: Any = None) -> dict[str, Any]:
-    dispatch = _ui_dispatch if _is_ui_event(event) else _v1_dispatch
-    return dispatch(event, context)
+register_ui_routes(router)
+lambda_handler = router.as_lambda_handler()
