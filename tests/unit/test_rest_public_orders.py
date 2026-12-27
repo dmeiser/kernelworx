@@ -194,7 +194,7 @@ class TestOfferRead:
         campaign_tbl = _table(CAMPAIGNS_TABLE)
         campaign_tbl.update_item(
             Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1"},
-            UpdateExpression="SET publicOrders.publicOrderCount = :c",
+            UpdateExpression="SET publicOrderCount = :c",
             ExpressionAttributeValues={":c": 12},
         )
         resp = _call_offer()
@@ -220,11 +220,38 @@ class TestOfferRead:
         assert payload["remainingOrders"] == 488
         assert payload["isSoldOut"] is False
 
-    def test_offer_count_falls_back_to_top_level_and_sold_out(self) -> None:
+    def test_offer_count_uses_top_level_and_sold_out(self) -> None:
         _seed_campaign(extra_campaign={"publicOrderCount": 500})
         payload = json.loads(_call_offer()["body"])
         assert payload["remainingOrders"] == 0
         assert payload["isSoldOut"] is True
+
+    def test_offer_and_create_ignore_nested_public_order_count(self) -> None:
+        _seed_campaign(
+            public_orders={
+                "enabled": True,
+                "token": TOKEN,
+                "allowedPaymentMethods": ["Cash"],
+                "publicOrderCount": 500,
+            },
+            extra_campaign={"publicOrderCount": 10},
+        )
+        assert rest._campaign_count({"publicOrders": {"publicOrderCount": 500}}) == 0
+        payload = json.loads(_call_offer()["body"])
+        assert payload["remainingOrders"] == 490 and payload["isSoldOut"] is False
+
+        _table(CAMPAIGNS_TABLE).update_item(
+            Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1"},
+            UpdateExpression="REMOVE publicOrderCount",
+        )
+        assert json.loads(_call_offer()["body"])["remainingOrders"] == 500
+        created = _call_create()
+        assert created["statusCode"] == 201
+        campaign = _table(CAMPAIGNS_TABLE).get_item(Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1"})[
+            "Item"
+        ]
+        assert int(campaign["publicOrderCount"]) == 1
+        assert int(campaign["publicOrders"]["publicOrderCount"]) == 500
 
     def test_offer_count_ignores_non_numeric_count(self) -> None:
         _seed_campaign(extra_campaign={"publicOrderCount": True})
@@ -522,13 +549,30 @@ class TestOrderCreateFlow:
             assert _call_create()["statusCode"] == 500
 
     def test_cap_pre_check_logs_and_raises_limit(self, capsys: pytest.CaptureFixture[str]) -> None:
-        _seed_campaign(
-            public_orders={"enabled": True, "token": TOKEN, "allowedPaymentMethods": ["Cash"], "publicOrderCount": 500}
-        )
+        _seed_campaign(extra_campaign={"publicOrderCount": 500})
         capsys.readouterr()
         resp = _call_create()
         assert resp["statusCode"] == 429
         assert "PUBLIC_ORDER_CAP_REJECTED" in capsys.readouterr().out
+
+    def test_transaction_cap_condition_uses_top_level_count(self, capsys: pytest.CaptureFixture[str]) -> None:
+        _seed_campaign(extra_campaign={"publicOrderCount": 499})
+        first = _call_create()
+        assert first["statusCode"] == 201
+
+        with patch.object(rest, "_campaign_count", return_value=0):
+            capsys.readouterr()
+            second = _call_create()
+            out = capsys.readouterr().out
+        assert second["statusCode"] == 429
+        assert json.loads(second["body"])["errorCode"] == "PUBLIC_ORDER_LIMIT_EXCEEDED"
+        assert "PUBLIC_ORDER_CAP_REJECTED" in out
+        campaign = _table(CAMPAIGNS_TABLE).get_item(Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1"})[
+            "Item"
+        ]
+        assert int(campaign["publicOrderCount"]) == 500
+        assert "publicOrderCount" not in campaign["publicOrders"]
+        assert int(campaign["totalOrders"]) == 1
 
     def test_emails_best_effort_outcomes(self) -> None:
         _seed_campaign()
@@ -563,7 +607,8 @@ class TestOrderCreateFlow:
         ]
         assert int(campaign["totalOrders"]) == 1
         assert int(campaign["totalRevenueCents"]) == 600
-        assert int(campaign["publicOrders"]["publicOrderCount"]) == 1
+        assert int(campaign["publicOrderCount"]) == 1
+        assert "publicOrderCount" not in campaign["publicOrders"]
         out = capsys.readouterr().out
         assert BUYER_EMAIL not in out and BUYER_PHONE_STORED not in out and BUYER_PHONE_RAW not in out
         assert stored["receiptToken"] not in out

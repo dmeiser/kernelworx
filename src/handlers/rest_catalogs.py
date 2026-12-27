@@ -98,22 +98,37 @@ def _product_name(raw: Mapping[str, Any]) -> str:
     return name.strip()
 
 
-def _product_entry(product_id: str, raw: Mapping[str, Any], index: int) -> dict[str, Any]:
+def _product_sort_order(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise AppError(ErrorCode.INVALID_INPUT, "Product sortOrder must be an integer")
+    return value
+
+
+def _product_description(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise AppError(ErrorCode.INVALID_INPUT, "Product description must be a string")
+    return value.strip() or None
+
+
+def _product_entry(product_id: str, raw: Mapping[str, Any]) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "productId": product_id,
         "productName": _product_name(raw),
         "priceCents": _product_price_cents(raw),
-        "sortOrder": raw.get("sortOrder", index),
+        "sortOrder": _product_sort_order(raw.get("sortOrder", 0)),
     }
-    if raw.get("description") is not None:
-        entry["description"] = raw["description"]
+    description = _product_description(raw.get("description"))
+    if description is not None:
+        entry["description"] = description
     return entry
 
 
-def _build_new_product(raw: Any, index: int) -> dict[str, Any]:
+def _build_new_product(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise AppError(ErrorCode.INVALID_INPUT, "Each product must be an object")
-    return _product_entry(f"PRODUCT#{uuid.uuid4()}", raw, index)
+    return _product_entry(f"PRODUCT#{uuid.uuid4()}", raw)
 
 
 def _existing_product_ids(item: Mapping[str, Any]) -> set[str]:
@@ -139,12 +154,11 @@ def _build_updated_product(
     raw: Any,
     existing_ids: set[str],
     seen_ids: set[str],
-    index: int,
 ) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise AppError(ErrorCode.INVALID_INPUT, "Each product must be an object")
     pid = _resolve_product_id(raw, existing_ids, seen_ids)
-    return _product_entry(pid, raw, index)
+    return _product_entry(pid, raw)
 
 
 def _owned_catalog_for_write(db_id: str, caller_id: str) -> dict[str, Any]:
@@ -301,7 +315,7 @@ def create_catalog(req: HttpRequest) -> HttpResponse:
         "ownerAccountId": caller_id,
         "isPublic": False,
         "isPublicStr": "false",
-        "products": [_build_new_product(p, i) for i, p in enumerate(raw_products)],
+        "products": [_build_new_product(p) for p in raw_products],
         "isDeleted": False,
         "createdAt": now,
         "updatedAt": now,
@@ -324,7 +338,7 @@ def update_catalog(req: HttpRequest) -> HttpResponse:
     updated = {
         **existing,
         "catalogName": _catalog_name(body, existing.get("catalogName")),
-        "products": [_build_updated_product(p, existing_ids, seen_ids, i) for i, p in enumerate(raw_products)],
+        "products": [_build_updated_product(p, existing_ids, seen_ids) for p in raw_products],
         "updatedAt": _now_iso(),
     }
     tables.catalogs.put_item(Item=updated)

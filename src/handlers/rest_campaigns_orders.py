@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 
+from botocore.exceptions import ClientError
+
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import compute_line_subtotal_cents, parse_stored_cents
     from src.storage.uow import TransactUnitOfWork
@@ -314,6 +316,47 @@ def _campaign_year(value: Any) -> int:
         raise AppError(ErrorCode.INVALID_INPUT, "campaignYear must be an integer") from None
 
 
+def _consistent_profile(owner_account_id: str | None, db_profile_id: str) -> dict[str, Any] | None:
+    if not owner_account_id:
+        return None
+    item = tables.profiles.get_item(
+        Key={"ownerAccountId": owner_account_id, "profileId": db_profile_id},
+        ConsistentRead=True,
+    ).get("Item")
+    return item if isinstance(item, dict) else None
+
+
+def _verified_profile_owner(db_profile_id: str) -> str:
+    # GSI projections can lag a transfer, so confirm the base row and re-resolve on a miss.
+    owner_key = _profile_owner_key(db_profile_id)
+    if _consistent_profile(owner_key, db_profile_id) is not None:
+        return owner_key
+    retry_owner = _profile_owner_key(db_profile_id)
+    if _consistent_profile(retry_owner, db_profile_id) is not None:
+        return retry_owner
+    raise AppError(ErrorCode.NOT_FOUND, "Profile not found")
+
+
+def _update_profile_latest_campaign(
+    key: dict[str, str],
+    update_expression: str,
+    values: dict[str, Any] | None = None,
+) -> None:
+    kwargs: dict[str, Any] = {
+        "Key": key,
+        "UpdateExpression": update_expression,
+        "ConditionExpression": "attribute_exists(profileId)",
+    }
+    if values is not None:
+        kwargs["ExpressionAttributeValues"] = values
+    try:
+        tables.profiles.update_item(**kwargs)
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            raise AppError(ErrorCode.CONFLICT, "Profile changed concurrently") from None
+        raise
+
+
 def _refresh_latest_campaign(db_profile_id: str) -> None:
     rows = query_all_items(
         tables.campaigns,
@@ -324,16 +367,12 @@ def _refresh_latest_campaign(db_profile_id: str) -> None:
         },
     )
     candidates = [r for r in rows if r.get("isActive") is not False]
-    key = {"ownerAccountId": _profile_owner_key(db_profile_id), "profileId": db_profile_id}
+    key = {"ownerAccountId": _verified_profile_owner(db_profile_id), "profileId": db_profile_id}
     if not candidates:
-        tables.profiles.update_item(Key=key, UpdateExpression="REMOVE latestCampaignId")
+        _update_profile_latest_campaign(key, "REMOVE latestCampaignId")
         return
     newest = max(candidates, key=lambda r: (str(r.get("createdAt") or ""), str(r.get("campaignId") or "")))
-    tables.profiles.update_item(
-        Key=key,
-        UpdateExpression="SET latestCampaignId = :lid",
-        ExpressionAttributeValues={":lid": newest["campaignId"]},
-    )
+    _update_profile_latest_campaign(key, "SET latestCampaignId = :lid", {":lid": newest["campaignId"]})
 
 
 def _set_expression(values: Mapping[str, Any]) -> tuple[str, dict[str, str], dict[str, Any]]:
@@ -629,7 +668,7 @@ def _create_customer_fields(body: Mapping[str, Any]) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "customerName": _non_blank_str(body.get("customerName"), "customerName"),
         "orderDate": _non_blank_str(body.get("orderDate"), "orderDate"),
-        "paymentMethod": body.get("paymentMethod"),
+        "paymentMethod": _non_blank_str(body.get("paymentMethod"), "paymentMethod"),
     }
     phone = _optional_phone(body.get("customerPhone"))
     if phone is not None:
@@ -804,13 +843,14 @@ def create_campaign(req: HttpRequest) -> HttpResponse:
         "createdAt": now,
         "updatedAt": now,
     }
-    owner_key = _profile_owner_key(db_pid)
+    owner_key = _verified_profile_owner(db_pid)
     uow = TransactUnitOfWork()
     uow.put(tables.campaigns.table_name, campaign_item, condition_expression="attribute_not_exists(campaignId)")
     uow.update(
         tables.profiles.table_name,
         {"ownerAccountId": owner_key, "profileId": db_pid},
         "SET latestCampaignId = :cid, updatedAt = :now",
+        condition_expression="attribute_exists(profileId)",
         expression_attribute_values={":cid": campaign_item["campaignId"], ":now": now},
     )
     uow.commit()
@@ -848,6 +888,7 @@ def update_order(req: HttpRequest) -> HttpResponse:
         tables.campaigns.table_name,
         {"profileId": order["profileId"], "campaignId": order["campaignId"]},
         "ADD totalRevenueCents :delta",
+        condition_expression="attribute_exists(campaignId)",
         expression_attribute_values={":delta": delta},
     )
     uow.commit()
@@ -872,6 +913,7 @@ def delete_order(req: HttpRequest) -> HttpResponse:
         tables.campaigns.table_name,
         {"profileId": order["profileId"], "campaignId": order["campaignId"]},
         "ADD totalOrders :neg_one, totalRevenueCents :neg_rev",
+        condition_expression="attribute_exists(campaignId)",
         expression_attribute_values={":neg_one": -1, ":neg_rev": -old_total},
     )
     uow.commit()
@@ -969,6 +1011,7 @@ def create_order(req: HttpRequest) -> HttpResponse:
         tables.campaigns.table_name,
         {"profileId": db_pid, "campaignId": db_cid},
         "ADD totalOrders :one, totalRevenueCents :rev",
+        condition_expression="attribute_exists(campaignId)",
         expression_attribute_values={":one": 1, ":rev": total_cents},
     )
     uow.commit()

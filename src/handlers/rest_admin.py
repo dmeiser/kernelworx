@@ -22,7 +22,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
     from src.utils.ids import ensure_account_id
-    from src.utils.memory_cache import catalog_cache
 else:  # pragma: no cover
     try:
         from domain.money import parse_request_cents
@@ -30,14 +29,12 @@ else:  # pragma: no cover
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from utils.ids import ensure_account_id
-        from utils.memory_cache import catalog_cache
     except ModuleNotFoundError:
         from ..domain.money import parse_request_cents
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from ..utils.ids import ensure_account_id
-        from ..utils.memory_cache import catalog_cache
 
 router = Router()
 lambda_handler = router.as_lambda_handler()
@@ -238,7 +235,6 @@ def _create_catalog(request: HttpRequest) -> HttpResponse:
         "updatedAt": now,
     }
     tables.catalogs.put_item(Item=item)
-    catalog_cache.clear()
     return json_response(item, status_code=201)
 
 

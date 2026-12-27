@@ -276,6 +276,9 @@ def _legacy_real(kind: str) -> Any:
 
 
 class TestManagedCatalogCreate:
+    def test_create_catalog_does_not_clear_local_process_cache(self) -> None:
+        assert not hasattr(rest, "catalog_cache")
+
     def test_create_catalog_with_cents_and_zero_price(self) -> None:
         catalog_cache.set("stale", {"x": 1})
         body = {
@@ -299,7 +302,8 @@ class TestManagedCatalogCreate:
         assert products[1]["sortOrder"] == 4 and "description" not in products[1]
         assert "price" not in products[1]
         assert all(p["productId"].startswith("PRODUCT#") for p in products)
-        assert catalog_cache.get("stale") is None
+        assert catalog_cache.get("stale") == {"x": 1}
+        catalog_cache.clear()
         stored = tables.catalogs.get_item(Key={"catalogId": item["catalogId"]})["Item"]
         assert int(stored["products"][1]["priceCents"]) == 300
 

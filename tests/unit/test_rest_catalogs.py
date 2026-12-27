@@ -335,6 +335,67 @@ def test_create_catalog_contract_and_validations(ddb: Any) -> None:
     assert _call("POST", "/api/v1/catalogs", None)[0] == 400
 
 
+def test_product_sort_order_and_description_validation(ddb: Any) -> None:
+    multi_default = _call(
+        "POST",
+        "/api/v1/catalogs",
+        {
+            "catalogName": "Defaults",
+            "products": [
+                {"productName": "First", "priceCents": 100, "description": "  Crunchy  "},
+                {"productName": "Second", "priceCents": 200},
+                {"productName": "Third", "priceCents": 300, "description": "   ", "sortOrder": -2},
+            ],
+        },
+    )
+    assert multi_default[0] == 201
+    prods = multi_default[1]["products"]
+    assert prods[0]["sortOrder"] == 0 and prods[0]["description"] == "Crunchy"
+    assert prods[1]["sortOrder"] == 0 and "description" not in prods[1]
+    assert prods[2]["sortOrder"] == -2 and "description" not in prods[2]
+
+    bad_sort_values: list[Any] = [True, False, "1", 1.5, None, [1]]
+    for value in bad_sort_values:
+        prod = {"productName": "P", "priceCents": 100, "sortOrder": value}
+        code, payload, _ = _call("POST", "/api/v1/catalogs", {"catalogName": "C", "products": [prod]})
+        assert code == 400 and payload["message"] == "Product sortOrder must be an integer"
+
+    for value in (123, True, ["x"], {"a": 1}):
+        prod = {"productName": "P", "priceCents": 100, "description": value}
+        code, payload, _ = _call("POST", "/api/v1/catalogs", {"catalogName": "C", "products": [prod]})
+        assert code == 400 and payload["message"] == "Product description must be a string"
+
+    _seed_catalog(ddb, "CATALOG#upd-prod")
+    pid = ddb.Table("kernelworx-catalogs-ue1-dev").get_item(Key={"catalogId": "CATALOG#upd-prod"})["Item"]["products"][
+        0
+    ]["productId"]
+    ok_upd = _call(
+        "PUT",
+        "/api/v1/catalogs/upd-prod",
+        {
+            "products": [
+                {"productId": pid, "productName": "P", "priceCents": 100, "sortOrder": 7, "description": " ok "}
+            ]
+        },
+    )
+    assert ok_upd[0] == 200
+    assert ok_upd[1]["products"][0]["sortOrder"] == 7 and ok_upd[1]["products"][0]["description"] == "ok"
+
+    omit_desc = _call(
+        "PUT",
+        "/api/v1/catalogs/upd-prod",
+        {"products": [{"productId": pid, "productName": "P", "priceCents": 100, "description": None}]},
+    )
+    assert omit_desc[0] == 200 and "description" not in omit_desc[1]["products"][0]
+
+    for bad_prod, msg in (
+        ({"productName": "P", "priceCents": 100, "sortOrder": True}, "Product sortOrder must be an integer"),
+        ({"productName": "P", "priceCents": 100, "description": 9}, "Product description must be a string"),
+    ):
+        code, payload, _ = _call("PUT", "/api/v1/catalogs/upd-prod", {"products": [bad_prod]})
+        assert code == 400 and payload["message"] == msg
+
+
 def test_update_catalog_product_id_rules_and_errors(ddb: Any) -> None:
     _seed_catalog(
         ddb,

@@ -135,9 +135,7 @@ def _confirm_public_campaign(raw_campaign_id: str, token: str) -> tuple[dict[str
 
 
 def _campaign_count(campaign: dict[str, Any]) -> int:
-    blob = _settings_blob(campaign)
-    raw = blob.get("publicOrderCount", campaign.get("publicOrderCount"))
-    return max(0, _int_or_none(raw) or 0)
+    return max(0, _int_or_none(campaign.get("publicOrderCount")) or 0)
 
 
 def _offer_product(item: dict[str, Any]) -> dict[str, Any] | None:
@@ -474,10 +472,10 @@ def _commit_order_transaction(
     uow.update(
         tables.campaigns.name,
         {"profileId": campaign.get("profileId"), "campaignId": campaign.get("campaignId")},
-        "ADD publicOrders.#poCount :one, #totOrders :one, #totRevCents :rev",
+        "ADD #poCount :one, #totOrders :one, #totRevCents :rev",
         condition_expression=(
             "publicOrders.enabled = :true AND publicOrders.#tok = :tok "
-            "AND (attribute_not_exists(publicOrders.#poCount) OR publicOrders.#poCount < :cap)"
+            "AND (attribute_not_exists(#poCount) OR #poCount < :cap)"
         ),
         expression_attribute_names={
             "#poCount": "publicOrderCount",

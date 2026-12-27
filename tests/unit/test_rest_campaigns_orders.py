@@ -10,6 +10,7 @@ from typing import Any
 import boto3
 import botocore.client
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from src.handlers import rest_campaigns_orders as mod
@@ -1200,3 +1201,166 @@ def _seed_and_return_campaign_id(ddb: Any) -> str:
         {"profileId": "PROFILE#p1", "campaignName": "Scope", "campaignYear": 2026, "catalogId": "CATALOG#cat-1"},
     )
     return str(resp[1]["campaignId"])
+
+
+def test_create_order_payment_method_required_non_blank(ddb: Any) -> None:
+    _seed_collaborators(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1")
+    url = "/api/v1/campaigns/CAMPAIGN#c1/orders"
+
+    missing = _valid_order_body()
+    missing.pop("paymentMethod")
+    bad_bodies = [
+        missing,
+        _valid_order_body(paymentMethod=""),
+        _valid_order_body(paymentMethod="   "),
+        _valid_order_body(paymentMethod=None),
+        _valid_order_body(paymentMethod=123),
+        _valid_order_body(paymentMethod=True),
+        _valid_order_body(paymentMethod=["Cash"]),
+    ]
+    for body in bad_bodies:
+        status, data = _call("POST", url, body)
+        assert status == 400, body
+        assert data["errorCode"] == "INVALID_INPUT"
+        assert data["message"] == "paymentMethod is required"
+
+    ok_status, ok_data = _call("POST", url, _valid_order_body(paymentMethod="  Check  "))
+    assert ok_status == 201 and ok_data["paymentMethod"] == "Check"
+
+
+@pytest.mark.parametrize("action", ["create", "update", "delete"])
+def test_order_counter_updates_do_not_upsert_deleted_campaign(
+    ddb: Any, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    _seed_collaborators(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    cid = f"CAMPAIGN#race-{action}"
+    oid = f"ORDER#race-{action}#o1"
+    _seed_campaign(ddb, "PROFILE#p1", cid, totalOrders=2, totalRevenueCents=2000)
+    if action != "create":
+        _seed_order_row(ddb, cid, oid, total_cents=1000)
+
+    orig_commit = mod.TransactUnitOfWork.commit
+
+    def _commit_after_campaign_delete(self: Any, **kwargs: Any) -> Any:
+        ddb.Table(CAMPAIGNS_TABLE).delete_item(Key={"profileId": "PROFILE#p1", "campaignId": cid})
+        return orig_commit(self, **kwargs)
+
+    monkeypatch.setattr(mod.TransactUnitOfWork, "commit", _commit_after_campaign_delete)
+
+    if action == "create":
+        status, body = _call("POST", f"/api/v1/campaigns/{cid}/orders", _valid_order_body())
+    elif action == "update":
+        status, body = _call(
+            "PATCH", f"/api/v1/campaigns/orders/{oid}", {"lineItems": [{"productId": "PRODUCT#p1", "quantity": 3}]}
+        )
+    else:
+        status, body = _call("DELETE", f"/api/v1/campaigns/orders/{oid}")
+
+    assert status == 409, body
+    assert body["errorCode"] == "CONFLICT"
+    assert _get_campaign_row(ddb, "PROFILE#p1", cid) == {}
+    remaining_orders = ddb.Table(ORDERS_TABLE).query(
+        KeyConditionExpression="campaignId = :c", ExpressionAttributeValues={":c": cid}
+    )["Items"]
+    if action == "create":
+        assert remaining_orders == []
+    else:
+        assert len(remaining_orders) == 1 and int(remaining_orders[0]["totalAmountCents"]) == 1000
+
+
+def test_create_campaign_profile_delete_race_does_not_create_ghost_profile(
+    ddb: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+
+    orig_commit = mod.TransactUnitOfWork.commit
+
+    def _commit_after_profile_delete(self: Any, **kwargs: Any) -> Any:
+        ddb.Table(PROFILES_TABLE).delete_item(Key={"ownerAccountId": OWNER_ACCOUNT, "profileId": "PROFILE#p1"})
+        return orig_commit(self, **kwargs)
+
+    monkeypatch.setattr(mod.TransactUnitOfWork, "commit", _commit_after_profile_delete)
+    status, body = _call(
+        "POST",
+        "/api/v1/campaigns",
+        {"profileId": "PROFILE#p1", "campaignName": "Race", "campaignYear": 2026, "catalogId": "CATALOG#cat-1"},
+    )
+    assert status == 409 and body["errorCode"] == "CONFLICT"
+    assert _get_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1") == {}
+    camps = ddb.Table(CAMPAIGNS_TABLE).query(
+        KeyConditionExpression="profileId = :p", ExpressionAttributeValues={":p": "PROFILE#p1"}
+    )["Items"]
+    assert camps == []
+
+
+@pytest.mark.parametrize("mode", ["set", "remove"])
+def test_refresh_latest_campaign_profile_delete_race_blocks_ghost_upsert(
+    ddb: Any, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1", latestCampaignId="CAMPAIGN#c1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1", is_active=True, created_at="2026-01-01T00:00:00Z")
+    if mode == "set":
+        _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c2", is_active=True, created_at="2026-03-01T00:00:00Z")
+
+    orig_update_item = mod.tables.profiles.update_item
+    seen_conditions: list[Any] = []
+
+    def _delete_then_update(**kwargs: Any) -> Any:
+        seen_conditions.append(kwargs.get("ConditionExpression"))
+        ddb.Table(PROFILES_TABLE).delete_item(Key={"ownerAccountId": OWNER_ACCOUNT, "profileId": "PROFILE#p1"})
+        return orig_update_item(**kwargs)
+
+    monkeypatch.setattr(mod.tables.profiles, "update_item", _delete_then_update)
+    status, body = _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"isActive": False})
+    assert status == 409 and body["errorCode"] == "CONFLICT"
+    assert _get_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1") == {}
+    assert seen_conditions == ["attribute_exists(profileId)"]
+
+
+def test_profile_owner_resolution_stale_gsi_and_missing_profile(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+
+    orig_query = mod.tables.profiles.query
+    calls = {"count": 0}
+
+    def _stale_first_gsi(**kwargs: Any) -> dict[str, Any]:
+        if kwargs.get("IndexName") == "profileId-index":
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return {"Items": [{"ownerAccountId": "ACCOUNT#stale-owner", "profileId": "PROFILE#p1"}]}
+        return orig_query(**kwargs)
+
+    monkeypatch.setattr(mod.tables.profiles, "query", _stale_first_gsi)
+    status, data = _call(
+        "POST",
+        "/api/v1/campaigns",
+        {"profileId": "PROFILE#p1", "campaignName": "StaleGSI", "campaignYear": 2026, "catalogId": "CATALOG#cat-1"},
+    )
+    assert status == 201
+    assert _get_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")["latestCampaignId"] == data["campaignId"]
+    assert _get_profile(ddb, "ACCOUNT#stale-owner", "PROFILE#p1") == {}
+
+    assert mod._consistent_profile(None, "PROFILE#p1") is None
+    assert mod._consistent_profile("", "PROFILE#p1") is None
+
+    monkeypatch.setattr(mod, "_profile_owner_key", lambda pid: "ACCOUNT#ghost-owner")
+    with pytest.raises(AppError) as exc:
+        mod._verified_profile_owner("PROFILE#p1")
+    assert exc.value.error_code == "NOT_FOUND"
+
+
+def test_profile_latest_campaign_update_non_conditional_client_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(**kwargs: Any) -> Any:
+        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "UpdateItem")
+
+    monkeypatch.setattr(mod.tables.profiles, "update_item", _boom)
+    with pytest.raises(ClientError):
+        mod._update_profile_latest_campaign(
+            {"ownerAccountId": OWNER_ACCOUNT, "profileId": "PROFILE#p1"}, "REMOVE latestCampaignId"
+        )
