@@ -1,11 +1,20 @@
-{% from "partials/macros.html" import breadcrumbs %}
 <div class="kw-stack kw-stack--lg" id="kw-order-editor-page">
-  {{ breadcrumbs([
-    {'label': 'Profiles', 'href': '/scouts'},
-    {'label': 'Campaigns', 'href': '/scouts/' ~ (profile_id | urlencode) ~ '/campaigns'},
-    {'label': 'Orders', 'href': '/scouts/' ~ (profile_id | urlencode) ~ '/campaigns/' ~ (campaign_id | urlencode) ~ '/orders'},
-    {'label': 'Edit Order' if is_editing else 'New Order', 'href': None}
-  ]) }}
+  <nav class="kw-breadcrumbs kw-breadcrumbs--sm">
+    <ol class="kw-breadcrumbs__list">
+      <li class="kw-breadcrumbs__item">
+        <button type="button" class="kw-breadcrumbs__link" data-nav="/scouts">Profiles</button>
+      </li>
+      <li class="kw-breadcrumbs__item">
+        <button type="button" class="kw-breadcrumbs__link" data-nav="/scouts/{{ profile_id | urlencode }}/campaigns">Campaigns</button>
+      </li>
+      <li class="kw-breadcrumbs__item">
+        <button type="button" class="kw-breadcrumbs__link" data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders">Orders</button>
+      </li>
+      <li class="kw-breadcrumbs__item">
+        <span class="kw-breadcrumbs__current" aria-current="page">{{ 'Edit Order' if is_editing else 'New Order' }}</span>
+      </li>
+    </ol>
+  </nav>
 
   <div class="kw-row kw-row--md">
     <button
@@ -123,15 +132,15 @@
             Add Product
           </button>
         </div>
-        <div class="kw-table-wrap">
+        <div class="kw-table-wrap kw-table-wrap--borderless">
           <table class="kw-table">
             <thead>
               <tr>
                 <th>Product</th>
-                <th>Quantity</th>
-                <th>Price</th>
-                <th>Subtotal</th>
-                <th>Actions</th>
+                <th class="kw-text-right">Quantity</th>
+                <th class="kw-text-right">Price</th>
+                <th class="kw-text-right">Subtotal</th>
+                <th class="kw-text-right">Actions</th>
               </tr>
             </thead>
             <tbody data-line-items-body>
@@ -141,8 +150,8 @@
                   {% if line.get('lineItemId') %}
                   <input type="hidden" name="lineItemId" value="{{ line.get('lineItemId') }}">
                   {% endif %}
-                  <select class="kw-select" name="productId" aria-label="Product">
-                    <option value="">Select product</option>
+                  <select class="kw-select" name="productId">
+                    <option value=""></option>
                     {% for product in products %}
                     <option value="{{ product.productId }}"{% if product.productId == line.get('productId') %} selected{% endif %}>
                       {{ product.productName }}
@@ -150,7 +159,7 @@
                     {% endfor %}
                   </select>
                 </td>
-                <td>
+                <td class="kw-text-right">
                   <input
                     class="kw-input"
                     type="number"
@@ -159,17 +168,17 @@
                     max="99999"
                     step="1"
                     value="{{ line.get('quantity', 1) }}"
-                    aria-label="Quantity"
                   >
                 </td>
-                <td>{{ line.get('pricePerUnitCents', 0) | format_cents if line.get('productId') else '—' }}</td>
-                <td>{{ line.get('subtotalCents', 0) | format_cents }}</td>
-                <td>
+                <td class="kw-text-right">{{ line.get('pricePerUnitCents', 0) | format_cents if line.get('productId') else '—' }}</td>
+                <td class="kw-text-right">{{ line.get('subtotalCents', 0) | format_cents }}</td>
+                <td class="kw-text-right">
                   <button
                     type="button"
                     class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--error"
                     aria-label="Remove product"
                     data-remove-line-item
+                    {% if line_items | length <= 1 %} disabled{% endif %}
                   >
                     {{ icon('Delete', class_name='kw-icon kw-icon--sm') }}
                   </button>

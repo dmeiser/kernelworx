@@ -71,18 +71,27 @@
           </span>
           <span>Campaign is Active</span>
         </label>
+
+        <button type="submit" class="kw-btn kw-btn--primary kw-btn--full" disabled>Save Changes</button>
       </div>
     </div>
 
     <div class="kw-paper">
       <div class="kw-card-content kw-card-content--padded kw-stack">
         <h6 class="kw-h6">Unit Information</h6>
-        <details class="kw-accordion"{% if campaign.get('unitType') %} open{% endif %}>
-          <summary>
-            Unit Information (Optional){% if campaign.get('unitType') %} - {{ campaign.get('unitType') }} {{ campaign.get('unitNumber') or '' }}{% endif %}
-            <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon kw-icon--sm') }}</span>
-          </summary>
-          <div class="kw-accordion-body kw-stack kw-stack--sm">
+        <div class="kw-accordion"{% if campaign.get('unitType') %} data-open="true"{% endif %}>
+          <h3 class="kw-accordion-heading">
+            <button
+              type="button"
+              class="kw-accordion-trigger"
+              aria-expanded="{{ 'true' if campaign.get('unitType') else 'false' }}"
+              aria-controls="kw-cs-unit-panel"
+            >
+              <span>Unit Information (Optional){% if campaign.get('unitType') %} - {{ campaign.get('unitType') }} {{ campaign.get('unitNumber') or '' }}{% endif %}</span>
+              <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon kw-icon--sm') }}</span>
+            </button>
+          </h3>
+          <div id="kw-cs-unit-panel" class="kw-accordion-body kw-stack kw-stack--sm"{% if not campaign.get('unitType') %} hidden{% endif %}>
             <div role="alert" class="kw-callout kw-callout--info">
               {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
               <div class="kw-callout-body">
@@ -131,12 +140,8 @@
               </div>
             </div>
           </div>
-        </details>
+        </div>
       </div>
-    </div>
-
-    <div class="kw-row kw-row--right">
-      <button type="submit" class="kw-btn kw-btn--primary">Save Changes</button>
     </div>
   </form>
 
@@ -157,7 +162,7 @@
   {% endif %}
 
   <div class="kw-paper kw-paper--outlined kw-stack kw-stack--sm">
-    <h6 class="kw-h6 kw-text-error">Danger Zone</h6>
+    <h6 class="kw-h6 kw-danger-heading">Danger Zone</h6>
     <p class="kw-body2 kw-text-muted">Deleting this campaign will permanently remove all orders and data. This action cannot be undone.</p>
     <div>
       <button type="button" class="kw-btn kw-btn--outlined-danger" data-dialog-open="kw-delete-campaign-dialog">

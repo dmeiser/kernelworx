@@ -1,10 +1,12 @@
 <div class="kw-stack kw-stack--lg" id="kw-orders-page">
-  <details class="kw-accordion" open>
-    <summary>
-      Summary
-      <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon kw-icon--sm') }}</span>
-    </summary>
-    <div class="kw-accordion-body">
+  <div class="kw-stack kw-stack--sm">
+    <div>
+      <button type="button" class="kw-btn kw-btn--text kw-btn--sm" aria-expanded="true" aria-controls="kw-orders-summary-panel" data-toggle-summary>
+        {{ icon('ExpandLess', class_name='kw-icon kw-icon--sm') }}
+        <span>Hide Summary</span>
+      </button>
+    </div>
+    <div id="kw-orders-summary-panel">
       <div class="kw-grid-2">
         <div class="kw-paper">
           <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
@@ -44,7 +46,7 @@
         </div>
       </div>
     </div>
-  </details>
+  </div>
 
   <div class="kw-row kw-row--between">
     <h5 class="kw-h5">Orders</h5>
@@ -63,8 +65,8 @@
   <div id="kw-orders-error"></div>
 
   {% if orders %}
-  <div class="kw-paper kw-table-wrap">
-    <table class="kw-table">
+  <div class="kw-paper kw-table-wrap kw-table-wrap--borderless">
+    <table class="kw-table kw-orders-table">
       <thead>
         <tr>
           <th class="kw-col-hide-sm">Date</th>
@@ -73,9 +75,9 @@
           <th>Items</th>
           <th>Payment</th>
           <th class="kw-col-hide-sm">Status</th>
-          <th>Total</th>
+          <th class="kw-text-right">Total</th>
           {% if has_write_permission %}
-          <th>Actions</th>
+          <th class="kw-text-right">Actions</th>
           {% endif %}
         </tr>
       </thead>
@@ -94,7 +96,7 @@
             <span class="kw-text-muted">—</span>
             {% endif %}
           </td>
-          <td><strong>{{ order.totalAmountCents | format_cents }}</strong></td>
+          <td class="kw-text-right"><strong>{{ order.totalAmountCents | format_cents }}</strong></td>
           {% if has_write_permission %}
           <td>
             <div class="kw-row kw-row--xs kw-row--right">

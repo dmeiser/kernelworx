@@ -234,6 +234,16 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
     assert "Shared Kid (Shared)" in html
     assert "Official (Official)" in html
 
+    s_default, html_default, _ = _call_ui("GET", "/api/ui/campaigns/create")
+    assert s_default == 200
+    assert '<option value="PROFILE#p1" selected>' in html_default
+    assert '<option value=""></option>' in html_default
+    assert "disabled" in html_default
+
+    s_empty_prof, html_empty_prof, _ = _call_ui("GET", "/api/ui/campaigns/create", sub=STRANGER_SUB)
+    assert s_empty_prof == 200
+    assert "No profiles available" in html_empty_prof
+
     s_post, _, h_post = _call_ui(
         "POST",
         "/api/ui/campaigns",

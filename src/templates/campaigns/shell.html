@@ -24,7 +24,7 @@
       aria-selected="{{ 'true' if active_tab == 'orders' else 'false' }}"
       data-nav="{{ campaign_base }}/orders"
     >
-      {{ icon('ShoppingCart', class_name='kw-icon kw-icon--sm') }}
+      {{ icon('ShoppingCart', class_name='kw-icon') }}
       <span>Orders</span>
     </button>
     <button
@@ -34,7 +34,7 @@
       aria-selected="{{ 'true' if active_tab == 'summary' else 'false' }}"
       data-nav="{{ campaign_base }}/summary"
     >
-      {{ icon('Summarize', class_name='kw-icon kw-icon--sm') }}
+      {{ icon('Summarize', class_name='kw-icon') }}
       <span>Summary</span>
     </button>
     <button
@@ -44,7 +44,7 @@
       aria-selected="{{ 'true' if active_tab == 'reports' else 'false' }}"
       data-nav="{{ campaign_base }}/reports"
     >
-      {{ icon('Assessment', class_name='kw-icon kw-icon--sm') }}
+      {{ icon('Assessment', class_name='kw-icon') }}
       <span>Reports</span>
     </button>
     {% if has_write_permission %}
@@ -55,7 +55,7 @@
       aria-selected="{{ 'true' if active_tab == 'settings' else 'false' }}"
       data-nav="{{ campaign_base }}/settings"
     >
-      {{ icon('Settings', class_name='kw-icon kw-icon--sm') }}
+      {{ icon('Settings', class_name='kw-icon') }}
       <span>Settings</span>
     </button>
     {% endif %}

@@ -538,12 +538,15 @@ def create_campaign_page_ui(req: HttpRequest) -> HttpResponse:
     catalogs = _list_all_catalogs(req)
     raw_profile = req.query_params.get("profileId", "")
     raw_catalog = req.query_params.get("catalogId", "")
+    selected_profile_id = (
+        ensure_profile_id(raw_profile) if raw_profile else (str(profiles[0]["profileId"]) if profiles else "")
+    )
     return render_ui(
         "campaigns/create.html",
         cache_control=NO_STORE,
         profiles=profiles,
         catalogs=catalogs,
-        selected_profile_id=ensure_profile_id(raw_profile) if raw_profile else "",
+        selected_profile_id=selected_profile_id,
         selected_catalog_id=ensure_catalog_id(raw_catalog) if raw_catalog else "",
         default_year=datetime.now(UTC).year,
         unit_types=_UNIT_TYPES,

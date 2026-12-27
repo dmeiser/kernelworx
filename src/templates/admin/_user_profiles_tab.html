@@ -1,13 +1,13 @@
 {% from "partials/macros.html" import callout %}
-<section class="kw-section">
+<section class="kw-stack kw-stack--sm">
   <h6 class="kw-h6">Seller Profiles</h6>
   {% if not profiles %}
   {{ callout('No profiles found for this user.', severity='info') }}
   {% else %}
-  <div class="kw-table-wrap">
+  <div class="kw-table-wrap kw-table-wrap--borderless">
     <table class="kw-table">
       <thead>
-        <tr><th>Profile ID</th><th>Seller Name</th><th>Created</th><th>Actions</th></tr>
+        <tr><th>Profile ID</th><th>Seller Name</th><th>Created</th><th class="kw-text-right">Actions</th></tr>
       </thead>
       <tbody>
         {% for profile in profiles %}
@@ -15,7 +15,7 @@
           <td><span class="kw-mono">{{ profile.profile_id }}</span></td>
           <td>{{ profile.seller_name }}</td>
           <td>{{ profile.created_display }}</td>
-          <td><button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" popovertarget="kw-transfer-dialog">Transfer</button></td>
+          <td class="kw-text-right"><button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" popovertarget="kw-transfer-dialog">{{ icon('SwapHoriz', class_name='kw-icon kw-icon--sm') }}Transfer</button></td>
         </tr>
         {% endfor %}
       </tbody>

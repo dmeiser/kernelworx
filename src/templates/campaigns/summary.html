@@ -42,7 +42,7 @@
             {{ entry.name }}
             {% if not entry.is_active %}<span class="kw-body2 kw-text-muted">(inactive)</span>{% endif %}
           </p>
-          <h6 class="kw-h6">{{ entry.amount_cents | format_cents }}</h6>
+          <h6 class="kw-h6 kw-summary-amount">{{ entry.amount_cents | format_cents }}</h6>
           <p class="kw-body2 kw-text-muted">{{ entry.order_count }} {% if entry.order_count == 1 %}order{% else %}orders{% endif %}</p>
         </div>
         {% endfor %}

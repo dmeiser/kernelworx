@@ -94,7 +94,7 @@ def _confirmation_copy(email_provided: bool, email_sent: bool, email: str | None
 def _receipt_status_presentation(status: str) -> tuple[str, str]:
     if status == "CONFIRMED":
         return "success", "Payment confirmed"
-    return "warning", "Awaiting payment confirmation"
+    return "warning-filled", "Awaiting payment confirmation"
 
 
 def _error_status(error: AppError) -> int:

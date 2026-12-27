@@ -25,7 +25,7 @@
     {% endif %}
     <div class="kw-grid-3">
       {% for campaign in active_campaigns %}
-      <article class="kw-card kw-card--elevated kw-profile-card">
+      <article class="kw-card kw-profile-card">
         <div class="kw-card-content kw-profile-card__content kw-stack">
           <div class="kw-row kw-row--between">
             <h3 class="kw-h6 kw-profile-card__name">{{ campaign.campaignName }} {{ campaign.campaignYear }}</h3>
@@ -66,7 +66,7 @@
     <h6 class="kw-h6">Inactive Campaigns</h6>
     <div class="kw-grid-3">
       {% for campaign in inactive_campaigns %}
-      <article class="kw-card kw-card--elevated kw-profile-card">
+      <article class="kw-card kw-profile-card">
         <div class="kw-card-content kw-profile-card__content kw-stack">
           <div class="kw-row kw-row--between">
             <h3 class="kw-h6 kw-profile-card__name">{{ campaign.campaignName }} {{ campaign.campaignYear }}</h3>
