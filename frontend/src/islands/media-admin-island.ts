@@ -1,0 +1,498 @@
+import QRCode from 'qrcode';
+import { attemptSignOut } from '../lib/authUtils';
+import { decodeQrLink, sanitizeQrLink } from '../lib/qrDecode';
+import { clearEl, createCallout, createIcon, el } from '../shell/dom';
+import { authenticatedFetch, MAIN_CONTENT_ID } from '../shell/htmxBridge';
+import { navigate } from '../shell/router';
+
+interface PresignedUploadResponse {
+  url: string;
+  fields: Record<string, string>;
+}
+
+interface ProfileIdItem {
+  profileId: string;
+  sellerName?: string;
+}
+
+const QR_NO_LINK_HINT = 'Scan this code from another device, or ask the seller how to pay.';
+
+async function uploadToPresignedUrl(presigned: PresignedUploadResponse, file: File): Promise<Response> {
+  const formData = new FormData();
+  for (const [key, value] of Object.entries(presigned.fields)) {
+    formData.append(key, value);
+  }
+  formData.append('file', file);
+  return fetch(presigned.url, { method: 'POST', body: formData });
+}
+
+function showDialogModal(dialog: HTMLDialogElement): void {
+  if (typeof dialog.showModal === 'function') {
+    dialog.showModal();
+  } else {
+    dialog.setAttribute('open', '');
+  }
+}
+
+function closeDialogModal(dialog: HTMLDialogElement): void {
+  if (typeof dialog.close === 'function') {
+    dialog.close();
+  } else {
+    dialog.removeAttribute('open');
+  }
+}
+
+function setStatus(slot: HTMLElement, severity: 'error' | 'success' | 'info', message: string | null): void {
+  clearEl(slot);
+  if (message) slot.appendChild(createCallout(severity, message));
+}
+
+async function performQrUploadSteps(encoded: string, file: File): Promise<void> {
+  const ticketRes = await authenticatedFetch(`/api/v1/payments/methods/${encoded}/qr-upload`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ contentType: file.type || 'image/png' }),
+  });
+  if (!ticketRes.ok) throw new Error(`Failed to request upload (${ticketRes.status})`);
+  const presigned = (await ticketRes.json()) as PresignedUploadResponse;
+  const uploadRes = await uploadToPresignedUrl(presigned, file);
+  if (!uploadRes.ok) throw new Error(`Upload failed (${uploadRes.status})`);
+  const confirmRes = await authenticatedFetch(`/api/v1/payments/methods/${encoded}/qr-confirm`, {
+    method: 'POST',
+  });
+  if (!confirmRes.ok) throw new Error(`Confirm failed (${confirmRes.status})`);
+}
+
+function renderProfileListItems(list: Element, profiles: ProfileIdItem[]): void {
+  if (profiles.length === 0) {
+    list.appendChild(el('li', { text: 'No profiles found.' }));
+    return;
+  }
+  for (const profile of profiles) {
+    list.appendChild(el('li', { text: profile.sellerName || profile.profileId }));
+  }
+}
+
+export class KwQrUploader extends HTMLElement {
+  private methodName = '';
+  private previewUrl: string | null = null;
+  private statusSlot: HTMLDivElement = el('div');
+
+  connectedCallback(): void {
+    this.methodName = this.getAttribute('data-method-name') ?? '';
+    clearEl(this);
+    const input = el('input', {
+      attrs: { type: 'file', accept: 'image/png,image/jpeg,image/webp' },
+    });
+    const preview = el('img', { className: 'kw-qr-img', attrs: { alt: 'QR code preview', hidden: true } });
+    const uploadBtn = el('button', {
+      className: 'kw-btn kw-btn--primary',
+      text: 'Upload QR Code',
+      attrs: { type: 'button', disabled: true },
+    });
+    input.addEventListener('change', () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      this.revokePreview();
+      this.previewUrl = URL.createObjectURL(file);
+      preview.src = this.previewUrl;
+      preview.removeAttribute('hidden');
+      uploadBtn.disabled = false;
+    });
+    uploadBtn.addEventListener('click', () => {
+      const file = input.files?.[0];
+      if (file) void this.uploadFile(file);
+    });
+    this.append(el('div', { className: 'kw-stack', children: [input, preview, uploadBtn, this.statusSlot] }));
+  }
+
+  disconnectedCallback(): void {
+    this.revokePreview();
+  }
+
+  private revokePreview(): void {
+    if (this.previewUrl) {
+      URL.revokeObjectURL(this.previewUrl);
+      this.previewUrl = null;
+    }
+  }
+
+  private async uploadFile(file: File): Promise<void> {
+    setStatus(this.statusSlot, 'info', 'Uploading QR code...');
+    try {
+      await performQrUploadSteps(encodeURIComponent(this.methodName), file);
+      setStatus(this.statusSlot, 'success', 'QR code uploaded.');
+      document
+        .getElementById(MAIN_CONTENT_ID)
+        ?.dispatchEvent(new CustomEvent('kw:payment-methods-refresh', { bubbles: true }));
+    } catch (err: unknown) {
+      setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Upload failed');
+    }
+  }
+}
+
+export class KwQrPayment extends HTMLElement {
+  connectedCallback(): void {
+    clearEl(this);
+    const qrUrl = this.getAttribute('data-qr-url') ?? '';
+    const methodName = this.getAttribute('data-method-name') ?? 'payment method';
+    if (!qrUrl) {
+      this.appendChild(
+        createCallout(
+          'info',
+          'No QR code was uploaded for this method. The seller will tell you how to pay.',
+          'payment-no-qr',
+        ),
+      );
+      return;
+    }
+    const resultSlot = el('div');
+    const img = el('img', {
+      className: 'kw-qr-img kw-qr-img--payment',
+      attrs: {
+        src: qrUrl,
+        alt: `Payment QR code for ${methodName}`,
+        crossorigin: 'anonymous',
+      },
+    });
+    img.referrerPolicy = 'no-referrer';
+    const renderHint = () => {
+      clearEl(resultSlot);
+      resultSlot.appendChild(
+        el('p', { className: 'kw-body2', text: QR_NO_LINK_HINT, attrs: { 'data-testid': 'qr-no-link-hint' } }),
+      );
+    };
+    img.addEventListener('load', () => {
+      const decoded = sanitizeQrLink(decodeQrLink(img));
+      clearEl(resultSlot);
+      if (decoded) {
+        resultSlot.appendChild(
+          el('a', {
+            text: decoded,
+            attrs: {
+              href: decoded,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              'data-testid': 'decoded-payment-link',
+            },
+          }),
+        );
+        return;
+      }
+      renderHint();
+    });
+    img.addEventListener('error', renderHint);
+    renderHint();
+    this.append(el('div', { className: 'kw-stack kw-stack--sm', children: [img, resultSlot] }));
+  }
+}
+
+export class KwShareQr extends HTMLElement {
+  private shareUrl = '';
+  private copySlot: HTMLDivElement = el('div');
+  private qrSlot: HTMLDivElement = el('div');
+  private fullscreenImg: HTMLImageElement | null = null;
+
+  connectedCallback(): void {
+    this.shareUrl = this.getAttribute('data-share-url') ?? '';
+    clearEl(this);
+    if (!this.shareUrl) {
+      this.appendChild(
+        el('p', {
+          className: 'kw-body2 kw-text-error',
+          text: 'Share link not available. Enable public orders to generate a share link.',
+        }),
+      );
+      return;
+    }
+    const dialog = this.buildFullscreenDialog();
+    const copyBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined kw-btn--sm',
+      text: 'Copy Link',
+      attrs: { type: 'button' },
+    });
+    const fullBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined kw-btn--sm',
+      text: 'Fullscreen QR',
+      attrs: { type: 'button' },
+    });
+    copyBtn.addEventListener('click', () => {
+      void this.copyLink();
+    });
+    fullBtn.addEventListener('click', () => showDialogModal(dialog));
+    this.append(
+      el('div', {
+        className: 'kw-stack kw-stack--sm',
+        children: [
+          el('p', { className: 'kw-body2 kw-mono', text: this.shareUrl, attrs: { 'data-testid': 'share-url' } }),
+          this.qrSlot,
+          el('div', { className: 'kw-row', children: [copyBtn, fullBtn] }),
+          this.copySlot,
+          dialog,
+        ],
+      }),
+    );
+    void this.generateQr();
+  }
+
+  private buildFullscreenDialog(): HTMLDialogElement {
+    const closeBtn = el('button', {
+      className: 'kw-btn kw-btn--icon',
+      attrs: { type: 'button', 'aria-label': 'Close' },
+      children: [createIcon('Close', 'kw-icon--sm')],
+    });
+    this.fullscreenImg = el('img', {
+      className: 'kw-qr-img kw-qr-img--fullscreen',
+      attrs: { alt: 'Fullscreen share QR code', 'data-testid': 'fullscreen-share-qr' },
+    });
+    const dialog = el('dialog', {
+      className: 'kw-dialog',
+      children: [
+        el('div', { className: 'kw-dialog-title', children: ['Public Order Link', closeBtn] }),
+        el('div', {
+          className: 'kw-dialog-content kw-text-center kw-stack',
+          children: [
+            this.fullscreenImg,
+            el('p', { className: 'kw-body2 kw-mono', text: this.shareUrl }),
+            el('p', { className: 'kw-body2', text: 'Hold this up for the buyer to scan.' }),
+          ],
+        }),
+      ],
+    });
+    closeBtn.addEventListener('click', () => closeDialogModal(dialog));
+    return dialog;
+  }
+
+  private async generateQr(): Promise<void> {
+    try {
+      const dataUrl = await QRCode.toDataURL(this.shareUrl, { width: 400, margin: 2 });
+      clearEl(this.qrSlot);
+      this.qrSlot.appendChild(
+        el('img', {
+          className: 'kw-qr-img',
+          attrs: { src: dataUrl, alt: 'Share QR code', 'data-testid': 'share-qr' },
+        }),
+      );
+      if (this.fullscreenImg) this.fullscreenImg.src = dataUrl;
+    } catch {
+      clearEl(this.qrSlot);
+    }
+  }
+
+  private async copyLink(): Promise<void> {
+    clearEl(this.copySlot);
+    try {
+      await navigator.clipboard.writeText(this.shareUrl);
+      this.copySlot.appendChild(
+        el('p', {
+          className: 'kw-body2 kw-text-success',
+          text: 'Link copied to clipboard.',
+          attrs: { 'data-testid': 'copy-copied' },
+        }),
+      );
+    } catch {
+      this.copySlot.appendChild(
+        el('p', {
+          className: 'kw-body2 kw-text-error',
+          text: 'Could not copy the link. Copy it manually above.',
+          attrs: { 'data-testid': 'copy-failed' },
+        }),
+      );
+    }
+  }
+}
+
+async function fetchProfilesList(url: string): Promise<ProfileIdItem[]> {
+  const res = await authenticatedFetch(url);
+  if (!res.ok) throw new Error(`Failed to load profiles (${res.status})`);
+  const data = (await res.json()) as { profiles?: ProfileIdItem[] } | ProfileIdItem[];
+  return Array.isArray(data) ? data : (data.profiles ?? []);
+}
+
+export class KwAccountPurgeStepper extends HTMLElement {
+  private mode = 'self';
+  private accountId = '';
+  private email = '';
+  private statusSlot: HTMLDivElement = el('div');
+
+  connectedCallback(): void {
+    this.mode = this.getAttribute('data-mode') ?? 'self';
+    this.accountId = this.getAttribute('data-account-id') ?? '';
+    this.email = this.getAttribute('data-email') ?? '';
+    clearEl(this);
+    if (this.mode === 'admin') {
+      this.renderAdminTrigger();
+      return;
+    }
+    this.renderSelfTrigger();
+  }
+
+  private renderAdminTrigger(): void {
+    const dialog = this.buildAdminDialog();
+    const openBtn = el('button', {
+      className: 'kw-btn kw-btn--secondary',
+      text: 'Delete User Account',
+      attrs: { type: 'button' },
+    });
+    openBtn.addEventListener('click', () => showDialogModal(dialog));
+    this.append(openBtn, this.statusSlot, dialog);
+  }
+
+  private buildAdminDialog(): HTMLDialogElement {
+    const cancelBtn = el('button', { className: 'kw-btn kw-btn--outlined', text: 'Cancel', attrs: { type: 'button' } });
+    const confirmBtn = el('button', {
+      className: 'kw-btn kw-btn--secondary',
+      text: 'Confirm Delete',
+      attrs: { type: 'button' },
+    });
+    const dialog = el('dialog', {
+      className: 'kw-dialog',
+      children: [
+        el('div', { className: 'kw-dialog-title', text: 'Delete User Account' }),
+        el('div', {
+          className: 'kw-dialog-content kw-stack',
+          children: [
+            el('p', {
+              className: 'kw-body1',
+              text: `This will permanently delete orders, campaigns, shares, profiles, and account data for ${this.email || this.accountId}.`,
+            }),
+            createCallout('info', 'Catalogs are preserved and will not be deleted.'),
+          ],
+        }),
+        el('div', { className: 'kw-dialog-actions', children: [cancelBtn, confirmBtn] }),
+      ],
+    });
+    cancelBtn.addEventListener('click', () => closeDialogModal(dialog));
+    confirmBtn.addEventListener('click', () => {
+      void this.runAdminPurge(dialog);
+    });
+    return dialog;
+  }
+
+  private async runAdminPurge(dialog: HTMLDialogElement): Promise<void> {
+    const encoded = encodeURIComponent(this.accountId);
+    const base = `/api/v1/admin/users/${encoded}`;
+    try {
+      const profiles = await fetchProfilesList(`${base}/profiles`);
+      const profileIds = profiles.map((p) => p.profileId);
+      await this.deleteStep(`${base}/orders`);
+      await this.deleteStep(`${base}/campaigns`);
+      await this.deleteStep(`${base}/shares`);
+      await this.deleteStep(`${base}/profiles`);
+      const purgeRes = await authenticatedFetch(`${base}/purge`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ profileIds }),
+      });
+      if (!purgeRes.ok) throw new Error(`Purge failed (${purgeRes.status})`);
+      closeDialogModal(dialog);
+      setStatus(this.statusSlot, 'success', 'User account deleted. Catalogs were preserved.');
+      this.dispatchEvent(new CustomEvent('kw:admin-users-refresh', { bubbles: true }));
+    } catch (err: unknown) {
+      closeDialogModal(dialog);
+      setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Purge failed');
+    }
+  }
+
+  private async deleteStep(url: string): Promise<void> {
+    const res = await authenticatedFetch(url, { method: 'DELETE' });
+    if (!res.ok) throw new Error(`Delete step failed at ${url} (${res.status})`);
+  }
+
+  private renderSelfTrigger(): void {
+    const dialog = this.buildSelfDialog();
+    const openBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined-danger',
+      text: 'Delete My Account',
+      attrs: { type: 'button' },
+    });
+    openBtn.addEventListener('click', () => {
+      showDialogModal(dialog);
+      void this.loadSelfProfiles(dialog);
+    });
+    this.append(openBtn, this.statusSlot, dialog);
+  }
+
+  private buildSelfDialog(): HTMLDialogElement {
+    const profileList = el('ul', { className: 'kw-list kw-body2', attrs: { 'data-role': 'profile-preview' } });
+    const confirmInput = el('input', {
+      className: 'kw-input',
+      attrs: { type: 'text', placeholder: 'Type DELETE to confirm' },
+    });
+    const cancelBtn = el('button', { className: 'kw-btn kw-btn--outlined', text: 'Cancel', attrs: { type: 'button' } });
+    const deleteBtn = el('button', {
+      className: 'kw-btn kw-btn--secondary',
+      text: 'Delete Account',
+      attrs: { type: 'button', disabled: true },
+    });
+    confirmInput.addEventListener('input', () => {
+      deleteBtn.disabled = confirmInput.value.trim() !== 'DELETE';
+    });
+    const dialog = el('dialog', {
+      className: 'kw-dialog',
+      children: [
+        el('div', { className: 'kw-dialog-title', text: 'Confirm Account Deletion' }),
+        el('div', {
+          className: 'kw-dialog-content kw-stack',
+          children: [
+            el('p', {
+              className: 'kw-body2',
+              text: 'The following profiles and all associated orders, campaigns, and shares will be permanently removed:',
+            }),
+            profileList,
+            el('div', { className: 'kw-input-box', children: [confirmInput] }),
+          ],
+        }),
+        el('div', { className: 'kw-dialog-actions', children: [cancelBtn, deleteBtn] }),
+      ],
+    });
+    cancelBtn.addEventListener('click', () => closeDialogModal(dialog));
+    deleteBtn.addEventListener('click', () => {
+      void this.runSelfDelete(dialog);
+    });
+    return dialog;
+  }
+
+  private async loadSelfProfiles(dialog: HTMLDialogElement): Promise<void> {
+    const list = dialog.querySelector('[data-role="profile-preview"]');
+    if (!list) return;
+    clearEl(list);
+    try {
+      renderProfileListItems(list, await fetchProfilesList('/api/v1/profiles'));
+    } catch {
+      list.appendChild(el('li', { text: 'Unable to preview profiles.' }));
+    }
+  }
+
+  private async runSelfDelete(dialog: HTMLDialogElement): Promise<void> {
+    try {
+      const profiles = await fetchProfilesList('/api/v1/profiles');
+      for (const profile of profiles) {
+        await this.deleteStep(`/api/v1/profiles/${encodeURIComponent(profile.profileId)}`);
+      }
+      await this.deleteStep('/api/v1/account/delete');
+      closeDialogModal(dialog);
+      setStatus(this.statusSlot, 'success', 'Account Deleted');
+      await attemptSignOut();
+      navigate('/login', true);
+    } catch (err: unknown) {
+      closeDialogModal(dialog);
+      setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Account deletion failed');
+    }
+  }
+}
+
+export function registerMediaAdminIslands(): void {
+  if (!customElements.get('kw-qr-uploader')) {
+    customElements.define('kw-qr-uploader', KwQrUploader);
+  }
+  if (!customElements.get('kw-qr-payment')) {
+    customElements.define('kw-qr-payment', KwQrPayment);
+  }
+  if (!customElements.get('kw-share-qr')) {
+    customElements.define('kw-share-qr', KwShareQr);
+  }
+  if (!customElements.get('kw-account-purge-stepper')) {
+    customElements.define('kw-account-purge-stepper', KwAccountPurgeStepper);
+  }
+}

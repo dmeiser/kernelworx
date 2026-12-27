@@ -36,12 +36,26 @@ export function getOAuthRedirectUrls(envUrl?: string): string[] {
   return urls;
 }
 
-// Configure Amplify with Cognito settings
+export function resolveCognitoEndpoint(raw?: string): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  if (trimmed.startsWith('/')) {
+    const origin = getBrowserOrigin();
+    return origin ? `${origin}${trimmed}` : trimmed;
+  }
+  return trimmed;
+}
+
+const userPoolEndpoint = resolveCognitoEndpoint(import.meta.env.VITE_COGNITO_ENDPOINT);
+
 Amplify.configure({
   Auth: {
     Cognito: {
       userPoolId: import.meta.env.VITE_COGNITO_USER_POOL_ID,
       userPoolClientId: import.meta.env.VITE_COGNITO_USER_POOL_CLIENT_ID,
+      ...(userPoolEndpoint ? { userPoolEndpoint } : {}),
       loginWith: {
         oauth: {
           domain: getCognitoDomain(),

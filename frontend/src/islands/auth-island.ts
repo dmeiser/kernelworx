@@ -1,0 +1,880 @@
+import {
+  associateWebAuthnCredential,
+  confirmResetPassword,
+  confirmSignIn,
+  confirmSignUp,
+  deleteWebAuthnCredential,
+  listWebAuthnCredentials,
+  resetPassword,
+  setUpTOTP,
+  signIn,
+  signInWithRedirect,
+  signUp,
+  updateMFAPreference,
+  updatePassword,
+  verifyTOTPSetup,
+  type AuthWebAuthnCredential,
+} from 'aws-amplify/auth';
+import QRCode from 'qrcode';
+import { PASSWORD_REGEX } from '../lib/authUtils';
+import { getMfaEnabledFromCognito } from '../lib/mfaStatus';
+import { enablePasskeyMfa, passkeyMfaFailureMessage } from '../lib/passkeyMfa';
+import { getSafeRedirect } from '../lib/redirect';
+import { clearEl, createCallout, createIcon, createWordmark, el } from '../shell/dom';
+import { navigate } from '../shell/router';
+
+function extractObjectMessage(err: unknown): string | undefined {
+  if (typeof err !== 'object' || err === null) return undefined;
+  const message = (err as { message?: unknown }).message;
+  return typeof message === 'string' && message.length > 0 ? message : undefined;
+}
+
+function errorText(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message;
+  return extractObjectMessage(err) ?? fallback;
+}
+
+function readRedirectTarget(): string {
+  const params = new URLSearchParams(window.location.search);
+  return getSafeRedirect(params.get('redirect'), '/home');
+}
+
+function buildField(
+  labelText: string,
+  inputAttrs: Record<string, string | boolean | undefined>,
+  helperText?: string,
+): { wrapper: HTMLDivElement; input: HTMLInputElement } {
+  const input = el('input', {
+    className: 'kw-input',
+    attrs: inputAttrs,
+  });
+  const id = typeof inputAttrs.id === 'string' ? inputAttrs.id : undefined;
+  const wrapper = el('div', {
+    className: 'kw-field',
+    children: [
+      el('label', { className: 'kw-label', text: labelText, attrs: { for: id } }),
+      el('div', { className: 'kw-input-box', children: [input] }),
+      helperText ? el('span', { className: 'kw-helper', text: helperText }) : null,
+    ],
+  });
+  return { wrapper, input };
+}
+
+function renderAuthHeader(title: string, subtitle: string): HTMLDivElement {
+  return el('div', {
+    className: 'kw-auth-header',
+    children: [
+      el('div', { className: 'kw-auth-brand', children: [createWordmark('/')] }),
+      el('h1', { className: 'kw-h4', text: title }),
+      el('p', { className: 'kw-body2', text: subtitle }),
+    ],
+  });
+}
+
+function validateSignupInput(email: string, password: string, confirm: string, ageChecked: boolean): string | null {
+  const checks: [() => boolean, string][] = [
+    [() => [email, password, confirm].every(Boolean), 'Email and password are required'],
+    [() => email.includes('@'), 'Please enter a valid email address'],
+    [
+      () => PASSWORD_REGEX.test(password),
+      'Password must be at least 15 characters and include uppercase, lowercase, number, and symbol',
+    ],
+    [() => password === confirm, 'Passwords do not match'],
+    [() => ageChecked, 'You must be 13 years or older to create an account'],
+  ];
+  return checks.find(([valid]) => !valid())?.[1] ?? null;
+}
+
+function validateResetInput(code: string, password: string, confirm: string): string | null {
+  if (!/^\d{6}$/.test(code.trim())) return 'Confirmation code must be 6 digits';
+  if (!PASSWORD_REGEX.test(password)) {
+    return 'Password must be at least 15 characters and include uppercase, lowercase, number, and symbol';
+  }
+  if (password !== confirm) return 'Passwords do not match';
+  return null;
+}
+
+function setBanner(slot: HTMLElement, severity: 'error' | 'success' | 'info', message: string | null): void {
+  clearEl(slot);
+  if (message) {
+    slot.appendChild(createCallout(severity, message));
+  }
+}
+
+export class KwAuthForm extends HTMLElement {
+  private mode = 'login';
+  private alertSlot: HTMLDivElement = el('div');
+
+  connectedCallback(): void {
+    this.mode = this.getAttribute('data-mode') ?? 'login';
+    this.renderMode();
+  }
+
+  private renderMode(): void {
+    clearEl(this);
+    this.alertSlot = el('div');
+    if (this.mode === 'signup') {
+      this.renderSignup();
+      return;
+    }
+    if (this.mode === 'forgot-password') {
+      this.renderForgotEmail();
+      return;
+    }
+    this.renderLogin();
+  }
+
+  private renderLogin(): void {
+    const emailField = buildField('Email', {
+      id: 'kw-login-email',
+      type: 'email',
+      required: true,
+      autocomplete: 'email',
+    });
+    const passwordField = buildField('Password', {
+      id: 'kw-login-password',
+      type: 'password',
+      required: true,
+      autocomplete: 'current-password',
+    });
+    const submitBtn = el('button', {
+      className: 'kw-btn kw-btn--primary kw-btn--lg kw-btn--full',
+      text: 'Sign In',
+      attrs: { type: 'submit' },
+    });
+    const passkeyBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined kw-btn--lg kw-btn--full',
+      attrs: { type: 'button' },
+      children: [createIcon('Fingerprint', 'kw-icon--sm'), 'Sign In with Passkey'],
+    });
+    const googleBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined kw-btn--lg kw-btn--full',
+      attrs: { type: 'button' },
+      children: [createIcon('Google', 'kw-icon--sm'), 'Continue with Google'],
+    });
+
+    const form = el('form', {
+      className: 'kw-stack',
+      children: [
+        emailField.wrapper,
+        passwordField.wrapper,
+        el('div', {
+          className: 'kw-row kw-row--right',
+          children: [el('a', { text: 'Forgot password?', attrs: { href: '/forgot-password', 'data-nav': true } })],
+        }),
+        submitBtn,
+        passkeyBtn,
+      ],
+    });
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.handleLoginSubmit(emailField.input.value.trim(), passwordField.input.value);
+    });
+    passkeyBtn.addEventListener('click', () => {
+      void this.handlePasskeyLogin(emailField.input.value.trim());
+    });
+    googleBtn.addEventListener('click', () => {
+      void this.handleGoogleLogin();
+    });
+
+    this.append(
+      renderAuthHeader('Welcome Back', 'Sign in to your KernelWorx account'),
+      this.alertSlot,
+      form,
+      el('div', { className: 'kw-auth-divider', text: 'OR' }),
+      googleBtn,
+      el('p', {
+        className: 'kw-body2 kw-text-center',
+        children: [
+          "Don't have an account? ",
+          el('a', { text: 'Sign up', attrs: { href: '/signup', 'data-nav': true } }),
+        ],
+      }),
+    );
+  }
+
+  private async handleLoginSubmit(email: string, password: string): Promise<void> {
+    setBanner(this.alertSlot, 'error', null);
+    try {
+      const result = await signIn({ username: email, password });
+      this.handleSignInResult(result.isSignedIn, result.nextStep?.signInStep);
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Login failed. Please check your credentials.'));
+    }
+  }
+
+  private handleSignInStep(step?: string): void {
+    const handlers: Record<string, () => void> = {
+      CONFIRM_SIGN_IN_WITH_TOTP_CODE: () => this.renderTotpChallenge(),
+      CONTINUE_SIGN_IN_WITH_FIRST_FACTOR_SELECTION: () => void this.selectWebAuthnFactor(),
+      CONFIRM_SIGN_IN_WITH_PASSWORD: () =>
+        setBanner(
+          this.alertSlot,
+          'error',
+          'No passkey found for this account. Please register a passkey first or use password login.',
+        ),
+    };
+    const handler = step ? handlers[step] : undefined;
+    if (handler) {
+      handler();
+      return;
+    }
+    setBanner(this.alertSlot, 'error', step ? `Unexpected authentication step: ${step}` : 'Authentication failed.');
+  }
+
+  private handleSignInResult(isSignedIn: boolean, step?: string): void {
+    if (isSignedIn) {
+      navigate(readRedirectTarget(), true);
+      return;
+    }
+    this.handleSignInStep(step);
+  }
+
+  private async selectWebAuthnFactor(): Promise<void> {
+    try {
+      const result = await confirmSignIn({ challengeResponse: 'WEB_AUTHN' });
+      this.handleSignInResult(result.isSignedIn, result.nextStep?.signInStep);
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Passkey authentication failed.'));
+    }
+  }
+
+  private async handlePasskeyLogin(email: string): Promise<void> {
+    if (!email) {
+      setBanner(this.alertSlot, 'error', 'Please enter your email address');
+      return;
+    }
+    setBanner(this.alertSlot, 'error', null);
+    try {
+      const result = await signIn({ username: email, options: { authFlowType: 'USER_AUTH' } });
+      this.handleSignInResult(result.isSignedIn, result.nextStep?.signInStep);
+    } catch (err: unknown) {
+      setBanner(
+        this.alertSlot,
+        'error',
+        errorText(err, 'Passkey authentication failed. Make sure you have a passkey registered.'),
+      );
+    }
+  }
+
+  private async handleGoogleLogin(): Promise<void> {
+    try {
+      const target = readRedirectTarget();
+      if (target !== '/home') {
+        sessionStorage.setItem('oauth_redirect', target);
+      }
+      await signInWithRedirect({ provider: 'Google' });
+    } catch {
+      setBanner(this.alertSlot, 'error', 'Google login failed. Please try again.');
+    }
+  }
+
+  private renderTotpChallenge(): void {
+    clearEl(this);
+    this.alertSlot = el('div');
+    const codeField = buildField('MFA Code', {
+      id: 'kw-mfa-code',
+      type: 'text',
+      required: true,
+      autocomplete: 'one-time-code',
+      maxlength: '6',
+      pattern: '[0-9]*',
+    });
+    const verifyBtn = el('button', {
+      className: 'kw-btn kw-btn--primary kw-btn--lg kw-btn--full',
+      text: 'Verify',
+      attrs: { type: 'submit' },
+    });
+    const backBtn = el('button', {
+      className: 'kw-btn kw-btn--text kw-btn--full',
+      text: 'Back to Login',
+      attrs: { type: 'button' },
+    });
+    const form = el('form', {
+      className: 'kw-stack',
+      children: [codeField.wrapper, verifyBtn, backBtn],
+    });
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.handleTotpSubmit(codeField.input.value.trim());
+    });
+    backBtn.addEventListener('click', () => {
+      this.renderMode();
+    });
+    this.append(
+      renderAuthHeader('Welcome Back', 'Enter the 6-digit code from your authenticator app'),
+      this.alertSlot,
+      form,
+    );
+  }
+
+  private async handleTotpSubmit(code: string): Promise<void> {
+    setBanner(this.alertSlot, 'error', null);
+    try {
+      const result = await confirmSignIn({ challengeResponse: code });
+      if (result.isSignedIn) {
+        navigate(readRedirectTarget(), true);
+        return;
+      }
+      setBanner(this.alertSlot, 'error', 'MFA verification failed');
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Invalid MFA code'));
+    }
+  }
+
+  private renderSignup(): void {
+    const emailField = buildField('Email Address', {
+      id: 'kw-signup-email',
+      type: 'email',
+      required: true,
+      autocomplete: 'email',
+    });
+    const passwordField = buildField(
+      'Password',
+      { id: 'kw-signup-password', type: 'password', required: true, autocomplete: 'new-password' },
+      'Minimum 15 characters with uppercase, lowercase, numbers, and symbols',
+    );
+    const confirmField = buildField('Confirm Password', {
+      id: 'kw-signup-confirm',
+      type: 'password',
+      required: true,
+      autocomplete: 'new-password',
+    });
+    const ageInput = el('input', { attrs: { type: 'checkbox', required: true, id: 'kw-signup-age' } });
+    const ageLabel = el('label', {
+      className: 'kw-check-label',
+      attrs: { for: 'kw-signup-age' },
+      children: [
+        el('span', { className: 'kw-checkbox', children: [ageInput] }),
+        'I confirm that I am 13 years of age or older',
+      ],
+    });
+    const submitBtn = el('button', {
+      className: 'kw-btn kw-btn--primary kw-btn--lg kw-btn--full',
+      text: 'Create Account',
+      attrs: { type: 'submit' },
+    });
+    const form = el('form', {
+      className: 'kw-stack',
+      children: [emailField.wrapper, passwordField.wrapper, confirmField.wrapper, ageLabel, submitBtn],
+    });
+    form.noValidate = true;
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.handleSignupSubmit(
+        emailField.input.value.trim(),
+        passwordField.input.value,
+        confirmField.input.value,
+        ageInput.checked,
+      );
+    });
+    this.append(
+      renderAuthHeader('Create Account', 'Join KernelWorx to manage your popcorn sales'),
+      this.alertSlot,
+      form,
+      el('p', {
+        className: 'kw-body2 kw-text-center',
+        children: [
+          'Already have an account? ',
+          el('a', { text: 'Sign In', attrs: { href: '/login', 'data-nav': true } }),
+        ],
+      }),
+    );
+  }
+
+  private async handleSignupSubmit(
+    email: string,
+    password: string,
+    confirm: string,
+    ageChecked: boolean,
+  ): Promise<void> {
+    const validationError = validateSignupInput(email, password, confirm, ageChecked);
+    if (validationError) {
+      setBanner(this.alertSlot, 'error', validationError);
+      return;
+    }
+    setBanner(this.alertSlot, 'error', null);
+    try {
+      const result = await signUp({
+        username: email,
+        password,
+        options: { userAttributes: { email }, autoSignIn: true },
+      });
+      if (result.nextStep.signUpStep === 'CONFIRM_SIGN_UP') {
+        this.renderSignupVerify(email);
+        return;
+      }
+      navigate('/login', true);
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Signup failed. Please try again'));
+    }
+  }
+
+  private renderSignupVerify(email: string): void {
+    clearEl(this);
+    this.alertSlot = el('div');
+    setBanner(this.alertSlot, 'success', 'Please check your email for a verification code');
+    const codeField = buildField('Verification Code', {
+      id: 'kw-verify-code',
+      type: 'text',
+      required: true,
+      autocomplete: 'one-time-code',
+    });
+    const verifyBtn = el('button', {
+      className: 'kw-btn kw-btn--primary kw-btn--lg kw-btn--full',
+      text: 'Verify Email',
+      attrs: { type: 'submit' },
+    });
+    const form = el('form', {
+      className: 'kw-stack',
+      children: [codeField.wrapper, verifyBtn],
+    });
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.handleSignupConfirm(email, codeField.input.value.trim());
+    });
+    this.append(renderAuthHeader('Verify Email', `We've sent a verification code to ${email}.`), this.alertSlot, form);
+  }
+
+  private async handleSignupConfirm(email: string, code: string): Promise<void> {
+    try {
+      await confirmSignUp({ username: email, confirmationCode: code });
+      setBanner(this.alertSlot, 'success', 'Email verified! Redirecting to sign in...');
+      navigate('/login', true);
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Verification failed. Please try again'));
+    }
+  }
+
+  private renderForgotEmail(): void {
+    const emailField = buildField('Email', {
+      id: 'kw-forgot-email',
+      type: 'email',
+      required: true,
+      autocomplete: 'email',
+    });
+    const sendBtn = el('button', {
+      className: 'kw-btn kw-btn--primary kw-btn--lg kw-btn--full',
+      text: 'Send Reset Code',
+      attrs: { type: 'submit' },
+    });
+    const form = el('form', {
+      className: 'kw-stack',
+      children: [emailField.wrapper, sendBtn],
+    });
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.handleResetRequest(emailField.input.value.trim());
+    });
+    this.append(
+      renderAuthHeader('Reset Password', 'Enter your email to receive a reset code'),
+      this.alertSlot,
+      form,
+      el('p', {
+        className: 'kw-body2 kw-text-center',
+        children: [
+          'Remember your password? ',
+          el('a', { text: 'Sign In', attrs: { href: '/login', 'data-nav': true } }),
+        ],
+      }),
+    );
+  }
+
+  private async handleResetRequest(email: string): Promise<void> {
+    if (!email || !email.includes('@')) {
+      setBanner(this.alertSlot, 'error', 'Please enter a valid email address');
+      return;
+    }
+    try {
+      await resetPassword({ username: email });
+    } catch {
+      // Keep confirmation uniform to avoid account enumeration.
+    }
+    this.renderForgotConfirm(email);
+  }
+
+  private renderForgotConfirm(email: string): void {
+    clearEl(this);
+    this.alertSlot = el('div');
+    setBanner(this.alertSlot, 'success', `If an account exists for ${email}, a reset code has been sent.`);
+    const codeField = buildField('Confirmation Code', {
+      id: 'kw-reset-code',
+      type: 'text',
+      required: true,
+      autocomplete: 'one-time-code',
+      maxlength: '6',
+    });
+    const newPasswordField = buildField(
+      'New Password',
+      {
+        id: 'kw-new-password',
+        type: 'password',
+        required: true,
+        autocomplete: 'new-password',
+        'data-testid': 'new-password',
+      },
+      'Minimum 15 characters with uppercase, lowercase, numbers, and symbols',
+    );
+    const confirmPasswordField = buildField('Confirm New Password', {
+      id: 'kw-confirm-password',
+      type: 'password',
+      required: true,
+      autocomplete: 'new-password',
+      'data-testid': 'confirm-password',
+    });
+    const submitBtn = el('button', {
+      className: 'kw-btn kw-btn--primary kw-btn--lg kw-btn--full',
+      text: 'Reset Password',
+      attrs: { type: 'submit' },
+    });
+    const form = el('form', {
+      className: 'kw-stack',
+      children: [codeField.wrapper, newPasswordField.wrapper, confirmPasswordField.wrapper, submitBtn],
+    });
+    form.noValidate = true;
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.handleResetConfirm(
+        email,
+        codeField.input.value,
+        newPasswordField.input.value,
+        confirmPasswordField.input.value,
+      );
+    });
+    this.append(
+      renderAuthHeader('Reset Password', 'Enter the confirmation code and your new password'),
+      this.alertSlot,
+      form,
+    );
+  }
+
+  private async handleResetConfirm(email: string, code: string, password: string, confirm: string): Promise<void> {
+    const validationError = validateResetInput(code, password, confirm);
+    if (validationError) {
+      setBanner(this.alertSlot, 'error', validationError);
+      return;
+    }
+    try {
+      await confirmResetPassword({ username: email, confirmationCode: code.trim(), newPassword: password });
+      navigate('/login', true);
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Unable to reset password. Please try again.'));
+    }
+  }
+}
+
+export class KwMfaDialog extends HTMLElement {
+  private dialog: HTMLDialogElement | null = null;
+  private content: HTMLDivElement | null = null;
+  private alertSlot: HTMLDivElement = el('div');
+
+  connectedCallback(): void {
+    if (this.dialog) return;
+    const closeBtn = el('button', {
+      className: 'kw-btn kw-btn--icon',
+      attrs: { type: 'button', 'aria-label': 'Close' },
+      children: [createIcon('Close', 'kw-icon--sm')],
+    });
+    closeBtn.addEventListener('click', () => this.close());
+    this.content = el('div', { className: 'kw-dialog-content kw-stack' });
+    this.dialog = el('dialog', {
+      className: 'kw-dialog',
+      children: [el('div', { className: 'kw-dialog-title', children: ['Set Up MFA', closeBtn] }), this.content],
+    });
+    this.appendChild(this.dialog);
+  }
+
+  open(): void {
+    if (!this.dialog) return;
+    if (typeof this.dialog.showModal === 'function') {
+      this.dialog.showModal();
+    } else {
+      this.dialog.setAttribute('open', '');
+    }
+    void this.loadSetup();
+  }
+
+  close(): void {
+    if (!this.dialog) return;
+    if (typeof this.dialog.close === 'function') {
+      this.dialog.close();
+    } else {
+      this.dialog.removeAttribute('open');
+    }
+  }
+
+  private async loadSetup(): Promise<void> {
+    if (!this.content) return;
+    clearEl(this.content);
+    this.alertSlot = el('div');
+    this.content.appendChild(this.alertSlot);
+    try {
+      const enabled = await getMfaEnabledFromCognito();
+      if (enabled) {
+        setBanner(this.alertSlot, 'success', 'Multi-factor authentication is already enabled on your account.');
+        return;
+      }
+      const totp = await setUpTOTP();
+      const uri = totp.getSetupUri('KernelWorx').href;
+      const dataUrl = await QRCode.toDataURL(uri);
+      this.renderSetupForm(dataUrl, totp.sharedSecret);
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Failed to initialize MFA setup'));
+    }
+  }
+
+  private renderSetupForm(qrDataUrl: string, secret: string): void {
+    if (!this.content) return;
+    const codeField = buildField('Verification Code', {
+      id: 'kw-mfa-setup-code',
+      type: 'text',
+      required: true,
+      maxlength: '6',
+      autocomplete: 'one-time-code',
+    });
+    const verifyBtn = el('button', {
+      className: 'kw-btn kw-btn--primary kw-btn--full',
+      text: 'Verify & Enable MFA',
+      attrs: { type: 'submit' },
+    });
+    const form = el('form', {
+      className: 'kw-stack',
+      children: [codeField.wrapper, verifyBtn],
+    });
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.verifySetup(codeField.input.value.trim());
+    });
+    this.content.append(
+      el('div', {
+        className: 'kw-row kw-row--center',
+        children: [el('img', { className: 'kw-qr-img', attrs: { src: qrDataUrl, alt: 'MFA QR Code' } })],
+      }),
+      el('div', { className: 'kw-paper--outlined kw-mono', text: secret }),
+      form,
+    );
+  }
+
+  private async verifySetup(code: string): Promise<void> {
+    try {
+      await verifyTOTPSetup({ code });
+      await updateMFAPreference({ totp: 'PREFERRED' });
+      setBanner(this.alertSlot, 'success', 'MFA enabled — sign in again');
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Invalid verification code'));
+    }
+  }
+}
+
+export class KwPasskeyManager extends HTMLElement {
+  private listSlot: HTMLDivElement = el('div', { className: 'kw-stack kw-stack--sm' });
+  private alertSlot: HTMLDivElement = el('div');
+
+  connectedCallback(): void {
+    clearEl(this);
+    const registerBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined',
+      attrs: { type: 'button' },
+      children: [createIcon('Fingerprint', 'kw-icon--sm'), 'Add Passkey'],
+    });
+    registerBtn.addEventListener('click', () => {
+      void this.handleRegister();
+    });
+    this.append(el('div', { className: 'kw-stack', children: [this.alertSlot, this.listSlot, registerBtn] }));
+    void this.loadCredentials();
+  }
+
+  private async loadCredentials(): Promise<void> {
+    clearEl(this.listSlot);
+    try {
+      const response = await listWebAuthnCredentials();
+      if (response.credentials.length === 0) {
+        this.listSlot.appendChild(el('p', { className: 'kw-body2', text: 'No passkeys registered yet.' }));
+        return;
+      }
+      for (const cred of response.credentials) {
+        this.listSlot.appendChild(this.renderCredentialRow(cred));
+      }
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Failed to load passkeys'));
+    }
+  }
+
+  private renderCredentialRow(cred: AuthWebAuthnCredential): HTMLDivElement {
+    const deleteBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined-danger kw-btn--sm',
+      text: 'Delete',
+      attrs: { type: 'button' },
+    });
+    deleteBtn.addEventListener('click', () => {
+      if (cred.credentialId) {
+        void this.handleDelete(cred.credentialId);
+      }
+    });
+    return el('div', {
+      className: 'kw-paper--outlined kw-row kw-row--between',
+      children: [
+        el('span', { className: 'kw-body2', text: cred.friendlyCredentialName || cred.credentialId || 'Passkey' }),
+        deleteBtn,
+      ],
+    });
+  }
+
+  private async handleRegister(): Promise<void> {
+    setBanner(this.alertSlot, 'error', null);
+    try {
+      await associateWebAuthnCredential();
+      await this.enablePasskeyPreference();
+      await this.loadCredentials();
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Failed to register passkey.'));
+    }
+  }
+
+  private async enablePasskeyPreference(): Promise<void> {
+    try {
+      await enablePasskeyMfa();
+      setBanner(this.alertSlot, 'success', 'Passkey registered and enabled.');
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', passkeyMfaFailureMessage(err));
+    }
+  }
+
+  private async handleDelete(credentialId: string): Promise<void> {
+    setBanner(this.alertSlot, 'error', null);
+    try {
+      await deleteWebAuthnCredential({ credentialId });
+      await this.loadCredentials();
+    } catch (err: unknown) {
+      setBanner(this.alertSlot, 'error', errorText(err, 'Failed to delete passkey'));
+    }
+  }
+}
+
+export class KwSecuritySettings extends HTMLElement {
+  private mfaSlot: HTMLDivElement = el('div', { className: 'kw-stack kw-stack--sm' });
+  private passwordAlert: HTMLDivElement = el('div');
+
+  connectedCallback(): void {
+    clearEl(this);
+    this.append(
+      el('div', {
+        className: 'kw-stack kw-stack--lg',
+        children: [this.buildPasswordSection(), this.buildMfaSection(), this.buildPasskeySection()],
+      }),
+    );
+    void this.loadMfaStatus();
+  }
+
+  private buildPasswordSection(): HTMLElement {
+    const oldPw = buildField('Current Password', { id: 'kw-old-pw', type: 'password', required: true });
+    const newPw = buildField('New Password', { id: 'kw-sec-new-pw', type: 'password', required: true });
+    const submitBtn = el('button', {
+      className: 'kw-btn kw-btn--primary',
+      text: 'Change Password',
+      attrs: { type: 'submit' },
+    });
+    const form = el('form', {
+      className: 'kw-stack',
+      children: [oldPw.wrapper, newPw.wrapper, el('div', { children: [submitBtn] })],
+    });
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void this.handlePasswordChange(oldPw.input.value, newPw.input.value);
+    });
+    return el('section', {
+      className: 'kw-card kw-card-body kw-stack',
+      children: [el('h2', { className: 'kw-h6', text: 'Change Password' }), this.passwordAlert, form],
+    });
+  }
+
+  private async handlePasswordChange(oldPassword: string, newPassword: string): Promise<void> {
+    if (!PASSWORD_REGEX.test(newPassword)) {
+      setBanner(
+        this.passwordAlert,
+        'error',
+        'Password must be at least 15 characters and include uppercase, lowercase, number, and symbol',
+      );
+      return;
+    }
+    try {
+      await updatePassword({ oldPassword, newPassword });
+      setBanner(this.passwordAlert, 'success', 'Password updated successfully.');
+    } catch (err: unknown) {
+      setBanner(this.passwordAlert, 'error', errorText(err, 'Failed to change password'));
+    }
+  }
+
+  private buildMfaSection(): HTMLElement {
+    return el('section', {
+      className: 'kw-card kw-card-body kw-stack',
+      children: [el('h2', { className: 'kw-h6', text: 'Multi-Factor Authentication (MFA)' }), this.mfaSlot],
+    });
+  }
+
+  private async loadMfaStatus(): Promise<void> {
+    clearEl(this.mfaSlot);
+    let enabled = false;
+    try {
+      enabled = await getMfaEnabledFromCognito();
+    } catch {
+      enabled = false;
+    }
+    const statusText = enabled ? 'MFA is enabled on your account.' : 'MFA is not currently enabled.';
+    const actionBtn = el('button', {
+      className: enabled ? 'kw-btn kw-btn--outlined-danger' : 'kw-btn kw-btn--primary',
+      text: enabled ? 'Disable MFA' : 'Set Up MFA',
+      attrs: { type: 'button' },
+    });
+    actionBtn.addEventListener('click', () => {
+      if (enabled) {
+        void this.disableMfa();
+        return;
+      }
+      this.openSetupDialog();
+    });
+    this.mfaSlot.append(el('p', { className: 'kw-body2', text: statusText }), el('div', { children: [actionBtn] }));
+  }
+
+  private async disableMfa(): Promise<void> {
+    try {
+      await updateMFAPreference({ totp: 'DISABLED' });
+      await this.loadMfaStatus();
+    } catch (err: unknown) {
+      clearEl(this.mfaSlot);
+      this.mfaSlot.appendChild(createCallout('error', errorText(err, 'Failed to disable MFA')));
+    }
+  }
+
+  private openSetupDialog(): void {
+    let dialog = document.querySelector('kw-mfa-dialog') as KwMfaDialog | null;
+    if (!dialog) {
+      dialog = document.createElement('kw-mfa-dialog') as KwMfaDialog;
+      document.body.appendChild(dialog);
+    }
+    dialog.open();
+  }
+
+  private buildPasskeySection(): HTMLElement {
+    return el('section', {
+      className: 'kw-card kw-card-body kw-stack',
+      children: [el('h2', { className: 'kw-h6', text: 'Passkeys' }), document.createElement('kw-passkey-manager')],
+    });
+  }
+}
+
+export function registerAuthIslands(): void {
+  if (!customElements.get('kw-auth-form')) {
+    customElements.define('kw-auth-form', KwAuthForm);
+  }
+  if (!customElements.get('kw-mfa-dialog')) {
+    customElements.define('kw-mfa-dialog', KwMfaDialog);
+  }
+  if (!customElements.get('kw-passkey-manager')) {
+    customElements.define('kw-passkey-manager', KwPasskeyManager);
+  }
+  if (!customElements.get('kw-security-settings')) {
+    customElements.define('kw-security-settings', KwSecuritySettings);
+  }
+}

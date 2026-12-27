@@ -1,0 +1,325 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as amplifyAuth from 'aws-amplify/auth';
+import htmx from 'htmx.org';
+import {
+  authenticatedFetch,
+  buildErrorPrefix,
+  bumpShellCacheVersion,
+  extractErrorMessage,
+  GENERIC_ERROR_TOAST,
+  getShellCacheVersion,
+  installHtmxBridge,
+  isAuthApiPath,
+  isMfaRequiredResponse,
+  MAIN_CONTENT_ID,
+  openMfaDialog,
+  refreshIdToken,
+  refreshShellFrame,
+  renderInlineError,
+  renderMfaRequiredState,
+  SHELL_FRAME_ID,
+} from './htmxBridge';
+
+vi.mock('aws-amplify/auth', () => ({
+  fetchAuthSession: vi.fn(),
+}));
+
+vi.mock('htmx.org', () => ({
+  default: {
+    ajax: vi.fn().mockResolvedValue(undefined),
+    config: {},
+  },
+}));
+
+describe('shell/htmxBridge', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    document.body.innerHTML = '';
+    window.history.replaceState({}, '', '/home');
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValue({
+      tokens: { idToken: { toString: () => 'id-token-1' } },
+    } as never);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('tracks shell cache version increments', () => {
+    const start = getShellCacheVersion();
+    expect(bumpShellCacheVersion()).toBe(start + 1);
+    expect(getShellCacheVersion()).toBe(start + 1);
+  });
+
+  it('identifies auth API paths and excludes public paths', () => {
+    expect(isAuthApiPath('/api/ui/account/home')).toBe(true);
+    expect(isAuthApiPath('/api/v1/profiles')).toBe(true);
+    expect(isAuthApiPath('/api/public/offers/c/t')).toBe(false);
+    expect(isAuthApiPath('http://[invalid')).toBe(false);
+  });
+
+  it('refreshes id token and handles failures gracefully', async () => {
+    expect(await refreshIdToken()).toBe('id-token-1');
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({ tokens: {} } as never);
+    expect(await refreshIdToken(true)).toBeNull();
+    vi.mocked(amplifyAuth.fetchAuthSession).mockRejectedValueOnce(new Error('offline'));
+    expect(await refreshIdToken(true)).toBeNull();
+  });
+
+  it('maps route paths to frozen baseline error prefixes', () => {
+    expect(buildErrorPrefix('/scouts/p1/campaigns/c1/orders')).toBe('Failed to load orders');
+    expect(buildErrorPrefix('/scouts/p1/campaigns/c1/summary')).toBe('Failed to load summary');
+    expect(buildErrorPrefix('/scouts/p1/campaigns')).toBe('Failed to load campaigns');
+    expect(buildErrorPrefix('/scouts')).toBe('Failed to load profiles');
+    expect(buildErrorPrefix('/catalogs')).toBe('Failed to load catalogs');
+    expect(buildErrorPrefix('/payment-methods')).toBe('Failed to load payment methods');
+    expect(buildErrorPrefix('/account/settings')).toBe('Failed to load account information');
+    expect(buildErrorPrefix('/home')).toBe('Failed to load');
+  });
+
+  it('extracts JSON error messages with status fallback', () => {
+    expect(extractErrorMessage(JSON.stringify({ message: 'Boom' }), 500)).toBe('Boom');
+    expect(extractErrorMessage(JSON.stringify({ error: 'Down' }), 503)).toBe('Down');
+    expect(extractErrorMessage('plain text', 502)).toBe('Request failed (502)');
+  });
+
+  it('detects MFA required responses via HX-Trigger or body', () => {
+    const mkXhr = (status: number, body: string, trigger = '') => ({
+      status,
+      responseText: body,
+      getResponseHeader: (name: string) => (name === 'HX-Trigger' ? trigger : null),
+    });
+    expect(isMfaRequiredResponse(mkXhr(400, 'MFA_REQUIRED'))).toBe(false);
+    expect(isMfaRequiredResponse(mkXhr(403, '', 'kw:mfa-required'))).toBe(true);
+    expect(isMfaRequiredResponse(mkXhr(403, '{"code":"MFA_REQUIRED"}'))).toBe(true);
+    expect(isMfaRequiredResponse(mkXhr(403, 'forbidden'))).toBe(false);
+  });
+
+  it('renders MFA required state and opens dialog when button clicked', () => {
+    const target = document.createElement('div');
+    const dialog = document.createElement('kw-mfa-dialog') as HTMLElement & { open: () => void };
+    dialog.open = vi.fn();
+    document.body.append(target, dialog);
+
+    renderMfaRequiredState(target);
+    expect(target.querySelector('[data-testid="mfa-setup-required-state"]')).not.toBeNull();
+    (target.querySelector('button') as HTMLButtonElement).click();
+    expect(dialog.open).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates kw-mfa-dialog if missing when opening', () => {
+    openMfaDialog();
+    expect(document.querySelector('kw-mfa-dialog')).not.toBeNull();
+  });
+
+  it('renders inline error callout and shows generic error toast', () => {
+    const target = document.createElement('div');
+    renderInlineError(target, 500, JSON.stringify({ message: 'DB down' }), '/scouts');
+    expect(target.querySelector('[role="alert"]')?.textContent).toBe('Failed to load profiles: DB down');
+    expect(document.body.textContent).toContain(GENERIC_ERROR_TOAST);
+  });
+
+  it('handles htmx configRequest, beforeSwap 422, responseError, and custom events', async () => {
+    const body = document.createElement('div');
+    const origBody = document.body;
+    installHtmxBridge();
+    await refreshIdToken();
+
+    const authDetail = { path: '/api/ui/account/home', headers: {} as Record<string, string> };
+    origBody.dispatchEvent(new CustomEvent('htmx:configRequest', { detail: authDetail }));
+    expect(authDetail.headers.Authorization).toBe('Bearer id-token-1');
+    expect(authDetail.headers['X-Requested-With']).toBe('fetch');
+
+    const pubDetail = { path: '/api/public/offers/c/t', headers: {} as Record<string, string> };
+    origBody.dispatchEvent(new CustomEvent('htmx:configRequest', { detail: pubDetail }));
+    expect(pubDetail.headers.Authorization).toBeUndefined();
+
+    const swap422 = { xhr: { status: 422 }, shouldSwap: false, isError: true };
+    origBody.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swap422 }));
+    expect(swap422.shouldSwap).toBe(true);
+    expect(swap422.isError).toBe(false);
+
+    const target = document.createElement('div');
+    target.id = MAIN_CONTENT_ID;
+    origBody.appendChild(target);
+
+    origBody.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 500, responseText: JSON.stringify({ message: 'Oops' }), getResponseHeader: () => '' },
+          target,
+          requestConfig: { verb: 'get', path: '/api/ui/account/home', headers: {} },
+        },
+      }),
+    );
+    expect(target.textContent).toContain('Failed to load: Oops');
+
+    window.history.replaceState({}, '', '/admin');
+    origBody.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 403, responseText: 'MFA_REQUIRED', getResponseHeader: () => '' },
+          target,
+          requestConfig: { verb: 'get', path: '/api/ui/admin/shell', headers: {} },
+        },
+      }),
+    );
+    expect(target.querySelector('[data-testid="mfa-setup-required-state"]')).not.toBeNull();
+
+    window.history.replaceState({}, '', '/home');
+    origBody.dispatchEvent(new CustomEvent('kw:mfa-required'));
+    expect(document.querySelector('kw-mfa-dialog')).not.toBeNull();
+
+    const frame = document.createElement('div');
+    frame.id = SHELL_FRAME_ID;
+    origBody.appendChild(frame);
+    origBody.dispatchEvent(new CustomEvent('kw:shell-refresh'));
+    await Promise.resolve();
+    await refreshShellFrame();
+    expect(htmx.ajax).toHaveBeenCalled();
+    expect(body).toBeDefined();
+  });
+
+  it('retries 401 once via htmxBridge and ignores missing shell frame', async () => {
+    installHtmxBridge();
+    const target = document.createElement('div');
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'fresh-token' } },
+    } as never);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 401, responseText: '', getResponseHeader: () => '' },
+          target,
+          requestConfig: { verb: 'get', path: '/api/ui/profiles', headers: {} },
+        },
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(htmx.ajax).toHaveBeenCalledWith(
+        'get',
+        '/api/ui/profiles',
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: 'Bearer fresh-token', 'X-KW-Retry': '1' }),
+        }),
+      );
+    });
+    await refreshShellFrame();
+  });
+
+  it('authenticatedFetch attaches headers and retries once on 401', async () => {
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValue({
+      tokens: { idToken: { toString: () => 'tok-2' } },
+    } as never);
+    await refreshIdToken(true);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await authenticatedFetch('/api/v1/profiles');
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const firstHeaders = fetchMock.mock.calls[0]?.[1]?.headers as Headers;
+    expect(firstHeaders.get('Authorization')).toBe('Bearer tok-2');
+    expect(firstHeaders.get('X-Requested-With')).toBe('fetch');
+  });
+
+  it('authenticatedFetch returns non-401 immediately', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const res = await authenticatedFetch('/api/v1/profiles');
+    expect(res.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('redirects on repeated 401 or failed token refresh', async () => {
+    const assignSpy = vi.fn();
+    vi.stubGlobal('location', { ...window.location, pathname: '/scouts', search: '?tab=1', assign: assignSpy });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValue({ tokens: {} } as never);
+
+    await authenticatedFetch('/api/v1/profiles');
+    expect(assignSpy).toHaveBeenCalledWith(`/login?redirect=${encodeURIComponent('/scouts?tab=1')}`);
+
+    assignSpy.mockClear();
+    installHtmxBridge();
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 401, responseText: '', getResponseHeader: () => '' },
+          target,
+          requestConfig: { verb: 'get', path: '/api/ui/profiles', headers: { 'X-KW-Retry': '1' } },
+        },
+      }),
+    );
+    expect(assignSpy).toHaveBeenCalled();
+
+    assignSpy.mockClear();
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({ tokens: {} } as never);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 401, responseText: '', getResponseHeader: () => '' },
+          target,
+          requestConfig: { verb: 'get', path: '/api/ui/profiles', headers: {} },
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(assignSpy).toHaveBeenCalled());
+  });
+
+  it('handles non-500 response errors, missing main content, and redirectToLogin default', async () => {
+    const assignSpy = vi.fn();
+    vi.stubGlobal('location', { ...window.location, pathname: '/home', search: '', assign: assignSpy });
+    const { redirectToLogin } = await import('./htmxBridge');
+    redirectToLogin('/catalogs');
+    expect(assignSpy).toHaveBeenCalledWith(`/login?redirect=${encodeURIComponent('/catalogs')}`);
+
+    installHtmxBridge();
+    document.body.innerHTML = '';
+    const target = document.createElement('div');
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 404, responseText: 'not found', getResponseHeader: () => '' },
+          target,
+          requestConfig: { verb: 'get', path: '/api/ui/missing', headers: {} },
+        },
+      }),
+    );
+    document.body.dispatchEvent(new CustomEvent('kw:mfa-required'));
+    expect(document.querySelector('kw-mfa-dialog')).not.toBeNull();
+
+    assignSpy.mockClear();
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({}), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'tok-ok' } },
+    } as never);
+    await refreshIdToken(true);
+    const okRes = await authenticatedFetch('/api/v1/ok', { headers: { 'x-custom': '1' } });
+    expect(okRes.status).toBe(200);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(extractErrorMessage('{}', 500)).toBe('Request failed (500)');
+
+    expect(isMfaRequiredResponse({ status: 403, responseText: 'denied', getResponseHeader: () => null })).toBe(false);
+
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({ tokens: {} } as never);
+    await refreshIdToken(true);
+    const noTokDetail = { path: '/api/ui/account/home', headers: {} as Record<string, string> };
+    document.body.dispatchEvent(new CustomEvent('htmx:configRequest', { detail: noTokDetail }));
+    expect(noTokDetail.headers.Authorization).toBeUndefined();
+
+    const swap200 = { xhr: { status: 200 }, shouldSwap: true, isError: false };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swap200 }));
+    expect(swap200.shouldSwap).toBe(true);
+
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({ tokens: {} } as never);
+    await authenticatedFetch('/api/v1/no-token');
+  });
+});
