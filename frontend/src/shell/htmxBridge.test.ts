@@ -129,6 +129,7 @@ describe('shell/htmxBridge', () => {
   it('renders inline error callout and shows generic error toast', () => {
     const target = document.createElement('div');
     renderInlineError(target, 500, JSON.stringify({ message: 'DB down' }), '/scouts');
+    expect(target.querySelector('.kw-container')).toBeNull();
     expect(target.querySelector('[role="alert"]')!.textContent).toBe('Failed to load profiles: DB down');
     expect(target.textContent).toContain('My Scouts');
     expect(target.textContent).toContain('No Scouts Yet');
@@ -136,6 +137,7 @@ describe('shell/htmxBridge', () => {
 
     const campaignsTarget = document.createElement('div');
     renderInlineError(campaignsTarget, 500, JSON.stringify({ message: 'Timeout' }), '/scouts/p-1/campaigns');
+    expect(campaignsTarget.querySelector('.kw-container')).toBeNull();
     expect(campaignsTarget.querySelector('[role="alert"]')!.textContent).toBe('Failed to load campaigns: Timeout');
     expect(campaignsTarget.textContent).toContain('No Sales Campaigns Yet');
     expect(campaignsTarget.querySelector('nav.kw-breadcrumbs')).not.toBeNull();
@@ -149,6 +151,17 @@ describe('shell/htmxBridge', () => {
     const manageTarget = document.createElement('div');
     renderInlineError(manageTarget, 500, JSON.stringify({ message: 'Boom' }), '/scouts/prof-1/manage');
     expect(manageTarget.querySelector('[role="alert"]')?.textContent).toBe('Profile not found');
+  });
+
+  it('renders admin catalogs tab error inside panel without firing a toast', () => {
+    const adminCatalogsPanel = document.createElement('div');
+    adminCatalogsPanel.id = 'kw-admin-tab-panel';
+    renderInlineError(adminCatalogsPanel, 500, JSON.stringify({ message: 'Catalog boom' }), '/admin');
+    expect(adminCatalogsPanel.querySelector('section.kw-admin-users-section')).not.toBeNull();
+    expect(adminCatalogsPanel.querySelector('h6')?.textContent).toBe('Shared Product Catalogs');
+    expect(adminCatalogsPanel.textContent).toContain('Manage admin-created product catalogs shared with all users.');
+    expect(adminCatalogsPanel.querySelector('[role="alert"]')?.textContent).toBe('Failed to load: Catalog boom');
+    expect(document.body.textContent).not.toContain(GENERIC_ERROR_TOAST);
   });
 
   it('renders public buyer unavailable alert on /o/ and retryable receipt error on /r/ without toast', () => {

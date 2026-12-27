@@ -232,7 +232,9 @@ function buildScoutsErrorFallback(alert: HTMLElement): HTMLDivElement {
                       el('span', {
                         className: 'kw-switch',
                         children: [
-                          el('input', { attrs: { type: 'checkbox', role: 'switch', 'aria-label': 'Show read-only' } }),
+                          el('input', {
+                            attrs: { type: 'checkbox', role: 'switch', 'aria-label': 'Show read-only', checked: true },
+                          }),
                           el('span', {
                             className: 'kw-switch-track',
                             children: [el('span', { className: 'kw-switch-thumb' })],
@@ -244,13 +246,13 @@ function buildScoutsErrorFallback(alert: HTMLElement): HTMLDivElement {
                   }),
                   el('button', {
                     className: 'kw-btn kw-btn--outlined',
-                    text: 'Accept Invite',
                     attrs: { type: 'button', 'data-nav': '/accept-invite' },
+                    children: [createIcon('CardGiftcard', 'kw-icon--sm'), 'Accept Invite'],
                   }),
                   el('button', {
                     className: 'kw-btn kw-btn--primary',
-                    text: 'Create Scout',
                     attrs: { type: 'button' },
+                    children: [createIcon('Add', 'kw-icon--sm'), 'Create Scout'],
                   }),
                 ],
               }),
@@ -261,16 +263,11 @@ function buildScoutsErrorFallback(alert: HTMLElement): HTMLDivElement {
     ],
   });
   return el('div', {
-    className: 'kw-container',
+    className: 'kw-stack kw-stack--lg',
     children: [
       headerCard,
-      el('div', {
-        className: 'kw-stack kw-stack--lg',
-        children: [
-          alert,
-          buildEmptyStateCard('No Scouts Yet', 'Create your first Scout profile or accept an invite to get started.'),
-        ],
-      }),
+      alert,
+      buildEmptyStateCard('No Scouts Yet', 'Create your first Scout profile or accept an invite to get started.'),
     ],
   });
 }
@@ -322,8 +319,8 @@ function buildCampaignsErrorFallback(alert: HTMLElement): HTMLDivElement {
                 children: [
                   el('button', {
                     className: 'kw-btn kw-btn--primary',
-                    text: 'New Campaign',
                     attrs: { type: 'button', 'data-nav': '/create-campaign' },
+                    children: [createIcon('Add', 'kw-icon--sm'), 'New Campaign'],
                   }),
                 ],
               }),
@@ -334,22 +331,50 @@ function buildCampaignsErrorFallback(alert: HTMLElement): HTMLDivElement {
     ],
   });
   return el('div', {
-    className: 'kw-container',
+    className: 'kw-stack kw-stack--lg',
     children: [
       breadcrumbs,
       headerCard,
-      el('div', {
-        className: 'kw-stack kw-stack--lg',
-        children: [
-          alert,
-          buildEmptyStateCard(
-            'No Sales Campaigns Yet',
-            'Start a new popcorn campaign to track orders, payments, and reports.',
-          ),
-        ],
-      }),
+      alert,
+      buildEmptyStateCard(
+        'No Sales Campaigns Yet',
+        'Start a new popcorn campaign to track orders, payments, and reports.',
+      ),
     ],
   });
+}
+
+function buildAdminCatalogsErrorFallback(alert: HTMLElement): HTMLElement {
+  return el('section', {
+    className: 'kw-card-content kw-card-content--padded kw-admin-users-section kw-stack',
+    children: [
+      el('div', {
+        children: [
+          el('h6', { className: 'kw-h6', text: 'Shared Product Catalogs' }),
+          el('p', {
+            className: 'kw-body2 kw-text-muted',
+            text: 'Manage admin-created product catalogs shared with all users.',
+          }),
+        ],
+      }),
+      alert,
+    ],
+  });
+}
+
+const PATH_FALLBACK_BUILDERS: readonly [RegExp, (alert: HTMLElement) => HTMLElement][] = [
+  [/^\/scouts\/?$/, buildScoutsErrorFallback],
+  [/^\/scouts\/[^/]+\/campaigns\/?$/, buildCampaignsErrorFallback],
+];
+
+function appendStandardError(target: Element, alert: HTMLElement, pathname: string): void {
+  if (target.id === 'kw-admin-tab-panel') {
+    target.appendChild(buildAdminCatalogsErrorFallback(alert));
+    return;
+  }
+  const fallback = PATH_FALLBACK_BUILDERS.find(([pattern]) => pattern.test(pathname))?.[1];
+  target.appendChild(fallback ? fallback(alert) : alert);
+  showToast(GENERIC_ERROR_TOAST, 'error');
 }
 
 function renderStandardInlineError(target: Element, status: number, bodyText: string, pathname: string): void {
@@ -361,21 +386,8 @@ function renderStandardInlineError(target: Element, status: number, bodyText: st
   if (target.id === 'kw-user-data-tab-panel') {
     target.appendChild(el('h6', { className: 'kw-h6 kw-mb-2', text: 'Seller Profiles' }));
   }
-  const prefix = buildErrorPrefix(pathname);
-  const message = extractErrorMessage(bodyText, status);
-  const alert = createCallout('error', `${prefix}: ${message}`);
-  if (/^\/scouts\/?$/.test(pathname)) {
-    target.appendChild(buildScoutsErrorFallback(alert));
-    showToast(GENERIC_ERROR_TOAST, 'error');
-    return;
-  }
-  if (/^\/scouts\/[^/]+\/campaigns\/?$/.test(pathname)) {
-    target.appendChild(buildCampaignsErrorFallback(alert));
-    showToast(GENERIC_ERROR_TOAST, 'error');
-    return;
-  }
-  target.appendChild(alert);
-  showToast(GENERIC_ERROR_TOAST, 'error');
+  const alert = createCallout('error', `${buildErrorPrefix(pathname)}: ${extractErrorMessage(bodyText, status)}`);
+  appendStandardError(target, alert, pathname);
 }
 
 export function renderInlineError(target: Element, status: number, bodyText: string, pathname: string): void {
