@@ -73,6 +73,7 @@ const ERROR_PREFIX_RULES: readonly [RegExp, string][] = [
   [/^\/catalogs/, 'Failed to load catalogs'],
   [/^\/payment-methods/, 'Failed to load payment methods'],
   [/^\/account\/settings/, 'Failed to load account information'],
+  [/^\/admin\/user-data\//, 'Error loading profiles'],
 ];
 
 export function buildErrorPrefix(pathname: string): string {
@@ -201,6 +202,9 @@ export function renderInlineError(target: Element, status: number, bodyText: str
   if (isPublicBuyerPath(pathname)) {
     renderPublicUnavailable(target);
     return;
+  }
+  if (target.id === 'kw-user-data-tab-panel') {
+    target.appendChild(el('h6', { className: 'kw-h6 kw-mb-2', text: 'Seller Profiles' }));
   }
   const prefix = buildErrorPrefix(pathname);
   const message = extractErrorMessage(bodyText, status);

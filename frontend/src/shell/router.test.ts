@@ -59,17 +59,22 @@ describe('shell/router', () => {
     });
     expect(resolveRoute('/scouts/p1/campaigns/c1/orders')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/campaigns/c1/shell',
+      shellPath: '/api/ui/campaigns/c1/shell?tab=orders',
       apiPath: '/api/ui/campaigns/c1/orders',
+    });
+    expect(resolveRoute('/scouts/p1/campaigns/c1/reports')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/campaigns/c1/shell?tab=reports',
+      apiPath: '/api/ui/campaigns/c1/reports',
     });
     expect(resolveRoute('/scouts/p1/campaigns/c1/orders/new')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/campaigns/c1/shell',
+      shellPath: '/api/ui/campaigns/c1/shell?tab=orders',
       apiPath: '/api/ui/campaigns/c1/orders/new',
     });
     expect(resolveRoute('/scouts/p1/campaigns/c1/orders/o1/edit')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/campaigns/c1/shell',
+      shellPath: '/api/ui/campaigns/c1/shell?tab=orders',
       apiPath: '/api/ui/campaigns/orders/o1/edit?campaignId=c1',
     });
     expect(resolveRoute('/catalogs/CATALOG%231/preview')).toEqual({
@@ -82,7 +87,9 @@ describe('shell/router', () => {
     });
     expect(resolveRoute('/admin/user-data/ACCOUNT%239')).toEqual({
       kind: 'authed',
-      apiPath: '/api/ui/admin/users/ACCOUNT%239/shell',
+      shellPath: '/api/ui/admin/users/ACCOUNT%239/shell?defer=1',
+      apiPath: '/api/ui/admin/users/ACCOUNT%239/tab/profiles?counts=1',
+      panelId: 'kw-user-data-tab-panel',
     });
     expect(resolveRoute('/does-not-exist')).toEqual({ kind: 'unknown' });
   });
@@ -134,8 +141,21 @@ describe('shell/router', () => {
 
     vi.mocked(htmx.ajax).mockClear();
     await renderCurrentRoute('/scouts/p1/campaigns/c1/orders');
-    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/campaigns/c1/shell', expect.anything());
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/campaigns/c1/shell?tab=orders', expect.anything());
     expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/campaigns/c1/orders', expect.anything());
+
+    vi.mocked(htmx.ajax).mockClear();
+    vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      target.innerHTML =
+        '<div id="kw-user-data-tab-panel"><h6>Seller Profiles</h6><span role="progressbar"></span></div>';
+    });
+    await renderCurrentRoute('/admin/user-data/acc-1');
+    const panel = document.getElementById('kw-user-data-tab-panel');
+    expect(panel?.querySelector('h6')?.textContent).toBe('Seller Profiles');
+    expect(panel?.querySelector('[role="progressbar"]')).not.toBeNull();
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/admin/users/acc-1/shell?defer=1', expect.anything());
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/admin/users/acc-1/tab/profiles?counts=1', expect.anything());
   });
 
   it('handles navigate, popstate, and intercepted internal anchor clicks', async () => {
@@ -361,6 +381,35 @@ describe('shell/router', () => {
     document.body.appendChild(plain);
     plain.dispatchEvent(new Event('input', { bubbles: true }));
     document.body.dispatchEvent(new Event('input', { bubbles: true }));
+
+    cleanup();
+  });
+
+  it('syncs aria-selected and kw-tab--active when clicking [role="tab"] inside a tablist', () => {
+    const cleanup = installRouterListeners();
+    const tablist = document.createElement('div');
+    tablist.setAttribute('role', 'tablist');
+    const tabA = document.createElement('button');
+    tabA.setAttribute('role', 'tab');
+    tabA.setAttribute('aria-selected', 'true');
+    tabA.className = 'kw-tab kw-tab--active';
+    const tabB = document.createElement('button');
+    tabB.setAttribute('role', 'tab');
+    tabB.setAttribute('aria-selected', 'false');
+    tabB.className = 'kw-tab';
+    const orphanTab = document.createElement('button');
+    orphanTab.setAttribute('role', 'tab');
+    tablist.append(tabA, tabB);
+    document.body.append(tablist, orphanTab);
+
+    tabB.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(tabB.getAttribute('aria-selected')).toBe('true');
+    expect(tabB.classList.contains('kw-tab--active')).toBe(true);
+    expect(tabA.getAttribute('aria-selected')).toBe('false');
+    expect(tabA.classList.contains('kw-tab--active')).toBe(false);
+
+    orphanTab.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(tabB.getAttribute('aria-selected')).toBe('true');
 
     cleanup();
   });

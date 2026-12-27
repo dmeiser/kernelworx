@@ -77,6 +77,7 @@ describe('shell/htmxBridge', () => {
     expect(buildErrorPrefix('/catalogs')).toBe('Failed to load catalogs');
     expect(buildErrorPrefix('/payment-methods')).toBe('Failed to load payment methods');
     expect(buildErrorPrefix('/account/settings')).toBe('Failed to load account information');
+    expect(buildErrorPrefix('/admin/user-data/acc-1')).toBe('Error loading profiles');
     expect(buildErrorPrefix('/home')).toBe('Failed to load');
   });
 
@@ -129,6 +130,12 @@ describe('shell/htmxBridge', () => {
     renderInlineError(target, 500, JSON.stringify({ message: 'DB down' }), '/scouts');
     expect(target.querySelector('[role="alert"]')?.textContent).toBe('Failed to load profiles: DB down');
     expect(document.body.textContent).toContain(GENERIC_ERROR_TOAST);
+
+    const adminPanel = document.createElement('div');
+    adminPanel.id = 'kw-user-data-tab-panel';
+    renderInlineError(adminPanel, 500, JSON.stringify({ message: 'Boom' }), '/admin/user-data/acc-1');
+    expect(adminPanel.querySelector('h6')?.textContent).toBe('Seller Profiles');
+    expect(adminPanel.querySelector('[role="alert"]')?.textContent).toBe('Error loading profiles: Boom');
   });
 
   it('renders public buyer unavailable alert on /o/ and retryable receipt error on /r/ without toast', () => {

@@ -18,7 +18,7 @@ const CAMPAIGN_PANEL_ID = 'kw-campaign-tab-panel';
 export type ResolvedRoute =
   | { kind: 'static'; page: 'landing' | 'privacy' | 'story' | 'login' | 'signup' | 'forgot-password' }
   | { kind: 'public-api'; apiPath: string }
-  | { kind: 'authed'; apiPath: string; shellPath?: string }
+  | { kind: 'authed'; apiPath: string; shellPath?: string; panelId?: string }
   | { kind: 'unknown' };
 
 function safeEncodeSegment(segment: string): string {
@@ -70,7 +70,7 @@ function resolveCampaignSubRoute(pathname: string): ResolvedRoute | null {
     const orderId = safeEncodeSegment(editMatch[2]);
     return {
       kind: 'authed',
-      shellPath: `/api/ui/campaigns/${campId}/shell`,
+      shellPath: `/api/ui/campaigns/${campId}/shell?tab=orders`,
       apiPath: `/api/ui/campaigns/orders/${orderId}/edit?campaignId=${campId}`,
     };
   }
@@ -79,7 +79,7 @@ function resolveCampaignSubRoute(pathname: string): ResolvedRoute | null {
     const campId = safeEncodeSegment(newMatch[1]);
     return {
       kind: 'authed',
-      shellPath: `/api/ui/campaigns/${campId}/shell`,
+      shellPath: `/api/ui/campaigns/${campId}/shell?tab=orders`,
       apiPath: `/api/ui/campaigns/${campId}/orders/new`,
     };
   }
@@ -88,7 +88,7 @@ function resolveCampaignSubRoute(pathname: string): ResolvedRoute | null {
     const campId = safeEncodeSegment(tabMatch[1]);
     return {
       kind: 'authed',
-      shellPath: `/api/ui/campaigns/${campId}/shell`,
+      shellPath: `/api/ui/campaigns/${campId}/shell?tab=${tabMatch[2]}`,
       apiPath: `/api/ui/campaigns/${campId}/${tabMatch[2]}`,
     };
   }
@@ -128,10 +128,15 @@ const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
       apiPath: '/api/ui/account/units-placeholder',
     })),
   (p) =>
-    matchRegex(p, /^\/admin\/user-data\/([^/]+)\/?$/, (m) => ({
-      kind: 'authed',
-      apiPath: `/api/ui/admin/users/${safeEncodeSegment(m[1])}/shell`,
-    })),
+    matchRegex(p, /^\/admin\/user-data\/([^/]+)\/?$/, (m) => {
+      const id = safeEncodeSegment(m[1]);
+      return {
+        kind: 'authed',
+        shellPath: `/api/ui/admin/users/${id}/shell?defer=1`,
+        apiPath: `/api/ui/admin/users/${id}/tab/profiles?counts=1`,
+        panelId: 'kw-user-data-tab-panel',
+      };
+    }),
 ];
 
 function matchPatternRoutes(pathname: string): ResolvedRoute {
@@ -228,9 +233,20 @@ export function syncActiveNav(pathname: string): void {
   }
 }
 
+function resolvePanelSlot(panelId: string | undefined, mainEl: HTMLElement): HTMLElement {
+  const id = panelId ?? CAMPAIGN_PANEL_ID;
+  return document.getElementById(id) ?? mainEl;
+}
+
+function preparePanelSlot(bodySlot: HTMLElement): void {
+  if (bodySlot.querySelector('[role="progressbar"]')) return;
+  clearEl(bodySlot);
+  bodySlot.appendChild(createSpinner('Loading content'));
+}
+
 async function renderAuthedRoute(
   root: HTMLElement,
-  route: { apiPath: string; shellPath?: string },
+  route: { apiPath: string; shellPath?: string; panelId?: string },
   currentPath: string,
 ): Promise<void> {
   const token = await refreshIdToken();
@@ -249,9 +265,8 @@ async function renderAuthedRoute(
   clearEl(mainEl);
   mainEl.appendChild(createSpinner('Loading campaign'));
   await htmx.ajax('get', route.shellPath, { target: mainEl, swap: 'innerHTML' });
-  const bodySlot = document.getElementById(CAMPAIGN_PANEL_ID) ?? mainEl;
-  clearEl(bodySlot);
-  bodySlot.appendChild(createSpinner('Loading content'));
+  const bodySlot = resolvePanelSlot(route.panelId, mainEl);
+  preparePanelSlot(bodySlot);
   await htmx.ajax('get', route.apiPath, { target: bodySlot, swap: 'innerHTML' });
 }
 
@@ -430,10 +445,23 @@ function tryHandleNavClick(target: Element, event: MouseEvent): void {
   tryHandleAnchorClick(target, event);
 }
 
+function syncClickedTab(target: Element): void {
+  const tab = target.closest('[role="tab"]');
+  if (!tab) return;
+  const tablist = tab.closest('[role="tablist"]');
+  if (!tablist) return;
+  for (const item of tablist.querySelectorAll('[role="tab"]')) {
+    const active = item === tab;
+    item.setAttribute('aria-selected', String(active));
+    item.classList.toggle('kw-tab--active', active);
+  }
+}
+
 function handleDocumentClick(event: MouseEvent): void {
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
   if (tryHandleDialogClick(target, event) || tryHandleSignOutClick(target, event)) return;
+  syncClickedTab(target);
   tryHandleNavClick(target, event);
 }
 
