@@ -85,7 +85,10 @@ describe('islands/media-admin-island', () => {
     input.dispatchEvent(new Event('change'));
     expect(createUrl).toHaveBeenCalledWith(file);
 
-    (el.querySelector('button') as HTMLButtonElement).click();
+    const uploadBtn = Array.from(el.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Upload'),
+    ) as HTMLButtonElement;
+    uploadBtn.click();
     await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledTimes(1));
     expect(fetchMock).toHaveBeenCalledWith('https://s3.example.com', expect.objectContaining({ method: 'POST' }));
     expect(authFetch).toHaveBeenNthCalledWith(2, '/api/v1/payments/methods/Venmo/qr-confirm', {
@@ -246,8 +249,16 @@ describe('islands/media-admin-island', () => {
     input.dispatchEvent(new Event('change'));
     input.dispatchEvent(new Event('change'));
 
+    const uploadBtn = Array.from(uploader.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Upload'),
+    ) as HTMLButtonElement;
+    const cancelBtnInUploader = Array.from(uploader.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Cancel',
+    ) as HTMLButtonElement;
+    cancelBtnInUploader.click();
+
     vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(null, { status: 500 }));
-    (uploader.querySelector('button') as HTMLButtonElement).click();
+    uploadBtn.click();
     await vi.waitFor(() => expect(uploader.textContent).toContain('500'));
 
     vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(
@@ -256,7 +267,7 @@ describe('islands/media-admin-island', () => {
       }),
     );
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 403 })));
-    (uploader.querySelector('button') as HTMLButtonElement).click();
+    uploadBtn.click();
     await vi.waitFor(() => expect(uploader.textContent).toContain('403'));
 
     vi.spyOn(bridge, 'authenticatedFetch')
@@ -267,7 +278,7 @@ describe('islands/media-admin-island', () => {
       )
       .mockResolvedValueOnce(new Response(null, { status: 500 }));
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })));
-    (uploader.querySelector('button') as HTMLButtonElement).click();
+    uploadBtn.click();
     await vi.waitFor(() => expect(uploader.textContent).toContain('Confirm failed'));
 
     vi.spyOn(QRCode, 'toDataURL').mockRejectedValueOnce(new Error('qr fail'));
@@ -359,8 +370,29 @@ describe('islands/media-admin-island', () => {
       }),
     );
     vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce('network err'));
-    (uploader.querySelector('button') as HTMLButtonElement).click();
+    uploadBtn.click();
     await vi.waitFor(() => expect(uploader.textContent).toContain('Upload failed'));
+
+    const anonDialog = document.createElement('dialog');
+    const nestedUploader = document.createElement('kw-qr-uploader');
+    anonDialog.appendChild(nestedUploader);
+    document.body.appendChild(anonDialog);
+    const anonCancel = Array.from(nestedUploader.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Cancel',
+    ) as HTMLButtonElement;
+    anonCancel.click();
+    expect(close).toHaveBeenCalled();
+
+    const idDialog = document.createElement('dialog');
+    idDialog.id = 'qr-with-id';
+    const idUploader = document.createElement('kw-qr-uploader');
+    idDialog.appendChild(idUploader);
+    document.body.appendChild(idDialog);
+    const idCancel = Array.from(idUploader.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Cancel',
+    ) as HTMLButtonElement;
+    expect(idCancel.getAttribute('data-dialog-close')).toBe('qr-with-id');
+    anonDialog.dispatchEvent(new Event('close'));
   });
 
   it('wires admin sibling Delete user button to open the purge dialog and detaches on disconnect', () => {

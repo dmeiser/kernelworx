@@ -189,7 +189,7 @@ function renderStaticPage(
 async function renderPublicApiPage(root: HTMLElement, apiPath: string): Promise<void> {
   setRobotsNoIndex(true);
   clearEl(root);
-  root.appendChild(createSpinner('Loading'));
+  root.appendChild(el('div', { className: 'kw-public-loading', children: [createSpinner('Loading')] }));
   await htmx.ajax('get', apiPath, {
     target: root,
     swap: 'innerHTML',
@@ -241,7 +241,11 @@ function resolvePanelSlot(panelId: string | undefined, mainEl: HTMLElement): HTM
 function preparePanelSlot(bodySlot: HTMLElement): void {
   if (bodySlot.querySelector('[role="progressbar"]')) return;
   clearEl(bodySlot);
-  bodySlot.appendChild(createSpinner('Loading content'));
+  const spinner = createSpinner('Loading content');
+  if (bodySlot.id === CAMPAIGN_PANEL_ID) {
+    spinner.classList.add('kw-loading-center--sm');
+  }
+  bodySlot.appendChild(spinner);
 }
 
 async function renderAuthedRoute(
@@ -258,7 +262,11 @@ async function renderAuthedRoute(
   syncActiveNav(currentPath);
   if (!route.shellPath) {
     clearEl(mainEl);
-    mainEl.appendChild(createSpinner('Loading page'));
+    const spinner = createSpinner('Loading page');
+    if (route.apiPath === '/api/ui/catalogs') {
+      spinner.classList.add('kw-loading-center--sm');
+    }
+    mainEl.appendChild(spinner);
     await htmx.ajax('get', route.apiPath, { target: mainEl, swap: 'innerHTML' });
     return;
   }
@@ -387,7 +395,50 @@ function tryHandleAnchorClick(target: Element, event: MouseEvent): void {
   navigate(`${url.pathname}${url.search}${url.hash}`);
 }
 
+const MODAL_HIDDEN_DRAWER_ATTR = 'data-kw-modal-aria-hidden';
+
+function hideDrawerForModal(drawer: Element): void {
+  if (!drawer.hasAttribute(MODAL_HIDDEN_DRAWER_ATTR)) {
+    const current = drawer.getAttribute('aria-hidden');
+    drawer.setAttribute(MODAL_HIDDEN_DRAWER_ATTR, current ?? '');
+  }
+  drawer.setAttribute('aria-hidden', 'true');
+}
+
+function restoreDrawerAfterModal(drawer: Element, dialog: HTMLDialogElement): void {
+  const openModal = document.querySelector('dialog[open]');
+  if (openModal && openModal !== dialog) return;
+  if (!drawer.hasAttribute(MODAL_HIDDEN_DRAWER_ATTR)) return;
+  const previous = drawer.getAttribute(MODAL_HIDDEN_DRAWER_ATTR);
+  drawer.removeAttribute(MODAL_HIDDEN_DRAWER_ATTR);
+  if (previous) {
+    drawer.setAttribute('aria-hidden', previous);
+  } else {
+    drawer.removeAttribute('aria-hidden');
+  }
+}
+
+export function setModalDrawerHidden(dialog: HTMLDialogElement, hidden: boolean): void {
+  const drawer = document.querySelector('.kw-drawer');
+  if (!drawer || drawer.contains(dialog)) return;
+  if (hidden) {
+    hideDrawerForModal(drawer);
+    return;
+  }
+  restoreDrawerAfterModal(drawer, dialog);
+}
+
+function bindDialogCloseRestore(node: HTMLDialogElement): void {
+  if (node.dataset.kwCloseBound === '1') return;
+  node.dataset.kwCloseBound = '1';
+  node.addEventListener('close', () => {
+    setModalDrawerHidden(node, false);
+  });
+}
+
 function openDialogElement(node: HTMLDialogElement): void {
+  bindDialogCloseRestore(node);
+  setModalDrawerHidden(node, true);
   if (typeof node.showModal !== 'function') {
     node.setAttribute('open', '');
     return;
@@ -398,9 +449,11 @@ function openDialogElement(node: HTMLDialogElement): void {
 function closeDialogElement(node: HTMLDialogElement): void {
   if (typeof node.close !== 'function') {
     node.removeAttribute('open');
+    setModalDrawerHidden(node, false);
     return;
   }
   node.close();
+  setModalDrawerHidden(node, false);
 }
 
 function handleDialogToggle(dialogId: string, open: boolean): void {
@@ -445,6 +498,20 @@ function tryHandleNavClick(target: Element, event: MouseEvent): void {
   tryHandleAnchorClick(target, event);
 }
 
+function prepareAdminTabLoading(tab: Element): void {
+  if (tab.getAttribute('hx-get') !== '/api/ui/admin/catalogs') return;
+  const targetSelector = tab.getAttribute('hx-target');
+  const panel = targetSelector ? document.querySelector(targetSelector) : null;
+  if (!panel) return;
+  clearEl(panel);
+  panel.appendChild(
+    el('section', {
+      className: 'kw-card-content kw-card-content--padded kw-stack',
+      children: [el('h6', { className: 'kw-h6', text: 'Shared Product Catalogs' }), createSpinner('Loading catalogs')],
+    }),
+  );
+}
+
 function syncClickedTab(target: Element): void {
   const tab = target.closest('[role="tab"]');
   if (!tab) return;
@@ -455,6 +522,7 @@ function syncClickedTab(target: Element): void {
     item.setAttribute('aria-selected', String(active));
     item.classList.toggle('kw-tab--active', active);
   }
+  prepareAdminTabLoading(tab);
 }
 
 function handleDocumentClick(event: MouseEvent): void {

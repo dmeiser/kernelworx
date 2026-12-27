@@ -22,7 +22,7 @@ import { getMfaEnabledFromCognito } from '../lib/mfaStatus';
 import { enablePasskeyMfa, passkeyMfaFailureMessage } from '../lib/passkeyMfa';
 import { getSafeRedirect } from '../lib/redirect';
 import { clearEl, createCallout, createIcon, createWordmark, el } from '../shell/dom';
-import { navigate } from '../shell/router';
+import { navigate, setModalDrawerHidden } from '../shell/router';
 
 function extractObjectMessage(err: unknown): string | undefined {
   if (typeof err !== 'object' || err === null) return undefined;
@@ -234,7 +234,10 @@ export class KwAuthForm extends HTMLElement {
       renderAuthHeader('Welcome Back', 'Sign in to your KernelWorx account'),
       this.alertSlot,
       form,
-      el('div', { className: 'kw-auth-divider', text: 'OR' }),
+      el('div', {
+        className: 'kw-auth-divider',
+        children: [el('span', { className: 'kw-auth-divider__text', text: 'OR' })],
+      }),
       googleBtn,
       el('p', {
         className: 'kw-body2 kw-auth-signup',
@@ -401,7 +404,7 @@ export class KwAuthForm extends HTMLElement {
     const unitTypeField = buildSelectField(
       'Unit Type (Optional)',
       { id: 'kw-signup-unit-type' },
-      UNIT_TYPES,
+      [{ value: '', label: '' }, ...UNIT_TYPES],
       'Select the type of Scouting unit',
     );
     const unitNumberField = buildSignupNormalField(
@@ -683,6 +686,13 @@ export class KwMfaDialog extends HTMLElement {
 
   open(): void {
     if (!this.dialog) return;
+    if (this.dialog.dataset.kwCloseBound !== '1') {
+      this.dialog.dataset.kwCloseBound = '1';
+      this.dialog.addEventListener('close', () => {
+        if (this.dialog) setModalDrawerHidden(this.dialog, false);
+      });
+    }
+    setModalDrawerHidden(this.dialog, true);
     if (typeof this.dialog.showModal === 'function') {
       this.dialog.showModal();
     } else {
@@ -698,6 +708,7 @@ export class KwMfaDialog extends HTMLElement {
     } else {
       this.dialog.removeAttribute('open');
     }
+    setModalDrawerHidden(this.dialog, false);
   }
 
   private async loadSetup(): Promise<void> {
@@ -770,14 +781,38 @@ export class KwPasskeyManager extends HTMLElement {
   connectedCallback(): void {
     clearEl(this);
     const registerBtn = el('button', {
-      className: 'kw-btn kw-btn--outlined',
+      className: 'kw-btn kw-btn--primary',
       attrs: { type: 'button' },
-      children: [createIcon('Fingerprint', 'kw-icon--sm'), 'Add Passkey'],
+      children: [createIcon('Add', 'kw-icon--sm'), 'Register'],
     });
     registerBtn.addEventListener('click', () => {
       void this.handleRegister();
     });
-    this.append(el('div', { className: 'kw-stack', children: [this.alertSlot, this.listSlot, registerBtn] }));
+    const noteAlert = createCallout('info', [
+      el('span', {
+        className: 'kw-caption',
+        children: [
+          el('strong', { text: 'Note:' }),
+          " Passkeys use your device's built-in security (Touch ID, Face ID, Windows Hello, etc.). You'll be prompted to authenticate with your device when registering.",
+        ],
+      }),
+    ]);
+    this.append(
+      el('div', {
+        className: 'kw-stack',
+        children: [
+          this.alertSlot,
+          this.listSlot,
+          el('div', {
+            children: [
+              el('h6', { className: 'kw-subtitle2 kw-settings-subhead', text: 'Register a New Passkey' }),
+              el('div', { className: 'kw-row', children: [registerBtn] }),
+            ],
+          }),
+          noteAlert,
+        ],
+      }),
+    );
     void this.loadCredentials();
   }
 
@@ -786,9 +821,11 @@ export class KwPasskeyManager extends HTMLElement {
     try {
       const response = await listWebAuthnCredentials();
       if (response.credentials.length === 0) {
-        this.listSlot.appendChild(el('p', { className: 'kw-body2', text: 'No passkeys registered yet.' }));
         return;
       }
+      this.listSlot.appendChild(
+        el('h6', { className: 'kw-subtitle2 kw-settings-subhead', text: 'Registered Passkeys' }),
+      );
       for (const cred of response.credentials) {
         this.listSlot.appendChild(this.renderCredentialRow(cred));
       }
@@ -864,8 +901,23 @@ export class KwSecuritySettings extends HTMLElement {
   }
 
   private buildPasswordSection(): HTMLElement {
-    const oldPw = buildField('Current Password', { id: 'kw-old-pw', type: 'password', required: true });
-    const newPw = buildField('New Password', { id: 'kw-sec-new-pw', type: 'password', required: true });
+    const oldPw = buildField('Current Password', {
+      id: 'kw-old-pw',
+      type: 'password',
+      required: true,
+      autocomplete: 'current-password',
+    });
+    const newPw = buildField(
+      'New Password',
+      { id: 'kw-sec-new-pw', type: 'password', required: true, autocomplete: 'new-password' },
+      'At least 15 characters with uppercase, lowercase, numbers, and symbols',
+    );
+    const confirmPw = buildField('Confirm New Password', {
+      id: 'kw-sec-confirm-pw',
+      type: 'password',
+      required: true,
+      autocomplete: 'new-password',
+    });
     const submitBtn = el('button', {
       className: 'kw-btn kw-btn--primary',
       text: 'Change Password',
@@ -873,30 +925,43 @@ export class KwSecuritySettings extends HTMLElement {
     });
     const form = el('form', {
       className: 'kw-stack',
-      children: [oldPw.wrapper, newPw.wrapper, el('div', { children: [submitBtn] })],
+      children: [oldPw.wrapper, newPw.wrapper, confirmPw.wrapper, el('div', { children: [submitBtn] })],
     });
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      void this.handlePasswordChange(oldPw.input.value, newPw.input.value);
+      void this.handlePasswordChange(oldPw.input.value, newPw.input.value, confirmPw.input.value);
     });
     return el('section', {
-      className: 'kw-card',
+      className: 'kw-paper kw-settings-section kw-mb-3',
       children: [
         el('div', {
-          className: 'kw-card-content kw-stack',
-          children: [el('h2', { className: 'kw-h6', text: 'Change Password' }), this.passwordAlert, form],
+          className: 'kw-settings-section-head',
+          children: [
+            el('span', { className: 'kw-settings-section-icon', children: [createIcon('VpnKey')] }),
+            el('h6', { className: 'kw-h6', text: 'Change Password' }),
+          ],
         }),
+        el('p', {
+          className: 'kw-body2 kw-settings-section-desc',
+          text: 'Update your password to keep your account secure. Use a strong password with at least 15 characters.',
+        }),
+        this.passwordAlert,
+        form,
       ],
     });
   }
 
-  private async handlePasswordChange(oldPassword: string, newPassword: string): Promise<void> {
+  private async handlePasswordChange(oldPassword: string, newPassword: string, confirmPassword: string): Promise<void> {
     if (!PASSWORD_REGEX.test(newPassword)) {
       setBanner(
         this.passwordAlert,
         'error',
         'Password must be at least 15 characters and include uppercase, lowercase, number, and symbol',
       );
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setBanner(this.passwordAlert, 'error', 'Passwords do not match');
       return;
     }
     try {
@@ -909,12 +974,20 @@ export class KwSecuritySettings extends HTMLElement {
 
   private buildMfaSection(): HTMLElement {
     return el('section', {
-      className: 'kw-card',
+      className: 'kw-paper kw-settings-section kw-mb-3',
       children: [
         el('div', {
-          className: 'kw-card-content kw-stack',
-          children: [el('h2', { className: 'kw-h6', text: 'Multi-Factor Authentication (MFA)' }), this.mfaSlot],
+          className: 'kw-settings-section-head',
+          children: [
+            el('span', { className: 'kw-settings-section-icon', children: [createIcon('Security')] }),
+            el('h6', { className: 'kw-h6', text: 'Multi-Factor Authentication (MFA)' }),
+          ],
         }),
+        el('p', {
+          className: 'kw-body2 kw-settings-section-desc',
+          text: 'Add an extra layer of security to your account with TOTP multi-factor authentication. Both an authenticator app and passkeys are supported together.',
+        }),
+        this.mfaSlot,
       ],
     });
   }
@@ -927,11 +1000,25 @@ export class KwSecuritySettings extends HTMLElement {
     } catch {
       enabled = false;
     }
-    const statusText = enabled ? 'MFA is enabled on your account.' : 'MFA is not currently enabled.';
+    if (enabled) {
+      this.mfaSlot.appendChild(
+        createCallout('success', [
+          el('p', { className: 'kw-body2 kw-font-semibold', text: 'MFA is currently enabled' }),
+          el('span', {
+            className: 'kw-caption',
+            text: 'Your account is protected with multi-factor authentication',
+          }),
+        ]),
+      );
+    }
+    this.mfaSlot.appendChild(el('div', { children: [this.buildMfaActionButton(enabled)] }));
+  }
+
+  private buildMfaActionButton(enabled: boolean): HTMLButtonElement {
     const actionBtn = el('button', {
-      className: enabled ? 'kw-btn kw-btn--outlined-danger' : 'kw-btn kw-btn--primary',
-      text: enabled ? 'Disable MFA' : 'Set Up MFA',
+      className: enabled ? 'kw-btn kw-btn--outlined-danger kw-settings-mfa-btn' : 'kw-btn kw-btn--primary',
       attrs: { type: 'button' },
+      children: [createIcon(enabled ? 'Delete' : 'QrCode2', 'kw-icon--sm'), enabled ? 'Disable MFA' : 'Set Up MFA'],
     });
     actionBtn.addEventListener('click', () => {
       if (enabled) {
@@ -940,7 +1027,7 @@ export class KwSecuritySettings extends HTMLElement {
       }
       this.openSetupDialog();
     });
-    this.mfaSlot.append(el('p', { className: 'kw-body2', text: statusText }), el('div', { children: [actionBtn] }));
+    return actionBtn;
   }
 
   private async disableMfa(): Promise<void> {
@@ -964,12 +1051,24 @@ export class KwSecuritySettings extends HTMLElement {
 
   private buildPasskeySection(): HTMLElement {
     return el('section', {
-      className: 'kw-card',
+      className: 'kw-paper kw-settings-section',
       children: [
         el('div', {
-          className: 'kw-card-content kw-stack',
-          children: [el('h2', { className: 'kw-h6', text: 'Passkeys' }), document.createElement('kw-passkey-manager')],
+          className: 'kw-settings-section-head',
+          children: [
+            el('span', { className: 'kw-settings-section-icon', children: [createIcon('Fingerprint')] }),
+            el('h6', { className: 'kw-h6', text: 'Passkeys (Passwordless Login)' }),
+          ],
         }),
+        el('p', {
+          className: 'kw-body2 kw-settings-section-desc',
+          text: 'Passkeys let you sign in securely without a password - using your fingerprint, face, or device PIN. Both an authenticator app and passkeys are supported together.',
+        }),
+        createCallout(
+          'info',
+          'Both an authenticator app and passkeys are supported together. You can register passkeys for fast, secure sign-in alongside your authenticator app.',
+        ),
+        document.createElement('kw-passkey-manager'),
       ],
     });
   }

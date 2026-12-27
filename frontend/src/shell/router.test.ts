@@ -413,4 +413,77 @@ describe('shell/router', () => {
 
     cleanup();
   });
+
+  it('hides .kw-drawer for open modal dialogs and restores aria-hidden on close', () => {
+    const cleanup = installRouterListeners();
+    const drawer = document.createElement('div');
+    drawer.className = 'kw-drawer';
+    const dialog = document.createElement('dialog');
+    dialog.id = 'modal-drawer-test';
+    const openBtn = document.createElement('button');
+    openBtn.setAttribute('data-dialog-open', 'modal-drawer-test');
+    const closeBtn = document.createElement('button');
+    closeBtn.setAttribute('data-dialog-close', 'modal-drawer-test');
+    document.body.append(drawer, dialog, openBtn, closeBtn);
+
+    openBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(drawer.getAttribute('aria-hidden')).toBe('true');
+
+    dialog.dispatchEvent(new Event('close'));
+    expect(drawer.hasAttribute('aria-hidden')).toBe(false);
+
+    drawer.setAttribute('aria-hidden', 'false');
+    openBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(drawer.getAttribute('aria-hidden')).toBe('true');
+
+    closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(drawer.getAttribute('aria-hidden')).toBe('false');
+
+    cleanup();
+  });
+
+  it('shows Shared Product Catalogs loading state when clicking admin catalogs tab', () => {
+    const cleanup = installRouterListeners();
+    const tablist = document.createElement('div');
+    tablist.setAttribute('role', 'tablist');
+    const tab = document.createElement('button');
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('hx-get', '/api/ui/admin/catalogs');
+    tab.setAttribute('hx-target', '#kw-admin-tab-panel');
+    const panel = document.createElement('div');
+    panel.id = 'kw-admin-tab-panel';
+    tablist.appendChild(tab);
+    document.body.append(tablist, panel);
+
+    tab.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(panel.querySelector('h6')?.textContent).toBe('Shared Product Catalogs');
+    expect(panel.querySelector('[role="progressbar"]')).not.toBeNull();
+
+    cleanup();
+  });
+
+  it('uses compact loading spinner for /catalogs and campaign panel routes', async () => {
+    const frame = document.createElement('div');
+    frame.id = 'kw-shell-frame';
+    const main = document.createElement('main');
+    main.id = 'kw-main-content';
+    frame.appendChild(main);
+    document.body.appendChild(frame);
+    vi.spyOn(bridge, 'refreshIdToken').mockResolvedValue('tok');
+    const ajaxSpy = vi.spyOn(htmx, 'ajax').mockImplementation(async (_verb, url, opts) => {
+      if (url === '/api/ui/campaigns/c-1/shell?tab=orders') {
+        const panel = document.createElement('div');
+        panel.id = 'kw-campaign-tab-panel';
+        (opts as { target: Element }).target.appendChild(panel);
+      }
+    });
+
+    await renderCurrentRoute('/catalogs');
+    expect(ajaxSpy).toHaveBeenCalledWith('get', '/api/ui/catalogs', expect.anything());
+    expect(main.querySelector('.kw-loading-center--sm')).not.toBeNull();
+
+    await renderCurrentRoute('/scouts/p-1/campaigns/c-1/orders');
+    expect(ajaxSpy).toHaveBeenCalledWith('get', '/api/ui/campaigns/c-1/orders', expect.anything());
+    expect(document.getElementById('kw-campaign-tab-panel')!.querySelector('.kw-loading-center--sm')).not.toBeNull();
+  });
 });

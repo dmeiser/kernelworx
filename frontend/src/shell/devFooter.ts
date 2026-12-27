@@ -13,7 +13,7 @@ export function mountDevFooter(): HTMLElement | null {
   }
   const text = el('span', {
     className: 'kw-dev-footer-text',
-    text: `🔧 DEV | ${getVersionString()} | Built: ${getShortBuildTime()}`,
+    children: ['🔧 DEV | ', getVersionString(), ' | Built: ', getShortBuildTime()],
     attrs: { title: getDetailedBuildInfo() },
   });
   const footer = el('footer', {

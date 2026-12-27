@@ -3,7 +3,7 @@ import { attemptSignOut } from '../lib/authUtils';
 import { decodeQrLink, sanitizeQrLink } from '../lib/qrDecode';
 import { clearEl, createCallout, createIcon, el } from '../shell/dom';
 import { authenticatedFetch, MAIN_CONTENT_ID } from '../shell/htmxBridge';
-import { navigate } from '../shell/router';
+import { navigate, setModalDrawerHidden } from '../shell/router';
 
 interface PresignedUploadResponse {
   uploadUrl: string;
@@ -28,6 +28,11 @@ async function uploadToPresignedUrl(presigned: PresignedUploadResponse, file: Fi
 }
 
 function showDialogModal(dialog: HTMLDialogElement): void {
+  if (dialog.dataset.kwCloseBound !== '1') {
+    dialog.dataset.kwCloseBound = '1';
+    dialog.addEventListener('close', () => setModalDrawerHidden(dialog, false));
+  }
+  setModalDrawerHidden(dialog, true);
   if (typeof dialog.showModal === 'function') {
     dialog.showModal();
   } else {
@@ -41,6 +46,7 @@ function closeDialogModal(dialog: HTMLDialogElement): void {
   } else {
     dialog.removeAttribute('open');
   }
+  setModalDrawerHidden(dialog, false);
 }
 
 function setStatus(slot: HTMLElement, severity: 'error' | 'success' | 'info', message: string | null): void {
@@ -103,10 +109,24 @@ export class KwQrUploader extends HTMLElement {
         el('p', { className: 'kw-body2', text: 'PNG, JPG, or WEBP (max 5MB)' }),
       ],
     });
+    const parentDialog = this.closest('dialog');
+    const cancelBtn = el('button', {
+      className: 'kw-btn kw-btn--text',
+      text: 'Cancel',
+      attrs: {
+        type: 'button',
+        'data-dialog-close': parentDialog?.id || undefined,
+      },
+    });
     const uploadBtn = el('button', {
       className: 'kw-btn kw-btn--primary',
       attrs: { type: 'button', disabled: true },
       children: [createIcon('CloudUpload', 'kw-icon--sm'), 'Upload'],
+    });
+    cancelBtn.addEventListener('click', () => {
+      if (parentDialog instanceof HTMLDialogElement && !parentDialog.id) {
+        closeDialogModal(parentDialog);
+      }
     });
     const openPicker = () => input.click();
     dropzone.addEventListener('click', openPicker);
@@ -133,14 +153,9 @@ export class KwQrUploader extends HTMLElement {
     this.append(
       el('div', {
         className: 'kw-qr-uploader',
-        children: [
-          this.statusSlot,
-          input,
-          dropzone,
-          previewBox,
-          el('div', { className: 'kw-qr-uploader__actions', children: [uploadBtn] }),
-        ],
+        children: [this.statusSlot, input, dropzone, previewBox],
       }),
+      el('div', { className: 'kw-dialog-actions kw-qr-uploader__actions', children: [cancelBtn, uploadBtn] }),
     );
   }
 

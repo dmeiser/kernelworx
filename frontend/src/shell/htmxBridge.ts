@@ -194,6 +194,164 @@ function renderReceiptLoadError(target: Element): void {
   target.appendChild(wrap);
 }
 
+function buildEmptyStateCard(title: string, body: string): HTMLDivElement {
+  return el('div', {
+    className: 'kw-card',
+    children: [
+      el('div', {
+        className: 'kw-card-content kw-card-body--lg kw-text-center kw-stack kw-stack--sm',
+        children: [
+          el('h6', { className: 'kw-h6 kw-text-muted', text: title }),
+          el('p', { className: 'kw-body2', text: body }),
+        ],
+      }),
+    ],
+  });
+}
+
+function buildScoutsErrorFallback(alert: HTMLElement): HTMLDivElement {
+  const headerCard = el('div', {
+    className: 'kw-card kw-page-header-card',
+    children: [
+      el('div', {
+        className: 'kw-card-content kw-page-header-content',
+        children: [
+          el('div', {
+            className: 'kw-page-header__row',
+            children: [
+              el('div', {
+                className: 'kw-page-header__main',
+                children: [el('h1', { className: 'kw-page-header__title', text: 'My Scouts' })],
+              }),
+              el('div', {
+                className: 'kw-page-header__actions kw-row kw-row--md',
+                children: [
+                  el('label', {
+                    className: 'kw-check-label',
+                    children: [
+                      el('span', {
+                        className: 'kw-switch',
+                        children: [
+                          el('input', { attrs: { type: 'checkbox', role: 'switch', 'aria-label': 'Show read-only' } }),
+                          el('span', {
+                            className: 'kw-switch-track',
+                            children: [el('span', { className: 'kw-switch-thumb' })],
+                          }),
+                        ],
+                      }),
+                      'Show read-only',
+                    ],
+                  }),
+                  el('button', {
+                    className: 'kw-btn kw-btn--outlined',
+                    text: 'Accept Invite',
+                    attrs: { type: 'button', 'data-nav': '/accept-invite' },
+                  }),
+                  el('button', {
+                    className: 'kw-btn kw-btn--primary',
+                    text: 'Create Scout',
+                    attrs: { type: 'button' },
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  });
+  return el('div', {
+    className: 'kw-container',
+    children: [
+      headerCard,
+      el('div', {
+        className: 'kw-stack kw-stack--lg',
+        children: [
+          alert,
+          buildEmptyStateCard('No Scouts Yet', 'Create your first Scout profile or accept an invite to get started.'),
+        ],
+      }),
+    ],
+  });
+}
+
+function buildCampaignsErrorFallback(alert: HTMLElement): HTMLDivElement {
+  const breadcrumbs = el('nav', {
+    className: 'kw-breadcrumbs',
+    attrs: { 'aria-label': 'breadcrumb' },
+    children: [
+      el('ol', {
+        className: 'kw-breadcrumbs__list',
+        children: [
+          el('li', {
+            className: 'kw-breadcrumbs__item',
+            children: [
+              el('button', {
+                className: 'kw-breadcrumbs__link',
+                text: 'Profiles',
+                attrs: { type: 'button', 'data-nav': '/scouts' },
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  });
+  const headerCard = el('div', {
+    className: 'kw-card kw-page-header-card',
+    children: [
+      el('div', {
+        className: 'kw-card-content kw-page-header-content',
+        children: [
+          el('div', {
+            className: 'kw-page-header__row',
+            children: [
+              el('div', {
+                className: 'kw-page-header__main kw-page-header__title-row',
+                children: [
+                  el('button', {
+                    className: 'kw-icon-btn kw-icon-btn--sm kw-page-header__back',
+                    attrs: { type: 'button', 'aria-label': 'Back to profiles', 'data-nav': '/scouts' },
+                    children: [createIcon('ArrowBack', 'kw-icon--sm')],
+                  }),
+                  el('h1', { className: 'kw-page-header__title', text: 'Campaigns' }),
+                ],
+              }),
+              el('div', {
+                className: 'kw-page-header__actions',
+                children: [
+                  el('button', {
+                    className: 'kw-btn kw-btn--primary',
+                    text: 'New Campaign',
+                    attrs: { type: 'button', 'data-nav': '/create-campaign' },
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  });
+  return el('div', {
+    className: 'kw-container',
+    children: [
+      breadcrumbs,
+      headerCard,
+      el('div', {
+        className: 'kw-stack kw-stack--lg',
+        children: [
+          alert,
+          buildEmptyStateCard(
+            'No Sales Campaigns Yet',
+            'Start a new popcorn campaign to track orders, payments, and reports.',
+          ),
+        ],
+      }),
+    ],
+  });
+}
+
 function renderStandardInlineError(target: Element, status: number, bodyText: string, pathname: string): void {
   if (/^\/scouts\/[^/]+\/manage\/?$/.test(pathname)) {
     target.appendChild(createCallout('error', 'Profile not found'));
@@ -205,7 +363,18 @@ function renderStandardInlineError(target: Element, status: number, bodyText: st
   }
   const prefix = buildErrorPrefix(pathname);
   const message = extractErrorMessage(bodyText, status);
-  target.appendChild(createCallout('error', `${prefix}: ${message}`));
+  const alert = createCallout('error', `${prefix}: ${message}`);
+  if (/^\/scouts\/?$/.test(pathname)) {
+    target.appendChild(buildScoutsErrorFallback(alert));
+    showToast(GENERIC_ERROR_TOAST, 'error');
+    return;
+  }
+  if (/^\/scouts\/[^/]+\/campaigns\/?$/.test(pathname)) {
+    target.appendChild(buildCampaignsErrorFallback(alert));
+    showToast(GENERIC_ERROR_TOAST, 'error');
+    return;
+  }
+  target.appendChild(alert);
   showToast(GENERIC_ERROR_TOAST, 'error');
 }
 

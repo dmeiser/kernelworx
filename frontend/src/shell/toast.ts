@@ -25,7 +25,7 @@ export function showToast(
     children: [createIcon(CALLOUT_ICONS[severity], 'kw-icon--sm')],
   });
   const closeBtn = el('button', {
-    className: 'kw-icon-btn kw-icon-btn--sm',
+    className: 'kw-icon-btn kw-icon-btn--xs',
     attrs: { type: 'button', 'aria-label': 'Close' },
     children: [createIcon('Close', 'kw-icon--sm')],
   });
