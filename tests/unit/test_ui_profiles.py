@@ -333,6 +333,7 @@ def test_manage_view_update_and_access_checks() -> None:
     assert 'class="kw-btn kw-btn--primary kw-btn--full" disabled' in html
     assert "kw-table-wrap--borderless" in html
     assert "kw-table--compact" in html
+    assert "kw-manage-stack" in html
     assert "kw-icon-btn--xs" in html
     assert "kw-danger-heading" in html
     assert "kw-checkbox-box" in html

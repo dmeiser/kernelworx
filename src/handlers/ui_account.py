@@ -183,7 +183,7 @@ def _post_preferences(req: HttpRequest) -> HttpResponse:
 
 
 def _app_version() -> str:
-    return os.environ.get("APP_VERSION") or os.environ.get("APPLICATION_VERSION") or "1.0.0"
+    return os.environ.get("APP_VERSION") or os.environ.get("APPLICATION_VERSION") or "0.0.0"
 
 
 def _get_security(req: HttpRequest) -> HttpResponse:

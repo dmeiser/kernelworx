@@ -137,24 +137,29 @@ function planBuckets(args) {
 
   if (requestedPopStates.length > 0) {
     const popRoutes = routes.filter((r) => r.states.some((s) => requestedPopStates.includes(s)));
-    const mainPopSlugs = popRoutes.filter((r) => r.slug !== 'admin-user-data').map((r) => r.slug);
-    const hasAdminUserData = popRoutes.some((r) => r.slug === 'admin-user-data');
+    const isolatedPopBuckets = [
+      { slug: 'admin-user-data', mode: 'populated-admin-user-data' },
+      { slug: 'public-receipt', mode: 'populated-public-receipt' },
+    ];
+    const isolatedSlugs = new Set(isolatedPopBuckets.map((b) => b.slug));
+    const mainPopSlugs = popRoutes.filter((r) => !isolatedSlugs.has(r.slug)).map((r) => r.slug);
+    const hasIsolated = popRoutes.some((r) => isolatedSlugs.has(r.slug));
     if (mainPopSlugs.length > 0) {
       buckets.push({
         mode: 'populated',
         states: requestedPopStates,
-        routes: args.route || hasAdminUserData ? mainPopSlugs : null,
+        routes: args.route || hasIsolated ? mainPopSlugs : null,
       });
     }
-    if (hasAdminUserData) {
-      const adminUserDataStates = requestedPopStates.filter((s) =>
-        popRoutes.find((r) => r.slug === 'admin-user-data')?.states.includes(s),
-      );
-      if (adminUserDataStates.length > 0) {
+    for (const isolated of isolatedPopBuckets) {
+      const route = popRoutes.find((r) => r.slug === isolated.slug);
+      if (!route) continue;
+      const isolatedStates = requestedPopStates.filter((s) => route.states.includes(s));
+      if (isolatedStates.length > 0) {
         buckets.push({
-          mode: 'populated-admin-user-data',
-          states: adminUserDataStates,
-          routes: ['admin-user-data'],
+          mode: isolated.mode,
+          states: isolatedStates,
+          routes: [isolated.slug],
         });
       }
     }
