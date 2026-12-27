@@ -16,7 +16,7 @@
         {% for cat in catalogs %}
         {% set cat_preview_id = cat.previewId | urlencode %}
         <tr>
-          <td><span class="kw-cell-medium">{{ cat.catalogName }}</span></td>
+          <td><p class="kw-body1 kw-cell-medium">{{ cat.catalogName }}</p></td>
           <td class="kw-col-hide-sm">
             {% if cat.catalogId in in_use_ids %}
               {{ chip('In Use', variant='success') }}

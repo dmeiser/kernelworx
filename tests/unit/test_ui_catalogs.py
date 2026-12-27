@@ -161,7 +161,7 @@ def test_list_catalogs_tabs_in_use_empty_and_xss(ddb: Any) -> None:
     assert "kw-callout--info-body2" in html
     assert "kw-icon-btn--xs" in html
     assert "kw-row--sm kw-row--right" in html
-    assert '<span class="kw-cell-medium">' in html
+    assert '<p class="kw-body1 kw-cell-medium">' in html
     assert "/catalogs/owned-1/preview" in html
 
     status_m, html_m, _ = _call_ui("GET", "/api/ui/catalogs", query={"tab": "managed"})
