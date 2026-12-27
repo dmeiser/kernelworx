@@ -430,6 +430,9 @@ def test_invite_create_variants_and_delete() -> None:
     assert ui_profiles._expiry_days_value("14") == 14
     assert ui_profiles._expiry_days_value("bad") == "bad"
     assert ui_profiles._expiry_days_value(None) is None
+    assert ui_profiles._format_short_date("") == ""
+    assert ui_profiles._format_short_date("not-a-date") == ""
+    assert ui_profiles._format_short_date("2026-10-15T12:00:00Z") == "10/15/2026"
 
     deleted = _dispatch("DELETE", f"{invites_path}/{first_code}")
     assert deleted["statusCode"] == 200

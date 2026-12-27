@@ -1,5 +1,5 @@
 {# cspell:ignore endcall endmacro #}
-{% from 'partials/macros.html' import chip, empty_state, page_header %}
+{% from 'partials/macros.html' import chip, page_header %}
 
 {% macro profile_card(profile) -%}
 {%- set pid = profile.get('profileId', '') -%}
@@ -84,8 +84,9 @@
 
     {%- if not owned_profiles and not shared_profiles %}
     <div class="kw-card">
-      <div class="kw-card-content kw-card-body--lg">
-        {{ empty_state('No Scouts Yet', 'Click "Create Scout" to add your first seller profile.') }}
+      <div class="kw-card-content kw-card-body--lg kw-text-center">
+        <h6 class="kw-h6 kw-text-muted">No Scouts Yet</h6>
+        <p class="kw-body1 kw-text-muted">Click "Create Scout" to add your first seller profile.</p>
       </div>
     </div>
     {%- endif %}

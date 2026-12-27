@@ -1,22 +1,16 @@
 {# cspell:ignore hx kw readonly #}
-{% from 'partials/macros.html' import callout, chip %}
+{% from 'partials/macros.html' import callout, chip, page_header %}
 <div class="kw-stack kw-stack--lg">
-  <section class="kw-card kw-card--elevated kw-card-body kw-row">
-    <a
-      class="kw-btn kw-btn--text kw-btn--sm"
-      href="/settings"
-      aria-label="Back to settings"
-      data-nav="/settings"
-    >
-      {{ icon('ArrowBack', class_name='kw-icon kw-icon--xs') }}
-      <span>Back</span>
-    </a>
-    <h1 class="kw-h4">User Settings</h1>
-  </section>
+  {{ page_header(
+    'User Settings',
+    back_href='/settings',
+    back_label='Back',
+    back_aria_label='Back to settings'
+  ) }}
 
-  <section class="kw-card kw-card-body kw-stack">
+  <div class="kw-paper kw-card-content--padded kw-stack">
     <div class="kw-row kw-row--between">
-      <h2 class="kw-h6">Account Information</h2>
+      <h6 class="kw-h6">Account Information</h6>
       <button
         type="button"
         class="kw-btn kw-btn--outlined kw-btn--sm"
@@ -82,10 +76,12 @@
       </li>
       {% endif %}
     </ul>
-  </section>
+  </div>
 
-  <section class="kw-card kw-card-body kw-stack">
-    <h2 class="kw-h6">Preferences</h2>
+  <kw-security-settings></kw-security-settings>
+
+  <div class="kw-paper kw-card-content--padded kw-stack">
+    <h6 class="kw-h6">Preferences</h6>
     <form
       hx-post="/api/ui/account/preferences"
       hx-target="#kw-main-content"
@@ -109,12 +105,12 @@
         <span>Show read-only profiles</span>
       </label>
     </form>
-  </section>
+  </div>
 
-  <section class="kw-card kw-card-body kw-stack">
+  <div class="kw-paper kw-card-content--padded kw-stack">
     <div class="kw-row">
       {{ icon('Delete', class_name='kw-icon kw-text-error') }}
-      <h2 class="kw-h6 kw-text-error">Delete Account</h2>
+      <h6 class="kw-h6 kw-text-error">Delete Account</h6>
     </div>
     {{ callout('Warning: This action is permanent and cannot be undone!', severity='error') }}
     <p class="kw-body2">Deleting your account will permanently remove all of your data, including:</p>
@@ -135,7 +131,7 @@
         data-email="{{ email }}"
       ></kw-account-purge-stepper>
     </div>
-  </section>
+  </div>
 
   <dialog
     id="kw-edit-profile-dialog"
@@ -144,17 +140,7 @@
     aria-modal="true"
     aria-labelledby="kw-edit-profile-dialog-title"
   >
-    <div class="kw-dialog-title">
-      <span id="kw-edit-profile-dialog-title">Edit Profile Information</span>
-      <button
-        type="button"
-        class="kw-btn kw-btn--icon"
-        aria-label="Close"
-        data-dialog-close="kw-edit-profile-dialog"
-      >
-        {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
-      </button>
-    </div>
+    <h2 id="kw-edit-profile-dialog-title" class="kw-dialog-title">Edit Profile Information</h2>
     <form
       hx-post="/api/ui/account/profile"
       hx-target="#kw-main-content"
@@ -206,12 +192,14 @@
         <div class="kw-field">
           <label class="kw-label" for="kw-profile-state">State</label>
           <div class="kw-input-box">
-            <select id="kw-profile-state" class="kw-select" name="state">
-              <option value="">Select state</option>
-              {% for code in us_states %}
-              <option value="{{ code }}"{% if state == code %} selected{% endif %}>{{ code }}</option>
-              {% endfor %}
-            </select>
+            <input
+              id="kw-profile-state"
+              class="kw-input"
+              type="text"
+              name="state"
+              maxlength="2"
+              value="{{ state }}"
+            >
           </div>
           <span class="kw-helper">Optional (e.g., CA, TX, NY)</span>
         </div>
@@ -248,7 +236,7 @@
       <div class="kw-dialog-actions">
         <button
           type="button"
-          class="kw-btn kw-btn--outlined"
+          class="kw-btn kw-btn--text"
           data-dialog-close="kw-edit-profile-dialog"
         >
           Cancel

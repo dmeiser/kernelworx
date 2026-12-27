@@ -1,10 +1,6 @@
+{% from "partials/macros.html" import callout %}
 <dialog id="{{ dialog_id }}" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="{{ dialog_id }}-title">
-  <div class="kw-dialog-title">
-    <h2 id="{{ dialog_id }}-title" class="kw-h6">{{ dialog_title }}</h2>
-    <button type="button" class="kw-btn kw-btn--icon kw-btn--sm" aria-label="Close" data-dialog-close="{{ dialog_id }}">
-      {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
-    </button>
-  </div>
+  <h2 id="{{ dialog_id }}-title" class="kw-dialog-title">{{ dialog_title }}</h2>
   <form
     {% if dialog_method == 'put' %}hx-put="{{ dialog_action }}"{% else %}hx-post="{{ dialog_action }}"{% endif %}
     hx-target="#kw-catalogs-page"
@@ -29,9 +25,11 @@
 
       <input type="hidden" name="tab" value="{{ active_tab }}">
 
+      <hr class="kw-divider--full">
+
       <div class="kw-stack kw-stack--sm" data-product-list>
         <div class="kw-row kw-row--between">
-          <span class="kw-subtitle2">Products</span>
+          <h6 class="kw-h6">Products</h6>
           <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-add-product-row="{{ dialog_id }}">
             {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
             Add Product
@@ -39,20 +37,22 @@
         </div>
         {% set products = catalog.products if (catalog and catalog.products) else [{'productId': '', 'productName': '', 'description': '', 'priceCents': 0}] %}
         {% for product in products %}
-        <div class="kw-card kw-card-body kw-stack kw-stack--sm" data-product-row>
+        <div class="kw-paper kw-paper--outlined kw-stack kw-stack--sm" data-product-row>
           {% if product.get('productId') %}
           <input type="hidden" name="productId" value="{{ product.get('productId') }}">
           {% endif %}
           <div class="kw-row kw-row--between">
-            <span class="kw-caption">Product {{ loop.index }}</span>
+            <h6 class="kw-subtitle2">Product {{ loop.index }}</h6>
+            {% if products | length > 1 %}
             <button
               type="button"
-              class="kw-btn kw-btn--icon kw-btn--sm kw-text-error"
+              class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--error"
               aria-label="Remove product {{ loop.index }}"
               data-remove-product-row
             >
               {{ icon('Delete', class_name='kw-icon kw-icon--sm') }}
             </button>
+            {% endif %}
           </div>
           <div class="kw-field">
             <label class="kw-label" for="{{ dialog_id }}-pname-{{ loop.index }}">Product Name</label>
@@ -69,14 +69,13 @@
           </div>
           <div class="kw-field">
             <label class="kw-label" for="{{ dialog_id }}-pdesc-{{ loop.index }}">Description (optional)</label>
-            <div class="kw-input-box">
-              <input
+            <div class="kw-input-box kw-input-box--multiline">
+              <textarea
                 id="{{ dialog_id }}-pdesc-{{ loop.index }}"
-                class="kw-input"
-                type="text"
+                class="kw-textarea"
                 name="description"
-                value="{{ product.get('description') or '' }}"
-              >
+                rows="2"
+              >{{ product.get('description') or '' }}</textarea>
             </div>
           </div>
           <div class="kw-field">
@@ -97,6 +96,12 @@
         </div>
         {% endfor %}
       </div>
+
+      {{ callout(
+        'Catalogs are not searchable, but anyone with the catalog ID can view products and prices. When you use this catalog in a shared campaign, campaign participants will see it.',
+        severity='info',
+        title='Privacy Notice'
+      ) }}
     </div>
     <div class="kw-dialog-actions">
       <button type="button" class="kw-btn kw-btn--text" data-dialog-close="{{ dialog_id }}">Cancel</button>

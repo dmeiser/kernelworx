@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import replace
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -10,7 +11,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, html_response
     from src.utils.ui_helpers import (
-        format_iso_date,
         hx_trigger_json,
         parse_form_values,
         parse_request_data,
@@ -23,7 +23,6 @@ else:  # pragma: no cover
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router, html_response
         from utils.ui_helpers import (
-            format_iso_date,
             hx_trigger_json,
             parse_form_values,
             parse_request_data,
@@ -35,7 +34,6 @@ else:  # pragma: no cover
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router, html_response
         from ..utils.ui_helpers import (
-            format_iso_date,
             hx_trigger_json,
             parse_form_values,
             parse_request_data,
@@ -132,6 +130,16 @@ def _with_toast(response: HttpResponse, message: str, *, shell_refresh: bool = F
     return response
 
 
+def _format_short_date(raw: Any) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    try:
+        dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    return f"{dt.month}/{dt.day}/{dt.year}"
+
+
 def _manage_html(req: HttpRequest, new_invite_code: str | None = None) -> HttpResponse:
     from . import rest_profiles as ops
 
@@ -144,7 +152,7 @@ def _manage_html(req: HttpRequest, new_invite_code: str | None = None) -> HttpRe
         invites=invites,
         shares=shares,
         new_invite_code=new_invite_code,
-        format_date=format_iso_date,
+        format_date=_format_short_date,
         cache_control=_NO_STORE,
     )
 
