@@ -138,10 +138,10 @@ function planBuckets(args) {
   if (requestedPopStates.length > 0) {
     const popRoutes = routes.filter((r) => r.states.some((s) => requestedPopStates.includes(s)));
     const isolatedPopBuckets = [
-      { slug: 'admin-user-data', mode: 'populated-admin-user-data' },
-      { slug: 'public-receipt', mode: 'populated-public-receipt' },
+      { slugs: ['admin-user-data'], mode: 'populated-admin-user-data' },
+      { slugs: ['public-order', 'public-receipt'], mode: 'populated-public-receipt' },
     ];
-    const isolatedSlugs = new Set(isolatedPopBuckets.map((b) => b.slug));
+    const isolatedSlugs = new Set(isolatedPopBuckets.flatMap((b) => b.slugs));
     const mainPopSlugs = popRoutes.filter((r) => !isolatedSlugs.has(r.slug)).map((r) => r.slug);
     const hasIsolated = popRoutes.some((r) => isolatedSlugs.has(r.slug));
     if (mainPopSlugs.length > 0) {
@@ -152,14 +152,16 @@ function planBuckets(args) {
       });
     }
     for (const isolated of isolatedPopBuckets) {
-      const route = popRoutes.find((r) => r.slug === isolated.slug);
-      if (!route) continue;
-      const isolatedStates = requestedPopStates.filter((s) => route.states.includes(s));
+      const matchedRoutes = popRoutes.filter((r) => isolated.slugs.includes(r.slug));
+      if (matchedRoutes.length === 0) continue;
+      const isolatedStates = requestedPopStates.filter((s) =>
+        matchedRoutes.some((r) => r.states.includes(s)),
+      );
       if (isolatedStates.length > 0) {
         buckets.push({
           mode: isolated.mode,
           states: isolatedStates,
-          routes: [isolated.slug],
+          routes: matchedRoutes.map((r) => r.slug),
         });
       }
     }

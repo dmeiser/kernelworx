@@ -549,7 +549,13 @@ def _seed_profiles_campaigns_orders(
             "publicOrders": {
                 "enabled": True,
                 "token": "tok-1",
-                "allowedPaymentMethods": ["Cash", "Check", "Venmo"] if is_populated else [],
+                "allowedPaymentMethods": (
+                    ["Cash", "Venmo"]
+                    if mode == "populated-public-receipt"
+                    else ["Cash", "Check", "Venmo"]
+                    if is_populated
+                    else []
+                ),
                 "acknowledgedAt": "2026-10-01T12:00:00Z",
                 "ackVersion": 1,
             },

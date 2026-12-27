@@ -17,7 +17,7 @@
           {%- if profile.get('isOwner') -%}
           {{ chip('Owner', variant='primary') }}
           {%- elif 'WRITE' in permissions -%}
-          {{ chip('Editor') }}
+          {{ chip('Editor', variant='info') }}
           {%- else -%}
           {{ chip('Read-only') }}
           {%- endif -%}

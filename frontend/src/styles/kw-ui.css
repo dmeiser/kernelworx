@@ -1814,12 +1814,13 @@ h6 {
   border-radius: 0;
 }
 
-.kw-table.kw-orders-table th {
+.kw-table.kw-orders-table th,
+.kw-table.kw-orders-table td {
   padding: 12px 16px;
 }
 
 .kw-cell-medium {
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .kw-table {
@@ -2051,6 +2052,12 @@ svg.kw-callout__icon {
   background-color: var(--kw-primary-dark);
   color: #ffffff;
   border-color: var(--kw-primary-dark);
+}
+
+.kw-chip--info {
+  background-color: var(--kw-primary);
+  color: #ffffff;
+  border-color: var(--kw-primary);
 }
 
 .kw-chip--success {
@@ -2452,6 +2459,12 @@ dialog.kw-dialog::backdrop {
   color: var(--kw-text-secondary);
   max-width: 70ch;
   font-size: 0.875rem;
+}
+
+#kw-campaign-settings-page .kw-accordion-body,
+#kw-create-campaign-page .kw-accordion-body {
+  max-width: none;
+  padding: 0 0 16px;
 }
 
 .kw-accordion-body[hidden] {
@@ -4091,6 +4104,8 @@ dialog.kw-dialog::backdrop {
 }
 
 .kw-public-product-qty {
+  width: 90px;
+  flex-shrink: 0;
   margin-left: 12px;
 }
 
