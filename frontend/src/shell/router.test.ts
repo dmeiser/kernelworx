@@ -1,6 +1,7 @@
+/* cspell:ignore appbar */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as amplifyAuth from 'aws-amplify/auth';
 import htmx from 'htmx.org';
+import * as authUtils from '../lib/authUtils';
 import * as devFooter from './devFooter';
 import * as bridge from './htmxBridge';
 import {
@@ -8,6 +9,7 @@ import {
   getCurrentRenderSeq,
   installRouterListeners,
   navigate,
+  openModalDialog,
   renderCurrentRoute,
   resolveRoute,
   setModalDrawerHidden,
@@ -22,9 +24,21 @@ vi.mock('aws-amplify/auth', () => ({
 vi.mock('htmx.org', () => ({
   default: {
     ajax: vi.fn().mockResolvedValue(undefined),
+    trigger: vi.fn(),
     config: {},
   },
 }));
+
+function installMockShellFrame(mainTarget?: HTMLElement): HTMLElement {
+  const frame = document.createElement('div');
+  frame.id = bridge.SHELL_FRAME_ID;
+  const header = document.createElement('header');
+  header.className = 'kw-appbar';
+  const main = mainTarget ?? document.createElement('main');
+  main.id = bridge.MAIN_CONTENT_ID;
+  frame.append(header, main);
+  return frame;
+}
 
 describe('shell/router', () => {
   beforeEach(() => {
@@ -32,8 +46,10 @@ describe('shell/router', () => {
     document.body.innerHTML = '<div id="app"></div>';
     document.head.querySelector('meta[name="robots"]')?.remove();
     window.history.replaceState({}, '', '/');
+    window.scrollTo = vi.fn();
     vi.spyOn(bridge, 'refreshIdToken').mockResolvedValue('token-abc');
     vi.spyOn(bridge, 'redirectToLogin').mockImplementation(() => {});
+    vi.spyOn(authUtils, 'handleSignOutAndRedirect').mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -60,7 +76,9 @@ describe('shell/router', () => {
     expect(resolveRoute('/home')).toEqual({ kind: 'authed', apiPath: '/api/ui/account/home' });
     expect(resolveRoute('/scouts/PROFILE%23abc/campaigns')).toEqual({
       kind: 'authed',
+      shellPath: '/api/ui/profiles/PROFILE%23abc/campaigns-shell',
       apiPath: '/api/ui/campaigns/by-profile/PROFILE%23abc',
+      panelId: 'kw-profile-campaigns-panel',
     });
     expect(resolveRoute('/scouts/PROFILE#raw/manage')).toEqual({
       kind: 'authed',
@@ -80,6 +98,13 @@ describe('shell/router', () => {
       kind: 'authed',
       shellPath: '/api/ui/campaigns/c1/shell?tab=reports',
       apiPath: '/api/ui/campaigns/c1/reports',
+      panelBootstrap: true,
+    });
+    expect(resolveRoute('/scouts/p1/campaigns/c1/settings')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/campaigns/c1/shell?tab=settings',
+      apiPath: '/api/ui/campaigns/c1/settings',
+      panelBootstrap: true,
     });
     expect(resolveRoute('/scouts/p1/campaigns/c1/orders/new')).toEqual({
       kind: 'authed',
@@ -148,15 +173,36 @@ describe('shell/router', () => {
     expect(htmx.ajax).not.toHaveBeenCalled();
   });
 
-  it('loads shell frame once, reuses it, and supports campaign shell + panel routes', async () => {
+  it('loads shell frame once with appbar verification, reuses it, and verifies mounted panels before apiPath', async () => {
+    vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      target.innerHTML = `<header class="kw-appbar"></header><main id="${bridge.MAIN_CONTENT_ID}"></main>`;
+    });
     await renderCurrentRoute('/home');
     expect(htmx.ajax).toHaveBeenCalledTimes(2);
     expect(document.getElementById(bridge.SHELL_FRAME_ID)).not.toBeNull();
+    expect(htmx.ajax).toHaveBeenLastCalledWith(
+      'get',
+      '/api/ui/account/home',
+      expect.objectContaining({ source: document.getElementById(bridge.MAIN_CONTENT_ID) }),
+    );
 
+    // Failed shellPath must NOT fall back to calling apiPath on mainEl.
     vi.mocked(htmx.ajax).mockClear();
     await renderCurrentRoute('/scouts/p1/campaigns/c1/orders');
+    expect(htmx.ajax).toHaveBeenCalledTimes(1);
     expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/campaigns/c1/shell?tab=orders', expect.anything());
-    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/campaigns/c1/orders', expect.anything());
+
+    vi.mocked(htmx.ajax).mockClear();
+    vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      expect(target.getAttribute('hx-indicator')).toBe('head');
+      target.innerHTML = '<div data-kw-profile-campaigns-panel></div>';
+    });
+    await renderCurrentRoute('/scouts/p1/campaigns');
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/profiles/p1/campaigns-shell', expect.anything());
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/campaigns/by-profile/p1', expect.anything());
+    expect(document.getElementById(bridge.MAIN_CONTENT_ID)?.hasAttribute('hx-indicator')).toBe(false);
 
     vi.mocked(htmx.ajax).mockClear();
     vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
@@ -172,13 +218,50 @@ describe('shell/router', () => {
     expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/admin/users/acc-1/tab/profiles?counts=1', expect.anything());
   });
 
+  it('suppresses abort rejections, renders non-stale network errors, and uses silent bootstrap indicators', async () => {
+    const app = document.getElementById('app')!;
+    app.appendChild(installMockShellFrame());
+    const main = document.getElementById(bridge.MAIN_CONTENT_ID)!;
+
+    const abortErr = Object.assign(new Error('Request aborted'), { name: 'AbortError' });
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(abortErr);
+    await renderCurrentRoute('/home');
+    expect(main.querySelector('[role="alert"]')).toBeNull();
+
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('offline boom'));
+    await renderCurrentRoute('/home');
+    expect(main.textContent).toContain('offline boom');
+
+    vi.mocked(htmx.ajax).mockRejectedValueOnce('plain failure');
+    await renderCurrentRoute('/home');
+    expect(main.textContent).toContain('Network error');
+
+    vi.mocked(htmx.ajax).mockClear();
+    vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      target.innerHTML = '<div id="kw-campaign-tab-panel"></div>';
+    });
+    vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      expect(target.getAttribute('hx-indicator')).toBe('head');
+    });
+    await renderCurrentRoute('/scouts/p1/campaigns/c1/reports');
+    expect(document.getElementById('kw-campaign-tab-panel')?.querySelector('[role="progressbar"]')).toBeNull();
+    expect(document.getElementById('kw-campaign-tab-panel')?.hasAttribute('hx-indicator')).toBe(false);
+  });
+
   it('handles navigate, popstate, and intercepted internal anchor clicks', async () => {
     const cleanup = installRouterListeners();
     navigate('/story');
     expect(window.location.pathname).toBe('/story');
+    expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain('The Story of KernelWorx');
     });
+
+    vi.mocked(window.scrollTo).mockClear();
+    navigate('/story#faq');
+    expect(window.scrollTo).not.toHaveBeenCalled();
 
     const link = document.createElement('a');
     link.href = '/privacy';
@@ -246,14 +329,14 @@ describe('shell/router', () => {
 
   it('creates app root if missing, falls back on malformed encoding, and reuses loaded shell main', async () => {
     document.body.innerHTML = '';
+    vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      target.innerHTML = `<header class="kw-appbar"></header><main id="${bridge.MAIN_CONTENT_ID}"></main>`;
+    });
     await renderCurrentRoute('/scouts/%E0%A4%A/manage');
     expect(document.getElementById('app')).not.toBeNull();
 
-    const frame = document.getElementById(bridge.SHELL_FRAME_ID)!;
-    const realMain = document.createElement('main');
-    realMain.id = bridge.MAIN_CONTENT_ID;
-    frame.innerHTML = '';
-    frame.appendChild(realMain);
+    const realMain = document.getElementById(bridge.MAIN_CONTENT_ID)!;
     await renderCurrentRoute('/scouts/p1/campaigns/c1/orders');
     expect(document.getElementById(bridge.MAIN_CONTENT_ID)).toBe(realMain);
 
@@ -306,11 +389,17 @@ describe('shell/router', () => {
     emptyNavBtn.dispatchEvent(emptyClick);
     expect(emptyClick.defaultPrevented).toBe(false);
 
+    const unsafeNavBtn = document.createElement('button');
+    unsafeNavBtn.setAttribute('data-nav', 'https://evil.example/steal');
+    document.body.appendChild(unsafeNavBtn);
+    const unsafeClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    unsafeNavBtn.dispatchEvent(unsafeClick);
+    expect(unsafeClick.defaultPrevented).toBe(false);
+
     cleanup();
   });
 
-  it('handles [data-action="signout"] by signing out, clearing token, removing shell frame, and navigating to /login', async () => {
-    const clearSpy = vi.spyOn(bridge, 'clearCachedToken');
+  it('handles [data-action="signout"] via shared handleSignOutAndRedirect helper', async () => {
     const frame = document.createElement('div');
     frame.id = bridge.SHELL_FRAME_ID;
     const signOutBtn = document.createElement('button');
@@ -319,14 +408,10 @@ describe('shell/router', () => {
     document.getElementById('app')?.appendChild(frame);
 
     const cleanup = installRouterListeners();
-    vi.mocked(amplifyAuth.signOut).mockRejectedValueOnce(new Error('network error'));
     signOutBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
 
     await vi.waitFor(() => {
-      expect(amplifyAuth.signOut).toHaveBeenCalledTimes(1);
-      expect(clearSpy).toHaveBeenCalledTimes(1);
-      expect(document.getElementById(bridge.SHELL_FRAME_ID)).toBeNull();
-      expect(window.location.pathname).toBe('/login');
+      expect(authUtils.handleSignOutAndRedirect).toHaveBeenCalledTimes(1);
     });
 
     cleanup();
@@ -408,6 +493,20 @@ describe('shell/router', () => {
     area.dispatchEvent(new Event('input', { bubbles: true }));
     expect(areaWrap.classList.contains('kw-field--filled')).toBe(false);
 
+    const selectWrap = document.createElement('div');
+    selectWrap.className = 'kw-field kw-field--floating';
+    const select = document.createElement('select');
+    select.innerHTML = '<option value="">None</option><option value="TX">TX</option>';
+    selectWrap.appendChild(select);
+    document.body.appendChild(selectWrap);
+    select.value = 'TX';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(selectWrap.classList.contains('kw-field--filled')).toBe(true);
+    select.value = '';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(selectWrap.classList.contains('kw-field--filled')).toBe(false);
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+
     cleanup();
   });
 
@@ -465,6 +564,12 @@ describe('shell/router', () => {
     closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
     expect(drawer.getAttribute('aria-hidden')).toBe('false');
 
+    const dynamicDialog = document.createElement('dialog');
+    document.body.appendChild(dynamicDialog);
+    openModalDialog(dynamicDialog, true);
+    dynamicDialog.dispatchEvent(new Event('cancel'));
+    expect(dynamicDialog.isConnected).toBe(false);
+
     cleanup();
   });
 
@@ -491,12 +596,8 @@ describe('shell/router', () => {
   });
 
   it('uses compact loading spinner for /catalogs and campaign panel routes', async () => {
-    const frame = document.createElement('div');
-    frame.id = 'kw-shell-frame';
-    const main = document.createElement('main');
-    main.id = 'kw-main-content';
-    frame.appendChild(main);
-    document.body.appendChild(frame);
+    document.body.appendChild(installMockShellFrame());
+    const main = document.getElementById(bridge.MAIN_CONTENT_ID)!;
     vi.spyOn(bridge, 'refreshIdToken').mockResolvedValue('tok');
     const ajaxSpy = vi.spyOn(htmx, 'ajax').mockImplementation(async (_verb, url, opts) => {
       if (url === '/api/ui/campaigns/c-1/shell?tab=orders') {
@@ -516,14 +617,12 @@ describe('shell/router', () => {
   });
 
   it('forwards query strings on authed routes without shellPath and resyncs active nav on kw:shell-refreshed', async () => {
-    const frame = document.createElement('div');
-    frame.id = 'kw-shell-frame';
-    const main = document.createElement('main');
-    main.id = 'kw-main-content';
+    const frame = installMockShellFrame();
+    const main = frame.querySelector('main')!;
     const navBtn = document.createElement('button');
     navBtn.className = 'kw-nav-item';
     navBtn.setAttribute('data-nav', '/home');
-    frame.append(navBtn, main);
+    frame.append(navBtn);
     document.body.appendChild(frame);
     const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
     const cleanup = installRouterListeners();
@@ -592,12 +691,12 @@ describe('shell/router', () => {
     cleanup();
   });
 
-  it('covers shell fallback main, modal drawer aria-hidden restore, query append, and nav interception guards', async () => {
+  it('handles missing appbar after shell fetch, modal drawer aria-hidden restore, query append, and nav interception guards', async () => {
     vi.spyOn(bridge, 'refreshIdToken').mockResolvedValue('tok');
-    vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
+    vi.spyOn(htmx, 'ajax').mockResolvedValueOnce(undefined);
     window.history.replaceState({}, '', '/create-campaign?');
     await renderCurrentRoute('/create-campaign');
-    expect(document.getElementById('kw-main-content')).not.toBeNull();
+    expect(document.getElementById('kw-main-content')).toBeNull();
 
     const drawer = document.createElement('aside');
     drawer.className = 'kw-drawer';
@@ -635,9 +734,8 @@ describe('shell/router', () => {
     expect(drawer.hasAttribute('aria-hidden')).toBe(false);
 
     vi.spyOn(htmx, 'ajax').mockImplementationOnce(async (_verb, _url, opts) => {
-      const m = document.createElement('main');
-      m.id = 'kw-main-content';
-      (opts as { target: Element }).target.appendChild(m);
+      const target = (opts as { target: Element }).target;
+      target.innerHTML = '<header class="kw-appbar"></header><main id="kw-main-content"></main>';
     });
     document.getElementById('kw-shell-frame')!.remove();
     await renderCurrentRoute('/home');

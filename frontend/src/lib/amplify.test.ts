@@ -40,9 +40,30 @@ describe('Cognito endpoint resolution', () => {
     expect(resolveCognitoEndpoint('/cognito')).toBe('/cognito');
   });
 
-  it('returns absolute endpoints as-is', async () => {
+  it('returns valid absolute HTTPS and loopback HTTP endpoints as-is', async () => {
     const { resolveCognitoEndpoint } = await import('./amplify');
+    expect(resolveCognitoEndpoint('https://cognito.example.com/idp')).toBe('https://cognito.example.com/idp');
     expect(resolveCognitoEndpoint('http://localhost:4566/cognito')).toBe('http://localhost:4566/cognito');
+    expect(resolveCognitoEndpoint('http://127.0.0.1:4566/cognito')).toBe('http://127.0.0.1:4566/cognito');
+    expect(resolveCognitoEndpoint('http://[::1]:4566/cognito')).toBe('http://[::1]:4566/cognito');
+  });
+
+  it('rejects unsafe, malformed, non-loopback HTTP, credentialed, and query endpoints', async () => {
+    vi.stubGlobal('window', { location: { origin: 'https://dev.kernelworx.app' } });
+    const { resolveCognitoEndpoint } = await import('./amplify');
+    expect(resolveCognitoEndpoint('//evil.com/cognito')).toBeUndefined();
+    expect(resolveCognitoEndpoint('/bad\\path')).toBeUndefined();
+    expect(resolveCognitoEndpoint('https://user:pass@cognito.example.com')).toBeUndefined();
+    expect(resolveCognitoEndpoint('https://cognito.example.com?foo=1')).toBeUndefined();
+    expect(resolveCognitoEndpoint('https://cognito.example.com#frag')).toBeUndefined();
+    expect(resolveCognitoEndpoint('http://example.com/cognito')).toBeUndefined();
+    expect(resolveCognitoEndpoint('javascript:alert(1)')).toBeUndefined();
+    expect(resolveCognitoEndpoint('not-a-url')).toBeUndefined();
+
+    vi.stubGlobal('window', { location: { origin: 'http://example.com' } });
+    vi.resetModules();
+    const { resolveCognitoEndpoint: resolveOnHttp } = await import('./amplify');
+    expect(resolveOnHttp('/cognito')).toBeUndefined();
   });
 
   it('omits userPoolEndpoint in Amplify config when VITE_COGNITO_ENDPOINT is unset', async () => {

@@ -36,16 +36,57 @@ export function getOAuthRedirectUrls(envUrl?: string): string[] {
   return urls;
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const SENTINEL_ORIGIN = 'https://kernelworx.invalid';
+
+function isAllowedEndpointProtocol(url: URL): boolean {
+  if (url.protocol === 'https:') return true;
+  return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname.toLowerCase());
+}
+
+function hasDisallowedEndpointParts(url: URL): boolean {
+  return Boolean(url.username || url.password || url.search || url.hash);
+}
+
+function parseValidatedEndpoint(candidate: string): URL | null {
+  try {
+    const parsed = new URL(candidate);
+    if (!isAllowedEndpointProtocol(parsed) || hasDisallowedEndpointParts(parsed)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function isSafeRelativeEndpointPath(path: string): boolean {
+  if (path.startsWith('//') || path.includes('\\')) return false;
+  const parsed = parseValidatedEndpoint(`${SENTINEL_ORIGIN}${path}`);
+  return parsed !== null && parsed.origin === SENTINEL_ORIGIN;
+}
+
+function resolveRelativeCognitoEndpoint(trimmed: string): string | undefined {
+  if (!isSafeRelativeEndpointPath(trimmed)) {
+    return undefined;
+  }
+  const origin = getBrowserOrigin();
+  if (!origin) {
+    return trimmed;
+  }
+  const combined = `${origin}${trimmed}`;
+  return parseValidatedEndpoint(combined) ? combined : undefined;
+}
+
 export function resolveCognitoEndpoint(raw?: string): string | undefined {
   const trimmed = raw?.trim();
   if (!trimmed) {
     return undefined;
   }
   if (trimmed.startsWith('/')) {
-    const origin = getBrowserOrigin();
-    return origin ? `${origin}${trimmed}` : trimmed;
+    return resolveRelativeCognitoEndpoint(trimmed);
   }
-  return trimmed;
+  return parseValidatedEndpoint(trimmed) ? trimmed : undefined;
 }
 
 const userPoolEndpoint = resolveCognitoEndpoint(import.meta.env.VITE_COGNITO_ENDPOINT);

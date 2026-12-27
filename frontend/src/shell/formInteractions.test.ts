@@ -84,11 +84,14 @@ describe('shell/formInteractions', () => {
       </div>
     `;
     const trigger = document.querySelector<HTMLButtonElement>('.kw-accordion-trigger')!;
+    const accordion = trigger.closest('.kw-accordion')!;
     const panel = document.getElementById('panel-1')!;
     trigger.click();
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(accordion.getAttribute('data-open')).toBe('true');
     expect(panel.hidden).toBe(false);
     trigger.click();
+    expect(accordion.getAttribute('data-open')).toBe('false');
     expect(panel.hidden).toBe(true);
 
     const enableBtn = document.querySelector<HTMLButtonElement>('button[value="enable"]')!;
@@ -135,7 +138,9 @@ describe('shell/formInteractions', () => {
     document.querySelector<HTMLButtonElement>('[data-add-line-item]')!.click();
     const rows = document.querySelectorAll<HTMLTableRowElement>('tr[data-line-item-row]');
     expect(rows).toHaveLength(2);
-    expect(rows[1].querySelector('input[name="lineItemId"]')).toBeNull();
+    const clonedId = rows[1].querySelector<HTMLInputElement>('input[name="lineItemId"]');
+    expect(clonedId).not.toBeNull();
+    expect(clonedId?.value).toBe('');
     const select1 = rows[1].querySelector<HTMLSelectElement>('select[name="productId"]')!;
     select1.value = 'p2';
     select1.dispatchEvent(new Event('change', { bubbles: true }));
@@ -169,7 +174,9 @@ describe('shell/formInteractions', () => {
     expect(rows).toHaveLength(2);
     expect(rows[1].querySelector('h6.kw-subtitle2')?.textContent).toBe('Product 2');
     expect(rows[1].querySelector<HTMLInputElement>('[name="productName"]')?.value).toBe('');
-    expect(rows[1].querySelector('input[name="productId"]')).toBeNull();
+    const clonedProductId = rows[1].querySelector<HTMLInputElement>('input[name="productId"]');
+    expect(clonedProductId).not.toBeNull();
+    expect(clonedProductId?.value).toBe('');
     expect(rows[0].querySelector('[aria-label="Remove product 1"]')).not.toBeNull();
 
     rows[1].querySelector<HTMLButtonElement>('[aria-label="Remove product 2"]')!.click();
@@ -497,6 +504,12 @@ describe('shell/formInteractions', () => {
     const emptyDest = document.createElement('div');
     emptyDest.setAttribute('data-redirect-to', '');
     document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: emptyDest } }));
+
+    const unsafeDest = document.createElement('div');
+    unsafeDest.setAttribute('data-redirect-to', 'https://evil.example/phish');
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: unsafeDest } }));
+    vi.advanceTimersByTime(100);
+    expect(navSpy).not.toHaveBeenCalled();
   });
 
   it('covers remaining row reset, non-dialog removal, missing dialog/email, and bare afterRequest guards', () => {
@@ -606,8 +619,11 @@ describe('shell/formInteractions', () => {
     document.querySelector<HTMLButtonElement>('[data-admin-transfer-open]')!.click();
     expect(document.getElementById('kw-transfer-target')!.textContent).toBe('Alice (PROFILE#p1)');
     const transferSearchForm = document.querySelector<HTMLFormElement>('[data-admin-transfer-search-form]')!;
+    const resultsBox = document.getElementById('kw-transfer-results')!;
+    resultsBox.textContent = 'Stale result';
     transferSearchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     expect(document.getElementById('kw-transfer-error')!.textContent).toContain('3 characters');
+    expect(resultsBox.textContent).toBe('');
 
     const emailInput = document.getElementById('kw-new-owner-email') as HTMLInputElement;
     emailInput.value = 'new@example.com';
@@ -800,6 +816,7 @@ describe('shell/formInteractions', () => {
     const beforeTx = fetchTransfer.mock.calls.length;
     confirmBtn.click();
     confirmBtn.click();
+    searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     expect(fetchTransfer.mock.calls.length).toBe(beforeTx + 1);
     expect(confirmBtn.disabled).toBe(true);
     openBtn.click();
@@ -841,5 +858,33 @@ describe('shell/formInteractions', () => {
     rejectTx(new Error('stale tx err'));
     await Promise.resolve();
     expect(document.getElementById('kw-transfer-error')!.textContent).toBe('');
+  });
+
+  it('serializes rapid #show-read-only-switch toggles in order and coalesces intermediates', async () => {
+    document.body.innerHTML =
+      '<div id="kw-scouts-page"></div><input id="show-read-only-switch" type="checkbox" checked>';
+    let resolveFirst!: (res: Response) => void;
+    const authFetch = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+
+    const sw = document.getElementById('show-read-only-switch') as HTMLInputElement;
+    sw.checked = false;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    sw.checked = true;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    sw.checked = false;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+
+    expect(authFetch).toHaveBeenCalledTimes(1);
+    resolveFirst(new Response('{}', { status: 200 }));
+    await vi.waitFor(() => expect(authFetch).toHaveBeenCalledTimes(2));
+    expect(authFetch.mock.calls[1]?.[1]?.body).toContain('"showReadOnlyProfiles":"false"');
   });
 });

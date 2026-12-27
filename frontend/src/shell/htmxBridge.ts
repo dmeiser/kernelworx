@@ -1,8 +1,9 @@
 import { fetchAuthSession } from 'aws-amplify/auth';
 import { Hub } from 'aws-amplify/utils';
 import htmx, { type HtmxBeforeSwapDetails, type HtmxRequestConfig, type HtmxResponseInfo } from 'htmx.org';
-import { getSafeRedirect } from '../lib/redirect';
-import { clearEl, createCallout, createIcon, el } from './dom';
+import { registerSignOutCleanup } from '../lib/authUtils';
+import { sanitizeRedirect } from '../lib/redirect';
+import { clearEl, createCallout, createIcon, el, type CalloutSeverity } from './dom';
 import { consumeTargetRenderSeq, getCurrentRenderSeq, navigate } from './router';
 import { showToast } from './toast';
 
@@ -17,7 +18,9 @@ const RETRY_HEADER = 'X-KW-Retry';
 const AUTH_PATH_PREFIXES = ['/api/ui/', '/api/v1/'];
 
 let cachedIdToken: string | null = null;
+let authEpoch = 0;
 let shellCacheVersion = 0;
+let mfaHandledInTurn = false;
 
 export function getShellCacheVersion(): number {
   return shellCacheVersion;
@@ -29,15 +32,13 @@ export function bumpShellCacheVersion(): number {
 }
 
 export function isAuthApiPath(rawPath: string): boolean {
-  const pathname = toPathname(rawPath);
-  return AUTH_PATH_PREFIXES.some((prefix) => pathname.startsWith(prefix));
-}
-
-function toPathname(rawPath: string): string {
+  if (!rawPath) return false;
   try {
-    return new URL(rawPath, window.location.origin).pathname;
+    const url = new URL(rawPath, window.location.origin);
+    if (url.origin !== window.location.origin) return false;
+    return AUTH_PATH_PREFIXES.some((prefix) => url.pathname.startsWith(prefix));
   } catch {
-    return rawPath;
+    return false;
   }
 }
 
@@ -45,26 +46,65 @@ function readIdToken(session: Awaited<ReturnType<typeof fetchAuthSession>>): str
   return session.tokens?.idToken?.toString() ?? null;
 }
 
+function sessionOptions(forceRefresh: boolean): { forceRefresh: true } | undefined {
+  return forceRefresh ? { forceRefresh: true } : undefined;
+}
+
 export function clearCachedToken(): void {
+  authEpoch += 1;
   cachedIdToken = null;
 }
 
 export async function refreshIdToken(forceRefresh = false): Promise<string | null> {
+  const epoch = authEpoch;
   try {
-    const session = await fetchAuthSession(forceRefresh ? { forceRefresh: true } : undefined);
+    const session = await fetchAuthSession(sessionOptions(forceRefresh));
+    if (epoch !== authEpoch) return null;
     cachedIdToken = readIdToken(session);
     return cachedIdToken;
   } catch {
-    cachedIdToken = null;
+    if (epoch === authEpoch) cachedIdToken = null;
     return null;
   }
 }
 
+type MfaDialogElement = HTMLElement & {
+  open?: () => void;
+  close?: () => void;
+  wipeSensitiveContent?: () => void;
+};
+
+export function wipeMfaDialogs(): void {
+  for (const node of document.querySelectorAll<MfaDialogElement>('kw-mfa-dialog')) {
+    node.wipeSensitiveContent?.();
+    node.close?.();
+    node.remove();
+  }
+}
+
+export function clearAuthShellState(): void {
+  clearCachedToken();
+  wipeMfaDialogs();
+  document.getElementById(SHELL_FRAME_ID)?.remove();
+}
+
+function completeShellSignOut(): void {
+  clearAuthShellState();
+  navigate('/login', true);
+}
+
+registerSignOutCleanup(completeShellSignOut);
+
+function buildLoginRedirectPath(safePath: string): string {
+  if (safePath === '/login' || safePath.startsWith('/login?')) return '/login';
+  return `/login?redirect=${encodeURIComponent(safePath)}`;
+}
+
 export function redirectToLogin(currentPath?: string): void {
   const raw = currentPath ?? `${window.location.pathname}${window.location.search}`;
-  const safe = getSafeRedirect(raw, '/home');
-  const encoded = encodeURIComponent(safe);
-  window.location.assign(`/login?redirect=${encoded}`);
+  const safe = sanitizeRedirect(raw, '/home');
+  clearAuthShellState();
+  navigate(buildLoginRedirectPath(safe), true);
 }
 
 const ERROR_PREFIX_RULES: readonly [RegExp, string][] = [
@@ -144,11 +184,12 @@ export function renderMfaRequiredState(target: Element): void {
 }
 
 export function openMfaDialog(): void {
-  let dialog = document.querySelector('kw-mfa-dialog') as (HTMLElement & { open?: () => void }) | null;
+  let dialog = document.querySelector<MfaDialogElement>('kw-mfa-dialog');
   if (!dialog) {
-    dialog = document.createElement('kw-mfa-dialog') as HTMLElement & { open?: () => void };
+    dialog = document.createElement('kw-mfa-dialog') as MfaDialogElement;
     document.body.appendChild(dialog);
   }
+  if (dialog.querySelector('dialog[open]')) return;
   dialog.open?.();
 }
 
@@ -390,9 +431,27 @@ const PATH_FALLBACK_BUILDERS: readonly [RegExp, (alert: HTMLElement) => HTMLElem
   [/^\/scouts\/[^/]+\/campaigns\/?$/, buildCampaignsErrorFallback],
 ];
 
+function buildProfileCampaignsPanelError(alert: HTMLElement): HTMLDivElement {
+  return el('div', {
+    className: 'kw-stack kw-stack--lg',
+    children: [
+      alert,
+      buildEmptyStateCard(
+        'No Sales Campaigns Yet',
+        'Start a new popcorn campaign to track orders, payments, and reports.',
+      ),
+    ],
+  });
+}
+
 function appendStandardError(target: Element, alert: HTMLElement, pathname: string): void {
   if (target.id === 'kw-admin-tab-panel') {
     target.appendChild(buildAdminCatalogsErrorFallback(alert));
+    return;
+  }
+  if (target.id === 'kw-profile-campaigns-panel') {
+    target.appendChild(buildProfileCampaignsPanelError(alert));
+    showToast(GENERIC_ERROR_TOAST, 'error');
     return;
   }
   const fallback = PATH_FALLBACK_BUILDERS.find(([pattern]) => pattern.test(pathname))?.[1];
@@ -435,7 +494,9 @@ function handleConfigRequest(evt: Event): void {
   }
 }
 
-const ERROR_TARGET_STATUSES = new Set([409, 422, 429]);
+const ERROR_TARGET_STATUSES = new Set([404, 409, 422, 429]);
+const SWAPPABLE_HTML_STATUSES = new Set([409, 422, 429]);
+const MUTATING_VERBS = new Set(['post', 'put', 'patch', 'delete']);
 const xhrRenderSequenceMap = new WeakMap<XMLHttpRequest, number>();
 
 type ExtendedBeforeRequestDetails = {
@@ -446,6 +507,7 @@ type ExtendedBeforeRequestDetails = {
 type ExtendedBeforeSwapDetails = HtmxBeforeSwapDetails & {
   elt?: Element | null;
   swapOverride?: string;
+  requestConfig?: { verb?: string };
 };
 
 type ExtendedResponseInfo = Omit<HtmxResponseInfo, 'requestConfig'> & {
@@ -454,6 +516,10 @@ type ExtendedResponseInfo = Omit<HtmxResponseInfo, 'requestConfig'> & {
     parameters?: FormData | Record<string, unknown>;
   };
 };
+
+function isMutatingVerb(verb: string | undefined): boolean {
+  return Boolean(verb && MUTATING_VERBS.has(verb.toLowerCase()));
+}
 
 function isHtmlXhr(xhr: Pick<XMLHttpRequest, 'getResponseHeader'>): boolean {
   const contentType = xhr.getResponseHeader?.('Content-Type') ?? '';
@@ -464,22 +530,22 @@ function isPublic404(status: number, pathname: string): boolean {
   return status === 404 && isPublicBuyerPath(pathname);
 }
 
-function isHtmlConflictOrLimit(xhr: Pick<XMLHttpRequest, 'status' | 'getResponseHeader'>): boolean {
-  return (xhr.status === 409 || xhr.status === 429) && isHtmlXhr(xhr);
-}
-
-function isSwappableHtmlStatus(xhr: Pick<XMLHttpRequest, 'status' | 'getResponseHeader'>, pathname: string): boolean {
-  if (xhr.status === 422 || isPublic404(xhr.status, pathname)) return true;
-  return isHtmlConflictOrLimit(xhr);
-}
-
 function readClosestAttr(elt: Element, attr: string): string | null {
   return elt.closest(`[${attr}]`)?.getAttribute(attr) ?? null;
 }
 
 function findErrorTargetSelector(elt: Element | null | undefined, status: number): string | null {
   if (!elt) return null;
-  return readClosestAttr(elt, `hx-target-${status}`) ?? readClosestAttr(elt, 'hx-target-422');
+  const exact = readClosestAttr(elt, `hx-target-${status}`);
+  if (exact) return exact;
+  return status === 404 ? null : readClosestAttr(elt, 'hx-target-422');
+}
+
+function isSwappableHtmlStatus(detail: ExtendedBeforeSwapDetails, pathname: string): boolean {
+  if (!isHtmlXhr(detail.xhr)) return false;
+  if (SWAPPABLE_HTML_STATUSES.has(detail.xhr.status)) return true;
+  if (detail.xhr.status !== 404) return false;
+  return isPublic404(detail.xhr.status, pathname) || Boolean(findErrorTargetSelector(detail.elt, 404));
 }
 
 function applyErrorTarget(detail: ExtendedBeforeSwapDetails): void {
@@ -504,6 +570,15 @@ function isStaleRenderSwap(xhr: XMLHttpRequest): boolean {
   return seq !== undefined && seq !== getCurrentRenderSeq();
 }
 
+function handleServerErrorBeforeSwap(detail: ExtendedBeforeSwapDetails, pathname: string): void {
+  detail.shouldSwap = false;
+  if (isMutatingVerb(detail.requestConfig?.verb)) {
+    return;
+  }
+  detail.isError = false;
+  renderInlineError(detail.target, detail.xhr.status, detail.xhr.responseText, pathname);
+}
+
 function handleBeforeSwap(evt: Event): void {
   const detail = (evt as CustomEvent<ExtendedBeforeSwapDetails>).detail;
   if (isStaleRenderSwap(detail.xhr)) {
@@ -512,16 +587,14 @@ function handleBeforeSwap(evt: Event): void {
     return;
   }
   const pathname = window.location.pathname;
-  if (isSwappableHtmlStatus(detail.xhr, pathname)) {
+  if (isSwappableHtmlStatus(detail, pathname)) {
     applyErrorTarget(detail);
     detail.shouldSwap = true;
     detail.isError = false;
     return;
   }
   if (detail.xhr.status >= 500) {
-    detail.shouldSwap = false;
-    detail.isError = false;
-    renderInlineError(detail.target, detail.xhr.status, detail.xhr.responseText, pathname);
+    handleServerErrorBeforeSwap(detail, pathname);
   }
 }
 
@@ -569,6 +642,7 @@ function buildRetryOptions(detail: ExtendedResponseInfo, freshToken: string): Re
 }
 
 async function retryWithFreshToken(detail: ExtendedResponseInfo): Promise<void> {
+  if (!isAuthApiPath(detail.requestConfig.path)) return;
   if (detail.requestConfig.headers[RETRY_HEADER] === '1') {
     redirectToLogin();
     return;
@@ -585,31 +659,51 @@ async function retryWithFreshToken(detail: ExtendedResponseInfo): Promise<void> 
   }
 }
 
-function handleClientError(_target: Element, xhr: XMLHttpRequest): void {
-  showToast(extractErrorMessage(xhr.responseText, xhr.status), 'error');
+function handleMutationError(detail: ExtendedResponseInfo): void {
+  const { xhr, elt } = detail;
+  const message = xhr.status >= 500 ? GENERIC_ERROR_TOAST : extractErrorMessage(xhr.responseText, xhr.status);
+  const selector = findErrorTargetSelector(elt, xhr.status);
+  const errorSlot = selector ? document.querySelector(selector) : null;
+  if (errorSlot) {
+    clearEl(errorSlot);
+    errorSlot.appendChild(createCallout('error', message));
+  }
+  showToast(message, 'error');
+}
+
+function dispatchHttpError(detail: ExtendedResponseInfo): void {
+  if (isMutatingVerb(detail.requestConfig.verb)) {
+    handleMutationError(detail);
+    return;
+  }
+  renderInlineError(detail.target, detail.xhr.status, detail.xhr.responseText, window.location.pathname);
+}
+
+function isRetryableAuthError(detail: ExtendedResponseInfo): boolean {
+  return detail.xhr.status === 401 && isAuthApiPath(detail.requestConfig.path);
 }
 
 function handleResponseError(evt: Event): void {
   const detail = (evt as CustomEvent<ExtendedResponseInfo>).detail;
-  const { xhr, target } = detail;
-  if (xhr.status === 401) {
+  if (isRetryableAuthError(detail)) {
     void retryWithFreshToken(detail);
     return;
   }
-  if (isMfaRequiredResponse(xhr)) {
-    handleMfaRequired(target);
+  if (isMfaRequiredResponse(detail.xhr)) {
+    handleMfaRequired(detail.target);
     return;
   }
-  if (xhr.status >= 500) {
-    renderInlineError(target, xhr.status, xhr.responseText, window.location.pathname);
-    return;
-  }
-  if (xhr.status >= 400) {
-    handleClientError(target, xhr);
+  if (detail.xhr.status >= 400) {
+    dispatchHttpError(detail);
   }
 }
 
 function handleMfaRequired(target: Element): void {
+  if (mfaHandledInTurn) return;
+  mfaHandledInTurn = true;
+  queueMicrotask(() => {
+    mfaHandledInTurn = false;
+  });
   if (window.location.pathname.startsWith('/admin')) {
     renderMfaRequiredState(target);
     return;
@@ -617,53 +711,61 @@ function handleMfaRequired(target: Element): void {
   openMfaDialog();
 }
 
-function liftToastRegionToBody(): HTMLElement | null {
-  const region = document.getElementById('kw-toast-region');
-  if (region) document.body.appendChild(region);
-  return region;
+function splicePreservedNode(fragment: DocumentFragment, existing: HTMLElement | null, id: string): void {
+  if (!existing) return;
+  const placeholder = fragment.querySelector(`#${id}`);
+  if (placeholder && placeholder !== existing) {
+    placeholder.replaceWith(existing);
+  }
 }
 
-function restoreToastRegion(frame: HTMLElement, savedRegion: HTMLElement | null): void {
-  if (!savedRegion) return;
-  savedRegion.remove();
-  const freshRegion = frame.querySelector('#kw-toast-region');
-  if (freshRegion) {
-    while (savedRegion.firstChild) freshRegion.appendChild(savedRegion.firstChild);
-    return;
-  }
-  document.body.appendChild(savedRegion);
+function ensureNodeMounted(existing: HTMLElement | null, fallbackParent: HTMLElement): void {
+  if (!existing || document.body.contains(existing)) return;
+  fallbackParent.appendChild(existing);
+}
+
+function applyRefreshedShellHtml(frame: HTMLElement, html: string): void {
+  const existingMain = document.getElementById(MAIN_CONTENT_ID);
+  const existingRegion = document.getElementById('kw-toast-region');
+  const template = document.createElement('template');
+  // Same-origin /api/ui/account/shell HTML rendered server-side.
+  template.innerHTML = html;
+  splicePreservedNode(template.content, existingMain, MAIN_CONTENT_ID);
+  splicePreservedNode(template.content, existingRegion, 'kw-toast-region');
+  frame.replaceChildren(template.content);
+  ensureNodeMounted(existingMain, frame);
+  ensureNodeMounted(existingRegion, document.body);
+  htmx.process?.(frame);
+  document.dispatchEvent(new CustomEvent('kw:shell-refreshed'));
 }
 
 export async function refreshShellFrame(): Promise<void> {
   const frame = document.getElementById(SHELL_FRAME_ID);
   if (!frame) return;
-  const existingMain = document.getElementById(MAIN_CONTENT_ID);
-  const savedRegion = liftToastRegionToBody();
-  try {
-    const version = bumpShellCacheVersion();
-    await refreshIdToken();
-    await htmx.ajax('get', `/api/ui/account/shell?_cv=${version}`, {
-      target: frame,
-      swap: 'innerHTML',
-    });
-    restoreMainContent(existingMain);
-    document.dispatchEvent(new CustomEvent('kw:shell-refreshed'));
-  } finally {
-    restoreToastRegion(frame, savedRegion);
-  }
+  const version = bumpShellCacheVersion();
+  const res = await authenticatedFetch(`/api/ui/account/shell?_cv=${version}`, {
+    headers: { 'HX-Request': 'true' },
+  });
+  if (!res.ok) return;
+  const html = await res.text();
+  if (!document.body.contains(frame)) return;
+  applyRefreshedShellHtml(frame, html);
 }
 
 function handleOAuthRedirectComplete(): void {
   void refreshIdToken(true).then(() => {
     const saved = sessionStorage.getItem('oauth_redirect');
     sessionStorage.removeItem('oauth_redirect');
-    navigate(getSafeRedirect(saved, '/home'), true);
+    navigate(sanitizeRedirect(saved, '/home'), true);
   });
 }
 
 const AUTH_HUB_HANDLERS: Record<string, () => void> = {
   signInWithRedirect: handleOAuthRedirectComplete,
-  signedOut: clearCachedToken,
+  signedOut: () => {
+    clearCachedToken();
+    wipeMfaDialogs();
+  },
   tokenRefresh_failure: clearCachedToken,
   signedIn: () => {
     void refreshIdToken();
@@ -678,14 +780,6 @@ export function installAuthHubListener(): () => void {
     const handler = AUTH_HUB_HANDLERS[payload.event];
     if (handler) handler();
   });
-}
-
-function restoreMainContent(existingMain: HTMLElement | null): void {
-  if (!existingMain) return;
-  const freshMain = document.getElementById(MAIN_CONTENT_ID);
-  if (freshMain && freshMain !== existingMain) {
-    freshMain.replaceWith(existingMain);
-  }
 }
 
 function restoreDrawerIfNoOpenDialog(): void {
@@ -729,24 +823,95 @@ function handleSummaryToggleClick(evt: Event): void {
   setOrdersSummaryState(btn, panel, panel.hidden);
 }
 
-export function installHtmxBridge(): void {
+function isNarrowTabViewport(): boolean {
+  const media = window.matchMedia?.('(max-width: 599.95px)');
+  if (media) return media.matches;
+  return window.innerWidth < 600;
+}
+
+function scrollTablistActive(tablist: HTMLElement): void {
+  if (tablist.scrollWidth <= tablist.clientWidth) return;
+  const activeTab = tablist.querySelector<HTMLElement>('.kw-tab--active');
+  activeTab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+}
+
+export function scrollActiveTabIntoView(root: ParentNode = document): void {
+  if (!isNarrowTabViewport()) return;
+  for (const tablist of root.querySelectorAll<HTMLElement>('.kw-tabs')) {
+    scrollTablistActive(tablist);
+  }
+}
+
+interface KwNavigateDetail {
+  path?: unknown;
+  replace?: unknown;
+  toast?: unknown;
+  severity?: unknown;
+  refreshShell?: unknown;
+}
+
+const VALID_TOAST_SEVERITIES = new Set<string>(['error', 'success', 'info', 'warning']);
+
+function parseToastSeverity(value: unknown): CalloutSeverity {
+  return typeof value === 'string' && VALID_TOAST_SEVERITIES.has(value) ? (value as CalloutSeverity) : 'success';
+}
+
+function readNavigateDetail(evt: Event): KwNavigateDetail {
+  return (evt as CustomEvent<KwNavigateDetail | undefined>).detail ?? {};
+}
+
+function applyNavigateEffects(detail: KwNavigateDetail): void {
+  const toastMsg = nonEmptyString(detail.toast);
+  if (toastMsg) showToast(toastMsg, parseToastSeverity(detail.severity));
+  if (detail.refreshShell === true) void refreshShellFrame().catch(() => {});
+}
+
+function handleKwNavigate(evt: Event): void {
+  const detail = readNavigateDetail(evt);
+  const rawPath = typeof detail.path === 'string' ? detail.path : undefined;
+  navigate(sanitizeRedirect(rawPath, '/home'), Boolean(detail.replace));
+  applyNavigateEffects(detail);
+}
+
+function handleAfterSwap(): void {
+  initOrdersSummaryToggle(document);
+  restoreDrawerIfNoOpenDialog();
+  scrollActiveTabIntoView(document);
+}
+
+function handleMfaRequiredEvent(): void {
+  const target = document.getElementById(MAIN_CONTENT_ID) ?? document.body;
+  handleMfaRequired(target);
+}
+
+function handleShellRefreshEvent(): void {
+  void refreshShellFrame().catch(() => {});
+}
+
+export function installHtmxBridge(): () => void {
+  registerSignOutCleanup(completeShellSignOut);
   document.body.addEventListener('htmx:configRequest', handleConfigRequest);
   document.body.addEventListener('htmx:beforeRequest', handleBeforeRequest);
   document.body.addEventListener('htmx:beforeSwap', handleBeforeSwap);
-  document.body.addEventListener('htmx:afterSwap', () => {
-    initOrdersSummaryToggle(document);
-    restoreDrawerIfNoOpenDialog();
-  });
+  document.body.addEventListener('htmx:afterSwap', handleAfterSwap);
   document.body.addEventListener('htmx:responseError', handleResponseError);
   document.body.addEventListener('click', handleSummaryToggleClick);
-  document.body.addEventListener('kw:mfa-required', () => {
-    const target = document.getElementById(MAIN_CONTENT_ID) ?? document.body;
-    handleMfaRequired(target);
-  });
-  document.body.addEventListener('kw:shell-refresh', () => {
-    void refreshShellFrame().catch(() => {});
-  });
+  document.body.addEventListener('kw:mfa-required', handleMfaRequiredEvent);
+  document.body.addEventListener('kw:shell-refresh', handleShellRefreshEvent);
+  document.body.addEventListener('kw:navigate', handleKwNavigate);
   initOrdersSummaryToggle(document);
+  scrollActiveTabIntoView(document);
+  return () => {
+    document.body.removeEventListener('htmx:configRequest', handleConfigRequest);
+    document.body.removeEventListener('htmx:beforeRequest', handleBeforeRequest);
+    document.body.removeEventListener('htmx:beforeSwap', handleBeforeSwap);
+    document.body.removeEventListener('htmx:afterSwap', handleAfterSwap);
+    document.body.removeEventListener('htmx:responseError', handleResponseError);
+    document.body.removeEventListener('click', handleSummaryToggleClick);
+    document.body.removeEventListener('kw:mfa-required', handleMfaRequiredEvent);
+    document.body.removeEventListener('kw:shell-refresh', handleShellRefreshEvent);
+    document.body.removeEventListener('kw:navigate', handleKwNavigate);
+  };
 }
 
 function buildAuthHeaders(init: RequestInit | undefined, token: string | null): Headers {
@@ -759,6 +924,9 @@ function buildAuthHeaders(init: RequestInit | undefined, token: string | null): 
 }
 
 export async function authenticatedFetch(url: string, init?: RequestInit): Promise<Response> {
+  if (!isAuthApiPath(url)) {
+    throw new Error('Refusing authenticated request to disallowed URL');
+  }
   const token = cachedIdToken ?? (await refreshIdToken());
   const first = await fetch(url, { ...init, headers: buildAuthHeaders(init, token) });
   if (first.status !== 401) {

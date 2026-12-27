@@ -21,15 +21,31 @@ vi.mock('qrcode', () => ({
 }));
 
 describe('islands/media-admin-island', () => {
+  const origShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
+  const origClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close');
+  const origGetContext = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'getContext');
+
+  const restoreProto = (proto: object, name: string, descriptor: PropertyDescriptor | undefined): void => {
+    if (descriptor) {
+      Object.defineProperty(proto, name, descriptor);
+    } else {
+      delete (proto as Record<string, unknown>)[name];
+    }
+  };
+
   beforeEach(() => {
     vi.clearAllMocks();
     document.body.innerHTML = '';
     registerMediaAdminIslands();
     vi.spyOn(router, 'navigate').mockImplementation(() => {});
     vi.spyOn(authUtils, 'attemptSignOut').mockResolvedValue(undefined);
+    vi.spyOn(authUtils, 'handleSignOutAndRedirect').mockResolvedValue(undefined);
   });
 
   afterEach(() => {
+    restoreProto(HTMLDialogElement.prototype, 'showModal', origShowModal);
+    restoreProto(HTMLDialogElement.prototype, 'close', origClose);
+    restoreProto(HTMLCanvasElement.prototype, 'getContext', origGetContext);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -69,9 +85,12 @@ describe('islands/media-admin-island', () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', fetchMock);
 
+    const parentDialog = document.createElement('dialog');
+    parentDialog.setAttribute('open', '');
     const el = document.createElement('kw-qr-uploader');
     el.setAttribute('data-method-name', 'Venmo');
-    document.body.appendChild(el);
+    parentDialog.appendChild(el);
+    document.body.appendChild(parentDialog);
 
     const input = el.querySelector('input[type="file"]') as HTMLInputElement;
     expect(input.getAttribute('aria-label')).toBe('Select QR code image');
@@ -80,26 +99,60 @@ describe('islands/media-admin-island', () => {
     dropzone.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     dropzone.click();
     expect(clickSpy).toHaveBeenCalledTimes(2);
+
+    // Reject missing MIME, unsupported MIME, and oversized files.
+    const uploadBtn = Array.from(el.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Upload'),
+    ) as HTMLButtonElement;
+    const noMimeFile = new File(['x'], 'no-mime.png', { type: '' });
+    Object.defineProperty(input, 'files', { value: [noMimeFile], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    expect(el.textContent).toContain('PNG, JPG, or WEBP');
+    expect(uploadBtn.disabled).toBe(true);
+
+    const bigFile = new File(['x'], 'big.png', { type: 'image/png' });
+    Object.defineProperty(bigFile, 'size', { value: 5 * 1024 * 1024 + 1 });
+    Object.defineProperty(input, 'files', { value: [bigFile], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    expect(el.textContent).toContain('5 MB');
+    expect(uploadBtn.disabled).toBe(true);
+
     const file = new File(['png'], 'venmo.png', { type: 'image/png' });
     Object.defineProperty(input, 'files', { value: [file], configurable: true });
     input.dispatchEvent(new Event('change'));
     expect(createUrl).toHaveBeenCalledWith(file);
 
-    const uploadBtn = Array.from(el.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Upload'),
-    ) as HTMLButtonElement;
+    // Replace triggers file picker; Clear resets preview & revokes blob.
+    (el.querySelector('[data-qr-replace]') as HTMLButtonElement).click();
+    expect(clickSpy).toHaveBeenCalledTimes(3);
+    (el.querySelector('[data-qr-clear]') as HTMLButtonElement).click();
+    expect(revokeUrl).toHaveBeenCalledWith('blob:preview-1');
+    expect(uploadBtn.disabled).toBe(true);
+
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    input.dispatchEvent(new Event('change'));
     uploadBtn.click();
+    expect(uploadBtn.disabled).toBe(true);
     await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledTimes(1));
+    expect(parentDialog.hasAttribute('open')).toBe(false);
     expect(fetchMock).toHaveBeenCalledWith('https://s3.example.com', expect.objectContaining({ method: 'POST' }));
+    expect(authFetch).toHaveBeenNthCalledWith(1, '/api/v1/payments/methods/Venmo/qr-upload', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ contentType: 'image/png' }),
+    });
     expect(authFetch).toHaveBeenNthCalledWith(2, '/api/v1/payments/methods/Venmo/qr-confirm', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ s3Key: 'payment-qr-codes/k.png' }),
     });
-    expect(el.textContent).toContain('QR code uploaded.');
 
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    parentDialog.dispatchEvent(new Event('close'));
+    expect(uploadBtn.disabled).toBe(true);
     el.remove();
-    expect(revokeUrl).toHaveBeenCalledWith('blob:preview-1');
+    expect(revokeUrl).toHaveBeenCalled();
   });
 
   it('renders kw-qr-payment states for missing QR, decoded link, and fallback hint', () => {
@@ -222,9 +275,8 @@ describe('islands/media-admin-island', () => {
     expect(deleteBtn.disabled).toBe(false);
 
     deleteBtn.click();
-    await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/login', true));
+    await vi.waitFor(() => expect(authUtils.handleSignOutAndRedirect).toHaveBeenCalledTimes(1));
     expect(el.textContent).toContain('Account Deleted');
-    expect(authUtils.attemptSignOut).toHaveBeenCalledTimes(1);
     expect(authFetch.mock.calls.map((call) => call[0])).toEqual(['/api/v1/profiles', '/api/v1/account/delete']);
   });
 
@@ -242,7 +294,7 @@ describe('islands/media-admin-island', () => {
     document.body.appendChild(uploader);
     const input = uploader.querySelector('input[type="file"]') as HTMLInputElement;
     input.dispatchEvent(new Event('change'));
-    const file = new File(['x'], 'a.png', { type: '' });
+    const file = new File(['x'], 'a.png', { type: 'image/png' });
     Object.defineProperty(input, 'files', { value: [file], configurable: true });
     input.dispatchEvent(new Event('change'));
     input.dispatchEvent(new Event('change'));
@@ -481,5 +533,102 @@ describe('islands/media-admin-island', () => {
     selfConfirm.click();
     await vi.waitFor(() => expect(selfInput.disabled).toBe(false));
     expect(selfConfirm.disabled).toBe(true);
+  });
+
+  it('guards in-flight uploader and self-delete close behavior', async () => {
+    const createUrl = vi.fn().mockReturnValue('blob:busy');
+    const revokeUrl = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL: createUrl, revokeObjectURL: revokeUrl });
+
+    let resolvePresign!: (r: Response) => void;
+    const authFetch = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockImplementationOnce(() => new Promise<Response>((r) => (resolvePresign = r)));
+    const uploader = document.createElement('kw-qr-uploader');
+    document.body.appendChild(uploader);
+    const input = uploader.querySelector('input[type="file"]') as HTMLInputElement;
+    const clickSpy = vi.spyOn(input, 'click');
+    const dropzone = uploader.querySelector('.kw-qr-dropzone') as HTMLElement;
+    dropzone.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+
+    const uploadBtn = Array.from(uploader.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Upload'),
+    ) as HTMLButtonElement;
+    uploadBtn.disabled = false;
+    uploadBtn.click();
+    expect(authFetch).not.toHaveBeenCalled();
+
+    const file = new File(['png'], 'busy.png', { type: 'image/png' });
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    uploadBtn.click();
+    dropzone.click();
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    uploadBtn.disabled = false;
+    uploadBtn.click();
+    expect(authFetch).toHaveBeenCalledTimes(1);
+
+    authFetch.mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })));
+    resolvePresign(
+      new Response(JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: {}, s3Key: 'k.png' }), {
+        status: 200,
+      }),
+    );
+    await vi.waitFor(() => expect(uploader.textContent).toContain('QR code uploaded.'));
+
+    let resolveSelf!: (r: Response) => void;
+    const selfFetch = vi.spyOn(bridge, 'authenticatedFetch');
+    selfFetch.mockClear();
+    selfFetch
+      .mockResolvedValueOnce(new Response(JSON.stringify([]), { status: 200 }))
+      .mockImplementationOnce(() => new Promise<Response>((r) => (resolveSelf = r)));
+    const self = document.createElement('kw-account-purge-stepper');
+    document.body.appendChild(self);
+    (self.querySelector('button') as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(self.textContent).toContain('No profiles found'));
+    const selfDialog = self.querySelector('dialog')!;
+    const selfInput = selfDialog.querySelector('input[type="text"]') as HTMLInputElement;
+    const selfConfirm = Array.from(selfDialog.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Delete Account',
+    ) as HTMLButtonElement;
+    selfInput.value = 'DELETE';
+    selfInput.dispatchEvent(new Event('input'));
+    selfDialog.dispatchEvent(new Event('close'));
+    expect(selfInput.value).toBe('');
+    expect(selfConfirm.disabled).toBe(true);
+
+    selfInput.value = 'DELETE';
+    selfInput.dispatchEvent(new Event('input'));
+    selfConfirm.click();
+    selfDialog.dispatchEvent(new Event('close'));
+    expect(selfInput.value).toBe('DELETE');
+    selfConfirm.disabled = false;
+    selfConfirm.click();
+    expect(selfFetch).toHaveBeenCalledTimes(2);
+    resolveSelf(new Response(null, { status: 500 }));
+    await vi.waitFor(() => expect(selfInput.disabled).toBe(false));
+  });
+
+  it('guards in-flight admin purge re-entry even if button is force-enabled', async () => {
+    let resolveAdmin!: (r: Response) => void;
+    const adminFetch = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockImplementationOnce(() => new Promise<Response>((r) => (resolveAdmin = r)));
+    const admin = document.createElement('kw-account-purge-stepper');
+    admin.setAttribute('data-mode', 'admin');
+    admin.setAttribute('data-account-id', 'acct-force');
+    document.body.appendChild(admin);
+    (admin.querySelector('button') as HTMLButtonElement).click();
+    const adminConfirm = Array.from(admin.querySelectorAll('dialog button')).find(
+      (b) => b.textContent === 'Delete User',
+    ) as HTMLButtonElement;
+    adminConfirm.click();
+    adminConfirm.disabled = false;
+    adminConfirm.click();
+    expect(adminFetch).toHaveBeenCalledTimes(1);
+    resolveAdmin(new Response(null, { status: 500 }));
+    await vi.waitFor(() => expect(adminConfirm.disabled).toBe(false));
   });
 });

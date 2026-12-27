@@ -1,8 +1,10 @@
 // cspell:ignore pdesc pprice recalc
 import htmx from 'htmx.org';
+import { getSafeRedirect } from '../lib/redirect';
+import { formatCents } from '../lib/reportExport';
 import { clearEl, createCallout, createIcon, el } from './dom';
 import { authenticatedFetch } from './htmxBridge';
-import { navigate, setModalDrawerHidden } from './router';
+import { closeModalDialog, navigate, openModalDialog } from './router';
 import { showToast } from './toast';
 
 interface HtmxConfirmDetail {
@@ -23,16 +25,16 @@ let redirectTimer: number | null = null;
 let redirectPath = '';
 const adminTransferState = { profileId: '', accountId: '', newOwnerId: '', inFlight: false };
 let transferSearchSeq = 0;
+let transferConfirmSeq = 0;
+let readOnlyToggleInFlight = false;
+let pendingReadOnlyValue: boolean | null = null;
+let lastCommittedReadOnlyValue: boolean | null = null;
 
 interface AdminSearchCandidate {
   accountId: string;
   email?: string;
   givenName?: string;
   familyName?: string;
-}
-
-function formatCents(cents: number): string {
-  return `$${(cents / 100).toFixed(2)}`;
 }
 
 function readFieldValue(form: HTMLFormElement, name: string): string {
@@ -93,7 +95,7 @@ function toggleAccordion(trigger: HTMLElement): void {
   const nextOpen = trigger.getAttribute('aria-expanded') !== 'true';
   trigger.setAttribute('aria-expanded', String(nextOpen));
   panel.hidden = !nextOpen;
-  trigger.closest('.kw-accordion')?.toggleAttribute('data-open', nextOpen);
+  trigger.closest('.kw-accordion')?.setAttribute('data-open', nextOpen ? 'true' : 'false');
 }
 
 function parseIntAttr(raw: string | null): number | null {
@@ -147,7 +149,8 @@ function syncLineItemRemoveButtons(tbody: Element): void {
 }
 
 function resetClonedOrderRow(clone: HTMLTableRowElement): void {
-  clone.querySelector('input[name="lineItemId"]')?.remove();
+  const lineItemId = clone.querySelector<HTMLInputElement>('input[name="lineItemId"]');
+  if (lineItemId) lineItemId.value = '';
   const select = clone.querySelector<HTMLSelectElement>('select[name="productId"]');
   const qty = clone.querySelector<HTMLInputElement>('input[name="quantity"]');
   if (select) select.value = '';
@@ -223,7 +226,6 @@ function renumberProductRows(list: Element, dialogId: string): void {
 }
 
 function clearClonedProductRow(clone: HTMLElement): void {
-  clone.querySelector('input[name="productId"]')?.remove();
   for (const field of clone.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')) {
     field.value = '';
     field.closest('.kw-field--floating')?.classList.remove('kw-field--filled');
@@ -272,31 +274,6 @@ function renderSelectedPaymentQr(radio: HTMLInputElement): void {
   slot.appendChild(qr);
 }
 
-function bindDialogClose(dialog: HTMLDialogElement): void {
-  if (dialog.dataset.kwCloseBound === '1') return;
-  dialog.dataset.kwCloseBound = '1';
-  dialog.addEventListener('close', () => setModalDrawerHidden(dialog, false));
-}
-
-function openDialog(dialog: HTMLDialogElement): void {
-  bindDialogClose(dialog);
-  setModalDrawerHidden(dialog, true);
-  if (typeof dialog.showModal === 'function') {
-    if (!dialog.open) dialog.showModal();
-    return;
-  }
-  dialog.setAttribute('open', '');
-}
-
-function closeDialog(dialog: HTMLDialogElement): void {
-  if (typeof dialog.close === 'function') {
-    dialog.close();
-  } else {
-    dialog.removeAttribute('open');
-  }
-  setModalDrawerHidden(dialog, false);
-}
-
 function shouldPromptNoEmail(form: HTMLFormElement): boolean {
   if (form.dataset.noEmailConfirmed === '1') return false;
   return (form.querySelector<HTMLInputElement>('#kw-po-email')?.value.trim() ?? '').length === 0;
@@ -307,7 +284,7 @@ function promptNoEmailDialog(evt: Event, form: HTMLFormElement): void {
   if (!dialog) return;
   evt.preventDefault();
   pendingNoEmailIssue = (evt as CustomEvent<HtmxConfirmDetail>).detail?.issueRequest ?? null;
-  openDialog(dialog);
+  openModalDialog(dialog);
 }
 
 function handlePublicOrderConfirm(evt: Event): void {
@@ -321,7 +298,7 @@ function handleNoEmailContinue(btn: Element): void {
   const dialog = btn.closest('dialog');
   const issue = pendingNoEmailIssue;
   pendingNoEmailIssue = null;
-  if (dialog instanceof HTMLDialogElement) closeDialog(dialog);
+  if (dialog instanceof HTMLDialogElement) closeModalDialog(dialog);
   if (!form) return;
   form.dataset.noEmailConfirmed = '1';
   if (issue) {
@@ -342,7 +319,7 @@ function isRequestSuccessful(detail: HtmxAfterRequestDetail | undefined): boolea
 
 function closeCatalogDeleteDialog(target: Element): void {
   const dialog = document.getElementById(target.getAttribute('data-admin-catalog-delete') ?? '');
-  if (dialog instanceof HTMLDialogElement) closeDialog(dialog);
+  if (dialog instanceof HTMLDialogElement) closeModalDialog(dialog);
 }
 
 function reloadAdminCatalogsAfterDelete(target: Element): void {
@@ -424,6 +401,7 @@ function updateTransferTargetSummary(btn: Element): void {
 
 function handleAdminTransferOpen(btn: Element): void {
   transferSearchSeq += 1;
+  transferConfirmSeq += 1;
   adminTransferState.profileId = btn.getAttribute('data-profile-id') ?? '';
   adminTransferState.accountId = btn.getAttribute('data-account-id') ?? '';
   adminTransferState.newOwnerId = '';
@@ -486,14 +464,25 @@ async function runTransferSearch(results: HTMLElement, query: string): Promise<v
   }
 }
 
-async function handleAdminTransferSearch(): Promise<void> {
+function readTransferQuery(): string {
   const input = document.getElementById('kw-new-owner-email') as HTMLInputElement | null;
+  return input ? input.value.trim() : '';
+}
+
+function rejectShortTransferQuery(results: HTMLElement | null): void {
+  transferSearchSeq += 1;
+  if (results) clearEl(results);
+  setTransferError('Enter at least 3 characters to search.');
+}
+
+async function handleAdminTransferSearch(): Promise<void> {
+  if (adminTransferState.inFlight) return;
   const results = document.getElementById('kw-transfer-results');
-  const query = input ? input.value.trim() : '';
+  const query = readTransferQuery();
   adminTransferState.newOwnerId = '';
   syncTransferButtons();
   if (!results || query.length < 3) {
-    setTransferError('Enter at least 3 characters to search.');
+    rejectShortTransferQuery(results);
     return;
   }
   await runTransferSearch(results, query);
@@ -510,7 +499,7 @@ function reloadAdminProfilesPanel(accountId: string): void {
 
 function closeTransferDialog(): void {
   const dialog = document.getElementById('kw-transfer-dialog');
-  if (dialog instanceof HTMLDialogElement) closeDialog(dialog);
+  if (dialog instanceof HTMLDialogElement) closeModalDialog(dialog);
 }
 
 async function postTransferOwnership(profileId: string, newOwnerId: string): Promise<void> {
@@ -523,7 +512,7 @@ async function postTransferOwnership(profileId: string, newOwnerId: string): Pro
 }
 
 function finishTransferSuccess(seq: number, accountId: string): void {
-  if (seq !== transferSearchSeq) return;
+  if (seq !== transferConfirmSeq) return;
   closeTransferDialog();
   showToast('Profile ownership transferred', 'success');
   reloadAdminProfilesPanel(accountId);
@@ -536,7 +525,7 @@ function canStartTransferConfirm(): boolean {
 async function handleAdminTransferConfirm(): Promise<void> {
   if (!canStartTransferConfirm()) return;
   const { profileId, accountId, newOwnerId } = adminTransferState;
-  const seq = transferSearchSeq;
+  const seq = ++transferConfirmSeq;
   adminTransferState.inFlight = true;
   syncTransferButtons();
   setTransferError(null);
@@ -544,10 +533,12 @@ async function handleAdminTransferConfirm(): Promise<void> {
     await postTransferOwnership(profileId, newOwnerId);
     finishTransferSuccess(seq, accountId);
   } catch (err: unknown) {
-    if (seq === transferSearchSeq) setTransferError(readTransferErrorMessage(err, 'Transfer failed'));
+    if (seq === transferConfirmSeq) setTransferError(readTransferErrorMessage(err, 'Transfer failed'));
   } finally {
-    adminTransferState.inFlight = false;
-    syncTransferButtons();
+    if (seq === transferConfirmSeq) {
+      adminTransferState.inFlight = false;
+      syncTransferButtons();
+    }
   }
 }
 
@@ -574,7 +565,8 @@ function startRedirectTimer(dest: string, delay: number): void {
 
 function scheduleRedirectIfPresent(root: Element | null | undefined): void {
   const host = findRedirectHost(root);
-  const dest = host ? host.getAttribute('data-redirect-to') : null;
+  const rawDest = host ? host.getAttribute('data-redirect-to') : null;
+  const dest = getSafeRedirect(rawDest, '');
   if (!host || !dest) return;
   const delay = parseIntAttr(host.getAttribute('data-redirect-after-ms')) ?? 0;
   startRedirectTimer(dest, delay);
@@ -602,20 +594,54 @@ async function postShowReadOnlyPreference(nextValue: boolean): Promise<boolean> 
   }
 }
 
-async function handleShowReadOnlyChange(input: HTMLInputElement): Promise<void> {
-  const nextValue = input.checked;
-  const saved = await postShowReadOnlyPreference(nextValue);
-  if (!saved) {
-    input.checked = !nextValue;
-    showToast('Could not save profile visibility preference', 'error');
-    return;
-  }
+function reloadScoutsProfiles(nextValue: boolean): void {
   const target = document.getElementById('kw-scouts-page');
   if (!target) return;
   void htmx.ajax('get', `/api/ui/profiles?showReadOnlyProfiles=${String(nextValue)}`, {
     target,
     swap: 'outerHTML',
   });
+}
+
+function revertFailedReadOnlyToggle(nextValue: boolean): void {
+  const switchEl = document.getElementById('show-read-only-switch');
+  if (switchEl instanceof HTMLInputElement) {
+    switchEl.checked = lastCommittedReadOnlyValue ?? !nextValue;
+  }
+  showToast('Could not save profile visibility preference', 'error');
+}
+
+async function applyShowReadOnlyToggle(nextValue: boolean): Promise<void> {
+  const saved = await postShowReadOnlyPreference(nextValue);
+  if (!saved) {
+    revertFailedReadOnlyToggle(nextValue);
+    return;
+  }
+  lastCommittedReadOnlyValue = nextValue;
+  reloadScoutsProfiles(nextValue);
+}
+
+async function drainShowReadOnlyQueue(): Promise<void> {
+  readOnlyToggleInFlight = true;
+  try {
+    while (pendingReadOnlyValue !== null) {
+      const nextValue = pendingReadOnlyValue;
+      pendingReadOnlyValue = null;
+      await applyShowReadOnlyToggle(nextValue);
+    }
+  } finally {
+    readOnlyToggleInFlight = false;
+  }
+}
+
+function handleShowReadOnlyChange(input: HTMLInputElement): void {
+  if (lastCommittedReadOnlyValue === null) {
+    lastCommittedReadOnlyValue = !input.checked;
+  }
+  pendingReadOnlyValue = input.checked;
+  if (!readOnlyToggleInFlight) {
+    void drainShowReadOnlyQueue();
+  }
 }
 
 function handleFormSubmit(evt: Event): void {
@@ -706,6 +732,9 @@ export function installFormInteractions(): () => void {
   return () => {
     clearPendingRedirect();
     pendingNoEmailIssue = null;
+    readOnlyToggleInFlight = false;
+    pendingReadOnlyValue = null;
+    lastCommittedReadOnlyValue = null;
     document.removeEventListener('click', handleFormClick);
     document.removeEventListener('submit', handleFormSubmit);
     document.removeEventListener('input', handleFormInputOrChange);

@@ -1,18 +1,17 @@
-import { downloadAsCSV, downloadAsXLSX, formatPhone } from '../lib/reportExport';
+import { downloadAsCSV, downloadAsXLSX, formatCents, formatPhone } from '../lib/reportExport';
 import type { GqlAddress, GqlOrder } from '../types';
-import { clearEl, createIcon, createSpinner, el } from '../shell/dom';
+import { clearEl, createCallout, createIcon, createSpinner, el } from '../shell/dom';
 import { authenticatedFetch } from '../shell/htmxBridge';
 import { showToast } from '../shell/toast';
 
-type ReportOrder = Pick<
-  GqlOrder,
-  'customerName' | 'customerPhone' | 'customerAddress' | 'lineItems' | 'totalAmount'
-> & {
+type ReportOrder = Pick<GqlOrder, 'customerName' | 'customerPhone' | 'customerAddress' | 'lineItems'> & {
   orderId?: string;
   paymentMethod?: string;
+  totalAmount?: number;
+  totalAmountCents: number;
 };
 
-type RawReportOrder = Omit<ReportOrder, 'lineItems' | 'totalAmount'> & {
+type RawReportOrder = Omit<ReportOrder, 'lineItems' | 'totalAmountCents'> & {
   lineItems?: ReportOrder['lineItems'];
   totalAmount?: number;
   totalAmountCents?: number;
@@ -22,8 +21,8 @@ type OrdersPayload = { orders?: RawReportOrder[]; nextToken?: string | null } | 
 
 const DESKTOP_BREAKPOINT = 900;
 
-function formatCurrency(amount: number): string {
-  return `$${amount.toFixed(2)}`;
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
 }
 
 function formatCityStateZip(address?: GqlAddress | null): string {
@@ -46,9 +45,12 @@ function buildAddressCellContent(address?: GqlAddress | null): Node | string {
 }
 
 function normalizeOrder(raw: RawReportOrder): ReportOrder {
-  const totalAmount = typeof raw.totalAmountCents === 'number' ? raw.totalAmountCents / 100 : (raw.totalAmount ?? 0);
+  const totalAmountCents =
+    typeof raw.totalAmountCents === 'number'
+      ? Math.round(raw.totalAmountCents)
+      : Math.round((raw.totalAmount ?? 0) * 100);
   const lineItems = Array.isArray(raw.lineItems) ? raw.lineItems : [];
-  return { ...raw, lineItems, totalAmount };
+  return { ...raw, lineItems, totalAmountCents };
 }
 
 function parseOrdersPayload(payload: OrdersPayload): ReportOrder[] {
@@ -79,7 +81,7 @@ function buildOrderRow(order: ReportOrder, allProducts: string[]): HTMLTableRowE
       el('td', { text: formatPhone(order.customerPhone) }),
       el('td', { children: [buildAddressCellContent(order.customerAddress)] }),
       ...allProducts.map((product) => buildProductCell(order, product)),
-      el('td', { className: 'kw-text-right kw-font-bold', text: formatCurrency(order.totalAmount) }),
+      el('td', { className: 'kw-text-right kw-font-bold', text: formatCents(order.totalAmountCents) }),
     ],
   });
 }
@@ -159,21 +161,34 @@ export class KwReportViewer extends HTMLElement {
   private campaignId = '';
   private orders: ReportOrder[] = [];
   private loading = true;
+  private loadError: string | null = null;
   private tableExpanded = false;
+  private abortController: AbortController | null = null;
 
   connectedCallback(): void {
     this.campaignId = this.getAttribute('data-campaign-id') ?? '';
     this.tableExpanded = window.innerWidth >= DESKTOP_BREAKPOINT;
-    this.loading = true;
     this.orders = [];
+    this.loadError = null;
+    this.loading = true;
     this.render();
     void this.loadOrders();
   }
 
-  private async fetchOrdersPage(nextToken?: string): Promise<{ orders: ReportOrder[]; nextToken?: string | null }> {
+  disconnectedCallback(): void {
+    this.abortController?.abort();
+    this.abortController = null;
+  }
+
+  private async fetchOrdersPage(
+    signal: AbortSignal,
+    nextToken?: string,
+  ): Promise<{ orders: ReportOrder[]; nextToken?: string | null }> {
     const qs = new URLSearchParams({ limit: '100' });
     if (nextToken) qs.set('nextToken', nextToken);
-    const res = await authenticatedFetch(`/api/v1/campaigns/${encodeURIComponent(this.campaignId)}/orders?${qs}`);
+    const res = await authenticatedFetch(`/api/v1/campaigns/${encodeURIComponent(this.campaignId)}/orders?${qs}`, {
+      signal,
+    });
     if (!res.ok) throw new Error(`Failed to load orders (${res.status})`);
     const payload = (await res.json()) as OrdersPayload;
     return {
@@ -182,22 +197,48 @@ export class KwReportViewer extends HTMLElement {
     };
   }
 
+  private async collectAllOrders(signal: AbortSignal): Promise<ReportOrder[]> {
+    const collected: ReportOrder[] = [];
+    let nextToken: string | undefined;
+    do {
+      const page = await this.fetchOrdersPage(signal, nextToken);
+      collected.push(...page.orders);
+      nextToken = page.nextToken ?? undefined;
+    } while (nextToken && !signal.aborted);
+    return collected;
+  }
+
+  private handleLoadFailure(err: unknown, signal: AbortSignal): void {
+    if (signal.aborted || isAbortError(err)) return;
+    this.orders = [];
+    this.loadError = 'Failed to load orders. Please try again.';
+    showToast('An internal error occurred. Please try again.', 'error');
+  }
+
+  private finishLoad(signal: AbortSignal): void {
+    if (this.abortController?.signal !== signal) return;
+    this.abortController = null;
+    if (signal.aborted) return;
+    this.loading = false;
+    this.render();
+  }
+
   private async loadOrders(): Promise<void> {
+    this.abortController?.abort();
+    const controller = new AbortController();
+    this.abortController = controller;
+    this.loadError = null;
+    this.loading = true;
+    this.render();
     try {
-      const collected: ReportOrder[] = [];
-      let nextToken: string | undefined;
-      do {
-        const page = await this.fetchOrdersPage(nextToken);
-        collected.push(...page.orders);
-        nextToken = page.nextToken ?? undefined;
-      } while (nextToken);
-      this.orders = collected;
-    } catch {
-      this.orders = [];
-      showToast('An internal error occurred. Please try again.', 'error');
+      const collected = await this.collectAllOrders(controller.signal);
+      if (!controller.signal.aborted) {
+        this.orders = collected;
+      }
+    } catch (err: unknown) {
+      this.handleLoadFailure(err, controller.signal);
     } finally {
-      this.loading = false;
-      this.render();
+      this.finishLoad(controller.signal);
     }
   }
 
@@ -230,9 +271,30 @@ export class KwReportViewer extends HTMLElement {
     return el('div', { className: 'kw-row kw-row--sm', children: [csvBtn, xlsxBtn] });
   }
 
+  private buildLoadErrorState(): HTMLDivElement {
+    const retryBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined kw-btn--sm',
+      text: 'Retry',
+      attrs: { type: 'button', 'data-testid': 'reports-retry' },
+    });
+    retryBtn.addEventListener('click', () => {
+      void this.loadOrders();
+    });
+    return el('div', {
+      className: 'kw-stack kw-stack--sm',
+      children: [
+        createCallout('error', this.loadError ?? 'Failed to load orders.'),
+        el('div', { children: [retryBtn] }),
+      ],
+    });
+  }
+
   private buildTableContent(): HTMLElement {
     if (this.loading) {
       return el('div', { className: 'kw-reports-loading', children: [createSpinner()] });
+    }
+    if (this.loadError) {
+      return this.buildLoadErrorState();
     }
     if (this.orders.length === 0) {
       return el('p', { className: 'kw-body2 kw-text-muted', text: 'No orders found for this campaign.' });

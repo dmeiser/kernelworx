@@ -1,9 +1,9 @@
 import QRCode from 'qrcode';
-import { attemptSignOut } from '../lib/authUtils';
+import { handleSignOutAndRedirect } from '../lib/authUtils';
 import { decodeQrLink, sanitizeQrLink } from '../lib/qrDecode';
 import { clearEl, createCallout, createIcon, el } from '../shell/dom';
 import { authenticatedFetch, MAIN_CONTENT_ID } from '../shell/htmxBridge';
-import { navigate, setModalDrawerHidden } from '../shell/router';
+import { closeModalDialog, openModalDialog } from '../shell/router';
 
 interface PresignedUploadResponse {
   uploadUrl: string;
@@ -17,6 +17,18 @@ interface ProfileIdItem {
 }
 
 const QR_NO_LINK_HINT = 'Scan this code from another device, or ask the seller how to pay.';
+const ALLOWED_QR_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const MAX_QR_FILE_BYTES = 5 * 1024 * 1024;
+
+function validateQrFile(file: File): string | null {
+  if (!file.type || !ALLOWED_QR_MIME_TYPES.has(file.type.toLowerCase())) {
+    return 'Please select a PNG, JPG, or WEBP image.';
+  }
+  if (file.size > MAX_QR_FILE_BYTES) {
+    return 'Image must be 5 MB or smaller.';
+  }
+  return null;
+}
 
 async function uploadToPresignedUrl(presigned: PresignedUploadResponse, file: File): Promise<Response> {
   const formData = new FormData();
@@ -25,28 +37,6 @@ async function uploadToPresignedUrl(presigned: PresignedUploadResponse, file: Fi
   }
   formData.append('file', file);
   return fetch(presigned.uploadUrl, { method: 'POST', body: formData });
-}
-
-function showDialogModal(dialog: HTMLDialogElement): void {
-  if (dialog.dataset.kwCloseBound !== '1') {
-    dialog.dataset.kwCloseBound = '1';
-    dialog.addEventListener('close', () => setModalDrawerHidden(dialog, false));
-  }
-  setModalDrawerHidden(dialog, true);
-  if (typeof dialog.showModal === 'function') {
-    dialog.showModal();
-  } else {
-    dialog.setAttribute('open', '');
-  }
-}
-
-function closeDialogModal(dialog: HTMLDialogElement): void {
-  if (typeof dialog.close === 'function') {
-    dialog.close();
-  } else {
-    dialog.removeAttribute('open');
-  }
-  setModalDrawerHidden(dialog, false);
 }
 
 function setStatus(slot: HTMLElement, severity: 'error' | 'success' | 'info', message: string | null): void {
@@ -58,7 +48,7 @@ async function performQrUploadSteps(encoded: string, file: File): Promise<void> 
   const ticketRes = await authenticatedFetch(`/api/v1/payments/methods/${encoded}/qr-upload`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ contentType: file.type || 'image/png' }),
+    body: JSON.stringify({ contentType: file.type }),
   });
   if (!ticketRes.ok) throw new Error(`Failed to request upload (${ticketRes.status})`);
   const presigned = (await ticketRes.json()) as PresignedUploadResponse;
@@ -85,22 +75,70 @@ function renderProfileListItems(list: Element, profiles: ProfileIdItem[]): void 
 export class KwQrUploader extends HTMLElement {
   private methodName = '';
   private previewUrl: string | null = null;
+  private selectedFile: File | null = null;
+  private uploading = false;
   private statusSlot: HTMLDivElement = el('div');
+  private parentDialog: HTMLDialogElement | null = null;
+  private input!: HTMLInputElement;
+  private dropzone!: HTMLDivElement;
+  private previewBox!: HTMLDivElement;
+  private previewImg!: HTMLImageElement;
+  private replaceBtn!: HTMLButtonElement;
+  private clearBtn!: HTMLButtonElement;
+  private cancelBtn!: HTMLButtonElement;
+  private uploadBtn!: HTMLButtonElement;
+  private onDialogClose = (): void => {
+    this.resetSelection();
+  };
 
   connectedCallback(): void {
     this.methodName = this.getAttribute('data-method-name') ?? '';
+    this.detachDialogClose();
     clearEl(this);
-    const input = el('input', {
+    const parent = this.closest('dialog');
+    this.parentDialog = parent instanceof HTMLDialogElement ? parent : null;
+    this.buildControls();
+    this.bindEvents();
+    this.attachDialogClose();
+    this.append(
+      el('div', {
+        className: 'kw-qr-uploader',
+        children: [this.statusSlot, this.input, this.dropzone, this.previewBox],
+      }),
+      el('div', { className: 'kw-dialog-actions kw-qr-uploader__actions', children: [this.cancelBtn, this.uploadBtn] }),
+    );
+  }
+
+  disconnectedCallback(): void {
+    this.detachDialogClose();
+    this.revokePreview();
+  }
+
+  private buildControls(): void {
+    this.input = el('input', {
       className: 'kw-qr-upload-input',
       attrs: { type: 'file', accept: '.png,.jpg,.jpeg,.webp', 'aria-label': 'Select QR code image' },
     });
-    const previewImg = el('img', { attrs: { alt: 'QR code preview' } });
-    const previewBox = el('div', {
+    this.previewImg = el('img', { attrs: { alt: 'QR code preview' } });
+    this.replaceBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined kw-btn--sm',
+      text: 'Replace',
+      attrs: { type: 'button', 'data-qr-replace': '' },
+    });
+    this.clearBtn = el('button', {
+      className: 'kw-btn kw-btn--text kw-btn--sm',
+      text: 'Clear',
+      attrs: { type: 'button', 'data-qr-clear': '' },
+    });
+    this.previewBox = el('div', {
       className: 'kw-qr-preview-box',
       attrs: { hidden: true },
-      children: [previewImg],
+      children: [
+        this.previewImg,
+        el('div', { className: 'kw-row kw-row--sm', children: [this.replaceBtn, this.clearBtn] }),
+      ],
     });
-    const dropzone = el('div', {
+    this.dropzone = el('div', {
       className: 'kw-qr-dropzone',
       attrs: { tabindex: '0' },
       children: [
@@ -109,58 +147,86 @@ export class KwQrUploader extends HTMLElement {
         el('p', { className: 'kw-body2', text: 'PNG, JPG, or WEBP (max 5MB)' }),
       ],
     });
-    const parentDialog = this.closest('dialog');
-    const cancelBtn = el('button', {
+    this.cancelBtn = el('button', {
       className: 'kw-btn kw-btn--text',
       text: 'Cancel',
-      attrs: {
-        type: 'button',
-        'data-dialog-close': parentDialog?.id || undefined,
-      },
+      attrs: { type: 'button', 'data-dialog-close': this.parentDialog?.id || undefined },
     });
-    const uploadBtn = el('button', {
+    this.uploadBtn = el('button', {
       className: 'kw-btn kw-btn--primary',
       attrs: { type: 'button', disabled: true },
       children: [createIcon('CloudUpload', 'kw-icon--sm'), 'Upload'],
     });
-    cancelBtn.addEventListener('click', () => {
-      if (parentDialog instanceof HTMLDialogElement && !parentDialog.id) {
-        closeDialogModal(parentDialog);
-      }
-    });
-    const openPicker = () => input.click();
-    dropzone.addEventListener('click', openPicker);
-    dropzone.addEventListener('keydown', (evt) => {
+  }
+
+  private bindEvents(): void {
+    const openPicker = () => {
+      if (!this.uploading) this.input.click();
+    };
+    this.dropzone.addEventListener('click', openPicker);
+    this.dropzone.addEventListener('keydown', (evt) => {
       if (evt.key === 'Enter' || evt.key === ' ') {
         evt.preventDefault();
         openPicker();
       }
     });
-    input.addEventListener('change', () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      this.revokePreview();
-      this.previewUrl = URL.createObjectURL(file);
-      previewImg.src = this.previewUrl;
-      previewBox.removeAttribute('hidden');
-      dropzone.setAttribute('hidden', '');
-      uploadBtn.disabled = false;
+    this.replaceBtn.addEventListener('click', openPicker);
+    this.clearBtn.addEventListener('click', () => this.resetSelection());
+    this.cancelBtn.addEventListener('click', () => {
+      if (this.parentDialog && !this.parentDialog.id) closeModalDialog(this.parentDialog);
     });
-    uploadBtn.addEventListener('click', () => {
-      const file = input.files?.[0];
-      if (file) void this.uploadFile(file);
+    this.input.addEventListener('change', () => this.handleFileSelection());
+    this.uploadBtn.addEventListener('click', () => {
+      if (this.selectedFile) void this.uploadFile(this.selectedFile);
     });
-    this.append(
-      el('div', {
-        className: 'kw-qr-uploader',
-        children: [this.statusSlot, input, dropzone, previewBox],
-      }),
-      el('div', { className: 'kw-dialog-actions kw-qr-uploader__actions', children: [cancelBtn, uploadBtn] }),
-    );
   }
 
-  disconnectedCallback(): void {
+  private attachDialogClose(): void {
+    this.parentDialog?.addEventListener('close', this.onDialogClose);
+  }
+
+  private detachDialogClose(): void {
+    this.parentDialog?.removeEventListener('close', this.onDialogClose);
+    this.parentDialog = null;
+  }
+
+  private handleFileSelection(): void {
+    const file = this.input.files?.[0];
+    if (!file) return;
+    const error = validateQrFile(file);
+    if (error) {
+      this.resetSelection();
+      setStatus(this.statusSlot, 'error', error);
+      return;
+    }
+    setStatus(this.statusSlot, 'error', null);
     this.revokePreview();
+    this.selectedFile = file;
+    this.previewUrl = URL.createObjectURL(file);
+    this.previewImg.src = this.previewUrl;
+    this.previewBox.removeAttribute('hidden');
+    this.dropzone.setAttribute('hidden', '');
+    this.uploadBtn.disabled = false;
+  }
+
+  private resetSelection(): void {
+    this.selectedFile = null;
+    this.input.value = '';
+    this.revokePreview();
+    this.previewImg.removeAttribute('src');
+    this.previewBox.setAttribute('hidden', '');
+    this.dropzone.removeAttribute('hidden');
+    this.uploadBtn.disabled = true;
+    setStatus(this.statusSlot, 'info', null);
+  }
+
+  private setBusy(busy: boolean): void {
+    this.uploading = busy;
+    this.input.disabled = busy;
+    this.replaceBtn.disabled = busy;
+    this.clearBtn.disabled = busy;
+    this.cancelBtn.disabled = busy;
+    this.uploadBtn.disabled = busy || !this.selectedFile;
   }
 
   private revokePreview(): void {
@@ -170,16 +236,28 @@ export class KwQrUploader extends HTMLElement {
     }
   }
 
+  private finishUploadSuccess(): void {
+    setStatus(this.statusSlot, 'success', 'QR code uploaded.');
+    document
+      .getElementById(MAIN_CONTENT_ID)
+      ?.dispatchEvent(new CustomEvent('kw:payment-methods-refresh', { bubbles: true }));
+    if (this.parentDialog) {
+      closeModalDialog(this.parentDialog);
+      this.resetSelection();
+    }
+  }
+
   private async uploadFile(file: File): Promise<void> {
+    if (this.uploading) return;
+    this.setBusy(true);
     setStatus(this.statusSlot, 'info', 'Uploading QR code...');
     try {
       await performQrUploadSteps(encodeURIComponent(this.methodName), file);
-      setStatus(this.statusSlot, 'success', 'QR code uploaded.');
-      document
-        .getElementById(MAIN_CONTENT_ID)
-        ?.dispatchEvent(new CustomEvent('kw:payment-methods-refresh', { bubbles: true }));
+      this.finishUploadSuccess();
     } catch (err: unknown) {
       setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      this.setBusy(false);
     }
   }
 }
@@ -202,12 +280,9 @@ export class KwQrPayment extends HTMLElement {
     const resultSlot = el('div');
     const img = el('img', {
       className: 'kw-qr-img kw-qr-img--payment',
-      attrs: {
-        src: qrUrl,
-        alt: `Payment QR code for ${methodName}`,
-        crossorigin: 'anonymous',
-      },
+      attrs: { alt: `Payment QR code for ${methodName}` },
     });
+    img.crossOrigin = 'anonymous';
     img.referrerPolicy = 'no-referrer';
     const renderHint = () => {
       clearEl(resultSlot);
@@ -236,6 +311,7 @@ export class KwQrPayment extends HTMLElement {
     });
     img.addEventListener('error', renderHint);
     renderHint();
+    img.src = qrUrl;
     this.append(el('div', { className: 'kw-stack kw-stack--sm', children: [img, resultSlot] }));
   }
 }
@@ -272,7 +348,7 @@ export class KwShareQr extends HTMLElement {
     copyBtn.addEventListener('click', () => {
       void this.copyLink();
     });
-    fullBtn.addEventListener('click', () => showDialogModal(dialog));
+    fullBtn.addEventListener('click', () => openModalDialog(dialog));
     this.append(
       el('div', {
         className: 'kw-stack kw-stack--sm',
@@ -312,7 +388,7 @@ export class KwShareQr extends HTMLElement {
         }),
       ],
     });
-    closeBtn.addEventListener('click', () => closeDialogModal(dialog));
+    closeBtn.addEventListener('click', () => closeModalDialog(dialog));
     return dialog;
   }
 
@@ -401,7 +477,7 @@ export class KwAccountPurgeStepper extends HTMLElement {
     const sibling = this.parentElement?.querySelector<HTMLButtonElement>('button[aria-label^="Delete user "]') ?? null;
     if (sibling) {
       this.siblingTrigger = sibling;
-      this.onSiblingClick = () => showDialogModal(dialog);
+      this.onSiblingClick = () => openModalDialog(dialog);
       sibling.addEventListener('click', this.onSiblingClick);
       this.append(this.statusSlot, dialog);
       return;
@@ -411,7 +487,7 @@ export class KwAccountPurgeStepper extends HTMLElement {
       text: 'Delete User',
       attrs: { type: 'button' },
     });
-    openBtn.addEventListener('click', () => showDialogModal(dialog));
+    openBtn.addEventListener('click', () => openModalDialog(dialog));
     this.append(openBtn, this.statusSlot, dialog);
   }
 
@@ -440,7 +516,7 @@ export class KwAccountPurgeStepper extends HTMLElement {
         el('div', { className: 'kw-dialog-actions', children: [cancelBtn, confirmBtn] }),
       ],
     });
-    cancelBtn.addEventListener('click', () => closeDialogModal(dialog));
+    cancelBtn.addEventListener('click', () => closeModalDialog(dialog));
     confirmBtn.addEventListener('click', () => {
       void this.runAdminPurge(dialog);
     });
@@ -482,11 +558,11 @@ export class KwAccountPurgeStepper extends HTMLElement {
         body: JSON.stringify({ profileIds }),
       });
       if (!purgeRes.ok) throw new Error(`Purge failed (${purgeRes.status})`);
-      closeDialogModal(dialog);
+      closeModalDialog(dialog);
       setStatus(this.statusSlot, 'success', 'User account deleted. Catalogs were preserved.');
       this.dispatchEvent(new CustomEvent('kw:admin-users-refresh', { bubbles: true }));
     } catch (err: unknown) {
-      closeDialogModal(dialog);
+      closeModalDialog(dialog);
       setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Purge failed');
     } finally {
       this.setDialogBusy(dialog, false);
@@ -511,7 +587,7 @@ export class KwAccountPurgeStepper extends HTMLElement {
       children: [createIcon('Delete', 'kw-icon--sm'), 'Delete My Account'],
     });
     openBtn.addEventListener('click', () => {
-      showDialogModal(dialog);
+      openModalDialog(dialog);
       void this.loadSelfProfiles(dialog);
     });
     this.append(openBtn, this.statusSlot, dialog);
@@ -550,9 +626,15 @@ export class KwAccountPurgeStepper extends HTMLElement {
         el('div', { className: 'kw-dialog-actions', children: [cancelBtn, deleteBtn] }),
       ],
     });
-    cancelBtn.addEventListener('click', () => closeDialogModal(dialog));
+    cancelBtn.addEventListener('click', () => closeModalDialog(dialog));
     deleteBtn.addEventListener('click', () => {
       void this.runSelfDelete(dialog);
+    });
+    dialog.addEventListener('close', () => {
+      if (!this.inFlight) {
+        confirmInput.value = '';
+        deleteBtn.disabled = true;
+      }
     });
     return dialog;
   }
@@ -573,12 +655,11 @@ export class KwAccountPurgeStepper extends HTMLElement {
     this.setDialogBusy(dialog, true);
     try {
       await this.deleteStep('/api/v1/account/delete');
-      closeDialogModal(dialog);
+      closeModalDialog(dialog);
       setStatus(this.statusSlot, 'success', 'Account Deleted');
-      await attemptSignOut();
-      navigate('/login', true);
+      await handleSignOutAndRedirect();
     } catch (err: unknown) {
-      closeDialogModal(dialog);
+      closeModalDialog(dialog);
       setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Account deletion failed');
     } finally {
       this.setDialogBusy(dialog, false);
