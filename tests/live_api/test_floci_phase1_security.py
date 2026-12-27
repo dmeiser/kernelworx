@@ -25,6 +25,8 @@ import pytest
 from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
+from src.utils.cognito_filters import cognito_user_filter
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FLOCI_ENV_DIR = REPO_ROOT / "tofu" / "application" / "environments" / "floci"
 FLOCI_ENDPOINT = "http://localhost:4566"
@@ -185,12 +187,12 @@ def _eventually(fetch: Callable[[], Any], predicate: Callable[[Any], bool], time
 
 
 def _assert_cognito_absent(cognito: Any, pool_id: str, sub: str) -> None:
-    found = cognito.list_users(UserPoolId=pool_id, Filter=f'sub = "{sub}"', Limit=1).get("Users", [])
+    found = cognito.list_users(UserPoolId=pool_id, Filter=cognito_user_filter("sub", sub), Limit=1).get("Users", [])
     assert found == [], f"Cognito user {sub} still present: {found}"
 
 
 def _assert_cognito_present(cognito: Any, pool_id: str, sub: str) -> None:
-    found = cognito.list_users(UserPoolId=pool_id, Filter=f'sub = "{sub}"', Limit=1).get("Users", [])
+    found = cognito.list_users(UserPoolId=pool_id, Filter=cognito_user_filter("sub", sub), Limit=1).get("Users", [])
     assert len(found) == 1, f"Cognito user {sub} expected to exist, got {found}"
 
 
@@ -1295,15 +1297,15 @@ def test_campaigns_public_settings_and_orders_cents_totals(ctx: LiveContext) -> 
     assert all("publicOrders" not in c and "publicOrderCount" not in c for c in by_prof_view.body["campaigns"])
     prof_view = ctx.request("GET", f"/api/v1/profiles/{_seg(pid)}", token=writer.id_token)
     assert prof_view.status == 200
-    if isinstance(prof_view.body.get("latestCampaign"), dict):
-        assert "publicOrders" not in prof_view.body["latestCampaign"]
-        assert "publicOrderCount" not in prof_view.body["latestCampaign"]
+    assert isinstance(prof_view.body.get("latestCampaign"), dict)
+    assert "publicOrders" not in prof_view.body["latestCampaign"]
+    assert "publicOrderCount" not in prof_view.body["latestCampaign"]
     shared_view = ctx.request("GET", "/api/v1/profiles/shared", token=writer.id_token)
     assert shared_view.status == 200
     matched_shared = next(p for p in shared_view.body if p["profileId"] == pid)
-    if isinstance(matched_shared.get("latestCampaign"), dict):
-        assert "publicOrders" not in matched_shared["latestCampaign"]
-        assert "publicOrderCount" not in matched_shared["latestCampaign"]
+    assert isinstance(matched_shared.get("latestCampaign"), dict)
+    assert "publicOrders" not in matched_shared["latestCampaign"]
+    assert "publicOrderCount" not in matched_shared["latestCampaign"]
 
     order_path = f"/api/v1/campaigns/{_seg(cid)}/orders"
     order_body = {
@@ -1472,6 +1474,7 @@ def test_public_offer_order_receipt_and_confirmation_flow(ctx: LiveContext) -> N
     assert order_get.status == 200 and "receiptToken" not in order_get.body
     orders_list = ctx.request("GET", f"/api/v1/campaigns/{_seg(cid)}/orders", token=owner.id_token)
     assert orders_list.status == 200
+    assert orders_list.body["orders"]
     assert all("receiptToken" not in o for o in orders_list.body["orders"])
 
     receipt_after = ctx.request("GET", f"/api/public/receipts/{bare_cid}/{order_suffix}/{receipt_token}", csrf=False)
@@ -1613,7 +1616,8 @@ def test_admin_mfa_reads_managed_catalog_shares_and_password_reset(ctx: LiveCont
 
     managed_list = ctx.request("GET", "/api/v1/catalogs/managed", token=target.id_token)
     assert managed_list.status == 200, managed_list.raw
-    assert isinstance(managed_list.body, list)
+    assert isinstance(managed_list.body, list) and managed_list.body
+    assert managed_id in {item["catalogId"] for item in managed_list.body}
     assert all(item.get("catalogType") == "ADMIN_MANAGED" for item in managed_list.body)
     assert all("isPublicStr" not in item and "ownerAccountId" not in item for item in managed_list.body)
 
@@ -1638,7 +1642,9 @@ def test_admin_mfa_reads_managed_catalog_shares_and_password_reset(ctx: LiveCont
     assert camps_resp.status == 200, camps_resp.raw
     assert campaign["campaignId"] in {c["campaignId"] for c in camps_resp.body}
     assert all("publicOrders" not in c and "publicOrderCount" not in c for c in camps_resp.body)
-    assert all("isPublicStr" not in c["catalog"] for c in camps_resp.body if isinstance(c.get("catalog"), dict))
+    target_camp = next(c for c in camps_resp.body if c["campaignId"] == campaign["campaignId"])
+    assert isinstance(target_camp.get("catalog"), dict)
+    assert "isPublicStr" not in target_camp["catalog"]
 
     shares_resp = ctx.request("GET", f"/api/v1/admin/profiles/{_seg(pid)}/shares", token=admin_headers_token)
     assert shares_resp.status == 200, shares_resp.raw
@@ -1859,6 +1865,23 @@ def test_sole_unit_admin_guards_and_self_account_deletion(ctx: LiveContext, admi
         assert still_me.status == 200
 
     ctx.remove_unit_rows(pk_b)
+    purge_empty_ids = ctx.request(
+        "POST",
+        f"/api/v1/admin/users/{user_b.sub}/purge",
+        token=admin_mfa.id_token,
+        body={"profileIds": []},
+    )
+    assert purge_empty_ids.status == 409, purge_empty_ids.raw
+    assert purge_empty_ids.body["errorCode"] == "CONFLICT"
+    _assert_cognito_present(ctx.cognito, pool_id, user_b.sub)
+    assert ctx.table("accounts").get_item(Key={"accountId": user_b.account_id}).get("Item") is not None
+    assert (
+        ctx.table("profiles")
+        .get_item(Key={"ownerAccountId": user_b.account_id, "profileId": prof_b["profileId"]})
+        .get("Item")
+        is not None
+    )
+
     del_b_ok = ctx.request("DELETE", "/api/ui/account/delete", token=user_b.id_token)
     assert del_b_ok.status == 200 and del_b_ok.body["deleted"] is True, del_b_ok.raw
     _assert_cognito_absent(ctx.cognito, pool_id, user_b.sub)
@@ -1883,8 +1906,10 @@ def test_public_order_stamps_active_unit_origin(ctx: LiveContext) -> None:
     unit_id = f"UNIT#{uuid.uuid4()}"
     uc_id = f"UC#{uuid.uuid4()}"
     join_pk = f"CAMPAIGN_JOIN#{cid}"
-    ctx.table("units").put_item(Item={"pk": join_pk, "sk": "GUARD", "activeUnitCampaignId": uc_id, "unitId": unit_id})
+    ctx.table("units").put_item(Item={"pk": join_pk, "sk": "GUARD", "activeUnitCampaignId": uc_id})
+    ctx.table("units").put_item(Item={"pk": uc_id, "sk": "METADATA", "unitId": unit_id})
     ctx.unit_keys.add((join_pk, "GUARD"))
+    ctx.unit_keys.add((uc_id, "METADATA"))
 
     created = ctx.request(
         "POST",
