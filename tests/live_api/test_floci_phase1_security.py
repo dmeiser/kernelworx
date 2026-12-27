@@ -1287,6 +1287,24 @@ def test_campaigns_public_settings_and_orders_cents_totals(ctx: LiveContext) -> 
     token = ctx.enable_public_orders(owner, cid)
     assert isinstance(token, str) and len(token) > 10
 
+    camp_view = ctx.request("GET", f"/api/v1/campaigns/{_seg(cid)}", token=writer.id_token)
+    assert camp_view.status == 200
+    assert "publicOrders" not in camp_view.body and "publicOrderCount" not in camp_view.body
+    by_prof_view = ctx.request("GET", f"/api/v1/campaigns/by-profile/{_seg(pid)}", token=writer.id_token)
+    assert by_prof_view.status == 200
+    assert all("publicOrders" not in c and "publicOrderCount" not in c for c in by_prof_view.body["campaigns"])
+    prof_view = ctx.request("GET", f"/api/v1/profiles/{_seg(pid)}", token=writer.id_token)
+    assert prof_view.status == 200
+    if isinstance(prof_view.body.get("latestCampaign"), dict):
+        assert "publicOrders" not in prof_view.body["latestCampaign"]
+        assert "publicOrderCount" not in prof_view.body["latestCampaign"]
+    shared_view = ctx.request("GET", "/api/v1/profiles/shared", token=writer.id_token)
+    assert shared_view.status == 200
+    matched_shared = next(p for p in shared_view.body if p["profileId"] == pid)
+    if isinstance(matched_shared.get("latestCampaign"), dict):
+        assert "publicOrders" not in matched_shared["latestCampaign"]
+        assert "publicOrderCount" not in matched_shared["latestCampaign"]
+
     order_path = f"/api/v1/campaigns/{_seg(cid)}/orders"
     order_body = {
         "customerName": "Pat Buyer",
@@ -1448,6 +1466,13 @@ def test_public_offer_order_receipt_and_confirmation_flow(ctx: LiveContext) -> N
     )
     assert confirm.status == 200, confirm.raw
     assert confirm.body["status"] == "CONFIRMED"
+    assert "receiptToken" not in confirm.body
+
+    order_get = ctx.request("GET", f"/api/v1/campaigns/orders/{_seg(order_id)}", token=owner.id_token)
+    assert order_get.status == 200 and "receiptToken" not in order_get.body
+    orders_list = ctx.request("GET", f"/api/v1/campaigns/{_seg(cid)}/orders", token=owner.id_token)
+    assert orders_list.status == 200
+    assert all("receiptToken" not in o for o in orders_list.body["orders"])
 
     receipt_after = ctx.request("GET", f"/api/public/receipts/{bare_cid}/{order_suffix}/{receipt_token}", csrf=False)
     assert receipt_after.status == 200 and receipt_after.body["status"] == "CONFIRMED"
@@ -1584,11 +1609,18 @@ def test_admin_mfa_reads_managed_catalog_shares_and_password_reset(ctx: LiveCont
     assert managed_cat.body["catalogType"] == "ADMIN_MANAGED"
     assert managed_cat.body["products"][0]["priceCents"] == 325
     assert isinstance(managed_cat.body["products"][0]["priceCents"], int)
+    assert "isPublicStr" not in managed_cat.body
 
     managed_list = ctx.request("GET", "/api/v1/catalogs/managed", token=target.id_token)
     assert managed_list.status == 200, managed_list.raw
     assert isinstance(managed_list.body, list)
     assert all(item.get("catalogType") == "ADMIN_MANAGED" for item in managed_list.body)
+    assert all("isPublicStr" not in item and "ownerAccountId" not in item for item in managed_list.body)
+
+    target_managed_get = ctx.request("GET", f"/api/v1/catalogs/{_seg(managed_id)}", token=target.id_token)
+    assert target_managed_get.status == 200, target_managed_get.raw
+    assert "isPublicStr" not in target_managed_get.body
+    assert "ownerAccountId" not in target_managed_get.body
 
     profiles_resp = ctx.request("GET", f"/api/v1/admin/users/{target.sub}/profiles", token=admin_headers_token)
     assert profiles_resp.status == 200, profiles_resp.raw
@@ -1599,10 +1631,14 @@ def test_admin_mfa_reads_managed_catalog_shares_and_password_reset(ctx: LiveCont
         lambda r: r.status == 200 and target_catalog["catalogId"] in {c["catalogId"] for c in r.body},
     )
     assert cats_resp.status == 200 and target_catalog["catalogId"] in {c["catalogId"] for c in cats_resp.body}
+    assert all("isPublicStr" not in c for c in cats_resp.body)
 
+    ctx.enable_public_orders(target, campaign["campaignId"])
     camps_resp = ctx.request("GET", f"/api/v1/admin/users/{target.sub}/campaigns", token=admin_headers_token)
     assert camps_resp.status == 200, camps_resp.raw
     assert campaign["campaignId"] in {c["campaignId"] for c in camps_resp.body}
+    assert all("publicOrders" not in c and "publicOrderCount" not in c for c in camps_resp.body)
+    assert all("isPublicStr" not in c["catalog"] for c in camps_resp.body if isinstance(c.get("catalog"), dict))
 
     shares_resp = ctx.request("GET", f"/api/v1/admin/profiles/{_seg(pid)}/shares", token=admin_headers_token)
     assert shares_resp.status == 200, shares_resp.raw
@@ -1617,7 +1653,47 @@ def test_admin_mfa_reads_managed_catalog_shares_and_password_reset(ctx: LiveCont
     assert del_share.body is True
 
     owner_shares = ctx.request("GET", f"/api/v1/profiles/{_seg(pid)}/shares", token=target.id_token)
+    assert owner_shares.status == 200
     assert all(s["targetAccountId"] != shared_user.sub for s in owner_shares.body)
+
+    non_admin_put = ctx.request(
+        "PUT",
+        f"/api/v1/catalogs/{_seg(managed_id)}",
+        token=target.id_token,
+        body={"catalogName": "Blocked", "products": [{"productName": "X", "priceCents": 100}]},
+    )
+    assert non_admin_put.status == 403 and non_admin_put.body["errorCode"] == "FORBIDDEN"
+    non_admin_del = ctx.request("DELETE", f"/api/v1/catalogs/{_seg(managed_id)}", token=target.id_token)
+    assert non_admin_del.status == 403 and non_admin_del.body["errorCode"] == "FORBIDDEN"
+
+    admin_no_mfa = ctx.make_user(groups=("ADMIN",), totp=False)
+    no_mfa_put = ctx.request(
+        "PUT",
+        f"/api/v1/catalogs/{_seg(managed_id)}",
+        token=admin_no_mfa.id_token,
+        body={"catalogName": "No MFA", "products": [{"productName": "X", "priceCents": 100}]},
+    )
+    assert no_mfa_put.status == 403 and no_mfa_put.body["errorCode"] == "MFA_REQUIRED"
+    no_mfa_del = ctx.request("DELETE", f"/api/v1/catalogs/{_seg(managed_id)}", token=admin_no_mfa.id_token)
+    assert no_mfa_del.status == 403 and no_mfa_del.body["errorCode"] == "MFA_REQUIRED"
+
+    co_admin = ctx.make_user(groups=("ADMIN",), totp=True)
+    co_admin_put = ctx.request(
+        "PUT",
+        f"/api/v1/catalogs/{_seg(managed_id)}",
+        token=co_admin.id_token,
+        body={
+            "catalogName": "Co-Admin Updated",
+            "isPublic": True,
+            "products": [{"productName": "Managed Bar", "priceCents": 350, "sortOrder": 0}],
+        },
+    )
+    assert co_admin_put.status == 200, co_admin_put.raw
+    assert "isPublicStr" not in co_admin_put.body
+    assert co_admin_put.body["catalogName"] == "Co-Admin Updated"
+    co_admin_del = ctx.request("DELETE", f"/api/v1/catalogs/{_seg(managed_id)}", token=co_admin.id_token)
+    assert co_admin_del.status == 200, co_admin_del.raw
+    assert co_admin_del.body["deleted"] is True
 
     reset = ctx.request(
         "POST", "/api/v1/admin/users/reset-password", token=admin_headers_token, body={"email": target.email}
@@ -1715,14 +1791,56 @@ def test_sole_unit_admin_guards_and_self_account_deletion(ctx: LiveContext, admi
 
     pk_a = ctx.seed_sole_admin_unit(user_a)
     pk_b = ctx.seed_sole_admin_unit(user_b)
+    cat_b = ctx.create_catalog(user_b, products=[{"productName": "Bar", "priceCents": 200}])
+    prof_b = ctx.create_profile(user_b, sellerName="Guarded Scout")
+    camp_b = ctx.create_campaign(user_b, prof_b["profileId"], cat_b["catalogId"])
+    order_b = ctx.request(
+        "POST",
+        f"/api/v1/campaigns/{_seg(camp_b['campaignId'])}/orders",
+        token=user_b.id_token,
+        body={
+            "customerName": "Keep Me",
+            "orderDate": "2026-12-26",
+            "paymentMethod": "Cash",
+            "lineItems": [{"productId": cat_b["products"][0]["productId"], "quantity": 1}],
+        },
+    )
+    assert order_b.status == 201, order_b.raw
 
     del_a_guarded = ctx.request("DELETE", "/api/v1/account/delete", token=user_a.id_token)
     assert del_a_guarded.status == 409, del_a_guarded.raw
     assert del_a_guarded.body["errorCode"] == "CONFLICT"
+    assert del_a_guarded.body["error"]["details"]["subcode"] == "SOLE_UNIT_ADMIN"
 
     del_b_guarded = ctx.request("DELETE", "/api/ui/account/delete", token=user_b.id_token)
     assert del_b_guarded.status == 409, del_b_guarded.raw
     assert del_b_guarded.body["errorCode"] == "CONFLICT"
+    assert del_b_guarded.body["error"]["details"]["subcode"] == "SOLE_UNIT_ADMIN"
+
+    step1_guarded = ctx.request(
+        "POST", f"/api/v1/admin/users/{user_b.sub}/delete-orders", token=admin_mfa.id_token, body={}
+    )
+    assert step1_guarded.status == 409, step1_guarded.raw
+    assert step1_guarded.body["errorCode"] == "CONFLICT"
+    assert step1_guarded.body["error"]["details"]["subcode"] == "SOLE_UNIT_ADMIN"
+    assert (
+        ctx.table("orders")
+        .get_item(Key={"campaignId": camp_b["campaignId"], "orderId": order_b.body["orderId"]})
+        .get("Item")
+        is not None
+    )
+    assert (
+        ctx.table("campaigns")
+        .get_item(Key={"profileId": prof_b["profileId"], "campaignId": camp_b["campaignId"]})
+        .get("Item")
+        is not None
+    )
+    assert (
+        ctx.table("profiles")
+        .get_item(Key={"ownerAccountId": user_b.account_id, "profileId": prof_b["profileId"]})
+        .get("Item")
+        is not None
+    )
 
     purge_b_guarded = ctx.request(
         "POST",
@@ -1732,6 +1850,7 @@ def test_sole_unit_admin_guards_and_self_account_deletion(ctx: LiveContext, admi
     )
     assert purge_b_guarded.status == 409, purge_b_guarded.raw
     assert purge_b_guarded.body["errorCode"] == "CONFLICT"
+    assert purge_b_guarded.body["error"]["details"]["subcode"] == "SOLE_UNIT_ADMIN"
 
     for u in (user_a, user_b):
         _assert_cognito_present(ctx.cognito, pool_id, u.sub)
@@ -1750,3 +1869,38 @@ def test_sole_unit_admin_guards_and_self_account_deletion(ctx: LiveContext, admi
     assert del_a_ok.status == 200 and del_a_ok.body["deleted"] is True, del_a_ok.raw
     _assert_cognito_absent(ctx.cognito, pool_id, user_a.sub)
     assert ctx.table("accounts").get_item(Key={"accountId": user_a.account_id}).get("Item") is None
+
+
+def test_public_order_stamps_active_unit_origin(ctx: LiveContext) -> None:
+    owner = ctx.make_user()
+    catalog = ctx.create_catalog(owner, products=[{"productName": "Unit Popcorn", "priceCents": 1000}])
+    prod_id = catalog["products"][0]["productId"]
+    profile = ctx.create_profile(owner, sellerName="Joined Seller")
+    campaign = ctx.create_campaign(owner, profile["profileId"], catalog["catalogId"], name="Joined Sale")
+    cid = campaign["campaignId"]
+    share_token = ctx.enable_public_orders(owner, cid)
+
+    unit_id = f"UNIT#{uuid.uuid4()}"
+    uc_id = f"UC#{uuid.uuid4()}"
+    join_pk = f"CAMPAIGN_JOIN#{cid}"
+    ctx.table("units").put_item(Item={"pk": join_pk, "sk": "GUARD", "activeUnitCampaignId": uc_id, "unitId": unit_id})
+    ctx.unit_keys.add((join_pk, "GUARD"))
+
+    created = ctx.request(
+        "POST",
+        f"/api/public/offers/{_seg(cid)}/{share_token}/orders",
+        body={
+            "acknowledgementsAccepted": True,
+            "firstName": "Unit",
+            "lastName": "Buyer",
+            "paymentMethod": "Cash",
+            "lineItems": [{"productId": prod_id, "quantity": 1}],
+        },
+        csrf=False,
+    )
+    assert created.status == 201, created.raw
+    stored = ctx.table("orders").get_item(Key={"campaignId": cid, "orderId": created.body["orderId"]}).get("Item")
+    assert stored is not None
+    assert stored["unitId"] == unit_id
+    assert stored["unitCampaignId"] == uc_id
+    assert stored["fulfillments"] == []
