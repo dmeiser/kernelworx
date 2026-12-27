@@ -307,7 +307,8 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
     _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#inactive", name="Old Sale", year=2024, is_active=False)
     s_list, html_list, _ = _call_ui("GET", "/api/ui/campaigns/by-profile/PROFILE%23p1")
     assert s_list == 200
-    assert "kw-card--elevated" in html_list
+    assert "kw-card--elevated" not in html_list
+    assert "kw-card kw-profile-card" in html_list
     assert "Active Campaigns" in html_list
     assert "Inactive Campaigns" in html_list
     assert "Old Sale 2024" in html_list
@@ -376,6 +377,8 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert "kw-chip--warning-filled" in html_orders
     assert '<span class="kw-chip__label">New</span>' in html_orders
     assert 'data-testid="confirm-payment-button"' in html_orders
+    assert "kw-icon-btn--xs" in html_orders
+    assert "kw-chip--success" in html_orders
     assert "Payment confirmed" in html_orders
     assert "kw-orders-summary-panel" in html_orders
     assert "kw-stat-grid-4" in html_orders
@@ -422,7 +425,9 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert "Create Order" in html_new
     assert "Venmo" in html_new
     assert '<select class="kw-select" name="productId" title="Product">' in html_new
-    assert "kw-breadcrumbs--sm" in html_new
+    assert "kw-breadcrumbs--sm" not in html_new
+    assert 'data-enable-submit-min="1"' in html_new
+    assert "kw-icon-btn--xs" in html_new
     assert "kw-icon-btn--edge-start" not in html_new
 
     s_edit, html_edit, _ = _call_ui("GET", "/api/ui/campaigns/orders/ORDER%23c1%23o1/edit")

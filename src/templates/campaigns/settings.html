@@ -67,7 +67,7 @@
           </div>
 
           <label class="kw-check-label">
-            <span class="kw-switch">
+            <span class="kw-switch kw-switch--md">
               <input type="checkbox" role="switch" name="isActive" value="true"{% if campaign.get('isActive', True) %} checked{% endif %}>
               <span class="kw-switch-track"><span class="kw-switch-thumb"></span></span>
             </span>
@@ -94,7 +94,7 @@
               <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon kw-icon--sm') }}</span>
             </button>
           </h3>
-          <div id="kw-cs-unit-panel" class="kw-accordion-body kw-stack kw-stack--sm"{% if not campaign.get('unitType') %} hidden{% endif %}>
+          <div id="kw-cs-unit-panel" class="kw-accordion-body kw-stack"{% if not campaign.get('unitType') %} hidden{% endif %}>
             <div role="alert" class="kw-callout kw-callout--info">
               {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
               <div class="kw-callout-body">
@@ -121,6 +121,7 @@
                   <input id="kw-cs-unit-number" class="kw-input" type="number" name="unitNumber" min="1" value="{{ campaign.get('unitNumber') or '' }}"{% if campaign.get('sharedCampaignCode') %} disabled{% endif %}>
                 </div>
                 <label class="kw-label kw-label--floating" for="kw-cs-unit-number">Unit Number</label>
+                <span class="kw-helper">{{ 'Required' if campaign.get('unitType') else 'Select unit type first' }}</span>
               </div>
             </div>
             <div class="kw-grid-2">
@@ -129,6 +130,7 @@
                   <input id="kw-cs-city" class="kw-input" type="text" name="city" value="{{ campaign.get('city') or '' }}"{% if campaign.get('sharedCampaignCode') %} disabled{% endif %}>
                 </div>
                 <label class="kw-label kw-label--floating" for="kw-cs-city">City</label>
+                {% if campaign.get('unitType') %}<span class="kw-helper">Required for unit identification</span>{% endif %}
               </div>
               <div class="kw-field kw-field--floating kw-field--filled">
                 <div class="kw-input-box">

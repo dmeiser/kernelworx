@@ -182,7 +182,9 @@ class TestAdminShellAndSearchUi:
     def test_shell_structure(self) -> None:
         body = _call("GET", "/api/ui/admin/shell")["body"]
         assert "Admin Console" in body
-        assert "Administrator Access: You have elevated privileges. Use this console responsibly." in body
+        assert (
+            "<strong>Administrator Access:</strong> You have elevated privileges. Use this console responsibly." in body
+        )
         assert 'role="tablist"' in body
         assert body.count('role="tab"') == 3
         assert 'id="kw-admin-tab-panel"' in body

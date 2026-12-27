@@ -132,6 +132,8 @@ def test_public_offer_htmx_preserves_testids_and_escapes_xss() -> None:
     assert "qty-val-PRODUCT#p1" not in html
     assert "payment-qr-Cash" not in html
     assert "kw-public-offer-wrap" in html
+    assert "kw-grid-address" in html
+    assert "kw-public-product-qty" in html
     assert "kw-divider--full" in html
     assert "kw-paper kw-stack" not in html
 

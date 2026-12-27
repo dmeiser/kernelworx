@@ -1,5 +1,5 @@
 <div class="kw-stack kw-stack--lg" id="kw-order-editor-page">
-  <nav class="kw-breadcrumbs kw-breadcrumbs--sm">
+  <nav class="kw-breadcrumbs">
     <ol class="kw-breadcrumbs__list">
       <li class="kw-breadcrumbs__item">
         <button type="button" class="kw-breadcrumbs__link" data-nav="/scouts">Profiles</button>
@@ -60,6 +60,7 @@
                 type="text"
                 name="customerName"
                 value="{{ customer_name }}"
+                data-enable-submit-min="1"
                 required
               >
             </div>
@@ -158,32 +159,36 @@
                   {% if line.get('lineItemId') %}
                   <input type="hidden" name="lineItemId" value="{{ line.get('lineItemId') }}">
                   {% endif %}
-                  <select class="kw-select" name="productId" title="Product">
-                    <option value=""></option>
-                    {% for product in products %}
-                    <option value="{{ product.productId }}"{% if product.productId == line.get('productId') %} selected{% endif %}>
-                      {{ product.productName }}
-                    </option>
-                    {% endfor %}
-                  </select>
+                  <div class="kw-input-box kw-input-box--sm">
+                    <select class="kw-select" name="productId" title="Product">
+                      <option value=""></option>
+                      {% for product in products %}
+                      <option value="{{ product.productId }}"{% if product.productId == line.get('productId') %} selected{% endif %}>
+                        {{ product.productName }}
+                      </option>
+                      {% endfor %}
+                    </select>
+                  </div>
                 </td>
                 <td class="kw-text-right">
-                  <input
-                    class="kw-input"
-                    type="number"
-                    name="quantity"
-                    min="1"
-                    max="99999"
-                    step="1"
-                    value="{{ line.get('quantity', 1) }}"
-                  >
+                  <div class="kw-input-box kw-input-box--sm">
+                    <input
+                      class="kw-input"
+                      type="number"
+                      name="quantity"
+                      min="1"
+                      max="99999"
+                      step="1"
+                      value="{{ line.get('quantity', 1) }}"
+                    >
+                  </div>
                 </td>
                 <td class="kw-text-right">{{ line.get('pricePerUnitCents', 0) | format_cents if line.get('productId') else '—' }}</td>
                 <td class="kw-text-right">{{ line.get('subtotalCents', 0) | format_cents }}</td>
                 <td class="kw-text-right">
                   <button
                     type="button"
-                    class="kw-icon-btn kw-icon-btn--sm kw-icon-btn--error"
+                    class="kw-icon-btn kw-icon-btn--xs kw-icon-btn--error"
                     aria-label="Remove product"
                     data-remove-line-item
                     {% if line_items | length <= 1 %} disabled{% endif %}
@@ -234,13 +239,13 @@
 
     <input type="hidden" name="orderDate" value="{{ order_date }}">
 
-    <div class="kw-row kw-row--right">
+    <div class="kw-row kw-row--md kw-row--right">
       <button
         type="button"
         class="kw-btn kw-btn--text"
         data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders"
       >Cancel</button>
-      <button type="submit" class="kw-btn kw-btn--primary">
+      <button type="submit" class="kw-btn kw-btn--primary"{% if not customer_name or not payment_methods %} disabled{% endif %}>
         {% if is_editing %}Update Order{% else %}Create Order{% endif %}
       </button>
     </div>

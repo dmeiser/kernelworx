@@ -1,15 +1,17 @@
 <section class="kw-paper kw-card-content--padded kw-stack kw-stack--lg" id="kw-public-settings-section">
-  <h6 class="kw-h6">Public Orders</h6>
-  <div id="kw-public-settings-error"></div>
+  <div>
+    <h6 class="kw-h6 kw-gutter-bottom">Public Orders</h6>
+    <div id="kw-public-settings-error"></div>
 
-  <div class="kw-stack kw-stack--sm">
-    <h6 class="kw-h6">Share Link for {{ settings.campaignName }}</h6>
-    {% if share_url %}
-    <p class="kw-body2">Share this link (or the QR code) to allow customers to place public orders:</p>
-    <kw-share-qr data-share-url="{{ share_url }}"></kw-share-qr>
-    {% else %}
-    <p class="kw-body2 kw-text-error">Share link not available. Enable public orders to generate a share link.</p>
-    {% endif %}
+    <div class="kw-stack kw-stack--sm">
+      <h6 class="kw-h6">Share Link for {{ settings.campaignName }}</h6>
+      {% if share_url %}
+      <p class="kw-body2">Share this link (or the QR code) to allow customers to place public orders:</p>
+      <kw-share-qr data-share-url="{{ share_url }}"></kw-share-qr>
+      {% else %}
+      <p class="kw-body2 kw-text-error">Share link not available. Enable public orders to generate a share link.</p>
+      {% endif %}
+    </div>
   </div>
 
   <div class="kw-stack kw-stack--sm">
@@ -33,11 +35,11 @@
       <h6 class="kw-h6">Acknowledgements</h6>
       <div class="kw-stack kw-stack--sm">
         <label class="kw-check-label">
-          <input class="kw-checkbox" type="checkbox" name="paymentAckAccepted" value="true"{% if ack_accepted %} checked{% endif %}>
+          <input class="kw-checkbox kw-checkbox-box" type="checkbox" name="paymentAckAccepted" value="true"{% if ack_accepted %} checked{% endif %}>
           <span>KernelWorx does not collect payment. You are responsible for verifying that the buyer has actually paid before fulfilling the order.</span>
         </label>
         <label class="kw-check-label">
-          <input class="kw-checkbox" type="checkbox" name="disclosureAckAccepted" value="true"{% if ack_accepted %} checked{% endif %}>
+          <input class="kw-checkbox kw-checkbox-box" type="checkbox" name="disclosureAckAccepted" value="true"{% if ack_accepted %} checked{% endif %}>
           <span>Buyers will see the QR image you uploaded for any enabled payment method. Public buyers' name, contact details, and email become visible to people you share this profile with and appear in unit reports/exports.</span>
         </label>
       </div>
@@ -49,7 +51,7 @@
         {% for method in available_methods %}
         <label class="kw-check-label">
           <input
-            class="kw-checkbox"
+            class="kw-checkbox kw-checkbox-box"
             type="checkbox"
             name="allowedPaymentMethods"
             value="{{ method }}"
@@ -63,7 +65,7 @@
 
     <div class="kw-stack kw-stack--sm">
       <h6 class="kw-h6">Actions</h6>
-      <div class="kw-row">
+      <div class="kw-row kw-row--md">
         <button type="submit" name="action" value="save" class="kw-btn kw-btn--primary">Save</button>
         <button type="submit" name="action" value="enable" class="kw-btn kw-btn--primary"{% if settings.enabled %} disabled{% endif %}>Enable</button>
         <button type="submit" name="action" value="disable" class="kw-btn kw-btn--primary"{% if not settings.enabled %} disabled{% endif %}>Disable</button>

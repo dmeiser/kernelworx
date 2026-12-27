@@ -78,7 +78,7 @@
           <span class="kw-helper">Or fill in a full US address instead of a phone number: street, city, state and ZIP.</span>
         </div>
 
-        <div class="kw-grid-3">
+        <div class="kw-grid-address">
           <div class="kw-field kw-field--floating">
             <div class="kw-input-box">
               <input id="kw-po-city" class="kw-input" type="text" name="city" maxlength="400">
@@ -105,38 +105,39 @@
 
       <div>
         <h6 class="kw-subtitle1 kw-gutter-bottom">Products</h6>
+        {% if offer.products %}
         <div class="kw-stack kw-stack--sm">
-          {% if offer.products %}
-            {% for product in offer.products %}
-            <div class="kw-row kw-row--between" data-testid="product-row-{{ product.productId }}" data-price-cents="{{ product.priceCents }}">
-              <div>
-                <p class="kw-body2"><strong>{{ product.productName }}</strong></p>
-                <p class="kw-body2 kw-text-muted">{{ product.priceCents | format_cents }}</p>
-                {% if product.get('description') %}
-                <p class="kw-body2 kw-text-muted">{{ product.get('description') }}</p>
-                {% endif %}
-              </div>
-              <div class="kw-input-box">
-                <input
-                  class="kw-input"
-                  type="number"
-                  name="qty_{{ product.productId }}"
-                  value="0"
-                  min="0"
-                  max="999"
-                  aria-label="Quantity for {{ product.productName }}"
-                >
-              </div>
+          {% for product in offer.products %}
+          <div class="kw-row kw-row--between" data-testid="product-row-{{ product.productId }}" data-price-cents="{{ product.priceCents }}">
+            <div>
+              <p class="kw-body2"><strong>{{ product.productName }}</strong></p>
+              <p class="kw-body2 kw-text-muted">{{ product.priceCents | format_cents }}</p>
+              {% if product.get('description') %}
+              <p class="kw-body2 kw-text-muted">{{ product.get('description') }}</p>
+              {% endif %}
             </div>
-            {% endfor %}
-          {% else %}
-          <div role="alert" class="kw-callout kw-callout--info">
-            {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
-            <div class="kw-callout-body">This seller has no products listed right now.</div>
+            <div class="kw-input-box kw-input-box--sm kw-public-product-qty">
+              <input
+                class="kw-input"
+                type="number"
+                name="qty_{{ product.productId }}"
+                value="0"
+                min="0"
+                max="999"
+                aria-label="Quantity for {{ product.productName }}"
+              >
+            </div>
           </div>
-          {% endif %}
+          {% endfor %}
           <p class="kw-body2 kw-text-muted" data-testid="order-total">Estimated total: $0.00</p>
         </div>
+        {% else %}
+        <div role="alert" class="kw-callout kw-callout--info kw-mb-2">
+          {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
+          <div class="kw-callout-body">This seller has no products listed right now.</div>
+        </div>
+        <p class="kw-body2 kw-text-muted" data-testid="order-total">Estimated total: $0.00</p>
+        {% endif %}
       </div>
 
       <hr class="kw-divider kw-divider--full">
@@ -147,8 +148,8 @@
           {% for method in offer.paymentMethods %}
           <div class="kw-stack kw-stack--sm" data-testid="payment-method-{{ method.name }}">
             <label class="kw-check-label" data-testid="payment-label-{{ method.name }}">
-              <input class="kw-radio" type="radio" name="paymentMethod" value="{{ method.name }}">
-              <span>{{ method.name }}</span>
+              <input class="kw-radio kw-checkbox-box" type="radio" name="paymentMethod" value="{{ method.name }}">
+              <span class="kw-body1">{{ method.name }}</span>
             </label>
           </div>
           {% endfor %}
