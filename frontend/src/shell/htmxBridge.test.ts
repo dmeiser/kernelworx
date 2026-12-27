@@ -207,6 +207,13 @@ describe('shell/htmxBridge', () => {
     expect(swap422.shouldSwap).toBe(true);
     expect(swap422.isError).toBe(false);
 
+    window.history.replaceState({}, '', '/o/camp-1/tok-1');
+    const swapPublic404 = { xhr: { status: 404 }, shouldSwap: false, isError: true };
+    origBody.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swapPublic404 }));
+    expect(swapPublic404.shouldSwap).toBe(true);
+    expect(swapPublic404.isError).toBe(false);
+    window.history.replaceState({}, '', '/home');
+
     const swapTarget = document.createElement('div');
     const swap500 = {
       xhr: { status: 500, responseText: JSON.stringify({ message: 'Server boom' }) },

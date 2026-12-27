@@ -270,6 +270,7 @@ describe('local server HTTP behavior', () => {
 
   it('falls back to SPA index.html with injected CSP for /api-status', async () => {
     const staticDir = makeStaticDir();
+    fs.writeFileSync(path.join(staticDir, 'robots.txt'), 'User-agent: *\nDisallow: /o/\n', 'utf8');
     const server = createFlociServer({
       apiId: 'api123',
       endpointUrl: 'http://127.0.0.1:4566',
@@ -278,6 +279,10 @@ describe('local server HTTP behavior', () => {
       host: '127.0.0.1',
     });
     const port = await listen(server);
+    const robots = await rawRequest(port, '/robots.txt');
+    expect(robots.status).toBe(200);
+    expect(String(robots.headers['content-type'])).toContain('text/plain');
+    expect(robots.body).toContain('Disallow: /o/');
     const result = await rawRequest(port, '/api-status');
     expect(result.status).toBe(200);
     expect(String(result.headers['content-type'])).toContain('text/html');

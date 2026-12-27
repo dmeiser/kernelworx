@@ -433,9 +433,14 @@ function handleConfigRequest(evt: Event): void {
   }
 }
 
+function isSwappableHtmlStatus(status: number, pathname: string): boolean {
+  return status === 422 || (status === 404 && isPublicBuyerPath(pathname));
+}
+
 function handleBeforeSwap(evt: Event): void {
   const detail = (evt as CustomEvent<HtmxBeforeSwapDetails>).detail;
-  if (detail.xhr.status === 422) {
+  const pathname = window.location.pathname;
+  if (isSwappableHtmlStatus(detail.xhr.status, pathname)) {
     detail.shouldSwap = true;
     detail.isError = false;
     return;
@@ -443,7 +448,7 @@ function handleBeforeSwap(evt: Event): void {
   if (detail.xhr.status >= 500) {
     detail.shouldSwap = false;
     detail.isError = false;
-    renderInlineError(detail.target, detail.xhr.status, detail.xhr.responseText, window.location.pathname);
+    renderInlineError(detail.target, detail.xhr.status, detail.xhr.responseText, pathname);
   }
 }
 
