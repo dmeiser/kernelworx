@@ -574,13 +574,15 @@ def _utc_iso(moment: datetime) -> str:
 
 
 def _hours_ago(hours: int) -> str:
-    """A canonical UTC instant *hours* before now (a past window instant)."""
-    return _utc_iso(datetime.now(timezone.utc) - timedelta(hours=hours))
+    """A canonical UTC instant *hours* before now, anchored to a whole minute."""
+    base = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    return _utc_iso(base - timedelta(hours=hours))
 
 
 def _hours_ahead(hours: int) -> str:
-    """A canonical UTC instant *hours* after now (a future window instant)."""
-    return _utc_iso(datetime.now(timezone.utc) + timedelta(hours=hours))
+    """A canonical UTC instant *hours* after now, anchored to a whole minute."""
+    base = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    return _utc_iso(base + timedelta(hours=hours))
 
 
 def _order_date() -> str:
@@ -1315,7 +1317,7 @@ def test_unit_campaign_dataset_and_order_lines_isolation_and_redaction(
             profile_id,
             scout_campaign_id,
             "First Buyer",
-            "555-0100",
+            "555-555-0100",
             "Ring the doorbell",
             [(caramel_id, 1), (butter_id, 2)],
         )
@@ -1325,7 +1327,7 @@ def test_unit_campaign_dataset_and_order_lines_isolation_and_redaction(
             profile_id,
             scout_campaign_id,
             "Second Buyer",
-            "555-0102",
+            "555-555-0102",
             "Leave at the door",
             [(butter_id, 1), (caramel_id, 2)],
         )

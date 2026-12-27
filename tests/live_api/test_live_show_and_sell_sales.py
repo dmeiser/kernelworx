@@ -117,8 +117,9 @@ def _utc_iso(moment: datetime) -> str:
 
 
 def _hours_ago(hours: int) -> str:
-    """A canonical UTC instant *hours* before now (a past window instant)."""
-    return _utc_iso(datetime.now(timezone.utc) - timedelta(hours=hours))
+    """A canonical UTC instant *hours* before now, anchored to a whole minute."""
+    base = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    return _utc_iso(base - timedelta(hours=hours))
 
 
 def _expect_error(result: GraphQLResult, code: str) -> None:
