@@ -297,4 +297,71 @@ describe('shell/router', () => {
 
     cleanup();
   });
+
+  it('toggles dialogs via [data-dialog-open] and [data-dialog-close] with and without native modal methods', () => {
+    const cleanup = installRouterListeners();
+    const dialog = document.createElement('dialog');
+    dialog.id = 'test-dialog';
+    const openBtn = document.createElement('button');
+    openBtn.setAttribute('data-dialog-open', 'test-dialog');
+    const closeBtn = document.createElement('button');
+    closeBtn.setAttribute('data-dialog-close', 'test-dialog');
+    const missingOpen = document.createElement('button');
+    missingOpen.setAttribute('data-dialog-open', 'no-such-dialog');
+    document.body.append(dialog, openBtn, closeBtn, missingOpen);
+
+    openBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(dialog.hasAttribute('open')).toBe(true);
+    closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(dialog.hasAttribute('open')).toBe(false);
+    missingOpen.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+
+    const showModal = vi.fn(() => dialog.setAttribute('open', ''));
+    const close = vi.fn(() => dialog.removeAttribute('open'));
+    dialog.showModal = showModal;
+    dialog.close = close;
+    openBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    openBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(showModal).toHaveBeenCalledTimes(1);
+    closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(close).toHaveBeenCalledTimes(1);
+
+    cleanup();
+  });
+
+  it('syncs floating label filled state and data-enable-submit-min on document input events', () => {
+    const cleanup = installRouterListeners();
+    const form = document.createElement('form');
+    const field = document.createElement('div');
+    field.className = 'kw-field kw-field--floating';
+    const input = document.createElement('input');
+    input.setAttribute('data-enable-submit-min', '3');
+    const submit = document.createElement('button');
+    submit.type = 'submit';
+    submit.disabled = true;
+    field.appendChild(input);
+    form.append(field, submit);
+    document.body.appendChild(form);
+
+    input.value = 'ab';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(field.classList.contains('kw-field--filled')).toBe(true);
+    expect(submit.disabled).toBe(true);
+
+    input.value = 'abc';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(submit.disabled).toBe(false);
+
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(field.classList.contains('kw-field--filled')).toBe(false);
+    expect(submit.disabled).toBe(true);
+
+    const plain = document.createElement('input');
+    document.body.appendChild(plain);
+    plain.dispatchEvent(new Event('input', { bubbles: true }));
+    document.body.dispatchEvent(new Event('input', { bubbles: true }));
+
+    cleanup();
+  });
 });

@@ -87,6 +87,13 @@ describe('islands/auth-island', () => {
     signup.setAttribute('data-mode', 'signup');
     document.body.appendChild(signup);
     expect(signup.querySelector('button.kw-link-btn[data-nav="/login"]')).not.toBeNull();
+    expect(signup.querySelector('#kw-signup-first-name')).not.toBeNull();
+    expect(signup.querySelector('#kw-signup-last-name')).not.toBeNull();
+    expect(signup.querySelector('#kw-signup-city')).not.toBeNull();
+    expect(signup.querySelector('#kw-signup-state')).not.toBeNull();
+    expect(signup.querySelector('#kw-signup-unit-type')).not.toBeNull();
+    expect(signup.querySelector('#kw-signup-unit-number')).not.toBeNull();
+    expect(login.querySelectorAll('.kw-required-asterisk').length).toBe(2);
 
     const forgot = document.createElement('kw-auth-form');
     forgot.setAttribute('data-mode', 'forgot-password');

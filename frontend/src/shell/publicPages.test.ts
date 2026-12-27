@@ -49,8 +49,8 @@ describe('shell/publicPages', () => {
   it('renders the story page', () => {
     const page = renderStoryPage();
     expect(page.querySelector('h1')?.textContent).toBe('The Story of KernelWorx');
-    expect(page.querySelector('h6.kw-subtitle1')).not.toBeNull();
-    expect(page.querySelector('article.kw-card > .kw-card-content')).not.toBeNull();
+    expect(page.querySelector('h6.kw-story-subtitle')).not.toBeNull();
+    expect(page.querySelector('article.kw-card > .kw-story-card-content')).not.toBeNull();
     expect(page.textContent).toContain('Sponsor KernelWorx');
   });
 

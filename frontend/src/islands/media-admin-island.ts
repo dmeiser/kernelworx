@@ -85,28 +85,63 @@ export class KwQrUploader extends HTMLElement {
     this.methodName = this.getAttribute('data-method-name') ?? '';
     clearEl(this);
     const input = el('input', {
-      attrs: { type: 'file', accept: 'image/png,image/jpeg,image/webp' },
+      className: 'kw-qr-upload-input',
+      attrs: { type: 'file', accept: '.png,.jpg,.jpeg,.webp', 'aria-label': 'Select QR code image' },
     });
-    const preview = el('img', { className: 'kw-qr-img', attrs: { alt: 'QR code preview', hidden: true } });
+    const previewImg = el('img', { attrs: { alt: 'QR code preview' } });
+    const previewBox = el('div', {
+      className: 'kw-qr-preview-box',
+      attrs: { hidden: true },
+      children: [previewImg],
+    });
+    const dropzone = el('div', {
+      className: 'kw-qr-dropzone',
+      attrs: { role: 'button', tabindex: '0', 'aria-label': 'Select QR code image' },
+      children: [
+        el('div', { className: 'kw-qr-dropzone__icon', children: [createIcon('CloudUpload', 'kw-icon--xl')] }),
+        el('p', { className: 'kw-body1', text: 'Click to select an image' }),
+        el('p', { className: 'kw-body2', text: 'PNG, JPG, or WEBP (max 5MB)' }),
+      ],
+    });
     const uploadBtn = el('button', {
       className: 'kw-btn kw-btn--primary',
-      text: 'Upload QR Code',
       attrs: { type: 'button', disabled: true },
+      children: [createIcon('CloudUpload', 'kw-icon--sm'), 'Upload'],
+    });
+    const openPicker = () => input.click();
+    dropzone.addEventListener('click', openPicker);
+    dropzone.addEventListener('keydown', (evt) => {
+      if (evt.key === 'Enter' || evt.key === ' ') {
+        evt.preventDefault();
+        openPicker();
+      }
     });
     input.addEventListener('change', () => {
       const file = input.files?.[0];
       if (!file) return;
       this.revokePreview();
       this.previewUrl = URL.createObjectURL(file);
-      preview.src = this.previewUrl;
-      preview.removeAttribute('hidden');
+      previewImg.src = this.previewUrl;
+      previewBox.removeAttribute('hidden');
+      dropzone.setAttribute('hidden', '');
       uploadBtn.disabled = false;
     });
     uploadBtn.addEventListener('click', () => {
       const file = input.files?.[0];
       if (file) void this.uploadFile(file);
     });
-    this.append(el('div', { className: 'kw-stack', children: [input, preview, uploadBtn, this.statusSlot] }));
+    this.append(
+      el('div', {
+        className: 'kw-qr-uploader',
+        children: [
+          this.statusSlot,
+          input,
+          dropzone,
+          previewBox,
+          el('div', { className: 'kw-qr-uploader__actions', children: [uploadBtn] }),
+        ],
+      }),
+    );
   }
 
   disconnectedCallback(): void {
@@ -317,11 +352,14 @@ export class KwAccountPurgeStepper extends HTMLElement {
   private accountId = '';
   private email = '';
   private statusSlot: HTMLDivElement = el('div');
+  private siblingTrigger: HTMLButtonElement | null = null;
+  private onSiblingClick: (() => void) | null = null;
 
   connectedCallback(): void {
     this.mode = this.getAttribute('data-mode') ?? 'self';
     this.accountId = this.getAttribute('data-account-id') ?? '';
     this.email = this.getAttribute('data-email') ?? '';
+    this.detachSiblingTrigger();
     clearEl(this);
     if (this.mode === 'admin') {
       this.renderAdminTrigger();
@@ -330,11 +368,31 @@ export class KwAccountPurgeStepper extends HTMLElement {
     this.renderSelfTrigger();
   }
 
+  disconnectedCallback(): void {
+    this.detachSiblingTrigger();
+  }
+
+  private detachSiblingTrigger(): void {
+    if (this.siblingTrigger && this.onSiblingClick) {
+      this.siblingTrigger.removeEventListener('click', this.onSiblingClick);
+    }
+    this.siblingTrigger = null;
+    this.onSiblingClick = null;
+  }
+
   private renderAdminTrigger(): void {
     const dialog = this.buildAdminDialog();
+    const sibling = this.parentElement?.querySelector<HTMLButtonElement>('button[aria-label^="Delete user "]') ?? null;
+    if (sibling) {
+      this.siblingTrigger = sibling;
+      this.onSiblingClick = () => showDialogModal(dialog);
+      sibling.addEventListener('click', this.onSiblingClick);
+      this.append(this.statusSlot, dialog);
+      return;
+    }
     const openBtn = el('button', {
       className: 'kw-btn kw-btn--secondary',
-      text: 'Delete User Account',
+      text: 'Delete User',
       attrs: { type: 'button' },
     });
     openBtn.addEventListener('click', () => showDialogModal(dialog));
@@ -342,16 +400,17 @@ export class KwAccountPurgeStepper extends HTMLElement {
   }
 
   private buildAdminDialog(): HTMLDialogElement {
-    const cancelBtn = el('button', { className: 'kw-btn kw-btn--outlined', text: 'Cancel', attrs: { type: 'button' } });
+    const cancelBtn = el('button', { className: 'kw-btn kw-btn--text', text: 'Cancel', attrs: { type: 'button' } });
     const confirmBtn = el('button', {
       className: 'kw-btn kw-btn--secondary',
-      text: 'Confirm Delete',
+      text: 'Delete User',
       attrs: { type: 'button' },
     });
     const dialog = el('dialog', {
       className: 'kw-dialog',
+      attrs: { role: 'dialog', 'aria-modal': 'true' },
       children: [
-        el('div', { className: 'kw-dialog-title', text: 'Delete User Account' }),
+        el('div', { className: 'kw-dialog-title', children: [el('h2', { className: 'kw-h6', text: 'Delete User' })] }),
         el('div', {
           className: 'kw-dialog-content kw-stack',
           children: [
