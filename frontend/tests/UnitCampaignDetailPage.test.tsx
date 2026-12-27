@@ -5,11 +5,12 @@
  * error / not-found), the three not-found branches (a missing unit, a missing
  * inventory snapshot, and a campaign that is not in the unit's roster), the
  * header (campaign title, unit subtitle with the "Type Number" fallback, the
- * council-need basis chip, and back navigation), the breadcrumbs, the four
- * tabs and tab switching, the ACTIVE-only roster handed to the custody section,
- * the Show & Sells tab's unit/campaign context props, and the inventory refetch
- * triggered by a section's onChanged. The sections are stubbed here; each has
- * its own test file.
+ * council-need basis chip, and back navigation), the breadcrumbs, the six
+ * tabs and tab switching (including the We Owe and Scout Credits sections and
+ * the We Owe section's inventory refetch), the ACTIVE-only roster handed to
+ * the custody section, the Show & Sells tab's unit/campaign context props,
+ * and the inventory refetch triggered by a section's onChanged. The sections
+ * are stubbed here; each has its own test file.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -44,11 +45,11 @@ vi.mock('react-router-dom', async () => {
   };
 });
 
-// Stub the four inventory sections: each renders a testid; the two that receive
-// the refetch callback also expose it as a "Changed" button, and the custody
-// stub renders the roster it is handed. The stubs are inlined per factory
-// because vi.mock factories are hoisted above the imports and cannot reference
-// outer consts.
+// Stub the inventory and Show & Sell sections: each renders a testid; the
+// ones that receive a refetch callback also expose it as a "Changed" button,
+// and the custody stub renders the roster it is handed. The stubs are inlined
+// per factory because vi.mock factories are hoisted above the imports and
+// cannot reference outer consts.
 vi.mock('../src/components/inventory/InventoryPositionsSection', () => ({
   InventoryPositionsSection: ({ onChanged }: { onChanged: () => void }) => (
     <div data-testid="positions-section">
@@ -105,6 +106,35 @@ vi.mock('../src/components/showSell/ShowAndSellsSection', () => ({
       <span data-testid="show-sells-campaign-id">{unitCampaignId}</span>
       <span data-testid="show-sells-timezone">{unitTimezone}</span>
       <span data-testid="show-sells-split-default">{defaultSplitMethod}</span>
+    </div>
+  ),
+}));
+
+// Stub the We Owe section: it renders the campaign id it is handed and
+// exposes its refetch callback as a "Changed" button so the tab test can
+// fire the page's refetchInventory.
+vi.mock('../src/components/showSell/WeOweSection', () => ({
+  WeOweSection: ({
+    unitCampaignId,
+    onInventoryChanged,
+  }: {
+    unitCampaignId: string;
+    onInventoryChanged: () => void;
+  }) => (
+    <div data-testid="we-owe-section">
+      <span data-testid="we-owe-campaign-id">{unitCampaignId}</span>
+      <button data-testid="we-owe-section-changed" onClick={onInventoryChanged}>
+        Changed
+      </button>
+    </div>
+  ),
+}));
+
+// Stub the Scout Credits section: it renders the campaign id it is handed.
+vi.mock('../src/components/showSell/ScoutCreditsSection', () => ({
+  ScoutCreditsSection: ({ unitCampaignId }: { unitCampaignId: string }) => (
+    <div data-testid="scout-credits-section">
+      <span data-testid="scout-credits-campaign-id">{unitCampaignId}</span>
     </div>
   ),
 }));
@@ -359,16 +389,21 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.getByRole('button', { name: 'Units' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Springfield Troop 123' })).toBeInTheDocument();
 
-    // The four tabs, with the inventory tab active by default.
+    // The six tabs, with the inventory tab active by default.
     expect(screen.getByRole('tab', { name: /inventory & custody/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /movement history/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /order fulfillment/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /show & sells/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /we owe/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /scout credits/i })).toBeInTheDocument();
 
     // The inventory tab shows the positions and custody sections only.
     expect(screen.getByTestId('custody-section')).toBeInTheDocument();
     expect(screen.queryByTestId('movements-section')).not.toBeInTheDocument();
     expect(screen.queryByTestId('orders-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('show-sells-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('we-owe-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('scout-credits-section')).not.toBeInTheDocument();
   });
 
   test('the header unit name falls back to "Type Number" when displayName is null', async () => {
@@ -470,6 +505,53 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.getByTestId('show-sells-campaign-id')).toHaveTextContent(UNIT_CAMPAIGN_ID);
     expect(screen.getByTestId('show-sells-timezone')).toHaveTextContent('America/Chicago');
     expect(screen.getByTestId('show-sells-split-default')).toHaveTextContent('EQUAL');
+    expect(screen.queryByTestId('positions-section')).not.toBeInTheDocument();
+  });
+
+  test('the We Owe tab renders the section and its change refetches the inventory', async () => {
+    const user = userEvent.setup();
+    // MockLink consumes each mock once: the third serves the refetch
+    // triggered by the section's onInventoryChanged.
+    const refetchInventoryMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+      result: { data: { unitCampaignInventory: makeInventory({ councilNeedBasis: 'AFTER_ASSIGNMENTS' }) } },
+    };
+
+    renderPage([getUnitMock, getInventoryMock, refetchInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('positions-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('we-owe-section')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /we owe/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('we-owe-section')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('we-owe-campaign-id')).toHaveTextContent(UNIT_CAMPAIGN_ID);
+    expect(screen.queryByTestId('positions-section')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('we-owe-section-changed'));
+
+    await waitFor(() => {
+      expect(screen.getByText('After Assignments')).toBeInTheDocument();
+    });
+  });
+
+  test('the Scout Credits tab renders the section with the unit campaign id', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('positions-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('scout-credits-section')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /scout credits/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('scout-credits-section')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('scout-credits-campaign-id')).toHaveTextContent(UNIT_CAMPAIGN_ID);
     expect(screen.queryByTestId('positions-section')).not.toBeInTheDocument();
   });
 

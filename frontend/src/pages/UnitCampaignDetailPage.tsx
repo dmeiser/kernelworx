@@ -1,14 +1,16 @@
 /**
  * UnitCampaignDetailPage - one unit campaign's inventory ledger, movement
- * history, and order fulfillment (Show & Sell, slice 3).
+ * history, order fulfillment, and Show & Sell follow-through (Show & Sell,
+ * slice 3 plus the OWE-06/credits slices).
  *
  * Decodes the route's :unitId and :unitCampaignId, fetches GET_UNIT (for the
  * unit's display name, the campaign's metadata, and its active roster) and
  * UNIT_CAMPAIGN_INVENTORY (network-only, refetched after inventory writes),
  * and renders the campaign through MUI tabs: Inventory & Custody, Movement
- * History, Order Fulfillment, and Show & Sells. Breadcrumbs lead back to /units
- * and the unit; the header carries the campaign name and year, the unit's
- * display name, and the unit's council-need basis as a chip.
+ * History, Order Fulfillment, Show & Sells, We Owe, and Scout Credits.
+ * Breadcrumbs lead back to /units and the unit; the header carries the
+ * campaign name and year, the unit's display name, and the unit's
+ * council-need basis as a chip.
  */
 
 import React, { useState, type SyntheticEvent } from 'react';
@@ -20,6 +22,8 @@ import {
   History as MovementIcon,
   Assignment as FulfillmentIcon,
   Event as EventIcon,
+  ReceiptLong as WeOweIcon,
+  Star as CreditsIcon,
 } from '@mui/icons-material';
 
 import { GET_UNIT } from '../lib/unitGraphql';
@@ -34,6 +38,8 @@ import { ScoutCustodySection, type ProductOption, type RosterMember } from '../c
 import { InventoryMovementsSection } from '../components/inventory/InventoryMovementsSection';
 import { OrderFulfillmentSection } from '../components/inventory/OrderFulfillmentSection';
 import { ShowAndSellsSection } from '../components/showSell/ShowAndSellsSection';
+import { WeOweSection } from '../components/showSell/WeOweSection';
+import { ScoutCreditsSection } from '../components/showSell/ScoutCreditsSection';
 import type {
   GqlUnitFieldsFragment,
   GqlUnitCampaign,
@@ -45,8 +51,8 @@ import type {
 /** The campaign inventory snapshot, as fetched by UNIT_CAMPAIGN_INVENTORY. */
 type InventorySnapshot = GqlUnitCampaignInventoryQuery['unitCampaignInventory'];
 
-/** The four tab identifiers; the order here is the tab order on screen. */
-type CampaignTabValue = 'inventory' | 'movements' | 'orders' | 'showSells';
+/** The six tab identifiers; the order here is the tab order on screen. */
+type CampaignTabValue = 'inventory' | 'movements' | 'orders' | 'showSells' | 'weOwe' | 'credits';
 
 /** Decodes a route param, falling back to the empty string when absent. */
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
@@ -123,7 +129,7 @@ interface CampaignTabsProps {
   onTabChange: (event: SyntheticEvent, newValue: string) => void;
 }
 
-/** The four campaign tabs. */
+/** The six campaign tabs. */
 const CampaignTabs: React.FC<CampaignTabsProps> = ({ tabValue, onTabChange }) => (
   <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 3 }}>
     <Tabs value={tabValue} onChange={onTabChange}>
@@ -131,9 +137,57 @@ const CampaignTabs: React.FC<CampaignTabsProps> = ({ tabValue, onTabChange }) =>
       <Tab label="Movement History" value="movements" icon={<MovementIcon />} iconPosition="start" />
       <Tab label="Order Fulfillment" value="orders" icon={<FulfillmentIcon />} iconPosition="start" />
       <Tab label="Show & Sells" value="showSells" icon={<EventIcon />} iconPosition="start" />
+      <Tab label="We Owe" value="weOwe" icon={<WeOweIcon />} iconPosition="start" />
+      <Tab label="Scout Credits" value="credits" icon={<CreditsIcon />} iconPosition="start" />
     </Tabs>
   </Box>
 );
+
+interface SecondaryTabSectionsProps {
+  tab: CampaignTabValue;
+  unitId: string;
+  unitCampaignId: string;
+  unitTimezone: string;
+  splitDefault: GqlSplitMethod;
+  products: ProductOption[];
+  refetchInventory: () => void;
+}
+
+/**
+ * The sections behind the non-inventory tabs: Movement History, Order
+ * Fulfillment, Show & Sells, We Owe, and Scout Credits. Keeping this split
+ * keeps every function on the page within the CC 5 complexity gate.
+ */
+const SecondaryTabSections: React.FC<SecondaryTabSectionsProps> = ({
+  tab,
+  unitId,
+  unitCampaignId,
+  unitTimezone,
+  splitDefault,
+  products,
+  refetchInventory,
+}) => {
+  if (tab === 'movements') {
+    return <InventoryMovementsSection unitCampaignId={unitCampaignId} products={products} />;
+  }
+  if (tab === 'orders') {
+    return <OrderFulfillmentSection unitCampaignId={unitCampaignId} />;
+  }
+  if (tab === 'showSells') {
+    return (
+      <ShowAndSellsSection
+        unitId={unitId}
+        unitCampaignId={unitCampaignId}
+        unitTimezone={unitTimezone}
+        defaultSplitMethod={splitDefault}
+      />
+    );
+  }
+  if (tab === 'weOwe') {
+    return <WeOweSection unitCampaignId={unitCampaignId} onInventoryChanged={refetchInventory} />;
+  }
+  return <ScoutCreditsSection unitCampaignId={unitCampaignId} />;
+};
 
 interface TabSectionsProps {
   tab: CampaignTabValue;
@@ -178,18 +232,15 @@ const TabSections: React.FC<TabSectionsProps> = ({
       </Stack>
     );
   }
-  if (tab === 'movements') {
-    return <InventoryMovementsSection unitCampaignId={unitCampaignId} products={products} />;
-  }
-  if (tab === 'orders') {
-    return <OrderFulfillmentSection unitCampaignId={unitCampaignId} />;
-  }
   return (
-    <ShowAndSellsSection
+    <SecondaryTabSections
+      tab={tab}
       unitId={unitId}
       unitCampaignId={unitCampaignId}
       unitTimezone={unitTimezone}
-      defaultSplitMethod={splitDefault}
+      splitDefault={splitDefault}
+      products={products}
+      refetchInventory={refetchInventory}
     />
   );
 };

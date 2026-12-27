@@ -174,12 +174,13 @@ def _require_non_neg_int(raw: Any, name: str) -> int:
     return raw
 
 
-def _fold_qty(rows: List[Dict[str, Any]], attr: str, prefix: str) -> Dict[str, int]:
+def _fold_qty(rows: List[Dict[str, Any]], attr: str, prefix: str, subtract: str | None = None) -> Dict[str, int]:
     totals: Dict[str, int] = {}
     for row in rows:
         pid = str(row.get("productId", "")) or str(row.get("sk", ""))[len(prefix) :]
         if pid:
-            totals[pid] = totals.get(pid, 0) + _int_of(row.get(attr))
+            qty = max(0, _int_of(row.get(attr)) - (_int_of(row.get(subtract)) if subtract else 0))
+            totals[pid] = totals.get(pid, 0) + qty
     return totals
 
 
@@ -224,7 +225,7 @@ def _unfulfilled_by_product(unit_campaign_id: str) -> Dict[str, int]:
 
 def _demand_sums(ctx: Dict[str, Any]) -> Tuple[Dict[str, int], Dict[str, int], Dict[str, int], Dict[str, int]]:
     alloc = _fold_qty(_prefix_rows(ctx["pk"], _ALLOC_PREFIX), "remainingQty", _ALLOC_PREFIX)
-    owed = _fold_qty(_prefix_rows(ctx["pk"], _WE_OWE_PREFIX), "remainingQty", _WE_OWE_PREFIX)
+    owed = _fold_qty(_prefix_rows(ctx["pk"], _WE_OWE_PREFIX), "remainingQty", _WE_OWE_PREFIX, subtract="reservedQty")
     scout = _fold_qty(_prefix_rows(ctx["pk"], _CUSTODY_PREFIX), "withScoutQty", _CUSTODY_PREFIX)
     return alloc, owed, scout, _unfulfilled_by_product(ctx["ucId"])
 

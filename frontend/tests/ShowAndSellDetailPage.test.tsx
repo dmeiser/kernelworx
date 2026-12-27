@@ -2,15 +2,17 @@
  * Tests for ShowAndSellDetailPage (Show & Sell, slice 3).
  *
  * Covers the three query states (GET_UNIT, UNIT_CAMPAIGN_INVENTORY, and
- * SHOW_AND_SELL_SCHEDULE: loading / error / not-found), the four not-found
+ * SHOW_AND_SELL_DATASET: loading / error / not-found), the four not-found
  * branches (a missing unit, a campaign that is not in the unit's roster, a
- * missing inventory snapshot, and a missing schedule), the header (the event's
+ * missing inventory snapshot, and a missing dataset), the header (the event's
  * location name, the start-end window + timezone + optional-address subtitle,
- * the effective-status chip, the "Type Number" unit-name fallback, and back
- * navigation), the breadcrumbs, the three tabs and tab switching, the
- * ACTIVE-only roster handed to the slots section, and the schedule + inventory
- * refetch triggered by a section's onChanged. The sections are stubbed here;
- * each has its own test file.
+ * the effective-status chip, the "Type Number" unit-name fallback, the
+ * "Printable Sheets" action button, and back navigation), the breadcrumbs, the
+ * five tabs and tab switching across every section, the ACTIVE-only roster
+ * handed to the slots section, the printable-sheets dialog opened from both
+ * the header button and the sales section, and the dataset + inventory refetch
+ * triggered by a section's onChanged. The sections and the dialog are stubbed
+ * here; each has its own test file.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -22,14 +24,13 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { ShowAndSellDetailPage } from '../src/pages/ShowAndSellDetailPage';
 import { GET_UNIT } from '../src/lib/unitGraphql';
 import { UNIT_CAMPAIGN_INVENTORY } from '../src/lib/inventoryGraphql';
-import { SHOW_AND_SELL_SCHEDULE } from '../src/lib/showAndSellGraphql';
+import { SHOW_AND_SELL_DATASET } from '../src/lib/showAndSellGraphql';
 import type {
   GqlUnitCampaign,
   GqlUnitCampaignMembership,
   GqlUnitFieldsFragment,
   GqlUnitCampaignInventoryQuery,
-  GqlShowAndSellFieldsFragment,
-  GqlShowAndSellScheduleQuery,
+  GqlShowAndSellDatasetQuery,
 } from '../src/types';
 
 const UNIT_ID = 'unit-1';
@@ -38,10 +39,26 @@ const SHOW_AND_SELL_ID = 'ss-1';
 
 /** The campaign inventory snapshot, as fetched by UNIT_CAMPAIGN_INVENTORY. */
 type InventorySnapshot = GqlUnitCampaignInventoryQuery['unitCampaignInventory'];
-/** The schedule snapshot, as fetched by SHOW_AND_SELL_SCHEDULE. */
-type ScheduleSnapshot = GqlShowAndSellScheduleQuery['showAndSellSchedule'];
+/** One row of the unit admin's dataset for a single Show & Sell event. */
+type DatasetRow = GqlShowAndSellDatasetQuery['showAndSellDataset'];
+/** The event itself, including its saved rounding draft. */
+type EventRow = DatasetRow['event'];
 /** One inventory position row. */
 type PositionRow = InventorySnapshot['positions'][number];
+/** One catalog product. */
+type ProductRow = DatasetRow['catalogProducts'][number];
+/** One of the unit's payment methods as the dataset summarizes it. */
+type PaymentMethodRow = DatasetRow['unitPaymentMethods'][number];
+/** One stock allocation. */
+type AllocationRow = DatasetRow['allocations'][number];
+/** One signup row. */
+type SignupRow = DatasetRow['signups'][number];
+/** One sale line. */
+type SaleLineRow = DatasetRow['sales'][number]['lineItems'][number];
+/** One recorded sale. */
+type SaleRow = DatasetRow['sales'][number];
+/** The finalization dry-run preview. */
+type PreviewRow = DatasetRow['finalizationPreview'];
 
 // Mock navigate
 const mockNavigate = vi.fn();
@@ -53,11 +70,13 @@ vi.mock('react-router-dom', async () => {
   };
 });
 
-// Stub the three Show & Sell sections: each renders a testid; the allocations
-// stub also renders the position count it is handed (so the inventory refetch
-// is observable) and every stub exposes its onChanged callback as a "Changed"
-// button. The stubs are inlined per factory because vi.mock factories are
-// hoisted above the imports and cannot reference outer consts.
+// Stub the five Show & Sell sections and the printable-sheets dialog: each
+// renders a testid; the allocations stub also renders the position count it is
+// handed (so the inventory refetch is observable), the sales stub also renders
+// the sale count and exposes onOpenPrintableSheets as a button, and every
+// section stub exposes its onChanged callback as a "Changed" button. The stubs
+// are inlined per factory because vi.mock factories are hoisted above the
+// imports and cannot reference outer consts.
 vi.mock('../src/components/showSell/EventAllocationsSection', () => ({
   EventAllocationsSection: ({
     positions,
@@ -105,6 +124,49 @@ vi.mock('../src/components/showSell/EventWorkSection', () => ({
       </button>
     </div>
   ),
+}));
+
+vi.mock('../src/components/showSell/EventSalesSection', () => ({
+  EventSalesSection: ({
+    sales,
+    onChanged,
+    onOpenPrintableSheets,
+  }: {
+    sales: Array<{ saleId: string }>;
+    onChanged: () => void;
+    onOpenPrintableSheets: () => void;
+  }) => (
+    <div data-testid="sales-section">
+      <span data-testid="sales-section-count">{sales.length}</span>
+      <button data-testid="sales-section-changed" onClick={onChanged}>
+        Changed
+      </button>
+      <button data-testid="sales-section-open-sheets" onClick={onOpenPrintableSheets}>
+        Open Sheets
+      </button>
+    </div>
+  ),
+}));
+
+vi.mock('../src/components/showSell/EventFinalizationSection', () => ({
+  EventFinalizationSection: ({ onChanged }: { onChanged: () => void }) => (
+    <div data-testid="finalization-section">
+      <button data-testid="finalization-section-changed" onClick={onChanged}>
+        Changed
+      </button>
+    </div>
+  ),
+}));
+
+vi.mock('../src/components/showSell/PrintableSheetsDialog', () => ({
+  PrintableSheetsDialog: ({ open, onClose }: { open: boolean; onClose: () => void }) =>
+    open ? (
+      <div data-testid="printable-sheets-dialog">
+        <button data-testid="printable-sheets-close" onClick={onClose}>
+          Close
+        </button>
+      </div>
+    ) : null,
 }));
 
 /** One seller membership; overrides replace individual fields. */
@@ -204,8 +266,128 @@ const makeInventory = (overrides: Partial<InventorySnapshot> = {}): InventorySna
   ...overrides,
 });
 
+/** One catalog product; overrides replace individual fields. */
+const makeProduct = (overrides: Partial<ProductRow> = {}): ProductRow => ({
+  __typename: 'Product',
+  productId: 'prod-1',
+  productName: 'Popcorn',
+  description: null,
+  priceCents: 500,
+  sortOrder: 1,
+  ...overrides,
+});
+
+/** One payment-method summary; overrides replace individual fields. */
+const makePaymentMethod = (overrides: Partial<PaymentMethodRow> = {}): PaymentMethodRow => ({
+  __typename: 'UnitPaymentMethodSummary',
+  paymentMethodId: 'BUILTIN#CASH',
+  displayName: 'Cash',
+  isBuiltIn: true,
+  isActive: true,
+  hasQrCode: false,
+  ...overrides,
+});
+
+/** One stock allocation; overrides replace individual fields. */
+const makeAllocation = (overrides: Partial<AllocationRow> = {}): AllocationRow => ({
+  __typename: 'EventInventoryAllocation',
+  unitCampaignId: UNIT_CAMPAIGN_ID,
+  showAndSellId: SHOW_AND_SELL_ID,
+  productId: 'prod-1',
+  productName: 'Popcorn',
+  startAt: '2026-06-12T13:00:00.000Z',
+  endAt: '2026-06-12T15:30:00.000Z',
+  status: 'OPEN',
+  allocatedQty: 10,
+  soldQty: 0,
+  releasedQty: 0,
+  remainingQty: 10,
+  version: 1,
+  updatedAt: null,
+  ...overrides,
+});
+
+/** One signup row; overrides replace individual fields. */
+const makeSignup = (overrides: Partial<SignupRow> = {}): SignupRow => ({
+  __typename: 'ShowAndSellSignup',
+  showAndSellId: SHOW_AND_SELL_ID,
+  slotId: 'slot-1',
+  unitCampaignId: UNIT_CAMPAIGN_ID,
+  profileId: 'profile-1',
+  sellerName: 'Alice Seller',
+  campaignId: 'campaign-1',
+  status: 'ACTIVE',
+  actualMinutes: 60,
+  confirmedByAccountId: null,
+  confirmedAt: null,
+  version: 1,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-02T00:00:00.000Z',
+  ...overrides,
+});
+
+/** One sale line; overrides replace individual fields. */
+const makeSaleLine = (overrides: Partial<SaleLineRow> = {}): SaleLineRow => ({
+  __typename: 'ShowAndSellSaleLine',
+  lineItemId: 'line-1',
+  productId: 'prod-1',
+  productNameSnapshot: 'Popcorn',
+  unitPriceCentsSnapshot: 500,
+  immediateQty: 2,
+  weOweQty: 0,
+  subtotalCents: 1000,
+  ...overrides,
+});
+
+/** One recorded sale; overrides replace individual fields. */
+const makeSale = (overrides: Partial<SaleRow> = {}): SaleRow => ({
+  __typename: 'ShowAndSellSale',
+  saleId: 'sale-1',
+  showAndSellId: SHOW_AND_SELL_ID,
+  unitCampaignId: UNIT_CAMPAIGN_ID,
+  saleAt: '2026-06-12T13:30:00.000Z',
+  status: 'ACTIVE',
+  revision: 0,
+  buyerName: 'Ada Buyer',
+  buyerPhone: null,
+  buyerEmail: null,
+  totalCents: 1000,
+  enteredByAccountId: 'acct-1',
+  voidedByAccountId: null,
+  voidedAt: null,
+  voidReason: null,
+  version: 1,
+  createdAt: '2026-06-12T13:30:00.000Z',
+  updatedAt: '2026-06-12T13:30:00.000Z',
+  paymentMethodSnapshot: {
+    __typename: 'PaymentMethodSnapshot',
+    methodCode: 'CASH',
+    displayName: 'Cash',
+    otherDetails: null,
+  },
+  lineItems: [makeSaleLine()],
+  priorRevisions: [],
+  ...overrides,
+});
+
+/** The finalization dry-run preview; overrides replace individual fields. */
+const makePreview = (overrides: Partial<PreviewRow> = {}): PreviewRow => ({
+  __typename: 'ShowAndSellFinalizationPreview',
+  wholePoolCents: 10000,
+  calculatedExpectedCashCents: 10000,
+  splitMethod: 'EQUAL',
+  totalConfirmedMinutes: 180,
+  unassignedCents: 0,
+  openWeOweCount: 0,
+  canFinalize: true,
+  blockingReasons: [],
+  expectedReturns: [],
+  scoutPreviews: [],
+  ...overrides,
+});
+
 /** One Show & Sell event; overrides replace individual fields. */
-const makeEvent = (overrides: Partial<GqlShowAndSellFieldsFragment> = {}): GqlShowAndSellFieldsFragment => ({
+const makeEvent = (overrides: Partial<EventRow> = {}): EventRow => ({
   __typename: 'ShowAndSell',
   showAndSellId: SHOW_AND_SELL_ID,
   unitId: UNIT_ID,
@@ -225,17 +407,31 @@ const makeEvent = (overrides: Partial<GqlShowAndSellFieldsFragment> = {}): GqlSh
   version: 1,
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-02T00:00:00.000Z',
+  roundingDraft: [],
   slots: [],
   ...overrides,
 });
 
-/** A schedule snapshot; overrides replace individual fields. */
-const makeSchedule = (overrides: Partial<ScheduleSnapshot> = {}): ScheduleSnapshot => ({
-  __typename: 'ShowAndSellScheduleDetail',
+/** The full dataset row; overrides replace individual fields. */
+const makeDataset = (overrides: Partial<DatasetRow> = {}): DatasetRow => ({
+  __typename: 'ShowAndSellDataset',
+  unitId: UNIT_ID,
+  unitDisplayName: 'Springfield Troop 123',
   unitTimezone: 'America/Chicago',
+  unitCampaignId: UNIT_CAMPAIGN_ID,
+  campaignName: 'Summer Campaign',
+  campaignYear: 2026,
+  catalogId: 'cat-1',
+  catalogProducts: [makeProduct()],
+  unitPaymentMethods: [makePaymentMethod()],
   event: makeEvent(),
-  allocations: [],
-  signups: [],
+  allocations: [makeAllocation()],
+  signups: [makeSignup()],
+  sales: [makeSale()],
+  weOweObligations: [],
+  finalizationPreview: makePreview(),
+  finalizations: [],
+  selectedFinalization: null,
   ...overrides,
 });
 
@@ -269,19 +465,19 @@ const getInventoryErrorMock: MockedResponse = {
   error: new Error('inventory query failed'),
 };
 
-const getScheduleMock: MockedResponse = {
-  request: { query: SHOW_AND_SELL_SCHEDULE, variables: { showAndSellId: SHOW_AND_SELL_ID } },
-  result: { data: { showAndSellSchedule: makeSchedule() } },
+const getDatasetMock: MockedResponse = {
+  request: { query: SHOW_AND_SELL_DATASET, variables: { showAndSellId: SHOW_AND_SELL_ID } },
+  result: { data: { showAndSellDataset: makeDataset() } },
 };
 
-const getScheduleNullMock: MockedResponse = {
-  request: { query: SHOW_AND_SELL_SCHEDULE, variables: { showAndSellId: SHOW_AND_SELL_ID } },
-  result: { data: { showAndSellSchedule: null } },
+const getDatasetNullMock: MockedResponse = {
+  request: { query: SHOW_AND_SELL_DATASET, variables: { showAndSellId: SHOW_AND_SELL_ID } },
+  result: { data: { showAndSellDataset: null } },
 };
 
-const getScheduleErrorMock: MockedResponse = {
-  request: { query: SHOW_AND_SELL_SCHEDULE, variables: { showAndSellId: SHOW_AND_SELL_ID } },
-  error: new Error('schedule query failed'),
+const getDatasetErrorMock: MockedResponse = {
+  request: { query: SHOW_AND_SELL_DATASET, variables: { showAndSellId: SHOW_AND_SELL_ID } },
+  error: new Error('dataset query failed'),
 };
 
 function renderPage(mocks: MockedResponse[]) {
@@ -299,18 +495,25 @@ function renderPage(mocks: MockedResponse[]) {
   );
 }
 
+/** Waits for the resolved page (the allocations section on the default tab). */
+const waitForLoaded = async () => {
+  await waitFor(() => {
+    expect(screen.getByTestId('allocations-section')).toBeInTheDocument();
+  });
+};
+
 describe('ShowAndSellDetailPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   test('renders a loading state while any query is in flight', () => {
-    renderPage([getUnitMock, getInventoryMock, getScheduleMock]);
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
     expect(screen.getByRole('progressbar')).toBeInTheDocument();
   });
 
   test('renders the error alert when the unit query fails', async () => {
-    renderPage([getUnitErrorMock, getInventoryMock, getScheduleMock]);
+    renderPage([getUnitErrorMock, getInventoryMock, getDatasetMock]);
     await waitFor(() => {
       expect(
         screen.getByText(/Failed to load Show & Sell schedule: unit query failed/),
@@ -319,7 +522,7 @@ describe('ShowAndSellDetailPage', () => {
   });
 
   test('renders the error alert when the inventory query fails', async () => {
-    renderPage([getUnitMock, getInventoryErrorMock, getScheduleMock]);
+    renderPage([getUnitMock, getInventoryErrorMock, getDatasetMock]);
     await waitFor(() => {
       expect(
         screen.getByText(/Failed to load Show & Sell schedule: inventory query failed/),
@@ -327,18 +530,18 @@ describe('ShowAndSellDetailPage', () => {
     });
   });
 
-  test('renders the error alert when the schedule query fails', async () => {
-    renderPage([getUnitMock, getInventoryMock, getScheduleErrorMock]);
+  test('renders the error alert when the dataset query fails', async () => {
+    renderPage([getUnitMock, getInventoryMock, getDatasetErrorMock]);
     await waitFor(() => {
       expect(
-        screen.getByText(/Failed to load Show & Sell schedule: schedule query failed/),
+        screen.getByText(/Failed to load Show & Sell schedule: dataset query failed/),
       ).toBeInTheDocument();
     });
   });
 
   test('renders the not-found state when the unit is null, and its action navigates back', async () => {
     const user = userEvent.setup();
-    renderPage([getUnitNullMock, getInventoryMock, getScheduleMock]);
+    renderPage([getUnitNullMock, getInventoryMock, getDatasetMock]);
 
     await waitFor(() => {
       expect(screen.getByText('Show & Sell Not Found')).toBeInTheDocument();
@@ -356,7 +559,7 @@ describe('ShowAndSellDetailPage', () => {
       request: { query: GET_UNIT, variables: { unitId: UNIT_ID } },
       result: { data: { unit: makeUnit({ campaigns: [makeCampaign({ unitCampaignId: 'uc-other' })] }) } },
     };
-    renderPage([otherCampaignUnitMock, getInventoryMock, getScheduleMock]);
+    renderPage([otherCampaignUnitMock, getInventoryMock, getDatasetMock]);
 
     await waitFor(() => {
       expect(screen.getByText('Show & Sell Not Found')).toBeInTheDocument();
@@ -367,7 +570,7 @@ describe('ShowAndSellDetailPage', () => {
   });
 
   test('renders the not-found state when the inventory snapshot is missing', async () => {
-    renderPage([getUnitMock, getInventoryNullMock, getScheduleMock]);
+    renderPage([getUnitMock, getInventoryNullMock, getDatasetMock]);
 
     await waitFor(() => {
       expect(screen.getByText('Show & Sell Not Found')).toBeInTheDocument();
@@ -377,14 +580,14 @@ describe('ShowAndSellDetailPage', () => {
     ).toBeInTheDocument();
   });
 
-  test('renders the not-found state when the schedule is missing', async () => {
-    renderPage([getUnitMock, getInventoryMock, getScheduleNullMock]);
+  test('renders the not-found state when the dataset is missing', async () => {
+    renderPage([getUnitMock, getInventoryMock, getDatasetNullMock]);
 
     await waitFor(() => {
       expect(screen.getByText('Show & Sell Not Found')).toBeInTheDocument();
     });
     expect(
-      screen.getByText(`No Show & Sell schedule is available for event "${SHOW_AND_SELL_ID}".`),
+      screen.getByText(`No Show & Sell dataset is available for event "${SHOW_AND_SELL_ID}".`),
     ).toBeInTheDocument();
   });
 
@@ -400,8 +603,8 @@ describe('ShowAndSellDetailPage', () => {
             result: { data: { unitCampaignInventory: null } },
           },
           {
-            request: { query: SHOW_AND_SELL_SCHEDULE, variables: () => true },
-            result: { data: { showAndSellSchedule: null } },
+            request: { query: SHOW_AND_SELL_DATASET, variables: () => true },
+            result: { data: { showAndSellDataset: null } },
           },
         ]}
       >
@@ -419,17 +622,16 @@ describe('ShowAndSellDetailPage', () => {
     ).toBeInTheDocument();
   });
 
-  test('renders the header, chip, tabs, breadcrumbs, and the allocations section', async () => {
-    renderPage([getUnitMock, getInventoryMock, getScheduleMock]);
+  test('renders the header, chip, the five tabs, breadcrumbs, and the allocations section', async () => {
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
+    await waitForLoaded();
 
-    await waitFor(() => {
-      expect(screen.getByTestId('allocations-section')).toBeInTheDocument();
-    });
-
-    // Header: the event location name, the effective-status chip, and the
-    // subtitle carrying the unit timezone and the event address.
+    // Header: the event location name, the effective-status chip, the
+    // Printable Sheets action button, and the subtitle carrying the unit
+    // timezone and the event address.
     expect(screen.getByRole('heading', { name: 'Springfield Armory' })).toBeInTheDocument();
     expect(screen.getByText('SCHEDULED')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Printable Sheets' })).toBeInTheDocument();
     const subtitle = screen.getByText(/America\/Chicago/);
     expect(subtitle).toHaveTextContent('123 Main St');
 
@@ -439,14 +641,18 @@ describe('ShowAndSellDetailPage', () => {
     expect(screen.getByRole('button', { name: 'Springfield Troop 123' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Summer Campaign 2026' })).toBeInTheDocument();
 
-    // The three tabs, with the allocations tab active by default.
+    // The five tabs, with the allocations tab active by default.
     expect(screen.getByRole('tab', { name: /allocations/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /slots & signups/i })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /work confirmation/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /sales desk/i })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /finalization & reopen/i })).toBeInTheDocument();
 
     // The allocations tab shows the allocations section only.
     expect(screen.queryByTestId('slots-section')).not.toBeInTheDocument();
     expect(screen.queryByTestId('work-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('sales-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('finalization-section')).not.toBeInTheDocument();
   });
 
   test('the header unit name falls back to "Type Number" when displayName is null', async () => {
@@ -454,24 +660,18 @@ describe('ShowAndSellDetailPage', () => {
       request: { query: GET_UNIT, variables: { unitId: UNIT_ID } },
       result: { data: { unit: makeUnit({ displayName: null }) } },
     };
-    renderPage([nullNameUnitMock, getInventoryMock, getScheduleMock]);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('allocations-section')).toBeInTheDocument();
-    });
+    renderPage([nullNameUnitMock, getInventoryMock, getDatasetMock]);
+    await waitForLoaded();
     expect(screen.getByRole('button', { name: 'Troop 123' })).toBeInTheDocument();
   });
 
   test('the subtitle omits the address when the event has none', async () => {
-    const noAddressScheduleMock: MockedResponse = {
-      request: { query: SHOW_AND_SELL_SCHEDULE, variables: { showAndSellId: SHOW_AND_SELL_ID } },
-      result: { data: { showAndSellSchedule: makeSchedule({ event: makeEvent({ address: null }) }) } },
+    const noAddressDatasetMock: MockedResponse = {
+      request: { query: SHOW_AND_SELL_DATASET, variables: { showAndSellId: SHOW_AND_SELL_ID } },
+      result: { data: { showAndSellDataset: makeDataset({ event: makeEvent({ address: null }) }) } },
     };
-    renderPage([getUnitMock, getInventoryMock, noAddressScheduleMock]);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('allocations-section')).toBeInTheDocument();
-    });
+    renderPage([getUnitMock, getInventoryMock, noAddressDatasetMock]);
+    await waitForLoaded();
     const subtitle = screen.getByText(/America\/Chicago/);
     expect(subtitle).toHaveTextContent('America/Chicago');
     expect(subtitle).not.toHaveTextContent('123 Main St');
@@ -479,11 +679,8 @@ describe('ShowAndSellDetailPage', () => {
 
   test('the breadcrumbs and the Back button navigate to the units, unit, and campaign pages', async () => {
     const user = userEvent.setup();
-    renderPage([getUnitMock, getInventoryMock, getScheduleMock]);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('allocations-section')).toBeInTheDocument();
-    });
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
+    await waitForLoaded();
 
     await user.click(screen.getByRole('button', { name: 'Units' }));
     expect(mockNavigate).toHaveBeenCalledWith('/units');
@@ -498,13 +695,13 @@ describe('ShowAndSellDetailPage', () => {
     expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_ID}`);
   });
 
-  test('switching tabs renders the matching section', async () => {
+  test('switching through the five tabs renders each matching section', async () => {
     const user = userEvent.setup();
-    renderPage([getUnitMock, getInventoryMock, getScheduleMock]);
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
+    await waitForLoaded();
 
-    await waitFor(() => {
-      expect(screen.getByTestId('allocations-section')).toBeInTheDocument();
-    });
+    // Allocations is the default tab.
+    expect(screen.getByTestId('allocations-section')).toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: /slots & signups/i }));
     await waitFor(() => {
@@ -518,9 +715,69 @@ describe('ShowAndSellDetailPage', () => {
     });
     expect(screen.queryByTestId('slots-section')).not.toBeInTheDocument();
 
+    await user.click(screen.getByRole('tab', { name: /sales desk/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('sales-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('work-section')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /finalization & reopen/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('finalization-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('sales-section')).not.toBeInTheDocument();
+
     await user.click(screen.getByRole('tab', { name: /allocations/i }));
     await waitFor(() => {
       expect(screen.getByTestId('allocations-section')).toBeInTheDocument();
+    });
+  });
+
+  test('the sales desk section receives the dataset sales and can open the sheets', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
+    await waitForLoaded();
+
+    await user.click(screen.getByRole('tab', { name: /sales desk/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('sales-section')).toBeInTheDocument();
+    });
+    // The one dataset sale is handed through to the section.
+    expect(screen.getByTestId('sales-section-count')).toHaveTextContent('1');
+  });
+
+  test('the header Printable Sheets button opens the dialog and Close dismisses it', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
+    await waitForLoaded();
+
+    expect(screen.queryByTestId('printable-sheets-dialog')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Printable Sheets' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('printable-sheets-dialog')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByTestId('printable-sheets-close'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('printable-sheets-dialog')).not.toBeInTheDocument();
+    });
+  });
+
+  test('the sales section onOpenPrintableSheets opens the dialog', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
+    await waitForLoaded();
+
+    await user.click(screen.getByRole('tab', { name: /sales desk/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('sales-section')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByTestId('printable-sheets-dialog')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('sales-section-open-sheets'));
+    await waitFor(() => {
+      expect(screen.getByTestId('printable-sheets-dialog')).toBeInTheDocument();
     });
   });
 
@@ -543,13 +800,10 @@ describe('ShowAndSellDetailPage', () => {
         },
       },
     };
-    renderPage([rosterUnitMock, getInventoryMock, getScheduleMock]);
+    renderPage([rosterUnitMock, getInventoryMock, getDatasetMock]);
+    await waitForLoaded();
 
-    await waitFor(() => {
-      expect(screen.getByTestId('allocations-section')).toBeInTheDocument();
-    });
     await user.click(screen.getByRole('tab', { name: /slots & signups/i }));
-
     await waitFor(() => {
       expect(screen.getByTestId('slots-section')).toBeInTheDocument();
     });
@@ -558,13 +812,19 @@ describe('ShowAndSellDetailPage', () => {
     expect(screen.queryByText('Bob Seller')).not.toBeInTheDocument();
   });
 
-  test('a section change refetches the schedule and inventory', async () => {
+  test('a section change refetches the dataset and inventory', async () => {
     const user = userEvent.setup();
-    // MockLink consumes each mock once: the schedule and inventory refetch
+    // MockLink consumes each mock once: the dataset and inventory refetch
     // mocks serve the second fetch triggered by the section's onChanged.
-    const scheduleRefetchMock: MockedResponse = {
-      request: { query: SHOW_AND_SELL_SCHEDULE, variables: { showAndSellId: SHOW_AND_SELL_ID } },
-      result: { data: { showAndSellSchedule: makeSchedule({ event: makeEvent({ locationName: 'Riverside Community Center' }) }) } },
+    const datasetRefetchMock: MockedResponse = {
+      request: { query: SHOW_AND_SELL_DATASET, variables: { showAndSellId: SHOW_AND_SELL_ID } },
+      result: {
+        data: {
+          showAndSellDataset: makeDataset({
+            event: makeEvent({ locationName: 'Riverside Community Center' }),
+          }),
+        },
+      },
     };
     const inventoryRefetchMock: MockedResponse = {
       request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
@@ -577,8 +837,7 @@ describe('ShowAndSellDetailPage', () => {
       },
     };
 
-    renderPage([getUnitMock, getInventoryMock, getScheduleMock, scheduleRefetchMock, inventoryRefetchMock]);
-
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock, datasetRefetchMock, inventoryRefetchMock]);
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Springfield Armory' })).toBeInTheDocument();
     });

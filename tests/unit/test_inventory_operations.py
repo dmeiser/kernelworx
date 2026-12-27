@@ -393,6 +393,21 @@ class TestLedgerPureHelpers:
         totals = ledger._fold_qty(rows, "remainingQty", "ALLOC#")
         assert totals == {PRODUCT: 5, OTHER_PRODUCT: 0}
 
+    def test_fold_qty_owed_subtracts_reserved(self) -> None:
+        # (a) A WE_OWE row with reserved stock contributes only the uncovered remainder.
+        rows = [{"sk": f"WE_OWE#{PRODUCT}", "remainingQty": 2, "reservedQty": 1}]
+        assert ledger._fold_qty(rows, "remainingQty", "WE_OWE#", subtract="reservedQty") == {PRODUCT: 1}
+
+    def test_fold_qty_owed_without_reserved_is_full_remaining(self) -> None:
+        # (b) With no reservedQty attribute the full remainingQty counts as uncovered we-owe.
+        rows = [{"productId": PRODUCT, "remainingQty": 2}]
+        assert ledger._fold_qty(rows, "remainingQty", "WE_OWE#", subtract="reservedQty") == {PRODUCT: 2}
+
+    def test_fold_qty_owed_reserved_over_remaining_clamps_to_zero(self) -> None:
+        # (c) reservedQty beyond remainingQty must never drive the contribution negative.
+        rows = [{"productId": PRODUCT, "remainingQty": 1, "reservedQty": 4}]
+        assert ledger._fold_qty(rows, "remainingQty", "WE_OWE#", subtract="reservedQty") == {PRODUCT: 0}
+
     def test_fold_line_gaps_skips_empty_and_clamps(self) -> None:
         rows = [
             {"lineItems": [{"productId": PRODUCT, "quantity": 3, "fulfilledQuantity": 1}]},  # gap 2
@@ -725,6 +740,17 @@ class TestUnitCampaignInventory:
         ghost = next(row for row in view["scoutCustody"] if row["productId"] == GHOST_PRODUCT)
         assert ghost["sellerName"] is None  # no profiles row behind PROFILE#p2
         assert ghost["productName"] == GHOST_PRODUCT  # not in the catalog: the id is the fallback name
+
+    def test_snapshot_we_owe_contribution_is_uncovered_after_reserved(self, dynamodb_table: Any) -> None:
+        # The owed fold subtracts reservedQty, so a WE_OWE row of 2 with 1 reserved
+        # surfaces as uncoveredWeOweQty 1 in the campaign snapshot.
+        _seed_full_stack()
+        tables.unit_campaign_ledger.put_item(
+            Item={"pk": LEDGER_PK, "sk": f"WE_OWE#{PRODUCT}", "productId": PRODUCT, "remainingQty": 2, "reservedQty": 1}
+        )
+        view = _call("unitCampaignInventory", {"unitCampaignId": UC_ID})
+        widget = next(position for position in view["positions"] if position["productId"] == PRODUCT)
+        assert widget["uncoveredWeOweQty"] == 1
 
     def test_snapshot_without_ledger_rows_or_basis(self, dynamodb_table: Any) -> None:
         _seed_metadata(basis=None)

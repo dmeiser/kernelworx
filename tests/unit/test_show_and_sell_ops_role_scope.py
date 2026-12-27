@@ -15,6 +15,9 @@ the policy.
 The behavioral tests invoke the real ``lambda_handler`` router against moto
 DynamoDB while recording every API call at the botocore layer, then assert the
 recorded (operation, table) pairs stay within what the scoped role permits.
+Every field the router dispatches rides a behavioral test -- the six query
+fields and the seventeen mutation fields, all 23 -- and a completeness guard
+pins the router's handler map against that vocabulary.
 TransactWriteItems is expanded into the per-item actions IAM actually
 authorizes (PutItem/UpdateItem/DeleteItem/ConditionCheckItem with the item's
 TableName), so a transaction that escapes the scope fails loudly. S3 and
@@ -74,6 +77,11 @@ EVENT_ID = "event-1"
 SLOT_ID = "slot-1"
 PRICE_CENTS = 1500
 IDEM = "ss-scope-idem-1"
+SALE_ID = "sale-1"
+WE_OWE_ID = "we-owe-1"
+FINALIZATION_ID = "final-1"
+SECOND_PROFILE_ID = "PROFILE#p2"
+SALE_TS = "2026-01-10T00:00:00.000000Z"  # a fixed saleAt: the sale view's sort key only
 
 # The exact 13-key ShowAndSellOpportunity projection and the 8-key
 # participant-safe signup projection: the contract the query surfaces must
@@ -265,9 +273,9 @@ def _seed_catalog() -> None:
     )
 
 
-def _seed_profile() -> None:
+def _seed_profile(profile_id: str = PROFILE_ID, seller_name: str = "Sam Seller") -> None:
     """Seed the caller-owned profile row (the authz owner proof)."""
-    tables.profiles.put_item(Item={"ownerAccountId": DB_CALLER, "profileId": PROFILE_ID, "sellerName": "Sam Seller"})
+    tables.profiles.put_item(Item={"ownerAccountId": DB_CALLER, "profileId": profile_id, "sellerName": seller_name})
 
 
 def _seed_campaign() -> None:
@@ -305,30 +313,47 @@ def _seed_membership() -> None:
     )
 
 
-def _seed_event(start_at: str, end_at: str, slots: Optional[List[Dict[str, Any]]] = None) -> None:
-    """Seed the event row and its lookup pointer under the ledger partition."""
+def _seed_event(
+    start_at: str,
+    end_at: str,
+    slots: Optional[List[Dict[str, Any]]] = None,
+    *,
+    status: str = "SCHEDULED",
+    we_owe_enabled: bool = False,
+    approved_finalization_id: Optional[str] = None,
+    latest_finalization_id: Optional[str] = None,
+    version: int = 1,
+) -> None:
+    """Seed the event row and its lookup pointer under the ledger partition.
+
+    A far-past window (days=-3..-1) derives ENDED; an explicit FINALIZED or
+    REOPENED status passes through the effective-status derivation verbatim.
+    """
     created = _ts(timedelta(days=-7))
-    tables.unit_campaign_ledger.put_item(
-        Item={
-            "pk": LEDGER_PK,
-            "sk": f"EVENT#{EVENT_ID}",
-            "showAndSellId": EVENT_ID,
-            "unitId": UNIT,
-            "unitCampaignId": UC_ID,
-            "locationName": "Community Center",
-            "address": "123 Main Street",
-            "startAt": start_at,
-            "endAt": end_at,
-            "status": "SCHEDULED",
-            "splitMethod": "EQUAL",
-            "weOweEnabled": False,
-            "slots": slots or [],
-            "productIds": [],
-            "version": 1,
-            "createdAt": created,
-            "updatedAt": created,
-        }
-    )
+    item: Dict[str, Any] = {
+        "pk": LEDGER_PK,
+        "sk": f"EVENT#{EVENT_ID}",
+        "showAndSellId": EVENT_ID,
+        "unitId": UNIT,
+        "unitCampaignId": UC_ID,
+        "locationName": "Community Center",
+        "address": "123 Main Street",
+        "startAt": start_at,
+        "endAt": end_at,
+        "status": status,
+        "splitMethod": "EQUAL",
+        "weOweEnabled": we_owe_enabled,
+        "slots": slots or [],
+        "productIds": [],
+        "version": version,
+        "createdAt": created,
+        "updatedAt": created,
+    }
+    if approved_finalization_id is not None:
+        item["approvedFinalizationId"] = approved_finalization_id
+    if latest_finalization_id is not None:
+        item["latestFinalizationId"] = latest_finalization_id
+    tables.unit_campaign_ledger.put_item(Item=item)
     tables.unit_campaign_ledger.put_item(
         Item={
             "pk": f"EVENT_LOOKUP#{EVENT_ID}",
@@ -356,19 +381,19 @@ def _slot_list(start_at: str, end_at: str, active_count: int = 0) -> List[Dict[s
     ]
 
 
-def _seed_signup() -> None:
+def _seed_signup(profile_id: str = PROFILE_ID, actual_minutes: int = 0, slot_id: str = SLOT_ID) -> None:
     """Seed the scout's ACTIVE signup row for the event's slot."""
     tables.unit_campaign_ledger.put_item(
         Item={
             "pk": LEDGER_PK,
-            "sk": f"SIGNUP#{EVENT_ID}#{SLOT_ID}#{PROFILE_ID}",
+            "sk": f"SIGNUP#{EVENT_ID}#{slot_id}#{profile_id}",
             "status": "ACTIVE",
-            "actualMinutes": 0,
+            "actualMinutes": actual_minutes,
             "version": 1,
             "campaignId": CAMPAIGN_ID,
-            "profileId": PROFILE_ID,
+            "profileId": profile_id,
             "showAndSellId": EVENT_ID,
-            "slotId": SLOT_ID,
+            "slotId": slot_id,
             "unitCampaignId": UC_ID,
             "createdAt": _ts(timedelta(days=-1)),
             "updatedAt": _ts(timedelta(days=-1)),
@@ -403,7 +428,7 @@ def _seed_commit_guard(version: int = 1) -> None:
     )
 
 
-def _seed_balance(qty: int = 10, version: int = 1) -> None:
+def _seed_balance(qty: int = 10, version: int = 1, sold: int = 0) -> None:
     """Seed the product's kernel balance row."""
     tables.unit_campaign_ledger.put_item(
         Item={
@@ -411,7 +436,7 @@ def _seed_balance(qty: int = 10, version: int = 1) -> None:
             "sk": f"BAL#{PRODUCT}",
             "productId": PRODUCT,
             "kernelPhysicalQty": qty,
-            "soldInPossessionQty": 0,
+            "soldInPossessionQty": sold,
             "councilOnOrderQty": 0,
             "version": version,
             "updatedAt": _ts(timedelta(days=-1)),
@@ -441,6 +466,178 @@ def _seed_allocation(start_at: str, end_at: str) -> None:
     )
 
 
+def _seed_sale_row(
+    sale_id: str = SALE_ID,
+    *,
+    event_id: str = EVENT_ID,
+    status: str = "ACTIVE",
+    sale_at: str = SALE_TS,
+    buyer_name: Optional[str] = "Sam Buyer",
+    payment_method_snapshot: Optional[Dict[str, Any]] = None,
+    line_items: Optional[List[Dict[str, Any]]] = None,
+    total_cents: Optional[int] = None,
+    revision: int = 1,
+    version: int = 1,
+) -> None:
+    """Seed one stored SALE# row in the shape the sale writes store.
+
+    A None argument omits that attribute entirely; the defaults carry one
+    two-widget immediate line paid in cash, so the row is sale-allowed and
+    ready to finalize as seeded.
+    """
+    item: Dict[str, Any] = {
+        "pk": LEDGER_PK,
+        "sk": f"SALE#{event_id}#{sale_id}",
+        "saleId": sale_id,
+        "showAndSellId": event_id,
+        "unitCampaignId": UC_ID,
+        "saleAt": sale_at,
+        "status": status,
+        "revision": revision,
+        "version": version,
+        "createdAt": _ts(timedelta(days=-7)),
+        "updatedAt": _ts(timedelta(days=-7)),
+    }
+    if buyer_name is not None:
+        item["buyerName"] = buyer_name
+    item["paymentMethodSnapshot"] = payment_method_snapshot or {
+        "methodCode": "CASH",
+        "displayName": "Cash",
+        "otherDetails": None,
+    }
+    item["lineItems"] = line_items or [
+        {
+            "lineItemId": "li-1",
+            "productId": PRODUCT,
+            "productNameSnapshot": "Widget",
+            "unitPriceCentsSnapshot": PRICE_CENTS,
+            "immediateQty": 2,
+            "weOweQty": 0,
+            "subtotalCents": 2 * PRICE_CENTS,
+        }
+    ]
+    item["totalCents"] = total_cents if total_cents is not None else 2 * PRICE_CENTS
+    tables.unit_campaign_ledger.put_item(Item=item)
+
+
+def _seed_obligation(
+    we_owe_id: str = WE_OWE_ID,
+    *,
+    sale_id: Optional[str] = None,
+    status: str = "OPEN",
+    original: int = 5,
+    fulfilled: int = 0,
+    remaining: int = 5,
+    reserved: int = 0,
+    version: int = 1,
+) -> None:
+    """Seed one WE_OWE# obligation row under the ledger partition."""
+    item: Dict[str, Any] = {
+        "pk": LEDGER_PK,
+        "sk": f"WE_OWE#{we_owe_id}",
+        "weOweId": we_owe_id,
+        "productId": PRODUCT,
+        "productNameSnapshot": "Widget",
+        "unitPriceCentsSnapshot": PRICE_CENTS,
+        "showAndSellId": EVENT_ID,
+        "locationName": "Community Center",
+        "unitId": UNIT,
+        "unitCampaignId": UC_ID,
+        "status": status,
+        "originalQty": original,
+        "fulfilledQty": fulfilled,
+        "cancelledQty": 0,
+        "remainingQty": remaining,
+        "reservedQty": reserved,
+        "version": version,
+        "buyerName": "Sam Buyer",
+        "createdAt": _ts(timedelta(days=-7)),
+        "updatedAt": _ts(timedelta(days=-7)),
+    }
+    if sale_id is not None:
+        item["saleId"] = sale_id
+    tables.unit_campaign_ledger.put_item(Item=item)
+
+
+def _seed_we_owe_pointer(we_owe_id: str = WE_OWE_ID) -> None:
+    """Seed the WE_OWE_LOOKUP# pointer row locating one obligation."""
+    tables.unit_campaign_ledger.put_item(
+        Item={"pk": f"WE_OWE_LOOKUP#{we_owe_id}", "sk": "POINTER", "unitCampaignId": UC_ID}
+    )
+
+
+def _seed_finalization(
+    finalization_id: str = FINALIZATION_ID,
+    *,
+    event_id: str = EVENT_ID,
+    version_number: int = 1,
+    credits: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Seed one APPROVED FINAL# row carrying the given scout credits."""
+    if credits is None:
+        credits = [
+            {
+                "profileId": PROFILE_ID,
+                "campaignId": CAMPAIGN_ID,
+                "sellerName": "Sam Seller",
+                "actualMinutes": 30,
+                "baseShareCents": 2 * PRICE_CENTS,
+                "roundingCents": 0,
+                "totalCreditCents": 2 * PRICE_CENTS,
+            }
+        ]
+    tables.unit_campaign_ledger.put_item(
+        Item={
+            "pk": LEDGER_PK,
+            "sk": f"FINAL#{event_id}#{version_number:04d}",
+            "finalizationId": finalization_id,
+            "showAndSellId": event_id,
+            "unitCampaignId": UC_ID,
+            "versionNumber": version_number,
+            "sourceEventVersion": version_number,
+            "status": "APPROVED",
+            "wholePoolCents": 2 * PRICE_CENTS,
+            "saleCount": 1,
+            "totalConfirmedMinutes": 30,
+            "credits": credits,
+            "createdAt": _ts(timedelta(days=-7)),
+            "updatedAt": _ts(timedelta(days=-7)),
+        }
+    )
+
+
+def _seed_credit_summary(
+    *,
+    campaign_id: str = CAMPAIGN_ID,
+    profile_id: str = PROFILE_ID,
+    seller_name: str = "Sam Seller",
+    approved: int = 2 * PRICE_CENTS,
+    version: int = 1,
+    entries: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Seed one CREDIT_SUMMARY# row keyed by the seller campaign id."""
+    if entries is None:
+        entries = [
+            {
+                "showAndSellId": EVENT_ID,
+                "finalizationId": FINALIZATION_ID,
+                "amountCents": approved,
+                "actualMinutes": 30,
+            }
+        ]
+    tables.unit_campaign_ledger.put_item(
+        Item={
+            "pk": LEDGER_PK,
+            "sk": f"CREDIT_SUMMARY#{campaign_id}",
+            "profileId": profile_id,
+            "sellerName": seller_name,
+            "approvedAmountCents": approved,
+            "version": version,
+            "entries": entries,
+        }
+    )
+
+
 def _seed_admin_stack() -> None:
     """The unit admin grant, the unit-campaign row, the catalog, and the profile."""
     _seed_unit()
@@ -461,7 +658,18 @@ def _seed_scout_stack() -> None:
 
 # The show-and-sell router's query fields take their arguments at the top
 # level; every other field is a mutation whose payload rides under "input".
-_SS_QUERY_FIELDS = frozenset({"unitCampaignShowAndSells", "showAndSellSchedule", "scoutCampaignOpportunities"})
+# The set must mirror the router's own _QUERY_FIELDS exactly (the
+# completeness guard at the bottom of this file pins that).
+_SS_QUERY_FIELDS = frozenset(
+    {
+        "unitCampaignShowAndSells",
+        "showAndSellSchedule",
+        "scoutCampaignOpportunities",
+        "showAndSellDataset",
+        "unitCampaignWeOweObligations",
+        "unitCampaignCreditSummaries",
+    }
+)
 
 
 def _ss_event(field: str, arguments: Dict[str, Any], sub: str = SUB) -> Dict[str, Any]:
@@ -778,6 +986,336 @@ class TestShowSellMutations:
         assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls
         assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls
         assert ("GetItem", CATALOGS_TABLE) in api_calls.dynamodb_calls, "the release movement names the products"
+
+
+class TestShowSellDatasetQueries:
+    """The three Slice-5 read fields: the dataset bundle, the obligations, the credits."""
+
+    def test_show_and_sell_dataset(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_admin_stack()
+        _seed_event(*_pair(timedelta(days=1), timedelta(days=3)))
+        slot_start, slot_end = _pair(timedelta(days=1, hours=1), timedelta(days=1, hours=2))
+        _seed_allocation(slot_start, slot_end)
+        _seed_signup(actual_minutes=30)
+        _seed_sale_row()
+        _seed_obligation()
+        api_calls.attach()
+        bundle = _ss_dispatch("showAndSellDataset", {"showAndSellId": EVENT_ID})
+        assert bundle["unitDisplayName"] == "Pack 158"
+        assert bundle["event"]["showAndSellId"] == EVENT_ID
+        assert bundle["event"]["effectiveStatus"] == "SCHEDULED"
+        assert bundle["sales"][0]["totalCents"] == 2 * PRICE_CENTS
+        assert bundle["weOweObligations"][0]["weOweId"] == WE_OWE_ID
+        assert bundle["finalizationPreview"]["wholePoolCents"] == 2 * PRICE_CENTS
+        assert bundle["finalizations"] == [], "no finalization seeded for this event"
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert_read_only_path(api_calls)
+        assert ("GetItem", CATALOGS_TABLE) in api_calls.dynamodb_calls, "the product views read the catalog"
+        assert ("Query", LEDGER_TABLE) in api_calls.dynamodb_calls, "the prefix scans ride the ledger"
+
+    def test_unit_campaign_we_owe_obligations(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_admin_stack()
+        _seed_obligation()
+        _seed_obligation("we-owe-2", status="CLOSED", original=2, fulfilled=2, remaining=0, reserved=0)
+        api_calls.attach()
+        views = _ss_dispatch("unitCampaignWeOweObligations", {"unitCampaignId": UC_ID, "status": "OPEN"})
+        assert len(views) == 1, "the CLOSED obligation must not ride the OPEN filter"
+        assert views[0]["weOweId"] == WE_OWE_ID
+        assert views[0]["uncoveredQty"] == 5
+        assert views[0]["totalValueCents"] == 5 * PRICE_CENTS
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert_read_only_path(api_calls)
+        assert ("Query", LEDGER_TABLE) in api_calls.dynamodb_calls
+
+    def test_unit_campaign_credit_summaries(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_admin_stack()
+        _seed_credit_summary()
+        _seed_credit_summary(
+            campaign_id="CAMPAIGN#camp-2",
+            profile_id=SECOND_PROFILE_ID,
+            seller_name="Zeta Seller",
+            approved=500,
+            entries=[
+                {"showAndSellId": "event-2", "finalizationId": "final-2", "amountCents": 500, "actualMinutes": 10}
+            ],
+        )
+        api_calls.attach()
+        views = _ss_dispatch("unitCampaignCreditSummaries", {"unitCampaignId": UC_ID})
+        assert [view["sellerName"] for view in views] == ["Sam Seller", "Zeta Seller"], "the seller-then-profile sort"
+        assert views[0]["profileId"] == PROFILE_ID
+        assert views[0]["approvedAmountCents"] == 2 * PRICE_CENTS
+        assert views[1]["entries"][0]["amountCents"] == 500
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert_read_only_path(api_calls)
+        assert ("Query", LEDGER_TABLE) in api_calls.dynamodb_calls
+
+
+class TestSalesMutationScope:
+    """The three sale-write fields: ledger-only writes, read-only joins, no S3 or Cognito."""
+
+    def _seed_sale_stack(self) -> None:
+        """The admin stack plus an ENDED event, its OPEN allocation, and the balance."""
+        _seed_admin_stack()
+        _seed_event(*_pair(timedelta(days=-3), timedelta(days=-1)))  # the far-past window derives ENDED
+        slot_start, slot_end = _pair(timedelta(days=-3, hours=1), timedelta(days=-3, hours=2))
+        _seed_allocation(slot_start, slot_end)
+        _seed_balance(qty=10, version=1)
+
+    def test_create_show_and_sell_sale(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        self._seed_sale_stack()
+        api_calls.attach()
+        sale = _ss_dispatch(
+            "createShowAndSellSale",
+            {
+                "showAndSellId": EVENT_ID,
+                "lineItems": [{"productId": PRODUCT, "immediateQty": 2, "weOweQty": 0}],
+                "paymentMethodCode": "CASH",
+                "expectedEventVersion": 1,
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert sale["status"] == "ACTIVE"
+        assert sale["revision"] == 1
+        assert sale["version"] == 1
+        assert sale["totalCents"] == 2 * PRICE_CENTS
+        assert sale["paymentMethodSnapshot"]["methodCode"] == "CASH"
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the SALE# row and its movements"
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the balance and allocation moves"
+        assert ("GetItem", CATALOGS_TABLE) in api_calls.dynamodb_calls, "the line snapshots read the catalog"
+        assert ("GetItem", UNITS_TABLE) in api_calls.dynamodb_calls, "the admin-grant proof read must be recorded"
+
+    def test_correct_show_and_sell_sale(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        self._seed_sale_stack()
+        _seed_sale_row()  # the stored ACTIVE sale: two widgets, cash, version 1
+        api_calls.attach()
+        sale = _ss_dispatch(
+            "correctShowAndSellSale",
+            {
+                "showAndSellId": EVENT_ID,
+                "saleId": SALE_ID,
+                "lineItems": [{"productId": PRODUCT, "immediateQty": 3, "weOweQty": 0}],
+                "paymentMethodCode": "CASH",
+                "buyerName": "Sam Buyer",
+                "reason": "Buyer bought one more widget",
+                "expectedSaleVersion": 1,
+                "expectedEventVersion": 1,
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert sale["revision"] == 2
+        assert sale["version"] == 2
+        assert sale["totalCents"] == 3 * PRICE_CENTS
+        assert len(sale["priorRevisions"]) == 1, "the prior state freezes as one revision"
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the corrected SALE# row and movement"
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the balance and allocation moves"
+
+    def test_void_show_and_sell_sale(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        self._seed_sale_stack()
+        _seed_balance(qty=10, version=1, sold=1)  # the reserved widget sits sold-in-possession
+        _seed_sale_row()
+        _seed_obligation(sale_id=SALE_ID, original=2, remaining=2, reserved=1)
+        api_calls.attach()
+        sale = _ss_dispatch(
+            "voidShowAndSellSale",
+            {
+                "showAndSellId": EVENT_ID,
+                "saleId": SALE_ID,
+                "reason": "Buyer cancelled the order",
+                "expectedSaleVersion": 1,
+                "expectedEventVersion": 1,
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert sale["status"] == "VOIDED"
+        assert sale["version"] == 2
+        assert sale["voidReason"] == "Buyer cancelled the order"
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the voided row, obligations, and movements"
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the dual-balance restore"
+
+
+class TestWeOweMutationScope:
+    """The two We Owe write fields: obligation rewrite, dual balance, movement row."""
+
+    def test_set_we_owe_reservation(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_admin_stack()
+        _seed_we_owe_pointer()
+        _seed_obligation()  # OPEN, remaining 5, reserved 0, version 1
+        _seed_balance(qty=10, version=1)
+        api_calls.attach()
+        result = _ss_dispatch(
+            "setWeOweReservation",
+            {
+                "weOweId": WE_OWE_ID,
+                "reservedQty": 2,
+                "expectedVersion": 1,
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert result["obligation"]["reservedQty"] == 2
+        assert result["obligation"]["uncoveredQty"] == 3
+        assert result["position"]["soldInPossessionQty"] == 2, "the reserve sits sold-in-possession"
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the obligation rewrite and the movement"
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the dual-balance move"
+        assert ("Query", ORDERS_TABLE) in api_calls.dynamodb_calls, "the demand fold reads the orders GSI"
+
+    def test_fulfill_we_owe(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_admin_stack()
+        _seed_we_owe_pointer()
+        _seed_obligation(original=2, remaining=2, reserved=2)  # fully reserved, version 1
+        _seed_balance(qty=10, version=1, sold=2)  # the reserve sits sold-in-possession
+        api_calls.attach()
+        result = _ss_dispatch(
+            "fulfillWeOwe",
+            {
+                "weOweId": WE_OWE_ID,
+                "quantity": 2,
+                "source": "RESERVED_KERNEL",
+                "expectedVersion": 1,
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert result["obligation"]["status"] == "CLOSED"
+        assert result["obligation"]["fulfilledQty"] == 2
+        assert result["obligation"]["closeReason"] == "FULFILLED"
+        assert result["position"]["kernelPhysicalQty"] == 8
+        assert result["position"]["soldInPossessionQty"] == 0, "the draw leaves the shelf and spends the reserve"
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the obligation rewrite and the movement"
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the dual-balance draw"
+        assert ("Query", ORDERS_TABLE) in api_calls.dynamodb_calls, "the demand fold reads the orders GSI"
+
+
+class TestFinalizeAndReopenScope:
+    """The rounding draft, the finalize write, and the reopen suspension."""
+
+    def test_update_show_and_sell_rounding_draft(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_admin_stack()
+        _seed_event(*_pair(timedelta(days=1), timedelta(days=3)))  # SCHEDULED: not locked
+        _seed_signup(actual_minutes=30)
+        _seed_signup(profile_id=SECOND_PROFILE_ID, actual_minutes=10)
+        _seed_profile(SECOND_PROFILE_ID, "Zeta Seller")
+        _seed_sale_row(
+            line_items=[
+                {
+                    "lineItemId": "li-1",
+                    "productId": PRODUCT,
+                    "productNameSnapshot": "Widget",
+                    "unitPriceCentsSnapshot": 1001,
+                    "immediateQty": 1,
+                    "weOweQty": 0,
+                    "subtotalCents": 1001,
+                }
+            ],
+            total_cents=1001,
+        )
+        api_calls.attach()
+        view = _ss_dispatch(
+            "updateShowAndSellRoundingDraft",
+            {
+                "showAndSellId": EVENT_ID,
+                "expectedVersion": 1,
+                "roundingAssignments": [{"profileId": PROFILE_ID, "cents": 1}],
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert view["version"] == 2
+        assert view["roundingDraft"] == [{"profileId": PROFILE_ID, "cents": 1}], (
+            "1001 cents split two ways leaves one unassigned cent"
+        )
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the draft rides the event update"
+        assert ("Query", PROFILES_TABLE) in api_calls.dynamodb_calls, "the seller-name join reads the profiles GSI"
+
+    def test_finalize_show_and_sell(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_admin_stack()
+        _seed_event(*_pair(timedelta(days=-3), timedelta(days=-1)))  # the far-past window derives ENDED
+        slot_start, slot_end = _pair(timedelta(days=-3, hours=1), timedelta(days=-3, hours=2))
+        _seed_allocation(slot_start, slot_end)
+        _seed_signup(actual_minutes=30)
+        _seed_sale_row()  # one CASH sale of 3000 cents
+        _seed_balance(qty=10, version=1)
+        api_calls.attach()
+        result = _ss_dispatch(
+            "finalizeShowAndSell",
+            {
+                "showAndSellId": EVENT_ID,
+                "expectedVersion": 1,
+                "manualCashAdjustmentCents": 0,
+                "actualCashCents": 2 * PRICE_CENTS,
+                "roundingAssignments": [],  # the EQUAL split of 3000 leaves nothing unassigned
+                "returns": [{"productId": PRODUCT, "actualReturnQty": 3}],
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert result["event"]["status"] == "FINALIZED"
+        assert result["finalization"]["status"] == "APPROVED"
+        assert result["finalization"]["wholePoolCents"] == 2 * PRICE_CENTS
+        assert result["finalization"]["saleCount"] == 1
+        assert result["finalization"]["cash"]["discrepancyCents"] == 0
+        assert result["positions"][0]["productId"] == PRODUCT
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls, (
+            "the finalization, credit-summary, allocation-release, and movement rows"
+        )
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the event status rollback guard"
+        assert ("Query", ORDERS_TABLE) in api_calls.dynamodb_calls, "the demand fold reads the orders GSI"
+        assert ("GetItem", CATALOGS_TABLE) in api_calls.dynamodb_calls, "the product names and cash view"
+
+    def test_reopen_show_and_sell(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_admin_stack()
+        _seed_event(
+            *_pair(timedelta(days=-3), timedelta(days=-1)),
+            status="FINALIZED",
+            approved_finalization_id=FINALIZATION_ID,
+        )
+        _seed_finalization()
+        _seed_credit_summary(
+            entries=[
+                {
+                    "showAndSellId": EVENT_ID,
+                    "finalizationId": FINALIZATION_ID,
+                    "amountCents": 2 * PRICE_CENTS,
+                    "actualMinutes": 30,
+                },
+                {"showAndSellId": "event-2", "finalizationId": "final-2", "amountCents": 500, "actualMinutes": 10},
+            ]
+        )
+        api_calls.attach()
+        result = _ss_dispatch(
+            "reopenShowAndSell",
+            {
+                "showAndSellId": EVENT_ID,
+                "reason": "The cash count was off after the storm",
+                "expectedVersion": 1,
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert result["event"]["status"] == "REOPENED"
+        assert result["event"]["approvedFinalizationId"] is None
+        assert result["finalization"]["status"] == "SUSPENDED"
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the suspended row and the credit-summary rewrite"
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the event status rollback"
+
+
+class TestRouterCompleteness:
+    """The completeness guard: every field the router dispatches rides a behavioral test here."""
+
+    def test_all_router_fields_are_covered(self) -> None:
+        source = Path(__file__).read_text()
+        dispatched = set(re.findall(r'_ss_dispatch\(\s*"([A-Za-z]+)"', source))
+        handlers = set(ss_router._FIELD_HANDLERS)
+        assert dispatched == handlers, (
+            f"router fields without a behavioral test: {sorted(handlers - dispatched)}; "
+            f"tests dispatching unknown fields: {sorted(dispatched - handlers)}"
+        )
+        assert len(handlers) == 23, "the router's handler map grew or shrank"
+        assert len(ss_router._QUERY_FIELDS) == 6, "the router's query vocabulary grew or shrank"
+        assert _SS_QUERY_FIELDS == ss_router._QUERY_FIELDS, "the query-wrapping mirror drifted from the router"
 
 
 # The policy document's statement resources, mapped to the action set each

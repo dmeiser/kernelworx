@@ -1,0 +1,444 @@
+/**
+ * Tests for PrintableSheetsDialog (Show & Sell, slice 5, PRINT-01..03).
+ *
+ * Covers the Sales Sheet default tab (the "Generated" stamp, buyer/payment/total
+ * rows with the Walk-up fallback, product-line labels, the running total, and
+ * the exclusion of voided sales), the Payment Help Sheet tab (the embedded QR
+ * image for an active method that carries one, no image for built-ins, and the
+ * omission of inactive methods), the QR loading gate (Print Sheet disabled
+ * while the pre-signed URLs resolve, enabled once they settle or when no method
+ * carries a QR code), the per-method degradation paths (a failing URL lookup
+ * and a missing download URL both fall back to a text entry), the browser print
+ * trigger, the Close button, and the closed dialog rendering nothing.
+ */
+
+// The inactive payment-method fixture's id token (pm-oldpay) is not a dictionary word.
+// cspell:ignore oldpay
+
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MockedProvider } from '@apollo/client/testing/react';
+import type { MockedResponse } from '@apollo/client/testing';
+import { PrintableSheetsDialog } from '../../../src/components/showSell/PrintableSheetsDialog';
+import { UNIT_PAYMENT_METHOD_QR_DOWNLOAD_URL } from '../../../src/lib/unitGraphql';
+import type { GqlShowAndSellDatasetQuery } from '../../../src/types';
+
+type DatasetRow = GqlShowAndSellDatasetQuery['showAndSellDataset'];
+type EventRow = DatasetRow['event'];
+type PreviewRow = DatasetRow['finalizationPreview'];
+type PaymentMethodRow = DatasetRow['unitPaymentMethods'][number];
+type SaleRow = DatasetRow['sales'][number];
+type SaleLineRow = SaleRow['lineItems'][number];
+
+/** The canonical PNG signature bytes the QR fetch stub returns. */
+const pngBytes = [137, 80, 78, 71, 13, 10, 26, 10];
+
+/** The base64 of those bytes, as the embedded data URL carries them. */
+const pngBase64 = 'iVBORw0KGgo=';
+
+/** The pre-signed QR URL the download-url mock hands back. */
+const QR_URL = 'https://exports.example.com/qr/pm-venmo.png?signature=abc';
+
+/** The data URL the QR pipeline embeds for a successful fetch. */
+const QR_DATA_URL = `data:image/png;base64,${pngBase64}`;
+
+/** A Response-shaped stub carrying just enough for the QR fetch. */
+const qrResponse = (): Response =>
+  ({
+    ok: true,
+    headers: {
+      get: (name: string): string | null =>
+        name.toLowerCase() === 'content-type' ? 'image/png' : null,
+    },
+    arrayBuffer: async (): Promise<ArrayBuffer> => {
+      const buffer = new ArrayBuffer(pngBytes.length);
+      new Uint8Array(buffer).set(pngBytes);
+      return buffer;
+    },
+  }) as unknown as Response;
+
+/** The global fetch stub: every QR fetch answers with a PNG image. */
+const pngFetchStub = vi.fn().mockResolvedValue(qrResponse()) as unknown as typeof fetch;
+
+/** One payment-method summary row; overrides replace individual fields. */
+const makePaymentMethod = (overrides: Partial<PaymentMethodRow> = {}): PaymentMethodRow => ({
+  __typename: 'UnitPaymentMethodSummary',
+  paymentMethodId: 'pm-venmo',
+  displayName: 'Venmo',
+  isBuiltIn: false,
+  isActive: true,
+  hasQrCode: true,
+  ...overrides,
+});
+
+/**
+ * The default payment methods: the Cash and Check built-ins (no QR codes),
+ * an active custom Venmo that carries a QR code, and an inactive OldPay.
+ */
+const DEFAULT_PAYMENT_METHODS: PaymentMethodRow[] = [
+  makePaymentMethod({ paymentMethodId: 'BUILTIN#CASH', displayName: 'Cash', isBuiltIn: true, hasQrCode: false }),
+  makePaymentMethod({ paymentMethodId: 'BUILTIN#CHECK', displayName: 'Check', isBuiltIn: true, hasQrCode: false }),
+  makePaymentMethod(),
+  makePaymentMethod({ paymentMethodId: 'pm-oldpay', displayName: 'OldPay', isActive: false, hasQrCode: false }),
+];
+
+/** One sale line; overrides replace individual fields. */
+const makeSaleLine = (overrides: Partial<SaleLineRow> = {}): SaleLineRow => ({
+  __typename: 'ShowAndSellSaleLine',
+  lineItemId: 'line-1',
+  productId: 'prod-1',
+  productNameSnapshot: 'Cookie',
+  unitPriceCentsSnapshot: 500,
+  immediateQty: 2,
+  weOweQty: 0,
+  subtotalCents: 1000,
+  ...overrides,
+});
+
+/** One recorded sale; overrides replace individual fields. */
+const makeSale = (overrides: Partial<SaleRow> = {}): SaleRow => ({
+  __typename: 'ShowAndSellSale',
+  saleId: 'sale-1',
+  showAndSellId: 'ss-1',
+  unitCampaignId: 'uc-1',
+  saleAt: '2026-03-01T10:00:00.000Z',
+  status: 'ACTIVE',
+  revision: 0,
+  buyerName: 'Ada Buyer',
+  buyerPhone: null,
+  buyerEmail: null,
+  totalCents: 1000,
+  enteredByAccountId: 'acct-1',
+  voidedByAccountId: null,
+  voidedAt: null,
+  voidReason: null,
+  version: 7,
+  createdAt: '2026-03-01T10:00:00.000Z',
+  updatedAt: '2026-03-01T10:00:00.000Z',
+  paymentMethodSnapshot: {
+    __typename: 'PaymentMethodSnapshot',
+    methodCode: 'CASH',
+    displayName: 'Cash',
+    otherDetails: null,
+  },
+  lineItems: [makeSaleLine()],
+  priorRevisions: [],
+  ...overrides,
+});
+
+/**
+ * The default sales: an ACTIVE Cash sale, an ACTIVE Venmo sale with a
+ * nameless buyer (the Walk-up fallback), and a VOIDED sale that must not
+ * count toward the sheet's total.
+ */
+const DEFAULT_SALES: SaleRow[] = [
+  makeSale(),
+  makeSale({
+    saleId: 'sale-2',
+    buyerName: null,
+    saleAt: '2026-03-01T11:00:00.000Z',
+    paymentMethodSnapshot: {
+      __typename: 'PaymentMethodSnapshot',
+      methodCode: 'pm-venmo',
+      displayName: 'Venmo',
+      otherDetails: null,
+    },
+    lineItems: [
+      makeSaleLine({
+        lineItemId: 'line-2',
+        productId: 'prod-2',
+        productNameSnapshot: 'Muffin',
+        unitPriceCentsSnapshot: 300,
+        immediateQty: 2,
+        weOweQty: 1,
+        subtotalCents: 900,
+      }),
+    ],
+    totalCents: 900,
+  }),
+  makeSale({
+    saleId: 'sale-3',
+    buyerName: 'Cy Buyer',
+    status: 'VOIDED',
+    voidedByAccountId: 'acct-2',
+    voidedAt: '2026-03-01T12:00:00.000Z',
+    voidReason: 'Duplicate sale',
+    lineItems: [makeSaleLine({ lineItemId: 'line-3', immediateQty: 1, subtotalCents: 500 })],
+    totalCents: 500,
+  }),
+];
+
+/** One Show & Sell event; overrides replace individual fields. */
+const makeEvent = (overrides: Partial<EventRow> = {}): EventRow => ({
+  __typename: 'ShowAndSell',
+  showAndSellId: 'ss-1',
+  unitId: 'unit-1',
+  unitCampaignId: 'uc-1',
+  locationName: 'Community Center',
+  address: null,
+  startAt: '2026-03-01T09:00:00.000Z',
+  endAt: '2026-03-01T17:00:00.000Z',
+  status: 'ACTIVE',
+  effectiveStatus: 'ACTIVE',
+  splitMethod: 'EQUAL',
+  weOweEnabled: true,
+  productIds: ['prod-1', 'prod-2'],
+  approvedFinalizationId: null,
+  latestFinalizationId: null,
+  cancellationReason: null,
+  version: 3,
+  createdAt: '2026-02-01T00:00:00.000Z',
+  updatedAt: '2026-02-02T00:00:00.000Z',
+  roundingDraft: [],
+  slots: [],
+  ...overrides,
+});
+
+/** The dry-run finalization preview (the dialog never reads it; the type demands it). */
+const makePreview = (overrides: Partial<PreviewRow> = {}): PreviewRow => ({
+  __typename: 'ShowAndSellFinalizationPreview',
+  wholePoolCents: 1900,
+  calculatedExpectedCashCents: 1900,
+  splitMethod: 'EQUAL',
+  totalConfirmedMinutes: 0,
+  unassignedCents: 0,
+  openWeOweCount: 0,
+  canFinalize: true,
+  blockingReasons: [],
+  expectedReturns: [],
+  scoutPreviews: [],
+  ...overrides,
+});
+
+/** The full dataset row: every required field, with the fixtures above as defaults. */
+const makeDataset = (overrides: Partial<DatasetRow> = {}): DatasetRow => ({
+  __typename: 'ShowAndSellDataset',
+  unitId: 'unit-1',
+  unitDisplayName: 'Camp Council',
+  unitTimezone: 'America/Chicago',
+  unitCampaignId: 'uc-1',
+  campaignName: 'Spring Show',
+  campaignYear: 2026,
+  catalogId: 'cat-1',
+  catalogProducts: [],
+  unitPaymentMethods: DEFAULT_PAYMENT_METHODS,
+  event: makeEvent(),
+  allocations: [],
+  signups: [],
+  sales: DEFAULT_SALES,
+  weOweObligations: [],
+  finalizationPreview: makePreview(),
+  finalizations: [],
+  selectedFinalization: null,
+  ...overrides,
+});
+
+/** A QR download-url mock for one method; `delay` holds the query open. */
+const qrMock = (paymentMethodId: string, url: string | null, delay?: number): MockedResponse => ({
+  request: {
+    query: UNIT_PAYMENT_METHOD_QR_DOWNLOAD_URL,
+    variables: { unitId: 'unit-1', paymentMethodId },
+  },
+  result: { data: { unitPaymentMethodQrDownloadUrl: url } },
+  ...(delay !== undefined ? { delay } : {}),
+});
+
+/** A QR download-url mock that rejects, exercising the lookup's catch path. */
+const qrErrorMock = (paymentMethodId: string): MockedResponse => ({
+  request: {
+    query: UNIT_PAYMENT_METHOD_QR_DOWNLOAD_URL,
+    variables: { unitId: 'unit-1', paymentMethodId },
+  },
+  error: new Error('qr lookup failed'),
+});
+
+/** Renders the dialog with the given dataset/mocks; returns the harness. */
+const renderDialog = (
+  dataset: DatasetRow = makeDataset(),
+  mocks: MockedResponse[] = [],
+  open = true,
+  onClose = vi.fn(),
+) => {
+  const result = render(
+    <MockedProvider mocks={mocks}>
+      <PrintableSheetsDialog open={open} onClose={onClose} dataset={dataset} />
+    </MockedProvider>,
+  );
+  return { ...result, onClose };
+};
+
+/** The Print Sheet action button, by its accessible name. */
+const printButton = (): HTMLElement => screen.getByRole('button', { name: /^Print Sheet$/ });
+
+/** Clicks the Payment Help Sheet tab and returns once its panel renders. */
+const openPaymentHelpTab = async (user: ReturnType<typeof userEvent.setup>): Promise<void> => {
+  await user.click(screen.getByTestId('printable-payment-help-sheet'));
+};
+
+describe('PrintableSheetsDialog', () => {
+  // The QR pipeline falls back to the global fetch, which the repo's setup does
+  // not stub; stub it here and restore after every test.
+  beforeEach(() => {
+    vi.stubGlobal('fetch', pngFetchStub);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test('the sales sheet lists buyers, payment methods, lines, and the total', async () => {
+    renderDialog();
+
+    // The generation stamp (PRINT-03) frames the sheet.
+    expect(await screen.findByText(/^Generated /)).toBeInTheDocument();
+
+    // Buyer, payment method snapshot, and total per sale; the Walk-up
+    // fallback stands in for the nameless buyer.
+    expect(screen.getByText('Ada Buyer · Cash · $10.00')).toBeInTheDocument();
+    expect(screen.getByText('Walk-up · Venmo · $9.00')).toBeInTheDocument();
+
+    // Product lines with their combined quantity and subtotal.
+    expect(screen.getByText('Cookie × 2 · $10.00')).toBeInTheDocument();
+    expect(screen.getByText('Muffin × 3 · $9.00')).toBeInTheDocument();
+
+    // The running total counts only the ACTIVE sales.
+    expect(screen.getByText('Total: $19.00')).toBeInTheDocument();
+
+    // The voided sale is excluded from the sheet entirely.
+    expect(screen.queryByText('Cy Buyer')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Duplicate sale/)).not.toBeInTheDocument();
+  });
+
+  test('the sales sheet reports no sales when the event has none', async () => {
+    renderDialog(makeDataset({ sales: [] }), [qrMock('pm-venmo', QR_URL)]);
+
+    expect(await screen.findByText('No sales recorded yet.')).toBeInTheDocument();
+    expect(screen.queryByText(/Total:/)).not.toBeInTheDocument();
+  });
+
+  test('the sales sheet reports no sales when every sale is voided', async () => {
+    renderDialog(
+      makeDataset({ sales: [makeSale({ status: 'VOIDED', totalCents: 500 })] }),
+      [qrMock('pm-venmo', QR_URL)],
+    );
+
+    expect(await screen.findByText('No sales recorded yet.')).toBeInTheDocument();
+  });
+
+  test('the payment help sheet embeds QR images and omits built-ins and inactive methods', async () => {
+    const user = userEvent.setup();
+    renderDialog(makeDataset(), [qrMock('pm-venmo', QR_URL)]);
+
+    await openPaymentHelpTab(user);
+
+    // The active method that carries a QR code renders its embedded image.
+    const qrImage = await screen.findByRole('img', { name: 'Venmo QR code' });
+    expect(qrImage).toHaveAttribute('src', QR_DATA_URL);
+
+    // The built-in methods are listed but carry no QR image.
+    expect(screen.getByText('Cash')).toBeInTheDocument();
+    expect(screen.getByText('Check')).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: 'Cash QR code' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: 'Check QR code' })).not.toBeInTheDocument();
+
+    // The inactive method is omitted from the sheet entirely.
+    expect(screen.queryByText('OldPay')).not.toBeInTheDocument();
+  });
+
+  test('Print Sheet stays disabled while the QR codes resolve', async () => {
+    // A delay of Infinity keeps the download-url query (and thus the whole QR
+    // pipeline) pending, holding the print button disabled.
+    renderDialog(makeDataset(), [qrMock('pm-venmo', QR_URL, Infinity)]);
+
+    await waitFor(() => {
+      expect(printButton()).toBeDisabled();
+    });
+  });
+
+  test('Print Sheet is enabled when no active method carries a QR code', async () => {
+    const user = userEvent.setup();
+    // Only the built-ins: none carries a QR code, so the pipeline is skipped
+    // and the print button is enabled without waiting.
+    renderDialog(
+      makeDataset({
+        unitPaymentMethods: [
+          makePaymentMethod({ paymentMethodId: 'BUILTIN#CASH', displayName: 'Cash', isBuiltIn: true, hasQrCode: false }),
+          makePaymentMethod({ paymentMethodId: 'BUILTIN#CHECK', displayName: 'Check', isBuiltIn: true, hasQrCode: false }),
+        ],
+      }),
+      [],
+    );
+
+    expect(printButton()).toBeEnabled();
+
+    await openPaymentHelpTab(user);
+    expect(screen.getByText('Cash')).toBeInTheDocument();
+    expect(screen.getByText('Check')).toBeInTheDocument();
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  });
+
+  test('a failing QR lookup degrades the method to a text entry', async () => {
+    const user = userEvent.setup();
+    renderDialog(makeDataset(), [qrErrorMock('pm-venmo')]);
+
+    await openPaymentHelpTab(user);
+
+    // Venmo is still listed, but without an embedded image.
+    expect(screen.getByText('Venmo')).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: 'Venmo QR code' })).not.toBeInTheDocument();
+
+    // The print button becomes enabled once the lookup settles (with no image).
+    await waitFor(() => {
+      expect(printButton()).toBeEnabled();
+    });
+  });
+
+  test('a missing download URL degrades the method to a text entry', async () => {
+    const user = userEvent.setup();
+    renderDialog(makeDataset(), [qrMock('pm-venmo', null)]);
+
+    await openPaymentHelpTab(user);
+
+    // Venmo is still listed, but without an embedded image.
+    expect(screen.getByText('Venmo')).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: 'Venmo QR code' })).not.toBeInTheDocument();
+
+    // The print button becomes enabled once the lookup settles (with no image).
+    await waitFor(() => {
+      expect(printButton()).toBeEnabled();
+    });
+  });
+
+  test('Print Sheet triggers the browser print dialog', async () => {
+    const user = userEvent.setup();
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
+    // Built-ins only: no QR pipeline, so the button is enabled immediately.
+    renderDialog(
+      makeDataset({
+        unitPaymentMethods: [
+          makePaymentMethod({ paymentMethodId: 'BUILTIN#CASH', displayName: 'Cash', isBuiltIn: true, hasQrCode: false }),
+        ],
+      }),
+      [],
+    );
+
+    await user.click(printButton());
+    expect(printSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('Close dismisses the dialog', async () => {
+    const user = userEvent.setup();
+    const { onClose } = renderDialog();
+
+    await user.click(screen.getByRole('button', { name: /^Close$/ }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  test('the closed dialog renders nothing', () => {
+    renderDialog(makeDataset(), [], false);
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByText('Printable Sheets')).not.toBeInTheDocument();
+  });
+});

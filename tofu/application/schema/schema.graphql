@@ -178,6 +178,48 @@ enum ShowAndSellSignupStatus {
   CANCELLED
 }
 
+"""The lifecycle state of a Show & Sell sale."""
+enum ShowAndSellSaleStatus {
+  """The sale stands and counts toward the event's totals."""
+  ACTIVE
+  """The sale was voided and no longer counts toward the event's totals."""
+  VOIDED
+}
+
+"""Whether a we-owe obligation still expects stock to be delivered."""
+enum WeOweStatus {
+  """The obligation is open: some quantity remains to be fulfilled or cancelled."""
+  OPEN
+  """The obligation is closed: every quantity was fulfilled or cancelled."""
+  CLOSED
+}
+
+"""Why a we-owe obligation was closed."""
+enum WeOweCloseReason {
+  """The obligation's remaining quantity was fulfilled."""
+  FULFILLED
+  """The obligation's remaining quantity was cancelled."""
+  CANCELLED
+}
+
+"""Where a we-owe fulfillment's stock came from."""
+enum WeOweFulfillmentSource {
+  """Stock reserved from the unit campaign's kernel stock for the obligation."""
+  RESERVED_KERNEL
+  """Stock sourced directly from the council on order."""
+  COUNCIL_DIRECT
+}
+
+"""The outcome of a Show & Sell finalization."""
+enum FinalizationStatus {
+  """The finalization was approved and settled the event."""
+  APPROVED
+  """The finalization was suspended pending a correction."""
+  SUSPENDED
+  """The finalization was superseded by a later finalization."""
+  SUPERSEDED
+}
+
 # ============================================================================
 # Core Types
 # ============================================================================
@@ -1156,6 +1198,8 @@ type ShowAndSell {
   splitMethod: SplitMethod!
   """Whether the event reserves stock for outstanding we-owe obligations."""
   weOweEnabled: Boolean!
+  """The event's persisted draft rounding assignments (per-profile cent splits for the finalization), sorted by profileId."""
+  roundingDraft: [RoundingAssignment!]!
   """The event's time slots."""
   slots: [ShowAndSellSlot!]!
   """The IDs of the products allocated to the event."""
@@ -1324,6 +1368,432 @@ type ShowAndSellScheduleDetail {
   allocations: [EventInventoryAllocation!]!
   """Every signup for the event, including cancelled ones."""
   signups: [ShowAndSellSignup!]!
+}
+
+# ============================================================================
+# Show & Sell Sales, We-Owe, and Finalization Types (slice 4; Cognito-only)
+# ============================================================================
+
+"""One scout's share of an event's rounding cents: a persisted draft assignment that finalization applies to the split."""
+type RoundingAssignment {
+  """The scout profile the cents are assigned to."""
+  profileId: ID!
+  """The number of cents assigned to the profile."""
+  cents: Int!
+}
+
+"""The payment method a buyer paid with, captured at sale time so later edits to the method cannot rewrite sale history."""
+type PaymentMethodSnapshot {
+  """The payment method's code (for example "Cash" or a unit payment method's code)."""
+  methodCode: String!
+  """The method's display name at sale time."""
+  displayName: String!
+  """Free-text details the buyer supplied (for example a check number), or null."""
+  otherDetails: String
+}
+
+"""One product line of a Show & Sell sale: the product, its price at sale time, and the quantities sold immediately versus owed."""
+type ShowAndSellSaleLine {
+  """The line item's ID."""
+  lineItemId: ID!
+  """The sold product's ID."""
+  productId: ID!
+  """The product's display name at sale time."""
+  productNameSnapshot: String!
+  """The product's unit price in cents at sale time."""
+  unitPriceCentsSnapshot: Int!
+  """The quantity sold and paid immediately."""
+  immediateQty: Int!
+  """The quantity sold on we-owe (to be fulfilled later)."""
+  weOweQty: Int!
+  """The line's subtotal in cents."""
+  subtotalCents: Int!
+}
+
+"""One recorded correction to a sale: the full sale state as it stood at the correction, kept as history on the sale."""
+type ShowAndSellSaleRevision {
+  """The revision number (1 for the first correction)."""
+  revision: Int!
+  """The instant the corrected sale was recorded."""
+  saleAt: AWSDateTime!
+  """The buyer's name at the correction, or null."""
+  buyerName: String
+  """The buyer's phone number at the correction, or null."""
+  buyerPhone: String
+  """The buyer's email address at the correction, or null."""
+  buyerEmail: String
+  """The payment method the buyer paid with at the correction."""
+  paymentMethodSnapshot: PaymentMethodSnapshot!
+  """The sale's product lines at the correction."""
+  lineItems: [ShowAndSellSaleLine!]!
+  """The sale's total in cents at the correction."""
+  totalCents: Int!
+  """The account that recorded the correction."""
+  editedByAccountId: ID!
+  """The instant the correction was recorded."""
+  editedAt: AWSDateTime!
+  """Free-text reason for the correction."""
+  reason: String!
+}
+
+"""A sale recorded at a Show & Sell event. Corrections append to `priorRevisions`; voiding sets `status` to VOIDED and records who voided it and why."""
+type ShowAndSellSale {
+  """The sale's ID."""
+  saleId: ID!
+  """The Show & Sell event the sale was recorded at."""
+  showAndSellId: ID!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """The instant the sale was recorded."""
+  saleAt: AWSDateTime!
+  """Whether the sale stands or was voided."""
+  status: ShowAndSellSaleStatus!
+  """The sale's current revision number (0 for the original recording)."""
+  revision: Int!
+  """The buyer's name, or null."""
+  buyerName: String
+  """The buyer's phone number, or null."""
+  buyerPhone: String
+  """The buyer's email address, or null."""
+  buyerEmail: String
+  """The payment method the buyer paid with, captured at sale time."""
+  paymentMethodSnapshot: PaymentMethodSnapshot!
+  """The sale's product lines."""
+  lineItems: [ShowAndSellSaleLine!]!
+  """The sale's total in cents."""
+  totalCents: Int!
+  """Every recorded correction to the sale, oldest first."""
+  priorRevisions: [ShowAndSellSaleRevision!]!
+  """The account that entered the sale."""
+  enteredByAccountId: ID!
+  """The account that voided the sale, or null while the sale stands."""
+  voidedByAccountId: ID
+  """The instant the sale was voided, or null."""
+  voidedAt: AWSDateTime
+  """Free-text reason for the voiding, or null."""
+  voidReason: String
+  """The sale's version; concurrent writers cannot lose an update."""
+  version: Int!
+  """The instant the sale was created."""
+  createdAt: AWSDateTime!
+  """The instant the sale was last modified."""
+  updatedAt: AWSDateTime!
+}
+
+"""One fulfillment of a we-owe obligation: stock delivered against the obligation, from the event's reserve or directly from the council."""
+type WeOweFulfillment {
+  """The fulfillment's ID."""
+  fulfillmentId: ID!
+  """The quantity fulfilled by this entry."""
+  quantity: Int!
+  """Where the fulfilled stock came from."""
+  source: WeOweFulfillmentSource!
+  """The inventory movement the fulfillment wrote, or null."""
+  movementId: ID
+  """The instant the stock was delivered."""
+  occurredAt: AWSDateTime!
+  """The account that recorded the fulfillment."""
+  actorAccountId: ID!
+  """A free-text note about the fulfillment, or null."""
+  note: String
+}
+
+"""A we-owe obligation: stock a buyer was promised at a Show & Sell sale but has not yet received. Quantities track the original sale line against the fulfilled and cancelled entries."""
+type WeOweObligation {
+  """The obligation's ID."""
+  weOweId: ID!
+  """The unit that owes the stock."""
+  unitId: ID!
+  """The unit campaign hosting the sale."""
+  unitCampaignId: ID!
+  """The Show & Sell event the obligation came from."""
+  showAndSellId: ID!
+  """Where the sale took place (for example "Community center")."""
+  locationName: String!
+  """The sale that created the obligation."""
+  saleId: ID!
+  """The sale line item that created the obligation."""
+  lineItemId: ID!
+  """The owed product's ID."""
+  productId: ID!
+  """The product's display name at sale time."""
+  productNameSnapshot: String!
+  """The product's unit price in cents at sale time."""
+  unitPriceCentsSnapshot: Int!
+  """The buyer's name."""
+  buyerName: String!
+  """The buyer's phone number, or null."""
+  buyerPhone: String
+  """The buyer's email address, or null."""
+  buyerEmail: String
+  """The quantity the sale line owes in total."""
+  originalQty: Int!
+  """The quantity fulfilled so far."""
+  fulfilledQty: Int!
+  """The quantity cancelled so far."""
+  cancelledQty: Int!
+  """The quantity still to be fulfilled or cancelled."""
+  remainingQty: Int!
+  """The quantity reserved from kernel stock for the obligation."""
+  reservedQty: Int!
+  """The quantity not covered by a reservation (remaining minus reserved)."""
+  uncoveredQty: Int!
+  """The obligation's total value in cents."""
+  totalValueCents: Int!
+  """Whether the obligation is still open or closed."""
+  status: WeOweStatus!
+  """Why the obligation was closed, or null while it is open."""
+  closeReason: WeOweCloseReason
+  """Every fulfillment recorded against the obligation."""
+  fulfillments: [WeOweFulfillment!]!
+  """The obligation's version; concurrent writers cannot lose an update."""
+  version: Int!
+  """The instant the obligation was created."""
+  createdAt: AWSDateTime!
+  """The instant the obligation was last modified."""
+  updatedAt: AWSDateTime!
+}
+
+"""The result of a we-owe mutation: the updated obligation and the inventory position its stock movement touched."""
+type WeOweMutationResult {
+  """The obligation after the mutation."""
+  obligation: WeOweObligation!
+  """The inventory position the mutation's stock movement touched."""
+  position: InventoryPosition!
+}
+
+"""The cash summary of a finalization: the calculated expected cash, any manual adjustment, the counted actual cash, and the discrepancy between them."""
+type FinalizationCashSummary {
+  """The cash the sales' totals calculate to, in cents."""
+  calculatedExpectedCashCents: Int!
+  """A manual adjustment to the expected cash, in cents."""
+  manualAdjustmentCents: Int!
+  """Free-text reason for the manual adjustment, or null."""
+  manualAdjustmentReason: String
+  """The adjusted expected cash, in cents."""
+  adjustedExpectedCashCents: Int!
+  """The cash actually counted at finalization, in cents."""
+  actualCashCents: Int!
+  """The actual cash minus the adjusted expected cash, in cents."""
+  discrepancyCents: Int!
+  """Free-text explanation of the discrepancy, or null when it is zero."""
+  discrepancyExplanation: String
+}
+
+"""One product's return line at finalization: the expected and actual returned quantities and their variance."""
+type FinalizationReturnLine {
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """The quantity expected back."""
+  expectedReturnQty: Int!
+  """The quantity actually returned."""
+  actualReturnQty: Int!
+  """The variance between the actual and expected quantities."""
+  varianceQty: Int!
+  """Free-text reason for the variance, or null."""
+  reason: String
+}
+
+"""One scout's credit computed at finalization: the base share, the rounding cents, and the total credit."""
+type FinalizationScoutCredit {
+  """The credited scout profile's ID."""
+  profileId: ID!
+  """The scout's display name, or null."""
+  sellerName: String
+  """The scout's seller campaign the credit is tied to."""
+  campaignId: ID!
+  """The work minutes the scout logged for the event."""
+  actualMinutes: Int!
+  """The scout's base share of the pool, in cents."""
+  baseShareCents: Int!
+  """The rounding cents added to the base share."""
+  roundingCents: Int!
+  """The total credit: base share plus rounding cents."""
+  totalCreditCents: Int!
+}
+
+"""A Show & Sell finalization: the settled record of an event's sales, cash, returns, and scout credits. Suspending or superseding a finalization keeps the record for history."""
+type ShowAndSellFinalization {
+  """The finalization's ID."""
+  finalizationId: ID!
+  """The Show & Sell event being finalized."""
+  showAndSellId: ID!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """The finalization's version number within the event."""
+  versionNumber: Int!
+  """Whether the finalization was approved, suspended, or superseded."""
+  status: FinalizationStatus!
+  """The ID of the finalization this one supersedes, or null."""
+  previousFinalizationId: ID
+  """The event version the finalization was computed against."""
+  sourceEventVersion: Int!
+  """The cash pool being split, in cents."""
+  wholePoolCents: Int!
+  """How the pool is divided among the scouts who signed up."""
+  splitMethod: SplitMethod!
+  """The cash summary: expected, adjusted, actual, and discrepant cash."""
+  cash: FinalizationCashSummary!
+  """Every product's return variance at finalization."""
+  returnLines: [FinalizationReturnLine!]!
+  """Every scout's credit computed at finalization."""
+  credits: [FinalizationScoutCredit!]!
+  """Warnings raised during finalization; empty when nothing was out of order."""
+  warnings: [AllocationWarning!]!
+  """The number of sales the finalization settled."""
+  saleCount: Int!
+  """The total confirmed work minutes across the event's signups."""
+  totalConfirmedMinutes: Int!
+  """The account that approved the finalization."""
+  approvedByAccountId: ID!
+  """The instant the finalization was approved."""
+  approvedAt: AWSDateTime!
+  """The account that suspended the finalization, or null."""
+  suspendedByAccountId: ID
+  """The instant the finalization was suspended, or null."""
+  suspendedAt: AWSDateTime
+  """Free-text reason for the suspension, or null."""
+  suspensionReason: String
+}
+
+"""One product's expected return at finalization: the product and the quantity owed back."""
+type FinalizationExpectedReturn {
+  """The product's ID."""
+  productId: ID!
+  """The product's display name."""
+  productName: String!
+  """The quantity expected back from returns."""
+  expectedReturnQty: Int!
+}
+
+"""A dry-run preview of finalizing a Show & Sell event: the cash the sales calculate to, the split the finalization would apply, the returns and credits it would produce, and whether finalization is allowed yet."""
+type ShowAndSellFinalizationPreview {
+  """The cash pool being split, in cents."""
+  wholePoolCents: Int!
+  """The cash the sales' totals calculate to, in cents."""
+  calculatedExpectedCashCents: Int!
+  """How the pool would be divided among the scouts who signed up."""
+  splitMethod: SplitMethod!
+  """The total confirmed work minutes across the event's signups."""
+  totalConfirmedMinutes: Int!
+  """Cents the split cannot assign to any scout, in cents."""
+  unassignedCents: Int!
+  """Every product's expected return quantity."""
+  expectedReturns: [FinalizationExpectedReturn!]!
+  """Every scout's credit preview: base share, rounding, and total."""
+  scoutPreviews: [FinalizationScoutCredit!]!
+  """The number of the event's we-owe obligations still open."""
+  openWeOweCount: Int!
+  """Whether the event can be finalized now."""
+  canFinalize: Boolean!
+  """Reasons finalization is blocked; empty when canFinalize is true."""
+  blockingReasons: [String!]!
+}
+
+"""The result of finalizing a Show & Sell event: the finalized event, its approved finalization record, any warnings, and the inventory positions the settlement touched."""
+type FinalizeShowAndSellResult {
+  """The event after finalization."""
+  event: ShowAndSell!
+  """The approved finalization record."""
+  finalization: ShowAndSellFinalization!
+  """Warnings raised during finalization; empty when nothing was out of order."""
+  warnings: [AllocationWarning!]!
+  """The inventory positions the settlement touched."""
+  positions: [InventoryPosition!]!
+}
+
+"""The result of reopening a finalized Show & Sell event: the reopened event and the finalization the reopening supersedes."""
+type ReopenShowAndSellResult {
+  """The event after reopening."""
+  event: ShowAndSell!
+  """The finalization the reopening supersedes."""
+  finalization: ShowAndSellFinalization!
+}
+
+"""One scout-credit event entry: a single finalization's credit to one scout profile, kept so campaign-level summaries can list every contribution."""
+type ScoutCreditEventEntry {
+  """The Show & Sell event the credit came from."""
+  showAndSellId: ID!
+  """The finalization that granted the credit."""
+  finalizationId: ID!
+  """The credit's amount in cents."""
+  amountCents: Int!
+  """The work minutes the scout logged for the event."""
+  actualMinutes: Int!
+}
+
+"""A scout's credit summary on a seller campaign: every finalization's credit to the scout profile, with the campaign-level total."""
+type ScoutCampaignCreditSummary {
+  """The unit campaign whose events credited the scout."""
+  unitCampaignId: ID!
+  """The scout's seller campaign the credits belong to."""
+  campaignId: ID!
+  """The credited scout profile's ID."""
+  profileId: ID!
+  """The scout's display name, or null."""
+  sellerName: String
+  """The campaign's total approved credit, in cents."""
+  approvedAmountCents: Int!
+  """Every finalization's credit entry behind the total."""
+  entries: [ScoutCreditEventEntry!]!
+  """The summary's version; concurrent writers cannot lose an update."""
+  version: Int!
+  """The instant the summary was last modified, or null."""
+  updatedAt: AWSDateTime
+}
+
+"""A unit campaign's payment method as shown on the Show & Sell dataset: the method, its state, and whether a QR code is uploaded."""
+type UnitPaymentMethodSummary {
+  """The payment method's ID."""
+  paymentMethodId: ID!
+  """The method's display name."""
+  displayName: String!
+  """Whether the method is one of the built-in methods (Cash or Check)."""
+  isBuiltIn: Boolean!
+  """Whether the method is active."""
+  isActive: Boolean!
+  """Whether a QR code is uploaded for the method."""
+  hasQrCode: Boolean!
+}
+
+"""The unit admin's full dataset for one Show & Sell event: the event, its allocations and signups, every sale, the we-owe obligations, the finalization preview, and the finalization history."""
+type ShowAndSellDataset {
+  """The hosting unit's ID."""
+  unitId: ID!
+  """The hosting unit's display name."""
+  unitDisplayName: String!
+  """The hosting unit's timezone, used to render times locally."""
+  unitTimezone: String!
+  """The unit campaign hosting the event."""
+  unitCampaignId: ID!
+  """The hosting unit campaign's name."""
+  campaignName: String!
+  """The hosting unit campaign's year."""
+  campaignYear: Int!
+  """The event's catalog."""
+  catalogId: ID!
+  """The catalog's products available to the event."""
+  catalogProducts: [Product!]!
+  """The unit campaign's payment methods."""
+  unitPaymentMethods: [UnitPaymentMethodSummary!]!
+  """The event."""
+  event: ShowAndSell!
+  """The event's inventory allocations."""
+  allocations: [EventInventoryAllocation!]!
+  """Every signup for the event, including cancelled ones."""
+  signups: [ShowAndSellSignup!]!
+  """Every sale recorded at the event."""
+  sales: [ShowAndSellSale!]!
+  """Every we-owe obligation the event's sales created."""
+  weOweObligations: [WeOweObligation!]!
+  """A dry-run preview of finalizing the event."""
+  finalizationPreview: ShowAndSellFinalizationPreview!
+  """Every finalization recorded for the event."""
+  finalizations: [ShowAndSellFinalization!]!
+  """The finalization the query selected by version, or null when no version was requested or none matches."""
+  selectedFinalization: ShowAndSellFinalization
 }
 
 # ============================================================================
@@ -2078,6 +2548,188 @@ input ConfirmShowAndSellWorkInput {
 }
 
 # ============================================================================
+# Show & Sell Sales, We-Owe, and Finalization Inputs (slice 4; Cognito-only)
+# ============================================================================
+
+# Every top-level mutation input carries a required idempotencyKey so a
+# retried request never double-applies; expectedVersion, expectedSaleVersion,
+# and expectedEventVersion fields guard against lost updates on concurrent
+# writes. Nested element inputs (sale lines, rounding assignments, return
+# lines) do not carry their own key.
+
+"""One product line in a sale input: which product, and how much is sold immediately versus owed."""
+input ShowAndSellSaleLineInput {
+  """The product to sell."""
+  productId: ID!
+  """The quantity sold and paid immediately."""
+  immediateQty: Int!
+  """The quantity sold on we-owe (to be fulfilled later)."""
+  weOweQty: Int!
+}
+
+"""Input for createShowAndSellSale. Records a sale at a Show & Sell event."""
+input CreateShowAndSellSaleInput {
+  """The event the sale is recorded at."""
+  showAndSellId: ID!
+  """The instant the sale was recorded; omitted means now."""
+  saleAt: AWSDateTime
+  """The payment method code the buyer paid with."""
+  paymentMethodCode: String!
+  """Free-text details the buyer supplied (for example a check number), or null."""
+  otherDetails: String
+  """The buyer's name, or null."""
+  buyerName: String
+  """The buyer's phone number, or null."""
+  buyerPhone: String
+  """The buyer's email address, or null."""
+  buyerEmail: String
+  """The sale's product lines."""
+  lineItems: [ShowAndSellSaleLineInput!]!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedEventVersion: Int!
+  """A client-chosen key that makes the sale idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for correctShowAndSellSale. Edits a recorded sale; the correction appends to the sale's revision history."""
+input CorrectShowAndSellSaleInput {
+  """The event owning the sale."""
+  showAndSellId: ID!
+  """The sale to correct."""
+  saleId: ID!
+  """The instant the sale was recorded; omitted keeps the sale's current saleAt."""
+  saleAt: AWSDateTime
+  """The payment method code the buyer paid with."""
+  paymentMethodCode: String!
+  """Free-text details the buyer supplied (for example a check number), or null."""
+  otherDetails: String
+  """The buyer's name, or null."""
+  buyerName: String
+  """The buyer's phone number, or null."""
+  buyerPhone: String
+  """The buyer's email address, or null."""
+  buyerEmail: String
+  """The sale's corrected product lines."""
+  lineItems: [ShowAndSellSaleLineInput!]!
+  """Free-text reason for the correction; required because a correction must be explainable."""
+  reason: String!
+  """The sale version the caller read; the write is refused when it is stale."""
+  expectedSaleVersion: Int!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedEventVersion: Int!
+  """A client-chosen key that makes the correction idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for voidShowAndSellSale. Voids a sale; it no longer counts toward the event's totals."""
+input VoidShowAndSellSaleInput {
+  """The event owning the sale."""
+  showAndSellId: ID!
+  """The sale to void."""
+  saleId: ID!
+  """Free-text reason for the voiding; required because a voiding must be explainable."""
+  reason: String!
+  """The sale version the caller read; the write is refused when it is stale."""
+  expectedSaleVersion: Int!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedEventVersion: Int!
+  """A client-chosen key that makes the voiding idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for setWeOweReservation. Sets the kernel stock reserved for a we-owe obligation."""
+input SetWeOweReservationInput {
+  """The obligation whose reservation is set."""
+  weOweId: ID!
+  """The quantity of kernel stock to reserve for the obligation."""
+  reservedQty: Int!
+  """The obligation version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the reservation idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for fulfillWeOwe. Delivers stock against a we-owe obligation, from the event's reserve or directly from the council."""
+input FulfillWeOweInput {
+  """The obligation being fulfilled."""
+  weOweId: ID!
+  """The quantity to fulfill."""
+  quantity: Int!
+  """Where the fulfilled stock comes from."""
+  source: WeOweFulfillmentSource!
+  """A free-text note about the fulfillment, or null."""
+  note: String
+  """The obligation version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the fulfillment idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""One scout's share of the event's rounding cents in a finalization input."""
+input RoundingAssignmentInput {
+  """The scout profile the cents are assigned to."""
+  profileId: ID!
+  """The number of cents assigned to the profile."""
+  cents: Int!
+}
+
+"""Input for updateShowAndSellRoundingDraft. Persists the event's draft rounding assignments before finalization."""
+input UpdateShowAndSellRoundingDraftInput {
+  """The event whose draft is updated."""
+  showAndSellId: ID!
+  """The draft's per-profile cent assignments."""
+  roundingAssignments: [RoundingAssignmentInput!]!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the update idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""One product's actual return in a finalization input."""
+input FinalizationReturnInput {
+  """The returned product."""
+  productId: ID!
+  """The quantity actually returned."""
+  actualReturnQty: Int!
+  """Free-text reason for the return variance, or null."""
+  reason: String
+}
+
+"""Input for finalizeShowAndSell. Settles the event's sales, cash, returns, and scout credits into an approved finalization."""
+input FinalizeShowAndSellInput {
+  """The event to finalize."""
+  showAndSellId: ID!
+  """The products' actual returned quantities."""
+  returns: [FinalizationReturnInput!]!
+  """A manual adjustment to the expected cash, in cents."""
+  manualCashAdjustmentCents: Int!
+  """Free-text reason for the manual adjustment, or null."""
+  manualCashAdjustmentReason: String
+  """The cash actually counted at finalization, in cents."""
+  actualCashCents: Int!
+  """Free-text explanation of the cash discrepancy, or null."""
+  cashDiscrepancyExplanation: String
+  """The final rounding assignments applied to the split."""
+  roundingAssignments: [RoundingAssignmentInput!]!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the finalization idempotent across retries."""
+  idempotencyKey: String!
+}
+
+"""Input for reopenShowAndSell. Reopens a finalized event for corrections; the approved finalization is superseded."""
+input ReopenShowAndSellInput {
+  """The event to reopen."""
+  showAndSellId: ID!
+  """Free-text reason for the reopening; required because a reopening must be explainable."""
+  reason: String!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedVersion: Int!
+  """A client-chosen key that makes the reopening idempotent across retries."""
+  idempotencyKey: String!
+}
+
+# ============================================================================
 # Query Root
 # ============================================================================
 
@@ -2286,6 +2938,27 @@ type Query {
     """Include events whose time window has already passed (default false)."""
     includePast: Boolean
   ): [ShowAndSellOpportunity!]!
+
+  # Show & Sell sales, we-owe, and finalization queries (slice 4; Cognito-only)
+  """The unit admin's full dataset for one Show & Sell event: the event, its allocations, signups, sales, we-owe obligations, finalization preview, and finalization history. Pass finalizationVersion to select one finalization."""
+  showAndSellDataset(
+    """The event's ID."""
+    showAndSellId: ID!,
+    """The finalization version to select; omit to leave selectedFinalization null."""
+    finalizationVersion: Int
+  ): ShowAndSellDataset!
+  """Every we-owe obligation on a unit campaign, optionally filtered by status."""
+  unitCampaignWeOweObligations(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!,
+    """Restrict to obligations in one status; omit to return every obligation."""
+    status: WeOweStatus
+  ): [WeOweObligation!]!
+  """Every scout's credit summary on a seller campaign credited through the unit campaign's Show & Sell events."""
+  unitCampaignCreditSummaries(
+    """The unit campaign's ID."""
+    unitCampaignId: ID!
+  ): [ScoutCampaignCreditSummary!]!
 
   # Admin queries (requires the ADMIN Cognito group)
   """List all Cognito users, merged with their stored Account data, with pagination (admin only)."""
@@ -2648,6 +3321,48 @@ type Mutation {
     """The event ID, per-scout work entries, expected version, and idempotency key."""
     input: ConfirmShowAndSellWorkInput!
   ): [ShowAndSellSignup!]!
+
+  # Show & Sell sales, we-owe, and finalization mutations (slice 4; Cognito-only)
+  """Record a sale at a Show & Sell event. Returns the created sale."""
+  createShowAndSellSale(
+    """The event, buyer, payment method, product lines, expected event version, and idempotency key."""
+    input: CreateShowAndSellSaleInput!
+  ): ShowAndSellSale!
+  """Correct a recorded sale; the correction appends to the sale's revision history. Returns the corrected sale."""
+  correctShowAndSellSale(
+    """The event, sale, corrected fields, reason, expected versions, and idempotency key."""
+    input: CorrectShowAndSellSaleInput!
+  ): ShowAndSellSale!
+  """Void a recorded sale; it no longer counts toward the event's totals. Returns the voided sale."""
+  voidShowAndSellSale(
+    """The event, sale, reason, expected versions, and idempotency key."""
+    input: VoidShowAndSellSaleInput!
+  ): ShowAndSellSale!
+  """Set the kernel stock reserved for a we-owe obligation. Returns the updated obligation and the touched position."""
+  setWeOweReservation(
+    """The obligation, reserved quantity, expected version, and idempotency key."""
+    input: SetWeOweReservationInput!
+  ): WeOweMutationResult!
+  """Deliver stock against a we-owe obligation. Returns the updated obligation and the touched position."""
+  fulfillWeOwe(
+    """The obligation, quantity, source, note, expected version, and idempotency key."""
+    input: FulfillWeOweInput!
+  ): WeOweMutationResult!
+  """Persist the event's draft rounding assignments before finalization. Returns the updated event."""
+  updateShowAndSellRoundingDraft(
+    """The event, rounding assignments, expected version, and idempotency key."""
+    input: UpdateShowAndSellRoundingDraftInput!
+  ): ShowAndSell!
+  """Settle the event's sales, cash, returns, and scout credits into an approved finalization. Returns the finalized event, its finalization, warnings, and touched positions."""
+  finalizeShowAndSell(
+    """The event, returns, cash adjustment and count, discrepancy explanation, rounding assignments, expected version, and idempotency key."""
+    input: FinalizeShowAndSellInput!
+  ): FinalizeShowAndSellResult!
+  """Reopen a finalized event for corrections; the approved finalization is superseded. Returns the reopened event and the superseded finalization."""
+  reopenShowAndSell(
+    """The event, reason, expected version, and idempotency key."""
+    input: ReopenShowAndSellInput!
+  ): ReopenShowAndSellResult!
 
   # Admin mutations (requires the ADMIN Cognito group)
   """Send a password-reset email to a user by email (admin only). Returns true once the reset is initiated."""

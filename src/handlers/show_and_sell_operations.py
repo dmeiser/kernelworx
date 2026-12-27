@@ -11,8 +11,12 @@ try:  # pragma: no cover
     from domain import show_and_sell as ss_rules
     from domain.units import validate_idempotency_key
     from handlers import inventory_ledger_ops as ledger
+    from handlers import show_and_sell_dataset_ops as dataset
+    from handlers import show_and_sell_finalize_ops as finalize
+    from handlers import show_and_sell_sales_ops as sales
     from handlers import show_and_sell_schedule_ops as schedule
     from handlers import show_and_sell_store as store
+    from handlers import show_and_sell_we_owe_ops as we_owe
     from handlers import unit_campaign_ops as campaign
     from handlers import unit_payment_ops as payment
     from storage.uow import TransactUnitOfWork
@@ -22,8 +26,12 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..domain import show_and_sell as ss_rules
     from ..domain.units import validate_idempotency_key
     from ..handlers import inventory_ledger_ops as ledger
+    from ..handlers import show_and_sell_dataset_ops as dataset
+    from ..handlers import show_and_sell_finalize_ops as finalize
+    from ..handlers import show_and_sell_sales_ops as sales
     from ..handlers import show_and_sell_schedule_ops as schedule
     from ..handlers import show_and_sell_store as store
+    from ..handlers import show_and_sell_we_owe_ops as we_owe
     from ..handlers import unit_campaign_ops as campaign
     from ..handlers import unit_payment_ops as payment
     from ..storage.uow import TransactUnitOfWork
@@ -32,23 +40,20 @@ except ModuleNotFoundError:  # pragma: no cover
 
 get_caller_id, tables = appsync_types.get_caller_id, dynamodb.tables
 AppError, ErrorCode = errors.AppError, errors.ErrorCode
-ensure_campaign_id = ids.ensure_campaign_id
-require_profile_access = store.require_profile_access
-
+ensure_campaign_id, require_profile_access = ids.ensure_campaign_id, store.require_profile_access
 Row = Dict[str, Any]
 Rows = List[Dict[str, Any]]
-
-_CANCELLED_STATUS = "CANCELLED"
-_JOIN_PK, _ACTIVE_UC_ATTR = "CAMPAIGN_JOIN#", "activeUnitCampaignId"
-_CAMPAIGN_ID_GSI = "campaignId-index"
-_LIVE_STATUSES = frozenset({ss_rules.STATUS_SCHEDULED, ss_rules.STATUS_ACTIVE})
+_CANCELLED_STATUS, _JOIN_PK, _ACTIVE_UC_ATTR = "CANCELLED", "CAMPAIGN_JOIN#", "activeUnitCampaignId"
+_CAMPAIGN_ID_GSI, _LIVE_STATUSES = "campaignId-index", frozenset({ss_rules.STATUS_SCHEDULED, ss_rules.STATUS_ACTIVE})
 _RELEASE, _ZERO_DELTAS = ss_rules.MOVEMENT_EVENT_RELEASE, (0, 0, 0, 0)
-
-_QUERY_FIELDS = frozenset({"unitCampaignShowAndSells", "showAndSellSchedule", "scoutCampaignOpportunities"})
+_QUERY_FIELDS = frozenset(
+    {"unitCampaignShowAndSells", "showAndSellSchedule", "scoutCampaignOpportunities", "showAndSellDataset"}
+    | {"unitCampaignWeOweObligations", "unitCampaignCreditSummaries"}
+)
+_event_allocations, _unit_display_name = dataset._event_allocations, dataset._unit_display_name
 
 
 def _resolve_arguments(field: str, event: Dict[str, Any]) -> Dict[str, Any]:
-    """The mutation's unwrapped ``input``, or the query's direct top-level arguments."""
     raw: Dict[str, Any] = event.get("arguments") or {}
     if field in _QUERY_FIELDS:
         return raw
@@ -57,15 +62,12 @@ def _resolve_arguments(field: str, event: Dict[str, Any]) -> Dict[str, Any]:
     return wrapped
 
 
-def _event_allocations(pk: str, event_id: str) -> Rows:
-    """The allocation rows recorded for one event."""
-    return [row for row in store._prefix_rows(pk, store._ALLOC_PREFIX) if row.get("showAndSellId") == event_id]
-
-
 def unit_campaign_show_and_sells(arguments: Dict[str, Any], caller_id: str) -> Rows:
     """Every Show & Sell event on the unit campaign, ordered by start time."""
-    bundle = store._unit_campaign_context(payment._clean_text(arguments, "unitCampaignId"), caller_id)
-    now = store._now_canonical()
+    bundle, now = (
+        store._unit_campaign_context(payment._clean_text(arguments, "unitCampaignId"), caller_id),
+        store._now_canonical(),
+    )
     views = [store._event_view(row, now) for row in store._prefix_rows(bundle["pk"], store._EVENT_PREFIX)]
     views.sort(key=lambda view: view["startAt"])
     return views
@@ -76,15 +78,13 @@ def show_and_sell_schedule(arguments: Dict[str, Any], caller_id: str) -> Dict[st
     bundle = store._event_admin_context(payment._clean_text(arguments, "showAndSellId"), caller_id)
     event, now, pk = bundle["event"], store._now_canonical(), bundle["pk"]
     event_id, names = str(event.get("showAndSellId", "")), ledger._catalog_products(bundle["catalogId"])
-    prefix = f"{store._SIGNUP_PREFIX}{event_id}#"
     view: Row = {"event": store._event_view(event, now), "unitTimezone": str(bundle["metadata"].get("timezone", ""))}
-    view.update({"allocations": [store._allocation_view(row, names) for row in _event_allocations(pk, event_id)]})
-    view.update({"signups": [store._signup_view(row) for row in store._prefix_rows(pk, prefix)]})
+    view["allocations"] = [store._allocation_view(row, names) for row in _event_allocations(pk, event_id)]
+    view["signups"] = [store._signup_view(row) for row in store._prefix_rows(pk, f"{store._SIGNUP_PREFIX}{event_id}#")]
     return view
 
 
 def _seller_campaign_row(db_campaign_id: str) -> Row:
-    """The seller campaign row from the campaignId-index GSI, or NOT_FOUND."""
     row = ledger._gsi_first(tables.campaigns, _CAMPAIGN_ID_GSI, "campaignId", db_campaign_id)
     if row is None:
         raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
@@ -92,13 +92,11 @@ def _seller_campaign_row(db_campaign_id: str) -> Row:
 
 
 def _active_uc_id(db_campaign_id: str) -> str:
-    """The unit campaign the seller campaign currently joins, or "" when it joins none."""
     guard = store._get_item(store._units(), {"pk": f"{_JOIN_PK}{db_campaign_id}", "sk": store._GUARD_SK})
     return str((guard or {}).get(_ACTIVE_UC_ATTR, ""))
 
 
 def _unit_metadata(unit_id: str) -> Row:
-    """The unit's METADATA row, or NOT_FOUND when the unit is gone."""
     row = store._get_item(store._units(), {"pk": f"{store._UNIT_PK_PREFIX}{unit_id}", "sk": store._METADATA_SK})
     if row is None:
         raise AppError(ErrorCode.NOT_FOUND, "Unit not found")
@@ -106,25 +104,17 @@ def _unit_metadata(unit_id: str) -> Row:
 
 
 def _live_or_past(row: Row, now: str, include_past: bool) -> bool:
-    """True when the event is still open for signups, or the caller asked for past events."""
-    if str(row.get("status", "")) == _CANCELLED_STATUS:
-        return False
-    return include_past or store._effective_status(row, now) in _LIVE_STATUSES
+    return str(row.get("status", "")) != _CANCELLED_STATUS and (
+        include_past or store._effective_status(row, now) in _LIVE_STATUSES
+    )
 
 
 def _my_signups(pk: str, event_id: str, profile_id: str) -> Rows:
-    """The campaign's own participant-safe signups for one event, ints coerced for GraphQL."""
     i, active = store._int_of, schedule._active_signups(pk, f"{store._SIGNUP_PREFIX}{event_id}#")
     rows = [{**r, "actualMinutes": i(r.get("actualMinutes")), "version": i(r.get("version"))} for r in active]
     return [
         cast(Row, ss_rules.project_participant_signup(r)) for r in rows if str(r.get("profileId", "")) == profile_id
     ]
-
-
-def _unit_display_name(meta: Row) -> str:
-    """The unit's display name, falling back to '<unitType> <unitNumber>' when unset."""
-    fallback = f"{meta.get('unitType', '')} {meta.get('unitNumber', '')}".strip()
-    return str(meta.get("displayName") or "").strip() or fallback
 
 
 def _opportunity(row: Row, metadata: Row, campaign_name: str, now: str, pk: str, profile_id: str) -> Row:
@@ -206,7 +196,6 @@ def update_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
 
 
 def _event_field_updates(event: Row, arguments: Dict[str, Any]) -> Dict[str, Any]:
-    """The validated field changes for an event edit; only the fields the input carries."""
     updates: Dict[str, Any] = {}
     if arguments.get("locationName") is not None:
         updates["locationName"] = ss_rules.validate_location_name(arguments["locationName"])
@@ -220,26 +209,29 @@ def _event_field_updates(event: Row, arguments: Dict[str, Any]) -> Dict[str, Any
 
 
 def _event_movement(bundle: Row, mid: str, kind: str, pid: str, event_id: str, now: str, actor: str, idem: str) -> Any:
-    """One append-only EVENT_ASSIGN/EVENT_RELEASE movement row (zero quantity deltas)."""
     return ledger._movement_row(bundle, mid, kind, pid, _ZERO_DELTAS, now, actor, idem, showAndSellId=event_id)
 
 
 def _cancelled_row(row: Row, now: str, **changes: Any) -> Row:
-    """The CANCELLED rewrite of one row: the zeroing changes, a bumped version, and the timestamp."""
-    cancelled: Row = {**row, "status": _CANCELLED_STATUS, "updatedAt": now}
-    cancelled["version"] = store._int_of(row.get("version")) + 1
+    cancelled: Row = {
+        **row,
+        "status": _CANCELLED_STATUS,
+        "updatedAt": now,
+        "version": store._int_of(row.get("version")) + 1,
+    }
     cancelled.update(changes)
     return cancelled
 
 
 def _queue_cancel_allocs(unit: TransactUnitOfWork, bundle: Row, event_id: str, now: str, actor: str, idem: str) -> Rows:
-    """Queue the CANCELLED rewrites and release movements for every OPEN allocation."""
     names, table, views = ledger._catalog_products(bundle["catalogId"]), store._ledger().table_name, []
     for row in _event_allocations(bundle["pk"], event_id):
         if row.get("status") == ss_rules.STATUS_OPEN:
             released = store._int_of(row.get("releasedQty")) + store._int_of(row.get("remainingQty"))
-            cancelled = _cancelled_row(row, now, remainingQty=0, releasedQty=released)
-            pid = str(row.get("productId", ""))
+            cancelled, pid = (
+                _cancelled_row(row, now, remainingQty=0, releasedQty=released),
+                str(row.get("productId", "")),
+            )
             unit.put(table, cancelled)
             unit.put(table, _event_movement(bundle, str(uuid.uuid4()), _RELEASE, pid, event_id, now, actor, idem))
             views.append(store._allocation_view(cancelled, names))
@@ -247,7 +239,6 @@ def _queue_cancel_allocs(unit: TransactUnitOfWork, bundle: Row, event_id: str, n
 
 
 def _queue_cancel_signups(unit: TransactUnitOfWork, pk: str, event: Row, event_id: str, now: str) -> Rows:
-    """Queue the CANCELLED rewrites, commitment deletes, and guard bumps for ACTIVE signups."""
     signups = schedule._active_signups(pk, f"{store._SIGNUP_PREFIX}{event_id}#")
     guards = {pid: store._guard_version(pid) for pid in {str(row.get("profileId", "")) for row in signups}}
     views: Rows = []
@@ -286,19 +277,16 @@ def cancel_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
 
 
 def _open_allocs(pk: str, pid: str) -> Rows:
-    """OPEN allocation rows for one product with plain-int remainingQty."""
     rows = [r for r in store._prefix_rows(pk, store._alloc_sk(pid, "")) if r.get("status") == ss_rules.STATUS_OPEN]
     return [{**r, "remainingQty": store._int_of(r.get("remainingQty"))} for r in rows]
 
 
 def _existing_alloc(pk: str, uc_id: str, eid: str, pid: str, start: str, end: str) -> Row:
-    """Read existing allocation row with int counts, or return a RELEASED zero fallback."""
     raw = store._get_item(store._ledger(), {"pk": pk, "sk": store._alloc_sk(pid, eid)})
     zero = {"allocatedQty": 0, "soldQty": 0, "releasedQty": 0, "remainingQty": 0, "version": 0}
     if raw is None:
-        base = {"unitCampaignId": uc_id, "showAndSellId": eid, "productId": pid}
-        base.update({"status": ss_rules.STATUS_RELEASED, "startAt": start, "endAt": end})
-        return {**base, **zero}
+        base = {"unitCampaignId": uc_id, "showAndSellId": eid, "productId": pid, "status": ss_rules.STATUS_RELEASED}
+        return {**base, "startAt": start, "endAt": end, **zero}
     return {**raw, **{k: store._int_of(raw.get(k)) for k in zero}}
 
 
@@ -372,6 +360,9 @@ _FIELD_HANDLERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     "unitCampaignShowAndSells": unit_campaign_show_and_sells,
     "showAndSellSchedule": show_and_sell_schedule,
     "scoutCampaignOpportunities": scout_campaign_opportunities,
+    "showAndSellDataset": dataset.show_and_sell_dataset,
+    "unitCampaignWeOweObligations": we_owe.unit_campaign_we_owe_obligations,
+    "unitCampaignCreditSummaries": dataset.unit_campaign_credit_summaries,
     "createShowAndSell": create_show_and_sell,
     "updateShowAndSell": update_show_and_sell,
     "cancelShowAndSell": cancel_show_and_sell,
@@ -381,6 +372,14 @@ _FIELD_HANDLERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     "signupScoutForShowAndSellSlot": schedule.signup_scout_for_show_and_sell_slot,
     "cancelShowAndSellSignup": schedule.cancel_show_and_sell_signup,
     "confirmShowAndSellWork": schedule.confirm_show_and_sell_work,
+    "createShowAndSellSale": sales.create_show_and_sell_sale,
+    "correctShowAndSellSale": sales.correct_show_and_sell_sale,
+    "voidShowAndSellSale": sales.void_show_and_sell_sale,
+    "setWeOweReservation": we_owe.set_we_owe_reservation,
+    "fulfillWeOwe": we_owe.fulfill_we_owe,
+    "updateShowAndSellRoundingDraft": dataset.update_show_and_sell_rounding_draft,
+    "finalizeShowAndSell": finalize.finalize_show_and_sell,
+    "reopenShowAndSell": finalize.reopen_show_and_sell,
 }
 
 

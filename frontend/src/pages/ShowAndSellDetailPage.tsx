@@ -5,28 +5,32 @@
  * Decodes the route's :unitId, :unitCampaignId, and :showAndSellId, fetches
  * GET_UNIT (for the unit's display name, the campaign's metadata, and its
  * active roster), UNIT_CAMPAIGN_INVENTORY (the positions the allocations
- * section edits against), and SHOW_AND_SELL_SCHEDULE (network-only, refetched
- * after event writes), and renders the event through three MUI tabs:
- * Allocations, Slots & Signups, and Work Confirmation. Breadcrumbs lead back
- * to /units, the unit, and the unit campaign; the header carries the event's
- * location name, its start-end window in the unit's timezone (plus the address
- * when set), a back button to the campaign, and the event's effective status
- * as a chip.
+ * section edits against), and SHOW_AND_SELL_DATASET (network-only, refetched
+ * after event writes), and renders the event through five MUI tabs in
+ * workflow order: Allocations, Slots & Signups, Work Confirmation, Sales
+ * Desk, and Finalization & Reopen. Breadcrumbs lead back to /units, the unit,
+ * and the unit campaign; the header carries the event's location name, its
+ * start-end window in the unit's timezone (plus the address when set), a back
+ * button to the campaign, the event's effective status as a chip, and a
+ * "Printable Sheets" button that opens the printable Sales Sheet / Payment
+ * Help Sheet dialog - which the Sales Desk section can also open.
  */
 
 import React, { useState, type SyntheticEvent } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
-import { Box, Tabs, Tab, Chip } from '@mui/material';
+import { Box, Button, Stack, Tabs, Tab, Chip } from '@mui/material';
 import {
   Inventory as AllocationsIcon,
   Event as SlotsIcon,
   Assignment as WorkIcon,
+  PointOfSale as SalesIcon,
+  FactCheck as FinalizationIcon,
 } from '@mui/icons-material';
 
 import { GET_UNIT } from '../lib/unitGraphql';
 import { UNIT_CAMPAIGN_INVENTORY } from '../lib/inventoryGraphql';
-import { SHOW_AND_SELL_SCHEDULE } from '../lib/showAndSellGraphql';
+import { SHOW_AND_SELL_DATASET } from '../lib/showAndSellGraphql';
 import { PageHeader } from '../components/PageHeader';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
@@ -35,25 +39,27 @@ import { NavBreadcrumbs } from '../components/NavBreadcrumbs';
 import { EventAllocationsSection } from '../components/showSell/EventAllocationsSection';
 import { EventSlotsAndSignupsSection, type RosterScout } from '../components/showSell/EventSlotsAndSignupsSection';
 import { EventWorkSection } from '../components/showSell/EventWorkSection';
+import { EventSalesSection } from '../components/showSell/EventSalesSection';
+import { EventFinalizationSection } from '../components/showSell/EventFinalizationSection';
+import { PrintableSheetsDialog } from '../components/showSell/PrintableSheetsDialog';
 import type {
   GqlUnitFieldsFragment,
   GqlUnitCampaign,
   GqlUnitCampaignInventoryQuery,
-  GqlShowAndSellScheduleQuery,
-  GqlShowAndSellFieldsFragment,
-  GqlEventInventoryAllocationFieldsFragment,
-  GqlShowAndSellSignupFieldsFragment,
-  GqlInventoryPositionFieldsFragment,
+  GqlShowAndSellDatasetQuery,
 } from '../types';
 
 /** The campaign inventory snapshot, as fetched by UNIT_CAMPAIGN_INVENTORY. */
 type InventorySnapshot = GqlUnitCampaignInventoryQuery['unitCampaignInventory'];
 
-/** The schedule snapshot, as fetched by SHOW_AND_SELL_SCHEDULE. */
-type ScheduleSnapshot = GqlShowAndSellScheduleQuery['showAndSellSchedule'];
+/** One row of the unit admin's dataset for a single Show & Sell event. */
+type DatasetRow = GqlShowAndSellDatasetQuery['showAndSellDataset'];
 
-/** The three tab identifiers; the order here is the tab order on screen. */
-type ScheduleTabValue = 'allocations' | 'slots' | 'work';
+/** The event itself, including its saved rounding draft. */
+type EventRow = DatasetRow['event'];
+
+/** The five tab identifiers; the order here is the tab order on screen. */
+type ScheduleTabValue = 'allocations' | 'slots' | 'work' | 'sales' | 'finalization';
 
 /** Decodes a route param, falling back to the empty string when absent. */
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
@@ -81,11 +87,11 @@ const formatInTimezone = (iso: string, timeZone: string): string =>
   }).format(new Date(iso));
 
 /** The event's start-end window formatted in the unit's timezone. */
-const formatEventWindow = (event: GqlShowAndSellFieldsFragment, unitTimezone: string): string =>
+const formatEventWindow = (event: EventRow, unitTimezone: string): string =>
   `${formatInTimezone(event.startAt, unitTimezone)} – ${formatInTimezone(event.endAt, unitTimezone)}`;
 
 /** The header subtitle: the event window, the unit timezone, and the address when set. */
-const getHeaderSubtitle = (event: GqlShowAndSellFieldsFragment, unitTimezone: string): string => {
+const getHeaderSubtitle = (event: EventRow, unitTimezone: string): string => {
   const windowAndZone = `${formatEventWindow(event, unitTimezone)} · ${unitTimezone}`;
   return event.address ? `${windowAndZone} · ${event.address}` : windowAndZone;
 };
@@ -98,9 +104,9 @@ const queriedUnit = (data: { unit: GqlUnitFieldsFragment | null } | undefined): 
 const queriedInventory = (data: GqlUnitCampaignInventoryQuery | undefined): InventorySnapshot | undefined =>
   data?.unitCampaignInventory;
 
-/** The schedule snapshot from the schedule query result (undefined when there is no data). */
-const queriedSchedule = (data: GqlShowAndSellScheduleQuery | undefined): ScheduleSnapshot | undefined =>
-  data?.showAndSellSchedule;
+/** The dataset row from the dataset query result (undefined when there is no data). */
+const queriedDataset = (data: GqlShowAndSellDatasetQuery | undefined): DatasetRow | undefined =>
+  data?.showAndSellDataset;
 
 /** The campaign matching the route param within a unit's campaigns, if any. */
 const findUnitCampaign = (
@@ -109,15 +115,15 @@ const findUnitCampaign = (
 ): GqlUnitCampaign | undefined => unit?.campaigns.find((entry) => entry.unitCampaignId === unitCampaignId);
 
 /** True while any of the page's three queries is still in flight. */
-const anyQueryLoading = (unitLoading: boolean, inventoryLoading: boolean, scheduleLoading: boolean): boolean =>
-  unitLoading || inventoryLoading || scheduleLoading;
+const anyQueryLoading = (unitLoading: boolean, inventoryLoading: boolean, datasetLoading: boolean): boolean =>
+  unitLoading || inventoryLoading || datasetLoading;
 
 /** The first of the three query errors, if any query failed. */
 const firstQueryError = (
   unitError: Error | undefined,
   inventoryError: Error | undefined,
-  scheduleError: Error | undefined,
-): Error | undefined => unitError ?? inventoryError ?? scheduleError;
+  datasetError: Error | undefined,
+): Error | undefined => unitError ?? inventoryError ?? datasetError;
 
 /** The campaign's ACTIVE memberships as the roster the slots section signs up. */
 const getActiveRoster = (campaign: GqlUnitCampaign): RosterScout[] =>
@@ -129,28 +135,28 @@ const getActiveRoster = (campaign: GqlUnitCampaign): RosterScout[] =>
       sellerName: membership.sellerName,
     }));
 
-/** The four pieces of a resolved schedule view. */
-interface ScheduleViewPieces {
+/** The four pieces of a resolved event view. */
+interface DetailViewPieces {
   unit: GqlUnitFieldsFragment;
   campaign: GqlUnitCampaign;
   inventory: InventorySnapshot;
-  schedule: ScheduleSnapshot;
+  dataset: DatasetRow;
 }
 
 /** The resolved view pieces, or null when any of the four is missing. */
-const resolveScheduleView = (
+const resolveDetailView = (
   unit: GqlUnitFieldsFragment | null | undefined,
   campaign: GqlUnitCampaign | undefined,
   inventory: InventorySnapshot | undefined,
-  schedule: ScheduleSnapshot | undefined,
-): ScheduleViewPieces | null => {
-  if (!unit || !campaign || !inventory || !schedule) {
+  dataset: DatasetRow | undefined,
+): DetailViewPieces | null => {
+  if (!unit || !campaign || !inventory || !dataset) {
     return null;
   }
-  return { unit, campaign, inventory, schedule };
+  return { unit, campaign, inventory, dataset };
 };
 
-/** The not-found message for whichever piece of the schedule view is missing. */
+/** The not-found message for whichever piece of the event view is missing. */
 const getNotFoundMessage = (
   unit: GqlUnitFieldsFragment | null | undefined,
   campaign: GqlUnitCampaign | undefined,
@@ -168,7 +174,7 @@ const getNotFoundMessage = (
   if (!inventory) {
     return `No inventory snapshot is available for unit campaign "${unitCampaignId}".`;
   }
-  return `No Show & Sell schedule is available for event "${showAndSellId}".`;
+  return `No Show & Sell dataset is available for event "${showAndSellId}".`;
 };
 
 interface ScheduleTabsProps {
@@ -176,93 +182,129 @@ interface ScheduleTabsProps {
   onTabChange: (event: SyntheticEvent, newValue: string) => void;
 }
 
-/** The three Show & Sell tabs. */
+/** The five Show & Sell tabs, in workflow order. */
 const ScheduleTabs: React.FC<ScheduleTabsProps> = ({ tabValue, onTabChange }) => (
   <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 3 }}>
     <Tabs value={tabValue} onChange={onTabChange}>
       <Tab label="Allocations" value="allocations" icon={<AllocationsIcon />} iconPosition="start" />
       <Tab label="Slots & Signups" value="slots" icon={<SlotsIcon />} iconPosition="start" />
       <Tab label="Work Confirmation" value="work" icon={<WorkIcon />} iconPosition="start" />
+      <Tab label="Sales Desk" value="sales" icon={<SalesIcon />} iconPosition="start" />
+      <Tab label="Finalization & Reopen" value="finalization" icon={<FinalizationIcon />} iconPosition="start" />
     </Tabs>
   </Box>
 );
 
-interface ScheduleSectionsProps {
+/** Everything the active tab's section can read from the resolved view. */
+interface SectionProps {
   tab: ScheduleTabValue;
-  event: GqlShowAndSellFieldsFragment;
+  event: EventRow;
   unitTimezone: string;
-  allocations: GqlEventInventoryAllocationFieldsFragment[];
-  positions: GqlInventoryPositionFieldsFragment[];
-  signups: GqlShowAndSellSignupFieldsFragment[];
+  allocations: DatasetRow['allocations'];
+  positions: InventorySnapshot['positions'];
+  signups: DatasetRow['signups'];
+  sales: DatasetRow['sales'];
+  catalogProducts: DatasetRow['catalogProducts'];
+  unitPaymentMethods: DatasetRow['unitPaymentMethods'];
+  dataset: DatasetRow;
   roster: RosterScout[];
   refetchAll: () => void;
+  onOpenPrintableSheets: () => void;
 }
 
-/** The sections behind the active tab; event writes refetch the schedule and inventory. */
-const ScheduleSections: React.FC<ScheduleSectionsProps> = ({
-  tab,
+/** One renderer per tab value; each is a tiny function so the dispatch stays simple. */
+const renderAllocationsSection = ({ event, allocations, positions, refetchAll }: SectionProps) => (
+  <EventAllocationsSection event={event} allocations={allocations} positions={positions} onChanged={refetchAll} />
+);
+
+const renderSlotsAndSignupsSection = ({ event, unitTimezone, signups, roster, refetchAll }: SectionProps) => (
+  <EventSlotsAndSignupsSection
+    event={event}
+    unitTimezone={unitTimezone}
+    signups={signups}
+    roster={roster}
+    onChanged={refetchAll}
+  />
+);
+
+const renderWorkSection = ({ event, signups, refetchAll }: SectionProps) => (
+  <EventWorkSection event={event} signups={signups} onChanged={refetchAll} />
+);
+
+const renderSalesSection = ({
   event,
   unitTimezone,
+  catalogProducts,
+  unitPaymentMethods,
   allocations,
-  positions,
-  signups,
-  roster,
+  sales,
   refetchAll,
-}) => {
-  if (tab === 'allocations') {
-    return (
-      <EventAllocationsSection
-        event={event}
-        allocations={allocations}
-        positions={positions}
-        onChanged={refetchAll}
-      />
-    );
-  }
-  if (tab === 'slots') {
-    return (
-      <EventSlotsAndSignupsSection
-        event={event}
-        unitTimezone={unitTimezone}
-        signups={signups}
-        roster={roster}
-        onChanged={refetchAll}
-      />
-    );
-  }
-  return <EventWorkSection event={event} signups={signups} onChanged={refetchAll} />;
+  onOpenPrintableSheets,
+}: SectionProps) => (
+  <EventSalesSection
+    event={event}
+    unitTimezone={unitTimezone}
+    catalogProducts={catalogProducts}
+    unitPaymentMethods={unitPaymentMethods}
+    allocations={allocations}
+    sales={sales}
+    onChanged={refetchAll}
+    onOpenPrintableSheets={onOpenPrintableSheets}
+  />
+);
+
+const renderFinalizationSection = ({ dataset, refetchAll }: SectionProps) => (
+  <EventFinalizationSection dataset={dataset} onChanged={refetchAll} />
+);
+
+/** The renderer type: every section renderer takes the full section props. */
+type SectionRenderer = (props: SectionProps) => React.ReactElement;
+
+/** One renderer per tab value; the Record keeps the mapping exhaustive. */
+const SECTION_RENDERERS: Record<ScheduleTabValue, SectionRenderer> = {
+  allocations: renderAllocationsSection,
+  slots: renderSlotsAndSignupsSection,
+  work: renderWorkSection,
+  sales: renderSalesSection,
+  finalization: renderFinalizationSection,
 };
 
-interface ScheduleDetailViewProps {
+/** The section behind the active tab; event writes refetch the dataset and inventory. */
+const ScheduleSections: React.FC<SectionProps> = (props) => SECTION_RENDERERS[props.tab](props);
+
+interface EventDetailViewProps {
   unit: GqlUnitFieldsFragment;
   campaign: GqlUnitCampaign;
   inventory: InventorySnapshot;
-  schedule: ScheduleSnapshot;
+  dataset: DatasetRow;
   onBackToUnits: () => void;
   onBackToUnit: () => void;
   onBackToCampaign: () => void;
   refetchAll: () => void;
 }
 
-/** The resolved schedule view: breadcrumbs, header, tabs, and the active sections. */
-const ScheduleDetailView: React.FC<ScheduleDetailViewProps> = ({
+/** The resolved event view: breadcrumbs, header, tabs, sections, and the print dialog. */
+const EventDetailView: React.FC<EventDetailViewProps> = ({
   unit,
   campaign,
   inventory,
-  schedule,
+  dataset,
   onBackToUnits,
   onBackToUnit,
   onBackToCampaign,
   refetchAll,
 }) => {
   const [tab, setTab] = useState<ScheduleTabValue>('allocations');
+  const [printOpen, setPrintOpen] = useState(false);
 
-  const event = schedule.event;
+  const event = dataset.event;
   const roster = getActiveRoster(campaign);
 
   const handleTabChange = (_event: SyntheticEvent, newValue: string) => {
     setTab(newValue as ScheduleTabValue);
   };
+
+  const openPrintableSheets = () => setPrintOpen(true);
 
   return (
     <Box>
@@ -276,25 +318,38 @@ const ScheduleDetailView: React.FC<ScheduleDetailViewProps> = ({
       />
       <PageHeader
         title={event.locationName}
-        subtitle={getHeaderSubtitle(event, schedule.unitTimezone)}
+        subtitle={getHeaderSubtitle(event, dataset.unitTimezone)}
         backButton={{
           onClick: onBackToCampaign,
           label: 'Back',
           'aria-label': 'Back to campaign',
         }}
-        action={<Chip label={event.effectiveStatus} size="small" variant="outlined" />}
+        action={
+          <Stack direction="row" spacing={1} alignItems="center">
+            <Chip label={event.effectiveStatus} size="small" variant="outlined" />
+            <Button size="small" variant="outlined" onClick={openPrintableSheets}>
+              Printable Sheets
+            </Button>
+          </Stack>
+        }
       />
       <ScheduleTabs tabValue={tab} onTabChange={handleTabChange} />
       <ScheduleSections
         tab={tab}
         event={event}
-        unitTimezone={schedule.unitTimezone}
-        allocations={schedule.allocations}
+        unitTimezone={dataset.unitTimezone}
+        allocations={dataset.allocations}
         positions={inventory.positions}
-        signups={schedule.signups}
+        signups={dataset.signups}
+        sales={dataset.sales}
+        catalogProducts={dataset.catalogProducts}
+        unitPaymentMethods={dataset.unitPaymentMethods}
+        dataset={dataset}
         roster={roster}
         refetchAll={refetchAll}
+        onOpenPrintableSheets={openPrintableSheets}
       />
+      <PrintableSheetsDialog open={printOpen} onClose={() => setPrintOpen(false)} dataset={dataset} />
     </Box>
   );
 };
@@ -314,7 +369,7 @@ export const ShowAndSellDetailPage: React.FC = () => {
     variables: { unitCampaignId },
     fetchPolicy: 'network-only',
   });
-  const scheduleQuery = useQuery<GqlShowAndSellScheduleQuery>(SHOW_AND_SELL_SCHEDULE, {
+  const datasetQuery = useQuery<GqlShowAndSellDatasetQuery>(SHOW_AND_SELL_DATASET, {
     variables: { showAndSellId },
     fetchPolicy: 'network-only',
   });
@@ -322,11 +377,11 @@ export const ShowAndSellDetailPage: React.FC = () => {
   const unit = queriedUnit(unitQuery.data);
   const campaign = findUnitCampaign(unit, unitCampaignId);
   const inventory = queriedInventory(inventoryQuery.data);
-  const schedule = queriedSchedule(scheduleQuery.data);
-  const queryError = firstQueryError(unitQuery.error, inventoryQuery.error, scheduleQuery.error);
-  const pieces = resolveScheduleView(unit, campaign, inventory, schedule);
+  const dataset = queriedDataset(datasetQuery.data);
+  const queryError = firstQueryError(unitQuery.error, inventoryQuery.error, datasetQuery.error);
+  const pieces = resolveDetailView(unit, campaign, inventory, dataset);
 
-  if (anyQueryLoading(unitQuery.loading, inventoryQuery.loading, scheduleQuery.loading)) {
+  if (anyQueryLoading(unitQuery.loading, inventoryQuery.loading, datasetQuery.loading)) {
     return <LoadingState />;
   }
 
@@ -348,11 +403,11 @@ export const ShowAndSellDetailPage: React.FC = () => {
   }
 
   return (
-    <ScheduleDetailView
+    <EventDetailView
       unit={pieces.unit}
       campaign={pieces.campaign}
       inventory={pieces.inventory}
-      schedule={pieces.schedule}
+      dataset={pieces.dataset}
       onBackToUnits={() => {
         void navigate('/units');
       }}
@@ -363,7 +418,7 @@ export const ShowAndSellDetailPage: React.FC = () => {
         void navigate(campaignPath(unitId, unitCampaignId));
       }}
       refetchAll={() => {
-        void scheduleQuery.refetch();
+        void datasetQuery.refetch();
         void inventoryQuery.refetch();
       }}
     />

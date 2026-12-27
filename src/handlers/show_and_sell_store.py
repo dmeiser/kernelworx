@@ -261,15 +261,10 @@ def _commit_write(arguments: Dict[str, Any], caller_id: str, operation: str, res
 
 def _slot_view(slot: Dict[str, Any]) -> Dict[str, Any]:
     """The public ShowAndSellSlot projection of one stored slot."""
-    return {
-        "slotId": str(slot.get("slotId", "")),
-        "label": slot.get("label"),
-        "startAt": str(slot.get("startAt", "")),
-        "endAt": str(slot.get("endAt", "")),
-        "capacity": _int_of(slot.get("capacity")),
-        "activeCount": _int_of(slot.get("activeCount")),
-        "version": _int_of(slot.get("version")),
-    }
+    view: Dict[str, Any] = {"slotId": str(slot.get("slotId", "")), "label": slot.get("label")}
+    view.update({"startAt": str(slot.get("startAt", "")), "endAt": str(slot.get("endAt", ""))})
+    view.update({"capacity": _int_of(slot.get("capacity")), "activeCount": _int_of(slot.get("activeCount"))})
+    return {**view, "version": _int_of(slot.get("version"))}
 
 
 def _effective_status(row: Dict[str, Any], now_iso: str) -> str:
@@ -279,29 +274,33 @@ def _effective_status(row: Dict[str, Any], now_iso: str) -> str:
     return effective
 
 
+def _draft_list(row: Dict[str, Any]) -> List[Dict[str, Any]]:
+    draft = row.get("roundingDraftByProfileId") or {}
+    return [{"profileId": str(k), "cents": _int_of(v)} for k, v in sorted(draft.items()) if _int_of(v) > 0]
+
+
 def _event_view(row: Dict[str, Any], now_iso: str) -> Dict[str, Any]:
     """The public ShowAndSell projection of one stored event row."""
-    return {
-        "showAndSellId": str(row.get("showAndSellId", "")),
-        "unitId": str(row.get("unitId", "")),
-        "unitCampaignId": str(row.get("unitCampaignId", "")),
-        "locationName": str(row.get("locationName", "")),
-        "address": row.get("address"),
-        "startAt": str(row.get("startAt", "")),
-        "endAt": str(row.get("endAt", "")),
-        "status": str(row.get("status", "")),
-        "effectiveStatus": _effective_status(row, now_iso),
-        "splitMethod": str(row.get("splitMethod", "")),
-        "weOweEnabled": bool(row.get("weOweEnabled", False)),
-        "slots": [_slot_view(slot) for slot in row.get("slots") or []],
-        "productIds": [str(pid) for pid in row.get("productIds") or []],
-        "approvedFinalizationId": row.get("approvedFinalizationId"),
-        "latestFinalizationId": row.get("latestFinalizationId"),
-        "cancellationReason": row.get("cancellationReason"),
-        "version": _int_of(row.get("version")),
-        "createdAt": str(row.get("createdAt", "")),
-        "updatedAt": str(row.get("updatedAt", "")),
-    }
+    view: Dict[str, Any] = {"showAndSellId": str(row.get("showAndSellId", "")), "unitId": str(row.get("unitId", ""))}
+    view.update(
+        {"unitCampaignId": str(row.get("unitCampaignId", "")), "locationName": str(row.get("locationName", ""))}
+    )
+    view.update(
+        {"address": row.get("address"), "startAt": str(row.get("startAt", "")), "endAt": str(row.get("endAt", ""))}
+    )
+    view.update({"status": str(row.get("status", "")), "effectiveStatus": _effective_status(row, now_iso)})
+    view.update({"splitMethod": str(row.get("splitMethod", "")), "weOweEnabled": bool(row.get("weOweEnabled", False))})
+    view.update({"roundingDraft": _draft_list(row), "slots": [_slot_view(slot) for slot in row.get("slots") or []]})
+    view.update({"productIds": [str(pid) for pid in row.get("productIds") or []]})
+    view.update(
+        {
+            "approvedFinalizationId": row.get("approvedFinalizationId"),
+            "latestFinalizationId": row.get("latestFinalizationId"),
+        }
+    )
+    view.update({"cancellationReason": row.get("cancellationReason"), "version": _int_of(row.get("version"))})
+    view.update({"createdAt": str(row.get("createdAt", "")), "updatedAt": str(row.get("updatedAt", ""))})
+    return view
 
 
 def _allocation_view(row: Dict[str, Any], product_names: Dict[str, str]) -> Dict[str, Any]:

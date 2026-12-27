@@ -1,5 +1,5 @@
 /**
- * GraphQL documents for the Show & Sell operations (slice 3B).
+ * GraphQL documents for the Show & Sell operations (slices 3B and 5).
  *
  * These mirror `tofu/application/schema/schema.graphql` one-for-one;
  * `npm run codegen` turns them into the `Gql*` operation types in
@@ -10,11 +10,15 @@
  *
  * The fragments compose bottom-up: slots stand alone; events embed slots;
  * allocations and warnings stand alone; signups and participant signups
- * stand alone; opportunities embed slots and participant signups. Every
+ * stand alone; opportunities embed slots and participant signups; sales
+ * embed payment-method snapshots and sale lines (their revisions embed
+ * both too); obligations embed their fulfillments; finalizations embed
+ * warnings; previews and credit summaries inline their entry lists. Every
  * document that spreads a fragment interpolates it inside its own `gql`
  * template literal, so Apollo Client never resolves an undefined fragment
- * (error #124). The inventory assignment borrows `INVENTORY_POSITION_FRAGMENT`
- * from `./inventoryGraphql` for the positions its result returns.
+ * (error #124). The inventory assignment, the we-owe mutations, and
+ * finalization borrow `INVENTORY_POSITION_FRAGMENT` from `./inventoryGraphql`
+ * for the positions their results return.
  */
 
 import { gql } from '@apollo/client';
@@ -34,7 +38,15 @@ export const SHOW_AND_SELL_SLOT_FRAGMENT = gql`
   }
 `;
 
-/** A Show & Sell event with its slots, window, split method, and we-owe flag. */
+/**
+ * A Show & Sell event with its slots, window, split method, and we-owe flag.
+ *
+ * Deliberately frozen at the slice 3B field list: it does NOT select
+ * `roundingDraft`, because slice 4 tests mock this exact fragment shape.
+ * Documents that need the draft rounding assignments (the dataset query,
+ * the rounding-draft mutation, finalization, and reopening) select
+ * `roundingDraft { profileId cents }` alongside this spread instead.
+ */
 export const SHOW_AND_SELL_FRAGMENT = gql`
   ${SHOW_AND_SELL_SLOT_FRAGMENT}
   fragment ShowAndSellFields on ShowAndSell {
@@ -153,6 +165,241 @@ export const SHOW_AND_SELL_OPPORTUNITY_FRAGMENT = gql`
 `;
 
 // ---------------------------------------------------------------------------
+// Slice 5 fragments: sales, we-owe obligations, and finalization
+// ---------------------------------------------------------------------------
+
+/**
+ * The payment method a buyer paid with, captured at sale time so later edits
+ * to the method cannot rewrite sale history.
+ */
+export const PAYMENT_METHOD_SNAPSHOT_FRAGMENT = gql`
+  fragment PaymentMethodSnapshotFields on PaymentMethodSnapshot {
+    methodCode
+    displayName
+    otherDetails
+  }
+`;
+
+/**
+ * One product line of a Show & Sell sale, with the product, price, and
+ * quantities captured at sale time.
+ */
+export const SHOW_AND_SELL_SALE_LINE_FRAGMENT = gql`
+  fragment ShowAndSellSaleLineFields on ShowAndSellSaleLine {
+    lineItemId
+    productId
+    productNameSnapshot
+    unitPriceCentsSnapshot
+    immediateQty
+    weOweQty
+    subtotalCents
+  }
+`;
+
+/**
+ * A sale recorded at a Show & Sell event, with its buyer, payment snapshot,
+ * product lines, and every recorded correction in `priorRevisions`.
+ */
+export const SHOW_AND_SELL_SALE_FRAGMENT = gql`
+  ${PAYMENT_METHOD_SNAPSHOT_FRAGMENT}
+  ${SHOW_AND_SELL_SALE_LINE_FRAGMENT}
+  fragment ShowAndSellSaleFields on ShowAndSellSale {
+    saleId
+    showAndSellId
+    unitCampaignId
+    saleAt
+    status
+    revision
+    buyerName
+    buyerPhone
+    buyerEmail
+    paymentMethodSnapshot {
+      ...PaymentMethodSnapshotFields
+    }
+    lineItems {
+      ...ShowAndSellSaleLineFields
+    }
+    totalCents
+    priorRevisions {
+      revision
+      saleAt
+      buyerName
+      buyerPhone
+      buyerEmail
+      paymentMethodSnapshot {
+        ...PaymentMethodSnapshotFields
+      }
+      lineItems {
+        ...ShowAndSellSaleLineFields
+      }
+      totalCents
+      editedByAccountId
+      editedAt
+      reason
+    }
+    enteredByAccountId
+    voidedByAccountId
+    voidedAt
+    voidReason
+    version
+    createdAt
+    updatedAt
+  }
+`;
+
+/**
+ * A we-owe obligation: stock a buyer was promised at a sale but has not yet
+ * received, with every fulfillment recorded against it.
+ */
+export const WE_OWE_OBLIGATION_FRAGMENT = gql`
+  fragment WeOweObligationFields on WeOweObligation {
+    weOweId
+    unitId
+    unitCampaignId
+    showAndSellId
+    locationName
+    saleId
+    lineItemId
+    productId
+    productNameSnapshot
+    unitPriceCentsSnapshot
+    buyerName
+    buyerPhone
+    buyerEmail
+    originalQty
+    fulfilledQty
+    cancelledQty
+    remainingQty
+    reservedQty
+    uncoveredQty
+    totalValueCents
+    status
+    closeReason
+    fulfillments {
+      fulfillmentId
+      quantity
+      source
+      movementId
+      occurredAt
+      actorAccountId
+      note
+    }
+    version
+    createdAt
+    updatedAt
+  }
+`;
+
+/**
+ * A Show & Sell finalization: the settled record of an event's sales, cash,
+ * returns, and scout credits, with the warnings raised while settling it.
+ */
+export const SHOW_AND_SELL_FINALIZATION_FRAGMENT = gql`
+  ${ALLOCATION_WARNING_FRAGMENT}
+  fragment ShowAndSellFinalizationFields on ShowAndSellFinalization {
+    finalizationId
+    showAndSellId
+    unitCampaignId
+    versionNumber
+    status
+    previousFinalizationId
+    sourceEventVersion
+    wholePoolCents
+    splitMethod
+    cash {
+      calculatedExpectedCashCents
+      manualAdjustmentCents
+      manualAdjustmentReason
+      adjustedExpectedCashCents
+      actualCashCents
+      discrepancyCents
+      discrepancyExplanation
+    }
+    returnLines {
+      productId
+      productName
+      expectedReturnQty
+      actualReturnQty
+      varianceQty
+      reason
+    }
+    credits {
+      profileId
+      sellerName
+      campaignId
+      actualMinutes
+      baseShareCents
+      roundingCents
+      totalCreditCents
+    }
+    warnings {
+      ...AllocationWarningFields
+    }
+    saleCount
+    totalConfirmedMinutes
+    approvedByAccountId
+    approvedAt
+    suspendedByAccountId
+    suspendedAt
+    suspensionReason
+  }
+`;
+
+/**
+ * A dry-run preview of finalizing the event: the cash the sales calculate
+ * to, the split it would apply, the returns and credits it would produce,
+ * and whether finalization is allowed yet.
+ */
+export const SHOW_AND_SELL_FINALIZATION_PREVIEW_FRAGMENT = gql`
+  fragment ShowAndSellFinalizationPreviewFields on ShowAndSellFinalizationPreview {
+    wholePoolCents
+    calculatedExpectedCashCents
+    splitMethod
+    totalConfirmedMinutes
+    unassignedCents
+    expectedReturns {
+      productId
+      productName
+      expectedReturnQty
+    }
+    scoutPreviews {
+      profileId
+      sellerName
+      campaignId
+      actualMinutes
+      baseShareCents
+      roundingCents
+      totalCreditCents
+    }
+    openWeOweCount
+    canFinalize
+    blockingReasons
+  }
+`;
+
+/**
+ * A scout's credit summary on a seller campaign: every finalization's credit
+ * entry behind the campaign-level total.
+ */
+export const SCOUT_CAMPAIGN_CREDIT_SUMMARY_FRAGMENT = gql`
+  fragment ScoutCampaignCreditSummaryFields on ScoutCampaignCreditSummary {
+    unitCampaignId
+    campaignId
+    profileId
+    sellerName
+    approvedAmountCents
+    entries {
+      showAndSellId
+      finalizationId
+      amountCents
+      actualMinutes
+    }
+    version
+    updatedAt
+  }
+`;
+
+// ---------------------------------------------------------------------------
 // Queries
 // ---------------------------------------------------------------------------
 
@@ -193,6 +440,90 @@ export const SCOUT_CAMPAIGN_OPPORTUNITIES = gql`
   query ScoutCampaignOpportunities($campaignId: ID!, $includePast: Boolean) {
     scoutCampaignOpportunities(campaignId: $campaignId, includePast: $includePast) {
       ...ShowAndSellOpportunityFields
+    }
+  }
+`;
+
+/** The unit admin's full dataset for one event: the event, catalog, payment methods, allocations, signups, sales, obligations, preview, and finalization history. */
+export const SHOW_AND_SELL_DATASET = gql`
+  ${SHOW_AND_SELL_FRAGMENT}
+  ${EVENT_INVENTORY_ALLOCATION_FRAGMENT}
+  ${SHOW_AND_SELL_SIGNUP_FRAGMENT}
+  ${SHOW_AND_SELL_SALE_FRAGMENT}
+  ${WE_OWE_OBLIGATION_FRAGMENT}
+  ${SHOW_AND_SELL_FINALIZATION_PREVIEW_FRAGMENT}
+  ${SHOW_AND_SELL_FINALIZATION_FRAGMENT}
+  query ShowAndSellDataset($showAndSellId: ID!, $finalizationVersion: Int) {
+    showAndSellDataset(showAndSellId: $showAndSellId, finalizationVersion: $finalizationVersion) {
+      unitId
+      unitDisplayName
+      unitTimezone
+      unitCampaignId
+      campaignName
+      campaignYear
+      catalogId
+      catalogProducts {
+        productId
+        productName
+        description
+        priceCents
+        sortOrder
+      }
+      unitPaymentMethods {
+        paymentMethodId
+        displayName
+        isBuiltIn
+        isActive
+        hasQrCode
+      }
+      event {
+        ...ShowAndSellFields
+        roundingDraft {
+          profileId
+          cents
+        }
+      }
+      allocations {
+        ...EventInventoryAllocationFields
+      }
+      signups {
+        ...ShowAndSellSignupFields
+      }
+      sales {
+        ...ShowAndSellSaleFields
+      }
+      weOweObligations {
+        ...WeOweObligationFields
+      }
+      finalizationPreview {
+        ...ShowAndSellFinalizationPreviewFields
+      }
+      finalizations {
+        ...ShowAndSellFinalizationFields
+      }
+      selectedFinalization {
+        ...ShowAndSellFinalizationFields
+      }
+    }
+  }
+`;
+
+/** Every we-owe obligation on a unit campaign, optionally restricted to one status. */
+export const UNIT_CAMPAIGN_WE_OWE_OBLIGATIONS = gql`
+  ${WE_OWE_OBLIGATION_FRAGMENT}
+  query UnitCampaignWeOweObligations($unitCampaignId: ID!, $status: WeOweStatus) {
+    unitCampaignWeOweObligations(unitCampaignId: $unitCampaignId, status: $status) {
+      ...WeOweObligationFields
+    }
+  }
+`;
+
+/** Every scout's credit summary on a seller campaign credited through the unit campaign's Show & Sell events. */
+export const UNIT_CAMPAIGN_CREDIT_SUMMARIES = gql`
+  ${SCOUT_CAMPAIGN_CREDIT_SUMMARY_FRAGMENT}
+  query UnitCampaignCreditSummaries($unitCampaignId: ID!) {
+    unitCampaignCreditSummaries(unitCampaignId: $unitCampaignId) {
+      ...ScoutCampaignCreditSummaryFields
     }
   }
 `;
@@ -301,6 +632,130 @@ export const CONFIRM_SHOW_AND_SELL_WORK = gql`
   mutation ConfirmShowAndSellWork($input: ConfirmShowAndSellWorkInput!) {
     confirmShowAndSellWork(input: $input) {
       ...ShowAndSellSignupFields
+    }
+  }
+`;
+
+/** Records a sale at the event with the buyer, payment method, and product lines; returns the created sale. */
+export const CREATE_SHOW_AND_SELL_SALE = gql`
+  ${SHOW_AND_SELL_SALE_FRAGMENT}
+  mutation CreateShowAndSellSale($input: CreateShowAndSellSaleInput!) {
+    createShowAndSellSale(input: $input) {
+      ...ShowAndSellSaleFields
+    }
+  }
+`;
+
+/** Corrects a recorded sale; the correction appends to the sale's revision history; returns the corrected sale. */
+export const CORRECT_SHOW_AND_SELL_SALE = gql`
+  ${SHOW_AND_SELL_SALE_FRAGMENT}
+  mutation CorrectShowAndSellSale($input: CorrectShowAndSellSaleInput!) {
+    correctShowAndSellSale(input: $input) {
+      ...ShowAndSellSaleFields
+    }
+  }
+`;
+
+/** Voids a recorded sale so it no longer counts toward the event's totals; returns the voided sale. */
+export const VOID_SHOW_AND_SELL_SALE = gql`
+  ${SHOW_AND_SELL_SALE_FRAGMENT}
+  mutation VoidShowAndSellSale($input: VoidShowAndSellSaleInput!) {
+    voidShowAndSellSale(input: $input) {
+      ...ShowAndSellSaleFields
+    }
+  }
+`;
+
+/** Sets the kernel stock reserved for a we-owe obligation; returns the updated obligation and the touched position. */
+export const SET_WE_OWE_RESERVATION = gql`
+  ${WE_OWE_OBLIGATION_FRAGMENT}
+  ${INVENTORY_POSITION_FRAGMENT}
+  mutation SetWeOweReservation($input: SetWeOweReservationInput!) {
+    setWeOweReservation(input: $input) {
+      obligation {
+        ...WeOweObligationFields
+      }
+      position {
+        ...InventoryPositionFields
+      }
+    }
+  }
+`;
+
+/** Delivers stock against a we-owe obligation, from the event's reserve or the council; returns the updated obligation and the touched position. */
+export const FULFILL_WE_OWE = gql`
+  ${WE_OWE_OBLIGATION_FRAGMENT}
+  ${INVENTORY_POSITION_FRAGMENT}
+  mutation FulfillWeOwe($input: FulfillWeOweInput!) {
+    fulfillWeOwe(input: $input) {
+      obligation {
+        ...WeOweObligationFields
+      }
+      position {
+        ...InventoryPositionFields
+      }
+    }
+  }
+`;
+
+/** Persists the event's draft rounding assignments before finalization; returns the updated event with its draft. */
+export const UPDATE_SHOW_AND_SELL_ROUNDING_DRAFT = gql`
+  ${SHOW_AND_SELL_FRAGMENT}
+  mutation UpdateShowAndSellRoundingDraft($input: UpdateShowAndSellRoundingDraftInput!) {
+    updateShowAndSellRoundingDraft(input: $input) {
+      ...ShowAndSellFields
+      roundingDraft {
+        profileId
+        cents
+      }
+    }
+  }
+`;
+
+/** Settles the event's sales, cash, returns, and scout credits into an approved finalization; returns the finalized event, its finalization, warnings, and touched positions. */
+export const FINALIZE_SHOW_AND_SELL = gql`
+  ${SHOW_AND_SELL_FRAGMENT}
+  ${SHOW_AND_SELL_FINALIZATION_FRAGMENT}
+  ${ALLOCATION_WARNING_FRAGMENT}
+  ${INVENTORY_POSITION_FRAGMENT}
+  mutation FinalizeShowAndSell($input: FinalizeShowAndSellInput!) {
+    finalizeShowAndSell(input: $input) {
+      event {
+        ...ShowAndSellFields
+        roundingDraft {
+          profileId
+          cents
+        }
+      }
+      finalization {
+        ...ShowAndSellFinalizationFields
+      }
+      warnings {
+        ...AllocationWarningFields
+      }
+      positions {
+        ...InventoryPositionFields
+      }
+    }
+  }
+`;
+
+/** Reopens a finalized event for corrections; the approved finalization is superseded; returns the reopened event and the superseded finalization. */
+export const REOPEN_SHOW_AND_SELL = gql`
+  ${SHOW_AND_SELL_FRAGMENT}
+  ${SHOW_AND_SELL_FINALIZATION_FRAGMENT}
+  mutation ReopenShowAndSell($input: ReopenShowAndSellInput!) {
+    reopenShowAndSell(input: $input) {
+      event {
+        ...ShowAndSellFields
+        roundingDraft {
+          profileId
+          cents
+        }
+      }
+      finalization {
+        ...ShowAndSellFinalizationFields
+      }
     }
   }
 `;
