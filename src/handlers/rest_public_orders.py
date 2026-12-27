@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 import time
 import uuid
@@ -86,6 +87,7 @@ MAX_CREATES_PER_WINDOW = 5
 THROTTLE_TTL_PADDING_SECONDS = 120
 
 _ADDRESS_FIELDS = ("street", "city", "state", "zipCode")
+_ASCII_ZIP_RE = re.compile(r"^[0-9]{5}(?:[ -]?[0-9]{4})?$")
 _FORBIDDEN_PRICE_FIELDS = frozenset(
     {
         "price",
@@ -211,8 +213,10 @@ def _get_offer(request: HttpRequest) -> HttpResponse:
         return render_offer_htmx(payload, token) if _is_htmx(request) else json_response(payload)
     except AppError as exc:
         if _is_htmx(request):
-            status = 429 if exc.error_code == ErrorCode.PUBLIC_ORDER_LIMIT_EXCEEDED else 404
-            return render_unavailable_htmx(status_code=status)
+            if exc.error_code == ErrorCode.NOT_FOUND:
+                return render_unavailable_htmx(status_code=404)
+            if exc.error_code in {ErrorCode.PUBLIC_ORDER_LIMIT_EXCEEDED, ErrorCode.RATE_LIMIT_EXCEEDED}:
+                return render_unavailable_htmx(status_code=429)
         raise
     except Exception as exc:
         raise redact_secrets(exc, token) from None
@@ -275,7 +279,10 @@ def _validate_address(value: Any) -> dict[str, str] | None:
     if value is None:
         return None
     data = _mapping(value, "Address must be an object")
-    return {field: _address_field(data, field) for field in _ADDRESS_FIELDS}
+    address = {field: _address_field(data, field) for field in _ADDRESS_FIELDS}
+    if not _ASCII_ZIP_RE.fullmatch(address["zipCode"]):
+        raise AppError(ErrorCode.INVALID_INPUT, "ZIP code must be 5 or 9 digits")
+    return address
 
 
 def _email_domain_valid(domain: str) -> bool:
@@ -341,12 +348,16 @@ def _validate_buyer_order(body: Any) -> dict[str, Any]:
     first_name = _validate_name(data.get("firstName"), "First name")
     last_name = _validate_name(data.get("lastName"), "Last name")
     payment_method = _validate_payment_method(data.get("paymentMethod"))
+    phone = _validate_phone(data.get("phone"))
+    address = _validate_address(data.get("address"))
+    if not phone and address is None:
+        raise AppError(ErrorCode.INVALID_INPUT, "Please provide a phone number or a complete address")
     return {
         "firstName": first_name,
         "lastName": last_name,
         "paymentMethod": payment_method,
-        "phone": _validate_phone(data.get("phone")),
-        "address": _validate_address(data.get("address")),
+        "phone": phone,
+        "address": address,
         "email": _validate_email(data.get("email")),
         "notes": _validate_notes(data.get("notes")),
         "lineItems": _validate_line_items(data.get("lineItems")),

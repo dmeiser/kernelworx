@@ -1,0 +1,16 @@
+{# cspell:ignore endcall #}
+{% from "partials/macros.html" import breadcrumbs, page_header %}
+<div class="kw-stack kw-stack--lg" id="kw-scout-campaigns-shell">
+  {{ breadcrumbs([{'label': 'Profiles', 'href': '/scouts'}, {'label': seller_name, 'href': None}]) }}
+
+  {% call page_header(seller_name, subtitle='Sales Campaigns', back_href='/scouts', back_aria_label='Back to profiles') %}
+    {% if can_edit %}
+    <button type="button" class="kw-btn kw-btn--primary" data-nav="/create-campaign?profileId={{ profile_id | urlencode }}">
+      {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
+      New Campaign
+    </button>
+    {% endif %}
+  {% endcall %}
+
+  <div id="kw-profile-campaigns-panel" data-kw-profile-campaigns-panel class="kw-stack"></div>
+</div>

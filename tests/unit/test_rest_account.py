@@ -196,7 +196,7 @@ def test_update_profile_success_and_validation(dynamodb_table: Any) -> None:
     bad_body = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body=["bad"]), None)
     assert bad_body["statusCode"] == 400
 
-    empty_body = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"unitNumber": ""}), None)
+    empty_body = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={}), None)
     assert empty_body["statusCode"] == 400
 
     bool_unit = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"unitNumber": True}), None)
@@ -214,6 +214,27 @@ def test_update_profile_success_and_validation(dynamodb_table: Any) -> None:
     int_float_unit = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"unitNumber": 7.0}), None)
     assert int_float_unit["statusCode"] == 200
     assert json.loads(int_float_unit["body"])["unitNumber"] == 7
+
+    cleared_empty = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"unitNumber": ""}), None)
+    assert cleared_empty["statusCode"] == 200
+    assert "unitNumber" not in json.loads(cleared_empty["body"])
+
+    _accounts_table().update_item(
+        Key={"accountId": "ACCOUNT#user-123-456"},
+        UpdateExpression="SET unitNumber = :n",
+        ExpressionAttributeValues={":n": 42},
+    )
+    cleared_none = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"unitNumber": None}), None)
+    assert cleared_none["statusCode"] == 200
+    assert "unitNumber" not in json.loads(cleared_none["body"])
+    assert "unitNumber" not in _accounts_table().get_item(Key={"accountId": "ACCOUNT#user-123-456"})["Item"]
+
+    ignored_null_text = lambda_handler(
+        _apigw_event("PATCH", "/api/v1/account/profile", body={"givenName": None, "city": "Denver"}),
+        None,
+    )
+    assert ignored_null_text["statusCode"] == 200
+    assert json.loads(ignored_null_text["body"])["city"] == "Denver"
 
     non_str = lambda_handler(_apigw_event("PATCH", "/api/v1/account/profile", body={"city": 123}), None)
     assert non_str["statusCode"] == 400

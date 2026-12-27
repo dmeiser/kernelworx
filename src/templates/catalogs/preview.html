@@ -6,7 +6,7 @@
       Back
     </button>
     <div class="kw-page-header__main">
-      <h5 class="kw-h5">{{ catalog.catalogName }}</h5>
+      <h5 class="kw-h5">{{ catalog.get('catalogName', '') }}</h5>
       <p class="kw-body2 kw-text-muted">{{ product_count }} product{% if product_count != 1 %}s{% endif %}</p>
     </div>
   </div>
@@ -14,7 +14,7 @@
   <div class="kw-paper kw-card-content">
     <div class="kw-row kw-row--between">
       <div class="kw-row kw-row--md">
-        {% if catalog.catalogType == 'ADMIN_MANAGED' %}
+        {% if catalog.get('catalogType') == 'ADMIN_MANAGED' %}
           {{ chip('Admin-Managed', variant='outlined-primary-md') }}
         {% else %}
           {{ chip('User-Created', variant='outlined-default-md') }}
@@ -23,14 +23,14 @@
           {{ chip('Public', variant='filled-default-md') }}
         {% endif %}
       </div>
-      <button type="button" class="kw-btn kw-btn--primary" data-nav="/create-campaign?catalogId={{ catalog.catalogId | urlencode }}">
+      <button type="button" class="kw-btn kw-btn--primary" data-nav="/create-campaign?catalogId={{ catalog.get('catalogId', '') | urlencode }}">
         {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
         Create Campaign
       </button>
     </div>
   </div>
 
-  {% if catalog.products %}
+  {% if catalog.get('products') %}
   <div class="kw-paper kw-table-wrap kw-table-wrap--borderless">
     <table class="kw-table">
       <thead class="kw-table-head-muted">
@@ -41,11 +41,11 @@
         </tr>
       </thead>
       <tbody>
-        {% for product in catalog.products %}
+        {% for product in catalog.get('products', []) %}
         <tr>
-          <td class="kw-cell-medium">{{ product.productName }}</td>
+          <td class="kw-cell-medium">{{ product.get('productName', '') }}</td>
           <td class="kw-catalog-desc-cell">{{ product.get('description') or '-' }}</td>
-          <td class="kw-text-right">{{ product.priceCents | format_cents }}</td>
+          <td class="kw-text-right">{{ product.get('priceCents', 0) | format_cents }}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -56,4 +56,15 @@
     <p class="kw-body1 kw-text-muted">No products in this catalog</p>
   </div>
   {% endif %}
+
+  <div class="kw-row kw-row--md kw-row--center">
+    <button
+      type="button"
+      class="kw-btn kw-btn--primary kw-btn--lg"
+      data-nav="/create-campaign?catalogId={{ catalog.get('catalogId', '') | urlencode }}"
+    >
+      {{ icon('Add', class_name='kw-icon') }}
+      Create Campaign
+    </button>
+  </div>
 </div>

@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import json
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import parse_stored_cents
@@ -20,7 +19,11 @@ if TYPE_CHECKING:  # pragma: no cover
         US_STATES,
         format_iso_date,
         format_phone,
+        hx_navigate_response,
+        parse_checkbox,
         parse_form_values,
+        parse_json_response,
+        reference_now,
         render_ui,
         toast_oob_html,
     )
@@ -37,7 +40,11 @@ else:  # pragma: no cover
             US_STATES,
             format_iso_date,
             format_phone,
+            hx_navigate_response,
+            parse_checkbox,
             parse_form_values,
+            parse_json_response,
+            reference_now,
             render_ui,
             toast_oob_html,
         )
@@ -53,15 +60,19 @@ else:  # pragma: no cover
             US_STATES,
             format_iso_date,
             format_phone,
+            hx_navigate_response,
+            parse_checkbox,
             parse_form_values,
+            parse_json_response,
+            reference_now,
             render_ui,
             toast_oob_html,
         )
 
-from . import rest_campaigns_orders, rest_catalogs
-
 NO_STORE = "no-store"
 PUBLIC_ORDER_CAP = 500
+_LOOPBACK_HOST_RE = re.compile(r"^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$", re.IGNORECASE)
+_ADDRESS_FIELDS = ("street", "city", "state", "zipCode")
 _UNIT_TYPES: tuple[dict[str, str], ...] = (
     {"value": "", "label": "None"},
     {"value": "Pack", "label": "Pack"},
@@ -73,16 +84,12 @@ _UNIT_TYPES: tuple[dict[str, str], ...] = (
 )
 
 
-def _parse_json_response(resp: HttpResponse) -> Any:
-    return json.loads(resp.body) if resp.body else None
-
-
 def _encode(raw: str) -> str:
     return quote(raw, safe="")
 
 
 def _today_iso_date() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%d")
+    return reference_now().strftime("%Y-%m-%d")
 
 
 def _status_presentation(status: str | None) -> tuple[str, str]:
@@ -94,11 +101,20 @@ def _status_presentation(status: str | None) -> tuple[str, str]:
 def _share_origin(req: HttpRequest) -> str:
     site_url = os.environ.get("SITE_URL", "").strip().rstrip("/")
     if site_url:
-        return site_url
-    host = (req.headers.get("x-forwarded-host") or req.headers.get("host") or "").strip()
-    if not host:
+        parsed = urlparse(site_url)
+        if parsed.scheme in {"http", "https"} and parsed.hostname:
+            return f"{parsed.scheme}://{parsed.netloc}"
         return ""
-    proto = req.headers.get("x-forwarded-proto", "https").strip() or "https"
+    host = (req.headers.get("x-forwarded-host") or req.headers.get("host") or "").strip()
+    match = _LOOPBACK_HOST_RE.fullmatch(host)
+    if not match:
+        return ""
+    port_text = match.group(1)
+    if port_text is not None and not (1 <= int(port_text) <= 65535):
+        return ""
+    proto = req.headers.get("x-forwarded-proto", "http").strip().lower()
+    if proto not in {"http", "https"}:
+        proto = "http"
     return f"{proto}://{host}"
 
 
@@ -183,8 +199,10 @@ def _is_new_active_catalog(item: Mapping[str, Any], seen: set[str]) -> bool:
 
 
 def _list_all_catalogs(req: HttpRequest) -> list[dict[str, Any]]:
-    managed = _parse_json_response(rest_catalogs.list_managed_catalogs(req)) or []
-    mine = _parse_json_response(rest_catalogs.list_my_catalogs(req)) or []
+    from . import rest_catalogs
+
+    managed = parse_json_response(rest_catalogs.list_managed_catalogs(req)) or []
+    mine = parse_json_response(rest_catalogs.list_my_catalogs(req)) or []
     seen: set[str] = set()
     combined: list[dict[str, Any]] = []
     for item in [*mine, *managed]:
@@ -195,6 +213,8 @@ def _list_all_catalogs(req: HttpRequest) -> list[dict[str, Any]]:
 
 
 def _load_profile_row(db_profile_id: str) -> dict[str, Any]:
+    from . import rest_campaigns_orders
+
     owner_key = rest_campaigns_orders._profile_owner_key(db_profile_id)
     row = tables.profiles.get_item(
         Key={"ownerAccountId": owner_key, "profileId": db_profile_id},
@@ -255,11 +275,23 @@ def _decorate_order(order: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _load_all_orders(req: HttpRequest, campaign_id: str) -> list[dict[str, Any]]:
+def _load_all_orders(
+    req: HttpRequest,
+    campaign_id: str,
+    *,
+    verified_campaign: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    from . import rest_campaigns_orders
+
     orders_req = replace(req, path_params={"campaignId": campaign_id}, query_params={"limit": "100"})
     items: list[dict[str, Any]] = []
     while True:
-        payload = _parse_json_response(rest_campaigns_orders.list_campaign_orders(orders_req))
+        response = (
+            rest_campaigns_orders._list_campaign_orders_impl(orders_req, verified_campaign)
+            if verified_campaign is not None
+            else rest_campaigns_orders.list_campaign_orders(orders_req)
+        )
+        payload = parse_json_response(response)
         items.extend(payload.get("orders") or [])
         token = payload.get("nextToken")
         if not token:
@@ -269,11 +301,12 @@ def _load_all_orders(req: HttpRequest, campaign_id: str) -> list[dict[str, Any]]
 
 
 def _build_orders_context(req: HttpRequest, campaign_id: str) -> dict[str, Any]:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
-    campaign = rest_campaigns_orders._load_campaign_for_read(caller_id, campaign_id)
+    campaign, role = rest_campaigns_orders._load_campaign_with_role(caller_id, campaign_id)
     profile_id = str(campaign["profileId"])
-    role = rest_campaigns_orders._profile_role(caller_id, profile_id)
-    raw_orders = _load_all_orders(req, str(campaign["campaignId"]))
+    raw_orders = _load_all_orders(req, str(campaign["campaignId"]), verified_campaign=campaign)
     orders = [_decorate_order(o) for o in raw_orders]
     return {
         "campaign_id": str(campaign["campaignId"]),
@@ -385,6 +418,8 @@ def _load_editor_context(
     campaign: Mapping[str, Any],
     order: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
+    from . import rest_campaigns_orders
+
     profile_id = str(campaign["profileId"])
     owner_key = rest_campaigns_orders._profile_owner_key(profile_id)
     products_map = rest_campaigns_orders._catalog_products_map(campaign)
@@ -471,16 +506,29 @@ def _parse_campaign_create_payload(req: HttpRequest) -> dict[str, Any]:
     return payload
 
 
+def _validate_campaign_dates(start_date: str | None, end_date: str | None) -> None:
+    if start_date and end_date and end_date < start_date:
+        raise AppError(ErrorCode.INVALID_INPUT, "End date cannot be before start date")
+
+
 def _parse_campaign_patch_payload(req: HttpRequest, campaign: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(req.json_body, dict):
-        return dict(req.json_body)
+        payload = dict(req.json_body)
+        _validate_campaign_dates(
+            payload.get("startDate") if isinstance(payload.get("startDate"), str) else None,
+            payload.get("endDate") if isinstance(payload.get("endDate"), str) else None,
+        )
+        return payload
     form = parse_form_values(req)
-    payload: dict[str, Any] = {
+    start_date = _form_first(form, "startDate") or None
+    end_date = _form_first(form, "endDate") or None
+    _validate_campaign_dates(start_date, end_date)
+    payload = {
         "campaignName": _form_first(form, "campaignName"),
         "catalogId": _form_first(form, "catalogId"),
-        "isActive": "isActive" in form,
-        "startDate": _form_first(form, "startDate") or None,
-        "endDate": _form_first(form, "endDate") or None,
+        "isActive": parse_checkbox(form.get("isActive")),
+        "startDate": start_date,
+        "endDate": end_date,
     }
     if not campaign.get("sharedCampaignCode"):
         _attach_unit_patch_fields(form, payload)
@@ -492,10 +540,18 @@ def _attach_unit_patch_fields(form: Mapping[str, list[str]], payload: dict[str, 
     if not unit_type:
         payload.update({"unitType": None, "unitNumber": None, "city": None, "state": None})
         return
+    unit_number = _optional_form_int(_form_first(form, "unitNumber"), "unitNumber")
+    city = _form_first(form, "city")
+    state = _form_first(form, "state")
+    if unit_number is None or unit_number < 1 or not city or not state:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "Unit number, city, and state are required when unit type is selected",
+        )
     payload["unitType"] = unit_type
-    payload["unitNumber"] = _optional_form_int(_form_first(form, "unitNumber"), "unitNumber")
-    payload["city"] = _form_first(form, "city") or None
-    payload["state"] = _form_first(form, "state") or None
+    payload["unitNumber"] = unit_number
+    payload["city"] = city
+    payload["state"] = state
 
 
 def _optional_form_text(form: Mapping[str, list[str]], key: str) -> str | None:
@@ -508,6 +564,8 @@ def _attach_optional_order_fields(form: Mapping[str, list[str]], payload: dict[s
     address = _parse_optional_address(form)
     if address is not None:
         payload["customerAddress"] = address
+    elif not include_date and any(field in form for field in _ADDRESS_FIELDS):
+        payload["customerAddress"] = None
     if include_date:
         payload["orderDate"] = _form_first(form, "orderDate") or _today_iso_date()
 
@@ -545,7 +603,7 @@ def _parse_public_settings_payload(req: HttpRequest, current: Mapping[str, Any])
         return dict(req.json_body), "save"
     form = parse_form_values(req)
     action = _form_first(form, "action").lower() or "save"
-    acks = "paymentAckAccepted" in form and "disclosureAckAccepted" in form
+    acks = parse_checkbox(form.get("paymentAckAccepted")) and parse_checkbox(form.get("disclosureAckAccepted"))
     return (
         {
             "enabled": _resolve_public_enabled(action, current),
@@ -560,6 +618,8 @@ def _parse_public_settings_payload(req: HttpRequest, current: Mapping[str, Any])
 def _public_settings_context(
     req: HttpRequest, campaign: Mapping[str, Any], settings: Mapping[str, Any]
 ) -> dict[str, Any]:
+    from . import rest_campaigns_orders
+
     owner_key = rest_campaigns_orders._profile_owner_key(str(campaign["profileId"]))
     available_methods = _available_payment_methods(owner_key)
     allowed_list = list(settings.get("allowedPaymentMethods") or [])
@@ -582,15 +642,9 @@ def _toast_response(resp: HttpResponse, message: str) -> HttpResponse:
     return HttpResponse(status_code=resp.status_code, body=resp.body + toast_oob_html(message), headers=resp.headers)
 
 
-def _redirect_with_toast(location: str, message: str, *, status_code: int = 200) -> HttpResponse:
-    return HttpResponse(
-        status_code=status_code,
-        body=toast_oob_html(message),
-        headers={"Content-Type": "text/html; charset=utf-8", "Cache-Control": NO_STORE, "HX-Redirect": location},
-    )
-
-
 def create_campaign_page_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
     profiles = _list_accessible_profiles(caller_id)
     catalogs = _list_all_catalogs(req)
@@ -606,7 +660,7 @@ def create_campaign_page_ui(req: HttpRequest) -> HttpResponse:
         catalogs=catalogs,
         selected_profile_id=selected_profile_id,
         selected_catalog_id=ensure_catalog_id(raw_catalog) if raw_catalog else "",
-        default_year=datetime.now(UTC).year,
+        default_year=reference_now().year,
         unit_types=_UNIT_TYPES,
         us_states=US_STATES,
     )
@@ -618,11 +672,18 @@ def _split_campaigns(campaigns: list[dict[str, Any]]) -> tuple[list[dict[str, An
     return active, inactive
 
 
-def _load_all_campaigns_by_profile(req: HttpRequest) -> list[dict[str, Any]]:
+def _load_all_campaigns_by_profile(req: HttpRequest, *, verified_profile_id: str | None = None) -> list[dict[str, Any]]:
+    from . import rest_campaigns_orders
+
     page_req = replace(req, query_params={"limit": "100"})
     items: list[dict[str, Any]] = []
     while True:
-        data = _parse_json_response(rest_campaigns_orders.list_campaigns_by_profile(page_req))
+        response = (
+            rest_campaigns_orders._list_campaigns_by_profile_impl(page_req, verified_profile_id)
+            if verified_profile_id is not None
+            else rest_campaigns_orders.list_campaigns_by_profile(page_req)
+        )
+        data = parse_json_response(response)
         items.extend(data.get("campaigns") or [])
         token = data.get("nextToken")
         if not token:
@@ -632,6 +693,8 @@ def _load_all_campaigns_by_profile(req: HttpRequest) -> list[dict[str, Any]]:
 
 
 def list_campaigns_by_profile_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
     raw_pid = req.path_params["profileId"]
     try:
@@ -639,10 +702,10 @@ def list_campaigns_by_profile_ui(req: HttpRequest) -> HttpResponse:
         profile = _load_profile_row(db_pid)
     except AppError as exc:
         if exc.error_code in (ErrorCode.NOT_FOUND, ErrorCode.FORBIDDEN):
-            return render_ui("campaigns/by_profile.html", cache_control=NO_STORE, not_found=True)
+            return render_ui("campaigns/by_profile.html", status_code=404, cache_control=NO_STORE, not_found=True)
         raise
     role = rest_campaigns_orders._profile_role(caller_id, db_pid)
-    active, inactive = _split_campaigns(_load_all_campaigns_by_profile(req))
+    active, inactive = _split_campaigns(_load_all_campaigns_by_profile(req, verified_profile_id=db_pid))
     return render_ui(
         "campaigns/by_profile.html",
         cache_control=NO_STORE,
@@ -655,18 +718,21 @@ def list_campaigns_by_profile_ui(req: HttpRequest) -> HttpResponse:
 
 
 def create_campaign_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     payload = _parse_campaign_create_payload(req)
-    created = _parse_json_response(rest_campaigns_orders.create_campaign(replace(req, json_body=payload)))
+    created = parse_json_response(rest_campaigns_orders.create_campaign(replace(req, json_body=payload)))
     location = f"/scouts/{_encode(str(created['profileId']))}/campaigns/{_encode(str(created['campaignId']))}/orders"
-    return _redirect_with_toast(location, "Campaign created.", status_code=201)
+    return hx_navigate_response(location, toast="Campaign created.")
 
 
 def campaign_shell_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
-    campaign = rest_campaigns_orders._load_campaign_for_read(caller_id, req.path_params["campaignId"])
+    campaign, role = rest_campaigns_orders._load_campaign_with_role(caller_id, req.path_params["campaignId"])
     profile_id = str(campaign["profileId"])
     profile = _load_profile_row(profile_id)
-    role = rest_campaigns_orders._profile_role(caller_id, profile_id)
     return render_ui(
         "campaigns/shell.html",
         cache_control=NO_STORE,
@@ -685,12 +751,16 @@ def campaign_orders_ui(req: HttpRequest) -> HttpResponse:
 
 
 def new_order_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
     campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, req.path_params["campaignId"])
     return render_ui("campaigns/order_editor.html", cache_control=NO_STORE, **_load_editor_context(campaign, None))
 
 
 def _load_order_for_edit(order_id: str, campaign_id: str | None) -> dict[str, Any]:
+    from . import rest_campaigns_orders
+
     try:
         return rest_campaigns_orders._load_order(order_id)
     except AppError as exc:
@@ -703,6 +773,8 @@ def _load_order_for_edit(order_id: str, campaign_id: str | None) -> dict[str, An
 
 
 def edit_order_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
     order = _load_order_for_edit(req.path_params["orderId"], req.query_params.get("campaignId"))
     campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, str(order["campaignId"]))
@@ -710,39 +782,47 @@ def edit_order_ui(req: HttpRequest) -> HttpResponse:
 
 
 def create_order_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     payload = _parse_order_payload(req, include_date=True)
-    created = _parse_json_response(rest_campaigns_orders.create_order(replace(req, json_body=payload)))
+    created = parse_json_response(rest_campaigns_orders.create_order(replace(req, json_body=payload)))
     location = f"/scouts/{_encode(str(created['profileId']))}/campaigns/{_encode(str(created['campaignId']))}/orders"
-    return _redirect_with_toast(location, "Order created.", status_code=201)
+    return hx_navigate_response(location, toast="Order created.")
 
 
 def update_order_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     payload = _parse_order_payload(req, include_date=False)
-    updated = _parse_json_response(rest_campaigns_orders.update_order(replace(req, json_body=payload)))
+    updated = parse_json_response(rest_campaigns_orders.update_order(replace(req, json_body=payload)))
     if set(payload.keys()) == {"status"}:
         context = _build_orders_context(req, str(updated["campaignId"]))
         return _toast_response(
             render_ui("campaigns/orders.html", cache_control=NO_STORE, **context), "Payment confirmed."
         )
     location = f"/scouts/{_encode(str(updated['profileId']))}/campaigns/{_encode(str(updated['campaignId']))}/orders"
-    return _redirect_with_toast(location, "Order updated.")
+    return hx_navigate_response(location, toast="Order updated.")
 
 
 def delete_order_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
     order = rest_campaigns_orders._load_order(req.path_params["orderId"])
     rest_campaigns_orders._require_profile_write(caller_id, order.get("profileId"))
-    rest_campaigns_orders.delete_order(req)
+    rest_campaigns_orders._delete_order_impl(order)
     context = _build_orders_context(req, str(order["campaignId"]))
     return _toast_response(render_ui("campaigns/orders.html", cache_control=NO_STORE, **context), "Order deleted.")
 
 
 def campaign_summary_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
     campaign = rest_campaigns_orders._load_campaign_for_read(caller_id, req.path_params["campaignId"])
     profile_id = str(campaign["profileId"])
     owner_key = rest_campaigns_orders._profile_owner_key(profile_id)
-    orders = _load_all_orders(req, str(campaign["campaignId"]))
+    orders = _load_all_orders(req, str(campaign["campaignId"]), verified_campaign=campaign)
     active_keys = {m.lower() for m in _available_payment_methods(owner_key)}
     return render_ui(
         "campaigns/summary.html",
@@ -756,6 +836,8 @@ def campaign_summary_ui(req: HttpRequest) -> HttpResponse:
 
 
 def campaign_reports_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
     campaign = rest_campaigns_orders._load_campaign_for_read(caller_id, req.path_params["campaignId"])
     return render_ui(
@@ -772,12 +854,18 @@ def _catalogs_with_current(req: HttpRequest, campaign: Mapping[str, Any]) -> lis
     if current_catalog_id and all(str(c.get("catalogId")) != current_catalog_id for c in catalogs):
         item = tables.catalogs.get_item(Key={"catalogId": current_catalog_id}, ConsistentRead=True).get("Item")
         entry = dict(item) if isinstance(item, Mapping) else {"catalogName": current_catalog_id}
-        catalogs.append({**entry, "catalogId": current_catalog_id})
+        catalogs.append({"catalogType": "", **entry, "catalogId": current_catalog_id})
     return catalogs
 
 
-def _render_settings(req: HttpRequest, campaign: Mapping[str, Any], role: str) -> HttpResponse:
-    catalogs = _catalogs_with_current(req, campaign)
+def _render_settings(
+    req: HttpRequest,
+    campaign: Mapping[str, Any],
+    role: str,
+    *,
+    hydrate_catalogs: bool = False,
+) -> HttpResponse:
+    catalogs = _catalogs_with_current(req, campaign) if hydrate_catalogs else None
     start_raw = str(campaign.get("startDate") or "")
     end_raw = str(campaign.get("endDate") or "")
     return render_ui(
@@ -794,30 +882,59 @@ def _render_settings(req: HttpRequest, campaign: Mapping[str, Any], role: str) -
     )
 
 
+def _require_writable_campaign_with_role(caller_id: str, campaign_id: str) -> tuple[dict[str, Any], str]:
+    from . import rest_campaigns_orders
+
+    campaign, role = rest_campaigns_orders._load_campaign_with_role(caller_id, campaign_id)
+    if role == "READ":
+        raise AppError(ErrorCode.FORBIDDEN, "You do not have WRITE access to this profile")
+    return campaign, role
+
+
 def campaign_settings_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
+    caller_id = rest_campaigns_orders._caller_id(req)
+    campaign, role = _require_writable_campaign_with_role(caller_id, req.path_params["campaignId"])
+    return _render_settings(req, campaign, role, hydrate_catalogs=False)
+
+
+def campaign_catalog_options_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
     campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, req.path_params["campaignId"])
-    role = rest_campaigns_orders._profile_role(caller_id, str(campaign["profileId"]))
-    return _render_settings(req, campaign, role)
+    return render_ui(
+        "campaigns/_catalog_options.html",
+        cache_control=NO_STORE,
+        campaign=campaign,
+        catalogs=_catalogs_with_current(req, campaign),
+    )
 
 
 def get_public_settings_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
     campaign = rest_campaigns_orders._load_campaign(req.path_params["campaignId"])
     rest_campaigns_orders._require_profile_owner(caller_id, str(campaign["profileId"]))
-    settings = _parse_json_response(rest_campaigns_orders.get_public_settings(req))
+    settings = parse_json_response(rest_campaigns_orders._get_public_settings_impl(campaign))
     return render_ui(
         "campaigns/public_settings.html", cache_control=NO_STORE, **_public_settings_context(req, campaign, settings)
     )
 
 
 def update_public_settings_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
     campaign = rest_campaigns_orders._load_campaign(req.path_params["campaignId"])
     rest_campaigns_orders._require_profile_owner(caller_id, str(campaign["profileId"]))
     current = rest_campaigns_orders._compose_public_settings(campaign)
     payload, action = _parse_public_settings_payload(req, current)
-    updated = _parse_json_response(rest_campaigns_orders.update_public_settings(replace(req, json_body=payload)))
+    updated = parse_json_response(
+        rest_campaigns_orders._update_public_settings_impl(replace(req, json_body=payload), campaign)
+    )
     messages = {
         "enable": "Public orders enabled.",
         "disable": "Public orders disabled.",
@@ -833,20 +950,25 @@ def update_public_settings_ui(req: HttpRequest) -> HttpResponse:
 
 
 def update_campaign_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
-    campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, req.path_params["campaignId"])
+    campaign, role = _require_writable_campaign_with_role(caller_id, req.path_params["campaignId"])
     payload = _parse_campaign_patch_payload(req, campaign)
-    updated = _parse_json_response(rest_campaigns_orders.update_campaign(replace(req, json_body=payload)))
-    role = rest_campaigns_orders._profile_role(caller_id, str(updated["profileId"]))
-    return _toast_response(_render_settings(req, updated, role), "Campaign updated.")
+    updated = parse_json_response(
+        rest_campaigns_orders._update_campaign_impl(replace(req, json_body=payload), caller_id, campaign)
+    )
+    return _toast_response(_render_settings(req, updated, role, hydrate_catalogs=True), "Campaign updated.")
 
 
 def delete_campaign_ui(req: HttpRequest) -> HttpResponse:
+    from . import rest_campaigns_orders
+
     caller_id = rest_campaigns_orders._caller_id(req)
     campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, req.path_params["campaignId"])
     profile_id = str(campaign["profileId"])
-    rest_campaigns_orders.delete_campaign(req)
-    return _redirect_with_toast(f"/scouts/{_encode(profile_id)}/campaigns", "Campaign deleted.")
+    rest_campaigns_orders._delete_campaign_impl(campaign)
+    return hx_navigate_response(f"/scouts/{_encode(profile_id)}/campaigns", toast="Campaign deleted.")
 
 
 def register_ui_routes(router: Router) -> None:
@@ -884,6 +1006,9 @@ def register_ui_routes(router: Router) -> None:
     )
     router.route("GET", "/api/ui/campaigns/{campaignId}/settings", cache_control=NO_STORE, require_mfa=False)(
         campaign_settings_ui
+    )
+    router.route("GET", "/api/ui/campaigns/{campaignId}/catalog-options", cache_control=NO_STORE, require_mfa=False)(
+        campaign_catalog_options_ui
     )
     router.route("GET", "/api/ui/campaigns/{campaignId}/public-settings", cache_control=NO_STORE, require_mfa=False)(
         get_public_settings_ui

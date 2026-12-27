@@ -5,6 +5,7 @@
 {{ callout('No user found matching "' ~ query ~ '".', severity='warning') }}
 {% else %}
 {{ callout('Found ' ~ (users | length) ~ ' users matching "' ~ query ~ '"', severity='info') }}
+<div id="kw-admin-user-action-error" class="kw-error-slot"></div>
 <div class="kw-table-wrap kw-table-wrap--borderless">
   <table class="kw-table">
     <thead>
@@ -20,7 +21,7 @@
         <td>{{ user.created_display }}</td>
         <td class="kw-text-right">
           <div class="kw-row kw-row--xs kw-row--right">
-            <button type="button" class="kw-icon-btn kw-icon-btn--xs" hx-post="/api/ui/admin/users/{{ user.account_id | urlencode }}/reset-password" hx-vals='{"email": "{{ user.email }}"}' hx-swap="none" aria-label="Reset password for {{ user.email }}" title="Reset password">{{ icon('LockReset', class_name='kw-icon kw-icon--sm') }}</button>
+            <button type="button" class="kw-icon-btn kw-icon-btn--xs" hx-post="/api/ui/admin/users/{{ user.account_id | urlencode }}/reset-password" hx-target="#kw-admin-user-action-error" hx-swap="innerHTML" hx-target-404="#kw-admin-user-action-error" hx-target-422="#kw-admin-user-action-error" hx-target-429="#kw-admin-user-action-error" aria-label="Reset password for {{ user.email }}" title="Reset password">{{ icon('LockReset', class_name='kw-icon kw-icon--sm') }}</button>
             <button type="button" class="kw-icon-btn kw-icon-btn--xs" aria-label="Delete user {{ user.email }}" title="Catalogs are preserved">{{ icon('Delete', class_name='kw-icon kw-icon--sm') }}</button>
             <kw-account-purge-stepper data-mode="admin" data-account-id="{{ user.account_id }}" data-email="{{ user.email }}"></kw-account-purge-stepper>
           </div>

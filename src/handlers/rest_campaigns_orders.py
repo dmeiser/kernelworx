@@ -16,7 +16,7 @@ from botocore.exceptions import ClientError
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import compute_line_subtotal_cents, parse_stored_cents
     from src.storage.uow import TransactUnitOfWork
-    from src.utils.auth import _check_share_permissions, _is_profile_owner
+    from src.utils.auth import _is_profile_owner, _is_share_valid, _normalize_permissions
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
@@ -36,7 +36,7 @@ else:  # pragma: no cover
     try:
         from domain.money import compute_line_subtotal_cents, parse_stored_cents
         from storage.uow import TransactUnitOfWork
-        from utils.auth import _check_share_permissions, _is_profile_owner
+        from utils.auth import _is_profile_owner, _is_share_valid, _normalize_permissions
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import Router, json_response
@@ -55,7 +55,7 @@ else:  # pragma: no cover
     except ModuleNotFoundError:
         from ..domain.money import compute_line_subtotal_cents, parse_stored_cents
         from ..storage.uow import TransactUnitOfWork
-        from ..utils.auth import _check_share_permissions, _is_profile_owner
+        from ..utils.auth import _is_profile_owner, _is_share_valid, _normalize_permissions
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import Router, json_response
@@ -208,11 +208,27 @@ def _encode_token(key: Mapping[str, Any] | None) -> str | None:
 def _profile_role(caller_id: str, db_profile_id: str) -> str:
     if _is_profile_owner(tables.profiles, caller_id, db_profile_id):
         return "OWNER"
-    if _check_share_permissions(tables.profiles, tables.shares, db_profile_id, caller_id, "WRITE"):
+    share = tables.shares.get_item(
+        Key={"profileId": db_profile_id, "targetAccountId": caller_id},
+        ConsistentRead=True,
+    ).get("Item")
+    if not isinstance(share, dict) or not _is_share_valid(share, tables.profiles, db_profile_id):
+        return "NONE"
+    permissions = _normalize_permissions(share.get("permissions", []))
+    if "WRITE" in permissions:
         return "WRITE"
-    if _check_share_permissions(tables.profiles, tables.shares, db_profile_id, caller_id, "READ"):
+    if "READ" in permissions:
         return "READ"
     return "NONE"
+
+
+def _load_campaign_with_role(caller_id: str, raw_campaign_id: str) -> tuple[dict[str, Any], str]:
+    campaign = _load_campaign(raw_campaign_id)
+    db_pid = _norm_id(campaign.get("profileId"), ensure_profile_id, "profileId")
+    role = _profile_role(caller_id, db_pid)
+    if role == "NONE":
+        raise AppError(ErrorCode.NOT_FOUND, "Profile not found")
+    return campaign, role
 
 
 def _require_profile_read(caller_id: str, profile_id: Any) -> str:
@@ -833,7 +849,12 @@ def _apply_status_patch(
     values["confirmedAt"] = _now_iso()
 
 
-def _patch_order_text_fields(body: Mapping[str, Any], values: dict[str, Any], order_id: str) -> None:
+def _patch_order_text_fields(
+    body: Mapping[str, Any],
+    values: dict[str, Any],
+    remove_fields: list[str],
+    order_id: str,
+) -> None:
     if "customerName" in body:
         values["customerName"] = _non_blank_str(body["customerName"], "customerName")
     if "orderDate" in body:
@@ -842,8 +863,11 @@ def _patch_order_text_fields(body: Mapping[str, Any], values: dict[str, Any], or
         values["orderSortKey"] = f"{canonical_utc}#{order_id}"
     if "customerPhone" in body:
         values["customerPhone"] = _optional_phone(body["customerPhone"])
-    if body.get("customerAddress") is not None:
-        values["customerAddress"] = _validate_address(body["customerAddress"])
+    if "customerAddress" in body:
+        if body["customerAddress"] is None:
+            remove_fields.append("customerAddress")
+        else:
+            values["customerAddress"] = _validate_address(body["customerAddress"])
     if "paymentMethod" in body:
         values["paymentMethod"] = _non_blank_str(body["paymentMethod"], "paymentMethod")
     if "notes" in body:
@@ -854,10 +878,11 @@ def _order_patch_values(
     body: Mapping[str, Any],
     order: Mapping[str, Any],
     caller_id: str,
-) -> tuple[dict[str, Any], int]:
+) -> tuple[dict[str, Any], list[str], int]:
     values: dict[str, Any] = {}
+    remove_fields: list[str] = []
     _apply_status_patch(body, order, caller_id, values)
-    _patch_order_text_fields(body, values, str(order["orderId"]))
+    _patch_order_text_fields(body, values, remove_fields, str(order["orderId"]))
     delta = 0
     if "lineItems" in body:
         campaign_row = tables.campaigns.get_item(
@@ -872,10 +897,10 @@ def _order_patch_values(
         values["lineItems"] = lines
         values["totalAmountCents"] = total_cents
         delta = total_cents - parse_stored_cents(order.get("totalAmountCents"))
-    if not values:
+    if not values and not remove_fields:
         raise AppError(ErrorCode.INVALID_INPUT, "At least one field must be provided")
     values["updatedAt"] = _now_iso()
-    return values, delta
+    return values, remove_fields, delta
 
 
 def _campaign_core_patch(body: Mapping[str, Any], caller_id: str, campaign: Mapping[str, Any]) -> dict[str, Any]:
@@ -940,10 +965,7 @@ def _order_blocks_delete(order: Mapping[str, Any]) -> bool:
     return bool(order.get("unitCampaignId")) or _has_fulfilled_lines(order)
 
 
-@router.route("GET", "/api/v1/campaigns/by-profile/{profileId}", cache_control=NO_STORE)
-def list_campaigns_by_profile(req: HttpRequest) -> HttpResponse:
-    caller_id = _caller_id(req)
-    db_pid = _require_profile_read(caller_id, req.path_params["profileId"])
+def _list_campaigns_by_profile_impl(req: HttpRequest, db_pid: str) -> HttpResponse:
     limit = _parse_limit(req)
     start_key = _decode_token(
         req.query_params.get("nextToken"),
@@ -962,6 +984,13 @@ def list_campaigns_by_profile(req: HttpRequest) -> HttpResponse:
     resp = tables.campaigns.query(**kwargs)
     items = [_campaign_totals_view(row) for row in resp.get("Items", [])]
     return json_response({"campaigns": items, "nextToken": _encode_token(resp.get("LastEvaluatedKey"))})
+
+
+@router.route("GET", "/api/v1/campaigns/by-profile/{profileId}", cache_control=NO_STORE)
+def list_campaigns_by_profile(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    db_pid = _require_profile_read(caller_id, req.path_params["profileId"])
+    return _list_campaigns_by_profile_impl(req, db_pid)
 
 
 @router.route("POST", "/api/v1/campaigns")
@@ -1039,8 +1068,8 @@ def update_order(req: HttpRequest) -> HttpResponse:
     body = _body(req)
     _check_no_price_fields(body)
     _reject_explicit_nulls(body, ("paymentMethod", "status"))
-    values, delta = _order_patch_values(body, order, caller_id)
-    expr, names, expr_vals = _set_expression(values)
+    values, remove_fields, delta = _order_patch_values(body, order, caller_id)
+    expr, names, expr_vals = _set_remove_expression(values, remove_fields)
     expr_vals.update(
         {
             ":expectedTotal": parse_stored_cents(order.get("totalAmountCents")),
@@ -1065,14 +1094,11 @@ def update_order(req: HttpRequest) -> HttpResponse:
         expression_attribute_values={":delta": delta},
     )
     uow.commit()
-    return json_response(_order_view({**order, **values}), cache_control=NO_STORE)
+    updated = {k: v for k, v in {**order, **values}.items() if k not in remove_fields}
+    return json_response(_order_view(updated), cache_control=NO_STORE)
 
 
-@router.route("DELETE", "/api/v1/campaigns/orders/{orderId}", cache_control=NO_STORE)
-def delete_order(req: HttpRequest) -> HttpResponse:
-    caller_id = _caller_id(req)
-    order = _load_order(req.path_params["orderId"])
-    _require_profile_write(caller_id, order.get("profileId"))
+def _delete_order_impl(order: Mapping[str, Any]) -> HttpResponse:
     if _order_blocks_delete(order):
         raise AppError(ErrorCode.CONFLICT, "Cannot delete order with Unit or fulfilled line items")
     old_total = parse_stored_cents(order.get("totalAmountCents"))
@@ -1102,19 +1128,27 @@ def delete_order(req: HttpRequest) -> HttpResponse:
     return json_response({"deleted": True}, cache_control=NO_STORE)
 
 
+@router.route("DELETE", "/api/v1/campaigns/orders/{orderId}", cache_control=NO_STORE)
+def delete_order(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    order = _load_order(req.path_params["orderId"])
+    _require_profile_write(caller_id, order.get("profileId"))
+    return _delete_order_impl(order)
+
+
+def _get_public_settings_impl(campaign: Mapping[str, Any]) -> HttpResponse:
+    return json_response(_compose_public_settings(campaign), cache_control=NO_STORE)
+
+
 @router.route("GET", "/api/v1/campaigns/{campaignId}/public-settings", cache_control=NO_STORE)
 def get_public_settings(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
     campaign = _load_campaign(req.path_params["campaignId"])
     _require_profile_owner(caller_id, str(campaign["profileId"]))
-    return json_response(_compose_public_settings(campaign), cache_control=NO_STORE)
+    return _get_public_settings_impl(campaign)
 
 
-@router.route("PUT", "/api/v1/campaigns/{campaignId}/public-settings", cache_control=NO_STORE)
-def update_public_settings(req: HttpRequest) -> HttpResponse:
-    caller_id = _caller_id(req)
-    campaign = _load_campaign(req.path_params["campaignId"])
-    _require_profile_owner(caller_id, str(campaign["profileId"]))
+def _update_public_settings_impl(req: HttpRequest, campaign: Mapping[str, Any]) -> HttpResponse:
     body = _body(req)
     stored = _stored_public_orders(campaign)
     enabled = body.get("enabled") is True
@@ -1144,10 +1178,15 @@ def update_public_settings(req: HttpRequest) -> HttpResponse:
     return json_response(_compose_public_settings({**campaign, "publicOrders": blob}), cache_control=NO_STORE)
 
 
-@router.route("GET", "/api/v1/campaigns/{campaignId}/orders", cache_control=NO_STORE)
-def list_campaign_orders(req: HttpRequest) -> HttpResponse:
+@router.route("PUT", "/api/v1/campaigns/{campaignId}/public-settings", cache_control=NO_STORE)
+def update_public_settings(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
-    campaign = _load_campaign_for_read(caller_id, req.path_params["campaignId"])
+    campaign = _load_campaign(req.path_params["campaignId"])
+    _require_profile_owner(caller_id, str(campaign["profileId"]))
+    return _update_public_settings_impl(req, campaign)
+
+
+def _list_campaign_orders_impl(req: HttpRequest, campaign: Mapping[str, Any]) -> HttpResponse:
     limit = _parse_limit(req)
     start_key = _decode_token(
         req.query_params.get("nextToken"),
@@ -1165,6 +1204,13 @@ def list_campaign_orders(req: HttpRequest) -> HttpResponse:
     resp = tables.orders.query(**kwargs)
     orders = [_order_view(row) for row in resp.get("Items", [])]
     return json_response({"orders": orders, "nextToken": _encode_token(resp.get("LastEvaluatedKey"))})
+
+
+@router.route("GET", "/api/v1/campaigns/{campaignId}/orders", cache_control=NO_STORE)
+def list_campaign_orders(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    campaign = _load_campaign_for_read(caller_id, req.path_params["campaignId"])
+    return _list_campaign_orders_impl(req, campaign)
 
 
 @router.route("POST", "/api/v1/campaigns/{campaignId}/orders")
@@ -1215,10 +1261,7 @@ def get_campaign(req: HttpRequest) -> HttpResponse:
     return json_response(_campaign_totals_view(campaign), cache_control=NO_STORE)
 
 
-@router.route("PATCH", "/api/v1/campaigns/{campaignId}", cache_control=NO_STORE)
-def update_campaign(req: HttpRequest) -> HttpResponse:
-    caller_id = _caller_id(req)
-    campaign = _load_campaign_for_write(caller_id, req.path_params["campaignId"])
+def _update_campaign_impl(req: HttpRequest, caller_id: str, campaign: Mapping[str, Any]) -> HttpResponse:
     body = _body(req)
     _reject_explicit_nulls(body, NON_NULL_CAMPAIGN_FIELDS)
     optional_values, remove_fields = _campaign_optional_patch(body)
@@ -1245,6 +1288,13 @@ def update_campaign(req: HttpRequest) -> HttpResponse:
     return json_response(_campaign_totals_view(updated), cache_control=NO_STORE)
 
 
+@router.route("PATCH", "/api/v1/campaigns/{campaignId}", cache_control=NO_STORE)
+def update_campaign(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    campaign = _load_campaign_for_write(caller_id, req.path_params["campaignId"])
+    return _update_campaign_impl(req, caller_id, campaign)
+
+
 def _campaign_has_custody(campaign: Mapping[str, Any], db_cid: str) -> bool:
     ledger_items = query_all_items(
         tables.unit_campaign_ledger,
@@ -1263,10 +1313,7 @@ def _campaign_has_custody(campaign: Mapping[str, Any], db_cid: str) -> bool:
     return False
 
 
-@router.route("DELETE", "/api/v1/campaigns/{campaignId}", cache_control=NO_STORE)
-def delete_campaign(req: HttpRequest) -> HttpResponse:
-    caller_id = _caller_id(req)
-    campaign = _load_campaign_for_write(caller_id, req.path_params["campaignId"])
+def _delete_campaign_impl(campaign: Mapping[str, Any]) -> HttpResponse:
     db_cid = str(campaign["campaignId"])
     guard = tables.units.get_item(
         Key={"pk": f"CAMPAIGN_JOIN#{db_cid}", "sk": "GUARD"},
@@ -1291,6 +1338,13 @@ def delete_campaign(req: HttpRequest) -> HttpResponse:
     _verify_campaign_deleted(str(campaign["profileId"]), db_cid)
     _refresh_latest_campaign(str(campaign["profileId"]))
     return json_response({"deleted": True}, cache_control=NO_STORE)
+
+
+@router.route("DELETE", "/api/v1/campaigns/{campaignId}", cache_control=NO_STORE)
+def delete_campaign(req: HttpRequest) -> HttpResponse:
+    caller_id = _caller_id(req)
+    campaign = _load_campaign_for_write(caller_id, req.path_params["campaignId"])
+    return _delete_campaign_impl(campaign)
 
 
 register_ui_routes(router)

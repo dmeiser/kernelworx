@@ -1,0 +1,7 @@
+<select id="kw-cs-catalog" class="kw-select" name="catalogId" required>
+  {% for catalog in catalogs %}
+  <option value="{{ catalog.get('catalogId', '') }}"{% if catalog.get('catalogId') == campaign.get('catalogId') %} selected{% endif %}>
+    {{ catalog.get('catalogName', '') }}{% if catalog.get('catalogType') == 'ADMIN_MANAGED' %} (Official){% endif %}
+  </option>
+  {% endfor %}
+</select>

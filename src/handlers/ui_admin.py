@@ -2,19 +2,24 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, cast
 
+from botocore.exceptions import ClientError
+
+from .admin_user_operations import _search_user_by_sub
+
 if TYPE_CHECKING:  # pragma: no cover
-    from src.domain.money import parse_request_cents
-    from src.utils.dynamodb import tables
+    from src.domain.money import MAX_PRICE_CENTS, parse_dollars_to_cents, parse_request_cents
+    from src.utils.boto import get_cognito_client
+    from src.utils.dynamodb import batch_get_chunked, tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, RouteHandler, Router, html_response
-    from src.utils.ids import ensure_account_id
+    from src.utils.ids import ensure_account_id, ensure_catalog_id, ensure_profile_id
     from src.utils.jinja import render_template
     from src.utils.logging import get_logger
+    from src.utils.memory_cache import catalog_cache
     from src.utils.pagination import query_all_items
     from src.utils.ui_helpers import (
         format_iso_date,
@@ -26,13 +31,15 @@ if TYPE_CHECKING:  # pragma: no cover
     )
 else:  # pragma: no cover
     try:
-        from domain.money import parse_request_cents
-        from utils.dynamodb import tables
+        from domain.money import MAX_PRICE_CENTS, parse_dollars_to_cents, parse_request_cents
+        from utils.boto import get_cognito_client
+        from utils.dynamodb import batch_get_chunked, tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, RouteHandler, Router, html_response
-        from utils.ids import ensure_account_id
+        from utils.ids import ensure_account_id, ensure_catalog_id, ensure_profile_id
         from utils.jinja import render_template
         from utils.logging import get_logger
+        from utils.memory_cache import catalog_cache
         from utils.pagination import query_all_items
         from utils.ui_helpers import (
             format_iso_date,
@@ -43,13 +50,15 @@ else:  # pragma: no cover
             toast_oob_html,
         )
     except ModuleNotFoundError:
-        from ..domain.money import parse_request_cents
-        from ..utils.dynamodb import tables
+        from ..domain.money import MAX_PRICE_CENTS, parse_dollars_to_cents, parse_request_cents
+        from ..utils.boto import get_cognito_client
+        from ..utils.dynamodb import batch_get_chunked, tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, RouteHandler, Router, html_response
-        from ..utils.ids import ensure_account_id
+        from ..utils.ids import ensure_account_id, ensure_catalog_id, ensure_profile_id
         from ..utils.jinja import render_template
         from ..utils.logging import get_logger
+        from ..utils.memory_cache import catalog_cache
         from ..utils.pagination import query_all_items
         from ..utils.ui_helpers import (
             format_iso_date,
@@ -141,9 +150,11 @@ def _status_chip(status: Any, enabled: Any) -> tuple[str, str]:
     return _STATUS_LABELS.get(_str(status), (_str_or_dash(status), "primary"))
 
 
-def _user_row_view(user: Mapping[str, Any]) -> dict[str, Any]:
+def _user_row_view(user: Mapping[str, Any], *, account_created_at: str = "") -> dict[str, Any]:
     status_label, status_variant = _status_chip(user.get("status"), user.get("enabled"))
-    created = format_iso_date(_str(user.get("createdAt")), style="numeric")
+    created = format_iso_date(account_created_at, style="numeric") or format_iso_date(
+        _str(user.get("createdAt")), style="numeric"
+    )
     is_admin = user.get("isAdmin") is True
     return {
         "account_id": _str(user.get("accountId")),
@@ -163,11 +174,15 @@ def _product_count(value: Any) -> int:
 
 def _catalog_row_view(item: Mapping[str, Any]) -> dict[str, Any]:
     is_managed = item.get("catalogType") == "ADMIN_MANAGED"
+    raw_products = item.get("products")
+    products = raw_products if isinstance(raw_products, list) else []
     return {
         "catalog_id": _str(item.get("catalogId")),
         "catalog_name": _str_or_default(item.get("catalogName"), "Unnamed Catalog"),
-        "product_count": _product_count(item.get("products")),
+        "product_count": _product_count(products),
         "is_managed": is_managed,
+        "is_public": item.get("isPublic") is True,
+        "products": products,
         "type_label": "Managed" if is_managed else "User",
         "public_label": "Yes" if item.get("isPublic") is True else "No",
     }
@@ -194,9 +209,12 @@ def _picker_list(profiles: list[dict[str, Any]]) -> list[dict[str, str]]:
 
 
 def _selected_profile_id(request: HttpRequest, picker: list[dict[str, str]]) -> str:
-    param = request.query_params.get("profileId", "")
+    param = request.query_params.get("profileId", "").strip()
     if param:
-        return param
+        normalized = _str(ensure_profile_id(param))
+        if normalized not in {entry["profile_id"] for entry in picker}:
+            raise AppError(ErrorCode.NOT_FOUND, "Profile not found for this account")
+        return normalized
     if picker:
         return picker[0]["profile_id"]
     return ""
@@ -259,7 +277,13 @@ def _query_catalogs_by_visibility(is_public_str: str) -> list[dict[str, Any]]:
         {
             "IndexName": "isPublic-createdAt-index",
             "KeyConditionExpression": "isPublicStr = :isPublicStr",
-            "ExpressionAttributeValues": {":isPublicStr": is_public_str},
+            "FilterExpression": "catalogType = :managed AND (attribute_not_exists(isDeleted) OR isDeleted = :false)",
+            "ExpressionAttributeValues": {
+                ":isPublicStr": is_public_str,
+                ":managed": "ADMIN_MANAGED",
+                ":false": False,
+            },
+            "ProjectionExpression": "catalogId",
         },
     )
 
@@ -270,10 +294,25 @@ def _is_active_managed(item: Mapping[str, Any]) -> bool:
     return not item.get("isDeleted")
 
 
-def _fetch_managed_catalogs() -> list[dict[str, Any]]:
+def _confirm_catalog_rows(candidate_ids: Sequence[str]) -> list[dict[str, Any]]:
+    unique_ids = list(dict.fromkeys(cid for cid in candidate_ids if cid))
+    if not unique_ids:
+        return []
+    fetched: list[dict[str, Any]] = []
+    batch_get_chunked(
+        tables.catalogs.table_name,
+        [{"catalogId": cid} for cid in unique_ids],
+        fetched.append,
+        consistent_read=True,
+    )
+    return fetched
+
+
+def _fetch_managed_catalogs(*, extra_ids: Sequence[str] = ()) -> list[dict[str, Any]]:
     rows = _query_catalogs_by_visibility("true") + _query_catalogs_by_visibility("false")
-    managed = [item for item in rows if _is_active_managed(item)]
-    by_id = {str(item["catalogId"]): item for item in managed}
+    candidate_ids = [_str(item.get("catalogId")) for item in rows] + list(extra_ids)
+    confirmed = _confirm_catalog_rows(candidate_ids)
+    by_id = {str(item["catalogId"]): item for item in confirmed if _is_active_managed(item)}
     ordered = sorted(by_id.values(), key=lambda row: _str(row.get("createdAt")), reverse=True)
     return [_strip_catalog_item(row) for row in ordered]
 
@@ -282,40 +321,18 @@ def _strip_catalog_item(item: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in item.items() if key != "isPublicStr"}
 
 
-def _to_decimal(value: Any) -> Decimal:
-    try:
-        return Decimal(str(value).strip())
-    except InvalidOperation, ValueError:
-        raise AppError(ErrorCode.INVALID_INPUT, "Product price must be a valid number") from None
-
-
-def _dollars_to_cents(value: Any) -> int:
-    if isinstance(value, bool):
-        raise AppError(ErrorCode.INVALID_INPUT, "Product price must be a valid number")
-    amount = _to_decimal(value)
-    if not amount.is_finite():
-        raise AppError(ErrorCode.INVALID_INPUT, "Product price must be a valid number")
-    if amount < 0:
-        raise AppError(ErrorCode.INVALID_INPUT, "Valid product price is required")
-    try:
-        cents = int((amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-    except InvalidOperation:
-        raise AppError(ErrorCode.INVALID_INPUT, "Product price must be a valid number") from None
-    return parse_request_cents(cents, allow_zero=True)
-
-
 def _int_cents(value: Any) -> int:
     if isinstance(value, str):
         try:
             value = int(value.strip())
         except ValueError:
             raise AppError(ErrorCode.INVALID_INPUT, "priceCents must be an integer") from None
-    return parse_request_cents(value, allow_zero=True)
+    return parse_request_cents(value, allow_zero=True, max_cents=MAX_PRICE_CENTS)
 
 
 def _parse_price_cents(raw: Mapping[str, Any]) -> int:
     if "priceCents" not in raw:
-        return _dollars_to_cents(raw.get("price"))
+        return parse_dollars_to_cents(raw.get("price"), allow_zero=True, max_cents=MAX_PRICE_CENTS)
     return _int_cents(raw.get("priceCents"))
 
 
@@ -327,12 +344,36 @@ def _description(value: Any) -> str | None:
     return value.strip() or None
 
 
-def _normalize_product(raw: Mapping[str, Any], sort_order: int) -> dict[str, Any]:
+def _resolve_admin_product_id(
+    raw: Mapping[str, Any],
+    existing_ids: set[str] | None,
+    seen_ids: set[str] | None,
+) -> str:
+    pid = raw.get("productId")
+    if existing_ids is None or seen_ids is None:
+        return f"PRODUCT#{uuid.uuid4()}"
+    if pid is None or (isinstance(pid, str) and not pid.strip()):
+        return f"PRODUCT#{uuid.uuid4()}"
+    if not isinstance(pid, str) or pid not in existing_ids:
+        raise AppError(ErrorCode.INVALID_INPUT, "productId is unknown for this catalog")
+    if pid in seen_ids:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Duplicate productId: {pid}")
+    seen_ids.add(pid)
+    return pid
+
+
+def _normalize_product(
+    raw: Mapping[str, Any],
+    sort_order: int,
+    *,
+    existing_ids: set[str] | None = None,
+    seen_ids: set[str] | None = None,
+) -> dict[str, Any]:
     name = raw.get("productName")
     if not isinstance(name, str) or not name.strip():
         raise AppError(ErrorCode.INVALID_INPUT, "Product name is required")
     product: dict[str, Any] = {
-        "productId": f"PRODUCT#{uuid.uuid4()}",
+        "productId": _resolve_admin_product_id(raw, existing_ids, seen_ids),
         "productName": name.strip(),
         "priceCents": _parse_price_cents(raw),
         "sortOrder": sort_order,
@@ -351,29 +392,50 @@ def _form_price_entry(index: int, cents: list[Any], prices: list[Any]) -> dict[s
     raise AppError(ErrorCode.INVALID_INPUT, "Price is required for each product")
 
 
-def _form_product_dicts(data: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _form_product_dicts(
+    data: Mapping[str, Any],
+    *,
+    existing_ids: set[str] | None = None,
+    seen_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
     names = _list_value(data.get("productName"))
     cents = _list_value(data.get("priceCents"))
     prices = _list_value(data.get("price"))
-    return [
-        _normalize_product({"productName": name, **_form_price_entry(index, cents, prices)}, index)
-        for index, name in enumerate(names)
-    ]
+    descriptions = _list_value(data.get("description"))
+    product_ids = _list_value(data.get("productId"))
+    result: list[dict[str, Any]] = []
+    for index, name in enumerate(names):
+        entry: dict[str, Any] = {"productName": name, **_form_price_entry(index, cents, prices)}
+        if index < len(descriptions):
+            entry["description"] = descriptions[index]
+        if index < len(product_ids):
+            entry["productId"] = product_ids[index]
+        result.append(_normalize_product(entry, index, existing_ids=existing_ids, seen_ids=seen_ids))
+    return result
 
 
-def _json_product(item: Any, index: int) -> dict[str, Any]:
+def _json_product(
+    item: Any,
+    index: int,
+    *,
+    existing_ids: set[str] | None = None,
+    seen_ids: set[str] | None = None,
+) -> dict[str, Any]:
     if not isinstance(item, dict):
         raise AppError(ErrorCode.INVALID_INPUT, "Each product must be an object")
-    return _normalize_product(item, index)
+    return _normalize_product(item, index, existing_ids=existing_ids, seen_ids=seen_ids)
 
 
-def _products_from_data(data: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _products_from_data(data: Mapping[str, Any], *, existing_ids: set[str] | None = None) -> list[dict[str, Any]]:
+    seen_ids: set[str] | None = set() if existing_ids is not None else None
     if "products" in data:
         raw = data["products"]
         if not isinstance(raw, list):
             raise AppError(ErrorCode.INVALID_INPUT, "products must be an array")
-        return [_json_product(item, index) for index, item in enumerate(raw)]
-    return _form_product_dicts(data)
+        return [
+            _json_product(item, index, existing_ids=existing_ids, seen_ids=seen_ids) for index, item in enumerate(raw)
+        ]
+    return _form_product_dicts(data, existing_ids=existing_ids, seen_ids=seen_ids)
 
 
 def _product_source(request: HttpRequest, data: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -407,14 +469,41 @@ def _catalog_name(value: Any) -> str:
     return value.strip()
 
 
-def _catalog_views() -> list[dict[str, Any]]:
-    return [_catalog_row_view(item) for item in _fetch_managed_catalogs()]
+def _catalog_views(*, extra_ids: Sequence[str] = ()) -> list[dict[str, Any]]:
+    return [_catalog_row_view(item) for item in _fetch_managed_catalogs(extra_ids=extra_ids)]
 
 
 def _admin_shell(request: HttpRequest) -> HttpResponse:
     return render_ui(
-        "admin/shell.html", users=[], query="", searched=False, request_id=request.request_id, cache_control="no-store"
+        "admin/shell.html",
+        users=[],
+        query="",
+        searched=False,
+        has_amr_claim=request.claims.get("amr") is not None,
+        request_id=request.request_id,
+        cache_control="no-store",
     )
+
+
+def _batch_account_created_at(account_ids: Sequence[str]) -> dict[str, str]:
+    unique_ids = list(dict.fromkeys(_str(ensure_account_id(aid)) for aid in account_ids if aid))
+    if not unique_ids:
+        return {}
+    result: dict[str, str] = {}
+
+    def _collect(item: dict[str, Any]) -> None:
+        aid = _str(item.get("accountId"))
+        created = _str(item.get("createdAt")).strip()
+        if aid and created:
+            result[aid] = created
+
+    batch_get_chunked(
+        tables.accounts.table_name,
+        [{"accountId": aid} for aid in unique_ids],
+        _collect,
+        consistent_read=True,
+    )
+    return result
 
 
 def _search_users_ui(request: HttpRequest) -> HttpResponse:
@@ -427,7 +516,12 @@ def _search_users_ui(request: HttpRequest) -> HttpResponse:
             "admin/_user_search_results.html", users=[], query=query, searched=False, cache_control="no-store"
         )
     result = _invoke(_rest_admin().admin_search_user, request, {"query": query}, "adminSearchUser")
-    users = [_user_row_view(row) for row in cast(list[dict[str, Any]], result)]
+    rows = cast(list[dict[str, Any]], result)
+    created_map = _batch_account_created_at([_str(row.get("accountId")) for row in rows])
+    users = [
+        _user_row_view(row, account_created_at=created_map.get(_str(ensure_account_id(_str(row.get("accountId")))), ""))
+        for row in rows
+    ]
     return render_ui(
         "admin/_user_search_results.html", users=users, query=query, searched=True, cache_control="no-store"
     )
@@ -441,17 +535,28 @@ def _lookup_account_email(account_id: str) -> str:
     return _str(item.get("email")).strip()
 
 
+def _lookup_cognito_email(account_id: str) -> str:
+    user_pool_id = os.environ.get("USER_POOL_ID", "").strip()
+    sub = account_id.removeprefix("ACCOUNT#").strip()
+    if not user_pool_id or not sub:
+        return ""
+    user = _search_user_by_sub(get_cognito_client(), user_pool_id, sub, logger)
+    if not isinstance(user, Mapping):
+        return ""
+    for attr in _list_value(user.get("Attributes")):
+        if isinstance(attr, Mapping) and attr.get("Name") == "email":
+            return _str(attr.get("Value")).strip()
+    return ""
+
+
 def _reset_email(request: HttpRequest, account_id: str, data: Mapping[str, Any]) -> str:
-    body_email = _str(data.get("email")).strip()
-    if body_email:
-        return body_email
-    query_email = request.query_params.get("email", "").strip()
-    if query_email:
-        return query_email
-    account_email = _lookup_account_email(account_id)
-    if account_email:
-        return account_email
-    raise AppError(ErrorCode.INVALID_INPUT, "Email is required")
+    authoritative = _lookup_account_email(account_id) or _lookup_cognito_email(account_id)
+    if not authoritative:
+        raise AppError(ErrorCode.NOT_FOUND, "User account email not found")
+    supplied = _str(data.get("email")).strip() or request.query_params.get("email", "").strip()
+    if supplied and supplied.lower() != authoritative.lower():
+        raise AppError(ErrorCode.INVALID_INPUT, "Email does not match target account")
+    return authoritative
 
 
 def _reset_password_ui(request: HttpRequest) -> HttpResponse:
@@ -489,16 +594,77 @@ def _create_catalog_ui(request: HttpRequest) -> HttpResponse:
         "updatedAt": now,
     }
     tables.catalogs.put_item(Item=item)
+    catalog_cache.invalidate("managed:all")
     logger.info("Created managed catalog", catalog_id=item["catalogId"], actor_sub=request.caller_sub)
     response = render_ui(
         "admin/_catalogs_list.html",
-        catalogs=_catalog_views(),
+        catalogs=_catalog_views(extra_ids=[item["catalogId"]]),
         headers={"HX-Trigger": hx_trigger_json({"kw:admin-catalogs-changed": True})},
         cache_control="no-store",
     )
     response.body += render_template("admin/_catalog_dialog.html", oob=True) + toast_oob_html(
         "Catalog created successfully"
     )
+    return response
+
+
+def _existing_product_id_set(item: Mapping[str, Any]) -> set[str]:
+    raw_products = item.get("products")
+    if not isinstance(raw_products, list):
+        return set()
+    return {str(p["productId"]) for p in raw_products if isinstance(p, dict) and isinstance(p.get("productId"), str)}
+
+
+def _load_managed_catalog_for_update(raw_id: str) -> dict[str, Any]:
+    catalog_id = _str(ensure_catalog_id(raw_id))
+    if not catalog_id:
+        raise AppError(ErrorCode.INVALID_INPUT, "catalogId is required")
+    existing = tables.catalogs.get_item(Key={"catalogId": catalog_id}, ConsistentRead=True).get("Item")
+    if not isinstance(existing, dict):
+        raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
+    if existing.get("catalogType") != "ADMIN_MANAGED":
+        raise AppError(ErrorCode.FORBIDDEN, "Only managed catalogs can be updated here")
+    if existing.get("isDeleted"):
+        raise AppError(ErrorCode.CONFLICT, "Catalog is deleted")
+    return existing
+
+
+def _update_catalog_ui(request: HttpRequest) -> HttpResponse:
+    existing = _load_managed_catalog_for_update(request.path_params["catalogId"])
+    catalog_id = str(existing["catalogId"])
+    data = parse_request_data(request)
+    products = _products_from_data(_product_source(request, data), existing_ids=_existing_product_id_set(existing))
+    if not products:
+        raise AppError(ErrorCode.INVALID_INPUT, "Products array cannot be empty")
+    is_public = _is_public_flag(data) if "isPublic" in data else bool(existing.get("isPublic", True))
+    updated: dict[str, Any] = {
+        **existing,
+        "catalogName": _catalog_name(data.get("catalogName", existing.get("catalogName"))),
+        "isPublic": is_public,
+        "isPublicStr": "true" if is_public else "false",
+        "products": products,
+        "updatedAt": _now_iso(),
+    }
+    try:
+        tables.catalogs.put_item(
+            Item=updated,
+            ConditionExpression="attribute_exists(catalogId) AND (attribute_not_exists(isDeleted) OR isDeleted = :false)",
+            ExpressionAttributeValues={":false": False},
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            raise AppError(ErrorCode.CONFLICT, "Catalog is deleted or was modified concurrently") from None
+        raise
+    catalog_cache.invalidate("managed:all")
+    catalog_cache.invalidate(f"public:{catalog_id}")
+    logger.info("Updated managed catalog", catalog_id=catalog_id, actor_sub=request.caller_sub)
+    response = render_ui(
+        "admin/_catalogs_list.html",
+        catalogs=_catalog_views(extra_ids=[catalog_id]),
+        headers={"HX-Trigger": hx_trigger_json({"kw:admin-catalogs-changed": True})},
+        cache_control="no-store",
+    )
+    response.body += toast_oob_html("Catalog updated successfully")
     return response
 
 
@@ -655,6 +821,7 @@ _ROUTES: tuple[tuple[str, str, RouteHandler], ...] = (
     ("POST", "/api/ui/admin/users/{accountId}/reset-password", _reset_password_ui),
     ("GET", "/api/ui/admin/catalogs", _catalogs_ui),
     ("POST", "/api/ui/admin/catalogs", _create_catalog_ui),
+    ("PUT", "/api/ui/admin/catalogs/{catalogId}", _update_catalog_ui),
     ("GET", "/api/ui/admin/system-info", _system_info_ui),
     ("GET", "/api/ui/admin/users/{accountId}/shell", _user_data_shell),
     ("GET", "/api/ui/admin/users/{accountId}/tab/{tabName}", _user_data_tab),

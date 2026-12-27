@@ -18,7 +18,7 @@
 
 {% macro spinner(label='Loading...', size='md') -%}
 {%- set size_class = ' kw-spinner--sm' if size == 'sm' else '' -%}
-<div class="kw-loading-center"><span class="kw-spinner{{ size_class }}" role="progressbar"><svg class="kw-spinner__svg" viewBox="22 22 44 44"><circle class="kw-spinner__circle" cx="44" cy="44" r="20.2" fill="none" stroke-width="3.6"></circle></svg></span></div>
+<div class="kw-loading-center"><span class="kw-spinner{{ size_class }}" role="progressbar" aria-label="{{ label }}"><svg class="kw-spinner__svg" viewBox="22 22 44 44"><circle class="kw-spinner__circle" cx="44" cy="44" r="20.2" fill="none" stroke-width="3.6"></circle></svg></span></div>
 {%- endmacro %}
 
 {% macro page_header(title, subtitle=None, back_href=None, back_label=None, back_aria_label=None, icon_name=None) -%}
@@ -50,10 +50,10 @@
   <ol class="kw-breadcrumbs__list">
     {%- for item in items %}
     <li class="kw-breadcrumbs__item">
-      {%- if item.href and not loop.last %}
-      <button type="button" class="kw-breadcrumbs__link" data-nav="{{ item.href }}">{{ item.label }}</button>
+      {%- if item.get('href') and not loop.last %}
+      <button type="button" class="kw-breadcrumbs__link" data-nav="{{ item.get('href') }}">{{ item.get('label', '') }}</button>
       {%- else %}
-      <span class="kw-breadcrumbs__current"{% if loop.last %} aria-current="page"{% endif %}>{{ item.label }}</span>
+      <span class="kw-breadcrumbs__current"{% if loop.last %} aria-current="page"{% endif %}>{{ item.get('label', '') }}</span>
       {%- endif %}
     </li>
     {%- endfor %}

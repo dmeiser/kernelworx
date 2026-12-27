@@ -8,11 +8,13 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:  # pragma: no cover
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
-    from src.utils.http_router import HttpRequest, HttpResponse, Router, html_response
+    from src.utils.http_router import HttpRequest, HttpResponse, Router
     from src.utils.ui_helpers import (
         format_iso_date,
+        hx_navigate_response,
         hx_trigger_json,
         parse_form_values,
+        parse_json_response,
         parse_request_data,
         render_ui,
         toast_oob_html,
@@ -21,11 +23,13 @@ else:  # pragma: no cover
     try:
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
-        from utils.http_router import HttpRequest, HttpResponse, Router, html_response
+        from utils.http_router import HttpRequest, HttpResponse, Router
         from utils.ui_helpers import (
             format_iso_date,
+            hx_navigate_response,
             hx_trigger_json,
             parse_form_values,
+            parse_json_response,
             parse_request_data,
             render_ui,
             toast_oob_html,
@@ -33,11 +37,13 @@ else:  # pragma: no cover
     except ModuleNotFoundError:
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
-        from ..utils.http_router import HttpRequest, HttpResponse, Router, html_response
+        from ..utils.http_router import HttpRequest, HttpResponse, Router
         from ..utils.ui_helpers import (
             format_iso_date,
+            hx_navigate_response,
             hx_trigger_json,
             parse_form_values,
+            parse_json_response,
             parse_request_data,
             render_ui,
             toast_oob_html,
@@ -60,10 +66,6 @@ def _child_request(
     )
 
 
-def _json(response: HttpResponse) -> Any:
-    return json.loads(response.body)
-
-
 def _owned_profiles(req: HttpRequest) -> list[dict[str, Any]]:
     from . import rest_profiles as ops
 
@@ -71,7 +73,7 @@ def _owned_profiles(req: HttpRequest) -> list[dict[str, Any]]:
     token: str | None = None
     while True:
         query = {"limit": "100", "nextToken": token} if token is not None else {"limit": "100"}
-        page = _json(ops.list_my_profiles(_child_request(req, query=query)))
+        page = parse_json_response(ops.list_my_profiles(_child_request(req, query=query)))
         owned.extend(page["profiles"])
         token = page["nextToken"]
         if token is None:
@@ -115,7 +117,7 @@ def _scouts_html(req: HttpRequest) -> HttpResponse:
     from . import rest_profiles as ops
 
     show_read_only = _show_read_only(req)
-    shared = _json(ops.list_shared_profiles(_child_request(req)))
+    shared = parse_json_response(ops.list_shared_profiles(_child_request(req)))
     return render_ui(
         "profiles/scouts.html",
         owned_profiles=_owned_profiles(req),
@@ -139,9 +141,9 @@ def _format_numeric_date(raw: Any) -> str:
 def _manage_html(req: HttpRequest, new_invite_code: str | None = None) -> HttpResponse:
     from . import rest_profiles as ops
 
-    profile = _json(ops.get_profile(_child_request(req)))
-    invites = _json(ops.list_invites(_child_request(req)))
-    shares = _json(ops.list_shares(_child_request(req)))
+    profile = parse_json_response(ops.get_profile(_child_request(req)))
+    invites = parse_json_response(ops.list_invites(_child_request(req)))
+    shares = parse_json_response(ops.list_shares(_child_request(req)))
     return render_ui(
         "profiles/manage.html",
         profile=profile,
@@ -173,18 +175,6 @@ def _invite_payload(req: HttpRequest) -> dict[str, Any]:
     return payload
 
 
-def _redirect_scouts_response() -> HttpResponse:
-    return html_response(
-        "",
-        status_code=200,
-        headers={
-            "HX-Redirect": "/scouts",
-            "HX-Trigger": hx_trigger_json({"kw:shell-refresh": True}),
-        },
-        cache_control=_NO_STORE,
-    )
-
-
 def register_ui_routes(router: Router) -> None:
     from . import rest_profiles as ops
 
@@ -206,9 +196,11 @@ def register_ui_routes(router: Router) -> None:
         raw_code = data.get("inviteCode")
         code = raw_code if isinstance(raw_code, str) and raw_code.strip() else data.get("code")
         try:
-            redeemed = _json(ops.redeem_invite(_child_request(req, body={"inviteCode": code})))
+            redeemed = parse_json_response(ops.redeem_invite(_child_request(req, body={"inviteCode": code})))
         except AppError as exc:
-            raise AppError(ErrorCode.INVALID_INPUT, exc.message) from exc
+            if exc.error_code == ErrorCode.NOT_FOUND:
+                raise AppError(ErrorCode.INVALID_INPUT, exc.message) from exc
+            raise
         permissions = [str(item) for item in redeemed.get("permissions", [])]
         message = f"Successfully accepted! You now have {' and '.join(permissions)} access."
         return render_ui(
@@ -226,8 +218,28 @@ def register_ui_routes(router: Router) -> None:
         cache_control="no-store",
     )
     def ui_profile_shell(req: HttpRequest) -> HttpResponse:
-        profile = _json(ops.get_profile(_child_request(req)))
+        profile = parse_json_response(ops.get_profile(_child_request(req)))
         return render_ui("profiles/shell.html", profile=profile, cache_control=_NO_STORE)
+
+    @router.route(
+        "GET",
+        "/api/ui/profiles/{profileId}/campaigns-shell",
+        auth="cognito",
+        require_mfa=False,
+        cache_control="no-store",
+    )
+    def ui_profile_campaigns_shell(req: HttpRequest) -> HttpResponse:
+        profile = parse_json_response(ops.get_profile(_child_request(req)))
+        permissions = profile.get("permissions") or []
+        can_edit = bool(profile.get("isOwner")) or ("WRITE" in permissions)
+        return render_ui(
+            "profiles/campaigns_shell.html",
+            profile=profile,
+            profile_id=str(profile.get("profileId") or ""),
+            seller_name=str(profile.get("sellerName") or ""),
+            can_edit=can_edit,
+            cache_control=_NO_STORE,
+        )
 
     @router.route(
         "GET",
@@ -247,13 +259,13 @@ def register_ui_routes(router: Router) -> None:
     @router.route("DELETE", "/api/ui/profiles/{profileId}", auth="cognito", require_mfa=False, cache_control="no-store")
     def ui_delete_profile(req: HttpRequest) -> HttpResponse:
         ops.delete_profile(_child_request(req))
-        return _redirect_scouts_response()
+        return hx_navigate_response("/scouts", toast="Scout deleted", refresh_shell=True)
 
     @router.route(
         "POST", "/api/ui/profiles/{profileId}/invites", auth="cognito", require_mfa=False, cache_control="no-store"
     )
     def ui_create_invite(req: HttpRequest) -> HttpResponse:
-        created = _json(ops.create_invite(_child_request(req, body=_invite_payload(req))))
+        created = parse_json_response(ops.create_invite(_child_request(req, body=_invite_payload(req))))
         invite_code = str(created["inviteCode"])
         return _with_toast(_manage_html(req, new_invite_code=invite_code), "Invite created")
 
@@ -288,4 +300,4 @@ def register_ui_routes(router: Router) -> None:
     )
     def ui_transfer_ownership(req: HttpRequest) -> HttpResponse:
         ops.transfer_ownership(_child_request(req, body=parse_request_data(req)))
-        return _redirect_scouts_response()
+        return hx_navigate_response("/scouts", toast="Ownership transferred", refresh_shell=True)

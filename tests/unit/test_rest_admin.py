@@ -69,7 +69,7 @@ class TestAdminRouteSecurity:
         specs = rest.router.list_routes()
         v1_specs = [s for s in specs if s.pattern.startswith("/api/v1/admin/")]
         assert len(v1_specs) == 14
-        assert len(specs) == 22
+        assert len(specs) == 23
         for spec in specs:
             assert spec.auth == "cognito"
             assert spec.require_admin is True

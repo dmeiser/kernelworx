@@ -27,6 +27,7 @@ EXPECTED_UI_ROUTES = {
     ("POST", "/api/ui/admin/users/{accountId}/reset-password"),
     ("GET", "/api/ui/admin/catalogs"),
     ("POST", "/api/ui/admin/catalogs"),
+    ("PUT", "/api/ui/admin/catalogs/{catalogId}"),
     ("GET", "/api/ui/admin/system-info"),
     ("GET", "/api/ui/admin/users/{accountId}/shell"),
     ("GET", "/api/ui/admin/users/{accountId}/tab/{tabName}"),
@@ -94,7 +95,7 @@ def _clean_caches(dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
 class TestUiRouteRegistrationAndSecurity:
     def test_route_specs_exact_and_flags(self) -> None:
         specs = [s for s in rest_admin.router.list_routes() if s.pattern.startswith("/api/ui/admin/")]
-        assert len(specs) == 8
+        assert len(specs) == 9
         assert {(s.method, s.pattern) for s in specs} == EXPECTED_UI_ROUTES
         for spec in specs:
             assert spec.auth == "cognito"
@@ -258,6 +259,8 @@ class TestAdminShellAndSearchUi:
         assert "Alex <b>Scout</b>" not in body
         assert 'href="/admin/user-data/ACCOUNT%23u1"' in body
         assert 'hx-post="/api/ui/admin/users/ACCOUNT%23u1/reset-password"' in body
+        assert "hx-vals" not in body
+        assert 'id="kw-admin-user-action-error"' in body
         assert 'aria-label="Reset password for alex@example.com"' in body
         assert "kw-icon-btn kw-icon-btn--xs" in body
         assert "kw-table-wrap--borderless" in body
@@ -301,7 +304,39 @@ class TestAdminShellAndSearchUi:
         assert json_resp["statusCode"] == 400
         assert json.loads(json_resp["body"])["errorCode"] == ErrorCode.INVALID_INPUT
 
-    def test_reset_password_body_form_query_and_lookup(self) -> None:
+    def test_search_prefers_dynamodb_created_at_over_cognito(self) -> None:
+        tables.accounts.put_item(
+            Item={"accountId": "ACCOUNT#u-seeded", "email": "seed@example.com", "createdAt": "2026-08-01T10:00:00Z"}
+        )
+        users = [
+            {
+                "accountId": "ACCOUNT#u-seeded",
+                "email": "seed@example.com",
+                "displayName": "Seeded User",
+                "status": "CONFIRMED",
+                "enabled": True,
+                "isAdmin": False,
+                "createdAt": "2026-12-25T10:00:00Z",
+            }
+        ]
+        with patch.object(rest_admin, "admin_search_user", return_value=users):
+            resp = _call("GET", "/api/ui/admin/users/search", query={"q": "seed"})
+        assert resp["statusCode"] == 200
+        assert "8/1/2026" in resp["body"]
+        assert "12/25/2026" not in resp["body"]
+
+    def test_admin_shell_amr_tripwire_banner_conditional(self) -> None:
+        without_amr = _call("GET", "/api/ui/admin/shell")
+        assert without_amr["statusCode"] == 200
+        assert 'data-testid="amr-tripwire-banner"' not in without_amr["body"]
+
+        amr_claims = {**ADMIN_CLAIMS, "amr": ["pwd"]}
+        with_amr = _call("GET", "/api/ui/admin/shell", claims=amr_claims)
+        assert with_amr["statusCode"] == 200
+        assert 'data-testid="amr-tripwire-banner"' in with_amr["body"]
+
+    def test_reset_password_body_form_query_and_lookup(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        tables.accounts.put_item(Item={"accountId": "ACCOUNT#u1", "email": "body@example.com"})
         with patch.object(rest_admin, "admin_reset_user_password", return_value=True) as m:
             r1 = _call("POST", "/api/ui/admin/users/ACCOUNT%23u1/reset-password", body={"email": "body@example.com"})
         assert r1["statusCode"] == 200
@@ -311,6 +346,11 @@ class TestAdminShellAndSearchUi:
         assert m.call_args[0][0]["arguments"] == {"email": "body@example.com"}
         assert m.call_args[0][0]["info"]["fieldName"] == "adminResetUserPassword"
 
+        mismatch = _call("POST", "/api/ui/admin/users/ACCOUNT%23u1/reset-password", body={"email": "other@example.com"})
+        assert mismatch["statusCode"] == 422
+
+        tables.accounts.put_item(Item={"accountId": "ACCOUNT#u2", "email": "form@example.com"})
+        tables.accounts.put_item(Item={"accountId": "ACCOUNT#u3", "email": "query@example.com"})
         with patch.object(rest_admin, "admin_reset_user_password", return_value=True):
             r2 = _form_call(
                 "POST",
@@ -332,13 +372,39 @@ class TestAdminShellAndSearchUi:
             r4 = _call("POST", "/api/ui/admin/users/acc9/reset-password", raw_body="")
         assert r4["statusCode"] == 200 and "lookup@example.com" in r4["body"]
 
+        monkeypatch.setenv("USER_POOL_ID", "us-east-1_pool")
+        with (
+            patch.object(ui_admin, "get_cognito_client", return_value=object()),
+            patch.object(
+                ui_admin,
+                "_search_user_by_sub",
+                return_value={"Attributes": [{"Name": "email", "Value": "cognito@example.com"}]},
+            ),
+            patch.object(rest_admin, "admin_reset_user_password", return_value=True),
+        ):
+            r5 = _call("POST", "/api/ui/admin/users/cog-only/reset-password", raw_body="")
+        assert r5["statusCode"] == 200 and "cognito@example.com" in r5["body"]
+
+        monkeypatch.delenv("USER_POOL_ID", raising=False)
         tables.accounts.put_item(Item={"accountId": "ACCOUNT#no-email"})
         missing = _call("POST", "/api/ui/admin/users/no-email/reset-password", raw_body="")
-        assert missing["statusCode"] == 422
+        assert missing["statusCode"] == 404
 
         missing_row = _call("POST", "/api/ui/admin/users/missing-row/reset-password", raw_body="", htmx=False)
-        assert missing_row["statusCode"] == 400
-        assert json.loads(missing_row["body"])["errorCode"] == ErrorCode.INVALID_INPUT
+        assert missing_row["statusCode"] == 404
+        assert json.loads(missing_row["body"])["errorCode"] == ErrorCode.NOT_FOUND
+
+        monkeypatch.setenv("USER_POOL_ID", "us-east-1_pool")
+        with (
+            patch.object(ui_admin, "get_cognito_client", return_value=object()),
+            patch.object(ui_admin, "_search_user_by_sub", return_value=None),
+        ):
+            assert ui_admin._lookup_cognito_email("cog-miss") == ""
+        with (
+            patch.object(ui_admin, "get_cognito_client", return_value=object()),
+            patch.object(ui_admin, "_search_user_by_sub", return_value={"Attributes": [{"Name": "sub", "Value": "x"}]}),
+        ):
+            assert ui_admin._lookup_cognito_email("cog-no-email") == ""
 
 
 class TestManagedCatalogsUi:
@@ -410,7 +476,8 @@ class TestManagedCatalogsUi:
         ):
             assert text in body
         assert 'aria-label="Edit catalog"' in body
-        assert 'href="/catalogs/CATALOG%23m1/preview"' in body
+        assert 'data-dialog-open="kw-admin-edit-catalog-' in body
+        assert 'hx-put="/api/ui/admin/catalogs/CATALOG%23m1"' in body
         assert 'aria-label="Delete catalog"' in body
         assert 'hx-delete="/api/v1/catalogs/CATALOG%23m1"' in body
         assert "Managed" in body
@@ -508,6 +575,114 @@ class TestManagedCatalogsUi:
         item2 = next(i for i in tables.catalogs.scan()["Items"] if i["catalogName"] == "Form Cents")
         assert item2["isPublic"] is False and item2["isPublicStr"] == "false"
         assert item2["products"][0]["priceCents"] == 450
+
+    def test_update_catalog_ui_preserves_ids_invalidates_cache_and_guards_errors(self) -> None:
+        tables.catalogs.put_item(
+            Item={
+                "catalogId": "CATALOG#upd1",
+                "catalogName": "Original Managed",
+                "catalogType": "ADMIN_MANAGED",
+                "isPublic": True,
+                "isPublicStr": "true",
+                "isDeleted": False,
+                "createdAt": "2026-01-01T00:00:00Z",
+                "products": [
+                    {"productId": "PRODUCT#keep", "productName": "Old", "priceCents": 500, "description": "Old desc"}
+                ],
+            }
+        )
+        tables.catalogs.put_item(
+            Item={
+                "catalogId": "CATALOG#user-owned",
+                "catalogName": "Private",
+                "catalogType": "USER_CREATED",
+                "isPublic": False,
+                "isPublicStr": "false",
+                "isDeleted": False,
+            }
+        )
+        tables.catalogs.put_item(
+            Item={
+                "catalogId": "CATALOG#del-managed",
+                "catalogName": "Deleted",
+                "catalogType": "ADMIN_MANAGED",
+                "isPublic": True,
+                "isPublicStr": "true",
+                "isDeleted": True,
+            }
+        )
+        catalog_cache.set("managed:all", [{"stale": True}])
+        catalog_cache.set("public:CATALOG#upd1", {"stale": True})
+
+        resp = _form_call(
+            "PUT",
+            "/api/ui/admin/catalogs/CATALOG%23upd1",
+            [
+                ("catalogName", "Updated Managed"),
+                ("isPublic", "false"),
+                ("productId", "PRODUCT#keep"),
+                ("productId", ""),
+                ("productName", "Kept Item"),
+                ("productName", "Added Item"),
+                ("description", "Fresh desc"),
+                ("description", ""),
+                ("price", "7.50"),
+                ("price", "10.00"),
+            ],
+        )
+        assert resp["statusCode"] == 200
+        assert "Updated Managed" in resp["body"]
+        assert "Catalog updated successfully" in resp["body"]
+        assert catalog_cache.get("managed:all") is None
+        assert catalog_cache.get("public:CATALOG#upd1") is None
+        stored = tables.catalogs.get_item(Key={"catalogId": "CATALOG#upd1"})["Item"]
+        assert stored["isPublic"] is False
+        assert stored["products"][0]["productId"] == "PRODUCT#keep"
+        assert stored["products"][0]["description"] == "Fresh desc"
+        assert stored["products"][0]["priceCents"] == 750
+        assert stored["products"][1]["productId"].startswith("PRODUCT#")
+        assert "description" not in stored["products"][1]
+
+        assert (
+            _call("PUT", "/api/ui/admin/catalogs/missing", body={"products": [{"productName": "P", "priceCents": 1}]})[
+                "statusCode"
+            ]
+            == 404
+        )
+        assert (
+            _call(
+                "PUT", "/api/ui/admin/catalogs/user-owned", body={"products": [{"productName": "P", "priceCents": 1}]}
+            )["statusCode"]
+            == 403
+        )
+        assert (
+            _call(
+                "PUT", "/api/ui/admin/catalogs/del-managed", body={"products": [{"productName": "P", "priceCents": 1}]}
+            )["statusCode"]
+            == 409
+        )
+        assert _call("PUT", "/api/ui/admin/catalogs/upd1", body={"products": []})["statusCode"] == 422
+        assert (
+            _call(
+                "PUT",
+                "/api/ui/admin/catalogs/upd1",
+                body={"products": [{"productId": "PRODUCT#unknown", "productName": "X", "priceCents": 100}]},
+            )["statusCode"]
+            == 422
+        )
+        assert (
+            _call(
+                "PUT",
+                "/api/ui/admin/catalogs/upd1",
+                body={
+                    "products": [
+                        {"productId": "PRODUCT#keep", "productName": "A", "priceCents": 100},
+                        {"productId": "PRODUCT#keep", "productName": "B", "priceCents": 200},
+                    ]
+                },
+            )["statusCode"]
+            == 422
+        )
 
     def test_create_catalog_read_after_write_uncached_immediate(self) -> None:
         first = _call("GET", "/api/ui/admin/catalogs")
@@ -1129,7 +1304,73 @@ def test_request_dataclass_annotation_helper() -> None:
 
 
 def test_dollars_to_cents_quantize_overflow_raises_invalid_input() -> None:
+    from src.domain.money import parse_dollars_to_cents
+
     with pytest.raises(AppError) as exc_info:
-        ui_admin._dollars_to_cents("1e50")
+        parse_dollars_to_cents("1e50")
     assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
-    assert exc_info.value.message == "Product price must be a valid number"
+
+
+def test_admin_round2_edge_branches(monkeypatch: pytest.MonkeyPatch) -> None:
+    from botocore.exceptions import ClientError
+
+    from src.utils.http_router import HttpRequest
+
+    req = HttpRequest(
+        method="GET",
+        path="/api/ui/admin/users/ACCOUNT%23u1/tab/campaigns",
+        raw_path="/api/ui/admin/users/ACCOUNT%23u1/tab/campaigns",
+        path_params={"accountId": "ACCOUNT#u1", "tabName": "campaigns"},
+        query_params={"profileId": "PROFILE#foreign"},
+        headers={},
+        body_raw="",
+        json_body=None,
+        claims=ADMIN_CLAIMS,
+        caller_sub=ADMIN_SUB,
+        caller_account_id=f"ACCOUNT#{ADMIN_SUB}",
+        is_admin=True,
+        has_mfa=True,
+        is_htmx=True,
+        request_id="r-edge",
+    )
+    with pytest.raises(AppError) as exc_info:
+        ui_admin._selected_profile_id(req, [{"profile_id": "PROFILE#owned", "seller_name": "Scout"}])
+    assert exc_info.value.error_code == ErrorCode.NOT_FOUND
+
+    assert ui_admin._is_active_managed({"catalogType": "USER_CREATED"}) is False
+    assert ui_admin._existing_product_id_set({"products": "bad"}) == set()
+    with pytest.raises(AppError) as empty_cid:
+        ui_admin._load_managed_catalog_for_update("")
+    assert empty_cid.value.error_code == ErrorCode.INVALID_INPUT
+
+    tables.accounts.put_item(Item={"accountId": "ACCOUNT#no-created"})
+    assert ui_admin._batch_account_created_at(["ACCOUNT#no-created"]) == {}
+
+    tables.catalogs.put_item(
+        Item={
+            "catalogId": "CATALOG#race",
+            "catalogName": "Race",
+            "catalogType": "ADMIN_MANAGED",
+            "isPublic": True,
+            "isPublicStr": "true",
+            "isDeleted": False,
+            "products": [{"productId": "PRODUCT#p1", "productName": "Old", "priceCents": 100}],
+        }
+    )
+    cond_err = ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+    with patch.object(tables.catalogs, "put_item", side_effect=cond_err):
+        r_conflict = _call(
+            "PUT",
+            "/api/ui/admin/catalogs/CATALOG%23race",
+            body={"products": [{"productName": "New", "priceCents": 200}]},
+        )
+    assert r_conflict["statusCode"] == 409
+
+    other_err = ClientError({"Error": {"Code": "InternalServerError"}}, "PutItem")
+    with patch.object(tables.catalogs, "put_item", side_effect=other_err):
+        r_other = _call(
+            "PUT",
+            "/api/ui/admin/catalogs/CATALOG%23race",
+            body={"products": [{"productName": "New", "priceCents": 200}]},
+        )
+    assert r_other["statusCode"] == 500

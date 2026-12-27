@@ -435,8 +435,12 @@ class TestOrderCreateValidation:
     @pytest.mark.parametrize("phone", [None, "   "])
     def test_optional_fields_accept_absent_or_blank(self, phone: Any) -> None:
         _seed_campaign()
-        body = _order_body(phone=phone, email=None, notes=None, address=None)
-        body.pop("address")
+        body = _order_body(
+            phone=phone,
+            email=None,
+            notes=None,
+            address={"street": "1 Main St", "city": "Denver", "state": "CO", "zipCode": "80202"},
+        )
         resp = _call_create(body)
         assert resp["statusCode"] == 201
         payload = json.loads(resp["body"])
@@ -444,6 +448,28 @@ class TestOrderCreateValidation:
         order_id = payload["orderId"]
         stored = _table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": order_id})["Item"]
         assert "customerPhone" not in stored and "customerEmail" not in stored and "notes" not in stored
+
+    def test_missing_contact_and_invalid_zip_rejected(self) -> None:
+        _seed_campaign()
+        no_contact = _order_body(phone=None, address=None)
+        assert _call_create(no_contact)["statusCode"] == 400
+
+        bad_zip_ascii = _order_body(
+            phone=None,
+            address={"street": "1 Main St", "city": "Denver", "state": "CO", "zipCode": "8020"},
+        )
+        assert _call_create(bad_zip_ascii)["statusCode"] == 400
+
+        bad_zip_unicode = _order_body(
+            phone=None,
+            address={
+                "street": "1 Main St",
+                "city": "Denver",
+                "state": "CO",
+                "zipCode": "\uff18\uff10\uff12\uff10\uff12",
+            },
+        )
+        assert _call_create(bad_zip_unicode)["statusCode"] == 400
 
     def test_boundary_quantities_names_and_full_address_and_contact(self) -> None:
         _seed_campaign(public_orders={"enabled": True, "token": TOKEN, "allowedPaymentMethods": ["venmo"]})

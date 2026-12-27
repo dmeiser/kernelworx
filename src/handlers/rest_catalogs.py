@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -10,7 +10,7 @@ from botocore.exceptions import ClientError
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import parse_request_cents
     from src.utils.auth import _normalize_permissions
-    from src.utils.dynamodb import tables
+    from src.utils.dynamodb import batch_get_chunked, tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
     from src.utils.ids import ensure_account_id, ensure_catalog_id
@@ -21,7 +21,7 @@ else:  # pragma: no cover
     try:
         from domain.money import parse_request_cents
         from utils.auth import _normalize_permissions
-        from utils.dynamodb import tables
+        from utils.dynamodb import batch_get_chunked, tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import Router, json_response
         from utils.ids import ensure_account_id, ensure_catalog_id
@@ -31,7 +31,7 @@ else:  # pragma: no cover
     except ModuleNotFoundError:
         from ..domain.money import parse_request_cents
         from ..utils.auth import _normalize_permissions
-        from ..utils.dynamodb import tables
+        from ..utils.dynamodb import batch_get_chunked, tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import Router, json_response
         from ..utils.ids import ensure_account_id, ensure_catalog_id
@@ -260,6 +260,34 @@ def _catalog_in_use(db_id: str) -> bool:
     return bool(unit.get("Items"))
 
 
+def confirm_catalog_items(
+    candidate_ids: Sequence[str],
+    *,
+    predicate: Callable[[dict[str, Any]], bool],
+) -> list[dict[str, Any]]:
+    unique_ids = list(dict.fromkeys(cid for cid in candidate_ids if cid))
+    if not unique_ids:
+        return []
+    by_id: dict[str, dict[str, Any]] = {}
+
+    def _collect(item: dict[str, Any]) -> None:
+        cid = item.get("catalogId")
+        if isinstance(cid, str) and cid:
+            by_id[cid] = item
+
+    batch_get_chunked(
+        tables.catalogs.table_name,
+        [{"catalogId": cid} for cid in unique_ids],
+        _collect,
+        consistent_read=True,
+    )
+    return [by_id[cid] for cid in unique_ids if cid in by_id and predicate(by_id[cid])]
+
+
+def _is_active_public_managed(item: Mapping[str, Any]) -> bool:
+    return item.get("catalogType") == "ADMIN_MANAGED" and item.get("isPublic") is True and not item.get("isDeleted")
+
+
 @router.route("GET", "/api/v1/catalogs/managed", cache_control=MANAGED_CACHE_CONTROL)
 def list_managed_catalogs(req: HttpRequest) -> HttpResponse:
     _caller_id(req)
@@ -271,14 +299,14 @@ def list_managed_catalogs(req: HttpRequest) -> HttpResponse:
         {
             "IndexName": "isPublic-createdAt-index",
             "KeyConditionExpression": "isPublicStr = :isPublicStr",
-            "ExpressionAttributeValues": {":isPublicStr": "true"},
+            "FilterExpression": "catalogType = :managed AND (attribute_not_exists(isDeleted) OR isDeleted = :false)",
+            "ExpressionAttributeValues": {":isPublicStr": "true", ":managed": "ADMIN_MANAGED", ":false": False},
+            "ProjectionExpression": "catalogId",
         },
     )
-    items = [
-        _project_catalog(row, include_owner=False)
-        for row in rows
-        if row.get("catalogType") == "ADMIN_MANAGED" and not row.get("isDeleted")
-    ]
+    candidate_ids = [str(row["catalogId"]) for row in rows if row.get("catalogId")]
+    confirmed = confirm_catalog_items(candidate_ids, predicate=_is_active_public_managed)
+    items = [_project_catalog(row, include_owner=False) for row in confirmed]
     if items:
         catalog_cache.set(MANAGED_CACHE_KEY, items)
     return json_response(items, cache_control=MANAGED_CACHE_CONTROL)
@@ -292,10 +320,17 @@ def list_my_catalogs(req: HttpRequest) -> HttpResponse:
         {
             "IndexName": "ownerAccountId-index",
             "KeyConditionExpression": "ownerAccountId = :owner",
-            "ExpressionAttributeValues": {":owner": caller_id},
+            "FilterExpression": "attribute_not_exists(isDeleted) OR isDeleted = :false",
+            "ExpressionAttributeValues": {":owner": caller_id, ":false": False},
+            "ProjectionExpression": "catalogId",
         },
     )
-    items = [_project_catalog(row, include_owner=True) for row in rows if not row.get("isDeleted")]
+    candidate_ids = [str(row["catalogId"]) for row in rows if row.get("catalogId")]
+    confirmed = confirm_catalog_items(
+        candidate_ids,
+        predicate=lambda item: item.get("ownerAccountId") == caller_id and not item.get("isDeleted"),
+    )
+    items = [_project_catalog(row, include_owner=True) for row in confirmed]
     return json_response(items, cache_control=NO_STORE)
 
 

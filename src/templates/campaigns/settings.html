@@ -3,14 +3,16 @@
   <div>
     <div class="kw-row kw-row--between">
       <h5 class="kw-h5">Campaign Settings</h5>
+      {% if is_owner %}
       <button type="button" class="kw-btn kw-btn--text" data-nav="/scouts/{{ profile_id | urlencode }}/manage">Manage Scout</button>
+      {% endif %}
     </div>
     <div id="kw-campaign-settings-error"></div>
   </div>
 
   <form
     class="kw-stack kw-stack--lg"
-    hx-patch="/api/ui/campaigns/{{ campaign.campaignId | urlencode }}"
+    hx-patch="/api/ui/campaigns/{{ campaign.get('campaignId', '') | urlencode }}"
     hx-target="#kw-campaign-settings-page"
     hx-swap="outerHTML"
     hx-target-422="#kw-campaign-settings-error"
@@ -32,9 +34,9 @@
         {% endif %}
 
         <div class="kw-stack kw-stack--lg">
-          <div class="kw-field kw-field--floating{% if campaign.campaignName %} kw-field--filled{% endif %}">
+          <div class="kw-field kw-field--floating{% if campaign.get('campaignName') %} kw-field--filled{% endif %}">
             <div class="kw-input-box">
-              <input id="kw-cs-name" class="kw-input" type="text" name="campaignName" value="{{ campaign.campaignName }}" required>
+              <input id="kw-cs-name" class="kw-input" type="text" name="campaignName" value="{{ campaign.get('campaignName', '') }}" required>
             </div>
             <label class="kw-label kw-label--floating" for="kw-cs-name">Campaign Name</label>
           </div>
@@ -55,13 +57,21 @@
 
           <div class="kw-field kw-field--floating kw-field--filled">
             <div class="kw-input-box">
-              <select id="kw-cs-catalog" class="kw-select" name="catalogId" required>
-                {% for catalog in catalogs %}
-                <option value="{{ catalog.catalogId }}"{% if catalog.catalogId == campaign.catalogId %} selected{% endif %}>
-                  {{ catalog.catalogName }}{% if catalog.catalogType == 'ADMIN_MANAGED' %} (Official){% endif %}
-                </option>
-                {% endfor %}
+              {% if catalogs is none %}
+              <select
+                id="kw-cs-catalog"
+                class="kw-select"
+                name="catalogId"
+                hx-get="/api/ui/campaigns/{{ campaign.get('campaignId', '') | urlencode }}/catalog-options"
+                hx-trigger="load"
+                hx-swap="outerHTML"
+                required
+              >
+                <option value="{{ campaign.get('catalogId', '') }}" selected></option>
               </select>
+              {% else %}
+              {% include "campaigns/_catalog_options.html" %}
+              {% endif %}
             </div>
             <label class="kw-label kw-label--floating" for="kw-cs-catalog">Product Catalog</label>
           </div>
@@ -153,7 +163,7 @@
   {% if is_owner %}
   <div
     id="kw-public-settings-slot"
-    hx-get="/api/ui/campaigns/{{ campaign.campaignId | urlencode }}/public-settings"
+    hx-get="/api/ui/campaigns/{{ campaign.get('campaignId', '') | urlencode }}/public-settings"
     hx-trigger="load"
     hx-swap="innerHTML"
   >
@@ -185,14 +195,14 @@
       </button>
     </div>
     <div class="kw-dialog-content">
-      <p class="kw-body1">Are you sure you want to delete "{{ campaign.campaignName }}"? All orders and data will be permanently deleted. This action cannot be undone.</p>
+      <p class="kw-body1">Are you sure you want to delete "{{ campaign.get('campaignName', '') }}"? All orders and data will be permanently deleted. This action cannot be undone.</p>
     </div>
     <div class="kw-dialog-actions">
       <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-delete-campaign-dialog">Cancel</button>
       <button
         type="button"
         class="kw-btn kw-btn--secondary"
-        hx-delete="/api/ui/campaigns/{{ campaign.campaignId | urlencode }}"
+        hx-delete="/api/ui/campaigns/{{ campaign.get('campaignId', '') | urlencode }}"
         hx-target="#kw-campaign-settings-error"
         hx-swap="innerHTML"
         hx-target-422="#kw-campaign-settings-error"

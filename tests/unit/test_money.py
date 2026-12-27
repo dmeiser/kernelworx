@@ -6,11 +6,13 @@ from typing import Any
 import pytest
 
 from src.domain.money import (
+    MAX_PRICE_CENTS,
     SplitAllocation,
     apply_rounding_assignments,
     compute_line_subtotal_cents,
     format_cents,
     format_cents_decimal,
+    parse_dollars_to_cents,
     parse_request_cents,
     parse_stored_cents,
     split_pool_equal,
@@ -55,6 +57,62 @@ class TestParseRequestCents:
     def test_rejects_invalid_values(self, bad_value: Any) -> None:
         with pytest.raises(AppError) as exc:
             parse_request_cents(bad_value, allow_zero=True)
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+
+class TestParseDollarsToCents:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (0, 0),
+            ("0", 0),
+            ("0.00", 0),
+            (5, 500),
+            ("5.5", 550),
+            ("12.34", 1234),
+            ("  19.99  ", 1999),
+            (Decimal("3.20"), 320),
+            (MAX_PRICE_CENTS / 100, MAX_PRICE_CENTS),
+            ("999999.99", MAX_PRICE_CENTS),
+        ],
+    )
+    def test_accepts_valid_amounts(self, value: Any, expected: int) -> None:
+        assert parse_dollars_to_cents(value) == expected
+
+    def test_allow_zero_false(self) -> None:
+        with pytest.raises(AppError) as exc:
+            parse_dollars_to_cents("0", allow_zero=False)
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+        assert parse_dollars_to_cents("0.01", allow_zero=False) == 1
+
+    @pytest.mark.parametrize(
+        "bad_value",
+        [
+            None,
+            True,
+            False,
+            "",
+            "   ",
+            "abc",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "-0.01",
+            -1,
+            "1.999",
+            "0.001",
+            "1000000.00",
+        ],
+    )
+    def test_rejects_invalid_amounts(self, bad_value: Any) -> None:
+        with pytest.raises(AppError) as exc:
+            parse_dollars_to_cents(bad_value)
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    def test_custom_max_cents(self) -> None:
+        assert parse_dollars_to_cents("10.00", max_cents=1000) == 1000
+        with pytest.raises(AppError) as exc:
+            parse_dollars_to_cents("10.01", max_cents=1000)
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
 

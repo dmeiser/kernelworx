@@ -3,10 +3,11 @@ from __future__ import annotations
 import datetime
 import html
 import json
+import os
 import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlparse
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.utils.http_router import HttpRequest, HttpResponse, html_response
@@ -104,6 +105,72 @@ _MONTH_FULL: tuple[str, ...] = (
 _TOAST_SEVERITIES = frozenset({"success", "error", "info", "warning"})
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _NON_DIGIT_RE = re.compile(r"\D")
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_FALSY_CHECKBOX_VALUES = frozenset({"", "false", "0", "off"})
+
+
+def reference_now() -> datetime.datetime:
+    raw = os.environ.get("KW_VISUAL_REFERENCE_TIME", "").strip()
+    endpoint = os.environ.get("DYNAMODB_ENDPOINT", "").strip()
+    hostname = (urlparse(endpoint).hostname or "").lower()
+    if raw and hostname in _LOOPBACK_HOSTS:
+        try:
+            parsed = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return datetime.datetime.now(datetime.UTC)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=datetime.UTC)
+        return parsed.astimezone(datetime.UTC)
+    return datetime.datetime.now(datetime.UTC)
+
+
+def parse_checkbox(value: Any) -> bool:
+    if isinstance(value, list):
+        if not value:
+            return False
+        value = value[-1]
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() not in _FALSY_CHECKBOX_VALUES
+
+
+def form_first(values: Mapping[str, list[str]], key: str, default: str = "") -> str:
+    entries = values.get(key)
+    return entries[0] if entries else default
+
+
+def parse_json_response(resp: HttpResponse) -> Any:
+    return json.loads(resp.body)
+
+
+def hx_navigate_response(
+    path: str,
+    *,
+    toast: str,
+    severity: str = "success",
+    replace: bool = False,
+    refresh_shell: bool = False,
+) -> HttpResponse:
+    return html_response(
+        "",
+        status_code=200,
+        cache_control="no-store",
+        headers={
+            "HX-Trigger": hx_trigger_json(
+                {
+                    "kw:navigate": {
+                        "path": path,
+                        "replace": replace,
+                        "toast": toast,
+                        "severity": severity,
+                        "refreshShell": refresh_shell,
+                    }
+                }
+            )
+        },
+    )
 
 
 def parse_form_values(req: HttpRequest) -> dict[str, list[str]]:

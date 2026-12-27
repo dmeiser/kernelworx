@@ -33,9 +33,9 @@ from .transfer_profile_ownership import (
     _undo_share_repair,
     _verify_new_owner_has_share,
 )
+from .ui_profiles import register_ui_routes
 
 if TYPE_CHECKING:  # pragma: no cover
-    from src.handlers.ui_profiles import register_ui_routes
     from src.storage.uow import TransactUnitOfWork
     from src.utils.auth import _normalize_permissions
     from src.utils.dynamodb import batch_get_chunked, tables
@@ -47,7 +47,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.validation import validate_unit_number
 else:  # pragma: no cover
     try:
-        from handlers.ui_profiles import register_ui_routes
         from storage.uow import TransactUnitOfWork
         from utils.auth import _normalize_permissions
         from utils.dynamodb import batch_get_chunked, tables
@@ -67,7 +66,6 @@ else:  # pragma: no cover
         from ..utils.logging import get_logger
         from ..utils.pagination import query_all_items
         from ..utils.validation import validate_unit_number
-        from .ui_profiles import register_ui_routes
 
 router = Router()
 
@@ -299,7 +297,7 @@ def _format_invite(item: Mapping[str, Any]) -> dict[str, Any]:
     expires_raw = int(item.get("expiresAt", 0))
     created_by = item.get("createdByAccountId") or item.get("createdBy") or ""
     normalized_creator = ensure_account_id(str(created_by)) if created_by else ""
-    return {
+    formatted: dict[str, Any] = {
         "inviteCode": str(item["inviteCode"]),
         "profileId": str(item["profileId"]),
         "permissions": list(item.get("permissions", [])),
@@ -307,6 +305,10 @@ def _format_invite(item: Mapping[str, Any]) -> dict[str, Any]:
         "createdByAccountId": normalized_creator or "",
         "createdAt": str(item.get("createdAt", "")),
     }
+    expires_iso = item.get("expiresAtIso")
+    if isinstance(expires_iso, str) and expires_iso:
+        formatted["expiresAtIso"] = expires_iso
+    return formatted
 
 
 def _is_invite_active(item: Mapping[str, Any], now_epoch: int) -> bool:

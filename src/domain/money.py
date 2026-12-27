@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -29,6 +29,8 @@ def _require_int(value: Any, label: str) -> int:
     return value
 
 
+MAX_PRICE_CENTS = 99_999_999
+
 _MIN_CENTS_MESSAGES = {
     True: "cents must be non-negative",
     False: "cents must be positive",
@@ -47,6 +49,24 @@ def _check_cents_bounds(cents: int, *, allow_zero: bool, max_cents: int | None) 
 def parse_request_cents(value: Any, *, allow_zero: bool = False, max_cents: int | None = None) -> int:
     cents = _require_int(value, "cents")
     return _check_cents_bounds(cents, allow_zero=allow_zero, max_cents=max_cents)
+
+
+def parse_dollars_to_cents(value: Any, *, allow_zero: bool = True, max_cents: int = MAX_PRICE_CENTS) -> int:
+    if value is None or isinstance(value, bool):
+        raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
+    raw = str(value).strip()
+    if not raw:
+        raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
+    try:
+        amount = Decimal(raw)
+    except InvalidOperation:
+        raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number") from None
+    if not amount.is_finite():
+        raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
+    scaled = amount * Decimal(100)
+    if scaled != scaled.to_integral_value():
+        raise AppError(ErrorCode.INVALID_INPUT, "Price must have at most 2 decimal places")
+    return _check_cents_bounds(int(scaled), allow_zero=allow_zero, max_cents=max_cents)
 
 
 def _is_integral_decimal(value: Any) -> bool:
