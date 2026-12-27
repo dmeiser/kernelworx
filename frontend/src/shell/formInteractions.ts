@@ -1,3 +1,4 @@
+// cspell:ignore pdesc pprice recalc
 import htmx from 'htmx.org';
 import { clearEl, createIcon, el } from './dom';
 import { navigate, setModalDrawerHidden } from './router';

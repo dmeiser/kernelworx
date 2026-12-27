@@ -1,4 +1,4 @@
-# cspell:ignore doseq collab
+# cspell:ignore doseq collab borderless
 from __future__ import annotations
 
 import json

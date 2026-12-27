@@ -1,3 +1,4 @@
+# cspell:ignore appbar
 """pytest configuration and fixtures for e2e smoke tests.
 
 Test users are pre-created in the dev Cognito User Pool via

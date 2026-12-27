@@ -1,3 +1,4 @@
+// cspell:ignore pdesc pprice
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import htmx from 'htmx.org';
 import { installFormInteractions } from './formInteractions';
