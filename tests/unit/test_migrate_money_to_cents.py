@@ -198,3 +198,23 @@ def test_dollars_to_cents_converts_money(script: ModuleType) -> None:
 def test_dollars_to_cents_rejects_bad_values(script: ModuleType, bad_value: Any) -> None:
     with pytest.raises(ValueError):
         script.dollars_to_cents(bad_value)
+
+
+def test_order_update_expression_separates_clauses_without_comma(script: ModuleType) -> None:
+    expr_with_lines, values_with_lines = script._order_update({"totalAmount": Decimal("10.00")}, [], 1000)
+    assert expr_with_lines == "SET lineItems = :li, totalAmountCents = :tot REMOVE totalAmount"
+    assert ", REMOVE" not in expr_with_lines
+    assert values_with_lines == {":li": [], ":tot": 1000}
+
+    expr_without_lines, values_without_lines = script._order_update({"totalAmount": Decimal("10.00")}, None, 1000)
+    assert expr_without_lines == "SET totalAmountCents = :tot REMOVE totalAmount"
+    assert ", REMOVE" not in expr_without_lines
+    assert values_without_lines == {":tot": 1000}
+
+
+def test_order_line_drops_stale_subtotal_preserving_subtotal_cents(script: ModuleType) -> None:
+    line = {"productId": "p1", "quantity": 2, "pricePerUnitCents": 500, "subtotalCents": 1000, "subtotal": Decimal("9")}
+    migrated, changed = script._migrate_subtotal(line)
+    assert changed is True
+    assert migrated["subtotalCents"] == 1000
+    assert "subtotal" not in migrated
