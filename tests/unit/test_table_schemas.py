@@ -337,15 +337,15 @@ class TestGetAllTableSchemas:
                 a["name"]: a["type"] for a in table["attribute"]
             }
 
-            hcl_gsis = {
+            hcl_indexes = {
                 gsi["name"]: {
                     "KeySchema": key_schema_from_hcl(gsi["key_schema"]),
                     "ProjectionType": gsi["projection_type"],
                 }
                 for gsi in table.get("global_secondary_index", [])
             }
-            python_gsis = {gsi["IndexName"]: gsi_projection(gsi) for gsi in schema.get("GlobalSecondaryIndexes", [])}
-            assert python_gsis == hcl_gsis
+            python_indexes = {gsi["IndexName"]: gsi_projection(gsi) for gsi in schema.get("GlobalSecondaryIndexes", [])}
+            assert python_indexes == hcl_indexes
 
 
 class TestTableNames:

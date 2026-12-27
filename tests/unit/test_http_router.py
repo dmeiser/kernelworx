@@ -147,8 +147,8 @@ class TestRoutingAndParams:
         assert null_byte["statusCode"] == 400
         dot = router.dispatch(_event(path="/api/ui/items/%2E"))
         assert dot["statusCode"] == 400
-        dotdot = router.dispatch(_event(path="/api/ui/items/%2E%2E"))
-        assert dotdot["statusCode"] == 400
+        double_dot = router.dispatch(_event(path="/api/ui/items/%2E%2E"))
+        assert double_dot["statusCode"] == 400
         empty_seg = router.dispatch(_event(path="/api/ui/items//sub"))
         assert empty_seg["statusCode"] == 404
 

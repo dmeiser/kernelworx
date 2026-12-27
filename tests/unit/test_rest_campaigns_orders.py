@@ -1580,7 +1580,7 @@ def test_delete_campaign_custody_checks_and_delete_verification(ddb: Any, monkey
     ledger_table.put_item(
         Item={
             "pk": "UC#other",
-            "sk": "ALLOC#PROFILE#p1#PRODUCT#noncustody",
+            "sk": "ALLOC#PROFILE#p1#PRODUCT#non_custody",
             "profileId": "PROFILE#p1",
             "withScoutQty": 9,
         }
@@ -1615,8 +1615,8 @@ def test_order_views_strip_receipt_token_and_order_token_binding(ddb: Any) -> No
 
     _, camp = _call("GET", "/api/v1/campaigns/CAMPAIGN#c1")
     assert "publicOrders" not in camp and "publicOrderCount" not in camp
-    patched, pdata = _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"campaignName": "No public blob"})
-    assert patched == 200 and "publicOrders" not in pdata and "publicOrderCount" not in pdata
+    patched, payload_data = _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"campaignName": "No public blob"})
+    assert patched == 200 and "publicOrders" not in payload_data and "publicOrderCount" not in payload_data
 
     c1_page = _call("GET", "/api/v1/campaigns/CAMPAIGN#c1/orders", query={"limit": "1"})
     assert c1_page[1]["nextToken"] is None
