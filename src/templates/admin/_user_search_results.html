@@ -24,7 +24,7 @@
           <div class="kw-row">
             <a class="kw-btn kw-btn--outlined kw-btn--sm" href="/admin/user-data/{{ user.account_id | urlencode }}">View Data</a>
             <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" hx-post="/api/ui/admin/users/{{ user.account_id | urlencode }}/reset-password" hx-vals='{"email": "{{ user.email }}"}' hx-swap="none" title="Reset password">Reset Password</button>
-            <div class="kw-row kw-stack--sm">
+            <div class="kw-row kw-row--sm">
               <button type="button" class="kw-btn kw-btn--outlined-danger kw-btn--sm" aria-label="Delete user {{ user.email }}" title="Catalogs are preserved">Delete</button>
               <kw-account-purge-stepper data-mode="admin" data-account-id="{{ user.account_id }}" data-email="{{ user.email }}"></kw-account-purge-stepper>
             </div>

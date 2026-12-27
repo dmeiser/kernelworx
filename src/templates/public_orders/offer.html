@@ -1,5 +1,5 @@
 <section class="kw-container kw-container--sm kw-section" id="kw-public-order-page">
-  <div class="kw-card kw-card-body kw-card-body--lg kw-stack kw-stack--lg">
+  <div class="kw-paper kw-card-content--lg kw-stack kw-stack--lg">
     <div>
       <h4 class="kw-h4">{{ offer.sellerName }}</h4>
       <p class="kw-body1 kw-text-muted">{{ offer.campaignName }}</p>
@@ -102,7 +102,7 @@
       <hr class="kw-divider">
 
       <div class="kw-stack kw-stack--sm">
-        <p class="kw-subtitle1">Products</p>
+        <h6 class="kw-h6">Products</h6>
         {% if offer.products %}
           {% for product in offer.products %}
           <div class="kw-row kw-row--between" data-testid="product-row-{{ product.productId }}" data-price-cents="{{ product.priceCents }}">
@@ -153,7 +153,7 @@
       <hr class="kw-divider">
 
       <div class="kw-stack kw-stack--sm">
-        <p class="kw-subtitle1">Payment method</p>
+        <h6 class="kw-h6">Payment method</h6>
         {% for method in offer.paymentMethods %}
         <div class="kw-stack kw-stack--sm" data-testid="payment-method-{{ method.name }}">
           <label class="kw-check-label" data-testid="payment-label-{{ method.name }}">

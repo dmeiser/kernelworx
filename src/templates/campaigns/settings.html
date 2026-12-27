@@ -3,7 +3,7 @@
 
   <div class="kw-row kw-row--between">
     <h5 class="kw-h5">Campaign Settings</h5>
-    <a class="kw-btn kw-btn--text" href="/scouts/{{ profile_id | urlencode }}/manage">Manage Scout</a>
+    <button type="button" class="kw-btn kw-btn--text" data-nav="/scouts/{{ profile_id | urlencode }}/manage">Manage Scout</button>
   </div>
 
   <form
@@ -13,99 +13,124 @@
     hx-swap="outerHTML"
     hx-target-422="#kw-campaign-settings-error"
   >
-    <div class="kw-card kw-card-body kw-stack">
-      <h6 class="kw-h6">Basic Information</h6>
+    <div class="kw-paper">
+      <div class="kw-card-content kw-card-content--padded kw-stack">
+        <h6 class="kw-h6">Basic Information</h6>
 
-      {% if campaign.get('sharedCampaignCode') %}
-      <div role="alert" class="kw-callout kw-callout--warning">
-        {{ icon('ReportProblemOutlined', class_name='kw-icon kw-callout-icon') }}
-        <div class="kw-callout-body">
-          <strong>Shared Campaign</strong>
-          <p class="kw-body2">
-            This campaign was created from a shared campaign link. Changing the catalog, campaign name, or unit information may cause this campaign to no longer appear correctly in campaign reports for your unit.
-          </p>
+        {% if campaign.get('sharedCampaignCode') %}
+        <div role="alert" class="kw-callout kw-callout--warning">
+          {{ icon('ReportProblemOutlined', class_name='kw-icon kw-callout-icon') }}
+          <div class="kw-callout-body">
+            <strong>Shared Campaign</strong>
+            <p class="kw-body2">
+              This campaign was created from a shared campaign link. Changing the catalog, campaign name, or unit information may cause this campaign to no longer appear correctly in campaign reports for your unit.
+            </p>
+          </div>
         </div>
-      </div>
-      {% endif %}
+        {% endif %}
 
-      <div class="kw-field">
-        <label class="kw-label" for="kw-cs-name">Campaign Name</label>
-        <div class="kw-input-box">
-          <input id="kw-cs-name" class="kw-input" type="text" name="campaignName" value="{{ campaign.campaignName }}" required>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-cs-name">Campaign Name</label>
+          <div class="kw-input-box">
+            <input id="kw-cs-name" class="kw-input" type="text" name="campaignName" value="{{ campaign.campaignName }}" required>
+          </div>
         </div>
-      </div>
 
-      <div class="kw-field">
-        <label class="kw-label" for="kw-cs-start">Start Date</label>
-        <div class="kw-input-box">
-          <input id="kw-cs-start" class="kw-input" type="date" name="startDate" value="{{ start_date }}">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-cs-start">Start Date</label>
+          <div class="kw-input-box">
+            <input id="kw-cs-start" class="kw-input" type="date" name="startDate" value="{{ start_date }}">
+          </div>
         </div>
-      </div>
 
-      <div class="kw-field">
-        <label class="kw-label" for="kw-cs-end">End Date (Optional)</label>
-        <div class="kw-input-box">
-          <input id="kw-cs-end" class="kw-input" type="date" name="endDate" value="{{ end_date }}">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-cs-end">End Date (Optional)</label>
+          <div class="kw-input-box">
+            <input id="kw-cs-end" class="kw-input" type="date" name="endDate" value="{{ end_date }}">
+          </div>
         </div>
-      </div>
 
-      <div class="kw-field">
-        <label class="kw-label" for="kw-cs-catalog">Product Catalog</label>
-        <div class="kw-input-box">
-          <select id="kw-cs-catalog" class="kw-select" name="catalogId" required>
-            {% for catalog in catalogs %}
-            <option value="{{ catalog.catalogId }}"{% if catalog.catalogId == campaign.catalogId %} selected{% endif %}>
-              {{ catalog.catalogName }}{% if catalog.catalogType == 'ADMIN_MANAGED' %} (Official){% endif %}
-            </option>
-            {% endfor %}
-          </select>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-cs-catalog">Product Catalog</label>
+          <div class="kw-input-box">
+            <select id="kw-cs-catalog" class="kw-select" name="catalogId" required>
+              {% for catalog in catalogs %}
+              <option value="{{ catalog.catalogId }}"{% if catalog.catalogId == campaign.catalogId %} selected{% endif %}>
+                {{ catalog.catalogName }}{% if catalog.catalogType == 'ADMIN_MANAGED' %} (Official){% endif %}
+              </option>
+              {% endfor %}
+            </select>
+          </div>
         </div>
-      </div>
 
-      <label class="kw-check-label">
-        <input class="kw-checkbox" type="checkbox" name="isActive" value="true"{% if campaign.get('isActive', True) %} checked{% endif %}>
-        <span>Campaign is Active</span>
-      </label>
+        <label class="kw-check-label">
+          <span class="kw-switch">
+            <input type="checkbox" role="switch" name="isActive" value="true"{% if campaign.get('isActive', True) %} checked{% endif %}>
+            <span class="kw-switch-track"><span class="kw-switch-thumb"></span></span>
+          </span>
+          <span>Campaign is Active</span>
+        </label>
+      </div>
     </div>
 
-    <div class="kw-card kw-card-body kw-stack">
-      <h6 class="kw-h6">Unit Information</h6>
-      <div class="kw-grid-2">
-        <div class="kw-field">
-          <label class="kw-label" for="kw-cs-unit-type">Unit Type</label>
-          <div class="kw-input-box">
-            <select id="kw-cs-unit-type" class="kw-select" name="unitType"{% if campaign.get('sharedCampaignCode') %} disabled{% endif %}>
-              {% for ut in unit_types %}
-              <option value="{{ ut.value }}"{% if ut.value == (campaign.get('unitType') or '') %} selected{% endif %}>{{ ut.label }}</option>
-              {% endfor %}
-            </select>
+    <div class="kw-paper">
+      <div class="kw-card-content kw-card-content--padded kw-stack">
+        <h6 class="kw-h6">Unit Information</h6>
+        <details class="kw-accordion"{% if campaign.get('unitType') %} open{% endif %}>
+          <summary>
+            Unit Information (Optional){% if campaign.get('unitType') %} - {{ campaign.get('unitType') }} {{ campaign.get('unitNumber') or '' }}{% endif %}
+            <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon kw-icon--sm') }}</span>
+          </summary>
+          <div class="kw-accordion-body kw-stack kw-stack--sm">
+            <div role="alert" class="kw-callout kw-callout--info">
+              {{ icon('InfoOutlined', class_name='kw-icon kw-callout-icon') }}
+              <div class="kw-callout-body">
+                {% if campaign.get('sharedCampaignCode') %}
+                Unit information cannot be changed for campaigns created from a shared campaign link.
+                {% else %}
+                Adding unit information enables participation in unit reports and allows coordination with other unit members.
+                {% endif %}
+              </div>
+            </div>
+            <div class="kw-grid-2">
+              <div class="kw-field">
+                <label class="kw-label" for="kw-cs-unit-type">Unit Type</label>
+                <div class="kw-input-box">
+                  <select id="kw-cs-unit-type" class="kw-select" name="unitType"{% if campaign.get('sharedCampaignCode') %} disabled{% endif %}>
+                    {% for ut in unit_types %}
+                    <option value="{{ ut.value }}"{% if ut.value == (campaign.get('unitType') or '') %} selected{% endif %}>{{ ut.label }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+              </div>
+              <div class="kw-field">
+                <label class="kw-label" for="kw-cs-unit-number">Unit Number</label>
+                <div class="kw-input-box">
+                  <input id="kw-cs-unit-number" class="kw-input" type="number" name="unitNumber" min="1" value="{{ campaign.get('unitNumber') or '' }}"{% if campaign.get('sharedCampaignCode') %} disabled{% endif %}>
+                </div>
+              </div>
+            </div>
+            <div class="kw-grid-2">
+              <div class="kw-field">
+                <label class="kw-label" for="kw-cs-city">City</label>
+                <div class="kw-input-box">
+                  <input id="kw-cs-city" class="kw-input" type="text" name="city" value="{{ campaign.get('city') or '' }}"{% if campaign.get('sharedCampaignCode') %} disabled{% endif %}>
+                </div>
+              </div>
+              <div class="kw-field">
+                <label class="kw-label" for="kw-cs-state">State</label>
+                <div class="kw-input-box">
+                  <select id="kw-cs-state" class="kw-select" name="state"{% if campaign.get('sharedCampaignCode') %} disabled{% endif %}>
+                    <option value="">Select state</option>
+                    {% for st in us_states %}
+                    <option value="{{ st }}"{% if st == (campaign.get('state') or '') %} selected{% endif %}>{{ st }}</option>
+                    {% endfor %}
+                  </select>
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-cs-unit-number">Unit Number</label>
-          <div class="kw-input-box">
-            <input id="kw-cs-unit-number" class="kw-input" type="number" name="unitNumber" min="1" value="{{ campaign.get('unitNumber') or '' }}"{% if campaign.get('sharedCampaignCode') %} disabled{% endif %}>
-          </div>
-        </div>
-      </div>
-      <div class="kw-grid-2">
-        <div class="kw-field">
-          <label class="kw-label" for="kw-cs-city">City</label>
-          <div class="kw-input-box">
-            <input id="kw-cs-city" class="kw-input" type="text" name="city" value="{{ campaign.get('city') or '' }}"{% if campaign.get('sharedCampaignCode') %} disabled{% endif %}>
-          </div>
-        </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-cs-state">State</label>
-          <div class="kw-input-box">
-            <select id="kw-cs-state" class="kw-select" name="state"{% if campaign.get('sharedCampaignCode') %} disabled{% endif %}>
-              <option value="">Select state</option>
-              {% for st in us_states %}
-              <option value="{{ st }}"{% if st == (campaign.get('state') or '') %} selected{% endif %}>{{ st }}</option>
-              {% endfor %}
-            </select>
-          </div>
-        </div>
+        </details>
       </div>
     </div>
 
@@ -123,7 +148,7 @@
   ></div>
   {% endif %}
 
-  <div class="kw-card kw-card-body kw-paper--outlined kw-stack kw-stack--sm">
+  <div class="kw-paper kw-paper--outlined kw-stack kw-stack--sm">
     <h6 class="kw-h6 kw-text-error">Danger Zone</h6>
     <p class="kw-body2 kw-text-muted">Deleting this campaign will permanently remove all orders and data. This action cannot be undone.</p>
     <div>
@@ -137,7 +162,7 @@
   <dialog id="kw-delete-campaign-dialog" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-delete-campaign-title">
     <div class="kw-dialog-title">
       <h2 id="kw-delete-campaign-title" class="kw-h6">Delete Campaign?</h2>
-      <button type="button" class="kw-btn kw-btn--icon kw-btn--sm" aria-label="Close" data-dialog-close="kw-delete-campaign-dialog">
+      <button type="button" class="kw-icon-btn kw-icon-btn--sm" aria-label="Close" data-dialog-close="kw-delete-campaign-dialog">
         {{ icon('Close', class_name='kw-icon kw-icon--sm') }}
       </button>
     </div>
