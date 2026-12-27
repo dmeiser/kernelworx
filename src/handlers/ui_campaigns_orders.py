@@ -87,7 +87,7 @@ def _today_iso_date() -> str:
 def _status_presentation(status: str | None) -> tuple[str, str]:
     if status == "CONFIRMED":
         return "success", "Payment confirmed"
-    return "warning", "New"
+    return "warning-filled", "Awaiting payment"
 
 
 def _share_origin(req: HttpRequest) -> str:

@@ -242,7 +242,8 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
 
     s_empty_prof, html_empty_prof, _ = _call_ui("GET", "/api/ui/campaigns/create", sub=STRANGER_SUB)
     assert s_empty_prof == 200
-    assert "No profiles available" in html_empty_prof
+    assert "No profiles available" not in html_empty_prof
+    assert '<option value=""></option>' in html_empty_prof
 
     s_post, _, h_post = _call_ui(
         "POST",
@@ -368,8 +369,11 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert s_orders == 200
     assert "New Order" in html_orders
     assert 'data-testid="order-status-chip"' in html_orders
+    assert "kw-chip--warning-filled" in html_orders
+    assert '<span class="kw-chip__label">Awaiting payment</span>' in html_orders
     assert 'data-testid="confirm-payment-button"' in html_orders
     assert "Payment confirmed" in html_orders
+    assert "kw-stat-grid-4" in html_orders
 
     _, html_reader_orders, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/orders", sub=READER_SUB)
     assert "New Order" not in html_reader_orders
@@ -412,6 +416,9 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert s_new == 200
     assert "Create Order" in html_new
     assert "Venmo" in html_new
+    assert '<select class="kw-select" name="productId" title="Product">' in html_new
+    assert "kw-breadcrumbs--sm" not in html_new
+    assert "kw-icon-btn--edge-start" not in html_new
 
     s_edit, html_edit, _ = _call_ui("GET", "/api/ui/campaigns/orders/ORDER%23c1%23o1/edit")
     assert s_edit == 200
@@ -483,6 +490,8 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert s_sum == 200
     assert "Total Sales" in html_sum
     assert "Total Orders" in html_sum
+    assert "kw-stat-grid-4" in html_sum
+    assert "kw-gutter-bottom" in html_sum
     assert "(inactive)" in html_sum
     assert "$30.00" in html_sum
     assert "$80.00" in html_sum
@@ -504,6 +513,8 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any) -> None:
     s_set, html_set, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/settings")
     assert s_set == 200
     assert "Shared Campaign" in html_set
+    assert 'class="kw-btn kw-btn--outlined"' in html_set
+    assert "Manage Scout" in html_set
     assert 'hx-get="/api/ui/campaigns/CAMPAIGN%23c1/public-settings"' in html_set
     assert 'hx-trigger="load"' in html_set
 

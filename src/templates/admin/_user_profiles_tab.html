@@ -1,6 +1,6 @@
 {% from "partials/macros.html" import callout %}
-<section class="kw-stack kw-stack--sm">
-  <h6 class="kw-h6">Seller Profiles</h6>
+<section>
+  <h6 class="kw-h6 kw-gutter-bottom">Seller Profiles</h6>
   {% if not profiles %}
   {{ callout('No profiles found for this user.', severity='info') }}
   {% else %}

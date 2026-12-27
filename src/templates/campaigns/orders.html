@@ -7,7 +7,7 @@
       </button>
     </div>
     <div id="kw-orders-summary-panel">
-      <div class="kw-grid-2">
+      <div class="kw-stat-grid-4">
         <div class="kw-paper">
           <div class="kw-card-content kw-card-content--padded kw-row kw-row--md">
             {{ icon('ShoppingCart', class_name='kw-icon kw-icon--lg') }}
@@ -48,21 +48,22 @@
     </div>
   </div>
 
-  <div class="kw-row kw-row--between">
-    <h5 class="kw-h5">Orders</h5>
-    {% if has_write_permission %}
-    <button
-      type="button"
-      class="kw-btn kw-btn--primary"
-      data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders/new"
-    >
-      {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
-      New Order
-    </button>
-    {% endif %}
+  <div>
+    <div class="kw-row kw-row--between">
+      <h5 class="kw-h5">Orders</h5>
+      {% if has_write_permission %}
+      <button
+        type="button"
+        class="kw-btn kw-btn--primary"
+        data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders/new"
+      >
+        {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
+        New Order
+      </button>
+      {% endif %}
+    </div>
+    <div id="kw-orders-error"></div>
   </div>
-
-  <div id="kw-orders-error"></div>
 
   {% if orders %}
   <div class="kw-paper kw-table-wrap kw-table-wrap--borderless">
@@ -88,10 +89,10 @@
           <td><strong>{{ order.customerName }}</strong></td>
           <td class="kw-col-hide-sm">{{ order.phoneDisplay }}</td>
           <td>{{ order.itemCount }}</td>
-          <td><span class="kw-chip">{{ order.paymentLabel }}</span></td>
+          <td><span class="kw-chip"><span class="kw-chip__label">{{ order.paymentLabel }}</span></span></td>
           <td class="kw-col-hide-sm">
             {% if order.status %}
-            <span class="kw-chip kw-chip--{{ order.statusVariant }}" data-testid="order-status-chip">{{ order.statusLabel }}</span>
+            <span class="kw-chip kw-chip--{{ order.statusVariant }}" data-testid="order-status-chip"><span class="kw-chip__label">{{ order.statusLabel }}</span></span>
             {% else %}
             <span class="kw-text-muted">—</span>
             {% endif %}

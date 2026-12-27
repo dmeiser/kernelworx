@@ -4,7 +4,7 @@
     {%- for item in crumbs %}
     <li class="kw-breadcrumbs__item">
       {%- if item.href and not loop.last %}
-      <button type="button" class="kw-breadcrumbs__link" data-nav="{{ item.href }}">{% if loop.first %}{{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}{% endif %}{{ item.label }}</button>
+      <button type="button" class="kw-breadcrumbs__link" data-nav="{{ item.href }}">{% if loop.first %}<span class="kw-row kw-row--xs">{{ icon('ArrowBack', class_name='kw-icon kw-icon--sm') }}<span>{{ item.label }}</span></span>{% else %}{{ item.label }}{% endif %}</button>
       {%- else %}
       <span class="kw-breadcrumbs__current"{% if loop.last %} aria-current="page"{% endif %}>{{ item.label }}</span>
       {%- endif %}
@@ -15,7 +15,7 @@
 <div class="kw-stack kw-stack--lg">
   <section class="kw-paper">
     <div class="kw-card-content kw-card-content--padded">
-      <h5 class="kw-h5">User Data Management</h5>
+      <h5 class="kw-h5 kw-gutter-bottom">User Data Management</h5>
       <p class="kw-body2 kw-text-muted">Account ID: {{ account_id }}</p>
     </div>
   </section>

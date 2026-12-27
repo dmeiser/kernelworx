@@ -259,7 +259,7 @@ def test_public_receipt_htmx_and_error_states(monkeypatch: pytest.MonkeyPatch) -
     s_new, h_new, _ = _call_htmx("GET", receipt_api_path)
     assert s_new == 200
     assert 'data-testid="receipt-status-chip"' in h_new
-    assert "Awaiting payment confirmation" in h_new
+    assert '<span class="kw-chip__label">Awaiting payment confirmation</span>' in h_new
 
     _table(ORDERS_TABLE).update_item(
         Key={"campaignId": "CAMPAIGN#c1", "orderId": created["orderId"]},
