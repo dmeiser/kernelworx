@@ -729,6 +729,7 @@ def test_seed_catalog_unit_and_campaign(
     _module_state["unit_id"] = unit_id
     _module_state["unit_display_name"] = unit_display_name
     _module_state["unit_campaign_id"] = unit_campaign_id
+    _module_state["unit_campaign_name"] = campaign_name
     _module_state["join_code"] = join_code
 
 
@@ -845,6 +846,8 @@ def test_allocation_warning_and_help_toggle(
     # panel names the product, the sellable stock, the assigned total, and
     # the overage — and its help toggle is keyboard- and click-accessible.
     assert ss.sellable_quantity(_PRODUCT) == 4
+    ss.set_target_quantity(_PRODUCT, 3)
+    ss.save_allocations()
     expect(ss.allocation_row(_PRODUCT)).to_contain_text("3 remaining, 0 sold (OPEN)", timeout=_SETTLE_TIMEOUT_MS)
     alert = owner_page.locator(ShowAndSellPage._WARNING_ALERT_SELECTOR).first
     expect(alert).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
@@ -895,7 +898,7 @@ def test_slots_capacity_and_signup_ics(
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
     scout_name = _require(_module_state, "scout_name")
     scout_campaign_id = _require(_module_state, "scout_campaign_id")
-    scout_campaign_name = _require(_module_state, "scout_campaign_name")
+    unit_campaign_name = _require(_module_state, "unit_campaign_name")
     unit_display_name = _require(_module_state, "unit_display_name")
     suffix = _require(_module_state, "suffix")
     base = _base_instant()
@@ -947,7 +950,7 @@ def test_slots_capacity_and_signup_ics(
     assert f"LOCATION:{location_name}" in lines
     description = next(line for line in lines if line.startswith("DESCRIPTION:"))
     assert f"Unit: {unit_display_name}" in description
-    assert f"\\nCampaign: {scout_campaign_name}" in description
+    assert f"\\nCampaign: {unit_campaign_name}" in description
     assert "\\nSlot: Morning Shift" in description
 
     # The scout fills Afternoon Shift (capacity 1) from the same page: the
@@ -1019,6 +1022,9 @@ def test_pre_start_cancellation_and_no_reschedule(
     ss.signup_scout(slot_label, scout_name)
     expect(ss.slot_card(slot_label)).to_contain_text("1 / 2", timeout=_SETTLE_TIMEOUT_MS)
 
+    ss.goto_campaign(unit_id, unit_campaign_id)
+    ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
+
     # The edit dialog carries no window inputs: the event window is fixed
     # once scheduled and no reschedule path exists.
     card = ss.event_card(location_name)
@@ -1047,5 +1053,6 @@ def test_pre_start_cancellation_and_no_reschedule(
         0, timeout=_SETTLE_TIMEOUT_MS
     )
 
+    ss.goto_event(unit_id, unit_campaign_id, event_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
     expect(ss.slot_card(slot_label)).to_contain_text(ShowAndSellPage._NO_SIGNUPS, timeout=_SETTLE_TIMEOUT_MS)

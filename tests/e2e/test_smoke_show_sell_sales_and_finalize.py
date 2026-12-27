@@ -1178,6 +1178,7 @@ def test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation(
         _iso(base - timedelta(hours=9)),
         [(scout["profile_id"], scout["campaign_id"]) for scout in scouts[:2]],
     )
+    sales.goto_event(unit_id, unit_campaign_id, owes_id)
     sched.switch_to_tab(ShowAndSellPage.TAB_WORK)
     for scout in scouts[:2]:
         sched.confirm_work(scout["name"], "We Owe Shift", 30)
@@ -1378,6 +1379,7 @@ def test_whole_event_pool_payment_snapshot_and_rounding_cent_block(
         _iso(base - timedelta(hours=13)),
         [(scout["profile_id"], scout["campaign_id"]) for scout in pool_scouts],
     )
+    sales.goto_event(unit_id, unit_campaign_id, pool_id)
     sched.switch_to_tab(ShowAndSellPage.TAB_WORK)
     for scout in pool_scouts:
         sched.confirm_work(scout["name"], "Council Shift", 30)

@@ -278,6 +278,8 @@ class UnitsPage(BasePage):
             AssertionError: When the ``CreateUnit`` mutation answers with
                 GraphQL errors.
         """
+        identity = f"{unit_type} {unit_number} · {city}, {state}"
+        before_count = self.count_unit_rows(identity)
         # UnitsPage renders "Create Unit" in both the page header and the
         # empty-state prompt, so the locator can match two buttons.
         self.get_by_role_button(self._CREATE_BTN).first.click()
@@ -289,18 +291,25 @@ class UnitsPage(BasePage):
         if display_name:
             self.page.get_by_label(self._DISPLAY_NAME_LABEL).fill(display_name)
         with self.page.expect_response(
-            _graphql_response_for("mutation CreateUnit"), timeout=_MUTATION_TIMEOUT_MS
-        ) as response_info:
-            dialog.get_by_role("button", name=self._CREATE_SUBMIT_BTN, exact=True).click()
-        payload = response_info.value.json()
-        errors = payload.get("errors") or []
-        assert not errors, f"CreateUnit failed: {errors}"
+            _graphql_response_for("query MyUnits"), timeout=_MUTATION_TIMEOUT_MS
+        ) as list_info:
+            with self.page.expect_response(
+                _graphql_response_for("mutation CreateUnit"), timeout=_MUTATION_TIMEOUT_MS
+            ) as response_info:
+                dialog.get_by_role("button", name=self._CREATE_SUBMIT_BTN, exact=True).click()
+            payload = response_info.value.json()
+            errors = payload.get("errors") or []
+            assert not errors, f"CreateUnit failed: {errors}"
+        list_payload = list_info.value.json()
+        list_errors = list_payload.get("errors") or []
+        assert not list_errors, f"MyUnits failed: {list_errors}"
         result = (payload.get("data") or {}).get("createUnit") or {}
         if result.get("duplicateMetadataWarning"):
             expect(self.page.get_by_text(self._DUPLICATE_WARNING_FRAGMENT).first).to_be_visible(timeout=_ROW_TIMEOUT_MS)
             return False
         expect(dialog).to_be_hidden(timeout=_ROW_TIMEOUT_MS)
-        self.wait_for_loading()
+        matching_rows = self.page.locator("div.MuiCard-root").filter(has=self.page.locator("p", has_text=identity))
+        expect(matching_rows).to_have_count(before_count + 1, timeout=_ROW_TIMEOUT_MS)
         return True
 
     def save_settings(self, display_name: str = "") -> None:
@@ -782,7 +791,7 @@ class UnitsPage(BasePage):
         """
         self.goto_accept_unit_invite(invite_code)
         self.page.get_by_label(self._INVITE_CODE_LABEL).fill(invite_code)
-        self.get_by_role_button(self._ACCEPT_BTN).click()
+        self.page.get_by_role("main").get_by_role("button", name=self._ACCEPT_BTN, exact=True).click()
         expect(self.page.get_by_role("alert").first).to_be_visible(timeout=_ALERT_TIMEOUT_MS)
 
     # ------------------------------------------------------------------

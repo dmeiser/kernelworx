@@ -1014,6 +1014,15 @@ def test_ss_sm_10_inventory_list_council_needs_and_exports(owner_page: Page, tmp
         sales = ShowAndSellSalesPage(owner_page)
         sched = ShowAndSellPage(owner_page)
 
+        # Create the individual order before issuing scout custody to avoid
+        # default CONSUME_SCOUT_CUSTODY auto-consumption: all 10 Butter stay
+        # unfulfilled demand and all 2 issued Butter stay in scout custody.
+        # The formula customer name rides the order row; the unit's order
+        # projection redacts it, so it never surfaces on any report screen.
+        orders = OrderPage(owner_page)
+        orders.goto(scout["profile_id"], scout["campaign_id"])
+        orders.create_order(_FORMULA_PAYLOAD, [{"product_name": "Butter", "quantity": 10}])
+
         # The stock positions: 8 Butter received, 2 issued to the scout's
         # custody, 3 Council on-order, and 2 Caramel so the Show & Sell
         # sale has stock and allocation cover.
@@ -1023,13 +1032,6 @@ def test_ss_sm_10_inventory_list_council_needs_and_exports(owner_page: Page, tmp
         campaign.issue_stock(scout["name"], "Butter", 2)
         campaign.adjust_on_order("Butter", 3)
         campaign.record_receipt("Caramel", 2)
-
-        # The individual order: 10 Butter under the scout's campaign.  The
-        # formula customer name rides the order row; the unit's order
-        # projection redacts it, so it never surfaces on any report screen.
-        orders = OrderPage(owner_page)
-        orders.goto(scout["profile_id"], scout["campaign_id"])
-        orders.create_order(_FORMULA_PAYLOAD, [{"product_name": "Butter", "quantity": 10}])
 
         # The future event assigns 4 of the 6 sellable Butter boxes.
         sales.goto_campaign(unit_id, unit_campaign_id)
@@ -1320,6 +1322,7 @@ def test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization(
             _iso(base - timedelta(hours=11)),
             [(scout["prefixed_profile_id"], scout["prefixed_campaign_id"])],
         )
+        sales.goto_event(unit_id, unit_campaign_id, credit_id)
         sched.switch_to_tab(ShowAndSellPage.TAB_WORK)
         sched.confirm_work(scout["name"], "Credit Shift", 30)
 

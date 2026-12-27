@@ -281,9 +281,21 @@ class ShowAndSellSalesPage(BasePage):
         dialog = self.wait_for_dialog(self._EDIT_DIALOG_TITLE)
         self._set_we_owe_switch(dialog, enabled)
         submit = dialog.get_by_role("button", name=self._EDIT_SUBMIT_BTN, exact=True)
-        submit.click()
+        with self.page.expect_response(
+            _graphql_response_for("query UnitCampaignShowAndSells"), timeout=_SETTLE_TIMEOUT_MS
+        ) as list_info:
+            with self.page.expect_response(
+                _graphql_response_for("mutation UpdateShowAndSell"), timeout=_SETTLE_TIMEOUT_MS
+            ) as mutation_info:
+                submit.click()
+            payload = mutation_info.value.json()
+            errors = payload.get("errors") or []
+            assert not errors, f"UpdateShowAndSell failed: {errors}"
+        payload = list_info.value.json()
+        errors = payload.get("errors") or []
+        assert not errors, f"UnitCampaignShowAndSells refetch failed: {errors}"
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-        self.wait_for_loading()
+        self._flush_render()
 
     def event_card(self, location_name: str) -> Locator:
         """Return the event card for *location_name* on the Show & Sells tab.
@@ -297,6 +309,10 @@ class ShowAndSellSalesPage(BasePage):
     # ------------------------------------------------------------------
     # Shared dialog helpers
     # ------------------------------------------------------------------
+
+    def _flush_render(self) -> None:
+        """Wait two animation frames so React commits refetched state."""
+        self.page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
     def _select_option(self, container: Locator, combobox_name: str, option_text: str) -> None:
         """Open the *combobox_name* select and click the option matching *option_text*.
@@ -433,15 +449,28 @@ class ShowAndSellSalesPage(BasePage):
                 when the write is expected to fail.
         """
         submit = dialog.get_by_role("button", name=self._SAVE_SALE_BTN, exact=True)
-        submit.click()
         if expect_error is not None:
+            submit.click()
             alert = dialog.get_by_role("alert").first
             expect(alert).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
             expect(alert).to_contain_text(expect_error, timeout=_SETTLE_TIMEOUT_MS)
             expect(dialog).to_be_visible()
         else:
+            with self.page.expect_response(
+                _graphql_response_for("query ShowAndSellDataset"), timeout=_SETTLE_TIMEOUT_MS
+            ) as dataset_info:
+                with self.page.expect_response(
+                    _graphql_response_for("mutation CreateShowAndSellSale"), timeout=_SETTLE_TIMEOUT_MS
+                ) as mutation_info:
+                    submit.click()
+                payload = mutation_info.value.json()
+                errors = payload.get("errors") or []
+                assert not errors, f"CreateShowAndSellSale failed: {errors}"
+            payload = dataset_info.value.json()
+            errors = payload.get("errors") or []
+            assert not errors, f"ShowAndSellDataset refetch failed: {errors}"
             expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-            self.wait_for_loading()
+            self._flush_render()
 
     def record_sale(
         self,
@@ -476,6 +505,8 @@ class ShowAndSellSalesPage(BasePage):
         for product, (immediate, we_owe) in lines.items():
             self.set_line_quantities(dialog, product, immediate, we_owe)
         self.submit_sale(dialog, expect_error=expect_error)
+        if expect_error is None and buyer_name:
+            expect(self.sale_row(buyer_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
     def sale_row(self, buyer_name: str) -> Locator:
         """Return the recorded-sale row carrying *buyer_name* (*Walk-up* included).
@@ -691,15 +722,21 @@ class ShowAndSellSalesPage(BasePage):
         payload carries no errors before settling the spinner.
         """
         with self.page.expect_response(
-            _graphql_response_for("mutation UpdateShowAndSellRoundingDraft"), timeout=_SETTLE_TIMEOUT_MS
-        ) as response_info:
-            self.get_by_role_button(self._SAVE_ROUNDING_DRAFT_BTN).click()
-        response = response_info.value
-        assert response.ok, f"UpdateShowAndSellRoundingDraft HTTP failed: {response.status}"
-        payload = response.json()
+            _graphql_response_for("query ShowAndSellDataset"), timeout=_SETTLE_TIMEOUT_MS
+        ) as dataset_info:
+            with self.page.expect_response(
+                _graphql_response_for("mutation UpdateShowAndSellRoundingDraft"), timeout=_SETTLE_TIMEOUT_MS
+            ) as mutation_info:
+                self.get_by_role_button(self._SAVE_ROUNDING_DRAFT_BTN).click()
+            response = mutation_info.value
+            assert response.ok, f"UpdateShowAndSellRoundingDraft HTTP failed: {response.status}"
+            payload = response.json()
+            errors = payload.get("errors") or []
+            assert not errors, f"UpdateShowAndSellRoundingDraft failed: {errors}"
+        payload = dataset_info.value.json()
         errors = payload.get("errors") or []
-        assert not errors, f"UpdateShowAndSellRoundingDraft failed: {errors}"
-        self.wait_for_loading()
+        assert not errors, f"ShowAndSellDataset refetch failed: {errors}"
+        self._flush_render()
 
     def finalize(self, expected_version: int = 1) -> None:
         """Click *Finalize Show & Sell* and wait for the approved snapshot.
@@ -723,12 +760,18 @@ class ShowAndSellSalesPage(BasePage):
                 the settle timeout.
         """
         with self.page.expect_response(
-            _graphql_response_for("mutation FinalizeShowAndSell"), timeout=_SETTLE_TIMEOUT_MS
-        ) as response_info:
-            self.get_by_role_button(self._FINALIZE_BTN).click()
-        payload = response_info.value.json()
+            _graphql_response_for("query ShowAndSellDataset"), timeout=_SETTLE_TIMEOUT_MS
+        ) as dataset_info:
+            with self.page.expect_response(
+                _graphql_response_for("mutation FinalizeShowAndSell"), timeout=_SETTLE_TIMEOUT_MS
+            ) as mutation_info:
+                self.get_by_role_button(self._FINALIZE_BTN).click()
+            payload = mutation_info.value.json()
+            errors = payload.get("errors") or []
+            assert not errors, f"FinalizeShowAndSell failed: {errors}"
+        payload = dataset_info.value.json()
         errors = payload.get("errors") or []
-        assert not errors, f"FinalizeShowAndSell failed: {errors}"
+        assert not errors, f"ShowAndSellDataset refetch failed: {errors}"
         expect(self.page.get_by_text(f"{self._VERSION_PREFIX}{expected_version}", exact=True).first).to_be_visible(
             timeout=_SETTLE_TIMEOUT_MS
         )
@@ -781,9 +824,21 @@ class ShowAndSellSalesPage(BasePage):
         dialog = self.wait_for_dialog(self._REOPEN_DIALOG_TITLE)
         dialog.get_by_label(self._REOPEN_REASON_LABEL).fill(reason)
         submit = dialog.get_by_role("button", name=self._REOPEN_SUBMIT_BTN, exact=True)
-        submit.click()
+        with self.page.expect_response(
+            _graphql_response_for("query ShowAndSellDataset"), timeout=_SETTLE_TIMEOUT_MS
+        ) as dataset_info:
+            with self.page.expect_response(
+                _graphql_response_for("mutation ReopenShowAndSell"), timeout=_SETTLE_TIMEOUT_MS
+            ) as mutation_info:
+                submit.click()
+            payload = mutation_info.value.json()
+            errors = payload.get("errors") or []
+            assert not errors, f"ReopenShowAndSell failed: {errors}"
+        payload = dataset_info.value.json()
+        errors = payload.get("errors") or []
+        assert not errors, f"ShowAndSellDataset refetch failed: {errors}"
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-        self.wait_for_loading()
+        expect(self.get_by_role_button(self._FINALIZE_BTN)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
     def has_reopen_button(self) -> bool:
         """Return whether the *Reopen Show & Sell* button is visible.
@@ -814,7 +869,14 @@ class ShowAndSellSalesPage(BasePage):
         Args:
             status: ``"All"``, ``"Open"``, or ``"Closed"``.
         """
-        self._select_option(self.page, self._FILTER_LABEL, status)
+        with self.page.expect_response(
+            _graphql_response_for("query UnitCampaignWeOweObligations"), timeout=_SETTLE_TIMEOUT_MS
+        ) as list_info:
+            self._select_option(self.page, self._FILTER_LABEL, status)
+        payload = list_info.value.json()
+        errors = payload.get("errors") or []
+        assert not errors, f"UnitCampaignWeOweObligations refetch failed: {errors}"
+        self._flush_render()
 
     def obligation_card(self, buyer_name: str) -> Locator:
         """Return the We Owe obligation card carrying *buyer_name*.
@@ -857,9 +919,27 @@ class ShowAndSellSalesPage(BasePage):
         dialog = self.wait_for_dialog(self._RESERVE_DIALOG_TITLE)
         dialog.get_by_label(self._RESERVED_QTY_LABEL).fill(str(quantity))
         submit = dialog.get_by_role("button", name=self._RESERVE_SUBMIT_BTN, exact=True)
-        submit.click()
+        with self.page.expect_response(
+            _graphql_response_for("query UnitCampaignInventory"), timeout=_SETTLE_TIMEOUT_MS
+        ) as inventory_info:
+            with self.page.expect_response(
+                _graphql_response_for("query UnitCampaignWeOweObligations"), timeout=_SETTLE_TIMEOUT_MS
+            ) as obligations_info:
+                with self.page.expect_response(
+                    _graphql_response_for("mutation SetWeOweReservation"), timeout=_SETTLE_TIMEOUT_MS
+                ) as mutation_info:
+                    submit.click()
+                payload = mutation_info.value.json()
+                errors = payload.get("errors") or []
+                assert not errors, f"SetWeOweReservation failed: {errors}"
+        inventory_payload = inventory_info.value.json()
+        inventory_errors = inventory_payload.get("errors") or []
+        assert not inventory_errors, f"UnitCampaignInventory refetch failed: {inventory_errors}"
+        obligations_payload = obligations_info.value.json()
+        obligation_errors = obligations_payload.get("errors") or []
+        assert not obligation_errors, f"UnitCampaignWeOweObligations refetch failed: {obligation_errors}"
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-        self.wait_for_loading()
+        expect(self.obligation_card(buyer_name)).to_contain_text(f"Covered: {quantity}", timeout=_SETTLE_TIMEOUT_MS)
 
     def fulfill_we_owe(self, buyer_name: str, quantity: int, source_label: str, note: str | None = None) -> None:
         """Fulfill an open obligation through the *Fulfill We Owe* dialog.
@@ -873,6 +953,9 @@ class ShowAndSellSalesPage(BasePage):
             source_label: ``"Reserved Kernel Stock"`` or ``"Council Direct"``.
             note: Optional fulfillment note.
         """
+        before_text = self.obligation_text(buyer_name)
+        m = re.search(r"Remaining:\s*(\d+)", before_text)
+        expected_remaining = int(m.group(1)) - quantity if m else None
         card = self.obligation_card(buyer_name)
         card.get_by_role("button", name=self._FULFILL_BTN, exact=True).click()
         dialog = self.wait_for_dialog(self._FULFILL_DIALOG_TITLE)
@@ -881,9 +964,30 @@ class ShowAndSellSalesPage(BasePage):
         if note is not None:
             dialog.get_by_label(self._NOTE_LABEL).fill(note)
         submit = dialog.get_by_role("button", name=self._FULFILL_SUBMIT_BTN, exact=True)
-        submit.click()
+        with self.page.expect_response(
+            _graphql_response_for("query UnitCampaignInventory"), timeout=_SETTLE_TIMEOUT_MS
+        ) as inventory_info:
+            with self.page.expect_response(
+                _graphql_response_for("query UnitCampaignWeOweObligations"), timeout=_SETTLE_TIMEOUT_MS
+            ) as obligations_info:
+                with self.page.expect_response(
+                    _graphql_response_for("mutation FulfillWeOwe"), timeout=_SETTLE_TIMEOUT_MS
+                ) as mutation_info:
+                    submit.click()
+                payload = mutation_info.value.json()
+                errors = payload.get("errors") or []
+                assert not errors, f"FulfillWeOwe failed: {errors}"
+        inventory_payload = inventory_info.value.json()
+        inventory_errors = inventory_payload.get("errors") or []
+        assert not inventory_errors, f"UnitCampaignInventory refetch failed: {inventory_errors}"
+        obligations_payload = obligations_info.value.json()
+        obligation_errors = obligations_payload.get("errors") or []
+        assert not obligation_errors, f"UnitCampaignWeOweObligations refetch failed: {obligation_errors}"
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-        self.wait_for_loading()
+        if expected_remaining is not None:
+            expect(self.obligation_card(buyer_name)).to_contain_text(
+                f"Remaining: {expected_remaining}", timeout=_SETTLE_TIMEOUT_MS
+            )
 
     # ------------------------------------------------------------------
     # Scout Credits (unit campaign page)
