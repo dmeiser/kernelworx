@@ -98,10 +98,17 @@ OFFER_UNAVAILABLE_MESSAGE = "Offer not available"
 # EXPECTED_UNIT_FIELDS map of tests/unit/test_lambda_unit_resolver_wiring.py.
 OFFER_FIELD = "publicGetOrderOffer"
 
-# The deployed Lambda entry point: the router's dispatcher wrapped with this
-# surface's generic-failure message. The attribute name must stay here — that is
-# the handler string Terraform registers.
-handler = with_error_handling(error_message=OFFER_UNAVAILABLE_MESSAGE)(_route)
+_appsync_handler = with_error_handling(error_message=OFFER_UNAVAILABLE_MESSAGE)(_route)
+
+
+def handler(event: Dict[str, Any], context: Any) -> Any:
+    # HTTP responses carry their own status codes; wrapping them in the AppSync
+    # error decorator would convert HTTP errors into ``__isError`` payloads.
+    if isinstance(event, dict) and "httpMethod" in event:
+        from .rest_public_orders import lambda_handler as rest_lambda_handler
+
+        return rest_lambda_handler(event, context)
+    return _appsync_handler(event, context)
 
 
 def _offer_unavailable() -> AppError:

@@ -39,16 +39,12 @@ except ModuleNotFoundError:  # pragma: no cover
 
 
 def route(event: Dict[str, Any], context: Any) -> Any:
-    """Route one public-orders Lambda event to the surface that owns it.
+    """Route one AppSync/Invoke public-orders event to the surface that owns it.
 
     Undecorated on purpose: the caller that owns a surface's client-facing
-    generic-failure message applies ``@lambda_handler`` around it.
+    generic-failure message applies ``@lambda_handler`` around it. HTTP events
+    are dispatched outside that decorator by ``public_orders_offer.handler``.
     """
-    if isinstance(event, dict) and "httpMethod" in event:
-        from .rest_public_orders import lambda_handler as rest_lambda_handler
-
-        return rest_lambda_handler(event, context)
-
     if event.get("operation") == SEND_ORDER_EMAILS_OPERATION:
         return handle_send_order_emails(event, context)
 

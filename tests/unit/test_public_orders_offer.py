@@ -14,6 +14,7 @@ payloads.
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -634,3 +635,19 @@ class TestHandlerDispatch:
         result = handler({"arguments": {"campaignId": "c1"}}, lambda_context)
         assert result["__isError"] is True
         assert result["errorCode"] is ErrorCode.INTERNAL_ERROR
+
+
+class TestHttpEntryPoint:
+    def test_offer_not_found_http_error_is_not_wrapped_in_is_error(self, dynamodb_table: Any) -> None:
+        resp = offer.handler(
+            {
+                "httpMethod": "GET",
+                "path": "/api/public/offers/c1/bad-token",
+                "headers": {},
+                "requestContext": {"requestId": "req-pub-http"},
+            },
+            None,
+        )
+        assert resp["statusCode"] == 404
+        body = json.loads(resp["body"])
+        assert body["errorCode"] == "NOT_FOUND" and "__isError" not in body

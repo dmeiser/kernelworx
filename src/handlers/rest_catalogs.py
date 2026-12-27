@@ -5,6 +5,8 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
+from botocore.exceptions import ClientError
+
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import parse_request_cents
     from src.utils.dynamodb import tables
@@ -161,11 +163,28 @@ def _build_updated_product(
     return _product_entry(pid, raw)
 
 
-def _owned_catalog_for_write(db_id: str, caller_id: str) -> dict[str, Any]:
+def _project_catalog(item: Mapping[str, Any], *, include_owner: bool) -> dict[str, Any]:
+    view = {key: value for key, value in item.items() if key != "isPublicStr"}
+    if not include_owner:
+        view.pop("ownerAccountId", None)
+    return view
+
+
+def _catalog_for_write(db_id: str, req: HttpRequest, caller_id: str, *, allow_admin_delete: bool) -> dict[str, Any]:
     item = tables.catalogs.get_item(Key={"catalogId": db_id}, ConsistentRead=True).get("Item")
     if not item:
         raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
+    if item.get("catalogType") == "ADMIN_MANAGED":
+        if not req.is_admin:
+            raise AppError(ErrorCode.FORBIDDEN, "Admin access required")
+        if not req.has_mfa:
+            raise AppError(ErrorCode.MFA_REQUIRED, "MFA required")
+        return dict(item)
     if item.get("ownerAccountId") != caller_id:
+        if allow_admin_delete and req.is_admin:
+            if not req.has_mfa:
+                raise AppError(ErrorCode.MFA_REQUIRED, "MFA required")
+            return dict(item)
         if _is_public_or_managed(item):
             raise AppError(ErrorCode.FORBIDDEN, "You do not own this catalog")
         raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
@@ -246,7 +265,11 @@ def list_managed_catalogs(req: HttpRequest) -> HttpResponse:
             "ExpressionAttributeValues": {":isPublicStr": "true"},
         },
     )
-    items = [row for row in rows if row.get("catalogType") == "ADMIN_MANAGED" and not row.get("isDeleted")]
+    items = [
+        _project_catalog(row, include_owner=False)
+        for row in rows
+        if row.get("catalogType") == "ADMIN_MANAGED" and not row.get("isDeleted")
+    ]
     catalog_cache.set(MANAGED_CACHE_KEY, items)
     return json_response(items, cache_control=MANAGED_CACHE_CONTROL)
 
@@ -262,7 +285,7 @@ def list_my_catalogs(req: HttpRequest) -> HttpResponse:
             "ExpressionAttributeValues": {":owner": caller_id},
         },
     )
-    items = [row for row in rows if not row.get("isDeleted")]
+    items = [_project_catalog(row, include_owner=True) for row in rows if not row.get("isDeleted")]
     return json_response(items, cache_control=NO_STORE)
 
 
@@ -292,13 +315,15 @@ def get_catalog(req: HttpRequest) -> HttpResponse:
     cache_key = f"public:{db_id}"
     cached = catalog_cache.get(cache_key)
     if cached is not None:
-        return json_response(cached, cache_control=NO_STORE)
+        return json_response(cached, cache_control=MANAGED_CACHE_CONTROL)
     item = tables.catalogs.get_item(Key={"catalogId": db_id}, ConsistentRead=True).get("Item")
     if not item or not _can_read_catalog(item, _caller_id(req)):
         raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
     if _is_public_or_managed(item) and not item.get("isDeleted"):
-        catalog_cache.set(cache_key, item)
-    return json_response(item, cache_control=NO_STORE)
+        public_view = _project_catalog(item, include_owner=False)
+        catalog_cache.set(cache_key, public_view)
+        return json_response(public_view, cache_control=MANAGED_CACHE_CONTROL)
+    return json_response(_project_catalog(item, include_owner=True), cache_control=NO_STORE)
 
 
 @router.route("POST", "/api/v1/catalogs")
@@ -321,14 +346,14 @@ def create_catalog(req: HttpRequest) -> HttpResponse:
         "updatedAt": now,
     }
     tables.catalogs.put_item(Item=item)
-    return json_response(item, status_code=201)
+    return json_response(_project_catalog(item, include_owner=True), status_code=201)
 
 
 @router.route("PUT", "/api/v1/catalogs/{catalogId}", cache_control=NO_STORE)
 def update_catalog(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
     db_id = _db_catalog_id(req.path_params["catalogId"])
-    existing = _owned_catalog_for_write(db_id, caller_id)
+    existing = _catalog_for_write(db_id, req, caller_id, allow_admin_delete=False)
     if existing.get("isDeleted"):
         raise AppError(ErrorCode.CONFLICT, "Catalog is deleted")
     body = _body(req)
@@ -341,16 +366,33 @@ def update_catalog(req: HttpRequest) -> HttpResponse:
         "products": [_build_updated_product(p, existing_ids, seen_ids) for p in raw_products],
         "updatedAt": _now_iso(),
     }
-    tables.catalogs.put_item(Item=updated)
+    if existing.get("catalogType") == "ADMIN_MANAGED" and "isPublic" in body:
+        is_public = body["isPublic"]
+        if not isinstance(is_public, bool):
+            raise AppError(ErrorCode.INVALID_INPUT, "isPublic must be a boolean")
+        updated["isPublic"] = is_public
+        updated["isPublicStr"] = "true" if is_public else "false"
+    try:
+        tables.catalogs.put_item(
+            Item=updated,
+            ConditionExpression=(
+                "attribute_exists(catalogId) AND (attribute_not_exists(isDeleted) OR isDeleted = :false)"
+            ),
+            ExpressionAttributeValues={":false": False},
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            raise AppError(ErrorCode.CONFLICT, "Catalog is deleted or was modified concurrently") from None
+        raise
     _invalidate_catalog_cache(db_id)
-    return json_response(updated, cache_control=NO_STORE)
+    return json_response(_project_catalog(updated, include_owner=True), cache_control=NO_STORE)
 
 
 @router.route("DELETE", "/api/v1/catalogs/{catalogId}", cache_control=NO_STORE)
 def delete_catalog(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
     db_id = _db_catalog_id(req.path_params["catalogId"])
-    _owned_catalog_for_write(db_id, caller_id)
+    _catalog_for_write(db_id, req, caller_id, allow_admin_delete=True)
     if _catalog_in_use(db_id):
         raise AppError(ErrorCode.CONFLICT, "Catalog is in use by a campaign or Unit Campaign")
     tables.catalogs.update_item(

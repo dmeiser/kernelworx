@@ -97,12 +97,53 @@ class TestEntryPointWiring:
     def test_the_offer_module_still_exposes_the_deployed_entry_point(self) -> None:
         """Terraform resolves ``handlers.public_orders_offer.handler``."""
         assert callable(offer.handler)
-        assert offer.handler is not router.route  # the decorator wraps the dispatcher
+        assert offer.handler is not router.route
+        assert offer.handler is not offer._appsync_handler
 
     def test_the_entry_point_maps_an_unsupported_field_to_the_error_payload(self) -> None:
         result = offer.handler({"arguments": {}, "info": {"fieldName": "publicNope"}}, None)
         assert result["__isError"] is True
         assert result["errorCode"] is ErrorCode.INTERNAL_ERROR
+
+
+class TestHttpDispatchBypassesAppsyncDecorator:
+    def test_http_event_goes_straight_to_rest_lambda_handler(self) -> None:
+        from src.handlers import rest_public_orders
+
+        event = {"httpMethod": "GET", "path": "/api/public/offers/c1/tok"}
+        sentinel = {"statusCode": 200, "body": "{}"}
+        with (
+            patch.object(rest_public_orders, "lambda_handler", return_value=sentinel) as rest_handler,
+            patch.object(offer, "_appsync_handler") as appsync_handler,
+        ):
+            assert offer.handler(event, "ctx") is sentinel
+        rest_handler.assert_called_once_with(event, "ctx")
+        appsync_handler.assert_not_called()
+
+    def test_non_http_event_goes_to_the_decorated_appsync_dispatcher(self) -> None:
+        event = _event()
+        with patch.object(offer, "_appsync_handler", return_value={"ok": True}) as appsync_handler:
+            assert offer.handler(event, None) == {"ok": True}
+        appsync_handler.assert_called_once_with(event, None)
+
+    def test_real_http_errors_keep_their_http_status_and_never_become_is_error(self) -> None:
+        resp = offer.handler(
+            {
+                "httpMethod": "GET",
+                "path": "/api/public/no-such-route",
+                "headers": {},
+                "requestContext": {"requestId": "req-http-1"},
+            },
+            None,
+        )
+        assert resp["statusCode"] == 404
+        assert "__isError" not in resp
+
+    def test_router_route_no_longer_dispatches_http_directly(self) -> None:
+        event = {"httpMethod": "GET", "path": "/api/public/offers/c1/tok", "info": {"fieldName": "publicNope"}}
+        with pytest.raises(AppError) as exc:
+            router.route(event, None)
+        assert exc.value.error_code is ErrorCode.INTERNAL_ERROR
 
     def test_the_router_does_not_import_the_offer_module_at_module_scope(self) -> None:
         """The pair is cyclic by construction; only a deferred import keeps it loadable.

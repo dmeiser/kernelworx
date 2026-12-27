@@ -6,6 +6,7 @@ from typing import Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from src.handlers import rest_catalogs as mod
@@ -77,6 +78,8 @@ def _http_req(
     caller: str | None = OWNER_ACCOUNT,
     sub: str | None = "user-1",
     path_params: dict[str, str] | None = None,
+    is_admin: bool = False,
+    has_mfa: bool = True,
 ) -> HttpRequest:
     return HttpRequest(
         method=method,
@@ -90,8 +93,8 @@ def _http_req(
         claims={},
         caller_sub=sub,
         caller_account_id=caller,
-        is_admin=False,
-        has_mfa=True,
+        is_admin=is_admin,
+        has_mfa=has_mfa,
         is_htmx=False,
         request_id="req-direct",
     )
@@ -147,6 +150,9 @@ def test_managed_catalogs_cache_and_filtering(ddb: Any, monkeypatch: pytest.Monk
     assert status == 200
     assert headers["Cache-Control"] == "private, max-age=300, stale-while-revalidate=600"
     assert [row["catalogId"] for row in data] == ["CATALOG#managed-1"]
+    assert "isPublicStr" not in data[0] and "ownerAccountId" not in data[0]
+    cached_managed = catalog_cache.get(mod.MANAGED_CACHE_KEY)
+    assert "isPublicStr" not in cached_managed[0] and "ownerAccountId" not in cached_managed[0]
 
     def _fail_query(**kwargs: Any) -> dict[str, Any]:
         raise AssertionError("cache miss unexpected")
@@ -166,6 +172,7 @@ def test_mine_catalogs_and_caller_id_branches(ddb: Any) -> None:
     assert status == 200
     assert headers["Cache-Control"] == "no-store"
     assert [row["catalogId"] for row in data] == ["CATALOG#mine-1"]
+    assert data[0]["ownerAccountId"] == OWNER_ACCOUNT and "isPublicStr" not in data[0]
 
     direct = mod.list_my_catalogs(_http_req(caller=None, sub="user-1"))
     assert direct.status_code == 200
@@ -256,25 +263,43 @@ def test_get_catalog_cache_visibility_and_soft_deleted(ddb: Any, monkeypatch: py
     _seed_catalog(ddb, "CATALOG#priv", is_public=False)
     _seed_catalog(ddb, "CATALOG#private-del", is_public=False, is_deleted=True)
 
-    status, data, _ = _call("GET", "/api/v1/catalogs/pub", sub="stranger")
+    status, data, headers = _call("GET", "/api/v1/catalogs/pub", sub="stranger")
     assert status == 200 and data["catalogId"] == "CATALOG#pub"
-    assert catalog_cache.get("public:CATALOG#pub") is not None
+    assert headers["Cache-Control"] == mod.MANAGED_CACHE_CONTROL
+    assert "ownerAccountId" not in data and "isPublicStr" not in data
+    cached_pub = catalog_cache.get("public:CATALOG#pub")
+    assert cached_pub is not None and "ownerAccountId" not in cached_pub and "isPublicStr" not in cached_pub
+
+    status_owner, data_owner, headers_owner = _call("GET", "/api/v1/catalogs/pub")
+    assert status_owner == 200 and "ownerAccountId" not in data_owner
+    assert headers_owner["Cache-Control"] == mod.MANAGED_CACHE_CONTROL
+    catalog_cache.clear()
+
+    status, data, headers = _call("GET", "/api/v1/catalogs/pub", sub="stranger")
+    assert status == 200 and "ownerAccountId" not in data
 
     monkeypatch.setattr(
         mod.tables.catalogs,
         "get_item",
         lambda **kw: (_ for _ in ()).throw(AssertionError("unexpected DB read")),
     )
-    status_cached, data_cached, _ = _call("GET", "/api/v1/catalogs/pub")
+    status_cached, data_cached, headers_cached = _call("GET", "/api/v1/catalogs/pub")
     assert status_cached == 200 and data_cached["catalogId"] == "CATALOG#pub"
+    assert headers_cached["Cache-Control"] == mod.MANAGED_CACHE_CONTROL
+    assert "ownerAccountId" not in data_cached and "isPublicStr" not in data_cached
     monkeypatch.undo()
 
-    assert _call("GET", "/api/v1/catalogs/pub-del")[1]["catalogId"] == "CATALOG#pub-del"
+    status_pd, data_pd, headers_pd = _call("GET", "/api/v1/catalogs/pub-del")
+    assert status_pd == 200 and data_pd["catalogId"] == "CATALOG#pub-del"
+    assert headers_pd["Cache-Control"] == mod.NO_STORE and data_pd["ownerAccountId"] == OWNER_ACCOUNT
+    assert "isPublicStr" not in data_pd
     assert catalog_cache.get("public:CATALOG#pub-del") is None
     assert _call("GET", "/api/v1/catalogs/adm-del")[1]["catalogId"] == "CATALOG#adm-del"
     assert catalog_cache.get("public:CATALOG#adm-del") is None
 
-    assert _call("GET", "/api/v1/catalogs/priv")[0] == 200
+    status_priv, data_priv, headers_priv = _call("GET", "/api/v1/catalogs/priv")
+    assert status_priv == 200 and headers_priv["Cache-Control"] == mod.NO_STORE
+    assert data_priv["ownerAccountId"] == OWNER_ACCOUNT and "isPublicStr" not in data_priv
     assert catalog_cache.get("public:CATALOG#priv") is None
     assert _call("GET", "/api/v1/catalogs/private-del", sub="stranger")[0] == 404
     assert _call("GET", "/api/v1/catalogs/missing")[0] == 404
@@ -297,7 +322,7 @@ def test_create_catalog_contract_and_validations(ddb: Any) -> None:
     assert data["catalogName"] == "My Catalog"
     assert data["catalogType"] == "USER_CREATED"
     assert data["isPublic"] is False
-    assert data["isPublicStr"] == "false"
+    assert "isPublicStr" not in data
     assert data["isDeleted"] is False
     assert data["ownerAccountId"] == OWNER_ACCOUNT
     assert data["products"][0]["productId"].startswith("PRODUCT#")
@@ -307,7 +332,7 @@ def test_create_catalog_contract_and_validations(ddb: Any) -> None:
     assert data["products"][1]["sortOrder"] == 5
     assert "description" not in data["products"][1]
     stored = ddb.Table("kernelworx-catalogs-ue1-dev").get_item(Key={"catalogId": data["catalogId"]})["Item"]
-    assert stored["products"][0]["priceCents"] == 0
+    assert stored["products"][0]["priceCents"] == 0 and stored["isPublicStr"] == "false"
     assert data["products"][0]["productId"] != data["products"][1]["productId"]
 
     bad_bodies = [
@@ -494,3 +519,122 @@ def test_delete_catalog_guards_soft_delete_and_errors(ddb: Any) -> None:
     assert _call("DELETE", "/api/v1/catalogs/pub-other")[0] == 403
     assert _call("DELETE", "/api/v1/catalogs/priv-other")[0] == 404
     assert _call("DELETE", "/api/v1/catalogs/none")[0] == 404
+
+
+def test_admin_managed_write_requires_admin_and_mfa_and_updates_is_public(ddb: Any) -> None:
+    _seed_catalog(
+        ddb,
+        "CATALOG#adm-managed",
+        owner=OWNER_ACCOUNT,
+        catalog_type="ADMIN_MANAGED",
+        is_public=False,
+    )
+    path_params = {"catalogId": "CATALOG#adm-managed"}
+    body = {"catalogName": "Managed Renamed", "products": [{"productName": "Popcorn", "priceCents": 250}]}
+
+    with pytest.raises(AppError) as non_admin_upd:
+        mod.update_catalog(_http_req("PUT", body=body, path_params=path_params, is_admin=False, has_mfa=True))
+    assert non_admin_upd.value.error_code == "FORBIDDEN"
+
+    for is_admin, has_mfa, expected_code in (
+        (False, True, "FORBIDDEN"),
+        (True, False, "MFA_REQUIRED"),
+    ):
+        with pytest.raises(AppError) as exc_info:
+            mod.delete_catalog(_http_req("DELETE", path_params=path_params, is_admin=is_admin, has_mfa=has_mfa))
+        assert exc_info.value.error_code == expected_code
+
+    with pytest.raises(AppError) as upd_mfa_exc:
+        mod.update_catalog(_http_req("PUT", body=body, path_params=path_params, is_admin=True, has_mfa=False))
+    assert upd_mfa_exc.value.error_code == "MFA_REQUIRED"
+
+    for bad_flag in ("true", 1, None, [True]):
+        with pytest.raises(AppError) as bad_flag_exc:
+            mod.update_catalog(
+                _http_req(
+                    "PUT",
+                    body={**body, "isPublic": bad_flag},
+                    path_params=path_params,
+                    is_admin=True,
+                    has_mfa=True,
+                )
+            )
+        assert bad_flag_exc.value.error_code == "INVALID_INPUT"
+
+    for flag, expected_str in ((True, "true"), (False, "false")):
+        ok = mod.update_catalog(
+            _http_req(
+                "PUT",
+                body={**body, "isPublic": flag},
+                path_params=path_params,
+                is_admin=True,
+                has_mfa=True,
+            )
+        )
+        assert ok.status_code == 200
+        payload = json.loads(ok.body)
+        assert payload["isPublic"] is flag and "isPublicStr" not in payload
+        assert payload["ownerAccountId"] == OWNER_ACCOUNT
+        stored = ddb.Table("kernelworx-catalogs-ue1-dev").get_item(Key={"catalogId": "CATALOG#adm-managed"})["Item"]
+        assert stored["isPublic"] is flag and stored["isPublicStr"] == expected_str
+
+    delete_ok = mod.delete_catalog(_http_req("DELETE", path_params=path_params, is_admin=True, has_mfa=True))
+    assert delete_ok.status_code == 200
+
+
+def test_admin_user_catalog_delete_and_update_rules(ddb: Any) -> None:
+    _seed_catalog(ddb, "CATALOG#user-pub-admin", owner=OTHER_ACCOUNT, is_public=True)
+    _seed_catalog(ddb, "CATALOG#user-priv-admin", owner=OTHER_ACCOUNT, is_public=False)
+    path_pub = {"catalogId": "CATALOG#user-pub-admin"}
+    body = {"products": [{"productName": "N", "priceCents": 100}]}
+
+    with pytest.raises(AppError) as admin_upd_user_cat:
+        mod.update_catalog(_http_req("PUT", body=body, path_params=path_pub, is_admin=True, has_mfa=True))
+    assert admin_upd_user_cat.value.error_code == "FORBIDDEN"
+
+    with pytest.raises(AppError) as del_mfa_exc:
+        mod.delete_catalog(_http_req("DELETE", path_params=path_pub, is_admin=True, has_mfa=False))
+    assert del_mfa_exc.value.error_code == "MFA_REQUIRED"
+
+    del_priv_as_admin = mod.delete_catalog(
+        _http_req("DELETE", path_params={"catalogId": "CATALOG#user-priv-admin"}, is_admin=True, has_mfa=True)
+    )
+    assert del_priv_as_admin.status_code == 200
+
+    del_pub_as_admin = mod.delete_catalog(_http_req("DELETE", path_params=path_pub, is_admin=True, has_mfa=True))
+    assert del_pub_as_admin.status_code == 200
+
+    _seed_catalog(ddb, "CATALOG#user-pub-mfa-del", owner=OTHER_ACCOUNT, is_public=True)
+    with pytest.raises(AppError) as pub_del_mfa:
+        mod.delete_catalog(
+            _http_req("DELETE", path_params={"catalogId": "CATALOG#user-pub-mfa-del"}, is_admin=True, has_mfa=False)
+        )
+    assert pub_del_mfa.value.error_code == "MFA_REQUIRED"
+
+    _seed_catalog(ddb, "CATALOG#user-pub-del", owner=OTHER_ACCOUNT, is_public=True)
+    with pytest.raises(AppError) as non_admin_del:
+        mod.delete_catalog(
+            _http_req("DELETE", path_params={"catalogId": "CATALOG#user-pub-del"}, is_admin=False, has_mfa=True)
+        )
+    assert non_admin_del.value.error_code == "FORBIDDEN"
+
+
+def test_update_catalog_conditional_write_failures(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_catalog(ddb, "CATALOG#cond-fail")
+    body = {"products": [{"productName": "P", "priceCents": 100}]}
+    path_params = {"catalogId": "CATALOG#cond-fail"}
+
+    def _raise_client(code: str) -> Any:
+        def _put(**kwargs: Any) -> Any:
+            raise ClientError({"Error": {"Code": code, "Message": "boom"}}, "PutItem")
+
+        return _put
+
+    monkeypatch.setattr(mod.tables.catalogs, "put_item", _raise_client("ConditionalCheckFailedException"))
+    with pytest.raises(AppError) as exc_info:
+        mod.update_catalog(_http_req("PUT", body=body, path_params=path_params))
+    assert exc_info.value.error_code == "CONFLICT"
+
+    monkeypatch.setattr(mod.tables.catalogs, "put_item", _raise_client("ProvisionedThroughputExceededException"))
+    with pytest.raises(ClientError):
+        mod.update_catalog(_http_req("PUT", body=body, path_params=path_params))

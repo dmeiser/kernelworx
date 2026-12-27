@@ -56,6 +56,7 @@ from .public_orders_offer import (
     _stored_methods,
 )
 from .public_orders_receipt import _embedded_campaign_matches, _order_within_ttl
+from .rest_campaigns_orders import resolve_active_unit_origin
 
 PUBLIC_ORDER_CAP = 500
 OFFER_UNAVAILABLE_MESSAGE = "Offer not available"
@@ -427,6 +428,7 @@ def _build_order_item(
         "createdAt": now,
         "updatedAt": now,
         **_optional_contact_fields(order_input),
+        **resolve_active_unit_origin(db_campaign_id, campaign),
     }
     return item, suffix
 
@@ -461,7 +463,11 @@ def _fresh_offer_matches(campaign: dict[str, Any], token: str) -> bool:
     if not isinstance(fresh, dict):
         return False
     blob = _settings_blob(fresh)
-    return blob.get("enabled") is True and bool(constant_time_token_match(blob.get("token"), token))
+    return (
+        fresh.get("isActive") is not False
+        and blob.get("enabled") is True
+        and bool(constant_time_token_match(blob.get("token"), token))
+    )
 
 
 def _commit_order_transaction(
@@ -475,6 +481,7 @@ def _commit_order_transaction(
         "ADD #poCount :one, #totOrders :one, #totRevCents :rev",
         condition_expression=(
             "publicOrders.enabled = :true AND publicOrders.#tok = :tok "
+            "AND (attribute_not_exists(isActive) OR isActive = :true) "
             "AND (attribute_not_exists(#poCount) OR #poCount < :cap)"
         ),
         expression_attribute_names={
@@ -527,6 +534,7 @@ def _create_order(request: HttpRequest) -> HttpResponse:
         if _campaign_count(campaign) >= PUBLIC_ORDER_CAP:
             get_logger(__name__).warning("PUBLIC_ORDER_CAP_REJECTED")
             raise _limit_exceeded()
+        _enforce_create_throttle(token)
         profile_id = ensure_profile_id(campaign.get("profileId"))
         if not profile_id:
             raise _offer_unavailable()
@@ -534,7 +542,6 @@ def _create_order(request: HttpRequest) -> HttpResponse:
         _verify_payment_method(profile, _settings_blob(campaign), order_input["paymentMethod"])
         catalog = _load_catalog(campaign)
         order_item, suffix = _build_order_item(campaign, profile, db_campaign_id, catalog, order_input)
-        _enforce_create_throttle(token)
         _commit_order_transaction(campaign, order_item, token, order_item["totalAmountCents"])
         bare_campaign_id = strip_prefix(db_campaign_id)
         receipt_token = order_item["receiptToken"]

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 
+from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -24,6 +25,8 @@ if TYPE_CHECKING:  # pragma: no cover
         ensure_catalog_id,
         ensure_order_id,
         ensure_profile_id,
+        ensure_unit_campaign_id,
+        ensure_unit_id,
     )
     from src.utils.order_keys import build_order_id
     from src.utils.pagination import query_all_items
@@ -41,6 +44,8 @@ else:  # pragma: no cover
             ensure_catalog_id,
             ensure_order_id,
             ensure_profile_id,
+            ensure_unit_campaign_id,
+            ensure_unit_id,
         )
         from utils.order_keys import build_order_id
         from utils.pagination import query_all_items
@@ -57,9 +62,13 @@ else:  # pragma: no cover
             ensure_catalog_id,
             ensure_order_id,
             ensure_profile_id,
+            ensure_unit_campaign_id,
+            ensure_unit_id,
         )
         from ..utils.order_keys import build_order_id
         from ..utils.pagination import query_all_items
+
+from .campaign_operations import _verify_campaign_deleted, _verify_order_keys_deleted, delete_order_keys
 
 PUBLIC_ORDER_ACK_VERSION = 1
 MAX_ALLOWED_PAYMENT_METHODS = 25
@@ -162,16 +171,24 @@ def _parse_limit(req: HttpRequest) -> int:
     return limit
 
 
-def _decode_token(token: str | None) -> dict[str, Any] | None:
+def _decode_token(
+    token: str | None, *, partition_key: str, partition_value: str, sort_key: str
+) -> dict[str, str] | None:
     if not token:
         return None
     try:
         decoded = json.loads(base64.urlsafe_b64decode(token.encode("utf-8")).decode("utf-8"))
     except ValueError:
         raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken") from None
-    if not isinstance(decoded, dict):
+    if not isinstance(decoded, dict) or set(decoded.keys()) != {partition_key, sort_key}:
         raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken")
-    return decoded
+    for key in (partition_key, sort_key):
+        value = decoded[key]
+        if not isinstance(value, str) or not value:
+            raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken")
+    if decoded[partition_key] != partition_value:
+        raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken")
+    return cast(dict[str, str], decoded)
 
 
 def _encode_token(key: Mapping[str, Any] | None) -> str | None:
@@ -234,8 +251,16 @@ def _campaign_is_active(campaign: Mapping[str, Any]) -> bool:
 
 def _campaign_totals_view(campaign: Mapping[str, Any]) -> dict[str, Any]:
     view = dict(campaign)
+    view.pop("publicOrders", None)
+    view.pop("publicOrderCount", None)
     view["totalOrders"] = _int_or_zero(campaign.get("totalOrders"))
     view["totalRevenueCents"] = _int_or_zero(campaign.get("totalRevenueCents"))
+    return view
+
+
+def _order_view(order: Mapping[str, Any]) -> dict[str, Any]:
+    view = dict(order)
+    view.pop("receiptToken", None)
     return view
 
 
@@ -458,7 +483,7 @@ def _validate_settings_enable(
         return
     if not methods:
         raise AppError(ErrorCode.INVALID_INPUT, "At least one payment method must be allowed to enable public orders")
-    if not _campaign_is_active(campaign):
+    if not _campaign_is_active(campaign) and stored.get("enabled") is not True:
         raise AppError(ErrorCode.INVALID_INPUT, "Public orders can only be enabled on an active campaign")
     _check_public_catalog(campaign)
     _check_ack_required(stored, body)
@@ -550,39 +575,45 @@ def _line_fulfilled(line: Any) -> int:
     return _int_or_zero(line.get("fulfilledQuantity"))
 
 
-def _line_matches(ex: Mapping[str, Any], raw_line: Mapping[str, Any], supplied_id: Any) -> bool:
-    if supplied_id is not None:
-        return bool(ex.get("lineItemId") == supplied_id)
-    return bool(ex.get("productId") == raw_line.get("productId"))
+def _validate_supplied_line_id(raw_line: Mapping[str, Any], seen_supplied_ids: set[str]) -> str | None:
+    supplied = raw_line.get("lineItemId")
+    if supplied is None:
+        return None
+    if not isinstance(supplied, str) or not supplied.strip():
+        raise AppError(ErrorCode.INVALID_INPUT, "lineItemId must be a non-empty string")
+    if supplied in seen_supplied_ids:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Duplicate lineItemId: {supplied}")
+    seen_supplied_ids.add(supplied)
+    return supplied
 
 
-def _find_existing_line_index(
-    raw_line: Mapping[str, Any],
-    existing: list[Any],
-    matched: set[int],
-) -> int | None:
-    supplied_id = raw_line.get("lineItemId")
+def _existing_index_by_id(existing: list[Any], line_id: str) -> int | None:
     for idx, ex in enumerate(existing):
-        if idx in matched or not isinstance(ex, Mapping):
-            continue
-        if _line_matches(ex, raw_line, supplied_id):
+        if isinstance(ex, Mapping) and ex.get("lineItemId") == line_id:
             return idx
     return None
 
 
-def _resolve_line_identity(
+def _find_line_index_by_product(existing: list[Any], matched: set[int], product_id: Any) -> int | None:
+    for idx, ex in enumerate(existing):
+        if idx not in matched and isinstance(ex, Mapping) and ex.get("productId") == product_id:
+            return idx
+    return None
+
+
+def _match_line_index(
     raw_line: Mapping[str, Any],
     existing: list[Any],
     matched: set[int],
-) -> tuple[str, int]:
-    idx = _find_existing_line_index(raw_line, existing, matched)
-    if idx is None:
-        supplied = raw_line.get("lineItemId")
-        line_id = supplied if isinstance(supplied, str) and supplied else str(uuid.uuid4())
-        return line_id, 0
-    matched.add(idx)
-    ex = existing[idx]
-    return str(ex["lineItemId"]), _line_fulfilled(ex)
+    seen_supplied_ids: set[str],
+) -> int | None:
+    supplied = _validate_supplied_line_id(raw_line, seen_supplied_ids)
+    if supplied is not None:
+        idx = _existing_index_by_id(existing, supplied)
+        if idx is None or idx in matched:
+            raise AppError(ErrorCode.INVALID_INPUT, f"Unknown lineItemId: {supplied}")
+        return idx
+    return _find_line_index_by_product(existing, matched, raw_line.get("productId"))
 
 
 def _build_updated_line(
@@ -590,10 +621,21 @@ def _build_updated_line(
     products_map: Mapping[str, dict[str, Any]],
     existing: list[Any],
     matched: set[int],
+    seen_supplied_ids: set[str],
 ) -> dict[str, Any]:
     _check_no_price_fields(raw_line)
     prod = _product_for_line(raw_line, products_map)
-    line_id, fulfilled = _resolve_line_identity(raw_line, existing, matched)
+    idx = _match_line_index(raw_line, existing, matched, seen_supplied_ids)
+    if idx is None:
+        line_id = str(uuid.uuid4())
+        fulfilled = 0
+    else:
+        ex = existing[idx]
+        matched.add(idx)
+        line_id = str(ex.get("lineItemId") or uuid.uuid4())
+        fulfilled = _line_fulfilled(ex)
+        if fulfilled > 0 and raw_line.get("productId") != ex.get("productId"):
+            raise AppError(ErrorCode.CONFLICT, "Cannot change productId on a line item with fulfilled quantity")
     raw_qty = raw_line.get("quantity")
     if isinstance(raw_qty, bool) or not isinstance(raw_qty, int):
         raise AppError(ErrorCode.INVALID_INPUT, "quantity must be an integer")
@@ -625,7 +667,8 @@ def _build_updated_lines(
 ) -> tuple[list[dict[str, Any]], int]:
     items = _line_items_list(raw_items)
     matched: set[int] = set()
-    lines = [_build_updated_line(raw, products_map, existing, matched) for raw in items]
+    seen_supplied_ids: set[str] = set()
+    lines = [_build_updated_line(raw, products_map, existing, matched, seen_supplied_ids) for raw in items]
     _check_dropped_fulfilled(existing, matched)
     return lines, sum(int(line["subtotalCents"]) for line in lines)
 
@@ -642,26 +685,23 @@ def _normalize_phone(value: str) -> str:
 def _optional_phone(value: Any) -> str | None:
     if value is None:
         return None
-    text = str(value).strip()
+    if not isinstance(value, str):
+        raise AppError(ErrorCode.INVALID_INPUT, "customerPhone must be a string")
+    text = value.strip()
     return _normalize_phone(text) if text else None
 
 
-def _address_field_missing(value: Any) -> bool:
-    if value is None or value == "":
-        return True
-    return isinstance(value, str) and not value.strip()
-
-
-def _validate_address(value: Any) -> dict[str, Any]:
+def _validate_address(value: Any) -> dict[str, str]:
     if not isinstance(value, dict):
         raise AppError(ErrorCode.INVALID_INPUT, "Address is missing required fields")
     for field in ADDRESS_REQUIRED_FIELDS:
-        if _address_field_missing(value.get(field)):
+        field_value = value.get(field)
+        if not isinstance(field_value, str) or not field_value.strip():
             raise AppError(ErrorCode.INVALID_INPUT, f"Address is missing required field {field}")
-    zip_digits = "".join(ch for ch in str(value.get("zipCode")).strip() if "0" <= ch <= "9")
+    zip_digits = "".join(ch for ch in value["zipCode"].strip() if "0" <= ch <= "9")
     if len(zip_digits) not in (5, 9):
         raise AppError(ErrorCode.INVALID_INPUT, "ZIP code must be 5 or 9 digits")
-    return dict(value)
+    return {field: value[field].strip() for field in ADDRESS_REQUIRED_FIELDS}
 
 
 def _create_customer_fields(body: Mapping[str, Any]) -> dict[str, Any]:
@@ -676,26 +716,27 @@ def _create_customer_fields(body: Mapping[str, Any]) -> dict[str, Any]:
     if body.get("customerAddress") is not None:
         fields["customerAddress"] = _validate_address(body["customerAddress"])
     if body.get("notes") is not None:
-        fields["notes"] = body["notes"]
+        fields["notes"] = _optional_str(body["notes"], "notes")
     return fields
 
 
-def _unit_id_for_unit_campaign(unit_campaign_id: str) -> str | None:
-    item = tables.units.get_item(Key={"pk": f"UC#{unit_campaign_id}", "sk": "METADATA"}, ConsistentRead=True).get(
-        "Item"
-    )
-    return str(item["unitId"]) if item and item.get("unitId") else None
+def _unit_id_from_metadata(uc_id: str) -> str | None:
+    item = tables.units.get_item(Key={"pk": uc_id, "sk": "METADATA"}, ConsistentRead=True).get("Item")
+    if not item or not item.get("unitId"):
+        return None
+    return str(item["unitId"])
 
 
-def _active_unit_stamp(db_campaign_id: str, campaign: Mapping[str, Any]) -> dict[str, Any]:
+def resolve_active_unit_origin(db_campaign_id: str, campaign: Mapping[str, Any]) -> dict[str, Any]:
     guard = tables.units.get_item(
         Key={"pk": f"CAMPAIGN_JOIN#{db_campaign_id}", "sk": "GUARD"},
         ConsistentRead=True,
     ).get("Item")
     if not guard or not guard.get("activeUnitCampaignId"):
         return {}
-    uc_id = str(guard["activeUnitCampaignId"])
-    unit_id = guard.get("unitId") or _unit_id_for_unit_campaign(uc_id) or campaign.get("unitId")
+    uc_id = cast(str, ensure_unit_campaign_id(str(guard["activeUnitCampaignId"])))
+    raw_unit_id = guard.get("unitId") or _unit_id_from_metadata(uc_id) or campaign.get("unitId")
+    unit_id = ensure_unit_id(str(raw_unit_id)) if raw_unit_id else None
     return {"unitId": unit_id, "unitCampaignId": uc_id}
 
 
@@ -725,9 +766,9 @@ def _patch_order_text_fields(body: Mapping[str, Any], values: dict[str, Any]) ->
     if body.get("customerAddress") is not None:
         values["customerAddress"] = _validate_address(body["customerAddress"])
     if "paymentMethod" in body:
-        values["paymentMethod"] = body["paymentMethod"]
+        values["paymentMethod"] = _non_blank_str(body["paymentMethod"], "paymentMethod")
     if "notes" in body:
-        values["notes"] = body["notes"]
+        values["notes"] = _optional_str(body["notes"], "notes")
 
 
 def _order_patch_values(
@@ -752,6 +793,8 @@ def _order_patch_values(
         values["lineItems"] = lines
         values["totalAmountCents"] = total_cents
         delta = total_cents - parse_stored_cents(order.get("totalAmountCents"))
+    if not values:
+        raise AppError(ErrorCode.INVALID_INPUT, "At least one field must be provided")
     values["updatedAt"] = _now_iso()
     return values, delta
 
@@ -776,11 +819,21 @@ def _campaign_core_patch(body: Mapping[str, Any], caller_id: str, campaign: Mapp
     return values
 
 
+def _optional_unit_number(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a positive integer")
+    return value
+
+
 def _campaign_optional_patch(body: Mapping[str, Any]) -> dict[str, Any]:
     values: dict[str, Any] = {}
-    for field in ("startDate", "endDate", "unitType", "unitNumber", "city", "state"):
+    for field in ("startDate", "endDate", "unitType", "city", "state"):
         if field in body and body[field] is not None:
-            values[field] = body[field]
+            values[field] = _optional_str(body[field], field)
+    if "unitNumber" in body and body["unitNumber"] is not None:
+        values["unitNumber"] = _optional_unit_number(body["unitNumber"])
     return values
 
 
@@ -800,7 +853,12 @@ def list_campaigns_by_profile(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
     db_pid = _require_profile_read(caller_id, req.path_params["profileId"])
     limit = _parse_limit(req)
-    start_key = _decode_token(req.query_params.get("nextToken"))
+    start_key = _decode_token(
+        req.query_params.get("nextToken"),
+        partition_key="profileId",
+        partition_value=db_pid,
+        sort_key="campaignId",
+    )
     kwargs: dict[str, Any] = {
         "KeyConditionExpression": "profileId = :pid",
         "ExpressionAttributeValues": {":pid": db_pid},
@@ -831,10 +889,10 @@ def create_campaign(req: HttpRequest) -> HttpResponse:
         "startDate": _optional_str(body.get("startDate"), "startDate"),
         "endDate": _optional_str(body.get("endDate"), "endDate"),
         "catalogId": cat_id,
-        "unitType": body.get("unitType"),
-        "unitNumber": body.get("unitNumber"),
-        "city": body.get("city"),
-        "state": body.get("state"),
+        "unitType": _optional_str(body.get("unitType"), "unitType"),
+        "unitNumber": _optional_unit_number(body.get("unitNumber")),
+        "city": _optional_str(body.get("city"), "city"),
+        "state": _optional_str(body.get("state"), "state"),
         "isActive": True,
         "totalOrders": 0,
         "totalRevenueCents": 0,
@@ -854,7 +912,7 @@ def create_campaign(req: HttpRequest) -> HttpResponse:
         expression_attribute_values={":cid": campaign_item["campaignId"], ":now": now},
     )
     uow.commit()
-    return json_response(campaign_item, status_code=201)
+    return json_response(_campaign_totals_view(campaign_item), status_code=201)
 
 
 @router.route("GET", "/api/v1/campaigns/orders/{orderId}", cache_control=NO_STORE)
@@ -862,7 +920,7 @@ def get_order(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
     order = _load_order(req.path_params["orderId"])
     _require_profile_read(caller_id, order.get("profileId"))
-    return json_response(order, cache_control=NO_STORE)
+    return json_response(_order_view(order), cache_control=NO_STORE)
 
 
 @router.route("PATCH", "/api/v1/campaigns/orders/{orderId}", cache_control=NO_STORE)
@@ -892,7 +950,7 @@ def update_order(req: HttpRequest) -> HttpResponse:
         expression_attribute_values={":delta": delta},
     )
     uow.commit()
-    return json_response({**order, **values}, cache_control=NO_STORE)
+    return json_response(_order_view({**order, **values}), cache_control=NO_STORE)
 
 
 @router.route("DELETE", "/api/v1/campaigns/orders/{orderId}", cache_control=NO_STORE)
@@ -967,7 +1025,12 @@ def list_campaign_orders(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
     campaign = _load_campaign_for_read(caller_id, req.path_params["campaignId"])
     limit = _parse_limit(req)
-    start_key = _decode_token(req.query_params.get("nextToken"))
+    start_key = _decode_token(
+        req.query_params.get("nextToken"),
+        partition_key="campaignId",
+        partition_value=campaign["campaignId"],
+        sort_key="orderId",
+    )
     kwargs: dict[str, Any] = {
         "KeyConditionExpression": "campaignId = :cid",
         "ExpressionAttributeValues": {":cid": campaign["campaignId"]},
@@ -976,7 +1039,8 @@ def list_campaign_orders(req: HttpRequest) -> HttpResponse:
     if start_key is not None:
         kwargs["ExclusiveStartKey"] = start_key
     resp = tables.orders.query(**kwargs)
-    return json_response({"orders": resp.get("Items", []), "nextToken": _encode_token(resp.get("LastEvaluatedKey"))})
+    orders = [_order_view(row) for row in resp.get("Items", [])]
+    return json_response({"orders": orders, "nextToken": _encode_token(resp.get("LastEvaluatedKey"))})
 
 
 @router.route("POST", "/api/v1/campaigns/{campaignId}/orders")
@@ -999,11 +1063,12 @@ def create_order(req: HttpRequest) -> HttpResponse:
         "lineItems": lines,
         "totalAmountCents": total_cents,
         "fulfillmentVersion": 0,
+        "fulfillments": [],
         "orderSortKey": f"{now}#{order_id}",
         "createdAt": now,
         "updatedAt": now,
         **customer_fields,
-        **_active_unit_stamp(db_cid, campaign),
+        **resolve_active_unit_origin(db_cid, campaign),
     }
     uow = TransactUnitOfWork()
     uow.put(tables.orders.table_name, order_item, condition_expression="attribute_not_exists(orderId)")
@@ -1015,7 +1080,7 @@ def create_order(req: HttpRequest) -> HttpResponse:
         expression_attribute_values={":one": 1, ":rev": total_cents},
     )
     uow.commit()
-    return json_response(order_item, status_code=201)
+    return json_response(_order_view(order_item), status_code=201)
 
 
 @router.route("GET", "/api/v1/campaigns/{campaignId}", cache_control=NO_STORE)
@@ -1032,6 +1097,8 @@ def update_campaign(req: HttpRequest) -> HttpResponse:
     body = _body(req)
     _reject_explicit_nulls(body, NON_NULL_CAMPAIGN_FIELDS)
     values = {**_campaign_core_patch(body, caller_id, campaign), **_campaign_optional_patch(body)}
+    if not values:
+        raise AppError(ErrorCode.INVALID_INPUT, "At least one field must be provided")
     values["updatedAt"] = _now_iso()
     expr, names, expr_vals = _set_expression(values)
     tables.campaigns.update_item(
@@ -1046,6 +1113,24 @@ def update_campaign(req: HttpRequest) -> HttpResponse:
     return json_response(_campaign_totals_view(updated), cache_control=NO_STORE)
 
 
+def _campaign_has_custody(campaign: Mapping[str, Any], db_cid: str) -> bool:
+    ledger_items = query_all_items(
+        tables.unit_campaign_ledger,
+        {
+            "IndexName": "profileId-sk-index",
+            "KeyConditionExpression": Key("profileId").eq(str(campaign["profileId"]))
+            & Key("sk").begins_with("CUSTODY#"),
+        },
+    )
+    uc_pk = ensure_unit_campaign_id(str(campaign["unitCampaignId"])) if campaign.get("unitCampaignId") else None
+    for item in ledger_items:
+        if int(item.get("withScoutQty", 0)) <= 0:
+            continue
+        if item.get("campaignId") == db_cid or not item.get("campaignId") or (uc_pk and item.get("pk") == uc_pk):
+            return True
+    return False
+
+
 @router.route("DELETE", "/api/v1/campaigns/{campaignId}", cache_control=NO_STORE)
 def delete_campaign(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
@@ -1057,6 +1142,8 @@ def delete_campaign(req: HttpRequest) -> HttpResponse:
     ).get("Item")
     if guard and guard.get("activeUnitCampaignId"):
         raise AppError(ErrorCode.CONFLICT, "Cannot delete campaign joined to a Unit Campaign")
+    if _campaign_has_custody(campaign, db_cid):
+        raise AppError(ErrorCode.CONFLICT, "Cannot delete campaign with Scout custody inventory balance")
     orders = query_all_items(
         tables.orders,
         {
@@ -1066,10 +1153,10 @@ def delete_campaign(req: HttpRequest) -> HttpResponse:
     )
     if any(_order_blocks_delete(order) for order in orders):
         raise AppError(ErrorCode.CONFLICT, "Cannot delete campaign with Unit or fulfilled orders")
-    with tables.orders.batch_writer() as writer:
-        for order in orders:
-            writer.delete_item(Key={"campaignId": order["campaignId"], "orderId": order["orderId"]})
+    delete_order_keys(orders)
+    _verify_order_keys_deleted(orders)
     tables.campaigns.delete_item(Key={"profileId": campaign["profileId"], "campaignId": db_cid})
+    _verify_campaign_deleted(str(campaign["profileId"]), db_cid)
     _refresh_latest_campaign(str(campaign["profileId"]))
     return json_response({"deleted": True}, cache_control=NO_STORE)
 

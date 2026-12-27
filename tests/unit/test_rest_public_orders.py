@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import boto3
+import botocore.client
 import pytest
 from botocore.exceptions import ClientError
 
@@ -767,10 +768,13 @@ class TestEmailCentsAndRouterDispatch:
             == "4.50"
         )
 
-    def test_public_orders_router_dispatches_http_events(self) -> None:
+    def test_public_orders_offer_handler_dispatches_http_events(self) -> None:
+        from src.handlers import public_orders_offer
+
         event = _http_event("GET", "/api/public/offers/missing/tok")
-        result = dispatcher.route(event, None)
+        result = public_orders_offer.handler(event, None)
         assert result["statusCode"] == 404
+        assert "__isError" not in result and json.loads(result["body"])["errorCode"] == "NOT_FOUND"
         with patch.object(dispatcher, "handle_send_order_emails", return_value={"ok": True}) as m:
             assert dispatcher.route({"operation": "send_order_emails", "order": {"orderId": "X"}}, None) == {"ok": True}
             m.assert_called_once()
@@ -785,21 +789,62 @@ class TestEmailCentsAndRouterDispatch:
 class TestPublicRestIamScope:
     def test_all_three_routes_stay_inside_public_orders_role_scope(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from src.utils.dynamodb import tables as dyn_tables
-        from tests.unit.test_payment_role_scope import ApiCallRecorder
+        from tests.unit.test_payment_role_scope import ApiCallRecorder as _BaseApiCallRecorder
+
+        class ApiCallRecorder(_BaseApiCallRecorder):
+            def attach(self) -> None:
+                original = botocore.client.BaseClient._make_api_call
+                dynamodb_calls = self.dynamodb_calls
+                s3_calls = self.s3_calls
+
+                def recording_call(client: Any, operation_name: str, params: Any) -> Any:
+                    service = client.meta.service_model.service_name
+                    if service == "dynamodb" and isinstance(params, dict):
+                        names: list[str] = []
+                        if isinstance(params.get("TableName"), str):
+                            names.append(params["TableName"])
+                        if isinstance(params.get("RequestItems"), dict):
+                            names.extend(params["RequestItems"].keys())
+                        for entry in params.get("TransactItems") or []:
+                            if not isinstance(entry, dict):
+                                continue
+                            for action in ("Put", "Update", "Delete", "ConditionCheck"):
+                                payload = entry.get(action)
+                                if isinstance(payload, dict) and isinstance(payload.get("TableName"), str):
+                                    names.append(payload["TableName"])
+                        for table_name in names:
+                            dynamodb_calls.append((operation_name, table_name))
+                    elif service == "s3" and isinstance(params, dict) and isinstance(params.get("Key"), str):
+                        s3_calls.append((operation_name, params["Key"]))
+                    return original(client, operation_name, params)
+
+                self._monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", recording_call)
 
         _seed_campaign()
+        _table("kernelworx-units-ue1-dev").put_item(
+            Item={
+                "pk": "CAMPAIGN_JOIN#CAMPAIGN#c1",
+                "sk": "GUARD",
+                "activeUnitCampaignId": "uc-pub-1",
+                "unitId": "UNIT#pub-unit",
+            }
+        )
         recorder = ApiCallRecorder(monkeypatch)
         recorder.attach()
         offer_resp = _call_offer()
         create_resp = _call_create()
         assert offer_resp["statusCode"] == 200 and create_resp["statusCode"] == 201
         created = json.loads(create_resp["body"])
+        stored_order = _table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": created["orderId"]})[
+            "Item"
+        ]
+        assert stored_order["unitCampaignId"] == "UC#uc-pub-1" and stored_order["unitId"] == "UNIT#pub-unit"
         suffix = created["orderId"].split("#")[-1]
         token = created["receiptUrl"].rsplit("/", 1)[-1]
         receipt_resp = rest.lambda_handler(_http_event("GET", f"/api/public/receipts/c1/{suffix}/{token}"), None)
         assert receipt_resp["statusCode"] == 200
 
-        allowed_ops = {"GetItem", "Query", "UpdateItem"}
+        allowed_ops = {"GetItem", "Query", "UpdateItem", "TransactWriteItems"}
         allowed_tables = {
             dyn_tables.accounts.name,
             dyn_tables.profiles.name,
@@ -807,10 +852,71 @@ class TestPublicRestIamScope:
             dyn_tables.catalogs.name,
             dyn_tables.orders.name,
             dyn_tables.public_order_throttles.name,
+            dyn_tables.units.name,
         }
         ops = {op for op, _ in recorder.dynamodb_calls}
         touched = {t for _, t in recorder.dynamodb_calls}
         assert recorder.dynamodb_calls and ops <= allowed_ops
         assert "Scan" not in ops
         assert touched <= allowed_tables
+        assert ("GetItem", dyn_tables.units.name) in recorder.dynamodb_calls
+        assert ("TransactWriteItems", dyn_tables.orders.name) in recorder.dynamodb_calls
+        assert ("TransactWriteItems", dyn_tables.campaigns.name) in recorder.dynamodb_calls
         assert recorder.s3_calls == []
+
+
+def test_public_order_throttle_precedes_profile_load_and_payment_verification() -> None:
+    _seed_campaign()
+    window_start = (int(time.time()) // 60) * 60
+    token_hash = hashlib.sha256(TOKEN.encode()).hexdigest()
+    _table(THROTTLES_TABLE).put_item(
+        Item={"key": f"{token_hash}#{window_start}", "cnt": 5, "expiresAt": window_start + 120}
+    )
+    with patch.object(rest, "_load_profile", side_effect=AssertionError("profile load should not run")) as load_p:
+        resp = _call_create()
+    assert resp["statusCode"] == 429
+    load_p.assert_not_called()
+
+    _table(CAMPAIGNS_TABLE).update_item(
+        Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1"},
+        UpdateExpression="SET publicOrderCount = :c",
+        ExpressionAttributeValues={":c": 500},
+    )
+    with patch.object(rest, "_enforce_create_throttle", side_effect=AssertionError("throttle after cap")) as thr:
+        cap_resp = _call_create()
+    assert cap_resp["statusCode"] == 429
+    thr.assert_not_called()
+
+
+def test_public_order_commit_enforces_active_campaign_and_absent_is_active() -> None:
+    _seed_campaign()
+    _table(CAMPAIGNS_TABLE).update_item(
+        Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1"},
+        UpdateExpression="REMOVE isActive",
+    )
+    absent_ok = _call_create()
+    assert absent_ok["statusCode"] == 201
+
+    _seed_campaign()
+
+    def _deactivate_mid_flight(token: str) -> None:
+        _table(CAMPAIGNS_TABLE).update_item(
+            Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1"},
+            UpdateExpression="SET isActive = :f",
+            ExpressionAttributeValues={":f": False},
+        )
+
+    with patch.object(rest, "_enforce_create_throttle", side_effect=_deactivate_mid_flight):
+        raced = _call_create()
+    assert raced["statusCode"] == 404
+    assert json.loads(raced["body"])["message"] == "Offer not available"
+    assert rest._fresh_offer_matches({"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1"}, TOKEN) is False
+
+
+def test_public_order_without_unit_guard_has_no_origin_stamp() -> None:
+    _seed_campaign()
+    resp = _call_create()
+    assert resp["statusCode"] == 201
+    order_id = json.loads(resp["body"])["orderId"]
+    stored = _table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": order_id})["Item"]
+    assert "unitCampaignId" not in stored and "unitId" not in stored
