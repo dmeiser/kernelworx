@@ -19,6 +19,7 @@ chunk holds 50 units) delete the grants and decrement the metadata
 counters together.
 """
 
+from datetime import datetime, timezone
 from typing import Any
 
 # Handle both Lambda (absolute) and unit test (relative) imports.
@@ -52,6 +53,21 @@ _METADATA_UPDATE_EXPRESSION = "SET adminCount = adminCount - :one, #v = #v + :on
 _METADATA_UPDATE_CONDITION = "adminCount > :one"
 
 _SOLE_ADMIN_MESSAGE = "Cannot delete account while you are the sole Unit Admin of a Unit. Add another Unit Admin first."
+
+# The unit-campaign ledger's row-key vocabulary for one Scout's shift signups
+# (SHOULD-5): the commitments live under ``SCOUT_COMMIT#<profileId>`` with
+# ``COMMIT#`` sort keys, and each references the Show & Sell event row under
+# the Unit Campaign's own ``UC#...`` ledger partition.
+_SCOUT_COMMIT_PK_PREFIX = "SCOUT_COMMIT#"
+_COMMIT_SK_PREFIX = "COMMIT#"
+_EVENT_SK_PREFIX = "EVENT#"
+_UC_LEDGER_PREFIX = "UC#"
+_ACTIVE_SIGNUP_STATUS = "ACTIVE"
+_LOCKED_EVENT_STATUSES = ("CANCELLED", "FINALIZED")
+_ACTIVE_SIGNUPS_MESSAGE = (
+    "Cannot remove membership while this Scout has active Show & Sell shift "
+    "signups in this Unit Campaign. Cancel their upcoming shifts first."
+)
 
 
 def _resolve_units_table(units_table: Any) -> Any:
@@ -268,3 +284,75 @@ def has_active_unit_campaign_membership(profile_id: str, *, units_table: Any = N
         },
     )
     return any(item.get("status") == "ACTIVE" for item in campaigns)
+
+
+def _resolve_ledger_table(ledger_table: Any) -> Any:
+    """The injected ledger table, or the shared accessor's unit-campaign ledger."""
+    return ledger_table if ledger_table is not None else tables.unit_campaign_ledger
+
+
+def _unit_campaign_ledger_pk(unit_campaign_id: str) -> str:
+    """The UC#-prefixed ledger partition key of one unit campaign id."""
+    cleaned = unit_campaign_id.strip()
+    if not cleaned.startswith(_UC_LEDGER_PREFIX):
+        return f"{_UC_LEDGER_PREFIX}{cleaned}"
+    return cleaned
+
+
+def _is_live_signup(row: dict[str, Any], now_iso: str) -> bool:
+    """True when an ACTIVE commitment row's shift has not ended yet."""
+    return row.get("status") == _ACTIVE_SIGNUP_STATUS and str(row.get("endAt", "")) > now_iso
+
+
+def _live_signup_event_ids(rows: list[dict[str, Any]], now_iso: str) -> list[str]:
+    """The distinct event ids of the Scout's commitments whose shift is still live."""
+    event_ids = {str(row.get("showAndSellId", "")) for row in rows if _is_live_signup(row, now_iso)}
+    return sorted(event_id for event_id in event_ids if event_id)
+
+
+def _assert_event_shift_open(table: Any, uc_pk: str, event_id: str) -> None:
+    """Refuse while the signup's event row is neither CANCELLED nor FINALIZED.
+
+    A missing event row under this Unit Campaign's partition means the signup
+    belongs to another campaign (or the event is gone), so it cannot block;
+    a stored row that is still SCHEDULED or ACTIVE means the Scout has a shift
+    to cancel first.
+    """
+    response: dict[str, Any] = table.get_item(
+        Key={"pk": uc_pk, "sk": f"{_EVENT_SK_PREFIX}{event_id}"},
+        ConsistentRead=True,
+    )
+    item: dict[str, Any] | None = response.get("Item")
+    if item is not None and item.get("status") not in _LOCKED_EVENT_STATUSES:
+        raise AppError(ErrorCode.CONFLICT, _ACTIVE_SIGNUPS_MESSAGE)
+
+
+def assert_no_active_unit_campaign_signups(unit_campaign_id: str, profile_id: str, *, ledger_table: Any = None) -> None:
+    """Refuse a membership removal while the Scout holds a live shift signup.
+
+    Queries the ledger's ``SCOUT_COMMIT#<profileId>`` partition (strongly
+    consistent) for the Scout's ACTIVE commitment rows whose shift has not
+    ended yet, then reads each referenced ``EVENT#`` row under this Unit
+    Campaign's own ``UC#...`` ledger partition: a row that exists and is
+    neither CANCELLED nor FINALIZED means the Scout still has a Show & Sell
+    shift to cancel, and the removal refuses with CONFLICT. Commitments to
+    other campaigns (no event row here), ended shifts, and cancelled or
+    finalized events never block.
+    """
+    table = _resolve_ledger_table(ledger_table)
+    db_profile_id = _require_profile_id(profile_id)
+    rows = query_all_items(
+        table,
+        {
+            "KeyConditionExpression": "pk = :pk AND begins_with(sk, :prefix)",
+            "ExpressionAttributeValues": {
+                ":pk": f"{_SCOUT_COMMIT_PK_PREFIX}{db_profile_id}",
+                ":prefix": _COMMIT_SK_PREFIX,
+            },
+            "ConsistentRead": True,
+        },
+    )
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    uc_pk = _unit_campaign_ledger_pk(unit_campaign_id)
+    for event_id in _live_signup_event_ids(rows, now_iso):
+        _assert_event_shift_open(table, uc_pk, event_id)

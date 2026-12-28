@@ -4,7 +4,28 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from src.utils.boto import get_cognito_client, get_s3_client
+from src.utils.boto import DEFAULT_BOTO_CONFIG, get_cognito_client, get_s3_client
+
+
+class TestDefaultBotoConfig:
+    """The shared botocore config bounds every socket the factories hand out (SHOULD-2)."""
+
+    def test_connect_timeout(self) -> None:
+        """A hung connect fails fast instead of stalling the invocation."""
+        assert DEFAULT_BOTO_CONFIG.connect_timeout == 3
+
+    def test_read_timeout(self) -> None:
+        """A silent peer fails fast instead of stalling the invocation."""
+        assert DEFAULT_BOTO_CONFIG.read_timeout == 5
+
+    def test_retries(self) -> None:
+        """Standard mode, four total attempts (1 initial + 3 retries).
+
+        Spelled in botocore's normalized ``total_max_attempts`` form: the
+        ``max_attempts`` spelling is rewritten in place by the first real
+        client build, which would make the shared constant order-dependent.
+        """
+        assert DEFAULT_BOTO_CONFIG.retries == {"total_max_attempts": 4, "mode": "standard"}
 
 
 class TestGetCognitoClient:
@@ -19,7 +40,7 @@ class TestGetCognitoClient:
 
             get_cognito_client()
 
-            mock_client.assert_called_once_with("cognito-idp", endpoint_url=None)
+            mock_client.assert_called_once_with("cognito-idp", endpoint_url=None, config=DEFAULT_BOTO_CONFIG)
 
     def test_endpoint_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """COGNITO_ENDPOINT is passed through as the client endpoint_url."""
@@ -30,7 +51,9 @@ class TestGetCognitoClient:
 
             get_cognito_client()
 
-            mock_client.assert_called_once_with("cognito-idp", endpoint_url="http://localhost:4566")
+            mock_client.assert_called_once_with(
+                "cognito-idp", endpoint_url="http://localhost:4566", config=DEFAULT_BOTO_CONFIG
+            )
 
     def test_https_endpoint_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """An https endpoint override is accepted."""
@@ -42,7 +65,9 @@ class TestGetCognitoClient:
             get_cognito_client()
 
             mock_client.assert_called_once_with(
-                "cognito-idp", endpoint_url="https://cognito-idp.us-east-1.amazonaws.com"
+                "cognito-idp",
+                endpoint_url="https://cognito-idp.us-east-1.amazonaws.com",
+                config=DEFAULT_BOTO_CONFIG,
             )
 
 
@@ -58,7 +83,7 @@ class TestGetS3Client:
 
             get_s3_client()
 
-            mock_client.assert_called_once_with("s3", endpoint_url=None)
+            mock_client.assert_called_once_with("s3", endpoint_url=None, config=DEFAULT_BOTO_CONFIG)
 
     def test_endpoint_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """S3_ENDPOINT is passed through as the client endpoint_url."""
@@ -69,7 +94,7 @@ class TestGetS3Client:
 
             get_s3_client()
 
-            mock_client.assert_called_once_with("s3", endpoint_url="http://localhost:4566")
+            mock_client.assert_called_once_with("s3", endpoint_url="http://localhost:4566", config=DEFAULT_BOTO_CONFIG)
 
     def test_override_slot_returned_as_is(self) -> None:
         """A set override slot is returned without constructing a client."""

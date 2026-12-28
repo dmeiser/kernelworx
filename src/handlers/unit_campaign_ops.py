@@ -14,7 +14,7 @@ try:  # pragma: no cover
     from utils.dynamodb import tables
     from utils.errors import AppError, ErrorCode
     from utils.ids import ensure_campaign_id, ensure_catalog_id, ensure_profile_id
-    from utils.unit_auth import require_unit_admin
+    from utils.unit_auth import assert_no_active_unit_campaign_signups, require_unit_admin
 except ModuleNotFoundError:  # pragma: no cover
     from ..domain.units import generate_join_code, validate_idempotency_key
     from ..handlers.unit_payment_ops import _clean_text, _db_caller
@@ -24,7 +24,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..utils.dynamodb import tables
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import ensure_campaign_id, ensure_catalog_id, ensure_profile_id
-    from ..utils.unit_auth import require_unit_admin
+    from ..utils.unit_auth import assert_no_active_unit_campaign_signups, require_unit_admin
 
 _UC_ID_PREFIX, _JOIN_PK_PREFIX, _GUARD_PK_PREFIX = "UC#", "JOIN#", "CAMPAIGN_JOIN#"
 _GUARD_SK, _POINTER_SK, _MEMBER_SK_SEPARATOR, _EMPTY_ACTIVE = "GUARD", "POINTER", "#MEMBER#", ""
@@ -362,12 +362,11 @@ def remove_unit_campaign_membership(arguments: Dict[str, Any], caller_id: str) -
         member = _get_item(tables.units, f"UNIT#{unit_id}", member_sk)
         if member is None:
             raise AppError(ErrorCode.NOT_FOUND, "Membership not found")
+        assert_no_active_unit_campaign_signups(unit_campaign_id, db_profile_id)
         expected_version, now_iso = _require_version(arguments), _now_iso()
         condition, names, values = version_condition(expected_version)
         names["#status"] = "status"
-        values.update(
-            {":active": _ACTIVE_STATUS, ":removed": _REMOVED_STATUS, ":by": db_caller, ":at": now_iso, ":one": 1}
-        )
+        values |= {":active": _ACTIVE_STATUS, ":removed": _REMOVED_STATUS, ":by": db_caller, ":at": now_iso, ":one": 1}
         unit.update(
             tables.units.table_name,
             {"pk": f"UNIT#{unit_id}", "sk": member_sk},

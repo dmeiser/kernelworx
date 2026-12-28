@@ -268,11 +268,16 @@ jobs:
           if [ "$protected" = "True" ] || [ "$protected" = "true" ]; then
             echo "Disabling deletion protection on retired DynamoDB table: $table_name"
             aws dynamodb update-table --table-name "$table_name" --no-deletion-protection-enabled >/dev/null
-            for _ in $(seq 1 30); do
+            status=""
+            for _ in $(seq 1 60); do
               status=$(aws dynamodb describe-table --table-name "$table_name" --query 'Table.TableStatus' --output text 2>/dev/null || true)
               [ "$status" = "ACTIVE" ] && break
               sleep 2
             done
+            if [ "$status" != "ACTIVE" ]; then
+              echo "::error::Retired DynamoDB table $table_name did not return to ACTIVE status (last status: ${status:-unknown})."
+              exit 1
+            fi
           else
             echo "Deletion protection already disabled (or table absent) for $table_name."
           fi
@@ -321,6 +326,16 @@ jobs:
       # re-run `tofu plan -out=tfplan` against the previous state, and apply it with
       # `tofu apply tfplan`. The plan file is not uploaded as an artifact because it
       # can contain sensitive values derived from TF_VAR_* secrets.
+      # WARNING: rolling back across the Show & Sell / integer-cents release boundary
+      # is ONE-WAY for DynamoDB data. That release destroys the retired
+      # shared_campaigns table and scripts/migrate_money_to_cents.py removes the
+      # legacy dollar attributes (price, pricePerUnit, subtotal, totalAmount,
+      # totalRevenue) in favour of the *Cents attributes. Pre-cents release commits
+      # read the dollar attributes, so re-running one after this boundary has
+      # deployed requires restoring the affected tables from a DynamoDB
+      # point-in-time recovery backup FIRST (or running a reverse cents-to-dollars
+      # migration); otherwise the older readers see rows with no money attributes
+      # at all.
       - name: OpenTofu apply
         env:
           TF_VAR_encryption_passphrase: ${{ secrets.TF_VAR_ENCRYPTION_PASSPHRASE }}

@@ -192,8 +192,8 @@ locals {
     # local.ses_env and is absent entirely where no SES module exists.
     "public-orders" = {
       handler     = "handlers.public_orders_offer.handler"
-      timeout     = 15
-      memory_size = 256
+      timeout     = 25
+      memory_size = 512
       extra_env   = local.ses_env
       # SEC-6 (captain's ruling, Option A): no reserved_concurrent_executions
       # on this function. AWS requires the account's unreserved concurrency to
@@ -210,16 +210,16 @@ locals {
     # none of these fields carries the API-key auth mode.
     "unit-operations" = {
       handler     = "handlers.unit_operations.lambda_handler"
-      timeout     = 15
-      memory_size = 256
+      timeout     = 25
+      memory_size = 512
     }
     # Show & Sell slice 3A: the inventory-operations Lambda serves the unit
     # campaign inventory surface (3 queries + 6 inventory mutations); the
     # handler dispatches on info.fieldName. Cognito-only.
     "inventory-operations" = {
       handler     = "handlers.inventory_operations.lambda_handler"
-      timeout     = 15
-      memory_size = 256
+      timeout     = 25
+      memory_size = 512
     }
     # Show & Sell slice 3A: the order-operations Lambda serves the three
     # authenticated order-write mutations (createOrder/updateOrder/deleteOrder)
@@ -227,8 +227,8 @@ locals {
     # bookkeeping, and the #746 campaign-total maintenance. Cognito-only.
     "order-operations" = {
       handler     = "handlers.order_operations.lambda_handler"
-      timeout     = 15
-      memory_size = 256
+      timeout     = 25
+      memory_size = 512
     }
     # Show & Sell slice 3B: the show-and-sell-operations Lambda serves the
     # event schedule, inventory assignment, slot create/edit, and scout signups
@@ -236,8 +236,8 @@ locals {
     # Cognito-only.
     "show-and-sell-operations" = {
       handler     = "handlers.show_and_sell_operations.lambda_handler"
-      timeout     = 15
-      memory_size = 256
+      timeout     = 25
+      memory_size = 512
     }
   }
 

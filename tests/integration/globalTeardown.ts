@@ -634,66 +634,104 @@ async function cleanupAllOrphanedShares(dryRun: boolean = true, maxDeletions: nu
 }
 
 /**
- * Clean up orphaned orders (orders referencing non-existent campaigns)
+ * Clean up orphaned orders (orders referencing non-existent campaigns).
+ *
+ * ONLY orders belonging to the supplied test profiles are considered: an
+ * order is deleted when its profileId is one of the test profiles AND its
+ * campaignId no longer exists. Orders belonging to any other profile — or
+ * carrying no profileId at all — are never touched, because real Show & Sell
+ * Scouts legitimately hold campaigns (including campaigns with zero orders).
  */
-async function cleanupOrphanedOrders(): Promise<number> {
-  console.log('  Scanning for orphaned orders...');
+async function cleanupOrphanedOrders(testProfileIds: string[]): Promise<number> {
+  console.log('  Scanning for orphaned orders (test profiles only)...');
   let deleted = 0;
-  
+
+  // Build the set of test profile IDs in both the raw and PROFILE#-prefixed
+  // forms; an id that already carries the prefix must not be doubled.
+  const testProfileIdSet = new Set<string>();
+  for (const id of testProfileIds) {
+    if (!id) continue;
+    testProfileIdSet.add(id);
+    testProfileIdSet.add(id.startsWith('PROFILE#') ? id : `PROFILE#${id}`);
+  }
+
+  if (testProfileIdSet.size === 0) {
+    console.log('    No test profile IDs supplied, skipping orphaned order scan');
+    return 0;
+  }
+
   try {
-    // First, get all campaigns to build a set of valid campaignIds
+    // First, paginate all campaigns to build a set of valid campaignIds.
     const validCampaignIds = new Set<string>();
-    const campaignsResult = await dynamodb.send(new ScanCommand({
-      TableName: CAMPAIGNS_TABLE,
-      ProjectionExpression: 'campaignId',
-    }));
-    
-    for (const campaign of campaignsResult.Items || []) {
-      const campaignId = campaign.campaignId?.S;
-      if (campaignId) {
-        validCampaignIds.add(campaignId);
-      }
-    }
-    
-    console.log(`    Found ${validCampaignIds.size} valid campaign(s)`);
-    
-    // Scan all orders
-    const scanResult = await dynamodb.send(new ScanCommand({
-      TableName: ORDERS_TABLE,
-      ProjectionExpression: 'campaignId, orderId',
-    }));
-    
-    const orders = scanResult.Items || [];
-    console.log(`    Found ${orders.length} total order(s)`);
-    
-    // Check each order to see if campaign exists
-    for (const order of orders) {
-      const campaignId = order.campaignId?.S;
-      const orderId = order.orderId?.S;
-      
-      if (!campaignId || !orderId) continue;
-      
-      if (!validCampaignIds.has(campaignId)) {
-        // Campaign doesn't exist - orphaned order!
-        console.log(`    Deleting orphaned order: ${orderId} (campaign ${campaignId})`);
-        try {
-          await dynamodb.send(new DeleteItemCommand({
-            TableName: ORDERS_TABLE,
-            Key: {
-              campaignId: { S: campaignId },
-              orderId: { S: orderId },
-            },
-          }));
-          deleted++;
-        } catch (error) {
-          console.error(`    Failed to delete order ${orderId}:`, error);
+    let campaignsStartKey: Record<string, AttributeValue> | undefined = undefined;
+    do {
+      const campaignsResult = await dynamodb.send(new ScanCommand({
+        TableName: CAMPAIGNS_TABLE,
+        ProjectionExpression: 'campaignId',
+        ...(campaignsStartKey ? { ExclusiveStartKey: campaignsStartKey } : {}),
+      }));
+
+      for (const campaign of campaignsResult.Items || []) {
+        const campaignId = campaign.campaignId?.S;
+        if (campaignId) {
+          validCampaignIds.add(campaignId);
         }
       }
-    }
+      campaignsStartKey = campaignsResult.LastEvaluatedKey;
+    } while (campaignsStartKey);
+
+    console.log(`    Found ${validCampaignIds.size} valid campaign(s)`);
+
+    // Paginate all orders, deleting only test-profile orders whose campaign is gone.
+    let ordersStartKey: Record<string, AttributeValue> | undefined = undefined;
+    let scannedOrders = 0;
+    do {
+      const ordersResult = await dynamodb.send(new ScanCommand({
+        TableName: ORDERS_TABLE,
+        ProjectionExpression: 'campaignId, orderId, profileId',
+        ...(ordersStartKey ? { ExclusiveStartKey: ordersStartKey } : {}),
+      }));
+
+      const orders = ordersResult.Items || [];
+      scannedOrders += orders.length;
+
+      // Check each order to see if it belongs to a test profile and its
+      // campaign still exists.
+      for (const order of orders) {
+        const campaignId = order.campaignId?.S;
+        const orderId = order.orderId?.S;
+        const profileId = order.profileId?.S;
+
+        // Never delete orders not owned by a test profile, or orders with no
+        // profileId at all.
+        if (!campaignId || !orderId || !profileId) continue;
+        if (!testProfileIdSet.has(profileId)) continue;
+
+        if (!validCampaignIds.has(campaignId)) {
+          // Campaign doesn't exist - orphaned order on a test profile!
+          console.log(`    Deleting orphaned test order: ${orderId} (campaign ${campaignId})`);
+          try {
+            await dynamodb.send(new DeleteItemCommand({
+              TableName: ORDERS_TABLE,
+              Key: {
+                campaignId: { S: campaignId },
+                orderId: { S: orderId },
+              },
+            }));
+            deleted++;
+          } catch (error) {
+            console.error(`    Failed to delete order ${orderId}:`, error);
+          }
+        }
+      }
+      ordersStartKey = ordersResult.LastEvaluatedKey;
+    } while (ordersStartKey);
+
+    console.log(`    Scanned ${scannedOrders} order(s), deleted ${deleted} orphaned test order(s)`);
   } catch (error) {
     console.error('  Failed to scan orders:', error);
   }
-  
+
   return deleted;
 }
 
@@ -864,65 +902,6 @@ async function cleanupAllOrphanedInvites(dryRun: boolean = true, maxDeletions: n
     console.log(`    Checked ${checked} invite(s), ${dryRun ? 'would delete' : 'deleted'} ${deleted}`);
   } catch (error) {
     console.error('  Failed to scan invites:', error);
-  }
-  
-  return deleted;
-}
-
-/**
- * Clean up empty campaigns (campaigns with no orders)
- */
-async function cleanupEmptyCampaigns(): Promise<number> {
-  console.log('  Scanning for empty campaigns...');
-  let deleted = 0;
-  
-  try {
-    // Scan all campaigns
-    const scanResult = await dynamodb.send(new ScanCommand({
-      TableName: CAMPAIGNS_TABLE,
-      ProjectionExpression: 'campaignId, profileId',
-    }));
-    
-    const campaigns = scanResult.Items || [];
-    console.log(`    Found ${campaigns.length} total campaign(s)`);
-    
-    // Check each campaign for orders
-    for (const campaign of campaigns) {
-      const campaignId = campaign.campaignId?.S;
-      const profileId = campaign.profileId?.S;
-      
-      if (!campaignId || !profileId) continue;
-      
-      // Query orders for this campaign
-      try {
-        const ordersResult = await dynamodb.send(new QueryCommand({
-          TableName: ORDERS_TABLE,
-          KeyConditionExpression: 'campaignId = :campaignId',
-          ExpressionAttributeValues: {
-            ':campaignId': { S: campaignId },
-          },
-          ProjectionExpression: 'orderId',
-          Limit: 1, // Just check if any exist
-        }));
-        
-        if (!ordersResult.Items || ordersResult.Items.length === 0) {
-          // No orders - empty campaign!
-          console.log(`    Deleting empty campaign: ${campaignId}`);
-          await dynamodb.send(new DeleteItemCommand({
-            TableName: CAMPAIGNS_TABLE,
-            Key: {
-              profileId: { S: profileId },
-              campaignId: { S: campaignId },
-            },
-          }));
-          deleted++;
-        }
-      } catch (error) {
-        console.error(`    Failed to check/delete campaign ${campaignId}:`, error);
-      }
-    }
-  } catch (error) {
-    console.error('  Failed to scan campaigns:', error);
   }
   
   return deleted;
@@ -1258,9 +1237,8 @@ export default async function globalTeardown(): Promise<void> {
     // Step 5: Clean up orphaned records (data integrity issues) - ONLY for test profiles
     console.log('\n  Cleaning up orphaned test data...');
     counts.push(['Orphaned Shares (test)', await runStage('cleanupOrphanedShares', () => cleanupOrphanedShares(profileIds))]);
-    counts.push(['Orphaned Orders', await runStage('cleanupOrphanedOrders', cleanupOrphanedOrders)]);
+    counts.push(['Orphaned Orders (test)', await runStage('cleanupOrphanedOrders', () => cleanupOrphanedOrders(profileIds))]);
     counts.push(['Orphaned Invites (test)', await runStage('cleanupOrphanedInvites', () => cleanupOrphanedInvites(profileIds))]);
-    counts.push(['Empty Campaigns', await runStage('cleanupEmptyCampaigns', cleanupEmptyCampaigns)]);
 
     // Step 6: Clean up ALL orphaned shares and invites (DRY RUN by default)
     // Set DRY_RUN=false environment variable to actually delete

@@ -9,11 +9,13 @@ graph LR
     A["📋 ACCOUNTS<br/>PK: accountId<br/>GSI: email, emailSearchKey+email"] 
     B["👤 PROFILES<br/>PK: ownerAccountId + profileId<br/>GSI: profileId"]
     C["📊 CAMPAIGNS<br/>PK: profileId + campaignId<br/>GSI: campaignId, catalogId, unitCampaignKey, profileId+createdAt"]
-    D["📦 ORDERS<br/>PK: campaignId + orderId<br/>GSI: orderId, profileId+createdAt"]
+    D["📦 ORDERS<br/>PK: campaignId + orderId<br/>GSI: orderId, unitCampaignId+orderSortKey"]
     E["🛍️ CATALOGS<br/>PK: catalogId<br/>GSI: ownerAccountId, isPublic+createdAt"]
     F["🔗 SHARES<br/>PK: profileId + targetAccountId<br/>GSI: targetAccountId"]
     G["🎫 INVITES<br/>PK: inviteCode<br/>GSI: profileId<br/>TTL: expiresAt"]
-    H["🔄 SHARED_CAMPAIGNS<br/>PK: sharedCampaignCode<br/>GSI: createdBy+createdAt, unitCampaignKey, catalogId-index"]
+    I["🏕️ UNITS<br/>PK: pk + sk<br/>GSI: accountId+unitId, metadataKey+createdAt, catalogId, profileId+unitCampaignId<br/>TTL: expiresAtEpoch"]
+    J["📒 UNIT_CAMPAIGN_LEDGER<br/>PK: pk + sk<br/>GSI: profileId+sk<br/>TTL: expiresAtEpoch"]
+    K["⏱️ PUBLIC_ORDER_THROTTLES<br/>PK: key<br/>TTL: expiresAt"]
     
     B -->|created by| A
     C -->|in| B
@@ -21,7 +23,9 @@ graph LR
     C -->|uses| E
     F -->|grants access to| B
     G -->|for| B
-    H -->|creates| C
+    C -->|scout campaigns join| I
+    J -->|ledger of unit campaigns| I
+    K -->|throttles public orders on| C
     E -->|created by| A
 ```
 
@@ -93,11 +97,11 @@ Global Secondary Indexes:
 | unitNumber | Integer | Scout unit number |
 | city | String | Unit location |
 | state | String | Unit location |
-| sharedCampaignCode | String | Reference to shared template |
 | isActive | Boolean | Active/inactive flag |
 | publicOrders | Map | Public-orders settings for this campaign (enabled flag, share token, allowed payment methods, acknowledgement stamp); written whole by `updateCampaignPublicOrderSettings`, deleted with the campaign |
-| totalOrders | Integer | Computed count from ORDER query (Select: COUNT) |
-| totalRevenue | Float | Computed sum from ORDER query (projected totalAmount) |
+| totalOrders | Integer | Denormalized order counter (+1 per authenticated order write); the field resolver falls back to an ORDER COUNT query on rows that predate it (#746) |
+| totalRevenueCents | Integer | Denormalized revenue counter in cents (revenue delta per order write); falls back to the projected SUM query on rows that predate it (#746) |
+| totalRevenue | Float | Legacy dollar-generation revenue; superseded by `totalRevenueCents` |
 | unitCampaignKey | String | GSI - Composite lookup key |
 | createdAt | DateTime | GSI - Sorting |
 | updatedAt | DateTime | Timestamp |
@@ -106,18 +110,23 @@ Global Secondary Indexes:
 Primary Key: `campaignId` + `orderId` (Composite)
 Global Secondary Indexes:
 - `orderId-index` (orderId)
+- `unitCampaignId-orderSortKey-index` (unitCampaignId + orderSortKey) — unit-campaign order lines; projected so a unit's lines resolve without touching the base table
 
 | Attribute | Type | Purpose |
 |-----------|------|---------|
 | campaignId | String | PK - Campaign |
 | orderId | String | SK - Order ID, also in GSI |
 | profileId | String | Profile ID |
+| unitId | String | Selling unit (unit campaigns); absent on legacy seller campaigns |
+| unitCampaignId | String | GSI - Joined unit campaign this order belongs to (unit campaigns only) |
+| orderSortKey | String | GSI - Composite sort key for `unitCampaignId-orderSortKey-index` |
 | customerName | String | Customer name |
 | customerEmail | String | Customer email |
 | customerPhone | String | Customer phone |
 | orderDate | DateTime | When the order was placed |
-| lineItems | JSON | Line items array |
-| totalAmount | Float | Order total |
+| lineItems | JSON | Line items array (each with `priceCents`/`subtotalCents` integer cents; legacy rows carry the dollar generation) |
+| totalAmountCents | Integer | Order total in cents |
+| totalAmount | Float | Legacy dollar-generation total; superseded by `totalAmountCents` |
 | paymentMethod | String | Payment type |
 | notes | String | Order notes |
 | status | String | Payment-verification state (`NEW`/`CONFIRMED`, `OrderStatus`). Absent on pre-feature and authenticated rows; the public path always writes `NEW` |
@@ -174,28 +183,59 @@ TTL: `expiresAt` (default 14 days, max 14)
 | expiresAt | DateTime | TTL - Auto-delete after expiry (default 14 days, max 14) |
 | createdAt | DateTime | Timestamp |
 
-### shared_campaigns
-Primary Key: `sharedCampaignCode` (String)
+### units
+Primary Key: `pk` + `sk` (Composite; item families selected by prefix)
 Global Secondary Indexes:
-- `GSI1` (createdBy + createdAt)
-- `GSI2` (unitCampaignKey)
-- `catalogId-index` (catalogId) - Enforces catalog delete constraints
+- `accountId-unitId-index` (accountId + unitId)
+- `metadataKey-createdAt-index` (metadataKey + createdAt) — duplicate-unit detection
+- `catalogId-index` (catalogId) — catalog delete constraints for unit campaigns
+- `profileId-unitCampaignId-index` (profileId + unitCampaignId)
+TTL: `expiresAtEpoch`
 
 | Attribute | Type | Purpose |
 |-----------|------|---------|
-| sharedCampaignCode | String | PK - Shareable template code |
-| campaignName | String | Template name |
-| catalogId | String | Catalog reference, GSI - Enforce delete constraints |
-| unitType | String | Target unit type |
-| unitNumber | Integer | Target unit number (0 = any) |
-| city | String | Unit location |
-| state | String | Unit location |
-| campaignYear | Integer | Sales year |
-| createdBy | String | GSI1 - Creator account |
-| createdAt | DateTime | GSI1 - Sorting, GSI2 lookup |
-| isActive | Boolean | Active/inactive |
-| description | String | Template description |
-| unitCampaignKey | String | GSI2 - Unit lookup |
+| pk | String | PK - Item-family prefix + id (`UNIT#<unitId>`, `INVITE#<code>` pointer rows, `CAMPAIGN_JOIN#<campaignId>` guard) |
+| sk | String | SK - Item-family suffix (`METADATA`, `POINTER`, `GRANT#<accountId>`, `INVITE#<code>` membership, `UC#...` unit-campaign row, `<uc_sk>#MEMBER#<profileId>` scout membership, `GUARD` on the join-guard row) |
+| accountId | String | GSI - Unit owner / grantee account |
+| unitId | String | GSI - Unit identifier |
+| metadataKey | String | GSI - Human-facing unit label used for duplicate detection |
+| catalogId | String | GSI - Catalog referenced by this unit's campaigns |
+| profileId | String | GSI - Seller profile owning a unit campaign |
+| unitCampaignId | String | GSI - Joined unit campaign identifier (`UC#...`) |
+| role | String | UNIT_ADMIN/SCOUT role on a GRANT row |
+| status | String | `ACTIVE` on member rows; a member is only counted when its campaign still matches |
+| activeInviteCount / adminCount | Number | Invite/admin bookkeeping counters on the unit's METADATA row |
+| activeUnitCampaignId | String | On the `CAMPAIGN_JOIN#<campaignId>` GUARD row: the one campaign currently joined; the guard's existence/absence is the join invariant (re-verified inside the publicCreateOrder transaction) |
+| expiresAtEpoch | Number | TTL - Auto-delete (invite pointer rows) |
+| createdAt / updatedAt | DateTime | Timestamps |
+
+### unit_campaign_ledger
+Primary Key: `pk` + `sk` (Composite; ledger families selected by prefix)
+Global Secondary Indexes: `profileId-sk-index` (profileId + sk)
+TTL: `expiresAtEpoch`
+
+| Attribute | Type | Purpose |
+|-----------|------|---------|
+| pk | String | PK - Ledger-family prefix + id (`BAL#<unitCampaignId>`, `CUSTODY#<unitCampaignId>#<profileId>`, `MOV#`, `ALLOC#<productId>`, `WE_OWE#<oweId>`, `EVENT#<eventId>`, `SIGNUP#<eventId>#<slotId>`, `EVENT_LOOKUP#<eventId>`, `SCOUT_COMMIT#<profileId>`) |
+| sk | String | SK - Ledger entry suffix (product id on BAL/CUSTODY, `<occurredAt>#<movementId>` on MOV, `<productId>#<eventId>` on ALLOC, `<eventId>#<slotId>#<profileId>` on SIGNUP, `<canonicalStart>#<eventId>#<slotId>` on SCOUT_COMMIT, `POINTER` on the EVENT_LOOKUP locator row) |
+| profileId | String | GSI - Seller profile the ledger belongs to |
+| kernelPhysicalQty / soldInPossessionQty / councilOnOrderQty | Number | Balance columns on BAL rows (integer units; atomically `ADD`ed with a `version` condition) |
+| withScoutQty | Number | Custody column on CUSTODY rows (units physically with a scout) |
+| remainingQty / reservedQty | Number | Allocation/We-Owe bookkeeping columns |
+| version | Number | Optimistic-lock counter, incremented on every balance mutation |
+| expiresAtEpoch | Number | TTL - Auto-delete (transient entries) |
+| createdAt / updatedAt | DateTime | Timestamps |
+
+### public_order_throttles
+Primary Key: `key` (String; no range key)
+Global Secondary Indexes: none — reads are key-free; the throttle is a blind `UpdateItem` (`ADD attempts`) keyed by construction
+TTL: `expiresAt` (epoch seconds)
+
+| Attribute | Type | Purpose |
+|-----------|------|---------|
+| key | String | PK - `<shareToken>#<windowStartEpoch>` for public orders, or `UNIT_INVITE_REDEMPTION#<accountId>#WINDOW#<yyyy-MM-ddTHH>` for failed unit-invite redemptions |
+| attempts | Number | Atomic counter per window (`ADD :one` on every attempt) |
+| expiresAt | Number | TTL - Auto-delete; load-bearing only for storage reclamation (the window in the key means an expired item is never read) |
 
 ## Query Flows
 
@@ -236,21 +276,6 @@ flowchart TD
     C -->|Returns Campaign| D["Found!"]
 ```
 
-## Data Flow: Create Campaign from Shared Template
-
-```mermaid
-sequenceDiagram
-    User->>Frontend: Create campaign from shared code
-    Frontend->>GraphQL: createCampaign(input with sharedCampaignCode)
-    GraphQL->>Pipeline: Verify profile write access (owner or WRITE share)
-    Pipeline->>SHARED_CAMPAIGN: Get template (PK: sharedCampaignCode, must be active)
-    Pipeline->>CATALOG: Verify template catalog exists (not deleted)
-    Pipeline->>CAMPAIGN: Create new campaign with sharedCampaignCode reference
-    Pipeline->>SHARE: Grant template creator READ access when shareWithCreator
-    Pipeline->>Frontend: Return new campaignId
-    Frontend->>User: Redirect to campaign
-```
-
 ## Data Flow: Share Profile with Invite Code
 
 ```mermaid
@@ -275,14 +300,18 @@ sequenceDiagram
 
 ## Campaign Totals
 
-`Campaign.totalOrders` and `Campaign.totalRevenue` are computed on demand from the `ORDER` table.
+`Campaign.totalOrders` and `Campaign.totalRevenue` are denormalized counters on the campaign item, maintained per order write (#746): the order-write pipelines run a `sync_campaign_totals` step that atomically `ADD`s the delta (`+1`/revenue on create, the difference on update, `-1`/negative revenue on delete). On the anonymous `publicCreateOrder` path the update rides INSIDE the order's `TransactWriteItems` (AppSync caps a resolver at 10 functions, so the pipeline has no room for a separate step) — atomic with the order row.
+
+The field resolvers serve the stored counter when the attribute is present (a 0 counter is served, not treated as missing) and fall back to the original on-demand queries on rows that predate the counters: a COUNT query for `totalOrders`, a projected SUM query for `totalRevenue` (rounded to cents — IEEE-754 accumulation drifts).
 
 ```mermaid
 flowchart TD
-    A["Dashboard queries Campaign"] -->|totalOrders| B["Query ORDER by campaignId<br/>Select: COUNT"]
-    A -->|totalRevenue| C["Query ORDER by campaignId<br/>Project totalAmount only"]
-    C -->|Sum projected values| D["Return totalRevenue"]
-    B -->|Return count| E["Return totalOrders"]
+    A["Field resolver: Campaign.totalOrders"] -->|attribute present| B["Serve stored counter"]
+    A -->|attribute absent (pre-#746 row)| C["Query ORDER by campaignId<br/>Select: COUNT"]
+    D["Field resolver: Campaign.totalRevenue"] -->|attribute present| E["Serve stored counter"]
+    D -->|attribute absent| F["Query ORDER by campaignId<br/>Project totalAmount only, round to cents"]
+    G["Order write (authenticated)"] -->|sync_campaign_totals step| H["ADD counter delta on campaign item"]
+    I["publicCreateOrder"] -->|inside TransactWriteItems| H
 ```
 
 ## Index Strategy
@@ -297,18 +326,22 @@ graph TD
         E["CATALOG<br/>PK: catalogId"]
         F["SHARE<br/>PK: profileId + targetAccountId"]
         G["INVITE<br/>PK: inviteCode"]
-        H["SHARED_CAMPAIGN<br/>PK: sharedCampaignCode"]
+        I2["UNIT<br/>PK: pk + sk"]
+        J2["UNIT_CAMPAIGN_LEDGER<br/>PK: pk + sk"]
+        K2["PUBLIC_ORDER_THROTTLES<br/>PK: key"]
     end
     
     subgraph "Global Secondary Indexes"
         A1["ACCOUNT<br/>GSI: email"]
         B1["SELLER_PROFILE<br/>GSI: profileId"]
         C1["CAMPAIGN<br/>GSI1: campaignId<br/>GSI2: catalogId<br/>GSI3: unitCampaignKey<br/>GSI4: profileId+createdAt"]
-        D1["ORDER<br/>GSI1: orderId<br/>GSI2: profileId+createdAt"]
+        D1["ORDER<br/>GSI1: orderId<br/>GSI2: unitCampaignId+orderSortKey"]
         E1["CATALOG<br/>GSI1: ownerAccountId<br/>GSI2: isPublic+createdAt"]
         F1["SHARE<br/>GSI: targetAccountId"]
         G1["INVITE<br/>GSI: profileId"]
-        H1["SHARED_CAMPAIGN<br/>GSI1: createdBy+createdAt<br/>GSI2: unitCampaignKey<br/>GSI3: catalogId-index"]
+        I1["UNIT<br/>GSI1: accountId+unitId<br/>GSI2: metadataKey+createdAt<br/>GSI3: catalogId<br/>GSI4: profileId+unitCampaignId"]
+        J1["UNIT_CAMPAIGN_LEDGER<br/>GSI: profileId+sk"]
+        K1["PUBLIC_ORDER_THROTTLES<br/>No GSIs (blind UpdateItem)"]
     end
     
     A --> A1
@@ -318,7 +351,9 @@ graph TD
     E --> E1
     F --> F1
     G --> G1
-    H --> H1
+    I2 --> I1
+    J2 --> J1
+    K2 --> K1
 ```
 
 ## Permission Model
@@ -365,11 +400,11 @@ stateDiagram-v2
 
 ```mermaid
 graph LR
-    A["Customer places Order<br/>totalAmount = value"] -->|Stored in| B["ORDER table"]
-    B -->|totalOrders| C["Dashboard queries ORDER<br/>Select: COUNT"]
-    B -->|totalRevenue| D["Dashboard queries ORDER<br/>Project totalAmount"]
-    A -->|Order contains| E["Line items array"]
-    E -->|Product<br/>quantity"] F["Inventory tracking<br/>for reporting"]
+    A["Customer places Order<br/>totalAmountCents = value (cents)"] -->|Stored in| B["ORDER table"]
+    B -->|Order write| C["sync_campaign_totals step<br/>ADD totalOrders/totalRevenueCents<br/>on the campaign item"]
+    C -->|Served from| D["Campaign counters<br/>(field resolvers fall back to<br/>COUNT/SUM on pre-#746 rows)"]
+    A -->|Order contains| E["Line items array<br/>priceCents/subtotalCents"]
+    E -->|Product quantity| F["Inventory tracking<br/>for reporting"]
 ```
 
 ## TTL: Invite Expiration

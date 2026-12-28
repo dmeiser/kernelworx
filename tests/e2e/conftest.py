@@ -401,18 +401,19 @@ def ensure_managed_catalog() -> Generator[None, None, None]:
         yield
         return
 
-    # Numeric, not str: catalog prices are DynamoDB N attributes (every catalog
-    # created through the API stores a number), and the order-create money path
-    # (lib/line_items.js enrichLineItems, shared by public and authenticated
-    # creates) rejects a String price with INVALID_INPUT. A str price here made
-    # every order placed against this campaign fail server-side while the offer
-    # page still rendered, because the Python offer read coerces stored values
-    # via as_float.
+    # Integer cents, not dollars: the schema declares Product.priceCents: Int!
+    # and the legacy dollar "price" field no longer exists, so a dollars value
+    # (or a legacy "price" key) leaves priceCents unset and every order placed
+    # against this campaign fails server-side while the offer page still
+    # renders. Numeric, not str: catalog prices are DynamoDB N attributes and
+    # the order-create money path (lib/line_items.js enrichLineItems, shared by
+    # public and authenticated creates) rejects a String price with
+    # INVALID_INPUT.
     canonical_products = [
         {
             "productId": "PRODUCT#e2e-managed-1",
             "productName": "E2E Managed Popcorn",
-            "price": 15,
+            "priceCents": 1500,
             "sortOrder": 1,
         }
     ]

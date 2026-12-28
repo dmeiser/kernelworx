@@ -69,6 +69,7 @@ from tests.live_api.client import (
     s3_presigned_post_upload,
     security_contract,
 )
+from tests.live_api.conftest import resolve_table_name
 
 # The real PNG the payment-methods live suite uploads; the unit QR confirm
 # step checks the object's magic numbers, so the upload carries an image.
@@ -466,15 +467,15 @@ def _resolve_exports_bucket(upload_url: str | None = None) -> str | None:
 def _reset_throttle_window(account_id: str, region: str) -> None:
     """Delete the account's current-hour invite-redemption throttle window row.
 
-    The throttle table is not always exported (ephemeral-env.sh exports the
-    unit tables but not the throttles table), so this is best-effort: when the
-    table name is unavailable the caller relies on a fresh run-scoped account
-    starting with an empty window. Both accountId spellings are deleted — a
-    DeleteItem on a missing key is a no-op, so the hedge cannot over-delete.
+    Best-effort: the table name always resolves (the exported override or the
+    naming convention via ``conftest.resolve_table_name``), but a stack that
+    lacks the table (an older stack, a hand-rolled environment) fails the
+    DeleteItem, which is swallowed as a warning — the caller then relies on a
+    fresh run-scoped account starting with an empty window. Both accountId
+    spellings are deleted — a DeleteItem on a missing key is a no-op, so the
+    hedge cannot over-delete.
     """
-    table_name = os.getenv("PUBLIC_ORDER_THROTTLES_TABLE_NAME", "")
-    if not table_name:
-        return
+    table_name = resolve_table_name("PUBLIC_ORDER_THROTTLES_TABLE_NAME", "public-order-throttles")
     window = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H")
     client = boto3.client("dynamodb", region_name=region)
     for identifier in (account_id, account_id.rsplit("#", 1)[-1]):
@@ -538,7 +539,10 @@ class _UnitResourceCleaner:
     def _purge_partition(self, pk: str) -> list[str]:
         """Query *pk* on both unit tables (paginated) and DeleteItem every item found."""
         failures: list[str] = []
-        for table_name in (os.getenv("UNITS_TABLE_NAME", ""), os.getenv("UNIT_CAMPAIGN_LEDGER_TABLE_NAME", "")):
+        for table_name in (
+            resolve_table_name("UNITS_TABLE_NAME", "units"),
+            resolve_table_name("UNIT_CAMPAIGN_LEDGER_TABLE_NAME", "unit-campaign-ledger"),
+        ):
             table = self._table(table_name)
             if table is None:
                 continue
@@ -568,7 +572,7 @@ class _UnitResourceCleaner:
         it is what lets the catalog soft-delete succeed afterwards.
         """
         failures: list[str] = []
-        table = self._table(os.getenv("UNITS_TABLE_NAME", ""))
+        table = self._table(resolve_table_name("UNITS_TABLE_NAME", "units"))
         if table is None:
             return failures
         try:
@@ -1220,36 +1224,42 @@ class TestUnitInviteThrottle:
     @security_contract("SEC-UNIT-INVITE-THROTTLE")
     def test_eleventh_failed_redemption_is_throttled(self, unit_stack: _UnitStack) -> None:
         stack = unit_stack
-        # The owner's window starts clean: reset it when the throttle table is
-        # configured, and rely on the fresh run-scoped account otherwise.
-        _reset_throttle_window(str(stack.owner.account_id), os.environ.get("TEST_REGION", "us-east-1"))
+        region = os.environ.get("TEST_REGION", "us-east-1")
+        # The owner's window starts clean: reset it best-effort — the reset
+        # warns and moves on when the stack lacks the throttle table.
+        _reset_throttle_window(str(stack.owner.account_id), region)
 
-        # Ten bad codes each answer NOT_FOUND and consume the failed budget.
-        # The fakes are 16 characters — the same shape as an issued invite —
-        # so the handler's lookup, not a format check, is what rejects them.
-        for attempt in range(10):
+        try:
+            # Ten bad codes each answer NOT_FOUND and consume the failed budget.
+            # The fakes are 16 characters — the same shape as an issued invite —
+            # so the handler's lookup, not a format check, is what rejects them.
+            for attempt in range(10):
+                result = stack.owner.execute(
+                    _REDEEM_INVITE,
+                    {
+                        "input": {
+                            "inviteCode": f"SmokeBad{attempt:02d}{uuid.uuid4().hex[:6]}",
+                            "idempotencyKey": f"live-units-{uuid.uuid4().hex}",
+                        }
+                    },
+                )
+                expect_denied(result, ["NOT_FOUND"])
+
+            # The eleventh failed redemption in this UTC hour is RATE_LIMIT_EXCEEDED.
             result = stack.owner.execute(
                 _REDEEM_INVITE,
                 {
                     "input": {
-                        "inviteCode": f"SmokeBad{attempt:02d}{uuid.uuid4().hex[:6]}",
+                        "inviteCode": f"SmokeBad{uuid.uuid4().hex[:8]}",
                         "idempotencyKey": f"live-units-{uuid.uuid4().hex}",
                     }
                 },
             )
-            expect_denied(result, ["NOT_FOUND"])
-
-        # The eleventh failed redemption in this UTC hour is RATE_LIMIT_EXCEEDED.
-        result = stack.owner.execute(
-            _REDEEM_INVITE,
-            {
-                "input": {
-                    "inviteCode": f"SmokeBad{uuid.uuid4().hex[:8]}",
-                    "idempotencyKey": f"live-units-{uuid.uuid4().hex}",
-                }
-            },
-        )
-        expect_denied(result, ["RATE_LIMIT_EXCEEDED"])
+            expect_denied(result, ["RATE_LIMIT_EXCEEDED"])
+        finally:
+            # Leave the window clean even when an assertion fails mid-test, so
+            # a later run inside the same UTC hour starts from zero attempts.
+            _reset_throttle_window(str(stack.owner.account_id), region)
 
     @pytest.mark.live_api
     @security_contract("SEC-UNIT-INVITE-THROTTLE")
@@ -1281,7 +1291,7 @@ class TestUnitInviteThrottle:
         # The replay did not consume the failed-attempt budget: when the
         # throttle table is readable, the contributor's window counter is
         # unchanged across the replay.
-        throttle_table = os.getenv("PUBLIC_ORDER_THROTTLES_TABLE_NAME", "")
+        throttle_table = resolve_table_name("PUBLIC_ORDER_THROTTLES_TABLE_NAME", "public-order-throttles")
         if throttle_table:
             window = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H")
             key = f"UNIT_INVITE_REDEMPTION#{stack.contributor.account_id}#WINDOW#{window}"

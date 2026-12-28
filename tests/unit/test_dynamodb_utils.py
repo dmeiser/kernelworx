@@ -8,9 +8,11 @@ import boto3
 import pytest
 from moto import mock_aws
 
+from src.utils.boto import DEFAULT_BOTO_CONFIG
 from src.utils.dynamodb import (
     TableAccessor,
     _get_dynamodb,
+    batch_get_chunked,
     clear_all_overrides,
     override_table,
     reset_dynamodb_resource,
@@ -76,7 +78,21 @@ class TestGetDynamoDB:
             with patch("boto3.resource") as mock_resource:
                 mock_resource.return_value = MagicMock()
                 _get_dynamodb()
-                mock_resource.assert_called_once_with("dynamodb", endpoint_url="http://localhost:8000")
+                mock_resource.assert_called_once_with(
+                    "dynamodb", endpoint_url="http://localhost:8000", config=DEFAULT_BOTO_CONFIG
+                )
+
+    def test_carries_the_default_boto_config(self) -> None:
+        """The resource is built with the shared bounded-socket config (SHOULD-2)."""
+        reset_dynamodb_resource()
+        with patch("boto3.resource") as mock_resource:
+            mock_resource.return_value = MagicMock()
+            _get_dynamodb()
+            config = mock_resource.call_args.kwargs["config"]
+            assert config is DEFAULT_BOTO_CONFIG
+            assert config.connect_timeout == 3
+            assert config.read_timeout == 5
+            assert config.retries == {"total_max_attempts": 4, "mode": "standard"}
 
 
 class TestTableAccessor:
@@ -457,3 +473,13 @@ class TestTableOverrides:
         assert tables.units.name == "mock-units"
         assert tables.unit_campaign_ledger.name == "mock-ledger"
         assert tables.public_order_throttles.name == "mock-throttles"
+
+
+class TestBatchGetChunkedShortCircuit:
+    """batch_get_chunked's empty-key short-circuit: no resource, no API call."""
+
+    def test_empty_keys_makes_no_api_call(self) -> None:
+        """An empty key list returns before the DynamoDB resource is resolved."""
+        with patch("src.utils.dynamodb.get_dynamodb_resource") as mock_resource:
+            batch_get_chunked("t", [], MagicMock())
+        mock_resource.assert_not_called()

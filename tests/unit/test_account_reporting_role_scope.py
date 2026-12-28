@@ -6,17 +6,19 @@ pattern #351 established). The domain's only remaining handler is
 ``list-catalogs-in-use`` — the report and unit-catalog listings the role was
 also scoped for were retired with their GraphQL operations (#528). The role
 grants DynamoDB read actions (GetItem/Query/BatchGetItem) on exactly the
-tables that handler touches (profiles, shares, campaigns, orders, catalogs —
-via the shared ``utils.auth`` collaborator paths, and read directly by
+tables that handler touches (profiles, shares, campaigns — read directly by
 list-catalogs-in-use: its owned-profile query, its ``targetAccountId-index``
 shares query, the per-share owner re-validation read on profiles, #530/#432,
 and -- since Show & Sell slice 2 -- its unit-grants GSI query plus the granted
 units' campaign-row queries on units), and no DynamoDB write action anywhere.
-No handler in the domain writes to S3 anymore — the retired request-report
-upload was the domain's only S3 writer — so these tests assert zero S3 report
-writes. The account-lifecycle handler ``delete-account`` is deliberately NOT
-in this domain — it performs Cognito admin actions and stays on the isolated
-admin role (#121). See ``tofu/application/modules/iam/main.tf``.
+COULD-3 narrowed the grant: the previously listed orders and catalogs tables
+are unused by every traced call chain and were dropped from
+``account_reporting_table_keys``. No handler in the domain writes to S3
+anymore — the retired request-report upload was the domain's only S3 writer —
+so these tests assert zero S3 report writes. The account-lifecycle handler
+``delete-account`` is deliberately NOT in this domain — it performs Cognito
+admin actions and stays on the isolated admin role (#121). See
+``tofu/application/modules/iam/main.tf``.
 
 These tests invoke the real handlers (or the real async query helpers, in the
 list-catalogs-in-use aioboto3 case where moto cannot intercept) while
@@ -36,13 +38,13 @@ import pytest
 PROFILES_TABLE = "kernelworx-profiles-v2-ue1-dev"
 SHARES_TABLE = "kernelworx-shares-ue1-dev"
 CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
-ORDERS_TABLE = "kernelworx-orders-v2-ue1-dev"
-CATALOGS_TABLE = "kernelworx-catalogs-ue1-dev"
 UNITS_TABLE = "kernelworx-units-ue1-dev"
 
 # Tables the #354 account/reporting role grants read access to (units joined in
 # Show & Sell slice 2 for list-catalogs-in-use's grant and campaign-row reads).
-DOMAIN_TABLES = {PROFILES_TABLE, SHARES_TABLE, CAMPAIGNS_TABLE, ORDERS_TABLE, CATALOGS_TABLE, UNITS_TABLE}
+# COULD-3 narrowed the grant: orders and catalogs were dropped as unused - the
+# only remaining handler never touches them.
+DOMAIN_TABLES = {PROFILES_TABLE, SHARES_TABLE, CAMPAIGNS_TABLE, UNITS_TABLE}
 
 # DynamoDB actions the #354 role grants. This domain is read-only on
 # DynamoDB: no PutItem/UpdateItem/DeleteItem/BatchWriteItem anywhere.

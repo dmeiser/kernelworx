@@ -86,25 +86,48 @@ describe('check_campaign_unit_join_fn response', () => {
         assert.strictEqual(result, null);
     });
 
-    it('passes when the guard row exists but the membership was removed', () => {
-        const result = response({ ...changedCtx('cat-2'), result: { activeUnitCampaignId: '' } });
-        assert.strictEqual(result, null);
-    });
-
-    it('passes when activeUnitCampaignId is whitespace only', () => {
-        const result = response({ ...changedCtx('cat-2'), result: { activeUnitCampaignId: '   ' } });
-        assert.strictEqual(result, null);
-    });
-
-    it('ignores a non-string activeUnitCampaignId', () => {
-        const result = response({ ...changedCtx('cat-2'), result: { activeUnitCampaignId: 42 } });
+    it('passes when the guard read result is undefined (never joined)', () => {
+        const ctx = changedCtx('cat-2');
+        const result = response(ctx);
         assert.strictEqual(result, null);
     });
 
     it('refuses the catalog change with CONFLICT while a membership is active', () => {
         assert.throws(
             () => response({ ...changedCtx('cat-2'), result: { activeUnitCampaignId: 'UC#u1#row-1' } }),
-            /CONFLICT: Cannot change catalog while this campaign is joined to a Unit Campaign\./
+            /CONFLICT: Cannot change catalog after this campaign has joined a Unit Campaign\./
+        );
+    });
+
+    it('refuses the catalog change when the membership was removed (the guard row persists)', () => {
+        // removeUnitCampaignMembership releases the guard by setting
+        // activeUnitCampaignId = '' rather than deleting the row: the
+        // historical unit-stamped orders must stay consistent with the
+        // catalog the membership bound the campaign to, so the row's
+        // presence alone blocks the edit.
+        assert.throws(
+            () => response({ ...changedCtx('cat-2'), result: { activeUnitCampaignId: '' } }),
+            /CONFLICT: Cannot change catalog after this campaign has joined a Unit Campaign\./
+        );
+    });
+
+    it('refuses the catalog change when activeUnitCampaignId is whitespace only', () => {
+        assert.throws(
+            () => response({ ...changedCtx('cat-2'), result: { activeUnitCampaignId: '   ' } }),
+            /CONFLICT: Cannot change catalog after this campaign has joined a Unit Campaign\./
+        );
+    });
+
+    it('refuses the catalog change for a guard row without a usable activeUnitCampaignId', () => {
+        // Non-string, missing, or an empty row: any guard row is the
+        // "has joined" signal - the attribute value never re-opens the edit.
+        assert.throws(
+            () => response({ ...changedCtx('cat-2'), result: { activeUnitCampaignId: 42 } }),
+            /CONFLICT: Cannot change catalog after this campaign has joined a Unit Campaign\./
+        );
+        assert.throws(
+            () => response({ ...changedCtx('cat-2'), result: {} }),
+            /CONFLICT: Cannot change catalog after this campaign has joined a Unit Campaign\./
         );
     });
 

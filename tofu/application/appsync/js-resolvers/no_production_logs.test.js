@@ -59,7 +59,9 @@ describe('production AppSync resolvers do not log to console', () => {
         );
 
         assert.strictEqual(result.operation, 'TransactWriteItems');
-        assert.strictEqual(result.transactItems.length, 2);
+        // Three operations: the campaign totals UpdateItem (ARCH-1 guard),
+        // the order PutItem, and the unit-link ConditionCheck (SHOULD-4).
+        assert.strictEqual(result.transactItems.length, 3);
         assert.strictEqual(result.transactItems[1].key.campaignId, 'CAMPAIGN#c1');
         assert.deepStrictEqual(calls, []);
     });

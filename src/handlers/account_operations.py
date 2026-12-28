@@ -186,29 +186,63 @@ def _assert_campaign_can_leave(campaign_id: str, profile_id: str) -> None:
         raise AppError(ErrorCode.CONFLICT, _BLOCKING_ORDER_MESSAGE)
 
 
+def _owned_profiles_for_preflight(account_id: str, profiles: list[Dict[str, Any]] | None) -> list[Dict[str, Any]]:
+    """The caller-supplied profiles, or a fresh sweep of the account's owned rows."""
+    if profiles is not None:
+        return profiles
+    return get_user_profiles(ensure_account_id(account_id))
+
+
+def assert_account_deletion_preflight(account_id: str, profiles: list[Dict[str, Any]] | None = None) -> None:
+    """Read-only gate on the account's exit: refuses while any owned state blocks it.
+
+    Checks, in order and before anything is mutated: the caller is not a sole
+    Unit Admin (``assert_not_sole_unit_admin``), no owned profile holds an
+    ACTIVE Unit Campaign membership, and no owned campaign carries a Slice 3C
+    membership/custody guard or a fulfillment-blocking order. ``profiles`` lets
+    a caller hand in an already-swept profile list (the per-entity admin
+    deletion handlers reuse those same rows for their cascades); when it is
+    None the profiles table is swept here.
+
+    A transient DynamoDB fault in any of these reads is retryable
+    RESOURCE_BUSY; any other ClientError re-raises for the decorator's generic
+    path; a typed AppError -- a CONFLICT refusal included -- passes through
+    unchanged. The self-service path shares this gate and then sweeps the
+    caller's Unit grants (``_unit_and_campaign_preflight``); the admin
+    per-entity deletions stop here and mutate nothing on a refusal.
+    """
+    try:
+        assert_not_sole_unit_admin(account_id)
+        for profile in _owned_profiles_for_preflight(account_id, profiles):
+            profile_id = str(profile["profileId"])
+            _assert_profile_can_leave(profile_id)
+            for campaign_id in _owned_campaign_ids(profile_id):
+                _assert_campaign_can_leave(campaign_id, profile_id)
+    except ClientError as error:
+        if is_transient_client_error(error):
+            raise AppError(ErrorCode.RESOURCE_BUSY, _BUSY_MESSAGE) from error
+        raise
+
+
 def _unit_and_campaign_preflight(account_id: str) -> None:
     """Gate the account deletion on read-only state, then sweep the caller's unit grants.
 
-    The read-only checks run first and refuse with CONFLICT while nothing has
-    been mutated: a sole Unit Admin (``assert_not_sole_unit_admin``), an ACTIVE
-    Unit Campaign membership on any owned profile, and -- per owned campaign --
-    the Slice 3C membership/custody guards plus the order block check. Only
-    after all of them pass does the grant sweep revoke the caller's Unit
-    grants; the data cascade and the Cognito delete run after this helper
-    returns, so a refused deletion leaves every record intact.
+    The read-only checks (:func:`assert_account_deletion_preflight`) run first
+    and refuse with CONFLICT while nothing has been mutated: a sole Unit Admin
+    (``assert_not_sole_unit_admin``), an ACTIVE Unit Campaign membership on any
+    owned profile, and -- per owned campaign -- the Slice 3C
+    membership/custody guards plus the order block check. Only after all of
+    them pass does the grant sweep revoke the caller's Unit grants; the data
+    cascade and the Cognito delete run after this helper returns, so a refused
+    deletion leaves every record intact.
 
     A transient DynamoDB fault in any of these reads or in the sweep is
     retryable RESOURCE_BUSY (the sweep is re-runnable, so a retry converges);
     any other ClientError re-raises for the decorator's generic path; a typed
     AppError -- a CONFLICT refusal included -- passes through unchanged.
     """
+    assert_account_deletion_preflight(account_id)
     try:
-        assert_not_sole_unit_admin(account_id)
-        for profile in get_user_profiles(ensure_account_id(account_id)):
-            profile_id = str(profile["profileId"])
-            _assert_profile_can_leave(profile_id)
-            for campaign_id in _owned_campaign_ids(profile_id):
-                _assert_campaign_can_leave(campaign_id, profile_id)
         preflight_and_revoke_unit_grants(account_id)
     except ClientError as error:
         if is_transient_client_error(error):
