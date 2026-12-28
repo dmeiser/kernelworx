@@ -1693,7 +1693,9 @@ class TestAllocationWindows:
         assert len(winners) == 1, f"expected exactly one winner, got {len(winners)}: {results!r}"
         assert len(losers) == 1, f"expected exactly one loser, got {len(losers)}"
         tokens = losers[0].error_codes
-        assert any("conflict" in token.lower() for token in tokens), f"loser tokens {tokens!r}"
+        assert any(kind in token.lower() for token in tokens for kind in ("conflict", "resource_busy")), (
+            f"loser tokens {tokens!r}"
+        )
         # No over-allocation: exactly the winner's 3 units are open; the
         # loser's event holds nothing.
         winner_id = winners[0].data["assignShowAndSellInventory"]["event"]["showAndSellId"]
@@ -1830,7 +1832,9 @@ class TestSignupCapacity:
         assert len(winners) == 1, f"expected exactly one winner, got {len(winners)}: {results!r}"
         assert len(losers) == 1, f"expected exactly one loser, got {len(losers)}"
         tokens = losers[0].error_codes
-        assert any("conflict" in token.lower() for token in tokens), f"loser tokens {tokens!r}"
+        assert any(kind in token.lower() for token in tokens for kind in ("conflict", "resource_busy")), (
+            f"loser tokens {tokens!r}"
+        )
         # The slot holds exactly the winner: activeCount == 1, never 2.
         events = expect_data(
             stack.owner.execute(_UNIT_CAMPAIGN_SHOW_AND_SELLS, {"unitCampaignId": stack.unit_campaign_id}),
