@@ -731,10 +731,118 @@ describe('islands/media-admin-island', () => {
     document.body.appendChild(qr);
     const img = qr.querySelector('img') as HTMLImageElement;
     qr.remove();
+    expect(img.getAttribute('src')).toBe('');
+    (qr as KwQrPayment).disconnectedCallback();
     img.dispatchEvent(new Event('load'));
     expect(decodeSpy).not.toHaveBeenCalled();
     const initialHtml = qr.innerHTML;
     img.dispatchEvent(new Event('error'));
     expect(qr.innerHTML).toBe(initialHtml);
+
+    const emptyQr = document.createElement('kw-qr-payment') as KwQrPayment;
+    document.body.appendChild(emptyQr);
+    emptyQr.remove();
+  });
+
+  it('supports custom upload/confirm URLs, sha256 payload, and custom refresh event on kw-qr-uploader', async () => {
+    const main = document.createElement('div');
+    main.id = bridge.MAIN_CONTENT_ID;
+    const defaultRefreshSpy = vi.fn();
+    const customRefreshSpy = vi.fn();
+    main.addEventListener('kw:payment-methods-refresh', defaultRefreshSpy);
+    main.addEventListener('kw:unit-detail-refresh', customRefreshSpy);
+    document.body.appendChild(main);
+
+    const OrigURL = globalThis.URL;
+    vi.stubGlobal(
+      'URL',
+      class extends OrigURL {
+        static createObjectURL = vi.fn().mockReturnValue('blob:unit-qr');
+        static revokeObjectURL = vi.fn();
+      },
+    );
+    const fileBytes = new TextEncoder().encode('unit-qr-png-bytes');
+    const file = new File([fileBytes], 'unit.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: async () => fileBytes.slice().buffer,
+    });
+    const digest = await crypto.subtle.digest('SHA-256', fileBytes);
+    const expectedSha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+
+    const authFetch = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: { key: 'u' }, s3Key: 'unit-qr/u.png' }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })));
+
+    const uploader = document.createElement('kw-qr-uploader');
+    uploader.setAttribute('data-upload-url', '/api/v1/units/u-1/qr-upload');
+    uploader.setAttribute('data-confirm-url', '/api/v1/units/u-1/qr-confirm');
+    uploader.setAttribute('data-refresh-event', 'kw:unit-detail-refresh');
+    uploader.setAttribute('data-send-sha256', 'true');
+    document.body.appendChild(uploader);
+
+    const input = uploader.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    Array.from(uploader.querySelectorAll('button'))
+      .find((b) => b.textContent?.includes('Upload'))!
+      .click();
+
+    await vi.waitFor(() => expect(customRefreshSpy).toHaveBeenCalledTimes(1));
+    expect(defaultRefreshSpy).not.toHaveBeenCalled();
+    expect(authFetch).toHaveBeenNthCalledWith(1, '/api/v1/units/u-1/qr-upload', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ contentType: 'image/png', sha256: expectedSha256 }),
+    });
+    expect(authFetch).toHaveBeenNthCalledWith(2, '/api/v1/units/u-1/qr-confirm', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ s3Key: 'unit-qr/u.png', sha256: expectedSha256 }),
+    });
+  });
+
+  it('rejects invalid explicit upload and confirm URLs without issuing network requests', async () => {
+    const OrigURL = globalThis.URL;
+    vi.stubGlobal(
+      'URL',
+      class extends OrigURL {
+        static createObjectURL = vi.fn().mockReturnValue('blob:bad-url');
+        static revokeObjectURL = vi.fn();
+      },
+    );
+    const authFetch = vi.spyOn(bridge, 'authenticatedFetch');
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const file = new File(['x'], 'bad.png', { type: 'image/png' });
+
+    for (const [uploadUrl, confirmUrl] of [
+      ['https://evil.example/api/v1/units/u-1/qr-upload', '/api/v1/units/u-1/qr-confirm'],
+      ['/api/v1/units/u-1/qr-upload', '/home'],
+      ['', '/api/v1/units/u-1/qr-confirm'],
+    ]) {
+      const uploader = document.createElement('kw-qr-uploader');
+      uploader.setAttribute('data-upload-url', uploadUrl);
+      uploader.setAttribute('data-confirm-url', confirmUrl);
+      document.body.appendChild(uploader);
+
+      const input = uploader.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { value: [file], configurable: true });
+      input.dispatchEvent(new Event('change'));
+      Array.from(uploader.querySelectorAll('button'))
+        .find((b) => b.textContent?.includes('Upload'))!
+        .click();
+
+      await vi.waitFor(() => expect(uploader.textContent).toContain('Invalid upload endpoint configuration.'));
+      expect(authFetch).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      uploader.remove();
+    }
   });
 });

@@ -46,6 +46,13 @@ function installMockShellFrame(mainTarget?: HTMLElement): HTMLElement {
 
 describe('shell/router', () => {
   const origScrollTo = Object.getOwnPropertyDescriptor(window, 'scrollTo');
+  let disposeRouter: (() => void) | null = null;
+
+  const mountRouter = () => {
+    disposeRouter?.();
+    disposeRouter = installRouterListeners();
+    return disposeRouter;
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -59,6 +66,8 @@ describe('shell/router', () => {
   });
 
   afterEach(() => {
+    disposeRouter?.();
+    disposeRouter = null;
     if (origScrollTo) {
       Object.defineProperty(window, 'scrollTo', origScrollTo);
     } else {
@@ -134,10 +143,14 @@ describe('shell/router', () => {
       kind: 'authed',
       apiPath: '/api/ui/catalogs/CATALOG%231/preview',
     });
-    expect(resolveRoute('/units/u-1/reports')).toEqual({
+    expect(resolveRoute('/units')).toEqual({ kind: 'authed', apiPath: '/api/ui/units' });
+    expect(resolveRoute('/join')).toEqual({ kind: 'authed', apiPath: '/api/ui/units/join' });
+    expect(resolveRoute('/units/UNIT%231')).toEqual({ kind: 'authed', apiPath: '/api/ui/units/UNIT%231' });
+    expect(resolveRoute('/units/UNIT%231/campaigns/CAMP%232')).toEqual({
       kind: 'authed',
-      apiPath: '/api/ui/account/units-placeholder',
+      apiPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232',
     });
+    expect(resolveRoute('/units/u-1/reports')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/admin/user-data/ACCOUNT%239')).toEqual({
       kind: 'authed',
       shellPath: '/api/ui/admin/users/ACCOUNT%239/shell?defer=1',
@@ -265,7 +278,7 @@ describe('shell/router', () => {
   });
 
   it('handles navigate, popstate, and intercepted internal anchor clicks', async () => {
-    const cleanup = installRouterListeners();
+    mountRouter();
     navigate('/story');
     expect(window.location.pathname).toBe('/story');
     expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
@@ -337,8 +350,6 @@ describe('shell/router', () => {
     expect(noHrefClick.defaultPrevented).toBe(false);
 
     document.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
-
-    cleanup();
   });
 
   it('creates app root if missing, falls back on malformed encoding, and reuses loaded shell main', async () => {
@@ -359,12 +370,12 @@ describe('shell/router', () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain('Privacy Policy'));
 
     expect(resolveRoute('/scouts/p1/campaigns/c1/unknown')).toEqual({ kind: 'unknown' });
-    expect(resolveRoute('/units')).toEqual({ kind: 'authed', apiPath: '/api/ui/account/units-placeholder' });
+    expect(resolveRoute('/units')).toEqual({ kind: 'authed', apiPath: '/api/ui/units' });
     expect(resolveRoute('/catalogs/c1/orders')).toEqual({ kind: 'unknown' });
   });
 
   it('intercepts [data-nav] button clicks and preserves hx-get buttons while syncing active nav', () => {
-    const cleanup = installRouterListeners();
+    mountRouter();
 
     const homeNav = document.createElement('button');
     homeNav.className = 'kw-nav-item';
@@ -409,8 +420,6 @@ describe('shell/router', () => {
     const unsafeClick = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
     unsafeNavBtn.dispatchEvent(unsafeClick);
     expect(unsafeClick.defaultPrevented).toBe(false);
-
-    cleanup();
   });
 
   it('handles [data-action="signout"] via shared handleSignOutAndRedirect helper', async () => {
@@ -421,18 +430,16 @@ describe('shell/router', () => {
     frame.appendChild(signOutBtn);
     document.getElementById('app')?.appendChild(frame);
 
-    const cleanup = installRouterListeners();
+    mountRouter();
     signOutBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
 
     await vi.waitFor(() => {
       expect(authUtils.handleSignOutAndRedirect).toHaveBeenCalledTimes(1);
     });
-
-    cleanup();
   });
 
   it('toggles dialogs via [data-dialog-open] and [data-dialog-close] with and without native modal methods', () => {
-    const cleanup = installRouterListeners();
+    mountRouter();
     const dialog = document.createElement('dialog');
     dialog.id = 'test-dialog';
     const openBtn = document.createElement('button');
@@ -458,12 +465,10 @@ describe('shell/router', () => {
     expect(showModal).toHaveBeenCalledTimes(1);
     closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
     expect(close).toHaveBeenCalledTimes(1);
-
-    cleanup();
   });
 
   it('syncs floating label filled state and data-enable-submit-min on document input events', () => {
-    const cleanup = installRouterListeners();
+    mountRouter();
     const form = document.createElement('form');
     const field = document.createElement('div');
     field.className = 'kw-field kw-field--floating';
@@ -524,12 +529,10 @@ describe('shell/router', () => {
     select.dispatchEvent(new Event('change', { bubbles: true }));
     expect(selectWrap.classList.contains('kw-field--filled')).toBe(false);
     input.dispatchEvent(new Event('change', { bubbles: true }));
-
-    cleanup();
   });
 
   it('syncs aria-selected and kw-tab--active when clicking [role="tab"] inside a tablist', () => {
-    const cleanup = installRouterListeners();
+    mountRouter();
     const tablist = document.createElement('div');
     tablist.setAttribute('role', 'tablist');
     const tabA = document.createElement('button');
@@ -553,12 +556,10 @@ describe('shell/router', () => {
 
     orphanTab.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
     expect(tabB.getAttribute('aria-selected')).toBe('true');
-
-    cleanup();
   });
 
   it('hides .kw-drawer for open modal dialogs and restores aria-hidden on close', () => {
-    const cleanup = installRouterListeners();
+    mountRouter();
     const drawer = document.createElement('div');
     drawer.className = 'kw-drawer';
     const dialog = document.createElement('dialog');
@@ -588,12 +589,10 @@ describe('shell/router', () => {
     openModalDialog(dynamicDialog, true);
     dynamicDialog.dispatchEvent(new Event('cancel'));
     expect(dynamicDialog.isConnected).toBe(false);
-
-    cleanup();
   });
 
   it('shows Shared Product Catalogs loading state when clicking admin catalogs tab', () => {
-    const cleanup = installRouterListeners();
+    mountRouter();
     const tablist = document.createElement('div');
     tablist.setAttribute('role', 'tablist');
     const tab = document.createElement('button');
@@ -610,8 +609,6 @@ describe('shell/router', () => {
     expect(panel.querySelector('h6')?.textContent).toBe('Shared Product Catalogs');
     expect(panel.textContent).toContain('Manage admin-created product catalogs shared with all users.');
     expect(panel.querySelector('[role="progressbar"]')).not.toBeNull();
-
-    cleanup();
   });
 
   it('uses compact loading spinner for /catalogs and campaign panel routes', async () => {
@@ -644,7 +641,7 @@ describe('shell/router', () => {
     frame.append(navBtn);
     document.body.appendChild(frame);
     const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
-    const cleanup = installRouterListeners();
+    mountRouter();
 
     window.history.replaceState({}, '', '/create-campaign?catalogId=CATALOG%231');
     await renderCurrentRoute('/create-campaign');
@@ -706,8 +703,6 @@ describe('shell/router', () => {
     resolvePub();
     await stalePub;
     expect(document.body.textContent).toContain('The Story of KernelWorx');
-
-    cleanup();
   });
 
   it('handles missing appbar after shell fetch, modal drawer aria-hidden restore, query append, and nav interception guards', async () => {
@@ -760,7 +755,7 @@ describe('shell/router', () => {
     await renderCurrentRoute('/home');
     expect(document.getElementById('kw-main-content')).not.toBeNull();
 
-    const cleanup = installRouterListeners();
+    mountRouter();
     navAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 1 }));
     navAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
     expect(navAnchor.classList.contains('kw-nav-item--active')).toBe(false);
@@ -781,12 +776,10 @@ describe('shell/router', () => {
     expect(firstSeq).toBe(getCurrentRenderSeq());
     expect(consumeTargetRenderSeq(null)).toBeUndefined();
     expect(consumeTargetRenderSeq(document.body)).toBeUndefined();
-
-    cleanup();
   });
 
   it('ignores clicks on nested interactive controls inside a [data-nav] container', () => {
-    const cleanup = installRouterListeners();
+    mountRouter();
     window.history.replaceState({}, '', '/admin');
     const row = document.createElement('div');
     row.setAttribute('data-nav', '/admin/user-data/acc-1');
@@ -798,12 +791,10 @@ describe('shell/router', () => {
 
     nestedBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
     expect(window.location.pathname).toBe('/admin');
-
-    cleanup();
   });
 
   it('clears removeOnClose on reuse, ignores close while open, resets dialog snapshot, and scrolls tabs', () => {
-    const cleanup = installRouterListeners();
+    mountRouter();
     const dlg = document.createElement('dialog');
     dlg.setAttribute('data-reset-on-close', 'true');
     dlg.innerHTML = '<form><div id="err"></div><input name="name" value="Initial"></form>';
@@ -849,8 +840,6 @@ describe('shell/router', () => {
     orphanBtn.className = 'kw-tabs-scroll-next';
     document.body.appendChild(orphanBtn);
     orphanBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
-
-    cleanup();
   });
 
   it('re-processes resettable dialog forms, restores drawer on route render, and awaits pending target retries', async () => {
@@ -892,5 +881,59 @@ describe('shell/router', () => {
     vi.mocked(htmx.ajax).mockResolvedValue(undefined);
     await renderCurrentRoute('/scouts/p1/campaigns/c1/orders');
     expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/campaigns/c1/orders', expect.anything());
+  });
+
+  it('preserves validated join codes, ignores sendAbort rejections, and restores drawer after clearing main', async () => {
+    const frame = installMockShellFrame();
+    const drawer = document.createElement('aside');
+    drawer.className = 'kw-drawer';
+    frame.prepend(drawer);
+    document.getElementById('app')!.appendChild(frame);
+    const main = frame.querySelector('main')!;
+    const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
+
+    window.history.replaceState({}, '', '/join?code=ABCD1234&extra=1');
+    await renderCurrentRoute('/join');
+    expect(ajaxSpy).toHaveBeenLastCalledWith(
+      'get',
+      '/api/ui/units/join?code=ABCD1234',
+      expect.objectContaining({ target: main, swap: 'innerHTML' }),
+    );
+
+    window.history.replaceState({}, '', '/join?code=../bad');
+    await renderCurrentRoute('/join');
+    expect(ajaxSpy).toHaveBeenLastCalledWith(
+      'get',
+      '/api/ui/units/join',
+      expect.objectContaining({ target: main, swap: 'innerHTML' }),
+    );
+
+    window.history.replaceState({}, '', '/join?other=1');
+    await renderCurrentRoute('/join');
+    expect(ajaxSpy).toHaveBeenLastCalledWith(
+      'get',
+      '/api/ui/units/join',
+      expect.objectContaining({ target: main, swap: 'innerHTML' }),
+    );
+
+    ajaxSpy.mockRejectedValueOnce(undefined);
+    await renderCurrentRoute('/units');
+    expect(main.querySelector('[role="alert"]')).toBeNull();
+
+    const simpleDialog = document.createElement('dialog');
+    simpleDialog.setAttribute('open', '');
+    main.appendChild(simpleDialog);
+    setModalDrawerHidden(simpleDialog, true);
+    expect(drawer.getAttribute('aria-hidden')).toBe('true');
+    await renderCurrentRoute('/units');
+    expect(drawer.hasAttribute('aria-hidden')).toBe(false);
+
+    const shellDialog = document.createElement('dialog');
+    shellDialog.setAttribute('open', '');
+    main.appendChild(shellDialog);
+    setModalDrawerHidden(shellDialog, true);
+    expect(drawer.getAttribute('aria-hidden')).toBe('true');
+    await renderCurrentRoute('/scouts/p1/campaigns/c1/orders');
+    expect(drawer.hasAttribute('aria-hidden')).toBe(false);
   });
 });

@@ -2,6 +2,30 @@ import { CALLOUT_ICONS, clearEl, createIcon, el, type CalloutSeverity } from './
 
 const TOAST_REGION_ID = 'kw-toast-region';
 const DEFAULT_TOAST_MS = 6000;
+const toastTimers = new Map<Element, number>();
+
+function cancelToastTimer(toast: Element): void {
+  const timer = toastTimers.get(toast);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    toastTimers.delete(toast);
+  }
+}
+
+function dismissToast(toast: Element): void {
+  cancelToastTimer(toast);
+  toast.remove();
+}
+
+function scheduleToastAutoDismiss(toast: Element, delayMs: number): void {
+  cancelToastTimer(toast);
+  if (delayMs <= 0) return;
+  const timer = window.setTimeout(() => {
+    toastTimers.delete(toast);
+    toast.remove();
+  }, delayMs);
+  toastTimers.set(toast, timer);
+}
 
 export function ensureToastRegion(): HTMLElement {
   const existing = document.getElementById(TOAST_REGION_ID);
@@ -15,6 +39,10 @@ export function ensureToastRegion(): HTMLElement {
 }
 
 export function clearToasts(): void {
+  for (const timer of toastTimers.values()) {
+    window.clearTimeout(timer);
+  }
+  toastTimers.clear();
   const region = document.getElementById(TOAST_REGION_ID);
   if (region) clearEl(region);
 }
@@ -39,14 +67,9 @@ export function showToast(
     attrs: { role: 'alert' },
     children: [iconWrap, el('span', { className: 'kw-toast-message', text: message }), closeBtn],
   });
-  const dismiss = () => {
-    toast.remove();
-  };
-  closeBtn.addEventListener('click', dismiss);
+  closeBtn.addEventListener('click', () => dismissToast(toast));
   region.appendChild(toast);
-  if (autoHideMs > 0) {
-    window.setTimeout(dismiss, autoHideMs);
-  }
+  scheduleToastAutoDismiss(toast, autoHideMs);
   return toast;
 }
 
@@ -54,12 +77,13 @@ function handleToastCloseClick(evt: MouseEvent): void {
   const target = evt.target instanceof Element ? evt.target : null;
   const closeBtn = target?.closest('[data-toast-close]');
   if (!closeBtn) return;
-  closeBtn.closest('.kw-toast')?.remove();
+  const toast = closeBtn.closest('.kw-toast');
+  if (toast) dismissToast(toast);
 }
 
 function scheduleOobToastAutoDismiss(region: Element): void {
   for (const toast of region.querySelectorAll('.kw-toast')) {
-    window.setTimeout(() => toast.remove(), DEFAULT_TOAST_MS);
+    scheduleToastAutoDismiss(toast, DEFAULT_TOAST_MS);
   }
 }
 

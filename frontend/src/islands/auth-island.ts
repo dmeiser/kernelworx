@@ -25,7 +25,7 @@ import { getMfaEnabledFromCognito } from '../lib/mfaStatus';
 import { enablePasskeyMfa, passkeyMfaFailureMessage } from '../lib/passkeyMfa';
 import { getSafeRedirect } from '../lib/redirect';
 import { clearEl, createCallout, createIcon, createWordmark, el } from '../shell/dom';
-import { authenticatedFetch } from '../shell/htmxBridge';
+import { authenticatedFetch, refreshIdToken } from '../shell/htmxBridge';
 import {
   closeModalDialog,
   isSelectFilled,
@@ -722,14 +722,20 @@ export class KwAuthForm extends HTMLElement {
     this.append(renderAuthHeader('Verify Email', `We've sent a verification code to ${email}.`), this.alertSlot, form);
   }
 
+  private async saveOptionalAndEnterApp(isCurrent: () => boolean): Promise<void> {
+    await refreshIdToken(true);
+    if (!isCurrent()) return;
+    await saveSignupOptionalFields(this.pendingSignupFields);
+    if (!isCurrent()) return;
+    this.pendingSignupFields = null;
+    navigate('/home', true);
+  }
+
   private async finishSignupAutoSignIn(isCurrent: () => boolean): Promise<void> {
     try {
       await autoSignIn();
       if (!isCurrent()) return;
-      await saveSignupOptionalFields(this.pendingSignupFields);
-      if (!isCurrent()) return;
-      this.pendingSignupFields = null;
-      navigate('/home', true);
+      await this.saveOptionalAndEnterApp(isCurrent);
     } catch {
       if (!isCurrent()) return;
       setBanner(this.alertSlot, 'success', 'Email verified! Redirecting to sign in...');

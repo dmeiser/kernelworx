@@ -19,6 +19,8 @@ import {
   isMfaRequiredResponse,
   MAIN_CONTENT_ID,
   openMfaDialog,
+  PUBLIC_BUSY_BODY,
+  PUBLIC_BUSY_TITLE,
   PUBLIC_UNAVAILABLE_BODY,
   PUBLIC_UNAVAILABLE_TITLE,
   redirectToLogin,
@@ -1158,7 +1160,7 @@ describe('shell/htmxBridge', () => {
     expect(sel.options).toHaveLength(1);
   });
 
-  it('uses detail.requestConfig.elt for 422/404 retargeting, retry options, and mutation errors (FUNC-1)', async () => {
+  it('uses detail.requestConfig.elt for 422/404 retargeting, retry options, and mutation errors', async () => {
     mountBridge();
     document.body.innerHTML =
       '<div id="outer-page"><form id="sub-form" hx-target-422="#form-error" hx-target-404="#form-error" hx-swap="outerHTML"><div id="form-error"></div><button type="submit">Go</button></form></div>';
@@ -1222,7 +1224,7 @@ describe('shell/htmxBridge', () => {
     expect(formError.textContent).toContain('Bad form');
   });
 
-  it('guards authEpoch races, account switches, OAuth failure, and hub sign-out teardown (SEC-2)', async () => {
+  it('guards authEpoch races, account switches, OAuth failure, and hub sign-out teardown', async () => {
     vi.mocked(router.navigate).mockClear();
     let resolveFirstFetch!: (res: Response) => void;
     const fetchMock = vi.fn().mockImplementationOnce(
@@ -1342,7 +1344,7 @@ describe('shell/htmxBridge', () => {
     document.removeEventListener('kw:auth-cleared', clearedSpy);
   });
 
-  it('tracks pending 401 retries, re-seeds renderSeq, drops stale retries, deduplicates toast region, and handles transport errors (FUNC-2/ARCH-3/FUNC-5)', async () => {
+  it('tracks pending 401 retries, re-seeds renderSeq, drops stale retries, deduplicates toast region, and handles transport errors', async () => {
     mountBridge();
     const target = document.createElement('div');
     document.body.appendChild(target);
@@ -1509,7 +1511,7 @@ describe('shell/htmxBridge', () => {
     }
   });
 
-  it('resolves Round 3 OCR bridge cases: switch rerender/epoch, retry rejection propagation, and priming epoch', async () => {
+  it('handles switch rerender/epoch, retry rejection propagation, and priming epoch', async () => {
     vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
       tokens: { idToken: { toString: () => 'tok-sw-a', payload: { sub: 'sub-sw-a' } } },
     } as never);
@@ -1595,5 +1597,253 @@ describe('shell/htmxBridge', () => {
     );
     await awaitPendingTargetRetry(declTarget);
     expect(document.body.textContent).toContain('Request failed due to a network error. Please try again.');
+  });
+
+  it('tracks and aborts in-flight auth XHRs, clears token on signedIn, coalesces sub switches, and ignores stale retry waiters', async () => {
+    mountBridge();
+    const xhr1 = Object.assign(new EventTarget(), {
+      abort: vi.fn(),
+      status: 200,
+      getResponseHeader: () => 'text/html',
+    });
+    const xhr2 = Object.assign(new EventTarget(), { abort: vi.fn(), status: 401, getResponseHeader: () => '' });
+    const xhr3 = Object.assign(new EventTarget(), {
+      abort: vi.fn(),
+      status: 200,
+      getResponseHeader: () => 'text/html',
+    });
+    const xhrNoAbort = { status: 200, getResponseHeader: () => 'text/html' };
+
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { target: document.body } }));
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', {
+        detail: { target: document.body, xhr: xhr1, requestConfig: { path: '/api/ui/profiles' } },
+      }),
+    );
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', {
+        detail: { target: document.body, xhr: xhr2, pathInfo: { finalRequestPath: '/api/v1/orders' } },
+      }),
+    );
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', {
+        detail: { target: document.body, xhr: xhr3, pathInfo: { requestPath: '/api/ui/catalogs' } },
+      }),
+    );
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', {
+        detail: { target: document.body, xhr: xhrNoAbort, requestConfig: { path: '/api/ui/home' } },
+      }),
+    );
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', {
+        detail: { target: document.body, xhr: xhr1, requestConfig: { path: '/public/page' } },
+      }),
+    );
+
+    xhr3.dispatchEvent(new Event('loadend'));
+    clearCachedToken();
+    expect(xhr1.abort).toHaveBeenCalledTimes(1);
+    expect(xhr2.abort).toHaveBeenCalledTimes(1);
+    expect(xhr3.abort).not.toHaveBeenCalled();
+
+    const staleSwap: Record<string, unknown> = { xhr: xhr1, target: document.body, shouldSwap: true, isError: true };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: staleSwap }));
+    expect(staleSwap.shouldSwap).toBe(false);
+    expect(staleSwap.isError).toBe(false);
+
+    vi.mocked(htmx.ajax).mockClear();
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: xhr2,
+          target: document.body,
+          requestConfig: { verb: 'get', path: '/api/ui/profiles', headers: {} },
+        },
+      }),
+    );
+    await Promise.resolve();
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    let hubCallback: ((data: { payload: { event: string } }) => void) | null = null;
+    vi.mocked(amplifyUtils.Hub.listen).mockImplementationOnce((_ch, cb) => {
+      hubCallback = cb as never;
+      return () => {};
+    });
+    installAuthHubListener();
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'tok-before-signin', payload: { sub: 'sub-same' } } },
+    } as never);
+    await refreshIdToken(true);
+
+    let resolveSignedIn!: (v: unknown) => void;
+    vi.mocked(amplifyAuth.fetchAuthSession).mockImplementationOnce(
+      () => new Promise((resolve) => (resolveSignedIn = resolve)) as never,
+    );
+    hubCallback!({ payload: { event: 'signedIn' } });
+    const cfgDetail = { path: '/api/ui/account/home', headers: {} as Record<string, string> };
+    document.body.dispatchEvent(new CustomEvent('htmx:configRequest', { detail: cfgDetail }));
+    expect(cfgDetail.headers.Authorization).toBeUndefined();
+    resolveSignedIn({ tokens: { idToken: { toString: () => 'tok-after-signin', payload: { sub: 'sub-same' } } } });
+    await vi.waitFor(() => {
+      const nextCfg = { path: '/api/ui/account/home', headers: {} as Record<string, string> };
+      document.body.dispatchEvent(new CustomEvent('htmx:configRequest', { detail: nextCfg }));
+      expect(nextCfg.headers.Authorization).toBe('Bearer tok-after-signin');
+    });
+
+    let resolveFirstSwitch!: (v: unknown) => void;
+    let resolveSecondSwitch!: (v: unknown) => void;
+    vi.mocked(amplifyAuth.fetchAuthSession)
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveFirstSwitch = resolve)) as never)
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveSecondSwitch = resolve)) as never);
+    const firstSwitch = refreshIdToken(true);
+    const secondSwitch = refreshIdToken(true);
+    await vi.waitFor(() => expect(typeof resolveSecondSwitch).toBe('function'));
+    resolveFirstSwitch({ tokens: { idToken: { toString: () => 'tok-new-1', payload: { sub: 'sub-next' } } } });
+    expect(await firstSwitch).toBe('tok-new-1');
+    resolveSecondSwitch({ tokens: { idToken: { toString: () => 'tok-new-2', payload: { sub: 'sub-next' } } } });
+    expect(await secondSwitch).toBe('tok-new-2');
+
+    window.history.replaceState({}, '', '/home');
+    vi.mocked(router.navigate).mockClear();
+    hubCallback!({ payload: { event: 'signedOut' } });
+    expect(router.navigate).toHaveBeenCalledWith(`/login?redirect=${encodeURIComponent('/home')}`, true);
+
+    window.history.replaceState({}, '', '/login');
+    vi.mocked(router.navigate).mockClear();
+    hubCallback!({ payload: { event: 'signedOut' } });
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    const retryTarget = document.createElement('div');
+    document.body.appendChild(retryTarget);
+    const retryXhr = { status: 401, responseText: '', getResponseHeader: () => '' };
+    vi.mocked(router.consumeTargetRenderSeq).mockReturnValueOnce(10);
+    vi.mocked(router.getCurrentRenderSeq).mockReturnValue(10);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', { detail: { target: retryTarget, xhr: retryXhr } }),
+    );
+    let resolvePendingRetry!: (v: unknown) => void;
+    vi.mocked(amplifyAuth.fetchAuthSession).mockImplementationOnce(
+      () => new Promise((resolve) => (resolvePendingRetry = resolve)) as never,
+    );
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: retryXhr,
+          target: retryTarget,
+          requestConfig: { verb: 'get', path: '/api/ui/profiles', headers: {} },
+        },
+      }),
+    );
+    vi.mocked(router.getCurrentRenderSeq).mockReturnValue(11);
+    await awaitPendingTargetRetry(retryTarget);
+    resolvePendingRetry({ tokens: { idToken: { toString: () => 'tok-old-seq' } } });
+    await Promise.resolve();
+  });
+
+  it('canonicalizes auth URLs, rejects unsafe http URLs, swaps public 503 HTML, renders busy fallback, and preserves retry swapOverride/select', async () => {
+    expect(isAuthApiPath(`${window.location.origin}/api/v1/bad\\path`)).toBe(false);
+    expect(isAuthApiPath(`${window.location.origin}/api/v1/bad\x00path`)).toBe(false);
+    expect(isAuthApiPath(`${window.location.origin}/api/v1/bad\npath`)).toBe(false);
+    expect(isAuthApiPath(`${window.location.origin}/api/v1/bad\x7fpath`)).toBe(false);
+
+    mountBridge();
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'tok-canon' } },
+    } as never);
+    await refreshIdToken(true);
+
+    const relDetail = { path: '/api/ui/../v1/profiles?x=1', headers: {} as Record<string, string> };
+    document.body.dispatchEvent(new CustomEvent('htmx:configRequest', { detail: relDetail }));
+    expect(relDetail.path).toBe('/api/v1/profiles?x=1');
+    expect(relDetail.headers.Authorization).toBe('Bearer tok-canon');
+
+    const absDetail = {
+      path: `${window.location.origin}/api/v1/profiles?y=2`,
+      headers: {} as Record<string, string>,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:configRequest', { detail: absDetail }));
+    expect(absDetail.path).toBe('/api/v1/profiles?y=2');
+
+    const form = document.createElement('form');
+    form.setAttribute('hx-swap', 'innerHTML');
+    const errorSlot = document.createElement('div');
+    errorSlot.id = 'kw-public-submit-error';
+    form.setAttribute('hx-target-422', '#kw-public-submit-error');
+    document.body.append(form, errorSlot);
+    vi.mocked(htmx.ajax).mockClear();
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'tok-retry-opts' } },
+    } as never);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 401, responseText: '', getResponseHeader: () => '' },
+          elt: form,
+          target: document.body,
+          etc: { swapOverride: 'outerHTML' },
+          select: '#fragment',
+          requestConfig: { verb: 'post', path: '/api/ui/../v1/profiles?z=3', headers: {} },
+        },
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(htmx.ajax).toHaveBeenCalledWith('post', '/api/v1/profiles?z=3', {
+        target: document.body,
+        source: form,
+        swap: 'outerHTML',
+        select: '#fragment',
+        headers: { Authorization: 'Bearer tok-retry-opts', 'X-Requested-With': 'fetch', 'X-KW-Retry': '1' },
+      });
+    });
+
+    const htmlHeader = (h: string) => (h === 'Content-Type' ? 'text/html; charset=utf-8' : null);
+    window.history.replaceState({}, '', '/o/camp-1/tok-1');
+    const post503: Record<string, unknown> = {
+      xhr: { status: 503, responseText: '<div>busy</div>', getResponseHeader: htmlHeader },
+      elt: form,
+      target: document.body,
+      requestConfig: { verb: 'post', elt: form },
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: post503 }));
+    expect(post503.shouldSwap).toBe(true);
+    expect(post503.isError).toBe(false);
+    expect(post503.target).toBe(errorSlot);
+    expect(post503.swapOverride).toBe('innerHTML');
+
+    const getOffer503Target = document.createElement('div');
+    const getOffer503: Record<string, unknown> = {
+      xhr: { status: 503, responseText: '<div>busy</div>', getResponseHeader: htmlHeader },
+      target: getOffer503Target,
+      requestConfig: { verb: 'get' },
+      shouldSwap: true,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: getOffer503 }));
+    expect(getOffer503.shouldSwap).toBe(false);
+    expect(getOffer503.isError).toBe(false);
+    expect(getOffer503Target.textContent).toContain(PUBLIC_BUSY_TITLE);
+    expect(getOffer503Target.textContent).toContain(PUBLIC_BUSY_BODY);
+    expect(getOffer503Target.textContent).not.toContain(PUBLIC_UNAVAILABLE_TITLE);
+
+    const reloadSpy = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload: reloadSpy });
+    (getOffer503Target.querySelector('button') as HTMLButtonElement).click();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+
+    window.history.replaceState({}, '', '/r/camp-1/ord-1/rcpt-1');
+    const receipt503: Record<string, unknown> = {
+      xhr: { status: 503, responseText: '<div>retry receipt</div>', getResponseHeader: htmlHeader },
+      target: document.body,
+      requestConfig: { verb: 'get' },
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: receipt503 }));
+    expect(receipt503.shouldSwap).toBe(true);
+    expect(receipt503.isError).toBe(false);
   });
 });

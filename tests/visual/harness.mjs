@@ -454,6 +454,8 @@ export function createLoadingRequestTracker(page, { routeSlug = '', liveMode = f
   };
 }
 
+const COGNITO_IDP_HOST_RE = /^cognito-idp\.[a-z0-9-]+\.amazonaws\.com$/i;
+
 export function createNetworkActivityTracker(page) {
   const pending = new Set();
 
@@ -465,6 +467,7 @@ export function createNetworkActivityTracker(page) {
       return false;
     }
     if (IGNORED_LOADING_PROTOCOLS.has(parsedUrl.protocol)) return false;
+    if (COGNITO_IDP_HOST_RE.test(parsedUrl.hostname)) return true;
     const pathname = parsedUrl.pathname;
     return pathname.startsWith('/api/') || pathname.startsWith('/__floci/') || pathname.endsWith('/graphql');
   };

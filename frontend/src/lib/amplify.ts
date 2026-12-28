@@ -4,6 +4,7 @@
 
 import { Amplify } from 'aws-amplify';
 import { getCognitoDomain } from './cognitoDomain';
+import { hasAsciiControlChar, hasUrlCredentials, isRootRelativePath } from './urlSafety';
 
 function cleanUrl(url?: string): string {
   if (!url) {
@@ -45,15 +46,7 @@ function isAllowedEndpointProtocol(url: URL): boolean {
 }
 
 function hasDisallowedEndpointParts(url: URL): boolean {
-  return Boolean(url.username || url.password || url.search || url.hash);
-}
-
-function hasAsciiControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
+  return hasUrlCredentials(url) || Boolean(url.search || url.hash);
 }
 
 function parseUrlOrNull(candidate: string, base?: string): URL | null {
@@ -76,12 +69,8 @@ function parseValidatedEndpoint(candidate: string, base?: string): URL | null {
   return validateParsedEndpoint(parseUrlOrNull(candidate, base));
 }
 
-function hasUnsafeRelativePathChars(path: string): boolean {
-  return path.startsWith('//') || path.includes('\\') || hasAsciiControlChar(path);
-}
-
 function isSafeRelativeEndpointPath(path: string): boolean {
-  if (hasUnsafeRelativePathChars(path)) return false;
+  if (!isRootRelativePath(path)) return false;
   const parsed = parseValidatedEndpoint(path, SENTINEL_ORIGIN);
   return parsed !== null && parsed.origin === SENTINEL_ORIGIN;
 }

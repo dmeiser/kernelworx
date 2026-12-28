@@ -8,25 +8,33 @@ import type { GqlOrder, GqlAddress } from '../types';
 export type ReportOrder = Pick<GqlOrder, 'customerName' | 'customerPhone' | 'customerAddress' | 'lineItems'> &
   ({ totalAmountCents: number; totalAmount?: number } | { totalAmount: number; totalAmountCents?: number });
 
-/**
- * Formats integer cents as a fixed two-decimal string without floating-point division.
- */
-export function formatCentsDecimal(cents: number): string {
+function splitCurrencyParts(cents: number): { sign: string; whole: string; frac: string } {
   const rounded = Math.round(cents);
   const sign = rounded < 0 ? '-' : '';
   const abs = Math.abs(rounded);
   const rem = abs % 100;
-  const whole = (abs - rem) / 100;
-  return `${sign}${whole}.${String(rem).padStart(2, '0')}`;
+  return {
+    sign,
+    whole: String((abs - rem) / 100),
+    frac: String(rem).padStart(2, '0'),
+  };
+}
+
+/**
+ * Formats integer cents as a fixed two-decimal string without floating-point division.
+ */
+export function formatCentsDecimal(cents: number): string {
+  const { sign, whole, frac } = splitCurrencyParts(cents);
+  return `${sign}${whole}.${frac}`;
 }
 
 /**
  * Formats integer cents as a USD currency string without floating-point division.
  */
 export function formatCents(cents: number): string {
-  const rounded = Math.round(cents);
-  const sign = rounded < 0 ? '-' : '';
-  return `${sign}$${formatCentsDecimal(Math.abs(rounded))}`;
+  const { sign, whole, frac } = splitCurrencyParts(cents);
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${sign}$${grouped}.${frac}`;
 }
 
 export function formatPhone(phone?: string | null): string {

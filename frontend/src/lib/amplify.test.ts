@@ -64,6 +64,7 @@ describe('Cognito endpoint resolution', () => {
     expect(resolveCognitoEndpoint('https://cognito.example.com/\nbad')).toBeUndefined();
     expect(resolveCognitoEndpoint('https://cognito.example.com/\x7fbad')).toBeUndefined();
     expect(resolveCognitoEndpoint('https://user:pass@cognito.example.com')).toBeUndefined();
+    expect(resolveCognitoEndpoint('https://:pass@cognito.example.com')).toBeUndefined();
     expect(resolveCognitoEndpoint('https://cognito.example.com?foo=1')).toBeUndefined();
     expect(resolveCognitoEndpoint('https://cognito.example.com#frag')).toBeUndefined();
     expect(resolveCognitoEndpoint('http://example.com/cognito')).toBeUndefined();

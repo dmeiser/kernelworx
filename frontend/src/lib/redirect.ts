@@ -2,15 +2,9 @@
  * Redirect validation utilities
  */
 
-const SENTINEL_ORIGIN = 'https://kernelworx.invalid';
+import { isRootRelativePath } from './urlSafety';
 
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
+const SENTINEL_ORIGIN = 'https://kernelworx.invalid';
 
 function hasSameSentinelOrigin(path: string): boolean {
   try {
@@ -20,10 +14,6 @@ function hasSameSentinelOrigin(path: string): boolean {
   }
 }
 
-function isRelativePathSyntax(path: string): boolean {
-  return path.startsWith('/') && !path.startsWith('//') && !path.includes('\\');
-}
-
 /**
  * Validates that a redirect target is a same-origin relative path.
  * Only accepts strings that start with a single '/', contain no backslashes or
@@ -31,8 +21,7 @@ function isRelativePathSyntax(path: string): boolean {
  */
 export function isSafeRedirect(path: string): boolean {
   if (typeof path !== 'string' || !hasSameSentinelOrigin(path)) return false;
-  if (!isRelativePathSyntax(path)) return false;
-  return !hasControlChar(path);
+  return isRootRelativePath(path);
 }
 
 /**

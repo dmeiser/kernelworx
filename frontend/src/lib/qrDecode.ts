@@ -14,6 +14,7 @@
  *   "scan from another device" hint.
  */
 import jsQR from 'jsqr';
+import { hasAsciiControlChar, hasUrlCredentials } from './urlSafety';
 
 /** Upper bound on either canvas dimension before decoding (decode-side guard). */
 export const QR_DECODE_MAX_DIMENSION = 2048;
@@ -33,20 +34,8 @@ export const QR_DECODE_TARGET_DIMENSION = 640;
 const DIRECTIONAL_CONTROL_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 const STRICT_HTTPS_HOST_RE = /^https:\/\/[^/?#\s]/i;
 
-function hasAsciiControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
 function hasUnsafeLinkChars(value: string): boolean {
   return DIRECTIONAL_CONTROL_RE.test(value) || hasAsciiControlChar(value);
-}
-
-function hasUrlCredentials(parsed: URL): boolean {
-  return Boolean(parsed.username || parsed.password);
 }
 
 function isValidHttpsQrUrl(trimmed: string, parsed: URL): boolean {

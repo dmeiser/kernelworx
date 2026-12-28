@@ -43,11 +43,16 @@ export function consumeTargetRenderSeq(target: Element | null | undefined): numb
   return seq;
 }
 
-function isAbortError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
+function isAbortErrorObject(err: object): boolean {
   const name = (err as { name?: unknown }).name;
   const message = (err as { message?: unknown }).message;
   return name === 'AbortError' || (typeof message === 'string' && message.toLowerCase().includes('abort'));
+}
+
+function isAbortError(err: unknown): boolean {
+  if (err === undefined) return true;
+  if (!err || typeof err !== 'object') return false;
+  return isAbortErrorObject(err);
 }
 
 function networkErrorMessage(err: unknown): string {
@@ -152,8 +157,8 @@ const EXACT_AUTHED_ROUTES: Record<string, string> = {
   '/settings': '/api/ui/account/security',
   '/account/settings': '/api/ui/account/settings',
   '/accept-invite': '/api/ui/account/accept-invite',
-  '/units': '/api/ui/account/units-placeholder',
-  '/join': '/api/ui/account/units-placeholder',
+  '/units': '/api/ui/units',
+  '/join': '/api/ui/units/join',
   '/admin': '/api/ui/admin/shell',
 };
 
@@ -241,9 +246,14 @@ const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
       apiPath: `/api/ui/catalogs/${safeEncodeSegment(m[1])}/preview`,
     })),
   (p) =>
-    matchRegex(p, /^\/units\/.+$/, () => ({
+    matchRegex(p, /^\/units\/([^/]+)\/campaigns\/([^/]+)\/?$/, (m) => ({
       kind: 'authed',
-      apiPath: '/api/ui/account/units-placeholder',
+      apiPath: `/api/ui/units/${safeEncodeSegment(m[1])}/campaigns/${safeEncodeSegment(m[2])}`,
+    })),
+  (p) =>
+    matchRegex(p, /^\/units\/([^/]+)\/?$/, (m) => ({
+      kind: 'authed',
+      apiPath: `/api/ui/units/${safeEncodeSegment(m[1])}`,
     })),
   (p) =>
     matchRegex(p, /^\/admin\/user-data\/([^/]+)\/?$/, (m) => {
@@ -359,11 +369,23 @@ function preparePanelSlot(bodySlot: HTMLElement): void {
   bodySlot.appendChild(spinner);
 }
 
-function appendQueryString(apiPath: string, currentPath: string): string {
+const JOIN_CODE_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+function extractQueryString(currentPath: string): string {
   const qIndex = currentPath.indexOf('?');
-  if (qIndex === -1) return apiPath;
-  const query = currentPath.slice(qIndex + 1);
+  return qIndex === -1 ? '' : currentPath.slice(qIndex + 1);
+}
+
+function buildJoinApiUrl(apiPath: string, query: string): string {
+  const code = new URLSearchParams(query).get('code');
+  if (!code || !JOIN_CODE_RE.test(code)) return apiPath;
+  return `${apiPath}?code=${encodeURIComponent(code)}`;
+}
+
+function appendQueryString(apiPath: string, currentPath: string): string {
+  const query = extractQueryString(currentPath);
   if (!query) return apiPath;
+  if (apiPath === '/api/ui/units/join') return buildJoinApiUrl(apiPath, query);
   const sep = apiPath.includes('?') ? '&' : '?';
   return `${apiPath}${sep}${query}`;
 }
@@ -375,6 +397,7 @@ async function loadSimpleAuthedPage(
   seq: number,
 ): Promise<void> {
   clearEl(mainEl);
+  restoreModalDrawerIfNoOpenDialog();
   const spinner = createSpinner('Loading page');
   if (apiPath === '/api/ui/catalogs') {
     spinner.classList.add('kw-loading-center--sm');
@@ -400,6 +423,7 @@ async function loadShellAuthedPage(
   seq: number,
 ): Promise<void> {
   clearEl(mainEl);
+  restoreModalDrawerIfNoOpenDialog();
   mainEl.appendChild(createSpinner('Loading page'));
   const shellOk = await ajaxForRender(mainEl, route.shellPath, seq, { silent: true });
   if (!shellOk || seq !== renderSeq) return;

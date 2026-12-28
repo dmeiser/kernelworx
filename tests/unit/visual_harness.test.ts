@@ -49,6 +49,14 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function buildTestIdEmitterPattern(value: string, exact: boolean): RegExp {
+  const escaped = escapeRegExp(value);
+  const closeQuote = exact ? `['"\`]` : '';
+  return new RegExp(
+    `(?:(?<!\\[)\\bdata-testid\\s*=\\s*['"\`]${escaped}${closeQuote}|['"]data-testid['"]\\s*:\\s*['"\`]${escaped}${closeQuote}|createCallout\\(\\s*['"][a-z-]+['"]\\s*,\\s*(?:[^()]|\\([^()]*\\))*?,\\s*['"\`]${escaped}${closeQuote}\\s*,?\\s*\\))`,
+  );
+}
+
 function collectProductionFiles(dir: string, out: string[] = []) {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -841,7 +849,7 @@ describe('tests/visual/diff_manifest.json', () => {
 
     for (const entry of testidManifest.testIds as Array<{ id: string }>) {
       if (retiredTestIds.has(entry.id)) continue;
-      const pattern = new RegExp(`['"\`]${escapeRegExp(entry.id)}['"\`]`);
+      const pattern = buildTestIdEmitterPattern(entry.id, true);
       expect(
         sourceContents.some((content) => pattern.test(content)),
         `Missing static data-testid "${entry.id}" in templates/islands/shell`,
@@ -851,12 +859,32 @@ describe('tests/visual/diff_manifest.json', () => {
       if (retiredTestIds.has(entry.id)) continue;
       const prefix = entry.id.split('${')[0];
       expect(prefix.length, `Dynamic data-testid "${entry.id}" has empty prefix`).toBeGreaterThan(0);
-      const pattern = new RegExp(`['"\`]${escapeRegExp(prefix)}`);
+      const pattern = buildTestIdEmitterPattern(prefix, false);
       expect(
         sourceContents.some((content) => pattern.test(content)),
         `Missing dynamic data-testid prefix "${prefix}" (from "${entry.id}") in templates/islands/shell`,
       ).toBe(true);
     }
+
+    expect(buildTestIdEmitterPattern('order-total', true).test(`form.querySelector('[data-testid="order-total"]')`)).toBe(
+      false,
+    );
+    expect(
+      buildTestIdEmitterPattern('no-email-continue', true).test(
+        `['[data-testid="no-email-continue"]', handleNoEmailContinue]`,
+      ),
+    ).toBe(false);
+    expect(
+      buildTestIdEmitterPattern('product-row-', false).test(`form.querySelectorAll('[data-testid^="product-row-"]')`),
+    ).toBe(false);
+    expect(
+      buildTestIdEmitterPattern('new-password', true).test(`{ id: 'kw-signup-password', autocomplete: 'new-password' }`),
+    ).toBe(false);
+    expect(
+      buildTestIdEmitterPattern('payment-no-qr', true).test(
+        `createCallout('error', 'something', 'other-id'); const x = 'payment-no-qr';`,
+      ),
+    ).toBe(false);
   });
 
   it('enforces semantic oracle invariants across captured baselines', () => {
@@ -1396,12 +1424,16 @@ describe('createLoadingRequestTracker and waitForSettled', () => {
     const apiReq = { url: () => 'http://localhost:4173/api/ui/campaigns/camp-1/public-settings' };
     const flociReq = { url: () => 'http://localhost:4173/__floci/cognito' };
     const graphqlReq = { url: () => 'http://localhost:4173/graphql' };
+    const cognitoUsEastReq = { url: () => 'https://cognito-idp.us-east-1.amazonaws.com/' };
+    const cognitoUsWestReq = { url: () => 'https://cognito-idp.us-west-2.amazonaws.com/' };
     const ignoredReqs = [
       { url: () => 'data:image/png;base64,AAAA' },
       { url: () => 'blob:http://localhost:4173/1234' },
       { url: () => 'about:blank' },
       { url: () => 'not-a-valid-url' },
       { url: () => 'http://localhost:4173/assets/app.js' },
+      { url: () => 'https://cognito-idp.us-east-1.amazonaws.com.evil.example/' },
+      { url: () => 'https://cognito-idp.bad.sub.amazonaws.com/' },
     ];
 
     for (const req of ignoredReqs) page.emit('request', req);
@@ -1410,12 +1442,17 @@ describe('createLoadingRequestTracker and waitForSettled', () => {
     page.emit('request', apiReq);
     page.emit('request', flociReq);
     page.emit('request', graphqlReq);
-    expect(tracker.pendingCount()).toBe(3);
+    page.emit('request', cognitoUsEastReq);
+    page.emit('request', cognitoUsWestReq);
+    expect(tracker.pendingCount()).toBe(5);
 
     // cspell:ignore requestfinished requestfailed
     page.emit('requestfinished', apiReq);
-    expect(tracker.pendingCount()).toBe(2);
+    expect(tracker.pendingCount()).toBe(4);
     page.emit('requestfailed', flociReq);
+    expect(tracker.pendingCount()).toBe(3);
+    page.emit('requestfinished', cognitoUsEastReq);
+    page.emit('requestfailed', cognitoUsWestReq);
     expect(tracker.pendingCount()).toBe(1);
 
     tracker.detach();

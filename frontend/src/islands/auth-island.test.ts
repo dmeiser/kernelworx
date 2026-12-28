@@ -78,6 +78,7 @@ describe('islands/auth-island', () => {
     vi.spyOn(authUtils, 'checkIsFederatedSession').mockResolvedValue(false);
     vi.spyOn(authUtils, 'attemptSignOut').mockResolvedValue(undefined);
     vi.spyOn(authUtils, 'handleSignOutAndRedirect').mockResolvedValue(undefined);
+    vi.spyOn(bridge, 'refreshIdToken').mockResolvedValue('id-token-1');
     vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValue(new Response(null, { status: 200 }));
     vi.spyOn(mfaStatus, 'getMfaEnabledFromCognito').mockResolvedValue(false);
     vi.spyOn(passkeyMfa, 'enablePasskeyMfa').mockResolvedValue(undefined);
@@ -693,9 +694,13 @@ describe('islands/auth-island', () => {
     vi.mocked(amplifyAuth.autoSignIn).mockResolvedValueOnce({ isSignedIn: true } as never);
     submitForm(signup);
     await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/home', true));
+    expect(bridge.refreshIdToken).toHaveBeenCalledWith(true);
     expect(bridge.authenticatedFetch).toHaveBeenCalledWith(
       '/api/v1/account/profile',
       expect.objectContaining({ method: 'PATCH' }),
+    );
+    expect(vi.mocked(bridge.refreshIdToken).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(bridge.authenticatedFetch).mock.invocationCallOrder[0],
     );
 
     const wrap = document.createElement('dialog');
@@ -1401,6 +1406,20 @@ describe('islands/auth-island', () => {
     v4.remove();
     dAutoErr.reject(new Error('late auto'));
     await Promise.resolve();
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    const dRefresh = createDeferred<string | null>();
+    vi.mocked(amplifyAuth.confirmSignUp).mockResolvedValueOnce({ isSignUpComplete: true } as never);
+    vi.mocked(amplifyAuth.autoSignIn).mockResolvedValueOnce({ isSignedIn: true } as never);
+    vi.spyOn(bridge, 'refreshIdToken').mockReturnValueOnce(dRefresh.promise);
+    vi.mocked(bridge.authenticatedFetch).mockClear();
+    const vRefresh = await verifySetup();
+    submitForm(vRefresh);
+    await vi.waitFor(() => expect(bridge.refreshIdToken).toHaveBeenCalledWith(true));
+    vRefresh.remove();
+    dRefresh.resolve('fresh-tok');
+    await Promise.resolve();
+    expect(bridge.authenticatedFetch).not.toHaveBeenCalled();
     expect(router.navigate).not.toHaveBeenCalled();
 
     const dProfile = createDeferred<Response>();

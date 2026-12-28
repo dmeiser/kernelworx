@@ -3,7 +3,7 @@ import htmx from 'htmx.org';
 import { getSafeRedirect, isSafeRedirect } from '../lib/redirect';
 import { formatCents } from '../lib/reportExport';
 import { clearEl, createCallout, createIcon, el } from './dom';
-import { authenticatedFetch } from './htmxBridge';
+import { authenticatedFetch, MAIN_CONTENT_ID } from './htmxBridge';
 import { closeModalDialog, navigate, openModalDialog } from './router';
 import { showToast } from './toast';
 
@@ -19,6 +19,18 @@ interface HtmxAfterRequestDetail {
 interface HtmxAfterSwapDetail {
   target?: Element | null;
 }
+
+interface HtmxBeforeSwapDetail {
+  elt?: Element | null;
+  xhr?: Pick<XMLHttpRequest, 'status' | 'getResponseHeader'>;
+  shouldSwap?: boolean;
+  isError?: boolean;
+  requestConfig?: { elt?: Element | null; path?: unknown };
+  pathInfo?: { requestPath?: unknown; finalRequestPath?: unknown };
+}
+
+const PROFILE_INVITE_REDEEM_PATH = '/api/ui/profiles/invites/redeem';
+const UNIT_INVITE_REDEEM_PATH = '/api/ui/units/invites/redeem';
 
 let pendingNoEmailIssue: ((skipConfirmation?: boolean) => void) | null = null;
 let redirectTimer: number | null = null;
@@ -349,7 +361,9 @@ function reloadAdminCatalogsAfterDelete(target: Element): void {
   closeCatalogDeleteDialog(target);
   const panel = document.getElementById('kw-admin-tab-panel');
   if (panel) {
-    void htmx.ajax('get', '/api/ui/admin/catalogs', { target: panel, swap: 'innerHTML' });
+    void Promise.resolve(
+      htmx.ajax('get', '/api/ui/admin/catalogs', { target: panel, source: panel, swap: 'innerHTML' }),
+    ).catch(() => {});
   }
 }
 
@@ -374,17 +388,15 @@ function handlePublicOrderAfterRequest(evt: Event): void {
   if (form) delete form.dataset.noEmailConfirmed;
 }
 
-function isSafeAdminRefreshUrl(rawUrl: string | null): rawUrl is string {
+function isSafeRefreshUrl(rawUrl: string | null, prefix: string): rawUrl is string {
   if (!rawUrl || !isSafeRedirect(rawUrl)) return false;
-  return (
-    rawUrl.startsWith('/api/ui/admin/') && new URL(rawUrl, window.location.origin).pathname.startsWith('/api/ui/admin/')
-  );
+  return rawUrl.startsWith(prefix) && new URL(rawUrl, window.location.origin).pathname.startsWith(prefix);
 }
 
 function reloadAdminSharesPanel(btn: Element): void {
   const refreshUrl = btn.getAttribute('data-refresh-url');
   const panel = document.getElementById('kw-user-data-tab-panel');
-  if (!isSafeAdminRefreshUrl(refreshUrl) || !panel || !panel.contains(btn)) return;
+  if (!isSafeRefreshUrl(refreshUrl, '/api/ui/admin/') || !panel || !panel.contains(btn)) return;
   htmx.trigger?.(panel, 'htmx:abort');
   void htmx.ajax('get', refreshUrl, { target: panel, source: panel, swap: 'innerHTML' });
 }
@@ -443,7 +455,11 @@ function clearTransferEmailInput(): void {
 }
 
 function isTransferDialogActive(dialog: HTMLDialogElement | null): boolean {
-  return Boolean(dialog?.isConnected);
+  return Boolean(dialog && dialog === adminTransferState.dialog && dialog.isConnected);
+}
+
+function handleTransferDialogClose(): void {
+  adminTransferState.dialog = null;
 }
 
 function isCurrentTransferSearch(seq: number, dialog: HTMLDialogElement | null): boolean {
@@ -457,6 +473,7 @@ function isCurrentTransferConfirm(seq: number, dialog: HTMLDialogElement | null)
 function resetAdminTransferState(): void {
   transferSearchSeq += 1;
   transferConfirmSeq += 1;
+  adminTransferState.dialog?.removeEventListener('close', handleTransferDialogClose);
   adminTransferState.profileId = '';
   adminTransferState.accountId = '';
   adminTransferState.newOwnerId = '';
@@ -470,6 +487,7 @@ function handleAdminTransferOpen(btn: Element): void {
   adminTransferState.profileId = btn.getAttribute('data-profile-id') ?? '';
   adminTransferState.accountId = btn.getAttribute('data-account-id') ?? '';
   adminTransferState.dialog = resolveTransferDialog(btn);
+  adminTransferState.dialog?.addEventListener('close', handleTransferDialogClose, { once: true });
   clearTransferEmailInput();
   updateTransferTargetSummary(btn);
   const results = document.getElementById('kw-transfer-results');
@@ -802,6 +820,81 @@ function handleTypedChange(input: HTMLInputElement): void {
   }
 }
 
+function extractSwapSource(detail: HtmxBeforeSwapDetail): Element | null {
+  return detail.requestConfig?.elt ?? detail.elt ?? null;
+}
+
+function resolveAcceptInviteForm(detail: HtmxBeforeSwapDetail): HTMLFormElement | null {
+  const source = extractSwapSource(detail);
+  const matched = source?.closest('form[data-accept-invite-form]');
+  return matched instanceof HTMLFormElement ? matched : null;
+}
+
+function readSwapPathInfo(pathInfo: HtmxBeforeSwapDetail['pathInfo']): unknown {
+  return pathInfo?.finalRequestPath ?? pathInfo?.requestPath;
+}
+
+function extractBeforeSwapRawPath(detail: HtmxBeforeSwapDetail): unknown {
+  return detail.requestConfig?.path ?? readSwapPathInfo(detail.pathInfo);
+}
+
+function resolveBeforeSwapPathname(rawPath: unknown): string | null {
+  if (typeof rawPath !== 'string' || !rawPath) return null;
+  try {
+    return new URL(rawPath, window.location.origin).pathname;
+  } catch {
+    return null;
+  }
+}
+
+function isProfileInviteNotFound(detail: HtmxBeforeSwapDetail): boolean {
+  const xhr = detail.xhr;
+  if (!xhr || xhr.status !== 422) return false;
+  if (xhr.getResponseHeader?.('X-KW-Invite-Not-Found') !== 'true') return false;
+  return resolveBeforeSwapPathname(extractBeforeSwapRawPath(detail)) === PROFILE_INVITE_REDEEM_PATH;
+}
+
+function readInviteCodeFromForm(form: HTMLFormElement): string {
+  const value = new FormData(form).get('inviteCode');
+  return typeof value === 'string' ? value : '';
+}
+
+function handleBeforeSwap(evt: Event): void {
+  const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
+  if (!detail || !isProfileInviteNotFound(detail)) return;
+  const form = resolveAcceptInviteForm(detail);
+  if (!form) return;
+  detail.shouldSwap = false;
+  detail.isError = false;
+  const inviteCode = readInviteCodeFromForm(form);
+  void Promise.resolve(
+    htmx.ajax('post', UNIT_INVITE_REDEEM_PATH, {
+      target: '#kw-accept-invite-result',
+      source: form,
+      swap: 'innerHTML',
+      values: { inviteCode },
+    }),
+  ).catch(() => {});
+}
+
+function isEventInsideElement(evt: Event, container: Element): boolean {
+  return evt.target instanceof Node && container.contains(evt.target);
+}
+
+function resolveUnitDetailRefreshUrl(main: Element): string | null {
+  const root = main.querySelector('#kw-unit-detail-root');
+  const rawUrl = root?.getAttribute('data-refresh-url') ?? null;
+  return isSafeRefreshUrl(rawUrl, '/api/ui/units/') ? rawUrl : null;
+}
+
+function handleUnitDetailRefresh(evt: Event): void {
+  const main = document.getElementById(MAIN_CONTENT_ID);
+  if (!main || !isEventInsideElement(evt, main)) return;
+  const refreshUrl = resolveUnitDetailRefreshUrl(main);
+  if (!refreshUrl) return;
+  void Promise.resolve(htmx.ajax('get', refreshUrl, { target: main, source: main, swap: 'innerHTML' })).catch(() => {});
+}
+
 function handleAfterSwap(evt: Event): void {
   syncCreateCampaignSubmit();
   syncPublicSettingsEnable();
@@ -829,8 +922,10 @@ export function installFormInteractions(): () => void {
   document.addEventListener('input', handleFormInputOrChange);
   document.addEventListener('change', handleFormInputOrChange);
   document.addEventListener('kw:admin-users-refresh', handleAdminUsersRefresh);
+  document.addEventListener('kw:unit-detail-refresh', handleUnitDetailRefresh);
   document.addEventListener('kw:auth-cleared', handleAuthCleared);
   document.body.addEventListener('htmx:confirm', handlePublicOrderConfirm);
+  document.body.addEventListener('htmx:beforeSwap', handleBeforeSwap);
   document.body.addEventListener('htmx:afterRequest', handleAfterRequest);
   document.body.addEventListener('htmx:afterSwap', handleAfterSwap);
   syncCreateCampaignSubmit();
@@ -842,8 +937,10 @@ export function installFormInteractions(): () => void {
     document.removeEventListener('input', handleFormInputOrChange);
     document.removeEventListener('change', handleFormInputOrChange);
     document.removeEventListener('kw:admin-users-refresh', handleAdminUsersRefresh);
+    document.removeEventListener('kw:unit-detail-refresh', handleUnitDetailRefresh);
     document.removeEventListener('kw:auth-cleared', handleAuthCleared);
     document.body.removeEventListener('htmx:confirm', handlePublicOrderConfirm);
+    document.body.removeEventListener('htmx:beforeSwap', handleBeforeSwap);
     document.body.removeEventListener('htmx:afterRequest', handleAfterRequest);
     document.body.removeEventListener('htmx:afterSwap', handleAfterSwap);
   };

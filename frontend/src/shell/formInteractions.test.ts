@@ -286,9 +286,15 @@ describe('shell/formInteractions', () => {
     expect(issueSpy).toHaveBeenCalledWith(true);
 
     const delBtn = document.querySelector<HTMLButtonElement>('[data-admin-catalog-delete]')!;
+    const adminPanel = document.getElementById('kw-admin-tab-panel')!;
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('catalog refresh failed'));
     delBtn.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { xhr: { status: 204 } } }));
     expect(document.getElementById('del-cat-1')?.hasAttribute('open')).toBe(false);
-    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/admin/catalogs', expect.anything());
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/admin/catalogs', {
+      target: adminPanel,
+      source: adminPanel,
+      swap: 'innerHTML',
+    });
 
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
@@ -1153,5 +1159,145 @@ describe('shell/formInteractions', () => {
     document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
     expect(confirmBtn.disabled).toBe(true);
     expect(searchBtn.disabled).toBe(false);
+  });
+
+  it('clears admin transfer dialog reference when closed', async () => {
+    document.body.innerHTML = `
+      <button type="button" data-admin-transfer-open data-profile-id="PROFILE#p1" data-account-id="ACCOUNT#a1">Open</button>
+      <dialog id="kw-transfer-dialog">
+        <div id="kw-transfer-error"></div>
+        <form data-admin-transfer-search-form>
+          <input id="kw-new-owner-email" value="abc@example.com">
+          <button type="submit" data-admin-transfer-search>Search</button>
+        </form>
+        <div id="kw-transfer-results"></div>
+        <button type="button" data-admin-transfer-confirm disabled>Confirm</button>
+      </dialog>
+    `;
+    const openBtn = document.querySelector<HTMLButtonElement>('[data-admin-transfer-open]')!;
+    const dialog = document.getElementById('kw-transfer-dialog')!;
+    const searchForm = document.querySelector<HTMLFormElement>('[data-admin-transfer-search-form]')!;
+    const emailInput = document.getElementById('kw-new-owner-email') as HTMLInputElement;
+    const confirmBtn = document.querySelector<HTMLButtonElement>('[data-admin-transfer-confirm]')!;
+    const fetchSpy = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([{ accountId: 'ACCOUNT#u2', email: 'u2@example.com' }]), { status: 200 }),
+      );
+
+    openBtn.click();
+    emailInput.value = 'u2@example.com';
+    searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector('#kw-transfer-results input[type="radio"]')).not.toBeNull());
+    const radio = document.querySelector<HTMLInputElement>('#kw-transfer-results input[type="radio"]')!;
+    radio.checked = true;
+    radio.dispatchEvent(new Event('change'));
+    expect(confirmBtn.disabled).toBe(false);
+
+    dialog.dispatchEvent(new Event('close'));
+    fetchSpy.mockClear();
+    confirmBtn.click();
+    searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('falls back from profile invite redeem to unit invite redeem on 422 not-found header only', async () => {
+    document.body.innerHTML = `
+      <div id="kw-accept-invite-result"></div>
+      <form data-accept-invite-form>
+        <input name="inviteCode" value="UNIT1234567890AB">
+      </form>
+      <form id="other-form"><input name="inviteCode" value="OTHER"></form>
+    `;
+    const form = document.querySelector<HTMLFormElement>('form[data-accept-invite-form]')!;
+    const otherForm = document.getElementById('other-form')!;
+    const mkXhr = (status: number, notFound: string | null) => ({
+      status,
+      getResponseHeader: (name: string) => (name === 'X-KW-Invite-Not-Found' ? notFound : null),
+    });
+
+    vi.mocked(htmx.ajax).mockClear();
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap'));
+    for (const detail of [
+      { xhr: mkXhr(400, 'true'), requestConfig: { elt: form, path: '/api/ui/profiles/invites/redeem' } },
+      { xhr: mkXhr(422, null), requestConfig: { elt: form, path: '/api/ui/profiles/invites/redeem' } },
+      { xhr: mkXhr(422, 'true'), requestConfig: { elt: form, path: '/api/ui/units/invites/redeem' } },
+      { xhr: mkXhr(422, 'true'), pathInfo: { finalRequestPath: 'http://[bad' }, elt: form },
+      { xhr: mkXhr(422, 'true'), elt: form },
+      { xhr: mkXhr(422, 'true'), requestConfig: { elt: otherForm, path: '/api/ui/profiles/invites/redeem' } },
+    ]) {
+      const mutable = { ...detail, shouldSwap: true, isError: true };
+      document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: mutable }));
+      expect(mutable.shouldSwap).toBe(true);
+    }
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('unit redeem offline'));
+    const fallbackDetail = {
+      xhr: mkXhr(422, 'true'),
+      elt: form,
+      pathInfo: { requestPath: '/api/ui/profiles/invites/redeem' },
+      shouldSwap: true,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: fallbackDetail }));
+    expect(fallbackDetail.shouldSwap).toBe(false);
+    expect(fallbackDetail.isError).toBe(false);
+    expect(htmx.ajax).toHaveBeenCalledWith('post', '/api/ui/units/invites/redeem', {
+      target: '#kw-accept-invite-result',
+      source: form,
+      swap: 'innerHTML',
+      values: { inviteCode: 'UNIT1234567890AB' },
+    });
+
+    form.querySelector('input')?.remove();
+    const emptyCodeDetail = {
+      xhr: mkXhr(422, 'true'),
+      requestConfig: { elt: form, path: '/api/ui/profiles/invites/redeem' },
+      shouldSwap: true,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: emptyCodeDetail }));
+    expect(htmx.ajax).toHaveBeenLastCalledWith('post', '/api/ui/units/invites/redeem', {
+      target: '#kw-accept-invite-result',
+      source: form,
+      swap: 'innerHTML',
+      values: { inviteCode: '' },
+    });
+  });
+
+  it('refreshes unit detail only when kw:unit-detail-refresh fires inside #kw-main-content with a safe URL', async () => {
+    vi.mocked(htmx.ajax).mockClear();
+    document.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    const main = document.createElement('main');
+    main.id = bridge.MAIN_CONTENT_ID;
+    document.body.appendChild(main);
+
+    document.body.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    const root = document.createElement('div');
+    root.id = 'kw-unit-detail-root';
+    main.appendChild(root);
+    for (const bad of ['', 'https://evil.example/api/ui/units/u1', '/api/ui/profiles', '/api/ui/units/../../home']) {
+      root.setAttribute('data-refresh-url', bad);
+      main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    }
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    root.setAttribute('data-refresh-url', '/api/ui/units/UNIT%231');
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('refresh boom'));
+    main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/units/UNIT%231', {
+      target: main,
+      source: main,
+      swap: 'innerHTML',
+    });
   });
 });

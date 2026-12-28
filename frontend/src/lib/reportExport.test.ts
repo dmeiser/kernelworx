@@ -103,9 +103,14 @@ describe('downloadAsXLSX', () => {
     expect(formatCentsDecimal(5)).toBe('0.05');
     expect(formatCentsDecimal(1999)).toBe('19.99');
     expect(formatCentsDecimal(-105)).toBe('-1.05');
+    expect(formatCentsDecimal(123456)).toBe('1234.56');
+    expect(formatCentsDecimal(-123456)).toBe('-1234.56');
     expect(formatCents(0)).toBe('$0.00');
     expect(formatCents(5)).toBe('$0.05');
     expect(formatCents(1999)).toBe('$19.99');
     expect(formatCents(-105)).toBe('-$1.05');
+    expect(formatCents(123456)).toBe('$1,234.56');
+    expect(formatCents(-123456)).toBe('-$1,234.56');
+    expect(formatCents(123456789)).toBe('$1,234,567.89');
   });
 });
