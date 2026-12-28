@@ -135,9 +135,7 @@ function buildField(
   const id = typeof inputAttrs.id === 'string' ? inputAttrs.id : undefined;
   const labelChildren: (Node | string)[] = [labelText];
   if (inputAttrs.required) {
-    labelChildren.push(
-      el('span', { className: 'kw-required-asterisk', text: '\u2009*', attrs: { 'aria-hidden': 'true' } }),
-    );
+    labelChildren.push(el('span', { className: 'kw-required-asterisk', attrs: { 'aria-hidden': 'true' } }));
   }
   const wrapper = el('div', {
     className: 'kw-field kw-field--floating',
@@ -574,7 +572,7 @@ export class KwAuthForm extends HTMLElement {
         el('span', {
           children: [
             'I confirm that I am 13 years of age or older',
-            el('span', { className: 'kw-required-asterisk', text: '\u2009*', attrs: { 'aria-hidden': 'true' } }),
+            el('span', { className: 'kw-required-asterisk', attrs: { 'aria-hidden': 'true' } }),
           ],
         }),
       ],

@@ -243,6 +243,25 @@ describe('shell/htmxBridge', () => {
     expect(manageTarget.querySelector('[role="alert"]')?.textContent).toBe('Profile not found');
   });
 
+  it('renders access-denied alert for 403/404 on /scouts/{id}/campaigns and keeps fallback on 500', () => {
+    for (const status of [403, 404]) {
+      const deniedTarget = document.createElement('div');
+      renderInlineError(
+        deniedTarget,
+        status,
+        JSON.stringify({ message: 'Not found' }),
+        '/scouts/PROFILE%231/campaigns',
+      );
+      expect(deniedTarget.querySelector('[role="alert"]')!.textContent).toBe(
+        "Profile not found or you don't have access to this profile.",
+      );
+    }
+
+    const campaignsErrTarget = document.createElement('div');
+    renderInlineError(campaignsErrTarget, 500, JSON.stringify({ message: 'Boom' }), '/scouts/PROFILE%231/campaigns');
+    expect(campaignsErrTarget.querySelector('[role="alert"]')!.textContent).toBe('Failed to load campaigns: Boom');
+  });
+
   it('renders admin catalogs tab error inside panel without firing a toast', () => {
     const adminCatalogsPanel = document.createElement('div');
     adminCatalogsPanel.id = 'kw-admin-tab-panel';

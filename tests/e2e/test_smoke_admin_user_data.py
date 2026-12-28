@@ -160,7 +160,7 @@ def test_admin_user_data_tabs(owner_page: Page, browser: Browser) -> None:
 
     contributor_cell = owner_page.get_by_role("cell", name=contributor_email).first
     expect(contributor_cell).to_be_visible(timeout=10_000)
-    contributor_cell.get_by_role("link", name=contributor_email, exact=True).first.click()
+    contributor_cell.click()
     owner_page.wait_for_url("**/admin/user-data/**", timeout=10_000)
 
     user_data = UserDataPage(owner_page)

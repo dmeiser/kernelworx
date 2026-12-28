@@ -1737,6 +1737,10 @@ h6 {
   opacity: 0;
 }
 
+.kw-required-asterisk:empty::after {
+  content: '\2009*';
+}
+
 .kw-label {
   display: inline-block;
   margin-bottom: 4px;

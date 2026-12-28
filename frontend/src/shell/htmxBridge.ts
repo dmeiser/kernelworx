@@ -459,12 +459,26 @@ function appendStandardError(target: Element, alert: HTMLElement, pathname: stri
   showToast(GENERIC_ERROR_TOAST, 'error');
 }
 
-function renderStandardInlineError(target: Element, status: number, bodyText: string, pathname: string): void {
+function isCampaignsAccessError(status: number, pathname: string): boolean {
+  return (status === 403 || status === 404) && /^\/scouts\/[^/]+\/campaigns\/?$/.test(pathname);
+}
+
+function renderPathSpecificError(target: Element, status: number, pathname: string): boolean {
   if (/^\/scouts\/[^/]+\/manage\/?$/.test(pathname)) {
     target.appendChild(createCallout('error', 'Profile not found'));
     showToast(GENERIC_ERROR_TOAST, 'error');
-    return;
+    return true;
   }
+  if (isCampaignsAccessError(status, pathname)) {
+    target.appendChild(createCallout('error', "Profile not found or you don't have access to this profile."));
+    showToast(GENERIC_ERROR_TOAST, 'error');
+    return true;
+  }
+  return false;
+}
+
+function renderStandardInlineError(target: Element, status: number, bodyText: string, pathname: string): void {
+  if (renderPathSpecificError(target, status, pathname)) return;
   if (target.id === 'kw-user-data-tab-panel') {
     target.appendChild(el('h6', { className: 'kw-h6 kw-gutter-bottom', text: 'Seller Profiles' }));
   }
