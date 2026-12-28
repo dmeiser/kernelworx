@@ -4,6 +4,7 @@ import htmx from 'htmx.org';
 import { installFormInteractions } from './formInteractions';
 import * as bridge from './htmxBridge';
 import * as router from './router';
+import * as toast from './toast';
 
 vi.mock('htmx.org', () => ({
   default: {
@@ -1446,6 +1447,92 @@ describe('shell/formInteractions', () => {
     // Non-accept-invite beforeRequest is ignored.
     document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { elt: other } }));
     document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', {}));
+
+    // Detached active invite form resets lock automatically so a fresh form works after SPA navigation.
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    const navOldForm = document.createElement('form');
+    navOldForm.setAttribute('data-accept-invite-form', '');
+    navOldForm.setAttribute('hx-post', '/api/ui/profiles/invites/redeem');
+    navOldForm.innerHTML = '<input data-enable-submit-min="1" value="CODE"><button type="submit">Go</button>';
+    document.body.appendChild(navOldForm);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: navOldForm } }),
+    );
+    expect(navOldForm.dataset.inviteRedeemLocked).toBe('1');
+    navOldForm.remove();
+    const freshForm = document.createElement('form');
+    freshForm.setAttribute('data-accept-invite-form', '');
+    freshForm.setAttribute('hx-post', '/api/ui/profiles/invites/redeem');
+    freshForm.innerHTML = '<input data-enable-submit-min="1" value=""><button type="submit">Go</button>';
+    document.body.appendChild(freshForm);
+    const freshSubmit = freshForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const freshInput = freshForm.querySelector<HTMLInputElement>('input')!;
+    const freshReq = new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: freshForm } });
+    document.body.dispatchEvent(freshReq);
+    expect(freshReq.defaultPrevented).toBe(false);
+    expect(freshSubmit.disabled).toBe(true);
+    // Non-profile path settlement is ignored; profile path unlocks and respects data-enable-submit-min.
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:afterRequest', {
+        detail: { elt: freshForm, requestConfig: { path: '/api/ui/units/invites/redeem' } },
+      }),
+    );
+    expect(freshForm.dataset.inviteRedeemLocked).toBe('1');
+    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: freshForm } }));
+    expect(freshForm.dataset.inviteRedeemLocked).toBeUndefined();
+    expect(freshSubmit.disabled).toBe(true);
+    freshInput.value = 'NEWCODE';
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: freshForm } }),
+    );
+    const retryReq = new CustomEvent('htmx:beforeRequest', {
+      cancelable: true,
+      detail: { elt: freshForm, requestConfig: { headers: { 'X-KW-Retry': '1' } } },
+    });
+    document.body.dispatchEvent(retryReq);
+    expect(retryReq.defaultPrevented).toBe(false);
+
+    // Leg 1 401 keeps form locked until awaitPendingTargetRetry resolves.
+    let resolveLeg1Retry!: () => void;
+    const retrySpy = vi
+      .spyOn(bridge, 'awaitPendingTargetRetry')
+      .mockImplementationOnce(() => new Promise<void>((r) => (resolveLeg1Retry = r)));
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:afterRequest', {
+        detail: { elt: freshForm, xhr: { status: 401 }, requestConfig: { headers: {} } },
+      }),
+    );
+    expect(freshForm.dataset.inviteRedeemLocked).toBe('1');
+    resolveLeg1Retry();
+    await vi.waitFor(() => expect(freshForm.dataset.inviteRedeemLocked).toBeUndefined());
+    expect(freshSubmit.disabled).toBe(false);
+
+    // Leg 2 awaits pending target retry before unlocking.
+    let resolveLeg2Retry!: () => void;
+    retrySpy.mockImplementationOnce(() => new Promise<void>((r) => (resolveLeg2Retry = r)));
+    vi.mocked(htmx.ajax).mockResolvedValueOnce(undefined);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeSwap', {
+        detail: { ...fallbackDetail, elt: freshForm, requestConfig: { elt: freshForm } },
+      }),
+    );
+    await vi.waitFor(() => expect(typeof resolveLeg2Retry).toBe('function'));
+    expect(freshForm.dataset.inviteRedeemLocked).toBe('1');
+    resolveLeg2Retry();
+    await vi.waitFor(() => expect(freshForm.dataset.inviteRedeemLocked).toBeUndefined());
+
+    // Create Unit dialog rotates idempotencyKey when user edits a field (but not key itself).
+    const createDlg = document.createElement('dialog');
+    createDlg.id = 'kw-create-unit-dialog';
+    createDlg.innerHTML =
+      '<form><input name="idempotencyKey" value="orig-key"><input name="city" value="Denver"></form>';
+    document.body.appendChild(createDlg);
+    const keyInput = createDlg.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!;
+    const cityInput = createDlg.querySelector<HTMLInputElement>('input[name="city"]')!;
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(keyInput.value).toBe('orig-key');
+    cityInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(keyInput.value).not.toBe('orig-key');
   });
 
   it('filters join campaign options by selected profile and locks existing memberships', () => {
@@ -1525,6 +1612,7 @@ describe('shell/formInteractions', () => {
     expect(htmx.ajax).not.toHaveBeenCalled();
 
     const seedSpy = vi.spyOn(router, 'seedTargetRenderSeq');
+    const toastSpy = vi.spyOn(toast, 'showToast').mockImplementation(() => document.createElement('div'));
     vi.spyOn(router, 'getCurrentRenderSeq').mockReturnValue(7);
     root.setAttribute('data-refresh-url', '/api/ui/units/UNIT%231');
     vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('refresh boom'));
@@ -1536,5 +1624,17 @@ describe('shell/formInteractions', () => {
       source: root,
       swap: 'innerHTML',
     });
+    await vi.waitFor(() =>
+      expect(toastSpy).toHaveBeenCalledWith('Request failed due to a network error. Please try again.', 'error'),
+    );
+
+    toastSpy.mockClear();
+    vi.mocked(htmx.ajax).mockImplementationOnce(async () => {
+      root.dispatchEvent(new CustomEvent('htmx:sendAbort'));
+      throw undefined;
+    });
+    main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    await Promise.resolve();
+    expect(toastSpy).not.toHaveBeenCalled();
   });
 });

@@ -929,6 +929,15 @@ describe('shell/router', () => {
     expect(main.querySelector('[role="alert"]')).not.toBeNull();
 
     ajaxSpy.mockImplementationOnce(async () => {
+      const child = document.createElement('div');
+      main.appendChild(child);
+      child.dispatchEvent(new CustomEvent('htmx:sendAbort', { bubbles: true }));
+      throw undefined;
+    });
+    await renderCurrentRoute('/units');
+    expect(main.querySelector('[role="alert"]')).not.toBeNull();
+
+    ajaxSpy.mockImplementationOnce(async () => {
       main.dispatchEvent(new CustomEvent('htmx:sendAbort'));
       throw undefined;
     });
@@ -945,6 +954,19 @@ describe('shell/router', () => {
     await renderCurrentRoute('/units');
     expect(triggerSpy).toHaveBeenCalledWith(main, 'htmx:abort');
     expect(main.querySelector('[role="alert"]')).not.toBeNull();
+
+    mountRouter();
+    const lockedForm = document.createElement('form');
+    lockedForm.dataset.inviteRedeemLocked = '1';
+    lockedForm.innerHTML = '<input data-enable-submit-min="1" value="ABC"><button type="submit" disabled>Go</button>';
+    document.body.appendChild(lockedForm);
+    const lockedInput = lockedForm.querySelector<HTMLInputElement>('input')!;
+    const lockedSubmit = lockedForm.querySelector<HTMLButtonElement>('button')!;
+    lockedInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(lockedSubmit.disabled).toBe(true);
+    delete lockedForm.dataset.inviteRedeemLocked;
+    lockedInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(lockedSubmit.disabled).toBe(false);
 
     const simpleDialog = document.createElement('dialog');
     simpleDialog.setAttribute('open', '');
@@ -964,10 +986,15 @@ describe('shell/router', () => {
 
     const resetDialog = document.createElement('dialog');
     resetDialog.dataset.resetOnClose = 'true';
-    resetDialog.innerHTML = '<div class="kw-error-slot"><p>Stale error</p></div><form><input value="x"></form>';
+    resetDialog.innerHTML =
+      '<div class="kw-error-slot"><p>Stale error</p></div>' +
+      '<form><input name="idempotencyKey" value="old-key"><input value="x"></form>';
     document.body.appendChild(resetDialog);
     openModalDialog(resetDialog);
     closeModalDialog(resetDialog);
     expect(resetDialog.querySelector('.kw-error-slot')?.textContent).toBe('');
+    const rotatedKey = resetDialog.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')?.value;
+    expect(rotatedKey).toBeTruthy();
+    expect(rotatedKey).not.toBe('old-key');
   });
 });

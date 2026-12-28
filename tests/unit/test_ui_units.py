@@ -914,5 +914,62 @@ def test_join_preview_template_blocks_missing_and_mismatched_campaigns() -> None
         },
         preview_error=None,
     )
-    assert "deleted or changed catalog" in all_blocked_html
+    assert "deleted, changed catalog, or joined another Unit Campaign" in all_blocked_html
     assert "<form" not in all_blocked_html
+
+    elsewhere_html = render_template(
+        "units/_join_preview.html",
+        preview={
+            **base_preview,
+            "eligibleProfiles": [
+                {
+                    "profileId": "PROFILE#elsewhere",
+                    "sellerName": "Elsewhere Scout",
+                    "matchingCampaigns": [],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#taken",
+                        "status": "REMOVED",
+                        "version": 2,
+                        "campaignExists": True,
+                        "catalogMatches": True,
+                        "campaignAvailable": False,
+                    },
+                }
+            ],
+        },
+        preview_error=None,
+    )
+    assert "joined another Unit Campaign" in elsewhere_html
+    assert "<form" not in elsewhere_html
+
+    mixed_elsewhere_html = render_template(
+        "units/_join_preview.html",
+        preview={
+            **base_preview,
+            "eligibleProfiles": [
+                {
+                    "profileId": "PROFILE#elsewhere",
+                    "sellerName": "Elsewhere Scout",
+                    "matchingCampaigns": [],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#taken",
+                        "status": "REMOVED",
+                        "version": 2,
+                        "campaignExists": True,
+                        "catalogMatches": True,
+                        "campaignAvailable": False,
+                    },
+                },
+                {
+                    "profileId": "PROFILE#ok",
+                    "sellerName": "Ok Scout",
+                    "matchingCampaigns": [],
+                    "existingMembership": None,
+                },
+            ],
+        },
+        preview_error=None,
+    )
+    assert 'data-membership-status="REMOVED_ELSEWHERE"' in mixed_elsewhere_html
+    assert "(Original campaign joined to another Unit Campaign — cannot rejoin)" in mixed_elsewhere_html
+    assert 'data-membership-campaign-id="CAMPAIGN#taken"' not in mixed_elsewhere_html

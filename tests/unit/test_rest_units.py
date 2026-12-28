@@ -945,6 +945,36 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants(capsys: Any) -> No
     )
     assert status == 409 and deleted_camp["error"]["details"]["subcode"] == "MEMBERSHIP_CAMPAIGN_DELETED"
 
+    # REMOVED campaign joined to another Unit Campaign reports campaignAvailable=False.
+    uc2 = _call(
+        "POST", f"{camp_base}", body={"campaignName": "Spring 2027", "campaignYear": 2027, "catalogId": "CATALOG#pub"}
+    )[1]
+    _campaigns().put_item(
+        Item={
+            "profileId": "PROFILE#p-own",
+            "campaignId": "CAMPAIGN#match",
+            "campaignName": "Match Camp",
+            "campaignYear": 2026,
+            "catalogId": "CATALOG#pub",
+            "isActive": True,
+        }
+    )
+    _units().put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#match",
+            "sk": "GUARD",
+            "campaignId": "CAMPAIGN#match",
+            "profileId": "PROFILE#p-own",
+            "unitId": unit["unitId"],
+            "activeUnitCampaignId": uc2["unitCampaignId"],
+        }
+    )
+    preview_elsewhere = _call("GET", f"/api/v1/units/join/{join_code}")[1]
+    p_own_entry = next(ep for ep in preview_elsewhere["eligibleProfiles"] if ep["profileId"] == "PROFILE#p-own")
+    assert p_own_entry["existingMembership"]["campaignExists"] is True
+    assert p_own_entry["existingMembership"]["catalogMatches"] is True
+    assert p_own_entry["existingMembership"]["campaignAvailable"] is False
+
     camp_logs = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip().startswith("{")]
     assert any(rec["message"] == "UNIT_CAMPAIGN_JOINED" and rec["reactivated"] is False for rec in camp_logs)
     assert any(rec["message"] == "UNIT_CAMPAIGN_JOINED" and rec["reactivated"] is True for rec in camp_logs)

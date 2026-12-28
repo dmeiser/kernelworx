@@ -166,6 +166,7 @@ export class KwQrUploader extends HTMLElement {
   private previewUrl: string | null = null;
   private selectedFile: File | null = null;
   private uploading = false;
+  private activeUploadId = 0;
   private statusSlot: HTMLDivElement = el('div');
   private parentDialog: HTMLDialogElement | null = null;
   private input!: HTMLInputElement;
@@ -200,6 +201,8 @@ export class KwQrUploader extends HTMLElement {
   }
 
   connectedCallback(): void {
+    this.activeUploadId += 1;
+    this.uploading = false;
     this.readAttributes();
     this.detachDialogClose();
     this.revokePreview();
@@ -219,6 +222,8 @@ export class KwQrUploader extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    this.activeUploadId += 1;
+    this.uploading = false;
     this.detachDialogClose();
     this.revokePreview();
   }
@@ -361,17 +366,15 @@ export class KwQrUploader extends HTMLElement {
     setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Upload failed');
   }
 
-  private clearBusyAfterUpload(): void {
-    if (!this.isConnected) {
-      this.uploading = false;
-      return;
-    }
+  private clearBusyAfterUpload(uploadId: number): void {
+    if (!this.isConnected || this.activeUploadId !== uploadId) return;
     this.setBusy(false);
   }
 
   private async runUpload(endpoints: QrUploadEndpoints, file: File): Promise<void> {
     const startEpoch = getAuthEpoch();
-    const guard = () => this.isConnected && getAuthEpoch() === startEpoch;
+    const uploadId = ++this.activeUploadId;
+    const guard = () => this.isConnected && this.activeUploadId === uploadId && getAuthEpoch() === startEpoch;
     this.setBusy(true);
     setStatus(this.statusSlot, 'info', 'Uploading QR code...');
     try {
@@ -381,7 +384,7 @@ export class KwQrUploader extends HTMLElement {
     } catch (err: unknown) {
       this.reportUploadError(err, guard());
     } finally {
-      this.clearBusyAfterUpload();
+      this.clearBusyAfterUpload(uploadId);
     }
   }
 

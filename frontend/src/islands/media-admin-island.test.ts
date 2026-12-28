@@ -1083,6 +1083,40 @@ describe('islands/media-admin-island', () => {
     rejectPresign(new Error('late boom'));
     await flush();
     expect(step6.uploader.textContent).toContain('Uploading QR code...');
+
+    // 7. Disconnect and immediate reconnect mid-upload permanently invalidates the orphaned upload.
+    const step7 = mount();
+    let resolveOrphanPost!: (res: Response) => void;
+    authFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ uploadUrl: VALID_PRESIGNED_URL, fields: {}, s3Key: 'k.png' }), { status: 200 }),
+    );
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (resolveOrphanPost = r)));
+    step7.btn.click();
+    await vi.waitFor(() => expect(typeof resolveOrphanPost).toBe('function'));
+    const callsBeforeMove = authFetch.mock.calls.length;
+    step7.uploader.remove();
+    document.body.appendChild(step7.uploader);
+    resolveOrphanPost(new Response(null, { status: 204 }));
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(callsBeforeMove);
+    expect(refreshSpy).not.toHaveBeenCalled();
+
+    const reboundInput = step7.uploader.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(reboundInput.disabled).toBe(false);
+    const reboundFile = new File(['abc'], 'rebound.png', { type: 'image/png' });
+    Object.defineProperty(reboundInput, 'files', { value: [reboundFile], configurable: true });
+    reboundInput.dispatchEvent(new Event('change'));
+    authFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ uploadUrl: VALID_PRESIGNED_URL, fields: {}, s3Key: 'k2.png' }), { status: 200 }),
+    );
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    authFetch.mockResolvedValueOnce(new Response(null, { status: 200 }));
+    const reboundBtn = Array.from(step7.uploader.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Upload'),
+    ) as HTMLButtonElement;
+    reboundBtn.click();
+    await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledTimes(1));
+    step7.uploader.remove();
   });
 
   it('rejects unsafe kw-qr-payment URLs and allows loopback http URLs', () => {

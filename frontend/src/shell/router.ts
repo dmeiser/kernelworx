@@ -103,8 +103,8 @@ async function ajaxForRender(
   abortTarget(target);
   seedTargetRenderSeq(target, seq);
   let sendAborted = false;
-  const onSendAbort = (): void => {
-    sendAborted = true;
+  const onSendAbort = (evt: Event): void => {
+    if (evt.target === target) sendAborted = true;
   };
   target.addEventListener('htmx:sendAbort', onSendAbort);
   const restoreIndicator = maybeSilentIndicator(target, options?.silent);
@@ -657,12 +657,20 @@ function clearDialogErrorSlots(node: HTMLDialogElement): void {
   }
 }
 
+function rotateFormIdempotencyKey(form: HTMLFormElement): void {
+  const input = form.querySelector('input[name="idempotencyKey"]');
+  if (input instanceof HTMLInputElement && typeof crypto?.randomUUID === 'function') {
+    input.value = crypto.randomUUID();
+  }
+}
+
 function restoreResettableDialog(node: HTMLDialogElement): void {
   clearDialogErrorSlots(node);
   const snapshot = dialogInitialSnapshots.get(node);
   const form = node.querySelector('form');
   if (!snapshot || !form) return;
   form.replaceChildren(snapshot.cloneNode(true));
+  rotateFormIdempotencyKey(form);
   htmx.process?.(form);
 }
 
@@ -819,11 +827,16 @@ function handleDocumentClick(event: MouseEvent): void {
   tryHandleNavClick(target, event);
 }
 
+function computeSubmitMinDisabled(input: HTMLInputElement, rawMin: string): boolean {
+  if (input.form?.dataset.inviteRedeemLocked === '1') return true;
+  return input.value.trim().length < Number(rawMin);
+}
+
 function updateSubmitMinState(input: HTMLInputElement): void {
   const rawMin = input.getAttribute('data-enable-submit-min');
   const submit = rawMin ? input.form?.querySelector<HTMLButtonElement>('button[type="submit"]') : null;
-  if (submit) {
-    submit.disabled = input.value.trim().length < Number(rawMin);
+  if (submit && rawMin) {
+    submit.disabled = computeSubmitMinDisabled(input, rawMin);
   }
 }
 

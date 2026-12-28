@@ -699,6 +699,7 @@ def _build_eligible_profile_entry(
             "version": int(existing["version"]),
             "campaignExists": existing_camp is not None,
             "catalogMatches": bool(existing_camp is not None and existing_camp.get("catalogId") == catalog_id),
+            "campaignAvailable": not _campaign_joined_elsewhere(existing_cid, uc_pk, guards_by_cid),
         }
     return {
         "profileId": str(profile["profileId"]),
@@ -722,7 +723,8 @@ def get_join_preview(req: HttpRequest) -> HttpResponse:
     matching_campaign_ids = [
         str(c["campaignId"]) for camps in campaigns_by_pid.values() for c in camps if c.get("catalogId") == catalog_id
     ]
-    guards_by_cid = _batch_load_campaign_guards(matching_campaign_ids)
+    existing_campaign_ids = [str(m["campaignId"]) for m in memberships_by_pid.values() if m.get("campaignId")]
+    guards_by_cid = _batch_load_campaign_guards(list(dict.fromkeys([*matching_campaign_ids, *existing_campaign_ids])))
     eligible = [
         _build_eligible_profile_entry(
             profile,
