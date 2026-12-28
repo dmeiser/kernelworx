@@ -192,3 +192,31 @@ cleanup is skipped with a warning.
 | `TimeoutError` navigating to app | Dev environment not deployed | Run `./tofu/application/scripts/deploy.sh dev apply` from the repo root |
 | Tests skip with `campaign_id not set` | `test_create_order` was not run | Run the full `test_smoke_order.py` file (tests must run in order) |
 | Cleanup skipped with warning | No active AWS credentials | Run `aws sts get-caller-identity` to verify; re-authenticate if needed |
+
+---
+
+## Frontend proof suite (`test_proof_*`) and evidence runs
+
+The `test_proof_*.py` files are the frontend happy-path **proof lane**:
+route reachability for every shipped route, control actionability
+(visible + enabled + unobscured via centre-point hit-testing), and
+bounding-box non-overlap assertions for the reported visual defect classes,
+at desktop and phone viewports. Their flow/route inventory lives in
+`proof_registry.py` (drift-guarded by
+`tests/unit/test_frontend_proof_registry.py`) and is documented, with the
+full proof matrix, in `docs/FRONTEND_HAPPY_PATH_PROOF.md`.
+
+Repeatable evidence run (JUnit XML + per-flow `summary.md`/`summary.json` +
+screenshot on every test + traces/videos on failure + named per-flow
+captures under `test-results/proof/`):
+
+```bash
+make test-e2e-proof
+# or narrow the selection:
+FRONTEND_PROOF_SELECT="tests/e2e/test_proof_controls_actionable.py" \
+  bash scripts/run_frontend_proof.sh
+```
+
+The `test_proof_*` files follow the same `_module_state` file-order
+convention as the smoke suites and are smoke-marked, so the CI ephemeral E2E
+job (`-m smoke`) runs them automatically.

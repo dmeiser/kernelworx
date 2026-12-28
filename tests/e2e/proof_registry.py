@@ -1,0 +1,1105 @@
+# cspell:ignore uncollided refinalizes
+"""The frontend proof registry: machine-readable twin of docs/FRONTEND_HAPPY_PATH_PROOF.md.
+
+Every authenticated/public route and every user-facing happy-path flow has one
+:class:`Flow` entry here.  The registry is consumed by:
+
+* ``scripts/emit_frontend_proof_summary.py`` — maps JUnit testcase results onto
+  flows so the proof run emits per-flow PASS/FAIL evidence instead of a flat
+  test list;
+* ``tests/unit/test_frontend_proof_registry.py`` — the drift guard: it parses
+  the real ``path="..."`` declarations out of ``frontend/src/AuthedRoutes.tsx``,
+  ``frontend/src/App.tsx``, and ``frontend/src/pages/CampaignLayout.tsx`` and
+  fails when the route inventory below diverges from the shipped router, so a
+  new route can never land without a proof-matrix row.
+
+Status vocabulary (same as the doc's legend):
+
+* ``proven``   — an existing automated test asserts the flow's business
+  outcome in a real browser (depth noted per flow);
+* ``new``      — a test added by the proof lane (``tests/e2e/test_proof_*.py``);
+  its live-run verification happens in the integrated environment;
+* ``blocked``  — cannot be proven end-to-end with the current harness (the
+  reason is recorded in ``notes``); partial coverage is called out per flow.
+
+``tests`` entries are substrings of pytest node IDs (``file.py::test_name``);
+a flow is PASS when every matched testcase passed, FAIL when any failed,
+SKIP when all matched tests skipped, NO-RUN when nothing matched.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+#: Lifecycle status of a flow's proof.
+VALID_STATUSES: frozenset[str] = frozenset({"proven", "new", "blocked"})
+
+
+@dataclass(frozen=True)
+class Flow:
+    """One user-facing happy-path flow and its evidence mapping."""
+
+    flow_id: str
+    title: str
+    domain: str
+    routes: tuple[str, ...]
+    tests: tuple[str, ...]
+    status: str
+    notes: str = ""
+
+
+@dataclass(frozen=True)
+class Route:
+    """One shipped route and its proof coverage."""
+
+    path: str
+    auth: str  # "public" | "cognito" | "cognito+admin" | "api-key-token"
+    covered_by: str  # flow ids (comma-separated) or "—"
+
+
+# ---------------------------------------------------------------------------
+# Route inventory — kept in lockstep with the router by the unit guard.
+# ---------------------------------------------------------------------------
+
+PUBLIC_ROUTES: tuple[Route, ...] = (
+    Route("/", "public", "FLOW-PUBLIC-01, FLOW-PROOF-ROUTES"),
+    Route("/login", "public", "FLOW-AUTH-01, FLOW-PROOF-ROUTES"),
+    Route("/signup", "public", "FLOW-AUTH-04, FLOW-PROOF-ROUTES"),
+    Route("/forgot-password", "public", "FLOW-AUTH-05, FLOW-PROOF-ROUTES"),
+    Route("/privacy", "public", "FLOW-PUBLIC-02, FLOW-PROOF-ROUTES"),
+    Route("/story", "public", "FLOW-PUBLIC-03, FLOW-PROOF-ROUTES"),
+    Route("/o/:campaignId/:token", "api-key-token", "FLOW-PUBLIC-ORDERS, FLOW-PROOF-ROUTES"),
+    Route("/r/:campaignId/:orderSuffix/:receiptToken", "api-key-token", "FLOW-PUBLIC-ORDERS, FLOW-PROOF-ROUTES"),
+)
+
+AUTHED_ROUTES: tuple[Route, ...] = (
+    Route("/home", "cognito", "FLOW-HOME, FLOW-PROOF-ROUTES"),
+    Route("/scouts", "cognito", "FLOW-PROFILES-01, FLOW-PROOF-ROUTES"),
+    Route("/scouts/:profileId/campaigns", "cognito", "FLOW-CAMPAIGNS-01, FLOW-PROOF-ROUTES"),
+    Route("/scouts/:profileId/manage", "cognito", "FLOW-SHARE-01, FLOW-INVITE-UI, FLOW-PROOF-ROUTES"),
+    Route("/scouts/:profileId/campaigns/:campaignId/*", "cognito", "FLOW-CAMPAIGNS-03, FLOW-PROOF-ROUTES"),
+    Route("/settings", "cognito", "FLOW-SETTINGS, FLOW-PROOF-ROUTES"),
+    Route("/account/settings", "cognito", "FLOW-USER-SETTINGS, FLOW-PROOF-ROUTES"),
+    Route("/catalogs", "cognito", "FLOW-CATALOGS-01, FLOW-PROOF-ROUTES"),
+    Route("/catalogs/:catalogId/preview", "cognito", "FLOW-CATALOGS-09, FLOW-PROOF-ROUTES"),
+    Route("/campaign-reports", "cognito", "FLOW-REPORTS, FLOW-PROOF-ROUTES"),
+    Route("/payment-methods", "cognito", "FLOW-PAYMENTS, FLOW-PROOF-ROUTES"),
+    Route("/units", "cognito", "FLOW-UNITS-01, FLOW-PROOF-ROUTES"),
+    Route("/units/:unitId", "cognito", "FLOW-UNITS-02, FLOW-INVENTORY, FLOW-CONTROLS"),
+    Route("/units/:unitId/campaigns/:unitCampaignId", "cognito", "FLOW-INVENTORY, FLOW-UNIT-CAMPAIGN, FLOW-CONTROLS"),
+    Route(
+        "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
+        "cognito",
+        "FLOW-SS, FLOW-CONTROLS, FLOW-OVERLAP",
+    ),
+    Route("/campaigns/:campaignId/opportunities", "cognito", "FLOW-SS-04, FLOW-SS-05"),
+    Route("/join", "cognito", "FLOW-UNITS-13, FLOW-UNITS-14, FLOW-CONTROLS"),
+    Route("/accept-invite", "cognito", "FLOW-SHARE-01, FLOW-UNITS-05, FLOW-CONTROLS"),
+    Route("/create-campaign", "cognito", "FLOW-CAMPAIGNS-02, FLOW-PROOF-ROUTES"),
+    Route("/admin", "cognito+admin", "FLOW-ADMIN, FLOW-PROOF-ROUTES"),
+    Route("/admin/user-data/:accountId", "cognito+admin", "FLOW-ADMIN-05, FLOW-PROOF-ROUTES"),
+)
+
+#: Nested CampaignLayout routes (relative ``path=`` declarations under
+#: ``/scouts/:profileId/campaigns/:campaignId``), prefixed here for the matrix.
+NESTED_CAMPAIGN_ROUTES: tuple[Route, ...] = (
+    Route("/scouts/:profileId/campaigns/:campaignId/orders", "cognito", "FLOW-ORDERS, FLOW-CAMPAIGN-TABS"),
+    Route("/scouts/:profileId/campaigns/:campaignId/orders/new", "cognito", "FLOW-ORDERS-01"),
+    Route("/scouts/:profileId/campaigns/:campaignId/orders/:orderId/edit", "cognito", "FLOW-ORDERS-05"),
+    Route("/scouts/:profileId/campaigns/:campaignId/summary", "cognito", "FLOW-CAMPAIGN-TABS"),
+    Route("/scouts/:profileId/campaigns/:campaignId/reports", "cognito", "FLOW-CAMPAIGN-TABS, FLOW-REPORTS"),
+    Route("/scouts/:profileId/campaigns/:campaignId/settings", "cognito", "FLOW-CAMPAIGN-TABS"),
+)
+
+#: The catch-all ``*`` route redirects to ``/`` (App.tsx and AuthedRoutes.tsx).
+CATCH_ALL_ROUTE = Route("*", "public", "FLOW-PROOF-ROUTES")
+
+ALL_ROUTES: tuple[Route, ...] = PUBLIC_ROUTES + AUTHED_ROUTES + NESTED_CAMPAIGN_ROUTES + (CATCH_ALL_ROUTE,)
+
+
+# ---------------------------------------------------------------------------
+# Flow inventory — the proof matrix, one entry per happy path.
+# ---------------------------------------------------------------------------
+
+FLOWS: tuple[Flow, ...] = (
+    # -- Auth & account lifecycle -----------------------------------------
+    Flow(
+        "FLOW-AUTH-01",
+        "Sign in with valid credentials reaches the app",
+        "auth",
+        ("/login", "/home"),
+        ("test_smoke_auth.py::test_login_success",),
+        "proven",
+        "Full Cognito login incl. TOTP challenge answer (utils/totp.py); every authenticated test re-exercises it via RoleAuthCache.",
+    ),
+    Flow(
+        "FLOW-AUTH-02",
+        "Invalid credentials are rejected without leaking account state",
+        "auth",
+        ("/login",),
+        ("test_smoke_auth.py::test_login_invalid_credentials",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-AUTH-03",
+        "Sign out clears the session",
+        "auth",
+        ("/login",),
+        ("test_smoke_auth.py::test_logout",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-AUTH-04",
+        "Signup creates a confirmed throwaway user",
+        "auth",
+        ("/signup",),
+        (
+            "test_smoke_signup.py::test_signup_ui_renders",
+            "test_smoke_signup.py::test_signup_completes_after_backend_confirmation",
+            "test_smoke_signup.py::test_signup_shows_verification_prompt",
+        ),
+        "proven",
+        "smoke+ users are purged by the conftest pre/post-suite cleanup.",
+    ),
+    Flow(
+        "FLOW-AUTH-05",
+        "Forgot-password request",
+        "auth",
+        ("/forgot-password",),
+        ("test_smoke_forgot_pwd.py::test_forgot_password_page_loads",),
+        "blocked",
+        "Only page render is automated; the reset email round-trip needs an inbox the harness cannot read. Deep proof requires a mail-harness (out of scope).",
+    ),
+    Flow(
+        "FLOW-AUTH-06",
+        "Password change after sign-in",
+        "auth",
+        ("/account/settings",),
+        ("test_smoke_pass_change.py::test_password_change_flow",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-AUTH-07",
+        "TOTP MFA challenge on sign-in",
+        "auth",
+        ("/login",),
+        ("test_smoke_auth.py::test_login_success",),
+        "proven",
+        "Implicit-but-mandatory: the mapped test (and every authenticated test) logs in through utils/totp.py — LoginPage.answer_totp_challenge fails the run when the challenge is not answered; test users are TOTP-provisioned by scripts/create-test-users.sh / create-ephemeral-test-users.sh.",
+    ),
+    Flow(
+        "FLOW-AUTH-08",
+        "Auth boundary: anonymous redirect + API-key cannot reach Cognito-only fields",
+        "auth",
+        ("/scouts", "/o/:campaignId/:token"),
+        ("test_smoke_auth_boundary.py::",),
+        "proven",
+        "6 tests incl. the parameterized public-API-key rejection matrix.",
+    ),
+    # -- Scout profiles & sharing ------------------------------------------
+    Flow(
+        "FLOW-PROFILES-01",
+        "Owned profile visible after login",
+        "profiles",
+        ("/scouts",),
+        ("test_smoke_profile.py::test_profile_visible_after_login",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-PROFILES-02",
+        "Create profile via UI dialog",
+        "profiles",
+        ("/scouts",),
+        ("test_smoke_profile.py::test_create_profile_via_ui",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-PROFILES-03",
+        "Rename profile",
+        "profiles",
+        ("/scouts/:profileId/manage",),
+        ("test_smoke_profile.py::test_rename_profile",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-PROFILES-04",
+        "Delete profile",
+        "profiles",
+        ("/scouts",),
+        ("test_smoke_profile.py::test_delete_profile",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-PROFILES-05",
+        "Transfer profile ownership (UI + completion)",
+        "profiles",
+        ("/scouts/:profileId/manage",),
+        (
+            "test_smoke_profile.py::test_transfer_ownership_ui",
+            "test_smoke_profile.py::test_complete_ownership_transfer",
+        ),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-SHARE-01",
+        "Create READ invite and accept it",
+        "sharing",
+        ("/scouts/:profileId/manage", "/accept-invite"),
+        ("test_smoke_sharing.py::test_create_invite", "test_smoke_sharing.py::test_accept_share"),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-SHARE-02",
+        "Shared profile visible to contributor",
+        "sharing",
+        ("/scouts",),
+        ("test_smoke_sharing.py::test_shared_profile_visible_to_contributor",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-SHARE-03",
+        "Revoke share",
+        "sharing",
+        ("/scouts/:profileId/manage",),
+        ("test_smoke_sharing.py::test_revoke_share",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-SHARE-04",
+        "READ-only share cannot modify",
+        "sharing",
+        ("/scouts/:profileId/campaigns",),
+        ("test_smoke_sharing.py::test_readonly_share_cannot_modify",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-SHARE-05",
+        "WRITE share contributor can create order",
+        "sharing",
+        ("/scouts/:profileId/campaigns",),
+        ("test_smoke_sharing.py::test_write_share_contributor_can_create_order",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-INVITE-UI",
+        "Write/Generate Invite controls are visible, enabled, clickable",
+        "sharing",
+        ("/scouts/:profileId/manage",),
+        ("test_proof_controls_actionable.py::test_proof_share_invite_controls_actionable",),
+        "new",
+        "Geometry-level proof of the reported 'broken Write/Generate Invite controls' class; desktop + mobile.",
+    ),
+    # -- Campaigns ----------------------------------------------------------
+    Flow(
+        "FLOW-CAMPAIGNS-01",
+        "Campaign list renders per profile",
+        "campaigns",
+        ("/scouts/:profileId/campaigns",),
+        ("test_smoke_campaign.py::test_campaign_list_visible",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CAMPAIGNS-02",
+        "Create campaign with catalog",
+        "campaigns",
+        ("/create-campaign",),
+        ("test_smoke_campaign.py::test_create_campaign", "test_smoke_campaign.py::test_catalog_selected_in_campaign"),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CAMPAIGNS-03",
+        "View campaign detail",
+        "campaigns",
+        ("/scouts/:profileId/campaigns/:campaignId/*",),
+        ("test_smoke_campaign.py::test_view_campaign_detail",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CAMPAIGNS-04",
+        "Edit campaign (fields + dates)",
+        "campaigns",
+        ("/scouts/:profileId/campaigns/:campaignId/settings",),
+        ("test_smoke_campaign.py::test_edit_campaign", "test_smoke_campaign.py::test_edit_campaign_dates"),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CAMPAIGNS-05",
+        "Re-select campaign catalog",
+        "campaigns",
+        ("/scouts/:profileId/campaigns/:campaignId/settings",),
+        ("test_smoke_campaign.py::test_reselect_campaign_catalog",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CAMPAIGNS-06",
+        "Toggle campaign active",
+        "campaigns",
+        ("/scouts/:profileId/campaigns/:campaignId/settings",),
+        ("test_smoke_campaign.py::test_toggle_campaign_active",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CAMPAIGNS-07",
+        "Delete campaign",
+        "campaigns",
+        ("/scouts/:profileId/campaigns",),
+        ("test_smoke_campaign.py::test_delete_campaign",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CAMPAIGN-TABS",
+        "Campaign tab surfaces (orders/summary/reports/settings)",
+        "campaigns",
+        ("/scouts/:profileId/campaigns/:campaignId/*",),
+        ("test_smoke_campaign_tabs.py::",),
+        "proven",
+        "Tab surfaces render-level; orders depth lives in FLOW-ORDERS, reports depth in FLOW-REPORTS.",
+    ),
+    # -- Orders --------------------------------------------------------------
+    Flow(
+        "FLOW-ORDERS-01",
+        "Create order (full form with money)",
+        "orders",
+        ("/scouts/:profileId/campaigns/:campaignId/orders/new",),
+        ("test_smoke_order.py::test_create_order", "test_smoke_order.py::test_full_form_order_lifecycle_with_money"),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-ORDERS-02",
+        "Create order without phone",
+        "orders",
+        ("/scouts/:profileId/campaigns/:campaignId/orders/new",),
+        ("test_smoke_order.py::test_create_order_without_phone",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-ORDERS-03",
+        "Invalid phone preserves form state",
+        "orders",
+        ("/scouts/:profileId/campaigns/:campaignId/orders/new",),
+        ("test_smoke_order.py::test_invalid_phone_preserves_form",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-ORDERS-04",
+        "Order appears in list",
+        "orders",
+        ("/scouts/:profileId/campaigns/:campaignId/orders",),
+        ("test_smoke_order.py::test_order_appears_in_list",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-ORDERS-05",
+        "Edit order",
+        "orders",
+        ("/scouts/:profileId/campaigns/:campaignId/orders/:orderId/edit",),
+        ("test_smoke_order.py::test_edit_order",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-ORDERS-06",
+        "Delete order",
+        "orders",
+        ("/scouts/:profileId/campaigns/:campaignId/orders",),
+        ("test_smoke_order.py::test_delete_order",),
+        "proven",
+        "",
+    ),
+    # -- Catalogs & products ---------------------------------------------------
+    Flow(
+        "FLOW-CATALOGS-01",
+        "Catalogs page renders",
+        "catalogs",
+        ("/catalogs",),
+        ("test_smoke_catalogs.py::test_catalogs_page_loads",),
+        "proven",
+        "Render-level; CRUD depth below.",
+    ),
+    Flow(
+        "FLOW-CATALOGS-02",
+        "Create catalog",
+        "catalogs",
+        ("/catalogs",),
+        ("test_smoke_catalogs.py::test_create_catalog",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CATALOGS-03",
+        "Edit catalog",
+        "catalogs",
+        ("/catalogs",),
+        ("test_smoke_catalogs.py::test_edit_catalog",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CATALOGS-04",
+        "Delete catalog",
+        "catalogs",
+        ("/catalogs",),
+        ("test_smoke_catalogs.py::test_delete_catalog",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CATALOGS-05",
+        "Managed catalogs tab renders",
+        "catalogs",
+        ("/catalogs",),
+        ("test_smoke_catalogs.py::test_managed_catalogs_tab_loads",),
+        "proven",
+        "Render-level; admin CRUD covered by FLOW-ADMIN-03.",
+    ),
+    Flow(
+        "FLOW-CATALOGS-06",
+        "Create catalog with multiple products",
+        "catalogs",
+        ("/catalogs",),
+        ("test_smoke_catalogs.py::test_create_catalog_with_multiple_products",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CATALOGS-07",
+        "Edit catalog product",
+        "catalogs",
+        ("/catalogs",),
+        ("test_smoke_catalogs.py::test_edit_catalog_product",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CATALOGS-08",
+        "Remove catalog product",
+        "catalogs",
+        ("/catalogs",),
+        ("test_smoke_catalogs.py::test_remove_catalog_product",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CATALOGS-09",
+        "Catalog preview page",
+        "catalogs",
+        ("/catalogs/:catalogId/preview",),
+        ("test_smoke_catalogs.py::test_catalog_preview_page",),
+        "proven",
+        "",
+    ),
+    # -- Payment methods (seller scope) -----------------------------------------
+    Flow(
+        "FLOW-PAYMENTS",
+        "Payment methods CRUD + QR upload",
+        "payments",
+        ("/payment-methods",),
+        ("test_smoke_payment_methods.py::",),
+        "proven",
+        "6 tests: load, add, delete, rename, QR upload+delete, built-in read-only.",
+    ),
+    # -- Units, invites, campaigns, join ------------------------------------------
+    Flow(
+        "FLOW-UNITS-01",
+        "Units page renders create/redeem actions",
+        "units",
+        ("/units",),
+        ("test_smoke_unit_onboarding.py::test_units_page_loads",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-02",
+        "Create unit (identity + sole admin)",
+        "units",
+        ("/units", "/units/:unitId"),
+        ("test_smoke_unit_onboarding.py::test_create_unit",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-03",
+        "Edit unit display name",
+        "units",
+        ("/units/:unitId",),
+        ("test_smoke_unit_onboarding.py::test_edit_unit_display_name",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-04",
+        "Create 16-char unit invite with expiry",
+        "units",
+        ("/units/:unitId",),
+        ("test_smoke_unit_onboarding.py::test_create_unit_invite",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-05",
+        "Redeem unit invite (contributor becomes admin)",
+        "units",
+        ("/accept-invite",),
+        ("test_smoke_unit_onboarding.py::test_contributor_redeems_unit_invite",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-06",
+        "Consumed invite rejected",
+        "units",
+        ("/accept-invite",),
+        ("test_smoke_unit_onboarding.py::test_readonly_cannot_redeem_consumed_invite",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-07",
+        "Revoked invite rejected",
+        "units",
+        ("/accept-invite",),
+        ("test_smoke_unit_onboarding.py::test_revoked_invite_cannot_be_redeemed",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-08",
+        "Cross-tenant unit access denied",
+        "units",
+        ("/units/:unitId",),
+        ("test_smoke_unit_onboarding.py::test_cross_tenant_unit_access_denied",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-09",
+        "Sole admin cannot revoke own grant",
+        "units",
+        ("/units/:unitId",),
+        ("test_smoke_unit_onboarding.py::test_sole_admin_cannot_revoke_own_grant",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-10",
+        "Duplicate unit metadata warns",
+        "units",
+        ("/units",),
+        ("test_smoke_unit_onboarding.py::test_duplicate_unit_metadata_warns",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-11",
+        "Same number + different city creates cleanly",
+        "units",
+        ("/units",),
+        ("test_smoke_unit_onboarding.py::test_same_number_different_city_creates_cleanly",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-12",
+        "Unit campaign exposes join code",
+        "units",
+        ("/units/:unitId",),
+        ("test_smoke_unit_onboarding.py::test_create_unit_campaign_and_join_code",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-13",
+        "Join unit campaign via code + remove membership",
+        "units",
+        ("/join",),
+        ("test_smoke_unit_onboarding.py::test_join_unit_campaign_membership_and_removal",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNITS-14",
+        "Join unit campaign WITHOUT an existing seller campaign",
+        "units",
+        ("/join",),
+        ("test_proof_controls_actionable.py::test_proof_join_unit_campaign_without_seller_campaign",),
+        "new",
+        "Reported defect: /join dead-ends on 'This profile has no campaigns yet.' Cross-lane dependency: the join mutation must accept a missing seller campaign.",
+    ),
+    Flow(
+        "FLOW-UNITS-15",
+        "Unit join QR is present next to the join code",
+        "units",
+        ("/units/:unitId",),
+        ("test_proof_controls_actionable.py::test_proof_unit_join_qr_present",),
+        "new",
+        "Reported defect: join code is copy-text only, no scannable QR. Spec anchor: a shareable code exists (SS-SM-02 step 2); QR is the requested scan surface.",
+    ),
+    Flow(
+        "FLOW-UNITS-16",
+        "Accept Invite offers both invite kinds, unit mode actionable",
+        "units",
+        ("/accept-invite",),
+        ("test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable",),
+        "new",
+        "Reported defect: no Unit Campaign option on Accept Invite. Asserts both toggles visible/enabled/actionable + unit-mode form usable, desktop + mobile.",
+    ),
+    # -- Unit campaign detail: inventory, custody, fulfillment -----------------------
+    Flow(
+        "FLOW-INVENTORY-01",
+        "Seed catalog/unit/campaigns for inventory world",
+        "inventory",
+        ("/units/:unitId",),
+        ("test_smoke_custody_and_fulfillment.py::test_seed_catalog_unit_and_campaigns",),
+        "proven",
+        "Module seeding step.",
+    ),
+    Flow(
+        "FLOW-INVENTORY-02",
+        "Create scout profiles and campaigns",
+        "inventory",
+        ("/scouts",),
+        ("test_smoke_custody_and_fulfillment.py::test_create_scout_profiles_and_campaigns",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-INVENTORY-03",
+        "Scouts join unit campaigns",
+        "inventory",
+        ("/join",),
+        ("test_smoke_custody_and_fulfillment.py::test_scouts_join_unit_campaigns",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-INVENTORY-04",
+        "Receipt raises all kernel metrics",
+        "inventory",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_smoke_custody_and_fulfillment.py::test_receipt_raises_all_kernel_metrics",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-INVENTORY-05",
+        "Issue to scout moves stock to custody",
+        "inventory",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_smoke_custody_and_fulfillment.py::test_issue_to_scout_moves_stock_to_custody",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-INVENTORY-06",
+        "More issues and partial return",
+        "inventory",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_smoke_custody_and_fulfillment.py::test_more_issues_and_partial_return",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-INVENTORY-07",
+        "Order card is PII-redacted",
+        "inventory",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_smoke_custody_and_fulfillment.py::test_order_card_is_pii_redacted",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-INVENTORY-08",
+        "Council planning balances",
+        "inventory",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_smoke_custody_and_fulfillment.py::test_council_planning_balances",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-INVENTORY-09",
+        "Council need basis switch",
+        "inventory",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_smoke_custody_and_fulfillment.py::test_casey_switches_council_need_basis",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-INVENTORY-10",
+        "After-assignments basis for owner",
+        "inventory",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_smoke_custody_and_fulfillment.py::test_owner_sees_after_assignments_basis",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-INVENTORY-11",
+        "Fulfill from kernel stock draws the kernel",
+        "inventory",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_smoke_custody_and_fulfillment.py::test_fulfill_from_kernel_stock_draws_the_kernel",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-INVENTORY-12",
+        "Fulfill from council direct leaves kernel",
+        "inventory",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_smoke_custody_and_fulfillment.py::test_fulfill_from_council_direct_leaves_kernel",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-UNIT-STOCK",
+        "Opening receipt + adjustments + movement history + second admin",
+        "inventory",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        (
+            "test_smoke_unit_payments_and_stock.py::test_record_opening_receipt",
+            "test_smoke_unit_payments_and_stock.py::test_adjust_stock_up_and_down",
+            "test_smoke_unit_payments_and_stock.py::test_movement_history_records_receipts_and_adjustments",
+            "test_smoke_unit_payments_and_stock.py::test_second_admin_records_receipt_with_distinct_actor",
+        ),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-CONTROLS",
+        "Inventory row actions are visible/enabled/clickable (desktop + mobile)",
+        "inventory",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_proof_controls_actionable.py::test_proof_inventory_actions_actionable",),
+        "new",
+        "Reported defect: overlapping inventory actions. Functional tests click the buttons but never proved they were unobscured/uncollided.",
+    ),
+    Flow(
+        "FLOW-OVERLAP",
+        "Inventory action buttons do not overlap (desktop + mobile)",
+        "inventory",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_proof_layout_no_overlap.py::test_proof_inventory_row_actions_no_overlap",),
+        "new",
+        "Bounding-box proof of the reported overlapping-inventory-actions screenshot.",
+    ),
+    # -- Unit payment methods ---------------------------------------------------------
+    Flow(
+        "FLOW-UNIT-PAYMENTS",
+        "Unit payment methods: built-ins, named methods, QR, shared across admins",
+        "unit-payments",
+        ("/units/:unitId",),
+        (
+            "test_smoke_unit_payments_and_stock.py::test_create_unit_for_payments",
+            "test_smoke_unit_payments_and_stock.py::test_builtin_payment_methods_present",
+            "test_smoke_unit_payments_and_stock.py::test_add_named_methods_with_and_without_qr",
+            "test_smoke_unit_payments_and_stock.py::test_owner_invites_second_admin",
+            "test_smoke_unit_payments_and_stock.py::test_second_admin_sees_shared_methods",
+            "test_smoke_unit_payments_and_stock.py::test_seed_stock_catalog_and_campaign",
+        ),
+        "proven",
+        "",
+    ),
+    # -- Show & Sell -------------------------------------------------------------------
+    Flow(
+        "FLOW-SS-01",
+        "Seed catalog/unit/campaign/timezone for Show & Sell",
+        "show-sell",
+        ("/units/:unitId",),
+        ("test_smoke_show_sell_schedule_and_ics.py::test_seed_catalog_unit_and_campaign",),
+        "proven",
+        "Module seeding step.",
+    ),
+    Flow(
+        "FLOW-SS-02",
+        "Scout joins unit campaign (ACTIVE roster)",
+        "show-sell",
+        ("/join",),
+        ("test_smoke_show_sell_schedule_and_ics.py::test_scout_joins_unit_campaign",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-SS-03",
+        "Allocation warning + over-assignment help toggle",
+        "show-sell",
+        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        ("test_smoke_show_sell_schedule_and_ics.py::test_allocation_warning_and_help_toggle",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-SS-04",
+        "Slots, capacity, signups, and ICS download",
+        "show-sell",
+        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId", "/campaigns/:campaignId/opportunities"),
+        ("test_smoke_show_sell_schedule_and_ics.py::test_slots_capacity_and_signup_ics",),
+        "proven",
+        "Also proves the opportunities route + ICS parsing.",
+    ),
+    Flow(
+        "FLOW-SS-05",
+        "Pre-start cancellation, no reschedule",
+        "show-sell",
+        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        ("test_smoke_show_sell_schedule_and_ics.py::test_pre_start_cancellation_and_no_reschedule",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-SS-06",
+        "Sale with time worked → finalize → auto reduction",
+        "show-sell",
+        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        (
+            "test_smoke_show_sell_sales_and_finalize.py::test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction",
+        ),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-SS-07",
+        "Other payments, printable sheets, We Owe, cash reconciliation",
+        "show-sell",
+        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        (
+            "test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation",
+        ),
+        "proven",
+        "Printable-sheet content asserted in-browser (PRINT-02/03 anchors).",
+    ),
+    Flow(
+        "FLOW-SS-08",
+        "Whole-event pool payment snapshot + rounding cent block",
+        "show-sell",
+        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        ("test_smoke_show_sell_sales_and_finalize.py::test_whole_event_pool_payment_snapshot_and_rounding_cent_block",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-SS-09",
+        "Reopen suspends credit, preserves stock, refinalizes",
+        "show-sell",
+        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        ("test_smoke_show_sell_sales_and_finalize.py::test_reopen_suspends_credit_preserves_stock_and_refinalizes",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-SS-10",
+        "Inventory list, council needs, and exports",
+        "reports",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_smoke_browser_reports.py::test_ss_sm_10_inventory_list_council_needs_and_exports",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-SS-11",
+        "Add Slot is actionable on an ACTIVE event",
+        "show-sell",
+        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        ("test_proof_controls_actionable.py::test_proof_add_slot_actionable_on_active_event",),
+        "new",
+        "Reported defect: no Add Slot on ACTIVE events (isScheduled gates the button to SCHEDULED). Test creates a now-ACTIVE event (minute-precision start) — no waiting.",
+    ),
+    Flow(
+        "FLOW-SS-12",
+        "Event card datetime label does not overlap status/slot chips or actions",
+        "show-sell",
+        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap",),
+        "new",
+        "Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile.",
+    ),
+    Flow(
+        "FLOW-SS-13",
+        "Event header window does not overlap status chip / Printable Sheets",
+        "show-sell",
+        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        ("test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap",),
+        "new",
+        "Same defect class on the event page header, desktop + mobile.",
+    ),
+    # -- Reports -------------------------------------------------------------------------
+    Flow(
+        "FLOW-REPORTS",
+        "Campaign reports tab + seller/scout browser reports (CSV/XLSX)",
+        "reports",
+        ("/scouts/:profileId/campaigns/:campaignId/reports", "/campaign-reports"),
+        (
+            "test_smoke_reports.py::test_campaign_reports_tab_loads",
+            "test_smoke_browser_reports.py::test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization",
+        ),
+        "proven",
+        "Campaign reports tab is render-level; the browser-report builder test asserts file contents + formula neutralization.",
+    ),
+    # -- Public surfaces -------------------------------------------------------------------
+    Flow(
+        "FLOW-PUBLIC-01",
+        "Landing page renders hero + CTA",
+        "public",
+        ("/",),
+        ("test_smoke_public_pages.py::test_landing_page_loads",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-PUBLIC-02",
+        "Privacy policy renders",
+        "public",
+        ("/privacy",),
+        ("test_smoke_public_pages.py::test_privacy_policy_page_loads",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-PUBLIC-03",
+        "Story page renders",
+        "public",
+        ("/story",),
+        ("test_smoke_public_pages.py::test_story_page_loads",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-PUBLIC-04",
+        "Public header navigation",
+        "public",
+        ("/",),
+        ("test_smoke_public_pages.py::test_public_pages_header_navigation",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-PUBLIC-ORDERS",
+        "Public order offer → buy → receipt → confirm lifecycle",
+        "public-orders",
+        ("/o/:campaignId/:token", "/r/:campaignId/:orderSuffix/:receiptToken"),
+        ("test_smoke_public_orders.py::",),
+        "proven",
+        "21 tests: offer render, method allowlist, QR presign+referrer guard+decode, token rotation, tamper handling, noindex/robots, console-token guard, buyer submit with/without email, receipt reopen, status chip + confirm, disable-kills-share, API-key reachability.",
+    ),
+    # -- Admin -------------------------------------------------------------------------------
+    Flow(
+        "FLOW-ADMIN",
+        "Admin surfaces: users search, managed catalogs, system info",
+        "admin",
+        ("/admin",),
+        ("test_smoke_admin.py::",),
+        "proven",
+        "5 tests; page-load tests are render-level, managed-catalog CRUD is deep.",
+    ),
+    Flow(
+        "FLOW-ADMIN-05",
+        "Admin user-data tabs for a target account",
+        "admin",
+        ("/admin/user-data/:accountId",),
+        ("test_smoke_admin_user_data.py::test_admin_user_data_tabs",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-ADMIN-06",
+        "Account deletion: discoverable UI + happy path",
+        "admin",
+        ("/account/settings",),
+        ("test_smoke_account_deletion.py::",),
+        "proven",
+        "Client-side cascade per #521; throwaway user only.",
+    ),
+    # -- Settings / home ----------------------------------------------------------------------
+    Flow(
+        "FLOW-SETTINGS",
+        "Settings page renders",
+        "settings",
+        ("/settings",),
+        ("test_smoke_settings.py::test_settings_page_loads",),
+        "proven",
+        "Render-level.",
+    ),
+    Flow(
+        "FLOW-USER-SETTINGS",
+        "Edit account info",
+        "settings",
+        ("/account/settings",),
+        ("test_smoke_user_settings.py::test_edit_account_info",),
+        "proven",
+        "",
+    ),
+    Flow(
+        "FLOW-HOME",
+        "Home page: quick actions + navigation",
+        "home",
+        ("/home",),
+        ("test_smoke_home.py::",),
+        "proven",
+        "4 tests; page-load is render-level, quick-action navigation is deep.",
+    ),
+    # -- Mobile / navigation --------------------------------------------------------------------
+    Flow(
+        "FLOW-MOBILE",
+        "Mobile viewport rendering + hamburger drawer",
+        "navigation",
+        ("/", "/scouts", "/login"),
+        ("test_smoke_mobile.py::",),
+        "proven",
+        "7 render-level tests incl. a full mobile order submission; geometry proof added by FLOW-OVERLAP/FLOW-CONTROLS mobile variants.",
+    ),
+    # -- Proof infrastructure ---------------------------------------------------------------------
+    Flow(
+        "FLOW-PROOF-ROUTES",
+        "Every route renders for its auth class (no error boundary, no silent bounce)",
+        "proof",
+        tuple(sorted({route.path for route in ALL_ROUTES})),
+        ("test_proof_route_reachability.py::",),
+        "new",
+        "Per-route browser evidence: signature element + no ErrorBoundary + no /login bounce + always-on screenshot. Depth is reachability; business depth lives in the flow rows above.",
+    ),
+    Flow(
+        "FLOW-PROOF-SEED",
+        "Proof-lane world seeding (unit campaign + receipt + ACTIVE event)",
+        "proof",
+        ("/units/:unitId", "/units/:unitId/campaigns/:unitCampaignId"),
+        (
+            "test_proof_controls_actionable.py::test_proof_seed_unit_campaign_world",
+            "test_proof_layout_no_overlap.py::test_proof_seed_overlap_world",
+        ),
+        "new",
+        "Infrastructure seeding step for the controls/overlap lanes; its evidence screenshot is the seeded world. Cleaned by the suite-wide TypeScript cleanup.",
+    ),
+)
+
+
+def flow_by_id(flow_id: str) -> Flow | None:
+    """Return the :class:`Flow` with *flow_id*, or ``None``."""
+    for flow in FLOWS:
+        if flow.flow_id == flow_id:
+            return flow
+    return None
