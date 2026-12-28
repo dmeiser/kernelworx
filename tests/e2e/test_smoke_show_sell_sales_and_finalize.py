@@ -327,22 +327,29 @@ def _create_seller_campaign(
 
     # Ensure the intended profile is selected (dropdown uses PROFILE#id values).
     profile_combobox = owner_page.get_by_role("combobox", name="Select Profile")
-    if profile_combobox.is_visible():
-        profile_combobox.click()
-        listbox = owner_page.get_by_role("listbox")
-        expect(listbox).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-        candidate_ids = {profile_id}
-        if not profile_id.startswith(_PROFILE_PREFIX):
-            candidate_ids.add(f"{_PROFILE_PREFIX}{profile_id}")
-        option = listbox.locator('[role="option"]:not([aria-disabled="true"])').first
-        for candidate in candidate_ids:
-            candidate_option = listbox.locator(f'[role="option"][data-value="{candidate}"]')
-            if candidate_option.count() > 0:
-                option = candidate_option
-                break
-        expect(option).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-        option.click()
-        expect(listbox).to_be_hidden(timeout=_ROW_TIMEOUT_MS)
+    expect(profile_combobox).to_be_visible(timeout=10_000)
+    profile_combobox.click()
+    listbox = owner_page.get_by_role("listbox")
+    expect(listbox).to_be_visible(timeout=5_000)
+    loading_option = listbox.locator('[role="option"]', has_text="Loading profiles...")
+    enabled_options = listbox.locator('[role="option"]:not([aria-disabled="true"])')
+    if loading_option.count() > 0:
+        expect(loading_option).to_have_count(0, timeout=10_000)
+    expect(enabled_options.first).to_be_visible(timeout=10_000)
+    candidate_ids = {profile_id}
+    if not profile_id.startswith(_PROFILE_PREFIX):
+        candidate_ids.add(f"{_PROFILE_PREFIX}{profile_id}")
+    value_selectors = ", ".join(f'[data-value="{candidate}"]' for candidate in sorted(candidate_ids))
+    option = listbox.locator(f'[role="option"]:not([aria-disabled="true"]):is({value_selectors})')
+    try:
+        expect(option).to_be_visible(timeout=10_000)
+    except AssertionError as exc:
+        available = [el.get_attribute("data-value") for el in enabled_options.all()]
+        raise AssertionError(
+            f"Profile option for {profile_id!r} not found in create-campaign dropdown; available data-values: {available}"
+        ) from exc
+    option.click()
+    expect(listbox).to_be_hidden(timeout=5_000)
 
     owner_page.get_by_label("Campaign Name").fill(campaign_name)
     owner_page.get_by_role("button", name="Create Campaign", exact=True).click()

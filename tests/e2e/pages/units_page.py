@@ -153,9 +153,16 @@ class UnitsPage(BasePage):
     # ------------------------------------------------------------------
 
     def goto(self) -> None:
-        """Navigate to ``/units`` and wait for content to load."""
-        self.navigate(self.PATH)
+        """Navigate to ``/units`` and wait for the ``MyUnits`` query to settle."""
+        with self.page.expect_response(
+            _graphql_response_for("query MyUnits"), timeout=_MUTATION_TIMEOUT_MS
+        ) as list_info:
+            self.navigate(self.PATH)
+        list_payload = list_info.value.json()
+        list_errors = list_payload.get("errors") or []
+        assert not list_errors, f"MyUnits failed: {list_errors}"
         self.wait_for_loading()
+        self.page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
 
     def goto_unit(self, unit_id: str) -> None:
         """Navigate directly to the detail page of *unit_id*.
