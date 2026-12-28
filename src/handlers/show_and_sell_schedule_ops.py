@@ -139,7 +139,8 @@ def upsert_show_and_sell_slot(arguments: Dict[str, Any], caller_id: str) -> Any:
     if (replay := store._check_replay(arguments, caller_id, "upsertShowAndSellSlot")) is not None:
         return dict(replay)
     event, now = bundle["event"], store._now_canonical()
-    ss_rules.require_scheduled(store._effective_status(event, now), "upsert slots")
+    # §4.3: slots are an operational edit — locked only on FINALIZED/CANCELLED.
+    ss_rules.require_not_locked(store._effective_status(event, now), "upsert slots")
     slots = list(event.get("slots") or [])
     slot_id = payment._clean_text(arguments, "slotId") if arguments.get("slotId") is not None else None
     write, old = _resolve_slot_edit(event, slots, arguments, slot_id), _slot_by_id(slots, slot_id)
@@ -168,7 +169,8 @@ def delete_show_and_sell_slot(arguments: Dict[str, Any], caller_id: str) -> Any:
     if (replay := store._check_replay(arguments, caller_id, "deleteShowAndSellSlot")) is not None:
         return dict(replay)
     event, now = bundle["event"], store._now_canonical()
-    ss_rules.require_scheduled(store._effective_status(event, now), "delete slots")
+    # §4.3: slots are an operational edit — locked only on FINALIZED/CANCELLED.
+    ss_rules.require_not_locked(store._effective_status(event, now), "delete slots")
     slot_id, slots = payment._clean_text(arguments, "slotId"), list(event.get("slots") or [])
     ss_rules.validate_slot_delete(slots, slot_id)
     expected_version = store._require_non_neg_int(arguments.get("expectedVersion"), "expectedVersion")
@@ -242,7 +244,7 @@ def _queue_signup_guard(unit: TransactUnitOfWork, bundle: Row, db_profile_id: st
 
 
 def signup_scout_for_show_and_sell_slot(arguments: Dict[str, Any], caller_id: str) -> Any:
-    """Sign one of the caller's profiles up for a scheduled event slot."""
+    """Sign one of the caller's profiles up for an event slot."""
     bundle = store._load_event_bundle(payment._clean_text(arguments, "showAndSellId"))
     db_profile_id = ensure_profile_id(payment._clean_text(arguments, "profileId"))
     db_campaign_id = ensure_campaign_id(payment._clean_text(arguments, "campaignId"))
@@ -251,7 +253,8 @@ def signup_scout_for_show_and_sell_slot(arguments: Dict[str, Any], caller_id: st
     if (replay := store._check_replay(arguments, caller_id, "signupScoutForShowAndSellSlot")) is not None:
         return dict(replay)
     event, now = bundle["event"], store._now_canonical()
-    ss_rules.require_scheduled(store._effective_status(event, now), "sign up")
+    # §4.3: signups are an operational edit — locked only on FINALIZED/CANCELLED.
+    ss_rules.require_not_locked(store._effective_status(event, now), "sign up")
     slot_id, event_id = payment._clean_text(arguments, "slotId"), str(event.get("showAndSellId", ""))
     _require_membership(bundle, db_profile_id, db_campaign_id)
     slot = _slot_by_id(event.get("slots"), slot_id)

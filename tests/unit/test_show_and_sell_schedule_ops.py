@@ -57,6 +57,8 @@ ACTIVE_START = "2000-01-01T00:00:00.000000Z"
 ACTIVE_END = "2099-12-31T23:59:59.000000Z"
 ENDED_START = "2000-01-01T00:00:00.000000Z"
 ENDED_END = "2001-01-01T00:00:00.000000Z"
+# A slot window sitting inside the ENDED window, for slot writes on past events.
+PAST_SLOT_START, PAST_SLOT_END = "2000-06-01T09:00:00.000000Z", "2000-06-01T10:30:00.000000Z"
 SEED_TS = "2026-01-15T10:00:00.000000Z"
 SELLER_NAME = "Sam Seller"
 _CANONICAL_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
@@ -685,14 +687,54 @@ class TestUpsertShowAndSellSlot:
         assert "label" not in row["slots"][0]
         assert row["version"] == 1
 
-    def test_non_scheduled_event_is_refused(self, dynamodb_table: Any) -> None:
+    def test_active_event_accepts_slot_creates(self, dynamodb_table: Any) -> None:
+        """§4.3: only FINALIZED/CANCELLED lock operational edits — an ACTIVE event takes slots."""
         _seed_unit_stack()
         _seed_event(status="SCHEDULED", start_at=ACTIVE_START, end_at=ACTIVE_END, slots=[])
+        result = ops.upsert_show_and_sell_slot(_upsert_args(), ADMIN_SUB)
+        assert result["effectiveStatus"] == "ACTIVE"
+        assert len(result["slots"]) == 1
+        row = _event_row()
+        assert row is not None
+        assert len(row["slots"]) == 1
+        assert row["version"] == 2
+
+    @pytest.mark.parametrize(
+        "stored_status,start_at,end_at,slot_start,slot_end",
+        [
+            ("SCHEDULED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END),
+            ("REOPENED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END),
+        ],
+    )
+    def test_ended_and_reopened_events_accept_slot_creates(
+        self,
+        dynamodb_table: Any,
+        stored_status: str,
+        start_at: str,
+        end_at: str,
+        slot_start: str,
+        slot_end: str,
+    ) -> None:
+        """§4.3 locks only FINALIZED/CANCELLED: ENDED and REOPENED stay editable too."""
+        _seed_unit_stack()
+        _seed_event(status=stored_status, start_at=start_at, end_at=end_at, slots=[])
+        result = ops.upsert_show_and_sell_slot(
+            _upsert_args(startAt=slot_start, endAt=slot_end), ADMIN_SUB
+        )
+        assert len(result["slots"]) == 1
+        row = _event_row()
+        assert row is not None
+        assert row["version"] == 2
+
+    @pytest.mark.parametrize("status", ["FINALIZED", "CANCELLED"])
+    def test_locked_events_refuse_slot_creates(self, dynamodb_table: Any, status: str) -> None:
+        _seed_unit_stack()
+        _seed_event(status=status, slots=[])
         error = _expect_app_error(
             ErrorCode.CONFLICT,
             lambda: ops.upsert_show_and_sell_slot(_upsert_args(), ADMIN_SUB),
         )
-        assert error.message == "Only a scheduled Show & Sell event can be upsert slots"
+        assert error.message == f"Cannot upsert slots a {status} Show & Sell event"
 
     def test_missing_slot_id_is_not_found(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
@@ -771,13 +813,53 @@ class TestDeleteShowAndSellSlot:
         assert len(row["slots"]) == 1
         assert row["version"] == 1
 
-    def test_non_scheduled_event_is_refused(self, dynamodb_table: Any) -> None:
+    def test_active_event_accepts_slot_deletes(self, dynamodb_table: Any) -> None:
+        """§4.3: an ACTIVE event may still delete its (empty) slots."""
         _seed_unit_stack()
         _seed_event(
             status="SCHEDULED", start_at=ACTIVE_START, end_at=ACTIVE_END, slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)]
         )
+        result = ops.delete_show_and_sell_slot(_delete_args(), ADMIN_SUB)
+        assert result["effectiveStatus"] == "ACTIVE"
+        assert result["slots"] == []
+        row = _event_row()
+        assert row is not None
+        assert row["slots"] == []
+        assert row["version"] == 2
+
+    @pytest.mark.parametrize(
+        "stored_status,start_at,end_at,slot_start,slot_end",
+        [
+            ("SCHEDULED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END),
+            ("REOPENED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END),
+        ],
+    )
+    def test_ended_and_reopened_events_accept_slot_deletes(
+        self,
+        dynamodb_table: Any,
+        stored_status: str,
+        start_at: str,
+        end_at: str,
+        slot_start: str,
+        slot_end: str,
+    ) -> None:
+        """§4.3 locks only FINALIZED/CANCELLED: ENDED and REOPENED stay editable too."""
+        _seed_unit_stack()
+        _seed_event(
+            status=stored_status,
+            start_at=start_at,
+            end_at=end_at,
+            slots=[_slot(SLOT1, slot_start, slot_end)],
+        )
+        result = ops.delete_show_and_sell_slot(_delete_args(), ADMIN_SUB)
+        assert result["slots"] == []
+
+    @pytest.mark.parametrize("status", ["FINALIZED", "CANCELLED"])
+    def test_locked_events_refuse_slot_deletes(self, dynamodb_table: Any, status: str) -> None:
+        _seed_unit_stack()
+        _seed_event(status=status, slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)])
         error = _expect_app_error(ErrorCode.CONFLICT, lambda: ops.delete_show_and_sell_slot(_delete_args(), ADMIN_SUB))
-        assert error.message == "Only a scheduled Show & Sell event can be delete slots"
+        assert error.message == f"Cannot delete slots a {status} Show & Sell event"
 
     def test_idempotency_replay_returns_identical_payload(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
@@ -908,15 +990,53 @@ class TestSignupScoutForShowAndSellSlot:
         assert _signup_row() is None
         assert _event_row()["slots"][0]["activeCount"] == 0
 
-    def test_non_scheduled_event_is_refused(self, dynamodb_table: Any) -> None:
+    def test_active_event_accepts_signups(self, dynamodb_table: Any) -> None:
+        """§4.3: signups are operational edits — an ACTIVE event still takes them."""
         _seed_unit_stack()
         _seed_event(
             status="SCHEDULED", start_at=ACTIVE_START, end_at=ACTIVE_END, slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)]
         )
+        result = ops.signup_scout_for_show_and_sell_slot(_signup_args(), ADMIN_SUB)
+        assert result["status"] == "ACTIVE"
+        assert _signup_row()["status"] == "ACTIVE"
+        assert _event_row()["slots"][0]["activeCount"] == 1
+
+    @pytest.mark.parametrize(
+        "stored_status,start_at,end_at,slot_start,slot_end",
+        [
+            ("SCHEDULED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END),
+            ("REOPENED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END),
+        ],
+    )
+    def test_ended_and_reopened_events_accept_signups(
+        self,
+        dynamodb_table: Any,
+        stored_status: str,
+        start_at: str,
+        end_at: str,
+        slot_start: str,
+        slot_end: str,
+    ) -> None:
+        """§4.3 locks only FINALIZED/CANCELLED: ENDED and REOPENED stay editable too."""
+        _seed_unit_stack()
+        _seed_event(
+            status=stored_status,
+            start_at=start_at,
+            end_at=end_at,
+            slots=[_slot(SLOT1, slot_start, slot_end)],
+        )
+        result = ops.signup_scout_for_show_and_sell_slot(_signup_args(), ADMIN_SUB)
+        assert result["status"] == "ACTIVE"
+        assert _signup_row()["status"] == "ACTIVE"
+
+    @pytest.mark.parametrize("status", ["FINALIZED", "CANCELLED"])
+    def test_locked_events_refuse_signups(self, dynamodb_table: Any, status: str) -> None:
+        _seed_unit_stack()
+        _seed_event(status=status, slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)])
         error = _expect_app_error(
             ErrorCode.CONFLICT, lambda: ops.signup_scout_for_show_and_sell_slot(_signup_args(), ADMIN_SUB)
         )
-        assert error.message == "Only a scheduled Show & Sell event can be sign up"
+        assert error.message == f"Cannot sign up a {status} Show & Sell event"
 
     def test_missing_membership_is_not_found(self, dynamodb_table: Any) -> None:
         _seed_unit_stack(member=False)

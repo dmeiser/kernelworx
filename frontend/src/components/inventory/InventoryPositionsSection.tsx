@@ -295,8 +295,11 @@ const PositionRow: React.FC<PositionRowProps> = ({ position, councilNeedBasis, o
       <TableCell align="right" sx={{ color: 'text.secondary' }}>
         {`${summary.secondaryLabel}: ${summary.secondaryQty}`}
       </TableCell>
-      <TableCell align="right">
-        <Stack direction="row" spacing={1} flexWrap="wrap">
+      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+        {/* nowrap keeps the three labels on one line: the table's min-content
+            sizing then refuses to crush this column below the buttons' full
+            width, and the TableContainer scrolls instead of overlapping them. */}
+        <Stack direction="row" spacing={1} sx={{ flexWrap: 'nowrap', justifyContent: 'flex-end' }}>
           <Button size="small" onClick={() => onAction(position, 'receipt')}>
             Record Receipt
           </Button>

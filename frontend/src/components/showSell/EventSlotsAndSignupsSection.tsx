@@ -9,12 +9,15 @@
  * button while the event is not FINALIZED/CANCELLED, invoking
  * CANCEL_SHOW_AND_SELL_SIGNUP with `expectedVersion: signup.version`).
  *
- * While the event is SCHEDULED the header offers "Add Slot" and every slot
- * offers "Edit Slot" (both UPSERT_SHOW_AND_SELL_SLOT, the edit carrying
- * `slotId` + `expectedSlotVersion: slot.version`), "Delete Slot" (disabled
- * while `activeCount > 0`; DELETE_SHOW_AND_SELL_SLOT), and "Sign Up Scout"
- * (disabled when the slot is full or the roster is empty; the dialog picks a
- * roster scout and invokes SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT). Every
+ * While the event is not FINALIZED/CANCELLED the header offers "Add Slot" and
+ * every slot offers "Edit Slot" (both UPSERT_SHOW_AND_SELL_SLOT, the edit
+ * carrying `slotId` + `expectedSlotVersion: slot.version`), "Delete Slot"
+ * (disabled while `activeCount > 0`; DELETE_SHOW_AND_SELL_SLOT), and "Sign Up
+ * Scout" (disabled when the slot is full or the roster is empty; the dialog
+ * picks a roster scout and invokes SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT).  Per
+ * SHOW_AND_SELL_REBUILD_PLAN §4.3, slots and signups are operational edits
+ * locked only on FINALIZED or CANCELLED — an ACTIVE (or ENDED/REOPENED) event
+ * keeps the full slot surface. Every
  * mutation carries a fresh createIdempotencyKey() and the event's
  * `expectedVersion` so a retried request replays the original write and stale
  * writers are refused; successful writes call `onChanged()` and validation or
@@ -72,11 +75,12 @@ export interface EventSlotsAndSignupsSectionProps {
   onChanged: () => void;
 }
 
-/** True while the event still accepts slot changes. */
-const isScheduled = (event: GqlShowAndSellFieldsFragment): boolean =>
-  event.effectiveStatus === 'SCHEDULED';
-
-/** True when the event's effective status no longer accepts signup changes. */
+/**
+ * True when the event's effective status no longer accepts operational edits.
+ *
+ * SHOW_AND_SELL_REBUILD_PLAN §4.3 locks slots/signups only on FINALIZED or
+ * CANCELLED — SCHEDULED, ACTIVE, ENDED, and REOPENED all stay editable.
+ */
 const isEventLocked = (event: GqlShowAndSellFieldsFragment): boolean =>
   event.effectiveStatus === 'FINALIZED' || event.effectiveStatus === 'CANCELLED';
 
@@ -321,6 +325,7 @@ const SlotDialog: React.FC<SlotDialogProps> = ({
             onChange={(event) => setStartRaw(event.target.value)}
             disabled={isLoading}
             required
+            InputLabelProps={{ shrink: true }}
           />
           <TextField
             label="End"
@@ -329,6 +334,7 @@ const SlotDialog: React.FC<SlotDialogProps> = ({
             onChange={(event) => setEndRaw(event.target.value)}
             disabled={isLoading}
             required
+            InputLabelProps={{ shrink: true }}
           />
           <TextField
             label="Capacity"
@@ -431,27 +437,27 @@ const SignupDialog: React.FC<SignupDialogProps> = ({ slot, roster, isLoading, on
 
 interface SlotActionsProps {
   slot: SlotRow;
-  scheduled: boolean;
+  editable: boolean;
   canSignup: boolean;
   onEdit: (slot: SlotRow) => void;
   onDelete: (slot: SlotRow) => void;
   onSignup: (slot: SlotRow) => void;
 }
 
-/** The per-slot actions, offered only while the event is SCHEDULED. */
-const SlotActions: React.FC<SlotActionsProps> = ({ slot, scheduled, canSignup, onEdit, onDelete, onSignup }) => (
+/** The per-slot actions, offered unless the event is FINALIZED/CANCELLED (§4.3). */
+const SlotActions: React.FC<SlotActionsProps> = ({ slot, editable, canSignup, onEdit, onDelete, onSignup }) => (
   <>
-    {scheduled && (
+    {editable && (
       <Button size="small" onClick={() => onEdit(slot)}>
         Edit Slot
       </Button>
     )}
-    {scheduled && (
+    {editable && (
       <Button size="small" onClick={() => onDelete(slot)} disabled={slot.activeCount > 0}>
         Delete Slot
       </Button>
     )}
-    {scheduled && (
+    {editable && (
       <Button size="small" onClick={() => onSignup(slot)} disabled={!canSignup}>
         Sign Up Scout
       </Button>
@@ -494,7 +500,7 @@ interface SlotCardProps {
   slotSignups: SignupRow[];
   unitTimezone: string;
   canCancel: boolean;
-  scheduled: boolean;
+  editable: boolean;
   canSignup: boolean;
   onCancelSignup: (signup: SignupRow) => void;
   onEdit: (slot: SlotRow) => void;
@@ -508,7 +514,7 @@ const SlotCard: React.FC<SlotCardProps> = ({
   slotSignups,
   unitTimezone,
   canCancel,
-  scheduled,
+  editable,
   canSignup,
   onCancelSignup,
   onEdit,
@@ -527,7 +533,7 @@ const SlotCard: React.FC<SlotCardProps> = ({
     </Typography>
     <SlotSignups signups={slotSignups} canCancel={canCancel} onCancelSignup={onCancelSignup} />
     <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-      <SlotActions slot={slot} scheduled={scheduled} canSignup={canSignup} onEdit={onEdit} onDelete={onDelete} onSignup={onSignup} />
+      <SlotActions slot={slot} editable={editable} canSignup={canSignup} onEdit={onEdit} onDelete={onDelete} onSignup={onSignup} />
     </Stack>
   </Stack>
 );
@@ -538,7 +544,7 @@ interface SlotListProps {
   roster: RosterScout[];
   unitTimezone: string;
   canCancel: boolean;
-  scheduled: boolean;
+  editable: boolean;
   onCancelSignup: (signup: SignupRow) => void;
   onEdit: (slot: SlotRow) => void;
   onDelete: (slot: SlotRow) => void;
@@ -552,7 +558,7 @@ const SlotList: React.FC<SlotListProps> = ({
   roster,
   unitTimezone,
   canCancel,
-  scheduled,
+  editable,
   onCancelSignup,
   onEdit,
   onDelete,
@@ -574,7 +580,7 @@ const SlotList: React.FC<SlotListProps> = ({
           slotSignups={activeSignupsFor(signups, slot.slotId)}
           unitTimezone={unitTimezone}
           canCancel={canCancel}
-          scheduled={scheduled}
+          editable={editable}
           canSignup={
             availableRosterFor(roster, signups, slot.slotId).length > 0 &&
             slot.activeCount < slot.capacity
@@ -665,8 +671,8 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
   roster,
   onChanged,
 }) => {
-  const scheduled = isScheduled(event);
   const locked = isEventLocked(event);
+  const editable = !locked;
 
   const [addOpen, setAddOpen] = useState(false);
   const [editSlot, setEditSlot] = useState<SlotRow | null>(null);
@@ -789,7 +795,7 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
       )}
       <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
         <Typography variant="h6">Show &amp; Sell Slots &amp; Signups</Typography>
-        {scheduled && (
+        {editable && (
           <Button variant="outlined" onClick={() => setAddOpen(true)}>
             Add Slot
           </Button>
@@ -801,7 +807,7 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
         roster={roster}
         unitTimezone={unitTimezone}
         canCancel={!locked}
-        scheduled={scheduled}
+        editable={editable}
         onCancelSignup={(signup) => { void handleCancelSignup(signup); }}
         onEdit={(slot) => setEditSlot(slot)}
         onDelete={(slot) => { void handleDeleteSlot(slot); }}

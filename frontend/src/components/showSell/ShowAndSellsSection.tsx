@@ -403,6 +403,7 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
             onChange={(event) => setStartRaw(event.target.value)}
             disabled={isLoading}
             required
+            InputLabelProps={{ shrink: true }}
           />
           <TextField
             label="End"
@@ -411,6 +412,7 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
             onChange={(event) => setEndRaw(event.target.value)}
             disabled={isLoading}
             required
+            InputLabelProps={{ shrink: true }}
           />
           <TextField
             select
