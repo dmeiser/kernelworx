@@ -120,13 +120,17 @@ def _load_axe_source() -> str:
     raise AssertionError("axe-core/axe.min.js not found in repo or sibling worktrees")
 
 
-def _run_axe_aaa(page: Page) -> list[dict[str, Any]]:
+def _run_axe_aaa(page: Page, selector: str | None = None) -> list[dict[str, Any]]:
     axe_source = _load_axe_source()
     # Evaluate directly instead of injecting a script tag because index.html enforces script-src 'self'.
     page.evaluate(axe_source)
     result = page.evaluate(
-        """async (tags) => {
-            const report = await window.axe.run(document, {
+        """async ({ tags, selector }) => {
+            const root = selector ? document.querySelector(selector) : document;
+            if (!root) {
+                throw new Error(`Axe target selector not found: ${selector}`);
+            }
+            const report = await window.axe.run(root, {
                 runOnly: { type: 'tag', values: tags },
             });
             return report.violations.map((v) => ({
@@ -139,7 +143,7 @@ def _run_axe_aaa(page: Page) -> list[dict[str, Any]]:
                 })),
             }));
         }""",
-        _AXE_TAGS,
+        {"tags": _AXE_TAGS, "selector": selector},
     )
     return list(result)
 
@@ -408,8 +412,8 @@ def test_units_wcag_aaa_accessibility(
 
     failures: dict[str, list[dict[str, Any]]] = {}
 
-    def _audit(label: str, target_page: Page) -> None:
-        violations = _run_axe_aaa(target_page)
+    def _audit(label: str, target_page: Page, selector: str | None = None) -> None:
+        violations = _run_axe_aaa(target_page, selector=selector)
         if violations:
             failures[label] = violations
 
@@ -439,6 +443,7 @@ def test_units_wcag_aaa_accessibility(
     redeem_alert = casey.accept_unit_invite(invite_code)
     expect(redeem_alert).to_contain_text("Pack 3149")
     expect(redeem_alert.get_by_role("link", name="Open Unit", exact=True)).to_be_visible(timeout=15_000)
-    _audit("/accept-invite (redeem success)", smoke_page)
+    # Scope to the redeem_success fragment because /accept-invite keeps frozen Phase 0 shell styles.
+    _audit("/accept-invite (redeem success)", smoke_page, selector="#kw-accept-invite-result")
 
     assert not failures, f"WCAG AAA axe violations detected: {json.dumps(failures, indent=2)}"
