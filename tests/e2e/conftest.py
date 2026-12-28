@@ -283,6 +283,70 @@ def _delete_profile_dependents(
         campaigns.delete_item(Key={"profileId": campaign["profileId"], "campaignId": campaign_id})
 
 
+def _cleanup_units_for_accounts(
+    account_ids: set[str],
+    units: Any,
+    ledger: Any,
+    throttles: Any,
+    s3_client: Any,
+    exports_bucket: str,
+) -> None:
+    utc_hour = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H")
+    unit_ids: set[str] = set()
+    for account_id in account_ids:
+        for grant in _query_partition(
+            units,
+            IndexName="accountId-unitId-index",
+            KeyConditionExpression=Key("accountId").eq(account_id),
+        ):
+            if grant.get("unitId"):
+                unit_ids.add(str(grant["unitId"]))
+    for unit_id in unit_ids:
+        meta = units.get_item(Key={"pk": unit_id, "sk": "METADATA"}).get("Item") or {}
+        if meta.get("createdByAccountId") in account_ids:
+            _delete_unit_tree(unit_id, units, ledger, s3_client, exports_bucket)
+        else:
+            for account_id in account_ids:
+                units.delete_item(Key={"pk": unit_id, "sk": f"GRANT#{account_id}"})
+    for account_id in account_ids:
+        throttles.delete_item(Key={"key": f"UNIT_INVITE_REDEMPTION#{account_id}#WINDOW#{utc_hour}"})
+
+
+def _resolve_cleanup_account_ids(accounts: Any) -> set[str]:
+    emails = [email for key in _KNOWN_USER_EMAIL_ENV_KEYS if (email := os.getenv(key, "").strip())]
+    account_ids: set[str] = set()
+    for email in emails:
+        for item in _query_partition(
+            accounts,
+            IndexName="email-index",
+            KeyConditionExpression=Key("email").eq(email),
+        ):
+            if item.get("accountId"):
+                account_ids.add(item["accountId"])
+    return account_ids
+
+
+def _run_units_python_cleanup() -> None:
+    region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
+    endpoint_kwargs = _boto3_endpoint_kwargs()
+    dynamodb = boto3.resource("dynamodb", region_name=region, **endpoint_kwargs)
+    accounts = dynamodb.Table(_cleanup_table_name("accounts"))
+    profiles = dynamodb.Table(_cleanup_table_name("profiles"))
+    units = dynamodb.Table(_cleanup_table_name("units"))
+    ledger = dynamodb.Table(_cleanup_table_name("unit_campaign_ledger"))
+    throttles = dynamodb.Table(_cleanup_table_name("public_order_throttles"))
+    exports_bucket = os.getenv("EXPORTS_BUCKET", "").strip()
+    s3_client = boto3.client("s3", region_name=region, **endpoint_kwargs) if exports_bucket else None
+    try:
+        account_ids = _resolve_cleanup_account_ids(accounts)
+        _cleanup_units_for_accounts(account_ids, units, ledger, throttles, s3_client, exports_bucket)
+        for account_id in account_ids:
+            for profile in _query_partition(profiles, KeyConditionExpression=Key("ownerAccountId").eq(account_id)):
+                _delete_profile_unit_dependents(profile["profileId"], units, ledger)
+    except Exception as exc:
+        _handle_cleanup_error("Unit cleanup failed", exc)
+
+
 def _run_floci_python_cleanup() -> None:
     # Floci cleanup must stay O(partition size): scans over shared local tables
     # are slow and can touch records owned by other local suites.
@@ -301,30 +365,9 @@ def _run_floci_python_cleanup() -> None:
     throttles = dynamodb.Table(_cleanup_table_name("public_order_throttles"))
     exports_bucket = os.getenv("EXPORTS_BUCKET", "").strip()
     s3_client = boto3.client("s3", region_name=region, **endpoint_kwargs) if exports_bucket else None
-    utc_hour = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H")
 
-    emails = [email for key in _KNOWN_USER_EMAIL_ENV_KEYS if (email := os.getenv(key, "").strip())]
-    account_ids: set[str] = set()
-    for email in emails:
-        for item in _query_partition(
-            accounts,
-            IndexName="email-index",
-            KeyConditionExpression=Key("email").eq(email),
-        ):
-            if item.get("accountId"):
-                account_ids.add(item["accountId"])
-
-    unit_ids: set[str] = set()
-    for account_id in account_ids:
-        for grant in _query_partition(
-            units,
-            IndexName="accountId-unitId-index",
-            KeyConditionExpression=Key("accountId").eq(account_id),
-        ):
-            if grant.get("unitId"):
-                unit_ids.add(str(grant["unitId"]))
-    for unit_id in unit_ids:
-        _delete_unit_tree(unit_id, units, ledger, s3_client, exports_bucket)
+    account_ids = _resolve_cleanup_account_ids(accounts)
+    _cleanup_units_for_accounts(account_ids, units, ledger, throttles, s3_client, exports_bucket)
 
     for account_id in account_ids:
         for share in _query_partition(
@@ -349,8 +392,6 @@ def _run_floci_python_cleanup() -> None:
             _delete_profile_dependents(profile["profileId"], shares, invites, campaigns, orders, units)
             profiles.delete_item(Key={"ownerAccountId": profile["ownerAccountId"], "profileId": profile["profileId"]})
 
-        throttles.delete_item(Key={"key": f"UNIT_INVITE_REDEMPTION#{account_id}#WINDOW#{utc_hour}"})
-
     for flag in ("true", "false"):
         for item in _query_partition(
             catalogs,
@@ -372,6 +413,7 @@ def _run_data_cleanup() -> None:
     if _loopback_aws_endpoint():
         _run_floci_python_cleanup()
     else:
+        _run_units_python_cleanup()
         _run_typescript_cleanup()
 
 
@@ -864,13 +906,17 @@ def readonly_page(page: Page, request: pytest.FixtureRequest) -> Generator[Page,
 
 @pytest.fixture(scope="function")
 def smoke_page(browser: Browser, request: pytest.FixtureRequest) -> Generator[Page, None, None]:
+    email = os.environ.get("TEST_SMOKE_EMAIL", "").strip()
+    password = os.environ.get("TEST_SMOKE_PASSWORD", "").strip()
+    if not email or not password:
+        pytest.skip("TEST_SMOKE_EMAIL/TEST_SMOKE_PASSWORD are not configured for this environment")
     # Isolated context so smoke_page can coexist with contributor_page in a single test.
     context: BrowserContext = browser.new_context(ignore_https_errors=True)
     page: Page = context.new_page()
     console_log: list[str] = []
     _attach_console_log(page, console_log)
     try:
-        login(page, os.environ["TEST_SMOKE_EMAIL"], os.environ["TEST_SMOKE_PASSWORD"])
+        login(page, email, password)
         yield page
     finally:
         _dump_console_log_on_failure(request, console_log)

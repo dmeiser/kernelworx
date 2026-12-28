@@ -108,10 +108,13 @@ def format_unit_summary(meta: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def format_unit_detail(meta: Mapping[str, Any], *, sign_qr: bool = True) -> dict[str, Any]:
+def format_unit_detail(
+    meta: Mapping[str, Any], *, sign_qr: bool = True, active_invite_count: int | None = None
+) -> dict[str, Any]:
+    count = int(meta.get("activeInviteCount", 0)) if active_invite_count is None else active_invite_count
     return {
         **format_unit_summary(meta),
-        "activeInviteCount": int(meta.get("activeInviteCount", 0)),
+        "activeInviteCount": count,
         "paymentMethods": format_unit_payment_methods(meta, sign_qr=sign_qr),
     }
 
@@ -254,6 +257,7 @@ def _commit_invite_redeem(
     uow.delete(
         tables.units.table_name, {"pk": unit_pk, "sk": f"INVITE#{code}"}, condition_expression="attribute_exists(pk)"
     )
+    next_active = max(0, int(meta.get("activeInviteCount", 1)) - 1)
     if existing_grant is None:
         uow.put(
             tables.units.table_name,
@@ -271,9 +275,18 @@ def _commit_invite_redeem(
         uow.update(
             tables.units.table_name,
             {"pk": unit_pk, "sk": "METADATA"},
-            "SET adminCount = adminCount + :one, version = version + :one, updatedAt = :now, updatedByAccountId = :caller",
+            "SET adminCount = adminCount + :one, activeInviteCount = :cnt, version = version + :one, "
+            "updatedAt = :now, updatedByAccountId = :caller",
             condition_expression="attribute_exists(pk)",
-            expression_attribute_values={":one": 1, ":now": now, ":caller": caller},
+            expression_attribute_values={":one": 1, ":cnt": next_active, ":now": now, ":caller": caller},
+        )
+    else:
+        uow.update(
+            tables.units.table_name,
+            {"pk": unit_pk, "sk": "METADATA"},
+            "SET activeInviteCount = :cnt, version = version + :one, updatedAt = :now, updatedByAccountId = :caller",
+            condition_expression="attribute_exists(pk)",
+            expression_attribute_values={":one": 1, ":cnt": next_active, ":now": now, ":caller": caller},
         )
     idem.attach_put(
         uow, actor_id=caller, op="redeemUnitInvite", scope=code, fingerprint=fingerprint, result_payload=result
@@ -358,7 +371,8 @@ def create_unit(req: HttpRequest) -> HttpResponse:
 def get_unit(req: HttpRequest) -> HttpResponse:
     assert req.caller_account_id is not None
     meta, _ = unit_auth.verify_unit_admin(req.caller_account_id, req.path_params["unitId"])
-    return json_response(format_unit_detail(meta, sign_qr=True))
+    live_count = len(_live_unit_invites(str(meta["unitId"]), int(time.time())))
+    return json_response(format_unit_detail(meta, sign_qr=True, active_invite_count=live_count))
 
 
 def update_unit(req: HttpRequest) -> HttpResponse:
@@ -519,10 +533,7 @@ def revoke_unit_invite(req: HttpRequest) -> HttpResponse:
 
 def redeem_unit_invite(req: HttpRequest) -> HttpResponse:
     assert req.caller_account_id is not None
-    raw_code = require_dict_body(req.json_body).get("inviteCode")
-    if not isinstance(raw_code, str) or not raw_code.strip():
-        raise AppError(ErrorCode.INVALID_INPUT, "inviteCode is required")
-    code = raw_code.strip().upper()
+    code = ud.validate_invite_code(require_dict_body(req.json_body).get("inviteCode"))
     idem = IdempotencyGuard(tables.units.table_name)
     fp, replay = idem.check(
         actor_id=req.caller_account_id, op="redeemUnitInvite", scope=code, payload={"inviteCode": code}

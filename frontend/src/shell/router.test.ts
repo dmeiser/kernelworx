@@ -935,5 +935,13 @@ describe('shell/router', () => {
     expect(drawer.getAttribute('aria-hidden')).toBe('true');
     await renderCurrentRoute('/scouts/p1/campaigns/c1/orders');
     expect(drawer.hasAttribute('aria-hidden')).toBe(false);
+
+    const resetDialog = document.createElement('dialog');
+    resetDialog.dataset.resetOnClose = 'true';
+    resetDialog.innerHTML = '<div class="kw-error-slot"><p>Stale error</p></div><form><input value="x"></form>';
+    document.body.appendChild(resetDialog);
+    openModalDialog(resetDialog);
+    closeModalDialog(resetDialog);
+    expect(resetDialog.querySelector('.kw-error-slot')?.textContent).toBe('');
   });
 });

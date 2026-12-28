@@ -12,7 +12,11 @@
     {% endfor %}
   </div>
 
-  <div id="kw-unit-payment-error" class="kw-error-slot"></div>
+  <div id="kw-unit-payment-error" class="kw-error-slot">
+    {% if payment_error %}
+    <div class="kw-callout kw-callout--error" role="alert">{{ payment_error }}</div>
+    {% endif %}
+  </div>
   <form
     class="kw-unit-inline-form kw-mb-2"
     hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/payment-methods"
@@ -105,7 +109,7 @@
               <button
                 type="button"
                 class="kw-btn kw-btn--outlined-danger kw-btn--sm"
-                hx-delete="/api/ui/units/{{ unit.unitId | urlencode }}/payment-methods/{{ pm.paymentMethodId | urlencode }}/qr"
+                hx-delete="/api/ui/units/{{ unit.unitId | urlencode }}/payment-methods/{{ pm.paymentMethodId | urlencode }}/qr?expectedVersion={{ pm.version }}"
                 hx-target="#kw-main-content"
                 hx-swap="innerHTML"
                 hx-target-409="#kw-unit-payment-error"
@@ -129,6 +133,7 @@
     role="dialog"
     aria-modal="true"
     aria-labelledby="kw-unit-pm-rename-title-{{ pm.paymentMethodId }}"
+    data-reset-on-close="true"
   >
     <h2 id="kw-unit-pm-rename-title-{{ pm.paymentMethodId }}" class="kw-dialog-title">Rename Payment Method</h2>
     <form

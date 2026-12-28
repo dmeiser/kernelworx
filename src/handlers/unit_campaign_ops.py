@@ -241,6 +241,15 @@ def _handle_existing_membership(
             ErrorCode.CONFLICT, _REACTIVATE_CAMPAIGN_MSG, details={"subcode": "MEMBERSHIP_CAMPAIGN_IMMUTABLE"}
         )
     uc_pk, unit_pk, db_pid = str(uc["unitCampaignId"]), str(unit_meta["unitId"]), str(existing["profileId"])
+    campaign = tables.campaigns.get_item(Key={"profileId": db_pid, "campaignId": stored_cid}, ConsistentRead=True).get(
+        "Item"
+    )
+    if campaign is None:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Original Scout Campaign no longer exists",
+            details={"subcode": "MEMBERSHIP_CAMPAIGN_DELETED"},
+        )
     expected_ver = int(existing["version"])
     next_ver, now = expected_ver + 1, utc_now_iso()
     uow = TransactUnitOfWork()

@@ -310,7 +310,9 @@ def _index_html(req: HttpRequest) -> HttpResponse:
     )
 
 
-def _detail_html(req: HttpRequest, *, new_invite_code: str | None = None) -> HttpResponse:
+def _detail_html(
+    req: HttpRequest, *, new_invite_code: str | None = None, payment_error: str | None = None
+) -> HttpResponse:
     from . import rest_units as ops
 
     assert req.caller_account_id is not None
@@ -332,6 +334,7 @@ def _detail_html(req: HttpRequest, *, new_invite_code: str | None = None) -> Htt
         catalogs=_list_accessible_catalogs(req.caller_account_id),
         caller_account_id=req.caller_account_id,
         new_invite_code=new_invite_code,
+        payment_error=payment_error,
         unit_types=ud.UNIT_TYPES,
         us_states=ud.US_STATES,
         split_defaults=_SPLIT_DEFAULT_LABELS,
@@ -534,9 +537,17 @@ def register_ui_routes(router: Router) -> None:
         cache_control=_NO_STORE,
     )
     def ui_update_unit_payment_method(req: HttpRequest) -> HttpResponse:
-        ops.update_unit_payment_method(
-            _child_request(req, body=_payment_method_update_payload(parse_request_data(req)))
-        )
+        try:
+            ops.update_unit_payment_method(
+                _child_request(req, body=_payment_method_update_payload(parse_request_data(req)))
+            )
+        except AppError as exc:
+            if exc.error_code == ErrorCode.CONFLICT and exc.details.get("subcode") == "VERSION_MISMATCH":
+                return _detail_html(
+                    req,
+                    payment_error="This payment method was updated elsewhere. The view has been refreshed — please try again.",
+                )
+            raise
         return _with_toast(_detail_html(req), "Payment method updated")
 
     @router.route(
@@ -547,7 +558,15 @@ def register_ui_routes(router: Router) -> None:
         cache_control=_NO_STORE,
     )
     def ui_delete_unit_qr(req: HttpRequest) -> HttpResponse:
-        ops.delete_unit_qr(_child_request(req))
+        try:
+            ops.delete_unit_qr(_child_request(req, query=req.query_params))
+        except AppError as exc:
+            if exc.error_code == ErrorCode.CONFLICT and exc.details.get("subcode") == "VERSION_MISMATCH":
+                return _detail_html(
+                    req,
+                    payment_error="This payment method was updated elsewhere. The view has been refreshed — please try again.",
+                )
+            raise
         return _with_toast(_detail_html(req), "QR code removed")
 
     @router.route(

@@ -1233,11 +1233,14 @@ describe('shell/formInteractions', () => {
     }
     expect(htmx.ajax).not.toHaveBeenCalled();
 
+    const resultTarget = document.getElementById('kw-accept-invite-result')!;
+
     vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('unit redeem offline'));
     const fallbackDetail = {
       xhr: mkXhr(422, 'true'),
       elt: form,
       pathInfo: { requestPath: '/api/ui/profiles/invites/redeem' },
+      requestConfig: { parameters: new FormData(form) },
       shouldSwap: true,
       isError: true,
     };
@@ -1245,10 +1248,28 @@ describe('shell/formInteractions', () => {
     expect(fallbackDetail.shouldSwap).toBe(false);
     expect(fallbackDetail.isError).toBe(false);
     expect(htmx.ajax).toHaveBeenCalledWith('post', '/api/ui/units/invites/redeem', {
-      target: '#kw-accept-invite-result',
+      target: resultTarget,
       source: form,
       swap: 'innerHTML',
       values: { inviteCode: 'UNIT1234567890AB' },
+    });
+
+    const recordParamDetail = {
+      xhr: mkXhr(422, 'true'),
+      requestConfig: {
+        elt: form,
+        path: '/api/ui/profiles/invites/redeem',
+        parameters: { inviteCode: 'CODE1234567890AB' },
+      },
+      shouldSwap: true,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: recordParamDetail }));
+    expect(htmx.ajax).toHaveBeenLastCalledWith('post', '/api/ui/units/invites/redeem', {
+      target: resultTarget,
+      source: form,
+      swap: 'innerHTML',
+      values: { inviteCode: 'CODE1234567890AB' },
     });
 
     form.querySelector('input')?.remove();
@@ -1260,11 +1281,73 @@ describe('shell/formInteractions', () => {
     };
     document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: emptyCodeDetail }));
     expect(htmx.ajax).toHaveBeenLastCalledWith('post', '/api/ui/units/invites/redeem', {
-      target: '#kw-accept-invite-result',
+      target: resultTarget,
       source: form,
       swap: 'innerHTML',
       values: { inviteCode: '' },
     });
+
+    form.remove();
+    vi.mocked(htmx.ajax).mockClear();
+    const detachedDetail = {
+      xhr: mkXhr(422, 'true'),
+      elt: form,
+      pathInfo: { requestPath: '/api/ui/profiles/invites/redeem' },
+      shouldSwap: true,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: detachedDetail }));
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    document.body.appendChild(form);
+    resultTarget.remove();
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeSwap', { detail: { ...detachedDetail, shouldSwap: true, isError: true } }),
+    );
+    expect(htmx.ajax).not.toHaveBeenCalled();
+  });
+
+  it('filters join campaign options by selected profile and locks existing memberships', () => {
+    const isOptDisabled = (sel: HTMLSelectElement, val: string) =>
+      sel.querySelector<HTMLOptionElement>(`option[value="${val}"]`)!.disabled;
+    document.body.innerHTML = `
+      <form>
+        <select data-join-profile-select>
+          <option value="PROFILE#p1" data-membership-status="" data-membership-campaign-id="">One</option>
+          <option value="PROFILE#p2" data-membership-status="" data-membership-campaign-id="">Two</option>
+          <option value="PROFILE#p3" data-membership-status="ACTIVE" data-membership-campaign-id="CAMPAIGN#c3">Three</option>
+        </select>
+        <select data-join-campaign-select>
+          <option value="">Create new</option>
+          <optgroup label="One" data-profile-id="PROFILE#p1">
+            <option value="CAMPAIGN#c1" data-profile-id="PROFILE#p1">C1</option>
+          </optgroup>
+          <optgroup label="Two" data-profile-id="PROFILE#p2">
+            <option value="CAMPAIGN#c2" data-profile-id="PROFILE#p2">C2</option>
+          </optgroup>
+          <optgroup label="Three" data-profile-id="PROFILE#p3">
+            <option value="CAMPAIGN#c3" data-profile-id="PROFILE#p3">C3</option>
+          </optgroup>
+        </select>
+      </form>
+    `;
+    const profileSelect = document.querySelector<HTMLSelectElement>('[data-join-profile-select]')!;
+    const campaignSelect = document.querySelector<HTMLSelectElement>('[data-join-campaign-select]')!;
+    campaignSelect.value = 'CAMPAIGN#c1';
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: {} }));
+    expect(isOptDisabled(campaignSelect, 'CAMPAIGN#c1')).toBe(false);
+    expect(isOptDisabled(campaignSelect, 'CAMPAIGN#c2')).toBe(true);
+
+    profileSelect.value = 'PROFILE#p2';
+    profileSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(campaignSelect.value).toBe('');
+    expect(isOptDisabled(campaignSelect, 'CAMPAIGN#c1')).toBe(true);
+    expect(isOptDisabled(campaignSelect, 'CAMPAIGN#c2')).toBe(false);
+
+    profileSelect.value = 'PROFILE#p3';
+    profileSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(campaignSelect.value).toBe('CAMPAIGN#c3');
+    expect(isOptDisabled(campaignSelect, '')).toBe(true);
   });
 
   it('refreshes unit detail only when kw:unit-detail-refresh fires inside #kw-main-content with a safe URL', async () => {
@@ -1294,6 +1377,7 @@ describe('shell/formInteractions', () => {
     root.setAttribute('data-refresh-url', '/api/ui/units/UNIT%231');
     vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('refresh boom'));
     main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    expect(htmx.trigger).toHaveBeenCalledWith(main, 'htmx:abort');
     expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/units/UNIT%231', {
       target: main,
       source: main,

@@ -575,7 +575,12 @@ def cleanup_dynamodb_users(
             if grant.get("unitId"):
                 unit_ids.add(str(grant["unitId"]))
     for unit_id in unit_ids:
-        _delete_unit_tree(unit_id, units, ledger, s3_client, exports_bucket)
+        meta = units.get_item(Key={"pk": unit_id, "sk": "METADATA"}).get("Item") or {}
+        if meta.get("createdByAccountId") in account_items:
+            _delete_unit_tree(unit_id, units, ledger, s3_client, exports_bucket)
+        else:
+            for account_id in account_items:
+                units.delete_item(Key={"pk": unit_id, "sk": f"GRANT#{account_id}"})
 
     for account_id, account_item in account_items.items():
         for share in _query_partition(

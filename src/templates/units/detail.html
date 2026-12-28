@@ -383,7 +383,7 @@
               {% if catalogs %}
               {% for cat in catalogs %}
               <option value="{{ cat.catalogId }}">
-                {{ cat.catalogName }}{% if cat.catalogType == 'ADMIN_MANAGED' %} (Official){% endif %}
+                {{ cat.get('catalogName', '') }}{% if cat.get('catalogType') == 'ADMIN_MANAGED' %} (Official){% endif %}
               </option>
               {% endfor %}
               {% else %}

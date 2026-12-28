@@ -693,3 +693,52 @@ def test_unit_campaigns_join_roster_and_iam_scope(monkeypatch: pytest.MonkeyPatc
     scoped_detail = _ui_call("GET", f"/api/ui/units/{enc_uid}")
     assert scoped_detail["statusCode"] == 200
     assert_within_role_scope("lambda_unit_ops_execution", recorder, allowed_s3_prefixes=("payment-qr-codes/units/",))
+
+
+def test_ui_payment_method_version_mismatch_refreshes_detail() -> None:
+    unit = _seed_unit(unit_number=55, city="Golden", display_name="Pack 55 Golden")
+    enc_uid = _enc(unit["unitId"])
+    pm_resp = _ui_call("POST", f"/api/ui/units/{enc_uid}/payment-methods", form={"displayName": "Venmo"})
+    assert pm_resp["statusCode"] == 200
+    soup = BeautifulSoup(pm_resp["body"], "html.parser")
+    rename_form = soup.select_one("dialog[id^='kw-unit-pm-rename-dialog-'] form")
+    assert rename_form is not None
+    pm_id = str(rename_form["hx-post"]).rsplit("/", 1)[-1]
+
+    stale_update = _ui_call(
+        "POST",
+        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}",
+        form={"expectedVersion": "99", "displayName": "Venmo Updated"},
+    )
+    assert stale_update["statusCode"] == 200
+    assert "updated elsewhere" in stale_update["body"]
+
+    conflict_update = _ui_call(
+        "POST",
+        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}",
+        form={"expectedVersion": "1", "displayName": "Cash"},
+    )
+    assert conflict_update["statusCode"] == 422
+
+    stale_qr_delete = _ui_call(
+        "DELETE",
+        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}/qr",
+        query={"expectedVersion": "99"},
+    )
+    assert stale_qr_delete["statusCode"] == 200
+    assert "updated elsewhere" in stale_qr_delete["body"]
+
+    bad_qr_delete = _ui_call(
+        "DELETE",
+        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}/qr",
+        query={"expectedVersion": "abc"},
+    )
+    assert bad_qr_delete["statusCode"] == 422
+
+    with patch.object(rest_units, "delete_unit_qr", side_effect=AppError(ErrorCode.CONFLICT, "other conflict")):
+        other_qr_conflict = _ui_call(
+            "DELETE",
+            f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}/qr",
+            query={"expectedVersion": "1"},
+        )
+    assert other_qr_conflict["statusCode"] == 409

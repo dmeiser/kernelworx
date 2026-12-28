@@ -79,13 +79,19 @@ def _enc(value: str) -> str:
 
 
 def _call(
-    method: str, path: str, *, sub: str = OWNER_SUB, body: Any = None, raw_body: str | None = None
+    method: str,
+    path: str,
+    *,
+    sub: str = OWNER_SUB,
+    body: Any = None,
+    raw_body: str | None = None,
+    query: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     payload = raw_body if raw_body is not None else (json.dumps(body) if body is not None else "")
     event = {
         "httpMethod": method,
         "path": path,
-        "queryStringParameters": {},
+        "queryStringParameters": query or {},
         "headers": {"content-type": "application/json", "x-requested-with": "fetch"},
         "body": payload,
         "requestContext": {
@@ -312,11 +318,13 @@ def test_admins_invites_redeem_and_throttling(capsys: Any) -> None:
     first_code, second_code = active_codes[0], active_codes[1]
 
     assert _call("POST", "/api/v1/units/invites/redeem", sub=COLLAB_SUB, body={"inviteCode": "   "})[0] == 400
+    assert _call("POST", "/api/v1/units/invites/redeem", sub=COLLAB_SUB, body={"inviteCode": "X" * 3000})[0] == 400
     status, redeemed = _call(
         "POST", "/api/v1/units/invites/redeem", sub=COLLAB_SUB, body={"inviteCode": first_code.lower()}
     )
     assert status == 200 and redeemed["alreadyAdmin"] is False and redeemed["role"] == "UNIT_ADMIN"
     assert _call("GET", f"/api/v1/units/{_enc(uid)}/admins")[1]["adminCount"] == 2
+    assert _call("GET", f"/api/v1/units/{_enc(uid)}")[1]["activeInviteCount"] == ud.MAX_ACTIVE_UNIT_INVITES - 1
 
     # Replay is idempotent and does not increment throttle.
     status, replay = _call("POST", "/api/v1/units/invites/redeem", sub=COLLAB_SUB, body={"inviteCode": first_code})
@@ -327,6 +335,7 @@ def test_admins_invites_redeem_and_throttling(capsys: Any) -> None:
     status, already = _call("POST", "/api/v1/units/invites/redeem", sub=COLLAB_SUB, body={"inviteCode": second_code})
     assert status == 200 and already["alreadyAdmin"] is True
     assert _call("GET", f"/api/v1/units/{_enc(uid)}/admins")[1]["adminCount"] == 2
+    assert _call("GET", f"/api/v1/units/{_enc(uid)}")[1]["activeInviteCount"] == ud.MAX_ACTIVE_UNIT_INVITES - 2
 
     # Expired pointer fails and increments throttle; missing unit metadata also fails.
     _units().put_item(Item={"pk": "INVITE#EXPIRED000000000", "sk": "POINTER", "unitId": uid, "expiresAtEpoch": 1000})
@@ -487,7 +496,10 @@ def test_payment_methods_and_two_prefix_qr_lifecycle() -> None:
     fail_del_s3 = MagicMock(wraps=real_s3)
     fail_del_s3.delete_object.side_effect = _client_error("InternalError", "DeleteObject")
     with patch.object(unit_qr_ops, "get_s3_client", return_value=fail_del_s3):
-        assert _call("DELETE", f"{base}/{mid}/qr")[0] == 200
+        assert _call("DELETE", f"{base}/{mid}/qr", query={"expectedVersion": "not-an-int"})[0] == 400
+        assert _call("DELETE", f"{base}/{mid}/qr", query={"expectedVersion": "999"})[0] == 409
+        assert _call("DELETE", f"{base}/{mid}/qr", body={"expectedVersion": 999})[0] == 409
+        assert _call("DELETE", f"{base}/{mid}/qr", query={"expectedVersion": "   "})[0] == 200
     stored_pm = next(
         m for m in unit_qr_ops.get_unit_item(uid, "METADATA")["paymentMethods"] if m["paymentMethodId"] == mid
     )  # type: ignore[index]
@@ -749,6 +761,13 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants() -> None:
         and react["campaignId"] == "CAMPAIGN#match"
         and react["version"] == 3
     )
+
+    assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")[0] == 200
+    _campaigns().delete_item(Key={"profileId": "PROFILE#p-own", "campaignId": "CAMPAIGN#match"})
+    status, deleted_camp = _call(
+        "POST", "/api/v1/units/join", body={"joinCode": join_code, "profileId": "PROFILE#p-own"}
+    )
+    assert status == 409 and deleted_camp["error"]["details"]["subcode"] == "MEMBERSHIP_CAMPAIGN_DELETED"
 
     # List memberships includes owned and READ-shared profiles.
     _seed_profile(COLLAB_SUB, "PROFILE#p-write", "Write Scout")

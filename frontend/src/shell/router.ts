@@ -645,7 +645,15 @@ function snapshotResettableDialog(node: HTMLDialogElement): void {
   dialogInitialSnapshots.set(node, fragment);
 }
 
+function clearDialogErrorSlots(node: HTMLDialogElement): void {
+  if (node.dataset.resetOnClose !== 'true') return;
+  for (const slot of Array.from(node.querySelectorAll('.kw-error-slot'))) {
+    clearEl(slot);
+  }
+}
+
 function restoreResettableDialog(node: HTMLDialogElement): void {
+  clearDialogErrorSlots(node);
   const snapshot = dialogInitialSnapshots.get(node);
   const form = node.querySelector('form');
   if (!snapshot || !form) return;

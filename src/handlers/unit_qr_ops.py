@@ -341,6 +341,20 @@ def confirm_unit_qr_upload(req: HttpRequest) -> HttpResponse:
     return json_response(format_custom_payment_method(unit_pk, entry, sign_qr=True))
 
 
+def _optional_expected_version(req: HttpRequest) -> int | None:
+    raw: Any = req.query_params.get("expectedVersion")
+    if raw is None and isinstance(req.json_body, Mapping):
+        raw = req.json_body.get("expectedVersion")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    if isinstance(raw, str):
+        try:
+            raw = int(raw.strip())
+        except ValueError as exc:
+            raise AppError(ErrorCode.INVALID_INPUT, "expectedVersion must be a positive integer") from exc
+    return require_positive_int(raw, "expectedVersion")
+
+
 def delete_unit_qr(req: HttpRequest) -> HttpResponse:
     assert req.caller_account_id is not None
     meta, _ = verify_unit_admin(req.caller_account_id, req.path_params["unitId"])
@@ -348,6 +362,13 @@ def delete_unit_qr(req: HttpRequest) -> HttpResponse:
     methods = _custom_methods(meta)
     idx = _find_method_index(methods, method_id)
     entry = methods[idx]
+    expected_ver = _optional_expected_version(req)
+    if expected_ver is not None and int(entry.get("version", 1)) != expected_ver:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Payment method was updated by another request",
+            details={"subcode": "VERSION_MISMATCH"},
+        )
     if entry.get("qrCodeS3Key"):
         pending = _queue_cleanup_key(entry, entry["qrCodeS3Key"])
         now = utc_now_iso()

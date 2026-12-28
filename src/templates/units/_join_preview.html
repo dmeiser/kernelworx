@@ -26,9 +26,16 @@
     <div class="kw-field">
       <label class="kw-label" for="kw-join-profile-select">Scout Profile</label>
       <div class="kw-input-box">
-        <select id="kw-join-profile-select" class="kw-select" name="profileId" required>
+        <select id="kw-join-profile-select" class="kw-select" name="profileId" data-join-profile-select required>
           {% for ep in preview.eligibleProfiles %}
-          <option value="{{ ep.profileId }}">{{ ep.sellerName }}</option>
+          {% set membership = ep.get('existingMembership') %}
+          <option
+            value="{{ ep.profileId }}"
+            data-membership-status="{{ membership.status if membership else '' }}"
+            data-membership-campaign-id="{{ membership.campaignId if membership else '' }}"
+          >
+            {{ ep.sellerName }}{% if membership and membership.status == 'ACTIVE' %} (Already joined){% elif membership and membership.status == 'REMOVED' %} (Previously joined — will reactivate){% endif %}
+          </option>
           {% endfor %}
         </select>
       </div>
@@ -37,13 +44,13 @@
     <div class="kw-field">
       <label class="kw-label" for="kw-join-campaign-select">Scout Campaign (optional)</label>
       <div class="kw-input-box">
-        <select id="kw-join-campaign-select" class="kw-select" name="campaignId">
+        <select id="kw-join-campaign-select" class="kw-select" name="campaignId" data-join-campaign-select>
           <option value="">Create new Scout Campaign</option>
           {% for ep in preview.eligibleProfiles %}
           {% if ep.matchingCampaigns %}
-          <optgroup label="{{ ep.sellerName }}">
+          <optgroup label="{{ ep.sellerName }}" data-profile-id="{{ ep.profileId }}">
             {% for mc in ep.matchingCampaigns %}
-            <option value="{{ mc.campaignId }}">{{ mc.campaignName }} ({{ mc.campaignYear }})</option>
+            <option value="{{ mc.campaignId }}" data-profile-id="{{ ep.profileId }}">{{ mc.campaignName }} ({{ mc.campaignYear }})</option>
             {% endfor %}
           </optgroup>
           {% endif %}

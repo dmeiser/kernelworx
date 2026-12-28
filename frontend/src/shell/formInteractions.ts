@@ -25,7 +25,7 @@ interface HtmxBeforeSwapDetail {
   xhr?: Pick<XMLHttpRequest, 'status' | 'getResponseHeader'>;
   shouldSwap?: boolean;
   isError?: boolean;
-  requestConfig?: { elt?: Element | null; path?: unknown };
+  requestConfig?: { elt?: Element | null; path?: unknown; parameters?: FormData | Record<string, unknown> };
   pathInfo?: { requestPath?: unknown; finalRequestPath?: unknown };
 }
 
@@ -801,13 +801,82 @@ function syncPublicFormIfQty(target: Element): void {
   if (publicForm && target.matches('input[name^="qty_"]')) recalcPublicOrderTotal(publicForm);
 }
 
+function syncJoinCampaignGroup(group: HTMLOptGroupElement, selectedProfileId: string, locked: boolean): void {
+  const matches = !locked && group.dataset.profileId === selectedProfileId;
+  group.hidden = !matches;
+  group.disabled = !matches;
+}
+
+function syncJoinCampaignOption(option: HTMLOptionElement, selectedProfileId: string, lockedId: string): void {
+  if (lockedId) {
+    const isLockedMatch = option.value === lockedId;
+    option.hidden = !isLockedMatch;
+    option.disabled = !isLockedMatch;
+    return;
+  }
+  const ownerProfileId = option.dataset.profileId;
+  if (!ownerProfileId) {
+    option.hidden = false;
+    option.disabled = false;
+    return;
+  }
+  const matches = ownerProfileId === selectedProfileId;
+  option.hidden = !matches;
+  option.disabled = !matches;
+}
+
+function applyJoinCampaignSelection(select: HTMLSelectElement, lockedId: string): void {
+  if (lockedId) {
+    select.value = lockedId;
+    return;
+  }
+  const activeOption = select.selectedOptions[0];
+  if (activeOption && activeOption.disabled) {
+    select.value = '';
+  }
+}
+
+const LOCKED_MEMBERSHIP_STATUSES = new Set(['ACTIVE', 'REMOVED']);
+
+function lockedMembershipCampaignId(option: HTMLOptionElement | undefined): string {
+  if (!option) return '';
+  if (!LOCKED_MEMBERSHIP_STATUSES.has(option.dataset.membershipStatus ?? '')) return '';
+  return option.dataset.membershipCampaignId ?? '';
+}
+
+function syncJoinCampaignControls(campaignSelect: HTMLSelectElement, profileId: string, lockedId: string): void {
+  const locked = Boolean(lockedId);
+  for (const group of Array.from(campaignSelect.querySelectorAll('optgroup'))) {
+    syncJoinCampaignGroup(group, profileId, locked);
+  }
+  for (const option of Array.from(campaignSelect.querySelectorAll('option'))) {
+    syncJoinCampaignOption(option, profileId, lockedId);
+  }
+  applyJoinCampaignSelection(campaignSelect, lockedId);
+}
+
+function syncJoinCampaignSelect(root: ParentNode = document): void {
+  const profileSelect = root.querySelector<HTMLSelectElement>('[data-join-profile-select]');
+  const campaignSelect = root.querySelector<HTMLSelectElement>('[data-join-campaign-select]');
+  if (!profileSelect || !campaignSelect) return;
+  const lockedId = lockedMembershipCampaignId(profileSelect.selectedOptions[0]);
+  syncJoinCampaignControls(campaignSelect, profileSelect.value, lockedId);
+}
+
+function handleChangeEvent(target: Element): void {
+  if (target.matches('[data-join-profile-select]')) {
+    syncJoinCampaignSelect(target.closest('form') ?? document);
+  }
+  if (target instanceof HTMLInputElement) handleTypedChange(target);
+}
+
 function handleFormInputOrChange(evt: Event): void {
   const target = evt.target instanceof Element ? evt.target : null;
   if (!target) return;
   syncFormByScope(target);
   syncOrderEditorIfLineItemField(target);
   syncPublicFormIfQty(target);
-  if (evt.type === 'change' && target instanceof HTMLInputElement) handleTypedChange(target);
+  if (evt.type === 'change') handleChangeEvent(target);
 }
 
 function handleTypedChange(input: HTMLInputElement): void {
@@ -854,22 +923,37 @@ function isProfileInviteNotFound(detail: HtmxBeforeSwapDetail): boolean {
   return resolveBeforeSwapPathname(extractBeforeSwapRawPath(detail)) === PROFILE_INVITE_REDEEM_PATH;
 }
 
-function readInviteCodeFromForm(form: HTMLFormElement): string {
+function readInviteParam(params: FormData | Record<string, unknown> | undefined): unknown {
+  if (!params) return undefined;
+  return params instanceof FormData ? params.get('inviteCode') : params.inviteCode;
+}
+
+function readSubmittedInviteCode(detail: HtmxBeforeSwapDetail, form: HTMLFormElement): string {
+  const raw = readInviteParam(detail.requestConfig?.parameters);
+  if (typeof raw === 'string') return raw;
   const value = new FormData(form).get('inviteCode');
   return typeof value === 'string' ? value : '';
+}
+
+function resolveConnectedInviteFallback(detail: HtmxBeforeSwapDetail): [HTMLFormElement, HTMLElement] | null {
+  const form = resolveAcceptInviteForm(detail);
+  const resultTarget = document.getElementById('kw-accept-invite-result');
+  if (!form?.isConnected || !resultTarget) return null;
+  return [form, resultTarget];
 }
 
 function handleBeforeSwap(evt: Event): void {
   const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
   if (!detail || !isProfileInviteNotFound(detail)) return;
-  const form = resolveAcceptInviteForm(detail);
-  if (!form) return;
+  const fallback = resolveConnectedInviteFallback(detail);
+  if (!fallback) return;
+  const [form, resultTarget] = fallback;
   detail.shouldSwap = false;
   detail.isError = false;
-  const inviteCode = readInviteCodeFromForm(form);
+  const inviteCode = readSubmittedInviteCode(detail, form);
   void Promise.resolve(
     htmx.ajax('post', UNIT_INVITE_REDEEM_PATH, {
-      target: '#kw-accept-invite-result',
+      target: resultTarget,
       source: form,
       swap: 'innerHTML',
       values: { inviteCode },
@@ -892,12 +976,14 @@ function handleUnitDetailRefresh(evt: Event): void {
   if (!main || !isEventInsideElement(evt, main)) return;
   const refreshUrl = resolveUnitDetailRefreshUrl(main);
   if (!refreshUrl) return;
+  htmx.trigger?.(main, 'htmx:abort');
   void Promise.resolve(htmx.ajax('get', refreshUrl, { target: main, source: main, swap: 'innerHTML' })).catch(() => {});
 }
 
 function handleAfterSwap(evt: Event): void {
   syncCreateCampaignSubmit();
   syncPublicSettingsEnable();
+  syncJoinCampaignSelect(document);
   const detail = (evt as CustomEvent<HtmxAfterSwapDetail>).detail;
   scheduleRedirectIfPresent(detail?.target ?? document.body);
 }
