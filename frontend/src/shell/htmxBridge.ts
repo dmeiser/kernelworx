@@ -596,6 +596,7 @@ type ExtendedBeforeRequestDetails = {
 
 type ExtendedBeforeSwapDetails = Omit<HtmxBeforeSwapDetails, 'requestConfig'> & {
   elt?: Element | null;
+  selectOverride?: string;
   swapOverride?: string;
   requestConfig?: { verb?: string; elt?: Element | null };
 };
@@ -654,6 +655,7 @@ function applyErrorTarget(detail: ExtendedBeforeSwapDetails): void {
   if (!targetEl) return;
   detail.target = targetEl;
   detail.swapOverride = 'innerHTML';
+  detail.selectOverride = 'unset';
 }
 
 function handleBeforeRequest(evt: Event): void {

@@ -1183,6 +1183,7 @@ describe('shell/htmxBridge', () => {
       document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail }));
       expect(detail.target).toBe(formError);
       expect(detail.swapOverride).toBe('innerHTML');
+      expect(detail.selectOverride).toBe('unset');
       expect(detail.shouldSwap).toBe(true);
       expect(detail.isError).toBe(false);
     }

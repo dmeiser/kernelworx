@@ -592,6 +592,7 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
     assert 'id="kw-campaign-settings-form"' in html_set
     assert 'hx-target="this"' in html_set
     assert 'hx-select="#kw-campaign-settings-form"' in html_set
+    assert 'hx-disinherit="hx-select"' in html_set
     assert 'id="kw-delete-campaign-error"' in html_set
     assert 'hx-target-422="#kw-delete-campaign-error"' in html_set
     assert 'hx-target-409="#kw-delete-campaign-error"' in html_set

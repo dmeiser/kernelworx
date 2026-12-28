@@ -16,6 +16,7 @@
     hx-patch="/api/ui/campaigns/{{ campaign.get('campaignId', '') | urlencode }}"
     hx-target="this"
     hx-select="#kw-campaign-settings-form"
+    hx-disinherit="hx-select"
     hx-swap="outerHTML"
     hx-target-422="#kw-campaign-settings-error"
   >
