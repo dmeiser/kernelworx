@@ -8,6 +8,7 @@ import {
   consumeTargetRenderSeq,
   getCurrentRenderSeq,
   navigate,
+  resolveRoute,
   restoreModalDrawerIfNoOpenDialog,
   seedTargetRenderSeq,
 } from './router';
@@ -934,10 +935,18 @@ function handleOAuthRedirectComplete(): void {
   });
 }
 
+function handleTokenRefreshFailure(): void {
+  if (resolveRoute(window.location.pathname).kind === 'authed') {
+    redirectToLogin();
+    return;
+  }
+  clearAuthShellState();
+}
+
 const AUTH_HUB_HANDLERS: Record<string, () => void> = {
   signInWithRedirect: handleOAuthRedirectComplete,
   signedOut: clearAuthShellState,
-  tokenRefresh_failure: clearAuthShellState,
+  tokenRefresh_failure: handleTokenRefreshFailure,
   signedIn: () => {
     void refreshIdToken();
   },

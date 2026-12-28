@@ -1458,4 +1458,54 @@ describe('shell/htmxBridge', () => {
     document.body.dispatchEvent(new CustomEvent('htmx:sendError'));
     expect(document.querySelectorAll('.kw-toast')).toHaveLength(beforeManaged + 1);
   });
+
+  it('redirects protected routes to login without replaying on mid-refresh tokenRefresh_failure', async () => {
+    mountBridge();
+    let hubCallback: ((data: { payload: { event: string } }) => void) | null = null;
+    vi.mocked(amplifyUtils.Hub.listen).mockImplementationOnce((_ch, cb) => {
+      hubCallback = cb as never;
+      return () => {};
+    });
+    installAuthHubListener();
+
+    window.history.replaceState({}, '', '/home');
+    const frame = document.createElement('div');
+    frame.id = SHELL_FRAME_ID;
+    document.body.appendChild(frame);
+    vi.mocked(router.navigate).mockClear();
+    vi.mocked(htmx.ajax).mockClear();
+
+    let rejectRefresh!: (err: Error) => void;
+    vi.mocked(amplifyAuth.fetchAuthSession).mockImplementationOnce(
+      () => new Promise<never>((_resolve, reject) => (rejectRefresh = reject)),
+    );
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 401, responseText: '', getResponseHeader: () => '' },
+          target: frame,
+          requestConfig: { verb: 'get', path: '/api/ui/account/shell?_cv=0', headers: {} },
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(typeof rejectRefresh).toBe('function'));
+    hubCallback!({ payload: { event: 'tokenRefresh_failure' } });
+    rejectRefresh(new Error('Refresh token revoked'));
+    await awaitPendingTargetRetry(frame);
+
+    expect(document.getElementById(SHELL_FRAME_ID)).toBeNull();
+    expect(router.navigate).toHaveBeenCalledWith(`/login?redirect=${encodeURIComponent('/home')}`, true);
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    for (const path of ['/login', '/o/c1/t1']) {
+      window.history.replaceState({}, '', path);
+      vi.mocked(router.navigate).mockClear();
+      const nonAuthedFrame = document.createElement('div');
+      nonAuthedFrame.id = SHELL_FRAME_ID;
+      document.body.appendChild(nonAuthedFrame);
+      hubCallback!({ payload: { event: 'tokenRefresh_failure' } });
+      expect(document.getElementById(SHELL_FRAME_ID)).toBeNull();
+      expect(router.navigate).not.toHaveBeenCalled();
+    }
+  });
 });
