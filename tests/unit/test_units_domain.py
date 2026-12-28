@@ -265,7 +265,7 @@ def test_qr_upload_keys_validation_and_magic_bytes() -> None:
         ("UNIT#u1", "pm-1", "payment-qr-codes/units/u1/pm-1/uploads/sub/a.png"),
         ("UNIT#u1", "pm-1", "payment-qr-codes/units/u1/pm-1/uploads/.png"),
         ("UNIT#u1", "pm-1", "payment-qr-codes/units/u1/pm-1/uploads/a.gif"),
-        ("UNIT#u1", "pm-1", "payment-qr-codes/units/u1/pm-1/uploads/noext"),
+        ("UNIT#u1", "pm-1", "payment-qr-codes/units/u1/pm-1/uploads/no-extension"),
     ):
         with pytest.raises(AppError) as exc:
             units.validate_unit_qr_upload_key(bad_unit, bad_pm, bad_key)

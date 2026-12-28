@@ -296,9 +296,9 @@ def _commit_new_membership(
         uow.update(
             tables.campaigns.table_name,
             {"profileId": db_pid, "campaignId": target_cid},
-            "SET unitId = :uid, unitCampaignId = :ucid, updatedAt = :now",
+            "SET unitId = :uid, unitCampaignId = :uc_id, updatedAt = :now",
             condition_expression="attribute_exists(campaignId)",
-            expression_attribute_values={":uid": unit_pk, ":ucid": uc_pk, ":now": now},
+            expression_attribute_values={":uid": unit_pk, ":uc_id": uc_pk, ":now": now},
         )
     else:
         target_cid = str(ids.ensure_campaign_id(str(uuid.uuid4())))

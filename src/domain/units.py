@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+import string
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -100,9 +101,9 @@ MAX_CAMPAIGN_NAME_LENGTH = 120
 MIN_CAMPAIGN_YEAR = 2000
 MAX_CAMPAIGN_YEAR = 2100
 
-_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+_CODE_ALPHABET = "".join(ch for ch in "23456789" + string.ascii_uppercase if ch not in "ILO")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-_ALNUM_CODE_RE_CACHE: dict[int, re.Pattern[str]] = {
+_CODE_RE_CACHE: dict[int, re.Pattern[str]] = {
     UNIT_INVITE_CODE_LENGTH: re.compile(rf"^[A-Z0-9]{{{UNIT_INVITE_CODE_LENGTH}}}$"),
     UNIT_JOIN_CODE_LENGTH: re.compile(rf"^[A-Z0-9]{{{UNIT_JOIN_CODE_LENGTH}}}$"),
 }
@@ -453,7 +454,7 @@ def _generate_code(length: int) -> str:
 
 def _validate_code(code: Any, length: int, label: str) -> str:
     cleaned = _require_clean_str(code, label).strip().upper()
-    if not _ALNUM_CODE_RE_CACHE[length].fullmatch(cleaned):
+    if not _CODE_RE_CACHE[length].fullmatch(cleaned):
         raise AppError(ErrorCode.INVALID_INPUT, f"{label} must be a {length}-character alphanumeric code")
     return cleaned
 

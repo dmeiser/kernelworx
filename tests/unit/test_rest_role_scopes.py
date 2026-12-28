@@ -992,7 +992,7 @@ def test_unit_ops_role_scope(
     assert status == 200
     status, _ = _invoke(
         rest_units.lambda_handler,
-        _event("POST", "/api/v1/units/invites/redeem", sub=OTHER_SUB, body={"inviteCode": "BADCODE123456789"}),
+        _event("POST", "/api/v1/units/invites/redeem", sub=OTHER_SUB, body={"inviteCode": "MISSING123456789"}),
     )
     assert status == 404
     status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/{enc_uid}/admins"))
@@ -1060,14 +1060,14 @@ def test_unit_ops_role_scope(
         ),
     )
     assert status == 201
-    enc_ucid = uc["unitCampaignId"].replace("#", "%23")
+    enc_uc_id = uc["unitCampaignId"].replace("#", "%23")
     status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/{enc_uid}/campaigns"))
     assert status == 200
     status, _ = _invoke(
         rest_units.lambda_handler,
         _event(
             "PATCH",
-            f"/api/v1/units/{enc_uid}/campaigns/{enc_ucid}",
+            f"/api/v1/units/{enc_uid}/campaigns/{enc_uc_id}",
             body={"campaignName": "Fall 2026 A", "expectedVersion": 1},
         ),
     )
@@ -1093,13 +1093,13 @@ def test_unit_ops_role_scope(
         ),
     )
     assert status == 201
-    status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/{enc_uid}/campaigns/{enc_ucid}"))
+    status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/{enc_uid}/campaigns/{enc_uc_id}"))
     assert status == 200
     status, _ = _invoke(rest_units.lambda_handler, _event("GET", "/api/v1/units/memberships"))
     assert status == 200
     status, _ = _invoke(
         rest_units.lambda_handler,
-        _event("DELETE", f"/api/v1/units/{enc_uid}/campaigns/{enc_ucid}/members/PROFILE%23s1"),
+        _event("DELETE", f"/api/v1/units/{enc_uid}/campaigns/{enc_uc_id}/members/PROFILE%23s1"),
     )
     assert status == 200
     status, _ = _invoke(
