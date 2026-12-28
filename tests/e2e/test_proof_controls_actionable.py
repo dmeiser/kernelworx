@@ -29,15 +29,19 @@ Status legend (mirrored in ``tests/e2e/proof_registry.py`` and
 * ``test_proof_add_slot_actionable_on_active_event`` — EXPECTED RED on unfixed
   dev: ``isScheduled`` gates *Add Slot* to ``SCHEDULED`` events only.
 * ``test_proof_unit_join_qr_present`` — EXPECTED RED on unfixed dev: the join
-  code renders as copy-text only; no scannable QR exists anywhere in the unit
-  surfaces.
+  code renders as copy-text only. The integrated parent (9671278f) adds the
+  *Join Invite* dialog with an alt-identified QR; the test follows that UI.
 * ``test_proof_join_unit_campaign_without_seller_campaign`` — EXPECTED RED on
   unfixed dev: ``/join`` dead-ends on *"This profile has no campaigns yet."*
-  Cross-lane dependency: the join mutation must also accept a missing seller
-  campaign for the full success path.
+  The integrated parent (9671278f) implements a frontend-only create-then-join
+  path (inline *Create Campaign* on the locked unit catalog, then the existing
+  ``JOIN_UNIT_CAMPAIGN``; no backend contract change), and the test drives
+  exactly that flow with the zero-campaign actor.
 * ``test_proof_accept_invite_modes_actionable_*`` and
   ``test_proof_share_invite_controls_actionable_*`` — proof of the controls
-  the screenshots reported as broken; green iff the controls work.
+  the screenshots reported as broken; green iff the controls work. The
+  accept-invite tests cover all three invite modes (the integrated parent
+  added the *Unit Campaign Invite* mode).
 """
 
 from __future__ import annotations
@@ -75,16 +79,6 @@ FLOW_SS_ADD_SLOT = "FLOW-SS-11"
 
 #: The three inventory row actions the reported overlap involves.
 INVENTORY_ACTIONS = ("Record Receipt", "Adjust Stock", "Adjust On Order")
-
-#: Selectors for a scannable QR representation of the join code. The fix lane
-#: is free to render the QR however it likes PROVIDED the element carries a
-#: "qr"/"join" marker in alt/aria-label/data-testid — an unlabelled QR is an
-#: accessibility failure anyway, so refusing it is correct, not brittle.
-QR_MARKER_SELECTOR = (
-    "img[alt*='qr' i], img[alt*='join' i], "
-    "canvas[aria-label*='qr' i], svg[aria-label*='qr' i], svg[aria-label*='join' i], "
-    "[data-testid*='qr' i], [data-testid*='join-code' i]"
-)
 
 
 @pytest.fixture(scope="module")
@@ -201,15 +195,17 @@ def test_proof_add_slot_actionable_on_active_event(owner_page: Page, _module_sta
 
 @pytest.mark.smoke
 def test_proof_accept_invite_modes_actionable_desktop(owner_page: Page) -> None:
-    """Both invite-mode toggles are actionable and the unit-mode form works."""
+    """All three invite-mode toggles are actionable; unit and unit-campaign forms render."""
     base = BasePage(owner_page)
     base.navigate("/accept-invite")
     base.wait_for_loading()
 
     profile_toggle = owner_page.get_by_role("button", name="Scout Share Invite")
     unit_toggle = owner_page.get_by_role("button", name="Unit Admin Invite")
+    campaign_toggle = owner_page.get_by_role("button", name="Unit Campaign Invite")
     expect_actionable(owner_page, profile_toggle, name="Scout Share Invite toggle")
     expect_actionable(owner_page, unit_toggle, name="Unit Admin Invite toggle")
+    expect_actionable(owner_page, campaign_toggle, name="Unit Campaign Invite toggle")
 
     # Switching to unit mode swaps the form copy and keeps every control usable.
     unit_toggle.click()
@@ -225,17 +221,33 @@ def test_proof_accept_invite_modes_actionable_desktop(owner_page: Page) -> None:
     )
     capture_evidence(owner_page, FLOW_ACCEPT_INVITE, "accept-invite-unit-mode-desktop")
 
+    # The third mode (the reported missing option) renders the shared join
+    # workflow: join-code field + Look Up, both actionable.
+    campaign_toggle.click()
+    expect(owner_page.get_by_role("heading", name="Accept Unit Campaign Invite").first).to_be_visible(timeout=10_000)
+    expect_actionable(
+        owner_page, owner_page.get_by_label("Join Code").first, name="Join Code field (unit-campaign mode)"
+    )
+    expect_actionable(
+        owner_page,
+        owner_page.get_by_role("main").get_by_role("button", name="Look Up", exact=True).first,
+        name="Look Up (unit-campaign mode)",
+    )
+    capture_evidence(owner_page, FLOW_ACCEPT_INVITE, "accept-invite-unit-campaign-mode-desktop")
+
 
 @pytest.mark.smoke
 def test_proof_accept_invite_modes_actionable_mobile(owner_page: Page) -> None:
-    """The same toggles and unit-mode form stay actionable on a phone viewport."""
+    """The same toggles and mode forms stay actionable on a phone viewport."""
     use_mobile_viewport(owner_page)
     base = BasePage(owner_page)
     base.navigate("/accept-invite")
     base.wait_for_loading()
 
     unit_toggle = owner_page.get_by_role("button", name="Unit Admin Invite")
+    campaign_toggle = owner_page.get_by_role("button", name="Unit Campaign Invite")
     expect_actionable(owner_page, unit_toggle, name="Unit Admin Invite toggle (mobile)")
+    expect_actionable(owner_page, campaign_toggle, name="Unit Campaign Invite toggle (mobile)")
     unit_toggle.click()
     expect(owner_page.get_by_role("heading", name="Accept Unit Admin Invite").first).to_be_visible(timeout=10_000)
     expect_actionable(
@@ -244,6 +256,11 @@ def test_proof_accept_invite_modes_actionable_mobile(owner_page: Page) -> None:
         name="Accept Invite (unit mode, mobile)",
     )
     capture_evidence(owner_page, FLOW_ACCEPT_INVITE, "accept-invite-unit-mode-mobile")
+
+    campaign_toggle.click()
+    expect(owner_page.get_by_role("heading", name="Accept Unit Campaign Invite").first).to_be_visible(timeout=10_000)
+    expect_actionable(owner_page, owner_page.get_by_label("Join Code").first, name="Join Code field (mobile)")
+    capture_evidence(owner_page, FLOW_ACCEPT_INVITE, "accept-invite-unit-campaign-mode-mobile")
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +321,7 @@ def test_proof_share_invite_controls_actionable_mobile(owner_page: Page, ensure_
 
 
 # ---------------------------------------------------------------------------
-# Unit join QR — the reported missing scan surface
+# Unit join QR — the reported missing scan surface (Join Invite dialog, 9671278f)
 # ---------------------------------------------------------------------------
 
 
@@ -312,10 +329,14 @@ def test_proof_share_invite_controls_actionable_mobile(owner_page: Page, ensure_
 def test_proof_unit_join_qr_present(owner_page: Page, _module_state: dict[str, object]) -> None:
     """The unit campaign's join code has a scannable QR representation.
 
-    EXPECTED RED until the fix lane adds one: today the Campaigns tab renders
-    the join code as copy-text plus a copy button only. The assertion accepts
-    any ``img``/``canvas``/``svg`` carrying a qr/join marker (alt, aria-label,
-    or data-testid) inside the unit detail's main content.
+    EXPECTED RED on unfixed dev (the Campaigns tab renders the join code as
+    copy-text plus a copy button only). On the integrated tree the fix
+    presents the QR behind the campaign row's *Join Invite* action, so the
+    test proves that control actionable, then that the dialog carries an
+    alt-identified PNG-data-URL QR next to the visible join code and the
+    canonical ``/join?code=...`` URL the QR encodes. (QR payload round trip:
+    proven in the frontend suite — a browser cannot decode a QR without extra
+    dependencies.)
     """
     seeded = _require(_module_state, "seeded")
     units = UnitsPage(owner_page)
@@ -326,56 +347,91 @@ def test_proof_unit_join_qr_present(owner_page: Page, _module_state: dict[str, o
     expect(main.get_by_text(re.compile(rf"Join code:.*{re.escape(seeded.join_code)}")).first).to_be_visible(
         timeout=15_000
     )
-    expect(main.locator(QR_MARKER_SELECTOR).first).to_be_visible(timeout=10_000)
-    capture_evidence(owner_page, FLOW_JOIN_QR, "unit-join-qr")
+    invite_button = main.get_by_role("button", name="Join Invite", exact=True).first
+    expect_actionable(owner_page, invite_button, name="Join Invite action on the campaign row")
+    capture_evidence(owner_page, FLOW_JOIN_QR, "campaign-row-join-invite-action")
+
+    dialog = units.open_join_invite_dialog(seeded.unit_campaign_name)
+    qr = units.join_invite_qr_image().first
+    expect(qr).to_be_visible(timeout=15_000)
+    qr_src = qr.get_attribute("src") or ""
+    assert qr_src.startswith("data:image/png;base64,"), (
+        f"The join QR must render as a generated PNG data URL; got: {qr_src[:48]!r}"
+    )
+    dialog_text = units.join_invite_dialog_text()
+    assert seeded.join_code in dialog_text, f"The dialog must show the visible join code; got: {dialog_text!r}"
+    assert f"/join?code={seeded.join_code}" in dialog_text, (
+        f"The dialog must show the canonical invite URL; got: {dialog_text!r}"
+    )
+    capture_evidence(owner_page, FLOW_JOIN_QR, "join-invite-dialog-qr")
+
+    dialog.get_by_role("button", name="Close", exact=True).click()
+    expect(dialog).to_be_hidden(timeout=10_000)
 
 
 # ---------------------------------------------------------------------------
-# Join WITHOUT an existing seller campaign — the reported dead end
+# Join WITHOUT an existing seller campaign — create-then-join path (9671278f)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.smoke
 @pytest.mark.slow
 def test_proof_join_unit_campaign_without_seller_campaign(owner_page: Page, _module_state: dict[str, object]) -> None:
-    """A profile with zero campaigns can still join a unit campaign by code.
+    """A profile with zero campaigns can still join, via the create-then-join path.
 
-    EXPECTED RED until the fix lands: ``/join`` currently requires a selected
-    seller campaign and dead-ends on *"This profile has no campaigns yet."*
-    for a fresh profile. The full success path additionally depends on the
-    join mutation accepting a missing seller campaign (cross-lane).
+    EXPECTED RED on unfixed dev: ``/join`` dead-ends on *"This profile has no
+    campaigns yet."* with Join disabled. On the integrated tree (9671278f) the
+    fix is frontend-only — no backend contract change: the no-campaigns state
+    offers *Create Campaign* (name/year defaulted to the unit campaign, catalog
+    locked to the unit campaign's), the standard ``CREATE_CAMPAIGN`` mutation
+    runs, the created campaign is auto-selected, and ``JOIN_UNIT_CAMPAIGN``
+    completes with its server-side invariants untouched. The user's scenario —
+    no pre-existing campaign — is still the actor here.
     """
     seeded = _require(_module_state, "seeded")
     fresh_name = f"Proof Joiner {uuid4().hex[:8]}"
 
-    # Create a brand-new profile with no campaigns through the real dialog.
+    # A brand-new profile is the deterministic zero-campaign actor.
     dashboard = DashboardPage(owner_page)
     dashboard.goto()
-    dashboard.wait_for_profiles_loaded()
-    dashboard._create_scout_button().click()  # noqa: SLF001 — established conftest idiom
-    dialog = owner_page.get_by_role("dialog")
-    owner_page.get_by_label("Scout Name").fill(fresh_name)
-    owner_page.get_by_role("button", name="Create Scout").click()
-    expect(dialog).to_be_hidden(timeout=15_000)
-    dashboard.wait_for_profiles_loaded()
+    dashboard.create_scout(fresh_name)
 
     # Join through the seeded campaign's code (auto-lookup on mount).
     units = UnitsPage(owner_page)
     units.goto_join(seeded.join_code)
-    expect(owner_page.get_by_text("Status: Active").first).to_be_visible(timeout=15_000)
+    units.wait_for_join_workflow_active()
     units.select_profile(fresh_name)
 
-    # The product contract: with an active unit campaign looked up and the
-    # profile selected, Join is actionable even though the profile owns no
-    # campaigns yet.
-    join_button = owner_page.get_by_role("button", name="Join Campaign", exact=True)
-    expect_actionable(owner_page, join_button, name="Join Campaign (profile without campaigns)")
+    # The former dead end now offers the obvious create path, and Join stays
+    # locked until a campaign on the unit catalog exists (server invariant).
+    expect(owner_page.get_by_text("This profile has no campaigns yet").first).to_be_visible(timeout=15_000)
+    create_prompt = owner_page.get_by_role("button", name="Create Campaign", exact=True).first
+    expect_actionable(owner_page, create_prompt, name="Create Campaign prompt (no-campaigns join state)")
+    expect(units.get_by_role_button("Join Campaign")).to_be_disabled()
+
+    dialog = units.open_create_join_campaign_dialog()
+    expect_actionable(
+        owner_page, dialog.get_by_label("Campaign Name").first, name="Campaign Name (create-for-join dialog)"
+    )
+    assert units.create_join_campaign_default_name(dialog) == seeded.unit_campaign_name, (
+        "The new campaign must default to the unit campaign's name"
+    )
+    assert units.locked_catalog_label_visible(dialog), "The catalog must be locked to the unit campaign's"
+    capture_evidence(owner_page, FLOW_JOIN_NO_CAMPAIGN, "create-campaign-for-join-dialog")
+
+    units.submit_create_join_campaign_dialog(dialog, campaign_name=f"Proof Join Seller Campaign {uuid4().hex[:8]}")
+
+    # The created campaign is auto-selected and unlocks the join.
+    join_button = units.get_by_role_button("Join Campaign")
+    expect_actionable(owner_page, join_button, name="Join Campaign (after auto-selected created campaign)")
+    capture_evidence(owner_page, FLOW_JOIN_NO_CAMPAIGN, "join-unlocked-after-create")
     join_button.click()
     alert = owner_page.get_by_role("alert").first
     expect(alert).to_be_visible(timeout=15_000)
     assert "successfully joined" in alert.inner_text().lower(), (
         f"Join success message expected; got: {alert.inner_text()!r}"
     )
+    capture_evidence(owner_page, FLOW_JOIN_NO_CAMPAIGN, "join-success-after-create")
 
     # The membership renders on the unit's Campaigns tab.
     units.goto_unit(seeded.unit_id)
@@ -383,4 +439,3 @@ def test_proof_join_unit_campaign_without_seller_campaign(owner_page: Page, _mod
     assert units.wait_for_membership(fresh_name), (
         f"The joined membership '{fresh_name}' must render on the campaign row"
     )
-    capture_evidence(owner_page, FLOW_JOIN_NO_CAMPAIGN, "join-without-campaign")

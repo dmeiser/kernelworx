@@ -174,10 +174,10 @@ fix lanes land — a red test there is the audit's evidence, not a regression.
 | 1 | Overlapping inventory actions | `InventoryPositionsSection` row actions | FLOW-OVERLAP, FLOW-CONTROLS | `test_proof_inventory_row_actions_no_overlap_{desktop,mobile}`, `test_proof_inventory_actions_actionable_{desktop,mobile}` | RED (overlap real) until fix; actionability half may be green |
 | 2 | Overlapping Show & Sell datetime labels | `ShowAndSellsSection` card + `ShowAndSellDetailPage` header | FLOW-SS-12, FLOW-SS-13 | `test_proof_event_card_datetime_no_overlap_{desktop,mobile}`, `test_proof_event_header_window_no_overlap_{desktop,mobile}` | RED until fix |
 | 3 | No *Add Slot* on ACTIVE event | `EventSlotsAndSignupsSection` `isScheduled` gate | FLOW-SS-11 | `test_proof_add_slot_actionable_on_active_event` (seeds a provably ACTIVE event; asserts button actionable **and** its dialog's Label field actionable) | RED until fix |
-| 4 | Impossible unit join without existing campaign | `JoinUnitCampaignPage` selection gate + `JOIN_UNIT_CAMPAIGN` input | FLOW-UNITS-14 | `test_proof_join_unit_campaign_without_seller_campaign` (fresh zero-campaign profile → lookup → Join actionable → success alert → membership on the unit) | RED until fix; **cross-lane**: the mutation must also accept a missing seller campaign |
-| 5 | No Unit Campaign option on Accept Invite | `AcceptInvitePage` toggle group | FLOW-UNITS-16 | `test_proof_accept_invite_modes_actionable_{desktop,mobile}` (both toggles actionable; unit mode swaps copy; code field editable; Accept actionable) | GREEN iff controls work — distinguishes "missing control" from "state-dependent rendering" |
-| 6 | Broken Write/Generate Invite controls | `ScoutManagementPage` permission checkboxes + disabled-state logic | FLOW-INVITE-UI | `test_proof_share_invite_controls_actionable_{desktop,mobile}` (Read checked by default, Write toggles checked, Generate actionable → click → `New Invite Code:` alert) | GREEN iff controls work |
-| 7 | Missing unit-join QR | `UnitCampaignsSection` join-code row (copy-text only today) | FLOW-UNITS-15 | `test_proof_unit_join_qr_present` (accepts any `img`/`canvas`/`svg` carrying a qr/join marker in alt/aria-label/data-testid inside the unit detail) | RED until fix; unlabelled QRs are refused by design (accessibility) |
+| 4 | Impossible unit join without existing campaign | `JoinUnitCampaignPage` selection gate | FLOW-UNITS-14 | `test_proof_join_unit_campaign_without_seller_campaign` (zero-campaign profile → lookup → *Create Campaign* prompt actionable + Join disabled → dialog defaults to the unit campaign's name with the catalog locked → submit → auto-select → Join actionable → success alert → membership on the unit) | RED on unfixed dev; **fixed in integrated parent 9671278f (frontend-only — no backend contract change)**: inline create via the existing `CREATE_CAMPAIGN` on the unit catalog, then the existing `JOIN_UNIT_CAMPAIGN` |
+| 5 | No Unit Campaign option on Accept Invite | `AcceptInvitePage` toggle group | FLOW-UNITS-16 | `test_proof_accept_invite_modes_actionable_{desktop,mobile}` (all three toggles actionable; unit-mode form usable; unit-campaign mode renders the shared join workflow — Join Code + Look Up actionable) | RED on unfixed dev (option absent); fixed in integrated parent 9671278f (`?mode=unit-campaign` third mode) |
+| 6 | Broken Write/Generate Invite controls | `ScoutManagementPage` permission checkboxes + disabled-state logic | FLOW-INVITE-UI | `test_proof_share_invite_controls_actionable_{desktop,mobile}` (Read checked by default, Write toggles checked, Generate actionable → click → `New Invite Code:` alert) | Green either way: 592803ad's Real-Chromium repro proved the toggle logic was never broken (the screenshot state was an unexplained empty-selection state); its fix adds inline error visibility, which this test does not depend on |
+| 7 | Missing unit-join QR | `UnitCampaignsSection` join-code row (copy-text only today) | FLOW-UNITS-15 | `test_proof_unit_join_qr_present` (*Join Invite* action actionable → dialog carries an alt-identified QR as a PNG data URL, the visible join code, and the canonical `/join?code=` URL) | RED on unfixed dev (copy-text only); fixed in integrated parent 9671278f (Join Invite dialog with QR) |
 
 ## 7. Shallow-test ledger (honest inventory)
 
@@ -226,11 +226,14 @@ business assertions live in sibling flows as noted.
   and `shellcheck` on the runner. First verdicts come from
   `make test-e2e-proof` (local, against dev) or the CI ephemeral E2E job.
 * **B2 — Expected-red flows until sibling fix lanes merge.** Defect gaps
-  §6 rows 1–4 and 7 (FLOW-OVERLAP, FLOW-SS-11/12/13, FLOW-UNITS-14/15) are
-  written against the *desired* product behaviour and must be RED on unfixed
-  dev. Integration order: merge the fix lanes first, then the proof run goes
-  green; a green proof run *before* the fixes land would mean the assertion
-  is wrong, not that the defect was never real.
+  §6 rows 1–3 (FLOW-OVERLAP, FLOW-SS-11/12/13) are written against the
+  *desired* product behaviour and must be RED on unfixed dev; a green proof
+  run *before* those fixes land would mean the assertion is wrong, not that
+  the defect was never real. Rows 4, 5 and 7 (FLOW-UNITS-14/15/16) are
+  already fixed on the integrated parent (9671278f): they must be **GREEN**
+  on the integrated tree — a red there means the proof test drifted from the
+  shipped UI or the fix is incomplete, and the test (not the fix) is what to
+  re-inspect first.
 * **B3 — FLOW-AUTH-05 (password reset) is BLOCKED.** The reset-email
   round-trip needs an inbox the harness cannot read; `test_forgot_password_page_loads`
   is skipped pending #117. Only the render-level reachability check exists.
@@ -242,10 +245,18 @@ business assertions live in sibling flows as noted.
 * **B5 — `shareProfileDirect` has no browser happy path.** The mutation is
   reachable only via API (live-API contract covered); there is no UI that
   calls it, so no e2e flow can claim it. Recorded in Appendix B.
-* **B6 — FLOW-UNITS-14 has a server-side dependency.** Even with the frontend
-  gate lifted, `JOIN_UNIT_CAMPAIGN` must accept a missing seller campaign for
-  the success path; if the fix lane only touches the page, the test stays red
-  at the success-alert assertion — which is itself the correct evidence.
+* **B6 — (RESOLVED, was) FLOW-UNITS-14 server-side dependency.** The earlier
+  claim that `JOIN_UNIT_CAMPAIGN` itself must accept a missing seller campaign
+  was obsolete: the integrated fix (9671278f) is frontend-only. The no-campaigns
+  state offers an inline *Create Campaign* step (name/year defaulted to the
+  unit campaign, catalog locked to the unit campaign's — the create pipeline's
+  catalog-match requirement is satisfied, not bypassed), runs the standard
+  `CREATE_CAMPAIGN` mutation, auto-selects the created campaign, and joins via
+  the existing `JOIN_UNIT_CAMPAIGN` with all server-side invariants untouched
+  (active check, catalog match, membership binding, idempotent replay). The
+  proof test now drives exactly that create-then-join UI with the zero-campaign
+  actor, so the user's no-preexisting-campaign scenario is still what is
+  proven. No backend contract change is needed or demanded.
 
 ---
 
@@ -309,9 +320,9 @@ business assertions live in sibling flows as noted.
 | `FLOW-UNITS-11` | units | Same number + different city creates cleanly | **proven** | `test_smoke_unit_onboarding.py::test_same_number_different_city_creates_cleanly` |  |
 | `FLOW-UNITS-12` | units | Unit campaign exposes join code | **proven** | `test_smoke_unit_onboarding.py::test_create_unit_campaign_and_join_code` |  |
 | `FLOW-UNITS-13` | units | Join unit campaign via code + remove membership | **proven** | `test_smoke_unit_onboarding.py::test_join_unit_campaign_membership_and_removal` |  |
-| `FLOW-UNITS-14` | units | Join unit campaign WITHOUT an existing seller campaign | **new** | `test_proof_controls_actionable.py::test_proof_join_unit_campaign_without_seller_campaign` | Reported defect: /join dead-ends on 'This profile has no campaigns yet.' Cross-lane dependency: the join mutation must accept a missing seller camp... |
-| `FLOW-UNITS-15` | units | Unit join QR is present next to the join code | **new** | `test_proof_controls_actionable.py::test_proof_unit_join_qr_present` | Reported defect: join code is copy-text only, no scannable QR. Spec anchor: a shareable code exists (SS-SM-02 step 2); QR is the requested scan sur... |
-| `FLOW-UNITS-16` | units | Accept Invite offers both invite kinds, unit mode actionable | **new** | `test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable` | Reported defect: no Unit Campaign option on Accept Invite. Asserts both toggles visible/enabled/actionable + unit-mode form usable, desktop + mobile. |
+| `FLOW-UNITS-14` | units | Join unit campaign WITHOUT an existing seller campaign (create-then-join) | **new** | `test_proof_controls_actionable.py::test_proof_join_unit_campaign_without_seller_campaign` | Reported defect: /join dead-ends on 'This profile has no campaigns yet.' Fixed in integrated parent 9671278f, frontend-only: inline Create Campaign... |
+| `FLOW-UNITS-15` | units | Unit join QR is present in the Join Invite presentation | **new** | `test_proof_controls_actionable.py::test_proof_unit_join_qr_present` | Reported defect: join code is copy-text only, no scannable QR. Fixed in integrated parent 9671278f: the row's Join Invite dialog presents an alt-id... |
+| `FLOW-UNITS-16` | units | Accept Invite offers all three invite kinds with actionable mode forms | **new** | `test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable_desktop`<br>`test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable_mobile` | Reported defect: no Unit Campaign option on Accept Invite. Fixed in integrated parent 9671278f: third toggle (Unit Campaign Invite, ?mode=unit-camp... |
 | `FLOW-INVENTORY-01` | inventory | Seed catalog/unit/campaigns for inventory world | **proven** | `test_smoke_custody_and_fulfillment.py::test_seed_catalog_unit_and_campaigns` | Module seeding step. |
 | `FLOW-INVENTORY-02` | inventory | Create scout profiles and campaigns | **proven** | `test_smoke_custody_and_fulfillment.py::test_create_scout_profiles_and_campaigns` |  |
 | `FLOW-INVENTORY-03` | inventory | Scouts join unit campaigns | **proven** | `test_smoke_custody_and_fulfillment.py::test_scouts_join_unit_campaigns` |  |
@@ -356,6 +367,8 @@ business assertions live in sibling flows as noted.
 | `FLOW-MOBILE` | navigation | Mobile viewport rendering + hamburger drawer | **proven** | `test_smoke_mobile.py::` | 7 render-level tests incl. a full mobile order submission; geometry proof added by FLOW-OVERLAP/FLOW-CONTROLS mobile variants. |
 | `FLOW-PROOF-ROUTES` | proof | Every route renders for its auth class (no error boundary, no silent bounce) | **new** | `test_proof_route_reachability.py::` | Per-route browser evidence: signature element + no ErrorBoundary + no /login bounce + always-on screenshot. Depth is reachability; business depth l... |
 | `FLOW-PROOF-SEED` | proof | Proof-lane world seeding (unit campaign + receipt + ACTIVE event) | **new** | `test_proof_controls_actionable.py::test_proof_seed_unit_campaign_world`<br>`test_proof_layout_no_overlap.py::test_proof_seed_overlap_world` | Infrastructure seeding step for the controls/overlap lanes; its evidence screenshot is the seeded world. Cleaned by the suite-wide TypeScript cleanup. |
+
+---
 
 ## Appendix B — Operation → frontend callers (generated from `schema.graphql`)
 
