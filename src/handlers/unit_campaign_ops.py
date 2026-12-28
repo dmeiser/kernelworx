@@ -534,15 +534,18 @@ def get_join_preview(req: HttpRequest) -> HttpResponse:
             if c.get("catalogId") == catalog_id
         ]
         existing = get_unit_item(uc_pk, f"MEMBER#{pid}")
+        existing_cid = str(existing["campaignId"]) if existing else ""
+        existing_exists = any(str(c.get("campaignId")) == existing_cid for c in campaigns) if existing else False
         eligible.append(
             {
                 "profileId": pid,
                 "sellerName": str(profile.get("sellerName", "")),
                 "matchingCampaigns": matching,
                 "existingMembership": {
-                    "campaignId": str(existing["campaignId"]),
+                    "campaignId": existing_cid,
                     "status": str(existing["status"]),
                     "version": int(existing["version"]),
+                    "campaignExists": existing_exists,
                 }
                 if existing
                 else None,

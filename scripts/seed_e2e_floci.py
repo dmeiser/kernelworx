@@ -565,6 +565,9 @@ def _revoke_shared_unit_admin_grant(units: Any, unit_id: str, account_id: str) -
     except ClientError as exc:
         if exc.response.get("Error", {}).get("Code") != "TransactionCanceledException":
             raise
+        grant = units.get_item(Key={"pk": unit_id, "sk": f"GRANT#{account_id}"}, ConsistentRead=True).get("Item")
+        if grant is not None:
+            raise RuntimeError(f"Could not revoke admin grant for {account_id} on shared unit {unit_id}") from exc
 
 
 def cleanup_dynamodb_users(

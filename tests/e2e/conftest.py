@@ -309,13 +309,16 @@ def _revoke_shared_unit_admin_grant(units: Any, unit_id: str, account_id: str) -
     except ClientError as exc:
         if exc.response.get("Error", {}).get("Code") != "TransactionCanceledException":
             raise
+        grant = units.get_item(Key={"pk": unit_id, "sk": f"GRANT#{account_id}"}, ConsistentRead=True).get("Item")
+        if grant is not None:
+            raise RuntimeError(f"Could not revoke admin grant for {account_id} on shared unit {unit_id}") from exc
 
 
 def _cleanup_aws_table_name(logical_name: str) -> str:
     explicit = os.getenv(f"{logical_name.upper()}_TABLE_NAME", "").strip()
     if explicit:
         return explicit
-    region = os.getenv("TEST_REGION", "us-east-1")
+    region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
     region_abbrev = "".join(part[0] for part in region.split("-") if part)
     base_url = os.getenv("E2E_BASE_URL", "https://dev.kernelworx.app")
     host = (urllib.parse.urlparse(base_url).hostname or "").lower()
