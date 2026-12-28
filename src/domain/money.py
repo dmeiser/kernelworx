@@ -33,7 +33,7 @@ def _require_int(value: Any, label: str) -> int:
 MAX_PRICE_CENTS = 99_999_999
 MAX_PRICE_INPUT_LENGTH = 64
 MAX_UNBOUNDED_CENTS_DIGITS = 18
-_US_THOUSANDS_RE = re.compile(r"^-?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?$")
+_US_THOUSANDS_RE = re.compile(r"^[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?$")
 
 _MIN_CENTS_MESSAGES = {
     True: "cents must be non-negative",
@@ -58,15 +58,6 @@ def _max_price_message(max_cents: int) -> str:
     return f"Price must not exceed {format_cents(max_cents)}"
 
 
-def _check_price_bounds(cents: int, *, allow_zero: bool, max_cents: int | None) -> int:
-    min_cents = 0 if allow_zero else 1
-    if cents < min_cents:
-        raise AppError(ErrorCode.INVALID_INPUT, _MIN_PRICE_MESSAGES[allow_zero])
-    if max_cents is not None and cents > max_cents:
-        raise AppError(ErrorCode.INVALID_INPUT, _max_price_message(max_cents))
-    return cents
-
-
 def _check_cents_magnitude(digits: tuple[int, ...], exp: int, max_cents: int | None) -> None:
     total_digits = len(digits) + exp
     if max_cents is not None and total_digits > len(str(max_cents)):
@@ -75,12 +66,23 @@ def _check_cents_magnitude(digits: tuple[int, ...], exp: int, max_cents: int | N
         raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
 
 
+def _strip_currency_symbol(text: str) -> str:
+    if text.startswith("$"):
+        return text[1:].strip()
+    if len(text) >= 2 and text[0] in ("+", "-") and text[1:].lstrip().startswith("$"):
+        rest = text[1:].lstrip()[1:].strip()
+        if not rest or rest[0] in ("+", "-"):
+            raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
+        return f"{text[0]}{rest}"
+    return text
+
+
 def normalize_currency_input(raw: Any) -> Any:
     if not isinstance(raw, str):
         return raw
-    text = raw.strip()
-    if text.startswith("$"):
-        text = text[1:].strip()
+    if len(raw) > MAX_PRICE_INPUT_LENGTH or "_" in raw or any(ch.isdigit() and not ch.isascii() for ch in raw):
+        raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
+    text = _strip_currency_symbol(raw.strip())
     if "," in text:
         if not _US_THOUSANDS_RE.fullmatch(text):
             raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
@@ -101,23 +103,48 @@ def _strip_trailing_zero_digits(digits: tuple[int, ...], exp: int) -> tuple[tupl
     return digits[:end], exp
 
 
-def _exact_dollars_to_cents(amount: Decimal, *, allow_zero: bool, max_cents: int | None) -> int:
+def _zero_dollars_to_cents(*, allow_zero: bool, allow_negative: bool) -> int:
+    if not allow_zero:
+        message = "Price must be non-zero" if allow_negative else _MIN_PRICE_MESSAGES[False]
+        raise AppError(ErrorCode.INVALID_INPUT, message)
+    return 0
+
+
+def _scaled_signed_cents(digits: tuple[int, ...], exp: int, is_negative: int, max_cents: int | None) -> int:
+    _check_cents_magnitude(digits, exp, max_cents)
+    magnitude = int("".join(str(d) for d in digits)) * int(10**exp)
+    if max_cents is not None and magnitude > max_cents:
+        raise AppError(ErrorCode.INVALID_INPUT, _max_price_message(max_cents))
+    return -magnitude if is_negative else magnitude
+
+
+def _exact_dollars_to_cents(
+    amount: Decimal,
+    *,
+    allow_zero: bool,
+    allow_negative: bool,
+    max_cents: int | None,
+) -> int:
     tup = amount.as_tuple()
     if not isinstance(tup.exponent, int):
         raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
     digits, exp = _strip_trailing_zero_digits(tup.digits, tup.exponent + 2)
     if not digits:
-        return _check_price_bounds(0, allow_zero=allow_zero, max_cents=max_cents)
+        return _zero_dollars_to_cents(allow_zero=allow_zero, allow_negative=allow_negative)
     if exp < 0:
         raise AppError(ErrorCode.INVALID_INPUT, "Price must have at most 2 decimal places")
-    if tup.sign:
+    if tup.sign and not allow_negative:
         raise AppError(ErrorCode.INVALID_INPUT, _MIN_PRICE_MESSAGES[allow_zero])
-    _check_cents_magnitude(digits, exp, max_cents)
-    cents = int("".join(str(d) for d in digits)) * (10**exp)
-    return _check_price_bounds(cents, allow_zero=allow_zero, max_cents=max_cents)
+    return _scaled_signed_cents(digits, exp, tup.sign, max_cents)
 
 
-def parse_dollars_to_cents(value: Any, *, allow_zero: bool = True, max_cents: int | None = MAX_PRICE_CENTS) -> int:
+def parse_dollars_to_cents(
+    value: Any,
+    *,
+    allow_zero: bool = True,
+    allow_negative: bool = False,
+    max_cents: int | None = MAX_PRICE_CENTS,
+) -> int:
     if value is None or isinstance(value, bool):
         raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
     normalized = normalize_currency_input(value)
@@ -128,7 +155,7 @@ def parse_dollars_to_cents(value: Any, *, allow_zero: bool = True, max_cents: in
         amount = Decimal(raw)
     except DecimalException:
         raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number") from None
-    return _exact_dollars_to_cents(amount, allow_zero=allow_zero, max_cents=max_cents)
+    return _exact_dollars_to_cents(amount, allow_zero=allow_zero, allow_negative=allow_negative, max_cents=max_cents)
 
 
 def _is_integral_decimal(value: Any) -> bool:

@@ -1,20 +1,34 @@
-{# cspell:ignore endcall #}
-{% from "partials/macros.html" import breadcrumbs, page_header %}
 {% set campaigns_href = '/scouts/' ~ (profile_id | urlencode) ~ '/campaigns' %}
 {% set campaign_base = campaigns_href ~ '/' ~ (campaign.campaignId | urlencode) %}
+{% set campaign_heading = campaign.campaignName ~ ' ' ~ campaign.campaignYear %}
 <div class="kw-stack kw-stack--lg" id="kw-campaign-shell">
-  {{ breadcrumbs([
-    {'label': 'Scouts', 'href': '/scouts'},
-    {'label': seller_name, 'href': campaigns_href},
-    {'label': campaign.campaignName ~ ' ' ~ campaign.campaignYear, 'href': None}
-  ]) }}
+  <nav class="kw-breadcrumbs">
+    <ol class="kw-breadcrumbs__list">
+      <li class="kw-breadcrumbs__item">
+        <button type="button" class="kw-breadcrumbs__link" data-nav="/scouts">Scouts</button>
+      </li>
+      <li class="kw-breadcrumbs__item">
+        <button type="button" class="kw-breadcrumbs__link" data-nav="{{ campaigns_href }}">{{ seller_name }}</button>
+      </li>
+      <li class="kw-breadcrumbs__item">
+        <span id="kw-campaign-shell-breadcrumb-current" class="kw-breadcrumbs__current" aria-current="page">{{ campaign_heading }}</span>
+      </li>
+    </ol>
+  </nav>
 
-  {{ page_header(
-    campaign.campaignName ~ ' ' ~ campaign.campaignYear,
-    subtitle=date_range,
-    back_href=campaigns_href,
-    back_aria_label='Back to campaigns'
-  ) }}
+  <div id="kw-campaign-shell-header" class="kw-card kw-page-header-card">
+    <div class="kw-card-content kw-page-header-content">
+      <div class="kw-page-header__row">
+        <div class="kw-page-header__main">
+          <div class="kw-page-header__title-row">
+            <button type="button" class="kw-icon-btn kw-icon-btn--sm kw-page-header__back" data-nav="{{ campaigns_href }}" aria-label="Back to campaigns">{{ icon('ArrowBack', class_name='kw-icon') }}</button>
+            <h1 class="kw-h4 kw-page-header__title">{{ campaign_heading }}</h1>
+          </div>
+          {% if date_range %}<p class="kw-body1 kw-page-header__subtitle">{{ date_range }}</p>{% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div role="tablist" class="kw-tabs" aria-label="Campaign views">
     <button

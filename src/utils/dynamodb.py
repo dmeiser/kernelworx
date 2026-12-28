@@ -49,11 +49,12 @@ TRANSIENT_ERROR_CODES = frozenset(
         "RequestLimitExceeded",
     }
 )
+ALL_TRANSIENT_ERROR_CODES = TRANSIENT_ERROR_CODES | {"TransactionConflictException"}
 
 
 def is_transient_client_error(error: ClientError) -> bool:
     """Return True when ``error`` is a retryable DynamoDB condition (throttling)."""
-    return error.response.get("Error", {}).get("Code", "") in TRANSIENT_ERROR_CODES
+    return error.response.get("Error", {}).get("Code", "") in ALL_TRANSIENT_ERROR_CODES
 
 
 # Module-level cache for test overrides

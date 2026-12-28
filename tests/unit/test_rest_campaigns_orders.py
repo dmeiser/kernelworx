@@ -330,8 +330,28 @@ def test_create_campaign_success_and_profile_pointer(ddb: Any) -> None:
     assert minimal[0] == 201
     assert minimal[1]["startDate"] is None and minimal[1]["unitType"] is None
     assert minimal[1]["unitNumber"] is None and "publicOrders" not in minimal[1]
-    for payload in ({**base_body, "catalogId": "CATALOG#pub", "unitNumber": None, "unitType": None},):
-        assert _call("POST", "/api/v1/campaigns", payload)[0] == 201
+    assert (
+        _call(
+            "POST",
+            "/api/v1/campaigns",
+            {
+                **base_body,
+                "catalogId": "CATALOG#pub",
+                "unitType": None,
+                "unitNumber": None,
+                "city": None,
+                "state": None,
+            },
+        )[0]
+        == 201
+    )
+    for partial_unit in (
+        {**base_body, "catalogId": "CATALOG#pub", "unitType": None, "unitNumber": None},
+        {**base_body, "catalogId": "CATALOG#pub", "unitType": None},
+        {**base_body, "catalogId": "CATALOG#pub", "unitType": "", "city": "Denver", "unitNumber": None, "state": None},
+        {**base_body, "catalogId": "CATALOG#pub", "unitType": "   ", "state": "CO", "unitNumber": None, "city": None},
+    ):
+        assert _call("POST", "/api/v1/campaigns", partial_unit)[0] == 400, partial_unit
 
     for bad in (
         {**base_body, "profileId": "PROFILE#p1", "catalogId": "CATALOG#missing"},
@@ -463,7 +483,18 @@ def test_get_and_patch_campaign_and_latest_pointer_refresh(ddb: Any, monkeypatch
     assert ok_optional[0] == 200 and ok_optional[1]["unitNumber"] == 8 and ok_optional[1]["city"] == "Denver"
     assert "publicOrders" not in ok_optional[1] and "publicOrderCount" not in ok_optional[1]
     assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"endDate": None})[0] == 200
-    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"unitType": None, "state": None})[0] == 200
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"unitType": None, "state": None})[0] == 400
+    assert (
+        _call(
+            "PATCH",
+            "/api/v1/campaigns/CAMPAIGN#c1",
+            {"unitType": None, "unitNumber": None, "city": None, "state": None},
+        )[0]
+        == 200
+    )
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"city": "Denver"})[0] == 400
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"unitNumber": 8})[0] == 400
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"state": "CO"})[0] == 400
     same_cat = _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"catalogId": "cat-2"})
     assert same_cat[0] == 200 and same_cat[1]["catalogId"] == "CATALOG#cat-2"
 
@@ -877,6 +908,7 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
         _valid_order_body(customerName=" "),
         _valid_order_body(orderDate=""),
         _valid_order_body(customerPhone="12345"),
+        _valid_order_body(customerPhone="1" * 65),
         _valid_order_body(customerPhone=5551234567),
         _valid_order_body(customerPhone=True),
         _valid_order_body(notes=123),
@@ -1826,11 +1858,19 @@ def test_update_campaign_remove_fields_and_catalog_join_guard(ddb: Any) -> None:
     for field in all_clear:
         assert field not in data_all and field not in _get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#c-clear")
 
-    _call("PATCH", url, {"city": "Boulder", "state": "CO"})
-    code_mix, data_mix = _call("PATCH", url, {"city": None, "state": "NY", "campaignName": "Mixed"})
+    assert _call("PATCH", url, {"city": "Boulder", "state": "CO"})[0] == 400
+    code_mix, data_mix = _call("PATCH", url, {"startDate": "   ", "endDate": "2026-04-01", "campaignName": "Mixed"})
     assert (
-        code_mix == 200 and "city" not in data_mix and data_mix["state"] == "NY" and data_mix["campaignName"] == "Mixed"
+        code_mix == 200
+        and "startDate" not in data_mix
+        and data_mix["endDate"] == "2026-04-01"
+        and data_mix["campaignName"] == "Mixed"
     )
+    _call("PATCH", url, {"unitType": "Pack", "unitNumber": 5, "city": "Boulder", "state": "CO"})
+    blank_clear = _call("PATCH", url, {"unitType": "", "unitNumber": None, "city": "   ", "state": ""})
+    assert blank_clear[0] == 200
+    for field in ("unitType", "unitNumber", "city", "state"):
+        assert field not in blank_clear[1] and field not in _get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#c-clear")
 
     ddb.Table(UNITS_TABLE).put_item(
         Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#c-clear", "sk": "GUARD", "activeUnitCampaignId": "uc-1"}

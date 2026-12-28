@@ -12,19 +12,18 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:  # pragma: no cover
-    from src.utils.dynamodb import TRANSIENT_ERROR_CODES, get_dynamodb_client
+    from src.utils.dynamodb import ALL_TRANSIENT_ERROR_CODES, get_dynamodb_client
     from src.utils.errors import AppError, ErrorCode
 else:  # pragma: no cover
     try:
-        from utils.dynamodb import TRANSIENT_ERROR_CODES, get_dynamodb_client
+        from utils.dynamodb import ALL_TRANSIENT_ERROR_CODES, get_dynamodb_client
         from utils.errors import AppError, ErrorCode
     except ModuleNotFoundError:
-        from ..utils.dynamodb import TRANSIENT_ERROR_CODES, get_dynamodb_client
+        from ..utils.dynamodb import ALL_TRANSIENT_ERROR_CODES, get_dynamodb_client
         from ..utils.errors import AppError, ErrorCode
 
 MAX_TRANSACT_ITEMS = 90
 
-_THROTTLING_CODES = TRANSIENT_ERROR_CODES | {"TransactionConflictException"}
 _REASON_THROTTLING_CODES = frozenset(
     {
         "TransactionConflict",
@@ -89,7 +88,7 @@ def _map_client_error(exc: ClientError, conflict_subcode: str | None) -> AppErro
     code = response.get("Error", {}).get("Code", "")
     if code == "TransactionCanceledException":
         return _map_cancellation(response.get("CancellationReasons", []), conflict_subcode)
-    if code in _THROTTLING_CODES:
+    if code in ALL_TRANSIENT_ERROR_CODES:
         return AppError(ErrorCode.RESOURCE_BUSY, "Database is temporarily busy")
     return AppError(ErrorCode.DATABASE_ERROR, "Database transaction failed")
 

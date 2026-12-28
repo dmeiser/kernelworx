@@ -122,6 +122,14 @@ class TestDirectEndpointOverride:
             "http://localhost.evil.com",
             "https://example.com?a=1",
             "http://localhost:4566#frag",
+            " http://localhost:4566",
+            "http://local host:4566",
+            "http://localhost:4566\n",
+            "http://localhost:4566\r",
+            "http://localhost:4566\t",
+            "http://localhost:4566\x7f",
+            "http://localhost:99999",
+            "http://localhost:abc",
         ],
     )
     def test_invalid_overrides_raise_value_error(
@@ -130,6 +138,11 @@ class TestDirectEndpointOverride:
         monkeypatch.setenv(env_name, bad_value)
         with pytest.raises(ValueError, match=env_name):
             validated_endpoint_override(env_name)
+
+    def test_null_byte_override_raises_value_error(self) -> None:
+        with patch("src.utils.boto.os.getenv", return_value="http://localhost:4566\x00"):
+            with pytest.raises(ValueError, match="DYNAMODB_ENDPOINT"):
+                validated_endpoint_override("DYNAMODB_ENDPOINT")
 
     @pytest.mark.parametrize(
         "bad_value",

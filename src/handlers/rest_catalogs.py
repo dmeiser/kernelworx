@@ -304,6 +304,8 @@ def fetch_managed_catalogs_fresh() -> list[dict[str, Any]]:
     return [_project_catalog(row, include_owner=False) for row in confirmed]
 
 
+# Spec §7.2 mandates browser caching here; http_router merges Vary: Authorization, HX-Request, HX-Target,
+# while admin-operations writes via its own no-store /api/{ui,v1}/admin/catalogs routes.
 @router.route("GET", "/api/v1/catalogs/managed", cache_control=MANAGED_CACHE_CONTROL)
 def list_managed_catalogs(req: HttpRequest) -> HttpResponse:
     _caller_id(req)

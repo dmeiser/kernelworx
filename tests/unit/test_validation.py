@@ -3,7 +3,14 @@
 import pytest
 
 from src.utils.errors import AppError, ErrorCode
-from src.utils.validation import validate_unit_number
+from src.utils.validation import (
+    _ASCII_ZIP_RE,
+    ASCII_ZIP_RE,
+    MAX_PHONE_LENGTH,
+    normalize_optional_us_phone,
+    normalize_us_phone,
+    validate_unit_number,
+)
 
 
 class TestValidateUnitNumber:
@@ -71,3 +78,49 @@ class TestValidateUnitNumber:
         result = validate_unit_number(4.0)
         assert result == 4
         assert type(result) is int
+
+
+class TestZipAndPhoneValidation:
+    def test_ascii_zip_regex_aliases_and_matches(self) -> None:
+        assert _ASCII_ZIP_RE is ASCII_ZIP_RE
+        for valid in ("80202", "80202-1234", "80202 1234", "802021234"):
+            assert ASCII_ZIP_RE.fullmatch(valid)
+        for invalid in ("8020", "80202--1234", "abcde", "\uff18\uff10\uff12\uff10\uff12"):
+            assert not ASCII_ZIP_RE.fullmatch(invalid)
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("5551234567", "+15551234567"),
+            ("(555) 123-4567", "+15551234567"),
+            ("1-800-555-1234", "+18005551234"),
+        ],
+    )
+    def test_normalize_us_phone_valid(self, raw: str, expected: str) -> None:
+        assert normalize_us_phone(raw) == expected
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            "12345",
+            "2225551234567",
+            "\uff15\uff15\uff15\uff11\uff12\uff13\uff14\uff15\uff16\uff17",
+            "1" * (MAX_PHONE_LENGTH + 1),
+            " " * (MAX_PHONE_LENGTH + 1) + "5551234567",
+        ],
+    )
+    def test_normalize_us_phone_invalid(self, bad: str) -> None:
+        with pytest.raises(AppError) as exc:
+            normalize_us_phone(bad)
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    def test_normalize_optional_us_phone(self) -> None:
+        assert normalize_optional_us_phone(None) is None
+        assert normalize_optional_us_phone("   ") is None
+        assert normalize_optional_us_phone("555-123-4567") == "+15551234567"
+        with pytest.raises(AppError) as bad_type:
+            normalize_optional_us_phone(5551234567, type_error="customerPhone must be a string")
+        assert bad_type.value.message == "customerPhone must be a string"
+        with pytest.raises(AppError) as too_long:
+            normalize_optional_us_phone(" " * (MAX_PHONE_LENGTH + 1))
+        assert too_long.value.error_code == ErrorCode.INVALID_INPUT

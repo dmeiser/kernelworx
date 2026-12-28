@@ -208,9 +208,6 @@ def test_ui_campaign_routes_are_no_store_no_mfa_and_static_first() -> None:
     assert patterns.index("/api/ui/campaigns/orders/{orderId}/edit") < patterns.index(
         "/api/ui/campaigns/{campaignId}/orders"
     )
-    assert patterns.index("/api/ui/campaigns/{campaignId}/settings") < patterns.index(
-        "/api/ui/campaigns/{campaignId}/catalog-options"
-    ) or ("GET", "/api/ui/campaigns/{campaignId}/catalog-options") in {(s.method, s.pattern) for s in specs}
     assert ("GET", "/api/ui/campaigns/{campaignId}/catalog-options") in {(s.method, s.pattern) for s in specs}
 
 
@@ -357,6 +354,8 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert 'role="tablist"' in html_shell
     assert '<div id="kw-campaign-tab-panel"></div>' in html_shell
     assert "September 1, 2026 - October 1, 2026" in html_shell
+    assert 'id="kw-campaign-shell-breadcrumb-current"' in html_shell
+    assert 'id="kw-campaign-shell-header"' in html_shell
     assert "Settings" in html_shell
 
     _, html_reader_shell, _ = _call_ui(
@@ -731,6 +730,14 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
     assert s_up1 == 200 and "Campaign updated." in html_up1
     assert '<div id="kw-campaign-settings-error" hx-swap-oob="innerHTML"></div>' in html_up1
     assert (
+        '<span id="kw-campaign-shell-breadcrumb-current" class="kw-breadcrumbs__current" '
+        'aria-current="page" hx-swap-oob="outerHTML">Regular Updated 2026</span>'
+    ) in html_up1
+    assert (
+        '<div id="kw-campaign-shell-header" class="kw-card kw-page-header-card" hx-swap-oob="outerHTML">'
+    ) in html_up1
+    assert '<h1 class="kw-h4 kw-page-header__title">Regular Updated 2026</h1>' in html_up1
+    assert (
         '<h6 id="kw-public-settings-heading" class="kw-h6 kw-gutter-bottom" hx-swap-oob="outerHTML">'
         "Share Link for Regular Updated</h6>"
     ) in html_up1
@@ -750,11 +757,14 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
             ("campaignName", "Writer <b>Name</b>"),
             ("catalogId", "CATALOG#cat1"),
             ("isActive", "true"),
+            ("startDate", "2026-09-01"),
+            ("endDate", "2026-10-01"),
         ],
     )
     assert s_writer_up == 200
     assert 'id="kw-public-settings-heading"' not in html_writer_up
     assert "Writer &lt;b&gt;Name&lt;/b&gt;" in html_writer_up
+    assert '<p class="kw-body1 kw-page-header__subtitle">September 1, 2026 - October 1, 2026</p>' in html_writer_up
 
     s_up2, _, _ = _call_ui(
         "PATCH",
@@ -813,12 +823,20 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
         json_body={"startDate": "2026-11-01"},
     )
     assert s_patch_inv_start == 422
-    s_patch_clear_start, _, _ = _call_ui(
+    s_patch_clear_start, html_clear_start, _ = _call_ui(
         "PATCH",
         "/api/ui/campaigns/CAMPAIGN%23c2",
         json_body={"startDate": None},
     )
     assert s_patch_clear_start == 200
+    assert '<p class="kw-body1 kw-page-header__subtitle">October 1, 2026</p>' in html_clear_start
+    s_patch_clear_end, html_clear_end, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c2",
+        json_body={"endDate": None},
+    )
+    assert s_patch_clear_end == 200
+    assert "kw-page-header__subtitle" not in html_clear_end
 
     ddb.Table("kernelworx-campaigns-v2-ue1-dev").update_item(
         Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c2"},

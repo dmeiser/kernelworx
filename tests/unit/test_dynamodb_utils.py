@@ -10,6 +10,7 @@ from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from src.utils.dynamodb import (
+    ALL_TRANSIENT_ERROR_CODES,
     TRANSIENT_ERROR_CODES,
     TableAccessor,
     _get_dynamodb,
@@ -25,7 +26,12 @@ from src.utils.dynamodb import (
 
 def test_transient_error_codes_includes_request_limit_exceeded() -> None:
     assert "RequestLimitExceeded" in TRANSIENT_ERROR_CODES
+    assert "TransactionConflictException" in ALL_TRANSIENT_ERROR_CODES
     assert is_transient_client_error(ClientError({"Error": {"Code": "RequestLimitExceeded"}}, "Query"))
+    assert is_transient_client_error(
+        ClientError({"Error": {"Code": "TransactionConflictException"}}, "TransactWriteItems")
+    )
+    assert not is_transient_client_error(ClientError({"Error": {"Code": "ValidationException"}}, "Query"))
 
 
 @pytest.fixture(autouse=True)

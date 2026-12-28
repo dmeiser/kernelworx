@@ -27,11 +27,11 @@ if TYPE_CHECKING:  # pragma: no cover
         ensure_order_id,
         ensure_profile_id,
         ensure_unit_campaign_id,
-        ensure_unit_id,
     )
     from src.utils.order_keys import build_order_id
     from src.utils.pagination import query_all_items
-    from src.utils.validation import validate_unit_number
+    from src.utils.unit_auth import resolve_active_unit_origin
+    from src.utils.validation import _ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
 else:  # pragma: no cover
     try:
         from domain.money import compute_line_subtotal_cents, parse_stored_cents
@@ -47,11 +47,11 @@ else:  # pragma: no cover
             ensure_order_id,
             ensure_profile_id,
             ensure_unit_campaign_id,
-            ensure_unit_id,
         )
         from utils.order_keys import build_order_id
         from utils.pagination import query_all_items
-        from utils.validation import validate_unit_number
+        from utils.unit_auth import resolve_active_unit_origin
+        from utils.validation import _ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
     except ModuleNotFoundError:
         from ..domain.money import compute_line_subtotal_cents, parse_stored_cents
         from ..storage.uow import TransactUnitOfWork
@@ -66,11 +66,11 @@ else:  # pragma: no cover
             ensure_order_id,
             ensure_profile_id,
             ensure_unit_campaign_id,
-            ensure_unit_id,
         )
         from ..utils.order_keys import build_order_id
         from ..utils.pagination import query_all_items
-        from ..utils.validation import validate_unit_number
+        from ..utils.unit_auth import resolve_active_unit_origin
+        from ..utils.validation import _ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
 
 from .campaign_operations import _verify_campaign_deleted, _verify_order_keys_deleted, delete_order_keys
 from .ui_campaigns_orders import register_ui_routes
@@ -95,7 +95,6 @@ FORBIDDEN_PRICE_FIELDS = frozenset(
 NON_NULL_CAMPAIGN_FIELDS = ("campaignName", "campaignYear", "isActive", "catalogId")
 UNIT_FIELDS = ("unitType", "unitNumber", "city", "state")
 ADDRESS_REQUIRED_FIELDS = ("street", "city", "state", "zipCode")
-_ASCII_ZIP_RE = re.compile(r"^[0-9]{5}(?:[ -]?[0-9]{4})?$")
 ORDER_DATE_ONLY_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
 ORDER_DATETIME_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
 ORDER_DATE_ERROR = "orderDate must be a valid ISO-8601 date"
@@ -133,6 +132,13 @@ def _optional_str(value: Any, label: str) -> str | None:
     if not isinstance(value, str):
         raise AppError(ErrorCode.INVALID_INPUT, f"{label} must be a string")
     return value
+
+
+def _optional_non_blank_str(value: Any, label: str) -> str | None:
+    raw = _optional_str(value, label)
+    if raw is None:
+        return None
+    return raw.strip() or None
 
 
 def _norm_id(value: Any, normalizer: Callable[[str | None], str | None], label: str) -> str:
@@ -751,22 +757,8 @@ def _build_updated_lines(
     return lines, sum(int(line["subtotalCents"]) for line in lines)
 
 
-def _normalize_phone(value: str) -> str:
-    digits = "".join(ch for ch in value if "0" <= ch <= "9")
-    if len(digits) == 11 and digits[0] == "1":
-        digits = digits[1:]
-    if len(digits) != 10:
-        raise AppError(ErrorCode.INVALID_INPUT, "Phone number must be a valid 10-digit US number")
-    return f"+1{digits}"
-
-
 def _optional_phone(value: Any) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise AppError(ErrorCode.INVALID_INPUT, "customerPhone must be a string")
-    text = value.strip()
-    return _normalize_phone(text) if text else None
+    return normalize_optional_us_phone(value, type_error="customerPhone must be a string")
 
 
 def _validate_address(value: Any) -> dict[str, str]:
@@ -812,26 +804,6 @@ def _create_customer_fields(body: Mapping[str, Any], order_date: str) -> dict[st
     if body.get("notes") is not None:
         fields["notes"] = _optional_str(body["notes"], "notes")
     return fields
-
-
-def _unit_id_from_metadata(uc_id: str) -> str | None:
-    item = tables.units.get_item(Key={"pk": uc_id, "sk": "METADATA"}, ConsistentRead=True).get("Item")
-    if not item or not item.get("unitId"):
-        return None
-    return str(item["unitId"])
-
-
-def resolve_active_unit_origin(db_campaign_id: str, campaign: Mapping[str, Any]) -> dict[str, Any]:
-    guard = tables.units.get_item(
-        Key={"pk": f"CAMPAIGN_JOIN#{db_campaign_id}", "sk": "GUARD"},
-        ConsistentRead=True,
-    ).get("Item")
-    if not guard or not guard.get("activeUnitCampaignId"):
-        return {}
-    uc_id = cast(str, ensure_unit_campaign_id(str(guard["activeUnitCampaignId"])))
-    raw_unit_id = guard.get("unitId") or _unit_id_from_metadata(uc_id) or campaign.get("unitId")
-    unit_id = ensure_unit_id(str(raw_unit_id)) if raw_unit_id else None
-    return {"unitId": unit_id, "unitCampaignId": uc_id}
 
 
 def _apply_status_patch(
@@ -961,8 +933,19 @@ def _is_valid_unit_number(value: Any) -> bool:
     return parsed is not None and parsed >= 1
 
 
+def _has_unit_detail(payload: Mapping[str, Any]) -> bool:
+    unit_number = payload.get("unitNumber")
+    has_number = unit_number is not None and unit_number != ""
+    return has_number or _has_non_blank_str(payload.get("city")) or _has_non_blank_str(payload.get("state"))
+
+
 def validate_unit_fields(payload: Mapping[str, Any]) -> None:
     if not _has_non_blank_str(payload.get("unitType")):
+        if _has_unit_detail(payload):
+            raise AppError(
+                ErrorCode.INVALID_INPUT,
+                "Unit type is required when unit number, city, or state is provided",
+            )
         return
     if not (
         _is_valid_unit_number(payload.get("unitNumber"))
@@ -1003,13 +986,15 @@ def _campaign_optional_patch(body: Mapping[str, Any]) -> tuple[dict[str, Any], l
     values: dict[str, Any] = {}
     remove_fields: list[str] = []
     for field in ("startDate", "endDate", "unitType", "city", "state", "unitNumber"):
-        if field in body:
-            if body[field] is None:
-                remove_fields.append(field)
-            elif field == "unitNumber":
-                values[field] = _optional_unit_number(body[field])
-            else:
-                values[field] = _optional_str(body[field], field)
+        if field not in body:
+            continue
+        parsed: Any = (
+            _optional_unit_number(body[field]) if field == "unitNumber" else _optional_non_blank_str(body[field], field)
+        )
+        if parsed is None:
+            remove_fields.append(field)
+        else:
+            values[field] = parsed
     return values, remove_fields
 
 
@@ -1061,8 +1046,8 @@ def create_campaign(req: HttpRequest) -> HttpResponse:
     name = _non_blank_str(body.get("campaignName"), "campaignName")
     year = _campaign_year(body.get("campaignYear"))
     now = _now_iso()
-    start_date = _optional_str(body.get("startDate"), "startDate")
-    end_date = _optional_str(body.get("endDate"), "endDate")
+    start_date = _optional_non_blank_str(body.get("startDate"), "startDate")
+    end_date = _optional_non_blank_str(body.get("endDate"), "endDate")
     campaign_item = {
         "campaignId": f"CAMPAIGN#{uuid.uuid4()}",
         "profileId": db_pid,
@@ -1071,10 +1056,10 @@ def create_campaign(req: HttpRequest) -> HttpResponse:
         "startDate": start_date,
         "endDate": end_date,
         "catalogId": cat_id,
-        "unitType": _optional_str(body.get("unitType"), "unitType"),
+        "unitType": _optional_non_blank_str(body.get("unitType"), "unitType"),
         "unitNumber": _optional_unit_number(body.get("unitNumber")),
-        "city": _optional_str(body.get("city"), "city"),
-        "state": _optional_str(body.get("state"), "state"),
+        "city": _optional_non_blank_str(body.get("city"), "city"),
+        "state": _optional_non_blank_str(body.get("state"), "state"),
         "isActive": True,
         "totalOrders": 0,
         "totalRevenueCents": 0,

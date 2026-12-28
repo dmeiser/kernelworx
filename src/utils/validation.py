@@ -22,9 +22,41 @@ See tests/unit/test_except_syntax.py.
 """
 
 import math
+import re
 from typing import Any, Optional
 
 from .errors import AppError, ErrorCode
+
+MAX_PHONE_LENGTH = 64
+ASCII_ZIP_RE = re.compile(r"^[0-9]{5}(?:[ -]?[0-9]{4})?$")
+_ASCII_ZIP_RE = ASCII_ZIP_RE
+_PHONE_ERROR = "Phone number must be a valid 10-digit US number"
+
+
+def _digits_only(value: str) -> str:
+    return "".join(ch for ch in value if "0" <= ch <= "9")
+
+
+def normalize_us_phone(raw: str) -> str:
+    if len(raw) > MAX_PHONE_LENGTH:
+        raise AppError(ErrorCode.INVALID_INPUT, _PHONE_ERROR)
+    digits = _digits_only(raw)
+    if len(digits) == 11 and digits[0] == "1":
+        digits = digits[1:]
+    if len(digits) != 10:
+        raise AppError(ErrorCode.INVALID_INPUT, _PHONE_ERROR)
+    return f"+1{digits}"
+
+
+def normalize_optional_us_phone(value: Any, *, type_error: str = "Phone number must be a string") -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise AppError(ErrorCode.INVALID_INPUT, type_error)
+    if len(value) > MAX_PHONE_LENGTH:
+        raise AppError(ErrorCode.INVALID_INPUT, _PHONE_ERROR)
+    text = value.strip()
+    return normalize_us_phone(text) if text else None
 
 
 def validate_unit_number(value: Any, required: bool = False) -> Optional[int]:

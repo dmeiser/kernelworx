@@ -1,4 +1,20 @@
+{% set campaigns_href = '/scouts/' ~ (profile_id | urlencode) ~ '/campaigns' %}
+{% set campaign_heading = campaign_name ~ ' ' ~ campaign_year %}
 <div id="kw-campaign-settings-error" hx-swap-oob="innerHTML"></div>
+<span id="kw-campaign-shell-breadcrumb-current" class="kw-breadcrumbs__current" aria-current="page" hx-swap-oob="outerHTML">{{ campaign_heading }}</span>
+<div id="kw-campaign-shell-header" class="kw-card kw-page-header-card" hx-swap-oob="outerHTML">
+  <div class="kw-card-content kw-page-header-content">
+    <div class="kw-page-header__row">
+      <div class="kw-page-header__main">
+        <div class="kw-page-header__title-row">
+          <button type="button" class="kw-icon-btn kw-icon-btn--sm kw-page-header__back" data-nav="{{ campaigns_href }}" aria-label="Back to campaigns">{{ icon('ArrowBack', class_name='kw-icon') }}</button>
+          <h1 class="kw-h4 kw-page-header__title">{{ campaign_heading }}</h1>
+        </div>
+        {% if date_range %}<p class="kw-body1 kw-page-header__subtitle">{{ date_range }}</p>{% endif %}
+      </div>
+    </div>
+  </div>
+</div>
 {% if is_owner %}
 <h6 id="kw-public-settings-heading" class="kw-h6 kw-gutter-bottom" hx-swap-oob="outerHTML">Share Link for {{ campaign_name }}</h6>
 {% endif %}

@@ -379,6 +379,7 @@ class TestOrderCreateValidation:
             {"paymentMethod": 42},
             {"phone": 555},
             {"phone": "12345"},
+            {"phone": " " * 65 + "5551234567"},
             {"phone": "2225551234567"},
             {"phone": "\uff15\uff15\uff15\uff11\uff12\uff13\uff14\uff15\uff16\uff17"},
             {"address": "not-a-dict"},
@@ -954,6 +955,20 @@ def test_public_order_without_unit_guard_has_no_origin_stamp() -> None:
     order_id = json.loads(resp["body"])["orderId"]
     stored = _table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": order_id})["Item"]
     assert "unitCampaignId" not in stored and "unitId" not in stored
+
+
+def test_rest_public_orders_does_not_import_rest_campaigns_orders() -> None:
+    import ast
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "src" / "handlers" / "rest_public_orders.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            assert all("rest_campaigns_orders" not in alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            assert "rest_campaigns_orders" not in (node.module or "")
+            assert all(alias.name != "rest_campaigns_orders" for alias in node.names)
 
 
 def test_htmx_offer_has_404_target_and_handles_client_and_app_errors(capsys: pytest.CaptureFixture[str]) -> None:

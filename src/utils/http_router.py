@@ -15,24 +15,22 @@ from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.utils.auth import has_mfa_claims, is_admin_claims
-    from src.utils.dynamodb import TRANSIENT_ERROR_CODES
+    from src.utils.dynamodb import is_transient_client_error
     from src.utils.errors import AppError, ErrorCode
     from src.utils.logging import get_logger
 else:  # pragma: no cover
     try:
         from utils.auth import has_mfa_claims, is_admin_claims
-        from utils.dynamodb import TRANSIENT_ERROR_CODES
+        from utils.dynamodb import is_transient_client_error
         from utils.errors import AppError, ErrorCode
         from utils.logging import get_logger
     except ModuleNotFoundError:
         from .auth import has_mfa_claims, is_admin_claims
-        from .dynamodb import TRANSIENT_ERROR_CODES
+        from .dynamodb import is_transient_client_error
         from .errors import AppError, ErrorCode
         from .logging import get_logger
 
 _logger = get_logger(__name__)
-
-_TRANSIENT_CLIENT_ERROR_CODES = TRANSIENT_ERROR_CODES | {"TransactionConflictException"}
 
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _MFA_TRIGGER_HEADER = '{"kw:mfa-required": true}'
@@ -520,8 +518,7 @@ class Router:
                 request_id=request_id,
             )
         except ClientError as exc:
-            code = exc.response.get("Error", {}).get("Code", "")
-            if code in _TRANSIENT_CLIENT_ERROR_CODES:
+            if is_transient_client_error(exc):
                 return _error_response(
                     AppError(ErrorCode.RESOURCE_BUSY, "Service is temporarily busy"),
                     is_htmx=is_htmx,

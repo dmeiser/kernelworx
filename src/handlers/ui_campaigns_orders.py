@@ -954,6 +954,9 @@ def update_campaign_ui(req: HttpRequest) -> HttpResponse:
         "campaigns/_settings_patch_oob.html",
         cache_control=NO_STORE,
         campaign_name=str(updated.get("campaignName") or ""),
+        campaign_year=updated.get("campaignYear", ""),
+        profile_id=str(updated["profileId"]),
+        date_range=_format_date_range(updated.get("startDate"), updated.get("endDate")),
         is_owner=(role == "OWNER"),
     ).body
     return _toast_response(response, "Campaign updated.")

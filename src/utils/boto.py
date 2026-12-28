@@ -33,8 +33,12 @@ def validated_endpoint_override(env_name: str) -> Optional[str]:
     value = os.getenv(env_name)
     if value is None:
         return None
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in value):
+        raise ValueError(f"Invalid {env_name}: whitespace and control characters are not allowed in endpoint URL")
     try:
         parsed = urlparse(value)
+        # Access port eagerly so urlparse validates numeric and range bounds.
+        _ = parsed.port
     except ValueError:
         raise ValueError(f"Invalid {env_name}: malformed endpoint URL") from None
     _validate_endpoint_host(env_name, parsed)
