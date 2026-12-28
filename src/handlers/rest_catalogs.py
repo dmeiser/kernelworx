@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:  # pragma: no cover
-    from src.domain.money import parse_request_cents
+    from src.domain.money import MAX_PRICE_CENTS, parse_request_cents
     from src.utils.auth import _normalize_permissions
     from src.utils.dynamodb import batch_get_chunked, tables
     from src.utils.errors import AppError, ErrorCode
@@ -19,7 +19,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.pagination import query_all_items
 else:  # pragma: no cover
     try:
-        from domain.money import parse_request_cents
+        from domain.money import MAX_PRICE_CENTS, parse_request_cents
         from utils.auth import _normalize_permissions
         from utils.dynamodb import batch_get_chunked, tables
         from utils.errors import AppError, ErrorCode
@@ -29,7 +29,7 @@ else:  # pragma: no cover
         from utils.memory_cache import catalog_cache
         from utils.pagination import query_all_items
     except ModuleNotFoundError:
-        from ..domain.money import parse_request_cents
+        from ..domain.money import MAX_PRICE_CENTS, parse_request_cents
         from ..utils.auth import _normalize_permissions
         from ..utils.dynamodb import batch_get_chunked, tables
         from ..utils.errors import AppError, ErrorCode
@@ -99,7 +99,7 @@ def _products_list(body: Mapping[str, Any]) -> list[Any]:
 def _product_price_cents(raw: Mapping[str, Any]) -> int:
     if "price" in raw:
         raise AppError(ErrorCode.INVALID_INPUT, "price is not accepted; send integer priceCents")
-    return parse_request_cents(raw.get("priceCents"), allow_zero=True)
+    return parse_request_cents(raw.get("priceCents"), allow_zero=True, max_cents=MAX_PRICE_CENTS)
 
 
 def _product_name(raw: Mapping[str, Any]) -> str:
@@ -288,12 +288,7 @@ def _is_active_public_managed(item: Mapping[str, Any]) -> bool:
     return item.get("catalogType") == "ADMIN_MANAGED" and item.get("isPublic") is True and not item.get("isDeleted")
 
 
-@router.route("GET", "/api/v1/catalogs/managed", cache_control=MANAGED_CACHE_CONTROL)
-def list_managed_catalogs(req: HttpRequest) -> HttpResponse:
-    _caller_id(req)
-    cached = catalog_cache.get(MANAGED_CACHE_KEY)
-    if cached is not None:
-        return json_response(cached, cache_control=MANAGED_CACHE_CONTROL)
+def fetch_managed_catalogs_fresh() -> list[dict[str, Any]]:
     rows = query_all_items(
         tables.catalogs,
         {
@@ -306,9 +301,17 @@ def list_managed_catalogs(req: HttpRequest) -> HttpResponse:
     )
     candidate_ids = [str(row["catalogId"]) for row in rows if row.get("catalogId")]
     confirmed = confirm_catalog_items(candidate_ids, predicate=_is_active_public_managed)
-    items = [_project_catalog(row, include_owner=False) for row in confirmed]
-    if items:
-        catalog_cache.set(MANAGED_CACHE_KEY, items)
+    return [_project_catalog(row, include_owner=False) for row in confirmed]
+
+
+@router.route("GET", "/api/v1/catalogs/managed", cache_control=MANAGED_CACHE_CONTROL)
+def list_managed_catalogs(req: HttpRequest) -> HttpResponse:
+    _caller_id(req)
+    cached = catalog_cache.get(MANAGED_CACHE_KEY)
+    if cached is not None:
+        return json_response(cached, cache_control=MANAGED_CACHE_CONTROL)
+    items = fetch_managed_catalogs_fresh()
+    catalog_cache.set(MANAGED_CACHE_KEY, items)
     return json_response(items, cache_control=MANAGED_CACHE_CONTROL)
 
 

@@ -561,14 +561,14 @@ class TestManagedCatalogsUi:
             ("isPublic", "true"),
             ("productName", "Large Tin"),
             ("productName", "Small Tin"),
-            ("price", "30"),
-            ("price", "12.50"),
+            ("price", "$30.00"),
+            ("price", "1,250.00"),
         ]
         resp = _form_call("POST", "/api/ui/admin/catalogs", form)
         assert resp["statusCode"] == 200, resp["body"]
         item = next(i for i in tables.catalogs.scan()["Items"] if i["catalogName"] == "Form Managed")
         assert item["isPublic"] is True and item["isPublicStr"] == "true"
-        assert [p["priceCents"] for p in item["products"]] == [3000, 1250]
+        assert [p["priceCents"] for p in item["products"]] == [3000, 125_000]
 
         cents_form = [
             ("catalogName", "Form Cents"),
@@ -717,6 +717,8 @@ class TestManagedCatalogsUi:
             {"catalogName": "X", "products": [{"productName": "   ", "priceCents": 100}]},
             {"catalogName": "X", "products": [{"productName": "P"}]},
             {"catalogName": "X", "products": [{"productName": "P", "price": "abc"}]},
+            {"catalogName": "X", "products": [{"productName": "P", "price": "30,00"}]},
+            {"catalogName": "X", "products": [{"productName": "P", "price": "1,23.00"}]},
             {"catalogName": "X", "products": [{"productName": "P", "price": True}]},
             {"catalogName": "X", "products": [{"productName": "P", "price": "NaN"}]},
             {"catalogName": "X", "products": [{"productName": "P", "price": "-1"}]},

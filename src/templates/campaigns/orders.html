@@ -148,6 +148,7 @@
           </button>
         </div>
         <div class="kw-dialog-content">
+          <div id="kw-order-confirm-error-{{ loop.index }}" class="kw-error-slot"></div>
           <p class="kw-body1">Mark the payment for {{ order.customerName }} as received? This is permanent: a confirmed order cannot be moved back to pending.</p>
         </div>
         <div class="kw-dialog-actions">
@@ -159,7 +160,9 @@
             hx-vals='{"status": "CONFIRMED"}'
             hx-target="#kw-orders-page"
             hx-swap="outerHTML"
-            hx-target-422="#kw-orders-error"
+            hx-target-422="#kw-order-confirm-error-{{ loop.index }}"
+            hx-target-409="#kw-order-confirm-error-{{ loop.index }}"
+            hx-target-404="#kw-order-confirm-error-{{ loop.index }}"
           >Confirm payment</button>
         </div>
       </dialog>
@@ -173,6 +176,7 @@
           </button>
         </div>
         <div class="kw-dialog-content">
+          <div id="kw-order-delete-error-{{ loop.index }}" class="kw-error-slot"></div>
           <p class="kw-body1">Are you sure you want to delete this order?</p>
         </div>
         <div class="kw-dialog-actions">
@@ -183,7 +187,9 @@
             hx-delete="/api/ui/campaigns/orders/{{ order.orderId | urlencode }}"
             hx-target="#kw-orders-page"
             hx-swap="outerHTML"
-            hx-target-422="#kw-orders-error"
+            hx-target-422="#kw-order-delete-error-{{ loop.index }}"
+            hx-target-409="#kw-order-delete-error-{{ loop.index }}"
+            hx-target-404="#kw-order-delete-error-{{ loop.index }}"
           >Delete</button>
         </div>
       </dialog>

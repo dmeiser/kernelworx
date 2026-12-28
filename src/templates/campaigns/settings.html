@@ -11,9 +11,11 @@
   </div>
 
   <form
+    id="kw-campaign-settings-form"
     class="kw-stack kw-stack--lg"
     hx-patch="/api/ui/campaigns/{{ campaign.get('campaignId', '') | urlencode }}"
-    hx-target="#kw-campaign-settings-page"
+    hx-target="this"
+    hx-select="#kw-campaign-settings-form"
     hx-swap="outerHTML"
     hx-target-422="#kw-campaign-settings-error"
   >
@@ -197,6 +199,7 @@
       </button>
     </div>
     <div class="kw-dialog-content">
+      <div id="kw-delete-campaign-error" class="kw-error-slot"></div>
       <p class="kw-body1">Are you sure you want to delete "{{ campaign.get('campaignName', '') }}"? All orders and data will be permanently deleted. This action cannot be undone.</p>
     </div>
     <div class="kw-dialog-actions">
@@ -205,9 +208,10 @@
         type="button"
         class="kw-btn kw-btn--secondary"
         hx-delete="/api/ui/campaigns/{{ campaign.get('campaignId', '') | urlencode }}"
-        hx-target="#kw-campaign-settings-error"
-        hx-swap="innerHTML"
-        hx-target-422="#kw-campaign-settings-error"
+        hx-swap="none"
+        hx-target-422="#kw-delete-campaign-error"
+        hx-target-409="#kw-delete-campaign-error"
+        hx-target-404="#kw-delete-campaign-error"
       >Delete Permanently</button>
     </div>
   </dialog>

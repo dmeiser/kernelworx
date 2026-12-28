@@ -13,7 +13,6 @@ from moto import mock_aws
 from src.handlers import rest_catalogs as mod
 from src.handlers import ui_catalogs as ui
 from src.utils.dynamodb import reset_dynamodb_resource
-from src.utils.errors import AppError, ErrorCode
 from src.utils.http_router import HttpRequest, HttpResponse
 from src.utils.memory_cache import catalog_cache
 from tests.unit.table_schemas import get_all_table_schemas
@@ -279,7 +278,7 @@ def test_create_update_delete_catalog_form_and_json(ddb: Any) -> None:
 
 
 def test_catalog_price_and_payload_validation_errors(ddb: Any) -> None:
-    for bad_price in ("", "abc", "-1.00", "1.234"):
+    for bad_price in ("", "abc", "-1.00", "1.234", "30,00", "1,23.00", "$$30.00", "NaN"):
         status, html, _ = _call_ui(
             "POST",
             "/api/ui/catalogs",
@@ -287,6 +286,28 @@ def test_catalog_price_and_payload_validation_errors(ddb: Any) -> None:
         )
         assert status == 422
         assert 'role="alert"' in html
+
+    for valid_price, expected_cents in (("$30.00", 3000), ("1,250.00", 125_000)):
+        status_ok, _, _ = _call_ui(
+            "POST",
+            "/api/ui/catalogs",
+            form=[("catalogName", f"Price {valid_price}"), ("productName", "Item"), ("price", valid_price)],
+        )
+        assert status_ok == 201
+        created = next(
+            r
+            for r in ddb.Table("kernelworx-catalogs-ue1-dev").scan()["Items"]
+            if r["catalogName"] == f"Price {valid_price}"
+        )
+        assert int(created["products"][0]["priceCents"]) == expected_cents
+
+    for bad_json_price in ("30,00", "1,23.00", "$$30.00", "NaN"):
+        status_bad_j, _, _ = _call_ui(
+            "POST",
+            "/api/ui/catalogs",
+            json_body={"catalogName": "Bad JSON", "products": [{"productName": "Item", "price": bad_json_price}]},
+        )
+        assert status_bad_j == 422
 
     for bad_cents in ("", "nope"):
         status, _, _ = _call_ui(
@@ -337,17 +358,15 @@ def test_catalog_price_and_payload_validation_errors(ddb: Any) -> None:
         )
     ) == {"catalogName": "", "products": []}
 
-    with pytest.raises(AppError) as exc_info:
-        ui._decimal_dollars_to_cents("NaN")
-    assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
-
 
 def test_catalog_editor_dialogs_render_md_width_and_action_alignment(ddb: Any) -> None:
     _seed_catalog(ddb, "CATALOG#cat-md", name="My MD Cat", products=[])
+    assert not hasattr(ui, "_with_md_editor_dialogs")
+    assert not hasattr(ui, "_EDITOR_DIALOG_CLASS_RE")
     status, html, _ = _call_ui("GET", "/api/ui/catalogs")
     assert status == 200
-    assert '<dialog id="kw-catalog-dialog-new" class="kw-dialog kw-dialog--md"' in html
-    assert '<dialog id="kw-catalog-dialog-edit-1" class="kw-dialog kw-dialog--md"' in html
+    assert '<dialog id="kw-catalog-dialog-new" class="kw-dialog kw-dialog--md" data-reset-on-close="true"' in html
+    assert '<dialog id="kw-catalog-dialog-edit-1" class="kw-dialog kw-dialog--md" data-reset-on-close="true"' in html
     assert "kw-catalog-actions" in html
 
     status_c, html_c, _ = _call_ui(
@@ -356,7 +375,22 @@ def test_catalog_editor_dialogs_render_md_width_and_action_alignment(ddb: Any) -
         form=[("catalogName", "MD Two"), ("productName", "P"), ("price", "1.00")],
     )
     assert status_c == 201
-    assert '<dialog id="kw-catalog-dialog-new" class="kw-dialog kw-dialog--md"' in html_c
+    assert '<dialog id="kw-catalog-dialog-new" class="kw-dialog kw-dialog--md" data-reset-on-close="true"' in html_c
+
+
+def test_ui_catalogs_bypasses_stale_empty_managed_cache(ddb: Any) -> None:
+    catalog_cache.set(mod.MANAGED_CACHE_KEY, [])
+    _seed_catalog(
+        ddb,
+        "CATALOG#fresh-managed",
+        name="Fresh Official",
+        owner="ACCOUNT#admin",
+        catalog_type="ADMIN_MANAGED",
+        is_public=True,
+    )
+    status, html, _ = _call_ui("GET", "/api/ui/catalogs", query={"tab": "managed"})
+    assert status == 200
+    assert "Fresh Official" in html
 
 
 def test_catalogs_gsi_lag_confirm_merge(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:

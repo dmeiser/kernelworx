@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -35,7 +34,6 @@ else:  # pragma: no cover
         )
 
 NO_STORE = "no-store"
-_EDITOR_DIALOG_CLASS_RE = re.compile(r'(<dialog id="kw-catalog-dialog-(?:new|edit-\d+)" )class="kw-dialog"')
 
 
 def _decorate_catalog(item: Mapping[str, Any]) -> dict[str, Any]:
@@ -76,7 +74,7 @@ def _build_my_catalogs(
 def _load_catalogs_context(req: HttpRequest, tab: str, *, ensure_owned_id: str | None = None) -> dict[str, Any]:
     from . import rest_catalogs
 
-    managed = [_decorate_catalog(c) for c in parse_json_response(rest_catalogs.list_managed_catalogs(req))]
+    managed = [_decorate_catalog(c) for c in rest_catalogs.fetch_managed_catalogs_fresh()]
     my_owned = [_decorate_catalog(c) for c in parse_json_response(rest_catalogs.list_my_catalogs(req))]
     owned_ids = {str(c["catalogId"]) for c in my_owned}
     if ensure_owned_id and ensure_owned_id not in owned_ids:
@@ -96,11 +94,6 @@ def _load_catalogs_context(req: HttpRequest, tab: str, *, ensure_owned_id: str |
         "owned_ids": owned_ids,
         "in_use_ids": in_use,
     }
-
-
-def _decimal_dollars_to_cents(raw: str) -> int:
-    text = raw.strip().lstrip("$").replace(",", "")
-    return parse_dollars_to_cents(text, allow_zero=True, max_cents=MAX_PRICE_CENTS)
 
 
 def _int_cents_from_raw(raw: Any) -> int:
@@ -128,7 +121,7 @@ def _parse_product_row(form: Mapping[str, list[str]], index: int) -> dict[str, A
     price_cents = (
         _int_cents_from_raw(_list_at(price_cents_list, index))
         if price_cents_list
-        else _decimal_dollars_to_cents(_list_at(prices, index))
+        else parse_dollars_to_cents(_list_at(prices, index), allow_zero=True, max_cents=MAX_PRICE_CENTS)
     )
     entry: dict[str, Any] = {
         "productName": _list_at(names, index).strip(),
@@ -146,7 +139,7 @@ def _parse_product_row(form: Mapping[str, list[str]], index: int) -> dict[str, A
 
 def _convert_price_product(raw: Mapping[str, Any], index: int) -> dict[str, Any]:
     converted = {k: v for k, v in raw.items() if k != "price"}
-    converted["priceCents"] = _decimal_dollars_to_cents(str(raw["price"]))
+    converted["priceCents"] = parse_dollars_to_cents(raw["price"], allow_zero=True, max_cents=MAX_PRICE_CENTS)
     converted["sortOrder"] = raw.get("sortOrder", index)
     return converted
 
@@ -176,11 +169,6 @@ def _parse_catalog_payload(req: HttpRequest) -> dict[str, Any]:
     }
 
 
-def _with_md_editor_dialogs(resp: HttpResponse) -> HttpResponse:
-    body = _EDITOR_DIALOG_CLASS_RE.sub(r'\1class="kw-dialog kw-dialog--md"', resp.body)
-    return replace(resp, body=body)
-
-
 def _render_catalogs_with_toast(
     req: HttpRequest,
     message: str,
@@ -190,16 +178,13 @@ def _render_catalogs_with_toast(
 ) -> HttpResponse:
     tab = _active_tab(req)
     context = _load_catalogs_context(req, tab, ensure_owned_id=ensure_owned_id)
-    resp = _with_md_editor_dialogs(
-        render_ui("catalogs/list.html", status_code=status_code, cache_control=NO_STORE, **context)
-    )
+    resp = render_ui("catalogs/list.html", status_code=status_code, cache_control=NO_STORE, **context)
     return replace(resp, body=resp.body + toast_oob_html(message))
 
 
 def list_catalogs_ui(req: HttpRequest) -> HttpResponse:
     tab = _active_tab(req)
-    resp = render_ui("catalogs/list.html", cache_control=NO_STORE, **_load_catalogs_context(req, tab))
-    return _with_md_editor_dialogs(resp)
+    return render_ui("catalogs/list.html", cache_control=NO_STORE, **_load_catalogs_context(req, tab))
 
 
 def preview_catalog_ui(req: HttpRequest) -> HttpResponse:

@@ -26,7 +26,6 @@
 
   <div id="kw-payments-error" class="kw-error-slot"></div>
 
-  {% if methods %}
   <div class="kw-stack">
     {% for method in methods %}
     <div class="kw-card">
@@ -226,7 +225,6 @@
     {% endif %}
     {% endfor %}
   </div>
-  {% endif %}
 
   <dialog
     id="kw-create-method-dialog"

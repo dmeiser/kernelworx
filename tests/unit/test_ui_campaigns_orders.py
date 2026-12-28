@@ -1,3 +1,4 @@
+# cspell:ignore reswap
 from __future__ import annotations
 
 import json
@@ -204,6 +205,9 @@ def test_ui_campaign_routes_are_no_store_no_mfa_and_static_first() -> None:
     assert patterns.index("/api/ui/campaigns/by-profile/{profileId}") < patterns.index(
         "/api/ui/campaigns/{campaignId}/shell"
     )
+    assert patterns.index("/api/ui/campaigns/orders/{orderId}/edit") < patterns.index(
+        "/api/ui/campaigns/{campaignId}/orders"
+    )
     assert patterns.index("/api/ui/campaigns/{campaignId}/settings") < patterns.index(
         "/api/ui/campaigns/{campaignId}/catalog-options"
     ) or ("GET", "/api/ui/campaigns/{campaignId}/catalog-options") in {(s.method, s.pattern) for s in specs}
@@ -385,6 +389,10 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert "kw-chip--warning-filled" in html_orders
     assert '<span class="kw-chip__label">New</span>' in html_orders
     assert 'data-testid="confirm-payment-button"' in html_orders
+    assert 'id="kw-order-confirm-error-1"' in html_orders
+    assert 'hx-target-409="#kw-order-confirm-error-1"' in html_orders
+    assert 'id="kw-order-delete-error-1"' in html_orders
+    assert 'hx-target-409="#kw-order-delete-error-1"' in html_orders
     assert "kw-icon-btn--xs" in html_orders
     assert "kw-chip--success" in html_orders
     assert "Payment confirmed" in html_orders
@@ -581,6 +589,13 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
     assert 'hx-swap="outerHTML"' in html_set
     assert 'hx-get="/api/ui/campaigns/CAMPAIGN%23c1/public-settings"' in html_set
     assert 'hx-trigger="load"' in html_set
+    assert 'id="kw-campaign-settings-form"' in html_set
+    assert 'hx-target="this"' in html_set
+    assert 'hx-select="#kw-campaign-settings-form"' in html_set
+    assert 'id="kw-delete-campaign-error"' in html_set
+    assert 'hx-target-422="#kw-delete-campaign-error"' in html_set
+    assert 'hx-target-409="#kw-delete-campaign-error"' in html_set
+    assert 'hx-target-404="#kw-delete-campaign-error"' in html_set
 
     _seed_share(ddb, "PROFILE#p1", READER_ACCOUNT, OWNER_ACCOUNT, ["READ"])
     _seed_share(ddb, "PROFILE#p1", "ACCOUNT#empty-perm", OWNER_ACCOUNT, [])
@@ -589,6 +604,8 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
         mod._load_campaign_with_role(STRANGER_SUB, "CAMPAIGN#c1")
     assert nf_exc.value.error_code == ErrorCode.NOT_FOUND
     assert _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/settings", sub=READER_SUB)[0] == 403
+    assert _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/catalog-options", sub=READER_SUB)[0] == 403
+    assert _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/catalog-options", sub=STRANGER_SUB)[0] == 404
 
     s_opts, html_opts, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/catalog-options")
     assert s_opts == 200
@@ -851,8 +868,11 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
     s_del, _, h_del = _call_ui("DELETE", "/api/ui/campaigns/CAMPAIGN%23c2")
     assert s_del == 200
     assert "HX-Redirect" not in h_del
-    assert json.loads(h_del["HX-Trigger"])["kw:navigate"]["path"] == "/scouts/PROFILE%23p1/campaigns"
-    assert json.loads(h_del["HX-Trigger"])["kw:navigate"]["toast"] == "Campaign deleted."
+    assert h_del["HX-Reswap"] == "none"
+    del_nav = json.loads(h_del["HX-Trigger"])["kw:navigate"]
+    assert del_nav["path"] == "/scouts/PROFILE%23p1/campaigns"
+    assert del_nav["toast"] == "Campaign deleted."
+    assert del_nav["replace"] is True
 
 
 def test_phase1_cleanups_concurrent_confirm_and_single_normalize(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1035,3 +1055,55 @@ def test_editor_preserves_legacy_options_settings_catalog_and_campaign_paginatio
     s_list, _, _ = _call_ui("GET", "/api/ui/campaigns/by-profile/PROFILE%23p1")
     assert s_list == 200
     assert seen_tokens == [None, "tok-2"]
+
+
+def test_ui_campaign_json_patch_guards_and_fresh_managed_catalogs(ddb: Any) -> None:
+    from decimal import Decimal
+
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_campaign(
+        ddb,
+        campaign_id="CAMPAIGN#json-unit",
+        unitType="Pack",
+        unitNumber=Decimal(7),
+        city="Denver",
+        state="CO",
+    )
+    assert _call_ui("PATCH", "/api/ui/campaigns/CAMPAIGN%23json-unit", json_body={"city": "Boulder"})[0] == 200
+    assert _call_ui("PATCH", "/api/ui/campaigns/CAMPAIGN%23json-unit", json_body={"city": None})[0] == 422
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#json-no-unit")
+    assert _call_ui("PATCH", "/api/ui/campaigns/CAMPAIGN%23json-no-unit", json_body={"unitType": "Troop"})[0] == 422
+
+    _seed_campaign(
+        ddb,
+        campaign_id="CAMPAIGN#json-shared",
+        sharedCampaignCode="SHARED-JSON",
+        unitType="Pack",
+        unitNumber=Decimal(5),
+        city="Austin",
+        state="TX",
+    )
+    for field, val in (("unitType", "Troop"), ("unitNumber", 8), ("city", "Dallas"), ("state", "OK")):
+        assert _call_ui("PATCH", "/api/ui/campaigns/CAMPAIGN%23json-shared", json_body={field: val})[0] == 422
+    stored = ddb.Table("kernelworx-campaigns-v2-ue1-dev").get_item(
+        Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#json-shared"}
+    )["Item"]
+    assert stored["city"] == "Austin"
+    assert (
+        _call_ui("PATCH", "/api/ui/campaigns/CAMPAIGN%23json-shared", json_body={"campaignName": "New Name"})[0] == 200
+    )
+
+    catalog_cache.set("managed:all", [])
+    _seed_catalog(
+        ddb,
+        catalog_id="CATALOG#fresh-m",
+        name="Fresh Managed",
+        owner="ACCOUNT#admin",
+        catalog_type="ADMIN_MANAGED",
+        is_public=True,
+    )
+    s_create, html_create, _ = _call_ui("GET", "/api/ui/campaigns/create")
+    assert s_create == 200 and "Fresh Managed" in html_create
+    s_opts, html_opts, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23json-no-unit/catalog-options")
+    assert s_opts == 200 and "Fresh Managed" in html_opts

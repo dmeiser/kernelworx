@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, DecimalException
@@ -30,10 +31,17 @@ def _require_int(value: Any, label: str) -> int:
 
 
 MAX_PRICE_CENTS = 99_999_999
+MAX_PRICE_INPUT_LENGTH = 64
+MAX_UNBOUNDED_CENTS_DIGITS = 18
+_US_THOUSANDS_RE = re.compile(r"^-?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?$")
 
 _MIN_CENTS_MESSAGES = {
     True: "cents must be non-negative",
     False: "cents must be positive",
+}
+_MIN_PRICE_MESSAGES = {
+    True: "Price must be non-negative",
+    False: "Price must be positive",
 }
 
 
@@ -44,6 +52,40 @@ def _check_cents_bounds(cents: int, *, allow_zero: bool, max_cents: int | None) 
     if max_cents is not None and cents > max_cents:
         raise AppError(ErrorCode.INVALID_INPUT, f"cents must not exceed {max_cents}")
     return cents
+
+
+def _max_price_message(max_cents: int) -> str:
+    return f"Price must not exceed {format_cents(max_cents)}"
+
+
+def _check_price_bounds(cents: int, *, allow_zero: bool, max_cents: int | None) -> int:
+    min_cents = 0 if allow_zero else 1
+    if cents < min_cents:
+        raise AppError(ErrorCode.INVALID_INPUT, _MIN_PRICE_MESSAGES[allow_zero])
+    if max_cents is not None and cents > max_cents:
+        raise AppError(ErrorCode.INVALID_INPUT, _max_price_message(max_cents))
+    return cents
+
+
+def _check_cents_magnitude(digits: tuple[int, ...], exp: int, max_cents: int | None) -> None:
+    total_digits = len(digits) + exp
+    if max_cents is not None and total_digits > len(str(max_cents)):
+        raise AppError(ErrorCode.INVALID_INPUT, _max_price_message(max_cents))
+    if total_digits > MAX_UNBOUNDED_CENTS_DIGITS:
+        raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
+
+
+def normalize_currency_input(raw: Any) -> Any:
+    if not isinstance(raw, str):
+        return raw
+    text = raw.strip()
+    if text.startswith("$"):
+        text = text[1:].strip()
+    if "," in text:
+        if not _US_THOUSANDS_RE.fullmatch(text):
+            raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
+        text = text.replace(",", "")
+    return text
 
 
 def parse_request_cents(value: Any, *, allow_zero: bool = False, max_cents: int | None = None) -> int:
@@ -65,22 +107,22 @@ def _exact_dollars_to_cents(amount: Decimal, *, allow_zero: bool, max_cents: int
         raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
     digits, exp = _strip_trailing_zero_digits(tup.digits, tup.exponent + 2)
     if not digits:
-        return _check_cents_bounds(0, allow_zero=allow_zero, max_cents=max_cents)
+        return _check_price_bounds(0, allow_zero=allow_zero, max_cents=max_cents)
     if exp < 0:
         raise AppError(ErrorCode.INVALID_INPUT, "Price must have at most 2 decimal places")
     if tup.sign:
-        raise AppError(ErrorCode.INVALID_INPUT, _MIN_CENTS_MESSAGES[allow_zero])
-    if max_cents is not None and len(digits) + exp > len(str(max_cents)):
-        raise AppError(ErrorCode.INVALID_INPUT, f"cents must not exceed {max_cents}")
+        raise AppError(ErrorCode.INVALID_INPUT, _MIN_PRICE_MESSAGES[allow_zero])
+    _check_cents_magnitude(digits, exp, max_cents)
     cents = int("".join(str(d) for d in digits)) * (10**exp)
-    return _check_cents_bounds(cents, allow_zero=allow_zero, max_cents=max_cents)
+    return _check_price_bounds(cents, allow_zero=allow_zero, max_cents=max_cents)
 
 
-def parse_dollars_to_cents(value: Any, *, allow_zero: bool = True, max_cents: int = MAX_PRICE_CENTS) -> int:
+def parse_dollars_to_cents(value: Any, *, allow_zero: bool = True, max_cents: int | None = MAX_PRICE_CENTS) -> int:
     if value is None or isinstance(value, bool):
         raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
-    raw = str(value).strip()
-    if not raw:
+    normalized = normalize_currency_input(value)
+    raw = normalized if isinstance(normalized, str) else str(normalized).strip()
+    if not raw or len(raw) > MAX_PRICE_INPUT_LENGTH:
         raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
     try:
         amount = Decimal(raw)
@@ -105,7 +147,7 @@ def parse_stored_cents(value: Any, *, default: int = 0) -> int:
     raise AppError(ErrorCode.INVALID_INPUT, "stored cents must be an integral number")
 
 
-def _format_signed_cents(cents: int | Decimal, *, prefix: str) -> str:
+def _format_signed_cents(cents: int | Decimal, *, prefix: str, grouping: bool = False) -> str:
     if isinstance(cents, bool):
         raise AppError(ErrorCode.INVALID_INPUT, "cents must be an integer")
     if isinstance(cents, int):
@@ -116,11 +158,12 @@ def _format_signed_cents(cents: int | Decimal, *, prefix: str) -> str:
         raise AppError(ErrorCode.INVALID_INPUT, "cents must be an integer")
     sign = "-" if validated < 0 else ""
     abs_cents = abs(validated)
-    return f"{sign}{prefix}{abs_cents // 100}.{abs_cents % 100:02d}"
+    dollars = f"{abs_cents // 100:,}" if grouping else f"{abs_cents // 100}"
+    return f"{sign}{prefix}{dollars}.{abs_cents % 100:02d}"
 
 
 def format_cents(cents: int | Decimal) -> str:
-    return _format_signed_cents(cents, prefix="$")
+    return _format_signed_cents(cents, prefix="$", grouping=True)
 
 
 def format_cents_decimal(cents: int | Decimal) -> str:

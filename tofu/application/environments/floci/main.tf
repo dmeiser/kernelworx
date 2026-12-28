@@ -44,9 +44,9 @@ locals {
   # Floci resolves localhost inside its Lambda containers; never point this at 127.0.0.1.
   floci_runtime_endpoint = "http://localhost:4566"
   lambda_endpoint_overrides = {
-    DYNAMODB_ENDPOINT = local.floci_runtime_endpoint
-    S3_ENDPOINT       = local.floci_runtime_endpoint
-    COGNITO_ENDPOINT  = local.floci_runtime_endpoint
+    DYNAMODB_ENDPOINT        = local.floci_runtime_endpoint
+    S3_ENDPOINT              = local.floci_runtime_endpoint
+    COGNITO_ENDPOINT         = local.floci_runtime_endpoint
     SES_ENDPOINT             = local.floci_runtime_endpoint
     AWS_ENDPOINT_URL         = local.floci_runtime_endpoint
     KW_VISUAL_REFERENCE_TIME = "2026-10-15T14:00:00Z"

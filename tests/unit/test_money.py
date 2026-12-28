@@ -12,6 +12,7 @@ from src.domain.money import (
     compute_line_subtotal_cents,
     format_cents,
     format_cents_decimal,
+    normalize_currency_input,
     parse_dollars_to_cents,
     parse_request_cents,
     parse_stored_cents,
@@ -52,6 +53,7 @@ class TestParseRequestCents:
         with pytest.raises(AppError) as exc:
             parse_request_cents(501, max_cents=500)
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
+        assert exc.value.message == "cents must not exceed 500"
 
     @pytest.mark.parametrize("bad_value", [True, False, 1.5, 30.0, "3000", None, -1, Decimal("10")])
     def test_rejects_invalid_values(self, bad_value: Any) -> None:
@@ -62,6 +64,28 @@ class TestParseRequestCents:
 
 class TestParseDollarsToCents:
     @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            (12, 12),
+            (Decimal("3.20"), Decimal("3.20")),
+            ("  $30.00  ", "30.00"),
+            ("$ 1,250.00", "1250.00"),
+            ("1,250", "1250"),
+            ("-1,250.00", "-1250.00"),
+            ("12.50", "12.50"),
+        ],
+    )
+    def test_normalize_currency_input_valid(self, raw: Any, expected: Any) -> None:
+        assert normalize_currency_input(raw) == expected
+
+    @pytest.mark.parametrize("bad", ["30,00", "1,23.00", ",500", "1,,000", "1,2345.00"])
+    def test_normalize_currency_input_rejects_bad_commas(self, bad: str) -> None:
+        with pytest.raises(AppError) as exc:
+            normalize_currency_input(bad)
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+        assert exc.value.message == "Price must be a valid number"
+
+    @pytest.mark.parametrize(
         ("value", "expected"),
         [
             (0, 0),
@@ -71,6 +95,9 @@ class TestParseDollarsToCents:
             ("5.5", 550),
             ("12.34", 1234),
             ("  19.99  ", 1999),
+            ("$30.00", 3000),
+            ("  $ 1,250.00  ", 125_000),
+            ("1,250.00", 125_000),
             (Decimal("3.20"), 320),
             (MAX_PRICE_CENTS / 100, MAX_PRICE_CENTS),
             ("999999.99", MAX_PRICE_CENTS),
@@ -86,6 +113,11 @@ class TestParseDollarsToCents:
         with pytest.raises(AppError) as exc:
             parse_dollars_to_cents("0", allow_zero=False)
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
+        assert exc.value.message == "Price must be positive"
+        with pytest.raises(AppError) as exc_neg:
+            parse_dollars_to_cents("-0.01", allow_zero=True)
+        assert exc_neg.value.error_code == ErrorCode.INVALID_INPUT
+        assert exc_neg.value.message == "Price must be non-negative"
         assert parse_dollars_to_cents("0.01", allow_zero=False) == 1
 
     @pytest.mark.parametrize(
@@ -97,6 +129,10 @@ class TestParseDollarsToCents:
             "",
             "   ",
             "abc",
+            "$$30.00",
+            "30,00",
+            "1,23.00",
+            "9" * 65,
             "NaN",
             "Infinity",
             "-Infinity",
@@ -121,14 +157,26 @@ class TestParseDollarsToCents:
         with pytest.raises(AppError) as exc:
             parse_dollars_to_cents("10.01", max_cents=1000)
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
+        assert exc.value.message == "Price must not exceed $10.00"
+        with pytest.raises(AppError) as exc_default_max:
+            parse_dollars_to_cents("1000000.00")
+        assert exc_default_max.value.message == "Price must not exceed $999,999.99"
         assert parse_dollars_to_cents("1000000.00", max_cents=None) == 100_000_000
+        assert parse_dollars_to_cents("9999999999999999.99", max_cents=None) == 999_999_999_999_999_999
+        for bad_unbounded in ("1e1000000", "10000000000000000.00", "NaN"):
+            with pytest.raises(AppError) as exc_unbounded:
+                parse_dollars_to_cents(bad_unbounded, max_cents=None)
+            assert exc_unbounded.value.error_code == ErrorCode.INVALID_INPUT
+            assert exc_unbounded.value.message == "Price must be a valid number"
         with pytest.raises(AppError) as exc_neg:
             parse_dollars_to_cents("-1e1000000", allow_zero=False)
         assert exc_neg.value.error_code == ErrorCode.INVALID_INPUT
+        assert exc_neg.value.message == "Price must be positive"
         assert parse_dollars_to_cents("0e-10000000", allow_zero=True) == 0
         with pytest.raises(AppError) as exc_zero:
             parse_dollars_to_cents("0e-10000000", allow_zero=False)
         assert exc_zero.value.error_code == ErrorCode.INVALID_INPUT
+        assert exc_zero.value.message == "Price must be positive"
 
 
 class TestParseStoredCents:
@@ -159,6 +207,7 @@ class TestFormattingAndSubtotals:
         assert format_cents(-5) == "-$0.05"
         assert format_cents(Decimal("2500")) == "$25.00"
         assert format_cents(Decimal("-105.00")) == "-$1.05"
+        assert format_cents(99_999_999) == "$999,999.99"
 
     def test_format_cents_decimal(self) -> None:
         assert format_cents_decimal(3000) == "30.00"
@@ -167,6 +216,7 @@ class TestFormattingAndSubtotals:
         assert format_cents_decimal(7) == "0.07"
         assert format_cents_decimal(Decimal("2500")) == "25.00"
         assert format_cents_decimal(Decimal("-105")) == "-1.05"
+        assert format_cents_decimal(99_999_999) == "999999.99"
 
     @pytest.mark.parametrize(
         "bad_value",

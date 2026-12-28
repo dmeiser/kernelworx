@@ -168,7 +168,7 @@ def test_get_shell_returns_counts_and_display_name(dynamodb_table: Any) -> None:
         None,
     )
     assert resp["statusCode"] == 200
-    assert resp["headers"]["Cache-Control"] == "private, max-age=60, stale-while-revalidate=120"
+    assert resp["headers"]["Cache-Control"] == "no-store"
     body = json.loads(resp["body"])
     assert body == {
         "accountId": "ACCOUNT#user-123-456",
@@ -353,3 +353,43 @@ def test_update_preferences_converts_floats_and_rejects_non_finite(dynamodb_tabl
         bad = lambda_handler(event, None)
         assert bad["statusCode"] == 400
         assert json.loads(bad["body"])["error"]["message"] == "Preferences numbers must be finite"
+
+
+def test_update_preferences_normalizes_show_read_only_profiles(dynamodb_table: Any) -> None:
+    _accounts_table().put_item(
+        Item={
+            "accountId": "ACCOUNT#user-123-456",
+            "email": "a@example.com",
+            "emailSearchKey": "EMAIL",
+            "preferences": {},
+        }
+    )
+    cases = [
+        (True, True),
+        (False, False),
+        ("true", True),
+        (" TRUE ", True),
+        ("1", True),
+        ("on", True),
+        ("yes", True),
+        ("false", False),
+        ("0", False),
+        ("off", False),
+        ("no", False),
+        ("", False),
+    ]
+    for raw, expected in cases:
+        resp = lambda_handler(
+            _apigw_event("PATCH", "/api/v1/account/preferences", body={"showReadOnlyProfiles": raw}),
+            None,
+        )
+        assert resp["statusCode"] == 200, raw
+        assert json.loads(resp["body"])["preferences"]["showReadOnlyProfiles"] is expected
+
+    for bad_value in ("maybe", 123, None, ["true"]):
+        resp = lambda_handler(
+            _apigw_event("PATCH", "/api/v1/account/preferences", body={"showReadOnlyProfiles": bad_value}),
+            None,
+        )
+        assert resp["statusCode"] == 400, bad_value
+        assert json.loads(resp["body"])["errorCode"] == ErrorCode.INVALID_INPUT

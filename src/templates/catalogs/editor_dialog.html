@@ -1,5 +1,5 @@
 {% from "partials/macros.html" import callout %}
-<dialog id="{{ dialog_id }}" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="{{ dialog_id }}-title">
+<dialog id="{{ dialog_id }}" class="kw-dialog kw-dialog--md" data-reset-on-close="true" role="dialog" aria-modal="true" aria-labelledby="{{ dialog_id }}-title">
   <h2 id="{{ dialog_id }}-title" class="kw-dialog-title">{{ dialog_title }}</h2>
   <form
     {% if dialog_method == 'put' %}hx-put="{{ dialog_action }}"{% else %}hx-post="{{ dialog_action }}"{% endif %}

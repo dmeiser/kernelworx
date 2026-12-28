@@ -33,7 +33,7 @@ FLOCI_ENDPOINT = "http://localhost:4566"
 EXPORTS_BUCKET = "kernelworx-exports-ue1-floci"
 AWS_CREDS = {"aws_access_key_id": "test", "aws_secret_access_key": "test", "region_name": "us-east-1"}
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-SHELL_CACHE_CONTROL = "private, max-age=60, stale-while-revalidate=120"
+SHELL_CACHE_CONTROL = "no-store"
 PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 )

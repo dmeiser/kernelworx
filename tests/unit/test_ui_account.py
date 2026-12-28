@@ -74,14 +74,14 @@ def test_shell_html_non_admin_and_admin_order_and_elements(dynamodb_table: Any) 
     resp = rest_account.lambda_handler(_apigw_event("GET", "/api/ui/account/shell"), None)
     assert resp["statusCode"] == 200
     assert resp["headers"]["Content-Type"] == "text/html; charset=utf-8"
-    assert resp["headers"]["Cache-Control"] == "private, max-age=60, stale-while-revalidate=120"
+    assert resp["headers"]["Cache-Control"] == "no-store"
 
     soup = BeautifulSoup(resp["body"], "html.parser")
     assert soup.select_one("header.kw-appbar") is not None
     assert soup.select_one("button[aria-label='open drawer']") is not None
     assert soup.select_one("button[data-nav='/home']") is not None
     assert soup.select_one("#kw-main-content") is not None
-    assert soup.select_one("#kw-toast-region.kw-toast-region") is not None
+    assert soup.select_one("#kw-toast-region") is None
 
     drawer = soup.select_one(".kw-drawer")
     assert drawer is not None

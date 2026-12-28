@@ -12,7 +12,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.ui_helpers import (
         format_iso_date,
         hx_navigate_response,
-        hx_trigger_json,
         parse_form_values,
         parse_json_response,
         parse_request_data,
@@ -27,7 +26,6 @@ else:  # pragma: no cover
         from utils.ui_helpers import (
             format_iso_date,
             hx_navigate_response,
-            hx_trigger_json,
             parse_form_values,
             parse_json_response,
             parse_request_data,
@@ -41,7 +39,6 @@ else:  # pragma: no cover
         from ..utils.ui_helpers import (
             format_iso_date,
             hx_navigate_response,
-            hx_trigger_json,
             parse_form_values,
             parse_json_response,
             parse_request_data,
@@ -127,10 +124,8 @@ def _scouts_html(req: HttpRequest) -> HttpResponse:
     )
 
 
-def _with_toast(response: HttpResponse, message: str, *, shell_refresh: bool = False) -> HttpResponse:
+def _with_toast(response: HttpResponse, message: str) -> HttpResponse:
     response.body += toast_oob_html(message)
-    if shell_refresh:
-        response.headers["HX-Trigger"] = hx_trigger_json({"kw:shell-refresh": True})
     return response
 
 
@@ -185,8 +180,7 @@ def register_ui_routes(router: Router) -> None:
     @router.route("POST", "/api/ui/profiles", auth="cognito", require_mfa=False, cache_control="no-store")
     def ui_create_profile(req: HttpRequest) -> HttpResponse:
         ops.create_profile(_child_request(req, body=parse_request_data(req)))
-        response = _with_toast(_scouts_html(req), "Scout created", shell_refresh=True)
-        return response
+        return _with_toast(_scouts_html(req), "Scout created")
 
     @router.route(
         "POST", "/api/ui/profiles/invites/redeem", auth="cognito", require_mfa=False, cache_control="no-store"
@@ -206,7 +200,6 @@ def register_ui_routes(router: Router) -> None:
         return render_ui(
             "profiles/redeem_success.html",
             message=message,
-            headers={"HX-Trigger": hx_trigger_json({"kw:shell-refresh": True})},
             cache_control=_NO_STORE,
         )
 
@@ -259,7 +252,7 @@ def register_ui_routes(router: Router) -> None:
     @router.route("DELETE", "/api/ui/profiles/{profileId}", auth="cognito", require_mfa=False, cache_control="no-store")
     def ui_delete_profile(req: HttpRequest) -> HttpResponse:
         ops.delete_profile(_child_request(req))
-        return hx_navigate_response("/scouts", toast="Scout deleted", refresh_shell=True)
+        return hx_navigate_response("/scouts", toast="Scout deleted", replace=True)
 
     @router.route(
         "POST", "/api/ui/profiles/{profileId}/invites", auth="cognito", require_mfa=False, cache_control="no-store"
@@ -300,4 +293,4 @@ def register_ui_routes(router: Router) -> None:
     )
     def ui_transfer_ownership(req: HttpRequest) -> HttpResponse:
         ops.transfer_ownership(_child_request(req, body=parse_request_data(req)))
-        return hx_navigate_response("/scouts", toast="Ownership transferred", refresh_shell=True)
+        return hx_navigate_response("/scouts", toast="Ownership transferred", replace=True)

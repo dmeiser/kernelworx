@@ -45,7 +45,7 @@ _UNIT_TYPES: tuple[tuple[str, str], ...] = (
     ("Post", "Post"),
     ("Club", "Club"),
 )
-_SHELL_CACHE_CONTROL = "private, max-age=60, stale-while-revalidate=120"
+_SHELL_CACHE_CONTROL = "no-store"
 _TRUTHY_VALUES = frozenset({"true", "1", "on", "yes"})
 
 

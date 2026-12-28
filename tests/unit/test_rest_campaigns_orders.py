@@ -429,13 +429,14 @@ def test_get_and_patch_campaign_and_latest_pointer_refresh(ddb: Any, monkeypatch
         "unitType": "Pack",
         "unitNumber": 99,
         "city": "Boulder",
-        "state": None,
+        "state": "CO",
     }
     code_full, data_full = _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", full_patch)
     assert code_full == 200
     assert data_full["campaignName"] == "Renamed" and data_full["campaignYear"] == 2027
     assert data_full["catalogId"] == "CATALOG#cat-2" and data_full["unitType"] == "Pack"
-    assert data_full.get("state") is None
+    assert data_full["state"] == "CO"
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"state": None})[0] == 400
 
     for field in ("campaignName", "campaignYear", "isActive", "catalogId"):
         assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {field: None})[0] == 400
@@ -458,9 +459,11 @@ def test_get_and_patch_campaign_and_latest_pointer_refresh(ddb: Any, monkeypatch
         {"unitNumber": -2},
     ):
         assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", bad_optional)[0] == 400, bad_optional
-    ok_optional = _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"unitNumber": 8, "city": "Denver", "state": None})
+    ok_optional = _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"unitNumber": 8, "city": "Denver", "state": "CO"})
     assert ok_optional[0] == 200 and ok_optional[1]["unitNumber"] == 8 and ok_optional[1]["city"] == "Denver"
     assert "publicOrders" not in ok_optional[1] and "publicOrderCount" not in ok_optional[1]
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"endDate": None})[0] == 200
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"unitType": None, "state": None})[0] == 200
     same_cat = _call("PATCH", "/api/v1/campaigns/CAMPAIGN#c1", {"catalogId": "cat-2"})
     assert same_cat[0] == 200 and same_cat[1]["catalogId"] == "CATALOG#cat-2"
 
@@ -885,17 +888,26 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
         _valid_order_body(customerAddress={"street": "1 A", "city": "", "state": "CO", "zipCode": "80202"}),
         _valid_order_body(customerAddress={"street": "1 A", "city": None, "state": "CO", "zipCode": "80202"}),
         _valid_order_body(customerAddress={"street": "1 A", "city": "D", "state": "CO", "zipCode": "802"}),
+        _valid_order_body(customerAddress={"street": "1 A", "city": "D", "state": "CO", "zipCode": "abc80202"}),
+        _valid_order_body(
+            customerAddress={"street": "1 A", "city": "D", "state": "CO", "zipCode": "\uff18\uff10\uff12\uff10\uff12"}
+        ),
+        _valid_order_body(customerAddress={"street": "1 A", "city": "D", "state": "CO", "zipCode": "12345--6789"}),
     ):
         assert _call("POST", orders_url, bad)[0] == 400, bad
 
-    assert (
-        _call(
-            "POST",
-            orders_url,
-            _valid_order_body(customerAddress={"street": "1 A", "city": "D", "state": "CO", "zipCode": "12345-6789"}),
-        )[0]
-        == 201
-    )
+    from src.handlers import rest_public_orders
+
+    assert rest_public_orders._ASCII_ZIP_RE is mod._ASCII_ZIP_RE
+    for valid_zip in ("12345-6789", "123456789", "12345 6789"):
+        assert (
+            _call(
+                "POST",
+                orders_url,
+                _valid_order_body(customerAddress={"street": "1 A", "city": "D", "state": "CO", "zipCode": valid_zip}),
+            )[0]
+            == 201
+        )
     clean_addr = _call(
         "POST",
         orders_url,
@@ -1928,3 +1940,57 @@ def test_delete_order_race_unit_campaign_blocks_delete(ddb: Any, monkeypatch: py
     assert code == 409 and body["errorCode"] == "CONFLICT"
     assert ddb.Table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": oid}).get("Item")
     assert int(_get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#c1")["totalRevenueCents"]) == 1000
+
+
+def test_campaign_date_unit_and_shared_immutability_validation(ddb: Any) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+
+    base = {
+        "profileId": "PROFILE#p1",
+        "campaignName": "Dates",
+        "campaignYear": 2026,
+        "catalogId": "CATALOG#cat-1",
+    }
+    assert _call("POST", "/api/v1/campaigns", {**base, "startDate": "2026-05-10", "endDate": "2026-05-01"})[0] == 400
+    assert (
+        _call("POST", "/api/v1/campaigns", {**base, "startDate": "2026-05-10T00:00:00Z", "endDate": "2026-05-10"})[0]
+        == 201
+    )
+    assert _call("POST", "/api/v1/campaigns", {**base, "unitType": "Pack"})[0] == 400
+
+    _seed_campaign(
+        ddb,
+        "PROFILE#p1",
+        "CAMPAIGN#unit-decimal",
+        startDate="2026-04-01",
+        endDate="2026-05-01",
+        unitType="Troop",
+        unitNumber=Decimal(42),
+        city="Denver",
+        state="CO",
+    )
+    url = "/api/v1/campaigns/CAMPAIGN#unit-decimal"
+    assert _call("PATCH", url, {"endDate": "2026-03-01"})[0] == 400
+    assert _call("PATCH", url, {"city": "Boulder"})[0] == 200
+    assert _call("PATCH", url, {"city": None})[0] == 400
+    assert _call("PATCH", url, {"state": None})[0] == 400
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#no-unit")
+    assert _call("PATCH", "/api/v1/campaigns/CAMPAIGN#no-unit", {"unitType": "Troop"})[0] == 400
+
+    _seed_campaign(
+        ddb,
+        "PROFILE#p1",
+        "CAMPAIGN#shared-lock",
+        sharedCampaignCode="CODE-1",
+        unitType="Pack",
+        unitNumber=Decimal(10),
+        city="Austin",
+        state="TX",
+    )
+    shared_url = "/api/v1/campaigns/CAMPAIGN#shared-lock"
+    for field, val in (("unitType", "Troop"), ("unitNumber", 11), ("city", "Dallas"), ("state", "OK")):
+        code, body = _call("PATCH", shared_url, {field: val})
+        assert code == 400 and body["errorCode"] == "INVALID_INPUT"
+    assert _call("PATCH", shared_url, {"campaignName": "Still Editable"})[0] == 200

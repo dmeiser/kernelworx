@@ -31,6 +31,27 @@ from .ui_account import register_ui_routes, render_shell_html
 router = Router()
 
 _ALLOWED_PROFILE_FIELDS = ("givenName", "familyName", "city", "state", "unitType", "unitNumber")
+_BOOL_PREF_VALUES: dict[str, bool] = {
+    "true": True,
+    "1": True,
+    "on": True,
+    "yes": True,
+    "false": False,
+    "0": False,
+    "off": False,
+    "no": False,
+    "": False,
+}
+
+
+def _normalize_show_read_only(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalized = _BOOL_PREF_VALUES.get(value.strip().lower())
+        if normalized is not None:
+            return normalized
+    raise AppError(ErrorCode.INVALID_INPUT, "showReadOnlyProfiles must be a boolean")
 
 
 def _utc_now_iso() -> str:
@@ -173,7 +194,7 @@ def get_me(req: HttpRequest) -> HttpResponse:
     "/api/ui/account/shell",
     auth="cognito",
     require_mfa=False,
-    cache_control="private, max-age=60, stale-while-revalidate=120",
+    cache_control="no-store",
 )
 def get_shell(req: HttpRequest) -> HttpResponse:
     if req.is_htmx:
@@ -241,6 +262,8 @@ def _apply_preferences_update(account_id: str, body: Any) -> dict[str, Any]:
 
     read_prefs = existing.get("preferences")
     new_prefs = _normalize_preference_value(data)
+    if "showReadOnlyProfiles" in new_prefs:
+        new_prefs["showReadOnlyProfiles"] = _normalize_show_read_only(new_prefs["showReadOnlyProfiles"])
     if isinstance(read_prefs, dict) and "paymentMethods" in read_prefs:
         new_prefs["paymentMethods"] = read_prefs["paymentMethods"]
 

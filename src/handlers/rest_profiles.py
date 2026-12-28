@@ -305,9 +305,6 @@ def _format_invite(item: Mapping[str, Any]) -> dict[str, Any]:
         "createdByAccountId": normalized_creator or "",
         "createdAt": str(item.get("createdAt", "")),
     }
-    expires_iso = item.get("expiresAtIso")
-    if isinstance(expires_iso, str) and expires_iso:
-        formatted["expiresAtIso"] = expires_iso
     return formatted
 
 

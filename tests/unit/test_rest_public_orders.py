@@ -380,6 +380,7 @@ class TestOrderCreateValidation:
             {"phone": 555},
             {"phone": "12345"},
             {"phone": "2225551234567"},
+            {"phone": "\uff15\uff15\uff15\uff11\uff12\uff13\uff14\uff15\uff16\uff17"},
             {"address": "not-a-dict"},
             {"address": {"street": "1 Main", "city": "Denver", "state": "CO"}},
             {"address": {"street": " ", "city": "Denver", "state": "CO", "zipCode": "80202"}},
@@ -953,3 +954,113 @@ def test_public_order_without_unit_guard_has_no_origin_stamp() -> None:
     order_id = json.loads(resp["body"])["orderId"]
     stored = _table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": order_id})["Item"]
     assert "unitCampaignId" not in stored and "unitId" not in stored
+
+
+def test_htmx_offer_has_404_target_and_handles_client_and_app_errors(capsys: pytest.CaptureFixture[str]) -> None:
+    _seed_campaign()
+    offer_resp = rest.lambda_handler(
+        _http_event("GET", f"/api/public/offers/c1/{TOKEN}", headers={"hx-request": "true"}),
+        None,
+    )
+    assert offer_resp["statusCode"] == 200
+    assert 'hx-target-404="#kw-public-submit-error"' in offer_resp["body"]
+
+    with patch.object(rest, "_load_offer_payload", side_effect=AppError(ErrorCode.RESOURCE_BUSY, "busy")):
+        busy_resp = rest.lambda_handler(
+            _http_event("GET", f"/api/public/offers/c1/{TOKEN}", headers={"hx-request": "true"}),
+            None,
+        )
+    assert busy_resp["statusCode"] == 503
+    assert busy_resp["headers"]["Content-Type"].startswith("text/html")
+
+    with patch.object(rest, "_load_offer_payload", side_effect=AppError(ErrorCode.INTERNAL_ERROR, "boom")):
+        internal_resp = rest.lambda_handler(
+            _http_event("GET", f"/api/public/offers/c1/{TOKEN}", headers={"hx-request": "true"}),
+            None,
+        )
+    assert internal_resp["statusCode"] == 500
+    assert internal_resp["headers"]["Content-Type"].startswith("application/json")
+
+    transient_offer = ClientError(
+        {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": f"echo {TOKEN}"}},
+        "GetItem",
+    )
+    fatal_offer = ClientError(
+        {"Error": {"Code": "InternalServerError", "Message": f"echo {TOKEN}"}},
+        "GetItem",
+    )
+    capsys.readouterr()
+    with patch.object(rest, "_load_offer_payload", side_effect=transient_offer):
+        htmx_busy = rest.lambda_handler(
+            _http_event("GET", f"/api/public/offers/c1/{TOKEN}", headers={"hx-request": "true"}),
+            None,
+        )
+    captured = capsys.readouterr()
+    assert htmx_busy["statusCode"] == 503 and htmx_busy["headers"]["Content-Type"].startswith("text/html")
+    assert TOKEN not in captured.out and TOKEN not in captured.err
+
+    with patch.object(rest, "_load_offer_payload", side_effect=fatal_offer):
+        htmx_fatal = rest.lambda_handler(
+            _http_event("GET", f"/api/public/offers/c1/{TOKEN}", headers={"hx-request": "true"}),
+            None,
+        )
+    captured = capsys.readouterr()
+    assert htmx_fatal["statusCode"] == 500
+    assert TOKEN not in captured.out and TOKEN not in captured.err
+
+
+def test_htmx_create_and_receipt_handle_transient_and_fatal_client_errors(capsys: pytest.CaptureFixture[str]) -> None:
+    _seed_campaign()
+    transient_create = ClientError(
+        {"Error": {"Code": "TransactionConflictException", "Message": f"echo {TOKEN}"}},
+        "TransactWriteItems",
+    )
+    fatal_create = ClientError(
+        {"Error": {"Code": "InternalServerError", "Message": f"echo {TOKEN}"}},
+        "TransactWriteItems",
+    )
+    capsys.readouterr()
+    with patch.object(rest, "_execute_create_order", side_effect=transient_create):
+        create_busy = rest.lambda_handler(
+            _http_event("POST", f"/api/public/offers/c1/{TOKEN}/orders", _order_body(), headers={"hx-request": "true"}),
+            None,
+        )
+    captured = capsys.readouterr()
+    assert create_busy["statusCode"] == 503 and 'data-testid="submit-error"' in create_busy["body"]
+    assert TOKEN not in captured.out and TOKEN not in captured.err
+
+    with patch.object(rest, "_execute_create_order", side_effect=fatal_create):
+        create_fatal = rest.lambda_handler(
+            _http_event("POST", f"/api/public/offers/c1/{TOKEN}/orders", _order_body(), headers={"hx-request": "true"}),
+            None,
+        )
+    captured = capsys.readouterr()
+    assert create_fatal["statusCode"] == 500
+    assert TOKEN not in captured.out and TOKEN not in captured.err
+
+    secret = "receipt-secret-token"
+    transient_receipt = ClientError(
+        {"Error": {"Code": "ThrottlingException", "Message": f"echo {secret}"}},
+        "GetItem",
+    )
+    fatal_receipt = ClientError(
+        {"Error": {"Code": "InternalServerError", "Message": f"echo {secret}"}},
+        "GetItem",
+    )
+    with patch.object(rest, "_load_receipt_payload", side_effect=transient_receipt):
+        receipt_busy = rest.lambda_handler(
+            _http_event("GET", f"/api/public/receipts/c1/suffix1/{secret}", headers={"hx-request": "true"}),
+            None,
+        )
+    captured = capsys.readouterr()
+    assert receipt_busy["statusCode"] == 503 and 'data-testid="receipt-load-error"' in receipt_busy["body"]
+    assert secret not in captured.out and secret not in captured.err
+
+    with patch.object(rest, "_load_receipt_payload", side_effect=fatal_receipt):
+        receipt_fatal = rest.lambda_handler(
+            _http_event("GET", f"/api/public/receipts/c1/suffix1/{secret}", headers={"hx-request": "true"}),
+            None,
+        )
+    captured = capsys.readouterr()
+    assert receipt_fatal["statusCode"] == 500
+    assert secret not in captured.out and secret not in captured.err

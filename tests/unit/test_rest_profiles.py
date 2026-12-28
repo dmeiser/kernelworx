@@ -474,6 +474,7 @@ def test_invites_crud_and_atomic_redeem(dynamodb_table: Any) -> None:
             "ownerAccountId": "ACCOUNT#owner-1",
             "permissions": ["READ"],
             "expiresAt": int(time.time()) + 3600,
+            "expiresAtIso": "2099-01-01T00:00:00Z",
             "used": False,
         }
     )
@@ -483,6 +484,7 @@ def test_invites_crud_and_atomic_redeem(dynamodb_table: Any) -> None:
     assert set(listed_by_code) == {invite_code, "LEGACY123", "NO-CREATOR"}
     assert listed_by_code["LEGACY123"]["createdByAccountId"] == "ACCOUNT#owner-1"
     assert listed_by_code["NO-CREATOR"]["createdByAccountId"] == ""
+    assert all("expiresAtIso" not in item for item in listed_by_code.values())
     _invites().delete_item(Key={"inviteCode": "LEGACY123"})
     _invites().delete_item(Key={"inviteCode": "NO-CREATOR"})
 

@@ -1,3 +1,4 @@
+# cspell:ignore reswap
 from __future__ import annotations
 
 import datetime
@@ -149,9 +150,13 @@ def test_reference_now_respects_loopback_guard(monkeypatch: pytest.MonkeyPatch) 
         ("0", False),
         ("off", False),
         ("true", True),
+        ("TRUE", True),
         ("on", True),
+        (" On ", True),
         ("1", True),
         ("yes", True),
+        ("no", False),
+        ("garbage", False),
     ],
 )
 def test_parse_checkbox(value: Any, expected: bool) -> None:
@@ -170,6 +175,7 @@ def test_form_first_and_parse_json_response() -> None:
     assert resp.status_code == 200
     assert resp.body == ""
     assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["HX-Reswap"] == "none"
     assert "HX-Redirect" not in resp.headers
     assert json.loads(resp.headers["HX-Trigger"]) == {
         "kw:navigate": {

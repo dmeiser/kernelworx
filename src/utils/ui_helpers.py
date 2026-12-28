@@ -1,3 +1,4 @@
+# cspell:ignore reswap
 from __future__ import annotations
 
 import datetime
@@ -106,7 +107,7 @@ _TOAST_SEVERITIES = frozenset({"success", "error", "info", "warning"})
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _NON_DIGIT_RE = re.compile(r"\D")
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-_FALSY_CHECKBOX_VALUES = frozenset({"", "false", "0", "off"})
+_TRUTHY_CHECKBOX_VALUES = frozenset({"true", "1", "on", "yes"})
 
 
 def reference_now() -> datetime.datetime:
@@ -133,7 +134,7 @@ def parse_checkbox(value: Any) -> bool:
         return value
     if value is None:
         return False
-    return str(value).strip().lower() not in _FALSY_CHECKBOX_VALUES
+    return str(value).strip().lower() in _TRUTHY_CHECKBOX_VALUES
 
 
 def form_first(values: Mapping[str, list[str]], key: str, default: str = "") -> str:
@@ -158,6 +159,7 @@ def hx_navigate_response(
         status_code=200,
         cache_control="no-store",
         headers={
+            "HX-Reswap": "none",
             "HX-Trigger": hx_trigger_json(
                 {
                     "kw:navigate": {
@@ -168,7 +170,7 @@ def hx_navigate_response(
                         "refreshShell": refresh_shell,
                     }
                 }
-            )
+            ),
         },
     )
 

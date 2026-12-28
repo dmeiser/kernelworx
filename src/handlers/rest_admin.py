@@ -19,7 +19,7 @@ from .admin_user_reads import admin_get_user_campaigns, admin_get_user_catalogs,
 from .ui_admin import register_ui_routes
 
 if TYPE_CHECKING:  # pragma: no cover
-    from src.domain.money import parse_request_cents
+    from src.domain.money import MAX_PRICE_CENTS, parse_request_cents
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
@@ -28,7 +28,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.memory_cache import catalog_cache
 else:  # pragma: no cover
     try:
-        from domain.money import parse_request_cents
+        from domain.money import MAX_PRICE_CENTS, parse_request_cents
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router, json_response
@@ -36,7 +36,7 @@ else:  # pragma: no cover
         from utils.logging import get_logger
         from utils.memory_cache import catalog_cache
     except ModuleNotFoundError:
-        from ..domain.money import parse_request_cents
+        from ..domain.money import MAX_PRICE_CENTS, parse_request_cents
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
@@ -215,7 +215,7 @@ def _catalog_product(item: Any) -> dict[str, Any]:
     data = _body_object(item)
     if "price" in data:
         raise AppError(ErrorCode.INVALID_INPUT, "priceCents is required; legacy price is not accepted")
-    price_cents = parse_request_cents(data.get("priceCents"), allow_zero=True)
+    price_cents = parse_request_cents(data.get("priceCents"), allow_zero=True, max_cents=MAX_PRICE_CENTS)
     product: dict[str, Any] = {
         "productId": f"PRODUCT#{uuid.uuid4()}",
         "productName": _product_name(data.get("productName")),

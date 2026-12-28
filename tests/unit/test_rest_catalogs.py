@@ -150,16 +150,19 @@ def test_managed_catalogs_cache_and_filtering(ddb: Any, monkeypatch: pytest.Monk
     assert data2 == data
 
 
-def test_managed_catalogs_empty_result_not_cached(ddb: Any) -> None:
+def test_managed_catalogs_empty_result_cached_and_fresh_bypasses(ddb: Any) -> None:
     status, data, _ = _call("GET", "/api/v1/catalogs/managed")
     assert status == 200
     assert data == []
-    assert catalog_cache.get(mod.MANAGED_CACHE_KEY) is None
+    assert catalog_cache.get(mod.MANAGED_CACHE_KEY) == []
 
     _seed_catalog(ddb, "CATALOG#managed-late", catalog_type="ADMIN_MANAGED", is_public=True)
     status2, data2, _ = _call("GET", "/api/v1/catalogs/managed")
     assert status2 == 200
-    assert [row["catalogId"] for row in data2] == ["CATALOG#managed-late"]
+    assert data2 == []
+
+    fresh = mod.fetch_managed_catalogs_fresh()
+    assert [row["catalogId"] for row in fresh] == ["CATALOG#managed-late"]
 
 
 def test_mine_catalogs_and_caller_id_branches(ddb: Any) -> None:
@@ -349,11 +352,17 @@ def test_create_catalog_contract_and_validations(ddb: Any) -> None:
         {"catalogName": "Ok", "products": [{"productName": "A", "priceCents": "100"}]},
         {"catalogName": "Ok", "products": [{"productName": "A", "priceCents": True}]},
         {"catalogName": "Ok", "products": [{"productName": "A", "priceCents": -1}]},
+        {"catalogName": "Ok", "products": [{"productName": "A", "priceCents": 100_000_000}]},
     ]
     for bad in bad_bodies:
         code, payload, _ = _call("POST", "/api/v1/catalogs", bad)
         assert code == 400, bad
         assert payload["errorCode"] == "INVALID_INPUT"
+
+    max_ok = _call(
+        "POST", "/api/v1/catalogs", {"catalogName": "Max", "products": [{"productName": "A", "priceCents": 99_999_999}]}
+    )
+    assert max_ok[0] == 201 and max_ok[1]["products"][0]["priceCents"] == 99_999_999
 
     assert _call("POST", "/api/v1/catalogs", [1, 2])[0] == 400
     assert _call("POST", "/api/v1/catalogs", None)[0] == 400
@@ -473,6 +482,7 @@ def test_update_catalog_product_id_rules_and_errors(ddb: Any) -> None:
         {"products": [{"productId": existing_pid, "productName": "A", "priceCents": 1, "price": 1}]},
         {"products": ["not-dict"]},
         {"products": [{"productId": existing_pid, "priceCents": 1}]},
+        {"products": [{"productId": existing_pid, "productName": "A", "priceCents": 100_000_000}]},
         {"products": []},
     ]
     for bad in bad_update_bodies:

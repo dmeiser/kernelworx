@@ -108,7 +108,22 @@ class TestDirectEndpointOverride:
         assert validated_endpoint_override(env_name) is None
 
     @pytest.mark.parametrize("env_name", ["DYNAMODB_ENDPOINT", "SES_ENDPOINT"])
-    @pytest.mark.parametrize("bad_value", ["localhost:4566", "ftp://localhost:4566", "http://", "https://"])
+    @pytest.mark.parametrize(
+        "bad_value",
+        [
+            "localhost:4566",
+            "ftp://localhost:4566",
+            "http://",
+            "https://",
+            "http://:4566",
+            "http://[::1",
+            "http://example.com",
+            "http://169.254.169.254",
+            "http://localhost.evil.com",
+            "https://example.com?a=1",
+            "http://localhost:4566#frag",
+        ],
+    )
     def test_invalid_overrides_raise_value_error(
         self, monkeypatch: pytest.MonkeyPatch, env_name: str, bad_value: str
     ) -> None:
@@ -116,7 +131,33 @@ class TestDirectEndpointOverride:
         with pytest.raises(ValueError, match=env_name):
             validated_endpoint_override(env_name)
 
+    @pytest.mark.parametrize(
+        "bad_value",
+        [
+            "http://alice:supersecret@localhost:4566",
+            "https://alice:supersecret@example.com",
+            "http://alice@localhost:4566",
+            "http://:supersecret@localhost:4566",
+        ],
+    )
+    def test_credentials_rejected_without_leaking(self, monkeypatch: pytest.MonkeyPatch, bad_value: str) -> None:
+        monkeypatch.setenv("DYNAMODB_ENDPOINT", bad_value)
+        with pytest.raises(ValueError, match="DYNAMODB_ENDPOINT") as exc:
+            validated_endpoint_override("DYNAMODB_ENDPOINT")
+        assert "alice" not in str(exc.value)
+        assert "supersecret" not in str(exc.value)
+
     @pytest.mark.parametrize("env_name", ["DYNAMODB_ENDPOINT", "SES_ENDPOINT"])
-    def test_valid_http_override_returned(self, monkeypatch: pytest.MonkeyPatch, env_name: str) -> None:
-        monkeypatch.setenv(env_name, "http://localhost:4566")
-        assert validated_endpoint_override(env_name) == "http://localhost:4566"
+    @pytest.mark.parametrize(
+        "valid_value",
+        [
+            "http://localhost:4566",
+            "http://LOCALHOST:4566",
+            "http://127.0.0.1:4566",
+            "http://[::1]:4566",
+            "https://dynamodb.us-east-1.amazonaws.com",
+        ],
+    )
+    def test_valid_override_returned(self, monkeypatch: pytest.MonkeyPatch, env_name: str, valid_value: str) -> None:
+        monkeypatch.setenv(env_name, valid_value)
+        assert validated_endpoint_override(env_name) == valid_value

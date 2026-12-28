@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import secrets
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -14,7 +14,7 @@ from botocore.exceptions import ClientError
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import compute_line_subtotal_cents, parse_stored_cents
     from src.storage.uow import TransactUnitOfWork
-    from src.utils.dynamodb import tables
+    from src.utils.dynamodb import TRANSIENT_ERROR_CODES, tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
     from src.utils.ids import ensure_campaign_id, ensure_profile_id, strip_prefix
@@ -26,7 +26,7 @@ else:  # pragma: no cover
     try:
         from domain.money import compute_line_subtotal_cents, parse_stored_cents
         from storage.uow import TransactUnitOfWork
-        from utils.dynamodb import tables
+        from utils.dynamodb import TRANSIENT_ERROR_CODES, tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from utils.ids import ensure_campaign_id, ensure_profile_id, strip_prefix
@@ -37,7 +37,7 @@ else:  # pragma: no cover
     except ModuleNotFoundError:
         from ..domain.money import compute_line_subtotal_cents, parse_stored_cents
         from ..storage.uow import TransactUnitOfWork
-        from ..utils.dynamodb import tables
+        from ..utils.dynamodb import TRANSIENT_ERROR_CODES, tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from ..utils.ids import ensure_campaign_id, ensure_profile_id, strip_prefix
@@ -57,7 +57,7 @@ from .public_orders_offer import (
     _stored_methods,
 )
 from .public_orders_receipt import _embedded_campaign_matches, _order_within_ttl
-from .rest_campaigns_orders import resolve_active_unit_origin
+from .rest_campaigns_orders import _ASCII_ZIP_RE, resolve_active_unit_origin
 from .ui_public_orders import (
     parse_buyer_order_body,
     render_offer_htmx,
@@ -87,7 +87,13 @@ MAX_CREATES_PER_WINDOW = 5
 THROTTLE_TTL_PADDING_SECONDS = 120
 
 _ADDRESS_FIELDS = ("street", "city", "state", "zipCode")
-_ASCII_ZIP_RE = re.compile(r"^[0-9]{5}(?:[ -]?[0-9]{4})?$")
+_TRANSIENT_CLIENT_ERROR_CODES = TRANSIENT_ERROR_CODES | {"TransactionConflictException"}
+_OFFER_HTMX_ERROR_STATUS = {
+    ErrorCode.NOT_FOUND: 404,
+    ErrorCode.PUBLIC_ORDER_LIMIT_EXCEEDED: 429,
+    ErrorCode.RATE_LIMIT_EXCEEDED: 429,
+    ErrorCode.RESOURCE_BUSY: 503,
+}
 _FORBIDDEN_PRICE_FIELDS = frozenset(
     {
         "price",
@@ -206,6 +212,22 @@ def _is_htmx(request: HttpRequest) -> bool:
     return bool(getattr(request, "is_htmx", False))
 
 
+def _is_transient_client_error(exc: ClientError) -> bool:
+    return exc.response.get("Error", {}).get("Code", "") in _TRANSIENT_CLIENT_ERROR_CODES
+
+
+def _handle_client_error(
+    request: HttpRequest,
+    exc: ClientError,
+    secret: str,
+    on_htmx_busy: Callable[[AppError], HttpResponse],
+) -> HttpResponse:
+    scrubbed = redact_secrets(exc, secret)
+    if _is_htmx(request) and _is_transient_client_error(exc):
+        return on_htmx_busy(AppError(ErrorCode.RESOURCE_BUSY, "Service is temporarily busy"))
+    raise scrubbed from None
+
+
 def _get_offer(request: HttpRequest) -> HttpResponse:
     token = request.path_params["token"]
     try:
@@ -213,11 +235,12 @@ def _get_offer(request: HttpRequest) -> HttpResponse:
         return render_offer_htmx(payload, token) if _is_htmx(request) else json_response(payload)
     except AppError as exc:
         if _is_htmx(request):
-            if exc.error_code == ErrorCode.NOT_FOUND:
-                return render_unavailable_htmx(status_code=404)
-            if exc.error_code in {ErrorCode.PUBLIC_ORDER_LIMIT_EXCEEDED, ErrorCode.RATE_LIMIT_EXCEEDED}:
-                return render_unavailable_htmx(status_code=429)
+            status = _OFFER_HTMX_ERROR_STATUS.get(exc.error_code)
+            if status is not None:
+                return render_unavailable_htmx(status_code=status)
         raise
+    except ClientError as exc:
+        return _handle_client_error(request, exc, token, lambda _err: render_unavailable_htmx(status_code=503))
     except Exception as exc:
         raise redact_secrets(exc, token) from None
 
@@ -243,7 +266,7 @@ def _validate_name(value: Any, label: str) -> str:
 
 
 def _digits_only(value: str) -> str:
-    return "".join(ch for ch in value if ch.isdigit())
+    return "".join(ch for ch in value if "0" <= ch <= "9")
 
 
 def _normalize_us_phone(raw: str) -> str:
@@ -599,6 +622,8 @@ def _create_order(request: HttpRequest) -> HttpResponse:
         if _is_htmx(request):
             return render_submit_error_htmx(exc)
         raise
+    except ClientError as exc:
+        return _handle_client_error(request, exc, token, render_submit_error_htmx)
     except Exception as exc:
         raise redact_secrets(exc, token) from None
 
@@ -664,6 +689,8 @@ def _get_receipt(request: HttpRequest) -> HttpResponse:
         if _is_htmx(request):
             return render_receipt_error_htmx(request, exc)
         raise
+    except ClientError as exc:
+        return _handle_client_error(request, exc, receipt_token, lambda err: render_receipt_error_htmx(request, err))
     except Exception as exc:
         raise redact_secrets(exc, receipt_token) from None
 

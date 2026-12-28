@@ -496,9 +496,11 @@ def test_ui_catalogs_routes(ctx: LiveContext) -> None:
 )
 def test_ui_campaigns_and_orders_routes_and_cross_tenant_404(ctx: LiveContext) -> None:
     owner = ctx.make_user()
+    reader = ctx.make_user()
     outsider = ctx.make_user()
     profile = ctx.create_profile(owner, sellerName="Campaign Scout")
     pid = profile["profileId"]
+    ctx.share_profile(owner, pid, reader.email, ["READ"])
     catalog = ctx.create_catalog(owner, products=[{"productName": "Kettle Corn", "priceCents": 1500}])
     cat_id = catalog["catalogId"]
     prod_id = catalog["products"][0]["productId"]
@@ -623,6 +625,7 @@ def test_ui_campaigns_and_orders_routes_and_cross_tenant_404(ctx: LiveContext) -
         _form_request(ctx, "GET", f"/api/ui/campaigns/{_seg(cid)}/summary", token=outsider.id_token),
         _form_request(ctx, "GET", f"/api/ui/campaigns/{_seg(cid)}/reports", token=outsider.id_token),
         _form_request(ctx, "GET", f"/api/ui/campaigns/{_seg(cid)}/settings", token=outsider.id_token),
+        _form_request(ctx, "GET", f"/api/ui/campaigns/{_seg(cid)}/catalog-options", token=outsider.id_token),
         _form_request(ctx, "GET", f"/api/ui/campaigns/orders/{_seg(oid)}/edit", token=outsider.id_token),
         _form_request(
             ctx, "PATCH", f"/api/ui/campaigns/orders/{_seg(oid)}", token=outsider.id_token, form={"customerName": "X"}
@@ -632,6 +635,11 @@ def test_ui_campaigns_and_orders_routes_and_cross_tenant_404(ctx: LiveContext) -
     ]
     for resp in outsider_404s:
         assert resp.status == 404, f"Expected cross-tenant 404, got {resp.status}: {resp.raw[:300]}"
+
+    reader_catalog_opts = _form_request(
+        ctx, "GET", f"/api/ui/campaigns/{_seg(cid)}/catalog-options", token=reader.id_token
+    )
+    assert reader_catalog_opts.status == 403, f"Expected read-only 403, got {reader_catalog_opts.status}"
 
     del_order = _form_request(ctx, "DELETE", f"/api/ui/campaigns/orders/{_seg(oid)}", token=owner.id_token)
     _assert_html_ok(del_order)

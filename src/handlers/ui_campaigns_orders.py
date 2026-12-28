@@ -204,7 +204,7 @@ def _is_new_active_catalog(item: Mapping[str, Any], seen: set[str]) -> bool:
 def _list_all_catalogs(req: HttpRequest) -> list[dict[str, Any]]:
     from . import rest_catalogs
 
-    managed = parse_json_response(rest_catalogs.list_managed_catalogs(req)) or []
+    managed = rest_catalogs.fetch_managed_catalogs_fresh()
     mine = parse_json_response(rest_catalogs.list_my_catalogs(req)) or []
     seen: set[str] = set()
     combined: list[dict[str, Any]] = []
@@ -489,39 +489,11 @@ def _parse_form_line_items(form: Mapping[str, list[str]]) -> list[dict[str, Any]
     ]
 
 
-def _validate_unit_fields(payload: Mapping[str, Any]) -> None:
-    if not payload.get("unitType"):
-        return
-    unit_number = payload.get("unitNumber")
-    city = payload.get("city")
-    state = payload.get("state")
-    valid_number = isinstance(unit_number, int) and not isinstance(unit_number, bool) and unit_number >= 1
-    valid_city = isinstance(city, str) and bool(city.strip())
-    valid_state = isinstance(state, str) and bool(state.strip())
-    if not (valid_number and valid_city and valid_state):
-        raise AppError(
-            ErrorCode.INVALID_INPUT,
-            "Unit number, city, and state are required when unit type is selected",
-        )
-
-
-def _str_or_none(value: Any) -> str | None:
-    return value if isinstance(value, str) else None
-
-
-def _effective_patch_date(payload: Mapping[str, Any], campaign: Mapping[str, Any], key: str) -> str | None:
-    raw = payload[key] if key in payload else campaign.get(key)
-    return _str_or_none(raw)
-
-
 def _parse_campaign_create_payload(req: HttpRequest) -> dict[str, Any]:
     if isinstance(req.json_body, dict):
-        payload = dict(req.json_body)
-        _validate_campaign_dates(_str_or_none(payload.get("startDate")), _str_or_none(payload.get("endDate")))
-        _validate_unit_fields(payload)
-        return payload
+        return dict(req.json_body)
     form = parse_form_values(req)
-    payload = {
+    payload: dict[str, Any] = {
         "profileId": _form_first(form, "profileId"),
         "catalogId": _form_first(form, "catalogId"),
         "campaignName": _form_first(form, "campaignName"),
@@ -534,29 +506,16 @@ def _parse_campaign_create_payload(req: HttpRequest) -> dict[str, Any]:
     unit_num = _optional_form_int(_form_first(form, "unitNumber"), "unitNumber")
     if unit_num is not None:
         payload["unitNumber"] = unit_num
-    _validate_campaign_dates(_str_or_none(payload.get("startDate")), _str_or_none(payload.get("endDate")))
-    _validate_unit_fields(payload)
     return payload
-
-
-def _validate_campaign_dates(start_date: str | None, end_date: str | None) -> None:
-    if start_date and end_date and end_date.split("T", 1)[0] < start_date.split("T", 1)[0]:
-        raise AppError(ErrorCode.INVALID_INPUT, "End date cannot be before start date")
 
 
 def _parse_campaign_patch_payload(req: HttpRequest, campaign: Mapping[str, Any]) -> dict[str, Any]:
     if isinstance(req.json_body, dict):
-        payload = dict(req.json_body)
-        _validate_campaign_dates(
-            _effective_patch_date(payload, campaign, "startDate"),
-            _effective_patch_date(payload, campaign, "endDate"),
-        )
-        return payload
+        return dict(req.json_body)
     form = parse_form_values(req)
     start_date = _form_first(form, "startDate") or None
     end_date = _form_first(form, "endDate") or None
-    _validate_campaign_dates(start_date, end_date)
-    payload = {
+    payload: dict[str, Any] = {
         "campaignName": _form_first(form, "campaignName"),
         "catalogId": _form_first(form, "catalogId"),
         "isActive": parse_checkbox(form.get("isActive")),
@@ -576,14 +535,14 @@ def _attach_unit_patch_fields(form: Mapping[str, list[str]], payload: dict[str, 
     unit_number = _optional_form_int(_form_first(form, "unitNumber"), "unitNumber")
     city = _form_first(form, "city")
     state = _form_first(form, "state")
-    unit_payload = {
-        "unitType": unit_type,
-        "unitNumber": unit_number,
-        "city": city,
-        "state": state,
-    }
-    _validate_unit_fields(unit_payload)
-    payload.update(unit_payload)
+    payload.update(
+        {
+            "unitType": unit_type,
+            "unitNumber": unit_number,
+            "city": city,
+            "state": state,
+        }
+    )
 
 
 def _optional_form_text(form: Mapping[str, list[str]], key: str) -> str | None:
@@ -1000,7 +959,7 @@ def delete_campaign_ui(req: HttpRequest) -> HttpResponse:
     campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, req.path_params["campaignId"])
     profile_id = str(campaign["profileId"])
     rest_campaigns_orders._delete_campaign_impl(campaign)
-    return hx_navigate_response(f"/scouts/{_encode(profile_id)}/campaigns", toast="Campaign deleted.")
+    return hx_navigate_response(f"/scouts/{_encode(profile_id)}/campaigns", toast="Campaign deleted.", replace=True)
 
 
 def register_ui_routes(router: Router) -> None:

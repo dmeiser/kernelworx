@@ -75,7 +75,7 @@ variable "ses_order_seller_template_name" {
 }
 
 variable "public_site_url" {
-  description = "Public site origin used to compose absolute receipt links in the buyer email (empty = SES not configured)"
+  description = "Public site origin used to compose absolute share and receipt links (empty = unset)"
   type        = string
   default     = ""
 }

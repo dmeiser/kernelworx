@@ -93,7 +93,9 @@ FORBIDDEN_PRICE_FIELDS = frozenset(
     }
 )
 NON_NULL_CAMPAIGN_FIELDS = ("campaignName", "campaignYear", "isActive", "catalogId")
+UNIT_FIELDS = ("unitType", "unitNumber", "city", "state")
 ADDRESS_REQUIRED_FIELDS = ("street", "city", "state", "zipCode")
+_ASCII_ZIP_RE = re.compile(r"^[0-9]{5}(?:[ -]?[0-9]{4})?$")
 ORDER_DATE_ONLY_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}")
 ORDER_DATETIME_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
 ORDER_DATE_ERROR = "orderDate must be a valid ISO-8601 date"
@@ -774,8 +776,7 @@ def _validate_address(value: Any) -> dict[str, str]:
         field_value = value.get(field)
         if not isinstance(field_value, str) or not field_value.strip():
             raise AppError(ErrorCode.INVALID_INPUT, f"Address is missing required field {field}")
-    zip_digits = "".join(ch for ch in value["zipCode"].strip() if "0" <= ch <= "9")
-    if len(zip_digits) not in (5, 9):
+    if not _ASCII_ZIP_RE.fullmatch(value["zipCode"].strip()):
         raise AppError(ErrorCode.INVALID_INPUT, "ZIP code must be 5 or 9 digits")
     return {field: value[field].strip() for field in ADDRESS_REQUIRED_FIELDS}
 
@@ -940,6 +941,64 @@ def _optional_unit_number(value: Any) -> int | None:
     return validate_unit_number(value, required=False)
 
 
+def _date_prefix(value: str | None) -> str:
+    return value.split("T", 1)[0].strip() if value else ""
+
+
+def validate_campaign_dates(start_date: str | None, end_date: str | None) -> None:
+    start = _date_prefix(start_date)
+    end = _date_prefix(end_date)
+    if start and end and end < start:
+        raise AppError(ErrorCode.INVALID_INPUT, "End date cannot be before start date")
+
+
+def _has_non_blank_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _is_valid_unit_number(value: Any) -> bool:
+    parsed = _to_int(value)
+    return parsed is not None and parsed >= 1
+
+
+def validate_unit_fields(payload: Mapping[str, Any]) -> None:
+    if not _has_non_blank_str(payload.get("unitType")):
+        return
+    if not (
+        _is_valid_unit_number(payload.get("unitNumber"))
+        and _has_non_blank_str(payload.get("city"))
+        and _has_non_blank_str(payload.get("state"))
+    ):
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "Unit number, city, and state are required when unit type is selected",
+        )
+
+
+def _guard_shared_campaign_unit_fields(campaign: Mapping[str, Any], body: Mapping[str, Any]) -> None:
+    if campaign.get("sharedCampaignCode") and any(field in body for field in UNIT_FIELDS):
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "Unit information cannot be changed for campaigns created from a shared campaign link",
+        )
+
+
+def _validate_merged_campaign(
+    campaign: Mapping[str, Any],
+    values: Mapping[str, Any],
+    remove_fields: list[str],
+) -> dict[str, Any]:
+    merged = {k: v for k, v in {**campaign, **values}.items() if k not in remove_fields}
+    start_val = merged.get("startDate")
+    end_val = merged.get("endDate")
+    validate_campaign_dates(
+        start_val if isinstance(start_val, str) else None,
+        end_val if isinstance(end_val, str) else None,
+    )
+    validate_unit_fields(merged)
+    return merged
+
+
 def _campaign_optional_patch(body: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     values: dict[str, Any] = {}
     remove_fields: list[str] = []
@@ -1002,13 +1061,15 @@ def create_campaign(req: HttpRequest) -> HttpResponse:
     name = _non_blank_str(body.get("campaignName"), "campaignName")
     year = _campaign_year(body.get("campaignYear"))
     now = _now_iso()
+    start_date = _optional_str(body.get("startDate"), "startDate")
+    end_date = _optional_str(body.get("endDate"), "endDate")
     campaign_item = {
         "campaignId": f"CAMPAIGN#{uuid.uuid4()}",
         "profileId": db_pid,
         "campaignName": name,
         "campaignYear": year,
-        "startDate": _optional_str(body.get("startDate"), "startDate"),
-        "endDate": _optional_str(body.get("endDate"), "endDate"),
+        "startDate": start_date,
+        "endDate": end_date,
         "catalogId": cat_id,
         "unitType": _optional_str(body.get("unitType"), "unitType"),
         "unitNumber": _optional_unit_number(body.get("unitNumber")),
@@ -1022,6 +1083,8 @@ def create_campaign(req: HttpRequest) -> HttpResponse:
         "createdAt": now,
         "updatedAt": now,
     }
+    validate_campaign_dates(start_date, end_date)
+    validate_unit_fields(campaign_item)
     owner_key = _verified_profile_owner(db_pid)
     uow = TransactUnitOfWork()
     uow.put(tables.campaigns.table_name, campaign_item, condition_expression="attribute_not_exists(campaignId)")
@@ -1264,11 +1327,13 @@ def get_campaign(req: HttpRequest) -> HttpResponse:
 def _update_campaign_impl(req: HttpRequest, caller_id: str, campaign: Mapping[str, Any]) -> HttpResponse:
     body = _body(req)
     _reject_explicit_nulls(body, NON_NULL_CAMPAIGN_FIELDS)
+    _guard_shared_campaign_unit_fields(campaign, body)
     optional_values, remove_fields = _campaign_optional_patch(body)
     values = {**_campaign_core_patch(body, caller_id, campaign), **optional_values}
     if not values and not remove_fields:
         raise AppError(ErrorCode.INVALID_INPUT, "At least one field must be provided")
     values["updatedAt"] = _now_iso()
+    updated = _validate_merged_campaign(campaign, values, remove_fields)
     expr, names, expr_vals = _set_remove_expression(values, remove_fields)
     try:
         tables.campaigns.update_item(
@@ -1284,7 +1349,6 @@ def _update_campaign_impl(req: HttpRequest, caller_id: str, campaign: Mapping[st
         raise
     if "isActive" in values and values["isActive"] != campaign.get("isActive"):
         _refresh_latest_campaign(str(campaign["profileId"]))
-    updated = {k: v for k, v in {**campaign, **values}.items() if k not in remove_fields}
     return json_response(_campaign_totals_view(updated), cache_control=NO_STORE)
 
 

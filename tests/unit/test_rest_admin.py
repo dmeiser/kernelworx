@@ -387,6 +387,14 @@ class TestManagedCatalogCreate:
         stored = tables.catalogs.get_item(Key={"catalogId": item["catalogId"]})["Item"]
         assert stored["isPublicStr"] == "false"
 
+        max_resp = _call(
+            "POST",
+            "/api/v1/admin/catalogs",
+            body={"catalogName": "Max", "products": [{"productName": "P", "priceCents": 99_999_999}]},
+        )
+        assert max_resp["statusCode"] == 201
+        assert json.loads(max_resp["body"])["products"][0]["priceCents"] == 99_999_999
+
     def test_user_campaigns_strips_internal_fields_from_nested_catalog(self) -> None:
         mock_campaigns = [
             {"campaignId": "CAMPAIGN#1", "catalog": {"catalogId": "CATALOG#1", "isPublicStr": "true"}},
@@ -409,6 +417,7 @@ class TestManagedCatalogCreate:
             {"catalogName": "C", "products": [{"productName": "P", "priceCents": 1.5}]},
             {"catalogName": "C", "products": [{"productName": "P", "priceCents": 10.0}]},
             {"catalogName": "C", "products": [{"productName": "P", "priceCents": -1}]},
+            {"catalogName": "C", "products": [{"productName": "P", "priceCents": 100_000_000}]},
             {"catalogName": "C", "products": [{"productName": "P", "priceCents": True}]},
             {"catalogName": "C", "products": [{"productName": "P"}]},
             {"catalogName": "C", "products": [{"productName": " ", "priceCents": 10}]},

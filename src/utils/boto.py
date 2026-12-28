@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from typing import TYPE_CHECKING, Any, Optional, cast
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 
 import boto3
 from botocore.config import Config
@@ -12,14 +12,33 @@ from botocore.config import Config
 if TYPE_CHECKING:  # pragma: no cover
     from mypy_boto3_s3.client import S3Client
 
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _validate_endpoint_host(env_name: str, parsed: ParseResult) -> None:
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"Invalid {env_name}: must be an http(s) URL with a host")
+    if parsed.scheme == "http" and parsed.hostname.lower() not in _LOOPBACK_HOSTS:
+        raise ValueError(f"Invalid {env_name}: http is only allowed for loopback hosts")
+
+
+def _validate_endpoint_parts(env_name: str, parsed: ParseResult) -> None:
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(f"Invalid {env_name}: credentials are not allowed in endpoint URL")
+    if parsed.query or parsed.fragment:
+        raise ValueError(f"Invalid {env_name}: query and fragment are not allowed in endpoint URL")
+
 
 def validated_endpoint_override(env_name: str) -> Optional[str]:
     value = os.getenv(env_name)
     if value is None:
         return None
-    parsed = urlparse(value)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise ValueError(f"Invalid {env_name} '{value}': must be an http(s) URL with a host")
+    try:
+        parsed = urlparse(value)
+    except ValueError:
+        raise ValueError(f"Invalid {env_name}: malformed endpoint URL") from None
+    _validate_endpoint_host(env_name, parsed)
+    _validate_endpoint_parts(env_name, parsed)
     return value
 
 

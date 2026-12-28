@@ -1,8 +1,9 @@
-# cspell:ignore doseq collab borderless
+# cspell:ignore doseq collab borderless reswap
 from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -150,7 +151,7 @@ def test_create_profile_validates_and_returns_refreshed_scouts_with_headers() ->
 
     created = _dispatch("POST", "/api/ui/profiles", body={"sellerName": "  Avery <b>Rivera</b>  "}, form=True)
     assert created["statusCode"] == 200
-    assert created["headers"]["HX-Trigger"] == '{"kw:shell-refresh": true}'
+    assert "HX-Trigger" not in created["headers"]
     assert 'id="kw-toast-region"' in created["body"]
     assert "Scout created" in created["body"]
     assert "Avery &lt;b&gt;Rivera&lt;/b&gt;" in created["body"]
@@ -482,7 +483,7 @@ def test_redeem_invite_success_code_aliases_and_validation_alerts() -> None:
     assert 'class="kw-callout kw-callout--success"' in form_redeem["body"]
     assert 'href="/scouts"' in form_redeem["body"]
     assert "READ and WRITE" in form_redeem["body"]
-    assert form_redeem["headers"]["HX-Trigger"] == '{"kw:shell-refresh": true}'
+    assert "HX-Trigger" not in form_redeem["headers"]
 
     code_two = make_code(["READ"])
     alias_redeem = _dispatch(
@@ -545,20 +546,27 @@ def test_redeem_invite_success_code_aliases_and_validation_alerts() -> None:
     assert busy["statusCode"] == 503
 
 
-def test_campaigns_shell_and_invite_expires_at_iso() -> None:
+def test_campaigns_shell_and_invite_uses_expires_at_epoch() -> None:
     profile = _create_owned_profile("Camp Scout")
     pid = profile["profileId"]
     _dispatch("POST", f"/api/v1/profiles/{quote(pid, safe='')}/invites", body={"permissions": ["READ"]})
     invites_resp = _invites().scan()["Items"]
     invite_code = invites_resp[0]["inviteCode"]
+    future_epoch = int(datetime(2099, 10, 29, 14, 0, tzinfo=UTC).timestamp())
     _invites().update_item(
         Key={"inviteCode": invite_code},
-        UpdateExpression="SET expiresAtIso = :iso",
-        ExpressionAttributeValues={":iso": "2026-10-29T14:00:00Z"},
+        UpdateExpression="SET expiresAt = :exp, expiresAtIso = :iso",
+        ExpressionAttributeValues={":exp": future_epoch, ":iso": "2026-10-29T14:00:00Z"},
     )
+    api_invites = _dispatch("GET", f"/api/v1/profiles/{quote(pid, safe='')}/invites")
+    assert api_invites["statusCode"] == 200
+    api_invite = json.loads(api_invites["body"])[0]
+    assert "expiresAtIso" not in api_invite
+    assert api_invite["expiresAt"].startswith("2099-10-29T14:00:00")
+
     manage = _dispatch("GET", f"/api/ui/profiles/{quote(pid, safe='')}/manage")
     assert manage["statusCode"] == 200
-    assert "10/29/2026" in manage["body"]
+    assert "10/29/2099" in manage["body"]
 
     owner_shell = _dispatch("GET", f"/api/ui/profiles/{quote(pid, safe='')}/campaigns-shell")
     assert owner_shell["statusCode"] == 200
@@ -628,14 +636,15 @@ def test_revoke_share_transfer_and_delete_profile_redirects(s3_bucket: Any) -> N
     )
     assert transferred["statusCode"] == 200
     assert transferred["body"] == ""
+    assert transferred["headers"]["HX-Reswap"] == "none"
     assert "HX-Redirect" not in transferred["headers"]
     assert json.loads(transferred["headers"]["HX-Trigger"]) == {
         "kw:navigate": {
             "path": "/scouts",
-            "replace": False,
+            "replace": True,
             "toast": "Ownership transferred",
             "severity": "success",
-            "refreshShell": True,
+            "refreshShell": False,
         }
     }
     assert _profiles().get_item(Key={"ownerAccountId": "ACCOUNT#new-owner", "profileId": pid}).get("Item") is not None
@@ -650,14 +659,15 @@ def test_revoke_share_transfer_and_delete_profile_redirects(s3_bucket: Any) -> N
     )
     assert deleted["statusCode"] == 200
     assert deleted["body"] == ""
+    assert deleted["headers"]["HX-Reswap"] == "none"
     assert "HX-Redirect" not in deleted["headers"]
     assert json.loads(deleted["headers"]["HX-Trigger"]) == {
         "kw:navigate": {
             "path": "/scouts",
-            "replace": False,
+            "replace": True,
             "toast": "Scout deleted",
             "severity": "success",
-            "refreshShell": True,
+            "refreshShell": False,
         }
     }
     assert _profiles().get_item(Key={"ownerAccountId": _OWNER_ID, "profileId": disposable_id}).get("Item") is None
