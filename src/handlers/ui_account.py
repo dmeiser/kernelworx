@@ -215,10 +215,6 @@ def _get_accept_invite(req: HttpRequest) -> HttpResponse:
     return render_ui("account/accept_invite.html", cache_control="no-store", is_admin=req.is_admin)
 
 
-def _get_units_placeholder(req: HttpRequest) -> HttpResponse:
-    return render_ui("account/units_placeholder.html", cache_control="no-store", is_admin=req.is_admin)
-
-
 def register_ui_routes(router: Router) -> None:
     router.route("GET", "/api/ui/account/home", auth="cognito", require_mfa=False, cache_control="no-store")(_get_home)
     router.route("GET", "/api/ui/account/settings", auth="cognito", require_mfa=False, cache_control="no-store")(
@@ -236,10 +232,3 @@ def register_ui_routes(router: Router) -> None:
     router.route("GET", "/api/ui/account/accept-invite", auth="cognito", require_mfa=False, cache_control="no-store")(
         _get_accept_invite
     )
-    router.route(
-        "GET",
-        "/api/ui/account/units-placeholder",
-        auth="cognito",
-        require_mfa=False,
-        cache_control="no-store",
-    )(_get_units_placeholder)

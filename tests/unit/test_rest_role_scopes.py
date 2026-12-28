@@ -23,6 +23,7 @@ from src.handlers import (
     rest_payments,
     rest_profiles,
     rest_public_orders,
+    rest_units,
 )
 from src.utils.dynamodb import reset_dynamodb_resource
 from src.utils.memory_cache import catalog_cache
@@ -915,3 +916,219 @@ def test_rest_public_orders_stays_within_public_orders_role(
     assert ("TransactWriteItems", TABLE_NAMES["orders"]) in recorder.dynamodb_calls
     assert ("TransactWriteItems", TABLE_NAMES["campaigns"]) in recorder.dynamodb_calls
     assert_within_role_scope("lambda_public_orders_execution", recorder)
+
+
+def test_unit_ops_role_scope(
+    aws_env: tuple[Any, Any],
+    recorder: DynamoDbAndS3CallRecorder,
+) -> None:
+    ddb, s3 = aws_env
+    ddb.Table(TABLE_NAMES["accounts"]).put_item(
+        Item={"accountId": OWNER_ACCOUNT, "email": "owner@example.com", "givenName": "Ada", "familyName": "Lovelace"}
+    )
+    ddb.Table(TABLE_NAMES["accounts"]).put_item(Item={"accountId": COLLABORATOR_ACCOUNT, "email": "collab@example.com"})
+    ddb.Table(TABLE_NAMES["catalogs"]).put_item(
+        Item={
+            "catalogId": "CATALOG#cat-u1",
+            "catalogName": "Unit Fall",
+            "catalogType": "ADMIN_MANAGED",
+            "isPublic": True,
+            "isDeleted": False,
+            "products": [{"productId": "p1", "productName": "Popcorn", "priceCents": 1000, "sortOrder": 0}],
+        }
+    )
+    ddb.Table(TABLE_NAMES["profiles"]).put_item(
+        Item={"ownerAccountId": OWNER_ACCOUNT, "profileId": "PROFILE#s1", "sellerName": "Scout One"}
+    )
+    ddb.Table(TABLE_NAMES["profiles"]).put_item(
+        Item={"ownerAccountId": COLLABORATOR_ACCOUNT, "profileId": "PROFILE#s2", "sellerName": "Scout Two"}
+    )
+    ddb.Table(TABLE_NAMES["campaigns"]).put_item(
+        Item={
+            "profileId": "PROFILE#s1",
+            "campaignId": "CAMPAIGN#c-existing",
+            "campaignName": "Existing Fall",
+            "campaignYear": 2026,
+            "catalogId": "CATALOG#cat-u1",
+        }
+    )
+    recorder.attach()
+
+    status, unit = _invoke(
+        rest_units.lambda_handler,
+        _event(
+            "POST",
+            "/api/v1/units",
+            body={
+                "unitType": "Pack",
+                "unitNumber": 42,
+                "city": "Denver",
+                "state": "CO",
+                "idempotencyKey": "scope-boot",
+            },
+        ),
+    )
+    assert status == 201
+    enc_uid = unit["unitId"].replace("#", "%23")
+
+    status, _ = _invoke(rest_units.lambda_handler, _event("GET", "/api/v1/units"))
+    assert status == 200
+    status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/{enc_uid}"))
+    assert status == 200
+    status, _ = _invoke(
+        rest_units.lambda_handler,
+        _event("PATCH", f"/api/v1/units/{enc_uid}", body={"displayName": "Pack 42 Denver", "expectedVersion": 1}),
+    )
+    assert status == 200
+
+    status, inv = _invoke(rest_units.lambda_handler, _event("POST", f"/api/v1/units/{enc_uid}/invites", body={}))
+    assert status == 201
+    status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/{enc_uid}/invites"))
+    assert status == 200
+    status, _ = _invoke(
+        rest_units.lambda_handler,
+        _event("POST", "/api/v1/units/invites/redeem", sub=COLLABORATOR_SUB, body={"inviteCode": inv["inviteCode"]}),
+    )
+    assert status == 200
+    status, _ = _invoke(
+        rest_units.lambda_handler,
+        _event("POST", "/api/v1/units/invites/redeem", sub=OTHER_SUB, body={"inviteCode": "BADCODE123456789"}),
+    )
+    assert status == 404
+    status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/{enc_uid}/admins"))
+    assert status == 200
+    status, spare = _invoke(rest_units.lambda_handler, _event("POST", f"/api/v1/units/{enc_uid}/invites", body={}))
+    assert status == 201
+    status, _ = _invoke(
+        rest_units.lambda_handler,
+        _event("DELETE", f"/api/v1/units/{enc_uid}/invites/{spare['inviteCode']}"),
+    )
+    assert status == 200
+
+    status, pm = _invoke(
+        rest_units.lambda_handler,
+        _event("POST", f"/api/v1/units/{enc_uid}/payment-methods", body={"displayName": "Venmo"}),
+    )
+    assert status == 201
+    mid = pm["paymentMethodId"]
+    status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/{enc_uid}/payment-methods"))
+    assert status == 200
+    status, _ = _invoke(
+        rest_units.lambda_handler,
+        _event(
+            "PATCH",
+            f"/api/v1/units/{enc_uid}/payment-methods/{mid}",
+            body={"displayName": "Zelle", "expectedVersion": 1},
+        ),
+    )
+    assert status == 200
+    status, ticket = _invoke(
+        rest_units.lambda_handler,
+        _event("POST", f"/api/v1/units/{enc_uid}/payment-methods/{mid}/qr-upload", body={"contentType": "image/png"}),
+    )
+    assert status == 200
+    with recorder.paused():
+        s3.put_object(Bucket=EXPORTS_BUCKET, Key=ticket["s3Key"], Body=PNG_BYTES, ContentType="image/png")
+    status, _ = _invoke(
+        rest_units.lambda_handler,
+        _event("POST", f"/api/v1/units/{enc_uid}/payment-methods/{mid}/qr-confirm", body={"s3Key": ticket["s3Key"]}),
+    )
+    assert status == 200
+    status, ticket2 = _invoke(
+        rest_units.lambda_handler,
+        _event("POST", f"/api/v1/units/{enc_uid}/payment-methods/{mid}/qr-upload", body={"contentType": "image/png"}),
+    )
+    assert status == 200
+    with recorder.paused():
+        s3.put_object(Bucket=EXPORTS_BUCKET, Key=ticket2["s3Key"], Body=PNG_BYTES, ContentType="image/png")
+    status, _ = _invoke(
+        rest_units.lambda_handler,
+        _event("POST", f"/api/v1/units/{enc_uid}/payment-methods/{mid}/qr-confirm", body={"s3Key": ticket2["s3Key"]}),
+    )
+    assert status == 200
+    status, _ = _invoke(
+        rest_units.lambda_handler, _event("DELETE", f"/api/v1/units/{enc_uid}/payment-methods/{mid}/qr")
+    )
+    assert status == 200
+
+    status, uc = _invoke(
+        rest_units.lambda_handler,
+        _event(
+            "POST",
+            f"/api/v1/units/{enc_uid}/campaigns",
+            body={"campaignName": "Fall 2026", "campaignYear": 2026, "catalogId": "CATALOG#cat-u1"},
+        ),
+    )
+    assert status == 201
+    enc_ucid = uc["unitCampaignId"].replace("#", "%23")
+    status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/{enc_uid}/campaigns"))
+    assert status == 200
+    status, _ = _invoke(
+        rest_units.lambda_handler,
+        _event(
+            "PATCH",
+            f"/api/v1/units/{enc_uid}/campaigns/{enc_ucid}",
+            body={"campaignName": "Fall 2026 A", "expectedVersion": 1},
+        ),
+    )
+    assert status == 200
+    status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/join/{uc['joinCode']}"))
+    assert status == 200
+    status, _ = _invoke(
+        rest_units.lambda_handler,
+        _event(
+            "POST",
+            "/api/v1/units/join",
+            body={"joinCode": uc["joinCode"], "profileId": "PROFILE#s1", "campaignId": "CAMPAIGN#c-existing"},
+        ),
+    )
+    assert status == 201
+    status, _ = _invoke(
+        rest_units.lambda_handler,
+        _event(
+            "POST",
+            "/api/v1/units/join",
+            sub=COLLABORATOR_SUB,
+            body={"joinCode": uc["joinCode"], "profileId": "PROFILE#s2"},
+        ),
+    )
+    assert status == 201
+    status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/{enc_uid}/campaigns/{enc_ucid}"))
+    assert status == 200
+    status, _ = _invoke(rest_units.lambda_handler, _event("GET", "/api/v1/units/memberships"))
+    assert status == 200
+    status, _ = _invoke(
+        rest_units.lambda_handler,
+        _event("DELETE", f"/api/v1/units/{enc_uid}/campaigns/{enc_ucid}/members/PROFILE%23s1"),
+    )
+    assert status == 200
+    status, _ = _invoke(
+        rest_units.lambda_handler,
+        _event("DELETE", f"/api/v1/units/{enc_uid}/admins/{COLLABORATOR_SUB}"),
+    )
+    assert status == 200
+
+    assert ("TransactWriteItems", TABLE_NAMES["units"]) in recorder.dynamodb_calls
+    assert ("TransactWriteItems", TABLE_NAMES["campaigns"]) in recorder.dynamodb_calls
+    assert ("UpdateItem", TABLE_NAMES["public_order_throttles"]) in recorder.dynamodb_calls
+    assert ("BatchGetItem", TABLE_NAMES["accounts"]) in recorder.dynamodb_calls
+    assert any(
+        op == "s3:GetObject" and res.startswith(_object_arn("payment-qr-codes/units/"))
+        for op, res in recorder.s3_checks
+    )
+    assert any(
+        op == "s3:PutObject" and res.startswith(_object_arn("payment-qr-codes/units/"))
+        for op, res in recorder.s3_checks
+    )
+    assert any(
+        op == "s3:DeleteObject" and res.startswith(_object_arn("payment-qr-codes/units/"))
+        for op, res in recorder.s3_checks
+    )
+    profile_writes = [
+        (action, resource)
+        for action, resource in recorder.dynamodb_checks
+        if resource.startswith(_table_arn(TABLE_NAMES["profiles"]))
+        and action in {"dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:TransactWriteItems"}
+    ]
+    assert profile_writes == []
+    assert_within_role_scope("lambda_unit_ops_execution", recorder, allowed_s3_prefixes=("payment-qr-codes/units/",))

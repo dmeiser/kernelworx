@@ -527,13 +527,72 @@ def test_redeem_invite_success_code_aliases_and_validation_alerts() -> None:
         form=True,
     )
     assert invalid_code["statusCode"] == 422
+    assert invalid_code["headers"]["X-KW-Invite-Not-Found"] == "true"
     assert 'role="alert"' in invalid_code["body"]
     assert "Invite not found or expired" in invalid_code["body"]
+
+    _invites().put_item(
+        Item={
+            "inviteCode": "EXPIRED-CODE-1",
+            "profileId": pid,
+            "ownerAccountId": _OWNER_ID,
+            "permissions": ["READ"],
+            "createdAt": "2020-01-01T00:00:00Z",
+            "expiresAt": 1000,
+            "used": False,
+        }
+    )
+    expired_resp = _dispatch(
+        "POST",
+        "/api/ui/profiles/invites/redeem",
+        sub="redeemer-exp",
+        body={"inviteCode": "expired-code-1"},
+        form=True,
+    )
+    assert expired_resp["statusCode"] == 422
+    assert "X-KW-Invite-Not-Found" not in expired_resp["headers"]
+    assert "Invite not found or expired" in expired_resp["body"]
+
+    _invites().put_item(
+        Item={
+            "inviteCode": "USED-CODE-1",
+            "profileId": pid,
+            "ownerAccountId": _OWNER_ID,
+            "permissions": ["READ"],
+            "createdAt": "2026-01-01T00:00:00Z",
+            "expiresAt": 4102444800,
+            "used": True,
+        }
+    )
+    used_resp = _dispatch(
+        "POST",
+        "/api/ui/profiles/invites/redeem",
+        sub="redeemer-used",
+        body={"inviteCode": "USED-CODE-1"},
+        form=True,
+    )
+    assert used_resp["statusCode"] == 422
+    assert "X-KW-Invite-Not-Found" not in used_resp["headers"]
 
     from unittest.mock import patch
 
     from src.handlers import rest_profiles
     from src.utils.errors import AppError, ErrorCode
+
+    for mocked_code, msg in (
+        (ErrorCode.INVITE_EXPIRED, "Invite expired"),
+        (ErrorCode.INVITE_ALREADY_USED, "Invite already used"),
+    ):
+        with patch.object(rest_profiles, "redeem_invite", side_effect=AppError(mocked_code, msg)):
+            err_resp = _dispatch(
+                "POST",
+                "/api/ui/profiles/invites/redeem",
+                sub="redeemer-mock-err",
+                body={"inviteCode": "ANY-CODE"},
+                form=False,
+            )
+        assert err_resp["statusCode"] == 422
+        assert "X-KW-Invite-Not-Found" not in err_resp["headers"]
 
     with patch.object(rest_profiles, "redeem_invite", side_effect=AppError(ErrorCode.RESOURCE_BUSY, "try again")):
         busy = _dispatch(

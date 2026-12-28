@@ -56,9 +56,9 @@ def test_ui_account_routes_registered() -> None:
         ("POST", "/api/ui/account/preferences"),
         ("GET", "/api/ui/account/security"),
         ("GET", "/api/ui/account/accept-invite"),
-        ("GET", "/api/ui/account/units-placeholder"),
     }
     assert expected.issubset(keys)
+    assert ("GET", "/api/ui/account/units-placeholder") not in keys
 
 
 def test_shell_html_non_admin_and_admin_order_and_elements(dynamodb_table: Any) -> None:
@@ -368,8 +368,4 @@ def test_security_accept_invite_and_units_placeholder(dynamodb_table: Any) -> No
     assert invite_soup.select_one(".kw-card.kw-card--elevated") is None
 
     units_resp = rest_account.lambda_handler(_apigw_event("GET", "/api/ui/account/units-placeholder"), None)
-    assert units_resp["statusCode"] == 200
-    assert units_resp["headers"]["Cache-Control"] == "no-store"
-    assert "Phase 3" in units_resp["body"]
-    assert 'href="/home"' in units_resp["body"]
-    assert 'href="/scouts"' in units_resp["body"]
+    assert units_resp["statusCode"] == 404

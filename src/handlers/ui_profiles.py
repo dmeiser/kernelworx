@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:  # pragma: no cover
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
-    from src.utils.http_router import HttpRequest, HttpResponse, Router
+    from src.utils.http_router import HttpRequest, HttpResponse, Router, html_response
+    from src.utils.jinja import render_template
     from src.utils.ui_helpers import (
         format_iso_date,
         hx_navigate_response,
@@ -22,7 +23,8 @@ else:  # pragma: no cover
     try:
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
-        from utils.http_router import HttpRequest, HttpResponse, Router
+        from utils.http_router import HttpRequest, HttpResponse, Router, html_response
+        from utils.jinja import render_template
         from utils.ui_helpers import (
             format_iso_date,
             hx_navigate_response,
@@ -35,7 +37,8 @@ else:  # pragma: no cover
     except ModuleNotFoundError:
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
-        from ..utils.http_router import HttpRequest, HttpResponse, Router
+        from ..utils.http_router import HttpRequest, HttpResponse, Router, html_response
+        from ..utils.jinja import render_template
         from ..utils.ui_helpers import (
             format_iso_date,
             hx_navigate_response,
@@ -180,6 +183,26 @@ def _invite_payload(req: HttpRequest) -> dict[str, Any]:
     return payload
 
 
+def _handle_redeem_not_found(code: Any, exc: AppError) -> HttpResponse:
+    existing = tables.invites.get_item(
+        Key={"inviteCode": str(code).strip().upper()},
+        ConsistentRead=True,
+    ).get("Item")
+    if existing is None:
+        return html_response(
+            render_template(
+                "partials/validation_alert.html",
+                message=exc.message,
+                code=ErrorCode.INVALID_INPUT,
+                details={},
+            ),
+            status_code=422,
+            headers={"X-KW-Invite-Not-Found": "true"},
+            cache_control=_NO_STORE,
+        )
+    raise AppError(ErrorCode.INVALID_INPUT, exc.message) from exc
+
+
 def register_ui_routes(router: Router) -> None:
     from . import rest_profiles as ops
 
@@ -203,7 +226,7 @@ def register_ui_routes(router: Router) -> None:
             redeemed = parse_json_response(ops.redeem_invite(_child_request(req, body={"inviteCode": code})))
         except AppError as exc:
             if exc.error_code == ErrorCode.NOT_FOUND:
-                raise AppError(ErrorCode.INVALID_INPUT, exc.message) from exc
+                return _handle_redeem_not_found(code, exc)
             raise
         permissions = [str(item) for item in redeemed.get("permissions", [])]
         message = f"Successfully accepted! You now have {' and '.join(permissions)} access."
