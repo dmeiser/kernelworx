@@ -308,6 +308,7 @@ class TestPhase1TableAndRoleConsolidation:
             "profile-sharing-operations": ("handlers.rest_profiles.lambda_handler", 30, 256),
             "catalog-operations": ("handlers.rest_catalogs.lambda_handler", 15, 256),
             "campaign-order-operations": ("handlers.rest_campaigns_orders.lambda_handler", 30, 256),
+            "unit-operations": ("handlers.rest_units.lambda_handler", 30, 256),
         }
         for key, (handler, timeout, memory) in expected_functions.items():
             spec = locals_["functions"][key]
@@ -328,6 +329,7 @@ class TestPhase1TableAndRoleConsolidation:
             "payment-operations": "${module.iam.lambda_payment_execution_role_arn}",
             "profile-sharing-operations": "${module.iam.lambda_profile_sharing_execution_role_arn}",
             "campaign-order-operations": "${module.iam.lambda_campaign_execution_role_arn}",
+            "unit-operations": "${module.iam.lambda_unit_ops_execution_role_arn}",
         }
         for env in ENVIRONMENTS:
             domain_map = _lambda_module_block(env)["lambda_domain_role_arns"]
@@ -358,10 +360,12 @@ class TestPhase1TableAndRoleConsolidation:
                 ("profiles", "profiles"),
                 ("catalogs", "catalogs"),
                 ("campaigns", "campaigns"),
+                ("units", "units"),
                 ("admin", "admin"),
             ):
                 assert routes[f"{tier}_{label}"]["prefix"] == prefix
                 assert routes[f"{tier}_{label}"].get("sub_path") is None
+            assert routes[f"{tier}_units"]["lambda_key"] == "unit-operations"
 
         assert all(r.get("sub_path") != "me" for r in routes.values())
         tuples = [(r["tier"], r["prefix"], r.get("sub_path")) for r in routes.values()]

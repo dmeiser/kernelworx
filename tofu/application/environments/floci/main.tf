@@ -125,6 +125,7 @@ module "lambda" {
     "payment-operations"             = module.iam.lambda_payment_execution_role_arn
     "profile-sharing-operations"     = module.iam.lambda_profile_sharing_execution_role_arn
     "campaign-order-operations"      = module.iam.lambda_campaign_execution_role_arn
+    "unit-operations"                = module.iam.lambda_unit_ops_execution_role_arn
   }
 
   exports_bucket_name = module.s3.exports_bucket_name
@@ -310,6 +311,13 @@ module "apigateway" {
       lambda_invoke_arn    = module.lambda.function_invoke_arns["campaign-order-operations"]
       lambda_function_name = module.lambda.function_names["campaign-order-operations"]
     }
+    v1_units = {
+      tier                 = "v1"
+      prefix               = "units"
+      lambda_key           = "unit-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["unit-operations"]
+      lambda_function_name = module.lambda.function_names["unit-operations"]
+    }
     v1_admin = {
       tier                 = "v1"
       prefix               = "admin"
@@ -359,6 +367,13 @@ module "apigateway" {
       lambda_key           = "campaign-order-operations"
       lambda_invoke_arn    = module.lambda.function_invoke_arns["campaign-order-operations"]
       lambda_function_name = module.lambda.function_names["campaign-order-operations"]
+    }
+    ui_units = {
+      tier                 = "ui"
+      prefix               = "units"
+      lambda_key           = "unit-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["unit-operations"]
+      lambda_function_name = module.lambda.function_names["unit-operations"]
     }
     ui_admin = {
       tier                 = "ui"

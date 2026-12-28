@@ -186,6 +186,7 @@ module "lambda" {
     "payment-operations"         = module.iam.lambda_payment_execution_role_arn
     "profile-sharing-operations" = module.iam.lambda_profile_sharing_execution_role_arn
     "campaign-order-operations"  = module.iam.lambda_campaign_execution_role_arn
+    "unit-operations"            = module.iam.lambda_unit_ops_execution_role_arn
   }
   exports_bucket_name = module.s3.exports_bucket_name
 
