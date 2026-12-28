@@ -5695,10 +5695,15 @@ kw-security-settings div:has(> .kw-settings-mfa-btn) {
 }
 
 .kw-unit-inline-form {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
+}
+
+.kw-unit-inline-form > .kw-field {
+  width: auto;
+  flex: 1 1 220px;
 }
 
 .kw-unit-actions {
@@ -5720,4 +5725,104 @@ kw-security-settings div:has(> .kw-settings-mfa-btn) {
 .kw-unit-page .kw-chip--success {
   background-color: #145a32;
   color: #ffffff;
+}
+
+.kw-unit-callout--success,
+.kw-unit-page .kw-callout--success {
+  background-color: #edf7ed;
+  border-color: #145a32;
+  color: #145a32;
+}
+
+.kw-unit-callout--success .kw-callout-icon,
+.kw-unit-callout--success .kw-callout__icon,
+.kw-unit-callout--success .kw-callout__title,
+.kw-unit-page .kw-callout--success .kw-callout-icon,
+.kw-unit-page .kw-callout--success .kw-callout__icon,
+.kw-unit-page .kw-callout--success .kw-callout__title {
+  color: #145a32;
+}
+
+.kw-unit-callout--success .kw-body1,
+.kw-unit-callout--success .kw-body2,
+.kw-unit-page .kw-callout--success .kw-body1,
+.kw-unit-page .kw-callout--success .kw-body2 {
+  color: #1a1a1a;
+}
+
+.kw-unit-callout__link {
+  color: #004e89;
+}
+
+.kw-unit-callout--warning,
+.kw-unit-page .kw-callout--warning {
+  background-color: #fff7e6;
+  border-color: #6b3000;
+  color: #6b3000;
+}
+
+.kw-unit-callout--warning .kw-callout-icon,
+.kw-unit-callout--warning .kw-callout__icon,
+.kw-unit-callout--warning .kw-callout__title,
+.kw-unit-page .kw-callout--warning .kw-callout-icon,
+.kw-unit-page .kw-callout--warning .kw-callout__icon,
+.kw-unit-page .kw-callout--warning .kw-callout__title {
+  color: #6b3000;
+}
+
+.kw-unit-callout--warning .kw-body1,
+.kw-unit-callout--warning .kw-body2,
+.kw-unit-page .kw-callout--warning .kw-body1,
+.kw-unit-page .kw-callout--warning .kw-body2 {
+  color: #262626;
+}
+
+.kw-unit-page .kw-callout--info {
+  background-color: #e8f4fd;
+  border-color: #004e89;
+  color: #004e89;
+}
+
+.kw-unit-page .kw-callout--info .kw-callout-icon,
+.kw-unit-page .kw-callout--info .kw-callout__icon,
+.kw-unit-page .kw-callout--info .kw-callout__title {
+  color: #004e89;
+}
+
+.kw-unit-page .kw-callout--info .kw-body1,
+.kw-unit-page .kw-callout--info .kw-body2 {
+  color: #1a1a1a;
+}
+
+.kw-unit-page .kw-callout--error {
+  background-color: #fdecea;
+  border-color: #9b1c1c;
+  color: #9b1c1c;
+}
+
+.kw-unit-page .kw-callout--error .kw-callout-icon,
+.kw-unit-page .kw-callout--error .kw-callout__icon,
+.kw-unit-page .kw-callout--error .kw-callout__title {
+  color: #9b1c1c;
+}
+
+.kw-unit-page .kw-callout--error .kw-body1,
+.kw-unit-page .kw-callout--error .kw-body2 {
+  color: #1a1a1a;
+}
+
+.kw-btn--unit-danger {
+  background-color: #9e0036;
+  color: #ffffff;
+  border: 1px solid #9e0036;
+}
+
+.kw-btn--unit-danger:hover {
+  background-color: #7a0029;
+  border-color: #7a0029;
+}
+
+.kw-btn--unit-danger:focus-visible {
+  outline: 2px solid #7a0029;
+  outline-offset: 2px;
 }

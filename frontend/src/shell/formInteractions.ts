@@ -2,9 +2,10 @@
 import htmx from 'htmx.org';
 import { getSafeRedirect, isSafeRedirect } from '../lib/redirect';
 import { formatCents } from '../lib/reportExport';
+import { resolveSameOriginPathname } from '../lib/urlSafety';
 import { clearEl, createCallout, createIcon, el } from './dom';
-import { authenticatedFetch, MAIN_CONTENT_ID } from './htmxBridge';
-import { closeModalDialog, navigate, openModalDialog } from './router';
+import { authenticatedFetch, getAuthEpoch, isStaleAuthXhr, MAIN_CONTENT_ID } from './htmxBridge';
+import { closeModalDialog, getCurrentRenderSeq, navigate, openModalDialog, seedTargetRenderSeq } from './router';
 import { showToast } from './toast';
 
 interface HtmxConfirmDetail {
@@ -22,7 +23,7 @@ interface HtmxAfterSwapDetail {
 
 interface HtmxBeforeSwapDetail {
   elt?: Element | null;
-  xhr?: Pick<XMLHttpRequest, 'status' | 'getResponseHeader'>;
+  xhr?: XMLHttpRequest;
   shouldSwap?: boolean;
   isError?: boolean;
   requestConfig?: { elt?: Element | null; path?: unknown; parameters?: FormData | Record<string, unknown> };
@@ -48,6 +49,9 @@ let readOnlyToggleInFlight = false;
 let readOnlyQueueGeneration = 0;
 let pendingReadOnlyValue: boolean | null = null;
 let lastCommittedReadOnlyValue: boolean | null = null;
+let inviteRedeemInFlight = false;
+let inviteFallbackPending = false;
+let inviteRedeemGen = 0;
 
 interface AdminSearchCandidate {
   accountId: string;
@@ -389,8 +393,9 @@ function handlePublicOrderAfterRequest(evt: Event): void {
 }
 
 function isSafeRefreshUrl(rawUrl: string | null, prefix: string): rawUrl is string {
-  if (!rawUrl || !isSafeRedirect(rawUrl)) return false;
-  return rawUrl.startsWith(prefix) && new URL(rawUrl, window.location.origin).pathname.startsWith(prefix);
+  if (!rawUrl) return false;
+  const pathname = resolveSameOriginPathname(rawUrl);
+  return Boolean(pathname && isSafeRedirect(rawUrl) && rawUrl.startsWith(prefix) && pathname.startsWith(prefix));
 }
 
 function reloadAdminSharesPanel(btn: Element): void {
@@ -412,6 +417,7 @@ function handleAfterRequest(evt: Event): void {
   handlePublicOrderAfterRequest(evt);
   handleAdminCatalogDeleteAfterRequest(evt);
   handleAdminShareRevokeAfterRequest(evt);
+  handleAcceptInviteLeg1Settled(evt);
 }
 
 function handleAdminUsersRefresh(): void {
@@ -748,10 +754,15 @@ function handleShowReadOnlyChange(input: HTMLInputElement): void {
 }
 
 function handleFormSubmit(evt: Event): void {
-  const target = evt.target instanceof Element ? evt.target : null;
-  if (!target?.closest('[data-admin-transfer-search-form]')) return;
-  evt.preventDefault();
-  void handleAdminTransferSearch();
+  if (!(evt.target instanceof Element)) return;
+  if (evt.target.closest('[data-admin-transfer-search-form]')) {
+    evt.preventDefault();
+    void handleAdminTransferSearch();
+    return;
+  }
+  if (inviteRedeemInFlight && evt.target.closest('form[data-accept-invite-form]')) {
+    evt.preventDefault();
+  }
 }
 
 const CLICK_HANDLERS: readonly [string, (el: Element) => void][] = [
@@ -888,14 +899,57 @@ function handleTypedChange(input: HTMLInputElement): void {
   }
 }
 
-function extractSwapSource(detail: HtmxBeforeSwapDetail): Element | null {
+function setAcceptInviteSubmitDisabled(disabled: boolean): void {
+  for (const btn of document.querySelectorAll<HTMLButtonElement>(
+    'form[data-accept-invite-form] button[type="submit"]',
+  )) {
+    btn.disabled = disabled;
+  }
+}
+
+function clearAcceptInviteResult(): void {
+  const slot = document.getElementById('kw-accept-invite-result');
+  if (slot) clearEl(slot);
+}
+
+function resetInviteRedeemState(): void {
+  inviteRedeemGen += 1;
+  inviteRedeemInFlight = false;
+  inviteFallbackPending = false;
+  setAcceptInviteSubmitDisabled(false);
+}
+
+function unlockInviteRedeemIfCurrent(gen: number): void {
+  if (gen !== inviteRedeemGen) return;
+  inviteRedeemInFlight = false;
+  inviteFallbackPending = false;
+  setAcceptInviteSubmitDisabled(false);
+}
+
+function beginInviteRedeem(): void {
+  inviteRedeemGen += 1;
+  inviteRedeemInFlight = true;
+  inviteFallbackPending = false;
+  setAcceptInviteSubmitDisabled(true);
+  clearAcceptInviteResult();
+}
+
+function extractEventTargetElement(evt: Event): Element | null {
+  return evt.target instanceof Element ? evt.target : null;
+}
+
+function extractSwapSource(detail: HtmxBeforeSwapDetail | undefined): Element | null {
+  if (!detail) return null;
   return detail.requestConfig?.elt ?? detail.elt ?? null;
 }
 
-function resolveAcceptInviteForm(detail: HtmxBeforeSwapDetail): HTMLFormElement | null {
-  const source = extractSwapSource(detail);
-  const matched = source?.closest('form[data-accept-invite-form]');
+function resolveAcceptInviteFormFromElement(source: Element | null): HTMLFormElement | null {
+  const matched = source ? source.closest('form[data-accept-invite-form]') : null;
   return matched instanceof HTMLFormElement ? matched : null;
+}
+
+function resolveAcceptInviteForm(detail: HtmxBeforeSwapDetail): HTMLFormElement | null {
+  return resolveAcceptInviteFormFromElement(extractSwapSource(detail));
 }
 
 function readSwapPathInfo(pathInfo: HtmxBeforeSwapDetail['pathInfo']): unknown {
@@ -906,20 +960,35 @@ function extractBeforeSwapRawPath(detail: HtmxBeforeSwapDetail): unknown {
   return detail.requestConfig?.path ?? readSwapPathInfo(detail.pathInfo);
 }
 
-function resolveBeforeSwapPathname(rawPath: unknown): string | null {
-  if (typeof rawPath !== 'string' || !rawPath) return null;
-  try {
-    return new URL(rawPath, window.location.origin).pathname;
-  } catch {
-    return null;
+function extractBeforeRequestPath(detail: HtmxBeforeSwapDetail | undefined, form: HTMLFormElement): unknown {
+  return (detail ? extractBeforeSwapRawPath(detail) : undefined) ?? form.getAttribute('hx-post');
+}
+
+function handleAcceptInviteBeforeRequest(evt: Event): void {
+  const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
+  const form = resolveAcceptInviteFormFromElement(extractSwapSource(detail) ?? extractEventTargetElement(evt));
+  if (!form) return;
+  if (resolveSameOriginPathname(extractBeforeRequestPath(detail, form)) !== PROFILE_INVITE_REDEEM_PATH) return;
+  if (inviteRedeemInFlight) {
+    evt.preventDefault();
+    return;
   }
+  beginInviteRedeem();
+}
+
+function handleAcceptInviteLeg1Settled(evt: Event): void {
+  if (!inviteRedeemInFlight || inviteFallbackPending) return;
+  const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
+  const form = resolveAcceptInviteFormFromElement(extractSwapSource(detail) ?? extractEventTargetElement(evt));
+  if (!form) return;
+  unlockInviteRedeemIfCurrent(inviteRedeemGen);
 }
 
 function isProfileInviteNotFound(detail: HtmxBeforeSwapDetail): boolean {
   const xhr = detail.xhr;
   if (!xhr || xhr.status !== 422) return false;
   if (xhr.getResponseHeader?.('X-KW-Invite-Not-Found') !== 'true') return false;
-  return resolveBeforeSwapPathname(extractBeforeSwapRawPath(detail)) === PROFILE_INVITE_REDEEM_PATH;
+  return resolveSameOriginPathname(extractBeforeSwapRawPath(detail)) === PROFILE_INVITE_REDEEM_PATH;
 }
 
 function readInviteParam(params: FormData | Record<string, unknown> | undefined): unknown {
@@ -943,21 +1012,27 @@ function resolveConnectedInviteFallback(detail: HtmxBeforeSwapDetail): [HTMLForm
 
 function handleResponseErrorCapture(evt: Event): void {
   const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
-  if (!detail || !isProfileInviteNotFound(detail)) return;
+  if (!detail || isStaleAuthXhr(detail.xhr) || !isProfileInviteNotFound(detail)) return;
   if (!resolveConnectedInviteFallback(detail)) return;
   // Suppress htmxBridge's 422 error toast while beforeSwap runs the unit-invite fallback.
   evt.stopPropagation();
 }
 
-function handleBeforeSwap(evt: Event): void {
-  const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
-  if (!detail || !isProfileInviteNotFound(detail)) return;
-  const fallback = resolveConnectedInviteFallback(detail);
-  if (!fallback) return;
-  const [form, resultTarget] = fallback;
-  detail.shouldSwap = false;
-  detail.isError = false;
-  const inviteCode = readSubmittedInviteCode(detail, form);
+function canRunUnitInviteFallback(form: HTMLFormElement, startEpoch: number, gen: number): boolean {
+  return gen === inviteRedeemGen && startEpoch === getAuthEpoch() && form.isConnected;
+}
+
+function runUnitInviteFallback(
+  form: HTMLFormElement,
+  resultTarget: HTMLElement,
+  inviteCode: string,
+  startEpoch: number,
+  gen: number,
+): void {
+  if (!canRunUnitInviteFallback(form, startEpoch, gen)) {
+    unlockInviteRedeemIfCurrent(gen);
+    return;
+  }
   void Promise.resolve(
     htmx.ajax('post', UNIT_INVITE_REDEEM_PATH, {
       target: resultTarget,
@@ -965,7 +1040,33 @@ function handleBeforeSwap(evt: Event): void {
       swap: 'innerHTML',
       values: { inviteCode },
     }),
-  ).catch(() => {});
+  )
+    .catch(() => {})
+    .finally(() => {
+      unlockInviteRedeemIfCurrent(gen);
+    });
+}
+
+function scheduleUnitInviteFallback(form: HTMLFormElement, resultTarget: HTMLElement, inviteCode: string): void {
+  const startEpoch = getAuthEpoch();
+  const gen = ++inviteRedeemGen;
+  inviteRedeemInFlight = true;
+  inviteFallbackPending = true;
+  setAcceptInviteSubmitDisabled(true);
+  queueMicrotask(() => {
+    runUnitInviteFallback(form, resultTarget, inviteCode, startEpoch, gen);
+  });
+}
+
+function handleBeforeSwap(evt: Event): void {
+  const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
+  if (!detail || isStaleAuthXhr(detail.xhr) || !isProfileInviteNotFound(detail)) return;
+  const fallback = resolveConnectedInviteFallback(detail);
+  if (!fallback) return;
+  const [form, resultTarget] = fallback;
+  detail.shouldSwap = false;
+  detail.isError = false;
+  scheduleUnitInviteFallback(form, resultTarget, readSubmittedInviteCode(detail, form));
 }
 
 function isEventInsideElement(evt: Event, container: Element): boolean {
@@ -985,6 +1086,7 @@ function handleUnitDetailRefresh(evt: Event): void {
   const refresh = resolveUnitDetailRefreshRoot(main);
   if (!refresh) return;
   htmx.trigger?.(refresh.root, 'htmx:abort');
+  seedTargetRenderSeq(main, getCurrentRenderSeq());
   void Promise.resolve(htmx.ajax('get', refresh.url, { target: main, source: refresh.root, swap: 'innerHTML' })).catch(
     () => {},
   );
@@ -1010,6 +1112,7 @@ function handleAuthCleared(): void {
   pendingNoEmailIssue = null;
   resetAdminTransferState();
   resetReadOnlyQueueState();
+  resetInviteRedeemState();
 }
 
 export function installFormInteractions(): () => void {
@@ -1021,9 +1124,13 @@ export function installFormInteractions(): () => void {
   document.addEventListener('kw:unit-detail-refresh', handleUnitDetailRefresh);
   document.addEventListener('kw:auth-cleared', handleAuthCleared);
   document.body.addEventListener('htmx:confirm', handlePublicOrderConfirm);
+  document.body.addEventListener('htmx:beforeRequest', handleAcceptInviteBeforeRequest);
   document.body.addEventListener('htmx:responseError', handleResponseErrorCapture, true);
   document.body.addEventListener('htmx:beforeSwap', handleBeforeSwap);
   document.body.addEventListener('htmx:afterRequest', handleAfterRequest);
+  document.body.addEventListener('htmx:sendError', handleAcceptInviteLeg1Settled);
+  document.body.addEventListener('htmx:sendAbort', handleAcceptInviteLeg1Settled);
+  document.body.addEventListener('htmx:timeout', handleAcceptInviteLeg1Settled);
   document.body.addEventListener('htmx:afterSwap', handleAfterSwap);
   syncCreateCampaignSubmit();
   syncPublicSettingsEnable();
@@ -1037,9 +1144,13 @@ export function installFormInteractions(): () => void {
     document.removeEventListener('kw:unit-detail-refresh', handleUnitDetailRefresh);
     document.removeEventListener('kw:auth-cleared', handleAuthCleared);
     document.body.removeEventListener('htmx:confirm', handlePublicOrderConfirm);
+    document.body.removeEventListener('htmx:beforeRequest', handleAcceptInviteBeforeRequest);
     document.body.removeEventListener('htmx:responseError', handleResponseErrorCapture, true);
     document.body.removeEventListener('htmx:beforeSwap', handleBeforeSwap);
     document.body.removeEventListener('htmx:afterRequest', handleAfterRequest);
+    document.body.removeEventListener('htmx:sendError', handleAcceptInviteLeg1Settled);
+    document.body.removeEventListener('htmx:sendAbort', handleAcceptInviteLeg1Settled);
+    document.body.removeEventListener('htmx:timeout', handleAcceptInviteLeg1Settled);
     document.body.removeEventListener('htmx:afterSwap', handleAfterSwap);
   };
 }

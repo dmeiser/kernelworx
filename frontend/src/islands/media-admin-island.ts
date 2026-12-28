@@ -1,8 +1,15 @@
 import QRCode from 'qrcode';
 import { handleSignOutAndRedirect } from '../lib/authUtils';
 import { decodeQrLink, sanitizeQrLink } from '../lib/qrDecode';
+import { isSafePresignedUploadUrl, isSafeQrImageUrl } from '../lib/urlSafety';
 import { clearEl, createCallout, createIcon, el } from '../shell/dom';
-import { authenticatedFetch, MAIN_CONTENT_ID, resolveAuthApiUrl } from '../shell/htmxBridge';
+import {
+  authenticatedFetch,
+  extractErrorMessage,
+  getAuthEpoch,
+  MAIN_CONTENT_ID,
+  resolveAuthApiUrl,
+} from '../shell/htmxBridge';
 import { closeModalDialog, openModalDialog } from '../shell/router';
 
 interface PresignedUploadResponse {
@@ -31,12 +38,20 @@ function validateQrFile(file: File): string | null {
 }
 
 async function uploadToPresignedUrl(presigned: PresignedUploadResponse, file: File): Promise<Response> {
+  if (!isSafePresignedUploadUrl(presigned.uploadUrl)) {
+    throw new Error('Invalid upload destination.');
+  }
   const formData = new FormData();
   for (const [key, value] of Object.entries(presigned.fields)) {
     formData.append(key, value);
   }
   formData.append('file', file);
-  return fetch(presigned.uploadUrl, { method: 'POST', body: formData });
+  return fetch(presigned.uploadUrl, {
+    method: 'POST',
+    body: formData,
+    credentials: 'omit',
+    mode: 'cors',
+  });
 }
 
 function setStatus(slot: HTMLElement, severity: 'error' | 'success' | 'info', message: string | null): void {
@@ -50,6 +65,7 @@ interface QrUploadEndpoints {
 }
 
 const DEFAULT_QR_REFRESH_EVENT = 'kw:payment-methods-refresh';
+const ALLOWED_QR_REFRESH_EVENTS = new Set([DEFAULT_QR_REFRESH_EVENT, 'kw:unit-detail-refresh']);
 
 function resolveConfiguredQrUrl(explicit: string | null, fallback: string): string | null {
   if (explicit === null) return fallback;
@@ -57,10 +73,17 @@ function resolveConfiguredQrUrl(explicit: string | null, fallback: string): stri
   return resolved ? `${resolved.pathname}${resolved.search}` : null;
 }
 
+async function digestSha256(bytes: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer> {
+  try {
+    return await crypto.subtle.digest('SHA-256', bytes);
+  } catch {
+    return crypto.subtle.digest('SHA-256', Uint8Array.from(bytes));
+  }
+}
+
 async function computeFileSha256Hex(file: File): Promise<string> {
-  // Copy into a current-realm Uint8Array so WebCrypto accepts jsdom/cross-realm ArrayBuffers.
-  const bytes = Uint8Array.from(new Uint8Array(await file.arrayBuffer()));
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const digest = await digestSha256(bytes);
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
@@ -68,27 +91,60 @@ function withOptionalSha256(base: Record<string, string>, sha256: string | null)
   return sha256 ? { ...base, sha256 } : base;
 }
 
-async function postQrJson(url: string, body: Record<string, string>, errorLabel: string): Promise<Response> {
+async function postQrJson(url: string, body: Record<string, string>): Promise<Response> {
   const res = await authenticatedFetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`${errorLabel} (${res.status})`);
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(extractErrorMessage(text, res.status));
+  }
   return res;
 }
 
-async function performQrUploadSteps(endpoints: QrUploadEndpoints, file: File, sendSha256: boolean): Promise<void> {
-  const sha256 = sendSha256 ? await computeFileSha256Hex(file) : null;
-  const ticketRes = await postQrJson(
-    endpoints.uploadUrl,
-    withOptionalSha256({ contentType: file.type }, sha256),
-    'Failed to request upload',
-  );
+async function computeOptionalSha256(file: File, sendSha256: boolean): Promise<string | null> {
+  return sendSha256 ? computeFileSha256Hex(file) : null;
+}
+
+async function requestPresignedTicket(
+  uploadUrl: string,
+  file: File,
+  sha256: string | null,
+  guard: () => boolean,
+): Promise<PresignedUploadResponse | null> {
+  const ticketRes = await postQrJson(uploadUrl, withOptionalSha256({ contentType: file.type }, sha256));
+  if (!guard()) return null;
   const presigned = (await ticketRes.json()) as PresignedUploadResponse;
+  return guard() ? presigned : null;
+}
+
+async function uploadAndConfirmQr(
+  confirmUrl: string,
+  presigned: PresignedUploadResponse,
+  file: File,
+  sha256: string | null,
+  guard: () => boolean,
+): Promise<boolean> {
   const uploadRes = await uploadToPresignedUrl(presigned, file);
+  if (!guard()) return false;
   if (!uploadRes.ok) throw new Error(`Upload failed (${uploadRes.status})`);
-  await postQrJson(endpoints.confirmUrl, withOptionalSha256({ s3Key: presigned.s3Key }, sha256), 'Confirm failed');
+  await postQrJson(confirmUrl, withOptionalSha256({ s3Key: presigned.s3Key }, sha256));
+  return guard();
+}
+
+async function performQrUploadSteps(
+  endpoints: QrUploadEndpoints,
+  file: File,
+  sendSha256: boolean,
+  guard: () => boolean,
+): Promise<boolean> {
+  const sha256 = await computeOptionalSha256(file, sendSha256);
+  if (!guard()) return false;
+  const presigned = await requestPresignedTicket(endpoints.uploadUrl, file, sha256, guard);
+  if (!presigned) return false;
+  return uploadAndConfirmQr(endpoints.confirmUrl, presigned, file, sha256, guard);
 }
 
 function renderProfileListItems(list: Element, profiles: ProfileIdItem[]): void {
@@ -131,7 +187,8 @@ export class KwQrUploader extends HTMLElement {
     this.methodName = this.getAttribute('data-method-name') ?? '';
     this.customUploadUrl = this.getAttribute('data-upload-url');
     this.customConfirmUrl = this.getAttribute('data-confirm-url');
-    this.refreshEvent = this.getAttribute('data-refresh-event') || DEFAULT_QR_REFRESH_EVENT;
+    const requestedRefresh = this.getAttribute('data-refresh-event') ?? '';
+    this.refreshEvent = ALLOWED_QR_REFRESH_EVENTS.has(requestedRefresh) ? requestedRefresh : DEFAULT_QR_REFRESH_EVENT;
     this.sendSha256 = this.getAttribute('data-send-sha256') === 'true';
   }
 
@@ -299,6 +356,35 @@ export class KwQrUploader extends HTMLElement {
     }
   }
 
+  private reportUploadError(err: unknown, active: boolean): void {
+    if (!active) return;
+    setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Upload failed');
+  }
+
+  private clearBusyAfterUpload(): void {
+    if (!this.isConnected) {
+      this.uploading = false;
+      return;
+    }
+    this.setBusy(false);
+  }
+
+  private async runUpload(endpoints: QrUploadEndpoints, file: File): Promise<void> {
+    const startEpoch = getAuthEpoch();
+    const guard = () => this.isConnected && getAuthEpoch() === startEpoch;
+    this.setBusy(true);
+    setStatus(this.statusSlot, 'info', 'Uploading QR code...');
+    try {
+      if (await performQrUploadSteps(endpoints, file, this.sendSha256, guard)) {
+        this.finishUploadSuccess();
+      }
+    } catch (err: unknown) {
+      this.reportUploadError(err, guard());
+    } finally {
+      this.clearBusyAfterUpload();
+    }
+  }
+
   private async uploadFile(file: File): Promise<void> {
     if (this.uploading) return;
     const endpoints = this.resolveEndpoints();
@@ -306,16 +392,7 @@ export class KwQrUploader extends HTMLElement {
       setStatus(this.statusSlot, 'error', 'Invalid upload endpoint configuration.');
       return;
     }
-    this.setBusy(true);
-    setStatus(this.statusSlot, 'info', 'Uploading QR code...');
-    try {
-      await performQrUploadSteps(endpoints, file, this.sendSha256);
-      this.finishUploadSuccess();
-    } catch (err: unknown) {
-      setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Upload failed');
-    } finally {
-      this.setBusy(false);
-    }
+    await this.runUpload(endpoints, file);
   }
 }
 
@@ -338,7 +415,7 @@ export class KwQrPayment extends HTMLElement {
     clearEl(this);
     const qrUrl = this.getAttribute('data-qr-url') ?? '';
     const methodName = this.getAttribute('data-method-name') ?? 'payment method';
-    if (!qrUrl) {
+    if (!isSafeQrImageUrl(qrUrl)) {
       this.appendChild(
         createCallout(
           'info',

@@ -1,4 +1,4 @@
-/* cspell:ignore appbar */
+/* cspell:ignore appbar retarget */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as amplifyAuth from 'aws-amplify/auth';
 import * as amplifyUtils from 'aws-amplify/utils';
@@ -12,11 +12,13 @@ import {
   clearCachedToken,
   extractErrorMessage,
   GENERIC_ERROR_TOAST,
+  getAuthEpoch,
   getShellCacheVersion,
   installAuthHubListener,
   installHtmxBridge,
   isAuthApiPath,
   isMfaRequiredResponse,
+  isStaleAuthXhr,
   MAIN_CONTENT_ID,
   openMfaDialog,
   PUBLIC_BUSY_BODY,
@@ -1635,9 +1637,14 @@ describe('shell/htmxBridge', () => {
         detail: { target: document.body, xhr: xhrNoAbort, requestConfig: { path: '/api/ui/home' } },
       }),
     );
+    const xhrPublic = Object.assign(new EventTarget(), {
+      abort: vi.fn(),
+      status: 200,
+      getResponseHeader: () => 'text/html',
+    });
     document.body.dispatchEvent(
       new CustomEvent('htmx:beforeRequest', {
-        detail: { target: document.body, xhr: xhr1, requestConfig: { path: '/public/page' } },
+        detail: { target: document.body, xhr: xhrPublic, requestConfig: { path: '/public/page' } },
       }),
     );
 
@@ -1646,6 +1653,7 @@ describe('shell/htmxBridge', () => {
     expect(xhr1.abort).toHaveBeenCalledTimes(1);
     expect(xhr2.abort).toHaveBeenCalledTimes(1);
     expect(xhr3.abort).not.toHaveBeenCalled();
+    expect(xhrPublic.abort).not.toHaveBeenCalled();
 
     const staleSwap: Record<string, unknown> = { xhr: xhr1, target: document.body, shouldSwap: true, isError: true };
     document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: staleSwap }));
@@ -1845,5 +1853,174 @@ describe('shell/htmxBridge', () => {
     document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: receipt503 }));
     expect(receipt503.shouldSwap).toBe(true);
     expect(receipt503.isError).toBe(false);
+  });
+
+  it('exports authEpoch helpers and stops propagation on stale beforeSwap events', () => {
+    mountBridge();
+    const initialEpoch = getAuthEpoch();
+    const xhr = Object.assign(new EventTarget(), {
+      abort: vi.fn(),
+      status: 200,
+      getResponseHeader: () => 'text/html',
+    }) as unknown as XMLHttpRequest;
+    expect(isStaleAuthXhr(undefined)).toBe(false);
+    expect(isStaleAuthXhr(xhr)).toBe(false);
+
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', {
+        detail: { target: document.body, xhr, requestConfig: { path: '/api/ui/units' } },
+      }),
+    );
+    expect(isStaleAuthXhr(xhr)).toBe(false);
+    clearCachedToken();
+    expect(getAuthEpoch()).toBe(initialEpoch + 1);
+    expect(isStaleAuthXhr(xhr)).toBe(true);
+
+    const trailingListener = vi.fn();
+    document.body.addEventListener('htmx:beforeSwap', trailingListener);
+    const staleAuthDetail: Record<string, unknown> = {
+      xhr,
+      target: document.body,
+      shouldSwap: true,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: staleAuthDetail }));
+    expect(staleAuthDetail.shouldSwap).toBe(false);
+    expect(staleAuthDetail.isError).toBe(false);
+    expect(trailingListener).not.toHaveBeenCalled();
+
+    const renderXhr = Object.assign(new EventTarget(), {
+      status: 200,
+      getResponseHeader: () => 'text/html',
+    }) as unknown as XMLHttpRequest;
+    vi.mocked(router.consumeTargetRenderSeq).mockReturnValueOnce(5);
+    vi.mocked(router.getCurrentRenderSeq).mockReturnValue(6);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', {
+        detail: { target: document.body, xhr: renderXhr, requestConfig: { path: '/public/page' } },
+      }),
+    );
+    const staleRenderDetail: Record<string, unknown> = {
+      xhr: renderXhr,
+      target: document.body,
+      shouldSwap: true,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: staleRenderDetail }));
+    expect(staleRenderDetail.shouldSwap).toBe(false);
+    expect(staleRenderDetail.isError).toBe(false);
+    expect(trailingListener).not.toHaveBeenCalled();
+    document.body.removeEventListener('htmx:beforeSwap', trailingListener);
+  });
+
+  it('respects HX-Retarget on 409 HTML swaps, falls back JSON 404 mutations to hx-target-422, and restores drawer on inline/MFA errors', () => {
+    mountBridge();
+    document.body.innerHTML =
+      '<div id="kw-main-content"></div><div id="tiny-err"></div><div id="form-err"></div><div id="err-404"></div>' +
+      '<form id="retarget-form" hx-target-409="#tiny-err" hx-target-422="#form-err"><button type="submit" id="save-btn">Save</button></form>' +
+      '<form id="explicit-404-form" hx-target-404="#err-404" hx-target-422="#form-err"><button type="submit" id="del-btn">Del</button></form>';
+    const main = document.getElementById('kw-main-content')!;
+    const formErr = document.getElementById('form-err')!;
+    const err404 = document.getElementById('err-404')!;
+    const saveBtn = document.getElementById('save-btn')!;
+    const delBtn = document.getElementById('del-btn')!;
+
+    const retargetDetail: Record<string, unknown> = {
+      xhr: {
+        status: 409,
+        responseText: '<div>refreshed</div>',
+        getResponseHeader: (h: string) => {
+          if (h === 'Content-Type') return 'text/html; charset=utf-8';
+          if (h === 'HX-Retarget') return '#kw-main-content';
+          return null;
+        },
+      },
+      elt: saveBtn,
+      target: main,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: retargetDetail }));
+    expect(retargetDetail.shouldSwap).toBe(true);
+    expect(retargetDetail.isError).toBe(false);
+    expect(retargetDetail.target).toBe(main);
+    expect(retargetDetail.swapOverride).toBeUndefined();
+
+    const html404NoOptIn: Record<string, unknown> = {
+      xhr: {
+        status: 404,
+        responseText: '<div>missing</div>',
+        getResponseHeader: (h: string) => (h === 'Content-Type' ? 'text/html; charset=utf-8' : null),
+      },
+      elt: saveBtn,
+      target: main,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: html404NoOptIn }));
+    expect(html404NoOptIn.shouldSwap).toBe(false);
+
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: {
+            status: 404,
+            responseText: JSON.stringify({ message: 'Unit not found' }),
+            getResponseHeader: () => 'application/json',
+          },
+          elt: saveBtn,
+          target: saveBtn,
+          requestConfig: { verb: 'post', path: '/api/v1/units/u1', headers: {} },
+        },
+      }),
+    );
+    expect(formErr.textContent).toContain('Unit not found');
+    expect(document.body.textContent).toContain('Unit not found');
+
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: {
+            status: 404,
+            responseText: JSON.stringify({ message: 'Explicit slot' }),
+            getResponseHeader: () => 'application/json',
+          },
+          elt: delBtn,
+          target: delBtn,
+          requestConfig: { verb: 'delete', path: '/api/v1/units/u1', headers: {} },
+        },
+      }),
+    );
+    expect(err404.textContent).toContain('Explicit slot');
+
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: {
+            status: 404,
+            responseText: JSON.stringify({ message: 'No source element' }),
+            getResponseHeader: () => 'application/json',
+          },
+          target: main,
+          requestConfig: { verb: 'post', path: '/api/v1/units/u1', headers: {} },
+        },
+      }),
+    );
+    expect(document.body.textContent).toContain('No source element');
+
+    const drawer = document.createElement('aside');
+    drawer.className = 'kw-drawer';
+    drawer.setAttribute('aria-hidden', 'true');
+    drawer.setAttribute('data-kw-modal-aria-hidden', '');
+    document.body.appendChild(drawer);
+    main.innerHTML = '<dialog open></dialog>';
+    renderInlineError(main, 500, JSON.stringify({ message: 'Boom' }), '/units');
+    expect(drawer.hasAttribute('aria-hidden')).toBe(false);
+
+    drawer.setAttribute('aria-hidden', 'true');
+    drawer.setAttribute('data-kw-modal-aria-hidden', '');
+    main.innerHTML = '<dialog open></dialog>';
+    renderMfaRequiredState(main);
+    expect(drawer.hasAttribute('aria-hidden')).toBe(false);
   });
 });

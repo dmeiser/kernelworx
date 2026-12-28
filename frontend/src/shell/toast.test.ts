@@ -103,4 +103,19 @@ describe('shell/toast', () => {
     expect(region.children).toHaveLength(0);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('prunes timers for externally disconnected toasts on showToast and OOB swaps', () => {
+    mountToast();
+    const region = document.getElementById('kw-toast-region') as HTMLElement;
+    const detachedFirst = showToast('Gone 1', 'info', 5000);
+    detachedFirst.remove();
+    expect(vi.getTimerCount()).toBe(1);
+
+    const detachedSecond = showToast('Gone 2', 'warning', 5000);
+    expect(vi.getTimerCount()).toBe(1);
+    detachedSecond.remove();
+
+    document.body.dispatchEvent(new CustomEvent('htmx:oobAfterSwap', { detail: { target: region } }));
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

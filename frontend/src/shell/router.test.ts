@@ -916,9 +916,35 @@ describe('shell/router', () => {
       expect.objectContaining({ target: main, swap: 'innerHTML' }),
     );
 
+    window.history.replaceState({}, '', '/join?code=%20ABCD1234%20&extra=1');
+    await renderCurrentRoute('/join');
+    expect(ajaxSpy).toHaveBeenLastCalledWith(
+      'get',
+      '/api/ui/units/join?code=ABCD1234',
+      expect.objectContaining({ target: main, swap: 'innerHTML' }),
+    );
+
     ajaxSpy.mockRejectedValueOnce(undefined);
     await renderCurrentRoute('/units');
+    expect(main.querySelector('[role="alert"]')).not.toBeNull();
+
+    ajaxSpy.mockImplementationOnce(async () => {
+      main.dispatchEvent(new CustomEvent('htmx:sendAbort'));
+      throw undefined;
+    });
+    await renderCurrentRoute('/units');
     expect(main.querySelector('[role="alert"]')).toBeNull();
+
+    const triggerSpy = vi.mocked(htmx.trigger!).mockImplementationOnce((target, evtName) => {
+      if (evtName === 'htmx:abort' && target instanceof EventTarget) {
+        target.dispatchEvent(new CustomEvent('htmx:sendAbort'));
+      }
+      return true;
+    });
+    ajaxSpy.mockRejectedValueOnce(undefined);
+    await renderCurrentRoute('/units');
+    expect(triggerSpy).toHaveBeenCalledWith(main, 'htmx:abort');
+    expect(main.querySelector('[role="alert"]')).not.toBeNull();
 
     const simpleDialog = document.createElement('dialog');
     simpleDialog.setAttribute('open', '');

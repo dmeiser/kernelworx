@@ -123,10 +123,19 @@ class UnitsPage(BasePage):
         expect(error_alert).to_have_count(0)
         return None
 
-    def confirm_duplicate_unit_creation(self) -> None:
-        self.page.locator("#kw-create-unit-error").get_by_role(
+    def close_create_unit_dialog(self) -> None:
+        dialog = self.page.locator("#kw-create-unit-dialog")
+        dialog.get_by_role("button", name="Cancel", exact=True).click()
+        expect(dialog).to_be_hidden(timeout=15_000)
+        self.wait_for_settled()
+
+    def duplicate_confirm_button(self) -> Locator:
+        return self.page.locator("#kw-create-unit-error").get_by_role(
             "button", name="Create Separate Unit Anyway", exact=True
-        ).click()
+        )
+
+    def confirm_duplicate_unit_creation(self) -> None:
+        self.duplicate_confirm_button().click()
         expect(self.page.locator("#kw-create-unit-dialog")).to_be_hidden(timeout=15_000)
         self.wait_for_settled()
 
@@ -289,6 +298,9 @@ class UnitsPage(BasePage):
         expect(row.get_by_text("REMOVED", exact=True)).to_be_visible(timeout=15_000)
         expect(row.get_by_role("button", name="Remove from Roster", exact=True)).to_have_count(0)
         self.wait_for_settled()
+
+    def memberships_section(self) -> Locator:
+        return self.page.locator('section[aria-labelledby="kw-join-memberships-heading"]')
 
     def campaign_payment_methods_section(self) -> Locator:
         return self.page.locator('section[aria-labelledby="kw-uc-payments-heading"]')

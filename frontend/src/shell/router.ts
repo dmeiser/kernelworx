@@ -50,7 +50,6 @@ function isAbortErrorObject(err: object): boolean {
 }
 
 function isAbortError(err: unknown): boolean {
-  if (err === undefined) return true;
   if (!err || typeof err !== 'object') return false;
   return isAbortErrorObject(err);
 }
@@ -71,8 +70,8 @@ function setSilentIndicator(target: HTMLElement): () => void {
   };
 }
 
-function handleRenderAjaxError(target: HTMLElement, err: unknown, seq: number): void {
-  if (seq !== renderSeq || isAbortError(err)) return;
+function handleRenderAjaxError(target: HTMLElement, err: unknown, seq: number, sendAborted: boolean): void {
+  if (seq !== renderSeq || sendAborted || isAbortError(err)) return;
   renderInlineError(target, 0, JSON.stringify({ message: networkErrorMessage(err) }), window.location.pathname);
 }
 
@@ -103,15 +102,21 @@ async function ajaxForRender(
 ): Promise<boolean> {
   abortTarget(target);
   seedTargetRenderSeq(target, seq);
+  let sendAborted = false;
+  const onSendAbort = (): void => {
+    sendAborted = true;
+  };
+  target.addEventListener('htmx:sendAbort', onSendAbort);
   const restoreIndicator = maybeSilentIndicator(target, options?.silent);
   try {
     await htmx.ajax('get', url, buildRenderAjaxOptions(target, options));
     await awaitPendingTargetRetry(target);
     return seq === renderSeq;
   } catch (err: unknown) {
-    handleRenderAjaxError(target, err, seq);
+    handleRenderAjaxError(target, err, seq, sendAborted);
     return false;
   } finally {
+    target.removeEventListener('htmx:sendAbort', onSendAbort);
     restoreIndicator();
   }
 }
@@ -377,7 +382,7 @@ function extractQueryString(currentPath: string): string {
 }
 
 function buildJoinApiUrl(apiPath: string, query: string): string {
-  const code = new URLSearchParams(query).get('code');
+  const code = (new URLSearchParams(query).get('code') ?? '').trim();
   if (!code || !JOIN_CODE_RE.test(code)) return apiPath;
   return `${apiPath}?code=${encodeURIComponent(code)}`;
 }

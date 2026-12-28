@@ -47,11 +47,21 @@ export function clearToasts(): void {
   if (region) clearEl(region);
 }
 
+function pruneDisconnectedToastTimers(): void {
+  for (const [toast, timer] of toastTimers.entries()) {
+    if (!toast.isConnected) {
+      window.clearTimeout(timer);
+      toastTimers.delete(toast);
+    }
+  }
+}
+
 export function showToast(
   message: string,
   severity: CalloutSeverity = 'error',
   autoHideMs = DEFAULT_TOAST_MS,
 ): HTMLDivElement {
+  pruneDisconnectedToastTimers();
   const region = ensureToastRegion();
   const iconWrap = el('span', {
     className: 'kw-callout-icon',
@@ -82,6 +92,7 @@ function handleToastCloseClick(evt: MouseEvent): void {
 }
 
 function scheduleOobToastAutoDismiss(region: Element): void {
+  pruneDisconnectedToastTimers();
   for (const toast of region.querySelectorAll('.kw-toast')) {
     scheduleToastAutoDismiss(toast, DEFAULT_TOAST_MS);
   }

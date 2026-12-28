@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { hasAsciiControlChar, hasUrlCredentials, isRootRelativePath } from './urlSafety';
+import {
+  hasAsciiControlChar,
+  hasUrlCredentials,
+  isLoopbackHostname,
+  isRootRelativePath,
+  isSafePresignedUploadUrl,
+  isSafeQrImageUrl,
+  resolveSameOriginPathname,
+} from './urlSafety';
 
 describe('urlSafety', () => {
   describe('hasAsciiControlChar', () => {
@@ -45,6 +53,106 @@ describe('urlSafety', () => {
       expect(hasUrlCredentials(new URL('https://user@example.com/path'))).toBe(true);
       expect(hasUrlCredentials(new URL('https://:pass@example.com/path'))).toBe(true);
       expect(hasUrlCredentials(new URL('https://user:pass@example.com/path'))).toBe(true);
+    });
+  });
+
+  describe('isLoopbackHostname', () => {
+    it('matches loopback hosts case-insensitively', () => {
+      for (const host of ['localhost', 'LOCALHOST', '127.0.0.1', '[::1]', '::1']) {
+        expect(isLoopbackHostname(host)).toBe(true);
+      }
+      for (const host of ['example.com', '127.0.0.2', '']) {
+        expect(isLoopbackHostname(host)).toBe(false);
+      }
+    });
+  });
+
+  describe('isSafePresignedUploadUrl', () => {
+    it('allows https AWS subdomains and http loopback URLs', () => {
+      for (const url of [
+        'https://bucket.s3.us-east-1.amazonaws.com/key',
+        'https://s3.amazonaws.com/bucket',
+        'http://localhost:4566/bucket',
+        'http://127.0.0.1:4566/bucket',
+        'http://[::1]:4566/bucket',
+      ]) {
+        expect(isSafePresignedUploadUrl(url)).toBe(true);
+      }
+    });
+
+    it('rejects bare amazonaws.com, non-AWS hosts, credentials, control chars, and invalid values', () => {
+      for (const url of [
+        'https://amazonaws.com/bucket',
+        'https://.amazonaws.com/bucket',
+        'https://evilamazonaws.com/bucket',
+        'https://bucket.amazonaws.com.evil.test/bucket',
+        'https://s3.example.com/bucket',
+        'http://bucket.s3.us-east-1.amazonaws.com/key',
+        'https://user:pass@bucket.s3.amazonaws.com/key',
+        'https://bucket.s3.amazonaws.com/a\nb',
+        'javascript:alert(1)',
+        'data:text/plain,hi',
+        'not a url',
+        '',
+        '   ',
+        null,
+        42,
+      ]) {
+        expect(isSafePresignedUploadUrl(url)).toBe(false);
+      }
+    });
+  });
+
+  describe('isSafeQrImageUrl', () => {
+    it('allows https URLs with a host and http loopback URLs', () => {
+      for (const url of [
+        'https://cdn.example.com/qr.png',
+        'https://bucket.s3.us-east-1.amazonaws.com/qr.png',
+        'http://localhost:4566/bucket/qr.png',
+        'http://127.0.0.1:4566/qr.png',
+        'http://[::1]:4566/qr.png',
+      ]) {
+        expect(isSafeQrImageUrl(url)).toBe(true);
+      }
+    });
+
+    it('rejects non-loopback http, credentials, disallowed schemes, control chars, and invalid values', () => {
+      for (const url of [
+        'http://evil.example/qr.png',
+        'https://user:pass@cdn.example.com/qr.png',
+        'javascript:alert(1)',
+        'data:image/png;base64,AAA',
+        'blob:https://example.com/1',
+        'https://cdn.example.com/a\x00b',
+        '',
+        '   ',
+        undefined,
+        'not-a-url',
+      ]) {
+        expect(isSafeQrImageUrl(url)).toBe(false);
+      }
+    });
+  });
+
+  describe('resolveSameOriginPathname', () => {
+    it('resolves same-origin relative and absolute paths', () => {
+      expect(resolveSameOriginPathname('/api/ui/profiles/invites/redeem?x=1')).toBe('/api/ui/profiles/invites/redeem');
+      expect(resolveSameOriginPathname('/api/ui/units/../../home')).toBe('/api/home');
+      expect(resolveSameOriginPathname(`${window.location.origin}/api/ui/units/1?a=1`)).toBe('/api/ui/units/1');
+    });
+
+    it('rejects cross-origin, malformed, control-char, blank, and non-string values', () => {
+      for (const value of [
+        'https://evil.example/api/ui/units/1',
+        'http://[bad',
+        '/api/ui/a\nb',
+        '',
+        '   ',
+        null,
+        123,
+      ]) {
+        expect(resolveSameOriginPathname(value)).toBeNull();
+      }
     });
   });
 });

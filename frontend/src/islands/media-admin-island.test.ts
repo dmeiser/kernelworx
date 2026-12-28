@@ -20,6 +20,19 @@ vi.mock('qrcode', () => ({
   default: { toDataURL: vi.fn().mockResolvedValue('data:image/png;base64,SHARE_QR') },
 }));
 
+const VALID_PRESIGNED_URL = 'https://bucket.s3.us-east-1.amazonaws.com';
+
+function stubBlobUrlMethods(createObjectURL: (...args: any[]) => any, revokeObjectURL: (...args: any[]) => any): void {
+  const OrigURL = globalThis.URL;
+  vi.stubGlobal(
+    'URL',
+    class extends OrigURL {
+      static createObjectURL = createObjectURL as typeof URL.createObjectURL;
+      static revokeObjectURL = revokeObjectURL as typeof URL.revokeObjectURL;
+    },
+  );
+}
+
 describe('islands/media-admin-island', () => {
   const origShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
   const origClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close');
@@ -70,14 +83,14 @@ describe('islands/media-admin-island', () => {
 
     const createUrl = vi.fn().mockReturnValue('blob:preview-1');
     const revokeUrl = vi.fn();
-    vi.stubGlobal('URL', { createObjectURL: createUrl, revokeObjectURL: revokeUrl });
+    stubBlobUrlMethods(createUrl, revokeUrl);
 
     const authFetch = vi
       .spyOn(bridge, 'authenticatedFetch')
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            uploadUrl: 'https://s3.example.com',
+            uploadUrl: VALID_PRESIGNED_URL,
             fields: { key: 'k' },
             s3Key: 'payment-qr-codes/k.png',
           }),
@@ -138,7 +151,10 @@ describe('islands/media-admin-island', () => {
     expect(uploadBtn.disabled).toBe(true);
     await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledTimes(1));
     expect(parentDialog.hasAttribute('open')).toBe(false);
-    expect(fetchMock).toHaveBeenCalledWith('https://s3.example.com', expect.objectContaining({ method: 'POST' }));
+    expect(fetchMock).toHaveBeenCalledWith(
+      VALID_PRESIGNED_URL,
+      expect.objectContaining({ method: 'POST', credentials: 'omit', mode: 'cors' }),
+    );
     expect(authFetch).toHaveBeenNthCalledWith(1, '/api/v1/payments/methods/Venmo/qr-upload', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -291,7 +307,7 @@ describe('islands/media-admin-island', () => {
 
     const createUrl = vi.fn().mockReturnValue('blob:p2');
     const revokeUrl = vi.fn();
-    vi.stubGlobal('URL', { createObjectURL: createUrl, revokeObjectURL: revokeUrl });
+    stubBlobUrlMethods(createUrl, revokeUrl);
 
     const uploader = document.createElement('kw-qr-uploader');
     document.body.appendChild(uploader);
@@ -315,7 +331,7 @@ describe('islands/media-admin-island', () => {
     await vi.waitFor(() => expect(uploader.textContent).toContain('500'));
 
     vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: {}, s3Key: 'k.png' }), {
+      new Response(JSON.stringify({ uploadUrl: VALID_PRESIGNED_URL, fields: {}, s3Key: 'k.png' }), {
         status: 200,
       }),
     );
@@ -325,14 +341,14 @@ describe('islands/media-admin-island', () => {
 
     vi.spyOn(bridge, 'authenticatedFetch')
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: {}, s3Key: 'k.png' }), {
+        new Response(JSON.stringify({ uploadUrl: VALID_PRESIGNED_URL, fields: {}, s3Key: 'k.png' }), {
           status: 200,
         }),
       )
       .mockResolvedValueOnce(new Response(null, { status: 500 }));
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })));
     uploadBtn.click();
-    await vi.waitFor(() => expect(uploader.textContent).toContain('Confirm failed'));
+    await vi.waitFor(() => expect(uploader.textContent).toContain('Request failed (500)'));
 
     vi.spyOn(QRCode, 'toDataURL').mockRejectedValueOnce(new Error('qr fail'));
     const share = document.createElement('kw-share-qr');
@@ -422,7 +438,7 @@ describe('islands/media-admin-island', () => {
     await vi.waitFor(() => expect(self.textContent).toContain('Account deletion failed'));
 
     vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: {}, s3Key: 'k.png' }), {
+      new Response(JSON.stringify({ uploadUrl: VALID_PRESIGNED_URL, fields: {}, s3Key: 'k.png' }), {
         status: 200,
       }),
     );
@@ -543,7 +559,7 @@ describe('islands/media-admin-island', () => {
   it('guards in-flight uploader and self-delete close behavior', async () => {
     const createUrl = vi.fn().mockReturnValue('blob:busy');
     const revokeUrl = vi.fn();
-    vi.stubGlobal('URL', { createObjectURL: createUrl, revokeObjectURL: revokeUrl });
+    stubBlobUrlMethods(createUrl, revokeUrl);
 
     let resolvePresign!: (r: Response) => void;
     const authFetch = vi
@@ -572,12 +588,12 @@ describe('islands/media-admin-island', () => {
     expect(clickSpy).toHaveBeenCalledTimes(1);
     uploadBtn.disabled = false;
     uploadBtn.click();
-    expect(authFetch).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(authFetch).toHaveBeenCalledTimes(1));
 
     authFetch.mockResolvedValueOnce(new Response(null, { status: 200 }));
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })));
     resolvePresign(
-      new Response(JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: {}, s3Key: 'k.png' }), {
+      new Response(JSON.stringify({ uploadUrl: VALID_PRESIGNED_URL, fields: {}, s3Key: 'k.png' }), {
         status: 200,
       }),
     );
@@ -681,14 +697,15 @@ describe('islands/media-admin-island', () => {
     expect(cancelEvt.defaultPrevented).toBe(true);
     dlg.dispatchEvent(new Event('close'));
     expect(uploader.textContent).toContain('Uploading QR code...');
+    await vi.waitFor(() => expect(typeof resolveUpload).toBe('function'));
     resolveUpload(new Response(null, { status: 500 }));
-    await vi.waitFor(() => expect(uploader.textContent).toContain('Failed'));
+    await vi.waitFor(() => expect(uploader.textContent).toContain('Request failed (500)'));
   });
 
   it('revokes stale preview URLs on uploader reconnect and standalone upload completion', async () => {
     const createUrl = vi.fn().mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:second');
     const revokeUrl = vi.fn();
-    vi.stubGlobal('URL', { createObjectURL: createUrl, revokeObjectURL: revokeUrl });
+    stubBlobUrlMethods(createUrl, revokeUrl);
 
     const uploader = document.createElement('kw-qr-uploader');
     uploader.setAttribute('data-method-name', 'CashApp');
@@ -705,7 +722,7 @@ describe('islands/media-admin-island', () => {
     nextInput.dispatchEvent(new Event('change'));
     vi.spyOn(bridge, 'authenticatedFetch')
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: {}, s3Key: 'k.png' }), {
+        new Response(JSON.stringify({ uploadUrl: VALID_PRESIGNED_URL, fields: {}, s3Key: 'k.png' }), {
           status: 200,
         }),
       )
@@ -765,6 +782,7 @@ describe('islands/media-admin-island', () => {
     const file = new File([fileBytes], 'unit.png', { type: 'image/png' });
     Object.defineProperty(file, 'arrayBuffer', {
       value: async () => fileBytes.slice().buffer,
+      configurable: true,
     });
     const digest = await crypto.subtle.digest('SHA-256', fileBytes);
     const expectedSha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -772,10 +790,9 @@ describe('islands/media-admin-island', () => {
     const authFetch = vi
       .spyOn(bridge, 'authenticatedFetch')
       .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: { key: 'u' }, s3Key: 'unit-qr/u.png' }),
-          { status: 200 },
-        ),
+        new Response(JSON.stringify({ uploadUrl: VALID_PRESIGNED_URL, fields: { key: 'u' }, s3Key: 'unit-qr/u.png' }), {
+          status: 200,
+        }),
       )
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })));
@@ -844,5 +861,245 @@ describe('islands/media-admin-island', () => {
       expect(fetchMock).not.toHaveBeenCalled();
       uploader.remove();
     }
+  });
+
+  it('rejects disallowed presigned destinations, allows loopback uploads, allowlists refresh events, and extracts JSON errors', async () => {
+    stubBlobUrlMethods(vi.fn().mockReturnValue('blob:sec'), vi.fn());
+    const main = document.createElement('div');
+    main.id = bridge.MAIN_CONTENT_ID;
+    const defaultSpy = vi.fn();
+    const evilSpy = vi.fn();
+    main.addEventListener('kw:payment-methods-refresh', defaultSpy);
+    main.addEventListener('kw:navigate', evilSpy);
+    document.body.appendChild(main);
+
+    const fileBytes = new TextEncoder().encode('abc');
+    const file = new File(['abc'], 'a.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: async () => fileBytes.slice().buffer,
+      configurable: true,
+    });
+    const nistSha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+    const mountUploader = (attrs: Record<string, string> = {}) => {
+      const uploader = document.createElement('kw-qr-uploader');
+      uploader.setAttribute('data-method-name', 'Venmo');
+      for (const [k, v] of Object.entries(attrs)) uploader.setAttribute(k, v);
+      document.body.appendChild(uploader);
+      const input = uploader.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { value: [file], configurable: true });
+      input.dispatchEvent(new Event('change'));
+      const btn = Array.from(uploader.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Upload'),
+      ) as HTMLButtonElement;
+      return { uploader, btn };
+    };
+
+    const badDest = mountUploader({ 'data-refresh-event': 'kw:navigate' });
+    const authFetch = vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: {}, s3Key: 'k.png' }), {
+        status: 200,
+      }),
+    );
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    badDest.btn.click();
+    await vi.waitFor(() => expect(badDest.uploader.textContent).toContain('Invalid upload destination.'));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(authFetch).toHaveBeenCalledTimes(1);
+    badDest.uploader.remove();
+
+    const jsonErr = mountUploader();
+    authFetch.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'SHA-256 mismatch' }), { status: 422 }));
+    jsonErr.btn.click();
+    await vi.waitFor(() => expect(jsonErr.uploader.textContent).toContain('SHA-256 mismatch'));
+    jsonErr.uploader.remove();
+
+    const textReject = mountUploader();
+    authFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      text: () => Promise.reject(new Error('stream broken')),
+    } as unknown as Response);
+    textReject.btn.click();
+    await vi.waitFor(() => expect(textReject.uploader.textContent).toContain('Request failed (502)'));
+    textReject.uploader.remove();
+
+    const origDigest = crypto.subtle.digest.bind(crypto.subtle);
+    const digestSpy = vi
+      .spyOn(crypto.subtle, 'digest')
+      .mockRejectedValueOnce(new TypeError('cross-realm buffer'))
+      .mockImplementation((alg, data) => origDigest(alg, data));
+    const loopback = mountUploader({
+      'data-refresh-event': 'kw:navigate',
+      'data-send-sha256': 'true',
+    });
+    authFetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ uploadUrl: 'http://localhost:4566/bucket', fields: { key: 'k' }, s3Key: 'k.png' }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    loopback.btn.click();
+    await vi.waitFor(() => expect(defaultSpy).toHaveBeenCalledTimes(1));
+    expect(evilSpy).not.toHaveBeenCalled();
+    expect(digestSpy).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:4566/bucket',
+      expect.objectContaining({ method: 'POST', credentials: 'omit', mode: 'cors' }),
+    );
+    expect(authFetch).toHaveBeenNthCalledWith(4, '/api/v1/payments/methods/Venmo/qr-upload', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ contentType: 'image/png', sha256: nistSha256 }),
+    });
+    expect(authFetch).toHaveBeenNthCalledWith(5, '/api/v1/payments/methods/Venmo/qr-confirm', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ s3Key: 'k.png', sha256: nistSha256 }),
+    });
+  });
+
+  it('aborts upload steps across every await when authEpoch changes or uploader disconnects', async () => {
+    stubBlobUrlMethods(vi.fn().mockReturnValue('blob:guard'), vi.fn());
+    const main = document.createElement('div');
+    main.id = bridge.MAIN_CONTENT_ID;
+    const refreshSpy = vi.fn();
+    main.addEventListener('kw:payment-methods-refresh', refreshSpy);
+    document.body.appendChild(main);
+
+    const mount = (sendSha256 = false) => {
+      const uploader = document.createElement('kw-qr-uploader');
+      uploader.setAttribute('data-method-name', 'Venmo');
+      if (sendSha256) uploader.setAttribute('data-send-sha256', 'true');
+      document.body.appendChild(uploader);
+      const fileBytes = new TextEncoder().encode('abc');
+      const file = new File(['abc'], 'a.png', { type: 'image/png' });
+      Object.defineProperty(file, 'arrayBuffer', {
+        value: async () => fileBytes.slice().buffer,
+        configurable: true,
+      });
+      const input = uploader.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { value: [file], configurable: true });
+      input.dispatchEvent(new Event('change'));
+      const btn = Array.from(uploader.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Upload'),
+      ) as HTMLButtonElement;
+      return { uploader, btn, file };
+    };
+
+    const flush = async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    };
+
+    const authFetch = vi.spyOn(bridge, 'authenticatedFetch');
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. Disconnect during SHA-256 computation.
+    const step1 = mount(true);
+    let resolveBuf!: (buf: ArrayBuffer) => void;
+    Object.defineProperty(step1.file, 'arrayBuffer', {
+      value: () => new Promise<ArrayBuffer>((r) => (resolveBuf = r)),
+    });
+    step1.btn.click();
+    step1.uploader.remove();
+    resolveBuf(new TextEncoder().encode('abc').buffer);
+    await flush();
+    expect(authFetch).not.toHaveBeenCalled();
+
+    // 2. authEpoch changes after presign request.
+    const step2 = mount();
+    let resolveTicket!: (res: Response) => void;
+    authFetch.mockImplementationOnce(() => new Promise<Response>((r) => (resolveTicket = r)));
+    step2.btn.click();
+    await vi.waitFor(() => expect(typeof resolveTicket).toBe('function'));
+    bridge.clearCachedToken();
+    resolveTicket(
+      new Response(JSON.stringify({ uploadUrl: VALID_PRESIGNED_URL, fields: {}, s3Key: 'k.png' }), { status: 200 }),
+    );
+    await flush();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(refreshSpy).not.toHaveBeenCalled();
+    step2.uploader.remove();
+
+    // 3. authEpoch changes while parsing ticketRes.json().
+    const step3 = mount();
+    let resolveJson!: (data: unknown) => void;
+    authFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => new Promise((r) => (resolveJson = r)),
+    } as unknown as Response);
+    step3.btn.click();
+    await vi.waitFor(() => expect(typeof resolveJson).toBe('function'));
+    bridge.clearCachedToken();
+    resolveJson({ uploadUrl: VALID_PRESIGNED_URL, fields: {}, s3Key: 'k.png' });
+    await flush();
+    expect(fetchMock).not.toHaveBeenCalled();
+    step3.uploader.remove();
+
+    // 4. Disconnect during presigned upload POST.
+    const step4 = mount();
+    authFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ uploadUrl: VALID_PRESIGNED_URL, fields: {}, s3Key: 'k.png' }), { status: 200 }),
+    );
+    let resolvePost!: (res: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (resolvePost = r)));
+    step4.btn.click();
+    await vi.waitFor(() => expect(typeof resolvePost).toBe('function'));
+    const callsBeforeDisconnect = authFetch.mock.calls.length;
+    step4.uploader.remove();
+    resolvePost(new Response(null, { status: 204 }));
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(callsBeforeDisconnect);
+    expect(step4.uploader.textContent).toContain('Uploading QR code...');
+
+    // 5. authEpoch changes after /qr-confirm resolves (must not call finishUploadSuccess).
+    const step5 = mount();
+    authFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ uploadUrl: VALID_PRESIGNED_URL, fields: {}, s3Key: 'k.png' }), { status: 200 }),
+    );
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    let resolveConfirm!: (res: Response) => void;
+    authFetch.mockImplementationOnce(() => new Promise<Response>((r) => (resolveConfirm = r)));
+    step5.btn.click();
+    await vi.waitFor(() => expect(typeof resolveConfirm).toBe('function'));
+    bridge.clearCachedToken();
+    resolveConfirm(new Response(null, { status: 200 }));
+    await flush();
+    expect(refreshSpy).not.toHaveBeenCalled();
+    step5.uploader.remove();
+
+    // 6. Disconnect before upload error rejects (must not write error into detached DOM).
+    const step6 = mount();
+    let rejectPresign!: (err: Error) => void;
+    authFetch.mockImplementationOnce(() => new Promise<Response>((_r, rej) => (rejectPresign = rej)));
+    step6.btn.click();
+    await vi.waitFor(() => expect(typeof rejectPresign).toBe('function'));
+    step6.uploader.remove();
+    rejectPresign(new Error('late boom'));
+    await flush();
+    expect(step6.uploader.textContent).toContain('Uploading QR code...');
+  });
+
+  it('rejects unsafe kw-qr-payment URLs and allows loopback http URLs', () => {
+    for (const unsafe of ['javascript:alert(1)', 'http://evil.example/qr.png', 'data:image/png;base64,AAA']) {
+      const qr = document.createElement('kw-qr-payment');
+      qr.setAttribute('data-qr-url', unsafe);
+      qr.setAttribute('data-method-name', 'Venmo');
+      document.body.appendChild(qr);
+      expect(qr.querySelector('[data-testid="payment-no-qr"]')).not.toBeNull();
+      expect(qr.querySelector('img')).toBeNull();
+      qr.remove();
+    }
+
+    const loopbackQr = document.createElement('kw-qr-payment');
+    loopbackQr.setAttribute('data-qr-url', 'http://localhost:4566/bucket/qr.png');
+    loopbackQr.setAttribute('data-method-name', 'Venmo');
+    document.body.appendChild(loopbackQr);
+    expect(loopbackQr.querySelector('img')?.getAttribute('src')).toBe('http://localhost:4566/bucket/qr.png');
   });
 });

@@ -1253,6 +1253,8 @@ describe('shell/formInteractions', () => {
     document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: fallbackDetail }));
     expect(fallbackDetail.shouldSwap).toBe(false);
     expect(fallbackDetail.isError).toBe(false);
+    await Promise.resolve();
+    await Promise.resolve();
     expect(htmx.ajax).toHaveBeenCalledWith('post', '/api/ui/units/invites/redeem', {
       target: resultTarget,
       source: form,
@@ -1271,6 +1273,8 @@ describe('shell/formInteractions', () => {
       isError: true,
     };
     document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: recordParamDetail }));
+    await Promise.resolve();
+    await Promise.resolve();
     expect(htmx.ajax).toHaveBeenLastCalledWith('post', '/api/ui/units/invites/redeem', {
       target: resultTarget,
       source: form,
@@ -1286,6 +1290,8 @@ describe('shell/formInteractions', () => {
       isError: true,
     };
     document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: emptyCodeDetail }));
+    await Promise.resolve();
+    await Promise.resolve();
     expect(htmx.ajax).toHaveBeenLastCalledWith('post', '/api/ui/units/invites/redeem', {
       target: resultTarget,
       source: form,
@@ -1303,6 +1309,8 @@ describe('shell/formInteractions', () => {
       isError: true,
     };
     document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: detachedDetail }));
+    await Promise.resolve();
+    await Promise.resolve();
     expect(htmx.ajax).not.toHaveBeenCalled();
 
     document.body.appendChild(form);
@@ -1310,7 +1318,134 @@ describe('shell/formInteractions', () => {
     document.body.dispatchEvent(
       new CustomEvent('htmx:beforeSwap', { detail: { ...detachedDetail, shouldSwap: true, isError: true } }),
     );
+    await Promise.resolve();
+    await Promise.resolve();
     expect(htmx.ajax).not.toHaveBeenCalled();
+  });
+
+  it('locks /accept-invite across Leg 1 and Leg 2, clears prior results, unlocks on settlement, and blocks stale Leg 2', async () => {
+    document.body.innerHTML = `
+      <div id="kw-accept-invite-result"><p>Old result</p></div>
+      <form data-accept-invite-form hx-post="/api/ui/profiles/invites/redeem">
+        <input name="inviteCode" value="UNIT1234567890AB">
+        <button type="submit">Accept Invite</button>
+      </form>
+      <div id="other"></div>
+    `;
+    const form = document.querySelector<HTMLFormElement>('form[data-accept-invite-form]')!;
+    const submitBtn = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const resultTarget = document.getElementById('kw-accept-invite-result')!;
+    const other = document.getElementById('other')!;
+    const mkXhr = (status: number, notFound: string | null) => ({
+      status,
+      getResponseHeader: (name: string) => (name === 'X-KW-Invite-Not-Found' ? notFound : null),
+    });
+
+    vi.mocked(htmx.ajax).mockClear();
+    const leg1Req = new CustomEvent('htmx:beforeRequest', {
+      cancelable: true,
+      detail: { elt: form, requestConfig: { elt: form, path: '/api/ui/profiles/invites/redeem' } },
+    });
+    document.body.dispatchEvent(leg1Req);
+    expect(leg1Req.defaultPrevented).toBe(false);
+    expect(submitBtn.disabled).toBe(true);
+    expect(resultTarget.textContent).toBe('');
+
+    const dupSubmit = new Event('submit', { bubbles: true, cancelable: true });
+    form.dispatchEvent(dupSubmit);
+    expect(dupSubmit.defaultPrevented).toBe(true);
+
+    const dupReq = new CustomEvent('htmx:beforeRequest', {
+      cancelable: true,
+      detail: { elt: form, requestConfig: { elt: form, path: '/api/ui/profiles/invites/redeem' } },
+    });
+    document.body.dispatchEvent(dupReq);
+    expect(dupReq.defaultPrevented).toBe(true);
+
+    const leg2Req = new CustomEvent('htmx:beforeRequest', {
+      cancelable: true,
+      detail: { elt: form, requestConfig: { elt: form, path: '/api/ui/units/invites/redeem' } },
+    });
+    document.body.dispatchEvent(leg2Req);
+    expect(leg2Req.defaultPrevented).toBe(false);
+
+    // Unrelated element afterRequest must not unlock the form.
+    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: other } }));
+    expect(submitBtn.disabled).toBe(true);
+
+    // Non-fallback transport failures unlock the form.
+    for (const evtName of ['htmx:afterRequest', 'htmx:sendError', 'htmx:sendAbort', 'htmx:timeout']) {
+      document.body.dispatchEvent(new CustomEvent(evtName, { detail: { elt: form } }));
+      expect(submitBtn.disabled).toBe(false);
+      document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: form } }));
+      expect(submitBtn.disabled).toBe(true);
+    }
+
+    // Leg 1 fallback keeps form locked even if Leg 1 afterRequest fires before Leg 2 settles.
+    let resolveLeg2!: () => void;
+    vi.mocked(htmx.ajax).mockImplementationOnce(() => new Promise<void>((r) => (resolveLeg2 = r)));
+    const fallbackDetail = {
+      xhr: mkXhr(422, 'true'),
+      elt: form,
+      pathInfo: { requestPath: '/api/ui/profiles/invites/redeem' },
+      shouldSwap: true,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: fallbackDetail }));
+    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: form } }));
+    expect(submitBtn.disabled).toBe(true);
+    await Promise.resolve();
+    expect(htmx.ajax).toHaveBeenCalledTimes(1);
+    resolveLeg2();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(submitBtn.disabled).toBe(false);
+
+    // Stale auth XHR skips responseError suppression and skips Leg 2 scheduling.
+    const staleSpy = vi.spyOn(bridge, 'isStaleAuthXhr').mockReturnValue(true);
+    const respBubble = vi.fn();
+    document.body.addEventListener('htmx:responseError', respBubble);
+    document.body.dispatchEvent(new CustomEvent('htmx:responseError', { detail: fallbackDetail }));
+    expect(respBubble).toHaveBeenCalledTimes(1);
+    document.body.removeEventListener('htmx:responseError', respBubble);
+    vi.mocked(htmx.ajax).mockClear();
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeSwap', { detail: { ...fallbackDetail, shouldSwap: true, isError: true } }),
+    );
+    await Promise.resolve();
+    expect(htmx.ajax).not.toHaveBeenCalled();
+    staleSpy.mockRestore();
+
+    // authEpoch changing before microtask runs aborts Leg 2 and unlocks immediately.
+    const epochSpy = vi.spyOn(bridge, 'getAuthEpoch').mockReturnValue(1);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeSwap', { detail: { ...fallbackDetail, shouldSwap: true, isError: true } }),
+    );
+    expect(submitBtn.disabled).toBe(true);
+    epochSpy.mockReturnValue(2);
+    await Promise.resolve();
+    expect(htmx.ajax).not.toHaveBeenCalled();
+    expect(submitBtn.disabled).toBe(false);
+
+    // kw:auth-cleared while Leg 2 is in flight resets state cleanly.
+    let resolveOldLeg2!: () => void;
+    vi.mocked(htmx.ajax).mockImplementationOnce(() => new Promise<void>((r) => (resolveOldLeg2 = r)));
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeSwap', { detail: { ...fallbackDetail, shouldSwap: true, isError: true } }),
+    );
+    await Promise.resolve();
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    expect(submitBtn.disabled).toBe(false);
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: form } }));
+    expect(submitBtn.disabled).toBe(true);
+    resolveOldLeg2();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(submitBtn.disabled).toBe(true);
+
+    // Non-accept-invite beforeRequest is ignored.
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { elt: other } }));
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', {}));
   });
 
   it('filters join campaign options by selected profile and locks existing memberships', () => {
@@ -1377,16 +1512,25 @@ describe('shell/formInteractions', () => {
     const root = document.createElement('div');
     root.id = 'kw-unit-detail-root';
     main.appendChild(root);
-    for (const bad of ['', 'https://evil.example/api/ui/units/u1', '/api/ui/profiles', '/api/ui/units/../../home']) {
+    for (const bad of [
+      '',
+      'https://evil.example/api/ui/units/u1',
+      '/api/ui/profiles',
+      '/api/ui/units/../../home',
+      '/api/ui/units/a\\b',
+    ]) {
       root.setAttribute('data-refresh-url', bad);
       main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
     }
     expect(htmx.ajax).not.toHaveBeenCalled();
 
+    const seedSpy = vi.spyOn(router, 'seedTargetRenderSeq');
+    vi.spyOn(router, 'getCurrentRenderSeq').mockReturnValue(7);
     root.setAttribute('data-refresh-url', '/api/ui/units/UNIT%231');
     vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('refresh boom'));
     main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
     expect(htmx.trigger).toHaveBeenCalledWith(root, 'htmx:abort');
+    expect(seedSpy).toHaveBeenCalledWith(main, 7);
     expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/units/UNIT%231', {
       target: main,
       source: root,

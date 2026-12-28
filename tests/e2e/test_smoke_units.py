@@ -200,10 +200,12 @@ def test_ss_sm_01_units_invites_duplicates_and_admin_guards(
     dup_ids = alex.get_unit_ids(f"{city}, CO")
     assert len(dup_ids) == 2 and len(set(dup_ids)) == 2 and pack_3149_id in dup_ids
 
-    alex.submit_create_unit("Pack", 149, "Denver", "CO")
-    alex.submit_create_unit("Pack", 149, "Boulder", "CO")
-    expect(alex.unit_cards("Denver, CO")).to_have_count(1)
-    expect(alex.unit_cards("Boulder, CO")).to_have_count(1)
+    denver_city = f"Denver {run}"
+    boulder_city = f"Boulder {run}"
+    alex.submit_create_unit("Pack", 149, denver_city, "CO")
+    alex.submit_create_unit("Pack", 149, boulder_city, "CO")
+    expect(alex.unit_cards(f"{denver_city}, CO")).to_have_count(1)
+    expect(alex.unit_cards(f"{boulder_city}, CO")).to_have_count(1)
 
     troop_city = f"Lakewood-{run}"
     alex.submit_create_unit("Troop", 7150, troop_city, "CO")
@@ -386,6 +388,7 @@ def test_ss_sm_03_shared_unit_payment_methods_and_qr(
 @pytest.mark.smoke
 def test_units_wcag_aaa_accessibility(
     contributor_page: Page,
+    smoke_page: Page,
     ensure_managed_catalog: None,
 ) -> None:
     run = uuid.uuid4().hex[:6]
@@ -394,25 +397,48 @@ def test_units_wcag_aaa_accessibility(
     alex.goto_units()
     alex.submit_create_unit("Pack", 3149, city, "CO")
     unit_id = alex.open_unit_card(f"{city}, CO")
-    alex.create_admin_invite(14)
+    invite_code = alex.create_admin_invite(14)
     alex.add_payment_method("Venmo")
     uc_id = alex.create_unit_campaign("Fall 2026", 2026)
     alex.open_unit_campaign("Fall 2026", 2026)
     join_code = alex.get_join_code()
+    scout = _create_profile(contributor_page, f"Jordan-{run}")
+    scout_name = str(scout["sellerName"])
+    alex.join_scout(join_code, profile_id=str(scout["profileId"]))
 
-    screens: list[tuple[str, Any]] = [
-        ("/units", alex.goto_units),
-        (f"/units/{unit_id}", lambda: alex.goto_unit(unit_id)),
-        (f"/units/{unit_id}/campaigns/{uc_id}", lambda: alex.goto_unit_campaign(unit_id, uc_id)),
-        (
-            "/join",
-            lambda: (alex.goto_join(), alex.lookup_join_code(join_code)),
-        ),
-    ]
     failures: dict[str, list[dict[str, Any]]] = {}
-    for label, navigate_fn in screens:
-        navigate_fn()
-        violations = _run_axe_aaa(contributor_page)
+
+    def _audit(label: str, target_page: Page) -> None:
+        violations = _run_axe_aaa(target_page)
         if violations:
             failures[label] = violations
+
+    alex.goto_units()
+    _audit("/units", contributor_page)
+
+    dup_alert = alex.submit_create_unit("Pack", 3149, city, "CO", expect_duplicate=True)
+    assert dup_alert is not None
+    expect(dup_alert).to_contain_text("A similar Unit already exists")
+    expect(alex.duplicate_confirm_button()).to_be_visible(timeout=10_000)
+    _audit("/units (duplicate warning modal)", contributor_page)
+    alex.close_create_unit_dialog()
+
+    alex.goto_unit(unit_id)
+    _audit(f"/units/{unit_id}", contributor_page)
+
+    alex.goto_unit_campaign(unit_id, uc_id)
+    expect(alex.roster_row(scout_name)).to_be_visible(timeout=15_000)
+    _audit(f"/units/{unit_id}/campaigns/{uc_id}", contributor_page)
+
+    alex.goto_join()
+    alex.lookup_join_code(join_code)
+    expect(alex.memberships_section().get_by_role("cell", name=scout_name, exact=True)).to_be_visible(timeout=15_000)
+    _audit("/join", contributor_page)
+
+    casey = UnitsPage(smoke_page)
+    redeem_alert = casey.accept_unit_invite(invite_code)
+    expect(redeem_alert).to_contain_text("Pack 3149")
+    expect(redeem_alert.get_by_role("link", name="Open Unit", exact=True)).to_be_visible(timeout=15_000)
+    _audit("/accept-invite (redeem success)", smoke_page)
+
     assert not failures, f"WCAG AAA axe violations detected: {json.dumps(failures, indent=2)}"

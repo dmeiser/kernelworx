@@ -1,3 +1,4 @@
+/* cspell:ignore retarget */
 import { fetchAuthSession } from 'aws-amplify/auth';
 import { Hub } from 'aws-amplify/utils';
 import htmx, { type HtmxBeforeSwapDetails, type HtmxRequestConfig, type HtmxResponseInfo } from 'htmx.org';
@@ -108,6 +109,10 @@ function abortActiveAuthRequests(): void {
   for (const xhr of pending) {
     if (typeof xhr.abort === 'function') xhr.abort();
   }
+}
+
+export function getAuthEpoch(): number {
+  return authEpoch;
 }
 
 export function clearCachedToken(): void {
@@ -265,6 +270,7 @@ export function isMfaRequiredResponse(
 
 export function renderMfaRequiredState(target: Element): void {
   clearEl(target);
+  restoreModalDrawerIfNoOpenDialog();
   const setupBtn = el('button', {
     className: 'kw-btn kw-btn--primary kw-btn--lg',
     attrs: { type: 'button' },
@@ -649,6 +655,7 @@ export function renderInlineError(target: Element, status: number, bodyText: str
     return;
   }
   clearEl(resolved);
+  restoreModalDrawerIfNoOpenDialog();
   if (isPublicBuyerPath(pathname)) {
     renderPublicInlineError(resolved, status, pathname);
     return;
@@ -753,8 +760,17 @@ function isSwappableHtmlStatus(detail: ExtendedBeforeSwapDetails, pathname: stri
   return isSwappable404(detail, pathname) || isSwappablePublic503(detail, pathname);
 }
 
+function findMutationErrorTargetSelector(elt: Element | null | undefined, status: number): string | null {
+  if (!elt) return null;
+  return readClosestAttr(elt, `hx-target-${status}`) ?? readClosestAttr(elt, 'hx-target-422');
+}
+
+function hasServerRetargetHeader(xhr: Pick<XMLHttpRequest, 'getResponseHeader'>): boolean {
+  return Boolean(xhr.getResponseHeader?.('HX-Retarget'));
+}
+
 function applyErrorTarget(detail: ExtendedBeforeSwapDetails): void {
-  if (!ERROR_TARGET_STATUSES.has(detail.xhr.status)) return;
+  if (!ERROR_TARGET_STATUSES.has(detail.xhr.status) || hasServerRetargetHeader(detail.xhr)) return;
   const selector = findErrorTargetSelector(resolveSourceElement(detail), detail.xhr.status);
   const targetEl = selector ? document.querySelector(selector) : null;
   if (!targetEl) return;
@@ -803,7 +819,7 @@ function handleBeforeRequest(evt: Event): void {
   recordRequestAuthEpoch(detail, xhr);
 }
 
-function isStaleAuthXhr(xhr: XMLHttpRequest | undefined): boolean {
+export function isStaleAuthXhr(xhr: XMLHttpRequest | undefined): boolean {
   const recorded = xhr ? xhrAuthEpochMap.get(xhr) : undefined;
   return recorded !== undefined && recorded !== authEpoch;
 }
@@ -827,6 +843,7 @@ function handleBeforeSwap(evt: Event): void {
   if (isStaleRenderSwap(detail.xhr) || isStaleAuthXhr(detail.xhr)) {
     detail.shouldSwap = false;
     detail.isError = false;
+    evt.stopImmediatePropagation();
     return;
   }
   const pathname = window.location.pathname;
@@ -961,7 +978,7 @@ function startAuthRetry(detail: ExtendedResponseInfo): void {
 function handleMutationError(detail: ExtendedResponseInfo): void {
   const { xhr } = detail;
   const message = xhr.status >= 500 ? GENERIC_ERROR_TOAST : extractErrorMessage(xhr.responseText, xhr.status);
-  const selector = findErrorTargetSelector(resolveSourceElement(detail), xhr.status);
+  const selector = findMutationErrorTargetSelector(resolveSourceElement(detail), xhr.status);
   const errorSlot = selector ? document.querySelector(selector) : null;
   if (errorSlot) {
     clearEl(errorSlot);
