@@ -82,7 +82,6 @@ def test_ui_anonymous_and_wrong_token_use_return_401(ctx: LiveContext) -> None:
         "/api/ui/account/settings",
         "/api/ui/account/security",
         "/api/ui/account/accept-invite",
-        "/api/ui/account/units-placeholder",
         "/api/ui/account/shell",
         "/api/ui/payments",
         "/api/ui/profiles",
@@ -159,7 +158,6 @@ def test_ui_htmx_validation_returns_422_html_alert(ctx: LiveContext) -> None:
     "POST /api/ui/account/preferences",
     "GET /api/ui/account/security",
     "GET /api/ui/account/accept-invite",
-    "GET /api/ui/account/units-placeholder",
 )
 def test_ui_account_routes_shell_html_and_xss_escaping(ctx: LiveContext) -> None:
     user = ctx.make_user()
@@ -205,7 +203,6 @@ def test_ui_account_routes_shell_html_and_xss_escaping(ctx: LiveContext) -> None
     for path in (
         "/api/ui/account/security",
         "/api/ui/account/accept-invite",
-        "/api/ui/account/units-placeholder",
     ):
         resp = _form_request(ctx, "GET", path, token=user.id_token)
         _assert_html_ok(resp)

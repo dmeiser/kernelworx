@@ -1,0 +1,66 @@
+{# cspell:ignore hx kw #}
+{% from 'partials/macros.html' import callout %}
+{% if preview_error %}
+{{ callout(preview_error, severity='error') }}
+{% elif preview %}
+<section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-join-preview-heading">
+  <div>
+    <h2 id="kw-join-preview-heading" class="kw-h5">{{ preview.unitDisplayName }} — {{ preview.campaignName }} ({{ preview.campaignYear }})</h2>
+    <p class="kw-body2 kw-text-muted">{{ preview.unitType }} {{ preview.unitNumber }} — {{ preview.city }}, {{ preview.state }}</p>
+    <p class="kw-body2">Catalog: <strong>{{ preview.catalogName }}</strong></p>
+  </div>
+
+  <div id="kw-join-error" class="kw-error-slot"></div>
+
+  {% if preview.eligibleProfiles %}
+  <form
+    class="kw-stack"
+    hx-post="/api/ui/units/join"
+    hx-target="#kw-main-content"
+    hx-swap="innerHTML"
+    hx-target-409="#kw-join-error"
+    hx-target-422="#kw-join-error"
+  >
+    <input type="hidden" name="joinCode" value="{{ preview.joinCode }}">
+
+    <div class="kw-field">
+      <label class="kw-label" for="kw-join-profile-select">Scout Profile</label>
+      <div class="kw-input-box">
+        <select id="kw-join-profile-select" class="kw-select" name="profileId" required>
+          {% for ep in preview.eligibleProfiles %}
+          <option value="{{ ep.profileId }}">{{ ep.sellerName }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+
+    <div class="kw-field">
+      <label class="kw-label" for="kw-join-campaign-select">Scout Campaign (optional)</label>
+      <div class="kw-input-box">
+        <select id="kw-join-campaign-select" class="kw-select" name="campaignId">
+          <option value="">Create new Scout Campaign</option>
+          {% for ep in preview.eligibleProfiles %}
+          {% if ep.matchingCampaigns %}
+          <optgroup label="{{ ep.sellerName }}">
+            {% for mc in ep.matchingCampaigns %}
+            <option value="{{ mc.campaignId }}">{{ mc.campaignName }} ({{ mc.campaignYear }})</option>
+            {% endfor %}
+          </optgroup>
+          {% endif %}
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+
+    <div>
+      <button type="submit" class="kw-btn kw-btn--primary">Join Unit Campaign</button>
+    </div>
+  </form>
+  {% else %}
+  {{ callout('You need a Scout Profile with Owner or WRITE access before joining this Unit Campaign.', severity='info') }}
+  <div>
+    <a href="/scouts" data-nav="/scouts" class="kw-btn kw-btn--outlined kw-btn--sm">Go to My Scouts</a>
+  </div>
+  {% endif %}
+</section>
+{% endif %}

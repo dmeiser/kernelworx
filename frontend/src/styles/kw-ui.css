@@ -5679,3 +5679,31 @@ kw-security-settings div:has(> .kw-settings-mfa-btn) {
     padding: 0;
   }
 }
+
+.kw-unit-card {
+  cursor: pointer;
+}
+
+.kw-unit-card:hover {
+  box-shadow: var(--kw-shadow-hover);
+}
+
+.kw-unit-qr-thumb {
+  width: 56px;
+  height: 56px;
+  object-fit: contain;
+}
+
+.kw-unit-inline-form {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.kw-unit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

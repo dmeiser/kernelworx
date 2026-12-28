@@ -1,0 +1,26 @@
+{# cspell:ignore hx kw #}
+<div role="alert" class="kw-callout kw-callout--warning">
+  {{ icon('ReportProblemOutlined', class_name='kw-icon kw-callout__icon') }}
+  <div class="kw-callout__body kw-stack kw-stack--sm">
+    <div class="kw-callout__title">A similar Unit already exists</div>
+    <p class="kw-body2">Confirm below only if this is a separate Unit that shares the same type, number, city, and state.</p>
+    <ul class="kw-body2">
+      {% for match in matches %}
+      <li><strong>{{ match.displayName }}</strong> — {{ match.city }}, {{ match.state }}</li>
+      {% endfor %}
+    </ul>
+    <form
+      hx-post="{{ submit_url }}"
+      hx-target="#kw-main-content"
+      hx-swap="innerHTML"
+      hx-target-409="{{ error_target }}"
+      hx-target-422="{{ error_target }}"
+    >
+      {% for field_name, field_value in preserved_fields %}
+      <input type="hidden" name="{{ field_name }}" value="{{ field_value }}">
+      {% endfor %}
+      <input type="hidden" name="duplicateConfirmed" value="true">
+      <button type="submit" class="kw-btn kw-btn--secondary kw-btn--sm">{{ submit_label }}</button>
+    </form>
+  </div>
+</div>

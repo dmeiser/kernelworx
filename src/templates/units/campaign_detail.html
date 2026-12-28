@@ -1,0 +1,188 @@
+{# cspell:ignore crossorigin endcall hx kw referrerpolicy urlencode #}
+{% from 'partials/macros.html' import breadcrumbs, chip, page_header %}
+<div class="kw-stack kw-stack--lg">
+  {{ breadcrumbs([
+    {'label': 'Units', 'href': '/units'},
+    {'label': unit.displayName, 'href': '/units/' ~ (unit.unitId | urlencode)},
+    {'label': campaign.campaignName ~ ' ' ~ campaign.campaignYear}
+  ]) }}
+
+  {% call page_header(
+    campaign.campaignName ~ ' (' ~ campaign.campaignYear ~ ')',
+    subtitle='Catalog: ' ~ campaign.catalogName,
+    back_href='/units/' ~ (unit.unitId | urlencode),
+    back_aria_label='Back to ' ~ unit.displayName
+  ) %}
+    {% if campaign.isActive %}
+    {{ chip('Active', variant='success') }}
+    {% else %}
+    {{ chip('Inactive', variant='filled-default') }}
+    {% endif %}
+  {% endcall %}
+
+  <section class="kw-paper kw-paper--padded" aria-labelledby="kw-uc-settings-heading">
+    <h2 id="kw-uc-settings-heading" class="kw-h6 kw-gutter-bottom">Join Code &amp; Campaign Settings</h2>
+    <div id="kw-uc-error" class="kw-error-slot"></div>
+    <div class="kw-row kw-row--between kw-mb-2">
+      <div class="kw-unit-actions">
+        <span class="kw-body2">Join Code:</span>
+        <code class="kw-mono" data-testid="unit-campaign-join-code">{{ campaign.joinCode }}</code>
+        <button
+          type="button"
+          class="kw-btn kw-btn--outlined kw-btn--sm"
+          data-copy-value="{{ campaign.joinCode }}"
+        >
+          {{ icon('ContentCopy', class_name='kw-icon kw-icon--sm') }}
+          <span>Copy</span>
+        </button>
+      </div>
+      <form
+        hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}"
+        hx-target="#kw-main-content"
+        hx-swap="innerHTML"
+        hx-target-409="#kw-uc-error"
+        hx-target-422="#kw-uc-error"
+      >
+        <input type="hidden" name="expectedVersion" value="{{ campaign.version }}">
+        <input type="hidden" name="isActive" value="{{ 'false' if campaign.isActive else 'true' }}">
+        <button type="submit" class="kw-btn kw-btn--outlined kw-btn--sm">
+          {{ 'Deactivate Campaign' if campaign.isActive else 'Reactivate Campaign' }}
+        </button>
+      </form>
+    </div>
+
+    <form
+      class="kw-unit-inline-form"
+      hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}"
+      hx-target="#kw-main-content"
+      hx-swap="innerHTML"
+      hx-target-409="#kw-uc-error"
+      hx-target-422="#kw-uc-error"
+    >
+      <input type="hidden" name="expectedVersion" value="{{ campaign.version }}">
+      <div class="kw-field">
+        <label class="kw-label" for="kw-uc-edit-name">Campaign Name</label>
+        <div class="kw-input-box">
+          <input
+            id="kw-uc-edit-name"
+            class="kw-input"
+            type="text"
+            name="campaignName"
+            maxlength="120"
+            value="{{ campaign.campaignName }}"
+            required
+          >
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-uc-edit-year">Campaign Year</label>
+        <div class="kw-input-box">
+          <input
+            id="kw-uc-edit-year"
+            class="kw-input"
+            type="number"
+            name="campaignYear"
+            min="2000"
+            max="2100"
+            value="{{ campaign.campaignYear }}"
+            required
+          >
+        </div>
+      </div>
+      <button type="submit" class="kw-btn kw-btn--primary">Save Campaign</button>
+    </form>
+  </section>
+
+  <section class="kw-paper kw-paper--padded" aria-labelledby="kw-uc-roster-heading">
+    <h2 id="kw-uc-roster-heading" class="kw-h6 kw-gutter-bottom">Scout Roster</h2>
+    {% if members %}
+    <div class="kw-table-wrap kw-table-wrap--borderless">
+      <table class="kw-table kw-table--compact">
+        <thead class="kw-table-head-muted">
+          <tr>
+            <th scope="col">Scout Name</th>
+            <th scope="col">Status</th>
+            <th scope="col" class="kw-col-hide-sm">Joined</th>
+            <th scope="col" class="kw-text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for member in members %}
+          <tr>
+            <td>{{ member.sellerName }}</td>
+            <td>
+              {% if member.status == 'ACTIVE' %}
+              {{ chip('ACTIVE', variant='success') }}
+              {% else %}
+              {{ chip('REMOVED', variant='filled-default') }}
+              {% endif %}
+            </td>
+            <td class="kw-col-hide-sm">{{ format_date(member.joinedAt) }}</td>
+            <td class="kw-text-right">
+              {% if member.status == 'ACTIVE' %}
+              <button
+                type="button"
+                class="kw-btn kw-btn--outlined-danger kw-btn--sm"
+                hx-delete="/api/ui/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/members/{{ member.profileId | urlencode }}"
+                hx-target="#kw-main-content"
+                hx-swap="innerHTML"
+                hx-target-409="#kw-uc-error"
+                hx-target-422="#kw-uc-error"
+              >
+                Remove from Roster
+              </button>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">No Scouts have joined this Unit Campaign yet.</p>
+    {% endif %}
+  </section>
+
+  <section class="kw-paper kw-paper--padded" aria-labelledby="kw-uc-payments-heading">
+    <h2 id="kw-uc-payments-heading" class="kw-h6 kw-gutter-bottom">Shared Unit Payment Methods</h2>
+    <div class="kw-unit-actions kw-mb-2">
+      {% for pm in builtin_payment_methods %}
+      {{ chip(pm.displayName ~ ' (Built-in)', variant='success') }}
+      {% endfor %}
+    </div>
+    {% if active_custom_payment_methods %}
+    <div class="kw-table-wrap kw-table-wrap--borderless">
+      <table class="kw-table kw-table--compact">
+        <thead class="kw-table-head-muted">
+          <tr>
+            <th scope="col">Method</th>
+            <th scope="col">QR Code</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for pm in active_custom_payment_methods %}
+          <tr>
+            <td>{{ pm.displayName }}</td>
+            <td>
+              {% if pm.qrCodeUrl %}
+              <img
+                class="kw-qr-img kw-unit-qr-thumb"
+                src="{{ pm.qrCodeUrl }}"
+                alt="QR code for {{ pm.displayName }}"
+                referrerpolicy="no-referrer"
+                crossorigin="anonymous"
+              >
+              {% else %}
+              <span class="kw-caption kw-text-muted">None</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">No active custom payment methods configured on this Unit.</p>
+    {% endif %}
+  </section>
+</div>

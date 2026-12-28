@@ -1,0 +1,194 @@
+{# cspell:ignore crossorigin hx kw referrerpolicy urlencode #}
+{% from 'partials/macros.html' import chip %}
+<section class="kw-paper kw-paper--padded" aria-labelledby="kw-unit-payment-methods-heading">
+  <h2 id="kw-unit-payment-methods-heading" class="kw-h6 kw-gutter-bottom">Shared Unit Payment Methods</h2>
+  <p class="kw-body2 kw-text-muted kw-mb-2">
+    Built-in methods are always active across all Unit Campaigns.
+  </p>
+
+  <div class="kw-unit-actions kw-mb-2">
+    {% for pm in builtin_payment_methods %}
+    {{ chip(pm.displayName ~ ' (Built-in)', variant='success') }}
+    {% endfor %}
+  </div>
+
+  <div id="kw-unit-payment-error" class="kw-error-slot"></div>
+  <form
+    class="kw-unit-inline-form kw-mb-2"
+    hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/payment-methods"
+    hx-target="#kw-main-content"
+    hx-swap="innerHTML"
+    hx-target-409="#kw-unit-payment-error"
+    hx-target-422="#kw-unit-payment-error"
+  >
+    <div class="kw-field">
+      <label class="kw-label" for="kw-unit-pm-new-name">Payment Method Name</label>
+      <div class="kw-input-box">
+        <input
+          id="kw-unit-pm-new-name"
+          class="kw-input"
+          type="text"
+          name="displayName"
+          maxlength="50"
+          required
+        >
+      </div>
+    </div>
+    <button type="submit" class="kw-btn kw-btn--primary">Add Payment Method</button>
+  </form>
+
+  {% if custom_payment_methods %}
+  <div class="kw-table-wrap kw-table-wrap--borderless">
+    <table class="kw-table kw-table--compact">
+      <thead class="kw-table-head-muted">
+        <tr>
+          <th scope="col">Method</th>
+          <th scope="col">Status</th>
+          <th scope="col">QR Code</th>
+          <th scope="col" class="kw-text-right">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for pm in custom_payment_methods %}
+        <tr>
+          <td>{{ pm.displayName }}</td>
+          <td>
+            {% if pm.isActive %}
+            {{ chip('Active', variant='success') }}
+            {% else %}
+            {{ chip('Inactive', variant='filled-default') }}
+            {% endif %}
+          </td>
+          <td>
+            {% if pm.qrCodeUrl %}
+            <img
+              class="kw-qr-img kw-unit-qr-thumb"
+              src="{{ pm.qrCodeUrl }}"
+              alt="QR code for {{ pm.displayName }}"
+              referrerpolicy="no-referrer"
+              crossorigin="anonymous"
+            >
+            {% else %}
+            <span class="kw-caption kw-text-muted">None</span>
+            {% endif %}
+          </td>
+          <td class="kw-text-right">
+            <div class="kw-unit-actions kw-row--right">
+              <button
+                type="button"
+                class="kw-btn kw-btn--outlined kw-btn--sm"
+                data-dialog-open="kw-unit-pm-rename-dialog-{{ pm.paymentMethodId }}"
+              >
+                Rename
+              </button>
+              <form
+                hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/payment-methods/{{ pm.paymentMethodId | urlencode }}"
+                hx-target="#kw-main-content"
+                hx-swap="innerHTML"
+                hx-target-409="#kw-unit-payment-error"
+                hx-target-422="#kw-unit-payment-error"
+              >
+                <input type="hidden" name="expectedVersion" value="{{ pm.version }}">
+                <input type="hidden" name="isActive" value="{{ 'false' if pm.isActive else 'true' }}">
+                <button type="submit" class="kw-btn kw-btn--outlined kw-btn--sm">
+                  {{ 'Deactivate' if pm.isActive else 'Reactivate' }}
+                </button>
+              </form>
+              <button
+                type="button"
+                class="kw-btn kw-btn--outlined kw-btn--sm"
+                data-dialog-open="kw-unit-qr-dialog-{{ pm.paymentMethodId }}"
+              >
+                Upload QR
+              </button>
+              {% if pm.qrCodeUrl %}
+              <button
+                type="button"
+                class="kw-btn kw-btn--outlined-danger kw-btn--sm"
+                hx-delete="/api/ui/units/{{ unit.unitId | urlencode }}/payment-methods/{{ pm.paymentMethodId | urlencode }}/qr"
+                hx-target="#kw-main-content"
+                hx-swap="innerHTML"
+                hx-target-409="#kw-unit-payment-error"
+                hx-target-422="#kw-unit-payment-error"
+              >
+                Remove QR
+              </button>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% for pm in custom_payment_methods %}
+  <dialog
+    id="kw-unit-pm-rename-dialog-{{ pm.paymentMethodId }}"
+    class="kw-dialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="kw-unit-pm-rename-title-{{ pm.paymentMethodId }}"
+  >
+    <h2 id="kw-unit-pm-rename-title-{{ pm.paymentMethodId }}" class="kw-dialog-title">Rename Payment Method</h2>
+    <form
+      hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/payment-methods/{{ pm.paymentMethodId | urlencode }}"
+      hx-target="#kw-main-content"
+      hx-swap="innerHTML"
+      hx-target-409="#kw-unit-pm-rename-error-{{ pm.paymentMethodId }}"
+      hx-target-422="#kw-unit-pm-rename-error-{{ pm.paymentMethodId }}"
+    >
+      <div class="kw-dialog-content kw-stack">
+        <div id="kw-unit-pm-rename-error-{{ pm.paymentMethodId }}" class="kw-error-slot"></div>
+        <input type="hidden" name="expectedVersion" value="{{ pm.version }}">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-unit-pm-rename-input-{{ pm.paymentMethodId }}">Payment Method Name</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-unit-pm-rename-input-{{ pm.paymentMethodId }}"
+              class="kw-input"
+              type="text"
+              name="displayName"
+              maxlength="50"
+              value="{{ pm.displayName }}"
+              required
+            >
+          </div>
+        </div>
+      </div>
+      <div class="kw-dialog-actions">
+        <button
+          type="button"
+          class="kw-btn kw-btn--text"
+          data-dialog-close="kw-unit-pm-rename-dialog-{{ pm.paymentMethodId }}"
+        >
+          Cancel
+        </button>
+        <button type="submit" class="kw-btn kw-btn--primary">Save Name</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog
+    id="kw-unit-qr-dialog-{{ pm.paymentMethodId }}"
+    class="kw-dialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="kw-unit-qr-title-{{ pm.paymentMethodId }}"
+  >
+    <h2 id="kw-unit-qr-title-{{ pm.paymentMethodId }}" class="kw-dialog-title">Upload QR Code for {{ pm.displayName }}</h2>
+    <div class="kw-dialog-content">
+      <kw-qr-uploader
+        data-method-name="{{ pm.displayName }}"
+        data-upload-url="/api/v1/units/{{ unit.unitId | urlencode }}/payment-methods/{{ pm.paymentMethodId | urlencode }}/qr-upload"
+        data-confirm-url="/api/v1/units/{{ unit.unitId | urlencode }}/payment-methods/{{ pm.paymentMethodId | urlencode }}/qr-confirm"
+        data-refresh-event="kw:unit-detail-refresh"
+        data-send-sha256="true"
+      ></kw-qr-uploader>
+    </div>
+  </dialog>
+  {% endfor %}
+  {% else %}
+  <p class="kw-body2 kw-text-muted">No custom payment methods added yet.</p>
+  {% endif %}
+</section>

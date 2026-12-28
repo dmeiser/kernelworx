@@ -1,0 +1,22 @@
+{# cspell:ignore kw urlencode #}
+<div role="alert" class="kw-callout kw-callout--success">
+  {{ icon('SuccessOutlined', class_name='kw-icon kw-callout__icon') }}
+  <div class="kw-callout__body kw-stack kw-stack--sm">
+    <div class="kw-body1">
+      {% if already_admin %}
+      You are already a Unit Admin for <strong>{{ display_name }}</strong>.
+      {% else %}
+      Unit Admin invite accepted. You now manage <strong>{{ display_name }}</strong>.
+      {% endif %}
+    </div>
+    <div>
+      <a
+        href="/units/{{ unit_id | urlencode }}"
+        data-nav="/units/{{ unit_id | urlencode }}"
+        class="kw-btn kw-btn--text kw-btn--sm"
+      >
+        Open Unit
+      </a>
+    </div>
+  </div>
+</div>

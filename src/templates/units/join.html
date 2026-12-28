@@ -1,0 +1,87 @@
+{# cspell:ignore hx kw #}
+{% from 'partials/macros.html' import callout, chip, page_header %}
+<div id="kw-join-page" class="kw-stack kw-stack--lg">
+  {{ page_header(
+    'Join Unit Campaign',
+    subtitle='Enter an 8-character join code from your Unit Admin to connect a Scout Profile to a Unit Campaign.'
+  ) }}
+
+  {% if joined_membership %}
+  {{ callout(
+    'Joined ' ~ joined_membership.unitDisplayName ~ ' — ' ~ joined_membership.campaignName ~ ' (' ~ joined_membership.campaignYear ~ ').',
+    severity='success'
+  ) }}
+  {% endif %}
+
+  <section class="kw-paper kw-paper--padded" aria-labelledby="kw-join-lookup-heading">
+    <h2 id="kw-join-lookup-heading" class="kw-h6 kw-gutter-bottom">Find a Unit Campaign</h2>
+    <form
+      class="kw-unit-inline-form"
+      hx-get="/api/ui/units/join/preview"
+      hx-target="#kw-join-preview"
+      hx-swap="innerHTML"
+      hx-target-404="#kw-join-preview"
+      hx-target-422="#kw-join-preview"
+    >
+      <div class="kw-field">
+        <label class="kw-label" for="kw-join-code-input">Join Code</label>
+        <div class="kw-input-box">
+          <input
+            id="kw-join-code-input"
+            class="kw-input kw-mono"
+            type="text"
+            name="joinCode"
+            value="{{ initial_code }}"
+            autocomplete="off"
+            required
+          >
+        </div>
+      </div>
+      <button type="submit" class="kw-btn kw-btn--primary">Look Up Campaign</button>
+    </form>
+  </section>
+
+  <div id="kw-join-preview">
+    {% if preview or preview_error %}
+    {% include 'units/_join_preview.html' %}
+    {% endif %}
+  </div>
+
+  <section class="kw-paper kw-paper--padded" aria-labelledby="kw-join-memberships-heading">
+    <h2 id="kw-join-memberships-heading" class="kw-h6 kw-gutter-bottom">Current Memberships</h2>
+    {% if memberships %}
+    <div class="kw-table-wrap kw-table-wrap--borderless">
+      <table class="kw-table kw-table--compact">
+        <thead class="kw-table-head-muted">
+          <tr>
+            <th scope="col">Scout</th>
+            <th scope="col">Unit</th>
+            <th scope="col">Unit Campaign</th>
+            <th scope="col">Status</th>
+            <th scope="col" class="kw-col-hide-sm">Joined</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for m in memberships %}
+          <tr>
+            <td>{{ m.sellerName }}</td>
+            <td>{{ m.unitDisplayName }}</td>
+            <td>{{ m.campaignName }} ({{ m.campaignYear }})</td>
+            <td>
+              {% if m.status == 'ACTIVE' %}
+              {{ chip('ACTIVE', variant='success') }}
+              {% else %}
+              {{ chip('REMOVED', variant='filled-default') }}
+              {% endif %}
+            </td>
+            <td class="kw-col-hide-sm">{{ format_date(m.joinedAt) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">None of your Scouts have joined a Unit Campaign yet.</p>
+    {% endif %}
+  </section>
+</div>

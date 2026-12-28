@@ -139,7 +139,7 @@ def _client_error(code: str, op: str = "TestOp") -> ClientError:
 
 
 def test_routes_registered_with_static_precedence_and_auth() -> None:
-    routes = rest_units.router.list_routes()
+    routes = [r for r in rest_units.router.list_routes() if r.pattern.startswith("/api/v1/units")]
     expected = [
         ("GET", "/api/v1/units"),
         ("POST", "/api/v1/units"),

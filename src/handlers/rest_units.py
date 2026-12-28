@@ -9,31 +9,52 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 from boto3.dynamodb.conditions import Key
 
 from .unit_campaign_ops import (
-    create_unit_campaign,
-    get_join_preview,
-    get_unit_campaign,
-    join_unit_campaign,
-    list_my_unit_memberships,
-    list_unit_campaigns,
-    remove_unit_campaign_member,
-    update_unit_campaign,
+    create_unit_campaign as create_unit_campaign,
+)
+from .unit_campaign_ops import (
+    get_join_preview as get_join_preview,
+)
+from .unit_campaign_ops import (
+    get_unit_campaign as get_unit_campaign,
+)
+from .unit_campaign_ops import (
+    join_unit_campaign as join_unit_campaign,
+)
+from .unit_campaign_ops import (
+    list_my_unit_memberships as list_my_unit_memberships,
+)
+from .unit_campaign_ops import (
+    list_unit_campaigns as list_unit_campaigns,
+)
+from .unit_campaign_ops import (
+    remove_unit_campaign_member as remove_unit_campaign_member,
+)
+from .unit_campaign_ops import (
+    update_unit_campaign as update_unit_campaign,
 )
 from .unit_qr_ops import (
     confirm_unit_qr_upload,
-    create_unit_payment_method,
-    delete_unit_qr,
     format_unit_payment_methods,
     get_unit_item,
     list_unit_payment_methods,
     request_unit_qr_upload,
     require_dict_body,
     require_positive_int,
-    update_unit_payment_method,
     utc_now_iso,
+)
+from .unit_qr_ops import (
+    create_unit_payment_method as create_unit_payment_method,
+)
+from .unit_qr_ops import (
+    delete_unit_qr as delete_unit_qr,
+)
+from .unit_qr_ops import (
+    update_unit_payment_method as update_unit_payment_method,
 )
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain import units as ud
+    from src.handlers.ui_units import register_ui_routes
     from src.storage.uow import IdempotencyGuard, TransactUnitOfWork, expected_version_condition
     from src.utils import ids, unit_auth
     from src.utils.dynamodb import batch_get_chunked, tables
@@ -44,6 +65,7 @@ if TYPE_CHECKING:  # pragma: no cover
 else:  # pragma: no cover
     try:
         from domain import units as ud
+        from handlers.ui_units import register_ui_routes
         from storage.uow import IdempotencyGuard, TransactUnitOfWork, expected_version_condition
         from utils import ids, unit_auth
         from utils.dynamodb import batch_get_chunked, tables
@@ -53,6 +75,7 @@ else:  # pragma: no cover
         from utils.pagination import query_all_items
     except ModuleNotFoundError:
         from ..domain import units as ud
+        from ..handlers.ui_units import register_ui_routes
         from ..storage.uow import IdempotencyGuard, TransactUnitOfWork, expected_version_condition
         from ..utils import ids, unit_auth
         from ..utils.dynamodb import batch_get_chunked, tables
@@ -539,5 +562,7 @@ _ROUTE_TABLE = (
 
 for _method, _pattern, _handler in _ROUTE_TABLE:
     router.route(_method, _pattern, auth="cognito", require_mfa=False, cache_control="no-store")(_handler)
+
+register_ui_routes(router)
 
 lambda_handler = router.as_lambda_handler()

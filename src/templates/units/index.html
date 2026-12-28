@@ -1,0 +1,195 @@
+{# cspell:ignore endcall hx kw urlencode #}
+{% from 'partials/macros.html' import chip, empty_state, page_header %}
+<div id="kw-units-page" class="kw-stack kw-stack--lg">
+  {% call page_header('Units', subtitle='Manage Scouting Units, Unit Admins, shared payment methods, and Unit Campaigns.') %}
+    <button
+      type="button"
+      class="kw-btn kw-btn--primary"
+      data-dialog-open="kw-create-unit-dialog"
+    >
+      {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
+      <span>Create Unit</span>
+    </button>
+  {% endcall %}
+
+  {% if units %}
+  <section class="kw-grid-3" aria-label="Your Units">
+    {% for u in units %}
+    <article
+      class="kw-card kw-unit-card"
+      data-nav="/units/{{ u.unitId | urlencode }}"
+      data-testid="unit-card"
+    >
+      <div class="kw-card-content kw-stack kw-stack--sm">
+        <div class="kw-row kw-row--between">
+          <h2 class="kw-h5">{{ u.displayName }}</h2>
+          {{ chip(u.adminCount ~ (' Unit Admin' if u.adminCount == 1 else ' Unit Admins'), variant='primary') }}
+        </div>
+        <p class="kw-body2 kw-text-muted">{{ u.unitType }} {{ u.unitNumber }}</p>
+        <p class="kw-body2">{{ u.city }}, {{ u.state }}</p>
+        <div class="kw-unit-actions">
+          <button
+            type="button"
+            class="kw-btn kw-btn--outlined kw-btn--sm"
+            data-nav="/units/{{ u.unitId | urlencode }}"
+          >
+            Open Unit
+          </button>
+        </div>
+      </div>
+    </article>
+    {% endfor %}
+  </section>
+  {% else %}
+  <div class="kw-card">
+    {% call empty_state('No Units Yet', message='Create a Unit to coordinate Unit Admins, shared payment methods, and Unit Campaigns.', icon_name='Campaign') %}
+      <button
+        type="button"
+        class="kw-btn kw-btn--primary"
+        data-dialog-open="kw-create-unit-dialog"
+      >
+        {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
+        <span>Create Unit</span>
+      </button>
+    {% endcall %}
+  </div>
+  {% endif %}
+
+  <dialog
+    id="kw-create-unit-dialog"
+    class="kw-dialog kw-dialog--sm"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="kw-create-unit-dialog-title"
+  >
+    <h2 id="kw-create-unit-dialog-title" class="kw-dialog-title">Create Unit</h2>
+    <div class="kw-dialog-content kw-stack">
+      <div id="kw-create-unit-error" class="kw-error-slot"></div>
+      <form
+        class="kw-stack"
+        hx-post="/api/ui/units"
+        hx-target="#kw-main-content"
+        hx-swap="innerHTML"
+        hx-target-409="#kw-create-unit-error"
+        hx-target-422="#kw-create-unit-error"
+      >
+        <div class="kw-grid-2">
+          <div class="kw-field">
+            <label class="kw-label" for="kw-create-unit-type">Unit Type</label>
+            <div class="kw-input-box">
+              <select id="kw-create-unit-type" class="kw-select" name="unitType" required>
+                {% for ut in unit_types %}
+                <option value="{{ ut }}">{{ ut }}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+
+          <div class="kw-field">
+            <label class="kw-label" for="kw-create-unit-number">Unit Number</label>
+            <div class="kw-input-box">
+              <input
+                id="kw-create-unit-number"
+                class="kw-input"
+                type="number"
+                name="unitNumber"
+                min="1"
+                step="1"
+                required
+              >
+            </div>
+          </div>
+        </div>
+
+        <div class="kw-grid-2">
+          <div class="kw-field">
+            <label class="kw-label" for="kw-create-unit-city">City</label>
+            <div class="kw-input-box">
+              <input
+                id="kw-create-unit-city"
+                class="kw-input"
+                type="text"
+                name="city"
+                maxlength="100"
+                required
+              >
+            </div>
+          </div>
+
+          <div class="kw-field">
+            <label class="kw-label" for="kw-create-unit-state">State</label>
+            <div class="kw-input-box">
+              <select id="kw-create-unit-state" class="kw-select" name="state" required>
+                {% for st in us_states %}
+                <option value="{{ st }}">{{ st }}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="kw-field">
+          <label class="kw-label" for="kw-create-unit-display-name">Display Name (optional)</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-create-unit-display-name"
+              class="kw-input"
+              type="text"
+              name="displayName"
+              maxlength="120"
+            >
+          </div>
+        </div>
+
+        <div class="kw-field">
+          <label class="kw-label" for="kw-create-unit-timezone">Timezone</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-create-unit-timezone"
+              class="kw-input"
+              type="text"
+              name="timezone"
+              value="{{ default_timezone }}"
+              required
+            >
+          </div>
+        </div>
+
+        <div class="kw-grid-2">
+          <div class="kw-field">
+            <label class="kw-label" for="kw-create-unit-split">Default Split</label>
+            <div class="kw-input-box">
+              <select id="kw-create-unit-split" class="kw-select" name="splitDefault">
+                {% for value, label in split_defaults %}
+                <option value="{{ value }}">{{ label }}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+
+          <div class="kw-field">
+            <label class="kw-label" for="kw-create-unit-basis">Council Need Basis</label>
+            <div class="kw-input-box">
+              <select id="kw-create-unit-basis" class="kw-select" name="councilNeedBasis">
+                {% for value, label in council_need_bases %}
+                <option value="{{ value }}">{{ label }}</option>
+                {% endfor %}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="kw-dialog-actions">
+          <button
+            type="button"
+            class="kw-btn kw-btn--text"
+            data-dialog-close="kw-create-unit-dialog"
+          >
+            Cancel
+          </button>
+          <button type="submit" class="kw-btn kw-btn--primary">Create Unit</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+</div>
