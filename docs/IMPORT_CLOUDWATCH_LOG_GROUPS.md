@@ -80,10 +80,6 @@ If your OpenTofu/Terraform version supports declarative imports, a single `tofu 
 The current app function keys are:
 
 - `list-catalogs-in-use`
-- `request-report`
-- `unit-reporting`
-- `list-unit-catalogs`
-- `list-unit-campaign-catalogs`
 - `delete-campaign-orders`
 - `delete-profile-cascade`
 - `delete-account`
@@ -93,11 +89,17 @@ The current app function keys are:
 - `generate-qr-code-presigned-url`
 - `delete-qr-code`
 - `admin-operations`
+- `public-orders`
+- `unit-operations`
+- `inventory-operations`
+- `order-operations`
+- `show-and-sell-operations`
 
 The current Cognito trigger function keys are:
 
 - `post-auth`
 - `pre-signup`
+- `pre-token-generation`
 
 > The exact set is defined in `tofu/application/modules/lambda/main.tf` under `local.functions` and `local.trigger_functions`. If those maps change, update this list and the corresponding `import` blocks in both environment root configurations.
 
@@ -110,16 +112,15 @@ prefix="kernelworx"
 region_abbrev="ue1"
 environment="prod"   # change to "dev" as needed
 
-for key in list-catalogs-in-use request-report unit-reporting \
-           list-unit-catalogs list-unit-campaign-catalogs \
-           delete-campaign-orders delete-profile-cascade delete-account \
-           transfer-ownership request-qr-upload confirm-qr-upload \
-           generate-qr-code-presigned-url delete-qr-code \
-           admin-operations; do
+for key in list-catalogs-in-use delete-campaign-orders delete-profile-cascade \
+           delete-account transfer-ownership request-qr-upload confirm-qr-upload \
+           generate-qr-code-presigned-url delete-qr-code admin-operations \
+           public-orders unit-operations inventory-operations \
+           order-operations show-and-sell-operations; do
   echo "tofu import 'module.lambda.aws_cloudwatch_log_group.functions[\"$key\"]' '/aws/lambda/$prefix-$key-$region_abbrev-$environment'"
 done
 
-for key in post-auth pre-signup; do
+for key in post-auth pre-signup pre-token-generation; do
   echo "tofu import 'module.lambda.aws_cloudwatch_log_group.trigger_functions[\"$key\"]' '/aws/lambda/$prefix-$key-$region_abbrev-$environment'"
 done
 ```

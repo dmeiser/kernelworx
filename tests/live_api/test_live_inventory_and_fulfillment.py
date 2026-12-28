@@ -59,6 +59,7 @@ from tests.live_api.client import (
     expect_denied,
     security_contract,
 )
+from tests.live_api.conftest import resolve_table_name
 
 # The partition-key prefixes the inventory handlers actually write. A unit
 # campaign's metadata/memberships ride the unit's UNIT# partition; the ledger
@@ -148,7 +149,10 @@ class _InventoryResourceCleaner:
     def _purge_partition(self, pk: str) -> list[str]:
         """Query *pk* on both unit tables (paginated) and DeleteItem every item found."""
         failures: list[str] = []
-        for table_name in (os.getenv("UNITS_TABLE_NAME", ""), os.getenv("UNIT_CAMPAIGN_LEDGER_TABLE_NAME", "")):
+        for table_name in (
+            resolve_table_name("UNITS_TABLE_NAME", "units"),
+            resolve_table_name("UNIT_CAMPAIGN_LEDGER_TABLE_NAME", "unit-campaign-ledger"),
+        ):
             table = self._table(table_name)
             if table is None:
                 continue
@@ -174,7 +178,7 @@ class _InventoryResourceCleaner:
     def _purge_scout_orders(self, campaign_id: str) -> list[str]:
         """Query ORDERS_TABLE_NAME by campaignId (paginated, zero Scan) and DeleteItem every row."""
         failures: list[str] = []
-        table = self._table(os.getenv("ORDERS_TABLE_NAME", ""))
+        table = self._table(resolve_table_name("ORDERS_TABLE_NAME", "orders"))
         if table is None:
             return failures
         bare = campaign_id.rsplit("#", 1)[-1]

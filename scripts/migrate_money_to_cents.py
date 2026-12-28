@@ -20,15 +20,19 @@ Per-row rules (all money is converted with ``dollars_to_cents``):
   ``totalAmount`` when present, else the sum of the line subtotals).
 * campaigns: ``totalRevenue`` becomes ``totalRevenueCents``.
 
-The writes are plain updates, so the script is idempotent: a re-run finds
-nothing left to migrate and updates zero rows.
+The writes are idempotent: the campaign revenue write is conditioned on
+``totalRevenueCents`` not existing yet (a concurrent cents write is never
+clobbered), and a re-run finds nothing left to migrate and updates zero rows.
 
 Usage (dev first, then prod):
     uv run python scripts/migrate_money_to_cents.py
     uv run python scripts/migrate_money_to_cents.py --verify
 
-``--verify`` writes nothing and exits non-zero while any row still carries a
-legacy money attribute, so it can gate the cutover of the readers.
+All three table names (``CATALOGS_TABLE_NAME``, ``ORDERS_TABLE_NAME``,
+``CAMPAIGNS_TABLE_NAME``) are required; a missing one aborts before any
+AWS call. ``--verify`` writes nothing and exits non-zero while any row still
+carries a legacy money attribute or lacks a valid cents attribute, so it can
+gate the cutover of the readers.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Dict, Iterator, List, Tuple
 
 import boto3
+from botocore.exceptions import ClientError
 
 ScanResult = Tuple[int, int]
 
@@ -59,6 +64,27 @@ def dollars_to_cents(raw: Any) -> int:
     if cents < 0:
         raise ValueError(f"negative money value: {raw!r}")
     return cents
+
+
+def _decimal_cents_ok(value: Decimal) -> bool:
+    """A Decimal cents amount must be finite, non-negative, and integral."""
+    return value.is_finite() and value >= 0 and value == value.to_integral_value()
+
+
+def _is_valid_cents(value: Any) -> bool:
+    """True when ``value`` is a usable integer-cents amount.
+
+    DynamoDB returns N attributes as ``Decimal``; unit tests may pass ``int``.
+    ``None``, booleans, floats, negative amounts, fractional amounts, and
+    non-finite values are all invalid (they fall through to ``False``).
+    """
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return value >= 0
+    if isinstance(value, Decimal):
+        return _decimal_cents_ok(value)
+    return False
 
 
 def scan_all(table: Any) -> Iterator[Dict[str, Any]]:
@@ -118,13 +144,21 @@ def migrate_catalog_item(item: Dict[str, Any], table: Any, apply: bool) -> bool:
     return True
 
 
+def _product_is_legacy(product: Any) -> bool:
+    """A product is legacy while it carries ``price`` or lacks valid ``priceCents``."""
+    if not isinstance(product, dict):
+        return False
+    if "price" in product:
+        return True
+    return not _is_valid_cents(product.get("priceCents"))
+
+
 def catalog_is_legacy(item: Dict[str, Any]) -> bool:
-    """A catalog row is legacy while any product still carries ``price``."""
+    """A catalog row is legacy while any product carries ``price`` or lacks valid ``priceCents``."""
     products = item.get("products")
     if not isinstance(products, list):
         return False
-    _, changed = migrate_catalog_products(products)
-    return changed
+    return any(_product_is_legacy(product) for product in products)
 
 
 def _migrate_line_item(line: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
@@ -244,10 +278,29 @@ def migrate_order_item(item: Dict[str, Any], table: Any, apply: bool) -> bool:
     return True
 
 
+def _line_is_legacy(line: Any) -> bool:
+    """A line item is legacy while it carries dollars or lacks valid cents."""
+    if not isinstance(line, dict):
+        return False
+    if "pricePerUnit" in line:
+        return True
+    if "subtotal" in line:
+        return True
+    if not _is_valid_cents(line.get("pricePerUnitCents")):
+        return True
+    return not _is_valid_cents(line.get("subtotalCents"))
+
+
 def order_is_legacy(item: Dict[str, Any]) -> bool:
-    """An order row is legacy while any line carries dollars or ``totalAmount`` remains."""
-    _, lines_changed = _migrate_line_items(item.get("lineItems"))
-    return lines_changed or "totalAmount" in item
+    """An order row is legacy while it carries dollars or lacks valid cents."""
+    if "totalAmount" in item:
+        return True
+    if not _is_valid_cents(item.get("totalAmountCents")):
+        return True
+    line_items = item.get("lineItems")
+    if not isinstance(line_items, list):
+        return False
+    return any(_line_is_legacy(line) for line in line_items)
 
 
 def _campaign_key(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -255,13 +308,27 @@ def _campaign_key(item: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _migrate_campaign_revenue(item: Dict[str, Any], table: Any, apply: bool) -> bool:
-    """Convert ``totalRevenue`` to ``totalRevenueCents`` on one campaign row."""
-    if apply:
+    """Convert ``totalRevenue`` to ``totalRevenueCents`` on one campaign row.
+
+    The write is conditioned on ``totalRevenueCents`` not existing yet, so a
+    concurrent cents write is never clobbered. When the condition fails the
+    cents attribute already exists (another writer won the race), so only the
+    stale dollar attribute is removed; any other ``ClientError`` re-raises.
+    """
+    if not apply:
+        return True
+    try:
         table.update_item(
             Key=_campaign_key(item),
             UpdateExpression="SET totalRevenueCents = :rev REMOVE totalRevenue",
             ExpressionAttributeValues={":rev": dollars_to_cents(item["totalRevenue"])},
+            ConditionExpression="attribute_not_exists(totalRevenueCents)",
         )
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException":
+            table.update_item(Key=_campaign_key(item), UpdateExpression="REMOVE totalRevenue")
+            return True
+        raise
     return True
 
 
@@ -277,8 +344,19 @@ def migrate_campaign_item(item: Dict[str, Any], table: Any, apply: bool) -> bool
 
 
 def campaign_is_legacy(item: Dict[str, Any]) -> bool:
-    """A campaign row is legacy while ``totalRevenue`` is still present."""
-    return "totalRevenue" in item
+    """A campaign row is legacy while ``totalRevenue`` remains or its cents value is invalid.
+
+    A campaign with neither attribute is fine (campaigns with zero orders
+    never carry a revenue total), and an explicitly null ``totalRevenueCents``
+    is treated as absent, not invalid.
+    """
+    if "totalRevenue" in item:
+        return True
+    if "totalRevenueCents" not in item:
+        return False
+    if item["totalRevenueCents"] is None:
+        return False
+    return not _is_valid_cents(item["totalRevenueCents"])
 
 
 def _migrate_table(table: Any, item_migrator: Any, apply: bool) -> ScanResult:
@@ -301,18 +379,17 @@ def _verify_table(table: Any, legacy_checker: Any) -> int:
 TableTarget = Tuple[str, Any, Any, Any]
 
 
-def _table_targets(
-    dynamodb: Any, catalogs_name: str | None, orders_name: str | None, campaigns_name: str | None
-) -> List[TableTarget]:
-    """Build the (label, table, migrator, legacy-checker) tuples for configured tables."""
-    targets: List[TableTarget] = []
-    if catalogs_name:
-        targets.append(("catalogs", dynamodb.Table(catalogs_name), migrate_catalog_item, catalog_is_legacy))
-    if orders_name:
-        targets.append(("orders", dynamodb.Table(orders_name), migrate_order_item, order_is_legacy))
-    if campaigns_name:
-        targets.append(("campaigns", dynamodb.Table(campaigns_name), migrate_campaign_item, campaign_is_legacy))
-    return targets
+def _table_targets(dynamodb: Any, catalogs_name: str, orders_name: str, campaigns_name: str) -> List[TableTarget]:
+    """Build the (label, table, migrator, legacy-checker) tuples for the three tables.
+
+    ``main`` guarantees all three names are set, so every table is a target;
+    there is deliberately no per-table opt-out.
+    """
+    return [
+        ("catalogs", dynamodb.Table(catalogs_name), migrate_catalog_item, catalog_is_legacy),
+        ("orders", dynamodb.Table(orders_name), migrate_order_item, order_is_legacy),
+        ("campaigns", dynamodb.Table(campaigns_name), migrate_campaign_item, campaign_is_legacy),
+    ]
 
 
 def _verify_all(targets: List[TableTarget]) -> int:
@@ -332,6 +409,19 @@ def _migrate_all(targets: List[TableTarget]) -> None:
         print(f"Scanned {scanned} {label}; migrated {updated}")
 
 
+def _require_table_names() -> Tuple[str, str, str]:
+    """Resolve the three table names, aborting when any is missing or empty."""
+    names = {
+        "CATALOGS_TABLE_NAME": os.getenv("CATALOGS_TABLE_NAME"),
+        "ORDERS_TABLE_NAME": os.getenv("ORDERS_TABLE_NAME"),
+        "CAMPAIGNS_TABLE_NAME": os.getenv("CAMPAIGNS_TABLE_NAME"),
+    }
+    missing = [name for name, val in names.items() if not val]
+    if missing:
+        raise RuntimeError(f"missing required environment variable(s): {', '.join(missing)}; aborting migration")
+    return names["CATALOGS_TABLE_NAME"], names["ORDERS_TABLE_NAME"], names["CAMPAIGNS_TABLE_NAME"]
+
+
 def main(argv: List[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
@@ -341,11 +431,7 @@ def main(argv: List[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    catalogs_name = os.getenv("CATALOGS_TABLE_NAME")
-    orders_name = os.getenv("ORDERS_TABLE_NAME")
-    campaigns_name = os.getenv("CAMPAIGNS_TABLE_NAME")
-    if not catalogs_name and not orders_name:
-        raise RuntimeError("neither CATALOGS_TABLE_NAME nor ORDERS_TABLE_NAME is set; aborting migration")
+    catalogs_name, orders_name, campaigns_name = _require_table_names()
 
     targets = _table_targets(boto3.resource("dynamodb"), catalogs_name, orders_name, campaigns_name)
     if args.verify:

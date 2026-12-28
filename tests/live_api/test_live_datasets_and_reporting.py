@@ -1,6 +1,7 @@
 """Live-API security contracts for the Slice 6A reporting datasets.
 
-Two focused tests pin the three new dataset queries against the deployed stack:
+Three focused tests pin the three new dataset queries — and, for the third,
+the public-order write path that feeds them — against the deployed stack:
 
 * ``unitCampaignDataset`` / ``unitCampaignOrderLines`` (SEC-UNIT-TENANT-ISOLATION,
   SEC-INVENTORY-CUSTODY-OCC): the unit-admin bundle is grant-bound — anonymous,
@@ -18,6 +19,13 @@ Two focused tests pin the three new dataset queries against the deployed stack:
   payout numerics; a recursive key scan of the raw payload proves no actor id,
   buyer PII, cash or pool field, ledger quantity, or sibling scout's profile id
   ever appears. A campaign that never joined reports the empty view.
+* ``publicCreateOrder`` on a Unit-Campaign-joined scout campaign
+  (SEC-PUBLIC-ORDERS, SEC-UNIT-TENANT-ISOLATION, SEC-INVENTORY-CUSTODY-OCC):
+  an anonymous API-key buyer's order lands as a unit-linked order — the
+  receipt carries integer cents, the PII-redacted ``unitScoutCampaignOrders``
+  view and the ``unitCampaignOrderLines`` page surface it with exact numerics,
+  and the campaign's ``unitCampaignInventory`` position folds the order's
+  unfulfilled gap into ``unfulfilledIndividualQty`` (0 before, 2 after).
 
 Contract-first posture: the Slice 6A handlers are in flight, so the oracles are
 encoded from the committed schema and the pure domain rules (the money.py
@@ -54,6 +62,7 @@ from tests.live_api.client import (
     expect_denied,
     security_contract,
 )
+from tests.live_api.conftest import resolve_table_name
 
 # The contracts this module covers, one pair per test below.
 _UNIT_CONTRACTS = ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC")
@@ -549,6 +558,96 @@ _SCOUT_DATASET = """query ScoutCampaignDataset($campaignId: ID!) {
 }"""
 
 # ---------------------------------------------------------------------------
+# Public-order surface documents (the unit-linked public write path)
+# ---------------------------------------------------------------------------
+
+# The settings pipeline locates the campaign through the eventually-consistent
+# campaignId-index GSI, so a freshly created campaign is polled into existence
+# through this locator before the settings write.
+_GET_CAMPAIGN = """query GetCampaign($campaignId: ID!) {
+  getCampaign(campaignId: $campaignId) {
+    campaignId
+    profileId
+    catalogId
+    isActive
+  }
+}"""
+
+_UPDATE_PUBLIC_SETTINGS = """mutation UpdateCampaignPublicOrderSettings($input: UpdateCampaignPublicOrderSettingsInput!) {
+  updateCampaignPublicOrderSettings(input: $input) {
+    enabled
+    campaignId
+    campaignState
+    allowedPaymentMethods
+    shareToken
+    publicOrderCount
+    ackVersion
+  }
+}"""
+
+_PUBLIC_CREATE_ORDER = """mutation PublicCreateOrder($input: PublicCreateOrderInput!) {
+  publicCreateOrder(input: $input) {
+    orderId
+    receiptUrl
+    totalAmountCents
+    buyerEmailProvided
+    confirmationEmailSent
+  }
+}"""
+
+# The unit admin's PII-redacted view of one unit campaign's orders, and the
+# inventory snapshot whose positions fold the orders' unfulfilled gaps. Both
+# read the orders table's unitCampaignId-orderSortKey-index GSI, so both race
+# the projection and poll.
+_UNIT_SCOUT_CAMPAIGN_ORDERS = """query UnitScoutCampaignOrders($unitCampaignId: ID!, $campaignId: ID) {
+  unitScoutCampaignOrders(unitCampaignId: $unitCampaignId, campaignId: $campaignId) {
+    items {
+      orderId
+      profileId
+      campaignId
+      sellerName
+      unitId
+      unitCampaignId
+      orderDate
+      fulfillmentVersion
+      lineItems {
+        lineItemId
+        productId
+        productName
+        quantity
+        fulfilledQuantity
+      }
+      fulfillments {
+        fulfillmentId
+        lineItemId
+        productId
+        quantity
+        source
+        recordType
+        reversalOfFulfillmentId
+        occurredAt
+        actorAccountId
+      }
+    }
+    nextToken
+  }
+}"""
+
+_UNIT_CAMPAIGN_INVENTORY = """query UnitCampaignInventory($unitCampaignId: ID!) {
+  unitCampaignInventory(unitCampaignId: $unitCampaignId) {
+    unitCampaignId
+    unitId
+    positions {
+      productId
+      productName
+      kernelPhysicalQty
+      sellableKernelQty
+      unfulfilledIndividualQty
+    }
+  }
+}"""
+
+# ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
 
@@ -566,6 +665,11 @@ def _unique_unit_number() -> int:
 def _idem() -> str:
     """A fresh idempotency key for one write."""
     return f"live-datasets-{uuid.uuid4().hex}"
+
+
+def _bare_id(id_value: str) -> str:
+    """Strip the CAMPAIGN#/PROFILE# prefix the public fields take as input."""
+    return id_value.split("#", 2)[1]
 
 
 def _utc_iso(moment: datetime) -> str:
@@ -866,13 +970,16 @@ class _DatasetCleaner:
         return self._ddb.Table(table_name) if table_name else None
 
     def ledger_table(self) -> Any:
-        """The unit-campaign ledger table, or None when the env names none."""
-        return self._table(os.getenv("UNIT_CAMPAIGN_LEDGER_TABLE_NAME", ""))
+        """The unit-campaign ledger table (exported override or naming convention)."""
+        return self._table(resolve_table_name("UNIT_CAMPAIGN_LEDGER_TABLE_NAME", "unit-campaign-ledger"))
 
     def _purge_partition(self, pk: str) -> list[str]:
         """Query *pk* on both unit tables (paginated) and DeleteItem every item found."""
         failures: list[str] = []
-        for table_name in (os.getenv("UNITS_TABLE_NAME", ""), os.getenv("UNIT_CAMPAIGN_LEDGER_TABLE_NAME", "")):
+        for table_name in (
+            resolve_table_name("UNITS_TABLE_NAME", "units"),
+            resolve_table_name("UNIT_CAMPAIGN_LEDGER_TABLE_NAME", "unit-campaign-ledger"),
+        ):
             table = self._table(table_name)
             if table is None:
                 continue
@@ -898,7 +1005,7 @@ class _DatasetCleaner:
     def _purge_scout_orders(self, campaign_id: str) -> list[str]:
         """Query ORDERS_TABLE_NAME by campaignId (paginated, zero Scan) and DeleteItem every row."""
         failures: list[str] = []
-        table = self._table(os.getenv("ORDERS_TABLE_NAME", ""))
+        table = self._table(resolve_table_name("ORDERS_TABLE_NAME", "orders"))
         if table is None:
             return failures
         bare = campaign_id.rsplit("#", 1)[-1]
@@ -1791,3 +1898,167 @@ def test_scout_campaign_dataset_authz_and_strict_participant_projection(
         assert not (_collect_keys(shared) & _FORBIDDEN_SCOUT_KEYS)
     finally:
         _finish_cleanup(cleaner, owner, profile_ids, catalog_id, "scout dataset resources")
+
+
+@pytest.mark.live_api
+@security_contract("SEC-PUBLIC-ORDERS", "SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC")
+def test_public_order_on_joined_campaign_feeds_the_unit_datasets(
+    live_clients: dict[str, LiveGraphQLClient],
+) -> None:
+    """The public write path lands as a unit-linked order the unit datasets read.
+
+    An anonymous API-key buyer orders two Caramel against a scout campaign
+    joined to a unit campaign whose public ordering is enabled: the receipt
+    carries integer cents (2 x 3000), the order projects onto the unit
+    campaign's orders GSI and surfaces in the PII-redacted
+    ``unitScoutCampaignOrders`` view and the ``unitCampaignOrderLines`` page
+    with exact numerics, and the campaign's ``unitCampaignInventory`` position
+    folds the order's unfulfilled gap (quantity - fulfilledQuantity) into
+    ``unfulfilledIndividualQty`` — 0 before the order, 2 after.
+    """
+    owner = live_clients["owner"]
+    api_key = live_clients["api_key"]
+    suffix = _unique_suffix()
+    cleaner = _DatasetCleaner()
+    catalog_id = ""
+    profile_ids: list[str] = []
+
+    try:
+        # The owner-built stack: unit, one-product public catalog, unit
+        # campaign, and one scout whose campaign joins it.
+        unit_id, _ = _create_unit(owner, cleaner, f"Public Orders {suffix}")
+        catalog_id, by_name = _create_catalog(owner, suffix, [("Caramel", _CARAMEL_PRICE_CENTS)])
+        caramel_id = by_name[f"Caramel {suffix}"]
+        unit_campaign_id, join_code = _create_unit_campaign(
+            owner, cleaner, unit_id, catalog_id, f"Public Season {suffix}"
+        )
+
+        profile_id, scout_campaign_id, scout_name = _create_scout(owner, suffix, catalog_id, 1)
+        profile_ids.append(profile_id)
+        cleaner.track_scout_profile(profile_id)
+        cleaner.track_scout_campaign(scout_campaign_id)
+        _join_unit_campaign(owner, join_code, profile_id, scout_campaign_id)
+
+        # Stock on the unit campaign, so the inventory snapshot has a position
+        # to fold the order gap into; with no orders yet, the position carries
+        # no unfulfilled individual demand.
+        assert int(_receipt(owner, unit_campaign_id, caramel_id, 5)["kernelPhysicalQty"]) == 5
+        before = expect_data(
+            owner.execute(_UNIT_CAMPAIGN_INVENTORY, {"unitCampaignId": unit_campaign_id}),
+            "unitCampaignInventory",
+        )
+        before_positions = {row["productId"]: row for row in before["positions"]}
+        assert int(before_positions[caramel_id]["unfulfilledIndividualQty"]) == 0
+
+        # Poll the campaign into the locator GSI the settings pipeline reads,
+        # then enable public ordering. Cash is the global pseudo-method, so the
+        # allowlist needs no account payment method.
+        _poll_until(
+            owner,
+            _GET_CAMPAIGN,
+            {"campaignId": scout_campaign_id},
+            lambda data: data.get("getCampaign") is not None,
+        )
+        enabled = expect_data(
+            owner.execute(
+                _UPDATE_PUBLIC_SETTINGS,
+                {
+                    "input": {
+                        "campaignId": scout_campaign_id,
+                        "enabled": True,
+                        "allowedPaymentMethods": ["Cash"],
+                        "acknowledgementsAccepted": True,
+                    }
+                },
+            ),
+            "updateCampaignPublicOrderSettings",
+        )
+        share_token = str(enabled["shareToken"])
+
+        # The anonymous API-key buyer places the public order.
+        receipt = expect_data(
+            api_key.execute(
+                _PUBLIC_CREATE_ORDER,
+                {
+                    "input": {
+                        "campaignId": _bare_id(scout_campaign_id),
+                        "token": share_token,
+                        "acknowledgementsAccepted": True,
+                        "firstName": "Public",
+                        "lastName": "Buyer",
+                        "phone": "5551234567",
+                        "paymentMethod": "Cash",
+                        "lineItems": [{"productId": caramel_id, "quantity": 2}],
+                    }
+                },
+            ),
+            "publicCreateOrder",
+        )
+        order_id = str(receipt["orderId"])
+        assert order_id
+        assert str(receipt["receiptUrl"]).startswith("/r/")
+        assert int(receipt["totalAmountCents"]) == 2 * _CARAMEL_PRICE_CENTS
+
+        # The write stamps the order's unit link, which projects onto the
+        # orders GSI the unit views read; poll until the order surfaces.
+        def order_projected(data: dict[str, Any]) -> bool:
+            view = data.get("unitScoutCampaignOrders")
+            if not isinstance(view, dict):
+                return False
+            return any(item["orderId"] == order_id for item in view.get("items") or [])
+
+        orders_view = _poll_until(
+            owner, _UNIT_SCOUT_CAMPAIGN_ORDERS, {"unitCampaignId": unit_campaign_id}, order_projected
+        )["unitScoutCampaignOrders"]
+        matching = [item for item in orders_view["items"] if item["orderId"] == order_id]
+        assert len(matching) == 1, f"the unit order view must surface exactly one row: {matching!r}"
+        row = matching[0]
+        assert row["sellerName"] == scout_name
+        assert row["unitCampaignId"] == unit_campaign_id
+        order_line = row["lineItems"][0]
+        assert int(order_line["quantity"]) == 2
+        assert int(order_line["fulfilledQuantity"]) == 0
+        # Strict PII redaction: the buyer's identity, payment, and note keys
+        # never appear at any depth of the unit order view.
+        assert not (_collect_keys(orders_view) & _FORBIDDEN_ORDER_KEYS)
+
+        # The order-line page carries integer cents only: the line's price is
+        # the catalog price and its subtotal is quantity x price.
+        def lines_projected(data: dict[str, Any]) -> bool:
+            page = data.get("unitCampaignOrderLines")
+            if not isinstance(page, dict):
+                return False
+            return any(item["orderId"] == order_id for item in page.get("items") or [])
+
+        lines_page = _poll_until(
+            owner, _ORDER_LINES, {"unitCampaignId": unit_campaign_id, "limit": 50}, lines_projected
+        )["unitCampaignOrderLines"]
+        line_rows = [item for item in lines_page["items"] if item["orderId"] == order_id]
+        assert len(line_rows) == 1
+        line = line_rows[0]
+        assert isinstance(line["pricePerUnitCents"], int) and not isinstance(line["pricePerUnitCents"], bool)
+        assert line["pricePerUnitCents"] == _CARAMEL_PRICE_CENTS
+        assert isinstance(line["quantity"], int) and not isinstance(line["quantity"], bool)
+        assert int(line["quantity"]) == 2
+        assert isinstance(line["subtotalCents"], int) and not isinstance(line["subtotalCents"], bool)
+        assert line["subtotalCents"] == line["quantity"] * line["pricePerUnitCents"]
+        assert not (_collect_keys(line_rows) & _FORBIDDEN_ORDER_KEYS)
+
+        # The inventory snapshot folds the order's unfulfilled gap into the
+        # position: unfulfilledIndividualQty went 0 -> 2.
+        def position_projected(data: dict[str, Any]) -> bool:
+            view = data.get("unitCampaignInventory")
+            if not isinstance(view, dict):
+                return False
+            return any(
+                pos["productId"] == caramel_id and pos["unfulfilledIndividualQty"] == 2
+                for pos in view.get("positions") or []
+            )
+
+        inventory = _poll_until(
+            owner, _UNIT_CAMPAIGN_INVENTORY, {"unitCampaignId": unit_campaign_id}, position_projected
+        )["unitCampaignInventory"]
+        positions = {pos["productId"]: pos for pos in inventory["positions"]}
+        assert int(positions[caramel_id]["unfulfilledIndividualQty"]) == 2
+    finally:
+        _finish_cleanup(cleaner, owner, profile_ids, catalog_id, "public-order dataset resources")

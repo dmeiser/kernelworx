@@ -4,7 +4,8 @@ The unit-operations Lambda runs under the scoped per-domain role in
 ``tofu/application/modules/iam/main.tf``: full CRUD on ``units`` (the only
 writable DynamoDB table), keyed GetItem/UpdateItem on
 ``public_order_throttles``, read-only joins for the authorization reads
-(accounts, catalogs, campaigns, profiles, shares), and S3 scoped to
+(accounts, catalogs, campaigns, profiles, shares) and the ledger's
+active-signup guard query (unit_campaign_ledger), and S3 scoped to
 ``payment-qr-codes/units/*``. No Scan anywhere in the unit-ops policy.
 
 The behavioral tests invoke the real handlers against moto DynamoDB while
@@ -47,6 +48,7 @@ CATALOGS_TABLE = "kernelworx-catalogs-ue1-dev"
 CAMPAIGNS_TABLE = "kernelworx-campaigns-v2-ue1-dev"
 PROFILES_TABLE = "kernelworx-profiles-v2-ue1-dev"
 SHARES_TABLE = "kernelworx-shares-ue1-dev"
+LEDGER_TABLE = "kernelworx-unit-campaign-ledger-ue1-dev"
 BUCKET = "kernelworx-exports-ue1-dev"
 
 UNIT = "unit-scope-1"
@@ -76,7 +78,7 @@ UNIT_OPS_WRITE_ACTIONS = {
 }
 THROTTLE_ACTIONS = {"GetItem", "UpdateItem"}
 READ_ONLY_ACTIONS = {"GetItem", "Query", "BatchGetItem"}
-READ_ONLY_TABLES = {ACCOUNTS_TABLE, CATALOGS_TABLE, CAMPAIGNS_TABLE, PROFILES_TABLE, SHARES_TABLE}
+READ_ONLY_TABLES = {ACCOUNTS_TABLE, CATALOGS_TABLE, CAMPAIGNS_TABLE, PROFILES_TABLE, SHARES_TABLE, LEDGER_TABLE}
 ALLOWED_S3_OPERATIONS = {"PutObject", "GetObject", "DeleteObject"}
 ALLOWED_S3_PREFIX = "payment-qr-codes/units/"
 
@@ -432,6 +434,8 @@ class TestJoinAndRemove:
         assert view["status"] == "REMOVED"
         assert_within_unit_ops_role_scope(api_calls)
         assert ("UpdateItem", UNITS_TABLE) in api_calls.dynamodb_calls
+        # The active-signup guard reads the ledger; the removal writes nothing there.
+        assert ("Query", LEDGER_TABLE) in api_calls.dynamodb_calls
 
 
 class TestTofuRoleScopeTieIn:
@@ -440,7 +444,10 @@ class TestTofuRoleScopeTieIn:
     def test_table_key_scopes(self) -> None:
         normalized = " ".join(IAM_MAIN_TF.read_text().split())
         assert 'unit_ops_write_table_keys = ["units"]' in normalized
-        assert 'unit_ops_read_table_keys = ["accounts", "catalogs", "campaigns", "profiles", "shares"]' in normalized
+        assert (
+            'unit_ops_read_table_keys = ["accounts", "catalogs", "campaigns", "profiles", "shares", "unit_campaign_ledger"]'
+            in normalized
+        )
 
     def test_granted_actions(self) -> None:
         text = IAM_MAIN_TF.read_text()

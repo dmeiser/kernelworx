@@ -50,13 +50,13 @@ Essential knowledge for GitHub Copilot when working on this volunteer-run Scouti
 - **Frontend**: React + TypeScript + Vite + MUI + Apollo Client
 - **API**: AWS AppSync (GraphQL)
 - **Functions**: AWS Lambda (Python 3.14)
-- **Data**: Amazon DynamoDB (eight separate tables)
+- **Data**: Amazon DynamoDB (ten separate tables)
 - **Auth**: Amazon Cognito User Pools (Google social login and email/password)
 - **Infrastructure**: OpenTofu (Infrastructure as Code)
 - **Package Management**: uv (Python), npm (root tooling + frontend)
 
 **Key Design Patterns**:
-- **Multi-table DynamoDB**: Eight separate tables with named GSIs (see `tofu/application/modules/dynamodb/main.tf`)
+- **Multi-table DynamoDB**: Ten separate tables with named GSIs (see `tofu/application/modules/dynamodb/main.tf`)
 - **GraphQL schema**: See `tofu/application/schema/schema.graphql`
 - **Authorization**: Owner-based + Share-based (READ/WRITE permissions)
 - **100% test coverage**: No exceptions, all tests must pass
@@ -265,7 +265,7 @@ def check_profile_access(caller_account_id: str, profile_id: str, required_permi
 1. **VTL Resolver** - Simple CRUD, single DynamoDB operation
 2. **JavaScript Resolver** - ID generation, computed fields, simple logic
 3. **Pipeline Resolver** - Multi-step operations (GSI query → update/delete)
-4. **Lambda Resolver** - ONLY for external services (S3, Excel) or transactions
+4. **Lambda Resolver** - ONLY for external services (S3, SES email), Cognito admin APIs, or transactions
 
 ### VTL Resolver Example (preferred for simple queries):
 ```vtl
@@ -308,13 +308,18 @@ Use when you need to query a GSI to find PK/SK, then update or delete the item.
 ### Lambda Resolver (ONLY when necessary):
 ```python
 def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
-    """Only use for: S3 operations, Excel generation, email, transactions."""
+    """Only use for: S3 operations, SES email, Cognito admin APIs, cross-table transactions."""
     # ...
 ```
 
 **Currently required as Lambda:**
-- `post-auth` (Cognito trigger)
-- `request-report` (Excel/S3)
+- `post-auth`, `pre-signup`, `pre-token-generation` (Cognito triggers)
+- `admin-operations`, `delete-account` (Cognito admin APIs: AdminDeleteUser, AdminResetUserPassword, ListUsers)
+- `delete-campaign-orders`, `delete-profile-cascade`, `transfer-ownership` (multi-table deletion/transfer transactions)
+- `list-catalogs-in-use` (batch catalog in-use lookups)
+- `request-qr-upload`, `confirm-qr-upload`, `generate-qr-code-presigned-url`, `delete-qr-code` (S3 payment-QR operations)
+- `public-orders` (API-key order offer/receipt reads + SES confirmation email)
+- `unit-operations`, `inventory-operations`, `order-operations`, `show-and-sell-operations` (multi-table inventory/order transactions)
 
 ## 8. Common Patterns
 
@@ -328,31 +333,14 @@ response = tables.campaigns.query(
 campaigns = response['Items']
 ```
 
-**S3 Report Generation**:
-```python
-import openpyxl
-from io import BytesIO
+**Reporting is browser-only** — there is no server-side report generation:
 
-def generate_report(profile_id: str, campaign_id: str) -> str:
-    """Generate XLSX report and upload to S3. Returns download URL."""
-    # Create workbook
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    
-    # Add data...
-    
-    # Save to BytesIO
-    buffer = BytesIO()
-    wb.save(buffer)
-    buffer.seek(0)
-    
-    # Upload to S3
-    s3_key = f'reports/{profile_id}/{campaign_id}/report.xlsx'
-    s3_client.put_object(Bucket='exports-bucket', Key=s3_key, Body=buffer.getvalue())
-    
-    # Return pre-signed URL
-    return s3_client.generate_presigned_url('get_object', Params={'Bucket': '...', 'Key': s3_key})
-```
+Reports (seller, scout campaign, show & sell, inventory/council, We Owe) are assembled client-side from the GraphQL datasets a page already fetched:
+
+- `frontend/src/lib/reports/` — the `build*Report` builders, `loadUnitOrderLines`, `adaptGraphqlDatasets`
+- `frontend/src/lib/reportExport.ts` — workbook assembly and export
+
+The old `request-report`/`getUnitReport` Lambda handlers and the server-side openpyxl/S3 path are retired; the account-reporting role carries no S3 grants (the exports bucket remains only for payment-QR objects). Do not add report endpoints — extend the client builders.
 
 ## 9. Testing Requirements
 

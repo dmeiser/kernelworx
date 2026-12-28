@@ -14,6 +14,7 @@ import time
 import warnings
 from collections.abc import Iterator
 from typing import Any
+from urllib.parse import urlparse
 
 import dotenv
 import pytest
@@ -68,6 +69,63 @@ def _resolve_endpoint() -> str:
         return explicit
     base_url = os.getenv("E2E_BASE_URL", "")
     return f"{base_url.rstrip('/')}/graphql" if base_url else ""
+
+
+def _environment_from_base_url(base_url: str) -> str:
+    """The deployment environment derived from a stack URL's hostname.
+
+    Mirrors the e2e suite's URL parser
+    (``tests/e2e/test_smoke_show_sell_schedule_and_ics.py``) with one guard:
+    a multi-part hostname's first label is only accepted when it is a known
+    environment label (``dev``/``prod``) or an ephemeral PR prefix
+    (``pr-<n>``). The AppSync endpoint hostname
+    (``<api-id>.appsync-api.<region>.amazonaws.com``) and every other
+    non-environment host fall back to ``dev``.
+    """
+    if not base_url:
+        return "dev"
+    try:
+        parsed = urlparse(base_url)
+        hostname = (parsed.hostname or "").lower()
+    except ValueError:
+        return "dev"
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        return "dev"
+    if hostname in ("kernelworx.app", "www.kernelworx.app"):
+        return "prod"
+    parts = hostname.split(".")
+    if len(parts) >= 3 and (parts[0] in ("dev", "prod") or parts[0].startswith("pr-")):
+        return parts[0]
+    return "dev"
+
+
+def resolve_table_name(env_var: str, table_type: str) -> str:
+    """Resolve one DynamoDB table name: the exported override, else the convention.
+
+    The ``*_TABLE_NAME`` env var (exported by ``scripts/ephemeral-env.sh`` for
+    PR stacks) wins when set; otherwise the name resolves from the naming
+    convention ``kernelworx-{table_type}-{region_abbrev}-{environment}``
+    (e.g. ``kernelworx-units-ue1-dev``), with the region from ``TEST_REGION``
+    (``us-east-1`` abbreviates to ``ue1``, any other region is used raw) and
+    the environment from ``TEST_ENVIRONMENT`` when set, else derived from the
+    stack URL's hostname — ``TEST_APPSYNC_ENDPOINT`` first, then
+    ``E2E_BASE_URL``.
+
+    Args:
+        env_var: The override env var name (e.g. ``UNITS_TABLE_NAME``).
+        table_type: The table's type token (e.g. ``unit-campaign-ledger``).
+
+    Returns:
+        The resolved table name (never empty).
+    """
+    override = os.getenv(env_var, "")
+    if override:
+        return override
+    region = os.getenv("TEST_REGION", "") or "us-east-1"
+    region_abbrev = "ue1" if region == "us-east-1" else region
+    endpoint = os.getenv("TEST_APPSYNC_ENDPOINT", "") or os.getenv("E2E_BASE_URL", "")
+    environment = os.getenv("TEST_ENVIRONMENT", "") or _environment_from_base_url(endpoint)
+    return f"kernelworx-{table_type}-{region_abbrev}-{environment}"
 
 
 def _authenticated_client(endpoint: str, mode: str, session: CognitoSession) -> LiveGraphQLClient:

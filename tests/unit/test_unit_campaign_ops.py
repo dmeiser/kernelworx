@@ -6,6 +6,7 @@ mapping hooks are exercised both naturally (moto's real per-reason list) and
 with synthetic TransactionCanceledException errors.
 """
 
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -14,6 +15,7 @@ from botocore.exceptions import ClientError
 from src.domain import units as rules
 from src.handlers import unit_campaign_ops as ops
 from src.storage import uow
+from src.utils import unit_auth
 from src.utils.dynamodb import tables
 from src.utils.errors import AppError, ErrorCode
 
@@ -168,6 +170,42 @@ def _row(pk: str, sk: str) -> Optional[Dict[str, Any]]:
     response = tables.units.get_item(Key={"pk": pk, "sk": sk})
     item: Optional[Dict[str, Any]] = response.get("Item")
     return item
+
+
+# The guard compares ISO timestamps as strings, so both forms carry the Z
+# suffix and microsecond precision ``assert_no_active_unit_campaign_signups``
+# stamps its "now" with. Two hours either side of the run keeps the
+# comparison unambiguous.
+FUTURE_ISO = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+PAST_ISO = (datetime.now(timezone.utc) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _seed_commit(*, status: str = "ACTIVE", end_at: str = FUTURE_ISO, show_and_sell_id: str = "ev-1") -> None:
+    """Seed one SCOUT_COMMIT row under the profile's ledger partition."""
+    tables.unit_campaign_ledger.put_item(
+        Item={
+            "pk": f"SCOUT_COMMIT#{PROFILE_ID}",
+            "sk": f"COMMIT#{PAST_ISO}#ev-1#slot-1",
+            "status": status,
+            "startAt": PAST_ISO,
+            "endAt": end_at,
+            "showAndSellId": show_and_sell_id,
+            "slotId": "slot-1",
+        }
+    )
+
+
+def _seed_event(status: str, *, event_id: str = "ev-1", uc_pk: str = UC_ID) -> None:
+    """Seed one Show & Sell event row under a ledger partition."""
+    tables.unit_campaign_ledger.put_item(Item={"pk": uc_pk, "sk": f"EVENT#{event_id}", "status": status})
+
+
+def _seed_removable() -> None:
+    """Seed everything a remove needs except the ledger: unit, UC row, member, guard."""
+    _seed_unit()
+    _seed_uc_row()
+    _seed_member_row(version=1)
+    _seed_guard()
 
 
 class TestRequireVersion:
@@ -1021,6 +1059,153 @@ class TestRemoveUnitCampaignMembership:
             ),
         )
         assert "expectedVersion" in error.message
+
+
+class TestRemoveActiveSignupGuard:
+    """remove's queue refuses while the Scout holds a live Show & Sell signup (SHOULD-5).
+
+    The guard reads the ledger's ``SCOUT_COMMIT#<profileId>`` partition and
+    the ``EVENT#`` row each live commitment references under this Unit
+    Campaign's own ``UC#...`` partition: a commitment whose shift has not
+    ended yet, pointing at an event that is neither CANCELLED nor FINALIZED,
+    blocks the removal with CONFLICT. The refusal happens inside the queued
+    transaction body before anything is written, so the member and guard
+    rows stay untouched.
+    """
+
+    ARGS = {"unitCampaignId": UC_ID, "profileId": "p1", "expectedVersion": 1, "idempotencyKey": "j1"}
+
+    def _assert_refused_untouched(self) -> None:
+        """The removal refuses with CONFLICT and mutates neither the member nor the guard."""
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.remove_unit_campaign_membership(self.ARGS, SUB),
+        )
+        assert "active Show & Sell shift signups" in error.message
+        member = _row(f"UNIT#{UNIT}", f"{UC_SK}#MEMBER#{PROFILE_ID}")
+        assert member is not None
+        assert member["status"] == "ACTIVE"
+        guard = _row(f"CAMPAIGN_JOIN#{CAMPAIGN_ID}", "GUARD")
+        assert guard is not None
+        assert guard["activeUnitCampaignId"] == UC_ID
+
+    def _assert_removed(self) -> None:
+        """The removal succeeds: the member goes REMOVED."""
+        view = ops.remove_unit_campaign_membership(self.ARGS, SUB)
+        assert view["status"] == "REMOVED"
+
+    def test_scheduled_event_with_live_shift_refuses(self, dynamodb_table: Any) -> None:
+        """An upcoming shift on a SCHEDULED event blocks the removal."""
+        _seed_removable()
+        _seed_commit()
+        _seed_event("SCHEDULED")
+        self._assert_refused_untouched()
+
+    def test_active_event_with_live_shift_refuses(self, dynamodb_table: Any) -> None:
+        """A shift on an already-ACTIVE event blocks the removal."""
+        _seed_removable()
+        _seed_commit()
+        _seed_event("ACTIVE")
+        self._assert_refused_untouched()
+
+    def test_ended_shift_allows_removal(self, dynamodb_table: Any) -> None:
+        """A commitment whose shift has already ended never blocks."""
+        _seed_removable()
+        _seed_commit(end_at=PAST_ISO)
+        _seed_event("SCHEDULED")
+        self._assert_removed()
+
+    def test_cancelled_event_allows_removal(self, dynamodb_table: Any) -> None:
+        """A cancelled event's signup is not a live shift."""
+        _seed_removable()
+        _seed_commit()
+        _seed_event("CANCELLED")
+        self._assert_removed()
+
+    def test_finalized_event_allows_removal(self, dynamodb_table: Any) -> None:
+        """A finalized event's signup is not a live shift."""
+        _seed_removable()
+        _seed_commit()
+        _seed_event("FINALIZED")
+        self._assert_removed()
+
+    def test_event_under_another_campaign_allows_removal(self, dynamodb_table: Any) -> None:
+        """A commitment to another campaign's event does not block this removal."""
+        _seed_removable()
+        _seed_commit()
+        _seed_event("SCHEDULED", uc_pk="UC#other-unit#other-row")
+        self._assert_removed()
+
+    def test_non_active_commit_allows_removal(self, dynamodb_table: Any) -> None:
+        """A commitment that is not ACTIVE (already cancelled) never blocks."""
+        _seed_removable()
+        _seed_commit(status="CANCELLED")
+        _seed_event("SCHEDULED")
+        self._assert_removed()
+
+    def test_commit_without_event_id_allows_removal(self, dynamodb_table: Any) -> None:
+        """A live commitment with no showAndSellId references no event and never blocks."""
+        _seed_removable()
+        _seed_commit(show_and_sell_id="")
+        self._assert_removed()
+
+    def test_empty_ledger_allows_removal(self, dynamodb_table: Any) -> None:
+        """A Scout with no commitments at all removes without anything blocking."""
+        _seed_removable()
+        self._assert_removed()
+
+
+class TestUnitAuthSignupHelpers:
+    """assert_no_active_unit_campaign_signups directly, plus the guard's validation edges."""
+
+    def test_injected_ledger_table(self, dynamodb_table: Any) -> None:
+        """An explicitly injected ledger table is used instead of the shared accessor."""
+        _seed_commit()
+        _seed_event("SCHEDULED")
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: unit_auth.assert_no_active_unit_campaign_signups(
+                UC_ID, "p1", ledger_table=tables.unit_campaign_ledger
+            ),
+        )
+        assert "active Show & Sell shift signups" in error.message
+
+    def test_injected_ledger_table_clean(self, dynamodb_table: Any) -> None:
+        """The injected-table path returns None when nothing blocks."""
+        unit_auth.assert_no_active_unit_campaign_signups(UC_ID, "p1", ledger_table=tables.unit_campaign_ledger)
+
+    def test_raw_unit_campaign_id_gets_the_uc_prefix(self, dynamodb_table: Any) -> None:
+        """An id without the UC# prefix resolves to the same ledger partition."""
+        _seed_commit()
+        _seed_event("SCHEDULED")
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: unit_auth.assert_no_active_unit_campaign_signups(f"{UNIT}#row-1", "p1"),
+        )
+        assert "active Show & Sell shift signups" in error.message
+
+    def test_blank_profile_refused(self, dynamodb_table: Any) -> None:
+        """A blank profile id is INVALID_INPUT before any ledger read."""
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: unit_auth.assert_no_active_unit_campaign_signups(UC_ID, ""),
+        )
+        assert error.message == "Profile id must not be blank"
+
+    def test_blank_unit_id_refused(self) -> None:
+        """require_unit_admin refuses a blank unit id before any table read."""
+        error = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: unit_auth.require_unit_admin("", SUB))
+        assert error.message == "Unit id must not be blank"
+
+    def test_blank_account_refused(self) -> None:
+        """The sole-admin check refuses a blank account id before any table read."""
+        error = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: unit_auth.assert_not_sole_unit_admin(""))
+        assert error.message == "Account id must not be blank"
+
+    def test_stale_gsi_grant_treated_as_gone(self, dynamodb_table: Any) -> None:
+        """A GSI row whose base GRANT no longer exists is not a surviving grant."""
+        tables.units.put_item(Item={"pk": "STALE", "sk": f"GRANT#{DB_CALLER}", "accountId": DB_CALLER, "unitId": UNIT})
+        assert unit_auth.assert_not_sole_unit_admin(SUB) == []
 
 
 class TestCampaignFieldHandlers:

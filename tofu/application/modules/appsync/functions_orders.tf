@@ -79,6 +79,12 @@ resource "aws_appsync_function" "query_orders_by_campaign" {
 # CLONE of validate_payment_method_fn.js: both rejections (off the allowlist,
 # no longer on the account) share one message and never echo the submitted
 # name, so the mutation cannot enumerate the owner's stored method names.
+#
+# templatefile() (not file(), SHOULD-4): the step also reads the campaign's
+# unit-campaign join guard row (pk CAMPAIGN_JOIN#<campaignId>, sk GUARD on the
+# units table) in the same BatchGetItem, and a BatchGetItem tables key is the
+# LITERAL AWS table name - the same rule the create_public_order
+# TransactWriteItems items follow. Both real table names are injected.
 resource "aws_appsync_function" "validate_payment_method_public" {
   api_id      = aws_appsync_graphql_api.main.id
   data_source = aws_appsync_datasource.accounts.name
@@ -89,7 +95,10 @@ resource "aws_appsync_function" "validate_payment_method_public" {
     runtime_version = "1.0.0"
   }
 
-  code = file("${local.js_resolvers_dir}/validate_payment_method_public_fn.js")
+  code = templatefile("${local.js_resolvers_dir}/validate_payment_method_public_fn.js", {
+    accounts_table_name = var.dynamodb_table_names.accounts
+    units_table_name    = var.dynamodb_table_names.units
+  })
 }
 
 # publicCreateOrder pipeline step 7 (#679): the order write. A CLONE of
@@ -106,15 +115,18 @@ resource "aws_appsync_function" "create_public_order" {
   }
 
   # templatefile() (not file()): the write is a TransactWriteItems spanning
-  # two tables, and each transact item's `table` field must be the REAL AWS
+  # three tables, and each transact item's `table` field must be the REAL AWS
   # table name - AppSync takes it literally rather than defaulting to the
   # datasource's table. The hardcoded logical names 'Orders'/'Campaigns'
-  # produced AccessDenied on table/Orders in the deployed runtime. The
-  # escaping rules are the module-wide ones (#570): every surviving
+  # produced AccessDenied on table/Orders in the deployed runtime. (SHOULD-4
+  # added the third table: the units-table ConditionCheck that re-verifies the
+  # campaign's unit-campaign join guard inside the transaction.) The escaping
+  # rules are the module-wide ones (#570): every surviving
   # dollar-brace sequence is interpolated, so a literal must be written $${...}.
   code = templatefile("${local.js_resolvers_dir}/create_public_order_fn.js", {
     orders_table_name    = var.dynamodb_table_names.orders
     campaigns_table_name = var.dynamodb_table_names.campaigns
+    units_table_name     = var.dynamodb_table_names.units
   })
 }
 

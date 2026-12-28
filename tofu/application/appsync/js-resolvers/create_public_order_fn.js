@@ -16,6 +16,41 @@ import { composePublicOrderReceipt } from './lib/public_order.js';
 // integration run on the mega branch).
 const ordersTableName = '${orders_table_name}';
 const campaignsTableName = '${campaigns_table_name}';
+const unitsTableName = '${units_table_name}';
+
+// Normalize an ISO-8601 UTC instant to the canonical
+// YYYY-MM-DDTHH:MM:SS.ffffffZ shape - exactly six fractional digits -
+// matching Python's src/domain/inventory.py canonical_utc_iso, which
+// build_order_sort_key uses on the authenticated path. The mapped order
+// date and util.time.nowISO8601() can carry different fractional
+// precisions, and the ledger's unitCampaignId-orderSortKey-index compares
+// these strings lexically, so the shape must be identical. Deliberately
+// string-surgical: split on the '.' and the 'Z' / '+00:00' zone designator,
+// then pad or truncate the fraction - no regex, no Date parsing, nothing on
+// the APPSYNC_JS 1.0.0 rejected-construct list.
+function canonicalUtcIso(raw) {
+    let value = typeof raw === 'string' ? raw.trim() : '';
+    // Drop the zone designator first: a '+HH:MM' offset and the trailing
+    // 'Z' both end the date-time part; the canonical form is always UTC.
+    const plus = value.indexOf('+');
+    if (plus !== -1) {
+        value = value.substring(0, plus);
+    }
+    if (value.substring(value.length - 1) === 'Z') {
+        value = value.substring(0, value.length - 1);
+    }
+    // Split the fractional seconds off the date-time.
+    const dot = value.indexOf('.');
+    let dateTime = value;
+    let fraction = '';
+    if (dot !== -1) {
+        dateTime = value.substring(0, dot);
+        fraction = value.substring(dot + 1);
+    }
+    // Exactly six digits: right-pad a shorter fraction, drop a longer one.
+    fraction = (fraction + '000000').substring(0, 6);
+    return dateTime + '.' + fraction + 'Z';
+}
 
 // Step 7 of the publicCreateOrder pipeline (#679 write slice, spec §5.3):
 // write the order. A CLONE of create_order_fn.js that shares its price and
@@ -51,7 +86,7 @@ const campaignsTableName = '${campaigns_table_name}';
 // publicOrderCount with a condition that the campaign row exists. However,
 // the campaign could be deleted between step 6 and this step (step 7), leaving
 // an orphaned order under a deleted campaign. To prevent this, the write runs
-// as a TransactWriteItems with two operations (each transact item MUST carry
+// as a TransactWriteItems with three operations (each transact item MUST carry
 // its own `operation` field - AppSync rejects an item without one):
 //   1. UpdateItem on the campaigns table: maintains the denormalized
 //      totalOrders/totalRevenueCents counters (#746) AND, through its condition,
@@ -62,17 +97,27 @@ const campaignsTableName = '${campaigns_table_name}';
 //      same item ("Transaction request cannot include multiple operations on
 //      one item"), and the counters must live on exactly this item.
 //   2. PutItem on the orders table: writes the order row.
+//   3. ConditionCheck on the units table (SHOULD-4): the unit-link race
+//      guard. Step 5 read the campaign's join guard row (pk
+//      CAMPAIGN_JOIN#<campaignId>, sk GUARD) and stashed its
+//      activeUnitCampaignId; this check re-verifies that row inside the
+//      transaction - the same activeUnitCampaignId when one was seen (so a
+//      membership removed or re-pointed between the read and the write
+//      cancels the order instead of orphaning the stamp), or still-empty/
+//      absent when none was (so a membership joined mid-flight cannot leave
+//      an unstamped order behind).
 // The totals update rides INSIDE the transaction rather than as a follow-up
 // sync_campaign_totals pipeline step because the publicCreateOrder resolver
 // is already at AppSync's 10-function cap; atomic is also strictly better -
 // order row and counters commit or cancel together, so the partial-failure
 // drift documented on sync_campaign_totals_fn cannot occur on this path.
-// Both operations succeed or fail atomically, so a concurrent campaign deletion
+// All operations succeed or fail atomically, so a concurrent campaign deletion
 // (which deletes the campaign item) cancels the transaction with
 // TransactionCanceledException and no order row is written. The cap itself is
-// still enforced only by step 6 - this transaction's condition guards
-// existence, not the count, so a cancellation here means the campaign is
-// gone and surfaces as NOT_FOUND, never as a limit error.
+// still enforced only by step 6 - this transaction's conditions guard
+// existence and membership, not the count, so a cancellation here never
+// surfaces as a limit error: a failed campaign guard is NOT_FOUND, and a
+// moved unit-link guard is CONFLICT (see response()).
 //
 // Result-shape note: a successful TransactWriteItems returns
 // {keys: [<each item's key>], cancellationReasons: null} - the written
@@ -167,6 +212,28 @@ export function request(ctx) {
         }
     }
 
+    // SHOULD-4 unit-link stamping: step 5 read the campaign's join guard row
+    // and stashed its activeUnitCampaignId (null when the campaign has no
+    // active membership). When one is active the row carries the same unit
+    // link the authenticated write stamps (order_operations.py
+    // _stamp_unit_link): unitId from the UC#<unitId>#<suffix> grammar, the
+    // full unitCampaignId, and the canonical-UTC orderSortKey the ledger's
+    // unitCampaignId-orderSortKey-index sorts by. A guard value outside that
+    // grammar is a data fault: fail closed rather than stamp a half-formed
+    // unit link.
+    const activeUc = typeof stash.activeUnitCampaignId === 'string' ? stash.activeUnitCampaignId.trim() : '';
+    if (activeUc !== '') {
+        const parts = activeUc.split('#');
+        if (parts.length >= 3 && parts[1]) {
+            orderItem.unitId = parts[1];
+            orderItem.unitCampaignId = activeUc;
+            orderItem.orderSortKey = canonicalUtcIso(mapped.orderDate) + '#' + orderId;
+        } else {
+            util.error('Order could not be written', 'INTERNAL_ERROR');
+            return null;
+        }
+    }
+
     // Stash the exact row this request writes so response() can hand it to the
     // receipt composer and the best-effort email step: a TransactWriteItems
     // result carries only item keys, not the written attributes.
@@ -174,9 +241,11 @@ export function request(ctx) {
         ctx.stash.orderItem = orderItem;
     }
 
-    // The campaign item's partition key is the profileId. We verify the
-    // campaign still exists before writing the order: a ConditionCheck on the
-    // campaign table plus the PutItem on the orders table, atomically.
+    // The campaign item's partition key is the profileId, and the units
+    // table carries the campaign's join guard row. The transaction writes the
+    // order while re-verifying both races: the campaign still exists (the
+    // UpdateItem's condition) and the unit-link guard has not moved (the
+    // ConditionCheck below), atomically.
     return {
         operation: 'TransactWriteItems',
         transactItems: [
@@ -207,6 +276,29 @@ export function request(ctx) {
                 table: ordersTableName,
                 key: util.dynamodb.toMapValues({ campaignId: campaignId, orderId: orderId }),
                 attributeValues: util.dynamodb.toMapValues(orderItem)
+            },
+            {
+                // ConditionCheck on the units table (SHOULD-4): the unit-link
+                // race guard. When step 5 saw an active membership the
+                // condition pins the SAME activeUnitCampaignId it stamped, so
+                // a membership removed or re-pointed between that read and
+                // this write cancels the transaction; with no membership the
+                // condition requires the guard to still be empty ('' - the
+                // released state, exactly the join write's own condition) or
+                // absent, so a membership joined mid-flight cannot leave an
+                // unstamped order behind.
+                operation: 'ConditionCheck',
+                table: unitsTableName,
+                key: util.dynamodb.toMapValues({ pk: 'CAMPAIGN_JOIN#' + campaignId, sk: 'GUARD' }),
+                condition: activeUc !== ''
+                    ? {
+                        expression: 'activeUnitCampaignId = :ucId',
+                        expressionValues: util.dynamodb.toMapValues({ ':ucId': activeUc })
+                    }
+                    : {
+                        expression: 'attribute_not_exists(pk) OR activeUnitCampaignId = :empty',
+                        expressionValues: util.dynamodb.toMapValues({ ':empty': '' })
+                    }
             }
         ]
     };
@@ -214,12 +306,25 @@ export function request(ctx) {
 
 export function response(ctx) {
     if (ctx.error) {
-        // A cancellation at this step means the ConditionCheck found no
-        // campaign row: the campaign was deleted between step 6's increment
-        // and this write. No order row was written (the transaction is
-        // atomic). The cap is enforced only by step 6, so this is a
-        // NOT_FOUND, not a limit error.
+        // A cancellation at this step means one of the transaction's three
+        // operations failed its condition. No order row was written (the
+        // transaction is atomic). The cap is enforced only by step 6, so
+        // this is never a limit error.
         if (ctx.error.type === 'DynamoDB:TransactionCanceledException') {
+            // cancellationReasons maps 1:1 onto transactItems: [0] the
+            // campaign totals UpdateItem (the ARCH-1 existence guard), [1]
+            // the order PutItem, [2] the unit-link ConditionCheck
+            // (SHOULD-4). A ConditionalCheckFailed at [2] with [0] clean
+            // means the join guard moved between step 5's read and this
+            // write - the membership was removed or re-pointed mid-flight -
+            // which is a retryable conflict, not a missing campaign. Any
+            // other shape (including no reasons at all) keeps the historical
+            // campaign-deleted mapping.
+            const reasons = ctx.result && Array.isArray(ctx.result.cancellationReasons) ? ctx.result.cancellationReasons : null;
+            if (reasons && reasons.length >= 3 && reasons[2] && reasons[2].type === 'ConditionalCheckFailed' && (!reasons[0] || reasons[0].type === 'None')) {
+                util.error('Campaign unit membership changed; please retry your order', 'CONFLICT');
+                return null;
+            }
             util.error('Campaign is no longer available', 'NOT_FOUND');
             return null;
         }

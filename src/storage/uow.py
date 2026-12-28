@@ -33,6 +33,7 @@ from botocore.exceptions import ClientError
 
 # Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
+    from utils.boto import DEFAULT_BOTO_CONFIG
     from utils.dynamodb_errors import (
         TRANSACTION_CANCELED_CODE,
         classify_dynamodb_error,
@@ -40,6 +41,7 @@ try:  # pragma: no cover
     )
     from utils.errors import AppError, ErrorCode
 except ModuleNotFoundError:  # pragma: no cover
+    from ..utils.boto import DEFAULT_BOTO_CONFIG
     from ..utils.dynamodb_errors import (
         TRANSACTION_CANCELED_CODE,
         classify_dynamodb_error,
@@ -203,9 +205,10 @@ def _default_client() -> Any:
 
     ``get_dynamodb_resource().meta.client`` carries the resource's item
     auto-serialization transforms, which double-serialize wire-format dicts
-    already produced by :func:`serialize_item`.
+    already produced by :func:`serialize_item`. The shared ``DEFAULT_BOTO_CONFIG``
+    bounds the socket (SHOULD-2) so a hung peer fails fast.
     """
-    return boto3.client("dynamodb", endpoint_url=os.getenv("DYNAMODB_ENDPOINT"))
+    return boto3.client("dynamodb", endpoint_url=os.getenv("DYNAMODB_ENDPOINT"), config=DEFAULT_BOTO_CONFIG)
 
 
 # The cancellation reason codes that mean "the same call may well succeed

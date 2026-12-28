@@ -154,6 +154,8 @@ case "$ACTION" in
     echo "export INVITES_TABLE_NAME=kernelworx-invites-ue1-${RUN_ID}"
     echo "export UNITS_TABLE_NAME=kernelworx-units-ue1-${RUN_ID}"
     echo "export UNIT_CAMPAIGN_LEDGER_TABLE_NAME=kernelworx-unit-campaign-ledger-ue1-${RUN_ID}"
+    echo "export PUBLIC_ORDER_THROTTLES_TABLE_NAME=kernelworx-public-order-throttles-ue1-${RUN_ID}"
+    echo "export EXPORTS_BUCKET=kernelworx-exports-ue1-${RUN_ID}"
     ;;
 
   env)

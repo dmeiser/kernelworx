@@ -34,6 +34,7 @@ from src.storage.uow import (
     serialize_value,
     version_condition,
 )
+from src.utils.boto import DEFAULT_BOTO_CONFIG
 from src.utils.errors import AppError, ErrorCode
 
 
@@ -389,7 +390,7 @@ class TestCommit:
         client = MagicMock()
         with patch("src.storage.uow.boto3.client", return_value=client) as mock_client:
             unit.commit()
-        mock_client.assert_called_once_with("dynamodb", endpoint_url=None)
+        mock_client.assert_called_once_with("dynamodb", endpoint_url=None, config=DEFAULT_BOTO_CONFIG)
         client.transact_write_items.assert_called_once_with(TransactItems=unit._items)
 
     def test_conditional_check_failure_is_conflict(self) -> None:

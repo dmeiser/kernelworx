@@ -1956,6 +1956,68 @@ class TestDeleteMyAccountDeletionPreflight:
         mock_cognito.admin_delete_user.assert_not_called()
         self._account_survives(account_id_key)
 
+    def test_sweep_transient_fault_is_retryable(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """A transient fault in the grant sweep -- after the read-only gates pass -- is retryable."""
+        from botocore.exceptions import ClientError
+
+        account_id_key = self._seed_account(sample_account_id)
+
+        # The patched query feeds the two unit_auth reads in order: the
+        # read-only sole-admin check (no grants) and then the grant sweep's
+        # own re-read, which faults. The sweep wrapper maps it to RESOURCE_BUSY.
+        with patch(
+            "src.utils.unit_auth.query_all_items",
+            side_effect=[
+                [],
+                ClientError(
+                    {"Error": {"Code": "ProvisionedThroughputExceededException", "Message": "slow down"}},
+                    "Query",
+                ),
+            ],
+        ):
+            result, mock_cognito = self._run_deletion(appsync_event, sample_account_id, lambda_context, monkeypatch)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.RESOURCE_BUSY
+        assert result["message"] == "Account deletion temporarily busy; retry"
+        mock_cognito.admin_delete_user.assert_not_called()
+        self._account_survives(account_id_key)
+
+    def test_sweep_permanent_fault_is_internal_error(
+        self,
+        dynamodb_table: Any,
+        sample_account_id: str,
+        appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        monkeypatch: Any,
+    ) -> None:
+        """A non-transient fault in the grant sweep re-raises to the decorator's generic path."""
+        from botocore.exceptions import ClientError
+
+        account_id_key = self._seed_account(sample_account_id)
+
+        with patch(
+            "src.utils.unit_auth.query_all_items",
+            side_effect=[
+                [],
+                ClientError({"Error": {"Code": "AccessDeniedException", "Message": "denied"}}, "Query"),
+            ],
+        ):
+            result, mock_cognito = self._run_deletion(appsync_event, sample_account_id, lambda_context, monkeypatch)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
+        assert result["message"] == "Failed to delete account"
+        mock_cognito.admin_delete_user.assert_not_called()
+        self._account_survives(account_id_key)
+
     def test_campaign_row_without_id_is_skipped_and_deletion_completes(
         self,
         dynamodb_table: Any,

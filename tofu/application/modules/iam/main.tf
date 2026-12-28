@@ -656,7 +656,12 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 # (chunk 5), the final chunk of the #326 split.
 
 locals {
-  account_reporting_table_keys = ["profiles", "shares", "campaigns", "orders", "catalogs"]
+  # COULD-3: narrowed from ["profiles", "shares", "campaigns", "orders",
+  # "catalogs"]. The domain's only remaining handler (list-catalogs-in-use)
+  # reads profiles, shares, campaigns, and units (the units grant lives in
+  # the separate slice-2 statement below) - nothing in the traced call chains
+  # touches the orders or catalogs tables, so the grants are dropped.
+  account_reporting_table_keys = ["profiles", "shares", "campaigns"]
   account_reporting_table_arns = [for k in local.account_reporting_table_keys : var.dynamodb_table_arns[k]]
   account_reporting_index_arns = [for arn in local.account_reporting_table_arns : "${arn}/index/*"]
 }
@@ -883,6 +888,9 @@ resource "aws_iam_role_policy" "lambda_public_orders_ses" {
 #     (GetItem/Query/BatchGetItem) for the join/redeem authorization reads —
 #     the caller's account, the catalog a unit campaign sells from, and the
 #     profile/campaign/share rows a join links — plus their GSIs.
+#   - unit_campaign_ledger: read-only (GetItem/Query/BatchGetItem) so
+#     removeUnitCampaignMembership can check the SCOUT_COMMIT# and EVENT#
+#     ledger rows the membership release guards on — plus its GSIs.
 #
 # S3 scope: unit payment-method QR codes live under
 # payment-qr-codes/units/<unitId>/ in the exports bucket. request-qr-upload
@@ -894,7 +902,11 @@ resource "aws_iam_role_policy" "lambda_public_orders_ses" {
 
 locals {
   unit_ops_write_table_keys = ["units"]
-  unit_ops_read_table_keys  = ["accounts", "catalogs", "campaigns", "profiles", "shares"]
+  # SHOULD-5: unit_campaign_ledger joins the read-only set so
+  # removeUnitCampaignMembership can check the SCOUT_COMMIT# and EVENT# ledger
+  # rows the membership release guards on (no write action is granted here -
+  # the ledger writes belong to the inventory/order domains).
+  unit_ops_read_table_keys  = ["accounts", "catalogs", "campaigns", "profiles", "shares", "unit_campaign_ledger"]
   unit_ops_write_arns       = [for k in local.unit_ops_write_table_keys : var.dynamodb_table_arns[k]]
   unit_ops_write_index_arns = [for arn in local.unit_ops_write_arns : "${arn}/index/*"]
   unit_ops_read_arns        = [for k in local.unit_ops_read_table_keys : var.dynamodb_table_arns[k]]

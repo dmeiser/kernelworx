@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, cast
 import boto3
 from botocore.exceptions import ClientError
 
+from .boto import DEFAULT_BOTO_CONFIG
 from .errors import AppError, ErrorCode
 from .logging import get_logger
 from .pagination import BASE_BACKOFF_SECONDS, MAX_RETRY_ATTEMPTS
@@ -91,10 +92,16 @@ def get_required_env(name: str, default: Optional[str] = None) -> str:
 
 
 def _get_dynamodb() -> "DynamoDBServiceResource":
-    """Get DynamoDB resource with optional endpoint override for LocalStack."""
+    """Get DynamoDB resource with optional endpoint override for LocalStack.
+
+    The shared ``DEFAULT_BOTO_CONFIG`` bounds the socket (SHOULD-2), so a hung
+    DynamoDB peer fails fast instead of stalling the invocation.
+    """
     global _dynamodb_resource
     if _dynamodb_resource is None:
-        _dynamodb_resource = boto3.resource("dynamodb", endpoint_url=os.getenv("DYNAMODB_ENDPOINT"))
+        _dynamodb_resource = boto3.resource(
+            "dynamodb", endpoint_url=os.getenv("DYNAMODB_ENDPOINT"), config=DEFAULT_BOTO_CONFIG
+        )
     return _dynamodb_resource
 
 

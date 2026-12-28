@@ -3130,7 +3130,7 @@ class TestAdminDeleteUserOrders:
     ) -> None:
         """Test successful deletion of all orders for a user's campaigns."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
-        monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-ue1-dev")
+        monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-v2-ue1-dev")
         monkeypatch.setenv("ORDERS_TABLE_NAME", "kernelworx-orders-ue1-dev")
 
         from src.handlers.admin_user_deletion import admin_delete_user_orders
@@ -3200,7 +3200,7 @@ class TestAdminDeleteUserOrders:
     ) -> None:
         """Test that a campaign without orders is handled and skipped correctly."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
-        monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-ue1-dev")
+        monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-v2-ue1-dev")
         monkeypatch.setenv("ORDERS_TABLE_NAME", "kernelworx-orders-ue1-dev")
 
         from src.handlers.admin_user_deletion import admin_delete_user_orders
@@ -3265,7 +3265,7 @@ class TestAdminDeleteUserOrders:
     ) -> None:
         """Test that throttling during order deletion surfaces as RESOURCE_BUSY."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
-        monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-ue1-dev")
+        monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-v2-ue1-dev")
         monkeypatch.setenv("ORDERS_TABLE_NAME", "kernelworx-orders-ue1-dev")
 
         from botocore.exceptions import ClientError
@@ -3381,7 +3381,7 @@ class TestAdminDeleteUserCampaigns:
     ) -> None:
         """Test successful deletion of all campaigns for a user's profiles."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
-        monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-ue1-dev")
+        monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-v2-ue1-dev")
 
         from src.handlers.admin_user_deletion import admin_delete_user_campaigns
 
@@ -3434,7 +3434,7 @@ class TestAdminDeleteUserCampaigns:
     ) -> None:
         """Test that throttling during campaign deletion surfaces as RESOURCE_BUSY."""
         monkeypatch.setenv("PROFILES_TABLE_NAME", "kernelworx-profiles-ue1-dev")
-        monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-ue1-dev")
+        monkeypatch.setenv("CAMPAIGNS_TABLE_NAME", "kernelworx-campaigns-v2-ue1-dev")
 
         from botocore.exceptions import ClientError
 
@@ -3505,6 +3505,7 @@ class TestAdminDeleteUserCampaigns:
 
     def test_profile_with_no_campaigns_deletes_nothing(
         self,
+        dynamodb_table: Any,
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
         monkeypatch: Any,
@@ -3615,6 +3616,7 @@ class TestAdminDeleteUserShares:
 
     def test_profile_with_no_shares_deletes_nothing(
         self,
+        dynamodb_table: Any,
         admin_appsync_event: Dict[str, Any],
         lambda_context: Any,
         monkeypatch: Any,
@@ -3813,6 +3815,216 @@ class TestAdminDeleteUserProfiles:
 
             assert result["__isError"] is True
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
+
+
+class TestAdminDeleteUserPreflight:
+    """The shared read-only deletion preflight gates all four admin deletions.
+
+    These tests seed the REAL moto tables with no patching: the preflight
+    reads the units, campaigns, orders, shares, and ledger tables directly
+    and the cascades then delete through the same tables, so a refusal must
+    leave every seeded row intact and a pass must remove exactly the seeded
+    state.
+    """
+
+    TARGET = "target-user-123"
+    DB_ACCOUNT = "ACCOUNT#target-user-123"
+    PROFILE = "PROFILE#p1"
+    CAMPAIGN = "campaign-1"
+    SHARE_TARGET = "ACCOUNT#someone-else"
+
+    def _table(self, env_var: str) -> Any:
+        """A moto table by its environment-variable name."""
+        return boto3.resource("dynamodb", region_name="us-east-1").Table(os.environ[env_var])
+
+    def _event(self, admin_appsync_event: Dict[str, Any]) -> Dict[str, Any]:
+        return {**admin_appsync_event, "arguments": {"accountId": self.TARGET}}
+
+    def _seed_state(self) -> None:
+        """One profile, one campaign, one clean order, one outbound share."""
+        self._table("PROFILES_TABLE_NAME").put_item(Item={"ownerAccountId": self.DB_ACCOUNT, "profileId": self.PROFILE})
+        self._table("CAMPAIGNS_TABLE_NAME").put_item(Item={"profileId": self.PROFILE, "campaignId": self.CAMPAIGN})
+        self._table("ORDERS_TABLE_NAME").put_item(Item={"campaignId": self.CAMPAIGN, "orderId": "order-1"})
+        self._table("SHARES_TABLE_NAME").put_item(
+            Item={"profileId": self.PROFILE, "targetAccountId": self.SHARE_TARGET}
+        )
+
+    def _seed_unit(self, admin_count: int) -> None:
+        """The target's GRANT row plus the unit METADATA at the given admin count."""
+        units = self._table("UNITS_TABLE_NAME")
+        units.put_item(
+            Item={"pk": "UNIT#u1", "sk": f"GRANT#{self.DB_ACCOUNT}", "accountId": self.DB_ACCOUNT, "unitId": "u1"}
+        )
+        units.put_item(Item={"pk": "UNIT#u1", "sk": "METADATA", "adminCount": admin_count, "version": 1})
+
+    def _assert_rows_intact(self) -> None:
+        """Every row the seeded state wrote is still present."""
+        for env_var, key in (
+            ("PROFILES_TABLE_NAME", {"ownerAccountId": self.DB_ACCOUNT, "profileId": self.PROFILE}),
+            ("CAMPAIGNS_TABLE_NAME", {"profileId": self.PROFILE, "campaignId": self.CAMPAIGN}),
+            ("ORDERS_TABLE_NAME", {"campaignId": self.CAMPAIGN, "orderId": "order-1"}),
+            ("SHARES_TABLE_NAME", {"profileId": self.PROFILE, "targetAccountId": self.SHARE_TARGET}),
+        ):
+            assert self._table(env_var).get_item(Key=key).get("Item") is not None
+
+    def _assert_refused_by_all_four(
+        self,
+        admin_appsync_event: Dict[str, Any],
+        lambda_context: Any,
+        message_fragment: str,
+    ) -> None:
+        """Every handler refuses with CONFLICT carrying ``message_fragment``."""
+        from src.handlers.admin_user_deletion import (
+            admin_delete_user_campaigns,
+            admin_delete_user_orders,
+            admin_delete_user_profiles,
+            admin_delete_user_shares,
+        )
+
+        event = self._event(admin_appsync_event)
+        for handler in (
+            admin_delete_user_orders,
+            admin_delete_user_campaigns,
+            admin_delete_user_shares,
+            admin_delete_user_profiles,
+        ):
+            result = handler(event, lambda_context)
+            assert result["__isError"] is True
+            assert result["errorCode"] == ErrorCode.CONFLICT
+            assert message_fragment in result["message"]
+
+    def test_sole_unit_admin_refuses_every_handler(
+        self, dynamodb_table: Any, admin_appsync_event: Dict[str, Any], lambda_context: Any
+    ) -> None:
+        """A sole Unit Admin (adminCount=1) blocks all four deletions; nothing is mutated."""
+        self._seed_state()
+        self._seed_unit(admin_count=1)
+
+        self._assert_refused_by_all_four(admin_appsync_event, lambda_context, "sole Unit Admin")
+
+        self._assert_rows_intact()
+        units = self._table("UNITS_TABLE_NAME")
+        assert units.get_item(Key={"pk": "UNIT#u1", "sk": f"GRANT#{self.DB_ACCOUNT}"}).get("Item") is not None
+        meta = units.get_item(Key={"pk": "UNIT#u1", "sk": "METADATA"}).get("Item")
+        assert meta is not None and meta["adminCount"] == 1
+
+    def test_active_membership_refuses_every_handler(
+        self, dynamodb_table: Any, admin_appsync_event: Dict[str, Any], lambda_context: Any
+    ) -> None:
+        """An ACTIVE Unit Campaign membership on an owned profile blocks all four deletions."""
+        self._seed_state()
+        self._table("UNITS_TABLE_NAME").put_item(
+            Item={
+                "pk": "UNIT#u1",
+                "sk": "MEMBER#PROFILE#p1",
+                "profileId": self.PROFILE,
+                "unitCampaignId": "UC#u1#event-1",
+                "status": "ACTIVE",
+            }
+        )
+
+        self._assert_refused_by_all_four(admin_appsync_event, lambda_context, "active Unit Campaign membership")
+
+        self._assert_rows_intact()
+
+    def test_unit_linked_order_refuses_orders_handler(
+        self, dynamodb_table: Any, admin_appsync_event: Dict[str, Any], lambda_context: Any
+    ) -> None:
+        """A Unit Campaign-linked order on campaign-2 blocks the orders deletion wholesale."""
+        from src.handlers.admin_user_deletion import admin_delete_user_orders
+
+        self._seed_state()
+        campaigns = self._table("CAMPAIGNS_TABLE_NAME")
+        campaigns.put_item(Item={"profileId": self.PROFILE, "campaignId": "campaign-2"})
+        orders = self._table("ORDERS_TABLE_NAME")
+        orders.put_item(Item={"campaignId": "campaign-2", "orderId": "order-2", "unitCampaignId": "UC#u1#event-1"})
+
+        result = admin_delete_user_orders(self._event(admin_appsync_event), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert "orders linked to a Unit Campaign" in result["message"]
+        # Both campaigns and every order survive the refusal.
+        assert campaigns.get_item(Key={"profileId": self.PROFILE, "campaignId": self.CAMPAIGN}).get("Item") is not None
+        assert campaigns.get_item(Key={"profileId": self.PROFILE, "campaignId": "campaign-2"}).get("Item") is not None
+        assert orders.get_item(Key={"campaignId": self.CAMPAIGN, "orderId": "order-1"}).get("Item") is not None
+        assert orders.get_item(Key={"campaignId": "campaign-2", "orderId": "order-2"}).get("Item") is not None
+
+    def test_scout_custody_refuses_campaigns_handler(
+        self, dynamodb_table: Any, admin_appsync_event: Dict[str, Any], lambda_context: Any
+    ) -> None:
+        """Scout custody of With Scout inventory blocks the campaigns deletion."""
+        from src.handlers.admin_user_deletion import admin_delete_user_campaigns
+
+        self._seed_state()
+        self._table("UNIT_CAMPAIGN_LEDGER_TABLE_NAME").put_item(
+            Item={
+                "pk": "UC#u1#event-1",
+                "sk": f"CUSTODY#{self.CAMPAIGN}",
+                "profileId": self.PROFILE,
+                "campaignId": self.CAMPAIGN,
+                "withScoutQty": 2,
+            }
+        )
+
+        result = admin_delete_user_campaigns(self._event(admin_appsync_event), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert "With Scout inventory custody" in result["message"]
+        self._assert_rows_intact()
+
+    def test_unit_linked_order_refuses_profiles_handler(
+        self, dynamodb_table: Any, admin_appsync_event: Dict[str, Any], lambda_context: Any
+    ) -> None:
+        """The profiles deletion runs the same gate: a Unit Campaign-linked order refuses it."""
+        from src.handlers.admin_user_deletion import admin_delete_user_profiles
+
+        self._seed_state()
+        self._table("ORDERS_TABLE_NAME").put_item(
+            Item={"campaignId": self.CAMPAIGN, "orderId": "order-2", "unitCampaignId": "UC#u1#event-1"}
+        )
+
+        result = admin_delete_user_profiles(self._event(admin_appsync_event), lambda_context)
+
+        assert result["__isError"] is True
+        assert result["errorCode"] == ErrorCode.CONFLICT
+        assert "orders linked to a Unit Campaign" in result["message"]
+        self._assert_rows_intact()
+
+    def test_co_admin_clean_state_lets_every_handler_succeed(
+        self, dynamodb_table: Any, admin_appsync_event: Dict[str, Any], lambda_context: Any
+    ) -> None:
+        """A co-admin account (adminCount=2) passes the gate; all four deletions succeed."""
+        from src.handlers.admin_user_deletion import (
+            admin_delete_user_campaigns,
+            admin_delete_user_orders,
+            admin_delete_user_profiles,
+            admin_delete_user_shares,
+        )
+
+        self._seed_state()
+        self._seed_unit(admin_count=2)
+        event = self._event(admin_appsync_event)
+
+        assert admin_delete_user_orders(event, lambda_context) == 1
+        assert admin_delete_user_campaigns(event, lambda_context) == 1
+        assert admin_delete_user_shares(event, lambda_context) == 1
+        assert admin_delete_user_profiles(event, lambda_context) == 1
+
+        for env_var, key in (
+            ("ORDERS_TABLE_NAME", {"campaignId": self.CAMPAIGN, "orderId": "order-1"}),
+            ("CAMPAIGNS_TABLE_NAME", {"profileId": self.PROFILE, "campaignId": self.CAMPAIGN}),
+            ("SHARES_TABLE_NAME", {"profileId": self.PROFILE, "targetAccountId": self.SHARE_TARGET}),
+            ("PROFILES_TABLE_NAME", {"ownerAccountId": self.DB_ACCOUNT, "profileId": self.PROFILE}),
+        ):
+            assert self._table(env_var).get_item(Key=key).get("Item") is None
+
+        # The admin path never sweeps grants: the unit's rows are untouched.
+        units = self._table("UNITS_TABLE_NAME")
+        assert units.get_item(Key={"pk": "UNIT#u1", "sk": f"GRANT#{self.DB_ACCOUNT}"}).get("Item") is not None
+        meta = units.get_item(Key={"pk": "UNIT#u1", "sk": "METADATA"}).get("Item")
+        assert meta is not None and meta["adminCount"] == 2
 
 
 class TestAccountDeletionHelpers:
