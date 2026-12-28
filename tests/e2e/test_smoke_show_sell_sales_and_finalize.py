@@ -1165,10 +1165,11 @@ def test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation(
     )
     _show_sell_sales_cleaner.track_event(owes_id)
 
-    # Allocations cover the story's sales exactly: 4 Chocolate, 1 Butter.
+    # Allocations cover the story's immediate handoffs (2 Chocolate, 1 Butter),
+    # leaving 2 unassigned Chocolate in kernel stock for the We Owe reserve.
     sales.goto_event(unit_id, unit_campaign_id, owes_id)
     sched.switch_to_tab(ShowAndSellPage.TAB_ALLOCATIONS)
-    sched.set_target_quantity("Chocolate", 4)
+    sched.set_target_quantity("Chocolate", 2)
     sched.set_target_quantity("Butter", 1)
     sched.save_allocations()
 
@@ -1400,6 +1401,8 @@ def test_whole_event_pool_payment_snapshot_and_rounding_cent_block(
 
     # The snapshot is immutable: renaming the unit's method must not rewrite
     # the sale's history — the row keeps reading *Venmo*.
+    units.goto_unit(unit_id)
+    units.switch_to_tab(UnitsPage.TAB_PAYMENTS)
     _rename_unit_payment_method(units, owner_page, "Venmo", "Venmo Renamed")
     sales.goto_event(unit_id, unit_campaign_id, pool_id)
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SALES_DESK)
