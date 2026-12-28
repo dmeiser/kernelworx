@@ -472,7 +472,6 @@ export class KwAuthForm extends HTMLElement {
         const target = readRedirectTarget();
         sessionStorage.setItem('oauth_redirect', target);
         await signInWithRedirect({ provider: 'Google' });
-        if (!isCurrent()) return;
       } catch {
         if (!isCurrent()) return;
         setBanner(this.alertSlot, 'error', 'Google login failed. Please try again.');
@@ -1218,6 +1217,7 @@ export class KwSecuritySettings extends HTMLElement {
   private passwordAlert: HTMLDivElement = el('div');
   private isSubmittingPassword = false;
   private isDisablingMfa = false;
+  private mfaStatusSeq = 0;
   private onMfaUpdated = (): void => {
     void this.loadMfaStatus();
   };
@@ -1235,6 +1235,7 @@ export class KwSecuritySettings extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    this.mfaStatusSeq += 1;
     document.removeEventListener('kw:mfa-updated', this.onMfaUpdated);
   }
 
@@ -1353,13 +1354,15 @@ export class KwSecuritySettings extends HTMLElement {
   }
 
   private async loadMfaStatus(): Promise<void> {
-    clearEl(this.mfaSlot);
+    const seq = ++this.mfaStatusSeq;
     let enabled = false;
     try {
       enabled = await getMfaEnabledFromCognito();
     } catch {
       enabled = false;
     }
+    if (seq !== this.mfaStatusSeq || !this.isConnected) return;
+    clearEl(this.mfaSlot);
     if (enabled) {
       this.mfaSlot.appendChild(
         createCallout('success', [
@@ -1516,12 +1519,13 @@ export class KwChangeEmailDialog extends HTMLElement {
   private pendingEmail = '';
   private alertSlot: HTMLDivElement = el('div');
   private isSubmitting = false;
+  private opEpoch = 0;
   private parentDialog: HTMLDialogElement | null = null;
   private onDialogClose = (): void => {
-    if (!this.isSubmitting) {
-      this.pendingEmail = '';
-      this.renderEmailEntry();
-    }
+    this.opEpoch += 1;
+    this.isSubmitting = false;
+    this.pendingEmail = '';
+    this.renderEmailEntry();
   };
   private onDialogCancel = (evt: Event): void => {
     if (this.isSubmitting) evt.preventDefault();
@@ -1537,7 +1541,25 @@ export class KwChangeEmailDialog extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    this.opEpoch += 1;
+    this.isSubmitting = false;
     this.detachDialogListeners();
+  }
+
+  private isActiveOp(epoch: number): boolean {
+    return epoch === this.opEpoch && this.isConnected;
+  }
+
+  private beginSubmit(form: HTMLFormElement): number {
+    this.isSubmitting = true;
+    setButtonsDisabled(form, 'button', true);
+    return ++this.opEpoch;
+  }
+
+  private endSubmit(epoch: number, form: HTMLFormElement): void {
+    if (epoch !== this.opEpoch) return;
+    this.isSubmitting = false;
+    setButtonsDisabled(form, 'button', false);
   }
 
   private attachDialogListeners(): void {
@@ -1552,6 +1574,7 @@ export class KwChangeEmailDialog extends HTMLElement {
   }
 
   private closeParent(): void {
+    if (this.isSubmitting) return;
     const dialog = this.closest('dialog');
     if (dialog instanceof HTMLDialogElement) closeModalDialog(dialog);
   }
@@ -1605,6 +1628,19 @@ export class KwChangeEmailDialog extends HTMLElement {
     return null;
   }
 
+  private handleOpError(epoch: number, err: unknown, fallback: string): void {
+    if (this.isActiveOp(epoch)) setBanner(this.alertSlot, 'error', errorText(err, fallback));
+  }
+
+  private applyRequestOutput(newEmail: string, step: string): void {
+    if (step === 'CONFIRM_ATTRIBUTE_WITH_CODE') {
+      this.pendingEmail = newEmail;
+      this.renderVerifyStep();
+      return;
+    }
+    setBanner(this.alertSlot, 'error', `Unexpected response: ${step}`);
+  }
+
   private async handleRequest(newEmail: string, form: HTMLFormElement): Promise<void> {
     if (this.isSubmitting) return;
     const validationError = this.validateNewEmail(newEmail);
@@ -1612,21 +1648,15 @@ export class KwChangeEmailDialog extends HTMLElement {
       setBanner(this.alertSlot, 'error', validationError);
       return;
     }
-    this.isSubmitting = true;
-    setButtonsDisabled(form, 'button[type="submit"]', true);
+    const epoch = this.beginSubmit(form);
     try {
       const output = await updateUserAttribute({ userAttribute: { attributeKey: 'email', value: newEmail } });
-      if (output.nextStep.updateAttributeStep === 'CONFIRM_ATTRIBUTE_WITH_CODE') {
-        this.pendingEmail = newEmail;
-        this.renderVerifyStep();
-        return;
-      }
-      setBanner(this.alertSlot, 'error', `Unexpected response: ${output.nextStep.updateAttributeStep}`);
+      if (!this.isActiveOp(epoch)) return;
+      this.applyRequestOutput(newEmail, output.nextStep.updateAttributeStep);
     } catch (err: unknown) {
-      setBanner(this.alertSlot, 'error', errorText(err, 'Failed to request email update'));
+      this.handleOpError(epoch, err, 'Failed to request email update');
     } finally {
-      this.isSubmitting = false;
-      setButtonsDisabled(form, 'button[type="submit"]', false);
+      this.endSubmit(epoch, form);
     }
   }
 
@@ -1645,6 +1675,7 @@ export class KwChangeEmailDialog extends HTMLElement {
       attrs: { type: 'submit' },
     });
     cancelBtn.addEventListener('click', () => {
+      if (this.isSubmitting) return;
       this.renderEmailEntry();
       this.closeParent();
     });
@@ -1684,18 +1715,18 @@ export class KwChangeEmailDialog extends HTMLElement {
       setBanner(this.alertSlot, 'error', 'Please enter the 6-digit verification code');
       return;
     }
-    this.isSubmitting = true;
-    setButtonsDisabled(form, 'button[type="submit"]', true);
+    const epoch = this.beginSubmit(form);
     try {
       await confirmUserAttribute({ userAttributeKey: 'email', confirmationCode: code });
+      if (!this.isActiveOp(epoch)) return;
+      this.isSubmitting = false;
       this.closeParent();
       await handleSignOutAndRedirect();
       showToast('Email verified! Please sign back in with your new email address.', 'success');
     } catch (err: unknown) {
-      setBanner(this.alertSlot, 'error', errorText(err, 'Invalid verification code'));
+      this.handleOpError(epoch, err, 'Invalid verification code');
     } finally {
-      this.isSubmitting = false;
-      setButtonsDisabled(form, 'button[type="submit"]', false);
+      this.endSubmit(epoch, form);
     }
   }
 }

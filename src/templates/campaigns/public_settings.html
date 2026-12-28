@@ -4,7 +4,7 @@
     <div id="kw-public-settings-error"></div>
 
     <div class="kw-share-section">
-      <h6 class="kw-h6 kw-gutter-bottom">Share Link for {{ settings.campaignName }}</h6>
+      <h6 id="kw-public-settings-heading" class="kw-h6 kw-gutter-bottom">Share Link for {{ settings.campaignName }}</h6>
       {% if share_url %}
       <p class="kw-body2 kw-gutter-bottom">Share this link (or the QR code) to allow customers to place public orders:</p>
       <kw-share-qr data-share-url="{{ share_url }}"></kw-share-qr>

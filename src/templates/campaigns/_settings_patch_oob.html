@@ -1,0 +1,5 @@
+<div id="kw-campaign-settings-error" hx-swap-oob="innerHTML"></div>
+{% if is_owner %}
+<h6 id="kw-public-settings-heading" class="kw-h6 kw-gutter-bottom" hx-swap-oob="outerHTML">Share Link for {{ campaign_name }}</h6>
+{% endif %}
+<p id="kw-delete-campaign-prompt" class="kw-body1" hx-swap-oob="outerHTML">Are you sure you want to delete "{{ campaign_name }}"? All orders and data will be permanently deleted. This action cannot be undone.</p>

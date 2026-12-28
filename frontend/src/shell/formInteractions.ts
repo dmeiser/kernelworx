@@ -462,6 +462,7 @@ function resetAdminTransferState(): void {
   adminTransferState.newOwnerId = '';
   adminTransferState.inFlight = false;
   adminTransferState.dialog = null;
+  syncTransferButtons();
 }
 
 function handleAdminTransferOpen(btn: Element): void {

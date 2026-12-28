@@ -488,6 +488,11 @@ def test_index_html_carries_the_only_site_csp():
     assert "ws:" not in connect_src
     assert "wss:" not in connect_src
 
+    directives = {part.strip() for part in csp.split(";") if part.strip()}
+    assert "base-uri 'self'" in directives
+    assert "form-action 'self'" in directives
+    assert "object-src 'none'" in directives
+
 
 def test_img_src_allows_real_presigned_qr_url_host(cloudfront_module):
     """#440 regression: a real boto3-generated presigned QR URL must load.

@@ -715,6 +715,12 @@ describe('islands/media-admin-island', () => {
       .find((b) => b.textContent?.includes('Upload'))!
       .click();
     await vi.waitFor(() => expect(revokeUrl).toHaveBeenCalledWith('blob:second'));
+    expect(uploader.textContent).toContain('QR code uploaded.');
+    expect(uploader.querySelector<HTMLElement>('.kw-qr-preview-box')?.hidden).toBe(true);
+    expect(uploader.querySelector('img')?.getAttribute('src')).toBeNull();
+    expect(
+      Array.from(uploader.querySelectorAll('button')).find((b) => b.textContent?.includes('Upload'))?.disabled,
+    ).toBe(true);
   });
 
   it('ignores kw-qr-payment image load and error callbacks after disconnect', () => {

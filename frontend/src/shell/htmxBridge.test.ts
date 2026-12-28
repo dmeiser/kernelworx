@@ -1508,4 +1508,92 @@ describe('shell/htmxBridge', () => {
       expect(router.navigate).not.toHaveBeenCalled();
     }
   });
+
+  it('resolves Round 3 OCR bridge cases: switch rerender/epoch, retry rejection propagation, and priming epoch', async () => {
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'tok-sw-a', payload: { sub: 'sub-sw-a' } } },
+    } as never);
+    await refreshIdToken(true);
+
+    let resolveOldRefresh!: (v: unknown) => void;
+    let resolveNewRefresh!: (v: unknown) => void;
+    vi.mocked(amplifyAuth.fetchAuthSession)
+      .mockImplementationOnce(() => new Promise((r) => (resolveOldRefresh = r)) as never)
+      .mockImplementationOnce(() => new Promise((r) => (resolveNewRefresh = r)) as never);
+
+    window.history.replaceState({}, '', '/home?tab=1');
+    vi.mocked(router.navigate).mockClear();
+    const oldRefresh = refreshIdToken(true);
+    const newRefresh = refreshIdToken(true);
+    await vi.waitFor(() => expect(typeof resolveNewRefresh).toBe('function'));
+    resolveNewRefresh({ tokens: { idToken: { toString: () => 'tok-sw-b', payload: { sub: 'sub-sw-b' } } } });
+    expect(await newRefresh).toBe('tok-sw-b');
+    expect(router.navigate).toHaveBeenCalledWith('/home?tab=1', true);
+    resolveOldRefresh({ tokens: { idToken: { toString: () => 'tok-sw-a', payload: { sub: 'sub-sw-a' } } } });
+    expect(await oldRefresh).toBeNull();
+
+    window.history.replaceState({}, '', '/login');
+    vi.mocked(router.navigate).mockClear();
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'tok-sw-c', payload: { sub: 'sub-sw-c' } } },
+    } as never);
+    await refreshIdToken(true);
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    clearCachedToken();
+    let resolvePrime!: (v: unknown) => void;
+    vi.mocked(amplifyAuth.fetchAuthSession).mockImplementationOnce(
+      () => new Promise((r) => (resolvePrime = r)) as never,
+    );
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const primedFetch = authenticatedFetch('/api/v1/profiles');
+    await vi.waitFor(() => expect(typeof resolvePrime).toBe('function'));
+    clearCachedToken();
+    resolvePrime({ tokens: { idToken: { toString: () => 'tok-late', payload: { sub: 'sub-late' } } } });
+    expect((await primedFetch).status).toBe(401);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    mountBridge();
+    const managedTarget = document.createElement('div');
+    document.body.appendChild(managedTarget);
+    const managedXhr = { status: 401, responseText: '', getResponseHeader: () => '' };
+    vi.mocked(router.consumeTargetRenderSeq).mockReturnValueOnce(9);
+    vi.mocked(router.getCurrentRenderSeq).mockReturnValue(9);
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'tok-retry' } },
+    } as never);
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('retry boom'));
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', { detail: { target: managedTarget, xhr: managedXhr } }),
+    );
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: managedXhr,
+          target: managedTarget,
+          requestConfig: { verb: 'get', path: '/api/ui/profiles', headers: {} },
+        },
+      }),
+    );
+    await expect(awaitPendingTargetRetry(managedTarget)).rejects.toThrow('retry boom');
+
+    const declTarget = document.createElement('div');
+    document.body.appendChild(declTarget);
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'tok-decl' } },
+    } as never);
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('decl boom'));
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 401, responseText: '', getResponseHeader: () => '' },
+          target: declTarget,
+          requestConfig: { verb: 'get', path: '/api/ui/profiles', headers: {} },
+        },
+      }),
+    );
+    await awaitPendingTargetRetry(declTarget);
+    expect(document.body.textContent).toContain('Request failed due to a network error. Please try again.');
+  });
 });

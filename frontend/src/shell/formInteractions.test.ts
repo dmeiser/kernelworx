@@ -1146,7 +1146,12 @@ describe('shell/formInteractions', () => {
     sw.dispatchEvent(new Event('change', { bubbles: true }));
     await vi.waitFor(() => expect(sw.checked).toBe(true));
 
+    document.body.appendChild(dialog);
+    const searchBtn = document.querySelector<HTMLButtonElement>('[data-admin-transfer-search]')!;
+    confirmBtn.disabled = false;
+    searchBtn.disabled = true;
     document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
     expect(confirmBtn.disabled).toBe(true);
+    expect(searchBtn.disabled).toBe(false);
   });
 });

@@ -949,7 +949,14 @@ def update_campaign_ui(req: HttpRequest) -> HttpResponse:
     updated = parse_json_response(
         rest_campaigns_orders._update_campaign_impl(replace(req, json_body=payload), caller_id, campaign)
     )
-    return _toast_response(_render_settings(req, updated, role, hydrate_catalogs=True), "Campaign updated.")
+    response = _render_settings(req, updated, role, hydrate_catalogs=True)
+    response.body += render_ui(
+        "campaigns/_settings_patch_oob.html",
+        cache_control=NO_STORE,
+        campaign_name=str(updated.get("campaignName") or ""),
+        is_owner=(role == "OWNER"),
+    ).body
+    return _toast_response(response, "Campaign updated.")
 
 
 def delete_campaign_ui(req: HttpRequest) -> HttpResponse:

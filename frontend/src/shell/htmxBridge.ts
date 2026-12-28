@@ -97,12 +97,20 @@ export function clearCachedToken(): void {
   cachedAccountSub = null;
 }
 
-function syncAccountSub(nextSub: string | null): void {
-  if (!nextSub) return;
-  if (cachedAccountSub && nextSub !== cachedAccountSub) {
+function syncAccountSub(nextSub: string | null): boolean {
+  if (!nextSub) return false;
+  const switched = Boolean(cachedAccountSub && nextSub !== cachedAccountSub);
+  if (switched) {
+    clearCachedToken();
     teardownPreviousAccountDom();
   }
   cachedAccountSub = nextSub;
+  return switched;
+}
+
+function maybeRerenderAfterSwitch(switched: boolean): void {
+  if (!switched || resolveRoute(window.location.pathname).kind !== 'authed') return;
+  navigate(`${window.location.pathname}${window.location.search}`, true);
 }
 
 export async function refreshIdToken(forceRefresh = false): Promise<string | null> {
@@ -110,8 +118,9 @@ export async function refreshIdToken(forceRefresh = false): Promise<string | nul
   try {
     const session = await fetchAuthSession(sessionOptions(forceRefresh));
     if (epoch !== authEpoch) return null;
-    syncAccountSub(readIdTokenSub(session));
+    const switched = syncAccountSub(readIdTokenSub(session));
     cachedIdToken = readIdToken(session);
+    maybeRerenderAfterSwitch(switched);
     return cachedIdToken;
   } catch {
     if (epoch === authEpoch) cachedIdToken = null;
@@ -754,7 +763,11 @@ async function executeAuthRetryAjax(
   prevSeq: number | undefined,
 ): Promise<void> {
   if (isStaleRetrySeq(prevSeq)) return;
-  if (prevSeq !== undefined) seedTargetRenderSeq(detail.target, prevSeq);
+  if (prevSeq !== undefined) {
+    seedTargetRenderSeq(detail.target, prevSeq);
+    await htmx.ajax(detail.requestConfig.verb, detail.requestConfig.path, buildRetryOptions(detail, fresh));
+    return;
+  }
   try {
     await htmx.ajax(detail.requestConfig.verb, detail.requestConfig.path, buildRetryOptions(detail, fresh));
   } catch {
@@ -787,6 +800,7 @@ function startAuthRetry(detail: ExtendedResponseInfo): void {
     }
   });
   if (target) pendingTargetRetries.set(target, tracked);
+  tracked.catch(() => {});
 }
 
 function handleMutationError(detail: ExtendedResponseInfo): void {
@@ -1129,8 +1143,11 @@ export async function authenticatedFetch(url: string, init?: RequestInit): Promi
   if (!resolved) {
     throw new Error('Refusing authenticated request to disallowed URL');
   }
-  const token = cachedIdToken ?? (await refreshIdToken());
   const startEpoch = authEpoch;
+  const token = cachedIdToken ?? (await refreshIdToken());
+  if (startEpoch !== authEpoch) {
+    return new Response(null, { status: 401 });
+  }
   const first = await fetch(resolved.href, { ...init, headers: buildAuthHeaders(init, token) });
   if (first.status !== 401) {
     return first;

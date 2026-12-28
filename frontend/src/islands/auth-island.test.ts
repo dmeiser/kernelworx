@@ -1515,12 +1515,42 @@ describe('islands/auth-island', () => {
     );
     (changeEmail.querySelector('#kw-new-email') as HTMLInputElement).value = 'new@example.com';
     submitForm(changeEmail);
+    const reqCancel = Array.from(changeEmail.querySelectorAll('button')).find((b) => b.textContent === 'Cancel')!;
+    expect(reqCancel.disabled).toBe(true);
     const busyCancel = new Event('cancel', { cancelable: true });
     dialog.dispatchEvent(busyCancel);
     expect(busyCancel.defaultPrevented).toBe(true);
+    reqCancel.click();
+    expect(changeEmail.querySelector('#kw-new-email')).not.toBeNull();
     dialog.dispatchEvent(new Event('close'));
     resolveReq({ nextStep: { updateAttributeStep: 'CONFIRM_ATTRIBUTE_WITH_CODE' } });
+    await Promise.resolve();
+    expect(changeEmail.querySelector('#kw-email-verify-code')).toBeNull();
+
+    let resolveReqOk!: (v: any) => void;
+    vi.mocked(amplifyAuth.updateUserAttribute).mockImplementationOnce(
+      () => new Promise((resolve) => (resolveReqOk = resolve)) as never,
+    );
+    (changeEmail.querySelector('#kw-new-email') as HTMLInputElement).value = 'new@example.com';
+    submitForm(changeEmail);
+    resolveReqOk({ nextStep: { updateAttributeStep: 'CONFIRM_ATTRIBUTE_WITH_CODE' } });
     await vi.waitFor(() => expect(changeEmail.querySelector('#kw-email-verify-code')).not.toBeNull());
+
+    let resolveConfirm!: () => void;
+    vi.mocked(amplifyAuth.confirmUserAttribute).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (resolveConfirm = resolve)) as never,
+    );
+    vi.mocked(authUtils.handleSignOutAndRedirect).mockClear();
+    (changeEmail.querySelector('#kw-email-verify-code') as HTMLInputElement).value = '123456';
+    submitForm(changeEmail);
+    const verifyCancel = Array.from(changeEmail.querySelectorAll('button')).find((b) => b.textContent === 'Cancel')!;
+    expect(verifyCancel.disabled).toBe(true);
+    verifyCancel.click();
+    expect(changeEmail.querySelector('#kw-email-verify-code')).not.toBeNull();
+    dialog.dispatchEvent(new Event('close'));
+    resolveConfirm();
+    await Promise.resolve();
+    expect(authUtils.handleSignOutAndRedirect).not.toHaveBeenCalled();
 
     const idleCancel = new Event('cancel', { cancelable: true });
     dialog.dispatchEvent(idleCancel);
@@ -1529,5 +1559,27 @@ describe('islands/auth-island', () => {
     expect(changeEmail.querySelector('#kw-new-email')).not.toBeNull();
     changeEmail.remove();
     dialog.dispatchEvent(new Event('close'));
+  });
+
+  it('ignores stale concurrent loadMfaStatus resolutions in KwSecuritySettings', async () => {
+    let resolveSlow!: (v: boolean) => void;
+    let resolveFast!: (v: boolean) => void;
+    vi.mocked(mfaStatus.getMfaEnabledFromCognito)
+      .mockImplementationOnce(() => new Promise<boolean>((r) => (resolveSlow = r)))
+      .mockImplementationOnce(() => new Promise<boolean>((r) => (resolveFast = r)));
+    const sec = document.createElement('kw-security-settings');
+    document.body.appendChild(sec);
+    document.dispatchEvent(new CustomEvent('kw:mfa-updated'));
+    await vi.waitFor(() => expect(typeof resolveFast).toBe('function'));
+    resolveFast(true);
+    await vi.waitFor(() => expect(sec.textContent).toContain('MFA is currently enabled'));
+    resolveSlow(false);
+    await Promise.resolve();
+    expect(sec.textContent).toContain('MFA is currently enabled');
+    expect(sec.textContent).not.toContain('Set Up MFA');
+    expect(
+      Array.from(sec.querySelectorAll('button')).filter((b) => b.textContent?.includes('Disable MFA')),
+    ).toHaveLength(1);
+    sec.remove();
   });
 });

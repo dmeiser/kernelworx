@@ -243,14 +243,13 @@ export class KwQrUploader extends HTMLElement {
   }
 
   private finishUploadSuccess(): void {
-    this.revokePreview();
+    this.resetSelection();
     setStatus(this.statusSlot, 'success', 'QR code uploaded.');
     document
       .getElementById(MAIN_CONTENT_ID)
       ?.dispatchEvent(new CustomEvent('kw:payment-methods-refresh', { bubbles: true }));
     if (this.parentDialog) {
       closeModalDialog(this.parentDialog);
-      this.resetSelection();
     }
   }
 

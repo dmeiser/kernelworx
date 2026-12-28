@@ -201,7 +201,7 @@
     </div>
     <div class="kw-dialog-content">
       <div id="kw-delete-campaign-error" class="kw-error-slot"></div>
-      <p class="kw-body1">Are you sure you want to delete "{{ campaign.get('campaignName', '') }}"? All orders and data will be permanently deleted. This action cannot be undone.</p>
+      <p id="kw-delete-campaign-prompt" class="kw-body1">Are you sure you want to delete "{{ campaign.get('campaignName', '') }}"? All orders and data will be permanently deleted. This action cannot be undone.</p>
     </div>
     <div class="kw-dialog-actions">
       <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-delete-campaign-dialog">Cancel</button>

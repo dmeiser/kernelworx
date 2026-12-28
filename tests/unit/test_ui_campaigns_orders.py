@@ -729,6 +729,32 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
         ],
     )
     assert s_up1 == 200 and "Campaign updated." in html_up1
+    assert '<div id="kw-campaign-settings-error" hx-swap-oob="innerHTML"></div>' in html_up1
+    assert (
+        '<h6 id="kw-public-settings-heading" class="kw-h6 kw-gutter-bottom" hx-swap-oob="outerHTML">'
+        "Share Link for Regular Updated</h6>"
+    ) in html_up1
+    assert (
+        '<p id="kw-delete-campaign-prompt" class="kw-body1" hx-swap-oob="outerHTML">'
+        'Are you sure you want to delete "Regular Updated"?'
+    ) in html_up1
+    assert 'id="kw-public-settings-heading"' in html_pub
+    assert 'id="kw-delete-campaign-prompt"' in html_set
+
+    _seed_share(ddb, "PROFILE#p1", "ACCOUNT#writer-1", OWNER_ACCOUNT, ["READ", "WRITE"])
+    s_writer_up, html_writer_up, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c2",
+        sub="writer-1",
+        form=[
+            ("campaignName", "Writer <b>Name</b>"),
+            ("catalogId", "CATALOG#cat1"),
+            ("isActive", "true"),
+        ],
+    )
+    assert s_writer_up == 200
+    assert 'id="kw-public-settings-heading"' not in html_writer_up
+    assert "Writer &lt;b&gt;Name&lt;/b&gt;" in html_writer_up
 
     s_up2, _, _ = _call_ui(
         "PATCH",
