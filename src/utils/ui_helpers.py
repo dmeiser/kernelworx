@@ -11,69 +11,18 @@ from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import parse_qs, urlparse
 
 if TYPE_CHECKING:  # pragma: no cover
+    from src.domain.units import US_STATES as US_STATES
     from src.utils.http_router import HttpRequest, HttpResponse, html_response
     from src.utils.jinja import render_template
 else:  # pragma: no cover
     try:
+        from domain.units import US_STATES as US_STATES
         from utils.http_router import HttpRequest, HttpResponse, html_response
         from utils.jinja import render_template
     except ModuleNotFoundError:
+        from ..domain.units import US_STATES as US_STATES
         from .http_router import HttpRequest, HttpResponse, html_response
         from .jinja import render_template
-
-US_STATES: tuple[str, ...] = (
-    "AL",
-    "AK",
-    "AZ",
-    "AR",
-    "CA",
-    "CO",
-    "CT",
-    "DE",
-    "FL",
-    "GA",
-    "HI",
-    "ID",
-    "IL",
-    "IN",
-    "IA",
-    "KS",
-    "KY",
-    "LA",
-    "ME",
-    "MD",
-    "MA",
-    "MI",
-    "MN",
-    "MS",
-    "MO",
-    "MT",
-    "NE",
-    "NV",
-    "NH",
-    "NJ",
-    "NM",
-    "NY",
-    "NC",
-    "ND",
-    "OH",
-    "OK",
-    "OR",
-    "PA",
-    "RI",
-    "SC",
-    "SD",
-    "TN",
-    "TX",
-    "UT",
-    "VT",
-    "VA",
-    "WA",
-    "WV",
-    "WI",
-    "WY",
-    "DC",
-)
 
 _MONTH_ABBR: tuple[str, ...] = (
     "Jan",

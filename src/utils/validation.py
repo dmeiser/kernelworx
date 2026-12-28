@@ -28,6 +28,7 @@ from typing import Any, Optional
 from .errors import AppError, ErrorCode
 
 MAX_PHONE_LENGTH = 64
+MAX_UNIT_NUMBER = 999_999
 ASCII_ZIP_RE = re.compile(r"^[0-9]{5}(?:[ -]?[0-9]{4})?$")
 _ASCII_ZIP_RE = ASCII_ZIP_RE
 _PHONE_ERROR = "Phone number must be a valid 10-digit US number"
@@ -59,6 +60,19 @@ def normalize_optional_us_phone(value: Any, *, type_error: str = "Phone number m
     return normalize_us_phone(text) if text else None
 
 
+def _coerce_unit_number(value: Any) -> int:
+    if isinstance(value, bool):
+        raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
+        value = int(value)
+    try:
+        return int(value)
+    except ValueError, TypeError:
+        raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
+
+
 def validate_unit_number(value: Any, required: bool = False) -> Optional[int]:
     """
     Validate and convert unit number to integer.
@@ -78,17 +92,9 @@ def validate_unit_number(value: Any, required: bool = False) -> Optional[int]:
             raise AppError(ErrorCode.INVALID_INPUT, "unitNumber is required when unitType is provided")
         return None
 
-    if isinstance(value, bool):
-        raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
-    if isinstance(value, float):
-        if not math.isfinite(value) or not value.is_integer():
-            raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
-        value = int(value)
-
-    try:
-        number = int(value)
-        if number < 1:
-            raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a positive integer")
-        return number
-    except ValueError, TypeError:
-        raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a valid integer")
+    number = _coerce_unit_number(value)
+    if number < 1:
+        raise AppError(ErrorCode.INVALID_INPUT, "unitNumber must be a positive integer")
+    if number > MAX_UNIT_NUMBER:
+        raise AppError(ErrorCode.INVALID_INPUT, f"unitNumber must be at most {MAX_UNIT_NUMBER}")
+    return number

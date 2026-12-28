@@ -16,7 +16,7 @@ from botocore.exceptions import ClientError
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import compute_line_subtotal_cents, parse_stored_cents
     from src.storage.uow import TransactUnitOfWork
-    from src.utils.auth import _is_profile_owner, _is_share_valid, _normalize_permissions
+    from src.utils.auth import _is_profile_owner, _is_share_valid, normalize_permissions
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
@@ -31,12 +31,12 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.order_keys import build_order_id
     from src.utils.pagination import query_all_items
     from src.utils.unit_auth import resolve_active_unit_origin
-    from src.utils.validation import _ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
+    from src.utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
 else:  # pragma: no cover
     try:
         from domain.money import compute_line_subtotal_cents, parse_stored_cents
         from storage.uow import TransactUnitOfWork
-        from utils.auth import _is_profile_owner, _is_share_valid, _normalize_permissions
+        from utils.auth import _is_profile_owner, _is_share_valid, normalize_permissions
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import Router, json_response
@@ -51,11 +51,11 @@ else:  # pragma: no cover
         from utils.order_keys import build_order_id
         from utils.pagination import query_all_items
         from utils.unit_auth import resolve_active_unit_origin
-        from utils.validation import _ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
+        from utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
     except ModuleNotFoundError:
         from ..domain.money import compute_line_subtotal_cents, parse_stored_cents
         from ..storage.uow import TransactUnitOfWork
-        from ..utils.auth import _is_profile_owner, _is_share_valid, _normalize_permissions
+        from ..utils.auth import _is_profile_owner, _is_share_valid, normalize_permissions
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import Router, json_response
@@ -70,7 +70,7 @@ else:  # pragma: no cover
         from ..utils.order_keys import build_order_id
         from ..utils.pagination import query_all_items
         from ..utils.unit_auth import resolve_active_unit_origin
-        from ..utils.validation import _ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
+        from ..utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
 
 from .campaign_operations import _verify_campaign_deleted, _verify_order_keys_deleted, delete_order_keys
 from .ui_campaigns_orders import register_ui_routes
@@ -222,7 +222,7 @@ def _profile_role(caller_id: str, db_profile_id: str) -> str:
     ).get("Item")
     if not isinstance(share, dict) or not _is_share_valid(share, tables.profiles, db_profile_id):
         return "NONE"
-    permissions = _normalize_permissions(share.get("permissions", []))
+    permissions = normalize_permissions(share.get("permissions", []))
     if "WRITE" in permissions:
         return "WRITE"
     if "READ" in permissions:
@@ -768,7 +768,7 @@ def _validate_address(value: Any) -> dict[str, str]:
         field_value = value.get(field)
         if not isinstance(field_value, str) or not field_value.strip():
             raise AppError(ErrorCode.INVALID_INPUT, f"Address is missing required field {field}")
-    if not _ASCII_ZIP_RE.fullmatch(value["zipCode"].strip()):
+    if not ASCII_ZIP_RE.fullmatch(value["zipCode"].strip()):
         raise AppError(ErrorCode.INVALID_INPUT, "ZIP code must be 5 or 9 digits")
     return {field: value[field].strip() for field in ADDRESS_REQUIRED_FIELDS}
 
@@ -1377,6 +1377,7 @@ def _delete_campaign_impl(campaign: Mapping[str, Any]) -> HttpResponse:
         {
             "KeyConditionExpression": "campaignId = :cid",
             "ExpressionAttributeValues": {":cid": db_cid},
+            "ConsistentRead": True,
         },
     )
     if any(_order_blocks_delete(order) for order in orders):

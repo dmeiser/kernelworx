@@ -603,8 +603,8 @@ class TestSoleUnitAdminPurgeGuard:
         units = _table("kernelworx-units-ue1-dev")
         units.put_item(
             Item={
-                "pk": "UNIT#u1",
-                "sk": "SCOUT#PROFILE#p1",
+                "pk": "UC#1",
+                "sk": "MEMBER#PROFILE#p1",
                 "profileId": "PROFILE#p1",
                 "unitCampaignId": "UC#1",
                 "status": "ACTIVE",
@@ -618,7 +618,7 @@ class TestSoleUnitAdminPurgeGuard:
         mock_cognito.admin_delete_user.assert_not_called()
         assert units.get_item(Key={"pk": "UNIT#u1", "sk": f"GRANT#ACCOUNT#{TARGET_SUB}"}).get("Item") is not None
 
-        units.delete_item(Key={"pk": "UNIT#u1", "sk": "SCOUT#PROFILE#p1"})
+        units.delete_item(Key={"pk": "UC#1", "sk": "MEMBER#PROFILE#p1"})
         _table("kernelworx-unit-campaign-ledger-ue1-dev").put_item(
             Item={"pk": "UC#1", "sk": "CUSTODY#p1#1", "profileId": "PROFILE#p1", "withScoutQty": 2}
         )

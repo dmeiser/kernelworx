@@ -23,7 +23,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.payment_methods import RESERVED_NAMES
     from src.utils.tokens import constant_time_token_match
     from src.utils.unit_auth import resolve_active_unit_origin
-    from src.utils.validation import _ASCII_ZIP_RE, normalize_optional_us_phone
+    from src.utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone
 else:  # pragma: no cover
     try:
         from domain.money import compute_line_subtotal_cents, parse_stored_cents
@@ -37,7 +37,7 @@ else:  # pragma: no cover
         from utils.payment_methods import RESERVED_NAMES
         from utils.tokens import constant_time_token_match
         from utils.unit_auth import resolve_active_unit_origin
-        from utils.validation import _ASCII_ZIP_RE, normalize_optional_us_phone
+        from utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone
     except ModuleNotFoundError:
         from ..domain.money import compute_line_subtotal_cents, parse_stored_cents
         from ..storage.uow import TransactUnitOfWork
@@ -50,7 +50,7 @@ else:  # pragma: no cover
         from ..utils.payment_methods import RESERVED_NAMES
         from ..utils.tokens import constant_time_token_match
         from ..utils.unit_auth import resolve_active_unit_origin
-        from ..utils.validation import _ASCII_ZIP_RE, normalize_optional_us_phone
+        from ..utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone
 
 from .public_order_emails import SEND_ORDER_EMAILS_OPERATION, handle_send_order_emails
 from .public_orders_offer import (
@@ -284,7 +284,7 @@ def _validate_address(value: Any) -> dict[str, str] | None:
         return None
     data = _mapping(value, "Address must be an object")
     address = {field: _address_field(data, field) for field in _ADDRESS_FIELDS}
-    if not _ASCII_ZIP_RE.fullmatch(address["zipCode"]):
+    if not ASCII_ZIP_RE.fullmatch(address["zipCode"]):
         raise AppError(ErrorCode.INVALID_INPUT, "ZIP code must be 5 or 9 digits")
     return address
 

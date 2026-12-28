@@ -90,10 +90,17 @@ def test_list_create_get_update_profiles(dynamodb_table: Any) -> None:
     long_name = lambda_handler(_apigw_event("POST", "/api/v1/profiles", body={"sellerName": "a" * 101}), None)
     assert long_name["statusCode"] == 400
     bad_ut = lambda_handler(
-        _apigw_event("POST", "/api/v1/profiles", body={"sellerName": "Sam", "unitType": "Club"}),
+        _apigw_event("POST", "/api/v1/profiles", body={"sellerName": "Sam", "unitType": "Squad"}),
         None,
     )
     assert bad_ut["statusCode"] == 400
+    for extra_ut in ("Club", "District", "Council", "Other"):
+        ok_ut = lambda_handler(
+            _apigw_event("POST", "/api/v1/profiles", body={"sellerName": f"Sam {extra_ut}", "unitType": extra_ut}),
+            None,
+        )
+        assert ok_ut["statusCode"] == 201
+        assert json.loads(ok_ut["body"])["unitType"] == extra_ut
     bool_un = lambda_handler(
         _apigw_event("POST", "/api/v1/profiles", body={"sellerName": "Sam", "unitNumber": True}),
         None,
@@ -189,6 +196,36 @@ def test_list_create_get_update_profiles(dynamodb_table: Any) -> None:
     deactivated = lambda_handler(_apigw_event("GET", f"/api/v1/profiles/{p1_id}"), None)
     assert deactivated["statusCode"] == 200
     assert json.loads(deactivated["body"])["latestCampaign"] is None
+
+    # Fallback query via profileId-createdAt-index finds newest active campaign when pinned one is inactive or missing.
+    _campaigns().put_item(
+        Item={
+            "profileId": p1_id,
+            "campaignId": "CAMPAIGN#c-older-active",
+            "campaignName": "Older Active",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "isActive": True,
+            "publicOrders": {"enabled": True},
+            "publicOrderCount": 3,
+        }
+    )
+    _campaigns().put_item(
+        Item={
+            "profileId": p1_id,
+            "campaignId": "CAMPAIGN#c-newest-inactive",
+            "campaignName": "Newest Inactive",
+            "createdAt": "2026-12-01T00:00:00Z",
+            "isActive": False,
+        }
+    )
+    fallback_resp = lambda_handler(_apigw_event("GET", f"/api/v1/profiles/{p1_id}"), None)
+    assert fallback_resp["statusCode"] == 200
+    fallback_latest = json.loads(fallback_resp["body"])["latestCampaign"]
+    assert fallback_latest["campaignId"] == "CAMPAIGN#c-older-active"
+    assert "publicOrders" not in fallback_latest
+    assert "publicOrderCount" not in fallback_latest
+    _campaigns().delete_item(Key={"profileId": p1_id, "campaignId": "CAMPAIGN#c-older-active"})
+    _campaigns().delete_item(Key={"profileId": p1_id, "campaignId": "CAMPAIGN#c-newest-inactive"})
 
     with patch(
         "src.handlers.rest_profiles.tables.profiles.update_item",
@@ -583,10 +620,22 @@ def test_invites_crud_and_atomic_redeem(dynamodb_table: Any) -> None:
 def test_delete_profile_guards_and_cascade(dynamodb_table: Any, s3_bucket: Any) -> None:
     _profiles().put_item(Item={"ownerAccountId": "ACCOUNT#owner-1", "profileId": "PROFILE#p1", "sellerName": "Sam"})
 
+    # Stale GSI row without canonical active MEMBER# row (and REMOVED rows) must not block deletion.
+    with patch(
+        "src.handlers.deletion_cascade.query_all_items",
+        return_value=[
+            {"pk": "UC#rem", "sk": "MEMBER#PROFILE#p1", "unitCampaignId": "UC#rem", "status": "REMOVED"},
+            {"pk": "UC#stale", "sk": "MEMBER#PROFILE#p1", "unitCampaignId": "UC#stale", "status": "ACTIVE"},
+        ],
+    ):
+        from src.handlers.deletion_cascade import _check_profile_unit_membership
+
+        _check_profile_unit_membership("PROFILE#p1")
+
     _units().put_item(
         Item={
-            "pk": "UNIT#u1",
-            "sk": "SCOUT#p1",
+            "pk": "UC#1",
+            "sk": "MEMBER#PROFILE#p1",
             "profileId": "PROFILE#p1",
             "unitCampaignId": "UC#1",
             "status": "ACTIVE",
@@ -594,7 +643,14 @@ def test_delete_profile_guards_and_cascade(dynamodb_table: Any, s3_bucket: Any) 
     )
     blocked_unit = lambda_handler(_apigw_event("DELETE", "/api/v1/profiles/PROFILE#p1"), None)
     assert blocked_unit["statusCode"] == 409
-    _units().delete_item(Key={"pk": "UNIT#u1", "sk": "SCOUT#p1"})
+    _units().delete_item(Key={"pk": "UC#1", "sk": "MEMBER#PROFILE#p1"})
+
+    _campaigns().put_item(Item={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c-guard"})
+    _units().put_item(Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#c-guard", "sk": "GUARD", "activeUnitCampaignId": "UC#active"})
+    blocked_guard = lambda_handler(_apigw_event("DELETE", "/api/v1/profiles/PROFILE#p1"), None)
+    assert blocked_guard["statusCode"] == 409
+    _units().delete_item(Key={"pk": "CAMPAIGN_JOIN#CAMPAIGN#c-guard", "sk": "GUARD"})
+    _campaigns().delete_item(Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c-guard"})
 
     _ledger().put_item(Item={"pk": "UC#1", "sk": "CUSTODY#p1#0", "profileId": "PROFILE#p1", "withScoutQty": 0})
     _ledger().put_item(Item={"pk": "UC#1", "sk": "CUSTODY#p1#1", "profileId": "PROFILE#p1", "withScoutQty": 2})

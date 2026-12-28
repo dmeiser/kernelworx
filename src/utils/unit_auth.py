@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from boto3.dynamodb.conditions import Key
 
 if TYPE_CHECKING:  # pragma: no cover
-    from src.utils.dynamodb import tables
+    from src.utils.dynamodb import batch_get_chunked, tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.ids import (
         ensure_account_id,
@@ -18,7 +18,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.pagination import query_all_items
 else:  # pragma: no cover
     try:
-        from utils.dynamodb import tables
+        from utils.dynamodb import batch_get_chunked, tables
         from utils.errors import AppError, ErrorCode
         from utils.ids import (
             ensure_account_id,
@@ -29,7 +29,7 @@ else:  # pragma: no cover
         )
         from utils.pagination import query_all_items
     except ModuleNotFoundError:
-        from .dynamodb import tables
+        from .dynamodb import batch_get_chunked, tables
         from .errors import AppError, ErrorCode
         from .ids import (
             ensure_account_id,
@@ -86,6 +86,37 @@ def verify_unit_admin(caller_account_id: str, unit_id: str) -> tuple[dict[str, A
     return pair
 
 
+def _extract_candidate_unit_pks(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    seen: set[str] = set()
+    candidates: list[str] = []
+    for row in rows:
+        unit_pk = _normalize_non_empty_unit_pk(row.get("unitId"))
+        if unit_pk is not None and unit_pk not in seen:
+            seen.add(unit_pk)
+            candidates.append(unit_pk)
+    return candidates
+
+
+def _batch_load_verified_units(
+    candidate_pks: Sequence[str],
+    grant_sk: str,
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    keys = [key for pk in candidate_pks for key in ({"pk": pk, "sk": grant_sk}, {"pk": pk, "sk": "METADATA"})]
+    grants: dict[str, dict[str, Any]] = {}
+    metas: dict[str, dict[str, Any]] = {}
+
+    def _on_item(item: dict[str, Any]) -> None:
+        pk = str(item.get("pk", ""))
+        sk = item.get("sk")
+        if sk == grant_sk and item.get("role") == UNIT_ADMIN_ROLE:
+            grants[pk] = dict(item)
+        elif sk == "METADATA":
+            metas[pk] = dict(item)
+
+    batch_get_chunked(tables.units.table_name, keys, _on_item, consistent_read=True)
+    return [(metas[pk], grants[pk]) for pk in candidate_pks if pk in grants and pk in metas]
+
+
 def list_caller_unit_grants(caller_account_id: str) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     account_pair = _normalize_non_empty_account_and_grant(caller_account_id)
     if account_pair is None:
@@ -98,16 +129,10 @@ def list_caller_unit_grants(caller_account_id: str) -> list[tuple[dict[str, Any]
             "KeyConditionExpression": Key("accountId").eq(db_account_id),
         },
     )
-    seen_unit_pks: set[str] = set()
-    verified: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for row in rows:
-        unit_pk = _normalize_non_empty_unit_pk(row.get("unitId"))
-        if unit_pk is None or unit_pk in seen_unit_pks:
-            continue
-        seen_unit_pks.add(unit_pk)
-        pair = _load_verified_unit_pair(unit_pk, grant_sk)
-        if pair is not None:
-            verified.append(pair)
+    candidate_pks = _extract_candidate_unit_pks(rows)
+    if not candidate_pks:
+        return []
+    verified = _batch_load_verified_units(candidate_pks, grant_sk)
     verified.sort(key=lambda item: (str(item[0].get("displayName", "")).casefold(), str(item[0].get("unitId", ""))))
     return verified
 

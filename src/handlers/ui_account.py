@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover
+    from src.domain.units import UNIT_TYPES
     from src.utils.http_router import HttpRequest, HttpResponse, Router, html_response
     from src.utils.jinja import render_template
     from src.utils.ui_helpers import (
@@ -16,6 +17,7 @@ if TYPE_CHECKING:  # pragma: no cover
     )
 else:  # pragma: no cover
     try:
+        from domain.units import UNIT_TYPES
         from utils.http_router import HttpRequest, HttpResponse, Router, html_response
         from utils.jinja import render_template
         from utils.ui_helpers import (
@@ -26,6 +28,7 @@ else:  # pragma: no cover
             toast_oob_html,
         )
     except ModuleNotFoundError:
+        from ..domain.units import UNIT_TYPES
         from ..utils.http_router import HttpRequest, HttpResponse, Router, html_response
         from ..utils.jinja import render_template
         from ..utils.ui_helpers import (
@@ -36,15 +39,7 @@ else:  # pragma: no cover
             toast_oob_html,
         )
 
-_UNIT_TYPES: tuple[tuple[str, str], ...] = (
-    ("", "None"),
-    ("Pack", "Pack"),
-    ("Troop", "Troop"),
-    ("Crew", "Crew"),
-    ("Ship", "Ship"),
-    ("Post", "Post"),
-    ("Club", "Club"),
-)
+_UNIT_TYPES: tuple[tuple[str, str], ...] = (("", "None"), *((t, t) for t in UNIT_TYPES))
 _SHELL_CACHE_CONTROL = "no-store"
 _TRUTHY_VALUES = frozenset({"true", "1", "on", "yes"})
 

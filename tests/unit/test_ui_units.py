@@ -1,4 +1,4 @@
-# cspell:ignore collab crossorigin doseq referrerpolicy
+# cspell:ignore collab crossorigin doseq referrerpolicy reswap retarget
 from __future__ import annotations
 
 import json
@@ -281,6 +281,37 @@ def test_unit_helpers_and_validation_branches() -> None:
         "expectedVersion": 1,
         "duplicateConfirmed": False,
     }
+    assert ui_units._unit_update_payload({"expectedVersion": "1", "unitId": "UNIT#u1", "state": 123}) == {
+        "expectedVersion": 1,
+        "duplicateConfirmed": False,
+        "unitId": "UNIT#u1",
+        "state": 123,
+    }
+    assert (
+        ui_units._unit_create_payload(
+            {"unitType": "Pack", "unitNumber": 1, "city": "Denver", "state": 123, "displayName": "Bad\nName"}
+        )["displayName"]
+        == "Bad\nName"
+    )
+    assert (
+        ui_units._unit_create_payload(
+            {"unitType": "Pack", "unitNumber": 1, "city": "Denver", "state": 123, "displayName": 99}
+        )["displayName"]
+        == 99
+    )
+    assert ui_units._join_payload({"joinCode": "ABCD2345", "profileId": "PROFILE#p1", "campaignId": 123}) == {
+        "joinCode": "ABCD2345",
+        "profileId": "PROFILE#p1",
+        "campaignId": 123,
+    }
+    assert ui_units._join_payload({"joinCode": "ABCD2345", "profileId": "PROFILE#p1", "campaignId": "   "}) == {
+        "joinCode": "ABCD2345",
+        "profileId": "PROFILE#p1",
+    }
+    assert ui_units._join_payload({"joinCode": "ABCD2345", "profileId": "PROFILE#p1"}) == {
+        "joinCode": "ABCD2345",
+        "profileId": "PROFILE#p1",
+    }
     assert ui_units._payment_method_update_payload({"expectedVersion": "1"}) == {"expectedVersion": 1}
 
 
@@ -289,6 +320,8 @@ def test_units_index_create_duplicate_warning_and_xss() -> None:
     assert empty["statusCode"] == 200
     assert empty["headers"]["Cache-Control"] == "no-store"
     assert "No Units Yet" in empty["body"]
+    assert 'name="idempotencyKey"' in empty["body"]
+    assert 'hx-target-404="#kw-create-unit-error"' in empty["body"]
 
     bad_num = _ui_call(
         "POST",
@@ -328,13 +361,18 @@ def test_units_index_create_duplicate_warning_and_xss() -> None:
             "city": "Denver",
             "state": "CO",
             "displayName": "",
+            "idempotencyKey": "dup-idem-1",
         },
     )
     assert dup["statusCode"] == 409
+    assert "kw-unit-callout--warning" in dup["body"]
+    assert "kw-btn--unit-danger" in dup["body"]
+    assert "hx-target-404=" in dup["body"]
     assert "A similar Unit already exists" in dup["body"]
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in dup["body"]
     assert "Create Separate Unit Anyway" in dup["body"]
     assert 'name="duplicateConfirmed" value="true"' in dup["body"]
+    assert 'name="idempotencyKey"' in dup["body"]
 
     confirmed = _ui_call(
         "POST",
@@ -404,6 +442,10 @@ def test_unit_detail_update_admins_invites_and_redeem() -> None:
     root = soup.select_one("#kw-unit-detail-root")
     assert root is not None
     assert root["data-refresh-url"] == f"/api/ui/units/{enc_uid}"
+    uc_dialog = soup.select_one("#kw-create-uc-dialog")
+    assert uc_dialog is not None and uc_dialog.get("data-reset-on-close") == "true"
+    for el in soup.select("[hx-target-409]"):
+        assert el.get("hx-target-404") == el.get("hx-target-409")
     assert soup.select_one("button[hx-delete*='/admins/']") is None
     option_values = [opt["value"] for opt in soup.select("#kw-create-uc-catalog option")]
     assert option_values == ["CATALOG#pub-1", "CATALOG#own-1", "CATALOG#own-pub"]
@@ -449,7 +491,19 @@ def test_unit_detail_update_admins_invites_and_redeem() -> None:
         form={"expectedVersion": "1", "displayName": "Stale"},
     )
     assert stale_edit["statusCode"] == 409
+    assert stale_edit["headers"]["HX-Retarget"] == "#kw-main-content"
+    assert stale_edit["headers"]["HX-Reswap"] == "innerHTML"
+    assert "This Unit was updated elsewhere" in stale_edit["body"]
     assert "Save Changes Anyway" not in stale_edit["body"]
+
+    with patch.object(rest_units, "update_unit", side_effect=AppError(ErrorCode.CONFLICT, "other conflict")):
+        other_unit_conflict = _ui_call(
+            "POST",
+            f"/api/ui/units/{enc_uid}",
+            form={"expectedVersion": "2", "displayName": "X"},
+        )
+    assert other_unit_conflict["statusCode"] == 409
+    assert "This Unit was updated elsewhere" not in other_unit_conflict["body"]
 
     inv_resp = _ui_call("POST", f"/api/ui/units/{enc_uid}/invites", form={"expiresInDays": "7"})
     assert inv_resp["statusCode"] == 200
@@ -475,6 +529,8 @@ def test_unit_detail_update_admins_invites_and_redeem() -> None:
 
     redeemed = _ui_call("POST", "/api/ui/units/invites/redeem", sub=COLLAB_SUB, form={"inviteCode": invite_code})
     assert redeemed["statusCode"] == 200
+    assert "kw-unit-callout--success" in redeemed["body"]
+    assert "kw-unit-callout__link" in redeemed["body"]
     assert "Unit Admin invite accepted" in redeemed["body"]
     assert "You now manage" in redeemed["body"]
 
@@ -565,6 +621,10 @@ def test_unit_payment_methods_qr_and_uploader_attrs() -> None:
     qr_soup = BeautifulSoup(with_qr["body"], "html.parser")
     img = qr_soup.select_one("img.kw-qr-img")
     assert img is not None
+    assert img["width"] == "56"
+    assert img["height"] == "56"
+    assert img["loading"] == "lazy"
+    assert img["decoding"] == "async"
     assert img["referrerpolicy"] == "no-referrer"
     assert img["crossorigin"] == "anonymous"
     assert "Remove QR" in with_qr["body"]
@@ -667,8 +727,14 @@ def test_unit_campaigns_join_roster_and_iam_scope(monkeypatch: pytest.MonkeyPatc
     assert uc_soup.select_one(f"button[data-copy-value='{join_code}']") is not None
     img = uc_soup.select_one("img.kw-qr-img")
     assert img is not None
+    assert img["width"] == "56"
+    assert img["height"] == "56"
+    assert img["loading"] == "lazy"
+    assert img["decoding"] == "async"
     assert img["referrerpolicy"] == "no-referrer"
     assert img["crossorigin"] == "anonymous"
+    for el in uc_soup.select("[hx-target-409]"):
+        assert el.get("hx-target-404") == el.get("hx-target-409")
 
     removed = _ui_call(
         "DELETE",
@@ -687,6 +753,25 @@ def test_unit_campaigns_join_roster_and_iam_scope(monkeypatch: pytest.MonkeyPatc
     assert "Unit Campaign updated" in uc_updated["body"]
     assert "Fall Sale Revised" in uc_updated["body"]
     assert "Reactivate Campaign" in uc_updated["body"]
+
+    stale_uc = _ui_call(
+        "POST",
+        f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}",
+        form={"expectedVersion": "99", "campaignName": "Stale"},
+    )
+    assert stale_uc["statusCode"] == 409
+    assert stale_uc["headers"]["HX-Retarget"] == "#kw-main-content"
+    assert stale_uc["headers"]["HX-Reswap"] == "innerHTML"
+    assert "This Unit Campaign was updated elsewhere" in stale_uc["body"]
+
+    with patch.object(rest_units, "update_unit_campaign", side_effect=AppError(ErrorCode.CONFLICT, "other uc")):
+        other_uc_conflict = _ui_call(
+            "POST",
+            f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}",
+            form={"expectedVersion": "2", "campaignName": "X"},
+        )
+    assert other_uc_conflict["statusCode"] == 409
+    assert "This Unit Campaign was updated elsewhere" not in other_uc_conflict["body"]
 
     recorder = DynamoDbAndS3CallRecorder(monkeypatch)
     recorder.attach()
@@ -710,7 +795,9 @@ def test_ui_payment_method_version_mismatch_refreshes_detail() -> None:
         f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}",
         form={"expectedVersion": "99", "displayName": "Venmo Updated"},
     )
-    assert stale_update["statusCode"] == 200
+    assert stale_update["statusCode"] == 409
+    assert stale_update["headers"]["HX-Retarget"] == "#kw-main-content"
+    assert stale_update["headers"]["HX-Reswap"] == "innerHTML"
     assert "updated elsewhere" in stale_update["body"]
 
     conflict_update = _ui_call(
@@ -725,7 +812,9 @@ def test_ui_payment_method_version_mismatch_refreshes_detail() -> None:
         f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}/qr",
         query={"expectedVersion": "99"},
     )
-    assert stale_qr_delete["statusCode"] == 200
+    assert stale_qr_delete["statusCode"] == 409
+    assert stale_qr_delete["headers"]["HX-Retarget"] == "#kw-main-content"
+    assert stale_qr_delete["headers"]["HX-Reswap"] == "innerHTML"
     assert "updated elsewhere" in stale_qr_delete["body"]
 
     bad_qr_delete = _ui_call(
@@ -742,3 +831,88 @@ def test_ui_payment_method_version_mismatch_refreshes_detail() -> None:
             query={"expectedVersion": "1"},
         )
     assert other_qr_conflict["statusCode"] == 409
+
+
+def test_join_preview_template_blocks_missing_and_mismatched_campaigns() -> None:
+    from src.utils.jinja import render_template
+
+    base_preview: dict[str, Any] = {
+        "unitDisplayName": "Pack 42",
+        "campaignName": "Fall 2026",
+        "campaignYear": 2026,
+        "unitType": "Pack",
+        "unitNumber": 42,
+        "city": "Denver",
+        "state": "CO",
+        "catalogName": "Popcorn",
+        "joinCode": "ABCD2345",
+    }
+    mixed_html = render_template(
+        "units/_join_preview.html",
+        preview={
+            **base_preview,
+            "eligibleProfiles": [
+                {
+                    "profileId": "PROFILE#missing",
+                    "sellerName": "Missing Scout",
+                    "matchingCampaigns": [],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#gone",
+                        "status": "REMOVED",
+                        "version": 2,
+                        "campaignExists": False,
+                        "catalogMatches": False,
+                    },
+                },
+                {
+                    "profileId": "PROFILE#mismatch",
+                    "sellerName": "Mismatch Scout",
+                    "matchingCampaigns": [],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#changed",
+                        "status": "REMOVED",
+                        "version": 2,
+                        "campaignExists": True,
+                        "catalogMatches": False,
+                    },
+                },
+                {
+                    "profileId": "PROFILE#ok",
+                    "sellerName": "Ok Scout",
+                    "matchingCampaigns": [],
+                    "existingMembership": None,
+                },
+            ],
+        },
+        preview_error=None,
+    )
+    assert "Original Scout Campaign" not in mixed_html
+    assert 'data-membership-status="REMOVED_MISSING"' in mixed_html
+    assert 'data-membership-status="REMOVED_MISMATCH"' in mixed_html
+    assert "(Original campaign deleted — cannot rejoin)" in mixed_html
+    assert "(Original campaign changed catalog — cannot rejoin)" in mixed_html
+    assert 'hx-target-404="#kw-join-error"' in mixed_html
+
+    all_blocked_html = render_template(
+        "units/_join_preview.html",
+        preview={
+            **base_preview,
+            "eligibleProfiles": [
+                {
+                    "profileId": "PROFILE#mismatch",
+                    "sellerName": "Mismatch Scout",
+                    "matchingCampaigns": [],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#changed",
+                        "status": "REMOVED",
+                        "version": 2,
+                        "campaignExists": True,
+                        "catalogMatches": False,
+                    },
+                }
+            ],
+        },
+        preview_error=None,
+    )
+    assert "deleted or changed catalog" in all_blocked_html
+    assert "<form" not in all_blocked_html

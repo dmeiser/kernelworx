@@ -5,11 +5,13 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
+from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import MAX_PRICE_CENTS, parse_request_cents
-    from src.utils.auth import _normalize_permissions
+    from src.utils import unit_auth
+    from src.utils.auth import normalize_permissions
     from src.utils.dynamodb import batch_get_chunked, tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
@@ -20,7 +22,8 @@ if TYPE_CHECKING:  # pragma: no cover
 else:  # pragma: no cover
     try:
         from domain.money import MAX_PRICE_CENTS, parse_request_cents
-        from utils.auth import _normalize_permissions
+        from utils import unit_auth
+        from utils.auth import normalize_permissions
         from utils.dynamodb import batch_get_chunked, tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import Router, json_response
@@ -30,7 +33,8 @@ else:  # pragma: no cover
         from utils.pagination import query_all_items
     except ModuleNotFoundError:
         from ..domain.money import MAX_PRICE_CENTS, parse_request_cents
-        from ..utils.auth import _normalize_permissions
+        from ..utils import unit_auth
+        from ..utils.auth import normalize_permissions
         from ..utils.dynamodb import batch_get_chunked, tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import Router, json_response
@@ -206,7 +210,7 @@ def _invalidate_catalog_cache(db_id: str) -> None:
 
 
 def _valid_shared_profile_id(share: Mapping[str, Any]) -> str | None:
-    perms = _normalize_permissions(share.get("permissions", []))
+    perms = normalize_permissions(share.get("permissions", []))
     pid = share.get("profileId")
     owner = share.get("ownerAccountId")
     if not perms or not pid or not owner:
@@ -339,6 +343,35 @@ def list_my_catalogs(req: HttpRequest) -> HttpResponse:
     return json_response(items, cache_control=NO_STORE)
 
 
+def _unit_campaign_catalog_ids(caller_id: str) -> set[str]:
+    uc_ids: list[str] = []
+    for unit_meta, _ in unit_auth.list_caller_unit_grants(caller_id):
+        unit_pk = str(unit_meta["unitId"])
+        rows = query_all_items(
+            tables.units,
+            {
+                "KeyConditionExpression": Key("pk").eq(unit_pk) & Key("sk").begins_with("CAMPAIGN#"),
+                "ProjectionExpression": "unitCampaignId",
+                "ConsistentRead": True,
+            },
+        )
+        uc_ids.extend(str(row["unitCampaignId"]) for row in rows if row.get("unitCampaignId"))
+    unique_uc_ids = list(dict.fromkeys(uc_ids))
+    catalog_ids: set[str] = set()
+
+    def _on_uc(item: dict[str, Any]) -> None:
+        if item.get("catalogId"):
+            catalog_ids.add(str(item["catalogId"]))
+
+    batch_get_chunked(
+        tables.units.table_name,
+        [{"pk": uc_id, "sk": "METADATA"} for uc_id in unique_uc_ids],
+        _on_uc,
+        consistent_read=True,
+    )
+    return catalog_ids
+
+
 @router.route("GET", "/api/v1/catalogs/in-use", cache_control=NO_STORE)
 def list_in_use_catalogs(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
@@ -356,6 +389,7 @@ def list_in_use_catalogs(req: HttpRequest) -> HttpResponse:
         for campaign in campaigns:
             if campaign.get("catalogId"):
                 catalog_ids.add(str(campaign["catalogId"]))
+    catalog_ids.update(_unit_campaign_catalog_ids(caller_id))
     return json_response(sorted(catalog_ids), cache_control=NO_STORE)
 
 

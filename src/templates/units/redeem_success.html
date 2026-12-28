@@ -1,5 +1,5 @@
 {# cspell:ignore kw urlencode #}
-<div role="alert" class="kw-callout kw-callout--success">
+<div role="alert" class="kw-callout kw-callout--success kw-unit-callout kw-unit-callout--success">
   {{ icon('SuccessOutlined', class_name='kw-icon kw-callout__icon') }}
   <div class="kw-callout__body kw-stack kw-stack--sm">
     <div class="kw-body1">
@@ -13,7 +13,7 @@
       <a
         href="/units/{{ unit_id | urlencode }}"
         data-nav="/units/{{ unit_id | urlencode }}"
-        class="kw-btn kw-btn--text kw-btn--sm"
+        class="kw-btn kw-btn--text kw-btn--sm kw-unit-callout__link"
       >
         Open Unit
       </a>

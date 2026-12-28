@@ -17,7 +17,9 @@
   {% for ep in preview.eligibleProfiles %}
     {% set membership = ep.get('existingMembership') %}
     {% set removed_missing = membership and membership.status == 'REMOVED' and not membership.get('campaignExists', True) %}
-    {% if not removed_missing %}{% set ns.selectable = ns.selectable + 1 %}{% endif %}
+    {% set removed_mismatch = membership and membership.status == 'REMOVED' and membership.get('campaignExists', True) and not membership.get('catalogMatches', True) %}
+    {% set removed_blocked = removed_missing or removed_mismatch %}
+    {% if not removed_blocked %}{% set ns.selectable = ns.selectable + 1 %}{% endif %}
   {% endfor %}
   {% if ns.selectable > 0 %}
   <form
@@ -25,6 +27,7 @@
     hx-post="/api/ui/units/join"
     hx-target="#kw-main-content"
     hx-swap="innerHTML"
+    hx-target-404="#kw-join-error"
     hx-target-409="#kw-join-error"
     hx-target-422="#kw-join-error"
   >
@@ -39,14 +42,16 @@
           {% set matching_ids = ep.matchingCampaigns | map(attribute='campaignId') | list %}
           {% set has_stored_campaign = membership and (membership.campaignId in matching_ids) %}
           {% set removed_missing = membership and membership.status == 'REMOVED' and not membership.get('campaignExists', True) %}
-          {% set lock_campaign = membership and (membership.status == 'ACTIVE' or membership.status == 'REMOVED') and (has_stored_campaign or membership.get('campaignExists', True)) %}
+          {% set removed_mismatch = membership and membership.status == 'REMOVED' and membership.get('campaignExists', True) and not membership.get('catalogMatches', True) %}
+          {% set removed_blocked = removed_missing or removed_mismatch %}
+          {% set lock_campaign = membership and (membership.status == 'ACTIVE' or (membership.status == 'REMOVED' and not removed_blocked)) and (has_stored_campaign or membership.get('campaignExists', True)) %}
           <option
             value="{{ ep.profileId }}"
-            data-membership-status="{{ 'REMOVED_MISSING' if removed_missing else (membership.status if membership else '') }}"
+            data-membership-status="{{ 'REMOVED_MISSING' if removed_missing else ('REMOVED_MISMATCH' if removed_mismatch else (membership.status if membership else '')) }}"
             data-membership-campaign-id="{{ membership.campaignId if lock_campaign else '' }}"
-            {% if removed_missing %}disabled{% endif %}
+            {% if removed_blocked %}disabled{% endif %}
           >
-            {{ ep.sellerName }}{% if membership and membership.status == 'ACTIVE' %} (Already joined){% elif removed_missing %} (Original campaign deleted — cannot rejoin){% elif membership and membership.status == 'REMOVED' %} (Previously joined — will reactivate){% endif %}
+            {{ ep.sellerName }}{% if membership and membership.status == 'ACTIVE' %} (Already joined){% elif removed_missing %} (Original campaign deleted — cannot rejoin){% elif removed_mismatch %} (Original campaign changed catalog — cannot rejoin){% elif membership and membership.status == 'REMOVED' %} (Previously joined — will reactivate){% endif %}
           </option>
           {% endfor %}
         </select>
@@ -59,17 +64,11 @@
         <select id="kw-join-campaign-select" class="kw-select" name="campaignId" data-join-campaign-select>
           <option value="">Create new Scout Campaign</option>
           {% for ep in preview.eligibleProfiles %}
-          {% set membership = ep.get('existingMembership') %}
-          {% set matching_ids = ep.matchingCampaigns | map(attribute='campaignId') | list %}
-          {% set need_fallback_opt = membership and membership.get('campaignExists', True) and (membership.campaignId not in matching_ids) %}
-          {% if ep.matchingCampaigns or need_fallback_opt %}
+          {% if ep.matchingCampaigns %}
           <optgroup label="{{ ep.sellerName }}" data-profile-id="{{ ep.profileId }}">
             {% for mc in ep.matchingCampaigns %}
             <option value="{{ mc.campaignId }}" data-profile-id="{{ ep.profileId }}">{{ mc.campaignName }} ({{ mc.campaignYear }})</option>
             {% endfor %}
-            {% if need_fallback_opt %}
-            <option value="{{ membership.campaignId }}" data-profile-id="{{ ep.profileId }}">Original Scout Campaign</option>
-            {% endif %}
           </optgroup>
           {% endif %}
           {% endfor %}
@@ -82,7 +81,7 @@
     </div>
   </form>
   {% else %}
-  {{ callout('Your eligible Scout Profiles cannot rejoin this Unit Campaign because their original Scout Campaigns were deleted.', severity='warning') }}
+  {{ callout('Your eligible Scout Profiles cannot rejoin this Unit Campaign because their original Scout Campaigns were deleted or changed catalog.', severity='warning') }}
   {% endif %}
   {% else %}
   {{ callout('You need a Scout Profile with Owner or WRITE access before joining this Unit Campaign.', severity='info') }}

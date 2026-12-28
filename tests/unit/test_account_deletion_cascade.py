@@ -280,8 +280,8 @@ class TestDeletionPreflightGuards:
         profiles.put_item(Item={"ownerAccountId": OWNER_ACCOUNT_KEY, "profileId": "PROFILE#p1", "sellerName": "S"})
         units.put_item(
             Item={
-                "pk": "UNIT#u1",
-                "sk": "SCOUT#PROFILE#p1",
+                "pk": "UC#1",
+                "sk": "MEMBER#PROFILE#p1",
                 "profileId": "PROFILE#p1",
                 "unitCampaignId": "UC#1",
                 "status": "ACTIVE",
@@ -291,7 +291,7 @@ class TestDeletionPreflightGuards:
             preflight_account_deletion(OWNER_SUB)
         assert exc.value.error_code == ErrorCode.CONFLICT
 
-        units.delete_item(Key={"pk": "UNIT#u1", "sk": "SCOUT#PROFILE#p1"})
+        units.delete_item(Key={"pk": "UC#1", "sk": "MEMBER#PROFILE#p1"})
         ledger.put_item(Item={"pk": "UC#1", "sk": "CUSTODY#p1#1", "profileId": "PROFILE#p1", "withScoutQty": 1})
         with pytest.raises(AppError) as exc2:
             preflight_account_deletion(OWNER_SUB)

@@ -1,5 +1,7 @@
+# cspell:ignore reswap retarget
 from __future__ import annotations
 
+import uuid
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -72,6 +74,7 @@ _CREATE_PRESERVE_KEYS: tuple[str, ...] = (
     "timezone",
     "splitDefault",
     "councilNeedBasis",
+    "idempotencyKey",
 )
 _UPDATE_PRESERVE_KEYS: tuple[str, ...] = ("expectedVersion", *_CREATE_PRESERVE_KEYS)
 _OPTIONAL_CREATE_STRINGS: tuple[str, ...] = (
@@ -82,6 +85,7 @@ _OPTIONAL_CREATE_STRINGS: tuple[str, ...] = (
     "idempotencyKey",
 )
 _UNIT_PATCH_COPY_KEYS: tuple[str, ...] = (
+    "unitId",
     "unitType",
     "city",
     "displayName",
@@ -145,6 +149,18 @@ def _is_duplicate_unit_conflict(exc: AppError) -> bool:
     return exc.error_code == ErrorCode.CONFLICT and exc.details.get("subcode") == "DUPLICATE_UNIT_METADATA"
 
 
+def _is_version_mismatch(exc: AppError) -> bool:
+    return exc.error_code == ErrorCode.CONFLICT and exc.details.get("subcode") == "VERSION_MISMATCH"
+
+
+def _version_mismatch_headers() -> dict[str, str]:
+    return {"HX-Retarget": "#kw-main-content", "HX-Reswap": "innerHTML"}
+
+
+def _normalize_state_input(raw_state: Any) -> Any:
+    return raw_state.strip().upper() if isinstance(raw_state, str) else raw_state
+
+
 def _preserved_fields(data: Mapping[str, Any], keys: tuple[str, ...]) -> list[tuple[str, str]]:
     return [(key, str(data[key])) for key in keys if key in data and data[key] is not None]
 
@@ -172,9 +188,11 @@ def _duplicate_warning_response(
 
 def _copy_non_blank_strings(payload: dict[str, Any], data: Mapping[str, Any], keys: tuple[str, ...]) -> None:
     for key in keys:
-        value = data.get(key)
-        if isinstance(value, str) and value.strip():
-            payload[key] = value.strip()
+        if key not in data or data[key] is None:
+            continue
+        value = data[key]
+        if not isinstance(value, str) or value.strip():
+            payload[key] = value
 
 
 def _unit_create_payload(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -182,7 +200,7 @@ def _unit_create_payload(data: Mapping[str, Any]) -> dict[str, Any]:
         "unitType": data.get("unitType"),
         "unitNumber": _parse_int_field(data.get("unitNumber"), "unitNumber"),
         "city": data.get("city"),
-        "state": str(data.get("state") or "").strip().upper(),
+        "state": _normalize_state_input(data.get("state")),
         "duplicateConfirmed": parse_checkbox(data.get("duplicateConfirmed")),
     }
     _copy_non_blank_strings(payload, data, _OPTIONAL_CREATE_STRINGS)
@@ -197,7 +215,7 @@ def _unit_update_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     if "unitNumber" in data:
         payload["unitNumber"] = _parse_int_field(data["unitNumber"], "unitNumber")
     if "state" in data:
-        payload["state"] = str(data["state"] or "").strip().upper()
+        payload["state"] = _normalize_state_input(data["state"])
     for key in _UNIT_PATCH_COPY_KEYS:
         if key in data:
             payload[key] = data[key]
@@ -252,9 +270,10 @@ def _join_payload(data: Mapping[str, Any]) -> dict[str, Any]:
         "joinCode": data.get("joinCode"),
         "profileId": data.get("profileId"),
     }
-    campaign_id = data.get("campaignId")
-    if isinstance(campaign_id, str) and campaign_id.strip():
-        payload["campaignId"] = campaign_id.strip()
+    if "campaignId" in data and data["campaignId"] is not None:
+        campaign_id = data["campaignId"]
+        if not isinstance(campaign_id, str) or campaign_id.strip():
+            payload["campaignId"] = campaign_id
     return payload
 
 
@@ -307,11 +326,18 @@ def _index_html(req: HttpRequest) -> HttpResponse:
         split_defaults=_SPLIT_DEFAULT_LABELS,
         council_need_bases=_COUNCIL_NEED_BASIS_LABELS,
         default_timezone=ud.DEFAULT_UNIT_TIMEZONE,
+        idempotency_key=str(uuid.uuid4()),
     )
 
 
 def _detail_html(
-    req: HttpRequest, *, new_invite_code: str | None = None, payment_error: str | None = None
+    req: HttpRequest,
+    *,
+    new_invite_code: str | None = None,
+    settings_error: str | None = None,
+    payment_error: str | None = None,
+    status_code: int = 200,
+    extra_headers: Mapping[str, str] | None = None,
 ) -> HttpResponse:
     from . import rest_units as ops
 
@@ -323,6 +349,8 @@ def _detail_html(
     payment_methods = unit["paymentMethods"]
     return render_ui(
         "units/detail.html",
+        status_code=status_code,
+        headers=extra_headers,
         cache_control=_NO_STORE,
         unit=unit,
         admins=admins_resp["admins"],
@@ -334,6 +362,7 @@ def _detail_html(
         catalogs=_list_accessible_catalogs(req.caller_account_id),
         caller_account_id=req.caller_account_id,
         new_invite_code=new_invite_code,
+        settings_error=settings_error,
         payment_error=payment_error,
         unit_types=ud.UNIT_TYPES,
         us_states=ud.US_STATES,
@@ -344,19 +373,28 @@ def _detail_html(
     )
 
 
-def _campaign_detail_html(req: HttpRequest) -> HttpResponse:
+def _campaign_detail_html(
+    req: HttpRequest,
+    *,
+    campaign_error: str | None = None,
+    status_code: int = 200,
+    extra_headers: Mapping[str, str] | None = None,
+) -> HttpResponse:
     from . import rest_units as ops
 
     campaign = parse_json_response(ops.get_unit_campaign(_child_request(req)))
     payment_methods = campaign["paymentMethods"]
     return render_ui(
         "units/campaign_detail.html",
+        status_code=status_code,
+        headers=extra_headers,
         cache_control=_NO_STORE,
         campaign=campaign,
         unit=campaign["unit"],
         members=campaign["members"],
         builtin_payment_methods=[pm for pm in payment_methods if pm.get("isBuiltIn")],
         active_custom_payment_methods=[pm for pm in payment_methods if not pm.get("isBuiltIn") and pm.get("isActive")],
+        campaign_error=campaign_error,
         format_date=_format_short_date,
     )
 
@@ -488,6 +526,13 @@ def register_ui_routes(router: Router) -> None:
                     submit_label="Save Changes Anyway",
                     preserve_keys=_UPDATE_PRESERVE_KEYS,
                 )
+            if _is_version_mismatch(exc):
+                return _detail_html(
+                    req,
+                    settings_error="This Unit was updated elsewhere. The view has been refreshed — please try again.",
+                    status_code=409,
+                    extra_headers=_version_mismatch_headers(),
+                )
             raise
         return _with_toast(_detail_html(req), "Unit updated")
 
@@ -542,10 +587,12 @@ def register_ui_routes(router: Router) -> None:
                 _child_request(req, body=_payment_method_update_payload(parse_request_data(req)))
             )
         except AppError as exc:
-            if exc.error_code == ErrorCode.CONFLICT and exc.details.get("subcode") == "VERSION_MISMATCH":
+            if _is_version_mismatch(exc):
                 return _detail_html(
                     req,
                     payment_error="This payment method was updated elsewhere. The view has been refreshed — please try again.",
+                    status_code=409,
+                    extra_headers=_version_mismatch_headers(),
                 )
             raise
         return _with_toast(_detail_html(req), "Payment method updated")
@@ -561,10 +608,12 @@ def register_ui_routes(router: Router) -> None:
         try:
             ops.delete_unit_qr(_child_request(req, query=req.query_params))
         except AppError as exc:
-            if exc.error_code == ErrorCode.CONFLICT and exc.details.get("subcode") == "VERSION_MISMATCH":
+            if _is_version_mismatch(exc):
                 return _detail_html(
                     req,
                     payment_error="This payment method was updated elsewhere. The view has been refreshed — please try again.",
+                    status_code=409,
+                    extra_headers=_version_mismatch_headers(),
                 )
             raise
         return _with_toast(_detail_html(req), "QR code removed")
@@ -594,7 +643,17 @@ def register_ui_routes(router: Router) -> None:
         cache_control=_NO_STORE,
     )
     def ui_update_unit_campaign(req: HttpRequest) -> HttpResponse:
-        ops.update_unit_campaign(_child_request(req, body=_unit_campaign_update_payload(parse_request_data(req))))
+        try:
+            ops.update_unit_campaign(_child_request(req, body=_unit_campaign_update_payload(parse_request_data(req))))
+        except AppError as exc:
+            if _is_version_mismatch(exc):
+                return _campaign_detail_html(
+                    req,
+                    campaign_error="This Unit Campaign was updated elsewhere. The view has been refreshed — please try again.",
+                    status_code=409,
+                    extra_headers=_version_mismatch_headers(),
+                )
+            raise
         return _with_toast(_campaign_detail_html(req), "Unit Campaign updated")
 
     @router.route(

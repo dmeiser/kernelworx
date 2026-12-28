@@ -67,6 +67,9 @@ def _normalize_permissions(permissions: Any) -> list[str]:
     return result
 
 
+normalize_permissions = _normalize_permissions
+
+
 def _has_required_permission(permissions: list[str], required_permission: str) -> bool:
     """Check if permissions list contains the required permission."""
     if required_permission == "READ":

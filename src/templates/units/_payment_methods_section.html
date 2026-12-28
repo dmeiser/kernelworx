@@ -22,6 +22,7 @@
     hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/payment-methods"
     hx-target="#kw-main-content"
     hx-swap="innerHTML"
+    hx-target-404="#kw-unit-payment-error"
     hx-target-409="#kw-unit-payment-error"
     hx-target-422="#kw-unit-payment-error"
   >
@@ -69,6 +70,10 @@
               class="kw-qr-img kw-unit-qr-thumb"
               src="{{ pm.qrCodeUrl }}"
               alt="QR code for {{ pm.displayName }}"
+              width="56"
+              height="56"
+              loading="lazy"
+              decoding="async"
               referrerpolicy="no-referrer"
               crossorigin="anonymous"
             >
@@ -89,6 +94,7 @@
                 hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/payment-methods/{{ pm.paymentMethodId | urlencode }}"
                 hx-target="#kw-main-content"
                 hx-swap="innerHTML"
+                hx-target-404="#kw-unit-payment-error"
                 hx-target-409="#kw-unit-payment-error"
                 hx-target-422="#kw-unit-payment-error"
               >
@@ -112,6 +118,7 @@
                 hx-delete="/api/ui/units/{{ unit.unitId | urlencode }}/payment-methods/{{ pm.paymentMethodId | urlencode }}/qr?expectedVersion={{ pm.version }}"
                 hx-target="#kw-main-content"
                 hx-swap="innerHTML"
+                hx-target-404="#kw-unit-payment-error"
                 hx-target-409="#kw-unit-payment-error"
                 hx-target-422="#kw-unit-payment-error"
               >
@@ -140,6 +147,7 @@
       hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/payment-methods/{{ pm.paymentMethodId | urlencode }}"
       hx-target="#kw-main-content"
       hx-swap="innerHTML"
+      hx-target-404="#kw-unit-pm-rename-error-{{ pm.paymentMethodId }}"
       hx-target-409="#kw-unit-pm-rename-error-{{ pm.paymentMethodId }}"
       hx-target-422="#kw-unit-pm-rename-error-{{ pm.paymentMethodId }}"
     >

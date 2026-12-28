@@ -7,6 +7,7 @@ from src.utils.validation import (
     _ASCII_ZIP_RE,
     ASCII_ZIP_RE,
     MAX_PHONE_LENGTH,
+    MAX_UNIT_NUMBER,
     normalize_optional_us_phone,
     normalize_us_phone,
     validate_unit_number,
@@ -78,6 +79,14 @@ class TestValidateUnitNumber:
         result = validate_unit_number(4.0)
         assert result == 4
         assert type(result) is int
+
+    def test_unit_number_upper_bound(self) -> None:
+        assert MAX_UNIT_NUMBER == 999_999
+        assert validate_unit_number(MAX_UNIT_NUMBER) == MAX_UNIT_NUMBER
+        with pytest.raises(AppError) as exc_info:
+            validate_unit_number(MAX_UNIT_NUMBER + 1)
+        assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+        assert str(MAX_UNIT_NUMBER) in exc_info.value.message
 
 
 class TestZipAndPhoneValidation:

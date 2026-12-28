@@ -239,6 +239,8 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
     assert "Ada (Owner)" in html
     assert "Shared Kid (Shared)" in html
     assert "Official (Official)" in html
+    for expected_ut in ("District", "Council", "Other"):
+        assert f'<option value="{expected_ut}">{expected_ut}</option>' in html
 
     s_default, html_default, _ = _call_ui("GET", "/api/ui/campaigns/create")
     assert s_default == 200

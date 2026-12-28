@@ -930,7 +930,7 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
 
     from src.handlers import rest_public_orders
 
-    assert rest_public_orders._ASCII_ZIP_RE is mod._ASCII_ZIP_RE
+    assert rest_public_orders.ASCII_ZIP_RE is mod.ASCII_ZIP_RE
     for valid_zip in ("12345-6789", "123456789", "12345 6789"):
         assert (
             _call(
@@ -1830,7 +1830,7 @@ def test_order_date_invalid_values_rejected(ddb: Any) -> None:
     )
 
 
-def test_update_campaign_remove_fields_and_catalog_join_guard(ddb: Any) -> None:
+def test_update_campaign_remove_fields_and_catalog_join_guard(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
     _seed_catalog(ddb, "CATALOG#cat-1")
     _seed_catalog(ddb, "CATALOG#cat-2")
@@ -1884,6 +1884,19 @@ def test_update_campaign_remove_fields_and_catalog_join_guard(ddb: Any) -> None:
         Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#c-clear", "sk": "GUARD", "activeUnitCampaignId": None}
     )
     assert _call("PATCH", url, {"catalogId": "CATALOG#cat-2"})[0] == 200
+
+    # _delete_campaign_impl must query orders with ConsistentRead=True.
+    seen_order_queries: list[dict[str, Any]] = []
+    orig_query_all = mod.query_all_items
+
+    def _recording_query_all(table: Any, kwargs: dict[str, Any]) -> list[dict[str, Any]]:
+        if table is mod.tables.orders:
+            seen_order_queries.append(dict(kwargs))
+        return orig_query_all(table, kwargs)
+
+    monkeypatch.setattr(mod, "query_all_items", _recording_query_all)
+    assert _call("DELETE", url)[0] == 200
+    assert seen_order_queries and seen_order_queries[0].get("ConsistentRead") is True
 
 
 def test_update_campaign_condition_failure_mapping(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:

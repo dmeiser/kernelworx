@@ -43,6 +43,7 @@ logger = get_logger(__name__)
 _PRESIGN_GET_EXPIRY_SECONDS = 900
 _PRESIGN_POST_EXPIRY_SECONDS = 300
 _NOT_FOUND_S3_CODES = frozenset({"NoSuchKey", "404", "NotFound"})
+_QR_SIZE_ERROR = "QR code image size must be between 1 byte and 5MB"
 
 
 def utc_now_iso() -> str:
@@ -144,7 +145,10 @@ def _commit_payment_methods(
             ":caller": caller_account_id,
         },
     )
-    uow.commit(conflict_subcode="VERSION_MISMATCH")
+    uow.commit(
+        conflict_subcode="VERSION_MISMATCH",
+        conflict_message="Payment method was modified concurrently — please refresh and try again",
+    )
     return next_version
 
 
@@ -221,6 +225,11 @@ def _apply_method_patch(
         _apply_is_active_patch(entry, methods, body["isActive"], method_id)
 
 
+def _validate_qr_size(size: int) -> None:
+    if not 1 <= size <= ud.MAX_QR_BYTES:
+        raise AppError(ErrorCode.INVALID_INPUT, _QR_SIZE_ERROR)
+
+
 def _fetch_qr_bytes(s3_client: Any, bucket: str, s3_key: str) -> bytes:
     try:
         obj = s3_client.get_object(Bucket=bucket, Key=s3_key)
@@ -228,7 +237,40 @@ def _fetch_qr_bytes(s3_client: Any, bucket: str, s3_key: str) -> bytes:
         if exc.response.get("Error", {}).get("Code", "") in _NOT_FOUND_S3_CODES:
             raise AppError(ErrorCode.NOT_FOUND, "Uploaded QR image not found") from exc
         raise
-    return bytes(obj["Body"].read())
+    body = obj["Body"]
+    try:
+        content_len = obj.get("ContentLength")
+        if content_len is not None:
+            _validate_qr_size(int(content_len))
+        data = bytes(body.read(ud.MAX_QR_BYTES + 1))
+    finally:
+        body.close()
+    _validate_qr_size(len(data))
+    return data
+
+
+def _resolve_expected_qr_sha(s3_key: str, expected_sha: str | None) -> str | None:
+    embedded_sha = ud.extract_unit_qr_upload_sha256(s3_key)
+    if expected_sha is not None and embedded_sha is not None and expected_sha != embedded_sha:
+        raise AppError(ErrorCode.INVALID_INPUT, "QR code image checksum mismatch")
+    return embedded_sha or expected_sha
+
+
+def _load_and_verify_qr_upload(
+    s3_client: Any,
+    bucket: str,
+    s3_key: str,
+    expected_sha: str | None,
+) -> tuple[bytes, str, str, str]:
+    try:
+        effective_sha = _resolve_expected_qr_sha(s3_key, expected_sha)
+        data = _fetch_qr_bytes(s3_client, bucket, s3_key)
+        verified_mime, ext, actual_sha = ud.verify_qr_bytes(data, effective_sha)
+    except AppError as exc:
+        if exc.error_code == ErrorCode.INVALID_INPUT:
+            _best_effort_delete(s3_client, bucket, s3_key)
+        raise
+    return data, verified_mime, ext, actual_sha
 
 
 def list_unit_payment_methods(req: HttpRequest) -> HttpResponse:
@@ -314,15 +356,9 @@ def confirm_unit_qr_upload(req: HttpRequest) -> HttpResponse:
     raw_sha = body.get("sha256")
     expected_sha = None if raw_sha is None else ud.validate_qr_upload_request("image/png", raw_sha)[2]
     s3_client, bucket = get_s3_client(), get_required_env("EXPORTS_BUCKET")
-    data = _fetch_qr_bytes(s3_client, bucket, s3_key)
-    try:
-        verified_mime, ext, actual_sha = ud.verify_qr_bytes(data, expected_sha)
-    except AppError:
-        _best_effort_delete(s3_client, bucket, s3_key)
-        raise
+    data, verified_mime, ext, actual_sha = _load_and_verify_qr_upload(s3_client, bucket, s3_key, expected_sha)
     attachment_key = ud.build_unit_qr_attachment_key(unit_pk, method_id, actual_sha, ext, uuid.uuid4().hex[:12])
     s3_client.put_object(Bucket=bucket, Key=attachment_key, Body=data, ContentType=verified_mime)
-    _best_effort_delete(s3_client, bucket, s3_key)
     entry = methods[idx]
     pending = _queue_cleanup_key(entry, entry.get("qrCodeS3Key"), exclude_key=attachment_key)
     now = utc_now_iso()
@@ -337,6 +373,7 @@ def confirm_unit_qr_upload(req: HttpRequest) -> HttpResponse:
     except AppError:
         _best_effort_delete(s3_client, bucket, attachment_key)
         raise
+    _best_effort_delete(s3_client, bucket, s3_key)
     _cleanup_pending_qr_keys(unit_pk, methods, idx, pending, next_unit_version, req.caller_account_id)
     return json_response(format_custom_payment_method(unit_pk, entry, sign_qr=True))
 
@@ -380,4 +417,13 @@ def delete_unit_qr(req: HttpRequest) -> HttpResponse:
         )
         next_unit_version = _commit_payment_methods(unit_pk, methods, int(meta["version"]), req.caller_account_id, now)
         _cleanup_pending_qr_keys(unit_pk, methods, idx, pending, next_unit_version, req.caller_account_id)
+    elif entry.get("pendingCleanupS3Keys"):
+        _cleanup_pending_qr_keys(
+            unit_pk,
+            methods,
+            idx,
+            list(entry["pendingCleanupS3Keys"]),
+            int(meta["version"]),
+            req.caller_account_id,
+        )
     return json_response({"deleted": True, "paymentMethodId": method_id})

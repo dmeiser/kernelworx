@@ -59,7 +59,8 @@ def test_units_module_has_zero_boto_imports_and_matches_constants() -> None:
     )
     assert proc.returncode == 0, proc.stderr
 
-    assert units.US_STATES == ui_helpers.US_STATES
+    assert units.US_STATES is ui_helpers.US_STATES
+    assert units.MAX_UNIT_NUMBER == 999_999
     assert units.UNIT_TYPES == ("Pack", "Troop", "Crew", "Ship", "Post", "Club", "District", "Council", "Other")
     assert units.SPLIT_DEFAULTS == ("EQUAL", "TIME_WORKED")
     assert units.COUNCIL_NEED_BASES == ("PHYSICAL_STOCK", "AFTER_ASSIGNMENTS")
@@ -115,6 +116,7 @@ def test_validate_unit_input_defaults_and_explicit_values() -> None:
     blank_defaults = units.validate_unit_input(_valid_unit_payload(displayName="   ", timezone="  "))
     assert blank_defaults.display_name == "Pack 149"
     assert blank_defaults.timezone == "America/Denver"
+    assert units.validate_unit_input(_valid_unit_payload(unitNumber=units.MAX_UNIT_NUMBER)).unit_number == 999_999
 
 
 @pytest.mark.parametrize(
@@ -126,6 +128,7 @@ def test_validate_unit_input_defaults_and_explicit_values() -> None:
         _valid_unit_payload(unitType="Pack\n"),
         _valid_unit_payload(unitNumber=0),
         _valid_unit_payload(unitNumber=-1),
+        _valid_unit_payload(unitNumber=units.MAX_UNIT_NUMBER + 1),
         _valid_unit_payload(unitNumber=True),
         _valid_unit_payload(unitNumber="149"),
         _valid_unit_payload(city=""),
@@ -246,6 +249,19 @@ def test_qr_upload_keys_validation_and_magic_bytes() -> None:
 
     upload_key = units.build_unit_qr_upload_key("UNIT#u1", "pm-1", digest, "png", "uuid-1")
     attach_key = units.build_unit_qr_attachment_key("UNIT#u1", "pm-1", digest, "png", "uuid-1")
+    hex_upload_key = units.build_unit_qr_upload_key("UNIT#u1", "pm-1", digest, "png", "abcdef012345")
+    assert units.extract_unit_qr_upload_sha256(hex_upload_key) == digest
+    assert (
+        units.extract_unit_qr_upload_sha256(f"payment-qr-codes/units/u1/pm-1/uploads/{digest.upper()}-abcdef012345.png")
+        == digest
+    )
+    assert units.extract_unit_qr_upload_sha256(upload_key) is None
+    assert (
+        units.extract_unit_qr_upload_sha256("payment-qr-codes/units/u1/pm-1/uploads/0123456789abcdef-abcdef012345.png")
+        is None
+    )
+    assert units.extract_unit_qr_upload_sha256("payment-qr-codes/units/u1/pm-1/uploads/no_hyphen.png") is None
+    assert units.extract_unit_qr_upload_sha256(f"{digest}-bare.png") == digest
     assert upload_key == f"payment-qr-codes/units/u1/pm-1/uploads/{digest}-uuid-1.png"
     assert attach_key == f"payment-qr-codes/units/u1/pm-1/attachments/{digest}-uuid-1.png"
     assert units.validate_unit_qr_upload_key("UNIT#u1", "pm-1", upload_key) == upload_key

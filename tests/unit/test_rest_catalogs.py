@@ -245,6 +245,35 @@ def test_in_use_catalogs_owned_shared_and_stale_shares(ddb: Any) -> None:
     assert status == 200
     assert data == ["CATALOG#cat-a", "CATALOG#cat-b", "CATALOG#cat-c"]
 
+    # Verified Unit Campaigns include their catalogId; non-admin units and rows lacking catalogId are excluded.
+    ddb.Table("kernelworx-units-ue1-dev").put_item(
+        Item={"pk": "UNIT#u1", "sk": "METADATA", "unitId": "UNIT#u1", "displayName": "Pack 1"}
+    )
+    ddb.Table("kernelworx-units-ue1-dev").put_item(
+        Item={
+            "pk": "UNIT#u1",
+            "sk": f"GRANT#{OWNER_ACCOUNT}",
+            "unitId": "UNIT#u1",
+            "accountId": OWNER_ACCOUNT,
+            "role": "UNIT_ADMIN",
+        }
+    )
+    ddb.Table("kernelworx-units-ue1-dev").put_item(
+        Item={"pk": "UNIT#u1", "sk": "CAMPAIGN#UC#1", "unitCampaignId": "UC#1"}
+    )
+    ddb.Table("kernelworx-units-ue1-dev").put_item(
+        Item={"pk": "UNIT#u1", "sk": "CAMPAIGN#UC#nocat", "unitCampaignId": "UC#nocat"}
+    )
+    ddb.Table("kernelworx-units-ue1-dev").put_item(
+        Item={"pk": "UC#1", "sk": "METADATA", "unitCampaignId": "UC#1", "catalogId": "CATALOG#cat-unit"}
+    )
+    ddb.Table("kernelworx-units-ue1-dev").put_item(
+        Item={"pk": "UC#nocat", "sk": "METADATA", "unitCampaignId": "UC#nocat"}
+    )
+    status_unit, data_unit, _ = _call("GET", "/api/v1/catalogs/in-use")
+    assert status_unit == 200
+    assert data_unit == ["CATALOG#cat-a", "CATALOG#cat-b", "CATALOG#cat-c", "CATALOG#cat-unit"]
+
     status_empty, data_empty, _ = _call("GET", "/api/v1/catalogs/in-use", sub="nobody-sub")
     assert status_empty == 200
     assert data_empty == []

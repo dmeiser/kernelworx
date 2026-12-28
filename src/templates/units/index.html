@@ -71,9 +71,11 @@
         hx-post="/api/ui/units"
         hx-target="#kw-main-content"
         hx-swap="innerHTML"
+        hx-target-404="#kw-create-unit-error"
         hx-target-409="#kw-create-unit-error"
         hx-target-422="#kw-create-unit-error"
       >
+        <input type="hidden" name="idempotencyKey" value="{{ idempotency_key }}">
         <div class="kw-grid-2">
           <div class="kw-field">
             <label class="kw-label" for="kw-create-unit-type">Unit Type</label>

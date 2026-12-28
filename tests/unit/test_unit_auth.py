@@ -7,7 +7,7 @@ import boto3
 import pytest
 from moto import mock_aws
 
-from src.utils import unit_auth
+from src.utils import auth, unit_auth
 from src.utils.dynamodb import reset_dynamodb_resource, tables
 from src.utils.errors import AppError, ErrorCode
 from tests.unit.table_schemas import get_all_table_schemas
@@ -89,6 +89,7 @@ def test_verify_unit_admin_consistent_reads_and_failures(ddb: Any, monkeypatch: 
 
 
 def test_list_caller_unit_grants_dedup_filters_pagination_and_sort(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert auth.normalize_permissions is auth._normalize_permissions
     _seed_unit(ddb, "UNIT#b", "Zeta Pack")
     _seed_grant(ddb, "UNIT#b", "ACCOUNT#alice")
     _seed_unit(ddb, "UNIT#a", "alpha pack")
@@ -102,6 +103,9 @@ def test_list_caller_unit_grants_dedup_filters_pagination_and_sort(ddb: Any, mon
     assert unit_auth.list_caller_unit_grants("") == []
     assert unit_auth.list_caller_unit_grants("ACCOUNT#") == []
     assert unit_auth.list_caller_unit_grants(None) == []  # type: ignore[arg-type]
+
+    monkeypatch.setattr(unit_auth, "query_all_items", lambda _table, _kwargs: [{"unitId": ""}])
+    assert unit_auth.list_caller_unit_grants("alice") == []
 
     monkeypatch.setattr(
         unit_auth,
@@ -117,12 +121,27 @@ def test_list_caller_unit_grants_dedup_filters_pagination_and_sort(ddb: Any, mon
             {},
         ],
     )
+    monkeypatch.setattr(
+        tables.units,
+        "get_item",
+        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("list_caller_unit_grants must batch-get")),
+    )
+    batch_calls: list[dict[str, Any]] = []
+    orig_batch_get = unit_auth.batch_get_chunked
+
+    def _recording_batch_get(table_name: str, keys: list[dict[str, Any]], on_item: Any, **kwargs: Any) -> None:
+        batch_calls.append({"table_name": table_name, "keys": keys, "kwargs": kwargs})
+        orig_batch_get(table_name, keys, on_item, **kwargs)
+
+    monkeypatch.setattr(unit_auth, "batch_get_chunked", _recording_batch_get)
     results = unit_auth.list_caller_unit_grants("alice")
     assert [(meta["unitId"], grant["role"]) for meta, grant in results] == [
         ("UNIT#a", "UNIT_ADMIN"),
         ("UNIT#c", "UNIT_ADMIN"),
         ("UNIT#b", "UNIT_ADMIN"),
     ]
+    assert len(batch_calls) == 1
+    assert batch_calls[0]["kwargs"] == {"consistent_read": True}
 
 
 def test_resolve_active_unit_origin(ddb: Any) -> None:

@@ -13,6 +13,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from mypy_boto3_s3.client import S3Client
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_s3_clients: dict[tuple[str | None, str | None, str | None], "S3Client"] = {}
 
 
 def _validate_endpoint_host(env_name: str, parsed: ParseResult) -> None:
@@ -53,15 +54,25 @@ def get_cognito_client() -> Any:
     return boto3.client("cognito-idp", endpoint_url=validated_endpoint_override("COGNITO_ENDPOINT"))
 
 
+def reset_s3_client() -> None:
+    _s3_clients.clear()
+
+
 def get_s3_client(override: Any = None) -> "S3Client":
     if override is not None:
         return cast("S3Client", override)
     endpoint_url = validated_endpoint_override("S3_ENDPOINT")
+    cache_key = (endpoint_url, os.getenv("AWS_DEFAULT_REGION"), os.getenv("AWS_REGION"))
+    if cache_key in _s3_clients:
+        return _s3_clients[cache_key]
     if endpoint_url is not None:
         # Emulators on loopback require SigV4 path-style bucket addressing.
-        return boto3.client(
+        client = boto3.client(
             "s3",
             endpoint_url=endpoint_url,
             config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
         )
-    return boto3.client("s3", endpoint_url=None)
+    else:
+        client = boto3.client("s3", endpoint_url=None)
+    _s3_clients[cache_key] = client
+    return client

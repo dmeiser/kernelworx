@@ -131,7 +131,7 @@ class UnitLiveContext(LiveContext):
         return int(item["version"])
 
     def create_unit(self, user: LiveUser, **overrides: Any) -> dict[str, Any]:
-        unique_num = int(uuid.uuid4().hex[:6], 16) + 100
+        unique_num = (int(uuid.uuid4().hex[:6], 16) % 900_000) + 100
         payload: dict[str, Any] = {
             "unitType": "Pack",
             "unitNumber": unique_num,
@@ -1082,21 +1082,46 @@ def test_unit_concurrency_races_and_invite_throttle(ctx: UnitLiveContext) -> Non
         assert bad.status == 404, f"Attempt {i + 1} returned {bad.status}: {bad.raw}"
     assert _current_throttle_attempts(ctx, throttled_user.account_id) == 10
 
-    eleventh = ctx.request(
+    unused_unit = ctx.create_unit(owner)
+    unused_uid = unused_unit["unitId"]
+    unused_invite = ctx.create_unit_invite(owner, unused_uid)
+    unused_code = unused_invite["inviteCode"]
+    blocked_valid = ctx.request(
         "POST",
         "/api/v1/units/invites/redeem",
         token=throttled_user.id_token,
-        body={"inviteCode": "INVALID000000010"},
+        body={"inviteCode": unused_code},
     )
-    assert eleventh.status == 429, eleventh.raw
-    assert eleventh.body["errorCode"] == "RATE_LIMIT_EXCEEDED", eleventh.raw
+    assert blocked_valid.status == 429, blocked_valid.raw
+    assert blocked_valid.body["errorCode"] == "RATE_LIMIT_EXCEEDED", blocked_valid.raw
     assert _current_throttle_attempts(ctx, throttled_user.account_id) == 11
+    assert ctx.request("GET", f"/api/v1/units/{_seg(unused_uid)}", token=throttled_user.id_token).status == 404
+    admins_unused = ctx.request("GET", f"/api/v1/units/{_seg(unused_uid)}/admins", token=owner.id_token)
+    assert admins_unused.status == 200 and admins_unused.body["adminCount"] == 1
+    bystander_ok = ctx.request(
+        "POST",
+        "/api/v1/units/invites/redeem",
+        token=bystander.id_token,
+        body={"inviteCode": unused_code},
+    )
+    assert bystander_ok.status == 200, bystander_ok.raw
+    assert bystander_ok.body["unitId"] == unused_uid
 
     replay_after = ctx.request(
         "POST", "/api/v1/units/invites/redeem", token=throttled_user.id_token, body={"inviteCode": valid_code}
     )
     assert replay_after.status == 200, replay_after.raw
     assert _current_throttle_attempts(ctx, throttled_user.account_id) == 11
+
+    twelfth_invalid = ctx.request(
+        "POST",
+        "/api/v1/units/invites/redeem",
+        token=throttled_user.id_token,
+        body={"inviteCode": "INVALID000000010"},
+    )
+    assert twelfth_invalid.status == 429, twelfth_invalid.raw
+    assert twelfth_invalid.body["errorCode"] == "RATE_LIMIT_EXCEEDED", twelfth_invalid.raw
+    assert _current_throttle_attempts(ctx, throttled_user.account_id) == 12
 
     # SS-API-06: Concurrent mutual revocations must leave at least one Unit Admin grant.
     revoke_unit = ctx.create_unit(owner)
@@ -1177,7 +1202,7 @@ def test_ui_units_all_htmx_routes_xss_escaping_and_invite_fallback(ctx: UnitLive
     _assert_no_store(bad_create)
     assert 'role="alert"' in bad_create.raw
 
-    unit_num = str(int(uuid.uuid4().hex[:6], 16) + 500)
+    unit_num = str((int(uuid.uuid4().hex[:6], 16) % 900_000) + 500)
     unit_city = f"UiCity{uuid.uuid4().hex[:6]}"
     create_html = _form_request(
         ctx,

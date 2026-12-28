@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional, cast
 import boto3
 from botocore.exceptions import ClientError
 
-from .boto import validated_endpoint_override
+from .boto import reset_s3_client, validated_endpoint_override
 from .errors import AppError, ErrorCode
 from .logging import get_logger
 from .pagination import BASE_BACKOFF_SECONDS, MAX_RETRY_ATTEMPTS
@@ -304,3 +304,4 @@ def reset_dynamodb_resource() -> None:
     global _dynamodb_resource, _dynamodb_client
     _dynamodb_resource = None
     _dynamodb_client = None
+    reset_s3_client()

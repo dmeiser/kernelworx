@@ -170,9 +170,29 @@ def _format_invite(item: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _record_failed_invite_attempt(caller_account_id: str) -> NoReturn:
+def _optional_bool_flag(body: Mapping[str, Any], key: str) -> bool:
+    if key not in body or body[key] is None:
+        return False
+    value = body[key]
+    if not isinstance(value, bool):
+        raise AppError(ErrorCode.INVALID_INPUT, f"{key} must be a boolean")
+    return value
+
+
+def _invite_throttle_key(caller_account_id: str) -> tuple[str, str]:
     window = datetime.now(UTC).strftime("%Y-%m-%dT%H")
-    key = f"UNIT_INVITE_REDEMPTION#{caller_account_id}#WINDOW#{window}"
+    return window, f"UNIT_INVITE_REDEMPTION#{caller_account_id}#WINDOW#{window}"
+
+
+def _enforce_invite_throttle_preflight(caller_account_id: str) -> None:
+    _, key = _invite_throttle_key(caller_account_id)
+    item = tables.public_order_throttles.get_item(Key={"key": key}, ConsistentRead=True).get("Item")
+    if item and int(cast(Any, item.get("attempts", 0))) >= ud.UNIT_INVITE_MAX_FAILED_PER_HOUR:
+        _record_failed_invite_attempt(caller_account_id)
+
+
+def _record_failed_invite_attempt(caller_account_id: str) -> NoReturn:
+    window, key = _invite_throttle_key(caller_account_id)
     attrs = tables.public_order_throttles.update_item(
         Key={"key": key},
         UpdateExpression="ADD attempts :one SET expiresAt = if_not_exists(expiresAt, :exp)",
@@ -219,7 +239,10 @@ def _update_unit_metadata_tx(
         expression_attribute_names=names,
         expression_attribute_values=values,
     )
-    uow.commit(conflict_subcode="VERSION_MISMATCH")
+    uow.commit(
+        conflict_subcode="VERSION_MISMATCH",
+        conflict_message="Unit was modified concurrently — please refresh and try again",
+    )
     return {**dict(updates), "version": next_version, "updatedAt": now, "updatedByAccountId": caller}
 
 
@@ -234,22 +257,16 @@ def _load_redeem_context(code: str, caller: str) -> tuple[str, dict[str, Any], d
     return unit_pk, meta, get_unit_item(unit_pk, str(ids.unit_grant_sk(caller)))
 
 
-def _commit_invite_redeem(
+def _build_invite_redeem_uow(
     code: str,
     caller: str,
     unit_pk: str,
-    meta: Mapping[str, Any],
     existing_grant: Mapping[str, Any] | None,
     idem: IdempotencyGuard,
     fingerprint: str,
-) -> dict[str, Any]:
+    result: dict[str, Any],
+) -> TransactUnitOfWork:
     now = utc_now_iso()
-    result = {
-        "unitId": unit_pk,
-        "displayName": str(meta.get("displayName", "")),
-        "role": unit_auth.UNIT_ADMIN_ROLE,
-        "alreadyAdmin": existing_grant is not None,
-    }
     uow = TransactUnitOfWork()
     uow.delete(
         tables.units.table_name, {"pk": f"INVITE#{code}", "sk": "POINTER"}, condition_expression="attribute_exists(pk)"
@@ -280,6 +297,11 @@ def _commit_invite_redeem(
             expression_attribute_values={":one": 1, ":now": now, ":caller": caller},
         )
     else:
+        uow.condition_check(
+            tables.units.table_name,
+            {"pk": unit_pk, "sk": str(ids.unit_grant_sk(caller))},
+            "attribute_exists(pk)",
+        )
         uow.update(
             tables.units.table_name,
             {"pk": unit_pk, "sk": "METADATA"},
@@ -291,6 +313,41 @@ def _commit_invite_redeem(
     idem.attach_put(
         uow, actor_id=caller, op="redeemUnitInvite", scope=code, fingerprint=fingerprint, result_payload=result
     )
+    return uow
+
+
+def _load_live_redeem_retry_state(
+    code: str,
+    caller: str,
+    unit_pk: str,
+) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
+    pointer = get_unit_item(f"INVITE#{code}", "POINTER")
+    if pointer is None or int(pointer.get("expiresAtEpoch", 0)) <= int(time.time()):
+        return None
+    fresh_meta = get_unit_item(unit_pk, "METADATA")
+    if fresh_meta is None:
+        return None
+    return fresh_meta, get_unit_item(unit_pk, str(ids.unit_grant_sk(caller)))
+
+
+def _commit_invite_redeem(
+    code: str,
+    caller: str,
+    unit_pk: str,
+    meta: Mapping[str, Any],
+    existing_grant: Mapping[str, Any] | None,
+    idem: IdempotencyGuard,
+    fingerprint: str,
+    *,
+    retry_allowed: bool = True,
+) -> dict[str, Any]:
+    result = {
+        "unitId": unit_pk,
+        "displayName": str(meta.get("displayName", "")),
+        "role": unit_auth.UNIT_ADMIN_ROLE,
+        "alreadyAdmin": existing_grant is not None,
+    }
+    uow = _build_invite_redeem_uow(code, caller, unit_pk, existing_grant, idem, fingerprint, result)
     try:
         uow.commit()
     except AppError as exc:
@@ -299,7 +356,20 @@ def _commit_invite_redeem(
         _, saved = idem.check(actor_id=caller, op="redeemUnitInvite", scope=code, payload={"inviteCode": code})
         if saved is not None:
             return saved
+        if retry_allowed:
+            retry_state = _load_live_redeem_retry_state(code, caller, unit_pk)
+            if retry_state is not None:
+                fresh_meta, fresh_grant = retry_state
+                return _commit_invite_redeem(
+                    code, caller, unit_pk, fresh_meta, fresh_grant, idem, fingerprint, retry_allowed=False
+                )
         _record_failed_invite_attempt(caller)
+    logger.info(
+        "UNIT_ADMIN_INVITE_REDEEMED",
+        unit_id=unit_pk,
+        account_id=caller,
+        already_admin=bool(result["alreadyAdmin"]),
+    )
     return result
 
 
@@ -321,7 +391,7 @@ def create_unit(req: HttpRequest) -> HttpResponse:
         _, replay = idem.check(actor_id=req.caller_account_id, op="createUnit", scope=idem_scope, payload=body)
         if replay is not None:
             return json_response(replay, status_code=201)
-    if not bool(body.get("duplicateConfirmed")):
+    if not _optional_bool_flag(body, "duplicateConfirmed"):
         _check_duplicate_metadata(unit_input.metadata_key)
     unit_id, now = str(ids.ensure_unit_id(str(uuid.uuid4()))), utc_now_iso()
     meta_item: dict[str, Any] = {
@@ -395,7 +465,8 @@ def update_unit(req: HttpRequest) -> HttpResponse:
         str(updates.get("city", meta["city"])),
         str(updates.get("state", meta["state"])),
     )
-    if new_meta_key != meta.get("metadataKey") and not bool(body.get("duplicateConfirmed")):
+    duplicate_confirmed = _optional_bool_flag(body, "duplicateConfirmed")
+    if new_meta_key != meta.get("metadataKey") and not duplicate_confirmed:
         _check_duplicate_metadata(new_meta_key, exclude_unit_pk=unit_pk)
     updates["metadataKey"] = new_meta_key
     applied = _update_unit_metadata_tx(unit_pk, updates, expected_version, req.caller_account_id, utc_now_iso())
@@ -434,18 +505,50 @@ def list_unit_admins(req: HttpRequest) -> HttpResponse:
     return json_response({"admins": admins, "adminCount": int(meta.get("adminCount", len(admins)))})
 
 
-def revoke_unit_admin(req: HttpRequest) -> HttpResponse:
-    assert req.caller_account_id is not None
-    meta, _ = unit_auth.verify_unit_admin(req.caller_account_id, req.path_params["unitId"])
-    unit_pk, raw_target = str(meta["unitId"]), req.path_params["accountId"].strip()
+def _resolve_revoke_target(unit_pk: str, raw_target: str) -> tuple[str, str]:
+    if raw_target.startswith("GRANT#"):
+        raise AppError(ErrorCode.NOT_FOUND, "Unit Admin not found")
     target_account_id, target_grant_sk = ids.ensure_account_id(raw_target), ids.unit_grant_sk(raw_target)
     if not target_account_id or not ids.strip_prefix(target_account_id) or not target_grant_sk:
         raise AppError(ErrorCode.NOT_FOUND, "Unit Admin not found")
     if get_unit_item(unit_pk, target_grant_sk) is None:
         raise AppError(ErrorCode.NOT_FOUND, "Unit Admin not found")
+    return target_account_id, target_grant_sk
+
+
+def _handle_revoke_conflict(
+    exc: AppError,
+    unit_pk: str,
+    caller_account_id: str,
+    target_account_id: str,
+    target_grant_sk: str,
+) -> NoReturn:
+    if exc.error_code != ErrorCode.CONFLICT:
+        raise exc
+    if (
+        target_account_id != caller_account_id
+        and get_unit_item(unit_pk, str(ids.unit_grant_sk(caller_account_id))) is None
+    ):
+        raise AppError(ErrorCode.NOT_FOUND, "Unit not found") from exc
+    if get_unit_item(unit_pk, target_grant_sk) is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Unit Admin not found") from exc
+    raise exc
+
+
+def revoke_unit_admin(req: HttpRequest) -> HttpResponse:
+    assert req.caller_account_id is not None
+    meta, _ = unit_auth.verify_unit_admin(req.caller_account_id, req.path_params["unitId"])
+    unit_pk, raw_target = str(meta["unitId"]), req.path_params["accountId"].strip()
+    target_account_id, target_grant_sk = _resolve_revoke_target(unit_pk, raw_target)
     if int(meta.get("adminCount", 1)) <= 1:
         raise AppError(ErrorCode.CONFLICT, "Cannot remove the sole Unit Admin", details={"subcode": "SOLE_UNIT_ADMIN"})
     uow = TransactUnitOfWork()
+    if target_account_id != req.caller_account_id:
+        uow.condition_check(
+            tables.units.table_name,
+            {"pk": unit_pk, "sk": str(ids.unit_grant_sk(req.caller_account_id))},
+            "attribute_exists(pk)",
+        )
     uow.delete(
         tables.units.table_name, {"pk": unit_pk, "sk": target_grant_sk}, condition_expression="attribute_exists(pk)"
     )
@@ -457,13 +560,15 @@ def revoke_unit_admin(req: HttpRequest) -> HttpResponse:
         expression_attribute_values={":one": 1, ":now": utc_now_iso(), ":caller": req.caller_account_id},
     )
     try:
-        uow.commit(conflict_subcode="SOLE_UNIT_ADMIN")
+        uow.commit(conflict_subcode="SOLE_UNIT_ADMIN", conflict_message="Cannot remove the sole Unit Admin")
     except AppError as exc:
-        if exc.error_code != ErrorCode.CONFLICT:
-            raise
-        if get_unit_item(unit_pk, target_grant_sk) is None:
-            raise AppError(ErrorCode.NOT_FOUND, "Unit Admin not found") from exc
-        raise
+        _handle_revoke_conflict(exc, unit_pk, req.caller_account_id, target_account_id, target_grant_sk)
+    logger.info(
+        "UNIT_ADMIN_REVOKED",
+        unit_id=unit_pk,
+        actor_account_id=req.caller_account_id,
+        target_account_id=target_account_id,
+    )
     return json_response({"deleted": True, "accountId": target_account_id})
 
 
@@ -514,7 +619,10 @@ def create_unit_invite(req: HttpRequest) -> HttpResponse:
     uow.put(tables.units.table_name, invite_item, condition_expression="attribute_not_exists(pk)")
     uow.put(tables.units.table_name, pointer_item, condition_expression="attribute_not_exists(pk)")
     _append_invite_count_update(uow, unit_pk, len(live) + 1, int(meta["version"]), now_iso, req.caller_account_id)
-    uow.commit(conflict_subcode="VERSION_MISMATCH")
+    uow.commit(
+        conflict_subcode="VERSION_MISMATCH",
+        conflict_message="Unit was modified concurrently — please try again",
+    )
     return json_response(_format_invite(invite_item), status_code=201)
 
 
@@ -531,7 +639,10 @@ def revoke_unit_invite(req: HttpRequest) -> HttpResponse:
     )
     uow.delete(tables.units.table_name, {"pk": f"INVITE#{code}", "sk": "POINTER"})
     _append_invite_count_update(uow, unit_pk, new_count, int(meta["version"]), utc_now_iso(), req.caller_account_id)
-    uow.commit(conflict_subcode="VERSION_MISMATCH")
+    uow.commit(
+        conflict_subcode="VERSION_MISMATCH",
+        conflict_message="Unit was modified concurrently — please try again",
+    )
     return json_response({"deleted": True, "inviteCode": code})
 
 
@@ -544,6 +655,7 @@ def redeem_unit_invite(req: HttpRequest) -> HttpResponse:
     )
     if replay is not None:
         return json_response(replay)
+    _enforce_invite_throttle_preflight(req.caller_account_id)
     unit_pk, meta, existing_grant = _load_redeem_context(code, req.caller_account_id)
     return json_response(_commit_invite_redeem(code, req.caller_account_id, unit_pk, meta, existing_grant, idem, fp))
 

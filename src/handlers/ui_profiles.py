@@ -183,24 +183,18 @@ def _invite_payload(req: HttpRequest) -> dict[str, Any]:
     return payload
 
 
-def _handle_redeem_not_found(code: Any, exc: AppError) -> HttpResponse:
-    existing = tables.invites.get_item(
-        Key={"inviteCode": str(code).strip().upper()},
-        ConsistentRead=True,
-    ).get("Item")
-    if existing is None:
-        return html_response(
-            render_template(
-                "partials/validation_alert.html",
-                message=exc.message,
-                code=ErrorCode.INVALID_INPUT,
-                details={},
-            ),
-            status_code=422,
-            headers={"X-KW-Invite-Not-Found": "true"},
-            cache_control=_NO_STORE,
-        )
-    raise AppError(ErrorCode.INVALID_INPUT, exc.message) from exc
+def _handle_redeem_not_found(exc: AppError) -> HttpResponse:
+    return html_response(
+        render_template(
+            "partials/validation_alert.html",
+            message=exc.message,
+            code=ErrorCode.INVALID_INPUT,
+            details={},
+        ),
+        status_code=422,
+        headers={"X-KW-Invite-Not-Found": "true"},
+        cache_control=_NO_STORE,
+    )
 
 
 def register_ui_routes(router: Router) -> None:
@@ -226,7 +220,7 @@ def register_ui_routes(router: Router) -> None:
             redeemed = parse_json_response(ops.redeem_invite(_child_request(req, body={"inviteCode": code})))
         except AppError as exc:
             if exc.error_code == ErrorCode.NOT_FOUND:
-                return _handle_redeem_not_found(code, exc)
+                return _handle_redeem_not_found(exc)
             raise
         permissions = [str(item) for item in redeemed.get("permissions", [])]
         message = f"Successfully accepted! You now have {' and '.join(permissions)} access."

@@ -3292,6 +3292,7 @@ class TestAdminDeleteUserOrders:
         ):
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
             mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.units.get_item.return_value = {}
             mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.orders.query.return_value = {"Items": []}
             # Mock profiles query
@@ -3364,6 +3365,7 @@ class TestAdminDeleteUserOrders:
         ):
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
             mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.units.get_item.return_value = {}
             mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.orders.query.return_value = {"Items": []}
             # Mock profiles query
@@ -3429,6 +3431,7 @@ class TestAdminDeleteUserOrders:
             patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
         ):
             mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.units.get_item.return_value = {}
             mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.orders.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
@@ -3544,6 +3547,7 @@ class TestAdminDeleteUserCampaigns:
         ):
             mock_dynamo_resource.return_value.batch_get_item.return_value = {"Responses": {}}
             mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.units.get_item.return_value = {}
             mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.orders.query.return_value = {"Items": []}
             # Mock profiles query
@@ -3604,6 +3608,7 @@ class TestAdminDeleteUserCampaigns:
 
         with patch("src.handlers.deletion_cascade.tables") as mock_tables:
             mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.units.get_item.return_value = {}
             mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.orders.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
@@ -3686,6 +3691,7 @@ class TestAdminDeleteUserCampaigns:
             patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
         ):
             mock_tables.units.query.return_value = {"Items": []}
+            mock_tables.units.get_item.return_value = {}
             mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.orders.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {

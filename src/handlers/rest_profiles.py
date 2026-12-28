@@ -36,8 +36,9 @@ from .transfer_profile_ownership import (
 from .ui_profiles import register_ui_routes
 
 if TYPE_CHECKING:  # pragma: no cover
+    from src.domain.units import UNIT_TYPES
     from src.storage.uow import TransactUnitOfWork
-    from src.utils.auth import _normalize_permissions
+    from src.utils.auth import normalize_permissions
     from src.utils.dynamodb import batch_get_chunked, tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
@@ -47,8 +48,9 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.validation import validate_unit_number
 else:  # pragma: no cover
     try:
+        from domain.units import UNIT_TYPES
         from storage.uow import TransactUnitOfWork
-        from utils.auth import _normalize_permissions
+        from utils.auth import normalize_permissions
         from utils.dynamodb import batch_get_chunked, tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router, json_response
@@ -57,8 +59,9 @@ else:  # pragma: no cover
         from utils.pagination import query_all_items
         from utils.validation import validate_unit_number
     except ModuleNotFoundError:
+        from ..domain.units import UNIT_TYPES
         from ..storage.uow import TransactUnitOfWork
-        from ..utils.auth import _normalize_permissions
+        from ..utils.auth import normalize_permissions
         from ..utils.dynamodb import batch_get_chunked, tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
@@ -71,7 +74,7 @@ router = Router()
 
 _DEFAULT_PAGE_LIMIT = 50
 _MAX_PAGE_LIMIT = 100
-_VALID_UNIT_TYPES = frozenset({"Pack", "Troop", "Crew", "Ship", "Post"})
+_VALID_UNIT_TYPES = frozenset(UNIT_TYPES)
 _VALID_PERMISSIONS = frozenset({"READ", "WRITE"})
 _MAX_SELLER_NAME_LENGTH = 100
 _DEFAULT_INVITE_DAYS = 14
@@ -120,7 +123,10 @@ def _extract_unit_fields(body: Mapping[str, Any]) -> dict[str, Any]:
     if body.get("unitType") is not None:
         unit_type = body["unitType"]
         if not isinstance(unit_type, str) or unit_type not in _VALID_UNIT_TYPES:
-            raise AppError(ErrorCode.INVALID_INPUT, "unitType must be one of: Crew, Pack, Post, Ship, Troop")
+            raise AppError(
+                ErrorCode.INVALID_INPUT,
+                f"unitType must be one of: {', '.join(sorted(_VALID_UNIT_TYPES))}",
+            )
         fields["unitType"] = unit_type
     if body.get("unitNumber") is not None:
         validated = validate_unit_number(body["unitNumber"], required=False)
@@ -192,7 +198,7 @@ def _get_owned_profile(caller_account_id: str, db_profile_id: str) -> dict[str, 
 
 
 def _has_accessible_permission(share: Mapping[str, Any]) -> bool:
-    permissions = _normalize_permissions(share.get("permissions", []))
+    permissions = normalize_permissions(share.get("permissions", []))
     return "READ" in permissions or "WRITE" in permissions
 
 
@@ -224,7 +230,11 @@ def _require_owner_or_split(caller_account_id: str, db_profile_id: str) -> dict[
     raise AppError(ErrorCode.NOT_FOUND, f"Profile {db_profile_id} not found")
 
 
-def _load_latest_campaigns(profiles: list[dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+def _project_latest_campaign(item: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in item.items() if k not in ("publicOrders", "publicOrderCount")}
+
+
+def _batch_load_pinned_campaigns(profiles: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     keys: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for profile in profiles:
@@ -233,15 +243,39 @@ def _load_latest_campaigns(profiles: list[dict[str, Any]]) -> dict[tuple[str, st
         if isinstance(pid, str) and isinstance(cid, str) and cid and (pid, cid) not in seen:
             seen.add((pid, cid))
             keys.append({"profileId": pid, "campaignId": cid})
-    loaded: dict[tuple[str, str], dict[str, Any]] = {}
+    loaded: dict[str, dict[str, Any]] = {}
 
     def _on_item(item: dict[str, Any]) -> None:
-        if item.get("isActive") is False:
-            return
-        projected = {k: v for k, v in item.items() if k not in ("publicOrders", "publicOrderCount")}
-        loaded[(str(item["profileId"]), str(item["campaignId"]))] = projected
+        if item.get("isActive") is not False:
+            loaded[str(item["profileId"])] = _project_latest_campaign(item)
 
     batch_get_chunked(tables.campaigns.table_name, keys, _on_item)
+    return loaded
+
+
+def _query_newest_active_campaign(profile_id: str) -> dict[str, Any] | None:
+    rows = query_all_items(
+        tables.campaigns,
+        {
+            "IndexName": "profileId-createdAt-index",
+            "KeyConditionExpression": Key("profileId").eq(profile_id),
+            "ScanIndexForward": False,
+        },
+    )
+    for row in rows:
+        if row.get("isActive") is not False:
+            return _project_latest_campaign(row)
+    return None
+
+
+def _load_latest_campaigns(profiles: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    loaded = _batch_load_pinned_campaigns(profiles)
+    for pid in dict.fromkeys(str(p["profileId"]) for p in profiles if p.get("profileId")):
+        if pid in loaded:
+            continue
+        fallback = _query_newest_active_campaign(pid)
+        if fallback is not None:
+            loaded[pid] = fallback
     return loaded
 
 
@@ -250,11 +284,10 @@ def _format_profile(
     *,
     is_owner: bool,
     permissions: list[str],
-    campaigns: Mapping[tuple[str, str], dict[str, Any]] | None = None,
+    campaigns: Mapping[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     pid = str(profile["profileId"])
-    cid = profile.get("latestCampaignId")
-    latest = campaigns.get((pid, str(cid))) if campaigns is not None and cid else None
+    latest = campaigns.get(pid) if campaigns is not None else None
     return {
         **dict(profile),
         "isOwner": is_owner,
@@ -376,7 +409,7 @@ def list_shared_profiles(req: HttpRequest) -> HttpResponse:
         _format_profile(
             profiles_by_id[pid],
             is_owner=False,
-            permissions=_normalize_permissions(share.get("permissions", [])),
+            permissions=normalize_permissions(share.get("permissions", [])),
             campaigns=campaigns,
         )
         for pid, share in share_by_profile.items()
@@ -428,7 +461,7 @@ def _resolve_redeemable_invite(invite_code: str, caller_account_id: str) -> tupl
     ).get("Item")
     if profile is None:
         raise AppError(ErrorCode.NOT_FOUND, "Invite not found or expired")
-    return owner_id, created_by_id, db_profile_id, _normalize_permissions(invite.get("permissions", []))
+    return owner_id, created_by_id, db_profile_id, normalize_permissions(invite.get("permissions", []))
 
 
 def _commit_invite_redemption(
@@ -514,7 +547,7 @@ def get_profile(req: HttpRequest) -> HttpResponse:
         _format_profile(
             shared["profile"],
             is_owner=False,
-            permissions=_normalize_permissions(shared["share"].get("permissions", [])),
+            permissions=normalize_permissions(shared["share"].get("permissions", [])),
             campaigns=campaigns,
         )
     )
@@ -568,7 +601,7 @@ def delete_profile(req: HttpRequest) -> HttpResponse:
 
     campaigns = query_all_items(
         tables.campaigns,
-        {"KeyConditionExpression": Key("profileId").eq(db_profile_id)},
+        {"KeyConditionExpression": Key("profileId").eq(db_profile_id), "ConsistentRead": True},
     )
     check_profile_deletion_guards(db_profile_id, campaigns)
     _cascade_delete_profile(req.caller_account_id, db_profile_id, campaigns)
@@ -583,7 +616,7 @@ def list_shares(req: HttpRequest) -> HttpResponse:
         shared = _get_valid_share(req.caller_account_id, db_profile_id)
         if shared is None:
             raise AppError(ErrorCode.NOT_FOUND, f"Profile {req.path_params['profileId']} not found")
-        if "WRITE" not in _normalize_permissions(shared["share"].get("permissions", [])):
+        if "WRITE" not in normalize_permissions(shared["share"].get("permissions", [])):
             raise AppError(ErrorCode.FORBIDDEN, "WRITE access required to list shares")
 
     shares = query_all_items(

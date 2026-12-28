@@ -9,6 +9,7 @@ from urllib.parse import quote, urlparse
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import parse_stored_cents
+    from src.domain.units import UNIT_TYPES
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router
@@ -30,6 +31,7 @@ if TYPE_CHECKING:  # pragma: no cover
 else:  # pragma: no cover
     try:
         from domain.money import parse_stored_cents
+        from domain.units import UNIT_TYPES
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router
@@ -50,6 +52,7 @@ else:  # pragma: no cover
         )
     except ModuleNotFoundError:
         from ..domain.money import parse_stored_cents
+        from ..domain.units import UNIT_TYPES
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router
@@ -75,12 +78,7 @@ _LOOPBACK_HOST_RE = re.compile(r"^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}
 _ADDRESS_FIELDS = ("street", "city", "state", "zipCode")
 _UNIT_TYPES: tuple[dict[str, str], ...] = (
     {"value": "", "label": "None"},
-    {"value": "Pack", "label": "Pack"},
-    {"value": "Troop", "label": "Troop"},
-    {"value": "Crew", "label": "Crew"},
-    {"value": "Ship", "label": "Ship"},
-    {"value": "Post", "label": "Post"},
-    {"value": "Club", "label": "Club"},
+    *({"value": t, "label": t} for t in UNIT_TYPES),
 )
 
 

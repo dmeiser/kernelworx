@@ -87,8 +87,15 @@ def _check_profile_unit_membership(db_profile_id: str) -> None:
             "KeyConditionExpression": Key("profileId").eq(db_profile_id),
         },
     )
-    if any(item.get("status") == "ACTIVE" for item in memberships):
-        raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with active Unit Campaign membership")
+    for item in memberships:
+        if item.get("status") != "ACTIVE":
+            continue
+        canonical = tables.units.get_item(
+            Key={"pk": str(item["unitCampaignId"]), "sk": f"MEMBER#{db_profile_id}"},
+            ConsistentRead=True,
+        ).get("Item")
+        if canonical and canonical.get("status") == "ACTIVE":
+            raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with active Unit Campaign membership")
 
 
 def _check_profile_custody(db_profile_id: str) -> None:
@@ -103,9 +110,20 @@ def _check_profile_custody(db_profile_id: str) -> None:
         raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with Scout custody inventory balance")
 
 
+def _campaign_has_active_unit_guard(campaign_id: str) -> bool:
+    guard = tables.units.get_item(
+        Key={"pk": f"CAMPAIGN_JOIN#{campaign_id}", "sk": "GUARD"},
+        ConsistentRead=True,
+    ).get("Item")
+    return bool(guard and guard.get("activeUnitCampaignId"))
+
+
 def _check_profile_orders(db_profile_id: str, campaigns: list[Dict[str, Any]] | None) -> None:
     target_campaigns = (
-        query_all_items(tables.campaigns, {"KeyConditionExpression": Key("profileId").eq(db_profile_id)})
+        query_all_items(
+            tables.campaigns,
+            {"KeyConditionExpression": Key("profileId").eq(db_profile_id), "ConsistentRead": True},
+        )
         if campaigns is None
         else campaigns
     )
@@ -113,7 +131,12 @@ def _check_profile_orders(db_profile_id: str, campaigns: list[Dict[str, Any]] | 
         campaign_id = campaign.get("campaignId")
         if not campaign_id:
             continue
-        orders = query_all_items(tables.orders, {"KeyConditionExpression": Key("campaignId").eq(campaign_id)})
+        if _campaign_has_active_unit_guard(str(campaign_id)):
+            raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with active Unit Campaign membership")
+        orders = query_all_items(
+            tables.orders,
+            {"KeyConditionExpression": Key("campaignId").eq(campaign_id), "ConsistentRead": True},
+        )
         if any(_order_blocks_deletion(order) for order in orders):
             raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with Unit or fulfilled orders")
 

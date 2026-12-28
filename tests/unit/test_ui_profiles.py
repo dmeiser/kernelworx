@@ -550,7 +550,7 @@ def test_redeem_invite_success_code_aliases_and_validation_alerts() -> None:
         form=True,
     )
     assert expired_resp["statusCode"] == 422
-    assert "X-KW-Invite-Not-Found" not in expired_resp["headers"]
+    assert expired_resp["headers"]["X-KW-Invite-Not-Found"] == "true"
     assert "Invite not found or expired" in expired_resp["body"]
 
     _invites().put_item(
@@ -572,7 +572,7 @@ def test_redeem_invite_success_code_aliases_and_validation_alerts() -> None:
         form=True,
     )
     assert used_resp["statusCode"] == 422
-    assert "X-KW-Invite-Not-Found" not in used_resp["headers"]
+    assert used_resp["headers"]["X-KW-Invite-Not-Found"] == "true"
 
     from unittest.mock import patch
 

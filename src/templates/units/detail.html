@@ -19,12 +19,17 @@
 
   <section class="kw-paper kw-paper--padded" aria-labelledby="kw-unit-settings-heading">
     <h2 id="kw-unit-settings-heading" class="kw-h6 kw-gutter-bottom">Unit Settings</h2>
-    <div id="kw-unit-settings-error" class="kw-error-slot"></div>
+    <div id="kw-unit-settings-error" class="kw-error-slot">
+      {% if settings_error %}
+      <div class="kw-callout kw-callout--error" role="alert">{{ settings_error }}</div>
+      {% endif %}
+    </div>
     <form
       class="kw-stack"
       hx-post="/api/ui/units/{{ unit.unitId | urlencode }}"
       hx-target="#kw-main-content"
       hx-swap="innerHTML"
+      hx-target-404="#kw-unit-settings-error"
       hx-target-409="#kw-unit-settings-error"
       hx-target-422="#kw-unit-settings-error"
     >
@@ -179,6 +184,7 @@
                 hx-delete="/api/ui/units/{{ unit.unitId | urlencode }}/admins/{{ admin.accountId | urlencode }}"
                 hx-target="#kw-main-content"
                 hx-swap="innerHTML"
+                hx-target-404="#kw-unit-admins-error"
                 hx-target-409="#kw-unit-admins-error"
                 hx-target-422="#kw-unit-admins-error"
               >
@@ -208,6 +214,7 @@
       hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/invites"
       hx-target="#kw-main-content"
       hx-swap="innerHTML"
+      hx-target-404="#kw-unit-invites-error"
       hx-target-409="#kw-unit-invites-error"
       hx-target-422="#kw-unit-invites-error"
     >
@@ -263,6 +270,7 @@
                   hx-delete="/api/ui/units/{{ unit.unitId | urlencode }}/invites/{{ inv.inviteCode | urlencode }}"
                   hx-target="#kw-main-content"
                   hx-swap="innerHTML"
+                  hx-target-404="#kw-unit-invites-error"
                   hx-target-409="#kw-unit-invites-error"
                   hx-target-422="#kw-unit-invites-error"
                 >
@@ -336,6 +344,7 @@
     role="dialog"
     aria-modal="true"
     aria-labelledby="kw-create-uc-dialog-title"
+    data-reset-on-close="true"
   >
     <h2 id="kw-create-uc-dialog-title" class="kw-dialog-title">Create Unit Campaign</h2>
     <div class="kw-dialog-content kw-stack">
@@ -345,6 +354,7 @@
         hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/campaigns"
         hx-target="#kw-main-content"
         hx-swap="innerHTML"
+        hx-target-404="#kw-create-uc-error"
         hx-target-409="#kw-create-uc-error"
         hx-target-422="#kw-create-uc-error"
       >

@@ -22,7 +22,7 @@ else:  # pragma: no cover
 
 UNIT_TYPES: tuple[str, ...] = ("Pack", "Troop", "Crew", "Ship", "Post", "Club", "District", "Council", "Other")
 
-# Duplicated from utils.ui_helpers to keep src/domain/ free of botocore imports.
+# Authoritative US state list re-exported by utils.ui_helpers so src/domain/ stays free of botocore imports.
 US_STATES: tuple[str, ...] = (
     "AL",
     "AK",
@@ -82,6 +82,7 @@ COUNCIL_NEED_BASES: tuple[str, ...] = ("PHYSICAL_STOCK", "AFTER_ASSIGNMENTS")
 BUILTIN_UNIT_PAYMENT_METHODS: tuple[str, ...] = ("Cash", "Check", "Other")
 RESERVED_PAYMENT_METHOD_NAMES: frozenset[str] = frozenset({"cash", "check", "other"})
 
+MAX_UNIT_NUMBER = 999_999
 MAX_CUSTOM_PAYMENT_METHODS = 50
 MAX_ACTIVE_UNIT_INVITES = 20
 MAX_UNIT_INVITE_DAYS = 14
@@ -182,7 +183,7 @@ def _validate_unit_type(value: Any) -> str:
 
 
 def _validate_unit_number(value: Any) -> int:
-    return _require_int_in_range(value, "unitNumber", minimum=1)
+    return _require_int_in_range(value, "unitNumber", minimum=1, maximum=MAX_UNIT_NUMBER)
 
 
 def _validate_bounded_text(value: Any, label: str, max_length: int) -> str:
@@ -371,6 +372,12 @@ def validate_qr_upload_request(content_type: Any, sha256: Any = None) -> tuple[s
     if not _SHA256_HEX_RE.fullmatch(cleaned_sha):
         raise AppError(ErrorCode.INVALID_INPUT, "sha256 must be a 64-character hex string")
     return mime, ext, cleaned_sha.lower()
+
+
+def extract_unit_qr_upload_sha256(s3_key: str) -> str | None:
+    filename = s3_key.rsplit("/", 1)[-1]
+    token, sep, _ = filename.rpartition("-")
+    return token.lower() if sep and _SHA256_HEX_RE.fullmatch(token) else None
 
 
 def build_unit_qr_upload_key(

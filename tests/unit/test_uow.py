@@ -155,6 +155,24 @@ class TestTransactUnitOfWork:
         assert raised.value.error_code == expected_code
         assert raised.value.details == expected_details
 
+    def test_commit_custom_conflict_message_and_default(self) -> None:
+        client = MagicMock()
+        client.transact_write_items.side_effect = _client_error(
+            "TransactionCanceledException", [{"Code": "ConditionalCheckFailed"}]
+        )
+        uow_default = TransactUnitOfWork(client=client)
+        uow_default.put("t", {"pk": "A"})
+        with pytest.raises(AppError) as default_exc:
+            uow_default.commit(conflict_subcode="VERSION_MISMATCH")
+        assert default_exc.value.message == "Transaction condition failed"
+
+        uow_custom = TransactUnitOfWork(client=client)
+        uow_custom.put("t", {"pk": "A"})
+        with pytest.raises(AppError) as custom_exc:
+            uow_custom.commit(conflict_subcode="VERSION_MISMATCH", conflict_message="Custom conflict")
+        assert custom_exc.value.message == "Custom conflict"
+        assert custom_exc.value.details == {"subcode": "VERSION_MISMATCH"}
+
 
 class TestExpectedVersionAndFingerprint:
     def test_expected_version_condition(self) -> None:

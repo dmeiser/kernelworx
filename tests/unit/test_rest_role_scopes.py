@@ -613,6 +613,22 @@ def test_rest_catalogs_stays_within_account_reporting_role(
     ddb.Table(TABLE_NAMES["campaigns"]).put_item(
         Item={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1", "catalogId": "CATALOG#managed-1"}
     )
+    ddb.Table(TABLE_NAMES["units"]).put_item(
+        Item={"pk": "UNIT#u1", "sk": "METADATA", "unitId": "UNIT#u1", "displayName": "Pack 1"}
+    )
+    ddb.Table(TABLE_NAMES["units"]).put_item(
+        Item={
+            "pk": "UNIT#u1",
+            "sk": f"GRANT#{OWNER_ACCOUNT}",
+            "unitId": "UNIT#u1",
+            "accountId": OWNER_ACCOUNT,
+            "role": "UNIT_ADMIN",
+        }
+    )
+    ddb.Table(TABLE_NAMES["units"]).put_item(Item={"pk": "UNIT#u1", "sk": "CAMPAIGN#UC#1", "unitCampaignId": "UC#1"})
+    ddb.Table(TABLE_NAMES["units"]).put_item(
+        Item={"pk": "UC#1", "sk": "METADATA", "unitCampaignId": "UC#1", "catalogId": "CATALOG#managed-1"}
+    )
     recorder.attach()
 
     status, _ = _invoke(rest_catalogs.lambda_handler, _event("GET", "/api/v1/catalogs/managed"))

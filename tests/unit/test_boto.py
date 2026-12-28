@@ -8,8 +8,10 @@ from src.utils.boto import (
     _validated_endpoint_override,
     get_cognito_client,
     get_s3_client,
+    reset_s3_client,
     validated_endpoint_override,
 )
+from src.utils.dynamodb import reset_dynamodb_resource
 
 
 class TestGetCognitoClient:
@@ -71,6 +73,31 @@ class TestGetS3Client:
         with patch("src.utils.boto.boto3.client") as mock_client:
             assert get_s3_client(sentinel_client) is sentinel_client
             mock_client.assert_not_called()
+
+    def test_memoization_cache_key_and_reset(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("S3_ENDPOINT", raising=False)
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
+        monkeypatch.delenv("AWS_REGION", raising=False)
+        reset_s3_client()
+        with patch("src.utils.boto.boto3.client") as mock_client:
+            c1, c2, c3, c4 = MagicMock(), MagicMock(), MagicMock(), MagicMock()
+            mock_client.side_effect = [c1, c2, c3, c4]
+            assert get_s3_client() is c1
+            assert get_s3_client() is c1
+            assert mock_client.call_count == 1
+
+            monkeypatch.setenv("AWS_REGION", "us-west-2")
+            assert get_s3_client() is c2
+            assert mock_client.call_count == 2
+
+            monkeypatch.setenv("S3_ENDPOINT", "http://localhost:4566")
+            assert get_s3_client() is c3
+            assert mock_client.call_count == 3
+
+            reset_dynamodb_resource()
+            assert get_s3_client() is c4
+            assert mock_client.call_count == 4
+        reset_s3_client()
 
 
 class TestEndpointOverrideValidation:

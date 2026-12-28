@@ -73,21 +73,29 @@ def _default_dynamodb_client() -> Any:
     return get_dynamodb_client()
 
 
-def _map_cancellation(reasons: Sequence[Mapping[str, Any]], conflict_subcode: str | None) -> AppError:
+def _map_cancellation(
+    reasons: Sequence[Mapping[str, Any]],
+    conflict_subcode: str | None,
+    conflict_message: str | None = None,
+) -> AppError:
     codes = {str(reason.get("Code", "")) for reason in reasons}
     if codes & _REASON_THROTTLING_CODES:
         return AppError(ErrorCode.RESOURCE_BUSY, "Transaction conflicted with concurrent writes")
     if "ConditionalCheckFailed" in codes:
         details = {"subcode": conflict_subcode} if conflict_subcode else None
-        return AppError(ErrorCode.CONFLICT, "Transaction condition failed", details=details)
+        return AppError(ErrorCode.CONFLICT, conflict_message or "Transaction condition failed", details=details)
     return AppError(ErrorCode.DATABASE_ERROR, "Transaction canceled")
 
 
-def _map_client_error(exc: ClientError, conflict_subcode: str | None) -> AppError:
+def _map_client_error(
+    exc: ClientError,
+    conflict_subcode: str | None,
+    conflict_message: str | None = None,
+) -> AppError:
     response = exc.response
     code = response.get("Error", {}).get("Code", "")
     if code == "TransactionCanceledException":
-        return _map_cancellation(response.get("CancellationReasons", []), conflict_subcode)
+        return _map_cancellation(response.get("CancellationReasons", []), conflict_subcode, conflict_message)
     if code in ALL_TRANSIENT_ERROR_CODES:
         return AppError(ErrorCode.RESOURCE_BUSY, "Database is temporarily busy")
     return AppError(ErrorCode.DATABASE_ERROR, "Database transaction failed")
@@ -194,13 +202,13 @@ class TransactUnitOfWork:
         )
         self._append("ConditionCheck", operation)
 
-    def commit(self, *, conflict_subcode: str | None = None) -> None:
+    def commit(self, *, conflict_subcode: str | None = None, conflict_message: str | None = None) -> None:
         if not self._items:
             return
         try:
             self._client().transact_write_items(TransactItems=self._items)
         except ClientError as exc:
-            raise _map_client_error(exc, conflict_subcode) from exc
+            raise _map_client_error(exc, conflict_subcode, conflict_message) from exc
 
 
 def expected_version_condition(expected_version: int) -> tuple[str, dict[str, Any]]:

@@ -223,6 +223,20 @@ def test_units_crud_idempotency_and_duplicate_metadata() -> None:
     confirmed = _seed_unit(duplicateConfirmed=True)
     assert confirmed["unitId"] != created["unitId"]
 
+    for bad_flag in ("true", "false", 1):
+        s_bad_flag, _ = _call(
+            "POST",
+            "/api/v1/units",
+            body={
+                "unitType": "Pack",
+                "unitNumber": 42,
+                "city": "Denver",
+                "state": "CO",
+                "duplicateConfirmed": bad_flag,
+            },
+        )
+        assert s_bad_flag == 400
+
     assert len(_call("GET", "/api/v1/units")[1]["units"]) == 2
     uid = created["unitId"]
     assert _call("GET", f"/api/v1/units/{_enc(uid)}")[0] == 200
@@ -263,6 +277,15 @@ def test_units_crud_idempotency_and_duplicate_metadata() -> None:
     )
     assert status == 409 and patch_dup["error"]["details"]["subcode"] == "DUPLICATE_UNIT_METADATA"
 
+    assert (
+        _call(
+            "PATCH",
+            f"/api/v1/units/{_enc(other['unitId'])}",
+            body={"expectedVersion": 1, "unitNumber": 42, "city": "Denver", "duplicateConfirmed": "true"},
+        )[0]
+        == 400
+    )
+
     status, patch_ok = _call(
         "PATCH",
         f"/api/v1/units/{_enc(other['unitId'])}",
@@ -283,6 +306,7 @@ def test_admins_invites_redeem_and_throttling(capsys: Any) -> None:
     assert status == 200 and admins["adminCount"] == 1 and admins["admins"][0]["email"] == "owner@example.com"
 
     assert _call("DELETE", f"/api/v1/units/{_enc(uid)}/admins/ACCOUNT%23")[0] == 404
+    assert _call("DELETE", f"/api/v1/units/{_enc(uid)}/admins/{_enc(f'GRANT#{COLLAB_ID}')}")[0] == 404
     assert _call("DELETE", f"/api/v1/units/{_enc(uid)}/admins/{OTHER_SUB}")[0] == 404
     status, sole = _call("DELETE", f"/api/v1/units/{_enc(uid)}/admins/{OWNER_SUB}")
     assert status == 409 and sole["error"]["details"]["subcode"] == "SOLE_UNIT_ADMIN"
@@ -337,6 +361,13 @@ def test_admins_invites_redeem_and_throttling(capsys: Any) -> None:
     assert _call("GET", f"/api/v1/units/{_enc(uid)}/admins")[1]["adminCount"] == 2
     assert _call("GET", f"/api/v1/units/{_enc(uid)}")[1]["activeInviteCount"] == ud.MAX_ACTIVE_UNIT_INVITES - 2
 
+    # Valid redemption succeeds before hitting the throttle limit (attempts == 9).
+    pre_ok_unit = _seed_unit(number=101, city="Boulder")
+    pre_ok_inv = _call("POST", f"/api/v1/units/{_enc(pre_ok_unit['unitId'])}/invites")[1]["inviteCode"]
+    _, pre_ok_key = rest_units._invite_throttle_key("ACCOUNT#near-limit")
+    _throttles().put_item(Item={"key": pre_ok_key, "attempts": 9, "expiresAt": int(time.time()) + 3600})
+    assert _call("POST", "/api/v1/units/invites/redeem", sub="near-limit", body={"inviteCode": pre_ok_inv})[0] == 200
+
     # Expired pointer fails and increments throttle; missing unit metadata also fails.
     _units().put_item(Item={"pk": "INVITE#EXPIRED000000000", "sk": "POINTER", "unitId": uid, "expiresAtEpoch": 1000})
     assert (
@@ -353,25 +384,61 @@ def test_admins_invites_redeem_and_throttling(capsys: Any) -> None:
     assert (
         _call("POST", "/api/v1/units/invites/redeem", sub=OTHER_SUB, body={"inviteCode": "GHOST00000000000"})[0] == 404
     )
-    # 8 more failures => 10th still 404, 11th => 429 + structured log.
+    # 8 more failures => 10th still 404, 11th => 429 + structured log (even with a valid unused invite!).
     for _ in range(8):
         assert (
             _call("POST", "/api/v1/units/invites/redeem", sub=OTHER_SUB, body={"inviteCode": "MISSING000000000"})[0]
             == 404
         )
-    status, limited = _call(
-        "POST", "/api/v1/units/invites/redeem", sub=OTHER_SUB, body={"inviteCode": "MISSING000000000"}
+    # Seed a completed redemption for OTHER_SUB to confirm replay stays 200 while throttled.
+    from src.storage.uow import request_fingerprint
+
+    unused_unit = _seed_unit(number=102, city="Golden")
+    unused_code = _call("POST", f"/api/v1/units/{_enc(unused_unit['unitId'])}/invites")[1]["inviteCode"]
+    replay_seed_code = active_codes[3]
+    _units().put_item(
+        Item={
+            "pk": f"IDEM#ACCOUNT#{OTHER_SUB}#redeemUnitInvite#{replay_seed_code}",
+            "sk": "IDEM",
+            "status": "COMPLETED",
+            "requestFingerprint": request_fingerprint({"inviteCode": replay_seed_code}),
+            "expiresAtEpoch": int(time.time()) + 3600,
+            "resultPayload": {"unitId": uid, "displayName": "Pack 42", "role": "UNIT_ADMIN", "alreadyAdmin": False},
+        }
     )
+    status, limited = _call("POST", "/api/v1/units/invites/redeem", sub=OTHER_SUB, body={"inviteCode": unused_code})
     assert status == 429 and limited["errorCode"] == "RATE_LIMIT_EXCEEDED"
+    assert _call("GET", f"/api/v1/units/{_enc(unused_unit['unitId'])}", sub=OTHER_SUB)[0] == 404
+    assert _call("POST", "/api/v1/units/invites/redeem", sub="bystander-1", body={"inviteCode": unused_code})[0] == 200
+    assert _call("POST", "/api/v1/units/invites/redeem", sub=OTHER_SUB, body={"inviteCode": replay_seed_code})[0] == 200
     logs = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip().startswith("{")]
     assert any(rec["message"] == "INVITE_REDEMPTION_THROTTLE" and rec["level"] == "WARNING" for rec in logs)
+    assert any(rec["message"] == "UNIT_ADMIN_INVITE_REDEEMED" for rec in logs)
 
-    # Concurrent conflict branches on redeem and revoke.
+    # Concurrent conflict branches on redeem (retry success, retry abort paths, double conflict) and revoke.
     third_code = active_codes[2]
     with patch.object(rest_units.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.RESOURCE_BUSY, "busy")):
         assert _call("POST", "/api/v1/units/invites/redeem", sub=COLLAB_SUB, body={"inviteCode": third_code})[0] == 503
+    with patch.object(
+        rest_units.TransactUnitOfWork, "commit", side_effect=[AppError(ErrorCode.CONFLICT, "race"), None]
+    ):
+        assert (
+            _call("POST", "/api/v1/units/invites/redeem", sub="racer-retry", body={"inviteCode": third_code})[0] == 200
+        )
+    assert _call("POST", "/api/v1/units/invites/redeem", sub="racer-retry", body={"inviteCode": third_code})[0] == 200
+    fourth_code = active_codes[4]
     with patch.object(rest_units.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "race")):
-        assert _call("POST", "/api/v1/units/invites/redeem", sub="racer-9", body={"inviteCode": third_code})[0] == 404
+        assert (
+            _call("POST", "/api/v1/units/invites/redeem", sub="racer-double", body={"inviteCode": fourth_code})[0]
+            == 404
+        )
+    with (
+        patch.object(rest_units.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "race")),
+        patch.object(rest_units, "_load_live_redeem_retry_state", return_value=None),
+    ):
+        assert _call("POST", "/api/v1/units/invites/redeem", sub="racer-9", body={"inviteCode": fourth_code})[0] == 404
+    assert rest_units._load_live_redeem_retry_state("MISSING000000000", "ACCOUNT#x", uid) is None
+    assert rest_units._load_live_redeem_retry_state("GHOST00000000000", "ACCOUNT#x", "UNIT#missing") is None
     with (
         patch.object(rest_units.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "race")),
         patch.object(
@@ -380,20 +447,38 @@ def test_admins_invites_redeem_and_throttling(capsys: Any) -> None:
             side_effect=[("fp", None), ("fp", {"unitId": uid, "role": "UNIT_ADMIN"})],
         ),
     ):
-        assert _call("POST", "/api/v1/units/invites/redeem", sub="racer-10", body={"inviteCode": third_code})[0] == 200
+        assert _call("POST", "/api/v1/units/invites/redeem", sub="racer-10", body={"inviteCode": fourth_code})[0] == 200
 
     with patch.object(rest_units.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.RESOURCE_BUSY, "busy")):
         assert _call("DELETE", f"/api/v1/units/{_enc(uid)}/admins/{COLLAB_SUB}")[0] == 503
     with patch.object(rest_units.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "race")):
         assert _call("DELETE", f"/api/v1/units/{_enc(uid)}/admins/{COLLAB_SUB}")[0] == 409
     with (
-        patch.object(rest_units.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "gone")),
+        patch.object(rest_units.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "caller-gone")),
         patch.object(rest_units, "get_unit_item", side_effect=[{"pk": uid}, None]),
     ):
-        assert _call("DELETE", f"/api/v1/units/{_enc(uid)}/admins/{COLLAB_SUB}")[0] == 404
+        caller_gone_status, caller_gone_body = _call("DELETE", f"/api/v1/units/{_enc(uid)}/admins/{COLLAB_SUB}")
+        assert caller_gone_status == 404 and caller_gone_body["message"] == "Unit not found"
+    with (
+        patch.object(rest_units.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "target-gone")),
+        patch.object(rest_units, "get_unit_item", side_effect=[{"pk": uid}, {"pk": uid}, None]),
+    ):
+        target_gone_status, target_gone_body = _call("DELETE", f"/api/v1/units/{_enc(uid)}/admins/{COLLAB_SUB}")
+        assert target_gone_status == 404 and target_gone_body["message"] == "Unit Admin not found"
 
     assert _call("DELETE", f"/api/v1/units/{_enc(uid)}/admins/{COLLAB_SUB}")[0] == 200
+    assert _call("DELETE", f"/api/v1/units/{_enc(uid)}/admins/racer-retry")[0] == 200
     assert _call("GET", f"/api/v1/units/{_enc(uid)}/admins")[1]["adminCount"] == 1
+    revoke_logs = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip().startswith("{")]
+    assert any(rec["message"] == "UNIT_ADMIN_REVOKED" for rec in revoke_logs)
+
+    # Self-revoke when adminCount == 2 succeeds without caller condition_check.
+    self_unit = _seed_unit(number=103, city="Lakewood")
+    self_uid = self_unit["unitId"]
+    self_inv = _call("POST", f"/api/v1/units/{_enc(self_uid)}/invites")[1]["inviteCode"]
+    assert _call("POST", "/api/v1/units/invites/redeem", sub=COLLAB_SUB, body={"inviteCode": self_inv})[0] == 200
+    assert _call("DELETE", f"/api/v1/units/{_enc(self_uid)}/admins/{OWNER_SUB}")[0] == 200
+    assert _call("GET", f"/api/v1/units/{_enc(self_uid)}", sub=OWNER_SUB)[0] == 404
 
 
 def test_payment_methods_and_two_prefix_qr_lifecycle() -> None:
@@ -446,7 +531,7 @@ def test_payment_methods_and_two_prefix_qr_lifecycle() -> None:
     assert status == 200 and "/uploads/" in ticket["s3Key"]
     upload_key = ticket["s3Key"]
 
-    # Reject attachments/ key and missing staging object.
+    # Reject attachments/ key and missing staging object (without attempting delete).
     attach_fake = upload_key.replace("/uploads/", "/attachments/")
     assert _call("POST", f"{base}/{mid}/qr-confirm", body={"s3Key": attach_fake})[0] == 400
     assert _call("POST", f"{base}/{mid}/qr-confirm", body={"s3Key": upload_key})[0] == 404
@@ -455,6 +540,38 @@ def test_payment_methods_and_two_prefix_qr_lifecycle() -> None:
     fake_s3.get_object.side_effect = _client_error("AccessDenied", "GetObject")
     with patch.object(unit_qr_ops, "get_s3_client", return_value=fake_s3):
         assert _call("POST", f"{base}/{mid}/qr-confirm", body={"s3Key": upload_key})[0] == 500
+    fake_s3.delete_object.assert_not_called()
+
+    # Oversized/empty ContentLength and streams close body and delete staging object.
+    for obj_spec in (
+        {"ContentLength": ud.MAX_QR_BYTES + 1, "data": b"x"},
+        {"ContentLength": 0, "data": b""},
+        {"ContentLength": None, "data": b""},
+        {"ContentLength": None, "data": b"x" * (ud.MAX_QR_BYTES + 1)},
+    ):
+        body_stream = MagicMock()
+        body_stream.read.return_value = obj_spec["data"]
+        response_obj: dict[str, Any] = {"Body": body_stream}
+        if obj_spec["ContentLength"] is not None:
+            response_obj["ContentLength"] = obj_spec["ContentLength"]
+        size_s3 = MagicMock()
+        size_s3.get_object.return_value = response_obj
+        with patch.object(unit_qr_ops, "get_s3_client", return_value=size_s3):
+            assert _call("POST", f"{base}/{mid}/qr-confirm", body={"s3Key": upload_key})[0] == 400
+        body_stream.close.assert_called_once()
+        size_s3.delete_object.assert_called_once_with(Bucket=BUCKET, Key=upload_key)
+
+    # Embedded SHA-256 mismatch against body sha256 or actual bytes deletes staging object.
+    _s3().put_object(Bucket=BUCKET, Key=upload_key, Body=PNG_BYTES, ContentType="image/png")
+    assert _call("POST", f"{base}/{mid}/qr-confirm", body={"s3Key": upload_key, "sha256": "0" * 64})[0] == 400
+    with pytest.raises(ClientError):
+        _s3().head_object(Bucket=BUCKET, Key=upload_key)
+
+    wrong_embedded_key = upload_key.replace(PNG_SHA, "1" * 64)
+    _s3().put_object(Bucket=BUCKET, Key=wrong_embedded_key, Body=PNG_BYTES, ContentType="image/png")
+    assert _call("POST", f"{base}/{mid}/qr-confirm", body={"s3Key": wrong_embedded_key})[0] == 400
+    with pytest.raises(ClientError):
+        _s3().head_object(Bucket=BUCKET, Key=wrong_embedded_key)
 
     # Invalid magic bytes deletes staging object.
     _s3().put_object(Bucket=BUCKET, Key=upload_key, Body=b"not-an-image", ContentType="image/png")
@@ -472,13 +589,15 @@ def test_payment_methods_and_two_prefix_qr_lifecycle() -> None:
     # Check non-attachment stored key is never signed.
     assert unit_qr_ops._sign_attachment_url(uid, mid, upload_key, sign_qr=True) is None
 
-    # Confirm commit failure cleans up newly written attachments/ object.
+    # Confirm commit failure cleans up newly written attachments/ object and preserves uploads/ key for retry.
     status, t_fail = _call("POST", f"{base}/{mid}/qr-upload", body={"contentType": "image/jpeg"})
     assert status == 200
     _s3().put_object(Bucket=BUCKET, Key=t_fail["s3Key"], Body=JPEG_BYTES, ContentType="image/jpeg")
     with patch.object(unit_qr_ops, "_commit_payment_methods", side_effect=AppError(ErrorCode.CONFLICT, "stale")):
         assert _call("POST", f"{base}/{mid}/qr-confirm", body={"s3Key": t_fail["s3Key"]})[0] == 409
-    assert len(_s3().list_objects_v2(Bucket=BUCKET).get("Contents", [])) == 1
+    remaining_keys = {obj["Key"] for obj in _s3().list_objects_v2(Bucket=BUCKET).get("Contents", [])}
+    assert len(remaining_keys) == 2 and t_fail["s3Key"] in remaining_keys
+    assert _call("POST", f"{base}/{mid}/qr-confirm", body={"s3Key": t_fail["s3Key"]})[0] == 200
 
     # Replace existing QR triggers cleanup and pruning of pendingCleanupS3Keys.
     status, t2 = _call("POST", f"{base}/{mid}/qr-upload", body={"contentType": "image/webp"})
@@ -513,10 +632,17 @@ def test_payment_methods_and_two_prefix_qr_lifecycle() -> None:
     with patch.object(unit_qr_ops, "_commit_payment_methods", side_effect=AppError(ErrorCode.RESOURCE_BUSY, "busy")):
         with pytest.raises(AppError):
             unit_qr_ops._cleanup_pending_qr_keys(uid, methods_copy, idx_copy, pending_keys, 999, OWNER_ID)
+
+    # Calling delete_unit_qr when qrCodeS3Key is None drains pendingCleanupS3Keys.
+    assert _call("DELETE", f"{base}/{mid}/qr")[0] == 200
+    stored_after_drain = next(
+        m for m in unit_qr_ops.get_unit_item(uid, "METADATA")["paymentMethods"] if m["paymentMethodId"] == mid
+    )  # type: ignore[index]
+    assert stored_after_drain["pendingCleanupS3Keys"] == []
     assert zelle["paymentMethodId"] != mid
 
 
-def test_unit_campaigns_join_roster_and_sparse_gsi_invariants() -> None:
+def test_unit_campaigns_join_roster_and_sparse_gsi_invariants(capsys: Any) -> None:
     unit = _seed_unit()
     other_unit = _seed_unit(number=77, city="Boulder")
     uid = unit["unitId"]
@@ -619,6 +745,22 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants() -> None:
             "catalogId": "CATALOG#mine",
         }
     )
+    _campaigns().put_item(
+        Item={
+            "profileId": "PROFILE#p-own",
+            "campaignId": "CAMPAIGN#elsewhere",
+            "campaignName": "Joined Elsewhere",
+            "campaignYear": 2026,
+            "catalogId": "CATALOG#pub",
+        }
+    )
+    _units().put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#elsewhere",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#other-uc",
+        }
+    )
 
     status, preview = _call("GET", f"/api/v1/units/join/{join_code}")
     assert status == 200
@@ -712,38 +854,59 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants() -> None:
         )
     assert status == 201 and j2["campaignId"].startswith("CAMPAIGN#")
 
-    # Preview now exposes existingMembership.
+    # Preview now exposes existingMembership with campaignExists and catalogMatches.
     preview_after = _call("GET", f"/api/v1/units/join/{join_code}")[1]
     assert preview_after["eligibleProfiles"][0]["existingMembership"]["status"] == "ACTIVE"
+    assert preview_after["eligibleProfiles"][0]["existingMembership"]["campaignExists"] is True
+    assert preview_after["eligibleProfiles"][0]["existingMembership"]["catalogMatches"] is True
 
-    # Unit campaign detail enriches sellerName and falls back to snapshot when profile missing.
+    # Unit campaign detail batch-hydrates sellerName when profileOwnerAccountId is set and falls back for legacy rows.
     _units().update_item(
         Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-own"},
         UpdateExpression="SET sellerName = :s",
         ExpressionAttributeValues={":s": "Old Snapshot"},
     )
+    _units().update_item(
+        Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-write"},
+        UpdateExpression="REMOVE profileOwnerAccountId",
+    )
     _profiles().delete_item(Key={"ownerAccountId": COLLAB_ID, "profileId": "PROFILE#p-write"})
+    _seed_profile(OWNER_SUB, "PROFILE#p-blank", "")
+    _units().put_item(
+        Item=unit_campaign_ops._member_item(
+            uc_id, uid, "PROFILE#p-blank", "CAMPAIGN#blank", "Blank Fallback", OWNER_ID, "2026-01-01T00:00:00Z"
+        )
+    )
+    _units().update_item(
+        Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-blank"},
+        UpdateExpression="SET profileOwnerAccountId = :o",
+        ExpressionAttributeValues={":o": OWNER_ID},
+    )
     detail = _call("GET", f"{camp_base}/{_enc(uc_id)}")[1]
     names = {m["profileId"]: m["sellerName"] for m in detail["members"]}
-    assert names == {"PROFILE#p-own": "Own Scout", "PROFILE#p-write": "Write Scout"}
+    assert names == {
+        "PROFILE#p-own": "Own Scout",
+        "PROFILE#p-write": "Write Scout",
+        "PROFILE#p-blank": "Blank Fallback",
+    }
+    _units().delete_item(Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-blank"})
+    _profiles().delete_item(Key={"ownerAccountId": OWNER_ID, "profileId": "PROFILE#p-blank"})
 
     # Seed ledger row and confirm member removal leaves ledger untouched.
     _ledger().put_item(
         Item={
-            "pk": f"UC#{uc_id}#CUSTODY",
+            "pk": uc_id,
             "sk": "CUSTODY#PROFILE#p-own",
             "profileId": "PROFILE#p-own",
             "withScoutQty": 3,
         }
     )
+    assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23")[0] == 404
     assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23missing")[0] == 404
     status, rem = _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")
     assert status == 200 and rem["status"] == "REMOVED" and rem["version"] == 2
     assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")[0] == 200
-    assert (
-        _ledger().get_item(Key={"pk": f"UC#{uc_id}#CUSTODY", "sk": "CUSTODY#PROFILE#p-own"})["Item"]["withScoutQty"]
-        == 3
-    )
+    assert _ledger().get_item(Key={"pk": uc_id, "sk": "CUSTODY#PROFILE#p-own"})["Item"]["withScoutQty"] == 3
 
     # Re-joining removed membership rejects different campaign and reactivates original.
     assert (
@@ -763,11 +926,29 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants() -> None:
     )
 
     assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")[0] == 200
+    _campaigns().update_item(
+        Key={"profileId": "PROFILE#p-own", "campaignId": "CAMPAIGN#match"},
+        UpdateExpression="SET catalogId = :cat",
+        ExpressionAttributeValues={":cat": "CATALOG#mine"},
+    )
+    preview_mismatch = _call("GET", f"/api/v1/units/join/{join_code}")[1]
+    assert preview_mismatch["eligibleProfiles"][0]["existingMembership"]["campaignExists"] is True
+    assert preview_mismatch["eligibleProfiles"][0]["existingMembership"]["catalogMatches"] is False
+    status, mismatch_camp = _call(
+        "POST", "/api/v1/units/join", body={"joinCode": join_code, "profileId": "PROFILE#p-own"}
+    )
+    assert status == 409 and mismatch_camp["error"]["details"]["subcode"] == "MEMBERSHIP_CATALOG_MISMATCH"
+
     _campaigns().delete_item(Key={"profileId": "PROFILE#p-own", "campaignId": "CAMPAIGN#match"})
     status, deleted_camp = _call(
         "POST", "/api/v1/units/join", body={"joinCode": join_code, "profileId": "PROFILE#p-own"}
     )
     assert status == 409 and deleted_camp["error"]["details"]["subcode"] == "MEMBERSHIP_CAMPAIGN_DELETED"
+
+    camp_logs = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip().startswith("{")]
+    assert any(rec["message"] == "UNIT_CAMPAIGN_JOINED" and rec["reactivated"] is False for rec in camp_logs)
+    assert any(rec["message"] == "UNIT_CAMPAIGN_JOINED" and rec["reactivated"] is True for rec in camp_logs)
+    assert any(rec["message"] == "UNIT_CAMPAIGN_MEMBER_REMOVED" for rec in camp_logs)
 
     # List memberships includes owned and READ-shared profiles.
     _seed_profile(COLLAB_SUB, "PROFILE#p-write", "Write Scout")
