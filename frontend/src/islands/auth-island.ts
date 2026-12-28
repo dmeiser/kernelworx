@@ -251,7 +251,7 @@ export class KwAuthForm extends HTMLElement {
   private async runSubmit(task: (isCurrent: () => boolean) => Promise<void>): Promise<void> {
     if (this.isSubmitting) return;
     const epoch = this.submitEpoch;
-    const isCurrent = () => epoch === this.submitEpoch;
+    const isCurrent = () => epoch === this.submitEpoch && this.isConnected;
     this.isSubmitting = true;
     const selector = 'button[type="submit"], .kw-auth-passkey, .kw-auth-google, .kw-auth-back';
     setButtonsDisabled(this, selector, true);
@@ -971,7 +971,6 @@ export class KwMfaDialog extends HTMLElement {
     await verifyTOTPSetup({ code });
     if (!this.isSetupCurrent(seq)) return;
     await updateMFAPreference({ totp: 'PREFERRED' });
-    if (!this.isSetupCurrent(seq)) return;
     this.close();
     await handleSignOutAndRedirect();
     showToast('MFA enabled — please sign in again.', 'success');
@@ -1233,25 +1232,36 @@ export class KwSecuritySettings extends HTMLElement {
     });
   }
 
-  private async handlePasswordChange(
-    oldPassword: string,
-    newPassword: string,
-    confirmPassword: string,
-    form: HTMLFormElement,
-  ): Promise<void> {
-    if (this.isSubmittingPassword) return;
+  private checkOtherPasswordOp(otherBusy: boolean, alertSlot: HTMLElement): boolean {
+    if (!otherBusy) return true;
+    setBanner(alertSlot, 'error', 'Another password operation is already in progress. Please wait.');
+    return false;
+  }
+
+  private validatePasswordInputs(newPassword: string, confirmPassword: string): boolean {
     if (!PASSWORD_REGEX.test(newPassword)) {
       setBanner(
         this.passwordAlert,
         'error',
         'Password must be at least 15 characters and include uppercase, lowercase, number, and symbol',
       );
-      return;
+      return false;
     }
     if (newPassword !== confirmPassword) {
       setBanner(this.passwordAlert, 'error', 'Passwords do not match');
-      return;
+      return false;
     }
+    return true;
+  }
+
+  private async handlePasswordChange(
+    oldPassword: string,
+    newPassword: string,
+    confirmPassword: string,
+    form: HTMLFormElement,
+  ): Promise<void> {
+    if (this.isSubmittingPassword || !this.checkOtherPasswordOp(this.isDisablingMfa, this.passwordAlert)) return;
+    if (!this.validatePasswordInputs(newPassword, confirmPassword)) return;
     this.isSubmittingPassword = true;
     setButtonsDisabled(form, 'button[type="submit"]', true);
     try {
@@ -1392,7 +1402,7 @@ export class KwSecuritySettings extends HTMLElement {
     alertSlot: HTMLElement,
     form: HTMLFormElement,
   ): Promise<void> {
-    if (this.isDisablingMfa) return;
+    if (this.isDisablingMfa || !this.checkOtherPasswordOp(this.isSubmittingPassword, alertSlot)) return;
     this.isDisablingMfa = true;
     setButtonsDisabled(form, 'button[type="submit"]', true);
     try {

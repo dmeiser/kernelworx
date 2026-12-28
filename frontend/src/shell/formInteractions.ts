@@ -631,8 +631,9 @@ function revertFailedReadOnlyToggle(nextValue: boolean): void {
   showToast('Could not save profile visibility preference', 'error');
 }
 
-async function applyShowReadOnlyToggle(nextValue: boolean): Promise<boolean> {
+async function applyShowReadOnlyToggle(nextValue: boolean, gen: number): Promise<boolean> {
   const saved = await postShowReadOnlyPreference(nextValue);
+  if (gen !== readOnlyQueueGeneration) return false;
   if (!saved) {
     revertFailedReadOnlyToggle(nextValue);
     return false;
@@ -654,7 +655,7 @@ async function drainShowReadOnlyQueue(): Promise<void> {
     while (gen === readOnlyQueueGeneration && pendingReadOnlyValue !== null) {
       const nextValue = pendingReadOnlyValue;
       pendingReadOnlyValue = null;
-      if (await applyShowReadOnlyToggle(nextValue)) {
+      if (await applyShowReadOnlyToggle(nextValue, gen)) {
         reloadNeeded = true;
       }
     }

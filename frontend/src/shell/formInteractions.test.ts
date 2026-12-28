@@ -962,8 +962,7 @@ describe('shell/formInteractions', () => {
     let resolveOld!: (res: Response) => void;
     const authFetch = vi
       .spyOn(bridge, 'authenticatedFetch')
-      .mockImplementationOnce(() => new Promise<Response>((r) => (resolveOld = r)))
-      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+      .mockImplementationOnce(() => new Promise<Response>((r) => (resolveOld = r)));
     const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined as never);
 
     sw.checked = true;
@@ -977,6 +976,18 @@ describe('shell/formInteractions', () => {
     await Promise.resolve();
     expect(authFetch).toHaveBeenCalledTimes(1);
     expect(ajaxSpy).not.toHaveBeenCalled();
+
+    let rejectOld!: (err: Error) => void;
+    authFetch.mockImplementationOnce(() => new Promise<Response>((_r, rej) => (rejectOld = rej)));
+    sw.checked = true;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    cleanup();
+    cleanup = installFormInteractions();
+    rejectOld(new Error('stale fail'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sw.checked).toBe(true);
+    expect(document.body.textContent).not.toContain('Could not save profile visibility');
   });
 
   it('handles missing scouts container and missing switch on async completion', async () => {

@@ -1153,8 +1153,51 @@ describe('islands/auth-island', () => {
     await vi.waitFor(() => expect(amplifyAuth.updateMFAPreference).toHaveBeenCalledTimes(1));
     dlg.close();
     resolvePref(undefined);
+    await vi.waitFor(() => expect(authUtils.handleSignOutAndRedirect).toHaveBeenCalledTimes(1));
+  });
+
+  it('ignores TOTP resolve after disconnect and blocks concurrent password change with disable MFA', async () => {
+    vi.mocked(router.navigate).mockClear();
+    let resolveTotp!: (v: unknown) => void;
+    vi.mocked(amplifyAuth.signIn).mockResolvedValueOnce({
+      isSignedIn: false,
+      nextStep: { signInStep: 'CONFIRM_SIGN_IN_WITH_TOTP_CODE' },
+    } as never);
+    vi.mocked(amplifyAuth.confirmSignIn).mockImplementationOnce(() => new Promise((r) => (resolveTotp = r)) as never);
+    const formEl = document.createElement('kw-auth-form');
+    document.body.appendChild(formEl);
+    (formEl.querySelector('#kw-login-email') as HTMLInputElement).value = 'a@b.com';
+    (formEl.querySelector('#kw-login-password') as HTMLInputElement).value = 'pw';
+    submitForm(formEl);
+    await vi.waitFor(() => expect(formEl.querySelector('#kw-mfa-code')).not.toBeNull());
+    (formEl.querySelector('#kw-mfa-code') as HTMLInputElement).value = '333333';
+    submitForm(formEl);
+    formEl.remove();
+    resolveTotp({ isSignedIn: true });
     await Promise.resolve();
-    expect(authUtils.handleSignOutAndRedirect).not.toHaveBeenCalled();
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    vi.spyOn(mfaStatus, 'getMfaEnabledFromCognito').mockResolvedValue(true);
+    let resolvePw!: (v: unknown) => void;
+    vi.mocked(amplifyAuth.updatePassword)
+      .mockClear()
+      .mockImplementationOnce(() => new Promise((r) => (resolvePw = r)) as never);
+    const sec = document.createElement('kw-security-settings');
+    document.body.appendChild(sec);
+    await vi.waitFor(() => expect(sec.textContent).toContain('Disable MFA'));
+    (sec.querySelector('#kw-old-pw') as HTMLInputElement).value = 'OldPass1234567!';
+    (sec.querySelector('#kw-sec-new-pw') as HTMLInputElement).value = 'StrongPassword123!';
+    (sec.querySelector('#kw-sec-confirm-pw') as HTMLInputElement).value = 'StrongPassword123!';
+    submitForm(sec);
+    findButton(sec, 'Disable MFA', true).click();
+    await vi.waitFor(() => expect(sec.querySelector('#kw-disable-mfa-pw')).not.toBeNull());
+    (sec.querySelector('#kw-disable-mfa-pw') as HTMLInputElement).value = 'OldPass1234567!';
+    const dlg = sec.querySelector('dialog')!;
+    submitForm(dlg);
+    expect(amplifyAuth.updatePassword).toHaveBeenCalledTimes(1);
+    expect(dlg.textContent).toContain('Another password operation is already in progress');
+    resolvePw(undefined);
+    await vi.waitFor(() => expect(sec.textContent).toContain('Password updated successfully'));
   });
 
   it('guards passkey confirm delete and register re-entry while busy', async () => {

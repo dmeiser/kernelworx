@@ -540,7 +540,7 @@ def _parse_campaign_create_payload(req: HttpRequest) -> dict[str, Any]:
 
 
 def _validate_campaign_dates(start_date: str | None, end_date: str | None) -> None:
-    if start_date and end_date and end_date < start_date:
+    if start_date and end_date and end_date.split("T", 1)[0] < start_date.split("T", 1)[0]:
         raise AppError(ErrorCode.INVALID_INPUT, "End date cannot be before start date")
 
 

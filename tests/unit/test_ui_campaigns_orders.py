@@ -776,6 +776,24 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
     )
     assert s_patch_clear_start == 200
 
+    ddb.Table("kernelworx-campaigns-v2-ue1-dev").update_item(
+        Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c2"},
+        UpdateExpression="SET startDate = :s, endDate = :e",
+        ExpressionAttributeValues={":s": "2026-09-01T00:00:00.000Z", ":e": "2026-10-01T00:00:00.000Z"},
+    )
+    s_patch_same_day, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c2",
+        json_body={"endDate": "2026-09-01"},
+    )
+    assert s_patch_same_day == 200
+    s_patch_prev_day, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c2",
+        json_body={"endDate": "2026-08-31"},
+    )
+    assert s_patch_prev_day == 422
+
     s_create_inv_form, _, _ = _call_ui(
         "POST",
         "/api/ui/campaigns",

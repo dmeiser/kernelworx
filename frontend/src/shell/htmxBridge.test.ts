@@ -1105,6 +1105,26 @@ describe('shell/htmxBridge', () => {
     await first;
     expect(document.querySelector('.kw-appbar')?.textContent).toBe('New');
 
+    let resolveOlder!: (res: Response) => void;
+    let resolveNewer!: (res: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementationOnce(() => new Promise<Response>((r) => (resolveOlder = r)))
+        .mockImplementationOnce(() => new Promise<Response>((r) => (resolveNewer = r))),
+    );
+    const older = refreshShellFrame();
+    const newer = refreshShellFrame();
+    await vi.waitFor(() => expect(typeof resolveNewer).toBe('function'));
+    resolveNewer(new Response('', { status: 500 }));
+    await newer;
+    resolveOlder(
+      new Response('<header class="kw-appbar">Recovered</header><main id="kw-main-content"></main>', { status: 200 }),
+    );
+    await older;
+    expect(document.querySelector('.kw-appbar')?.textContent).toBe('Recovered');
+
     document.body.innerHTML =
       '<div id="err-slot"></div><select id="cat" hx-target-error="#err-slot"><option value="c1" selected>Keep</option></select>';
     const sel = document.getElementById('cat') as HTMLSelectElement;

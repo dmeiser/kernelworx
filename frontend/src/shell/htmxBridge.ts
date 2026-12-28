@@ -20,6 +20,7 @@ const AUTH_PATH_PREFIXES = ['/api/ui/', '/api/v1/'];
 let cachedIdToken: string | null = null;
 let authEpoch = 0;
 let shellCacheVersion = 0;
+let lastAppliedShellVersion = 0;
 let mfaHandledInTurn = false;
 
 export function getShellCacheVersion(): number {
@@ -774,7 +775,8 @@ export async function refreshShellFrame(): Promise<void> {
   });
   if (!res.ok) return;
   const html = await res.text();
-  if (version !== getShellCacheVersion() || !document.body.contains(frame)) return;
+  if (version < lastAppliedShellVersion || !document.body.contains(frame)) return;
+  lastAppliedShellVersion = version;
   applyRefreshedShellHtml(frame, html);
 }
 
