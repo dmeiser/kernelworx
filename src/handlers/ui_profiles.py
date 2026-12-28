@@ -133,11 +133,21 @@ def _format_numeric_date(raw: Any) -> str:
     return format_iso_date(raw, style="numeric") if isinstance(raw, str) else ""
 
 
+def _format_invite_for_ui(item: Mapping[str, Any], formatter: Any) -> dict[str, Any]:
+    formatted = dict(formatter(item))
+    expires_iso = item.get("expiresAtIso")
+    if isinstance(expires_iso, str) and expires_iso:
+        formatted["expiresAt"] = expires_iso
+    return formatted
+
+
 def _manage_html(req: HttpRequest, new_invite_code: str | None = None) -> HttpResponse:
     from . import rest_profiles as ops
 
     profile = parse_json_response(ops.get_profile(_child_request(req)))
-    invites = parse_json_response(ops.list_invites(_child_request(req)))
+    invites = [
+        _format_invite_for_ui(item, ops._format_invite) for item in ops._query_active_invites(_child_request(req))
+    ]
     shares = parse_json_response(ops.list_shares(_child_request(req)))
     return render_ui(
         "profiles/manage.html",

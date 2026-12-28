@@ -83,7 +83,7 @@
               </td>
               <td>{{ chip(invite.get('permissions', []) | join(', '), variant='default') }}</td>
               <td class="kw-col-hide-sm">{{ format_date(invite.get('createdAt')) }}</td>
-              <td class="kw-col-hide-sm">{{ format_date(invite.get('expiresAtIso') or invite.get('expiresAt')) }}</td>
+              <td class="kw-col-hide-sm">{{ format_date(invite.get('expiresAt')) }}</td>
               <td>{{ chip('Active', variant='outlined-success') }}</td>
               <td class="kw-text-right">
                 <div class="kw-row kw-row--right"><button type="button" class="kw-icon-btn kw-icon-btn--xs" aria-label="Delete invite" title="Delete invite" data-dialog-open="delete-invite-dialog-{{ loop.index }}">{{ icon('Delete', class_name='kw-icon kw-icon--sm') }}</button></div>

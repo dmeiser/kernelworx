@@ -564,6 +564,14 @@ def test_campaigns_shell_and_invite_uses_expires_at_epoch() -> None:
     assert "expiresAtIso" not in api_invite
     assert api_invite["expiresAt"].startswith("2099-10-29T14:00:00")
 
+    manage_with_iso = _dispatch("GET", f"/api/ui/profiles/{quote(pid, safe='')}/manage")
+    assert manage_with_iso["statusCode"] == 200
+    assert "10/29/2026" in manage_with_iso["body"]
+
+    _invites().update_item(
+        Key={"inviteCode": invite_code},
+        UpdateExpression="REMOVE expiresAtIso",
+    )
     manage = _dispatch("GET", f"/api/ui/profiles/{quote(pid, safe='')}/manage")
     assert manage["statusCode"] == 200
     assert "10/29/2099" in manage["body"]

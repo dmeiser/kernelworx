@@ -677,10 +677,7 @@ def delete_share(req: HttpRequest) -> HttpResponse:
     return json_response({"deleted": True})
 
 
-@router.route(
-    "GET", "/api/v1/profiles/{profileId}/invites", auth="cognito", require_mfa=False, cache_control="no-store"
-)
-def list_invites(req: HttpRequest) -> HttpResponse:
+def _query_active_invites(req: HttpRequest) -> list[dict[str, Any]]:
     assert req.caller_account_id is not None
     db_profile_id = ensure_profile_id(req.path_params["profileId"]) or ""
     _require_owner_or_split(req.caller_account_id, db_profile_id)
@@ -692,7 +689,14 @@ def list_invites(req: HttpRequest) -> HttpResponse:
         },
     )
     now_epoch = int(time.time())
-    return json_response([_format_invite(item) for item in invites if _is_invite_active(item, now_epoch)])
+    return [dict(item) for item in invites if _is_invite_active(item, now_epoch)]
+
+
+@router.route(
+    "GET", "/api/v1/profiles/{profileId}/invites", auth="cognito", require_mfa=False, cache_control="no-store"
+)
+def list_invites(req: HttpRequest) -> HttpResponse:
+    return json_response([_format_invite(item) for item in _query_active_invites(req)])
 
 
 @router.route(
