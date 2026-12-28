@@ -132,6 +132,24 @@ class DashboardPage(BasePage):
         card.get_by_role("button", name=self._VIEW_CAMPAIGNS_TEXT, exact=True).click()
         self.wait_for_loading()
 
+    def create_scout(self, name: str) -> None:
+        """Create a seller profile through the dashboard's *Create Scout* dialog.
+
+        The new profile has no campaigns, which makes it the deterministic
+        actor for join flows that must exercise the create-then-join path.
+
+        Args:
+            name: Scout (seller profile) name to create.
+        """
+        self._create_scout_button().click()
+        dialog = self.page.get_by_role("dialog")
+        expect(dialog).to_be_visible(timeout=10_000)
+        self.page.get_by_label("Scout Name").fill(name)
+        dialog.get_by_role("button", name="Create Scout", exact=True).click()
+        expect(dialog).to_be_hidden(timeout=15_000)
+        self.wait_for_loading()
+        self.wait_for_profiles_loaded()
+
     def wait_for_profiles_loaded(self, timeout: int = 15_000) -> None:
         """Block until the dashboard has finished loading profiles.
 

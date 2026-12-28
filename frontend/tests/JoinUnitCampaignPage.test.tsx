@@ -1,18 +1,19 @@
 /**
  * JoinUnitCampaignPage tests
  *
- * Two layers:
- * 1. Pure-helper unit tests — every exported helper's branches, including the
- *    defensive ones (non-Error values, missing catalogs, empty responses) that
- *    are hard to reach through the component alone.
- * 2. Component tests through MockedProvider + MemoryRouter — auto-lookup via
- *    ?code=, manual lookup, not-found/inactive/error lookups, read-only
- *    profile filtering, the full join flow with an exact idempotency-key
- *    assertion, and the join/profiles/campaigns error paths.
+ * The page is a thin host for the shared `UnitCampaignJoinFlow` workflow; the
+ * pure decision helpers live in `src/lib/unitCampaignJoin.ts` and are covered
+ * by `tests/lib/unitCampaignJoin.test.ts`. These are the component tests,
+ * through MockedProvider + MemoryRouter: auto-lookup via ?code=, manual
+ * lookup, not-found/inactive/error lookups, read-only profile filtering, the
+ * full join flow with an exact idempotency-key assertion, the join/profiles/
+ * campaigns error paths, and the no-compatible-campaign path — the create
+ * dialog that creates the required seller campaign on the unit campaign's
+ * catalog and joins with it.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
@@ -31,41 +32,10 @@ vi.mock('react-router-dom', async () => {
   return { ...actual, useNavigate: () => mockNavigate };
 });
 
-import { CombinedGraphQLErrors } from '@apollo/client/errors';
-import {
-  JoinUnitCampaignPage,
-  trimCode,
-  isCodeEmpty,
-  getErrorMessage,
-  canJoinWithProfile,
-  accessibleProfiles,
-  mergeProfiles,
-  resolveLookupOutcome,
-  hasActiveCampaign,
-  isSelectionReady,
-  isJoinDisabled,
-  isLookupDisabled,
-  describeUnitLine,
-  describeCampaignLine,
-  describeProfileOption,
-  describeCampaignOption,
-  describeStatusLine,
-  getLookupButtonText,
-  getLookupIcon,
-  getJoinButtonText,
-  getJoinIcon,
-  extractCampaigns,
-  buildJoinSuccessMessage,
-  normalizeCatalogId,
-  isCampaignCatalogMatch,
-  hasNoMatchingCampaigns,
-  noMatchingCatalogMessage,
-  selectedCampaignMatchesCatalog,
-  type JoinInfo,
-} from '../src/pages/JoinUnitCampaignPage';
-import { LIST_MY_PROFILES, LIST_MY_SHARES, LIST_CAMPAIGNS_BY_PROFILE } from '../src/lib/graphql';
+import { JoinUnitCampaignPage } from '../src/pages/JoinUnitCampaignPage';
+import type { JoinInfo } from '../src/lib/unitCampaignJoin';
+import { LIST_MY_PROFILES, LIST_MY_SHARES, LIST_CAMPAIGNS_BY_PROFILE, CREATE_CAMPAIGN } from '../src/lib/graphql';
 import { UNIT_CAMPAIGN_JOIN_INFO, JOIN_UNIT_CAMPAIGN } from '../src/lib/unitGraphql';
-import type { GqlListCampaignsByProfileQuery } from '../src/types/graphql-generated';
 
 const TIMESTAMP = '2026-01-01T00:00:00Z';
 
@@ -259,181 +229,6 @@ const selectProfileAndCampaign = async () => {
   const option = await screen.findByRole('option', { name: /Fall Fundraiser/i });
   await userEvent.click(option);
 };
-
-describe('JoinUnitCampaignPage helpers', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  test('trimCode trims whitespace and isCodeEmpty sees through it', () => {
-    expect(trimCode('  JOIN123  ')).toBe('JOIN123');
-    expect(isCodeEmpty('   ')).toBe(true);
-    expect(isCodeEmpty('JOIN123')).toBe(false);
-  });
-
-  test('getErrorMessage prefers the message, falls back for empty messages and non-Errors', () => {
-    expect(getErrorMessage(new Error('boom'), 'fallback')).toBe('boom');
-    expect(getErrorMessage(new Error(''), 'fallback')).toBe('fallback');
-    expect(getErrorMessage('not-an-error', 'fallback')).toBe('fallback');
-  });
-
-  test('canJoinWithProfile keeps owners and WRITE shares, drops read-only', () => {
-    expect(canJoinWithProfile(ownedProfile)).toBe(true);
-    expect(canJoinWithProfile(writeSharedProfile)).toBe(true);
-    expect(canJoinWithProfile(readOnlyProfile)).toBe(false);
-    expect(canJoinWithProfile({ ...readOnlyProfile, permissions: undefined })).toBe(false);
-  });
-
-  test('accessibleProfiles filters out read-only shares', () => {
-    const accessible = accessibleProfiles([ownedProfile, writeSharedProfile, readOnlyProfile]);
-    expect(accessible).toHaveLength(2);
-    expect(accessible.map((p) => p.sellerName)).toEqual(['Scout Alpha', 'Scout Beta']);
-  });
-
-  test('mergeProfiles combines owned and shared profiles and gives owned precedence', () => {
-    const merged = mergeProfiles([ownedProfile], [
-      {
-        __typename: 'SharedProfile',
-        profileId: ownedProfile.profileId,
-        ownerAccountId: 'other',
-        sellerName: 'Duplicate Shared Name',
-        createdAt: TIMESTAMP,
-        updatedAt: TIMESTAMP,
-        isOwner: false,
-        permissions: ['READ'],
-      },
-      {
-        __typename: 'SharedProfile',
-        profileId: 'PROFILE#s1',
-        ownerAccountId: 'acct-9',
-        sellerName: 'Shared Write',
-        createdAt: TIMESTAMP,
-        updatedAt: TIMESTAMP,
-        isOwner: false,
-        permissions: ['WRITE'],
-      },
-    ]);
-    expect(merged).toHaveLength(2);
-    expect(merged[0].sellerName).toBe('Scout Alpha');
-    expect(merged[1]).toMatchObject({ profileId: 'PROFILE#s1', isOwner: false });
-  });
-
-  test('resolveLookupOutcome surfaces errors, NOT_FOUND errors, not-found data, and found campaigns', () => {
-    const errored = resolveLookupOutcome(undefined, new Error('Lookup service unavailable'));
-    expect(errored).toEqual({ info: null, message: 'Lookup service unavailable' });
-
-    const notFoundErr = new CombinedGraphQLErrors({
-      errors: [{ message: 'Unit campaign not found', extensions: { errorCode: 'NOT_FOUND' } }],
-    });
-    const notFoundFromErr = resolveLookupOutcome(undefined, notFoundErr);
-    expect(notFoundFromErr.info).toBeNull();
-    expect(notFoundFromErr.message).toMatch(/couldn't find/i);
-
-    const notFound = resolveLookupOutcome({ unitCampaignJoinInfo: null }, undefined);
-    expect(notFound.info).toBeNull();
-    expect(notFound.message).toMatch(/couldn't find/i);
-
-    // No data at all (query never ran) also reads as not-found, never a crash.
-    const empty = resolveLookupOutcome(undefined, undefined);
-    expect(empty.info).toBeNull();
-
-    const found = resolveLookupOutcome({ unitCampaignJoinInfo: baseJoinInfo }, undefined);
-    expect(found).toEqual({ info: baseJoinInfo, message: '' });
-  });
-
-  test('hasActiveCampaign and isSelectionReady gate the join button', () => {
-    expect(hasActiveCampaign(null)).toBe(false);
-    expect(hasActiveCampaign(baseJoinInfo)).toBe(true);
-    expect(hasActiveCampaign({ ...baseJoinInfo, isActive: false })).toBe(false);
-
-    expect(isSelectionReady(baseJoinInfo, 'p1', 'c1')).toBe(true);
-    expect(isSelectionReady(null, 'p1', 'c1')).toBe(false);
-    expect(isSelectionReady(baseJoinInfo, '', 'c1')).toBe(false);
-    expect(isSelectionReady(baseJoinInfo, 'p1', '')).toBe(false);
-    expect(isSelectionReady({ ...baseJoinInfo, isActive: false }, 'p1', 'c1')).toBe(false);
-  });
-
-  test('isJoinDisabled waits for idle state and a complete selection', () => {
-    expect(isJoinDisabled(false, false, true)).toBe(false);
-    expect(isJoinDisabled(true, false, true)).toBe(true);
-    expect(isJoinDisabled(false, true, true)).toBe(true);
-    expect(isJoinDisabled(false, false, false)).toBe(true);
-  });
-
-  test('isLookupDisabled waits for idle state and a non-empty code', () => {
-    expect(isLookupDisabled(false, 'JOIN123')).toBe(false);
-    expect(isLookupDisabled(true, 'JOIN123')).toBe(true);
-    expect(isLookupDisabled(false, '   ')).toBe(true);
-  });
-
-  test('describe helpers format the unit, campaign, profile, and status lines', () => {
-    expect(describeUnitLine(baseJoinInfo)).toBe('Pack 124 · Springfield, IL');
-    expect(describeCampaignLine(baseJoinInfo)).toBe("Fall 2026 (2026) · 2026 Trail's End");
-    expect(describeCampaignLine({ ...baseJoinInfo, catalogName: null })).toBe('Fall 2026 (2026)');
-    expect(describeProfileOption(ownedProfile)).toBe('Scout Alpha (Owner)');
-    expect(describeProfileOption(writeSharedProfile)).toBe('Scout Beta (Shared)');
-    expect(describeCampaignOption(profileCampaign)).toBe('Fall Fundraiser (2026)');
-    expect(describeStatusLine(baseJoinInfo)).toBe('Status: Active');
-    expect(describeStatusLine({ ...baseJoinInfo, isActive: false })).toBe('Status: Inactive');
-  });
-
-  test('getLookupIcon and getJoinIcon only spin while in flight', () => {
-    expect(getLookupIcon(false)).toBeUndefined();
-    expect(getLookupIcon(true)).toBeDefined();
-    expect(getJoinIcon(false)).toBeUndefined();
-    expect(getJoinIcon(true)).toBeDefined();
-  });
-
-  test('button labels reflect the in-flight state', () => {
-    expect(getLookupButtonText(false)).toBe('Look Up');
-    expect(getLookupButtonText(true)).toBe('Looking Up...');
-    expect(getJoinButtonText(false)).toBe('Join Campaign');
-    expect(getJoinButtonText(true)).toBe('Joining...');
-  });
-
-  test('extractCampaigns tolerates missing responses and returns the list', () => {
-    expect(extractCampaigns(undefined)).toEqual([]);
-    expect(extractCampaigns(null)).toEqual([]);
-    const response: GqlListCampaignsByProfileQuery = {
-      __typename: 'Query',
-      listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [profileCampaign], nextToken: null },
-    };
-    expect(extractCampaigns(response)).toEqual([profileCampaign]);
-  });
-
-  test('buildJoinSuccessMessage names the campaign when echoed back', () => {
-    expect(buildJoinSuccessMessage('Fall 2026')).toBe('Successfully joined Fall 2026!');
-    expect(buildJoinSuccessMessage(null)).toBe('Successfully joined the unit campaign!');
-    expect(buildJoinSuccessMessage(undefined)).toBe('Successfully joined the unit campaign!');
-  });
-
-  test('catalog matching helpers normalize IDs and detect mismatches', () => {
-    const otherCatalogCampaign = { ...profileCampaign, catalogId: 'CATALOG#cat-other' };
-    const unprefixedMatchCampaign = { ...profileCampaign, catalogId: 'cat1' };
-
-    expect(normalizeCatalogId('cat1')).toBe('CATALOG#cat1');
-    expect(normalizeCatalogId('  CATALOG#cat1  ')).toBe('CATALOG#cat1');
-    expect(normalizeCatalogId(null)).toBe('');
-
-    expect(isCampaignCatalogMatch(profileCampaign, baseJoinInfo)).toBe(true);
-    expect(isCampaignCatalogMatch(unprefixedMatchCampaign, baseJoinInfo)).toBe(true);
-    expect(isCampaignCatalogMatch(otherCatalogCampaign, baseJoinInfo)).toBe(false);
-    expect(isCampaignCatalogMatch(otherCatalogCampaign, null)).toBe(true);
-    expect(isCampaignCatalogMatch(otherCatalogCampaign, { ...baseJoinInfo, catalogId: '' })).toBe(true);
-
-    expect(describeCampaignOption(otherCatalogCampaign, false)).toBe('Fall Fundraiser (2026) (different catalog)');
-    expect(hasNoMatchingCampaigns([], baseJoinInfo)).toBe(false);
-    expect(hasNoMatchingCampaigns([profileCampaign, otherCatalogCampaign], baseJoinInfo)).toBe(false);
-    expect(hasNoMatchingCampaigns([otherCatalogCampaign], baseJoinInfo)).toBe(true);
-
-    expect(noMatchingCatalogMessage(baseJoinInfo)).toContain("2026 Trail's End");
-    expect(noMatchingCatalogMessage({ ...baseJoinInfo, catalogName: null })).toContain('CATALOG#cat1');
-
-    expect(selectedCampaignMatchesCatalog([profileCampaign], profileCampaign.campaignId, baseJoinInfo)).toBe(true);
-    expect(selectedCampaignMatchesCatalog([otherCatalogCampaign], otherCatalogCampaign.campaignId, baseJoinInfo)).toBe(false);
-    expect(selectedCampaignMatchesCatalog([profileCampaign], 'missing', baseJoinInfo)).toBe(false);
-  });
-});
 
 describe('JoinUnitCampaignPage', () => {
   beforeEach(() => {
@@ -845,6 +640,191 @@ describe('JoinUnitCampaignPage', () => {
 
     await user.click(screen.getByRole('link', { name: 'Switch Catalog' }));
     expect(await screen.findByText(/No campaigns on this profile use the required catalog \(CATALOG#cat-other\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled();
+  });
+
+  test('offers to create the required campaign when the profile has none, then joins with it', async () => {
+    const user = userEvent.setup();
+    const emptyCampaignsMock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      result: {
+        data: {
+          listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [], nextToken: null },
+        },
+      },
+    };
+    const createdCampaign = {
+      ...profileCampaign,
+      campaignId: 'CAMPAIGN#new1',
+      campaignName: 'Fall 2026',
+      catalogId: 'CATALOG#cat1',
+    };
+    // The refetch after creation must return the new campaign (second use of
+    // the same request consumes the next matching mock, in order).
+    const campaignsWithNewMock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      result: {
+        data: {
+          listCampaignsByProfile: {
+            __typename: 'CampaignConnection',
+            campaigns: [createdCampaign],
+            nextToken: null,
+          },
+        },
+      },
+    };
+    const createCampaignMock: MockedResponse = {
+      request: {
+        query: CREATE_CAMPAIGN,
+        variables: {
+          input: {
+            profileId: 'PROFILE#p1',
+            campaignName: 'Fall 2026',
+            campaignYear: 2026,
+            catalogId: 'CATALOG#cat1',
+          },
+        },
+      },
+      result: { data: { createCampaign: createdCampaign } },
+    };
+    const joinNewMock: MockedResponse = {
+      request: {
+        query: JOIN_UNIT_CAMPAIGN,
+        variables: { input: { ...joinInput, campaignId: 'CAMPAIGN#new1' } },
+      },
+      result: {
+        data: {
+          joinUnitCampaign: {
+            __typename: 'UnitCampaignMembership',
+            unitCampaignId: 'UNITCAMPAIGN#uc1',
+            unitId: 'UNIT#u1',
+            profileId: 'PROFILE#p1',
+            campaignId: 'CAMPAIGN#new1',
+            sellerName: 'Scout Alpha',
+            campaignName: 'Fall 2026',
+            status: 'ACTIVE',
+            joinedByAccountId: 'acct-1',
+            joinedAt: TIMESTAMP,
+            version: 1,
+          },
+        },
+      },
+    };
+
+    renderPage('/join?code=JOIN123', [
+      profilesMock,
+      emptySharesMock,
+      joinInfoMock,
+      emptyCampaignsMock,
+      createCampaignMock,
+      campaignsWithNewMock,
+      joinNewMock,
+    ]);
+
+    await screen.findByText('Springfield Pack');
+    await selectProfile(/Scout Alpha/i);
+
+    // The reported dead end is now an obvious path: the no-campaigns state
+    // offers Create Campaign, and Join stays disabled until it exists.
+    expect(await screen.findByText(/This profile has no campaigns yet/i)).toBeInTheDocument();
+    const promptButton = screen.getByRole('button', { name: /Create Campaign/i });
+    expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled();
+
+    await user.click(promptButton);
+    const dialog = await screen.findByRole('dialog');
+    // Defaults come from the unit campaign; the catalog is locked to it.
+    const nameInput = (await within(dialog).findByLabelText(/Campaign Name/i)) as HTMLInputElement;
+    expect(nameInput.value).toBe('Fall 2026');
+    const yearInput = within(dialog).getByLabelText(/Campaign Year/i) as HTMLInputElement;
+    expect(yearInput.value).toBe('2026');
+    expect(within(dialog).getByText(/Catalog \(locked to the unit campaign\)/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/2026 Trail's End/)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Create Campaign' }));
+
+    // The dialog closes, the new campaign is selected automatically, and the
+    // join unlocks — the exact variables prove catalog + profile + name landed.
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const joinButton = await screen.findByRole('button', { name: /Join Campaign/i });
+    await waitFor(() => expect(joinButton).toBeEnabled());
+    await user.click(joinButton);
+
+    expect(await screen.findByText(/Successfully joined Fall 2026!/i)).toBeInTheDocument();
+  });
+
+  test('create dialog validates an empty name and surfaces a create failure', async () => {
+    const user = userEvent.setup();
+    const emptyCampaignsMock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      result: {
+        data: {
+          listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [], nextToken: null },
+        },
+      },
+    };
+    const createErrorMock: MockedResponse = {
+      request: {
+        query: CREATE_CAMPAIGN,
+        variables: {
+          input: {
+            profileId: 'PROFILE#p1',
+            campaignName: 'My Campaign',
+            campaignYear: 2026,
+            catalogId: 'CATALOG#cat1',
+          },
+        },
+      },
+      error: new Error('Catalog not available to this Scout'),
+    };
+
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, emptyCampaignsMock, createErrorMock]);
+
+    await screen.findByText('Springfield Pack');
+    await selectProfile(/Scout Alpha/i);
+    await user.click(await screen.findByRole('button', { name: /Create Campaign/i }));
+    const dialog = await screen.findByRole('dialog');
+
+    // An empty name is blocked client-side before any mutation runs.
+    const nameInput = within(dialog).getByLabelText(/Campaign Name/i) as HTMLInputElement;
+    await user.clear(nameInput);
+    await user.click(within(dialog).getByRole('button', { name: 'Create Campaign' }));
+    expect(await within(dialog).findByText('Campaign name is required')).toBeInTheDocument();
+
+    // A named retry reaches the server, and its refusal surfaces in the dialog.
+    await user.type(nameInput, 'My Campaign');
+    await user.click(within(dialog).getByRole('button', { name: 'Create Campaign' }));
+    expect(await within(dialog).findByText('Catalog not available to this Scout')).toBeInTheDocument();
+    // The dialog stays open so the user can correct and retry.
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  test('offers the create path when every campaign is on a different catalog', async () => {
+    const mismatchedOnlyMock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      result: {
+        data: {
+          listCampaignsByProfile: {
+            __typename: 'CampaignConnection',
+            campaigns: [{ ...profileCampaign, catalogId: 'CATALOG#cat-other' }],
+            nextToken: null,
+          },
+        },
+      },
+    };
+
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, mismatchedOnlyMock]);
+
+    await screen.findByText('Springfield Pack');
+    await selectProfile(/Scout Alpha/i);
+
+    expect(await screen.findByText(/No campaigns on this profile use the required catalog/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /Create Campaign/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    // The locked catalog is the unit campaign's, not the mismatched one.
+    expect(within(dialog).getByText(/2026 Trail's End/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled();
   });
 });

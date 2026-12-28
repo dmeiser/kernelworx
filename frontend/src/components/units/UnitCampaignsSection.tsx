@@ -10,7 +10,10 @@
  *   campaign's `expectedVersion` the section read
  * - roster removal: REMOVE_UNIT_CAMPAIGN_MEMBERSHIP for one active membership
  *
- * Every mutation carries a fresh `createIdempotencyKey()`.
+ * Every mutation carries a fresh `createIdempotencyKey()`. Each campaign row
+ * also offers a *Join Invite* action opening the join-invite presentation
+ * (`UnitCampaignJoinInviteDialog`): a scannable QR encoding the canonical
+ * `/join?code=...` invite URL, the visible join code, and copy actions.
  */
 
 import React, { useEffect, useRef, useState } from 'react';
@@ -28,7 +31,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { ContentCopy as CopyIcon, Edit as EditIcon } from '@mui/icons-material';
+import { ContentCopy as CopyIcon, Edit as EditIcon, QrCode2 as QrIcon } from '@mui/icons-material';
 
 import {
   CREATE_UNIT_CAMPAIGN,
@@ -39,6 +42,7 @@ import { createIdempotencyKey } from '../../lib/idempotency';
 import { useCatalogsData } from '../../hooks/useCatalogsData';
 import { CatalogSection } from '../CatalogSection';
 import { CampaignYearField } from '../CampaignYearField';
+import { UnitCampaignJoinInviteDialog } from './UnitCampaignJoinInviteDialog';
 import { isCampaignYearInRange } from '../../constants/campaign';
 import type { GqlCatalog, GqlUnitFieldsFragment } from '../../types';
 
@@ -134,6 +138,7 @@ interface CampaignRowProps {
   campaign: UnitCampaign;
   busy: boolean;
   onCopyJoinCode: (campaign: UnitCampaign) => void;
+  onOpenJoinInvite: (campaign: UnitCampaign) => void;
   onEdit: (campaign: UnitCampaign) => void;
   onToggleActive: (campaign: UnitCampaign) => void;
   onRemoveMembership: (campaign: UnitCampaign, membership: UnitCampaignMembership) => void;
@@ -145,6 +150,7 @@ const CampaignRow: React.FC<CampaignRowProps> = ({
   campaign,
   busy,
   onCopyJoinCode,
+  onOpenJoinInvite,
   onEdit,
   onToggleActive,
   onRemoveMembership,
@@ -180,6 +186,9 @@ const CampaignRow: React.FC<CampaignRowProps> = ({
       </Typography>
       <Button size="small" startIcon={<CopyIcon />} onClick={() => onCopyJoinCode(campaign)}>
         Copy
+      </Button>
+      <Button size="small" startIcon={<QrIcon />} onClick={() => onOpenJoinInvite(campaign)}>
+        Join Invite
       </Button>
     </Stack>
     <Stack spacing={0}>
@@ -423,6 +432,7 @@ export const UnitCampaignsSection: React.FC<UnitCampaignsSectionProps> = ({ unit
   const navigate = useNavigate();
   const [createOpen, setCreateOpen] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<UnitCampaign | null>(null);
+  const [inviteCampaign, setInviteCampaign] = useState<UnitCampaign | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
@@ -598,6 +608,7 @@ export const UnitCampaignsSection: React.FC<UnitCampaignsSectionProps> = ({ unit
           campaign={campaign}
           busy={busy}
           onCopyJoinCode={(c) => copyToClipboard(c.joinCode)}
+          onOpenJoinInvite={(c) => setInviteCampaign(c)}
           onEdit={openEditDialog}
           onToggleActive={(c) => { void handleToggleActive(c); }}
           onRemoveMembership={(c, m) => { void handleRemoveMembership(c, m); }}
@@ -605,6 +616,12 @@ export const UnitCampaignsSection: React.FC<UnitCampaignsSectionProps> = ({ unit
         />
       ))}
 
+      <UnitCampaignJoinInviteDialog
+        campaign={inviteCampaign}
+        onClose={() => {
+          setInviteCampaign(null);
+        }}
+      />
       <CreateUnitCampaignDialog
         open={createOpen}
         onClose={closeCreateDialog}

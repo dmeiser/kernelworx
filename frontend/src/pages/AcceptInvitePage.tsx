@@ -1,18 +1,27 @@
 /**
- * AcceptInvitePage - Accept a profile share invite or a unit admin invite
+ * AcceptInvitePage - Accept a Scout share invite, a unit admin invite, or a
+ * unit campaign invite
  *
- * One page, two invite kinds, switched with a toggle group (or pre-selected
- * with `?mode=unit`):
+ * One page, three invite kinds, switched with a toggle group (or pre-selected
+ * with `?mode=<mode>`; documented mode values are `profile`, `unit`, and
+ * `unit-campaign`):
  *
- * - Scout Share Invite (default): redeems a profile invite code
- *   (`REDEEM_PROFILE_INVITE`) and lands the caller on /scouts, preserving the
- *   original behavior exactly.
- * - Unit Admin Invite: redeems a 16-character unit invite code
+ * - Scout Share Invite (default, `?mode=profile`): redeems a profile invite
+ *   code (`REDEEM_PROFILE_INVITE`) and lands the caller on /scouts, preserving
+ *   the original behavior exactly.
+ * - Unit Admin Invite (`?mode=unit`): redeems a 16-character unit invite code
  *   (`REDEEM_UNIT_INVITE`) with an idempotency key, then redirects to the
  *   unit's page after the success message.
+ * - Unit Campaign Invite (`?mode=unit-campaign`): joins a unit campaign with
+ *   its join code by rendering the shared join workflow
+ *   (`UnitCampaignJoinFlow` — the same component `/join` uses, so there is
+ *   exactly one join implementation). The workflow looks the campaign up, links
+ *   an accessible Scout profile and campaign (offering to create the required
+ *   seller campaign when the profile has none), and joins idempotently.
  *
- * An optional `?code=...` parameter pre-fills the invite code field for both
- * modes, so invite-style links land straight on the form.
+ * An optional `?code=...` parameter pre-fills the invite/join code field for
+ * every mode, so invite-style links (including a scanned join QR) land straight
+ * on the form.
  */
 
 import React, { useState, useRef, useEffect } from 'react';
@@ -35,9 +44,10 @@ import { Check as CheckIcon } from '@mui/icons-material';
 import { REDEEM_PROFILE_INVITE } from '../lib/graphql';
 import { REDEEM_UNIT_INVITE } from '../lib/unitGraphql';
 import { createIdempotencyKey } from '../lib/idempotency';
+import { UnitCampaignJoinFlow } from '../components/units/UnitCampaignJoinFlow';
 import type { GqlRedeemUnitInviteMutation } from '../types/graphql-generated';
 
-type InviteMode = 'profile' | 'unit';
+type InviteMode = 'profile' | 'unit' | 'unit-campaign';
 
 interface InviteCopy {
   title: string;
@@ -54,6 +64,11 @@ const UNIT_COPY: InviteCopy = {
   subtitle: 'Enter the 16-character invite code your unit administrator shared',
 };
 
+const UNIT_CAMPAIGN_COPY: InviteCopy = {
+  title: 'Accept Unit Campaign Invite',
+  subtitle: 'Enter the join code your unit administrator shared for the campaign, or scan its join QR code',
+};
+
 // ---------------------------------------------------------------------------
 // Helpers (exported for unit tests)
 // ---------------------------------------------------------------------------
@@ -61,21 +76,51 @@ const UNIT_COPY: InviteCopy = {
 /** Normalizes a URL invite code parameter for display and submission. */
 const normalizeCodeParam = (raw: string | null): string => (raw ?? '').trim().toUpperCase();
 
-/** `?mode=unit` selects the unit flow; anything else keeps the profile flow. */
-const resolveInviteMode = (modeParam: string | null): InviteMode => (modeParam === 'unit' ? 'unit' : 'profile');
+/** Resolves a URL `mode` parameter onto one of the three invite modes;
+ * `profile`, `unit`, and `unit-campaign` are the documented mode values. */
+const resolveInviteMode = (modeParam: string | null): InviteMode => {
+  if (modeParam === 'unit') {
+    return 'unit';
+  }
+  if (modeParam === 'unit-campaign') {
+    return 'unit-campaign';
+  }
+  return 'profile';
+};
 
 /** Mode-specific header copy. */
-const getInviteCopy = (mode: InviteMode): InviteCopy => (mode === 'unit' ? UNIT_COPY : PROFILE_COPY);
+const getInviteCopy = (mode: InviteMode): InviteCopy => {
+  if (mode === 'unit') {
+    return UNIT_COPY;
+  }
+  if (mode === 'unit-campaign') {
+    return UNIT_CAMPAIGN_COPY;
+  }
+  return PROFILE_COPY;
+};
 
 /** Mode-specific "don't have a code?" guidance. */
-const getInviteHelpText = (mode: InviteMode): string =>
-  mode === 'unit'
-    ? 'Ask a Unit Admin of the scout unit to send you one.'
-    : 'Ask the profile owner to send you one, or ask them to share the profile directly with your email address.';
+const getInviteHelpText = (mode: InviteMode): string => {
+  if (mode === 'unit') {
+    return 'Ask a Unit Admin of the scout unit to send you one.';
+  }
+  if (mode === 'unit-campaign') {
+    return "Ask a Unit Admin for the campaign's join code, or scan the campaign's join QR code.";
+  }
+  return 'Ask the profile owner to send you one, or ask them to share the profile directly with your email address.';
+};
 
-/** Whichever mutation the current mode drives owns the spinner state. */
-const isModeLoading = (mode: InviteMode, profileLoading: boolean, unitLoading: boolean): boolean =>
-  mode === 'unit' ? unitLoading : profileLoading;
+/** Whichever mutation the current mode drives owns the spinner state; the
+ * unit-campaign mode runs its own workflow and has no page-level spinner. */
+const isModeLoading = (mode: InviteMode, profileLoading: boolean, unitLoading: boolean): boolean => {
+  if (mode === 'unit') {
+    return unitLoading;
+  }
+  if (mode === 'unit-campaign') {
+    return false;
+  }
+  return profileLoading;
+};
 
 // Success message builder (profile share invite)
 const buildSuccessMessage = (permissions: string[]): string => {
@@ -311,56 +356,63 @@ export const AcceptInvitePage: React.FC = () => {
             >
               <ToggleButton value="profile">Scout Share Invite</ToggleButton>
               <ToggleButton value="unit">Unit Admin Invite</ToggleButton>
+              <ToggleButton value="unit-campaign">Unit Campaign Invite</ToggleButton>
             </ToggleButtonGroup>
 
-            {successMessage && (
-              <Alert
-                severity="success"
-                icon={<CheckIcon />}
-                sx={{
-                  '& .MuiAlert-message': {
-                    width: '100%',
-                  },
-                }}
-              >
-                {successMessage}
-              </Alert>
-            )}
+            {mode === 'unit-campaign' ? (
+              <UnitCampaignJoinFlow initialCode={urlCode} />
+            ) : (
+              <>
+                {successMessage && (
+                  <Alert
+                    severity="success"
+                    icon={<CheckIcon />}
+                    sx={{
+                      '& .MuiAlert-message': {
+                        width: '100%',
+                      },
+                    }}
+                  >
+                    {successMessage}
+                  </Alert>
+                )}
 
-            {error && <Alert severity="error">{error}</Alert>}
+                {error && <Alert severity="error">{error}</Alert>}
 
-            <form
-              onSubmit={(e) => {
-                void handleSubmit(e);
-              }}
-            >
-              <Stack spacing={2}>
-                <TextField
-                  fullWidth
-                  label="Invite Code"
-                  placeholder="Enter the code from your invite"
-                  value={inviteCode}
-                  onChange={(e) => {
-                    rotateUnitIdempotencyKey();
-                    setInviteCode(e.target.value.toUpperCase());
+                <form
+                  onSubmit={(e) => {
+                    void handleSubmit(e);
                   }}
-                  disabled={inputDisabled}
-                  autoFocus
-                  variant="outlined"
-                />
-
-                <Button
-                  fullWidth
-                  variant="contained"
-                  size="large"
-                  type="submit"
-                  disabled={submitDisabled}
-                  startIcon={buttonIcon}
                 >
-                  {buttonText}
-                </Button>
-              </Stack>
-            </form>
+                  <Stack spacing={2}>
+                    <TextField
+                      fullWidth
+                      label="Invite Code"
+                      placeholder="Enter the code from your invite"
+                      value={inviteCode}
+                      onChange={(e) => {
+                        rotateUnitIdempotencyKey();
+                        setInviteCode(e.target.value.toUpperCase());
+                      }}
+                      disabled={inputDisabled}
+                      autoFocus
+                      variant="outlined"
+                    />
+
+                    <Button
+                      fullWidth
+                      variant="contained"
+                      size="large"
+                      type="submit"
+                      disabled={submitDisabled}
+                      startIcon={buttonIcon}
+                    >
+                      {buttonText}
+                    </Button>
+                  </Stack>
+                </form>
+              </>
+            )}
 
             <Box
               sx={{

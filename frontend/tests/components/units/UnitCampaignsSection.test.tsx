@@ -277,6 +277,43 @@ describe('UnitCampaignsSection', () => {
     });
   });
 
+  test('the Join Invite action opens the join-invite presentation with a QR code, code, and link', async () => {
+    const user = userEvent.setup();
+    renderSection(makeUnit({ campaigns: [makeCampaign({ joinCode: 'JOIN123', campaignName: 'Summer Campaign', campaignYear: 2026 })] }));
+
+    await user.click(screen.getByRole('button', { name: /^join invite$/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Join Invite')).toBeInTheDocument();
+    // The scannable QR carries the canonical invite URL for this campaign.
+    const qrImage = within(dialog).getByRole('img', {
+      name: /Join invite QR code for Summer Campaign \(2026\)/,
+    });
+    expect(qrImage).toHaveAttribute('src', expect.stringContaining('data:image/png;base64,'));
+    // The visible join code and the canonical link are both present and copyable.
+    expect(within(dialog).getByText('JOIN123')).toBeInTheDocument();
+    expect(within(dialog).getByText(`${window.location.origin}/join?code=JOIN123`)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Copy Code/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Copy Link/i })).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => {
+      expect(within(dialog).queryByText('JOIN123')).not.toBeInTheDocument();
+    });
+  });
+
+  test('the join-invite presentation warns when the campaign is inactive', async () => {
+    const user = userEvent.setup();
+    renderSection(makeUnit({ campaigns: [makeCampaign({ isActive: false, joinCode: 'JOIN123' })] }));
+
+    await user.click(screen.getByRole('button', { name: /^join invite$/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText(/This campaign is inactive\. Sellers cannot join until it is reactivated\./i),
+    ).toBeInTheDocument();
+  });
+
   test('creates a unit campaign from the dialog with name, year, and catalog', async () => {
     const user = userEvent.setup();
     const onUnitChanged = vi.fn();

@@ -132,10 +132,24 @@ class UnitsPage(BasePage):
     _INVITE_CODE_LABEL: str = "Invite Code"
     _ACCEPT_BTN: str = "Accept Invite"
 
-    # Join page (JoinUnitCampaignPage.tsx)
+    # Join page (JoinUnitCampaignPage.tsx / UnitCampaignJoinFlow.tsx)
     _PROFILE_LABEL: str = "Scout Profile"
     _CAMPAIGN_OPTION_LABEL: str = "Campaign"
     _JOIN_BTN: str = "Join Campaign"
+    _NO_CAMPAIGNS_TEXT: str = "This profile has no campaigns yet"
+    _CREATE_JOIN_CAMPAIGN_PROMPT_BTN: str = "Create Campaign"
+    _CREATE_JOIN_CAMPAIGN_DIALOG_TITLE: str = "Create Campaign for Joining"
+    _CREATE_JOIN_CAMPAIGN_SUBMIT_BTN: str = "Create Campaign"
+    _LOCKED_CATALOG_LABEL: str = "Catalog (locked to the unit campaign)"
+
+    # Join-invite dialog (UnitCampaignsSection.tsx -> UnitCampaignJoinInviteDialog.tsx)
+    _JOIN_INVITE_BTN: str = "Join Invite"
+    _JOIN_INVITE_DIALOG_TITLE: str = "Join Invite"
+    _JOIN_INVITE_QR_ALT_PREFIX: str = "Join invite QR code"
+    _COPY_CODE_BTN: str = "Copy Code"
+    _COPY_LINK_BTN: str = "Copy Link"
+    _JOIN_INVITE_URL_FRAGMENT: str = "/join?code="
+    _JOIN_INVITE_INACTIVE_WARNING: str = "This campaign is inactive"
 
     # Detail-page not-found state (UnitDetailPage.tsx)
     _NOT_FOUND_TITLE: str = "Unit Not Found"
@@ -194,6 +208,27 @@ class UnitsPage(BasePage):
         """
         self.navigate(f"/accept-invite?mode=unit&code={invite_code}")
         self.wait_for_loading()
+
+    def goto_accept_unit_campaign_invite(self, join_code: str) -> None:
+        """Navigate to the accept-invite page pre-selected in unit-campaign mode.
+
+        The page renders the shared join workflow with *join_code* pre-filled;
+        the lookup runs on mount, so callers wait for the workflow's result
+        (e.g. :meth:`wait_for_join_workflow_active`) rather than the invite form.
+
+        Args:
+            join_code: The unit campaign join code.
+        """
+        self.navigate(f"/accept-invite?mode=unit-campaign&code={join_code}")
+        self.wait_for_loading()
+
+    def wait_for_join_workflow_active(self) -> None:
+        """Wait for the embedded join workflow to have looked up an active campaign."""
+        expect(self.page.get_by_text("Status: Active").first).to_be_visible(timeout=_ALERT_TIMEOUT_MS)
+
+    def join_workflow_heading(self) -> str:
+        """Return the visible page heading text (the mode's title)."""
+        return str(self.page.get_by_role("heading", level=1).first.inner_text())
 
     def open_unit(self, display_name: str) -> None:
         """Click the *View* button on the card for *display_name*.
@@ -782,6 +817,85 @@ class UnitsPage(BasePage):
         expect(button).to_be_enabled(timeout=_ROW_TIMEOUT_MS)
         button.click()
         expect(self.page.get_by_role("alert").first).to_be_visible(timeout=_ALERT_TIMEOUT_MS)
+
+    # ------------------------------------------------------------------
+    # Join page — create-seller-campaign path (UnitCampaignJoinFlow.tsx)
+    # ------------------------------------------------------------------
+
+    def create_join_campaign_prompt_visible(self) -> bool:
+        """Return ``True`` when the no-campaigns state offers the create path.
+
+        The prompt pair is the ``"This profile has no campaigns yet"`` message
+        plus the *Create Campaign* button; both must render for the path to be
+        the obvious one.
+        """
+        message = self.page.get_by_text(self._NO_CAMPAIGNS_TEXT).first
+        button = self.page.get_by_role("button", name=self._CREATE_JOIN_CAMPAIGN_PROMPT_BTN, exact=True).first
+        return message.is_visible() and button.is_visible()
+
+    def open_create_join_campaign_dialog(self) -> Locator:
+        """Click the *Create Campaign* prompt and return the create dialog."""
+        self.page.get_by_role("button", name=self._CREATE_JOIN_CAMPAIGN_PROMPT_BTN, exact=True).first.click()
+        return self.wait_for_dialog(self._CREATE_JOIN_CAMPAIGN_DIALOG_TITLE)
+
+    def create_join_campaign_default_name(self, dialog: Locator) -> str:
+        """Return the dialog's pre-filled campaign name (the unit campaign's name)."""
+        return str(dialog.get_by_label(self._CAMPAIGN_NAME_LABEL).input_value())
+
+    def locked_catalog_label_visible(self, dialog: Locator) -> bool:
+        """Return ``True`` when the dialog shows the locked-catalog caption."""
+        return dialog.get_by_text(self._LOCKED_CATALOG_LABEL).first.is_visible()
+
+    def submit_create_join_campaign_dialog(self, dialog: Locator, campaign_name: str | None = None) -> None:
+        """Optionally rename, then submit the create-campaign dialog and await closure.
+
+        Args:
+            dialog: The dialog returned by :meth:`open_create_join_campaign_dialog`.
+            campaign_name: When given, replaces the pre-filled name before submitting.
+        """
+        if campaign_name is not None:
+            dialog.get_by_label(self._CAMPAIGN_NAME_LABEL).fill(campaign_name)
+        dialog.get_by_role("button", name=self._CREATE_JOIN_CAMPAIGN_SUBMIT_BTN, exact=True).click()
+        expect(dialog).to_be_hidden(timeout=_UPLOAD_TIMEOUT_MS)
+        self.wait_for_loading()
+
+    # ------------------------------------------------------------------
+    # Join-invite dialog (unit admin side, UnitCampaignsSection.tsx)
+    # ------------------------------------------------------------------
+
+    def open_join_invite_dialog(self, campaign_name: str) -> Locator:
+        """Open the join-invite presentation from a campaign row's *Join Invite* action.
+
+        Args:
+            campaign_name: Substring of the campaign row's name.
+
+        Returns:
+            The visible join-invite dialog.
+        """
+        row = self.campaign_row(campaign_name)
+        row.get_by_role("button", name=self._JOIN_INVITE_BTN, exact=True).click()
+        return self.wait_for_dialog(self._JOIN_INVITE_DIALOG_TITLE)
+
+    def join_invite_qr_image(self) -> Locator:
+        """Return the scannable QR image inside the join-invite dialog."""
+        return self.page.locator(f'img[alt^="{self._JOIN_INVITE_QR_ALT_PREFIX}"]')
+
+    def join_invite_dialog_text(self) -> str:
+        """Return the inner text of the visible join-invite dialog."""
+        return str(self.page.get_by_role("dialog").inner_text())
+
+    def copy_join_code(self) -> None:
+        """Click *Copy Code* inside the join-invite dialog."""
+        self.page.get_by_role("dialog").get_by_role("button", name=self._COPY_CODE_BTN, exact=True).click()
+
+    def copy_join_link(self) -> None:
+        """Click *Copy Link* inside the join-invite dialog."""
+        self.page.get_by_role("dialog").get_by_role("button", name=self._COPY_LINK_BTN, exact=True).click()
+
+    def has_join_invite_inactive_warning(self) -> bool:
+        """Return ``True`` when the open dialog warns that the campaign is inactive."""
+        warning = self.page.get_by_role("dialog").get_by_text(self._JOIN_INVITE_INACTIVE_WARNING).first
+        return warning.is_visible()
 
     # ------------------------------------------------------------------
     # Accept-invite page (unit mode)

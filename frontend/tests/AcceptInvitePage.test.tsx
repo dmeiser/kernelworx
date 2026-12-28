@@ -6,17 +6,13 @@
  *    defensive ones (empty error messages, junk mode params) that are hard to
  *    reach through the component alone.
  * 2. Component tests through MockedProvider + MemoryRouter — default profile
- *    mode, ?code= pre-fill, ?mode=unit pre-selection, the mode toggle (incl.
- *    the exclusive-deselect null guard and error/success clearing), the
- *    profile-invite success + /scouts redirect, error paths for both invite
- *    kinds, the empty-code submit guard, and the unmount redirect cleanup.
- *
- * NOTE: the unit-invite SUCCESS test is skipped — it is blocked by a defect in
- * src/lib/unitGraphql.ts (REDEEM_UNIT_INVITE spreads `...UnitAccessGrantFields`
- * but never interpolates the fragment definition, so Apollo's cache writer
- * throws "No fragment named UnitAccessGrantFields"). That file is off-limits
- * for this slice; the fixtures here are ready to un-skip the moment the lib
- * interpolates its fragments.
+ *    mode, ?code= pre-fill, ?mode=unit pre-selection, the three-way mode
+ *    toggle (incl. the exclusive-deselect null guard and error/success
+ *    clearing), the profile-invite success + /scouts redirect, error paths for
+ *    both invite kinds, the empty-code submit guard, the unmount redirect
+ *    cleanup, and the Unit Campaign Invite mode — which renders the shared
+ *    join workflow (the same component /join uses) and completes a join
+ *    end-to-end through MockedProvider.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -55,8 +51,8 @@ import {
   isSubmitDisabled,
   getSubmitButtonText,
 } from '../src/pages/AcceptInvitePage';
-import { REDEEM_PROFILE_INVITE } from '../src/lib/graphql';
-import { REDEEM_UNIT_INVITE } from '../src/lib/unitGraphql';
+import { REDEEM_PROFILE_INVITE, LIST_MY_PROFILES, LIST_MY_SHARES, LIST_CAMPAIGNS_BY_PROFILE } from '../src/lib/graphql';
+import { REDEEM_UNIT_INVITE, UNIT_CAMPAIGN_JOIN_INFO, JOIN_UNIT_CAMPAIGN } from '../src/lib/unitGraphql';
 
 const TIMESTAMP = '2026-01-01T00:00:00Z';
 
@@ -95,9 +91,9 @@ const unitErrorMock: MockedResponse = {
   error: new Error('Unit invite rejected'),
 };
 
-// SKIP-BLOCKED fixture: un-skip the unit success test as soon as
-// src/lib/unitGraphql.ts interpolates ${UNIT_ACCESS_GRANT_FRAGMENT} into
-// REDEEM_UNIT_INVITE (same pattern lib/graphql.ts uses for ${CAMPAIGN_FRAGMENT}).
+// The unit-invite success fixture below drives the un-skipped unit success
+// test; src/lib/unitGraphql.ts interpolates ${UNIT_ACCESS_GRANT_FRAGMENT} into
+// REDEEM_UNIT_INVITE, so the cache writer resolves the fragment normally.
 const unitSuccessMock: MockedResponse = {
   request: { query: REDEEM_UNIT_INVITE, variables: { input: unitInviteInput } },
   result: {
@@ -129,6 +125,113 @@ const renderPage = (initialEntry: string, mocks: MockedResponse[]) =>
 
 const getInviteCodeInput = () => screen.getByLabelText(/Invite Code/i) as HTMLInputElement;
 
+// ---------------------------------------------------------------------------
+// Unit Campaign Invite mode fixtures — the embedded join workflow drives the
+// same documents /join uses (UNIT_CAMPAIGN_JOIN_INFO lookup, LIST_MY_PROFILES +
+// LIST_MY_SHARES profile load, LIST_CAMPAIGNS_BY_PROFILE, JOIN_UNIT_CAMPAIGN).
+// ---------------------------------------------------------------------------
+
+const joinCampaignInfo = {
+  __typename: 'UnitCampaignJoinInfo',
+  unitCampaignId: 'UNITCAMPAIGN#uc1',
+  unitId: 'UNIT#u1',
+  unitDisplayName: 'Springfield Pack',
+  unitType: 'Pack',
+  unitNumber: 124,
+  city: 'Springfield',
+  state: 'IL',
+  campaignName: 'Fall 2026',
+  campaignYear: 2026,
+  catalogId: 'CATALOG#cat1',
+  catalogName: "2026 Trail's End",
+  isActive: true,
+};
+
+const ownedSellerProfile = {
+  __typename: 'SellerProfile' as const,
+  profileId: 'PROFILE#p1',
+  sellerName: 'Scout Alpha',
+  ownerAccountId: 'acct-1',
+  createdAt: TIMESTAMP,
+  updatedAt: TIMESTAMP,
+  isOwner: true,
+  permissions: [],
+  latestCampaign: null,
+};
+
+const sellerCampaign = {
+  __typename: 'Campaign' as const,
+  campaignId: 'CAMPAIGN#c1',
+  profileId: 'PROFILE#p1',
+  campaignName: 'Fall Fundraiser',
+  campaignYear: 2026,
+  isActive: true,
+  catalogId: 'CATALOG#cat1',
+  createdAt: TIMESTAMP,
+  updatedAt: TIMESTAMP,
+};
+
+const joinProfilesMock: MockedResponse = {
+  request: { query: LIST_MY_PROFILES },
+  result: { data: { listMyProfiles: { profiles: [ownedSellerProfile], nextToken: null } } },
+};
+
+const joinSharesMock: MockedResponse = {
+  request: { query: LIST_MY_SHARES },
+  result: { data: { listMyShares: [] } },
+};
+
+const joinInfoMock: MockedResponse = {
+  request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'JOIN123' } },
+  result: { data: { unitCampaignJoinInfo: joinCampaignInfo } },
+};
+
+const joinCampaignsMock: MockedResponse = {
+  request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+  result: {
+    data: {
+      listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [sellerCampaign], nextToken: null },
+    },
+  },
+};
+
+const joinSuccessMock: MockedResponse = {
+  request: {
+    query: JOIN_UNIT_CAMPAIGN,
+    variables: {
+      input: {
+        joinCode: 'JOIN123',
+        profileId: 'PROFILE#p1',
+        campaignId: 'CAMPAIGN#c1',
+        idempotencyKey: 'unit-test-idempotency-key',
+      },
+    },
+  },
+  result: {
+    data: {
+      joinUnitCampaign: {
+        __typename: 'UnitCampaignMembership',
+        unitCampaignId: 'UNITCAMPAIGN#uc1',
+        unitId: 'UNIT#u1',
+        profileId: 'PROFILE#p1',
+        campaignId: 'CAMPAIGN#c1',
+        sellerName: 'Scout Alpha',
+        campaignName: 'Fall 2026',
+        status: 'ACTIVE',
+        joinedByAccountId: 'acct-1',
+        joinedAt: TIMESTAMP,
+        version: 1,
+      },
+    },
+  },
+};
+
+// Picks an option in the embedded workflow's combobox (profile or campaign).
+const pickWorkflowOption = async (comboboxName: RegExp, optionName: RegExp) => {
+  await userEvent.click(await screen.findByRole('combobox', { name: comboboxName }));
+  await userEvent.click(await screen.findByRole('option', { name: optionName }));
+};
+
 describe('AcceptInvitePage helpers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -139,11 +242,14 @@ describe('AcceptInvitePage helpers', () => {
     expect(normalizeCodeParam(null)).toBe('');
   });
 
-  test('resolveInviteMode defaults everything except an exact "unit" to the profile flow', () => {
+  test('resolveInviteMode resolves the documented modes and defaults everything else to the profile flow', () => {
     expect(resolveInviteMode('unit')).toBe('unit');
+    expect(resolveInviteMode('unit-campaign')).toBe('unit-campaign');
     expect(resolveInviteMode('profile')).toBe('profile');
     expect(resolveInviteMode(null)).toBe('profile');
     expect(resolveInviteMode('junk')).toBe('profile');
+    // The camelCase spelling is not a documented mode; it must not silently join.
+    expect(resolveInviteMode('unitCampaign')).toBe('profile');
   });
 
   test('getInviteCopy swaps the header copy per mode', () => {
@@ -155,6 +261,10 @@ describe('AcceptInvitePage helpers', () => {
       title: 'Accept Unit Admin Invite',
       subtitle: 'Enter the 16-character invite code your unit administrator shared',
     });
+    expect(getInviteCopy('unit-campaign')).toEqual({
+      title: 'Accept Unit Campaign Invite',
+      subtitle: 'Enter the join code your unit administrator shared for the campaign, or scan its join QR code',
+    });
   });
 
   test('getInviteHelpText swaps the missing-code guidance per mode', () => {
@@ -162,6 +272,9 @@ describe('AcceptInvitePage helpers', () => {
       'Ask the profile owner to send you one, or ask them to share the profile directly with your email address.',
     );
     expect(getInviteHelpText('unit')).toBe('Ask a Unit Admin of the scout unit to send you one.');
+    expect(getInviteHelpText('unit-campaign')).toBe(
+      "Ask a Unit Admin for the campaign's join code, or scan the campaign's join QR code.",
+    );
   });
 
   test('isModeLoading only watches the mutation the current mode drives', () => {
@@ -169,6 +282,8 @@ describe('AcceptInvitePage helpers', () => {
     expect(isModeLoading('profile', false, true)).toBe(false);
     expect(isModeLoading('unit', true, false)).toBe(false);
     expect(isModeLoading('unit', false, true)).toBe(true);
+    // The unit-campaign mode runs its own workflow; no page-level spinner.
+    expect(isModeLoading('unit-campaign', true, true)).toBe(false);
   });
 
   test('buildSuccessMessage lists the granted permissions', () => {
@@ -224,8 +339,10 @@ describe('AcceptInvitePage', () => {
 
     const profileToggle = screen.getByRole('button', { name: 'Scout Share Invite' });
     const unitToggle = screen.getByRole('button', { name: 'Unit Admin Invite' });
+    const unitCampaignToggle = screen.getByRole('button', { name: 'Unit Campaign Invite' });
     expect(profileToggle).toHaveAttribute('aria-pressed', 'true');
     expect(unitToggle).toHaveAttribute('aria-pressed', 'false');
+    expect(unitCampaignToggle).toHaveAttribute('aria-pressed', 'false');
 
     // No code entered yet: the submit button stays disabled.
     expect(screen.getByRole('button', { name: 'Accept Invite' })).toBeDisabled();
@@ -409,5 +526,58 @@ describe('AcceptInvitePage', () => {
     // Real timers: wait past the redirect window and prove nothing navigated.
     await new Promise((resolve) => setTimeout(resolve, 2300));
     expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  test('pre-selects the Unit Campaign Invite mode from ?mode=unit-campaign&code= and auto-looks-up the join code', async () => {
+    renderPage('/accept?mode=unit-campaign&code=JOIN123', [joinProfilesMock, joinSharesMock, joinInfoMock]);
+
+    expect(await screen.findByRole('heading', { name: 'Accept Unit Campaign Invite' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Unit Campaign Invite' })).toHaveAttribute('aria-pressed', 'true');
+
+    // The join workflow replaces the invite-code form entirely.
+    expect(screen.queryByLabelText(/Invite Code/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Accept Invite' })).not.toBeInTheDocument();
+    const joinCodeInput = screen.getByLabelText(/Join Code/i) as HTMLInputElement;
+    expect(joinCodeInput.value).toBe('JOIN123');
+
+    // The prefilled code looked itself up on mount.
+    expect(await screen.findByText('Springfield Pack')).toBeInTheDocument();
+    expect(screen.getByText('Status: Active')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled();
+  });
+
+  test('completes a unit campaign join from the Accept Invite page with the idempotency key', async () => {
+    renderPage('/accept?mode=unit-campaign&code=JOIN123', [
+      joinProfilesMock,
+      joinSharesMock,
+      joinInfoMock,
+      joinCampaignsMock,
+      joinSuccessMock,
+    ]);
+
+    await screen.findByText('Springfield Pack');
+    await pickWorkflowOption(/Scout Profile/i, /Scout Alpha \(Owner\)/i);
+    await pickWorkflowOption(/^Campaign$/i, /Fall Fundraiser/i);
+
+    const joinButton = await screen.findByRole('button', { name: /Join Campaign/i });
+    await waitFor(() => expect(joinButton).toBeEnabled());
+    await userEvent.click(joinButton);
+
+    expect(await screen.findByText('Successfully joined Fall 2026!')).toBeInTheDocument();
+    // The exact-variable mock match proves the join carried the looked-up code,
+    // both selections, and the idempotency key.
+    expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
+  });
+
+  test('switches to the Unit Campaign Invite mode from the toggle and shows the join workflow', async () => {
+    renderPage('/accept', [joinProfilesMock, joinSharesMock]);
+
+    expect(screen.getByRole('heading', { name: 'Accept Scout Profile Invite' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Unit Campaign Invite' }));
+
+    expect(await screen.findByRole('heading', { name: 'Accept Unit Campaign Invite' })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Join Code/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Invite Code/i)).not.toBeInTheDocument();
+    expect(screen.getByText("Ask a Unit Admin for the campaign's join code, or scan the campaign's join QR code.")).toBeInTheDocument();
   });
 });
