@@ -40,11 +40,19 @@
         <h6 class="kw-subtitle2">Permissions for new invites:</h6>
         <div class="kw-row kw-row--md kw-invite-perm-row">
           <label class="kw-check-label" for="invite-permission-read">
-            <span class="kw-checkbox"><input id="invite-permission-read" class="kw-checkbox-box" type="checkbox" name="permissions" value="READ" checked></span>
+            <span class="kw-checkbox">
+              <input id="invite-permission-read" class="kw-checkbox__input" type="checkbox" name="permissions" value="READ" checked>
+              {{ icon('CheckBoxOutlineBlank', class_name='kw-icon kw-checkbox__icon-off') }}
+              {{ icon('CheckBox', class_name='kw-icon kw-checkbox__icon-on') }}
+            </span>
             <span class="kw-body1">Read (view campaigns and orders)</span>
           </label>
           <label class="kw-check-label" for="invite-permission-write">
-            <span class="kw-checkbox"><input id="invite-permission-write" class="kw-checkbox-box" type="checkbox" name="permissions" value="WRITE"></span>
+            <span class="kw-checkbox">
+              <input id="invite-permission-write" class="kw-checkbox__input" type="checkbox" name="permissions" value="WRITE">
+              {{ icon('CheckBoxOutlineBlank', class_name='kw-icon kw-checkbox__icon-off') }}
+              {{ icon('CheckBox', class_name='kw-icon kw-checkbox__icon-on') }}
+            </span>
             <span class="kw-body1">Write (edit campaigns and orders)</span>
           </label>
         </div>

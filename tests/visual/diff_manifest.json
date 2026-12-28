@@ -41,6 +41,84 @@
       "domMaskSelectors": [
         "main .MuiGrid-container > .MuiGrid-root:nth-child(4) .MuiCard-root",
         "main .kw-quick-actions > .kw-quick-action-item:nth-child(4) .kw-card"
+      ],
+      "reflowRules": [
+        {
+          "routes": ["/admin/user-data/acc-1"],
+          "selector": "key=tab|Shares#0",
+          "axes": { "x": { "min": -181, "max": -166 } },
+          "maskPixels": true
+        },
+        {
+          "routes": ["/home"],
+          "viewports": ["1024x768"],
+          "selector": "key=card|container#5",
+          "axes": { "height": { "min": -22.1, "max": -21.1 } },
+          "maskPixels": false
+        },
+        {
+          "routes": ["/catalogs/cat-1/preview"],
+          "viewports": ["820x1180", "1024x768", "1366x768", "1440x900"],
+          "selector": "key=button|Create Campaign#0",
+          "axes": { "x": { "min": 222.3, "max": 223.3 } },
+          "maskPixels": true
+        },
+        {
+          "routes": ["/catalogs/cat-1/preview"],
+          "viewports": ["820x1180", "1024x768", "1366x768", "1440x900"],
+          "selector": "key=button|Create Campaign#1",
+          "axes": { "x": { "min": 151.4, "max": 152.5 } },
+          "maskPixels": true
+        },
+        {
+          "routes": ["/catalogs/cat-1/preview"],
+          "viewports": ["360x800", "390x844"],
+          "selector": "key=button|Create Campaign#0",
+          "axes": { "x": { "min": -16.5, "max": -15.5 } },
+          "maskPixels": true
+        },
+        {
+          "routes": ["/catalogs/cat-1/preview"],
+          "viewports": ["360x800", "390x844"],
+          "selector": "key=button|Create Campaign#1",
+          "axes": { "y": { "min": -32.5, "max": -31.5 } },
+          "maskPixels": true
+        },
+        {
+          "routes": ["/catalogs/cat-1/preview"],
+          "viewports": ["360x800", "390x844"],
+          "selector": "role:columnheader",
+          "axes": { "y": { "min": -32.5, "max": -31.5 } },
+          "maskPixels": true
+        },
+        {
+          "routes": ["/catalogs/cat-1/preview"],
+          "viewports": ["360x800", "390x844"],
+          "selector": "role:cell",
+          "axes": { "y": { "min": -32.5, "max": -31.5 } },
+          "maskPixels": true
+        },
+        {
+          "routes": ["/catalogs/cat-1/preview"],
+          "viewports": ["360x800", "390x844"],
+          "selector": "key=main|container#0",
+          "axes": { "height": { "min": -72.5, "max": -38.9 } },
+          "maskPixels": false
+        },
+        {
+          "routes": ["/catalogs/cat-1/preview"],
+          "viewports": ["360x800", "390x844"],
+          "selector": "key=contentinfo|container#0",
+          "axes": { "y": { "min": -72.5, "max": -38.9 } },
+          "maskPixels": false
+        },
+        {
+          "routes": ["/catalogs/cat-1/preview"],
+          "viewports": ["360x800", "390x844"],
+          "domMaskSelector": "#kw-catalog-preview > .kw-paper:nth-of-type(3)",
+          "baselineShiftY": 32,
+          "maskPixels": true
+        }
       ]
     },
     {

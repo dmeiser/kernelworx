@@ -214,6 +214,10 @@ def test_preview_catalog_has_create_campaign_and_no_shared_button(ddb: Any) -> N
     assert "User-Created" in html_e
     assert "kw-chip--outlined-default-md" in html_e
 
+    status_missing, body_missing, _ = _call_ui("GET", "/api/ui/catalogs/CATALOG%23missing/preview")
+    assert status_missing == 404
+    assert "Catalog not found" in body_missing
+
 
 def test_create_update_delete_catalog_form_and_json(ddb: Any) -> None:
     status, html, _ = _call_ui(

@@ -833,18 +833,25 @@ describe('shell/htmxBridge', () => {
       })),
     );
     document.body.innerHTML =
-      '<button type="button" aria-expanded="true" data-toggle-summary><span>Hide Summary</span></button><div id="kw-orders-summary-panel"></div>';
+      '<button type="button" aria-expanded="true" data-toggle-summary><svg class="kw-icon kw-icon--sm"></svg><span>Hide Summary</span></button><div id="kw-orders-summary-panel"></div>';
+    const initialIcon = document.querySelector('svg');
     mountBridge();
     const btn = document.querySelector<HTMLButtonElement>('[data-toggle-summary]')!;
     const panel = document.querySelector<HTMLElement>('#kw-orders-summary-panel')!;
     expect(panel.hidden).toBe(true);
     expect(btn.getAttribute('aria-expanded')).toBe('false');
     expect(btn.querySelector('span')?.textContent).toBe('Show Summary');
+    const collapsedIcon = btn.querySelector('svg');
+    expect(collapsedIcon).not.toBeNull();
+    expect(collapsedIcon).not.toBe(initialIcon);
 
     btn.click();
     expect(panel.hidden).toBe(false);
     expect(btn.getAttribute('aria-expanded')).toBe('true');
     expect(btn.querySelector('span')?.textContent).toBe('Hide Summary');
+    const expandedIcon = btn.querySelector('svg');
+    expect(expandedIcon).not.toBeNull();
+    expect(expandedIcon).not.toBe(collapsedIcon);
 
     document.body.dispatchEvent(new CustomEvent('htmx:afterSwap'));
     expect(panel.hidden).toBe(true);

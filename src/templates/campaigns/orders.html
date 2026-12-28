@@ -72,10 +72,10 @@
         <tr>
           <th class="kw-col-hide-sm">Date</th>
           <th>Customer</th>
-          <th class="kw-col-hide-sm">Phone</th>
+          <th class="kw-col-hide-md">Phone</th>
           <th>Items</th>
           <th>Payment</th>
-          <th class="kw-col-hide-sm">Status</th>
+          <th class="kw-col-hide-md">Status</th>
           <th class="kw-text-right">Total</th>
           {% if has_write_permission %}
           <th class="kw-text-right">Actions</th>
@@ -86,21 +86,21 @@
         {% for order in orders %}
         <tr>
           <td class="kw-col-hide-sm">{{ order.dateDisplay or '—' }}</td>
-          <td><strong>{{ order.customerName }}</strong></td>
-          <td class="kw-col-hide-sm">{{ order.phoneDisplay }}</td>
+          <td><span class="kw-body2 kw-cell-medium">{{ order.customerName }}</span></td>
+          <td class="kw-col-hide-md">{{ order.phoneDisplay }}</td>
           <td>{{ order.itemCount }}</td>
           <td><span class="kw-chip{% if order.paymentVariant %} kw-chip--{{ order.paymentVariant }}{% endif %}"><span class="kw-chip__label">{{ order.paymentLabel }}</span></span></td>
-          <td class="kw-col-hide-sm">
+          <td class="kw-col-hide-md">
             {% if order.status %}
             <span class="kw-chip kw-chip--{{ order.statusVariant }}" data-testid="order-status-chip"><span class="kw-chip__label">{{ order.statusLabel }}</span></span>
             {% else %}
             <span class="kw-text-muted">—</span>
             {% endif %}
           </td>
-          <td class="kw-text-right"><strong>{{ order.totalAmountCents | format_cents }}</strong></td>
+          <td class="kw-text-right"><span class="kw-body2 kw-cell-medium">{{ order.totalAmountCents | format_cents }}</span></td>
           {% if has_write_permission %}
-          <td>
-            <div class="kw-row kw-row--xs">
+          <td class="kw-text-right">
+            <div class="kw-orders-actions">
               {% if order.canConfirm %}
               <button
                 type="button"

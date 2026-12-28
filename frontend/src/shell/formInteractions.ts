@@ -119,7 +119,20 @@ function readSelectedPriceCents(row: HTMLTableRowElement): number | null {
   return parseIntAttr(opt ? opt.getAttribute('data-price-cents') : null);
 }
 
+function readSelectedOptionLabel(select: HTMLSelectElement): string {
+  const opt = select.selectedOptions[0];
+  return (opt?.textContent ?? '').trim();
+}
+
+function syncSelectSizer(select: HTMLSelectElement | null): void {
+  if (!select) return;
+  const box = select.parentElement;
+  if (!box?.classList.contains('kw-select-sizer')) return;
+  box.setAttribute('data-selected-label', readSelectedOptionLabel(select));
+}
+
 function recalcOrderRow(row: HTMLTableRowElement): number {
+  syncSelectSizer(row.querySelector<HTMLSelectElement>('select[name="productId"]'));
   const priceCents = readSelectedPriceCents(row);
   const qtyInput = row.querySelector<HTMLInputElement>('input[name="quantity"]');
   const qty = parsePositiveQty(qtyInput ? qtyInput.value : undefined);
@@ -153,7 +166,10 @@ function resetClonedOrderRow(clone: HTMLTableRowElement): void {
   if (lineItemId) lineItemId.value = '';
   const select = clone.querySelector<HTMLSelectElement>('select[name="productId"]');
   const qty = clone.querySelector<HTMLInputElement>('input[name="quantity"]');
-  if (select) select.value = '';
+  if (select) {
+    select.value = '';
+    syncSelectSizer(select);
+  }
   if (qty) qty.value = '1';
   const cells = clone.querySelectorAll('td');
   setCellText(cells, 2, '—');

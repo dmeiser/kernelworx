@@ -64,9 +64,9 @@
                 required
               >
             </div>
-            <label class="kw-label kw-label--floating" for="kw-order-customer-name">Customer Name</label>
+            <label class="kw-label kw-label--floating" for="kw-order-customer-name">Customer Name<span class="kw-required-asterisk" aria-hidden="true">&thinsp;*</span></label>
           </div>
-          <div class="kw-field kw-field--floating kw-field--filled">
+          <div class="kw-field kw-field--floating{% if customer_phone %} kw-field--filled{% endif %}">
             <div class="kw-input-box">
               <input
                 id="kw-order-phone"
@@ -102,12 +102,12 @@
                   value="{{ customer_city }}"
                 >
               </div>
-              <label class="kw-label kw-label--floating" for="kw-order-city">City</label>
+              <label class="kw-label kw-label--floating" for="kw-order-city"><span class="kw-label-clip">City</span></label>
             </div>
-            <div class="kw-field kw-field--floating kw-field--filled">
+            <div class="kw-field kw-field--floating{% if selected_state %} kw-field--filled{% endif %}">
               <div class="kw-input-box">
                 <select id="kw-order-state" class="kw-select" name="state">
-                  <option value="">State</option>
+                  <option value=""></option>
                   {% for st in us_states %}
                   <option value="{{ st }}"{% if st == selected_state %} selected{% endif %}>{{ st }}</option>
                   {% endfor %}
@@ -154,10 +154,16 @@
             </thead>
             <tbody data-line-items-body>
               {% for line in line_items %}
+              {% set sel = namespace(label='') %}
+              {% for product in products %}
+                {% if product.get('productId') == line.get('productId') %}
+                  {% set sel.label = product.get('productName', '') %}
+                {% endif %}
+              {% endfor %}
               <tr data-line-item-row>
                 <td>
                   <input type="hidden" name="lineItemId" value="{{ line.get('lineItemId') or '' }}">
-                  <div class="kw-input-box kw-input-box--sm">
+                  <div class="kw-input-box kw-input-box--sm kw-select-sizer" data-selected-label="{{ sel.label }}">
                     <select class="kw-select" name="productId" title="Product">
                       <option value=""></option>
                       {% for product in products %}
@@ -201,7 +207,7 @@
         </div>
         <hr class="kw-divider kw-divider--flush">
         <div class="kw-row kw-row--right">
-          <h6 class="kw-h6">Total: {{ total_cents | format_cents }}</h6>
+          <h6 class="kw-h6">Total: <span>{{ total_cents | format_cents }}</span></h6>
         </div>
       </div>
     </div>

@@ -11,7 +11,7 @@
       <div id="{{ dialog_id }}-error"></div>
       {% set catalog_name = catalog.catalogName if catalog else '' %}
       <div class="kw-field kw-field--floating{% if catalog_name %} kw-field--filled{% endif %}">
-        <label class="kw-label kw-label--floating" for="{{ dialog_id }}-name">Catalog Name</label>
+        <label class="kw-label kw-label--floating" for="{{ dialog_id }}-name">Catalog Name<span class="kw-required-asterisk" aria-hidden="true">&thinsp;*</span></label>
         <div class="kw-input-box">
           <input
             id="{{ dialog_id }}-name"
@@ -27,7 +27,7 @@
 
       <input type="hidden" name="tab" value="{{ active_tab }}">
 
-      <hr class="kw-divider--full">
+      <hr class="kw-divider">
 
       <div class="kw-stack kw-stack--sm" data-product-list>
         <div class="kw-row kw-row--between">
@@ -41,7 +41,7 @@
         {% for product in products %}
         {% set product_name = product.productName %}
         {% set product_desc = product.get('description') or '' %}
-        {% set product_price = product.priceCents | format_cents_decimal if catalog else '' %}
+        {% set product_price = product.priceCents | format_cents_decimal if catalog else '0' %}
         <div class="kw-paper kw-paper--outlined kw-product-editor-card kw-stack" data-product-row>
           <input type="hidden" name="productId" value="{{ product.get('productId') or '' }}">
           <div class="kw-row kw-row--between">
@@ -58,7 +58,7 @@
             {% endif %}
           </div>
           <div class="kw-field kw-field--floating{% if product_name %} kw-field--filled{% endif %}">
-            <label class="kw-label kw-label--floating" for="{{ dialog_id }}-pname-{{ loop.index }}">Product Name</label>
+            <label class="kw-label kw-label--floating" for="{{ dialog_id }}-pname-{{ loop.index }}">Product Name<span class="kw-required-asterisk" aria-hidden="true">&thinsp;*</span></label>
             <div class="kw-input-box kw-input-box--sm">
               <input
                 id="{{ dialog_id }}-pname-{{ loop.index }}"
@@ -76,7 +76,7 @@
             <div class="kw-input-box kw-input-box--multiline">
               <textarea
                 id="{{ dialog_id }}-pdesc-{{ loop.index }}"
-                class="kw-textarea kw-textarea--rows-2"
+                class="kw-textarea kw-textarea--rows-2 kw-textarea--sm"
                 name="description"
                 placeholder="Brief description of the product"
                 rows="2"
@@ -84,7 +84,7 @@
             </div>
           </div>
           <div class="kw-field kw-field--floating{% if product_price %} kw-field--filled{% endif %}">
-            <label class="kw-label kw-label--floating" for="{{ dialog_id }}-pprice-{{ loop.index }}">Price</label>
+            <label class="kw-label kw-label--floating" for="{{ dialog_id }}-pprice-{{ loop.index }}">Price<span class="kw-required-asterisk" aria-hidden="true">&thinsp;*</span></label>
             <div class="kw-input-box kw-input-box--sm">
               <input
                 id="{{ dialog_id }}-pprice-{{ loop.index }}"

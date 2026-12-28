@@ -257,7 +257,7 @@ class TestAdminShellAndSearchUi:
         assert "alex@example.com" in body
         assert "Alex &lt;b&gt;Scout&lt;/b&gt;" in body
         assert "Alex <b>Scout</b>" not in body
-        assert 'href="/admin/user-data/ACCOUNT%23u1"' in body
+        assert 'data-nav="/admin/user-data/ACCOUNT%23u1"' in body
         assert 'hx-post="/api/ui/admin/users/ACCOUNT%23u1/reset-password"' in body
         assert "hx-vals" not in body
         assert 'id="kw-admin-user-action-error"' in body

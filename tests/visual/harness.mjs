@@ -544,13 +544,21 @@ async function installDisableAnimations(page) {
   }, DISABLE_ANIMATIONS_CSS);
 }
 
-export function getDomMaskSelectorsForRoute(diffManifest, routePath) {
+export function getDomMaskSelectorsForRoute(diffManifest, routePath, viewportLabel = null) {
   const selectors = [];
   for (const entry of diffManifest?.intentionalChanges || []) {
     const masksPixels = entry.maskPixels ?? Boolean(entry.pixelOnly);
     if (!masksPixels) continue;
     if (entry.routes.includes('*') || entry.routes.includes(routePath)) {
       selectors.push(...(entry.domMaskSelectors || []));
+    }
+    if (!viewportLabel) continue;
+    for (const rule of entry.reflowRules || []) {
+      if (!rule.maskPixels || !rule.domMaskSelector) continue;
+      const ruleRoutes = rule.routes || entry.routes;
+      if (!ruleRoutes.includes('*') && !ruleRoutes.includes(routePath)) continue;
+      if (rule.viewports && !rule.viewports.includes(viewportLabel)) continue;
+      selectors.push(rule.domMaskSelector);
     }
   }
   return selectors;

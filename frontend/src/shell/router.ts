@@ -394,6 +394,7 @@ async function loadShellAuthedPage(
   seq: number,
 ): Promise<void> {
   clearEl(mainEl);
+  mainEl.appendChild(createSpinner('Loading page'));
   const shellOk = await ajaxForRender(mainEl, route.shellPath, seq, { silent: true });
   if (!shellOk || seq !== renderSeq) return;
   const bodySlot = findMountedPanelSlot(mainEl, route.panelId);
@@ -666,6 +667,10 @@ function tryHandleSignOutClick(target: Element, event: MouseEvent): boolean {
 function tryHandleNavClick(target: Element, event: MouseEvent): void {
   const navEl = target.closest('[data-nav]');
   if (navEl) {
+    const interactive = target.closest(
+      'button, a, input, select, textarea, label, [role="button"], kw-account-purge-stepper',
+    );
+    if (interactive && interactive !== navEl && navEl.contains(interactive)) return;
     handleDataNavClick(navEl, event);
     return;
   }

@@ -319,7 +319,7 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
     assert "kw-card kw-profile-card" in html_list
     assert "Active Campaigns" in html_list
     assert "Inactive Campaigns" in html_list
-    assert "Old Sale 2024" in html_list
+    assert "<span>Old Sale</span> <span>2024</span>" in html_list
     assert "kw-scout-campaigns-shell" not in html_list
 
     s_nf, html_nf, _ = _call_ui("GET", "/api/ui/campaigns/by-profile/PROFILE%23p1", sub=STRANGER_SUB)
@@ -597,7 +597,7 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
 
     s_pub, html_pub, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/public-settings")
     assert s_pub == 200
-    assert "kw-paper kw-paper--padded kw-stack kw-stack--lg" in html_pub
+    assert 'class="kw-paper kw-paper--padded-fixed" id="kw-public-settings-section"' in html_pub
     assert "Acknowledgements" in html_pub
     assert "Allowed Payment Methods" in html_pub
     assert "Venmo" in html_pub

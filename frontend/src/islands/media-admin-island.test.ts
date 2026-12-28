@@ -228,7 +228,7 @@ describe('islands/media-admin-island', () => {
     document.body.appendChild(el);
 
     (el.querySelector('button') as HTMLButtonElement).click();
-    expect(el.textContent).toContain('Catalogs are preserved');
+    expect(el.textContent).toContain('Their custom catalogs are preserved and will not be deleted.');
 
     const confirmBtn = Array.from(el.querySelectorAll('button')).find(
       (b) => b.textContent === 'Delete User' && Boolean(b.closest('dialog')),
@@ -461,10 +461,12 @@ describe('islands/media-admin-island', () => {
     row.append(deleteBtn, stepper);
     document.body.appendChild(row);
 
-    const dialog = stepper.querySelector('dialog') as HTMLDialogElement;
+    const dialog = document.body.querySelector(
+      'dialog[aria-labelledby="kw-admin-purge-title-acct-sibling"]',
+    ) as HTMLDialogElement;
     const showModal = vi.fn(() => dialog.setAttribute('open', ''));
     dialog.showModal = showModal;
-    expect(stepper.querySelectorAll('button').length).toBe(2);
+    expect(stepper.querySelectorAll('button').length).toBe(0);
     deleteBtn.click();
     expect(showModal).toHaveBeenCalledTimes(1);
     expect(dialog.hasAttribute('open')).toBe(true);

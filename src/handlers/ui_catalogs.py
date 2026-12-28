@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import MAX_PRICE_CENTS, parse_dollars_to_cents, parse_request_cents
+    from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router
     from src.utils.ids import strip_prefix
@@ -14,12 +15,14 @@ if TYPE_CHECKING:  # pragma: no cover
 else:  # pragma: no cover
     try:
         from domain.money import MAX_PRICE_CENTS, parse_dollars_to_cents, parse_request_cents
+        from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router
         from utils.ids import strip_prefix
         from utils.ui_helpers import format_iso_date, parse_form_values, parse_json_response, render_ui, toast_oob_html
     except ModuleNotFoundError:
         from ..domain.money import MAX_PRICE_CENTS, parse_dollars_to_cents, parse_request_cents
+        from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router
         from ..utils.ids import strip_prefix
@@ -202,7 +205,13 @@ def list_catalogs_ui(req: HttpRequest) -> HttpResponse:
 def preview_catalog_ui(req: HttpRequest) -> HttpResponse:
     from . import rest_catalogs
 
-    catalog = _decorate_catalog(parse_json_response(rest_catalogs.get_catalog(req)))
+    db_id = rest_catalogs._db_catalog_id(req.path_params["catalogId"])
+    item = tables.catalogs.get_item(Key={"catalogId": db_id}, ConsistentRead=True).get("Item")
+    caller_id = rest_catalogs._caller_id(req)
+    if not item or not rest_catalogs._can_read_catalog(item, caller_id):
+        raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
+    include_owner = item.get("ownerAccountId") == caller_id and item.get("catalogType") != "ADMIN_MANAGED"
+    catalog = _decorate_catalog(rest_catalogs._project_catalog(item, include_owner=include_owner))
     return render_ui(
         "catalogs/preview.html",
         cache_control=NO_STORE,

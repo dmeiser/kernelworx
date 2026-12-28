@@ -12,7 +12,7 @@
       <tbody>
         {% for profile in profiles %}
         <tr>
-          <td><span class="kw-body2 kw-mono">{{ profile.profile_id }}</span></td>
+          <td><p class="kw-body2 kw-mono">{{ profile.profile_id }}</p></td>
           <td>{{ profile.seller_name }}</td>
           <td>{{ profile.created_display }}</td>
           <td class="kw-text-right"><div class="kw-row kw-row--right"><button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-admin-transfer-open data-profile-id="{{ profile.profile_id }}" data-seller-name="{{ profile.seller_name }}" data-account-id="{{ account_id }}" data-dialog-open="kw-transfer-dialog">{{ icon('SwapHoriz', class_name='kw-icon kw-icon--sm') }}Transfer</button></div></td>

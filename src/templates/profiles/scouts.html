@@ -19,13 +19,13 @@
           {%- elif 'WRITE' in permissions -%}
           {{ chip('Editor', variant='info') }}
           {%- else -%}
-          {{ chip('Read-only') }}
+          {{ chip('Read-only', variant='filled-default') }}
           {%- endif -%}
         </div>
         {%- if latest %}
         <div class="kw-profile-card__latest">
           <p class="kw-body2">Latest Campaign:</p>
-          <p class="kw-body2">{{ latest.get('campaignName', '') }} ({{ latest.get('campaignYear', '') }})</p>
+          <p class="kw-body2"><span>{{ latest.get('campaignName', '') }}</span> (<span>{{ latest.get('campaignYear', '') }}</span>)</p>
         </div>
         {%- endif %}
       </div>
@@ -52,7 +52,7 @@
             <input id="show-read-only-switch" type="checkbox" role="switch"{% if show_read_only %} checked{% endif %}>
             <span class="kw-switch-track" aria-hidden="true"><span class="kw-switch-thumb"></span></span>
           </span>
-          <span class="kw-body2">Show read-only</span>
+          <span class="kw-body2 kw-text-muted">Show read-only</span>
         </label>
         <div class="kw-scouts-header-btns">
           <button type="button" class="kw-btn kw-btn--outlined" data-nav="/accept-invite">{{ icon('CardGiftcard', class_name='kw-icon kw-icon--sm') }}Accept Invite</button>

@@ -7,7 +7,7 @@
     <form id="kw-admin-user-search-form" class="kw-admin-search-form" hx-get="/api/ui/admin/users/search" hx-target="#kw-admin-search-results" hx-swap="innerHTML">
       <div class="kw-field kw-field--floating">
         <div class="kw-input-box kw-input-box--adorned">
-          <span class="kw-input-adornment" aria-hidden="true">{{ icon('Search', class_name='kw-icon kw-icon--sm') }}</span>
+          <span class="kw-input-adornment" aria-hidden="true">{{ icon('Search', class_name='kw-icon') }}</span>
           <input class="kw-input" id="kw-admin-user-search" name="q" type="text" value="{{ query }}" placeholder="Search by email, name, or account ID (3+ characters)" autocomplete="off" data-enable-submit-min="3">
         </div>
         <label class="kw-label kw-label--floating" for="kw-admin-user-search">Search User</label>

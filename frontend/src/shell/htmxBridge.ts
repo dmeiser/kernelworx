@@ -242,10 +242,10 @@ function buildEmptyStateCard(title: string, body: string): HTMLDivElement {
     className: 'kw-card',
     children: [
       el('div', {
-        className: 'kw-card-content kw-card-body--lg kw-text-center kw-stack kw-stack--sm',
+        className: 'kw-empty-card-body kw-text-center',
         children: [
-          el('h6', { className: 'kw-h6 kw-text-muted', text: title }),
-          el('p', { className: 'kw-body2', text: body }),
+          el('h6', { className: 'kw-h6 kw-text-muted kw-gutter-bottom', text: title }),
+          el('p', { className: 'kw-body1 kw-text-muted', text: body }),
         ],
       }),
     ],
@@ -289,7 +289,7 @@ function buildScoutsErrorFallback(alert: HTMLElement): HTMLDivElement {
                           }),
                         ],
                       }),
-                      'Show read-only',
+                      el('span', { className: 'kw-body2 kw-text-muted', text: 'Show read-only' }),
                     ],
                   }),
                   el('div', {
@@ -402,7 +402,7 @@ function buildCampaignsErrorFallback(alert: HTMLElement): HTMLDivElement {
       alert,
       buildEmptyStateCard(
         'No Sales Campaigns Yet',
-        'Start a new popcorn campaign to track orders, payments, and reports.',
+        'Click "New Campaign" to create your first campaign for this Scout.',
       ),
     ],
   });
@@ -438,7 +438,7 @@ function buildProfileCampaignsPanelError(alert: HTMLElement): HTMLDivElement {
       alert,
       buildEmptyStateCard(
         'No Sales Campaigns Yet',
-        'Start a new popcorn campaign to track orders, payments, and reports.',
+        'Click "New Campaign" to create your first campaign for this Scout.',
       ),
     ],
   });
@@ -795,13 +795,20 @@ function restoreDrawerIfNoOpenDialog(): void {
   }
 }
 
+function updateOrdersSummaryButton(btn: HTMLElement, expanded: boolean): void {
+  const [iconName, text] = expanded
+    ? (['ExpandLess', 'Hide Summary'] as const)
+    : (['ExpandMore', 'Show Summary'] as const);
+  const icon = btn.querySelector('svg');
+  if (icon) icon.replaceWith(createIcon(iconName, 'kw-icon--sm'));
+  const label = btn.querySelector('span');
+  if (label) label.textContent = text;
+}
+
 function setOrdersSummaryState(btn: HTMLElement, panel: HTMLElement, expanded: boolean): void {
   panel.hidden = !expanded;
-  btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-  const label = btn.querySelector('span');
-  if (label) {
-    label.textContent = expanded ? 'Hide Summary' : 'Show Summary';
-  }
+  btn.setAttribute('aria-expanded', String(expanded));
+  updateOrdersSummaryButton(btn, expanded);
 }
 
 function isCompactViewport(): boolean {

@@ -52,7 +52,7 @@
               {% endif %}
             </select>
           </div>
-          <label class="kw-label kw-label--floating" for="kw-cc-catalog">Select Catalog</label>
+          <label class="kw-label kw-label--floating" for="kw-cc-catalog">Select Catalog<span class="kw-required-asterisk" aria-hidden="true">&thinsp;*</span></label>
         </div>
       </div>
 
@@ -65,13 +65,13 @@
             <div class="kw-input-box">
               <input id="kw-cc-name" class="kw-input" type="text" name="campaignName" placeholder="e.g., Fall 2026, Spring Fundraiser" required>
             </div>
-            <label class="kw-label kw-label--floating" for="kw-cc-name">Campaign Name</label>
+            <label class="kw-label kw-label--floating" for="kw-cc-name">Campaign Name<span class="kw-required-asterisk" aria-hidden="true">&thinsp;*</span></label>
           </div>
           <div class="kw-field kw-field--floating kw-field--filled kw-field--year">
             <div class="kw-input-box">
               <input id="kw-cc-year" class="kw-input" type="number" name="campaignYear" value="{{ default_year }}" min="2000" max="2100" required>
             </div>
-            <label class="kw-label kw-label--floating" for="kw-cc-year">Year</label>
+            <label class="kw-label kw-label--floating" for="kw-cc-year">Year<span class="kw-required-asterisk" aria-hidden="true">&thinsp;*</span></label>
           </div>
         </div>
       </div>
@@ -87,8 +87,8 @@
               aria-expanded="false"
               aria-controls="kw-cc-unit-panel"
             >
-              <span>Unit Information (Optional)</span>
-              <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon kw-icon--sm') }}</span>
+              <span class="kw-body1">Unit Information (Optional)</span>
+              <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon') }}</span>
             </button>
           </h3>
           <div id="kw-cc-unit-panel" class="kw-accordion-body kw-stack kw-stack--sm" hidden>

@@ -117,7 +117,7 @@
         <span class="kw-account-info-icon">{{ icon('Person', class_name='kw-icon') }}</span>
         <div class="kw-account-info-text">
           <span class="kw-account-info-primary">Account ID</span>
-          <span class="kw-account-info-secondary kw-mono kw-account-info-mono" data-visual-mask="account-id-value">{{ account_id }}</span>
+          <span class="kw-account-info-secondary"><span class="kw-mono kw-account-info-mono" data-visual-mask="account-id-value">{{ account_id }}</span></span>
         </div>
       </li>
       {% endif %}
@@ -206,7 +206,7 @@
               value="{{ city }}"
             >
           </div>
-          <label class="kw-label kw-label--floating" for="kw-profile-city">City</label>
+          <label class="kw-label kw-label--floating" for="kw-profile-city"><span class="kw-label-clip">City</span></label>
           <span class="kw-helper">Optional</span>
         </div>
 

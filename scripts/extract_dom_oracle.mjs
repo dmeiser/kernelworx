@@ -218,6 +218,11 @@ export async function extractDomOracle(page) {
           if (node.nodeType !== 1) return;
           if (skipTextTags.has(node.tagName)) return;
           if (!isRoot && skipEmbeddedControls && embeddedControlTags.has(node.tagName)) return;
+          if (!isRoot && node.tagName === 'SELECT') {
+            const opt = node.selectedOptions?.[0];
+            if (opt) parts.push(extractVisibleText(opt));
+            return;
+          }
           if (!isRoot && skipAriaHidden && node.getAttribute('aria-hidden') === 'true') return;
           const cs = window.getComputedStyle(node);
           if (!(isRoot && includeHiddenRoot) && (cs.display === 'none' || cs.visibility === 'hidden')) return;
@@ -480,9 +485,12 @@ export async function extractDomOracle(page) {
   };
 }
 
-function matchesIgnoreSelector(entry, sel) {
+export function matchesIgnoreSelector(entry, sel, key = '') {
   const trimmed = sel.trim();
   if (!trimmed) return false;
+  if (trimmed.startsWith('key=')) {
+    return key === trimmed.slice(4);
+  }
   if (entry.selectorHint === trimmed) return true;
   if (trimmed.startsWith('[data-testid="') && trimmed.endsWith('"]')) {
     return entry.testId === trimmed.slice(14, -2);
@@ -506,7 +514,7 @@ function matchesIgnoreSelector(entry, sel) {
 
 export function isIgnoredEntry(key, entry, ignoreSelectors, ignoreMatchers = []) {
   if (ignoreMatchers.some((matcher) => matcher(key, entry))) return true;
-  return ignoreSelectors.some((sel) => matchesIgnoreSelector(entry, sel));
+  return ignoreSelectors.some((sel) => matchesIgnoreSelector(entry, sel, key));
 }
 
 function shouldCompareTag(b, c) {
@@ -526,19 +534,23 @@ function compareSemanticProps(key, b, c, diffs) {
   }
 }
 
-function compareRect(key, b, c, tolerancePx, diffs) {
+function compareRect(key, b, c, tolerancePx, diffs, allowedAxisRanges = null) {
   for (const axis of RECT_AXES) {
-    const delta = Math.abs(b.rect[axis] - c.rect[axis]);
-    if (delta > tolerancePx) {
-      diffs.push({
-        key,
-        kind: 'rect',
-        property: axis,
-        expected: b.rect[axis],
-        actual: c.rect[axis],
-        delta: Math.round(delta * 100) / 100,
-      });
+    const signedDelta = Math.round((c.rect[axis] - b.rect[axis]) * 100) / 100;
+    const absDelta = Math.abs(signedDelta);
+    if (absDelta <= tolerancePx) continue;
+    const range = allowedAxisRanges?.[axis];
+    if (range && signedDelta >= range.min - tolerancePx && signedDelta <= range.max + tolerancePx) {
+      continue;
     }
+    diffs.push({
+      key,
+      kind: 'rect',
+      property: axis,
+      expected: b.rect[axis],
+      actual: c.rect[axis],
+      delta: Math.round(absDelta * 100) / 100,
+    });
   }
 }
 
@@ -554,7 +566,20 @@ function compareStyles(key, b, c, tolerancePx, diffs) {
   }
 }
 
-function compareElement(key, b, c, tolerancePx, diffs) {
+function collectAllowedAxisRanges(key, b, c, reflowRules) {
+  if (!reflowRules || reflowRules.length === 0) return null;
+  let merged = null;
+  for (const rule of reflowRules) {
+    if (!rule?.selector || !rule.axes) continue;
+    const matched =
+      (b && matchesIgnoreSelector(b, rule.selector, key)) || (c && matchesIgnoreSelector(c, rule.selector, key));
+    if (!matched) continue;
+    merged = { ...(merged || {}), ...rule.axes };
+  }
+  return merged;
+}
+
+function compareElement(key, b, c, tolerancePx, diffs, allowedAxisRanges = null) {
   if (!b) {
     diffs.push({ key, kind: 'added', expected: null, actual: c });
     return;
@@ -564,14 +589,14 @@ function compareElement(key, b, c, tolerancePx, diffs) {
     return;
   }
   compareSemanticProps(key, b, c, diffs);
-  compareRect(key, b, c, tolerancePx, diffs);
+  compareRect(key, b, c, tolerancePx, diffs, allowedAxisRanges);
   compareStyles(key, b, c, tolerancePx, diffs);
 }
 
 export function compareDomOracles(
   baseline,
   candidate,
-  { tolerancePx = 0.5, ignoreSelectors = [], ignoreMatchers = [] } = {},
+  { tolerancePx = 0.5, ignoreSelectors = [], ignoreMatchers = [], reflowRules = [] } = {},
 ) {
   const baseElements = baseline?.elements ?? {};
   const candidateElements = candidate?.elements ?? {};
@@ -589,7 +614,8 @@ export function compareDomOracles(
       ignoredKeys.push(key);
       continue;
     }
-    compareElement(key, b, c, tolerancePx, diffs);
+    const allowedAxisRanges = collectAllowedAxisRanges(key, b, c, reflowRules);
+    compareElement(key, b, c, tolerancePx, diffs, allowedAxisRanges);
   }
 
   return {

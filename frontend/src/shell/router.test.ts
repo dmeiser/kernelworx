@@ -765,4 +765,21 @@ describe('shell/router', () => {
 
     cleanup();
   });
+
+  it('ignores clicks on nested interactive controls inside a [data-nav] container', () => {
+    const cleanup = installRouterListeners();
+    window.history.replaceState({}, '', '/admin');
+    const row = document.createElement('div');
+    row.setAttribute('data-nav', '/admin/user-data/acc-1');
+    const nestedBtn = document.createElement('button');
+    nestedBtn.type = 'button';
+    nestedBtn.textContent = 'Reset Password';
+    row.appendChild(nestedBtn);
+    document.body.appendChild(row);
+
+    nestedBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(window.location.pathname).toBe('/admin');
+
+    cleanup();
+  });
 });

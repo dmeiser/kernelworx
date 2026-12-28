@@ -22,7 +22,7 @@
               {{ chip('In Use', variant='outlined-success') }}
             {% endif %}
           </td>
-          <td>{{ cat.products | length }} items</td>
+          <td><span>{{ cat.products | length }}</span> items</td>
           <td class="kw-col-hide-sm">{{ cat.createdDisplay or '—' }}</td>
           <td>
             <div class="kw-row kw-row--sm kw-row--right kw-catalog-actions">

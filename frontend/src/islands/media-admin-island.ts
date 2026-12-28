@@ -349,13 +349,17 @@ export class KwShareQr extends HTMLElement {
       void this.copyLink();
     });
     fullBtn.addEventListener('click', () => openModalDialog(dialog));
+    this.qrSlot.className = 'kw-share-qr-box';
     this.append(
       el('div', {
-        className: 'kw-stack kw-stack--sm',
         children: [
-          el('p', { className: 'kw-body2 kw-mono', text: this.shareUrl, attrs: { 'data-testid': 'share-url' } }),
+          el('p', {
+            className: 'kw-body2 kw-mono kw-gutter-bottom',
+            text: this.shareUrl,
+            attrs: { 'data-testid': 'share-url' },
+          }),
           this.qrSlot,
-          el('div', { className: 'kw-row', children: [copyBtn, fullBtn] }),
+          el('div', { className: 'kw-row kw-share-qr-actions', children: [copyBtn, fullBtn] }),
           this.copySlot,
           dialog,
         ],
@@ -445,6 +449,7 @@ export class KwAccountPurgeStepper extends HTMLElement {
   private statusSlot: HTMLDivElement = el('div');
   private siblingTrigger: HTMLButtonElement | null = null;
   private onSiblingClick: (() => void) | null = null;
+  private portalDialog: HTMLDialogElement | null = null;
   private inFlight = false;
 
   connectedCallback(): void {
@@ -462,6 +467,8 @@ export class KwAccountPurgeStepper extends HTMLElement {
 
   disconnectedCallback(): void {
     this.detachSiblingTrigger();
+    this.portalDialog?.remove();
+    this.portalDialog = null;
   }
 
   private detachSiblingTrigger(): void {
@@ -470,6 +477,8 @@ export class KwAccountPurgeStepper extends HTMLElement {
     }
     this.siblingTrigger = null;
     this.onSiblingClick = null;
+    this.portalDialog?.remove();
+    this.portalDialog = null;
   }
 
   private renderAdminTrigger(): void {
@@ -479,7 +488,9 @@ export class KwAccountPurgeStepper extends HTMLElement {
       this.siblingTrigger = sibling;
       this.onSiblingClick = () => openModalDialog(dialog);
       sibling.addEventListener('click', this.onSiblingClick);
-      this.append(this.statusSlot, dialog);
+      this.portalDialog = dialog;
+      document.body.appendChild(dialog);
+      this.append(this.statusSlot);
       return;
     }
     const openBtn = el('button', {
@@ -492,25 +503,42 @@ export class KwAccountPurgeStepper extends HTMLElement {
   }
 
   private buildAdminDialog(): HTMLDialogElement {
+    const titleId = `kw-admin-purge-title-${this.accountId.replace(/[^A-Za-z0-9_-]/g, '-')}`;
     const cancelBtn = el('button', { className: 'kw-btn kw-btn--text', text: 'Cancel', attrs: { type: 'button' } });
     const confirmBtn = el('button', {
-      className: 'kw-btn kw-btn--secondary',
+      className: 'kw-btn kw-btn--text',
       text: 'Delete User',
       attrs: { type: 'button' },
     });
+    const list = el('ul', {
+      className: 'kw-delete-list',
+      children: ['Sales/orders', 'Campaigns', 'Shares', 'Profiles (Scouts)', 'User account'].map((label) =>
+        el('li', { text: label }),
+      ),
+    });
     const dialog = el('dialog', {
       className: 'kw-dialog',
-      attrs: { role: 'dialog', 'aria-modal': 'true' },
+      attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
       children: [
-        el('div', { className: 'kw-dialog-title', children: [el('h2', { className: 'kw-h6', text: 'Delete User' })] }),
+        el('h2', { className: 'kw-dialog-title kw-h6', text: 'Delete User', attrs: { id: titleId } }),
         el('div', {
-          className: 'kw-dialog-content kw-stack',
+          className: 'kw-dialog-content',
           children: [
-            el('p', {
-              className: 'kw-body1',
-              text: `This will permanently delete orders, campaigns, shares, profiles, and account data for ${this.email || this.accountId}.`,
+            el('div', {
+              className: 'kw-body1 kw-text-muted',
+              children: [
+                'Are you sure you want to permanently delete the user ',
+                el('strong', { text: this.email || this.accountId }),
+                '?',
+                el('br'),
+                el('br'),
+                'This will delete all their data including:',
+                list,
+                'Their custom catalogs are preserved and will not be deleted.',
+                el('br'),
+                'This action cannot be undone.',
+              ],
             }),
-            createCallout('info', 'Catalogs are preserved and will not be deleted.'),
           ],
         }),
         el('div', { className: 'kw-dialog-actions', children: [cancelBtn, confirmBtn] }),

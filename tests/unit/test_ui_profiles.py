@@ -337,7 +337,7 @@ def test_manage_view_update_and_access_checks() -> None:
     assert "kw-manage-stack" in html
     assert "kw-icon-btn--xs" in html
     assert "kw-danger-heading" in html
-    assert "kw-checkbox-box" in html
+    assert "kw-checkbox" in html
     assert "kw-gutter-bottom" in html
     assert "Invite Codes" in html and "Generate New Invite" in html
     assert "Read (view campaigns and orders)" in html

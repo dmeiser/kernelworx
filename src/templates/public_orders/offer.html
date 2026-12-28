@@ -23,7 +23,7 @@
 
       {% if offer.remainingOrders and offer.remainingOrders > 0 %}
       <p class="kw-body2 kw-text-muted kw-mb-2" data-testid="remaining-orders">
-        {{ offer.remainingOrders }} order{% if offer.remainingOrders != 1 %}s{% endif %} still available on this link.
+        <span>{{ offer.remainingOrders }}</span> order<span>{% if offer.remainingOrders != 1 %}s{% endif %}</span> still available on this link.
       </p>
       {% endif %}
 
@@ -47,14 +47,14 @@
             <div class="kw-input-box">
               <input id="kw-po-first-name" class="kw-input" type="text" name="firstName" maxlength="100" required>
             </div>
-            <label class="kw-label kw-label--floating" for="kw-po-first-name">First name</label>
+            <label class="kw-label kw-label--floating" for="kw-po-first-name">First name<span class="kw-required-asterisk" aria-hidden="true">&thinsp;*</span></label>
             <span class="kw-helper">As it should appear on the order.</span>
           </div>
           <div class="kw-field kw-field--floating">
             <div class="kw-input-box">
               <input id="kw-po-last-name" class="kw-input" type="text" name="lastName" maxlength="100" required>
             </div>
-            <label class="kw-label kw-label--floating" for="kw-po-last-name">Last name</label>
+            <label class="kw-label kw-label--floating" for="kw-po-last-name">Last name<span class="kw-required-asterisk" aria-hidden="true">&thinsp;*</span></label>
             <span class="kw-helper">As it should appear on the order.</span>
           </div>
           <div class="kw-field kw-field--floating">
@@ -107,13 +107,13 @@
       <hr class="kw-divider kw-divider--full">
 
       <div>
-        <h6 class="kw-subtitle1 kw-gutter-bottom">Products</h6>
+        <h6 class="kw-subtitle1 kw-font-semibold kw-gutter-bottom">Products</h6>
         {% if offer.products %}
         <div class="kw-stack kw-stack--sm">
           {% for product in offer.products %}
           <div class="kw-row kw-row--between" data-testid="product-row-{{ product.productId }}" data-price-cents="{{ product.priceCents }}">
             <div>
-              <p class="kw-body2"><strong>{{ product.productName }}</strong></p>
+              <p class="kw-body2 kw-font-semibold">{{ product.productName }}</p>
               <p class="kw-body2 kw-text-muted">{{ product.priceCents | format_cents }}</p>
               {% if product.get('description') %}
               <p class="kw-body2 kw-text-muted">{{ product.get('description') }}</p>
@@ -145,12 +145,16 @@
       <hr class="kw-divider kw-divider--full">
 
       <div class="kw-public-payment-section">
-        <h6 class="kw-subtitle1 kw-gutter-bottom">Payment method</h6>
+        <h6 class="kw-subtitle1 kw-font-semibold kw-gutter-bottom">Payment method</h6>
         <div class="kw-stack kw-stack--sm">
           {% for method in offer.paymentMethods %}
           <div data-testid="payment-method-{{ method.name }}">
             <label class="kw-check-label" data-testid="payment-label-{{ method.name }}">
-              <input class="kw-radio kw-checkbox-box" type="radio" name="paymentMethod" value="{{ method.name }}" data-qr-url="{{ method.qrCodeUrl or '' }}">
+              <span class="kw-radio">
+                <input class="kw-radio__input" type="radio" name="paymentMethod" value="{{ method.name }}" data-qr-url="{{ method.qrCodeUrl or '' }}">
+                {{ icon('RadioButtonUnchecked', class_name='kw-icon kw-radio__icon-off') }}
+                {{ icon('RadioButtonChecked', class_name='kw-icon kw-radio__icon-on') }}
+              </span>
               <span class="kw-body1">{{ method.name }}</span>
             </label>
           </div>

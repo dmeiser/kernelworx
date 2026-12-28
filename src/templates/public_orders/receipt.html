@@ -3,8 +3,8 @@
     <h4 class="kw-h4 kw-gutter-bottom">Your order</h4>
 
     <div class="kw-mb-2">
-      <p class="kw-body2">Seller: {{ receipt.sellerName }}</p>
-      <p class="kw-body2">Buyer: {{ receipt.buyerFirstName }} {{ receipt.buyerLastName }}</p>
+      <p class="kw-body2">Seller: <span>{{ receipt.sellerName }}</span></p>
+      <p class="kw-body2">Buyer: <span>{{ receipt.buyerFirstName }}</span> <span>{{ receipt.buyerLastName }}</span></p>
       <p class="kw-body2 kw-gutter-bottom">Placed: {{ placed_date }}</p>
       <code class="kw-body2">Order reference: {{ receipt.orderId }}</code>
       <div>
@@ -38,8 +38,8 @@
     <hr class="kw-divider kw-divider--flush">
 
     <div class="kw-row kw-row--between">
-      <p class="kw-body1"><strong>Total ({{ receipt.paymentMethodName }})</strong></p>
-      <p class="kw-body1"><strong>{{ receipt.totalAmountCents | format_cents }}</strong></p>
+      <p class="kw-body1 kw-font-medium">Total ({{ receipt.paymentMethodName }})</p>
+      <p class="kw-body1 kw-font-medium">{{ receipt.totalAmountCents | format_cents }}</p>
     </div>
 
     <p class="kw-body2 kw-text-muted">The seller confirms payment separately — this page shows the order as the seller recorded it.</p>

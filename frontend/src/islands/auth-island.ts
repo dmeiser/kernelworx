@@ -356,7 +356,8 @@ export class KwAuthForm extends HTMLElement {
       el('p', {
         className: 'kw-body2 kw-auth-signup',
         children: [
-          "Don't have an account? ",
+          "Don't have an account?",
+          ' ',
           el('button', {
             className: 'kw-link-btn',
             text: 'Sign up',
@@ -554,14 +555,28 @@ export class KwAuthForm extends HTMLElement {
       required: true,
       autocomplete: 'new-password',
     });
-    const ageInput = el('input', { attrs: { type: 'checkbox', required: true, id: 'kw-signup-age' } });
+    const ageInput = el('input', {
+      className: 'kw-checkbox__input',
+      attrs: { type: 'checkbox', required: true, id: 'kw-signup-age' },
+    });
     const ageLabel = el('label', {
       className: 'kw-check-label kw-auth-age-label',
       attrs: { for: 'kw-signup-age' },
       children: [
-        el('span', { className: 'kw-checkbox', children: [ageInput] }),
-        'I confirm that I am 13 years of age or older',
-        el('span', { className: 'kw-required-asterisk', text: '\u2009*', attrs: { 'aria-hidden': 'true' } }),
+        el('span', {
+          className: 'kw-checkbox',
+          children: [
+            ageInput,
+            createIcon('CheckBoxOutlineBlank', 'kw-checkbox__icon-off'),
+            createIcon('CheckBox', 'kw-checkbox__icon-on'),
+          ],
+        }),
+        el('span', {
+          children: [
+            'I confirm that I am 13 years of age or older',
+            el('span', { className: 'kw-required-asterisk', text: '\u2009*', attrs: { 'aria-hidden': 'true' } }),
+          ],
+        }),
       ],
     });
     const submitBtn = el('button', {
@@ -716,7 +731,8 @@ export class KwAuthForm extends HTMLElement {
         el('p', {
           className: 'kw-body2 kw-auth-signup--inline',
           children: [
-            'Remember your password? ',
+            'Remember your password?',
+            ' ',
             el('button', {
               className: 'kw-link-btn',
               text: 'Sign In',

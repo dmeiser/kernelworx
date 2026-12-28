@@ -9,18 +9,27 @@
 <div class="kw-table-wrap kw-table-wrap--borderless">
   <table class="kw-table">
     <thead>
-      <tr><th>Email</th><th>Name</th><th>Status</th><th>Role</th><th>Created</th><th class="kw-text-right">Actions</th></tr>
+      <tr><th>Email</th><th class="kw-col-hide-sm">Name</th><th>Status</th><th class="kw-col-hide-sm">Role</th><th class="kw-col-hide-sm">Created</th><th class="kw-text-right">Actions</th></tr>
     </thead>
     <tbody>
       {% for user in users %}
-      <tr>
-        <td><a class="kw-link-btn" href="/admin/user-data/{{ user.account_id | urlencode }}">{{ user.email }}</a></td>
-        <td>{{ user.display_name }}</td>
-        <td><span class="kw-chip kw-chip--{{ user.status_variant }}">{{ user.status_label }}</span></td>
-        <td>{% if user.is_admin %}<span class="kw-chip kw-chip--primary">Admin</span>{% else %}<span class="kw-chip">User</span>{% endif %}</td>
-        <td>{{ user.created_display }}</td>
+      <tr data-nav="/admin/user-data/{{ user.account_id | urlencode }}">
+        <td>
+          <div class="kw-row kw-row--sm">
+            <span class="kw-body2">{{ user.email }}</span>
+            {% if user.get('email_verified') %}
+            {{ icon('CheckCircle', class_name='kw-icon kw-icon--sm kw-text-success') }}
+            {% else %}
+            {{ icon('Cancel', class_name='kw-icon kw-icon--sm kw-text-warning') }}
+            {% endif %}
+          </div>
+        </td>
+        <td class="kw-col-hide-sm">{{ user.display_name }}</td>
+        <td><span class="kw-chip kw-chip--{{ user.status_variant }}"><span class="kw-chip__label">{{ user.status_label }}</span></span></td>
+        <td class="kw-col-hide-sm">{% if user.is_admin %}<span class="kw-chip kw-chip--primary">Admin</span>{% else %}<span class="kw-chip kw-chip--default">User</span>{% endif %}</td>
+        <td class="kw-col-hide-sm">{{ user.created_display }}</td>
         <td class="kw-text-right">
-          <div class="kw-row kw-row--xs kw-row--right">
+          <div class="kw-admin-user-actions">
             <button type="button" class="kw-icon-btn kw-icon-btn--xs" hx-post="/api/ui/admin/users/{{ user.account_id | urlencode }}/reset-password" hx-target="#kw-admin-user-action-error" hx-swap="innerHTML" hx-target-404="#kw-admin-user-action-error" hx-target-422="#kw-admin-user-action-error" hx-target-429="#kw-admin-user-action-error" aria-label="Reset password for {{ user.email }}" title="Reset password">{{ icon('LockReset', class_name='kw-icon kw-icon--sm') }}</button>
             <button type="button" class="kw-icon-btn kw-icon-btn--xs" aria-label="Delete user {{ user.email }}" title="Catalogs are preserved">{{ icon('Delete', class_name='kw-icon kw-icon--sm') }}</button>
             <kw-account-purge-stepper data-mode="admin" data-account-id="{{ user.account_id }}" data-email="{{ user.email }}"></kw-account-purge-stepper>

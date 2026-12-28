@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildOracleBaseKey,
   compareDomOracles,
+  extractDomOracle,
   formatComboboxLabel,
   isIgnoredEntry,
   resolveSemanticRole,
@@ -16,6 +17,7 @@ import {
   getDomMaskSelectorsForRoute,
   getIgnoreRegions,
   getIgnoreSelectorsForRoute,
+  getReflowRulesForRoute,
   remapStorageStateForOrigin,
   validateCliAndSelectJobs,
 } from '../../scripts/compare_visual_parity.mjs';
@@ -573,6 +575,121 @@ describe('tests/visual/diff_manifest.json', () => {
       }),
     ).toEqual([{ x1: 10, y1: 20, x2: 60, y2: 50 }]);
   });
+
+  it('enforces existence, semantics, styles, other axes, and signed delta bounds for reflowRules', () => {
+    const manifest = JSON.parse(fs.readFileSync(DIFF_MANIFEST_PATH, 'utf8'));
+    const desktopRules = getReflowRulesForRoute(manifest, '/catalogs/cat-1/preview', '1024x768');
+    expect(desktopRules.some((r: { selector?: string }) => r.selector === 'key=button|Create Campaign#0')).toBe(true);
+    expect(desktopRules.some((r: { domMaskSelector?: string }) => Boolean(r.domMaskSelector))).toBe(false);
+
+    const mobileMasks = getDomMaskSelectorsForRoute(manifest, '/catalogs/cat-1/preview', '360x800');
+    expect(mobileMasks).toContain('#kw-catalog-preview > .kw-paper:nth-of-type(3)');
+    expect(getDomMaskSelectorsForRoute(manifest, '/catalogs/cat-1/preview', '1024x768')).not.toContain(
+      '#kw-catalog-preview > .kw-paper:nth-of-type(3)',
+    );
+
+    const sharesRules = getReflowRulesForRoute(manifest, '/admin/user-data/acc-1', '1024x768');
+    const baseShares = {
+      elements: {
+        'tab|Shares#0': makeEntry({
+          role: 'tab',
+          text: 'Shares',
+          rect: { x: 789.25, y: 261.28, width: 90, height: 48 },
+        }),
+      },
+    };
+    const validShares = {
+      elements: {
+        'tab|Shares#0': makeEntry({
+          role: 'tab',
+          text: 'Shares',
+          rect: { x: 611.73, y: 261.28, width: 90, height: 48 },
+        }),
+      },
+    };
+    expect(compareDomOracles(baseShares, validShares, { reflowRules: sharesRules }).match).toBe(true);
+
+    expect(compareDomOracles(baseShares, { elements: {} }, { reflowRules: sharesRules }).diffs[0].kind).toBe('missing');
+
+    const badTextShares = {
+      elements: {
+        'tab|Shares#0': makeEntry({
+          role: 'tab',
+          text: 'Renamed',
+          rect: { x: 611.73, y: 261.28, width: 90, height: 48 },
+        }),
+      },
+    };
+    expect(compareDomOracles(baseShares, badTextShares, { reflowRules: sharesRules }).diffs[0].property).toBe('text');
+
+    const badStyleShares = {
+      elements: {
+        'tab|Shares#0': makeEntry({
+          role: 'tab',
+          text: 'Shares',
+          rect: { x: 611.73, y: 261.28, width: 90, height: 48 },
+          styles: { fontSize: '20px' },
+        }),
+      },
+    };
+    expect(compareDomOracles(baseShares, badStyleShares, { reflowRules: sharesRules }).diffs[0].property).toBe(
+      'fontSize',
+    );
+
+    const driftedYShares = {
+      elements: {
+        'tab|Shares#0': makeEntry({
+          role: 'tab',
+          text: 'Shares',
+          rect: { x: 611.73, y: 263.28, width: 90, height: 48 },
+        }),
+      },
+    };
+    expect(compareDomOracles(baseShares, driftedYShares, { reflowRules: sharesRules }).diffs[0].property).toBe('y');
+
+    const outOfRangeShares = {
+      elements: {
+        'tab|Shares#0': makeEntry({
+          role: 'tab',
+          text: 'Shares',
+          rect: { x: 590, y: 261.28, width: 90, height: 48 },
+        }),
+      },
+    };
+    expect(compareDomOracles(baseShares, outOfRangeShares, { reflowRules: sharesRules }).diffs[0].property).toBe('x');
+
+    const baseMobile = {
+      elements: {
+        'button|Create Campaign#0': makeEntry({
+          role: 'button',
+          text: 'Create Campaign',
+          rect: { x: 64, y: 251.2, width: 156, height: 32 },
+        }),
+      },
+      domMaskRects: {},
+    };
+    const candidateMobile = {
+      elements: {
+        'button|Create Campaign#0': makeEntry({
+          role: 'button',
+          text: 'Create Campaign',
+          rect: { x: 48, y: 251.2, width: 156, height: 32 },
+        }),
+      },
+      domMaskRects: {
+        '#kw-catalog-preview > .kw-paper:nth-of-type(3)': [{ x: 24, y: 323.2, width: 312, height: 300 }],
+      },
+    };
+    const mobileRegions = getIgnoreRegions(manifest, '/catalogs/cat-1/preview', baseMobile, candidateMobile, {
+      width: 360,
+      height: 800,
+      label: '360x800',
+    });
+    expect(mobileRegions).toContainEqual({ x1: 64, y1: 251, x2: 220, y2: 284 });
+    expect(mobileRegions).toContainEqual({ x1: 48, y1: 251, x2: 204, y2: 284 });
+    expect(mobileRegions).toContainEqual({ x1: 24, y1: 323, x2: 336, y2: 624 });
+    expect(mobileRegions).toContainEqual({ x1: 24, y1: 355, x2: 336, y2: 656 });
+  });
   it('enforces semantic oracle invariants across captured baselines', () => {
     const rawTagRoles = new Set(['div', 'span', 'p', 'label']);
     for (const file of fs.readdirSync(BASELINE_DOM_DIR).filter((name) => name.endsWith('.json'))) {
@@ -822,10 +939,10 @@ describe('shouldFaultLiveRequest', () => {
     ).toBe(false);
     expect(
       shouldFaultLiveRequest({ pathname: '/api/ui/profiles/prof-1/campaigns-shell', routeSlug: 'scouts-campaigns', state: 'loading' }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       shouldFaultLiveRequest({ pathname: '/api/ui/profiles/PROFILE%23prof-1/campaigns-shell', routeSlug: 'scouts-campaigns', state: 'loading' }),
-    ).toBe(false);
+    ).toBe(true);
     expect(
       shouldFaultLiveRequest({ pathname: '/api/ui/campaigns/by-profile/prof-1', routeSlug: 'scouts-campaigns', state: 'error' }),
     ).toBe(true);
@@ -967,7 +1084,7 @@ describe('createLoadingRequestTracker and waitForSettled', () => {
       busyCount = 0;
 
       url() {
-        return 'http://localhost:4173/scouts/prof-1/campaigns';
+        return 'http://localhost:4173/scouts/prof-1/campaigns/camp-1/settings';
       }
 
       async evaluate() {
@@ -987,9 +1104,9 @@ describe('createLoadingRequestTracker and waitForSettled', () => {
     }
 
     const page = new MockPage();
-    const tracker = createLoadingRequestTracker(page, { routeSlug: 'scouts-campaigns', liveMode: true });
-    const shellReq = { url: () => 'http://localhost:4173/api/ui/profiles/prof-1/campaigns-shell', method: () => 'GET' };
-    const panelReq = { url: () => 'http://localhost:4173/api/ui/campaigns/by-profile/prof-1', method: () => 'GET' };
+    const tracker = createLoadingRequestTracker(page, { routeSlug: 'scouts-settings', liveMode: true });
+    const shellReq = { url: () => 'http://localhost:4173/api/ui/campaigns/camp-1/settings', method: () => 'GET' };
+    const panelReq = { url: () => 'http://localhost:4173/api/v1/campaigns/camp-1/public-settings', method: () => 'GET' };
 
     page.busyCount = 1;
     page.emit('request', shellReq);
@@ -999,7 +1116,7 @@ describe('createLoadingRequestTracker and waitForSettled', () => {
     let settled = false;
     const settlePromise = waitForSettled(page, 'loading', false, {
       auth: 'user',
-      routeSlug: 'scouts-campaigns',
+      routeSlug: 'scouts-settings',
       expectLoadingIndicator: true,
       loadingTracker: tracker,
     }).then(() => {
@@ -1020,5 +1137,72 @@ describe('createLoadingRequestTracker and waitForSettled', () => {
     await settlePromise;
     expect(settled).toBe(true);
     tracker.detach();
+  });
+});
+
+describe('extractDomOracle', () => {
+  it('uses only selectedOptions[0] text when walking a select inside a td cell', async () => {
+    const optA = { nodeType: 1, tagName: 'OPTION', childNodes: [{ nodeType: 3, nodeValue: 'Butter Popcorn' }], getAttribute: () => null };
+    const optB = { nodeType: 1, tagName: 'OPTION', childNodes: [{ nodeType: 3, nodeValue: 'Caramel Corn' }], getAttribute: () => null };
+    const selectEl = {
+      nodeType: 1,
+      tagName: 'SELECT',
+      selectedOptions: [optB],
+      childNodes: [optA, optB],
+      matches: () => false,
+      closest: () => null,
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      classList: { contains: () => false },
+      getBoundingClientRect: () => ({ x: 10, y: 20, width: 120, height: 24, left: 10, top: 20, right: 130, bottom: 44 }),
+    };
+    const tdEl = {
+      nodeType: 1,
+      tagName: 'TD',
+      childNodes: [selectEl],
+      matches: () => false,
+      closest: () => null,
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      classList: { contains: () => false },
+      getBoundingClientRect: () => ({ x: 10, y: 20, width: 140, height: 32, left: 10, top: 20, right: 150, bottom: 52 }),
+    };
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { window?: unknown }).window = {
+      innerWidth: 1024,
+      innerHeight: 768,
+      location: { pathname: '/scouts/prof-1/campaigns/camp-1/orders/ord-1/edit' },
+      getComputedStyle: () => ({
+        display: 'block',
+        visibility: 'visible',
+        opacity: '1',
+        fontSize: '14px',
+        fontWeight: '400',
+        lineHeight: '20px',
+        paddingTop: '0px',
+        paddingRight: '0px',
+        paddingBottom: '0px',
+        paddingLeft: '0px',
+        gap: '0px',
+        borderRadius: '0px',
+        boxShadow: 'none',
+        color: 'rgb(0, 0, 0)',
+        backgroundColor: 'rgba(0, 0, 0, 0)',
+      }),
+    };
+    (globalThis as { document?: unknown }).document = {
+      querySelectorAll: (sel: string) => (sel.includes('td') ? [tdEl] : []),
+      getElementById: () => null,
+    };
+    try {
+      const page = { evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg) };
+      const oracle = (await extractDomOracle(page)) as { elements: Record<string, { role: string; text: string }> };
+      expect(oracle.elements['cell|Caramel Corn#0']).toMatchObject({ role: 'cell', text: 'Caramel Corn' });
+      expect(Object.keys(oracle.elements).some((k) => k.includes('Butter Popcorn'))).toBe(false);
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+      (globalThis as { document?: unknown }).document = prevDocument;
+    }
   });
 });

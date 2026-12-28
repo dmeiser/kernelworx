@@ -163,6 +163,7 @@ def _user_row_view(user: Mapping[str, Any], *, account_created_at: str = "") -> 
         "status_label": status_label,
         "status_variant": status_variant,
         "is_admin": is_admin,
+        "email_verified": user.get("emailVerified") is True,
         "role_label": "Admin" if is_admin else "User",
         "created_display": _str_or_dash(created),
     }

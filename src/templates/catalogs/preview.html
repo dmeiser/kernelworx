@@ -7,7 +7,7 @@
     </button>
     <div class="kw-page-header__main">
       <h5 class="kw-h5">{{ catalog.get('catalogName', '') }}</h5>
-      <p class="kw-body2 kw-text-muted">{{ product_count }} product{% if product_count != 1 %}s{% endif %}</p>
+      <p class="kw-body2 kw-text-muted">{% if product_count == 1 %}1 product{% else %}<span>{{ product_count }}</span> products{% endif %}</p>
     </div>
   </div>
 

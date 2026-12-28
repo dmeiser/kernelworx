@@ -114,11 +114,13 @@ describe('shell/formInteractions', () => {
             <tr data-line-item-row>
               <td>
                 <input type="hidden" name="lineItemId" value="li-1">
-                <select name="productId">
-                  <option value=""></option>
-                  <option value="p1" data-price-cents="1050">Caramel</option>
-                  <option value="p2" data-price-cents="1500">Cheese</option>
-                </select>
+                <div class="kw-select-sizer">
+                  <select name="productId">
+                    <option value=""></option>
+                    <option value="p1" data-price-cents="1050">Caramel</option>
+                    <option value="p2" data-price-cents="1500">Cheese</option>
+                  </select>
+                </div>
               </td>
               <td><input name="quantity" type="number" value="2"></td>
               <td>—</td>
@@ -130,9 +132,11 @@ describe('shell/formInteractions', () => {
         <h6>Total: $0.00</h6>
       </div>
     `;
+    const sizer0 = document.querySelector<HTMLElement>('.kw-select-sizer')!;
     const select0 = document.querySelector<HTMLSelectElement>('select[name="productId"]')!;
     select0.value = 'p1';
     select0.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(sizer0.getAttribute('data-selected-label')).toBe('Caramel');
     expect(document.querySelector('h6')?.textContent).toBe('Total: $21.00');
 
     document.querySelector<HTMLButtonElement>('[data-add-line-item]')!.click();
@@ -141,14 +145,50 @@ describe('shell/formInteractions', () => {
     const clonedId = rows[1].querySelector<HTMLInputElement>('input[name="lineItemId"]');
     expect(clonedId).not.toBeNull();
     expect(clonedId?.value).toBe('');
+    const sizer1 = rows[1].querySelector<HTMLElement>('.kw-select-sizer')!;
+    expect(sizer1.getAttribute('data-selected-label')).toBe('');
     const select1 = rows[1].querySelector<HTMLSelectElement>('select[name="productId"]')!;
     select1.value = 'p2';
     select1.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(sizer1.getAttribute('data-selected-label')).toBe('Cheese');
     expect(document.querySelector('h6')?.textContent).toBe('Total: $36.00');
 
     rows[1].querySelector<HTMLButtonElement>('[data-remove-line-item]')!.click();
     expect(document.querySelectorAll('tr[data-line-item-row]')).toHaveLength(1);
-    expect(document.querySelector('h6')?.textContent).toBe('Total: $21.00');
+    expect(document.querySelector('h6')!.textContent).toBe('Total: $21.00');
+  });
+
+  it('handles missing select sizers, removed selects, and empty option lists', () => {
+    document.body.innerHTML = `
+      <div id="kw-order-editor-page">
+        <table>
+          <tbody data-line-items-body>
+            <tr data-line-item-row>
+              <td><select name="productId"></select></td>
+              <td><input name="quantity" type="number" value="1"></td>
+              <td></td><td></td><td></td>
+            </tr>
+            <tr data-line-item-row>
+              <td><div class="kw-select-sizer"><select name="productId"></select></div></td>
+              <td><input name="quantity" type="number" value="1"></td>
+              <td></td><td></td><td></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+    const rows = document.querySelectorAll<HTMLTableRowElement>('tr[data-line-item-row]');
+    const bareSelect = rows[0].querySelector<HTMLSelectElement>('select[name="productId"]')!;
+    bareSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    bareSelect.remove();
+    rows[0]
+      .querySelector<HTMLInputElement>('input[name="quantity"]')!
+      .dispatchEvent(new Event('input', { bubbles: true }));
+    const emptySizer = rows[1].querySelector<HTMLElement>('.kw-select-sizer')!;
+    emptySizer
+      .querySelector<HTMLSelectElement>('select[name="productId"]')!
+      .dispatchEvent(new Event('change', { bubbles: true }));
+    expect(emptySizer.getAttribute('data-selected-label')).toBe('');
   });
 
   it('adds and removes catalog dialog product rows and renumbers controls', () => {

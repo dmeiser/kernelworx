@@ -136,15 +136,44 @@ function collectStoredDomMaskRects(oracle, domMaskSelectors, viewport, seen, reg
   }
 }
 
+export function getReflowRulesForRoute(diffManifest, routePath, viewportLabel = null) {
+  const rules = [];
+  for (const entry of diffManifest?.intentionalChanges || []) {
+    for (const rule of entry.reflowRules || []) {
+      const ruleRoutes = rule.routes || entry.routes;
+      if (!ruleRoutes.includes('*') && !ruleRoutes.includes(routePath)) continue;
+      if (rule.viewports && viewportLabel && !rule.viewports.includes(viewportLabel)) continue;
+      rules.push(rule);
+    }
+  }
+  return rules;
+}
+
 export function getIgnoreRegions(diffManifest, routePath, baseOracle, candidateOracle, viewport) {
   const maskSelectors = [];
   const domMaskSelectors = [];
+  const viewportLabel = viewport?.label || `${viewport.width}x${viewport.height}`;
+  const shiftedDomMasks = [];
   for (const entry of diffManifest.intentionalChanges || []) {
     const masksPixels = entry.maskPixels ?? Boolean(entry.pixelOnly);
     if (!masksPixels) continue;
-    if (!entry.routes.includes('*') && !entry.routes.includes(routePath)) continue;
-    maskSelectors.push(...(entry.selectors || []));
-    domMaskSelectors.push(...(entry.domMaskSelectors || []));
+    if (entry.routes.includes('*') || entry.routes.includes(routePath)) {
+      maskSelectors.push(...(entry.selectors || []));
+      domMaskSelectors.push(...(entry.domMaskSelectors || []));
+    }
+    for (const rule of entry.reflowRules || []) {
+      if (!rule.maskPixels) continue;
+      const ruleRoutes = rule.routes || entry.routes;
+      if (!ruleRoutes.includes('*') && !ruleRoutes.includes(routePath)) continue;
+      if (rule.viewports && !rule.viewports.includes(viewportLabel)) continue;
+      if (rule.selector) maskSelectors.push(rule.selector);
+      if (rule.domMaskSelector) {
+        domMaskSelectors.push(rule.domMaskSelector);
+        if (typeof rule.baselineShiftY === 'number') {
+          shiftedDomMasks.push({ selector: rule.domMaskSelector, shiftY: rule.baselineShiftY });
+        }
+      }
+    }
   }
   if (maskSelectors.length === 0 && domMaskSelectors.length === 0) return [];
   const seen = new Set();
@@ -156,6 +185,11 @@ export function getIgnoreRegions(diffManifest, routePath, baseOracle, candidateO
   if (domMaskSelectors.length > 0) {
     collectStoredDomMaskRects(baseOracle, domMaskSelectors, viewport, seen, regions);
     collectStoredDomMaskRects(candidateOracle, domMaskSelectors, viewport, seen, regions);
+  }
+  for (const { selector, shiftY } of shiftedDomMasks) {
+    for (const rect of candidateOracle?.domMaskRects?.[selector] || []) {
+      appendClampedRect({ ...rect, y: rect.y + shiftY }, viewport, seen, regions);
+    }
   }
   return regions;
 }
@@ -446,14 +480,15 @@ async function runComparisonJob({
 
     await page.screenshot({ path: candidatePng, fullPage: false, animations: 'disabled' });
     const candidateOracle = await extractDomOracle(page);
-    const domMaskSelectors = getDomMaskSelectorsForRoute(diffManifest, route.path);
+    const domMaskSelectors = getDomMaskSelectorsForRoute(diffManifest, route.path, viewport.label);
     if (domMaskSelectors.length > 0) {
       candidateOracle.domMaskRects = await collectDomMaskRects(page, domMaskSelectors);
     }
 
     const baseOracle = JSON.parse(await fs.readFile(baseDomPath, 'utf8'));
     const ignoreSelectors = getIgnoreSelectorsForRoute(diffManifest, route.path);
-    const domResult = compareDomOracles(baseOracle, candidateOracle, { tolerancePx, ignoreSelectors });
+    const reflowRules = getReflowRulesForRoute(diffManifest, route.path, viewport.label);
+    const domResult = compareDomOracles(baseOracle, candidateOracle, { tolerancePx, ignoreSelectors, reflowRules });
     const ignoreRegions = getIgnoreRegions(diffManifest, route.path, baseOracle, candidateOracle, viewport);
 
     const odiffResult = await odiffServer.compare(basePng, candidatePng, diffPng, {

@@ -222,7 +222,7 @@ def test_settings_profile_and_preferences_roundtrip(dynamodb_table: Any) -> None
     assert len(soup.select("ul.kw-account-info-list li.kw-account-info-item")) == 10
     assert soup.select_one(".kw-account-info-action button[data-dialog-open='kw-change-email-dialog']") is not None
     assert soup.select_one(".kw-account-info-mono") is not None
-    assert soup.select_one('span.kw-account-info-secondary.kw-mono[data-visual-mask="account-id-value"]') is not None
+    assert soup.select_one('span.kw-mono.kw-account-info-mono[data-visual-mask="account-id-value"]') is not None
     assert soup.select_one("button[data-dialog-open='kw-change-email-dialog']") is not None
     assert "Change" in [b.get_text(strip=True) for b in soup.select("button")]
     assert soup.select_one("h6.kw-danger-heading") is not None

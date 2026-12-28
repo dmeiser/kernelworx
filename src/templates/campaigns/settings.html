@@ -63,6 +63,7 @@
                 class="kw-select"
                 name="catalogId"
                 hx-get="/api/ui/campaigns/{{ campaign.get('campaignId', '') | urlencode }}/catalog-options"
+                hx-target="this"
                 hx-trigger="load"
                 hx-swap="outerHTML"
                 required
@@ -81,7 +82,7 @@
               <input type="checkbox" role="switch" name="isActive" value="true"{% if campaign.get('isActive', True) %} checked{% endif %}>
               <span class="kw-switch-track"><span class="kw-switch-thumb"></span></span>
             </span>
-            <span>Campaign is Active</span>
+            <span class="kw-body1">Campaign is Active</span>
           </label>
 
           <button type="submit" class="kw-btn kw-btn--primary kw-btn--full" disabled>Save Changes</button>
@@ -100,8 +101,8 @@
               aria-expanded="{{ 'true' if campaign.get('unitType') else 'false' }}"
               aria-controls="kw-cs-unit-panel"
             >
-              <span>Unit Information (Optional){% if campaign.get('unitType') %} - {{ campaign.get('unitType') }} {{ campaign.get('unitNumber') or '' }}{% endif %}</span>
-              <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon kw-icon--sm') }}</span>
+              <span class="kw-body1">Unit Information (Optional){% if campaign.get('unitType') %}<span> - {{ campaign.get('unitType') }} {{ campaign.get('unitNumber') or '' }}</span>{% endif %}</span>
+              <span class="kw-accordion-icon">{{ icon('ExpandMore', class_name='kw-icon') }}</span>
             </button>
           </h3>
           <div id="kw-cs-unit-panel" class="kw-accordion-body kw-stack"{% if not campaign.get('unitType') %} hidden{% endif %}>
@@ -168,15 +169,15 @@
     hx-swap="innerHTML"
   >
     <div class="kw-paper">
-      <div class="kw-card-content kw-card-content--padded kw-stack">
-        <h6 class="kw-h6">Public Orders</h6>
+      <div class="kw-card-content kw-card-content--padded">
+        <h6 class="kw-h6 kw-gutter-bottom">Public Orders</h6>
         {{ spinner() }}
       </div>
     </div>
   </div>
   {% endif %}
 
-  <div class="kw-paper kw-paper--danger kw-paper--padded">
+  <div class="kw-paper kw-paper--danger kw-paper--padded-fixed">
     <h6 class="kw-h6 kw-danger-heading kw-gutter-bottom">Danger Zone</h6>
     <p class="kw-body2 kw-text-muted kw-mb-2">Deleting this campaign will permanently remove all orders and data. This action cannot be undone.</p>
     <div>

@@ -46,7 +46,8 @@ export const ACCOUNT_ME_API_RE = /^\/api\/(?:v1|ui)\/(?:me|account\/me)(?:\/|$)/
 const LIVE_BOOTSTRAP_API_RE =
   /^\/api\/(?:v1|ui)\/(?:health(?:\/|$)|account\/shell(?:\/|$)|shell(?:\/|$)|nav(?:\/|$)|(?:campaigns|profiles)\/[^/]+\/(?:shell|nav)(?:\/|$)|scouts\/[^/]+\/campaigns\/[^/]+\/(?:shell|nav)(?:\/|$))/;
 const LIVE_UI_BOOTSTRAP_API_RE =
-  /^\/api\/ui\/(?:admin\/shell(?:\/|$)|admin\/users\/[^/]+\/shell(?:\/|$)|profiles\/[^/]+\/campaigns-shell(?:\/|$)|campaigns\/[^/]+\/(?:reports|settings)(?:\/|$))/;
+  /^\/api\/ui\/(?:admin\/shell(?:\/|$)|admin\/users\/[^/]+\/shell(?:\/|$)|campaigns\/[^/]+\/(?:reports|settings)(?:\/|$))/;
+const CAMPAIGNS_SHELL_API_RE = /^\/api\/ui\/profiles\/[^/]+\/campaigns-shell(?:\/|$)/;
 const PROFILE_DETAIL_API_RE = /^\/api\/(?:v1|ui)\/profiles\/[^/]+\/?$/;
 const CAMPAIGN_DETAIL_API_RE = /^\/api\/(?:v1|ui)\/campaigns\/[^/]+\/?$/;
 
@@ -79,6 +80,7 @@ export function shouldFaultLiveRequest({
       return routeSlug === 'account-settings' && accountCallCount > 1;
     }
     if (LIVE_BOOTSTRAP_API_RE.test(pathname) || LIVE_UI_BOOTSTRAP_API_RE.test(pathname)) return false;
+    if (state === 'error' && CAMPAIGNS_SHELL_API_RE.test(pathname)) return false;
     if (
       PROFILE_DETAIL_API_RE.test(pathname) &&
       (PAGE_BOOTSTRAP_OPS[routeSlug]?.has('GetProfile') ||
