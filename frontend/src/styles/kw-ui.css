@@ -5707,3 +5707,17 @@ kw-security-settings div:has(> .kw-settings-mfa-btn) {
   align-items: center;
   gap: 8px;
 }
+
+.kw-unit-page .kw-breadcrumbs__link {
+  color: #004e89;
+}
+
+.kw-unit-page .kw-btn--outlined-danger {
+  color: #9e0036;
+  border-color: #9e0036;
+}
+
+.kw-unit-page .kw-chip--success {
+  background-color: #145a32;
+  color: #ffffff;
+}

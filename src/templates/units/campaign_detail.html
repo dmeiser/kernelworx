@@ -1,6 +1,6 @@
 {# cspell:ignore crossorigin endcall hx kw referrerpolicy urlencode #}
 {% from 'partials/macros.html' import breadcrumbs, chip, page_header %}
-<div class="kw-stack kw-stack--lg">
+<div class="kw-stack kw-stack--lg kw-unit-page">
   {{ breadcrumbs([
     {'label': 'Units', 'href': '/units'},
     {'label': unit.displayName, 'href': '/units/' ~ (unit.unitId | urlencode)},

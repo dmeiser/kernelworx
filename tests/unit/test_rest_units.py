@@ -26,7 +26,7 @@ BUCKET = os.environ["EXPORTS_BUCKET"]
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"unit-qr-png"
 PNG_SHA = hashlib.sha256(PNG_BYTES).hexdigest()
 JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"unit-qr-jpeg"
-WEBP_BYTES = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"unit-qr-webp"
+WEBP_BYTES = b"RIFF\x10\x00\x00\x00WEBP" + b"VP8 " + b"unit-qr-webp"
 
 
 @pytest.fixture(autouse=True)
@@ -329,20 +329,20 @@ def test_admins_invites_redeem_and_throttling(capsys: Any) -> None:
     assert _call("GET", f"/api/v1/units/{_enc(uid)}/admins")[1]["adminCount"] == 2
 
     # Expired pointer fails and increments throttle; missing unit metadata also fails.
-    _units().put_item(Item={"pk": "INVITE#EXPPTR0000000000", "sk": "POINTER", "unitId": uid, "expiresAtEpoch": 1000})
+    _units().put_item(Item={"pk": "INVITE#EXPIRED000000000", "sk": "POINTER", "unitId": uid, "expiresAtEpoch": 1000})
     assert (
-        _call("POST", "/api/v1/units/invites/redeem", sub=OTHER_SUB, body={"inviteCode": "EXPPTR0000000000"})[0] == 404
+        _call("POST", "/api/v1/units/invites/redeem", sub=OTHER_SUB, body={"inviteCode": "EXPIRED000000000"})[0] == 404
     )
     _units().put_item(
         Item={
-            "pk": "INVITE#GHOSTUNIT0000000",
+            "pk": "INVITE#GHOST00000000000",
             "sk": "POINTER",
             "unitId": "UNIT#missing",
             "expiresAtEpoch": int(time.time()) + 3600,
         }
     )
     assert (
-        _call("POST", "/api/v1/units/invites/redeem", sub=OTHER_SUB, body={"inviteCode": "GHOSTUNIT0000000"})[0] == 404
+        _call("POST", "/api/v1/units/invites/redeem", sub=OTHER_SUB, body={"inviteCode": "GHOST00000000000"})[0] == 404
     )
     # 8 more failures => 10th still 404, 11th => 429 + structured log.
     for _ in range(8):
@@ -504,7 +504,7 @@ def test_payment_methods_and_two_prefix_qr_lifecycle() -> None:
     assert zelle["paymentMethodId"] != mid
 
 
-def test_unit_campaigns_join_roster_and_sparse_gsis() -> None:
+def test_unit_campaigns_join_roster_and_sparse_gsi_invariants() -> None:
     unit = _seed_unit()
     other_unit = _seed_unit(number=77, city="Boulder")
     uid = unit["unitId"]
@@ -566,22 +566,22 @@ def test_unit_campaigns_join_roster_and_sparse_gsis() -> None:
         "POST", camp_base, body={"campaignName": "Fall 2026", "campaignYear": 2026, "catalogId": "CATALOG#pub"}
     )
     assert status == 201 and uc["catalogName"] == "Fall Catalog"
-    ucid, join_code = uc["unitCampaignId"], uc["joinCode"]
+    uc_id, join_code = uc["unitCampaignId"], uc["joinCode"]
     assert len(_call("GET", camp_base)[1]["campaigns"]) == 2
     assert _call("GET", f"{camp_base}/UC%23")[0] == 404
-    assert _call("GET", f"/api/v1/units/{_enc(other_unit['unitId'])}/campaigns/{_enc(ucid)}")[0] == 404
+    assert _call("GET", f"/api/v1/units/{_enc(other_unit['unitId'])}/campaigns/{_enc(uc_id)}")[0] == 404
 
     assert (
-        _call("PATCH", f"{camp_base}/{_enc(ucid)}", body={"catalogId": "CATALOG#mine", "expectedVersion": 1})[0] == 400
+        _call("PATCH", f"{camp_base}/{_enc(uc_id)}", body={"catalogId": "CATALOG#mine", "expectedVersion": 1})[0] == 400
     )
-    assert _call("PATCH", f"{camp_base}/{_enc(ucid)}", body={"expectedVersion": 1})[0] == 400
-    assert _call("PATCH", f"{camp_base}/{_enc(ucid)}", body={"expectedVersion": 1, "isActive": "no"})[0] == 400
-    assert _call("PATCH", f"{camp_base}/{_enc(ucid)}", body={"expectedVersion": 1, "isActive": False})[0] == 200
+    assert _call("PATCH", f"{camp_base}/{_enc(uc_id)}", body={"expectedVersion": 1})[0] == 400
+    assert _call("PATCH", f"{camp_base}/{_enc(uc_id)}", body={"expectedVersion": 1, "isActive": "no"})[0] == 400
+    assert _call("PATCH", f"{camp_base}/{_enc(uc_id)}", body={"expectedVersion": 1, "isActive": False})[0] == 200
     assert _call("GET", f"/api/v1/units/join/{join_code}")[0] == 404
     assert (
         _call(
             "PATCH",
-            f"{camp_base}/{_enc(ucid)}",
+            f"{camp_base}/{_enc(uc_id)}",
             body={"expectedVersion": 2, "isActive": True, "campaignName": "Fall 2026 Updated"},
         )[0]
         == 200
@@ -611,8 +611,8 @@ def test_unit_campaigns_join_roster_and_sparse_gsis() -> None:
     status, preview = _call("GET", f"/api/v1/units/join/{join_code}")
     assert status == 200
     assert "admins" not in preview and "invites" not in preview and "createdByAccountId" not in preview
-    pids = [p["profileId"] for p in preview["eligibleProfiles"]]
-    assert pids == ["PROFILE#p-own", "PROFILE#p-write"]
+    profile_ids = [p["profileId"] for p in preview["eligibleProfiles"]]
+    assert profile_ids == ["PROFILE#p-own", "PROFILE#p-write"]
     own_entry = preview["eligibleProfiles"][0]
     assert [c["campaignId"] for c in own_entry["matchingCampaigns"]] == ["CAMPAIGN#match"]
     assert own_entry["existingMembership"] is None
@@ -706,30 +706,31 @@ def test_unit_campaigns_join_roster_and_sparse_gsis() -> None:
 
     # Unit campaign detail enriches sellerName and falls back to snapshot when profile missing.
     _units().update_item(
-        Key={"pk": ucid, "sk": "MEMBER#PROFILE#p-own"},
+        Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-own"},
         UpdateExpression="SET sellerName = :s",
         ExpressionAttributeValues={":s": "Old Snapshot"},
     )
     _profiles().delete_item(Key={"ownerAccountId": COLLAB_ID, "profileId": "PROFILE#p-write"})
-    detail = _call("GET", f"{camp_base}/{_enc(ucid)}")[1]
+    detail = _call("GET", f"{camp_base}/{_enc(uc_id)}")[1]
     names = {m["profileId"]: m["sellerName"] for m in detail["members"]}
     assert names == {"PROFILE#p-own": "Own Scout", "PROFILE#p-write": "Write Scout"}
 
     # Seed ledger row and confirm member removal leaves ledger untouched.
     _ledger().put_item(
         Item={
-            "pk": f"UC#{ucid}#CUSTODY",
+            "pk": f"UC#{uc_id}#CUSTODY",
             "sk": "CUSTODY#PROFILE#p-own",
             "profileId": "PROFILE#p-own",
             "withScoutQty": 3,
         }
     )
-    assert _call("DELETE", f"{camp_base}/{_enc(ucid)}/members/PROFILE%23missing")[0] == 404
-    status, rem = _call("DELETE", f"{camp_base}/{_enc(ucid)}/members/PROFILE%23p-own")
+    assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23missing")[0] == 404
+    status, rem = _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")
     assert status == 200 and rem["status"] == "REMOVED" and rem["version"] == 2
-    assert _call("DELETE", f"{camp_base}/{_enc(ucid)}/members/PROFILE%23p-own")[0] == 200
+    assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")[0] == 200
     assert (
-        _ledger().get_item(Key={"pk": f"UC#{ucid}#CUSTODY", "sk": "CUSTODY#PROFILE#p-own"})["Item"]["withScoutQty"] == 3
+        _ledger().get_item(Key={"pk": f"UC#{uc_id}#CUSTODY", "sk": "CUSTODY#PROFILE#p-own"})["Item"]["withScoutQty"]
+        == 3
     )
 
     # Re-joining removed membership rejects different campaign and reactivates original.
