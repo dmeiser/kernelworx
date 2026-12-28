@@ -124,9 +124,7 @@ def test_owner_creates_unit_and_campaign(
 
 
 @pytest.mark.smoke
-def test_join_invite_dialog_shows_qr_code_and_copy_actions(
-    owner_page: Page, _join_state: dict[str, str]
-) -> None:
+def test_join_invite_dialog_shows_qr_code_and_copy_actions(owner_page: Page, _join_state: dict[str, str]) -> None:
     """The Join Invite presentation carries a QR, the visible code, and copy actions.
 
     The QR image is the unit campaign's join QR (alt-identified); the dialog
@@ -164,7 +162,9 @@ def test_join_invite_dialog_shows_qr_code_and_copy_actions(
 
     units.copy_join_link()
     copied_link = _read_clipboard_until(owner_page, f"/join?code={join_code}")
-    assert copied_link.endswith(f"/join?code={join_code}"), f"Copy Link must copy the canonical URL; got: {copied_link!r}"
+    assert copied_link.endswith(f"/join?code={join_code}"), (
+        f"Copy Link must copy the canonical URL; got: {copied_link!r}"
+    )
 
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(dialog).to_be_hidden(timeout=10_000)
@@ -202,9 +202,7 @@ def test_scout_without_campaign_creates_campaign_and_joins(
 
     # The dead-end state now shows the obvious create path, and Join stays disabled.
     expect(units.page.get_by_text("This profile has no campaigns yet").first).to_be_visible(timeout=15_000)
-    assert units.create_join_campaign_prompt_visible(), (
-        "The no-campaigns state must offer the Create Campaign path"
-    )
+    assert units.create_join_campaign_prompt_visible(), "The no-campaigns state must offer the Create Campaign path"
     assert units.get_by_role_button("Join Campaign").is_disabled(), (
         "Join must stay disabled until a matching campaign exists"
     )
@@ -246,9 +244,7 @@ def test_membership_persists_after_hard_reload(owner_page: Page, _join_state: di
 
 
 @pytest.mark.smoke
-def test_accept_unit_campaign_invite_from_accept_invite_page(
-    owner_page: Page, _join_state: dict[str, str]
-) -> None:
+def test_accept_unit_campaign_invite_from_accept_invite_page(owner_page: Page, _join_state: dict[str, str]) -> None:
     """The Accept Invite page accepts a Unit Campaign invite and completes the join.
 
     ``/accept-invite?mode=unit-campaign&code=...`` pre-selects the third
@@ -264,9 +260,7 @@ def test_accept_unit_campaign_invite_from_accept_invite_page(
     units.goto_accept_unit_campaign_invite(join_code)
 
     # The page is in Unit Campaign Invite mode and the workflow looked the code up.
-    expect(units.page.get_by_role("heading", name="Accept Unit Campaign Invite").first).to_be_visible(
-        timeout=15_000
-    )
+    expect(units.page.get_by_role("heading", name="Accept Unit Campaign Invite").first).to_be_visible(timeout=15_000)
     expect(units.page.get_by_label("Join Code").first).to_be_visible(timeout=10_000)
     expect(units.page.get_by_text("Status: Active").first).to_be_visible(timeout=15_000)
     # The invite-code form is replaced by the join workflow in this mode.
