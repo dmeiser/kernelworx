@@ -91,7 +91,10 @@ describe('islands/auth-island', () => {
   afterEach(() => {
     restoreDialogProto('showModal', origShowModal);
     restoreDialogProto('close', origClose);
+    document.body.innerHTML = '';
+    sessionStorage.clear();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('registers all auth custom elements idempotently', () => {
@@ -1225,5 +1228,306 @@ describe('islands/auth-island', () => {
     expect(amplifyAuth.associateWebAuthnCredential).not.toHaveBeenCalled();
     resolveDel();
     await vi.waitFor(() => expect(findButton(pk, 'Register', true).disabled).toBe(false));
+  });
+
+  it('bails out of all stale/disconnected KwAuthForm submit flows after awaits (PRIN-2)', async () => {
+    const createDeferred = <T>() => {
+      let resolve!: (v: T) => void;
+      let reject!: (e: Error) => void;
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    };
+
+    const runDetached = async (
+      mode: string,
+      setup: (el: HTMLElement) => void,
+      trigger: (el: HTMLElement) => void,
+      settle: () => void,
+    ) => {
+      vi.mocked(router.navigate).mockClear();
+      const el = document.createElement('kw-auth-form');
+      el.setAttribute('data-mode', mode);
+      document.body.appendChild(el);
+      setup(el);
+      trigger(el);
+      el.remove();
+      settle();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(router.navigate).not.toHaveBeenCalled();
+    };
+
+    const fillLogin = (el: HTMLElement) => {
+      (el.querySelector('#kw-login-email') as HTMLInputElement).value = 'a@b.com';
+      (el.querySelector('#kw-login-password') as HTMLInputElement).value = 'ValidPassword123!';
+    };
+    const fillSignup = (el: HTMLElement) => {
+      (el.querySelector('#kw-signup-email') as HTMLInputElement).value = 's@b.com';
+      (el.querySelector('#kw-signup-password') as HTMLInputElement).value = 'ValidPassword123!';
+      (el.querySelector('#kw-signup-confirm') as HTMLInputElement).value = 'ValidPassword123!';
+      (el.querySelector('#kw-signup-age') as HTMLInputElement).checked = true;
+    };
+
+    const dLoginOk = createDeferred<any>();
+    vi.mocked(amplifyAuth.signIn).mockReturnValueOnce(dLoginOk.promise);
+    await runDetached('login', fillLogin, submitForm, () => dLoginOk.resolve({ isSignedIn: true }));
+
+    const dLoginErr = createDeferred<any>();
+    vi.mocked(amplifyAuth.signIn).mockReturnValueOnce(dLoginErr.promise);
+    await runDetached('login', fillLogin, submitForm, () => dLoginErr.reject(new Error('late login')));
+
+    const dPasskeyOk = createDeferred<any>();
+    vi.mocked(amplifyAuth.signIn).mockReturnValueOnce(dPasskeyOk.promise);
+    await runDetached(
+      'login',
+      fillLogin,
+      (el) => findButton(el, 'Passkey').click(),
+      () => dPasskeyOk.resolve({ isSignedIn: true }),
+    );
+
+    const dPasskeyErr = createDeferred<any>();
+    vi.mocked(amplifyAuth.signIn).mockReturnValueOnce(dPasskeyErr.promise);
+    await runDetached(
+      'login',
+      fillLogin,
+      (el) => findButton(el, 'Passkey').click(),
+      () => dPasskeyErr.reject(new Error('late pk')),
+    );
+
+    const runWebAuthnDetached = async (settle: () => void) => {
+      vi.mocked(router.navigate).mockClear();
+      vi.mocked(amplifyAuth.confirmSignIn).mockClear();
+      vi.mocked(amplifyAuth.signIn).mockResolvedValueOnce({
+        isSignedIn: false,
+        nextStep: { signInStep: 'CONTINUE_SIGN_IN_WITH_FIRST_FACTOR_SELECTION' },
+      } as never);
+      const el = document.createElement('kw-auth-form');
+      el.setAttribute('data-mode', 'login');
+      document.body.appendChild(el);
+      fillLogin(el);
+      findButton(el, 'Passkey').click();
+      await vi.waitFor(() => expect(amplifyAuth.confirmSignIn).toHaveBeenCalledTimes(1));
+      el.remove();
+      settle();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(router.navigate).not.toHaveBeenCalled();
+    };
+
+    const dWebAuthnOk = createDeferred<any>();
+    vi.mocked(amplifyAuth.confirmSignIn).mockReturnValueOnce(dWebAuthnOk.promise);
+    await runWebAuthnDetached(() => dWebAuthnOk.resolve({ isSignedIn: true }));
+
+    const dWebAuthnErr = createDeferred<any>();
+    vi.mocked(amplifyAuth.confirmSignIn).mockReturnValueOnce(dWebAuthnErr.promise);
+    await runWebAuthnDetached(() => dWebAuthnErr.reject(new Error('late wa')));
+
+    const dGoogleOk = createDeferred<void>();
+    vi.mocked(amplifyAuth.signInWithRedirect).mockReturnValueOnce(dGoogleOk.promise);
+    await runDetached(
+      'login',
+      fillLogin,
+      (el) => findButton(el, 'Google').click(),
+      () => dGoogleOk.resolve(),
+    );
+
+    const dGoogleErr = createDeferred<void>();
+    vi.mocked(amplifyAuth.signInWithRedirect).mockReturnValueOnce(dGoogleErr.promise);
+    await runDetached(
+      'login',
+      fillLogin,
+      (el) => findButton(el, 'Google').click(),
+      () => dGoogleErr.reject(new Error('late g')),
+    );
+
+    const dSignupOk = createDeferred<any>();
+    vi.mocked(amplifyAuth.signUp).mockReturnValueOnce(dSignupOk.promise);
+    await runDetached('signup', fillSignup, submitForm, () => dSignupOk.resolve({ nextStep: { signUpStep: 'DONE' } }));
+
+    const dSignupErr = createDeferred<any>();
+    vi.mocked(amplifyAuth.signUp).mockReturnValueOnce(dSignupErr.promise);
+    await runDetached('signup', fillSignup, submitForm, () => dSignupErr.reject(new Error('late su')));
+
+    const verifySetup = async () => {
+      const el = document.createElement('kw-auth-form');
+      el.setAttribute('data-mode', 'signup');
+      document.body.appendChild(el);
+      fillSignup(el);
+      vi.mocked(amplifyAuth.signUp).mockResolvedValueOnce({ nextStep: { signUpStep: 'CONFIRM_SIGN_UP' } } as never);
+      submitForm(el);
+      await vi.waitFor(() => expect(el.querySelector('#kw-verify-code')).not.toBeNull());
+      (el.querySelector('#kw-verify-code') as HTMLInputElement).value = '123456';
+      return el;
+    };
+
+    vi.mocked(router.navigate).mockClear();
+    const dConfOk = createDeferred<any>();
+    vi.mocked(amplifyAuth.confirmSignUp).mockReturnValueOnce(dConfOk.promise);
+    const v1 = await verifySetup();
+    submitForm(v1);
+    v1.remove();
+    dConfOk.resolve({ isSignUpComplete: true });
+    await Promise.resolve();
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    const dConfErr = createDeferred<any>();
+    vi.mocked(amplifyAuth.confirmSignUp).mockReturnValueOnce(dConfErr.promise);
+    const v2 = await verifySetup();
+    submitForm(v2);
+    v2.remove();
+    dConfErr.reject(new Error('late conf'));
+    await Promise.resolve();
+
+    const dAutoOk = createDeferred<any>();
+    vi.mocked(amplifyAuth.confirmSignUp).mockResolvedValueOnce({ isSignUpComplete: true } as never);
+    vi.mocked(amplifyAuth.autoSignIn).mockReturnValueOnce(dAutoOk.promise);
+    const v3 = await verifySetup();
+    submitForm(v3);
+    await vi.waitFor(() => expect(amplifyAuth.autoSignIn).toHaveBeenCalled());
+    v3.remove();
+    dAutoOk.resolve({ isSignedIn: true });
+    await Promise.resolve();
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    const dAutoErr = createDeferred<any>();
+    vi.mocked(amplifyAuth.confirmSignUp).mockResolvedValueOnce({ isSignUpComplete: true } as never);
+    vi.mocked(amplifyAuth.autoSignIn).mockReturnValueOnce(dAutoErr.promise);
+    const v4 = await verifySetup();
+    submitForm(v4);
+    await vi.waitFor(() => expect(amplifyAuth.autoSignIn).toHaveBeenCalled());
+    v4.remove();
+    dAutoErr.reject(new Error('late auto'));
+    await Promise.resolve();
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    const dProfile = createDeferred<Response>();
+    vi.mocked(amplifyAuth.confirmSignUp).mockResolvedValueOnce({ isSignUpComplete: true } as never);
+    vi.mocked(amplifyAuth.autoSignIn).mockResolvedValueOnce({ isSignedIn: true } as never);
+    vi.spyOn(bridge, 'authenticatedFetch').mockReturnValueOnce(dProfile.promise);
+    const v5 = document.createElement('kw-auth-form');
+    v5.setAttribute('data-mode', 'signup');
+    document.body.appendChild(v5);
+    fillSignup(v5);
+    (v5.querySelector('#kw-signup-first-name') as HTMLInputElement).value = 'Ada';
+    vi.mocked(amplifyAuth.signUp).mockResolvedValueOnce({ nextStep: { signUpStep: 'CONFIRM_SIGN_UP' } } as never);
+    submitForm(v5);
+    await vi.waitFor(() => expect(v5.querySelector('#kw-verify-code')).not.toBeNull());
+    (v5.querySelector('#kw-verify-code') as HTMLInputElement).value = '123456';
+    submitForm(v5);
+    await vi.waitFor(() => expect(bridge.authenticatedFetch).toHaveBeenCalled());
+    v5.remove();
+    dProfile.resolve(new Response(null, { status: 200 }));
+    await Promise.resolve();
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    const dResetReq = createDeferred<any>();
+    vi.mocked(amplifyAuth.resetPassword).mockReturnValueOnce(dResetReq.promise);
+    await runDetached(
+      'forgot-password',
+      (el) => {
+        (el.querySelector('#kw-forgot-email') as HTMLInputElement).value = 'u@example.com';
+      },
+      submitForm,
+      () => dResetReq.resolve({}),
+    );
+
+    const forgotSetup = async () => {
+      const el = document.createElement('kw-auth-form');
+      el.setAttribute('data-mode', 'forgot-password');
+      document.body.appendChild(el);
+      (el.querySelector('#kw-forgot-email') as HTMLInputElement).value = 'u@example.com';
+      vi.mocked(amplifyAuth.resetPassword).mockResolvedValueOnce({} as never);
+      submitForm(el);
+      await vi.waitFor(() => expect(el.querySelector('#kw-reset-code')).not.toBeNull());
+      (el.querySelector('#kw-reset-code') as HTMLInputElement).value = '123456';
+      (el.querySelector('[data-testid="new-password"]') as HTMLInputElement).value = 'StrongPassword123!';
+      (el.querySelector('[data-testid="confirm-password"]') as HTMLInputElement).value = 'StrongPassword123!';
+      return el;
+    };
+
+    const dResetOk = createDeferred<void>();
+    vi.mocked(amplifyAuth.confirmResetPassword).mockReturnValueOnce(dResetOk.promise);
+    const r1 = await forgotSetup();
+    submitForm(r1);
+    r1.remove();
+    dResetOk.resolve();
+    await Promise.resolve();
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    const dResetErr = createDeferred<void>();
+    vi.mocked(amplifyAuth.confirmResetPassword).mockReturnValueOnce(dResetErr.promise);
+    const r2 = await forgotSetup();
+    submitForm(r2);
+    r2.remove();
+    dResetErr.reject(new Error('late reset'));
+    await Promise.resolve();
+  });
+
+  it('wipes MFA dialog and restores drawer on disconnect, emits kw:mfa-updated on passkey changes, and handles change-email dialog lifecycle', async () => {
+    const drawer = document.createElement('div');
+    drawer.className = 'kw-drawer';
+    drawer.setAttribute('aria-hidden', 'true');
+    drawer.setAttribute('data-kw-modal-aria-hidden', 'false');
+    const mfaDlg = document.createElement('kw-mfa-dialog') as KwMfaDialog;
+    document.body.append(drawer, mfaDlg);
+    mfaDlg.open();
+    await vi.waitFor(() => expect(mfaDlg.textContent).toContain('SECRET123'));
+    mfaDlg.remove();
+    expect(mfaDlg.textContent).not.toContain('SECRET123');
+    expect(drawer.getAttribute('aria-hidden')).toBe('false');
+
+    const mfaUpdatedSpy = vi.fn();
+    document.addEventListener('kw:mfa-updated', mfaUpdatedSpy);
+    vi.mocked(amplifyAuth.listWebAuthnCredentials).mockResolvedValue({
+      credentials: [{ credentialId: 'pk-evt', friendlyCredentialName: 'Key' }],
+    } as never);
+    vi.mocked(amplifyAuth.associateWebAuthnCredential).mockResolvedValueOnce(undefined);
+    vi.mocked(amplifyAuth.deleteWebAuthnCredential).mockResolvedValueOnce(undefined);
+    const pk = document.createElement('kw-passkey-manager');
+    document.body.appendChild(pk);
+    await vi.waitFor(() => expect(pk.textContent).toContain('Key'));
+    findButton(pk, 'Register').click();
+    await vi.waitFor(() => expect(mfaUpdatedSpy).toHaveBeenCalledTimes(1));
+    findButton(pk, 'Delete', true).click();
+    findButton(pk.querySelector('dialog')!, 'Delete', true).click();
+    await vi.waitFor(() => expect(mfaUpdatedSpy).toHaveBeenCalledTimes(2));
+    document.removeEventListener('kw:mfa-updated', mfaUpdatedSpy);
+
+    const signup = document.createElement('kw-auth-form');
+    signup.setAttribute('data-mode', 'signup');
+    document.body.appendChild(signup);
+    const unitSelect = signup.querySelector('#kw-signup-unit-type') as HTMLSelectElement;
+    unitSelect.options[0].textContent = 'Select unit';
+    unitSelect.dispatchEvent(new Event('change'));
+    expect(unitSelect.closest('.kw-field')?.classList.contains('kw-field--filled')).toBe(true);
+
+    const dialog = document.createElement('dialog');
+    const changeEmail = document.createElement('kw-change-email-dialog');
+    changeEmail.setAttribute('data-current-email', 'old@example.com');
+    dialog.appendChild(changeEmail);
+    document.body.appendChild(dialog);
+    let resolveReq!: (v: any) => void;
+    vi.mocked(amplifyAuth.updateUserAttribute).mockImplementationOnce(
+      () => new Promise((resolve) => (resolveReq = resolve)) as never,
+    );
+    (changeEmail.querySelector('#kw-new-email') as HTMLInputElement).value = 'new@example.com';
+    submitForm(changeEmail);
+    const busyCancel = new Event('cancel', { cancelable: true });
+    dialog.dispatchEvent(busyCancel);
+    expect(busyCancel.defaultPrevented).toBe(true);
+    dialog.dispatchEvent(new Event('close'));
+    resolveReq({ nextStep: { updateAttributeStep: 'CONFIRM_ATTRIBUTE_WITH_CODE' } });
+    await vi.waitFor(() => expect(changeEmail.querySelector('#kw-email-verify-code')).not.toBeNull());
+
+    const idleCancel = new Event('cancel', { cancelable: true });
+    dialog.dispatchEvent(idleCancel);
+    expect(idleCancel.defaultPrevented).toBe(false);
+    dialog.dispatchEvent(new Event('close'));
+    expect(changeEmail.querySelector('#kw-new-email')).not.toBeNull();
+    changeEmail.remove();
+    dialog.dispatchEvent(new Event('close'));
   });
 });

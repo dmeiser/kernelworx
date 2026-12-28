@@ -97,6 +97,7 @@ export class KwQrUploader extends HTMLElement {
   connectedCallback(): void {
     this.methodName = this.getAttribute('data-method-name') ?? '';
     this.detachDialogClose();
+    this.revokePreview();
     clearEl(this);
     const parent = this.closest('dialog');
     this.parentDialog = parent instanceof HTMLDialogElement ? parent : null;
@@ -242,6 +243,7 @@ export class KwQrUploader extends HTMLElement {
   }
 
   private finishUploadSuccess(): void {
+    this.revokePreview();
     setStatus(this.statusSlot, 'success', 'QR code uploaded.');
     document
       .getElementById(MAIN_CONTENT_ID)
@@ -290,12 +292,14 @@ export class KwQrPayment extends HTMLElement {
     img.crossOrigin = 'anonymous';
     img.referrerPolicy = 'no-referrer';
     const renderHint = () => {
+      if (!this.isConnected) return;
       clearEl(resultSlot);
       resultSlot.appendChild(
         el('p', { className: 'kw-body2', text: QR_NO_LINK_HINT, attrs: { 'data-testid': 'qr-no-link-hint' } }),
       );
     };
     img.addEventListener('load', () => {
+      if (!this.isConnected) return;
       const decoded = sanitizeQrLink(decodeQrLink(img));
       clearEl(resultSlot);
       if (decoded) {

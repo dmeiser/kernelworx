@@ -5,6 +5,7 @@ import { getSafeRedirect, sanitizeRedirect } from '../lib/redirect';
 import { mountDevFooter, unmountDevFooter } from './devFooter';
 import { clearEl, createSpinner, el, setRobotsNoIndex } from './dom';
 import {
+  awaitPendingTargetRetry,
   getShellCacheVersion,
   MAIN_CONTENT_ID,
   redirectToLogin,
@@ -29,6 +30,10 @@ const targetRenderSequenceMap = new WeakMap<Element, number>();
 
 export function getCurrentRenderSeq(): number {
   return renderSeq;
+}
+
+export function seedTargetRenderSeq(target: Element, seq: number): void {
+  targetRenderSequenceMap.set(target, seq);
 }
 
 export function consumeTargetRenderSeq(target: Element | null | undefined): number | undefined {
@@ -92,10 +97,11 @@ async function ajaxForRender(
   options?: { headers?: Record<string, string>; silent?: boolean },
 ): Promise<boolean> {
   abortTarget(target);
-  targetRenderSequenceMap.set(target, seq);
+  seedTargetRenderSeq(target, seq);
   const restoreIndicator = maybeSilentIndicator(target, options?.silent);
   try {
     await htmx.ajax('get', url, buildRenderAjaxOptions(target, options));
+    await awaitPendingTargetRetry(target);
     return seq === renderSeq;
   } catch (err: unknown) {
     handleRenderAjaxError(target, err, seq);
@@ -459,6 +465,7 @@ function scrollToCurrentHash(): void {
 
 export async function renderCurrentRoute(pathname = window.location.pathname): Promise<void> {
   const seq = ++renderSeq;
+  restoreModalDrawerIfNoOpenDialog();
   const route = resolveRoute(pathname);
   if (route.kind === 'public-api') {
     unmountDevFooter();
@@ -568,9 +575,7 @@ function hideDrawerForModal(drawer: Element): void {
   drawer.setAttribute('aria-hidden', 'true');
 }
 
-function restoreDrawerAfterModal(drawer: Element, dialog: HTMLDialogElement): void {
-  const openModal = document.querySelector('dialog[open]');
-  if (openModal && openModal !== dialog) return;
+function clearDrawerModalHiddenAttr(drawer: Element): void {
   if (!drawer.hasAttribute(MODAL_HIDDEN_DRAWER_ATTR)) return;
   const previous = drawer.getAttribute(MODAL_HIDDEN_DRAWER_ATTR);
   drawer.removeAttribute(MODAL_HIDDEN_DRAWER_ATTR);
@@ -579,6 +584,18 @@ function restoreDrawerAfterModal(drawer: Element, dialog: HTMLDialogElement): vo
   } else {
     drawer.removeAttribute('aria-hidden');
   }
+}
+
+export function restoreModalDrawerIfNoOpenDialog(): void {
+  if (document.querySelector('dialog[open]')) return;
+  const drawer = document.querySelector('.kw-drawer');
+  if (drawer) clearDrawerModalHiddenAttr(drawer);
+}
+
+function restoreDrawerAfterModal(drawer: Element, dialog: HTMLDialogElement): void {
+  const openModal = document.querySelector('dialog[open]');
+  if (openModal && openModal !== dialog) return;
+  clearDrawerModalHiddenAttr(drawer);
 }
 
 export function setModalDrawerHidden(dialog: HTMLDialogElement, hidden: boolean): void {
@@ -609,6 +626,7 @@ function restoreResettableDialog(node: HTMLDialogElement): void {
   const form = node.querySelector('form');
   if (!snapshot || !form) return;
   form.replaceChildren(snapshot.cloneNode(true));
+  htmx.process?.(form);
 }
 
 function cleanupClosedDialog(node: HTMLDialogElement): void {
@@ -779,10 +797,16 @@ function handleDocumentInput(event: Event): void {
   if (target instanceof HTMLInputElement) updateSubmitMinState(target);
 }
 
+export function isSelectFilled(select: HTMLSelectElement): boolean {
+  if (select.value.length > 0) return true;
+  const selected = select.selectedOptions[0];
+  return Boolean(selected?.textContent?.trim());
+}
+
 function handleDocumentChange(event: Event): void {
   const target = event.target;
   if (!(target instanceof HTMLSelectElement)) return;
-  target.closest('.kw-field--floating')?.classList.toggle('kw-field--filled', target.value.length > 0);
+  target.closest('.kw-field--floating')?.classList.toggle('kw-field--filled', isSelectFilled(target));
 }
 
 export function installRouterListeners(): () => void {

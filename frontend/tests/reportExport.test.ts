@@ -12,17 +12,6 @@ vi.mock('xlsx', async (importOriginal) => {
   };
 });
 
-vi.stubGlobal('document', {
-  createElement: vi.fn(() => ({
-    setAttribute: vi.fn(),
-    click: vi.fn(),
-    style: {},
-  })),
-  body: {
-    appendChild: vi.fn(),
-    removeChild: vi.fn(),
-  },
-});
 import { downloadAsCSV, downloadAsXLSX, sanitizeReportValue } from '../src/lib/reportExport';
 
 const mockOrder = {
@@ -79,18 +68,30 @@ const mockOrder2 = {
 };
 
 describe('reportExport utilities', () => {
+  let clickSpy: ReturnType<typeof vi.spyOn>;
+
   beforeEach(() => {
-    // Setup: Mock URL.createObjectURL and file download
-    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-url');
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn(() => 'blob:mock-url'),
+      revokeObjectURL: vi.fn(),
+    });
+    clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    document.body.innerHTML = '';
   });
 
   describe('downloadAsCSV', () => {
     it('should not throw when exporting single order', () => {
+      const appendSpy = vi.spyOn(document.body, 'appendChild');
       expect(() => downloadAsCSV([mockOrder], 'campaign-123')).not.toThrow();
+      const link = appendSpy.mock.calls[0]?.[0] as HTMLAnchorElement;
+      expect(link.hidden).toBe(true);
+      expect(link.style.visibility).toBe('');
+      expect(clickSpy).toHaveBeenCalledTimes(1);
     });
 
     it('should not throw when exporting multiple orders', () => {
@@ -113,29 +114,29 @@ describe('reportExport utilities', () => {
   });
 
   describe('downloadAsXLSX', () => {
-    it('should not throw when exporting single order', () => {
-      expect(() => downloadAsXLSX([mockOrder], 'campaign-123')).not.toThrow();
+    it('should not throw when exporting single order', async () => {
+      await expect(downloadAsXLSX([mockOrder], 'campaign-123')).resolves.toBeUndefined();
     });
 
-    it('should not throw when exporting multiple orders with different products', () => {
-      expect(() => downloadAsXLSX([mockOrder, mockOrder2], 'campaign-123')).not.toThrow();
+    it('should not throw when exporting multiple orders with different products', async () => {
+      await expect(downloadAsXLSX([mockOrder, mockOrder2], 'campaign-123')).resolves.toBeUndefined();
     });
 
-    it('should not throw when exporting order without phone', () => {
+    it('should not throw when exporting order without phone', async () => {
       const orderNoPhone = { ...mockOrder, customerPhone: undefined };
-      expect(() => downloadAsXLSX([orderNoPhone], 'campaign-123')).not.toThrow();
+      await expect(downloadAsXLSX([orderNoPhone], 'campaign-123')).resolves.toBeUndefined();
     });
 
-    it('should not throw when exporting order without address', () => {
+    it('should not throw when exporting order without address', async () => {
       const orderNoAddress = { ...mockOrder, customerAddress: undefined };
-      expect(() => downloadAsXLSX([orderNoAddress], 'campaign-123')).not.toThrow();
+      await expect(downloadAsXLSX([orderNoAddress], 'campaign-123')).resolves.toBeUndefined();
     });
 
-    it('should handle empty order list', () => {
-      expect(() => downloadAsXLSX([], 'campaign-123')).not.toThrow();
+    it('should handle empty order list', async () => {
+      await expect(downloadAsXLSX([], 'campaign-123')).resolves.toBeUndefined();
     });
 
-    it('should handle multiple products across orders', () => {
+    it('should handle multiple products across orders', async () => {
       const order3 = {
         ...mockOrder2,
         orderId: 'order-3',
@@ -149,10 +150,10 @@ describe('reportExport utilities', () => {
           },
         ],
       };
-      expect(() => downloadAsXLSX([mockOrder, mockOrder2, order3], 'campaign-456')).not.toThrow();
+      await expect(downloadAsXLSX([mockOrder, mockOrder2, order3], 'campaign-456')).resolves.toBeUndefined();
     });
 
-    it('should handle empty product names when styling XLSX headers', () => {
+    it('should handle empty product names when styling XLSX headers', async () => {
       const orderWithEmptyProduct = {
         ...mockOrder,
         lineItems: [
@@ -165,10 +166,10 @@ describe('reportExport utilities', () => {
           },
         ],
       };
-      expect(() => downloadAsXLSX([orderWithEmptyProduct], 'campaign-empty')).not.toThrow();
+      await expect(downloadAsXLSX([orderWithEmptyProduct], 'campaign-empty')).resolves.toBeUndefined();
     });
 
-    it('should handle missing header cells when styling XLSX', () => {
+    it('should handle missing header cells when styling XLSX', async () => {
       const originalAoaToSheet = XLSX.utils.aoa_to_sheet;
       vi.spyOn(XLSX.utils, 'aoa_to_sheet').mockImplementation((rows) => {
         const ws = originalAoaToSheet(rows);
@@ -176,15 +177,15 @@ describe('reportExport utilities', () => {
         delete ws[firstCellAddress];
         return ws;
       });
-      expect(() => downloadAsXLSX([mockOrder], 'campaign-missing-header')).not.toThrow();
+      await expect(downloadAsXLSX([mockOrder], 'campaign-missing-header')).resolves.toBeUndefined();
     });
   });
 
   describe('data transformation', () => {
-    it('should properly handle mixed product availability across orders', () => {
+    it('should properly handle mixed product availability across orders', async () => {
       // mockOrder has 2 products, mockOrder2 has 1 product
       // Should not throw and should handle missing products gracefully
-      expect(() => downloadAsXLSX([mockOrder, mockOrder2], 'campaign-789')).not.toThrow();
+      await expect(downloadAsXLSX([mockOrder, mockOrder2], 'campaign-789')).resolves.toBeUndefined();
     });
 
     it('should format phone numbers correctly', () => {
@@ -208,7 +209,7 @@ describe('reportExport utilities', () => {
       }
     });
 
-    it('should sort products alphabetically', () => {
+    it('should sort products alphabetically', async () => {
       const orderWithUnsortedProducts = {
         ...mockOrder,
         lineItems: [
@@ -224,7 +225,7 @@ describe('reportExport utilities', () => {
         ],
       };
       // Products: Almond, Caramel, Zesty (alphabetical order)
-      expect(() => downloadAsXLSX([orderWithUnsortedProducts], 'campaign-sort')).not.toThrow();
+      await expect(downloadAsXLSX([orderWithUnsortedProducts], 'campaign-sort')).resolves.toBeUndefined();
     });
 
     it('should handle addresses with all fields', () => {
@@ -244,15 +245,15 @@ describe('reportExport utilities', () => {
       expect(() => downloadAsCSV([order], 'campaign-123')).not.toThrow();
     });
 
-    it('should handle orders with single line item', () => {
+    it('should handle orders with single line item', async () => {
       const singleItemOrder = {
         ...mockOrder,
         lineItems: [mockOrder.lineItems[0]],
       };
-      expect(() => downloadAsXLSX([singleItemOrder], 'campaign-123')).not.toThrow();
+      await expect(downloadAsXLSX([singleItemOrder], 'campaign-123')).resolves.toBeUndefined();
     });
 
-    it('should handle orders with many line items', () => {
+    it('should handle orders with many line items', async () => {
       const manyItemOrder = {
         ...mockOrder,
         lineItems: Array.from({ length: 10 }, (_, i) => ({
@@ -263,7 +264,7 @@ describe('reportExport utilities', () => {
           subtotal: (i + 1) * 5.0,
         })),
       };
-      expect(() => downloadAsXLSX([manyItemOrder], 'campaign-123')).not.toThrow();
+      await expect(downloadAsXLSX([manyItemOrder], 'campaign-123')).resolves.toBeUndefined();
     });
   });
 
@@ -272,8 +273,8 @@ describe('reportExport utilities', () => {
       expect(() => downloadAsCSV([mockOrder], 'campaign-test')).not.toThrow();
     });
 
-    it('should create valid XLSX filename', () => {
-      expect(() => downloadAsXLSX([mockOrder], 'campaign-test')).not.toThrow();
+    it('should create valid XLSX filename', async () => {
+      await expect(downloadAsXLSX([mockOrder], 'campaign-test')).resolves.toBeUndefined();
     });
 
     it('should handle special characters in campaign ID', () => {

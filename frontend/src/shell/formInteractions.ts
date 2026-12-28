@@ -1,6 +1,6 @@
 // cspell:ignore pdesc pprice recalc
 import htmx from 'htmx.org';
-import { getSafeRedirect } from '../lib/redirect';
+import { getSafeRedirect, isSafeRedirect } from '../lib/redirect';
 import { formatCents } from '../lib/reportExport';
 import { clearEl, createCallout, createIcon, el } from './dom';
 import { authenticatedFetch } from './htmxBridge';
@@ -23,7 +23,13 @@ interface HtmxAfterSwapDetail {
 let pendingNoEmailIssue: ((skipConfirmation?: boolean) => void) | null = null;
 let redirectTimer: number | null = null;
 let redirectPath = '';
-const adminTransferState = { profileId: '', accountId: '', newOwnerId: '', inFlight: false };
+const adminTransferState: {
+  profileId: string;
+  accountId: string;
+  newOwnerId: string;
+  inFlight: boolean;
+  dialog: HTMLDialogElement | null;
+} = { profileId: '', accountId: '', newOwnerId: '', inFlight: false, dialog: null };
 let transferSearchSeq = 0;
 let transferConfirmSeq = 0;
 let readOnlyToggleInFlight = false;
@@ -368,12 +374,19 @@ function handlePublicOrderAfterRequest(evt: Event): void {
   if (form) delete form.dataset.noEmailConfirmed;
 }
 
+function isSafeAdminRefreshUrl(rawUrl: string | null): rawUrl is string {
+  if (!rawUrl || !isSafeRedirect(rawUrl)) return false;
+  return (
+    rawUrl.startsWith('/api/ui/admin/') && new URL(rawUrl, window.location.origin).pathname.startsWith('/api/ui/admin/')
+  );
+}
+
 function reloadAdminSharesPanel(btn: Element): void {
   const refreshUrl = btn.getAttribute('data-refresh-url');
   const panel = document.getElementById('kw-user-data-tab-panel');
-  if (!refreshUrl || !panel || !panel.contains(btn)) return;
+  if (!isSafeAdminRefreshUrl(refreshUrl) || !panel || !panel.contains(btn)) return;
   htmx.trigger?.(panel, 'htmx:abort');
-  void htmx.ajax('get', refreshUrl, { target: panel, swap: 'innerHTML' });
+  void htmx.ajax('get', refreshUrl, { target: panel, source: panel, swap: 'innerHTML' });
 }
 
 function handleAdminShareRevokeAfterRequest(evt: Event): void {
@@ -416,13 +429,47 @@ function updateTransferTargetSummary(btn: Element): void {
   target.textContent = sellerName ? `${sellerName} (${profileId})` : profileId;
 }
 
-function handleAdminTransferOpen(btn: Element): void {
+function resolveTransferDialog(btn: Element): HTMLDialogElement | null {
+  const id = btn.getAttribute('data-dialog-open') || 'kw-transfer-dialog';
+  const node = document.getElementById(id);
+  return node instanceof HTMLDialogElement ? node : null;
+}
+
+function clearTransferEmailInput(): void {
+  const input = document.getElementById('kw-new-owner-email') as HTMLInputElement | null;
+  if (!input) return;
+  input.value = '';
+  input.closest('.kw-field--floating')?.classList.remove('kw-field--filled');
+}
+
+function isTransferDialogActive(dialog: HTMLDialogElement | null): boolean {
+  return Boolean(dialog?.isConnected);
+}
+
+function isCurrentTransferSearch(seq: number, dialog: HTMLDialogElement | null): boolean {
+  return seq === transferSearchSeq && isTransferDialogActive(dialog);
+}
+
+function isCurrentTransferConfirm(seq: number, dialog: HTMLDialogElement | null): boolean {
+  return seq === transferConfirmSeq && isTransferDialogActive(dialog);
+}
+
+function resetAdminTransferState(): void {
   transferSearchSeq += 1;
   transferConfirmSeq += 1;
-  adminTransferState.profileId = btn.getAttribute('data-profile-id') ?? '';
-  adminTransferState.accountId = btn.getAttribute('data-account-id') ?? '';
+  adminTransferState.profileId = '';
+  adminTransferState.accountId = '';
   adminTransferState.newOwnerId = '';
   adminTransferState.inFlight = false;
+  adminTransferState.dialog = null;
+}
+
+function handleAdminTransferOpen(btn: Element): void {
+  resetAdminTransferState();
+  adminTransferState.profileId = btn.getAttribute('data-profile-id') ?? '';
+  adminTransferState.accountId = btn.getAttribute('data-account-id') ?? '';
+  adminTransferState.dialog = resolveTransferDialog(btn);
+  clearTransferEmailInput();
   updateTransferTargetSummary(btn);
   const results = document.getElementById('kw-transfer-results');
   if (results) clearEl(results);
@@ -470,14 +517,15 @@ async function fetchTransferCandidates(query: string): Promise<AdminSearchCandid
   return Array.isArray(users) ? users : [];
 }
 
-async function runTransferSearch(results: HTMLElement, query: string): Promise<void> {
+async function runTransferSearch(results: HTMLElement, query: string, dialog: HTMLDialogElement | null): Promise<void> {
+  if (!isTransferDialogActive(dialog)) return;
   setTransferError(null);
   const seq = ++transferSearchSeq;
   try {
     const users = await fetchTransferCandidates(query);
-    if (seq === transferSearchSeq) renderTransferCandidates(results, users);
+    if (isCurrentTransferSearch(seq, dialog)) renderTransferCandidates(results, users);
   } catch (err: unknown) {
-    if (seq === transferSearchSeq) setTransferError(readTransferErrorMessage(err, 'Search failed'));
+    if (isCurrentTransferSearch(seq, dialog)) setTransferError(readTransferErrorMessage(err, 'Search failed'));
   }
 }
 
@@ -494,6 +542,7 @@ function rejectShortTransferQuery(results: HTMLElement | null): void {
 
 async function handleAdminTransferSearch(): Promise<void> {
   if (adminTransferState.inFlight) return;
+  const dialog = adminTransferState.dialog;
   const results = document.getElementById('kw-transfer-results');
   const query = readTransferQuery();
   adminTransferState.newOwnerId = '';
@@ -502,7 +551,7 @@ async function handleAdminTransferSearch(): Promise<void> {
     rejectShortTransferQuery(results);
     return;
   }
-  await runTransferSearch(results, query);
+  await runTransferSearch(results, query, dialog);
 }
 
 function reloadAdminProfilesPanel(accountId: string): void {
@@ -510,13 +559,9 @@ function reloadAdminProfilesPanel(accountId: string): void {
   if (!panel || !accountId) return;
   void htmx.ajax('get', `/api/ui/admin/users/${encodeURIComponent(accountId)}/tab/profiles?counts=1`, {
     target: panel,
+    source: panel,
     swap: 'innerHTML',
   });
-}
-
-function closeTransferDialog(): void {
-  const dialog = document.getElementById('kw-transfer-dialog');
-  if (dialog instanceof HTMLDialogElement) closeModalDialog(dialog);
 }
 
 async function postTransferOwnership(profileId: string, newOwnerId: string): Promise<void> {
@@ -528,29 +573,33 @@ async function postTransferOwnership(profileId: string, newOwnerId: string): Pro
   if (!res.ok) throw new Error(`Transfer failed (${res.status})`);
 }
 
-function finishTransferSuccess(seq: number, accountId: string): void {
-  if (seq !== transferConfirmSeq) return;
-  closeTransferDialog();
+function finishTransferSuccess(seq: number, accountId: string, dialog: HTMLDialogElement | null): void {
+  if (!isCurrentTransferConfirm(seq, dialog)) return;
+  if (dialog) closeModalDialog(dialog);
   showToast('Profile ownership transferred', 'success');
   reloadAdminProfilesPanel(accountId);
 }
 
 function canStartTransferConfirm(): boolean {
-  return !adminTransferState.inFlight && Boolean(adminTransferState.profileId && adminTransferState.newOwnerId);
+  return (
+    !adminTransferState.inFlight &&
+    isTransferDialogActive(adminTransferState.dialog) &&
+    Boolean(adminTransferState.profileId && adminTransferState.newOwnerId)
+  );
 }
 
 async function handleAdminTransferConfirm(): Promise<void> {
   if (!canStartTransferConfirm()) return;
-  const { profileId, accountId, newOwnerId } = adminTransferState;
+  const { profileId, accountId, newOwnerId, dialog } = adminTransferState;
   const seq = ++transferConfirmSeq;
   adminTransferState.inFlight = true;
   syncTransferButtons();
   setTransferError(null);
   try {
     await postTransferOwnership(profileId, newOwnerId);
-    finishTransferSuccess(seq, accountId);
+    finishTransferSuccess(seq, accountId, dialog);
   } catch (err: unknown) {
-    if (seq === transferConfirmSeq) setTransferError(readTransferErrorMessage(err, 'Transfer failed'));
+    if (isCurrentTransferConfirm(seq, dialog)) setTransferError(readTransferErrorMessage(err, 'Transfer failed'));
   } finally {
     if (seq === transferConfirmSeq) {
       adminTransferState.inFlight = false;
@@ -618,6 +667,7 @@ function reloadScoutsProfiles(nextValue: boolean): void {
   void Promise.resolve(
     htmx.ajax('get', `/api/ui/profiles?showReadOnlyProfiles=${String(nextValue)}`, {
       target,
+      source: target,
       swap: 'outerHTML',
     }),
   ).catch(() => {});
@@ -663,6 +713,7 @@ async function drainShowReadOnlyQueue(): Promise<void> {
   } finally {
     if (gen === readOnlyQueueGeneration) {
       readOnlyToggleInFlight = false;
+      lastCommittedReadOnlyValue = null;
     }
   }
 }
@@ -718,7 +769,12 @@ function syncFormByScope(target: Element): void {
   if (target.closest('#kw-create-campaign-page form')) syncCreateCampaignSubmit();
   if (target.closest('#kw-campaign-settings-page form')) enableCampaignSettingsSubmit(target);
   if (target.closest('#kw-public-settings-section form')) syncPublicSettingsEnable();
-  if (target.closest('#kw-order-editor-page')) recalcOrderEditor();
+}
+
+function syncOrderEditorIfLineItemField(target: Element): void {
+  if (target.matches('select[name="productId"], input[name="quantity"]') && target.closest('#kw-order-editor-page')) {
+    recalcOrderEditor();
+  }
 }
 
 function syncPublicFormIfQty(target: Element): void {
@@ -730,6 +786,7 @@ function handleFormInputOrChange(evt: Event): void {
   const target = evt.target instanceof Element ? evt.target : null;
   if (!target) return;
   syncFormByScope(target);
+  syncOrderEditorIfLineItemField(target);
   syncPublicFormIfQty(target);
   if (evt.type === 'change' && target instanceof HTMLInputElement) handleTypedChange(target);
 }
@@ -751,29 +808,40 @@ function handleAfterSwap(evt: Event): void {
   scheduleRedirectIfPresent(detail?.target ?? document.body);
 }
 
+function resetReadOnlyQueueState(): void {
+  readOnlyQueueGeneration += 1;
+  readOnlyToggleInFlight = false;
+  pendingReadOnlyValue = null;
+  lastCommittedReadOnlyValue = null;
+}
+
+function handleAuthCleared(): void {
+  clearPendingRedirect();
+  pendingNoEmailIssue = null;
+  resetAdminTransferState();
+  resetReadOnlyQueueState();
+}
+
 export function installFormInteractions(): () => void {
   document.addEventListener('click', handleFormClick);
   document.addEventListener('submit', handleFormSubmit);
   document.addEventListener('input', handleFormInputOrChange);
   document.addEventListener('change', handleFormInputOrChange);
   document.addEventListener('kw:admin-users-refresh', handleAdminUsersRefresh);
+  document.addEventListener('kw:auth-cleared', handleAuthCleared);
   document.body.addEventListener('htmx:confirm', handlePublicOrderConfirm);
   document.body.addEventListener('htmx:afterRequest', handleAfterRequest);
   document.body.addEventListener('htmx:afterSwap', handleAfterSwap);
   syncCreateCampaignSubmit();
   syncPublicSettingsEnable();
   return () => {
-    clearPendingRedirect();
-    pendingNoEmailIssue = null;
-    readOnlyQueueGeneration += 1;
-    readOnlyToggleInFlight = false;
-    pendingReadOnlyValue = null;
-    lastCommittedReadOnlyValue = null;
+    handleAuthCleared();
     document.removeEventListener('click', handleFormClick);
     document.removeEventListener('submit', handleFormSubmit);
     document.removeEventListener('input', handleFormInputOrChange);
     document.removeEventListener('change', handleFormInputOrChange);
     document.removeEventListener('kw:admin-users-refresh', handleAdminUsersRefresh);
+    document.removeEventListener('kw:auth-cleared', handleAuthCleared);
     document.body.removeEventListener('htmx:confirm', handlePublicOrderConfirm);
     document.body.removeEventListener('htmx:afterRequest', handleAfterRequest);
     document.body.removeEventListener('htmx:afterSwap', handleAfterSwap);

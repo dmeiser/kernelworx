@@ -53,6 +53,16 @@ describe('Cognito endpoint resolution', () => {
     const { resolveCognitoEndpoint } = await import('./amplify');
     expect(resolveCognitoEndpoint('//evil.com/cognito')).toBeUndefined();
     expect(resolveCognitoEndpoint('/bad\\path')).toBeUndefined();
+    expect(resolveCognitoEndpoint('/bad\x00path')).toBeUndefined();
+    expect(resolveCognitoEndpoint('/bad\rpath')).toBeUndefined();
+    expect(resolveCognitoEndpoint('/bad\npath')).toBeUndefined();
+    expect(resolveCognitoEndpoint('/bad\x7fpath')).toBeUndefined();
+    expect(resolveCognitoEndpoint('/?x=1')).toBeUndefined();
+    expect(resolveCognitoEndpoint('/#frag')).toBeUndefined();
+    expect(resolveCognitoEndpoint('https://cognito.example.com/\x00bad')).toBeUndefined();
+    expect(resolveCognitoEndpoint('https://cognito.example.com/\rbad')).toBeUndefined();
+    expect(resolveCognitoEndpoint('https://cognito.example.com/\nbad')).toBeUndefined();
+    expect(resolveCognitoEndpoint('https://cognito.example.com/\x7fbad')).toBeUndefined();
     expect(resolveCognitoEndpoint('https://user:pass@cognito.example.com')).toBeUndefined();
     expect(resolveCognitoEndpoint('https://cognito.example.com?foo=1')).toBeUndefined();
     expect(resolveCognitoEndpoint('https://cognito.example.com#frag')).toBeUndefined();

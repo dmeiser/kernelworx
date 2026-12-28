@@ -39,6 +39,8 @@ describe('shell/main', () => {
     expect(htmxConfig.includeIndicatorStyles).toBe(false);
     expect(htmxConfig.selfRequestsOnly).toBe(true);
     expect(htmxConfig.historyEnabled).toBe(false);
+    expect(htmxConfig.allowScriptTags).toBe(false);
+    expect(htmxConfig.allowEval).toBe(false);
     expect(installHub).toHaveBeenCalledTimes(1);
     expect(installToasts).toHaveBeenCalledTimes(1);
     expect(installBridge).toHaveBeenCalledTimes(1);

@@ -5,6 +5,7 @@ import * as amplifyUtils from 'aws-amplify/utils';
 import htmx from 'htmx.org';
 import {
   authenticatedFetch,
+  awaitPendingTargetRetry,
   buildErrorPrefix,
   bumpShellCacheVersion,
   clearAuthShellState,
@@ -25,6 +26,7 @@ import {
   refreshShellFrame,
   renderInlineError,
   renderMfaRequiredState,
+  resolveAuthApiUrl,
   scrollActiveTabIntoView,
   SHELL_FRAME_ID,
   wipeMfaDialogs,
@@ -39,11 +41,16 @@ vi.mock('aws-amplify/utils', () => ({
   Hub: { listen: vi.fn().mockReturnValue(() => {}) },
 }));
 
-vi.mock('./router', () => ({
-  navigate: vi.fn(),
-  consumeTargetRenderSeq: vi.fn(),
-  getCurrentRenderSeq: vi.fn(() => 0),
-}));
+vi.mock('./router', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./router')>();
+  return {
+    ...actual,
+    navigate: vi.fn(),
+    consumeTargetRenderSeq: vi.fn(),
+    seedTargetRenderSeq: vi.fn(),
+    getCurrentRenderSeq: vi.fn(() => 0),
+  };
+});
 
 vi.mock('htmx.org', () => ({
   default: {
@@ -75,7 +82,10 @@ describe('shell/htmxBridge', () => {
     disposeBridge?.();
     disposeBridge = null;
     clearCachedToken();
+    document.body.innerHTML = '';
+    sessionStorage.clear();
     await Promise.resolve();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -94,6 +104,15 @@ describe('shell/htmxBridge', () => {
     expect(isAuthApiPath('/home')).toBe(false);
     expect(isAuthApiPath('')).toBe(false);
     expect(isAuthApiPath('http://[invalid')).toBe(false);
+    expect(isAuthApiPath(null)).toBe(false);
+    expect(isAuthApiPath(123)).toBe(false);
+    expect(isAuthApiPath('//evil.example/api/v1/profiles')).toBe(false);
+    expect(isAuthApiPath('/api/v1/bad\\path')).toBe(false);
+    expect(isAuthApiPath('api/v1/profiles')).toBe(false);
+    expect(isAuthApiPath(`http://user:pass@${window.location.host}/api/v1/profiles`)).toBe(false);
+    expect(isAuthApiPath('/api/ui/../../home')).toBe(false);
+    expect(resolveAuthApiUrl('/api/v1/profiles')?.href).toBe(`${window.location.origin}/api/v1/profiles`);
+    expect(resolveAuthApiUrl('/api/ui/../v1/profiles')?.href).toBe(`${window.location.origin}/api/v1/profiles`);
   });
 
   it('refreshes id token, ignores stale refreshes after clearCachedToken, and handles failures gracefully', async () => {
@@ -472,6 +491,8 @@ describe('shell/htmxBridge', () => {
     const res = await authenticatedFetch('/api/v1/profiles');
     expect(res.status).toBe(200);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(`${window.location.origin}/api/v1/profiles`);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(`${window.location.origin}/api/v1/profiles`);
     const firstHeaders = fetchMock.mock.calls[0]?.[1]?.headers as Headers;
     expect(firstHeaders.get('Authorization')).toBe('Bearer tok-2');
     expect(firstHeaders.get('X-Requested-With')).toBe('fetch');
@@ -1050,8 +1071,8 @@ describe('shell/htmxBridge', () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain('network error'));
 
     const staleXhr = { status: 200, responseText: '<p>old</p>' };
-    vi.spyOn(router, 'consumeTargetRenderSeq').mockReturnValueOnce(1);
-    vi.spyOn(router, 'getCurrentRenderSeq').mockReturnValueOnce(2);
+    vi.mocked(router.consumeTargetRenderSeq).mockReturnValueOnce(1);
+    vi.mocked(router.getCurrentRenderSeq).mockReturnValueOnce(2);
     document.body.dispatchEvent(
       new CustomEvent('htmx:beforeRequest', { detail: { target: document.body, xhr: staleXhr } }),
     );
@@ -1135,5 +1156,305 @@ describe('shell/htmxBridge', () => {
     sel.removeAttribute('hx-target-error');
     renderInlineError(sel, 500, '{}', '/scouts/p1/campaigns/c1/settings');
     expect(sel.options).toHaveLength(1);
+  });
+
+  it('uses detail.requestConfig.elt for 422/404 retargeting, retry options, and mutation errors (FUNC-1)', async () => {
+    mountBridge();
+    document.body.innerHTML =
+      '<div id="outer-page"><form id="sub-form" hx-target-422="#form-error" hx-target-404="#form-error" hx-swap="outerHTML"><div id="form-error"></div><button type="submit">Go</button></form></div>';
+    const outerPage = document.getElementById('outer-page')!;
+    const subForm = document.getElementById('sub-form')!;
+    const formError = document.getElementById('form-error')!;
+    const htmlXhr = (status: number) => ({
+      status,
+      responseText: '<p>Invalid</p>',
+      getResponseHeader: (h: string) => (h === 'Content-Type' ? 'text/html' : null),
+    });
+
+    for (const status of [422, 404]) {
+      const detail: Record<string, unknown> = {
+        xhr: htmlXhr(status),
+        elt: outerPage,
+        target: outerPage,
+        requestConfig: { verb: 'post', elt: subForm },
+        shouldSwap: false,
+        isError: true,
+      };
+      document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail }));
+      expect(detail.target).toBe(formError);
+      expect(detail.swapOverride).toBe('innerHTML');
+      expect(detail.shouldSwap).toBe(true);
+      expect(detail.isError).toBe(false);
+    }
+
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'fresh-rc' } },
+    } as never);
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 401, responseText: '', getResponseHeader: () => '' },
+          elt: outerPage,
+          target: outerPage,
+          requestConfig: { verb: 'post', path: '/api/ui/profiles', elt: subForm, headers: {} },
+        },
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(htmx.ajax).toHaveBeenCalledWith(
+        'post',
+        '/api/ui/profiles',
+        expect.objectContaining({ source: subForm, swap: 'outerHTML' }),
+      );
+    });
+
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 400, responseText: JSON.stringify({ message: 'Bad form' }), getResponseHeader: () => '' },
+          elt: outerPage,
+          target: outerPage,
+          requestConfig: { verb: 'post', path: '/api/ui/profiles', elt: subForm, headers: {} },
+        },
+      }),
+    );
+    expect(formError.textContent).toContain('Bad form');
+  });
+
+  it('guards authEpoch races, account switches, OAuth failure, and hub sign-out teardown (SEC-2)', async () => {
+    vi.mocked(router.navigate).mockClear();
+    let resolveFirstFetch!: (res: Response) => void;
+    const fetchMock = vi.fn().mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFirstFetch = resolve;
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const epochAfterFetch = authenticatedFetch('/api/v1/profiles');
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    clearCachedToken();
+    resolveFirstFetch(new Response(null, { status: 401 }));
+    expect((await epochAfterFetch).status).toBe(401);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    await refreshIdToken(true);
+    let resolveRefresh!: (val: unknown) => void;
+    vi.mocked(amplifyAuth.fetchAuthSession).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve;
+        }) as never,
+    );
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    const epochDuringRefresh = authenticatedFetch('/api/v1/profiles');
+    await vi.waitFor(() => expect(typeof resolveRefresh).toBe('function'));
+    clearCachedToken();
+    resolveRefresh({ tokens: { idToken: { toString: () => 'stale-tok' } } });
+    expect((await epochDuringRefresh).status).toBe(401);
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    mountBridge();
+    let resolveRetryRefresh!: (val: unknown) => void;
+    vi.mocked(amplifyAuth.fetchAuthSession).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRetryRefresh = resolve;
+        }) as never,
+    );
+    vi.mocked(htmx.ajax).mockClear();
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: { status: 401, responseText: '', getResponseHeader: () => '' },
+          target: document.body,
+          requestConfig: { verb: 'get', path: '/api/ui/profiles', headers: {} },
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(typeof resolveRetryRefresh).toBe('function'));
+    clearCachedToken();
+    resolveRetryRefresh({ tokens: { idToken: { toString: () => 'late-htmx-tok' } } });
+    await awaitPendingTargetRetry(document.body);
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'tok-a', payload: { sub: 'sub-a' } } },
+    } as never);
+    await refreshIdToken(true);
+    const frame = document.createElement('div');
+    frame.id = SHELL_FRAME_ID;
+    const mfa = document.createElement('kw-mfa-dialog');
+    const toastRegion = document.createElement('div');
+    toastRegion.id = 'kw-toast-region';
+    toastRegion.innerHTML = '<div class="kw-toast">Private</div>';
+    document.body.append(frame, mfa, toastRegion);
+    const clearedSpy = vi.fn();
+    document.addEventListener('kw:auth-cleared', clearedSpy);
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({
+      tokens: { idToken: { toString: () => 'tok-b', payload: { sub: 'sub-b' } } },
+    } as never);
+    await refreshIdToken(true);
+    expect(document.getElementById(SHELL_FRAME_ID)).toBeNull();
+    expect(document.querySelector('kw-mfa-dialog')).toBeNull();
+    expect(document.getElementById('kw-toast-region')?.children).toHaveLength(0);
+    expect(clearedSpy).toHaveBeenCalledTimes(1);
+
+    const frame2 = document.createElement('div');
+    frame2.id = SHELL_FRAME_ID;
+    document.body.appendChild(frame2);
+    let resolveShell!: (res: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveShell = resolve;
+          }),
+      ),
+    );
+    const staleRefresh = refreshShellFrame();
+    await vi.waitFor(() => expect(typeof resolveShell).toBe('function'));
+    clearCachedToken();
+    resolveShell(new Response('<header class="kw-appbar">Stale</header>', { status: 200 }));
+    await staleRefresh;
+    expect(document.querySelector('.kw-appbar')).toBeNull();
+
+    let hubCallback: ((data: { payload: { event: string } }) => void) | null = null;
+    vi.mocked(amplifyUtils.Hub.listen).mockImplementationOnce((_ch, cb) => {
+      hubCallback = cb as never;
+      return () => {};
+    });
+    installAuthHubListener();
+    vi.mocked(amplifyAuth.fetchAuthSession).mockResolvedValueOnce({ tokens: {} } as never);
+    sessionStorage.setItem('oauth_redirect', '/scouts');
+    hubCallback!({ payload: { event: 'signInWithRedirect' } });
+    await vi.waitFor(() => expect(router.navigate).toHaveBeenCalledWith('/login', true));
+    expect(sessionStorage.getItem('oauth_redirect')).toBeNull();
+
+    const frame3 = document.createElement('div');
+    frame3.id = SHELL_FRAME_ID;
+    document.body.appendChild(frame3);
+    hubCallback!({ payload: { event: 'tokenRefresh_failure' } });
+    expect(document.getElementById(SHELL_FRAME_ID)).toBeNull();
+    document.removeEventListener('kw:auth-cleared', clearedSpy);
+  });
+
+  it('tracks pending 401 retries, re-seeds renderSeq, drops stale retries, deduplicates toast region, and handles transport errors (FUNC-2/ARCH-3/FUNC-5)', async () => {
+    mountBridge();
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const xhr = { status: 401, responseText: '', getResponseHeader: () => '' };
+    vi.mocked(router.consumeTargetRenderSeq).mockReturnValueOnce(7);
+    vi.mocked(router.getCurrentRenderSeq).mockReturnValue(7);
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { target, xhr } }));
+
+    let resolveRetry!: () => void;
+    vi.mocked(htmx.ajax).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRetry = resolve;
+        }),
+    );
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr,
+          target,
+          requestConfig: { verb: 'get', path: '/api/ui/profiles', headers: {} },
+        },
+      }),
+    );
+    let waitResolved = false;
+    const waitPromise = awaitPendingTargetRetry(target).then(() => {
+      waitResolved = true;
+    });
+    await vi.waitFor(() => expect(router.seedTargetRenderSeq).toHaveBeenCalledWith(target, 7));
+    expect(waitResolved).toBe(false);
+    resolveRetry();
+    await waitPromise;
+    expect(waitResolved).toBe(true);
+
+    vi.mocked(htmx.ajax).mockClear();
+    const staleXhr = { status: 401, responseText: '', getResponseHeader: () => '' };
+    vi.mocked(router.consumeTargetRenderSeq).mockReturnValueOnce(3);
+    vi.mocked(router.getCurrentRenderSeq).mockReturnValue(4);
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { target, xhr: staleXhr } }));
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: { xhr: staleXhr, target, requestConfig: { verb: 'get', path: '/api/ui/profiles', headers: {} } },
+      }),
+    );
+    await awaitPendingTargetRetry(target);
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    const advancingXhr = { status: 401, responseText: '', getResponseHeader: () => '' };
+    vi.mocked(router.consumeTargetRenderSeq).mockReturnValueOnce(5);
+    vi.mocked(router.getCurrentRenderSeq).mockReturnValue(5);
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeRequest', { detail: { target, xhr: advancingXhr } }));
+    let resolveAdv!: (val: unknown) => void;
+    vi.mocked(amplifyAuth.fetchAuthSession).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveAdv = resolve;
+        }) as never,
+    );
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: { xhr: advancingXhr, target, requestConfig: { verb: 'get', path: '/api/ui/profiles', headers: {} } },
+      }),
+    );
+    await vi.waitFor(() => expect(typeof resolveAdv).toBe('function'));
+    vi.mocked(router.getCurrentRenderSeq).mockReturnValue(6);
+    resolveAdv({ tokens: { idToken: { toString: () => 'tok-adv' } } });
+    await awaitPendingTargetRetry(target);
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    const frame = document.createElement('div');
+    frame.id = SHELL_FRAME_ID;
+    const bodyRegion = document.createElement('div');
+    bodyRegion.id = 'kw-toast-region';
+    document.body.append(frame, bodyRegion);
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(`<main id="${MAIN_CONTENT_ID}"></main><div id="kw-toast-region">Dup</div>`, { status: 200 }),
+        ),
+    );
+    await refreshShellFrame();
+    expect(document.querySelectorAll('#kw-toast-region')).toHaveLength(1);
+    expect(document.getElementById('kw-toast-region')).toBe(bodyRegion);
+
+    document.body.innerHTML =
+      '<div id="net-err"></div><form id="net-form" hx-target-422="#net-err"><button type="submit">Go</button></form>';
+    const netForm = document.getElementById('net-form')!;
+    const netErr = document.getElementById('net-err')!;
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:sendError', { detail: { elt: document.body, requestConfig: { elt: netForm } } }),
+    );
+    expect(netErr.textContent).toContain('Network error.');
+    expect(document.body.textContent).toContain('Network error.');
+
+    document.body.dispatchEvent(new CustomEvent('htmx:timeout', { detail: { requestConfig: { elt: netForm } } }));
+    expect(netErr.textContent).toContain('Request timed out.');
+
+    const beforeManaged = document.querySelectorAll('.kw-toast').length;
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:sendError', { detail: { xhr, requestConfig: { elt: netForm } } }),
+    );
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:timeout', { detail: { requestConfig: { headers: { 'X-KW-Retry': '1' } } } }),
+    );
+    expect(document.querySelectorAll('.kw-toast')).toHaveLength(beforeManaged);
+    document.body.dispatchEvent(new CustomEvent('htmx:sendError'));
+    expect(document.querySelectorAll('.kw-toast')).toHaveLength(beforeManaged + 1);
+
+    disposeBridge?.();
+    disposeBridge = null;
+    document.body.dispatchEvent(new CustomEvent('htmx:sendError'));
+    expect(document.querySelectorAll('.kw-toast')).toHaveLength(beforeManaged + 1);
   });
 });

@@ -22,6 +22,8 @@ function buttonByText(root: Element, label: string): HTMLButtonElement {
 }
 
 describe('islands/report-island', () => {
+  const origInnerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+
   beforeEach(() => {
     vi.clearAllMocks();
     document.body.innerHTML = '';
@@ -31,7 +33,14 @@ describe('islands/report-island', () => {
   });
 
   afterEach(() => {
+    if (origInnerWidth) {
+      Object.defineProperty(window, 'innerWidth', origInnerWidth);
+    } else {
+      delete (window as unknown as Record<string, unknown>).innerWidth;
+    }
+    document.body.innerHTML = '';
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('registers kw-report-viewer idempotently', () => {

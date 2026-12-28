@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ensureToastRegion, installToastListeners, showToast } from './toast';
+import { clearToasts, ensureToastRegion, installToastListeners, showToast } from './toast';
 
 describe('shell/toast', () => {
   beforeEach(() => {
@@ -40,7 +40,9 @@ describe('shell/toast', () => {
 
   it('handles delegated close clicks and auto-dismisses OOB swapped toasts', () => {
     const cleanup = installToastListeners();
-    const region = ensureToastRegion();
+    const region = document.getElementById('kw-toast-region') as HTMLElement;
+    expect(region).not.toBeNull();
+    expect(ensureToastRegion()).toBe(region);
     region.innerHTML =
       '<div role="alert" class="kw-toast kw-callout--success"><span class="kw-toast-message">OOB</span><button type="button" class="kw-icon-btn kw-icon-btn--xs" data-toast-close aria-label="Close">x</button></div>';
 
@@ -64,6 +66,19 @@ describe('shell/toast', () => {
     expect(region.querySelector('.kw-toast')).not.toBeNull();
     vi.advanceTimersByTime(6000);
     expect(region.querySelector('.kw-toast')).toBeNull();
+    cleanup();
+  });
+
+  it('clears active toasts without removing the body-owned region', () => {
+    clearToasts();
+    const cleanup = installToastListeners();
+    const region = document.getElementById('kw-toast-region') as HTMLElement;
+    showToast('First', 'info', 0);
+    showToast('Second', 'error', 0);
+    expect(region.querySelectorAll('.kw-toast')).toHaveLength(2);
+    clearToasts();
+    expect(document.getElementById('kw-toast-region')).toBe(region);
+    expect(region.children).toHaveLength(0);
     cleanup();
   });
 });

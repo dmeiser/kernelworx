@@ -129,7 +129,7 @@ export function downloadAsCSV(orders: ReportOrder[], campaignId: string): void {
 
   link.setAttribute('href', url);
   link.setAttribute('download', `campaign-${campaignId}.csv`);
-  link.style.visibility = 'hidden';
+  link.hidden = true;
 
   document.body.appendChild(link);
   link.click();

@@ -24,6 +24,7 @@ describe('islands/media-admin-island', () => {
   const origShowModal = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'showModal');
   const origClose = Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, 'close');
   const origGetContext = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'getContext');
+  const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
 
   const restoreProto = (proto: object, name: string, descriptor: PropertyDescriptor | undefined): void => {
     if (descriptor) {
@@ -46,6 +47,8 @@ describe('islands/media-admin-island', () => {
     restoreProto(HTMLDialogElement.prototype, 'showModal', origShowModal);
     restoreProto(HTMLDialogElement.prototype, 'close', origClose);
     restoreProto(HTMLCanvasElement.prototype, 'getContext', origGetContext);
+    restoreProto(navigator, 'clipboard', origClipboard);
+    document.body.innerHTML = '';
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -680,5 +683,52 @@ describe('islands/media-admin-island', () => {
     expect(uploader.textContent).toContain('Uploading QR code...');
     resolveUpload(new Response(null, { status: 500 }));
     await vi.waitFor(() => expect(uploader.textContent).toContain('Failed'));
+  });
+
+  it('revokes stale preview URLs on uploader reconnect and standalone upload completion', async () => {
+    const createUrl = vi.fn().mockReturnValueOnce('blob:first').mockReturnValueOnce('blob:second');
+    const revokeUrl = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL: createUrl, revokeObjectURL: revokeUrl });
+
+    const uploader = document.createElement('kw-qr-uploader');
+    uploader.setAttribute('data-method-name', 'CashApp');
+    document.body.appendChild(uploader);
+    const input = uploader.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(['png'], 'qr.png', { type: 'image/png' });
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    input.dispatchEvent(new Event('change'));
+    (uploader as KwQrUploader).connectedCallback();
+    expect(revokeUrl).toHaveBeenCalledWith('blob:first');
+
+    const nextInput = uploader.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(nextInput, 'files', { value: [file], configurable: true });
+    nextInput.dispatchEvent(new Event('change'));
+    vi.spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ uploadUrl: 'https://s3.example.com', fields: {}, s3Key: 'k.png' }), {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 })));
+    Array.from(uploader.querySelectorAll('button'))
+      .find((b) => b.textContent?.includes('Upload'))!
+      .click();
+    await vi.waitFor(() => expect(revokeUrl).toHaveBeenCalledWith('blob:second'));
+  });
+
+  it('ignores kw-qr-payment image load and error callbacks after disconnect', () => {
+    const decodeSpy = vi.spyOn(qrDecode, 'decodeQrLink').mockReturnValue('https://pay.example.com/late');
+    const qr = document.createElement('kw-qr-payment');
+    qr.setAttribute('data-qr-url', 'https://s3.example.com/qr.png');
+    qr.setAttribute('data-method-name', 'Venmo');
+    document.body.appendChild(qr);
+    const img = qr.querySelector('img') as HTMLImageElement;
+    qr.remove();
+    img.dispatchEvent(new Event('load'));
+    expect(decodeSpy).not.toHaveBeenCalled();
+    const initialHtml = qr.innerHTML;
+    img.dispatchEvent(new Event('error'));
+    expect(qr.innerHTML).toBe(initialHtml);
   });
 });

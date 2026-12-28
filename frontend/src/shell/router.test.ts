@@ -13,6 +13,8 @@ import {
   openModalDialog,
   renderCurrentRoute,
   resolveRoute,
+  restoreModalDrawerIfNoOpenDialog,
+  seedTargetRenderSeq,
   setModalDrawerHidden,
   syncActiveNav,
 } from './router';
@@ -26,6 +28,7 @@ vi.mock('htmx.org', () => ({
   default: {
     ajax: vi.fn().mockResolvedValue(undefined),
     trigger: vi.fn(),
+    process: vi.fn(),
     config: {},
   },
 }));
@@ -42,6 +45,8 @@ function installMockShellFrame(mainTarget?: HTMLElement): HTMLElement {
 }
 
 describe('shell/router', () => {
+  const origScrollTo = Object.getOwnPropertyDescriptor(window, 'scrollTo');
+
   beforeEach(() => {
     vi.clearAllMocks();
     document.body.innerHTML = '<div id="app"></div>';
@@ -54,7 +59,15 @@ describe('shell/router', () => {
   });
 
   afterEach(() => {
+    if (origScrollTo) {
+      Object.defineProperty(window, 'scrollTo', origScrollTo);
+    } else {
+      delete (window as unknown as Record<string, unknown>).scrollTo;
+    }
+    document.body.innerHTML = '';
+    document.head.querySelector('meta[name="robots"]')?.remove();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('resolves static, public, authenticated, and unknown routes', () => {
@@ -505,6 +518,10 @@ describe('shell/router', () => {
     expect(selectWrap.classList.contains('kw-field--filled')).toBe(true);
     select.value = '';
     select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(selectWrap.classList.contains('kw-field--filled')).toBe(true);
+    select.innerHTML = '<option value=""></option><option value="TX">TX</option>';
+    select.value = '';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
     expect(selectWrap.classList.contains('kw-field--filled')).toBe(false);
     input.dispatchEvent(new Event('change', { bubbles: true }));
 
@@ -834,5 +851,46 @@ describe('shell/router', () => {
     orphanBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
 
     cleanup();
+  });
+
+  it('re-processes resettable dialog forms, restores drawer on route render, and awaits pending target retries', async () => {
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('data-reset-on-close', 'true');
+    dlg.innerHTML = '<form hx-post="/api/ui/test"><input name="x" value="orig"></form>';
+    document.body.appendChild(dlg);
+    openModalDialog(dlg);
+    dlg.querySelector<HTMLInputElement>('input[name="x"]')!.value = 'changed';
+    vi.mocked(htmx.process!).mockClear();
+    closeModalDialog(dlg);
+    expect(htmx.process).toHaveBeenCalledWith(dlg.querySelector('form'));
+
+    const drawer = document.createElement('div');
+    drawer.className = 'kw-drawer';
+    drawer.setAttribute('aria-hidden', 'true');
+    drawer.setAttribute('data-kw-modal-aria-hidden', 'false');
+    document.body.appendChild(drawer);
+    await renderCurrentRoute('/privacy');
+    expect(drawer.getAttribute('aria-hidden')).toBe('false');
+    expect(drawer.hasAttribute('data-kw-modal-aria-hidden')).toBe(false);
+
+    drawer.setAttribute('aria-hidden', 'true');
+    drawer.setAttribute('data-kw-modal-aria-hidden', '');
+    restoreModalDrawerIfNoOpenDialog();
+    expect(drawer.hasAttribute('aria-hidden')).toBe(false);
+
+    seedTargetRenderSeq(drawer, 42);
+    expect(consumeTargetRenderSeq(drawer)).toBe(42);
+
+    vi.spyOn(bridge, 'awaitPendingTargetRetry').mockImplementation(async (target) => {
+      await Promise.resolve();
+      if (target.id === bridge.SHELL_FRAME_ID) {
+        target.innerHTML = `<header class="kw-appbar"></header><main id="${bridge.MAIN_CONTENT_ID}"></main>`;
+      } else if (target.id === bridge.MAIN_CONTENT_ID) {
+        target.innerHTML = '<div data-kw-campaign-panel></div>';
+      }
+    });
+    vi.mocked(htmx.ajax).mockResolvedValue(undefined);
+    await renderCurrentRoute('/scouts/p1/campaigns/c1/orders');
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/campaigns/c1/orders', expect.anything());
   });
 });

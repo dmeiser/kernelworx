@@ -45,13 +45,18 @@ function hasUnsafeLinkChars(value: string): boolean {
   return DIRECTIONAL_CONTROL_RE.test(value) || hasAsciiControlChar(value);
 }
 
+function hasUrlCredentials(parsed: URL): boolean {
+  return Boolean(parsed.username || parsed.password);
+}
+
+function isValidHttpsQrUrl(trimmed: string, parsed: URL): boolean {
+  return STRICT_HTTPS_HOST_RE.test(trimmed) && parsed.hostname.length > 0;
+}
+
 function isValidParsedQrUrl(trimmed: string, parsed: URL): boolean {
-  if (parsed.protocol === 'https:') {
-    return STRICT_HTTPS_HOST_RE.test(trimmed) && parsed.hostname.length > 0;
-  }
-  if (parsed.protocol === 'mailto:') {
-    return parsed.pathname.trim().length > 0;
-  }
+  if (hasUrlCredentials(parsed)) return false;
+  if (parsed.protocol === 'https:') return isValidHttpsQrUrl(trimmed, parsed);
+  if (parsed.protocol === 'mailto:') return parsed.pathname.trim().length > 0;
   return false;
 }
 

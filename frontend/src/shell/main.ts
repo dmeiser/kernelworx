@@ -27,6 +27,8 @@ export function configureHtmx(): void {
   htmx.config.includeIndicatorStyles = false;
   htmx.config.selfRequestsOnly = true;
   htmx.config.historyEnabled = false;
+  htmx.config.allowScriptTags = false;
+  htmx.config.allowEval = false;
 }
 
 export function bootstrapShell(): void {

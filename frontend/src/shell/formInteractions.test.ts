@@ -15,6 +15,7 @@ vi.mock('htmx.org', () => ({
 
 describe('shell/formInteractions', () => {
   let cleanup: () => void;
+  const origClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -26,8 +27,15 @@ describe('shell/formInteractions', () => {
 
   afterEach(() => {
     cleanup();
+    if (origClipboard) {
+      Object.defineProperty(navigator, 'clipboard', origClipboard);
+    } else {
+      delete (navigator as unknown as Record<string, unknown>).clipboard;
+    }
+    document.body.innerHTML = '';
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('gates Create Campaign submit on required fields and enables Campaign Settings submit on change', () => {
@@ -385,7 +393,18 @@ describe('shell/formInteractions', () => {
     rows[1].querySelector('select')?.remove();
     rows[1].querySelector('input')?.remove();
     rows[1].querySelector('[data-remove-line-item]')?.remove();
-    rows[1].dispatchEvent(new Event('input', { bubbles: true }));
+    rows[0]
+      .querySelector<HTMLInputElement>('input[name="quantity"]')!
+      .dispatchEvent(new Event('input', { bubbles: true }));
+
+    const editorPage = document.getElementById('kw-order-editor-page')!;
+    const totalHeading = document.createElement('h6');
+    totalHeading.textContent = 'Total: $99.00';
+    const customerName = document.createElement('input');
+    customerName.name = 'customerName';
+    editorPage.append(totalHeading, customerName);
+    customerName.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(totalHeading.textContent).toBe('Total: $99.00');
 
     orderBody.remove();
     document.querySelector<HTMLButtonElement>('[data-add-line-item]')!.click();
@@ -654,18 +673,25 @@ describe('shell/formInteractions', () => {
     document
       .querySelector('[data-admin-share-revoke]')!
       .dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { xhr: { status: 200 } } }));
-    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/admin/users/a1/tab/shares?profileId=p1', expect.anything());
+    const panelEl = document.getElementById('kw-user-data-tab-panel')!;
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/admin/users/a1/tab/shares?profileId=p1', {
+      target: panelEl,
+      source: panelEl,
+      swap: 'innerHTML',
+    });
 
     document.querySelector<HTMLButtonElement>('[data-admin-transfer-open]')!.click();
     expect(document.getElementById('kw-transfer-target')!.textContent).toBe('Alice (PROFILE#p1)');
     const transferSearchForm = document.querySelector<HTMLFormElement>('[data-admin-transfer-search-form]')!;
     const resultsBox = document.getElementById('kw-transfer-results')!;
     resultsBox.textContent = 'Stale result';
+    const emailInput = document.getElementById('kw-new-owner-email') as HTMLInputElement;
+    expect(emailInput.value).toBe('');
+    emailInput.value = 'ab';
     transferSearchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     expect(document.getElementById('kw-transfer-error')!.textContent).toContain('3 characters');
     expect(resultsBox.textContent).toBe('');
 
-    const emailInput = document.getElementById('kw-new-owner-email') as HTMLInputElement;
     emailInput.value = 'new@example.com';
     transferSearchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(document.querySelector('#kw-transfer-results input[type="radio"]')).not.toBeNull());
@@ -677,11 +703,11 @@ describe('shell/formInteractions', () => {
     expect(confirmBtn.disabled).toBe(false);
     confirmBtn.click();
     await vi.waitFor(() =>
-      expect(htmx.ajax).toHaveBeenCalledWith(
-        'get',
-        '/api/ui/admin/users/ACCOUNT%23a1/tab/profiles?counts=1',
-        expect.anything(),
-      ),
+      expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/admin/users/ACCOUNT%23a1/tab/profiles?counts=1', {
+        target: panelEl,
+        source: panelEl,
+        swap: 'innerHTML',
+      }),
     );
   });
 
@@ -702,6 +728,7 @@ describe('shell/formInteractions', () => {
     `;
 
     document.querySelector<HTMLButtonElement>('[data-admin-transfer-open]')!.click();
+    (document.getElementById('kw-new-owner-email') as HTMLInputElement).value = 'new@example.com';
     const searchForm = document.querySelector<HTMLFormElement>('[data-admin-transfer-search-form]')!;
     const runSearch = () => searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     const confirmBtn = document.querySelector<HTMLButtonElement>('[data-admin-transfer-confirm]')!;
@@ -750,9 +777,11 @@ describe('shell/formInteractions', () => {
     expect(errorEl.textContent).toContain('3 characters');
 
     document.getElementById('kw-transfer-dialog')!.remove();
-    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+    const blockedFetch = vi.spyOn(bridge, 'authenticatedFetch');
+    blockedFetch.mockClear();
     confirmBtn.click();
     await Promise.resolve();
+    expect(blockedFetch).not.toHaveBeenCalled();
 
     document.dispatchEvent(new CustomEvent('kw:admin-users-refresh'));
     const revokeBtn = document.querySelector('[data-admin-share-revoke]')!;
@@ -820,7 +849,9 @@ describe('shell/formInteractions', () => {
       )
       .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
 
+    const emailInput = document.getElementById('kw-new-owner-email') as HTMLInputElement;
     openBtn.click();
+    emailInput.value = 'abc@example.com';
     searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(resultsEl.textContent).toContain('new@example.com'));
@@ -841,6 +872,7 @@ describe('shell/formInteractions', () => {
     fetchTransfer.mockResolvedValueOnce(
       new Response(JSON.stringify([{ accountId: 'ACCOUNT#u9', email: 'u9@example.com' }]), { status: 200 }),
     );
+    emailInput.value = 'abc@example.com';
     searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(resultsEl.querySelector('input[type="radio"]')).not.toBeNull());
     const radio = resultsEl.querySelector<HTMLInputElement>('input[type="radio"]')!;
@@ -881,6 +913,7 @@ describe('shell/formInteractions', () => {
     fetchTransfer.mockResolvedValueOnce(
       new Response(JSON.stringify([{ accountId: 'ACCOUNT#u10', email: 'u10@example.com' }]), { status: 200 }),
     );
+    emailInput.value = 'abc@example.com';
     searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(resultsEl.textContent).toContain('u10@example.com'));
     const r10 = resultsEl.querySelector<HTMLInputElement>('input[type="radio"]')!;
@@ -1012,5 +1045,108 @@ describe('shell/formInteractions', () => {
     await vi.waitFor(() => expect(typeof resolveFail).toBe('function'));
     resolveFail(new Response(null, { status: 500 }));
     await vi.waitFor(() => expect(document.body.textContent).toContain('Could not save profile visibility'));
+  });
+
+  it('guards disconnected transfer dialogs, validates admin refresh URLs, re-seeds read-only bursts, and resets on kw:auth-cleared', async () => {
+    document.body.innerHTML = `
+      <div id="kw-scouts-page"><input id="show-read-only-switch" type="checkbox"></div>
+      <div id="kw-user-data-tab-panel">
+        <button type="button" data-admin-share-revoke id="bad-url-1" data-refresh-url="https://evil.example/api/ui/admin/x">Bad1</button>
+        <button type="button" data-admin-share-revoke id="bad-url-2" data-refresh-url="/api/ui/other">Bad2</button>
+        <button type="button" data-admin-share-revoke id="bad-url-3" data-refresh-url="/api/ui/admin/../../home">Bad3</button>
+      </div>
+      <button type="button" data-admin-transfer-open data-profile-id="PROFILE#p1" data-account-id="ACCOUNT#a1">Open</button>
+      <dialog id="kw-transfer-dialog">
+        <div id="kw-transfer-error"></div>
+        <form data-admin-transfer-search-form>
+          <div class="kw-field kw-field--floating kw-field--filled">
+            <input id="kw-new-owner-email" value="stale@example.com">
+          </div>
+          <button type="submit" data-admin-transfer-search>Search</button>
+        </form>
+        <div id="kw-transfer-results"></div>
+        <button type="button" data-admin-transfer-confirm disabled>Confirm</button>
+      </dialog>
+    `;
+
+    for (const id of ['bad-url-1', 'bad-url-2', 'bad-url-3']) {
+      document
+        .getElementById(id)!
+        .dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { xhr: { status: 200 } } }));
+    }
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    const openBtn = document.querySelector<HTMLButtonElement>('[data-admin-transfer-open]')!;
+    const dialog = document.getElementById('kw-transfer-dialog')!;
+    const emailInput = document.getElementById('kw-new-owner-email') as HTMLInputElement;
+    const searchForm = document.querySelector<HTMLFormElement>('[data-admin-transfer-search-form]')!;
+    const resultsEl = document.getElementById('kw-transfer-results')!;
+    const confirmBtn = document.querySelector<HTMLButtonElement>('[data-admin-transfer-confirm]')!;
+
+    openBtn.click();
+    expect(emailInput.value).toBe('');
+    expect(emailInput.closest('.kw-field--floating')?.classList.contains('kw-field--filled')).toBe(false);
+
+    let resolveSearch!: (res: Response) => void;
+    const fetchSpy = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockImplementationOnce(() => new Promise<Response>((r) => (resolveSearch = r)));
+    emailInput.value = 'abc@example.com';
+    searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    dialog.remove();
+    resolveSearch(
+      new Response(JSON.stringify([{ accountId: 'ACCOUNT#u2', email: 'u2@example.com' }]), { status: 200 }),
+    );
+    await Promise.resolve();
+    expect(resultsEl.textContent).toBe('');
+
+    document.body.appendChild(dialog);
+    openBtn.click();
+    fetchSpy.mockClear();
+    dialog.remove();
+    emailInput.value = 'abc@example.com';
+    searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    document.body.appendChild(dialog);
+    openBtn.click();
+    let rejectConfirm!: (err: Error) => void;
+    fetchSpy
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([{ accountId: 'ACCOUNT#u3', email: 'u3@example.com' }]), { status: 200 }),
+      )
+      .mockImplementationOnce(() => new Promise<Response>((_r, rej) => (rejectConfirm = rej)));
+    emailInput.value = 'u3@example.com';
+    searchForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(resultsEl.querySelector('input[type="radio"]')).not.toBeNull());
+    const radio = resultsEl.querySelector<HTMLInputElement>('input[type="radio"]')!;
+    radio.checked = true;
+    radio.dispatchEvent(new Event('change'));
+    confirmBtn.click();
+    dialog.remove();
+    rejectConfirm(new Error('late error'));
+    await Promise.resolve();
+    expect(document.getElementById('kw-transfer-error')?.textContent ?? '').toBe('');
+
+    const scoutsPage = document.getElementById('kw-scouts-page')!;
+    const sw = document.getElementById('show-read-only-switch') as HTMLInputElement;
+    fetchSpy.mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    sw.checked = true;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() =>
+      expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/profiles?showReadOnlyProfiles=true', {
+        target: scoutsPage,
+        source: scoutsPage,
+        swap: 'outerHTML',
+      }),
+    );
+
+    fetchSpy.mockResolvedValueOnce(new Response(null, { status: 500 }));
+    sw.checked = false;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(sw.checked).toBe(true));
+
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    expect(confirmBtn.disabled).toBe(true);
   });
 });

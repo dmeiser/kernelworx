@@ -1,4 +1,4 @@
-import { CALLOUT_ICONS, createIcon, el, type CalloutSeverity } from './dom';
+import { CALLOUT_ICONS, clearEl, createIcon, el, type CalloutSeverity } from './dom';
 
 const TOAST_REGION_ID = 'kw-toast-region';
 const DEFAULT_TOAST_MS = 6000;
@@ -12,6 +12,11 @@ export function ensureToastRegion(): HTMLElement {
   });
   document.body.appendChild(region);
   return region;
+}
+
+export function clearToasts(): void {
+  const region = document.getElementById(TOAST_REGION_ID);
+  if (region) clearEl(region);
 }
 
 export function showToast(
@@ -67,6 +72,7 @@ function handleOobToastSwap(evt: Event): void {
 }
 
 export function installToastListeners(): () => void {
+  ensureToastRegion();
   document.addEventListener('click', handleToastCloseClick);
   document.body.addEventListener('htmx:oobAfterSwap', handleOobToastSwap);
   return () => {

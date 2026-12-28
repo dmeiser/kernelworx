@@ -4,8 +4,14 @@ import htmx, { type HtmxBeforeSwapDetails, type HtmxRequestConfig, type HtmxResp
 import { registerSignOutCleanup } from '../lib/authUtils';
 import { sanitizeRedirect } from '../lib/redirect';
 import { clearEl, createCallout, createIcon, el, type CalloutSeverity } from './dom';
-import { consumeTargetRenderSeq, getCurrentRenderSeq, navigate } from './router';
-import { showToast } from './toast';
+import {
+  consumeTargetRenderSeq,
+  getCurrentRenderSeq,
+  navigate,
+  restoreModalDrawerIfNoOpenDialog,
+  seedTargetRenderSeq,
+} from './router';
+import { clearToasts, showToast } from './toast';
 
 export const SHELL_FRAME_ID = 'kw-shell-frame';
 export const MAIN_CONTENT_ID = 'kw-main-content';
@@ -16,8 +22,12 @@ export const PUBLIC_UNAVAILABLE_BODY =
 
 const RETRY_HEADER = 'X-KW-Retry';
 const AUTH_PATH_PREFIXES = ['/api/ui/', '/api/v1/'];
+const HTTP_SCHEME_RE = /^https?:\/\//i;
+const NETWORK_ERROR_TOAST = 'Network error. Please check your connection and try again.';
+const TIMEOUT_ERROR_TOAST = 'Request timed out. Please try again.';
 
 let cachedIdToken: string | null = null;
+let cachedAccountSub: string | null = null;
 let authEpoch = 0;
 let shellCacheVersion = 0;
 let lastAppliedShellVersion = 0;
@@ -32,19 +42,48 @@ export function bumpShellCacheVersion(): number {
   return shellCacheVersion;
 }
 
-export function isAuthApiPath(rawPath: string): boolean {
-  if (!rawPath) return false;
+function isRootRelativeApiPath(rawPath: string): boolean {
+  return rawPath.startsWith('/') && !rawPath.startsWith('//') && !rawPath.includes('\\');
+}
+
+function isAllowedRawApiPath(rawPath: unknown): rawPath is string {
+  if (typeof rawPath !== 'string' || !rawPath) return false;
+  return isRootRelativeApiPath(rawPath) || HTTP_SCHEME_RE.test(rawPath);
+}
+
+function resolveBaseUrl(): string {
+  return document.baseURI || window.location.href;
+}
+
+function isSameOriginAuthUrl(url: URL): boolean {
+  if (url.origin !== window.location.origin || url.username || url.password) return false;
+  return AUTH_PATH_PREFIXES.some((prefix) => url.pathname.startsWith(prefix));
+}
+
+export function resolveAuthApiUrl(rawPath: unknown): URL | null {
+  if (!isAllowedRawApiPath(rawPath)) return null;
   try {
-    const url = new URL(rawPath, window.location.origin);
-    if (url.origin !== window.location.origin) return false;
-    return AUTH_PATH_PREFIXES.some((prefix) => url.pathname.startsWith(prefix));
+    const url = new URL(rawPath, resolveBaseUrl());
+    return isSameOriginAuthUrl(url) ? url : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function isAuthApiPath(rawPath: unknown): boolean {
+  return resolveAuthApiUrl(rawPath) !== null;
 }
 
 function readIdToken(session: Awaited<ReturnType<typeof fetchAuthSession>>): string | null {
   return session.tokens?.idToken?.toString() ?? null;
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function readIdTokenSub(session: Awaited<ReturnType<typeof fetchAuthSession>>): string | null {
+  return readNonEmptyString(session.tokens?.idToken?.payload?.sub);
 }
 
 function sessionOptions(forceRefresh: boolean): { forceRefresh: true } | undefined {
@@ -54,6 +93,15 @@ function sessionOptions(forceRefresh: boolean): { forceRefresh: true } | undefin
 export function clearCachedToken(): void {
   authEpoch += 1;
   cachedIdToken = null;
+  cachedAccountSub = null;
+}
+
+function syncAccountSub(nextSub: string | null): void {
+  if (!nextSub) return;
+  if (cachedAccountSub && nextSub !== cachedAccountSub) {
+    teardownPreviousAccountDom();
+  }
+  cachedAccountSub = nextSub;
 }
 
 export async function refreshIdToken(forceRefresh = false): Promise<string | null> {
@@ -61,6 +109,7 @@ export async function refreshIdToken(forceRefresh = false): Promise<string | nul
   try {
     const session = await fetchAuthSession(sessionOptions(forceRefresh));
     if (epoch !== authEpoch) return null;
+    syncAccountSub(readIdTokenSub(session));
     cachedIdToken = readIdToken(session);
     return cachedIdToken;
   } catch {
@@ -83,10 +132,18 @@ export function wipeMfaDialogs(): void {
   }
 }
 
+function teardownPreviousAccountDom(): void {
+  wipeMfaDialogs();
+  bumpShellCacheVersion();
+  lastAppliedShellVersion = shellCacheVersion;
+  clearToasts();
+  document.getElementById(SHELL_FRAME_ID)?.remove();
+  document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+}
+
 export function clearAuthShellState(): void {
   clearCachedToken();
-  wipeMfaDialogs();
-  document.getElementById(SHELL_FRAME_ID)?.remove();
+  teardownPreviousAccountDom();
 }
 
 function completeShellSignOut(): void {
@@ -525,24 +582,38 @@ const ERROR_TARGET_STATUSES = new Set([404, 409, 422, 429]);
 const SWAPPABLE_HTML_STATUSES = new Set([409, 422, 429]);
 const MUTATING_VERBS = new Set(['post', 'put', 'patch', 'delete']);
 const xhrRenderSequenceMap = new WeakMap<XMLHttpRequest, number>();
+const pendingTargetRetries = new WeakMap<Element, Promise<void>>();
+
+export async function awaitPendingTargetRetry(target: Element): Promise<void> {
+  const pending = pendingTargetRetries.get(target);
+  if (pending) await pending;
+}
 
 type ExtendedBeforeRequestDetails = {
   target?: Element | null;
   xhr?: XMLHttpRequest;
 };
 
-type ExtendedBeforeSwapDetails = HtmxBeforeSwapDetails & {
+type ExtendedBeforeSwapDetails = Omit<HtmxBeforeSwapDetails, 'requestConfig'> & {
   elt?: Element | null;
   swapOverride?: string;
-  requestConfig?: { verb?: string };
+  requestConfig?: { verb?: string; elt?: Element | null };
 };
 
 type ExtendedResponseInfo = Omit<HtmxResponseInfo, 'requestConfig'> & {
   elt?: Element | null;
-  requestConfig: Omit<HtmxResponseInfo['requestConfig'], 'parameters'> & {
+  requestConfig: Omit<HtmxResponseInfo['requestConfig'], 'parameters' | 'elt'> & {
+    elt?: Element | null;
     parameters?: FormData | Record<string, unknown>;
   };
 };
+
+function resolveSourceElement(detail: {
+  elt?: Element | null;
+  requestConfig?: { elt?: Element | null };
+}): Element | null {
+  return detail.requestConfig?.elt ?? detail.elt ?? null;
+}
 
 function isMutatingVerb(verb: string | undefined): boolean {
   return Boolean(verb && MUTATING_VERBS.has(verb.toLowerCase()));
@@ -572,12 +643,13 @@ function isSwappableHtmlStatus(detail: ExtendedBeforeSwapDetails, pathname: stri
   if (!isHtmlXhr(detail.xhr)) return false;
   if (SWAPPABLE_HTML_STATUSES.has(detail.xhr.status)) return true;
   if (detail.xhr.status !== 404) return false;
-  return isPublic404(detail.xhr.status, pathname) || Boolean(findErrorTargetSelector(detail.elt, 404));
+  const source = resolveSourceElement(detail);
+  return isPublic404(detail.xhr.status, pathname) || Boolean(findErrorTargetSelector(source, 404));
 }
 
 function applyErrorTarget(detail: ExtendedBeforeSwapDetails): void {
   if (!ERROR_TARGET_STATUSES.has(detail.xhr.status)) return;
-  const selector = findErrorTargetSelector(detail.elt, detail.xhr.status);
+  const selector = findErrorTargetSelector(resolveSourceElement(detail), detail.xhr.status);
   const targetEl = selector ? document.querySelector(selector) : null;
   if (!targetEl) return;
   detail.target = targetEl;
@@ -653,11 +725,12 @@ function resolveRetrySwap(elt: Element | null | undefined): string | undefined {
 }
 
 function buildRetryOptions(detail: ExtendedResponseInfo, freshToken: string): Record<string, unknown> {
+  const source = resolveSourceElement(detail);
   const values = extractRetryValues(detail.requestConfig.parameters);
-  const swap = resolveRetrySwap(detail.elt);
+  const swap = resolveRetrySwap(source);
   return {
     target: detail.target,
-    ...(detail.elt ? { source: detail.elt } : {}),
+    ...(source ? { source } : {}),
     ...(swap ? { swap } : {}),
     ...(values ? { values } : {}),
     headers: {
@@ -668,17 +741,17 @@ function buildRetryOptions(detail: ExtendedResponseInfo, freshToken: string): Re
   };
 }
 
-async function retryWithFreshToken(detail: ExtendedResponseInfo): Promise<void> {
-  if (!isAuthApiPath(detail.requestConfig.path)) return;
-  if (detail.requestConfig.headers[RETRY_HEADER] === '1') {
-    redirectToLogin();
-    return;
-  }
-  const fresh = await refreshIdToken(true);
-  if (!fresh) {
-    redirectToLogin();
-    return;
-  }
+function isStaleRetrySeq(prevSeq: number | undefined): boolean {
+  return prevSeq !== undefined && prevSeq !== getCurrentRenderSeq();
+}
+
+async function executeAuthRetryAjax(
+  detail: ExtendedResponseInfo,
+  fresh: string,
+  prevSeq: number | undefined,
+): Promise<void> {
+  if (isStaleRetrySeq(prevSeq)) return;
+  if (prevSeq !== undefined) seedTargetRenderSeq(detail.target, prevSeq);
   try {
     await htmx.ajax(detail.requestConfig.verb, detail.requestConfig.path, buildRetryOptions(detail, fresh));
   } catch {
@@ -686,10 +759,37 @@ async function retryWithFreshToken(detail: ExtendedResponseInfo): Promise<void> 
   }
 }
 
+async function retryWithFreshToken(detail: ExtendedResponseInfo, prevSeq?: number): Promise<void> {
+  if (detail.requestConfig.headers[RETRY_HEADER] === '1') {
+    redirectToLogin();
+    return;
+  }
+  const startEpoch = authEpoch;
+  const fresh = await refreshIdToken(true);
+  if (startEpoch !== authEpoch) return;
+  if (!fresh) {
+    redirectToLogin();
+    return;
+  }
+  await executeAuthRetryAjax(detail, fresh, prevSeq);
+}
+
+function startAuthRetry(detail: ExtendedResponseInfo): void {
+  if (isStaleRenderSwap(detail.xhr)) return;
+  const prevSeq = xhrRenderSequenceMap.get(detail.xhr);
+  const target = detail.target;
+  const tracked = retryWithFreshToken(detail, prevSeq).finally(() => {
+    if (target && pendingTargetRetries.get(target) === tracked) {
+      pendingTargetRetries.delete(target);
+    }
+  });
+  if (target) pendingTargetRetries.set(target, tracked);
+}
+
 function handleMutationError(detail: ExtendedResponseInfo): void {
-  const { xhr, elt } = detail;
+  const { xhr } = detail;
   const message = xhr.status >= 500 ? GENERIC_ERROR_TOAST : extractErrorMessage(xhr.responseText, xhr.status);
-  const selector = findErrorTargetSelector(elt, xhr.status);
+  const selector = findErrorTargetSelector(resolveSourceElement(detail), xhr.status);
   const errorSlot = selector ? document.querySelector(selector) : null;
   if (errorSlot) {
     clearEl(errorSlot);
@@ -713,7 +813,7 @@ function isRetryableAuthError(detail: ExtendedResponseInfo): boolean {
 function handleResponseError(evt: Event): void {
   const detail = (evt as CustomEvent<ExtendedResponseInfo>).detail;
   if (isRetryableAuthError(detail)) {
-    void retryWithFreshToken(detail);
+    startAuthRetry(detail);
     return;
   }
   if (isMfaRequiredResponse(detail.xhr)) {
@@ -723,6 +823,41 @@ function handleResponseError(evt: Event): void {
   if (detail.xhr.status >= 400) {
     dispatchHttpError(detail);
   }
+}
+
+function isRetryRequest(detail: Partial<ExtendedResponseInfo> | undefined): boolean {
+  const headers = detail?.requestConfig?.headers;
+  return Boolean(headers && headers[RETRY_HEADER] === '1');
+}
+
+function isManagedHtmxRequest(detail: Partial<ExtendedResponseInfo> | undefined): boolean {
+  if (detail?.xhr && xhrRenderSequenceMap.has(detail.xhr)) return true;
+  return isRetryRequest(detail);
+}
+
+function findNetworkErrorSlot(source: Element | null): Element | null {
+  if (!source) return null;
+  const selector = readClosestAttr(source, 'hx-target-error') ?? readClosestAttr(source, 'hx-target-422');
+  return selector ? document.querySelector(selector) : null;
+}
+
+function handleDeclarativeTransportError(evt: Event, message: string): void {
+  const detail = (evt as CustomEvent<Partial<ExtendedResponseInfo> | undefined>).detail;
+  if (isManagedHtmxRequest(detail)) return;
+  const slot = findNetworkErrorSlot(detail ? resolveSourceElement(detail) : null);
+  if (slot) {
+    clearEl(slot);
+    slot.appendChild(createCallout('error', message));
+  }
+  showToast(message, 'error');
+}
+
+function handleSendError(evt: Event): void {
+  handleDeclarativeTransportError(evt, NETWORK_ERROR_TOAST);
+}
+
+function handleTimeoutError(evt: Event): void {
+  handleDeclarativeTransportError(evt, TIMEOUT_ERROR_TOAST);
 }
 
 function handleMfaRequired(target: Element): void {
@@ -758,7 +893,7 @@ function applyRefreshedShellHtml(frame: HTMLElement, html: string): void {
   // Same-origin /api/ui/account/shell HTML rendered server-side.
   template.innerHTML = html;
   splicePreservedNode(template.content, existingMain, MAIN_CONTENT_ID);
-  splicePreservedNode(template.content, existingRegion, 'kw-toast-region');
+  template.content.querySelector('#kw-toast-region')?.remove();
   frame.replaceChildren(template.content);
   ensureNodeMounted(existingMain, frame);
   ensureNodeMounted(existingRegion, document.body);
@@ -766,35 +901,41 @@ function applyRefreshedShellHtml(frame: HTMLElement, html: string): void {
   document.dispatchEvent(new CustomEvent('kw:shell-refreshed'));
 }
 
+function shouldApplyShellRefresh(startEpoch: number, version: number, frame: HTMLElement): boolean {
+  return startEpoch === authEpoch && version >= lastAppliedShellVersion && document.body.contains(frame);
+}
+
 export async function refreshShellFrame(): Promise<void> {
   const frame = document.getElementById(SHELL_FRAME_ID);
   if (!frame) return;
+  const startEpoch = authEpoch;
   const version = bumpShellCacheVersion();
   const res = await authenticatedFetch(`/api/ui/account/shell?_cv=${version}`, {
     headers: { 'HX-Request': 'true' },
   });
   if (!res.ok) return;
   const html = await res.text();
-  if (version < lastAppliedShellVersion || !document.body.contains(frame)) return;
+  if (!shouldApplyShellRefresh(startEpoch, version, frame)) return;
   lastAppliedShellVersion = version;
   applyRefreshedShellHtml(frame, html);
 }
 
 function handleOAuthRedirectComplete(): void {
-  void refreshIdToken(true).then(() => {
+  void refreshIdToken(true).then((token) => {
     const saved = sessionStorage.getItem('oauth_redirect');
     sessionStorage.removeItem('oauth_redirect');
+    if (!token) {
+      redirectToLogin('/login');
+      return;
+    }
     navigate(sanitizeRedirect(saved, '/home'), true);
   });
 }
 
 const AUTH_HUB_HANDLERS: Record<string, () => void> = {
   signInWithRedirect: handleOAuthRedirectComplete,
-  signedOut: () => {
-    clearCachedToken();
-    wipeMfaDialogs();
-  },
-  tokenRefresh_failure: clearCachedToken,
+  signedOut: clearAuthShellState,
+  tokenRefresh_failure: clearAuthShellState,
   signedIn: () => {
     void refreshIdToken();
   },
@@ -808,19 +949,6 @@ export function installAuthHubListener(): () => void {
     const handler = AUTH_HUB_HANDLERS[payload.event];
     if (handler) handler();
   });
-}
-
-function restoreDrawerIfNoOpenDialog(): void {
-  if (document.querySelector('dialog[open]')) return;
-  const drawer = document.querySelector('.kw-drawer');
-  if (!drawer?.hasAttribute('data-kw-modal-aria-hidden')) return;
-  const previous = drawer.getAttribute('data-kw-modal-aria-hidden');
-  drawer.removeAttribute('data-kw-modal-aria-hidden');
-  if (previous) {
-    drawer.setAttribute('aria-hidden', previous);
-  } else {
-    drawer.removeAttribute('aria-hidden');
-  }
 }
 
 function updateOrdersSummaryButton(btn: HTMLElement, expanded: boolean): void {
@@ -917,7 +1045,7 @@ function handleKwNavigate(evt: Event): void {
 
 function handleAfterSwap(): void {
   initOrdersSummaryToggle(document);
-  restoreDrawerIfNoOpenDialog();
+  restoreModalDrawerIfNoOpenDialog();
   scrollActiveTabIntoView(document);
 }
 
@@ -937,6 +1065,8 @@ export function installHtmxBridge(): () => void {
   document.body.addEventListener('htmx:beforeSwap', handleBeforeSwap);
   document.body.addEventListener('htmx:afterSwap', handleAfterSwap);
   document.body.addEventListener('htmx:responseError', handleResponseError);
+  document.body.addEventListener('htmx:sendError', handleSendError);
+  document.body.addEventListener('htmx:timeout', handleTimeoutError);
   document.body.addEventListener('click', handleSummaryToggleClick);
   document.body.addEventListener('kw:mfa-required', handleMfaRequiredEvent);
   document.body.addEventListener('kw:shell-refresh', handleShellRefreshEvent);
@@ -949,6 +1079,8 @@ export function installHtmxBridge(): () => void {
     document.body.removeEventListener('htmx:beforeSwap', handleBeforeSwap);
     document.body.removeEventListener('htmx:afterSwap', handleAfterSwap);
     document.body.removeEventListener('htmx:responseError', handleResponseError);
+    document.body.removeEventListener('htmx:sendError', handleSendError);
+    document.body.removeEventListener('htmx:timeout', handleTimeoutError);
     document.body.removeEventListener('click', handleSummaryToggleClick);
     document.body.removeEventListener('kw:mfa-required', handleMfaRequiredEvent);
     document.body.removeEventListener('kw:shell-refresh', handleShellRefreshEvent);
@@ -965,19 +1097,32 @@ function buildAuthHeaders(init: RequestInit | undefined, token: string | null): 
   return headers;
 }
 
-export async function authenticatedFetch(url: string, init?: RequestInit): Promise<Response> {
-  if (!isAuthApiPath(url)) {
-    throw new Error('Refusing authenticated request to disallowed URL');
-  }
-  const token = cachedIdToken ?? (await refreshIdToken());
-  const first = await fetch(url, { ...init, headers: buildAuthHeaders(init, token) });
-  if (first.status !== 401) {
-    return first;
-  }
+async function retryAuthenticatedFetch(
+  href: string,
+  init: RequestInit | undefined,
+  first: Response,
+  startEpoch: number,
+): Promise<Response> {
+  if (startEpoch !== authEpoch) return first;
   const fresh = await refreshIdToken(true);
+  if (startEpoch !== authEpoch) return first;
   if (!fresh) {
     redirectToLogin();
     return first;
   }
-  return fetch(url, { ...init, headers: buildAuthHeaders(init, fresh) });
+  return fetch(href, { ...init, headers: buildAuthHeaders(init, fresh) });
+}
+
+export async function authenticatedFetch(url: string, init?: RequestInit): Promise<Response> {
+  const resolved = resolveAuthApiUrl(url);
+  if (!resolved) {
+    throw new Error('Refusing authenticated request to disallowed URL');
+  }
+  const token = cachedIdToken ?? (await refreshIdToken());
+  const startEpoch = authEpoch;
+  const first = await fetch(resolved.href, { ...init, headers: buildAuthHeaders(init, token) });
+  if (first.status !== 401) {
+    return first;
+  }
+  return retryAuthenticatedFetch(resolved.href, init, first, startEpoch);
 }

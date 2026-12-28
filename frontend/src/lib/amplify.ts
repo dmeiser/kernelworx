@@ -48,21 +48,41 @@ function hasDisallowedEndpointParts(url: URL): boolean {
   return Boolean(url.username || url.password || url.search || url.hash);
 }
 
-function parseValidatedEndpoint(candidate: string): URL | null {
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function parseUrlOrNull(candidate: string, base?: string): URL | null {
   try {
-    const parsed = new URL(candidate);
-    if (!isAllowedEndpointProtocol(parsed) || hasDisallowedEndpointParts(parsed)) {
-      return null;
-    }
-    return parsed;
+    return base ? new URL(candidate, base) : new URL(candidate);
   } catch {
     return null;
   }
 }
 
+function validateParsedEndpoint(parsed: URL | null): URL | null {
+  if (!parsed || !isAllowedEndpointProtocol(parsed) || hasDisallowedEndpointParts(parsed)) {
+    return null;
+  }
+  return parsed;
+}
+
+function parseValidatedEndpoint(candidate: string, base?: string): URL | null {
+  if (hasAsciiControlChar(candidate)) return null;
+  return validateParsedEndpoint(parseUrlOrNull(candidate, base));
+}
+
+function hasUnsafeRelativePathChars(path: string): boolean {
+  return path.startsWith('//') || path.includes('\\') || hasAsciiControlChar(path);
+}
+
 function isSafeRelativeEndpointPath(path: string): boolean {
-  if (path.startsWith('//') || path.includes('\\')) return false;
-  const parsed = parseValidatedEndpoint(`${SENTINEL_ORIGIN}${path}`);
+  if (hasUnsafeRelativePathChars(path)) return false;
+  const parsed = parseValidatedEndpoint(path, SENTINEL_ORIGIN);
   return parsed !== null && parsed.origin === SENTINEL_ORIGIN;
 }
 

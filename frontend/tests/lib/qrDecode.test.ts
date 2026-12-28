@@ -87,6 +87,9 @@ describe('sanitizeQrLink', () => {
     expect(sanitizeQrLink('https:///path-only')).toBeNull();
     expect(sanitizeQrLink('mailto:')).toBeNull();
     expect(sanitizeQrLink('mailto:   ')).toBeNull();
+    expect(sanitizeQrLink('https://user@venmo.com/pay')).toBeNull();
+    expect(sanitizeQrLink('https://user:pass@venmo.com/pay')).toBeNull();
+    expect(sanitizeQrLink('https://:pass@venmo.com/pay')).toBeNull();
   });
 });
 
