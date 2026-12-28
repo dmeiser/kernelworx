@@ -718,9 +718,7 @@ class TestUpsertShowAndSellSlot:
         """§4.3 locks only FINALIZED/CANCELLED: ENDED and REOPENED stay editable too."""
         _seed_unit_stack()
         _seed_event(status=stored_status, start_at=start_at, end_at=end_at, slots=[])
-        result = ops.upsert_show_and_sell_slot(
-            _upsert_args(startAt=slot_start, endAt=slot_end), ADMIN_SUB
-        )
+        result = ops.upsert_show_and_sell_slot(_upsert_args(startAt=slot_start, endAt=slot_end), ADMIN_SUB)
         assert len(result["slots"]) == 1
         row = _event_row()
         assert row is not None
