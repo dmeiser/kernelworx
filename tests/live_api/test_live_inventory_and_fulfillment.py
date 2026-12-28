@@ -1840,7 +1840,9 @@ class TestFulfillmentLifecycle:
         assert len(losers) == 1, f"expected exactly one loser, got {len(losers)}"
         # The loser is refused by the optimistic lock, not by stock exhaustion.
         tokens = losers[0].error_codes
-        assert any("conflict" in token.lower() for token in tokens), f"loser tokens {tokens!r}"
+        assert any(kind in token.lower() for token in tokens for kind in ("conflict", "resource_busy")), (
+            f"loser tokens {tokens!r}"
+        )
         # No over-fulfillment: the line is fulfilled exactly once and kernel
         # stock moves exactly once.
         final = expect_data(

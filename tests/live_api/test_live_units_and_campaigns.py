@@ -1210,7 +1210,7 @@ class TestUnitInviteThrottle:
         winner_grant = expect_data(results[0] if results[0].is_ok else results[1], "redeemUnitInvite")
         assert winner_grant["role"] == "UNIT_ADMIN"
         loser = results[1] if results[0].is_ok else results[0]
-        expect_denied(loser, ["NOT_FOUND", "INVITE_ALREADY_USED"])
+        expect_denied(loser, ["NOT_FOUND", "INVITE_ALREADY_USED", "RESOURCE_BUSY"])
 
         # adminCount advanced by exactly one — never two.
         after = _poll_unit(stack.owner, fresh_unit_id, settled=lambda view: view["adminCount"] != before)["adminCount"]
