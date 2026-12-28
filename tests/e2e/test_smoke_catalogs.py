@@ -4,10 +4,11 @@ Covers the happy paths for listing, creating, editing, and deleting private
 catalogs on the ``/catalogs`` page.
 """
 
+import re
 import time
 
 import pytest
-from playwright.sync_api import Page
+from playwright.sync_api import Page, expect
 
 from tests.e2e.pages.catalogs_page import CatalogsPage
 
@@ -178,3 +179,38 @@ def test_catalog_preview_page(owner_page: Page) -> None:
     assert "Preview Product" in names, f"Expected Preview Product in table; got: {names}"
     assert catalogs.preview_has_product("Preview Product", 30.0)
     assert catalogs.get_preview_create_campaign_button_visible(), "Create Campaign button must be visible"
+
+
+@pytest.mark.smoke
+def test_create_catalog_invalid_price_shows_422_error_in_dialog(owner_page: Page) -> None:
+    """Server-side 422 validation errors render inside the dialog without replacing the page."""
+    catalogs = CatalogsPage(owner_page)
+    catalogs.goto()
+    catalogs.switch_to_my_catalogs()
+
+    catalogs_page = owner_page.locator("#kw-catalogs-page")
+    expect(catalogs_page).to_be_visible()
+    catalogs_page.evaluate("el => el.setAttribute('data-e2e-preserved', 'true')")
+
+    owner_page.get_by_role("button", name="New Catalog", exact=True).click()
+    dialog = catalogs.wait_for_dialog("Create Catalog")
+
+    dialog.get_by_label("Catalog Name").fill(f"E2E Invalid Price Catalog {int(time.time())}")
+    dialog.get_by_label("Product Name").first.fill("Invalid Price Product")
+    dialog.get_by_label("Price").first.fill("-1")
+    # Bypass HTML5 min="0" validation so the server actually returns HTTP 422.
+    dialog.locator("form").evaluate("form => { form.noValidate = true; }")
+
+    with owner_page.expect_response(
+        lambda resp: resp.request.method == "POST" and resp.url.split("?")[0].endswith("/api/ui/catalogs"),
+        timeout=15_000,
+    ) as response_info:
+        dialog.get_by_role("button", name="Save Catalog", exact=True).click()
+
+    assert response_info.value.status == 422
+    error_alert = dialog.locator("#kw-catalog-dialog-new-error").get_by_role("alert")
+    expect(error_alert).to_be_visible(timeout=10_000)
+    expect(error_alert).to_contain_text(re.compile(r"non-negative", re.IGNORECASE))
+    expect(dialog).to_be_visible()
+    expect(catalogs_page).to_be_visible()
+    expect(catalogs_page).to_have_attribute("data-e2e-preserved", "true")

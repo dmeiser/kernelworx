@@ -277,7 +277,7 @@ export async function runPool(items, concurrency, worker, { createWorkerState, d
   await Promise.all(runners);
 }
 
-async function countVisibleBusyIndicators(page) {
+export async function countVisibleBusyIndicators(page) {
   return page.evaluate(() => {
     const isVisible = (el) => {
       const style = window.getComputedStyle(el);
@@ -288,7 +288,8 @@ async function countVisibleBusyIndicators(page) {
       return rect.width > 0 && rect.height > 0;
     };
     const progressBars = Array.from(document.querySelectorAll('[role="progressbar"]')).filter(isVisible).length;
-    const htmxRequests = Array.from(document.querySelectorAll('.htmx-request')).filter(isVisible).length;
+    // Do not filter by visibility: silent: true applies .htmx-request to <head>, and .htmx-settling may be zero-sized.
+    const htmxRequests = document.querySelectorAll('.htmx-request, .htmx-settling').length;
     return { progressBars, htmxRequests };
   });
 }
@@ -453,11 +454,79 @@ export function createLoadingRequestTracker(page, { routeSlug = '', liveMode = f
   };
 }
 
+export function createNetworkActivityTracker(page) {
+  const pending = new Set();
+
+  const shouldTrack = (req) => {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(req.url());
+    } catch {
+      return false;
+    }
+    if (IGNORED_LOADING_PROTOCOLS.has(parsedUrl.protocol)) return false;
+    const pathname = parsedUrl.pathname;
+    return pathname.startsWith('/api/') || pathname.startsWith('/__floci/') || pathname.endsWith('/graphql');
+  };
+
+  const onRequest = (req) => {
+    if (shouldTrack(req)) pending.add(req);
+  };
+  const onDone = (req) => {
+    pending.delete(req);
+  };
+
+  // cspell:ignore requestfinished requestfailed
+  page.on('request', onRequest);
+  page.on('requestfinished', onDone);
+  page.on('requestfailed', onDone);
+
+  return {
+    pendingCount: () => pending.size,
+    detach: () => {
+      if (typeof page.off === 'function') {
+        page.off('request', onRequest);
+        page.off('requestfinished', onDone);
+        page.off('requestfailed', onDone);
+      }
+    },
+  };
+}
+
+async function waitForQuietWindow(page, { networkTracker, routeSlug, timeoutMs = 10000, phase = 'initial' }) {
+  const deadline = Date.now() + timeoutMs;
+  let quietTicks = 0;
+  while (true) {
+    const { progressBars, htmxRequests } = await countVisibleBusyIndicators(page);
+    const pendingNetwork = networkTracker ? networkTracker.pendingCount() : 0;
+    if (progressBars === 0 && htmxRequests === 0 && pendingNetwork === 0) {
+      quietTicks += 1;
+      if (quietTicks >= 2) return;
+    } else {
+      quietTicks = 0;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out waiting for ${phase} quiet window on ${routeSlug || page.url()} ` +
+          `(progressBars=${progressBars}, htmxRequests=${htmxRequests}, pendingNetwork=${pendingNetwork})`,
+      );
+    }
+    await page.waitForTimeout(50);
+  }
+}
+
 export async function waitForSettled(
   page,
   state,
   hasDialog,
-  { auth = 'none', routeSlug = '', expectLoadingIndicator = true, readySelector = null, loadingTracker = null } = {},
+  {
+    auth = 'none',
+    routeSlug = '',
+    expectLoadingIndicator = true,
+    readySelector = null,
+    loadingTracker = null,
+    networkTracker = null,
+  } = {},
 ) {
   await page.evaluate(() => document.fonts.ready);
   await waitForAuthenticatedShell(page, auth, routeSlug, readySelector);
@@ -494,17 +563,7 @@ export async function waitForSettled(
       await page.waitForTimeout(50);
     }
   } else if (state !== 'loading') {
-    while (true) {
-      const { progressBars, htmxRequests } = await countVisibleBusyIndicators(page);
-      if (progressBars === 0 && htmxRequests === 0) break;
-      if (Date.now() >= deadline) {
-        throw new Error(
-          `Timed out waiting for loading indicators to clear on ${routeSlug || page.url()} ` +
-            `(progressBars=${progressBars}, htmxRequests=${htmxRequests})`,
-        );
-      }
-      await page.waitForTimeout(50);
-    }
+    await waitForQuietWindow(page, { networkTracker, routeSlug, phase: 'initial' });
   }
 
   if (hasDialog) {
@@ -517,6 +576,9 @@ export async function waitForSettled(
     window.dispatchEvent(new Event('resize'));
   });
   await page.waitForTimeout(hasTabs || state === 'error' ? 250 : 120);
+  if (state !== 'loading') {
+    await waitForQuietWindow(page, { networkTracker, routeSlug, phase: 'post-delay' });
+  }
   if (hasTabs) {
     await waitForTabIndicatorSettled(page);
   }
@@ -548,16 +610,14 @@ export function getDomMaskSelectorsForRoute(diffManifest, routePath, viewportLab
   const selectors = [];
   for (const entry of diffManifest?.intentionalChanges || []) {
     const masksPixels = entry.maskPixels ?? Boolean(entry.pixelOnly);
-    if (!masksPixels) continue;
-    if (entry.routes.includes('*') || entry.routes.includes(routePath)) {
+    if (masksPixels && (entry.routes.includes('*') || entry.routes.includes(routePath))) {
       selectors.push(...(entry.domMaskSelectors || []));
     }
-    if (!viewportLabel) continue;
     for (const rule of entry.reflowRules || []) {
       if (!rule.maskPixels || !rule.domMaskSelector) continue;
       const ruleRoutes = rule.routes || entry.routes;
       if (!ruleRoutes.includes('*') && !ruleRoutes.includes(routePath)) continue;
-      if (rule.viewports && !rule.viewports.includes(viewportLabel)) continue;
+      if (rule.viewports && (!viewportLabel || !rule.viewports.includes(viewportLabel))) continue;
       selectors.push(rule.domMaskSelector);
     }
   }
@@ -641,6 +701,7 @@ export async function preparePage(
     });
     cleanupMocks = mocks.cleanup;
 
+    const networkTracker = createNetworkActivityTracker(page);
     if (state === 'loading') {
       loadingTracker = createLoadingRequestTracker(page, {
         routeSlug: route.slug,
@@ -649,28 +710,33 @@ export async function preparePage(
       });
     }
 
-    await page.goto(`${baseUrl}${route.path}`, { waitUntil: 'domcontentloaded' });
+    try {
+      await page.goto(`${baseUrl}${route.path}`, { waitUntil: 'domcontentloaded' });
 
-    if (route.setup) {
-      await route.setup(page, state);
+      if (route.setup) {
+        await route.setup(page, state);
+      }
+
+      const expectLoadingIndicator = route.expectLoadingIndicator ? route.expectLoadingIndicator(viewport) : true;
+      const settleOpts = {
+        auth: route.auth,
+        routeSlug: route.slug,
+        expectLoadingIndicator,
+        readySelector: route.readySelector || null,
+        loadingTracker,
+        networkTracker,
+      };
+      if (route.dialog) {
+        await waitForSettled(page, 'populated', false, settleOpts);
+        await route.dialog(page);
+      }
+
+      await waitForSettled(page, state, Boolean(route.dialog), settleOpts);
+    } finally {
+      networkTracker.detach();
+      loadingTracker?.detach();
+      loadingTracker = null;
     }
-
-    const expectLoadingIndicator = route.expectLoadingIndicator ? route.expectLoadingIndicator(viewport) : true;
-    const settleOpts = {
-      auth: route.auth,
-      routeSlug: route.slug,
-      expectLoadingIndicator,
-      readySelector: route.readySelector || null,
-      loadingTracker,
-    };
-    if (route.dialog) {
-      await waitForSettled(page, 'populated', false, settleOpts);
-      await route.dialog(page);
-    }
-
-    await waitForSettled(page, state, Boolean(route.dialog), settleOpts);
-    loadingTracker?.detach();
-    loadingTracker = null;
 
     const actualPath = new URL(page.url()).pathname;
     if (actualPath !== route.path) {
@@ -685,7 +751,6 @@ export async function preparePage(
       cleanupMocks,
     };
   } catch (err) {
-    loadingTracker?.detach();
     await cleanupMocks().catch(() => {});
     await page.close().catch(() => {});
     throw err;

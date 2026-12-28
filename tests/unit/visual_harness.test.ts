@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildOracleBaseKey,
   compareDomOracles,
@@ -24,11 +24,17 @@ import {
 import { ROUTE_CATALOG, VIEWPORTS, shouldFaultLiveRequest } from '../visual/route_catalog.mjs';
 import {
   FLOCI_DIST_CHECKS,
+  countVisibleBusyIndicators,
   createLoadingRequestTracker,
+  createNetworkActivityTracker,
   verifyDistBuildConfig,
   waitForSettled,
 } from '../visual/harness.mjs';
-import { planBuckets } from '../../scripts/run_floci_visual_parity.mjs';
+import {
+  buildFlociDistChecks,
+  planBuckets,
+  resolveFlociStackConfig,
+} from '../../scripts/run_floci_visual_parity.mjs';
 import {
   ROUTE_CATALOG as FIXTURES_ROUTE_CATALOG,
   shouldFaultLiveRequest as fixturesShouldFaultLiveRequest,
@@ -36,7 +42,25 @@ import {
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const DIFF_MANIFEST_PATH = path.join(REPO_ROOT, 'tests', 'visual', 'diff_manifest.json');
+const TESTID_MANIFEST_PATH = path.join(REPO_ROOT, 'tests', 'visual', 'testid_manifest.json');
 const BASELINE_DOM_DIR = path.join(REPO_ROOT, 'tests', 'visual', 'baselines', 'dom');
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function collectProductionFiles(dir: string, out: string[] = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectProductionFiles(fullPath, out);
+    } else if (entry.isFile() && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(entry.name)) {
+      out.push(fullPath);
+    }
+  }
+  return out;
+}
 
 function makeEntry(overrides = {}) {
   return {
@@ -690,6 +714,151 @@ describe('tests/visual/diff_manifest.json', () => {
     expect(mobileRegions).toContainEqual({ x1: 24, y1: 323, x2: 336, y2: 624 });
     expect(mobileRegions).toContainEqual({ x1: 24, y1: 355, x2: 336, y2: 656 });
   });
+  it('enforces finite bounds for every reflowRules axis and baselineShiftY in diff_manifest.json', () => {
+    const manifest = JSON.parse(fs.readFileSync(DIFF_MANIFEST_PATH, 'utf8'));
+    const validAxes = new Set(['x', 'y', 'width', 'height']);
+    for (const entry of manifest.intentionalChanges) {
+      for (const rule of entry.reflowRules || []) {
+        if (rule.selector !== undefined) {
+          expect(rule.axes && typeof rule.axes === 'object', `${entry.id} reflow rule missing axes`).toBe(true);
+          expect(Object.keys(rule.axes).length, `${entry.id} reflow rule has empty axes`).toBeGreaterThan(0);
+        }
+        for (const [axis, bounds] of Object.entries(
+          (rule.axes || {}) as Record<string, { min?: number; max?: number }>,
+        )) {
+          expect(validAxes.has(axis), `${entry.id} unexpected reflow axis ${axis}`).toBe(true);
+          expect(Number.isFinite(bounds.min), `${entry.id}:${axis} min must be finite`).toBe(true);
+          expect(Number.isFinite(bounds.max), `${entry.id}:${axis} max must be finite`).toBe(true);
+          expect((bounds.min as number) <= (bounds.max as number), `${entry.id}:${axis} min > max`).toBe(true);
+        }
+        if (rule.baselineShiftY !== undefined) {
+          expect(Number.isFinite(rule.baselineShiftY), `${entry.id} baselineShiftY must be finite`).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('keeps getDomMaskSelectorsForRoute in parity with getIgnoreRegions and getReflowRulesForRoute', () => {
+    const manifest = {
+      intentionalChanges: [
+        {
+          id: 'rule_mask_false',
+          routes: ['/parity'],
+          maskPixels: false,
+          domMaskSelectors: ['.entry-ignored'],
+          reflowRules: [
+            {
+              routes: ['/parity'],
+              viewports: ['390x844'],
+              domMaskSelector: '.rule-mobile',
+              maskPixels: true,
+            },
+            {
+              routes: ['/parity'],
+              domMaskSelector: '.rule-all-viewports',
+              maskPixels: true,
+            },
+            {
+              routes: ['/parity'],
+              domMaskSelector: '.rule-unmasked',
+              maskPixels: false,
+            },
+          ],
+        },
+        {
+          id: 'rule_mask_omitted',
+          routes: ['/parity'],
+          domMaskSelectors: ['.entry-ignored-omitted'],
+          reflowRules: [
+            {
+              routes: ['/parity'],
+              viewports: ['390x844'],
+              domMaskSelector: '.rule-mobile-omitted',
+              maskPixels: true,
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(getDomMaskSelectorsForRoute(manifest, '/parity', '390x844')).toEqual([
+      '.rule-mobile',
+      '.rule-all-viewports',
+      '.rule-mobile-omitted',
+    ]);
+    expect(getDomMaskSelectorsForRoute(manifest, '/parity', '1440x900')).toEqual(['.rule-all-viewports']);
+    expect(getDomMaskSelectorsForRoute(manifest, '/parity', null)).toEqual(['.rule-all-viewports']);
+    expect(getReflowRulesForRoute(manifest, '/parity', null).map((r: { domMaskSelector: string }) => r.domMaskSelector))
+      .toEqual(['.rule-all-viewports', '.rule-unmasked']);
+
+    const oracle = {
+      elements: {},
+      domMaskRects: {
+        '.entry-ignored': [{ x: 1, y: 1, width: 10, height: 10 }],
+        '.entry-ignored-omitted': [{ x: 2, y: 2, width: 10, height: 10 }],
+        '.rule-mobile': [{ x: 10, y: 20, width: 30, height: 40 }],
+        '.rule-all-viewports': [{ x: 50, y: 60, width: 70, height: 80 }],
+        '.rule-unmasked': [{ x: 90, y: 100, width: 10, height: 10 }],
+        '.rule-mobile-omitted': [{ x: 110, y: 120, width: 20, height: 30 }],
+      },
+    };
+    const mobileRegions = getIgnoreRegions(manifest, '/parity', oracle, oracle, {
+      width: 390,
+      height: 844,
+      label: '390x844',
+    });
+    expect(mobileRegions).toEqual([
+      { x1: 10, y1: 20, x2: 40, y2: 60 },
+      { x1: 50, y1: 60, x2: 120, y2: 140 },
+      { x1: 110, y1: 120, x2: 130, y2: 150 },
+    ]);
+    const desktopRegions = getIgnoreRegions(manifest, '/parity', oracle, oracle, {
+      width: 1440,
+      height: 900,
+      label: '1440x900',
+    });
+    expect(desktopRegions).toEqual([{ x1: 50, y1: 60, x2: 120, y2: 140 }]);
+  });
+
+  it('keeps every non-retired data-testid from testid_manifest.json in templates, islands, or shell source', () => {
+    const testidManifest = JSON.parse(fs.readFileSync(TESTID_MANIFEST_PATH, 'utf8'));
+    const diffManifest = JSON.parse(fs.readFileSync(DIFF_MANIFEST_PATH, 'utf8'));
+    const retiredTestIds = new Set<string>();
+    for (const entry of diffManifest.intentionalChanges) {
+      if (!entry.id.startsWith('retired_shared_campaign_')) continue;
+      for (const selector of [...(entry.selectors || []), ...(entry.domMaskSelectors || [])]) {
+        const match = /^\[data-testid="([^"]+)"\]$/.exec(selector);
+        if (match) retiredTestIds.add(match[1]);
+      }
+    }
+
+    const sourceFiles = [
+      path.join(REPO_ROOT, 'src', 'templates'),
+      path.join(REPO_ROOT, 'frontend', 'src', 'islands'),
+      path.join(REPO_ROOT, 'frontend', 'src', 'shell'),
+    ].flatMap((dir) => collectProductionFiles(dir));
+    const sourceContents = sourceFiles.map((filePath) => fs.readFileSync(filePath, 'utf8'));
+
+    for (const entry of testidManifest.testIds as Array<{ id: string }>) {
+      if (retiredTestIds.has(entry.id)) continue;
+      const pattern = new RegExp(`['"\`]${escapeRegExp(entry.id)}['"\`]`);
+      expect(
+        sourceContents.some((content) => pattern.test(content)),
+        `Missing static data-testid "${entry.id}" in templates/islands/shell`,
+      ).toBe(true);
+    }
+    for (const entry of testidManifest.dynamicTestIds as Array<{ id: string }>) {
+      if (retiredTestIds.has(entry.id)) continue;
+      const prefix = entry.id.split('${')[0];
+      expect(prefix.length, `Dynamic data-testid "${entry.id}" has empty prefix`).toBeGreaterThan(0);
+      const pattern = new RegExp(`['"\`]${escapeRegExp(prefix)}`);
+      expect(
+        sourceContents.some((content) => pattern.test(content)),
+        `Missing dynamic data-testid prefix "${prefix}" (from "${entry.id}") in templates/islands/shell`,
+      ).toBe(true);
+    }
+  });
+
   it('enforces semantic oracle invariants across captured baselines', () => {
     const rawTagRoles = new Set(['div', 'span', 'p', 'label']);
     for (const file of fs.readdirSync(BASELINE_DOM_DIR).filter((name) => name.endsWith('.json'))) {
@@ -1072,71 +1241,292 @@ describe('verifyDistBuildConfig', () => {
       await expect(verifyDistBuildConfig(tmpDir, { expected: FLOCI_DIST_CHECKS })).rejects.toThrow(
         /VITE_COGNITO_ENDPOINT=\/__floci\/cognito/,
       );
+
+      fs.writeFileSync(
+        path.join(assetsDir, 'index.js'),
+        [
+          'const a = "us-east-1_StalePool";',
+          'const b = "stale-client-id";',
+          'const c = "2026-10-15T14:00:00Z";',
+          'const d = "visual00";',
+          'const e = "visual";',
+          'const f = "/__floci/cognito";',
+        ].join('\n'),
+        'utf8',
+      );
+      const flociChecks = buildFlociDistChecks({
+        cognitoUserPoolId: 'us-east-1_VisualPool',
+        cognitoClientId: 'visual-client-id',
+      });
+      await expect(verifyDistBuildConfig(tmpDir, { expected: flociChecks })).rejects.toThrow(
+        /VITE_COGNITO_USER_POOL_ID=us-east-1_VisualPool/,
+      );
+      await expect(
+        verifyDistBuildConfig(tmpDir, {
+          expected: buildFlociDistChecks({
+            cognitoUserPoolId: 'us-east-1_StalePool',
+            cognitoClientId: 'stale-client-id',
+          }),
+        }),
+      ).resolves.toBeUndefined();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('resolves Floci API and Cognito config from env vars first, then tofu outputs', () => {
+    let tofuCalls = 0;
+    const fromEnv = resolveFlociStackConfig({
+      env: {
+        FLOCI_REST_API_ID: 'env-api',
+        FLOCI_COGNITO_USER_POOL_ID: 'us-east-1_EnvPool',
+        FLOCI_COGNITO_CLIENT_ID: 'env-client',
+      },
+      readTofuOutputs: () => {
+        tofuCalls += 1;
+        return {};
+      },
+    });
+    expect(fromEnv).toEqual({
+      apiId: 'env-api',
+      cognitoUserPoolId: 'us-east-1_EnvPool',
+      cognitoClientId: 'env-client',
+    });
+    expect(tofuCalls).toBe(0);
+
+    const fromTofu = resolveFlociStackConfig({
+      env: {},
+      readTofuOutputs: () => ({
+        rest_api_id: 'tofu-api',
+        cognito_user_pool_id: 'us-east-1_TofuPool',
+        cognito_client_id: 'tofu-client',
+      }),
+    });
+    expect(fromTofu).toEqual({
+      apiId: 'tofu-api',
+      cognitoUserPoolId: 'us-east-1_TofuPool',
+      cognitoClientId: 'tofu-client',
+    });
+
+    expect(() =>
+      resolveFlociStackConfig({
+        env: { FLOCI_REST_API_ID: 'env-api', FLOCI_COGNITO_CLIENT_ID: 'env-client' },
+        readTofuOutputs: () => ({}),
+      }),
+    ).toThrow(/cognito_user_pool_id/);
+    expect(() =>
+      resolveFlociStackConfig({
+        env: { FLOCI_REST_API_ID: 'env-api', FLOCI_COGNITO_USER_POOL_ID: 'us-east-1_EnvPool' },
+        readTofuOutputs: () => ({}),
+      }),
+    ).toThrow(/cognito_client_id/);
   });
 });
 
 describe('createLoadingRequestTracker and waitForSettled', () => {
   it('waits for exempted shell requests to finish and stalled panel requests to start before settling', async () => {
-    class MockPage extends EventEmitter {
-      busyCount = 0;
+    vi.useFakeTimers();
+    try {
+      class MockPage extends EventEmitter {
+        busyCount = 0;
 
-      url() {
-        return 'http://localhost:4173/scouts/prof-1/campaigns/camp-1/settings';
+        url() {
+          return 'http://localhost:4173/scouts/prof-1/campaigns/camp-1/settings';
+        }
+
+        async evaluate() {
+          return { progressBars: this.busyCount, htmxRequests: 0 };
+        }
+
+        locator() {
+          return {
+            first: () => ({ waitFor: async () => {} }),
+            count: async () => 0,
+          };
+        }
+
+        async waitForTimeout(ms: number) {
+          await new Promise((resolve) => setTimeout(resolve, ms));
+        }
       }
 
-      async evaluate() {
-        return { progressBars: this.busyCount, htmxRequests: 0 };
-      }
+      const page = new MockPage();
+      const tracker = createLoadingRequestTracker(page, { routeSlug: 'scouts-settings', liveMode: true });
+      const shellReq = { url: () => 'http://localhost:4173/api/ui/campaigns/camp-1/settings', method: () => 'GET' };
+      const panelReq = { url: () => 'http://localhost:4173/api/v1/campaigns/camp-1/public-settings', method: () => 'GET' };
 
-      locator() {
-        return {
-          first: () => ({ waitFor: async () => {} }),
-          count: async () => 0,
-        };
-      }
+      page.busyCount = 1;
+      page.emit('request', shellReq);
+      expect(tracker.pendingExemptCount()).toBe(1);
+      expect(tracker.stalledCount()).toBe(0);
 
-      async waitForTimeout(ms: number) {
-        await new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5)));
-      }
+      let settled = false;
+      const settlePromise = waitForSettled(page, 'loading', false, {
+        auth: 'user',
+        routeSlug: 'scouts-settings',
+        expectLoadingIndicator: true,
+        loadingTracker: tracker,
+      }).then(() => {
+        settled = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(settled).toBe(false);
+
+      // cspell:ignore requestfinished requestfailed
+      page.emit('requestfinished', shellReq);
+      expect(tracker.pendingExemptCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(settled).toBe(false);
+
+      page.emit('request', panelReq);
+      expect(tracker.stalledCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(500);
+      await settlePromise;
+      expect(settled).toBe(true);
+      tracker.detach();
+    } finally {
+      vi.useRealTimers();
     }
+  });
 
-    const page = new MockPage();
-    const tracker = createLoadingRequestTracker(page, { routeSlug: 'scouts-settings', liveMode: true });
-    const shellReq = { url: () => 'http://localhost:4173/api/ui/campaigns/camp-1/settings', method: () => 'GET' };
-    const panelReq = { url: () => 'http://localhost:4173/api/v1/campaigns/camp-1/public-settings', method: () => 'GET' };
+  it('tracks API, Floci, and GraphQL requests in createNetworkActivityTracker and stops after detach', () => {
+    const page = new EventEmitter();
+    const tracker = createNetworkActivityTracker(page);
+    const apiReq = { url: () => 'http://localhost:4173/api/ui/campaigns/camp-1/public-settings' };
+    const flociReq = { url: () => 'http://localhost:4173/__floci/cognito' };
+    const graphqlReq = { url: () => 'http://localhost:4173/graphql' };
+    const ignoredReqs = [
+      { url: () => 'data:image/png;base64,AAAA' },
+      { url: () => 'blob:http://localhost:4173/1234' },
+      { url: () => 'about:blank' },
+      { url: () => 'not-a-valid-url' },
+      { url: () => 'http://localhost:4173/assets/app.js' },
+    ];
 
-    page.busyCount = 1;
-    page.emit('request', shellReq);
-    expect(tracker.pendingExemptCount()).toBe(1);
-    expect(tracker.stalledCount()).toBe(0);
+    for (const req of ignoredReqs) page.emit('request', req);
+    expect(tracker.pendingCount()).toBe(0);
 
-    let settled = false;
-    const settlePromise = waitForSettled(page, 'loading', false, {
-      auth: 'user',
-      routeSlug: 'scouts-settings',
-      expectLoadingIndicator: true,
-      loadingTracker: tracker,
-    }).then(() => {
-      settled = true;
-    });
+    page.emit('request', apiReq);
+    page.emit('request', flociReq);
+    page.emit('request', graphqlReq);
+    expect(tracker.pendingCount()).toBe(3);
 
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(settled).toBe(false);
+    // cspell:ignore requestfinished requestfailed
+    page.emit('requestfinished', apiReq);
+    expect(tracker.pendingCount()).toBe(2);
+    page.emit('requestfailed', flociReq);
+    expect(tracker.pendingCount()).toBe(1);
 
-    // cspell:ignore requestfinished
-    page.emit('requestfinished', shellReq);
-    expect(tracker.pendingExemptCount()).toBe(0);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(settled).toBe(false);
-
-    page.emit('request', panelReq);
-    expect(tracker.stalledCount()).toBe(1);
-    await settlePromise;
-    expect(settled).toBe(true);
     tracker.detach();
+    page.emit('request', apiReq);
+    page.emit('requestfinished', graphqlReq);
+    expect(tracker.pendingCount()).toBe(1);
+  });
+
+  it('waits for a post-delay quiet window when a lazy request starts during the resize delay', async () => {
+    vi.useFakeTimers();
+    try {
+      const lazyReq = { url: () => 'http://localhost:4173/api/ui/campaigns/camp-1/public-settings' };
+      let emittedLazy = false;
+
+      class MockPage extends EventEmitter {
+        url() {
+          return 'http://localhost:4173/scouts/prof-1/campaigns/camp-1/settings';
+        }
+
+        async evaluate() {
+          return { progressBars: 0, htmxRequests: 0 };
+        }
+
+        locator() {
+          return {
+            first: () => ({ waitFor: async () => {} }),
+            count: async () => 0,
+          };
+        }
+
+        async waitForTimeout(ms: number) {
+          if (ms === 120 && !emittedLazy) {
+            emittedLazy = true;
+            this.emit('request', lazyReq);
+          }
+          await new Promise((resolve) => setTimeout(resolve, ms));
+        }
+      }
+
+      const page = new MockPage();
+      const networkTracker = createNetworkActivityTracker(page);
+      let settled = false;
+      const settlePromise = waitForSettled(page, 'populated', false, {
+        auth: 'user',
+        routeSlug: 'scouts-settings',
+        networkTracker,
+      }).then(() => {
+        settled = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(emittedLazy).toBe(true);
+      expect(networkTracker.pendingCount()).toBe(1);
+      expect(settled).toBe(false);
+
+      // cspell:ignore requestfinished
+      page.emit('requestfinished', lazyReq);
+      expect(networkTracker.pendingCount()).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(20);
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(50);
+      await settlePromise;
+      expect(settled).toBe(true);
+      networkTracker.detach();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts non-visible .htmx-request and .htmx-settling elements while filtering progress bars by visibility', async () => {
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const prevDocument = (globalThis as { document?: unknown }).document;
+    const hiddenProgress = {
+      style: { display: 'none', visibility: 'visible', opacity: '1' },
+      getBoundingClientRect: () => ({ width: 24, height: 24 }),
+    };
+    const visibleProgress = {
+      style: { display: 'block', visibility: 'visible', opacity: '1' },
+      getBoundingClientRect: () => ({ width: 24, height: 24 }),
+    };
+    const hiddenHeadRequest = {
+      style: { display: 'none', visibility: 'hidden', opacity: '0' },
+      getBoundingClientRect: () => ({ width: 0, height: 0 }),
+    };
+    const zeroSizeSettling = {
+      style: { display: 'block', visibility: 'visible', opacity: '1' },
+      getBoundingClientRect: () => ({ width: 0, height: 0 }),
+    };
+    const queriedSelectors: string[] = [];
+    (globalThis as { window?: unknown }).window = {
+      getComputedStyle: (el: { style: Record<string, string> }) => el.style,
+    };
+    (globalThis as { document?: unknown }).document = {
+      querySelectorAll: (sel: string) => {
+        queriedSelectors.push(sel);
+        if (sel === '[role="progressbar"]') return [hiddenProgress, visibleProgress];
+        if (sel === '.htmx-request, .htmx-settling') return [hiddenHeadRequest, zeroSizeSettling];
+        return [];
+      },
+    };
+    try {
+      const page = { evaluate: async (fn: () => unknown) => fn() };
+      const counts = await countVisibleBusyIndicators(page);
+      expect(counts).toEqual({ progressBars: 1, htmxRequests: 2 });
+      expect(queriedSelectors).toEqual(['[role="progressbar"]', '.htmx-request, .htmx-settling']);
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+      (globalThis as { document?: unknown }).document = prevDocument;
+    }
   });
 });
 

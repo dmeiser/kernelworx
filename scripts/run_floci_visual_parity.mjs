@@ -56,17 +56,50 @@ function splitFilter(raw) {
   );
 }
 
-function resolveRestApiId() {
-  if (process.env.FLOCI_REST_API_ID) return process.env.FLOCI_REST_API_ID;
-  const output = execFileSync(
+function readTofuOutputsJson() {
+  const raw = execFileSync(
     'tofu',
-    [`-chdir=${FLOCI_ENV_DIR}`, 'output', '-raw', 'rest_api_id'],
+    [`-chdir=${FLOCI_ENV_DIR}`, 'output', '-json'],
     { encoding: 'utf8' },
-  ).trim();
-  if (!output) {
+  );
+  const parsed = JSON.parse(raw);
+  const outputs = {};
+  for (const [key, entry] of Object.entries(parsed)) {
+    if (entry && typeof entry === 'object' && entry.value !== null && entry.value !== undefined) {
+      outputs[key] = String(entry.value).trim();
+    }
+  }
+  return outputs;
+}
+
+export function resolveFlociStackConfig({ env = process.env, readTofuOutputs = readTofuOutputsJson } = {}) {
+  let apiId = env.FLOCI_REST_API_ID?.trim() || '';
+  let cognitoUserPoolId = env.FLOCI_COGNITO_USER_POOL_ID?.trim() || '';
+  let cognitoClientId = env.FLOCI_COGNITO_CLIENT_ID?.trim() || '';
+  if (!apiId || !cognitoUserPoolId || !cognitoClientId) {
+    const outputs = readTofuOutputs();
+    apiId = apiId || outputs.rest_api_id?.trim() || '';
+    cognitoUserPoolId = cognitoUserPoolId || outputs.cognito_user_pool_id?.trim() || '';
+    cognitoClientId = cognitoClientId || outputs.cognito_client_id?.trim() || '';
+  }
+  if (!apiId) {
     throw new Error('FLOCI_REST_API_ID is not set and tofu output rest_api_id returned empty.');
   }
-  return output;
+  if (!cognitoUserPoolId) {
+    throw new Error('FLOCI_COGNITO_USER_POOL_ID is not set and tofu output cognito_user_pool_id returned empty.');
+  }
+  if (!cognitoClientId) {
+    throw new Error('FLOCI_COGNITO_CLIENT_ID is not set and tofu output cognito_client_id returned empty.');
+  }
+  return { apiId, cognitoUserPoolId, cognitoClientId };
+}
+
+export function buildFlociDistChecks({ cognitoUserPoolId, cognitoClientId }) {
+  return [
+    ...FLOCI_DIST_CHECKS,
+    ['VITE_COGNITO_USER_POOL_ID', cognitoUserPoolId],
+    ['VITE_COGNITO_USER_POOL_CLIENT_ID', cognitoClientId],
+  ];
 }
 
 function runSeeder(mode, stateDir) {
@@ -194,9 +227,10 @@ async function main() {
     throw new Error(`Invalid --port value: ${args.port}`);
   }
   const distDir = path.resolve(REPO_ROOT, args.dist);
-  await verifyDistBuildConfig(distDir, { expected: FLOCI_DIST_CHECKS });
+  const flociConfig = resolveFlociStackConfig();
+  await verifyDistBuildConfig(distDir, { expected: buildFlociDistChecks(flociConfig) });
   const endpointUrl = process.env.FLOCI_ENDPOINT_URL || DEFAULT_ENDPOINT;
-  const apiId = resolveRestApiId();
+  const apiId = flociConfig.apiId;
   const baseUrl = `http://localhost:${port}`;
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kw-visual-state-'));
   const outDir = args.out ? path.resolve(args.out) : null;
