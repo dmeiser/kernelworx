@@ -25,6 +25,7 @@ are run-scoped (unique suffixes) and are left to the suite's cleanup harness.
 """
 
 import re
+import time
 import urllib.parse
 from uuid import uuid4
 
@@ -191,7 +192,14 @@ def test_contributor_redeems_unit_invite(contributor_page: Page, _module_state: 
     # The page redirects to the unit after the success message.
     contributor_page.wait_for_url("**/units/**", timeout=15_000)
     # The unit now appears in Casey's list, with the admin count bumped.
-    units.goto()
+    # myUnits reads the eventually consistent accountId-unitId-index GSI, so
+    # reload /units briefly if the new grant has not projected yet.
+    deadline = time.monotonic() + 15.0
+    while True:
+        units.goto()
+        if units.has_unit(display_name) or time.monotonic() >= deadline:
+            break
+        contributor_page.wait_for_timeout(500)
     assert units.has_unit(display_name), "The redeemed unit must appear in the contributor's list"
     row = units.unit_row(display_name)
     expect(row.get_by_text("2 admins", exact=True).first).to_be_visible(timeout=10_000)
