@@ -121,12 +121,86 @@ class SharePage(BasePage):
         Args:
             permission_level: ``"READ"`` or ``"WRITE"``.
         """
-        label_text = (
-            "Read (view campaigns and orders)" if permission_level == "READ" else "Write (edit campaigns and orders)"
-        )
-        checkbox = self.page.get_by_label(label_text, exact=False)
-        if not checkbox.is_checked():
+        self.set_permission(permission_level, True)
+
+    # ------------------------------------------------------------------
+    # Permission checkbox controls (ScoutManagementPage)
+    # ------------------------------------------------------------------
+
+    _PERMISSION_LABELS: dict[str, str] = {
+        "READ": "Read (view campaigns and orders)",
+        "WRITE": "Write (edit campaigns and orders)",
+    }
+
+    def permission_checkbox(self, permission_level: str) -> Locator:
+        """Return the locator for the *permission_level* checkbox.
+
+        Args:
+            permission_level: ``"READ"`` or ``"WRITE"``.
+        """
+        return self.page.get_by_label(self._PERMISSION_LABELS[permission_level], exact=False)
+
+    def set_permission(self, permission_level: str, checked: bool) -> None:
+        """Check or uncheck the *permission_level* checkbox.
+
+        READ and WRITE toggle independently; the backend accepts WRITE-only
+        invites (a WRITE share grants write access), so no implicit pairing
+        is applied here.
+
+        Args:
+            permission_level: ``"READ"`` or ``"WRITE"``.
+            checked: Desired checked state.
+        """
+        checkbox = self.permission_checkbox(permission_level)
+        if checked and not checkbox.is_checked():
             checkbox.check()
+        elif not checked and checkbox.is_checked():
+            checkbox.uncheck()
+
+    def permission_checked(self, permission_level: str) -> bool:
+        """Return whether the *permission_level* checkbox is checked."""
+        return self.permission_checkbox(permission_level).is_checked()
+
+    def generate_invite_enabled(self) -> bool:
+        """Return whether the *Generate New Invite* button is enabled.
+
+        The button is disabled while a creation is pending and when no
+        permission is selected.
+        """
+        return self._generate_invite_button().is_enabled()
+
+    def empty_selection_hint_visible(self) -> bool:
+        """Return whether the empty-permission guidance hint is visible.
+
+        The hint (``data-testid="invite-permissions-hint"``) explains why
+        *Generate New Invite* is disabled when no permission is selected.
+        """
+        return self.page.get_by_test_id("invite-permissions-hint").is_visible()
+
+    def invite_row(self, invite_code: str) -> Locator:
+        """Return the invites-table row locator for *invite_code*."""
+        return self.page.get_by_role("row").filter(has_text=invite_code)
+
+    def invite_row_permissions(self, invite_code: str) -> str:
+        """Return the permissions chip text of the invite row for *invite_code*.
+
+        Args:
+            invite_code: Invite code shown in the row.
+        """
+        return self.invite_row(invite_code).get_by_role("cell").nth(1).inner_text()
+
+    def delete_invite(self, invite_code: str) -> None:
+        """Delete the invite *invite_code* through its confirmation dialog.
+
+        Waits for the row to disappear from the invites table.
+
+        Args:
+            invite_code: Invite code to delete.
+        """
+        self.invite_row(invite_code).get_by_label("Delete invite").click()
+        dialog = self.wait_for_dialog("Delete Invite Code?")
+        dialog.get_by_role("button", name="Delete", exact=True).click()
+        expect(self.invite_row(invite_code)).to_be_hidden(timeout=10_000)
 
     def get_invite_link(self) -> str:
         """Return the raw invite code from the success alert.

@@ -58,6 +58,8 @@ import {
 import { ensureProfileId } from '../lib/ids';
 import { formatDisplayDate } from '../lib/date-utils';
 import { brand } from '../lib/theme';
+import { extractErrorCode, mapErrorCodeToMessage } from '../lib/errorCodes';
+import type { GraphQLErrorExtensions } from '../lib/errorCodes';
 import type { GqlSellerProfile, GqlShare, GqlProfileInvite } from '../types';
 
 // Helper to get display email for a share
@@ -240,21 +242,56 @@ const ProfileNotFoundError: React.FC = () => <Alert severity="error">Profile not
 // Helper component for new invite code alert
 const NewInviteCodeAlert: React.FC<{
   inviteCode: string | null;
+  permissions: string[] | null;
   copiedCode: string | null;
   onCopy: (code: string) => void;
-}> = ({ inviteCode, copiedCode, onCopy }) =>
+}> = ({ inviteCode, permissions, copiedCode, onCopy }) =>
   hasNewInviteCode(inviteCode) && inviteCode ? (
     <Alert severity="success" sx={{ mb: 2 }}>
       <Stack direction="row" spacing={2} alignItems="center" flexWrap="wrap">
         <Typography variant="body2" sx={{ wordBreak: 'break-all' }}>
           <strong>New Invite Code:</strong> {inviteCode}
         </Typography>
+        {permissions && permissions.length > 0 ? (
+          <Typography variant="body2">
+            <strong>Permissions:</strong> {permissions.join(', ')}
+          </Typography>
+        ) : null}
         <Button size="small" startIcon={<CopyIcon />} onClick={() => onCopy(inviteCode)}>
           {getCopyButtonText(copiedCode, inviteCode)}
         </Button>
       </Stack>
     </Alert>
   ) : null;
+
+interface SharingGraphQLError {
+  message?: string;
+  extensions?: GraphQLErrorExtensions;
+}
+
+// Helper to pull the first GraphQL error off an Apollo CombinedGraphQLErrors
+// rejection (plain network failures carry no `errors` list).
+const firstGraphQLError = (err: unknown): SharingGraphQLError | undefined => {
+  const gqlErrors = (err as { errors?: SharingGraphQLError[] } | undefined)?.errors;
+  if (!Array.isArray(gqlErrors) || gqlErrors.length === 0) {
+    return undefined;
+  }
+  return gqlErrors[0];
+};
+
+// Helper to derive a user-facing message from a failed sharing mutation.
+// Apollo rejects with CombinedGraphQLErrors (a list of GraphQL errors carrying
+// backend error codes in extensions) for GraphQL failures and with a plain
+// Error for network failures; map known codes to the shared vocabulary and
+// fall back to the raw message.
+// eslint-disable-next-line react-refresh/only-export-components -- exported for unit tests
+export const getSharingErrorMessage = (err: unknown, fallback: string): string => {
+  const gqlError = firstGraphQLError(err);
+  if (gqlError) {
+    return mapErrorCodeToMessage(extractErrorCode(gqlError.extensions), gqlError.message || fallback);
+  }
+  return (err as Error)?.message || fallback;
+};
 
 // Helper to toggle permission in array
 // eslint-disable-next-line react-refresh/only-export-components -- exported for unit tests
@@ -385,6 +422,8 @@ export const ScoutManagementPage: React.FC = () => {
   const [deleteSuccess, setDeleteSuccess] = useState(false);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
   const [invitePermissions, setInvitePermissions] = useState<string[]>(['READ']);
+  const [createdInvitePermissions, setCreatedInvitePermissions] = useState<string[] | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [deleteInviteConfirmOpen, setDeleteInviteConfirmOpen] = useState(false);
   const [deletingInviteCode, setDeletingInviteCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
@@ -474,10 +513,11 @@ export const ScoutManagementPage: React.FC = () => {
 
   // Create profile invite
   const [createInvite, { loading: creatingInvite }] = useMutation<{
-    createProfileInvite: { inviteCode: string };
+    createProfileInvite: { inviteCode: string; permissions?: string[] };
   }>(CREATE_PROFILE_INVITE, {
     onCompleted: (data) => {
       setInviteCode(data.createProfileInvite.inviteCode);
+      setCreatedInvitePermissions(data.createProfileInvite.permissions ?? null);
       void refetchInvites();
     },
   });
@@ -521,7 +561,16 @@ export const ScoutManagementPage: React.FC = () => {
     /* v8 ignore start -- dbProfileId is always present when page is rendered; defensive guard */
     if (!dbProfileId) return;
     /* v8 ignore stop */
-    await maybeCreateInvite(canCreate, createInvite, dbProfileId, invitePermissions, setInvitePermissions);
+    setCreateError(null);
+    try {
+      await maybeCreateInvite(canCreate, createInvite, dbProfileId, invitePermissions, setInvitePermissions);
+    } catch (err) {
+      // Surface the failure inline instead of letting it escape as an unhandled
+      // rejection: the global toast alone is easy to miss, and a silent no-op
+      // reads to the user as a broken control. Permissions stay selected so a
+      // retry does not have to rebuild the selection.
+      setCreateError(getSharingErrorMessage(err, 'Failed to create invite. Please try again.'));
+    }
   };
 
   const handleDeleteInvite = async () => {
@@ -529,7 +578,13 @@ export const ScoutManagementPage: React.FC = () => {
     /* v8 ignore start -- dbProfileId is always present when page is rendered; defensive guard */
     if (!dbProfileId) return;
     /* v8 ignore stop */
-    await maybeDeleteInvite(canDelete, deleteInvite, dbProfileId, deletingInviteCode);
+    try {
+      await maybeDeleteInvite(canDelete, deleteInvite, dbProfileId, deletingInviteCode);
+    } catch (err) {
+      // Rethrow a mapped message so ConfirmDialog keeps the dialog open and
+      // shows the failure instead of closing silently or showing raw text.
+      throw new Error(getSharingErrorMessage(err, 'Failed to delete invite. Please try again.'));
+    }
   };
 
   /* v8 ignore start -- async handlers requiring complex GraphQL mocking and confirmation dialogs */
@@ -648,7 +703,12 @@ export const ScoutManagementPage: React.FC = () => {
             Generate invite codes to share this profile with others. Codes expire after 14 days.
           </Typography>
 
-          <NewInviteCodeAlert inviteCode={inviteCode} copiedCode={copiedCode} onCopy={handleCopyCode} />
+          <NewInviteCodeAlert
+            inviteCode={inviteCode}
+            permissions={createdInvitePermissions}
+            copiedCode={copiedCode}
+            onCopy={handleCopyCode}
+          />
 
           <Stack spacing={2} sx={{ mb: 2 }}>
             <Typography variant="subtitle2">Permissions for new invites:</Typography>
@@ -672,11 +732,22 @@ export const ScoutManagementPage: React.FC = () => {
                 label="Write (edit campaigns and orders)"
               />
             </Stack>
+            {invitePermissions.length === 0 ? (
+              <Typography variant="caption" color="text.secondary" data-testid="invite-permissions-hint">
+                Select at least one permission to generate an invite. Read and Write can be combined.
+              </Typography>
+            ) : null}
           </Stack>
+
+          {createError ? (
+            <Alert severity="error" onClose={() => setCreateError(null)} sx={{ mb: 2 }}>
+              {createError}
+            </Alert>
+          ) : null}
 
           <Button
             variant="contained"
-            startIcon={<AddIcon />}
+            startIcon={creatingInvite ? <CircularProgress size={16} color="inherit" /> : <AddIcon />}
             onClick={() => {
               void handleCreateInvite();
             }}
