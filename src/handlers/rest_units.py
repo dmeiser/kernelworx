@@ -257,7 +257,6 @@ def _commit_invite_redeem(
     uow.delete(
         tables.units.table_name, {"pk": unit_pk, "sk": f"INVITE#{code}"}, condition_expression="attribute_exists(pk)"
     )
-    next_active = max(0, int(meta.get("activeInviteCount", 1)) - 1)
     if existing_grant is None:
         uow.put(
             tables.units.table_name,
@@ -275,18 +274,19 @@ def _commit_invite_redeem(
         uow.update(
             tables.units.table_name,
             {"pk": unit_pk, "sk": "METADATA"},
-            "SET adminCount = adminCount + :one, activeInviteCount = :cnt, version = version + :one, "
-            "updatedAt = :now, updatedByAccountId = :caller",
+            "SET adminCount = adminCount + :one, activeInviteCount = activeInviteCount - :one, "
+            "version = version + :one, updatedAt = :now, updatedByAccountId = :caller",
             condition_expression="attribute_exists(pk)",
-            expression_attribute_values={":one": 1, ":cnt": next_active, ":now": now, ":caller": caller},
+            expression_attribute_values={":one": 1, ":now": now, ":caller": caller},
         )
     else:
         uow.update(
             tables.units.table_name,
             {"pk": unit_pk, "sk": "METADATA"},
-            "SET activeInviteCount = :cnt, version = version + :one, updatedAt = :now, updatedByAccountId = :caller",
+            "SET activeInviteCount = activeInviteCount - :one, version = version + :one, "
+            "updatedAt = :now, updatedByAccountId = :caller",
             condition_expression="attribute_exists(pk)",
-            expression_attribute_values={":one": 1, ":cnt": next_active, ":now": now, ":caller": caller},
+            expression_attribute_values={":one": 1, ":now": now, ":caller": caller},
         )
     idem.attach_put(
         uow, actor_id=caller, op="redeemUnitInvite", scope=code, fingerprint=fingerprint, result_payload=result
@@ -368,11 +368,15 @@ def create_unit(req: HttpRequest) -> HttpResponse:
     return json_response(result, status_code=201)
 
 
+def _unit_detail_response(meta: Mapping[str, Any], *, sign_qr: bool = True) -> HttpResponse:
+    live_count = len(_live_unit_invites(str(meta["unitId"]), int(time.time())))
+    return json_response(format_unit_detail(meta, sign_qr=sign_qr, active_invite_count=live_count))
+
+
 def get_unit(req: HttpRequest) -> HttpResponse:
     assert req.caller_account_id is not None
     meta, _ = unit_auth.verify_unit_admin(req.caller_account_id, req.path_params["unitId"])
-    live_count = len(_live_unit_invites(str(meta["unitId"]), int(time.time())))
-    return json_response(format_unit_detail(meta, sign_qr=True, active_invite_count=live_count))
+    return _unit_detail_response(meta, sign_qr=True)
 
 
 def update_unit(req: HttpRequest) -> HttpResponse:
@@ -395,7 +399,7 @@ def update_unit(req: HttpRequest) -> HttpResponse:
         _check_duplicate_metadata(new_meta_key, exclude_unit_pk=unit_pk)
     updates["metadataKey"] = new_meta_key
     applied = _update_unit_metadata_tx(unit_pk, updates, expected_version, req.caller_account_id, utc_now_iso())
-    return json_response(format_unit_detail({**meta, **applied}, sign_qr=True))
+    return _unit_detail_response({**meta, **applied}, sign_qr=True)
 
 
 def list_unit_admins(req: HttpRequest) -> HttpResponse:

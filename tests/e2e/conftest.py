@@ -283,6 +283,52 @@ def _delete_profile_dependents(
         campaigns.delete_item(Key={"profileId": campaign["profileId"], "campaignId": campaign_id})
 
 
+def _revoke_shared_unit_admin_grant(units: Any, unit_id: str, account_id: str) -> None:
+    client = units.meta.client
+    try:
+        client.transact_write_items(
+            TransactItems=[
+                {
+                    "Delete": {
+                        "TableName": units.name,
+                        "Key": {"pk": {"S": unit_id}, "sk": {"S": f"GRANT#{account_id}"}},
+                        "ConditionExpression": "attribute_exists(pk)",
+                    }
+                },
+                {
+                    "Update": {
+                        "TableName": units.name,
+                        "Key": {"pk": {"S": unit_id}, "sk": {"S": "METADATA"}},
+                        "UpdateExpression": "SET adminCount = adminCount - :one, version = version + :one",
+                        "ConditionExpression": "adminCount > :one",
+                        "ExpressionAttributeValues": {":one": {"N": "1"}},
+                    }
+                },
+            ]
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != "TransactionCanceledException":
+            raise
+
+
+def _cleanup_aws_table_name(logical_name: str) -> str:
+    explicit = os.getenv(f"{logical_name.upper()}_TABLE_NAME", "").strip()
+    if explicit:
+        return explicit
+    region = os.getenv("TEST_REGION", "us-east-1")
+    region_abbrev = "".join(part[0] for part in region.split("-") if part)
+    base_url = os.getenv("E2E_BASE_URL", "https://dev.kernelworx.app")
+    host = (urllib.parse.urlparse(base_url).hostname or "").lower()
+    if host in ("kernelworx.app", "www.kernelworx.app"):
+        environment = "prod"
+    elif not host or host == "localhost" or host.endswith(".localhost"):
+        environment = "dev"
+    else:
+        environment = host.split(".")[0]
+    dashed = logical_name.replace("_", "-")
+    return f"kernelworx-{dashed}-{region_abbrev}-{environment}"
+
+
 def _cleanup_units_for_accounts(
     account_ids: set[str],
     units: Any,
@@ -307,7 +353,7 @@ def _cleanup_units_for_accounts(
             _delete_unit_tree(unit_id, units, ledger, s3_client, exports_bucket)
         else:
             for account_id in account_ids:
-                units.delete_item(Key={"pk": unit_id, "sk": f"GRANT#{account_id}"})
+                _revoke_shared_unit_admin_grant(units, unit_id, account_id)
     for account_id in account_ids:
         throttles.delete_item(Key={"key": f"UNIT_INVITE_REDEMPTION#{account_id}#WINDOW#{utc_hour}"})
 
@@ -330,11 +376,11 @@ def _run_units_python_cleanup() -> None:
     region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
     endpoint_kwargs = _boto3_endpoint_kwargs()
     dynamodb = boto3.resource("dynamodb", region_name=region, **endpoint_kwargs)
-    accounts = dynamodb.Table(_cleanup_table_name("accounts"))
-    profiles = dynamodb.Table(_cleanup_table_name("profiles"))
-    units = dynamodb.Table(_cleanup_table_name("units"))
-    ledger = dynamodb.Table(_cleanup_table_name("unit_campaign_ledger"))
-    throttles = dynamodb.Table(_cleanup_table_name("public_order_throttles"))
+    accounts = dynamodb.Table(_cleanup_aws_table_name("accounts"))
+    profiles = dynamodb.Table(_cleanup_aws_table_name("profiles"))
+    units = dynamodb.Table(_cleanup_aws_table_name("units"))
+    ledger = dynamodb.Table(_cleanup_aws_table_name("unit_campaign_ledger"))
+    throttles = dynamodb.Table(_cleanup_aws_table_name("public_order_throttles"))
     exports_bucket = os.getenv("EXPORTS_BUCKET", "").strip()
     s3_client = boto3.client("s3", region_name=region, **endpoint_kwargs) if exports_bucket else None
     try:

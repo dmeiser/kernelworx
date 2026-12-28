@@ -539,6 +539,34 @@ def _delete_e2e_catalogs(ddb: Any, tables: dict[str, str], account_ids: set[str]
                 catalogs.delete_item(Key={"catalogId": catalog_id})
 
 
+def _revoke_shared_unit_admin_grant(units: Any, unit_id: str, account_id: str) -> None:
+    client = units.meta.client
+    try:
+        client.transact_write_items(
+            TransactItems=[
+                {
+                    "Delete": {
+                        "TableName": units.name,
+                        "Key": {"pk": {"S": unit_id}, "sk": {"S": f"GRANT#{account_id}"}},
+                        "ConditionExpression": "attribute_exists(pk)",
+                    }
+                },
+                {
+                    "Update": {
+                        "TableName": units.name,
+                        "Key": {"pk": {"S": unit_id}, "sk": {"S": "METADATA"}},
+                        "UpdateExpression": "SET adminCount = adminCount - :one, version = version + :one",
+                        "ConditionExpression": "adminCount > :one",
+                        "ExpressionAttributeValues": {":one": {"N": "1"}},
+                    }
+                },
+            ]
+        )
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != "TransactionCanceledException":
+            raise
+
+
 def cleanup_dynamodb_users(
     ddb: Any,
     tables: dict[str, str],
@@ -580,7 +608,7 @@ def cleanup_dynamodb_users(
             _delete_unit_tree(unit_id, units, ledger, s3_client, exports_bucket)
         else:
             for account_id in account_items:
-                units.delete_item(Key={"pk": unit_id, "sk": f"GRANT#{account_id}"})
+                _revoke_shared_unit_admin_grant(units, unit_id, account_id)
 
     for account_id, account_item in account_items.items():
         for share in _query_partition(

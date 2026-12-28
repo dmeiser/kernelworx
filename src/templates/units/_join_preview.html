@@ -29,12 +29,16 @@
         <select id="kw-join-profile-select" class="kw-select" name="profileId" data-join-profile-select required>
           {% for ep in preview.eligibleProfiles %}
           {% set membership = ep.get('existingMembership') %}
+          {% set matching_ids = ep.matchingCampaigns | map(attribute='campaignId') | list %}
+          {% set has_stored_campaign = membership and (membership.campaignId in matching_ids) %}
+          {% set removed_missing = membership and membership.status == 'REMOVED' and not has_stored_campaign %}
           <option
             value="{{ ep.profileId }}"
-            data-membership-status="{{ membership.status if membership else '' }}"
-            data-membership-campaign-id="{{ membership.campaignId if membership else '' }}"
+            data-membership-status="{{ 'REMOVED_MISSING' if removed_missing else (membership.status if membership else '') }}"
+            data-membership-campaign-id="{{ membership.campaignId if has_stored_campaign else '' }}"
+            {% if removed_missing %}disabled{% endif %}
           >
-            {{ ep.sellerName }}{% if membership and membership.status == 'ACTIVE' %} (Already joined){% elif membership and membership.status == 'REMOVED' %} (Previously joined — will reactivate){% endif %}
+            {{ ep.sellerName }}{% if membership and membership.status == 'ACTIVE' %} (Already joined){% elif removed_missing %} (Original campaign deleted — cannot rejoin){% elif membership and membership.status == 'REMOVED' and has_stored_campaign %} (Previously joined — will reactivate){% endif %}
           </option>
           {% endfor %}
         </select>

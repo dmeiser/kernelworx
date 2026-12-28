@@ -801,8 +801,8 @@ function syncPublicFormIfQty(target: Element): void {
   if (publicForm && target.matches('input[name^="qty_"]')) recalcPublicOrderTotal(publicForm);
 }
 
-function syncJoinCampaignGroup(group: HTMLOptGroupElement, selectedProfileId: string, locked: boolean): void {
-  const matches = !locked && group.dataset.profileId === selectedProfileId;
+function syncJoinCampaignGroup(group: HTMLOptGroupElement, selectedProfileId: string): void {
+  const matches = group.dataset.profileId === selectedProfileId;
   group.hidden = !matches;
   group.disabled = !matches;
 }
@@ -845,9 +845,8 @@ function lockedMembershipCampaignId(option: HTMLOptionElement | undefined): stri
 }
 
 function syncJoinCampaignControls(campaignSelect: HTMLSelectElement, profileId: string, lockedId: string): void {
-  const locked = Boolean(lockedId);
   for (const group of Array.from(campaignSelect.querySelectorAll('optgroup'))) {
-    syncJoinCampaignGroup(group, profileId, locked);
+    syncJoinCampaignGroup(group, profileId);
   }
   for (const option of Array.from(campaignSelect.querySelectorAll('option'))) {
     syncJoinCampaignOption(option, profileId, lockedId);
@@ -942,6 +941,14 @@ function resolveConnectedInviteFallback(detail: HtmxBeforeSwapDetail): [HTMLForm
   return [form, resultTarget];
 }
 
+function handleResponseErrorCapture(evt: Event): void {
+  const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
+  if (!detail || !isProfileInviteNotFound(detail)) return;
+  if (!resolveConnectedInviteFallback(detail)) return;
+  // Suppress htmxBridge's 422 error toast while beforeSwap runs the unit-invite fallback.
+  evt.stopPropagation();
+}
+
 function handleBeforeSwap(evt: Event): void {
   const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
   if (!detail || !isProfileInviteNotFound(detail)) return;
@@ -965,19 +972,22 @@ function isEventInsideElement(evt: Event, container: Element): boolean {
   return evt.target instanceof Node && container.contains(evt.target);
 }
 
-function resolveUnitDetailRefreshUrl(main: Element): string | null {
+function resolveUnitDetailRefreshRoot(main: Element): { root: Element; url: string } | null {
   const root = main.querySelector('#kw-unit-detail-root');
   const rawUrl = root?.getAttribute('data-refresh-url') ?? null;
-  return isSafeRefreshUrl(rawUrl, '/api/ui/units/') ? rawUrl : null;
+  if (!root || !isSafeRefreshUrl(rawUrl, '/api/ui/units/')) return null;
+  return { root, url: rawUrl };
 }
 
 function handleUnitDetailRefresh(evt: Event): void {
   const main = document.getElementById(MAIN_CONTENT_ID);
   if (!main || !isEventInsideElement(evt, main)) return;
-  const refreshUrl = resolveUnitDetailRefreshUrl(main);
-  if (!refreshUrl) return;
-  htmx.trigger?.(main, 'htmx:abort');
-  void Promise.resolve(htmx.ajax('get', refreshUrl, { target: main, source: main, swap: 'innerHTML' })).catch(() => {});
+  const refresh = resolveUnitDetailRefreshRoot(main);
+  if (!refresh) return;
+  htmx.trigger?.(refresh.root, 'htmx:abort');
+  void Promise.resolve(htmx.ajax('get', refresh.url, { target: main, source: refresh.root, swap: 'innerHTML' })).catch(
+    () => {},
+  );
 }
 
 function handleAfterSwap(evt: Event): void {
@@ -1011,6 +1021,7 @@ export function installFormInteractions(): () => void {
   document.addEventListener('kw:unit-detail-refresh', handleUnitDetailRefresh);
   document.addEventListener('kw:auth-cleared', handleAuthCleared);
   document.body.addEventListener('htmx:confirm', handlePublicOrderConfirm);
+  document.body.addEventListener('htmx:responseError', handleResponseErrorCapture, true);
   document.body.addEventListener('htmx:beforeSwap', handleBeforeSwap);
   document.body.addEventListener('htmx:afterRequest', handleAfterRequest);
   document.body.addEventListener('htmx:afterSwap', handleAfterSwap);
@@ -1026,6 +1037,7 @@ export function installFormInteractions(): () => void {
     document.removeEventListener('kw:unit-detail-refresh', handleUnitDetailRefresh);
     document.removeEventListener('kw:auth-cleared', handleAuthCleared);
     document.body.removeEventListener('htmx:confirm', handlePublicOrderConfirm);
+    document.body.removeEventListener('htmx:responseError', handleResponseErrorCapture, true);
     document.body.removeEventListener('htmx:beforeSwap', handleBeforeSwap);
     document.body.removeEventListener('htmx:afterRequest', handleAfterRequest);
     document.body.removeEventListener('htmx:afterSwap', handleAfterSwap);

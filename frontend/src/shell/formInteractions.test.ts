@@ -1244,6 +1244,12 @@ describe('shell/formInteractions', () => {
       shouldSwap: true,
       isError: true,
     };
+    const respErrBubble = vi.fn();
+    document.body.addEventListener('htmx:responseError', respErrBubble);
+    document.body.dispatchEvent(new CustomEvent('htmx:responseError', { detail: fallbackDetail }));
+    expect(respErrBubble).not.toHaveBeenCalled();
+    document.body.removeEventListener('htmx:responseError', respErrBubble);
+
     document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: fallbackDetail }));
     expect(fallbackDetail.shouldSwap).toBe(false);
     expect(fallbackDetail.isError).toBe(false);
@@ -1347,6 +1353,9 @@ describe('shell/formInteractions', () => {
     profileSelect.value = 'PROFILE#p3';
     profileSelect.dispatchEvent(new Event('change', { bubbles: true }));
     expect(campaignSelect.value).toBe('CAMPAIGN#c3');
+    expect(campaignSelect.querySelector<HTMLOptGroupElement>('optgroup[data-profile-id="PROFILE#p3"]')?.disabled).toBe(
+      false,
+    );
     expect(isOptDisabled(campaignSelect, '')).toBe(true);
   });
 
@@ -1377,10 +1386,10 @@ describe('shell/formInteractions', () => {
     root.setAttribute('data-refresh-url', '/api/ui/units/UNIT%231');
     vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('refresh boom'));
     main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
-    expect(htmx.trigger).toHaveBeenCalledWith(main, 'htmx:abort');
+    expect(htmx.trigger).toHaveBeenCalledWith(root, 'htmx:abort');
     expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/units/UNIT%231', {
       target: main,
-      source: main,
+      source: root,
       swap: 'innerHTML',
     });
   });
