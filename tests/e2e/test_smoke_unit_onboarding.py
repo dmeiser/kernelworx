@@ -154,6 +154,7 @@ def test_edit_unit_display_name(owner_page: Page, _module_state: dict[str, str])
     units.goto()
     assert units.has_unit(new_name), f"Renamed unit '{new_name}' must appear in the list"
     assert not units.has_unit(old_name), f"Old display name '{old_name}' must not linger"
+    _module_state["unit_display_name"] = new_name
 
 
 @pytest.mark.smoke
