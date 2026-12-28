@@ -605,12 +605,14 @@ describe('islands/media-admin-island', () => {
     selfInput.dispatchEvent(new Event('input'));
     selfConfirm.click();
     selfDialog.dispatchEvent(new Event('close'));
-    expect(selfInput.value).toBe('DELETE');
+    expect(selfInput.value).toBe('');
+    expect(selfConfirm.disabled).toBe(true);
     selfConfirm.disabled = false;
     selfConfirm.click();
     expect(selfFetch).toHaveBeenCalledTimes(2);
     resolveSelf(new Response(null, { status: 500 }));
     await vi.waitFor(() => expect(selfInput.disabled).toBe(false));
+    expect(selfConfirm.disabled).toBe(true);
   });
 
   it('guards in-flight admin purge re-entry even if button is force-enabled', async () => {
@@ -632,5 +634,51 @@ describe('islands/media-admin-island', () => {
     expect(adminFetch).toHaveBeenCalledTimes(1);
     resolveAdmin(new Response(null, { status: 500 }));
     await vi.waitFor(() => expect(adminConfirm.disabled).toBe(false));
+  });
+
+  it('closes portaled admin dialog on disconnect and blocks uploader cancel while uploading', async () => {
+    const drawer = document.createElement('div');
+    drawer.className = 'kw-drawer';
+    const sibling = document.createElement('button');
+    sibling.setAttribute('aria-label', 'Delete user a@example.com');
+    const host = document.createElement('div');
+    const admin = document.createElement('kw-account-purge-stepper');
+    admin.setAttribute('data-mode', 'admin');
+    admin.setAttribute('data-account-id', 'acct-portal');
+    host.append(sibling, admin);
+    document.body.append(drawer, host);
+    sibling.click();
+    expect(drawer.getAttribute('aria-hidden')).toBe('true');
+    admin.remove();
+    expect(drawer.hasAttribute('aria-hidden')).toBe(false);
+
+    let resolveUpload!: (r: Response) => void;
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementationOnce(
+      () => new Promise<Response>((r) => (resolveUpload = r)),
+    );
+    const dlg = document.createElement('dialog');
+    const uploader = document.createElement('kw-qr-uploader');
+    uploader.setAttribute('data-method-name', 'Venmo');
+    dlg.appendChild(uploader);
+    document.body.appendChild(dlg);
+    const input = uploader.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', {
+      value: [new File([new Uint8Array([1, 2, 3])], 'qr.png', { type: 'image/png' })],
+      configurable: true,
+    });
+    input.dispatchEvent(new Event('change'));
+    const idleCancel = new Event('cancel', { cancelable: true });
+    dlg.dispatchEvent(idleCancel);
+    expect(idleCancel.defaultPrevented).toBe(false);
+    Array.from(uploader.querySelectorAll('button'))
+      .find((b) => b.textContent?.includes('Upload'))!
+      .click();
+    const cancelEvt = new Event('cancel', { cancelable: true });
+    dlg.dispatchEvent(cancelEvt);
+    expect(cancelEvt.defaultPrevented).toBe(true);
+    dlg.dispatchEvent(new Event('close'));
+    expect(uploader.textContent).toContain('Uploading QR code...');
+    resolveUpload(new Response(null, { status: 500 }));
+    await vi.waitFor(() => expect(uploader.textContent).toContain('Failed'));
   });
 });

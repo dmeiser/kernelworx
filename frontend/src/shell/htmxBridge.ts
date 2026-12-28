@@ -96,14 +96,15 @@ function completeShellSignOut(): void {
 registerSignOutCleanup(completeShellSignOut);
 
 function buildLoginRedirectPath(safePath: string): string {
-  if (safePath === '/login' || safePath.startsWith('/login?')) return '/login';
+  if (safePath === '/login' || safePath.startsWith('/login?')) return safePath;
   return `/login?redirect=${encodeURIComponent(safePath)}`;
 }
 
 export function redirectToLogin(currentPath?: string): void {
+  clearAuthShellState();
+  if (currentPath === undefined && window.location.pathname === '/login') return;
   const raw = currentPath ?? `${window.location.pathname}${window.location.search}`;
   const safe = sanitizeRedirect(raw, '/home');
-  clearAuthShellState();
   navigate(buildLoginRedirectPath(safe), true);
 }
 
@@ -486,17 +487,28 @@ function renderStandardInlineError(target: Element, status: number, bodyText: st
   appendStandardError(target, alert, pathname);
 }
 
+function resolveInlineErrorTarget(target: Element): Element | null {
+  if (target.tagName !== 'SELECT') return target;
+  const selector = target.getAttribute('hx-target-error') ?? target.closest('form')?.getAttribute('hx-target-422');
+  return selector ? document.querySelector(selector) : null;
+}
+
 export function renderInlineError(target: Element, status: number, bodyText: string, pathname: string): void {
-  clearEl(target);
+  const resolved = resolveInlineErrorTarget(target);
+  if (!resolved) {
+    showToast(GENERIC_ERROR_TOAST, 'error');
+    return;
+  }
+  clearEl(resolved);
   if (pathname.startsWith('/r/')) {
-    renderReceiptLoadError(target);
+    renderReceiptLoadError(resolved);
     return;
   }
   if (isPublicBuyerPath(pathname)) {
-    renderPublicUnavailable(target);
+    renderPublicUnavailable(resolved);
     return;
   }
-  renderStandardInlineError(target, status, bodyText, pathname);
+  renderStandardInlineError(resolved, status, bodyText, pathname);
 }
 
 function handleConfigRequest(evt: Event): void {
@@ -762,7 +774,7 @@ export async function refreshShellFrame(): Promise<void> {
   });
   if (!res.ok) return;
   const html = await res.text();
-  if (!document.body.contains(frame)) return;
+  if (version !== getShellCacheVersion() || !document.body.contains(frame)) return;
   applyRefreshedShellHtml(frame, html);
 }
 
@@ -853,7 +865,14 @@ function isNarrowTabViewport(): boolean {
 function scrollTablistActive(tablist: HTMLElement): void {
   if (tablist.scrollWidth <= tablist.clientWidth) return;
   const activeTab = tablist.querySelector<HTMLElement>('.kw-tab--active');
-  activeTab?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  if (!activeTab) return;
+  const listRect = tablist.getBoundingClientRect();
+  const tabRect = activeTab.getBoundingClientRect();
+  if (tabRect.left < listRect.left) {
+    tablist.scrollLeft += tabRect.left - listRect.left;
+  } else if (tabRect.right > listRect.right) {
+    tablist.scrollLeft += tabRect.right - listRect.right;
+  }
 }
 
 export function scrollActiveTabIntoView(root: ParentNode = document): void {

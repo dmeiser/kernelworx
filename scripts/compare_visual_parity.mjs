@@ -142,7 +142,7 @@ export function getReflowRulesForRoute(diffManifest, routePath, viewportLabel = 
     for (const rule of entry.reflowRules || []) {
       const ruleRoutes = rule.routes || entry.routes;
       if (!ruleRoutes.includes('*') && !ruleRoutes.includes(routePath)) continue;
-      if (rule.viewports && viewportLabel && !rule.viewports.includes(viewportLabel)) continue;
+      if (rule.viewports && (!viewportLabel || !rule.viewports.includes(viewportLabel))) continue;
       rules.push(rule);
     }
   }
@@ -156,8 +156,7 @@ export function getIgnoreRegions(diffManifest, routePath, baseOracle, candidateO
   const shiftedDomMasks = [];
   for (const entry of diffManifest.intentionalChanges || []) {
     const masksPixels = entry.maskPixels ?? Boolean(entry.pixelOnly);
-    if (!masksPixels) continue;
-    if (entry.routes.includes('*') || entry.routes.includes(routePath)) {
+    if (masksPixels && (entry.routes.includes('*') || entry.routes.includes(routePath))) {
       maskSelectors.push(...(entry.selectors || []));
       domMaskSelectors.push(...(entry.domMaskSelectors || []));
     }

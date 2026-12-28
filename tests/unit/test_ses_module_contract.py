@@ -196,6 +196,8 @@ def test_lambda_ses_env_is_all_or_nothing() -> None:
         assert re.search(rf'variable "{var}"', source)
     assert '"public-orders" = {' in source
     assert "extra_env   = local.ses_env" in source
+    assert '"campaign-order-operations" = {' in source
+    assert "extra_env   = local.site_url_env" in source
 
 
 def test_iam_ses_grant_is_conditional_on_the_identity_arn() -> None:

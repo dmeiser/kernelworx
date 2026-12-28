@@ -291,9 +291,9 @@ describe('shell/formInteractions', () => {
     vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
     toggle.checked = true;
     toggle.dispatchEvent(new Event('change', { bubbles: true }));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/profiles?showReadOnlyProfiles=true', expect.anything());
+    await vi.waitFor(() =>
+      expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/profiles?showReadOnlyProfiles=true', expect.anything()),
+    );
 
     const navSpy = vi.spyOn(router, 'navigate').mockImplementation(() => {});
     const host = document.createElement('div');
@@ -926,5 +926,80 @@ describe('shell/formInteractions', () => {
     resolveFirst(new Response('{}', { status: 200 }));
     await vi.waitFor(() => expect(authFetch).toHaveBeenCalledTimes(2));
     expect(authFetch.mock.calls[1]?.[1]?.body).toContain('"showReadOnlyProfiles":"false"');
+    await vi.waitFor(() => expect(htmx.ajax).toHaveBeenCalledTimes(1));
+  });
+
+  it('reloads once after drain, keeps queued switch value on failure, and stops stale drains on cleanup', async () => {
+    document.body.innerHTML = '<div id="kw-scouts-page"></div><input id="show-read-only-switch" type="checkbox">';
+    const sw = document.getElementById('show-read-only-switch') as HTMLInputElement;
+    let resolveFirst!: (res: Response) => void;
+    const authFetch = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockImplementationOnce(() => new Promise<Response>((r) => (resolveFirst = r)))
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined as never);
+
+    sw.checked = true;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    sw.checked = false;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    sw.checked = true;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    resolveFirst(new Response(null, { status: 500 }));
+    await vi.waitFor(() => expect(authFetch).toHaveBeenCalledTimes(2));
+    expect(sw.checked).toBe(true);
+    await vi.waitFor(() => expect(ajaxSpy).toHaveBeenCalledTimes(1));
+    expect(ajaxSpy).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/profiles?showReadOnlyProfiles=true',
+      expect.objectContaining({ swap: 'outerHTML' }),
+    );
+  });
+
+  it('invalidates an in-flight read-only drain when cleaned up and reinstalled', async () => {
+    document.body.innerHTML = '<div id="kw-scouts-page"></div><input id="show-read-only-switch" type="checkbox">';
+    const sw = document.getElementById('show-read-only-switch') as HTMLInputElement;
+    let resolveOld!: (res: Response) => void;
+    const authFetch = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockImplementationOnce(() => new Promise<Response>((r) => (resolveOld = r)))
+      .mockResolvedValueOnce(new Response('{}', { status: 200 }));
+    const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined as never);
+
+    sw.checked = true;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    sw.checked = false;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    cleanup();
+    cleanup = installFormInteractions();
+    resolveOld(new Response('{}', { status: 200 }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(authFetch).toHaveBeenCalledTimes(1);
+    expect(ajaxSpy).not.toHaveBeenCalled();
+  });
+
+  it('handles missing scouts container and missing switch on async completion', async () => {
+    document.body.innerHTML = '<div id="kw-scouts-page"></div><input id="show-read-only-switch" type="checkbox">';
+    const sw = document.getElementById('show-read-only-switch') as HTMLInputElement;
+    let resolveOk!: (res: Response) => void;
+    let resolveFail!: (res: Response) => void;
+    vi.spyOn(bridge, 'authenticatedFetch')
+      .mockImplementationOnce(() => new Promise<Response>((r) => (resolveOk = r)))
+      .mockImplementationOnce(() => new Promise<Response>((r) => (resolveFail = r)));
+    const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined as never);
+
+    sw.checked = true;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    document.getElementById('kw-scouts-page')?.remove();
+    resolveOk(new Response('{}', { status: 200 }));
+    await vi.waitFor(() => expect(ajaxSpy).not.toHaveBeenCalled());
+
+    sw.checked = false;
+    sw.dispatchEvent(new Event('change', { bubbles: true }));
+    sw.remove();
+    await vi.waitFor(() => expect(typeof resolveFail).toBe('function'));
+    resolveFail(new Response(null, { status: 500 }));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Could not save profile visibility'));
   });
 });

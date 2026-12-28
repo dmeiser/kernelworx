@@ -88,7 +88,10 @@ export class KwQrUploader extends HTMLElement {
   private cancelBtn!: HTMLButtonElement;
   private uploadBtn!: HTMLButtonElement;
   private onDialogClose = (): void => {
-    this.resetSelection();
+    if (!this.uploading) this.resetSelection();
+  };
+  private onDialogCancel = (evt: Event): void => {
+    if (this.uploading) evt.preventDefault();
   };
 
   connectedCallback(): void {
@@ -183,10 +186,12 @@ export class KwQrUploader extends HTMLElement {
 
   private attachDialogClose(): void {
     this.parentDialog?.addEventListener('close', this.onDialogClose);
+    this.parentDialog?.addEventListener('cancel', this.onDialogCancel);
   }
 
   private detachDialogClose(): void {
     this.parentDialog?.removeEventListener('close', this.onDialogClose);
+    this.parentDialog?.removeEventListener('cancel', this.onDialogCancel);
     this.parentDialog = null;
   }
 
@@ -467,8 +472,6 @@ export class KwAccountPurgeStepper extends HTMLElement {
 
   disconnectedCallback(): void {
     this.detachSiblingTrigger();
-    this.portalDialog?.remove();
-    this.portalDialog = null;
   }
 
   private detachSiblingTrigger(): void {
@@ -477,8 +480,11 @@ export class KwAccountPurgeStepper extends HTMLElement {
     }
     this.siblingTrigger = null;
     this.onSiblingClick = null;
-    this.portalDialog?.remove();
-    this.portalDialog = null;
+    if (this.portalDialog) {
+      closeModalDialog(this.portalDialog);
+      this.portalDialog.remove();
+      this.portalDialog = null;
+    }
   }
 
   private renderAdminTrigger(): void {
@@ -659,10 +665,8 @@ export class KwAccountPurgeStepper extends HTMLElement {
       void this.runSelfDelete(dialog);
     });
     dialog.addEventListener('close', () => {
-      if (!this.inFlight) {
-        confirmInput.value = '';
-        deleteBtn.disabled = true;
-      }
+      confirmInput.value = '';
+      deleteBtn.disabled = true;
     });
     return dialog;
   }

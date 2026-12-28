@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -51,6 +51,31 @@ def parse_request_cents(value: Any, *, allow_zero: bool = False, max_cents: int 
     return _check_cents_bounds(cents, allow_zero=allow_zero, max_cents=max_cents)
 
 
+def _strip_trailing_zero_digits(digits: tuple[int, ...], exp: int) -> tuple[tuple[int, ...], int]:
+    end = len(digits)
+    while end > 0 and digits[end - 1] == 0:
+        end -= 1
+        exp += 1
+    return digits[:end], exp
+
+
+def _exact_dollars_to_cents(amount: Decimal, *, allow_zero: bool, max_cents: int | None) -> int:
+    tup = amount.as_tuple()
+    if not isinstance(tup.exponent, int):
+        raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
+    digits, exp = _strip_trailing_zero_digits(tup.digits, tup.exponent + 2)
+    if not digits:
+        return _check_cents_bounds(0, allow_zero=allow_zero, max_cents=max_cents)
+    if exp < 0:
+        raise AppError(ErrorCode.INVALID_INPUT, "Price must have at most 2 decimal places")
+    if tup.sign:
+        raise AppError(ErrorCode.INVALID_INPUT, _MIN_CENTS_MESSAGES[allow_zero])
+    if max_cents is not None and len(digits) + exp > len(str(max_cents)):
+        raise AppError(ErrorCode.INVALID_INPUT, f"cents must not exceed {max_cents}")
+    cents = int("".join(str(d) for d in digits)) * (10**exp)
+    return _check_cents_bounds(cents, allow_zero=allow_zero, max_cents=max_cents)
+
+
 def parse_dollars_to_cents(value: Any, *, allow_zero: bool = True, max_cents: int = MAX_PRICE_CENTS) -> int:
     if value is None or isinstance(value, bool):
         raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
@@ -59,14 +84,9 @@ def parse_dollars_to_cents(value: Any, *, allow_zero: bool = True, max_cents: in
         raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
     try:
         amount = Decimal(raw)
-    except InvalidOperation:
+    except DecimalException:
         raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number") from None
-    if not amount.is_finite():
-        raise AppError(ErrorCode.INVALID_INPUT, "Price must be a valid number")
-    scaled = amount * Decimal(100)
-    if scaled != scaled.to_integral_value():
-        raise AppError(ErrorCode.INVALID_INPUT, "Price must have at most 2 decimal places")
-    return _check_cents_bounds(int(scaled), allow_zero=allow_zero, max_cents=max_cents)
+    return _exact_dollars_to_cents(amount, allow_zero=allow_zero, max_cents=max_cents)
 
 
 def _is_integral_decimal(value: Any) -> bool:

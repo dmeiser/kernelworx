@@ -1205,4 +1205,61 @@ describe('extractDomOracle', () => {
       (globalThis as { document?: unknown }).document = prevDocument;
     }
   });
+
+  it('supports one-sided reflow bounds, null viewport filtering, and rule-level maskPixels', () => {
+    const manifest = {
+      intentionalChanges: [
+        {
+          id: 'rule_only_mask',
+          routes: ['/synthetic'],
+          maskPixels: false,
+          reflowRules: [
+            {
+              routes: ['/synthetic'],
+              viewports: ['390x844'],
+              selector: 'key=button|OnlyMobile#0',
+              maskPixels: true,
+              axes: { x: { min: 10 }, y: { max: -5 } },
+            },
+          ],
+        },
+      ],
+    };
+    expect(getReflowRulesForRoute(manifest, '/synthetic', null)).toEqual([]);
+    expect(getReflowRulesForRoute(manifest, '/synthetic', '390x844')).toHaveLength(1);
+    const oracle = {
+      elements: {
+        'button|OnlyMobile#0': {
+          tag: 'button',
+          role: 'button',
+          text: 'OnlyMobile',
+          rect: { x: 20, y: 100, width: 80, height: 30 },
+          styles: {},
+        },
+      },
+    };
+    const regions = getIgnoreRegions(manifest, '/synthetic', oracle, oracle, {
+      width: 390,
+      height: 844,
+      label: '390x844',
+    });
+    expect(regions).toHaveLength(1);
+    const candidate = {
+      elements: {
+        'button|OnlyMobile#0': {
+          tag: 'button',
+          role: 'button',
+          text: 'OnlyMobile',
+          rect: { x: 45, y: 80, width: 80, height: 30 },
+          styles: {},
+        },
+      },
+    };
+    expect(
+      compareDomOracles(oracle, candidate, {
+        tolerancePx: 0.5,
+        reflowRules: getReflowRulesForRoute(manifest, '/synthetic', '390x844'),
+      }).diffs,
+    ).toEqual([]);
+  });
 });

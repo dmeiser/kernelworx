@@ -169,8 +169,9 @@ describe('islands/auth-island', () => {
     vi.mocked(amplifyAuth.confirmSignIn).mockResolvedValueOnce({ isSignedIn: true } as never);
     formEl.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(amplifyAuth.confirmSignIn).toHaveBeenCalledWith({ challengeResponse: '123456' }));
-
-    (formEl.querySelector('button[type="button"]') as HTMLButtonElement).click();
+    const backBtn = formEl.querySelector('button[type="button"]') as HTMLButtonElement;
+    await vi.waitFor(() => expect(backBtn.disabled).toBe(false));
+    backBtn.click();
     const passkeyBtn = Array.from(formEl.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('Passkey'),
     ) as HTMLButtonElement;
@@ -995,5 +996,191 @@ describe('islands/auth-island', () => {
     resolveConfirm(undefined);
     await vi.waitFor(() => expect(authUtils.handleSignOutAndRedirect).toHaveBeenCalled());
     findButton(emailEl, 'Cancel', true).click();
+  });
+
+  it('guards stale TOTP back-nav, closed MFA setup verify, busy passkey delete, and concurrent disable MFA', async () => {
+    let rejectTotp!: (err: Error) => void;
+    vi.mocked(amplifyAuth.signIn).mockResolvedValueOnce({
+      isSignedIn: false,
+      nextStep: { signInStep: 'CONFIRM_SIGN_IN_WITH_TOTP_CODE' },
+    } as never);
+    vi.mocked(amplifyAuth.confirmSignIn).mockImplementationOnce(
+      () => new Promise((_r, rej) => (rejectTotp = rej)) as never,
+    );
+    const authForm = document.createElement('kw-auth-form');
+    document.body.appendChild(authForm);
+    (authForm.querySelector('#kw-login-email') as HTMLInputElement).value = 'a@b.com';
+    (authForm.querySelector('#kw-login-password') as HTMLInputElement).value = 'pw';
+    submitForm(authForm);
+    await vi.waitFor(() => expect(authForm.querySelector('#kw-mfa-code')).not.toBeNull());
+    (authForm.querySelector('#kw-mfa-code') as HTMLInputElement).value = '123456';
+    submitForm(authForm);
+    expect(findButton(authForm, 'Back to Login', true).disabled).toBe(true);
+    rejectTotp(new Error('late totp error'));
+    await vi.waitFor(() => expect(authForm.textContent).toContain('late totp error'));
+    expect(findButton(authForm, 'Back to Login', true).disabled).toBe(false);
+
+    vi.spyOn(mfaStatus, 'getMfaEnabledFromCognito').mockResolvedValue(false);
+    vi.mocked(amplifyAuth.setUpTOTP).mockResolvedValueOnce({
+      sharedSecret: 'SECRET',
+      getSetupUri: () => new URL('otpauth://totp/KernelWorx?secret=SECRET'),
+    } as never);
+    let rejectVerify!: (err: Error) => void;
+    vi.mocked(amplifyAuth.verifyTOTPSetup).mockImplementationOnce(
+      () => new Promise((_r, rej) => (rejectVerify = rej)) as never,
+    );
+    const mfaDlg = document.createElement('kw-mfa-dialog') as HTMLElement & { open: () => void; close: () => void };
+    document.body.appendChild(mfaDlg);
+    mfaDlg.open();
+    await vi.waitFor(() => expect(mfaDlg.querySelector('#kw-mfa-setup-code')).not.toBeNull());
+    (mfaDlg.querySelector('#kw-mfa-setup-code') as HTMLInputElement).value = '654321';
+    submitForm(mfaDlg);
+    mfaDlg.close();
+    rejectVerify(new Error('stale setup error'));
+    await Promise.resolve();
+    expect(mfaDlg.textContent).not.toContain('stale setup error');
+
+    vi.mocked(amplifyAuth.listWebAuthnCredentials).mockResolvedValue({
+      credentials: [{ credentialId: 'pk-1', friendlyCredentialName: 'Key 1' }],
+    } as never);
+    let resolveDel!: () => void;
+    vi.mocked(amplifyAuth.deleteWebAuthnCredential).mockImplementationOnce(
+      () => new Promise<void>((r) => (resolveDel = r)),
+    );
+    const pk = document.createElement('kw-passkey-manager');
+    document.body.appendChild(pk);
+    await vi.waitFor(() => expect(pk.textContent).toContain('Key 1'));
+    findButton(pk, 'Delete', true).click();
+    const pkDlg = pk.querySelector('dialog')!;
+    findButton(pkDlg, 'Delete', true).click();
+    expect(findButton(pk, 'Register', true).disabled).toBe(true);
+    resolveDel();
+    await vi.waitFor(() => expect(findButton(pk, 'Register', true).disabled).toBe(false));
+  });
+
+  it('keeps disable MFA submit disabled on error if password was cleared mid-flight', async () => {
+    vi.spyOn(mfaStatus, 'getMfaEnabledFromCognito').mockResolvedValue(true);
+    let rejectDisable!: (err: Error) => void;
+    vi.mocked(amplifyAuth.updatePassword).mockImplementationOnce(
+      () => new Promise((_r, rej) => (rejectDisable = rej)) as never,
+    );
+    const sec = document.createElement('kw-security-settings');
+    document.body.appendChild(sec);
+    await vi.waitFor(() => expect(sec.textContent).toContain('Disable MFA'));
+    findButton(sec, 'Disable MFA', true).click();
+    await vi.waitFor(() => expect(sec.querySelector('#kw-disable-mfa-pw')).not.toBeNull());
+    const pwInput = sec.querySelector('#kw-disable-mfa-pw') as HTMLInputElement;
+    pwInput.value = 'CurrentPass123!';
+    pwInput.dispatchEvent(new Event('input'));
+    const dlg = sec.querySelector('dialog')!;
+    submitForm(dlg);
+    pwInput.value = '';
+    pwInput.dispatchEvent(new Event('input'));
+    rejectDisable(new Error('wrong pw'));
+    await vi.waitFor(() => expect(dlg.textContent).toContain('wrong pw'));
+    expect(findButton(dlg, 'Disable', true).disabled).toBe(true);
+  });
+
+  it('ignores stale TOTP resolve and reject after switching back to login', async () => {
+    vi.mocked(router.navigate).mockClear();
+    let resolveTotp!: (v: unknown) => void;
+    let rejectTotp!: (err: Error) => void;
+    vi.mocked(amplifyAuth.signIn)
+      .mockResolvedValueOnce({ isSignedIn: false, nextStep: { signInStep: 'CONFIRM_SIGN_IN_WITH_TOTP_CODE' } } as never)
+      .mockResolvedValueOnce({
+        isSignedIn: false,
+        nextStep: { signInStep: 'CONFIRM_SIGN_IN_WITH_TOTP_CODE' },
+      } as never);
+    vi.mocked(amplifyAuth.confirmSignIn)
+      .mockImplementationOnce(() => new Promise((r) => (resolveTotp = r)) as never)
+      .mockImplementationOnce(() => new Promise((_r, rej) => (rejectTotp = rej)) as never);
+    const formEl = document.createElement('kw-auth-form') as HTMLElement & { connectedCallback: () => void };
+    document.body.appendChild(formEl);
+    (formEl.querySelector('#kw-login-email') as HTMLInputElement).value = 'a@b.com';
+    (formEl.querySelector('#kw-login-password') as HTMLInputElement).value = 'pw';
+    submitForm(formEl);
+    await vi.waitFor(() => expect(formEl.querySelector('#kw-mfa-code')).not.toBeNull());
+    (formEl.querySelector('#kw-mfa-code') as HTMLInputElement).value = '111111';
+    submitForm(formEl);
+    formEl.connectedCallback();
+    resolveTotp({ isSignedIn: true });
+    await Promise.resolve();
+    expect(router.navigate).not.toHaveBeenCalled();
+
+    (formEl.querySelector('#kw-login-email') as HTMLInputElement).value = 'a@b.com';
+    (formEl.querySelector('#kw-login-password') as HTMLInputElement).value = 'pw';
+    submitForm(formEl);
+    await vi.waitFor(() => expect(formEl.querySelector('#kw-mfa-code')).not.toBeNull());
+    (formEl.querySelector('#kw-mfa-code') as HTMLInputElement).value = '222222';
+    submitForm(formEl);
+    formEl.connectedCallback();
+    rejectTotp(new Error('stale totp'));
+    await Promise.resolve();
+    expect(formEl.textContent).not.toContain('stale totp');
+  });
+
+  it('ignores stale MFA setup completions after dialog close', async () => {
+    vi.spyOn(mfaStatus, 'getMfaEnabledFromCognito').mockResolvedValue(false);
+    vi.mocked(amplifyAuth.setUpTOTP).mockResolvedValue({
+      sharedSecret: 'SECRET',
+      getSetupUri: () => new URL('otpauth://totp/KernelWorx?secret=SECRET'),
+    } as never);
+    let resolveVerify!: (v: unknown) => void;
+    let resolvePref!: (v: unknown) => void;
+    vi.mocked(amplifyAuth.verifyTOTPSetup)
+      .mockImplementationOnce(() => new Promise((r) => (resolveVerify = r)) as never)
+      .mockResolvedValueOnce(undefined as never);
+    vi.mocked(amplifyAuth.updateMFAPreference).mockImplementationOnce(
+      () => new Promise((r) => (resolvePref = r)) as never,
+    );
+    vi.mocked(authUtils.handleSignOutAndRedirect).mockClear();
+
+    const dlg = document.createElement('kw-mfa-dialog') as HTMLElement & { open: () => void; close: () => void };
+    document.body.appendChild(dlg);
+    dlg.open();
+    await vi.waitFor(() => expect(dlg.querySelector('#kw-mfa-setup-code')).not.toBeNull());
+    (dlg.querySelector('#kw-mfa-setup-code') as HTMLInputElement).value = '111111';
+    submitForm(dlg);
+    dlg.close();
+    resolveVerify(undefined);
+    await Promise.resolve();
+    expect(amplifyAuth.updateMFAPreference).not.toHaveBeenCalled();
+
+    dlg.open();
+    await vi.waitFor(() => expect(dlg.querySelector('#kw-mfa-setup-code')).not.toBeNull());
+    (dlg.querySelector('#kw-mfa-setup-code') as HTMLInputElement).value = '222222';
+    submitForm(dlg);
+    await vi.waitFor(() => expect(amplifyAuth.updateMFAPreference).toHaveBeenCalledTimes(1));
+    dlg.close();
+    resolvePref(undefined);
+    await Promise.resolve();
+    expect(authUtils.handleSignOutAndRedirect).not.toHaveBeenCalled();
+  });
+
+  it('guards passkey confirm delete and register re-entry while busy', async () => {
+    vi.mocked(amplifyAuth.listWebAuthnCredentials).mockResolvedValue({
+      credentials: [{ credentialId: 'pk-1', friendlyCredentialName: 'Key 1' }],
+    } as never);
+    let resolveDel!: () => void;
+    vi.mocked(amplifyAuth.deleteWebAuthnCredential).mockImplementationOnce(
+      () => new Promise<void>((r) => (resolveDel = r)),
+    );
+    vi.mocked(amplifyAuth.associateWebAuthnCredential).mockClear();
+    const pk = document.createElement('kw-passkey-manager');
+    document.body.appendChild(pk);
+    await vi.waitFor(() => expect(pk.textContent).toContain('Key 1'));
+    findButton(pk, 'Delete', true).click();
+    const dlg1 = pk.querySelectorAll('dialog')[0];
+    findButton(pk, 'Delete', true).click();
+    const dlg2 = pk.querySelectorAll('dialog')[1];
+    findButton(dlg1, 'Delete', true).click();
+    findButton(dlg2, 'Delete', true).click();
+    const regBtn = findButton(pk, 'Register', true);
+    regBtn.disabled = false;
+    regBtn.click();
+    expect(amplifyAuth.deleteWebAuthnCredential).toHaveBeenCalledTimes(1);
+    expect(amplifyAuth.associateWebAuthnCredential).not.toHaveBeenCalled();
+    resolveDel();
+    await vi.waitFor(() => expect(findButton(pk, 'Register', true).disabled).toBe(false));
   });
 });

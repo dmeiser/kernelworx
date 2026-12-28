@@ -112,6 +112,10 @@ locals {
     SITE_URL                  = var.public_site_url
   } : {}
 
+  site_url_env = var.public_site_url != "" ? {
+    SITE_URL = var.public_site_url
+  } : {}
+
   # Use provided paths or default to relative paths from module
   src_dir     = var.lambda_src_dir != "" ? var.lambda_src_dir : "${path.module}/../../../../src"
   payload_dir = var.lambda_payload_dir != "" ? var.lambda_payload_dir : "${path.module}/../../../.build/lambda"
@@ -219,6 +223,7 @@ locals {
       handler     = "handlers.rest_campaigns_orders.lambda_handler"
       timeout     = 30
       memory_size = 256
+      extra_env   = local.site_url_env
     }
     # Public buyer order offer + receipt (API key auth, #679) and the
     # best-effort order-confirmation mailer (KW-PUBLIC-ORDERS-SES-1). One

@@ -218,14 +218,15 @@ export async function extractDomOracle(page) {
           if (node.nodeType !== 1) return;
           if (skipTextTags.has(node.tagName)) return;
           if (!isRoot && skipEmbeddedControls && embeddedControlTags.has(node.tagName)) return;
-          if (!isRoot && node.tagName === 'SELECT') {
-            const opt = node.selectedOptions?.[0];
-            if (opt) parts.push(extractVisibleText(opt));
-            return;
-          }
           if (!isRoot && skipAriaHidden && node.getAttribute('aria-hidden') === 'true') return;
           const cs = window.getComputedStyle(node);
           if (!(isRoot && includeHiddenRoot) && (cs.display === 'none' || cs.visibility === 'hidden')) return;
+          if (!isRoot && node.tagName === 'SELECT') {
+            const opt = node.selectedOptions?.[0];
+            const selectedText = opt ? extractVisibleText(opt) : '';
+            if (selectedText.trim()) parts.push(' ', selectedText, ' ');
+            return;
+          }
           if (node.tagName === 'BR') {
             parts.push(' ');
             return;
@@ -540,8 +541,12 @@ function compareRect(key, b, c, tolerancePx, diffs, allowedAxisRanges = null) {
     const absDelta = Math.abs(signedDelta);
     if (absDelta <= tolerancePx) continue;
     const range = allowedAxisRanges?.[axis];
-    if (range && signedDelta >= range.min - tolerancePx && signedDelta <= range.max + tolerancePx) {
-      continue;
+    if (range) {
+      const min = range.min ?? -Infinity;
+      const max = range.max ?? Infinity;
+      if (signedDelta >= min - tolerancePx && signedDelta <= max + tolerancePx) {
+        continue;
+      }
     }
     diffs.push({
       key,

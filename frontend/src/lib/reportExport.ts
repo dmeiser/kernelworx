@@ -5,10 +5,8 @@
 import type { GqlOrder, GqlAddress } from '../types';
 
 /** Minimal order shape needed for report export (structurally satisfied by GqlOrder). */
-export type ReportOrder = Pick<GqlOrder, 'customerName' | 'customerPhone' | 'customerAddress' | 'lineItems'> & {
-  totalAmount?: number;
-  totalAmountCents?: number;
-};
+export type ReportOrder = Pick<GqlOrder, 'customerName' | 'customerPhone' | 'customerAddress' | 'lineItems'> &
+  ({ totalAmountCents: number; totalAmount?: number } | { totalAmount: number; totalAmountCents?: number });
 
 /**
  * Formats integer cents as a fixed two-decimal string without floating-point division.
@@ -82,13 +80,14 @@ function buildProductQuantityMap(order: ReportOrder): Map<string, number> {
   return quantities;
 }
 
-function formatOrderTotal(order: ReportOrder): string {
+function formatOrderTotal(order: ReportOrder, numeric: boolean): string | number {
   const cents =
     typeof order.totalAmountCents === 'number' ? order.totalAmountCents : Math.round((order.totalAmount ?? 0) * 100);
-  return formatCentsDecimal(cents);
+  const formatted = formatCentsDecimal(cents);
+  return numeric ? Number(formatted) : formatted;
 }
 
-function prepareReportData(orders: ReportOrder[]) {
+function prepareReportData(orders: ReportOrder[], numericTotals = false) {
   const allProducts = getUniqueProducts(orders);
   const headers: (string | number)[] = ['Name', 'Phone', 'Address', ...allProducts, 'Total'].map(sanitizeReportValue);
 
@@ -103,7 +102,7 @@ function prepareReportData(orders: ReportOrder[]) {
         sanitizeReportValue(formatPhone(order.customerPhone ?? undefined)),
         sanitizeReportValue(formatAddress(order.customerAddress)),
         ...productCounts.map(sanitizeReportValue),
-        formatOrderTotal(order),
+        formatOrderTotal(order, numericTotals),
       ];
     }),
   ];
@@ -139,7 +138,7 @@ export function downloadAsCSV(orders: ReportOrder[], campaignId: string): void {
 }
 
 export async function downloadAsXLSX(orders: ReportOrder[], campaignId: string): Promise<void> {
-  const { rows } = prepareReportData(orders);
+  const { rows } = prepareReportData(orders, true);
 
   // Dynamically import xlsx only when XLSX export is requested so it is not
   // pulled into the main application bundle.

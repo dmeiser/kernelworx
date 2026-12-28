@@ -18,9 +18,9 @@
           <div class="kw-row kw-row--sm">
             <span class="kw-body2">{{ user.email }}</span>
             {% if user.get('email_verified') %}
-            {{ icon('CheckCircle', class_name='kw-icon kw-icon--sm kw-text-success') }}
+            {{ icon('CheckCircle', class_name='kw-icon kw-icon--sm kw-text-success', aria_hidden=False, aria_label='Email verified') }}
             {% else %}
-            {{ icon('Cancel', class_name='kw-icon kw-icon--sm kw-text-warning') }}
+            {{ icon('Cancel', class_name='kw-icon kw-icon--sm kw-text-warning', aria_hidden=False, aria_label='Email not verified') }}
             {% endif %}
           </div>
         </td>

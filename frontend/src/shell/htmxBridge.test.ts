@@ -528,7 +528,12 @@ describe('shell/htmxBridge', () => {
 
     vi.mocked(router.navigate).mockClear();
     redirectToLogin('/login?redirect=/home');
-    expect(router.navigate).toHaveBeenCalledWith('/login', true);
+    expect(router.navigate).toHaveBeenCalledWith('/login?redirect=/home', true);
+
+    vi.mocked(router.navigate).mockClear();
+    window.history.replaceState({}, '', '/login?redirect=/scouts');
+    redirectToLogin();
+    expect(router.navigate).not.toHaveBeenCalled();
   });
 
   it('handles GET 404 inline error, missing main content, and redirectToLogin default', async () => {
@@ -831,11 +836,21 @@ describe('shell/htmxBridge', () => {
     Object.defineProperty(tabs, 'clientWidth', { value: 300, configurable: true });
     const active = document.createElement('button');
     active.className = 'kw-tab kw-tab--active';
-    active.scrollIntoView = vi.fn();
+    tabs.getBoundingClientRect = () => ({ left: 10, right: 310 }) as DOMRect;
     tabs.appendChild(active);
     document.body.appendChild(tabs);
+    active.getBoundingClientRect = () => ({ left: 360, right: 460 }) as DOMRect;
     scrollActiveTabIntoView(document);
-    expect(active.scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+    expect(tabs.scrollLeft).toBe(150);
+    active.getBoundingClientRect = () => ({ left: -30, right: 70 }) as DOMRect;
+    scrollActiveTabIntoView(document);
+    expect(tabs.scrollLeft).toBe(110);
+    active.getBoundingClientRect = () => ({ left: 20, right: 120 }) as DOMRect;
+    scrollActiveTabIntoView(document);
+    expect(tabs.scrollLeft).toBe(110);
+    active.remove();
+    scrollActiveTabIntoView(document);
+    expect(tabs.scrollLeft).toBe(110);
 
     clearAuthShellState();
     expect(document.getElementById(SHELL_FRAME_ID)).toBeNull();
@@ -1064,5 +1079,41 @@ describe('shell/htmxBridge', () => {
     document.body.dispatchEvent(new CustomEvent('kw:shell-refresh'));
     await vi.waitFor(() => expect(document.getElementById('kw-toast-region')?.parentElement).toBe(frame));
     expect(document.getElementById('kw-toast-region')?.textContent).toContain('Survive error');
+  });
+
+  it('ignores stale overlapping shell refreshes and redirects SELECT inline errors safely', async () => {
+    document.body.innerHTML = `<div id="${SHELL_FRAME_ID}"><main id="kw-main-content"></main></div>`;
+    let resolveFirst!: (res: Response) => void;
+    let resolveSecond!: (res: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementationOnce(() => new Promise<Response>((r) => (resolveFirst = r)))
+        .mockImplementationOnce(() => new Promise<Response>((r) => (resolveSecond = r))),
+    );
+    const first = refreshShellFrame();
+    const second = refreshShellFrame();
+    await vi.waitFor(() => expect(typeof resolveSecond).toBe('function'));
+    resolveSecond(
+      new Response('<header class="kw-appbar">New</header><main id="kw-main-content"></main>', { status: 200 }),
+    );
+    await second;
+    resolveFirst(
+      new Response('<header class="kw-appbar">Old</header><main id="kw-main-content"></main>', { status: 200 }),
+    );
+    await first;
+    expect(document.querySelector('.kw-appbar')?.textContent).toBe('New');
+
+    document.body.innerHTML =
+      '<div id="err-slot"></div><select id="cat" hx-target-error="#err-slot"><option value="c1" selected>Keep</option></select>';
+    const sel = document.getElementById('cat') as HTMLSelectElement;
+    renderInlineError(sel, 500, '{}', '/scouts/p1/campaigns/c1/settings');
+    expect(sel.options).toHaveLength(1);
+    expect(document.getElementById('err-slot')?.textContent).toContain('Failed to load');
+
+    sel.removeAttribute('hx-target-error');
+    renderInlineError(sel, 500, '{}', '/scouts/p1/campaigns/c1/settings');
+    expect(sel.options).toHaveLength(1);
   });
 });

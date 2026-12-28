@@ -64,6 +64,7 @@
                 name="catalogId"
                 hx-get="/api/ui/campaigns/{{ campaign.get('campaignId', '') | urlencode }}/catalog-options"
                 hx-target="this"
+                hx-target-error="#kw-campaign-settings-error"
                 hx-trigger="load"
                 hx-swap="outerHTML"
                 required

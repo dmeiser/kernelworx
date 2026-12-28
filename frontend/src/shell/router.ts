@@ -591,15 +591,41 @@ export function setModalDrawerHidden(dialog: HTMLDialogElement, hidden: boolean)
   restoreDrawerAfterModal(drawer, dialog);
 }
 
+const dialogInitialSnapshots = new WeakMap<HTMLDialogElement, DocumentFragment>();
+
+function snapshotResettableDialog(node: HTMLDialogElement): void {
+  if (node.dataset.resetOnClose !== 'true' || dialogInitialSnapshots.has(node)) return;
+  const form = node.querySelector('form');
+  if (!form) return;
+  const fragment = document.createDocumentFragment();
+  for (const child of Array.from(form.childNodes)) {
+    fragment.appendChild(child.cloneNode(true));
+  }
+  dialogInitialSnapshots.set(node, fragment);
+}
+
+function restoreResettableDialog(node: HTMLDialogElement): void {
+  const snapshot = dialogInitialSnapshots.get(node);
+  const form = node.querySelector('form');
+  if (!snapshot || !form) return;
+  form.replaceChildren(snapshot.cloneNode(true));
+}
+
 function cleanupClosedDialog(node: HTMLDialogElement): void {
+  if (node.open) return;
   setModalDrawerHidden(node, false);
+  restoreResettableDialog(node);
   if (node.dataset.kwRemoveOnClose === '1') {
     node.remove();
   }
 }
 
 function bindDialogCloseRestore(node: HTMLDialogElement, removeOnClose: boolean): void {
-  if (removeOnClose) node.dataset.kwRemoveOnClose = '1';
+  if (removeOnClose) {
+    node.dataset.kwRemoveOnClose = '1';
+  } else {
+    delete node.dataset.kwRemoveOnClose;
+  }
   if (node.dataset.kwCloseBound === '1') return;
   node.dataset.kwCloseBound = '1';
   node.addEventListener('close', () => cleanupClosedDialog(node));
@@ -612,6 +638,7 @@ function bindDialogCloseRestore(node: HTMLDialogElement, removeOnClose: boolean)
 }
 
 export function openModalDialog(node: HTMLDialogElement, removeOnClose = false): void {
+  snapshotResettableDialog(node);
   bindDialogCloseRestore(node, removeOnClose);
   setModalDrawerHidden(node, true);
   if (typeof node.showModal !== 'function') {
@@ -716,10 +743,23 @@ function syncClickedTab(target: Element): void {
   prepareAdminTabLoading(tab);
 }
 
+function tryHandleTabScrollClick(target: Element): boolean {
+  const scrollBtn = target.closest('.kw-tabs-scroll-next');
+  if (!scrollBtn) return false;
+  const tablist = scrollBtn.closest('.kw-tabs-scrollable')?.querySelector<HTMLElement>('.kw-tabs');
+  if (tablist) {
+    tablist.scrollLeft += Math.max(120, Math.floor(tablist.clientWidth * 0.6));
+  }
+  return true;
+}
+
+function tryHandleSpecialClick(target: Element, event: MouseEvent): boolean {
+  return tryHandleDialogClick(target, event) || tryHandleSignOutClick(target, event) || tryHandleTabScrollClick(target);
+}
+
 function handleDocumentClick(event: MouseEvent): void {
   const target = event.target instanceof Element ? event.target : null;
-  if (!target) return;
-  if (tryHandleDialogClick(target, event) || tryHandleSignOutClick(target, event)) return;
+  if (!target || tryHandleSpecialClick(target, event)) return;
   syncClickedTab(target);
   tryHandleNavClick(target, event);
 }

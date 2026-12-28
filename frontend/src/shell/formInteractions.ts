@@ -27,6 +27,7 @@ const adminTransferState = { profileId: '', accountId: '', newOwnerId: '', inFli
 let transferSearchSeq = 0;
 let transferConfirmSeq = 0;
 let readOnlyToggleInFlight = false;
+let readOnlyQueueGeneration = 0;
 let pendingReadOnlyValue: boolean | null = null;
 let lastCommittedReadOnlyValue: boolean | null = null;
 
@@ -613,40 +614,55 @@ async function postShowReadOnlyPreference(nextValue: boolean): Promise<boolean> 
 function reloadScoutsProfiles(nextValue: boolean): void {
   const target = document.getElementById('kw-scouts-page');
   if (!target) return;
-  void htmx.ajax('get', `/api/ui/profiles?showReadOnlyProfiles=${String(nextValue)}`, {
-    target,
-    swap: 'outerHTML',
-  });
+  htmx.trigger?.(target, 'htmx:abort');
+  void Promise.resolve(
+    htmx.ajax('get', `/api/ui/profiles?showReadOnlyProfiles=${String(nextValue)}`, {
+      target,
+      swap: 'outerHTML',
+    }),
+  ).catch(() => {});
 }
 
 function revertFailedReadOnlyToggle(nextValue: boolean): void {
   const switchEl = document.getElementById('show-read-only-switch');
   if (switchEl instanceof HTMLInputElement) {
-    switchEl.checked = lastCommittedReadOnlyValue ?? !nextValue;
+    switchEl.checked = pendingReadOnlyValue ?? lastCommittedReadOnlyValue ?? !nextValue;
   }
   showToast('Could not save profile visibility preference', 'error');
 }
 
-async function applyShowReadOnlyToggle(nextValue: boolean): Promise<void> {
+async function applyShowReadOnlyToggle(nextValue: boolean): Promise<boolean> {
   const saved = await postShowReadOnlyPreference(nextValue);
   if (!saved) {
     revertFailedReadOnlyToggle(nextValue);
-    return;
+    return false;
   }
   lastCommittedReadOnlyValue = nextValue;
-  reloadScoutsProfiles(nextValue);
+  return true;
+}
+
+function maybeReloadAfterDrain(gen: number, reloadNeeded: boolean): void {
+  if (gen !== readOnlyQueueGeneration || !reloadNeeded || lastCommittedReadOnlyValue === null) return;
+  reloadScoutsProfiles(lastCommittedReadOnlyValue);
 }
 
 async function drainShowReadOnlyQueue(): Promise<void> {
+  const gen = readOnlyQueueGeneration;
+  let reloadNeeded = false;
   readOnlyToggleInFlight = true;
   try {
-    while (pendingReadOnlyValue !== null) {
+    while (gen === readOnlyQueueGeneration && pendingReadOnlyValue !== null) {
       const nextValue = pendingReadOnlyValue;
       pendingReadOnlyValue = null;
-      await applyShowReadOnlyToggle(nextValue);
+      if (await applyShowReadOnlyToggle(nextValue)) {
+        reloadNeeded = true;
+      }
     }
+    maybeReloadAfterDrain(gen, reloadNeeded);
   } finally {
-    readOnlyToggleInFlight = false;
+    if (gen === readOnlyQueueGeneration) {
+      readOnlyToggleInFlight = false;
+    }
   }
 }
 
@@ -748,6 +764,7 @@ export function installFormInteractions(): () => void {
   return () => {
     clearPendingRedirect();
     pendingNoEmailIssue = null;
+    readOnlyQueueGeneration += 1;
     readOnlyToggleInFlight = false;
     pendingReadOnlyValue = null;
     lastCommittedReadOnlyValue = null;

@@ -617,8 +617,8 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
     )
     assert s_en == 200
     assert "Public orders enabled." in html_en
-    assert "<kw-share-qr" in html_en
-    assert 'data-url="/o/c1/' in html_en or "/o/c1/" in html_en
+    assert "Share link not available." in html_en
+    assert "<kw-share-qr" not in html_en
     assert "app.example.com" not in html_en
 
     s_fwd, html_fwd, _ = _call_ui(
@@ -643,6 +643,8 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
         headers_extra={"x-forwarded-host": "localhost:99999", "x-forwarded-proto": "http"},
     )
     assert s_bad_port == 200
+    assert "Share link not available." in html_bad_port
+    assert "<kw-share-qr" not in html_bad_port
     assert "99999" not in html_bad_port
 
     monkeypatch.setenv("SITE_URL", "invalid-url")
@@ -652,6 +654,8 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
         headers_extra={"x-forwarded-host": "localhost:4173", "x-forwarded-proto": "http"},
     )
     assert s_bad_site == 200
+    assert "Share link not available." in html_bad_site
+    assert "<kw-share-qr" not in html_bad_site
     assert "invalid-url" not in html_bad_site
 
     monkeypatch.setenv("SITE_URL", "https://site.example.org/")
@@ -671,10 +675,11 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
             ("action", "rotate"),
             ("allowedPaymentMethods", "Cash"),
         ],
+        headers_extra={"x-forwarded-host": "localhost:4173", "x-forwarded-proto": "http"},
     )
     assert s_rot == 200
     assert "Share token rotated." in html_rot
-    assert "/o/c1/" in html_rot
+    assert "http://localhost:4173/o/c1/" in html_rot
 
     s_dis, html_dis, _ = _call_ui(
         "PUT",
@@ -746,6 +751,84 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
         json_body={"campaignName": "JSON Updated"},
     )
     assert s_upj == 200
+
+    ddb.Table("kernelworx-campaigns-v2-ue1-dev").update_item(
+        Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c2"},
+        UpdateExpression="SET startDate = :s, endDate = :e",
+        ExpressionAttributeValues={":s": "2026-09-01", ":e": "2026-10-01"},
+    )
+    s_patch_inv_end, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c2",
+        json_body={"endDate": "2026-08-15"},
+    )
+    assert s_patch_inv_end == 422
+    s_patch_inv_start, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c2",
+        json_body={"startDate": "2026-11-01"},
+    )
+    assert s_patch_inv_start == 422
+    s_patch_clear_start, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/CAMPAIGN%23c2",
+        json_body={"startDate": None},
+    )
+    assert s_patch_clear_start == 200
+
+    s_create_inv_form, _, _ = _call_ui(
+        "POST",
+        "/api/ui/campaigns",
+        form=[
+            ("profileId", "PROFILE#p1"),
+            ("catalogId", "CATALOG#cat1"),
+            ("campaignName", "Bad Dates Form"),
+            ("campaignYear", "2026"),
+            ("startDate", "2026-10-10"),
+            ("endDate", "2026-10-01"),
+        ],
+    )
+    assert s_create_inv_form == 422
+    s_create_unit_form, _, _ = _call_ui(
+        "POST",
+        "/api/ui/campaigns",
+        form=[
+            ("profileId", "PROFILE#p1"),
+            ("catalogId", "CATALOG#cat1"),
+            ("campaignName", "Bad Unit Form"),
+            ("campaignYear", "2026"),
+            ("unitType", "Pack"),
+        ],
+    )
+    assert s_create_unit_form == 422
+    s_create_inv_json, _, _ = _call_ui(
+        "POST",
+        "/api/ui/campaigns",
+        json_body={
+            "profileId": "PROFILE#p1",
+            "catalogId": "CATALOG#cat1",
+            "campaignName": "Bad Dates JSON",
+            "campaignYear": 2026,
+            "startDate": "2026-10-10",
+            "endDate": "2026-10-01",
+        },
+    )
+    assert s_create_inv_json == 422
+    s_create_unit_json, _, _ = _call_ui(
+        "POST",
+        "/api/ui/campaigns",
+        json_body={
+            "profileId": "PROFILE#p1",
+            "catalogId": "CATALOG#cat1",
+            "campaignName": "Bad Unit JSON",
+            "campaignYear": 2026,
+            "unitType": "Pack",
+            "unitNumber": True,
+            "city": "Austin",
+            "state": "TX",
+        },
+    )
+    assert s_create_unit_json == 422
 
     s_del, _, h_del = _call_ui("DELETE", "/api/ui/campaigns/CAMPAIGN%23c2")
     assert s_del == 200

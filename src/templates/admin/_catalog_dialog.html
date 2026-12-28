@@ -2,7 +2,7 @@
 {% set dlg_id = dialog_id if dialog_id is defined and dialog_id else 'kw-new-catalog-dialog' %}
 {% set dlg_title = 'Edit Catalog' if is_edit else 'Create Catalog' %}
 {% set products = catalog.products if (is_edit and catalog.products) else [{'productId': '', 'productName': '', 'description': '', 'priceCents': 0}] %}
-<dialog id="{{ dlg_id }}" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="{{ dlg_id }}-title"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+<dialog id="{{ dlg_id }}" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="{{ dlg_id }}-title" data-reset-on-close="true"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
   <h2 class="kw-dialog-title" id="{{ dlg_id }}-title">{{ dlg_title }}</h2>
   <form
     class="kw-stack"

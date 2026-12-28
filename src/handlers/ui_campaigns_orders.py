@@ -121,8 +121,11 @@ def _share_origin(req: HttpRequest) -> str:
 def _build_share_url(req: HttpRequest, campaign_id: str, share_token: str | None) -> str | None:
     if not share_token:
         return None
+    origin = _share_origin(req)
+    if not origin:
+        return None
     bare_id = strip_prefix(campaign_id)
-    return f"{_share_origin(req)}/o/{_encode(bare_id)}/{share_token}"
+    return f"{origin}/o/{_encode(bare_id)}/{share_token}"
 
 
 def _extract_method_name(entry: Any) -> str | None:
@@ -486,11 +489,39 @@ def _parse_form_line_items(form: Mapping[str, list[str]]) -> list[dict[str, Any]
     ]
 
 
+def _validate_unit_fields(payload: Mapping[str, Any]) -> None:
+    if not payload.get("unitType"):
+        return
+    unit_number = payload.get("unitNumber")
+    city = payload.get("city")
+    state = payload.get("state")
+    valid_number = isinstance(unit_number, int) and not isinstance(unit_number, bool) and unit_number >= 1
+    valid_city = isinstance(city, str) and bool(city.strip())
+    valid_state = isinstance(state, str) and bool(state.strip())
+    if not (valid_number and valid_city and valid_state):
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "Unit number, city, and state are required when unit type is selected",
+        )
+
+
+def _str_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _effective_patch_date(payload: Mapping[str, Any], campaign: Mapping[str, Any], key: str) -> str | None:
+    raw = payload[key] if key in payload else campaign.get(key)
+    return _str_or_none(raw)
+
+
 def _parse_campaign_create_payload(req: HttpRequest) -> dict[str, Any]:
     if isinstance(req.json_body, dict):
-        return dict(req.json_body)
+        payload = dict(req.json_body)
+        _validate_campaign_dates(_str_or_none(payload.get("startDate")), _str_or_none(payload.get("endDate")))
+        _validate_unit_fields(payload)
+        return payload
     form = parse_form_values(req)
-    payload: dict[str, Any] = {
+    payload = {
         "profileId": _form_first(form, "profileId"),
         "catalogId": _form_first(form, "catalogId"),
         "campaignName": _form_first(form, "campaignName"),
@@ -503,6 +534,8 @@ def _parse_campaign_create_payload(req: HttpRequest) -> dict[str, Any]:
     unit_num = _optional_form_int(_form_first(form, "unitNumber"), "unitNumber")
     if unit_num is not None:
         payload["unitNumber"] = unit_num
+    _validate_campaign_dates(_str_or_none(payload.get("startDate")), _str_or_none(payload.get("endDate")))
+    _validate_unit_fields(payload)
     return payload
 
 
@@ -515,8 +548,8 @@ def _parse_campaign_patch_payload(req: HttpRequest, campaign: Mapping[str, Any])
     if isinstance(req.json_body, dict):
         payload = dict(req.json_body)
         _validate_campaign_dates(
-            payload.get("startDate") if isinstance(payload.get("startDate"), str) else None,
-            payload.get("endDate") if isinstance(payload.get("endDate"), str) else None,
+            _effective_patch_date(payload, campaign, "startDate"),
+            _effective_patch_date(payload, campaign, "endDate"),
         )
         return payload
     form = parse_form_values(req)
@@ -543,15 +576,14 @@ def _attach_unit_patch_fields(form: Mapping[str, list[str]], payload: dict[str, 
     unit_number = _optional_form_int(_form_first(form, "unitNumber"), "unitNumber")
     city = _form_first(form, "city")
     state = _form_first(form, "state")
-    if unit_number is None or unit_number < 1 or not city or not state:
-        raise AppError(
-            ErrorCode.INVALID_INPUT,
-            "Unit number, city, and state are required when unit type is selected",
-        )
-    payload["unitType"] = unit_type
-    payload["unitNumber"] = unit_number
-    payload["city"] = city
-    payload["state"] = state
+    unit_payload = {
+        "unitType": unit_type,
+        "unitNumber": unit_number,
+        "city": city,
+        "state": state,
+    }
+    _validate_unit_fields(unit_payload)
+    payload.update(unit_payload)
 
 
 def _optional_form_text(form: Mapping[str, list[str]], key: str) -> str | None:

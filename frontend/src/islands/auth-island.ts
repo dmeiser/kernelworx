@@ -248,16 +248,17 @@ export class KwAuthForm extends HTMLElement {
     this.isSubmitting = false;
   }
 
-  private async runSubmit(task: () => Promise<void>): Promise<void> {
+  private async runSubmit(task: (isCurrent: () => boolean) => Promise<void>): Promise<void> {
     if (this.isSubmitting) return;
     const epoch = this.submitEpoch;
+    const isCurrent = () => epoch === this.submitEpoch;
     this.isSubmitting = true;
-    const selector = 'button[type="submit"], .kw-auth-passkey, .kw-auth-google';
+    const selector = 'button[type="submit"], .kw-auth-passkey, .kw-auth-google, .kw-auth-back';
     setButtonsDisabled(this, selector, true);
     try {
-      await task();
+      await task(isCurrent);
     } finally {
-      if (epoch === this.submitEpoch) {
+      if (isCurrent()) {
         this.isSubmitting = false;
         setButtonsDisabled(this, selector, false);
       }
@@ -474,7 +475,7 @@ export class KwAuthForm extends HTMLElement {
       attrs: { type: 'submit' },
     });
     const backBtn = el('button', {
-      className: 'kw-btn kw-btn--text kw-btn--full',
+      className: 'kw-btn kw-btn--text kw-btn--full kw-auth-back',
       text: 'Back to Login',
       attrs: { type: 'button' },
     });
@@ -497,16 +498,18 @@ export class KwAuthForm extends HTMLElement {
   }
 
   private async handleTotpSubmit(code: string): Promise<void> {
-    await this.runSubmit(async () => {
+    await this.runSubmit(async (isCurrent) => {
       setBanner(this.alertSlot, 'error', null);
       try {
         const result = await confirmSignIn({ challengeResponse: code });
+        if (!isCurrent()) return;
         if (result.isSignedIn) {
           navigate(readRedirectTarget(), true);
           return;
         }
         setBanner(this.alertSlot, 'error', 'MFA verification failed');
       } catch (err: unknown) {
+        if (!isCurrent()) return;
         setBanner(this.alertSlot, 'error', errorText(err, 'Invalid MFA code'));
       }
     });
@@ -865,6 +868,7 @@ export class KwMfaDialog extends HTMLElement {
 
   wipeSensitiveContent(): void {
     this.setupSeq += 1;
+    this.isSubmitting = false;
     if (this.content) {
       for (const img of this.content.querySelectorAll('img')) {
         img.removeAttribute('src');
@@ -963,21 +967,32 @@ export class KwMfaDialog extends HTMLElement {
     );
   }
 
+  private async commitTotpSetup(code: string, seq: number): Promise<void> {
+    await verifyTOTPSetup({ code });
+    if (!this.isSetupCurrent(seq)) return;
+    await updateMFAPreference({ totp: 'PREFERRED' });
+    if (!this.isSetupCurrent(seq)) return;
+    this.close();
+    await handleSignOutAndRedirect();
+    showToast('MFA enabled — please sign in again.', 'success');
+  }
+
   private async verifySetup(code: string, form: HTMLFormElement): Promise<void> {
     if (this.isSubmitting) return;
+    const seq = this.setupSeq;
     this.isSubmitting = true;
     setButtonsDisabled(form, 'button[type="submit"]', true);
     try {
-      await verifyTOTPSetup({ code });
-      await updateMFAPreference({ totp: 'PREFERRED' });
-      this.close();
-      await handleSignOutAndRedirect();
-      showToast('MFA enabled — please sign in again.', 'success');
+      await this.commitTotpSetup(code, seq);
     } catch (err: unknown) {
-      setBanner(this.alertSlot, 'error', errorText(err, 'Invalid verification code'));
+      if (this.isSetupCurrent(seq)) {
+        setBanner(this.alertSlot, 'error', errorText(err, 'Invalid verification code'));
+      }
     } finally {
-      this.isSubmitting = false;
-      setButtonsDisabled(form, 'button[type="submit"]', false);
+      if (this.isSetupCurrent(seq)) {
+        this.isSubmitting = false;
+        setButtonsDisabled(form, 'button[type="submit"]', false);
+      }
     }
   }
 }
@@ -1073,6 +1088,7 @@ export class KwPasskeyManager extends HTMLElement {
       dialog.remove();
     });
     confirmBtn.addEventListener('click', () => {
+      if (this.isSubmitting) return;
       closeModalDialog(dialog);
       dialog.remove();
       void this.handleDelete(credentialId);
@@ -1097,9 +1113,14 @@ export class KwPasskeyManager extends HTMLElement {
     });
   }
 
+  private setBusy(busy: boolean): void {
+    this.isSubmitting = busy;
+    setButtonsDisabled(this, 'button', busy);
+  }
+
   private async handleRegister(): Promise<void> {
     if (this.isSubmitting) return;
-    this.isSubmitting = true;
+    this.setBusy(true);
     setBanner(this.alertSlot, 'error', null);
     try {
       await associateWebAuthnCredential();
@@ -1108,7 +1129,7 @@ export class KwPasskeyManager extends HTMLElement {
     } catch (err: unknown) {
       setBanner(this.alertSlot, 'error', errorText(err, 'Failed to register passkey.'));
     } finally {
-      this.isSubmitting = false;
+      this.setBusy(false);
     }
   }
 
@@ -1123,7 +1144,7 @@ export class KwPasskeyManager extends HTMLElement {
 
   private async handleDelete(credentialId: string): Promise<void> {
     if (this.isSubmitting) return;
-    this.isSubmitting = true;
+    this.setBusy(true);
     setBanner(this.alertSlot, 'error', null);
     try {
       await deleteWebAuthnCredential({ credentialId });
@@ -1131,7 +1152,7 @@ export class KwPasskeyManager extends HTMLElement {
     } catch (err: unknown) {
       setBanner(this.alertSlot, 'error', errorText(err, 'Failed to delete passkey'));
     } finally {
-      this.isSubmitting = false;
+      this.setBusy(false);
     }
   }
 }
@@ -1139,7 +1160,8 @@ export class KwPasskeyManager extends HTMLElement {
 export class KwSecuritySettings extends HTMLElement {
   private mfaSlot: HTMLDivElement = el('div', { className: 'kw-stack kw-stack--sm' });
   private passwordAlert: HTMLDivElement = el('div');
-  private isSubmitting = false;
+  private isSubmittingPassword = false;
+  private isDisablingMfa = false;
   private onMfaUpdated = (): void => {
     void this.loadMfaStatus();
   };
@@ -1217,7 +1239,7 @@ export class KwSecuritySettings extends HTMLElement {
     confirmPassword: string,
     form: HTMLFormElement,
   ): Promise<void> {
-    if (this.isSubmitting) return;
+    if (this.isSubmittingPassword) return;
     if (!PASSWORD_REGEX.test(newPassword)) {
       setBanner(
         this.passwordAlert,
@@ -1230,7 +1252,7 @@ export class KwSecuritySettings extends HTMLElement {
       setBanner(this.passwordAlert, 'error', 'Passwords do not match');
       return;
     }
-    this.isSubmitting = true;
+    this.isSubmittingPassword = true;
     setButtonsDisabled(form, 'button[type="submit"]', true);
     try {
       await updatePassword({ oldPassword, newPassword });
@@ -1238,7 +1260,7 @@ export class KwSecuritySettings extends HTMLElement {
     } catch (err: unknown) {
       setBanner(this.passwordAlert, 'error', errorText(err, 'Failed to change password'));
     } finally {
-      this.isSubmitting = false;
+      this.isSubmittingPassword = false;
       setButtonsDisabled(form, 'button[type="submit"]', false);
     }
   }
@@ -1370,8 +1392,8 @@ export class KwSecuritySettings extends HTMLElement {
     alertSlot: HTMLElement,
     form: HTMLFormElement,
   ): Promise<void> {
-    if (this.isSubmitting) return;
-    this.isSubmitting = true;
+    if (this.isDisablingMfa) return;
+    this.isDisablingMfa = true;
     setButtonsDisabled(form, 'button[type="submit"]', true);
     try {
       await updatePassword({ oldPassword: password, newPassword: password });
@@ -1382,8 +1404,9 @@ export class KwSecuritySettings extends HTMLElement {
     } catch (err: unknown) {
       setBanner(alertSlot, 'error', errorText(err, 'Failed to disable MFA'));
     } finally {
-      this.isSubmitting = false;
-      setButtonsDisabled(form, 'button[type="submit"]', false);
+      this.isDisablingMfa = false;
+      const pwInput = form.querySelector<HTMLInputElement>('#kw-disable-mfa-pw');
+      setButtonsDisabled(form, 'button[type="submit"]', !pwInput || pwInput.value.length === 0);
     }
   }
 

@@ -74,6 +74,9 @@ class TestParseDollarsToCents:
             (Decimal("3.20"), 320),
             (MAX_PRICE_CENTS / 100, MAX_PRICE_CENTS),
             ("999999.99", MAX_PRICE_CENTS),
+            ("1.500", 150),
+            ("0e-10000000", 0),
+            ("0e1000000", 0),
         ],
     )
     def test_accepts_valid_amounts(self, value: Any, expected: int) -> None:
@@ -102,6 +105,10 @@ class TestParseDollarsToCents:
             "1.999",
             "0.001",
             "1000000.00",
+            "1." + ("0" * 27) + "1",
+            "1e1000000",
+            "-1e1000000",
+            "1e-10000000",
         ],
     )
     def test_rejects_invalid_amounts(self, bad_value: Any) -> None:
@@ -114,6 +121,14 @@ class TestParseDollarsToCents:
         with pytest.raises(AppError) as exc:
             parse_dollars_to_cents("10.01", max_cents=1000)
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
+        assert parse_dollars_to_cents("1000000.00", max_cents=None) == 100_000_000
+        with pytest.raises(AppError) as exc_neg:
+            parse_dollars_to_cents("-1e1000000", allow_zero=False)
+        assert exc_neg.value.error_code == ErrorCode.INVALID_INPUT
+        assert parse_dollars_to_cents("0e-10000000", allow_zero=True) == 0
+        with pytest.raises(AppError) as exc_zero:
+            parse_dollars_to_cents("0e-10000000", allow_zero=False)
+        assert exc_zero.value.error_code == ErrorCode.INVALID_INPUT
 
 
 class TestParseStoredCents:

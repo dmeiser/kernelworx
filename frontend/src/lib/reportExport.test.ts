@@ -47,15 +47,19 @@ describe('downloadAsCSV', () => {
       },
     ];
 
+    const blobSpy = vi.spyOn(globalThis, 'Blob');
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 
     downloadAsCSV(orders, 'campaign-1');
 
+    const csvParts = blobSpy.mock.calls[0]?.[0] as string[];
+    expect(csvParts.join('')).toContain('"10.00"');
     expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
     expect(clickSpy).toHaveBeenCalled();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-url');
 
     vi.unstubAllGlobals();
+    blobSpy.mockRestore();
     clickSpy.mockRestore();
   });
 });
@@ -88,7 +92,7 @@ describe('downloadAsXLSX', () => {
     expect(mockAoaToSheet).toHaveBeenCalled();
     const rows = mockAoaToSheet.mock.calls[0]?.[0] as unknown[][];
     expect(rows[0]).toEqual(['Name', 'Phone', 'Address', 'Cookies', 'constructor', 'toString', 'Total']);
-    expect(rows[1]).toEqual(['Alice', '(555) 123-4567', '', 2, 1, 4, '21.05']);
+    expect(rows[1]).toEqual(['Alice', '(555) 123-4567', '', 2, 1, 4, 21.05]);
     expect(mockBookNew).toHaveBeenCalled();
     expect(mockBookAppendSheet).toHaveBeenCalled();
     expect(mockWriteFile).toHaveBeenCalledWith(expect.anything(), 'campaign-campaign-1.xlsx');

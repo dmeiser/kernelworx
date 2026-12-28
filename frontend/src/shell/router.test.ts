@@ -5,6 +5,7 @@ import * as authUtils from '../lib/authUtils';
 import * as devFooter from './devFooter';
 import * as bridge from './htmxBridge';
 import {
+  closeModalDialog,
   consumeTargetRenderSeq,
   getCurrentRenderSeq,
   installRouterListeners,
@@ -554,6 +555,7 @@ describe('shell/router', () => {
     openBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
     expect(drawer.getAttribute('aria-hidden')).toBe('true');
 
+    dialog.removeAttribute('open');
     dialog.dispatchEvent(new Event('close'));
     expect(drawer.hasAttribute('aria-hidden')).toBe(false);
 
@@ -779,6 +781,57 @@ describe('shell/router', () => {
 
     nestedBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
     expect(window.location.pathname).toBe('/admin');
+
+    cleanup();
+  });
+
+  it('clears removeOnClose on reuse, ignores close while open, resets dialog snapshot, and scrolls tabs', () => {
+    const cleanup = installRouterListeners();
+    const dlg = document.createElement('dialog');
+    dlg.setAttribute('data-reset-on-close', 'true');
+    dlg.innerHTML = '<form><div id="err"></div><input name="name" value="Initial"></form>';
+    document.body.appendChild(dlg);
+
+    openModalDialog(dlg, true);
+    expect(dlg.dataset.kwRemoveOnClose).toBe('1');
+    dlg.setAttribute('open', '');
+    dlg.dispatchEvent(new Event('close'));
+    expect(document.body.contains(dlg)).toBe(true);
+
+    openModalDialog(dlg, false);
+    expect(dlg.dataset.kwRemoveOnClose).toBeUndefined();
+    const input = dlg.querySelector<HTMLInputElement>('input[name="name"]')!;
+    input.value = 'Dirty';
+    dlg.querySelector('#err')!.textContent = 'Validation error';
+    closeModalDialog(dlg);
+    expect(document.body.contains(dlg)).toBe(true);
+    expect(dlg.querySelector<HTMLInputElement>('input[name="name"]')?.value).toBe('Initial');
+    expect(dlg.querySelector('#err')?.textContent).toBe('');
+
+    const wrap = document.createElement('div');
+    wrap.className = 'kw-tabs-scrollable';
+    const tabs = document.createElement('div');
+    tabs.className = 'kw-tabs';
+    Object.defineProperty(tabs, 'clientWidth', { value: 200, configurable: true });
+    const nextBtn = document.createElement('span');
+    nextBtn.className = 'kw-tabs-scroll-next';
+    wrap.append(tabs, nextBtn);
+    document.body.appendChild(wrap);
+    nextBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(tabs.scrollLeft).toBe(120);
+
+    const noFormDlg = document.createElement('dialog');
+    noFormDlg.setAttribute('data-reset-on-close', 'true');
+    document.body.appendChild(noFormDlg);
+    openModalDialog(noFormDlg);
+    noFormDlg.close = vi.fn();
+    closeModalDialog(noFormDlg);
+    expect(noFormDlg.close).toHaveBeenCalled();
+
+    const orphanBtn = document.createElement('span');
+    orphanBtn.className = 'kw-tabs-scroll-next';
+    document.body.appendChild(orphanBtn);
+    orphanBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
 
     cleanup();
   });
