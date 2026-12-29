@@ -154,6 +154,32 @@ def _consume_line_custody(
     return line_copy, fulfillment, consume < line_qty
 
 
+def _init_remaining_custody(custody_by_product: Mapping[str, int]) -> dict[str, int]:
+    return {pid: max(0, _as_int(qty)) for pid, qty in custody_by_product.items()}
+
+
+def _build_consumption_plan(
+    results: Sequence[tuple[dict[str, Any], dict[str, Any] | None, bool]],
+    custody_decrements: dict[str, int],
+) -> CustodyConsumptionPlan:
+    updated_lines: list[dict[str, Any]] = []
+    new_fulfillments: list[dict[str, Any]] = []
+    any_shortage = False
+    for line_copy, rec, shortage in results:
+        updated_lines.append(line_copy)
+        if rec is not None:
+            new_fulfillments.append(rec)
+        if shortage:
+            any_shortage = True
+    return CustodyConsumptionPlan(
+        updated_lines=updated_lines,
+        new_fulfillments=new_fulfillments,
+        custody_decrements=custody_decrements,
+        fulfillment_version=min(1, len(new_fulfillments)),
+        any_shortage=any_shortage,
+    )
+
+
 def plan_scout_custody_consumption(
     lines: Sequence[Mapping[str, Any]],
     custody_by_product: Mapping[str, int],
@@ -169,14 +195,10 @@ def plan_scout_custody_consumption(
     is called twice per line with ``consume > 0``: first for ``fulfillmentId``,
     then for ``movementId``.
     """
-    remaining = {pid: max(0, _as_int(qty)) for pid, qty in custody_by_product.items()}
-    updated_lines: list[dict[str, Any]] = []
-    new_fulfillments: list[dict[str, Any]] = []
+    remaining = _init_remaining_custody(custody_by_product)
     custody_decrements: dict[str, int] = {}
-    any_shortage = False
-
-    for raw_line in lines:
-        line_copy, fulfillment, shortage = _consume_line_custody(
+    results = [
+        _consume_line_custody(
             raw_line,
             remaining,
             custody_decrements,
@@ -185,18 +207,9 @@ def plan_scout_custody_consumption(
             created_at=created_at,
             id_factory=id_factory,
         )
-        updated_lines.append(line_copy)
-        any_shortage = any_shortage or shortage
-        if fulfillment is not None:
-            new_fulfillments.append(fulfillment)
-
-    return CustodyConsumptionPlan(
-        updated_lines=updated_lines,
-        new_fulfillments=new_fulfillments,
-        custody_decrements=custody_decrements,
-        fulfillment_version=1 if new_fulfillments else 0,
-        any_shortage=any_shortage,
-    )
+        for raw_line in lines
+    ]
+    return _build_consumption_plan(results, custody_decrements)
 
 
 def _copy_mapping_list(raw_items: Any) -> list[dict[str, Any]]:
