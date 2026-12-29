@@ -253,7 +253,7 @@ export type GqlCampaignState =
   /** Public orders are enabled and the campaign is active. */
   | 'OK';
 
-/** Input for cancelShowAndSell. Cancels a scheduled or active event and releases its allocations. */
+/** Input for cancelShowAndSell. Cancels a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED): releases its stock allocations, cancels its signups and commitments, and zeroes its slot counts. Cancellation unwinds only the event's own stock and commitment state, so an event with active (non-voided) sales, open We Owe obligations, or stock return variance from a prior suspended finalization is refused with a CONFLICT: void the mistaken sales or finalize to settle real sales, fulfill or void the open obligations, and re-finalize a reopened event before cancelling it. */
 export type GqlCancelShowAndSellInput = {
   /** The event version the caller read; the write is refused when it is stale. */
   expectedVersion: Scalars['Int']['input'];
@@ -918,8 +918,8 @@ export type GqlIssueStockToScoutInput = {
 
 /** Input for joinUnitCampaign. Joins a unit campaign with its join code, linking one of the caller's profiles. */
 export type GqlJoinUnitCampaignInput = {
-  /** The ID of the seller's campaign to link. */
-  campaignId: Scalars['ID']['input'];
+  /** The seller campaign to link. Omit it for the one-click join flow: the server then deterministically provisions or selects the profile's campaign (its oldest active campaign on the unit campaign's catalog whose membership guard is free, else a fresh campaign named after the unit campaign's), so joiners never manage seller-campaign setup. A supplied id keeps the explicit checks. */
+  campaignId?: InputMaybe<Scalars['ID']['input']>;
   /** A client-chosen key that makes the join idempotent across retries. */
   idempotencyKey: Scalars['String']['input'];
   /** The unit campaign's join code. */
@@ -980,7 +980,7 @@ export type GqlMutation = {
   adminResetUserPassword: Scalars['Boolean']['output'];
   /** Assign kernel stock to the event's products; over-assignment lands with warnings. Returns the updated event with its allocations, positions, and warnings. */
   assignShowAndSellInventory: GqlAssignShowAndSellInventoryResult;
-  /** Cancel a scheduled or active Show & Sell event and release its allocations. Returns the updated event. */
+  /** Cancel a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED) and release its allocations. Returns the updated event. */
   cancelShowAndSell: GqlShowAndSell;
   /** Cancel a scout's signup, freeing slot capacity. Returns the participant-safe signup. */
   cancelShowAndSellSignup: GqlParticipantSignup;
@@ -1044,7 +1044,7 @@ export type GqlMutation = {
   fulfillWeOwe: GqlWeOweMutationResult;
   /** Move stock from the kernel stock into a scout's custody. Returns the updated custody balance. */
   issueStockToScout: GqlScoutCustodyBalance;
-  /** Join a unit campaign with its join code, linking one of the caller's profiles. Returns the created membership. */
+  /** Join a unit campaign with its join code, linking one of the caller's profiles. Without a campaignId the server provisions or selects the profile's seller campaign deterministically. Returns the created membership. */
   joinUnitCampaign: GqlUnitCampaignMembership;
   /** Place a public order on a campaign whose share token is in the request. Returns the buyer's receipt. A never-enabled campaign, a disabled campaign, and a bad token all return NOT_FOUND so probing cannot distinguish them; a campaign at its order cap returns PUBLIC_ORDER_LIMIT_EXCEEDED. */
   publicCreateOrder: GqlPublicOrderReceipt;

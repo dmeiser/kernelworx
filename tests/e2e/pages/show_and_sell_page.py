@@ -28,10 +28,14 @@ Selector notes:
   (``ancestor::div[2]``).
 * Opportunity cards are MUI ``Card`` components (``div.MuiCard-root``),
   targeted by location-name filtering.
-* ``datetime-local`` inputs are filled with browser-local wall-clock strings:
-  :meth:`ShowAndSellPage._to_local_input` converts a UTC instant in the page,
-  so window adjacency and ordering are deterministic regardless of the
-  browser's timezone.
+* The single-day model: the create dialog's *Date* + *Start*/*End* time
+  inputs and the slot dialogs' time-only *Start*/*End* inputs are filled
+  with wall-clock strings in the UNIT's timezone (``tests.e2e.utils.unit_time``
+  converts the ISO instants under test), so the submitted windows are exactly
+  the requested instants regardless of the browser's timezone.  A slot's
+  readable identity on its card and on the opportunities page is its window
+  text (:meth:`ShowAndSellPage.slot_window_text`), never a label — the
+  dialogs collect none.
 * Every MUI ``Alert`` carries ``role="alert"`` and its severity classes carry
   the severity (``MuiAlert-standardWarning``); the over-assignment warning
   panel pairs each warning with an accessible *Over-assignment help* toggle
@@ -45,6 +49,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 from playwright.sync_api import Locator, Page, expect
+
+from tests.e2e.utils.unit_time import (
+    DEFAULT_UNIT_TIMEZONE,
+    format_window,
+    local_date,
+    local_time,
+    require_single_day,
+    require_slot_on_event_date,
+)
 
 from .base_page import BasePage
 
@@ -85,7 +98,7 @@ class ShowAndSellPage(BasePage):
         page.create_event("Library on Main", start_iso, end_iso)
         event_id = page.open_event("Library on Main")
         page.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
-        page.add_slot("Morning Shift", slot_start_iso, slot_end_iso, 2)
+        page.add_slot(slot_start_iso, slot_end_iso, 2, start_iso)
     """
 
     # Campaign-detail tab label hosting the events list (UnitCampaignDetailPage.tsx).
@@ -109,6 +122,7 @@ class ShowAndSellPage(BasePage):
     _CANCEL_DIALOG_TITLE: str = "Cancel Show & Sell"
     _LOCATION_LABEL: str = "Location Name"
     _ADDRESS_LABEL: str = "Address"
+    _DATE_LABEL: str = "Date"
     _START_LABEL: str = "Start"
     _END_LABEL: str = "End"
     _REASON_LABEL: str = "Reason"
@@ -130,15 +144,15 @@ class ShowAndSellPage(BasePage):
     _HELP_PRIORITY_TEXT: str = "earlier event keeps priority"
     _WARNING_ALERT_SELECTOR: str = "[class*='MuiAlert-standardWarning'], [class*='MuiAlert-filledWarning']"
 
-    # Slots & Signups tab (EventSlotsAndSignupsSection.tsx).  Slot dialog
-    # fields: Label, Start, End, Capacity; signup dialog: a Scout select.
+    # Slots & Signups tab (EventSlotsAndSignupsSection.tsx).  The slot dialog
+    # collects no label: time-only Start/End on the event's date plus Capacity.
+    # Signup dialog: a Scout select.
     _ADD_SLOT_BTN: str = "Add Slot"
     _ADD_SLOT_DIALOG_TITLE: str = "Add Slot"
     _EDIT_SLOT_BTN: str = "Edit Slot"
     _EDIT_SLOT_DIALOG_TITLE: str = "Edit Slot"
     _DELETE_SLOT_BTN: str = "Delete Slot"
     _SAVE_SLOT_BTN: str = "Save Slot"
-    _SLOT_LABEL_FIELD: str = "Label"
     _CAPACITY_LABEL: str = "Capacity"
     _SIGNUP_SCOUT_BTN: str = "Sign Up Scout"
     _SIGNUP_DIALOG_TITLE: str = "Sign Up Scout"
@@ -166,12 +180,17 @@ class ShowAndSellPage(BasePage):
     _CANCEL_SIGNUP_BTN_OPPORTUNITY: str = "Cancel Signup"
     _NO_OPPORTUNITIES: str = "No Show & Sell opportunities available right now."
 
-    def __init__(self, page: Page) -> None:
-        """Store the Playwright Page instance.
+    def __init__(self, page: Page, unit_timezone: str = DEFAULT_UNIT_TIMEZONE) -> None:
+        """Store the Playwright Page instance and the unit's timezone.
 
         Args:
             page: Active Playwright :class:`~playwright.sync_api.Page`.
+            unit_timezone: The IANA timezone the unit's Show & Sell surfaces
+                render in and the dialogs' wall-clock inputs resolve against.
+                Every e2e unit is seeded with :data:`DEFAULT_UNIT_TIMEZONE`;
+                pass the zone explicitly for a unit seeded with another.
         """
+        self.unit_timezone = unit_timezone
         super().__init__(page)
 
     # ------------------------------------------------------------------
@@ -268,21 +287,30 @@ class ShowAndSellPage(BasePage):
     def create_event(self, location_name: str, start_at: str, end_at: str) -> None:
         """Create an event through the *Create Show & Sell* dialog.
 
-        The start/end instants are ISO UTC strings; the dialog's
-        ``datetime-local`` inputs receive their browser-local wall-clock
-        rendering, so the submitted window is exactly the requested instants
-        regardless of the browser's timezone.
+        The start/end instants are ISO UTC strings; the dialog is
+        single-date — one *Date* input plus *Start*/*End* time inputs — so
+        each instant's wall-clock rendering in the UNIT's timezone (never the
+        browser's) is filled in, and the submitted window is exactly the
+        requested instants.
 
         Args:
             location_name: The event's location name (required).
             start_at: ISO UTC instant for the window start.
             end_at: ISO UTC instant for the window end (must run forward).
+                Both must fall on the same calendar date in the unit's
+                timezone — the dialog cannot express a multi-day window.
+
+        Raises:
+            ValueError: When the window crosses a calendar date in the unit's
+                timezone.
         """
+        require_single_day(start_at, end_at, self.unit_timezone)
         self.get_by_role_button(self._CREATE_BTN).click()
         dialog = self.wait_for_dialog(self._CREATE_DIALOG_TITLE)
         dialog.get_by_label(self._LOCATION_LABEL).fill(location_name)
-        dialog.get_by_label(self._START_LABEL).fill(self._to_local_input(start_at))
-        dialog.get_by_label(self._END_LABEL).fill(self._to_local_input(end_at))
+        dialog.get_by_label(self._DATE_LABEL).fill(local_date(start_at, self.unit_timezone))
+        dialog.get_by_label(self._START_LABEL).fill(local_time(start_at, self.unit_timezone))
+        dialog.get_by_label(self._END_LABEL).fill(local_time(end_at, self.unit_timezone))
         submit = dialog.get_by_role("button", name=self._CREATE_BTN, exact=True)
         submit.click()
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
@@ -493,16 +521,37 @@ class ShowAndSellPage(BasePage):
     # Event page: slots & signups tab
     # ------------------------------------------------------------------
 
-    def slot_card(self, slot_label: str) -> Locator:
-        """Return the slot card for *slot_label* on the Slots & Signups tab.
+    def slot_window_text(self, start_at: str, end_at: str) -> str:
+        """The readable identity text a slot card renders for a window.
 
-        The slot card nests its header one Stack deeper than the campaign-tab
-        event card, so the card Stack is the header's second ancestor div.
+        The Python mirror of the frontend's ``formatWindowInTimezone``: a
+        same-day window collapses its date ("Mar 1, 2026, 9:00 AM – 11:30 AM"),
+        a window crossing days keeps both endpoints.  This is the text the
+        slot card's header shows — the dialogs collect no label.
 
         Args:
-            slot_label: The slot's label (its header text).
+            start_at: ISO UTC instant for the slot window start.
+            end_at: ISO UTC instant for the slot window end.
+
+        Returns:
+            The window text to hand to :meth:`slot_card` or
+            :meth:`opportunity_slot_row`.
         """
-        heading = self.page.locator("h6, p").filter(has_text=slot_label).first
+        return format_window(start_at, end_at, self.unit_timezone)
+
+    def slot_card(self, slot_identity: str) -> Locator:
+        """Return the slot card for *slot_identity* on the Slots & Signups tab.
+
+        The slot's readable identity is its start–end window text rendered in
+        the unit's timezone (see :meth:`slot_window_text`) — the dialogs
+        collect no label.  The slot card nests its header one Stack deeper
+        than the campaign-tab event card, so the card Stack is the header's
+        second ancestor div.
+
+        Args:
+            slot_identity: The slot's window text (its header text).
+        """
+        heading = self.page.locator("h6, p").filter(has_text=slot_identity).first
         return heading.locator("xpath=ancestor::div[2]")
 
     def has_slots_empty(self) -> bool:
@@ -520,72 +569,101 @@ class ShowAndSellPage(BasePage):
         """
         return self.page.get_by_text(self._SLOTS_EMPTY).first
 
-    def add_slot(self, label: str, start_at: str, end_at: str, capacity: int) -> None:
+    def add_slot(self, start_at: str, end_at: str, capacity: int, event_start_at: str) -> None:
         """Create a slot through the *Add Slot* dialog.
 
+        The dialog collects no label: time-only *Start*/*End* inputs (the
+        unit's wall clock) that inherit the event's date, plus capacity.  The
+        new card is keyed by its window identity text.
+
         Args:
-            label: The slot's label (optional in the dialog; kept required
-                here so every slot card has an identifying header).
             start_at: ISO UTC instant for the slot window start.
             end_at: ISO UTC instant for the slot window end.
             capacity: Positive whole number of participants (1-100).
+            event_start_at: The owning event's ISO UTC start instant — the
+                slot's stored window lands on that event date.
+
+        Raises:
+            ValueError: When the slot window does not fall entirely on the
+                event's date in the unit's timezone.
         """
+        require_slot_on_event_date(start_at, end_at, event_start_at, self.unit_timezone)
         self.get_by_role_button(self._ADD_SLOT_BTN).click()
         dialog = self.wait_for_dialog(self._ADD_SLOT_DIALOG_TITLE)
-        dialog.get_by_label(self._SLOT_LABEL_FIELD).fill(label)
-        dialog.get_by_label(self._START_LABEL).fill(self._to_local_input(start_at))
-        dialog.get_by_label(self._END_LABEL).fill(self._to_local_input(end_at))
+        dialog.get_by_label(self._START_LABEL).fill(local_time(start_at, self.unit_timezone))
+        dialog.get_by_label(self._END_LABEL).fill(local_time(end_at, self.unit_timezone))
         dialog.get_by_label(self._CAPACITY_LABEL).fill(str(capacity))
         submit = dialog.get_by_role("button", name=self._SAVE_SLOT_BTN, exact=True)
         submit.click()
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
         self.wait_for_loading()
-        expect(self.slot_card(label)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+        expect(self.slot_card(self.slot_window_text(start_at, end_at))).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
-    def edit_slot(self, label: str, start_at: str, end_at: str, capacity: int) -> None:
+    def edit_slot(self, slot_identity: str, start_at: str, end_at: str, capacity: int, event_start_at: str) -> None:
         """Edit a slot through the *Edit Slot* dialog (fields arrive prefilled).
 
+        The dialog's input type decides the fill format: a new slot has
+        time-only *Start*/*End* inputs that inherit the event's date (the new
+        window must fall on it — the same check as :meth:`add_slot`), while a
+        legacy slot whose stored window does not fall on the event's date
+        keeps full ``datetime-local`` inputs, which take the whole wall-clock
+        date+time value.  The updated card is keyed by its NEW window identity
+        text.
+
         Args:
-            label: The slot's label (its header text).
-            start_at: ISO UTC instant for the slot window start.
-            end_at: ISO UTC instant for the slot window end.
+            slot_identity: The slot's window text identifying the card.
+            start_at: ISO UTC instant for the new slot window start.
+            end_at: ISO UTC instant for the new slot window end.
             capacity: Positive whole number of participants (1-100).
+            event_start_at: The owning event's ISO UTC start instant.
+
+        Raises:
+            ValueError: When the time-only dialog's new window does not fall
+                entirely on the event's date.
         """
-        card = self.slot_card(label)
+        card = self.slot_card(slot_identity)
         expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         card.get_by_role("button", name=self._EDIT_SLOT_BTN, exact=True).click()
         dialog = self.wait_for_dialog(self._EDIT_SLOT_DIALOG_TITLE)
-        dialog.get_by_label(self._SLOT_LABEL_FIELD).fill(label)
-        dialog.get_by_label(self._START_LABEL).fill(self._to_local_input(start_at))
-        dialog.get_by_label(self._END_LABEL).fill(self._to_local_input(end_at))
+        start_field = dialog.get_by_label(self._START_LABEL)
+        if start_field.get_attribute("type") == "datetime-local":
+            start_value = f"{local_date(start_at, self.unit_timezone)}T{local_time(start_at, self.unit_timezone)}"
+            end_value = f"{local_date(end_at, self.unit_timezone)}T{local_time(end_at, self.unit_timezone)}"
+        else:
+            require_slot_on_event_date(start_at, end_at, event_start_at, self.unit_timezone)
+            start_value = local_time(start_at, self.unit_timezone)
+            end_value = local_time(end_at, self.unit_timezone)
+        start_field.fill(start_value)
+        dialog.get_by_label(self._END_LABEL).fill(end_value)
         dialog.get_by_label(self._CAPACITY_LABEL).fill(str(capacity))
         submit = dialog.get_by_role("button", name=self._SAVE_SLOT_BTN, exact=True)
         submit.click()
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
         self.wait_for_loading()
+        expect(self.slot_card(self.slot_window_text(start_at, end_at))).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
-    def delete_slot(self, label: str) -> None:
+    def delete_slot(self, slot_identity: str) -> None:
         """Delete a slot (no confirmation dialog) and wait for the refetch.
 
         The button is disabled while the slot carries active signups.
 
         Args:
-            label: The slot's label (its header text).
+            slot_identity: The slot's window text (see :meth:`slot_window_text`).
         """
-        card = self.slot_card(label)
+        card = self.slot_card(slot_identity)
         button = card.get_by_role("button", name=self._DELETE_SLOT_BTN, exact=True)
         expect(button).to_be_enabled(timeout=_ROW_TIMEOUT_MS)
         button.click()
         self.wait_for_loading()
 
-    def signup_scout(self, slot_label: str, seller_name: str) -> None:
+    def signup_scout(self, slot_identity: str, seller_name: str) -> None:
         """Sign up a roster scout for a slot through the *Sign Up Scout* dialog.
 
         Args:
-            slot_label: The slot's label (its header text).
+            slot_identity: The slot's window text (see :meth:`slot_window_text`).
             seller_name: The roster scout's seller name (select option label).
         """
-        card = self.slot_card(slot_label)
+        card = self.slot_card(slot_identity)
         expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         card.get_by_role("button", name=self._SIGNUP_SCOUT_BTN, exact=True).click()
         dialog = self.wait_for_dialog(self._SIGNUP_DIALOG_TITLE)
@@ -595,27 +673,27 @@ class ShowAndSellPage(BasePage):
         expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
         self.wait_for_loading()
 
-    def cancel_signup(self, slot_label: str, seller_name: str) -> None:
+    def cancel_signup(self, slot_identity: str, seller_name: str) -> None:
         """Cancel *seller_name*'s signup on a slot card.
 
         Args:
-            slot_label: The slot's label (its header text).
+            slot_identity: The slot's window text (see :meth:`slot_window_text`).
             seller_name: The signed-up scout's seller name.
         """
-        card = self.slot_card(slot_label)
+        card = self.slot_card(slot_identity)
         row = card.locator("p").filter(has_text=seller_name).first.locator("xpath=ancestor::div[1]")
         button = row.get_by_role("button", name=self._CANCEL_SIGNUP_BTN, exact=True)
         expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         button.click()
         self.wait_for_loading()
 
-    def has_no_signups(self, slot_label: str) -> bool:
+    def has_no_signups(self, slot_identity: str) -> bool:
         """Return ``True`` when the slot card renders its empty signup state.
 
         Args:
-            slot_label: The slot's label (its header text).
+            slot_identity: The slot's window text (see :meth:`slot_window_text`).
         """
-        return self.slot_card(slot_label).get_by_text(self._NO_SIGNUPS).first.is_visible()
+        return self.slot_card(slot_identity).get_by_text(self._NO_SIGNUPS).first.is_visible()
 
     # ------------------------------------------------------------------
     # Event page: work confirmation tab (exercised by the live suite; the
@@ -682,58 +760,62 @@ class ShowAndSellPage(BasePage):
         """Return ``True`` when the page renders its empty state."""
         return self.page.get_by_text(self._NO_OPPORTUNITIES).first.is_visible()
 
-    def opportunity_slot_row(self, location_name: str, slot_label: str) -> Locator:
-        """Return the slot row for *slot_label* inside *location_name*'s card.
+    def opportunity_slot_row(self, location_name: str, slot_identity: str) -> Locator:
+        """Return the slot row for *slot_identity* inside *location_name*'s card.
 
-        The row's header (the slot label) nests one Stack deeper than the
-        card, so the row Stack carrying the actions is its second ancestor
-        div.
+        The slot's readable identity is its window text ("Mar 1, 2026, 9:00 AM
+        – 11:30 AM"), rendered in the secondary ``<p>`` beside the signup
+        chip — the row carries no label, the dialogs collect none.  The row
+        Stack carrying the *Sign Up* / *Cancel* actions nests one Stack
+        deeper than the card, so it is the second ancestor div above the
+        matched window text.
 
         Args:
             location_name: The opportunity's location name.
-            slot_label: The slot's label.
+            slot_identity: The slot's window text (see
+                :meth:`ShowAndSellPage.slot_window_text`).
         """
         card = self.opportunity_card(location_name)
-        heading = card.locator("h6").filter(has_text=slot_label).first
-        return heading.locator("xpath=ancestor::div[2]")
+        window = card.locator("p").filter(has_text=slot_identity).first
+        return window.locator("xpath=ancestor::div[2]")
 
-    def sign_up_slot(self, location_name: str, slot_label: str) -> None:
+    def sign_up_slot(self, location_name: str, slot_identity: str) -> None:
         """Click the slot row's *Sign Up* button and wait for the refetch.
 
         Args:
             location_name: The opportunity's location name.
-            slot_label: The slot's label.
+            slot_identity: The slot's window text.
         """
-        row = self.opportunity_slot_row(location_name, slot_label)
+        row = self.opportunity_slot_row(location_name, slot_identity)
         button = row.get_by_role("button", name=self._SIGN_UP_BTN, exact=True)
         expect(button).to_be_enabled(timeout=_ROW_TIMEOUT_MS)
         button.click()
         self.wait_for_loading()
 
-    def cancel_signup_on_opportunities(self, location_name: str, slot_label: str) -> None:
+    def cancel_signup_on_opportunities(self, location_name: str, slot_identity: str) -> None:
         """Click the slot row's *Cancel Signup* button and wait for the refetch.
 
         Args:
             location_name: The opportunity's location name.
-            slot_label: The slot's label.
+            slot_identity: The slot's window text.
         """
-        row = self.opportunity_slot_row(location_name, slot_label)
+        row = self.opportunity_slot_row(location_name, slot_identity)
         button = row.get_by_role("button", name=self._CANCEL_SIGNUP_BTN_OPPORTUNITY, exact=True)
         expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         button.click()
         self.wait_for_loading()
 
-    def download_signup_ics(self, location_name: str, slot_label: str) -> tuple[str, str]:
+    def download_signup_ics(self, location_name: str, slot_identity: str) -> tuple[str, str]:
         """Download the signed-up slot's calendar file and read it back.
 
         Args:
             location_name: The opportunity's location name.
-            slot_label: The signed-up slot's label.
+            slot_identity: The signed-up slot's window text.
 
         Returns:
             Tuple of the browser-suggested filename and the ``.ics`` text.
         """
-        row = self.opportunity_slot_row(location_name, slot_label)
+        row = self.opportunity_slot_row(location_name, slot_identity)
         button = row.get_by_role("button", name=self._DOWNLOAD_BTN, exact=True)
         expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         with self.page.expect_download() as download_info:
@@ -800,27 +882,3 @@ class ShowAndSellPage(BasePage):
         expect(option).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         option.click()
         expect(listbox).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-
-    def _to_local_input(self, iso: str) -> str:
-        """Render a UTC ISO instant as a browser-local ``datetime-local`` value.
-
-        The dialog's ``datetime-local`` inputs parse their value as
-        browser-local time, so the caller's UTC instant is converted in-page
-        to the wall-clock string that round-trips to exactly that instant
-        regardless of the browser's timezone.
-
-        Args:
-            iso: ISO UTC instant (e.g. ``2026-09-12T08:00:00Z``).
-
-        Returns:
-            The ``YYYY-MM-DDTHH:MM`` local wall-clock string.
-        """
-        return self.page.evaluate(
-            """(iso) => {
-                const date = new Date(iso);
-                const pad = (value) => String(value).padStart(2, '0');
-                return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
-                    `T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-            }""",
-            iso,
-        )

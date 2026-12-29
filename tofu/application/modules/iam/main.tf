@@ -888,6 +888,15 @@ resource "aws_iam_role_policy" "lambda_public_orders_ses" {
 #     (GetItem/Query/BatchGetItem) for the join/redeem authorization reads —
 #     the caller's account, the catalog a unit campaign sells from, and the
 #     profile/campaign/share rows a join links — plus their GSIs.
+#   - campaigns: PutItem + ConditionCheckItem ONLY, for the one-click join's
+#     seller-campaign writes: the provisioned campaign row's PutItem and the
+#     ConditionCheckItem that refuses to bind a membership to a campaign that
+#     vanished or deactivated since it was read (joinUnitCampaign without a
+#     campaignId creates the profile's seller campaign, #331).
+#   - profiles: UpdateItem ONLY, for the provisioned campaign's
+#     latestCampaignId pointer stamp (#331) — never a whole-item PutItem.
+#     No other unit-operations handler writes these tables, and no index arns
+#     are needed for writes.
 #   - unit_campaign_ledger: read-only (GetItem/Query/BatchGetItem) so
 #     removeUnitCampaignMembership can check the SCOUT_COMMIT# and EVENT#
 #     ledger rows the membership release guards on — plus its GSIs.
@@ -952,6 +961,25 @@ data "aws_iam_policy_document" "lambda_unit_ops_dynamodb" {
     effect    = "Allow"
     actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
     resources = [var.dynamodb_table_arns["public_order_throttles"]]
+  }
+
+  # The one-click join's seller-campaign writes, split per table so neither
+  # grant covers the other's action: campaigns carries the provisioned
+  # campaign row's PutItem and the ConditionCheckItem that refuses to bind a
+  # membership to a campaign that vanished or deactivated since it was read;
+  # profiles carries ONLY the latestCampaignId stamp's UpdateItem (#331) —
+  # never a whole-item PutItem. No index arns on either: both writes key the
+  # base tables.
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
+    resources = [var.dynamodb_table_arns["campaigns"]]
+  }
+
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:UpdateItem"]
+    resources = [var.dynamodb_table_arns["profiles"]]
   }
 
   # Read-only joins for the authorization reads, plus their GSIs.

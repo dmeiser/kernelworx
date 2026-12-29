@@ -1326,11 +1326,33 @@ describe('buildScoutCampaignReport', () => {
     expect(report.sheets[2].rows).toEqual([['Community center', '2026-01-01T09:00:00.000Z', 'FINALIZED', 40]]);
     expect(report.sheets[3].headers).toEqual(['Product', 'In Custody']);
     expect(report.sheets[3].rows).toEqual([['Cookies', 3], ['Chips', 2]]);
-    // The slot column shows the slot's label when it has one, its ID otherwise.
+    // The slot column shows the slot's label when it has one, else its formatted
+    // time window in the unit's timezone — never the raw slot id.
     expect(report.sheets[4].headers).toEqual(['Location', 'Slot', 'Start', 'End', 'Minutes Logged']);
     expect(report.sheets[4].rows).toEqual([
       ['Community center', 'Morning shift', '2026-01-01T09:00:00.000Z', '2026-01-01T13:00:00.000Z', 30],
-      ['School gym', 'slot-2', '2026-02-01T09:00:00.000Z', '2026-02-01T17:00:00.000Z', 10],
+      ['School gym', 'Feb 1, 2026, 3:00 AM – 11:00 AM', '2026-02-01T09:00:00.000Z', '2026-02-01T17:00:00.000Z', 10],
+    ]);
+  });
+
+  it('renders a null or blank commitment slot label as the formatted window, never the raw slot id', () => {
+    const report = buildScoutCampaignReport(
+      scoutDataset({
+        commitments: [
+          { showAndSellId: 'event-1', slotId: 'slot-null', slotLabel: null, locationName: 'North hall', unitDisplayName: 'Kernel Unit 1', unitTimezone: 'America/Chicago', startAt: '2026-02-01T09:00:00.000Z', endAt: '2026-02-01T17:00:00.000Z', actualMinutes: 30, status: 'ACTIVE' },
+          { showAndSellId: 'event-2', slotId: 'slot-blank', slotLabel: '   ', locationName: 'South hall', unitDisplayName: 'Kernel Unit 1', unitTimezone: 'America/Chicago', startAt: '2026-02-01T09:00:00.000Z', endAt: '2026-02-01T17:00:00.000Z', actualMinutes: 10, status: 'ACTIVE' },
+          { showAndSellId: 'event-3', slotId: 'slot-no-window', slotLabel: null, locationName: 'West hall', unitDisplayName: 'Kernel Unit 1', unitTimezone: 'America/Chicago', startAt: '', endAt: '', actualMinutes: 0, status: 'ACTIVE' },
+        ],
+      }),
+      [],
+    );
+    // 09:00Z–17:00Z = 3:00–11:00 AM CST (Feb 1 = CST, before the March DST change).
+    // Both label-less slots render their window in the slot column, never the raw UUID;
+    // slotId is only used when both label and window instants are absent.
+    expect(report.sheets[4].rows).toEqual([
+      ['North hall', 'Feb 1, 2026, 3:00 AM – 11:00 AM', '2026-02-01T09:00:00.000Z', '2026-02-01T17:00:00.000Z', 30],
+      ['South hall', 'Feb 1, 2026, 3:00 AM – 11:00 AM', '2026-02-01T09:00:00.000Z', '2026-02-01T17:00:00.000Z', 10],
+      ['West hall', 'slot-no-window', '', '', 0],
     ]);
   });
 

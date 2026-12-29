@@ -42,6 +42,7 @@ import {
 } from '../lib/showAndSellGraphql';
 import { ensureCampaignId } from '../lib/ids';
 import { createIdempotencyKey } from '../lib/idempotency';
+import { formatWindowInTimezone } from '../lib/zoneTime';
 import { downloadSignupIcs } from '../lib/buildSignupIcs';
 import type { SignupIcsInput } from '../lib/buildSignupIcs';
 import type {
@@ -60,19 +61,6 @@ const NO_OPPORTUNITIES_MESSAGE = 'No Show & Sell opportunities available right n
 function resolveDbCampaignId(encodedCampaignId?: string): string {
   const decoded = encodedCampaignId ? decodeURIComponent(encodedCampaignId) : '';
   return ensureCampaignId(decoded) ?? '';
-}
-
-/** Format one instant in the unit's timezone for display. */
-function formatInZone(iso: string, timeZone: string): string {
-  return new Intl.DateTimeFormat(
-    'en-US',
-    { timeZone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hourCycle: 'h23' },
-  ).format(new Date(iso));
-}
-
-/** A "Sep 12, 8:00 AM – Sep 12, 10:30 AM" style range in the unit's timezone. */
-function formatTimeRange(startAt: string, endAt: string, timeZone: string): string {
-  return `${formatInZone(startAt, timeZone)} – ${formatInZone(endAt, timeZone)}`;
 }
 
 /** The caller's own ACTIVE signup for one slot, if any. */
@@ -285,7 +273,7 @@ const OpportunitySummary: React.FC<{ opportunity: GqlShowAndSellOpportunity }> =
     {opportunity.address && <Typography color="text.secondary">{opportunity.address}</Typography>}
     <Typography color="text.secondary">{`${opportunity.unitDisplayName} · ${opportunity.unitTimezone}`}</Typography>
     <Typography color="text.secondary">
-      {formatTimeRange(opportunity.startAt, opportunity.endAt, opportunity.unitTimezone)}
+      {formatWindowInTimezone(opportunity.startAt, opportunity.endAt, opportunity.unitTimezone)}
     </Typography>
     <Chip label={STATUS_LABELS[opportunity.effectiveStatus]} size="small" />
   </Stack>
@@ -294,7 +282,7 @@ const OpportunitySummary: React.FC<{ opportunity: GqlShowAndSellOpportunity }> =
 const SlotTimeRow: React.FC<{ slot: GqlShowAndSellSlot; timeZone: string }> = ({ slot, timeZone }) => (
   <Stack direction="row" spacing={1} flexWrap="wrap" alignItems="center">
     {slot.label && <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>{slot.label}</Typography>}
-    <Typography color="text.secondary">{formatTimeRange(slot.startAt, slot.endAt, timeZone)}</Typography>
+    <Typography color="text.secondary">{formatWindowInTimezone(slot.startAt, slot.endAt, timeZone)}</Typography>
     <Chip label={`${slot.activeCount} / ${slot.capacity}`} size="small" variant="outlined" />
     {isSlotFull(slot) && <Chip label="Full" size="small" color="warning" />}
   </Stack>

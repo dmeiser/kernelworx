@@ -7,7 +7,7 @@ with synthetic TransactionCanceledException errors.
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pytest
 from botocore.exceptions import ClientError
@@ -367,6 +367,32 @@ def _fake_client_raising(reason_codes: List[str]) -> Any:
     return FakeClient()
 
 
+def _spy_queries(monkeypatch: pytest.MonkeyPatch) -> List[Tuple[str, Dict[str, Any]]]:
+    """Record every ``query_all_items`` call as (table name, query kwargs); the real query still runs."""
+    recorded: List[Tuple[str, Dict[str, Any]]] = []
+    real = ops.query_all_items
+
+    def spy(table: Any, query_kwargs: Dict[str, Any], **kw: Any) -> Any:
+        recorded.append((table.name, query_kwargs))
+        return real(table, query_kwargs, **kw)
+
+    monkeypatch.setattr(ops, "query_all_items", spy)
+    return recorded
+
+
+def _spy_guard_reads(monkeypatch: pytest.MonkeyPatch) -> List[str]:
+    """Record every ``_get_item`` partition key; the real read still runs."""
+    keys: List[str] = []
+    real = ops._get_item
+
+    def spy(table: Any, pk: str, sk: str) -> Any:
+        keys.append(pk)
+        return real(table, pk, sk)
+
+    monkeypatch.setattr(ops, "_get_item", spy)
+    return keys
+
+
 class TestJoinCancellation:
     """_join_cancellation: the per-reason membership conflicts and the fall-through."""
 
@@ -386,6 +412,18 @@ class TestJoinCancellation:
 
     def test_all_none_falls_through(self) -> None:
         assert ops._join_cancellation([{"Code": "None"}, {"Code": "None"}], _canceled([])) is None
+
+    def test_campaign_availability_reason(self) -> None:
+        # Queue slot 3 is the campaigns-table existence/isActive check the
+        # bind-existing path queues after the unit campaign's own check.
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops._join_cancellation(
+                [{"Code": "None"}, {"Code": "None"}, {"Code": "None"}, {"Code": "ConditionalCheckFailed"}],
+                _canceled([]),
+            ),
+        )
+        assert error.message == "This seller campaign is no longer available for this unit campaign"
 
 
 class TestRedeemCancellation:
@@ -807,6 +845,43 @@ class TestJoinUnitCampaign:
         )
         assert error.message == "This unit campaign is not accepting new sellers"
 
+    def test_explicit_join_to_deactivated_campaign_conflicts(self, dynamodb_table: Any) -> None:
+        # The in-transaction campaigns check refuses a campaign that was
+        # deactivated (or deleted) since it was read: an explicit campaignId
+        # never silently binds a membership to an inactive seller campaign.
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign(CAMPAIGN_ID, active=False)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.join_unit_campaign(
+                {"profileId": "p1", "joinCode": JOIN_CODE, "campaignId": "camp-1", "idempotencyKey": "j1"}, SUB
+            ),
+        )
+        assert error.message == "This seller campaign is no longer available for this unit campaign"
+
+    def test_campaign_vanishing_before_commit_conflicts(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The campaign row read fine at resolution time and is gone by commit:
+        # the in-transaction check cancels the join instead of writing a
+        # membership that points at a deleted campaign.
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign(CAMPAIGN_ID)
+        monkeypatch.setattr(
+            uow, "_default_client", lambda: _fake_client_raising(["None", "None", "None", "ConditionalCheckFailed"])
+        )
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.join_unit_campaign(
+                {"profileId": "p1", "joinCode": JOIN_CODE, "campaignId": "camp-1", "idempotencyKey": "j1"}, SUB
+            ),
+        )
+        assert error.message == "This seller campaign is no longer available for this unit campaign"
+
     def test_seller_campaign_catalog_missing(self, dynamodb_table: Any) -> None:
         _seed_uc_row()
         _seed_join_pointer()
@@ -936,6 +1011,420 @@ class TestJoinUnitCampaign:
             ),
         )
         assert "must not be blank" in error.message
+
+    def test_blank_campaign_id_is_invalid(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: ops.join_unit_campaign(
+                {"profileId": "p1", "joinCode": JOIN_CODE, "campaignId": " ", "idempotencyKey": "j1"}, SUB
+            ),
+        )
+        assert "must not be blank" in error.message
+
+
+def _seed_active_campaign(
+    campaign_id: str,
+    *,
+    catalog_id: Any = CATALOG_ID,
+    created_at: str = CREATED_AT,
+    name: str = "Camp",
+    active: bool = True,
+) -> None:
+    """Seed a campaigns-table row the way createCampaign writes it (isActive set)."""
+    item: Dict[str, Any] = {
+        "profileId": PROFILE_ID,
+        "campaignId": campaign_id,
+        "campaignName": name,
+        "campaignYear": 2026,
+        "catalogId": catalog_id,
+        "isActive": active,
+        "createdAt": created_at,
+        "updatedAt": CREATED_AT,
+    }
+    tables.campaigns.put_item(Item=item)
+
+
+def _auto_join(idempotency_key: str = "auto-1", join_code: str = JOIN_CODE) -> Any:
+    """The one-click join: a join code and a profile, no campaignId."""
+    return ops.join_unit_campaign({"profileId": "p1", "joinCode": join_code, "idempotencyKey": idempotency_key}, SUB)
+
+
+def _profile_campaign_count() -> int:
+    """How many campaigns rows the profile carries (the duplicate-provisioning check)."""
+    response = tables.campaigns.query(
+        KeyConditionExpression="profileId = :pid", ExpressionAttributeValues={":pid": PROFILE_ID}
+    )
+    return len(response.get("Items", []))
+
+
+class TestJoinUnitCampaignAutoProvision:
+    """joinUnitCampaign without a campaignId: the deterministic provision-or-select.
+
+    The one-click flow's server half: the profile's oldest active campaign on
+    the unit campaign's catalog whose guard is free or bound to this same unit
+    campaign wins, a removed membership rejoins its own campaign while that
+    campaign is still joinable (otherwise the conflict names why it cannot),
+    and a profile with nothing joinable gets a fresh campaign (unit campaign's
+    name/year/catalog) with its latestCampaignId stamped in the same
+    transaction (#331). A campaign ACTIVE-bound elsewhere or on a mismatched
+    catalog is never reused, and repeats never duplicate.
+    """
+
+    def test_provisions_when_profile_has_no_campaigns(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        view = _auto_join()
+        campaign_id = str(view["campaignId"])
+        assert view["status"] == "ACTIVE"
+        assert campaign_id != CAMPAIGN_ID and campaign_id.startswith("CAMPAIGN#")
+        # The provisioned campaign carries the unit campaign's identity.
+        camp = tables.campaigns.get_item(Key={"profileId": PROFILE_ID, "campaignId": campaign_id}).get("Item")
+        assert camp is not None
+        assert camp["campaignName"] == "Spring"
+        assert camp["campaignYear"] == 2026
+        assert camp["catalogId"] == CATALOG_ID
+        assert camp["isActive"] is True
+        # The canonical campaigns-table stamps and the #746 zero counters.
+        assert camp["createdAt"].endswith("Z") and camp["updatedAt"].endswith("Z")
+        assert camp["totalOrders"] == 0 and camp["totalRevenueCents"] == 0
+        # The guard and the membership bind the provisioned campaign.
+        guard = _row(f"CAMPAIGN_JOIN#{campaign_id}", "GUARD")
+        assert guard is not None and guard["activeUnitCampaignId"] == UC_ID
+        member = _row(f"UNIT#{UNIT}", view["sk"])
+        assert member is not None and member["campaignId"] == campaign_id
+        # The profile's latestCampaignId pointer is stamped in the same write (#331).
+        profile = tables.profiles.get_item(Key={"ownerAccountId": DB_CALLER, "profileId": PROFILE_ID}).get("Item")
+        assert profile is not None and profile["latestCampaignId"] == campaign_id
+
+    def test_reuses_existing_matching_unbound_campaign(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign(CAMPAIGN_ID)
+        view = _auto_join()
+        assert view["campaignId"] == CAMPAIGN_ID
+        # No second campaign was provisioned.
+        assert _profile_campaign_count() == 1
+
+    def test_selects_oldest_candidate_deterministically(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign("CAMPAIGN#camp-new", created_at="2026-06-01T00:00:00+00:00")
+        _seed_active_campaign("CAMPAIGN#camp-old", created_at="2026-01-01T00:00:00+00:00")
+        assert _auto_join()["campaignId"] == "CAMPAIGN#camp-old"
+
+    def test_tie_breaks_equal_created_at_by_campaign_id(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign("CAMPAIGN#camp-b")
+        _seed_active_campaign("CAMPAIGN#camp-a")
+        assert _auto_join()["campaignId"] == "CAMPAIGN#camp-a"
+
+    def test_never_reuses_campaign_bound_elsewhere(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign(CAMPAIGN_ID)
+        _seed_guard(active_uc="CAMPAIGN#other-unit-campaign", campaign_id=CAMPAIGN_ID)
+        view = _auto_join()
+        # The bound campaign is skipped; a fresh one is provisioned instead.
+        assert view["campaignId"] != CAMPAIGN_ID
+        assert _row(f"CAMPAIGN_JOIN#{CAMPAIGN_ID}", "GUARD")["activeUnitCampaignId"] == "CAMPAIGN#other-unit-campaign"
+
+    def test_prefers_unbound_candidate_over_bound_one(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign("CAMPAIGN#camp-bound", created_at="2026-01-01T00:00:00+00:00")
+        _seed_guard(active_uc="CAMPAIGN#other-unit-campaign", campaign_id="CAMPAIGN#camp-bound")
+        _seed_active_campaign("CAMPAIGN#camp-free", created_at="2026-02-01T00:00:00+00:00")
+        assert _auto_join()["campaignId"] == "CAMPAIGN#camp-free"
+
+    def test_skips_mismatched_catalog_and_inactive_campaigns(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign("CAMPAIGN#camp-other-catalog", catalog_id="CATALOG#other")
+        _seed_active_campaign("CAMPAIGN#camp-inactive", active=False)
+        view = _auto_join()
+        assert view["campaignId"] not in ("CAMPAIGN#camp-other-catalog", "CAMPAIGN#camp-inactive")
+
+    def test_same_uc_bound_guard_campaign_is_a_candidate(self, dynamodb_table: Any) -> None:
+        # A stale guard bound to THIS unit campaign keeps the campaign joinable
+        # (the guard put then fails loudly instead of double-binding).
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign(CAMPAIGN_ID)
+        _seed_guard(active_uc=UC_ID, campaign_id=CAMPAIGN_ID)
+        error = _expect_app_error(ErrorCode.CONFLICT, _auto_join)
+        assert error.message == "This seller campaign already has an active unit campaign membership"
+
+    def test_removed_membership_reuses_its_own_campaign(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign(CAMPAIGN_ID)
+        _seed_member_row(status="REMOVED", campaign_id=CAMPAIGN_ID)
+        view = _auto_join()
+        assert view["campaignId"] == CAMPAIGN_ID
+        assert _profile_campaign_count() == 1
+
+    def test_removed_membership_bound_to_deleted_campaign_conflicts(self, dynamodb_table: Any) -> None:
+        # The membership row stays bound to its campaign forever: when the
+        # stored campaign is gone, the rejoin short-circuits with the reason
+        # instead of falling through to a campaign the binding check would
+        # refuse — and nothing new is provisioned.
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign(CAMPAIGN_ID)
+        _seed_member_row(status="REMOVED", campaign_id="CAMPAIGN#gone-camp")
+        error = _expect_app_error(ErrorCode.CONFLICT, _auto_join)
+        assert error.message == (
+            "This membership can only rejoin its original seller campaign, but it no longer exists"
+        )
+        assert _profile_campaign_count() == 1
+
+    def test_removed_membership_whose_campaign_was_deactivated_conflicts(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign(CAMPAIGN_ID, active=False)
+        _seed_member_row(status="REMOVED", campaign_id=CAMPAIGN_ID)
+        error = _expect_app_error(ErrorCode.CONFLICT, _auto_join)
+        assert error.message == (
+            "This membership can only rejoin its original seller campaign, but it is no longer active"
+        )
+
+    def test_removed_membership_whose_campaign_changed_catalog_conflicts(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign(CAMPAIGN_ID, catalog_id="CATALOG#other")
+        _seed_member_row(status="REMOVED", campaign_id=CAMPAIGN_ID)
+        error = _expect_app_error(ErrorCode.CONFLICT, _auto_join)
+        assert error.message == (
+            "This membership can only rejoin its original seller campaign, "
+            "but its catalog no longer matches the unit campaign's catalog"
+        )
+
+    def test_removed_membership_whose_campaign_was_rebound_elsewhere_conflicts(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign(CAMPAIGN_ID)
+        _seed_guard(active_uc="CAMPAIGN#other-unit-campaign", campaign_id=CAMPAIGN_ID)
+        _seed_member_row(status="REMOVED", campaign_id=CAMPAIGN_ID)
+        error = _expect_app_error(ErrorCode.CONFLICT, _auto_join)
+        assert error.message == (
+            "This membership can only rejoin its original seller campaign, "
+            "but it is already bound to a different unit campaign"
+        )
+
+    def test_omitted_isActive_campaign_is_a_candidate(self, dynamodb_table: Any) -> None:
+        # A campaigns row that carries no isActive attribute reads as active —
+        # the same default every other campaign path applies — so the
+        # one-click join reuses it instead of provisioning a duplicate.
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_campaign_row()  # no isActive attribute
+        view = _auto_join()
+        assert view["campaignId"] == CAMPAIGN_ID
+        assert _profile_campaign_count() == 1
+
+    def test_unit_campaign_row_without_isActive_is_joinable(self, dynamodb_table: Any) -> None:
+        # An omitted isActive on the unit campaign row reads as active on both
+        # the read-side screen and the in-transaction check.
+        tables.units.put_item(
+            Item={
+                "pk": f"UNIT#{UNIT}",
+                "sk": UC_SK,
+                "unitCampaignId": UC_ID,
+                "unitId": UNIT,
+                "campaignName": "Spring",
+                "campaignYear": 2026,
+                "catalogId": CATALOG_ID,
+                "joinCode": JOIN_CODE,
+                "version": 1,
+                "createdAt": CREATED_AT,
+                "updatedAt": CREATED_AT,
+            }
+        )
+        _seed_join_pointer()
+        _seed_profile_owner()
+        view = _auto_join()
+        assert view["status"] == "ACTIVE"
+        assert view["campaignId"].startswith("CAMPAIGN#")
+
+    def test_active_member_conflicts_before_any_provisioning(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_member_row(status="ACTIVE")
+        error = _expect_app_error(ErrorCode.CONFLICT, _auto_join)
+        assert error.message == "This profile is already a member of this unit campaign"
+        # No campaign was provisioned for the refused repeat join.
+        assert _profile_campaign_count() == 0
+
+    def test_shared_profile_resolves_owner_through_the_share(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The profile belongs to someone else; the caller holds a WRITE share.
+        # The share row itself — a strongly consistent read — names the owner,
+        # so the eventually-consistent GSI is never consulted.
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner(owner=OTHER_CALLER)
+        tables.shares.put_item(
+            Item={
+                "profileId": PROFILE_ID,
+                "targetAccountId": DB_CALLER,
+                "ownerAccountId": OTHER_CALLER,
+                "permissions": ["WRITE"],
+            }
+        )
+        recorded = _spy_queries(monkeypatch)
+        view = _auto_join()
+        campaign_id = str(view["campaignId"])
+        # The latestCampaignId stamp lands on the OWNER's row, not the caller's.
+        profile = tables.profiles.get_item(Key={"ownerAccountId": OTHER_CALLER, "profileId": PROFILE_ID}).get("Item")
+        assert profile is not None and profile["latestCampaignId"] == campaign_id
+        assert not [name for name, kwargs in recorded if kwargs.get("IndexName") == "profileId-index"]
+
+    def test_share_without_owner_falls_back_to_the_gsi(self, dynamodb_table: Any) -> None:
+        # A share row that carries no ownerAccountId leaves the GSI as the
+        # locator of last resort — the same fallback the access check uses.
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner(owner=OTHER_CALLER)
+        tables.shares.put_item(Item={"profileId": PROFILE_ID, "targetAccountId": DB_CALLER, "permissions": ["WRITE"]})
+        view = _auto_join()
+        profile = tables.profiles.get_item(Key={"ownerAccountId": OTHER_CALLER, "profileId": PROFILE_ID}).get("Item")
+        assert profile is not None and profile["latestCampaignId"] == str(view["campaignId"])
+
+    def test_candidates_query_is_strongly_consistent(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # FUNC-3: the profile's campaigns are queried strongly consistently —
+        # a campaign written moments before the join must be a candidate.
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign(CAMPAIGN_ID)
+        recorded = _spy_queries(monkeypatch)
+        assert _auto_join()["campaignId"] == CAMPAIGN_ID
+        campaign_queries = [kwargs for name, kwargs in recorded if name == tables.campaigns.name]
+        assert campaign_queries and all(q.get("ConsistentRead") is True for q in campaign_queries)
+
+    def test_guard_short_circuit_reads_one_guard(self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        # PERF-2: the oldest candidate's guard is free, so the selection stops
+        # after ONE guard read even though another candidate follows.
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign("CAMPAIGN#camp-old", created_at="2026-01-01T00:00:00+00:00")
+        _seed_active_campaign("CAMPAIGN#camp-new", created_at="2026-06-01T00:00:00+00:00")
+        keys = _spy_guard_reads(monkeypatch)
+        assert _auto_join()["campaignId"] == "CAMPAIGN#camp-old"
+        assert [k for k in keys if k.startswith("CAMPAIGN_JOIN#")] == ["CAMPAIGN_JOIN#CAMPAIGN#camp-old"]
+
+    def test_guard_short_circuit_stops_at_first_free_candidate(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The oldest candidate is bound elsewhere: its guard is read, the next
+        # free candidate wins, and the third candidate's guard is never read.
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign("CAMPAIGN#camp-bound", created_at="2026-01-01T00:00:00+00:00")
+        _seed_guard(active_uc="CAMPAIGN#other-unit-campaign", campaign_id="CAMPAIGN#camp-bound")
+        _seed_active_campaign("CAMPAIGN#camp-free", created_at="2026-02-01T00:00:00+00:00")
+        _seed_active_campaign("CAMPAIGN#camp-later", created_at="2026-03-01T00:00:00+00:00")
+        keys = _spy_guard_reads(monkeypatch)
+        assert _auto_join()["campaignId"] == "CAMPAIGN#camp-free"
+        guard_reads = [k for k in keys if k.startswith("CAMPAIGN_JOIN#")]
+        assert guard_reads == ["CAMPAIGN_JOIN#CAMPAIGN#camp-bound", "CAMPAIGN_JOIN#CAMPAIGN#camp-free"]
+
+    def test_unit_campaign_without_catalog_is_internal_error(self, dynamodb_table: Any) -> None:
+        tables.units.put_item(
+            Item={
+                "pk": f"UNIT#{UNIT}",
+                "sk": UC_SK,
+                "unitCampaignId": UC_ID,
+                "unitId": UNIT,
+                "campaignName": "Spring",
+                "campaignYear": 2026,
+                "joinCode": JOIN_CODE,
+                "isActive": True,
+                "version": 1,
+                "createdAt": CREATED_AT,
+                "updatedAt": CREATED_AT,
+            }
+        )
+        _seed_join_pointer()
+        _seed_profile_owner()
+        error = _expect_app_error(ErrorCode.INTERNAL_ERROR, _auto_join)
+        assert error.message == "Unit campaign has no catalog to sell from"
+
+    def test_inactive_unit_campaign(self, dynamodb_table: Any) -> None:
+        _seed_uc_row(active=False)
+        _seed_join_pointer()
+        _seed_profile_owner()
+        error = _expect_app_error(ErrorCode.NOT_FOUND, _auto_join)
+        assert error.message == "This unit campaign is not accepting new sellers"
+
+    def test_replay_returns_the_original_without_duplicating(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        first = _auto_join("auto-1")
+        second = _auto_join("auto-1")
+        assert second["campaignId"] == first["campaignId"]
+        assert second["sk"] == first["sk"]
+        assert _profile_campaign_count() == 1
+
+    def test_fresh_key_after_success_conflicts_without_duplicating(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        first = _auto_join("auto-1")
+        error = _expect_app_error(ErrorCode.CONFLICT, lambda: _auto_join("auto-2"))
+        assert error.message == "This profile is already a member of this unit campaign"
+        assert _profile_campaign_count() == 1
+        assert _row(f"UNIT#{UNIT}", first["sk"])["status"] == "ACTIVE"
+
+    def test_idempotency_key_shared_with_an_explicit_join_conflicts(self, dynamodb_table: Any) -> None:
+        _seed_uc_row()
+        _seed_join_pointer()
+        _seed_profile_owner()
+        _seed_active_campaign(CAMPAIGN_ID)
+        ops.join_unit_campaign(
+            {"profileId": "p1", "joinCode": JOIN_CODE, "campaignId": "camp-1", "idempotencyKey": "shared-1"}, SUB
+        )
+        error = _expect_app_error(ErrorCode.CONFLICT, lambda: _auto_join("shared-1"))
+        assert error.message == "Idempotency key reused with different parameters"
+
+
+class TestProfileOwnerId:
+    """_profile_owner_id directly: the own partition, then the share row, then the GSI."""
+
+    def test_own_partition_short_circuits(self, dynamodb_table: Any) -> None:
+        _seed_profile_owner()
+        assert ops._profile_owner_id(PROFILE_ID, DB_CALLER) == DB_CALLER
+
+    def test_no_share_row_still_falls_back_to_the_gsi(self, dynamodb_table: Any) -> None:
+        # The caller reaches _profile_owner_id without any share row: the
+        # owner is located through the eventually-consistent GSI.
+        _seed_profile_owner(owner=OTHER_CALLER)
+        assert ops._profile_owner_id(PROFILE_ID, DB_CALLER) == OTHER_CALLER
 
 
 class TestRemoveUnitCampaignMembership:

@@ -1,14 +1,13 @@
 """Smoke tests for the unit-campaign join happy path (remediation lane 2).
 
-Walkthrough coverage (the three user-reported gaps, end to end):
+Walkthrough coverage (the user-reported dead ends, end to end):
 
-* ``/join`` dead end fixed — a Scout whose profile has no campaign on the
-  unit campaign's catalog (including the reported zero-campaign case) sees an
-  obvious *Create Campaign* path, creates the required seller campaign with
-  the unit campaign's locked catalog, and completes the join. The backend
-  invariants are untouched: the create runs the standard ``createCampaign``
-  pipeline (owner/WRITE check) and the join carries the idempotency key the
-  server replays.
+* ``/join`` one-click join — a Scout who enters a valid join code sees what
+  they are joining, picks a Scout profile, and activates ONE *Join Campaign*
+  action.  There is no seller-campaign picker and no create-campaign prompt:
+  the server provisions or selects the profile's seller campaign inside the
+  join (deterministic, idempotent, same transaction as the membership write),
+  so a zero-campaign profile joins just like one with a matching campaign.
 * The unit admin's join-invite presentation shows a scannable QR encoding the
   canonical invite URL (``{origin}/join?code={joinCode}``), the visible join
   code, and working Copy Code / Copy Link actions. The QR *payload* itself is
@@ -19,20 +18,20 @@ Walkthrough coverage (the three user-reported gaps, end to end):
   canonical URL text, and the clipboard actions.
 * ``/accept-invite?mode=unit-campaign&code=...`` accepts a Unit Campaign
   invite through the shared join workflow (the same component ``/join``
-  renders) and completes a join.
+  renders) and completes the one-click join.
 * Membership persistence survives a hard page reload.
 
 Persona mapping
 ---------------
 The owner (Alex) plays unit admin and scout. Fresh run-scoped profiles give
-deterministic zero-campaign actors for the create-then-join paths (fixed
+deterministic zero-campaign actors for the provision-or-select paths (fixed
 personas may already own campaigns on unrelated catalogs). Each join test
 uses its own fresh profile and, where it joins, its own unit campaign: the
 join handler's CAMPAIGN_JOIN guard allows one active unit-campaign membership
-per seller campaign, so a second join of the SAME seller campaign with a fresh
-idempotency key fails with CONFLICT — only a replay of the SAME key returns
-the original result. Tests must never reuse an already-joined profile+campaign
-pair expecting success.
+per seller campaign, and the join refuses an already-ACTIVE member of the same
+unit campaign with CONFLICT — only a replay of the SAME idempotency key
+returns the original result. Tests must never reuse an already-joined
+profile+campaign pair expecting success.
 
 Units and campaigns have no delete operation, so entities created here are
 run-scoped (unique suffixes) and are left to the suite's cleanup harness.
@@ -176,22 +175,21 @@ def test_join_invite_dialog_shows_qr_code_and_copy_actions(owner_page: Page, _jo
 
 
 @pytest.mark.smoke
-def test_scout_without_campaign_creates_campaign_and_joins(
+def test_scout_without_campaign_joins_with_one_click(
     owner_page: Page, ensure_owner_catalog: None, _join_state: dict[str, str]
 ) -> None:
-    """The reported dead end: a zero-campaign profile can create and join.
+    """The reported dead end: a zero-campaign profile joins with ONE click.
 
     A fresh profile has no campaigns; the join page used to dead-end here
-    ("This profile has no campaigns yet" + disabled Join). It now offers the
-    *Create Campaign* path, defaults the new campaign to the unit campaign's
-    name and year with the catalog locked, selects the created campaign
-    automatically, and completes the join with its idempotency key.
+    ("This profile has no campaigns yet" + a create-campaign detour). The
+    seller campaign is now the server's business: the profile pick is the only
+    selection, *Join Campaign* provisions the campaign inside the join
+    transaction, and the success alert names the unit campaign.
     """
     join_code = _require(_join_state, "join_code")
     unit_campaign_name = _require(_join_state, "unit_campaign_name")
     suffix = uuid4().hex[:8]
     profile_name = f"Smoke Join Scout {suffix}"
-    seller_campaign_name = f"Smoke Join Seller Campaign {suffix}"
     _join_state["scout_profile"] = profile_name
 
     # A fresh profile is the deterministic zero-campaign actor.
@@ -202,30 +200,25 @@ def test_scout_without_campaign_creates_campaign_and_joins(
     units = UnitsPage(owner_page)
     units.goto_join(join_code)
     expect(units.page.get_by_text("Status: Active").first).to_be_visible(timeout=15_000)
+
+    # The one-click contract: no campaign picker, no create-campaign prompt,
+    # no campaign-management vocabulary on the page.
+    expect(units.page.get_by_label("Campaign").first).to_have_count(0)
+    expect(units.page.get_by_role("button", name="Create Campaign").first).to_have_count(0)
+    expect(units.page.get_by_text("no campaigns yet").first).to_have_count(0)
+
     units.select_profile(profile_name)
-
-    # The dead-end state now shows the obvious create path, and Join stays disabled.
-    expect(units.page.get_by_text("This profile has no campaigns yet").first).to_be_visible(timeout=15_000)
-    assert units.create_join_campaign_prompt_visible(), "The no-campaigns state must offer the Create Campaign path"
-    assert units.get_by_role_button("Join Campaign").is_disabled(), (
-        "Join must stay disabled until a matching campaign exists"
-    )
-
-    dialog = units.open_create_join_campaign_dialog()
-    assert units.create_join_campaign_default_name(dialog) == unit_campaign_name, (
-        "The new campaign must default to the unit campaign's name"
-    )
-    assert units.locked_catalog_label_visible(dialog), "The catalog must be locked to the unit campaign's"
-
-    # Rename (the field is editable) and submit; the dialog closes on creation.
-    units.submit_create_join_campaign_dialog(dialog, campaign_name=seller_campaign_name)
-
-    # The created campaign is selected automatically and unlocks the join.
+    # Join is the single action: enabled once the code verified and a profile
+    # is picked — nothing else to select.
     units.join_campaign()
     alert = owner_page.get_by_role("alert").first
     expect(alert).to_be_visible(timeout=15_000)
     assert "successfully joined" in alert.inner_text().lower(), (
         f"Join success message expected; got: {alert.inner_text()!r}"
+    )
+    # The success alert names the unit campaign the join resolved against.
+    assert unit_campaign_name in alert.inner_text(), (
+        f"Success alert must name the unit campaign; got: {alert.inner_text()!r}"
     )
 
 
@@ -253,11 +246,12 @@ def test_accept_unit_campaign_invite_from_accept_invite_page(owner_page: Page, e
 
     Self-contained: it creates its own unit campaign (a fresh unit with a
     unique suffix) and its own fresh Scout profile, then completes the
-    create-then-join flow through ``/accept-invite?mode=unit-campaign&code=...``
-    — the same shared workflow ``/join`` renders, including the
-    create-campaign path for a profile with no campaigns.
+    one-click join through ``/accept-invite?mode=unit-campaign&code=...``
+    — the same shared workflow ``/join`` renders, with the seller campaign
+    provisioned server-side inside the join.
 
-    Why not reuse the profile from the /join test: the join handler's
+    Why not reuse the profile from the /join test: the join handler refuses an
+    already-ACTIVE member of the same unit campaign (CONFLICT), and the
     CAMPAIGN_JOIN guard conditions the membership write on
     ``attribute_not_exists(pk) OR activeUnitCampaignId = :empty``, so a second
     join of the SAME seller campaign with a fresh idempotency key fails with
@@ -268,7 +262,6 @@ def test_accept_unit_campaign_invite_from_accept_invite_page(owner_page: Page, e
     suffix = uuid4().hex[:8]
     unit_display = f"Smoke Join Pack B {suffix}"
     unit_campaign = f"Smoke Join Campaign B {suffix}"
-    seller_campaign = f"Smoke Join Seller B {suffix}"
     profile_name = f"Smoke Join Scout B {suffix}"
 
     # Its own unit campaign, so this test never competes with another test's
@@ -299,22 +292,14 @@ def test_accept_unit_campaign_invite_from_accept_invite_page(owner_page: Page, e
     # The invite-code form is replaced by the join workflow in this mode.
     expect(units.page.get_by_label("Invite Code")).to_have_count(0)
 
+    # The same one-click contract as /join: profile pick, then Join.
     units.select_profile(profile_name)
-    # The fresh profile has no campaigns: the create path must be offered here too.
-    expect(units.page.get_by_text("This profile has no campaigns yet").first).to_be_visible(timeout=15_000)
-    assert units.create_join_campaign_prompt_visible(), (
-        "The no-campaigns state must offer the Create Campaign path in accept-invite mode"
-    )
-    dialog = units.open_create_join_campaign_dialog()
-    assert units.create_join_campaign_default_name(dialog) == unit_campaign, (
-        "The new campaign must default to the unit campaign's name"
-    )
-    units.submit_create_join_campaign_dialog(dialog, campaign_name=seller_campaign)
-
-    # The created campaign is selected automatically and the join completes.
     units.join_campaign()
     alert = owner_page.get_by_role("alert").first
     expect(alert).to_be_visible(timeout=15_000)
     assert "successfully joined" in alert.inner_text().lower(), (
         f"Join success message expected; got: {alert.inner_text()!r}"
+    )
+    assert unit_campaign in alert.inner_text(), (
+        f"Success alert must name the unit campaign; got: {alert.inner_text()!r}"
     )

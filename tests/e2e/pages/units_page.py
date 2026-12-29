@@ -133,14 +133,11 @@ class UnitsPage(BasePage):
     _ACCEPT_BTN: str = "Accept Invite"
 
     # Join page (JoinUnitCampaignPage.tsx / UnitCampaignJoinFlow.tsx)
+    # One-click join: the page offers the join code, the Scout profile, and a
+    # single Join Campaign action — the seller campaign is provisioned or
+    # selected server-side, so there is no campaign picker or create path here.
     _PROFILE_LABEL: str = "Scout Profile"
-    _CAMPAIGN_OPTION_LABEL: str = "Campaign"
     _JOIN_BTN: str = "Join Campaign"
-    _NO_CAMPAIGNS_TEXT: str = "This profile has no campaigns yet"
-    _CREATE_JOIN_CAMPAIGN_PROMPT_BTN: str = "Create Campaign"
-    _CREATE_JOIN_CAMPAIGN_DIALOG_TITLE: str = "Create Campaign for Joining"
-    _CREATE_JOIN_CAMPAIGN_SUBMIT_BTN: str = "Create Campaign"
-    _LOCKED_CATALOG_LABEL: str = "Catalog (locked to the unit campaign)"
 
     # Join-invite dialog (UnitCampaignsSection.tsx -> UnitCampaignJoinInviteDialog.tsx)
     _JOIN_INVITE_BTN: str = "Join Invite"
@@ -803,66 +800,17 @@ class UnitsPage(BasePage):
         """
         self._pick_combobox_option(self._PROFILE_LABEL, seller_name)
 
-    def select_campaign(self, campaign_name: str) -> None:
-        """Select *campaign_name* in the join page's *Campaign* picker.
-
-        Args:
-            campaign_name: Campaign name (option labels append the year in
-                parentheses).
-        """
-        self._pick_combobox_option(self._CAMPAIGN_OPTION_LABEL, campaign_name)
-
     def join_campaign(self) -> None:
         """Click *Join Campaign* and wait for the success alert.
 
-        The button stays disabled until an active campaign is looked up and one
-        profile and campaign are selected.
+        The button stays disabled until an active campaign is looked up and a
+        Scout profile is selected. The seller campaign is not a client
+        decision: the server provisions or selects it inside the join.
         """
         button = self.get_by_role_button(self._JOIN_BTN)
         expect(button).to_be_enabled(timeout=_ROW_TIMEOUT_MS)
         button.click()
         expect(self.page.get_by_role("alert").first).to_be_visible(timeout=_ALERT_TIMEOUT_MS)
-
-    # ------------------------------------------------------------------
-    # Join page — create-seller-campaign path (UnitCampaignJoinFlow.tsx)
-    # ------------------------------------------------------------------
-
-    def create_join_campaign_prompt_visible(self) -> bool:
-        """Return ``True`` when the no-campaigns state offers the create path.
-
-        The prompt pair is the ``"This profile has no campaigns yet"`` message
-        plus the *Create Campaign* button; both must render for the path to be
-        the obvious one.
-        """
-        message = self.page.get_by_text(self._NO_CAMPAIGNS_TEXT).first
-        button = self.page.get_by_role("button", name=self._CREATE_JOIN_CAMPAIGN_PROMPT_BTN, exact=True).first
-        return message.is_visible() and button.is_visible()
-
-    def open_create_join_campaign_dialog(self) -> Locator:
-        """Click the *Create Campaign* prompt and return the create dialog."""
-        self.page.get_by_role("button", name=self._CREATE_JOIN_CAMPAIGN_PROMPT_BTN, exact=True).first.click()
-        return self.wait_for_dialog(self._CREATE_JOIN_CAMPAIGN_DIALOG_TITLE)
-
-    def create_join_campaign_default_name(self, dialog: Locator) -> str:
-        """Return the dialog's pre-filled campaign name (the unit campaign's name)."""
-        return str(dialog.get_by_label(self._CAMPAIGN_NAME_LABEL).input_value())
-
-    def locked_catalog_label_visible(self, dialog: Locator) -> bool:
-        """Return ``True`` when the dialog shows the locked-catalog caption."""
-        return dialog.get_by_text(self._LOCKED_CATALOG_LABEL).first.is_visible()
-
-    def submit_create_join_campaign_dialog(self, dialog: Locator, campaign_name: str | None = None) -> None:
-        """Optionally rename, then submit the create-campaign dialog and await closure.
-
-        Args:
-            dialog: The dialog returned by :meth:`open_create_join_campaign_dialog`.
-            campaign_name: When given, replaces the pre-filled name before submitting.
-        """
-        if campaign_name is not None:
-            dialog.get_by_label(self._CAMPAIGN_NAME_LABEL).fill(campaign_name)
-        dialog.get_by_role("button", name=self._CREATE_JOIN_CAMPAIGN_SUBMIT_BTN, exact=True).click()
-        expect(dialog).to_be_hidden(timeout=_UPLOAD_TIMEOUT_MS)
-        self.wait_for_loading()
 
     # ------------------------------------------------------------------
     # Join-invite dialog (unit admin side, UnitCampaignsSection.tsx)

@@ -370,18 +370,57 @@ def _seed_sale(event_id: str, sale_id: str, *, status: str = "ACTIVE", we_owe_qt
     tables.unit_campaign_ledger.put_item(Item=item)
 
 
-def _seed_obligation(event_id: str, we_owe_id: str) -> None:
-    """Seed one WE_OWE# obligation row tied to the event."""
+def _seed_obligation(
+    event_id: str, we_owe_id: str, *, status: str = "OPEN", close_reason: Optional[str] = None, remaining: int = 5
+) -> None:
+    """Seed one WE_OWE# obligation row tied to the event.
+
+    The status rides the domain vocabulary (OPEN blocks a cancel; CLOSED with
+    a FULFILLED/CANCELLED close reason does not), and ``remaining`` mirrors the
+    quantity the status implies so the row reads like a real obligation.
+    """
     item: Dict[str, Any] = {
         "pk": LEDGER_PK,
         "sk": f"WE_OWE#{we_owe_id}",
         "weOweId": we_owe_id,
         "showAndSellId": event_id,
         "productId": PRODUCT,
-        "status": "OPEN",
+        "status": status,
+        "remainingQty": remaining,
         "createdAt": SEED_TS,
         "updatedAt": SEED_TS,
     }
+    if close_reason is not None:
+        item["closeReason"] = close_reason
+    tables.unit_campaign_ledger.put_item(Item=item)
+
+
+def _seed_finalization(
+    event_id: str,
+    *,
+    version_number: int = 1,
+    status: str = "APPROVED",
+    return_lines: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Seed one FINAL#<eventId>#<version> row carrying the given reconciliation lines.
+
+    Each line's ``varianceQty`` is the incremental physical adjustment the
+    finalization applied to its product's BAL# row, so the guard's net-per-
+    product sum is exactly what these rows record.
+    """
+    item: Dict[str, Any] = {
+        "pk": LEDGER_PK,
+        "sk": f"FINAL#{event_id}#{version_number:04d}",
+        "finalizationId": f"final-{event_id}-{version_number}",
+        "showAndSellId": event_id,
+        "unitCampaignId": UC_ID,
+        "versionNumber": version_number,
+        "status": status,
+        "createdAt": SEED_TS,
+        "updatedAt": SEED_TS,
+    }
+    if return_lines is not None:
+        item["returnLines"] = return_lines
     tables.unit_campaign_ledger.put_item(Item=item)
 
 
@@ -1144,22 +1183,108 @@ class TestCancelShowAndSell:
 
     def test_cancel_gates(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
-        _seed_event("evt-started", start_at=P_0900, end_at=FAR_END)  # already under way
+        _seed_event("evt-finalized", status="FINALIZED")
         error = _expect_app_error(
-            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-started", key="cancel-2"), SUB)
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-finalized", key="cancel-2"), SUB)
         )
-        assert error.message == "Only a scheduled Show & Sell that has not started can be cancelled"
-        _seed_event("evt-running", status="ACTIVE")  # no longer a scheduled row
+        assert error.message == "Cannot cancel a FINALIZED Show & Sell event"
+        _seed_event("evt-cancelled", status="CANCELLED")
         error = _expect_app_error(
-            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-running", key="cancel-3"), SUB)
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-cancelled", key="cancel-3"), SUB)
         )
-        assert error.message == "Only a scheduled Show & Sell that has not started can be cancelled"
+        assert error.message == "Cannot cancel a CANCELLED Show & Sell event"
         _seed_event("evt-reason")  # cancellable, so the reason gate is the one that fires
         error = _expect_app_error(
             ErrorCode.INVALID_INPUT,
             lambda: ops.cancel_show_and_sell(_cancel_input("evt-reason", key="cancel-4", reason=None), SUB),
         )
         assert error.message == "Cancellation reason must be a non-empty string"
+
+    def test_cancel_state_matrix(self, dynamodb_table: Any) -> None:
+        """Every unlocked status cancels; the locked pair refuses without touching the row.
+
+        SCHEDULED (window not open), ACTIVE (window straddles now), ENDED
+        (window closed, not finalized), and REOPENED (finalization suspended)
+        all absorb the cancellation; FINALIZED and CANCELLED answer CONFLICT
+        and keep their stored state untouched.
+        """
+        _seed_full_stack()
+        active_start, active_end = _now_window()
+        _seed_event("evt-m-scheduled", start_at=FAR_FUTURE, end_at=FAR_END)
+        _seed_event("evt-m-active", start_at=active_start, end_at=active_end)
+        _seed_event("evt-m-ended", start_at=P_0900, end_at=P_1200)
+        _seed_event("evt-m-reopened", status="REOPENED")
+        now = store._now_canonical()
+        expected = {
+            "evt-m-scheduled": "SCHEDULED",
+            "evt-m-active": "ACTIVE",
+            "evt-m-ended": "ENDED",
+            "evt-m-reopened": "REOPENED",
+        }
+        for event_id, status in expected.items():
+            assert store._effective_status(_ledger_row(f"EVENT#{event_id}") or {}, now) == status
+            view = ops.cancel_show_and_sell(_cancel_input(event_id, key=f"matrix-{event_id}"), SUB)
+            assert view["status"] == "CANCELLED"
+            assert _ledger_row(f"EVENT#{event_id}")["status"] == "CANCELLED"
+        _seed_event("evt-m-finalized", status="FINALIZED")
+        _seed_event("evt-m-cancelled", status="CANCELLED")
+        for event_id, status in (("evt-m-finalized", "FINALIZED"), ("evt-m-cancelled", "CANCELLED")):
+            error = _expect_app_error(
+                ErrorCode.CONFLICT,
+                lambda: ops.cancel_show_and_sell(_cancel_input(event_id, key=f"matrix-{event_id}"), SUB),
+            )
+            assert error.message == f"Cannot cancel a {status} Show & Sell event"
+            row = _ledger_row(f"EVENT#{event_id}")
+            assert row["status"] == status  # the refused write changed nothing
+        assert _movements() == []  # none of the refused writes released stock
+
+    def test_cancel_refuses_a_second_cancellation(self, dynamodb_table: Any) -> None:
+        """A CANCELLED event offers no duplicate work: a fresh key is refused, not replayed."""
+        _seed_full_stack()
+        _seed_event("evt-cancel-twice")
+        _seed_alloc("evt-cancel-twice", allocated=2, remaining=2, version=1)
+        first = ops.cancel_show_and_sell(_cancel_input("evt-cancel-twice", key="twice-1"), SUB)
+        assert first["status"] == "CANCELLED"
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-cancel-twice", key="twice-2"), SUB)
+        )
+        assert error.message == "Cannot cancel a CANCELLED Show & Sell event"
+        row = _ledger_row("EVENT#evt-cancel-twice")
+        assert row["status"] == "CANCELLED"
+        assert row["version"] == 2  # the refused second write changed nothing
+        assert len(_movements()) == 1  # the allocation was not released twice
+
+    def test_cancel_allocation_race_surfaces_as_a_retryable_conflict(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A concurrent allocation rewrite between the read and the commit fails the CAS.
+
+        The stale-read stub reports every allocation one version behind the
+        stored row — the shape a concurrent sale write leaves behind — so the
+        guarded release put's condition cannot match: the whole transaction
+        aborts (event row, movements, and idempotency marker all stay unwritten)
+        and the caller sees the retryable conflict.
+        """
+        _seed_full_stack()
+        _seed_event("evt-cancel-race")
+        _seed_alloc("evt-cancel-race", allocated=3, remaining=3, version=2)
+        real = ops._event_allocations
+
+        def stale_read(pk: str, event_id: str) -> List[Dict[str, Any]]:
+            """Every allocation row one version behind the stored row."""
+            return [{**row, "version": store._int_of(row.get("version")) - 1} for row in real(pk, event_id)]
+
+        monkeypatch.setattr(ops, "_event_allocations", stale_read)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-cancel-race", key="race-1"), SUB)
+        )
+        assert error.message == "Concurrent modification conflict"
+        row = _ledger_row("EVENT#evt-cancel-race")
+        assert row["status"] == "SCHEDULED"  # the whole transaction aborted
+        assert row["version"] == 1
+        assert _ledger_row(store._alloc_sk(PRODUCT, "evt-cancel-race"))["version"] == 2
+        assert _movements() == []
+        assert _idem_marker("cancelShowAndSell", "race-1") is None
 
     def test_cancel_event_without_slots(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
@@ -1190,6 +1315,196 @@ class TestCancelShowAndSell:
         assert second == first
         assert len(_movements()) == 1  # the replay did not release again
         assert _ledger_row("EVENT#evt-cancel-replay")["version"] == 2
+
+    def test_cancel_refuses_active_sales(self, dynamodb_table: Any) -> None:
+        """An event with a live (non-voided) sale is not cancellable: void it or finalize instead."""
+        _seed_full_stack()
+        _seed_event("evt-live-sale")
+        _seed_alloc("evt-live-sale", allocated=3, remaining=3, version=1)
+        _seed_sale("evt-live-sale", "sale-live", status="ACTIVE")
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-live-sale", key="live-1"), SUB)
+        )
+        assert error.message == (
+            "An event with active sales cannot be cancelled: void mistaken sales first, "
+            "or finalize the event to settle real sales"
+        )
+        assert _ledger_row("EVENT#evt-live-sale")["status"] == "SCHEDULED"  # the refused cancel changed nothing
+        assert _ledger_row(store._alloc_sk(PRODUCT, "evt-live-sale"))["version"] == 1
+        assert _movements() == []
+        assert _idem_marker("cancelShowAndSell", "live-1") is None
+
+    def test_cancel_refuses_open_we_owe_obligations(self, dynamodb_table: Any) -> None:
+        """An event with an open We Owe obligation is not cancellable: fulfill or void it first."""
+        _seed_full_stack()
+        _seed_event("evt-open-owe")
+        _seed_obligation("evt-open-owe", "owe-open", status="OPEN", remaining=5)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-open-owe", key="owe-1"), SUB)
+        )
+        assert error.message == (
+            "An event with open We Owe obligations cannot be cancelled: fulfill the obligations "
+            "or void the sales that created them first"
+        )
+        assert _ledger_row("EVENT#evt-open-owe")["status"] == "SCHEDULED"
+        assert _idem_marker("cancelShowAndSell", "owe-1") is None
+
+    def test_cancel_refuses_reopened_with_return_variance(self, dynamodb_table: Any) -> None:
+        """A reopened event whose finalizations left net BAL# variance must re-finalize, not cancel.
+
+        Each FINAL# row records the incremental varianceQty it applied to its
+        product's BAL# row, so the guard sums per product across all
+        finalizations: a single +2 refuses, and +2 on one product with -2 on
+        another refuses too (both products strand their own adjustment even
+        though the global sum is zero).
+        """
+        _seed_full_stack()
+        _seed_event("evt-variance", status="REOPENED")
+        _seed_finalization("evt-variance", status="SUSPENDED", return_lines=[{"productId": PRODUCT, "varianceQty": 2}])
+        message = (
+            "A reopened event with prior stock return variance cannot be cancelled: "
+            "re-finalize the event to settle the return variance first"
+        )
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-variance", key="var-1"), SUB)
+        )
+        assert error.message == message
+        assert _ledger_row("EVENT#evt-variance")["status"] == "REOPENED"
+        # Per-product granularity: +2 on one product and -2 on another strands BOTH.
+        _seed_event("evt-variance-mixed", status="REOPENED")
+        _seed_finalization(
+            "evt-variance-mixed",
+            status="SUSPENDED",
+            return_lines=[
+                {"productId": PRODUCT, "varianceQty": 2},
+                {"productId": OTHER_PRODUCT, "varianceQty": -2},
+            ],
+        )
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-variance-mixed", key="var-2"), SUB)
+        )
+        assert error.message == message
+
+    def test_cancel_succeeds_when_sales_voided_and_obligations_closed(self, dynamodb_table: Any) -> None:
+        """Voided sales and CLOSED (fulfilled/cancelled) obligations are the non-blocking shapes."""
+        _seed_full_stack()
+        _seed_event("evt-settled")
+        _seed_sale("evt-settled", "sale-void", status="VOIDED")
+        _seed_obligation("evt-settled", "owe-fulfilled", status="CLOSED", close_reason="FULFILLED", remaining=0)
+        _seed_obligation("evt-settled", "owe-cancelled", status="CLOSED", close_reason="CANCELLED", remaining=0)
+        view = ops.cancel_show_and_sell(_cancel_input("evt-settled", key="settled-1"), SUB)
+        assert view["status"] == "CANCELLED"
+        assert _ledger_row("EVENT#evt-settled")["status"] == "CANCELLED"
+
+    def test_cancel_succeeds_with_zero_net_return_variance(self, dynamodb_table: Any) -> None:
+        """Offsetting finalization variances net to zero, so no BAL# adjustment strands."""
+        _seed_full_stack()
+        _seed_event("evt-net-zero", status="REOPENED")
+        _seed_finalization(
+            "evt-net-zero",
+            version_number=1,
+            status="SUPERSEDED",
+            return_lines=[{"productId": PRODUCT, "varianceQty": 3}],
+        )
+        _seed_finalization(
+            "evt-net-zero",
+            version_number=2,
+            status="SUSPENDED",
+            return_lines=[{"productId": PRODUCT, "varianceQty": -3}],
+        )
+        view = ops.cancel_show_and_sell(_cancel_input("evt-net-zero", key="net-1"), SUB)
+        assert view["status"] == "CANCELLED"
+        assert _ledger_row("EVENT#evt-net-zero")["status"] == "CANCELLED"
+
+    def test_cancel_succeeds_with_finalization_lacking_return_lines(self, dynamodb_table: Any) -> None:
+        """A FINAL# row without returnLines contributes no variance (the guard's empty-list fallback)."""
+        _seed_full_stack()
+        _seed_event("evt-no-returns", status="REOPENED")
+        _seed_finalization("evt-no-returns", status="SUSPENDED", return_lines=None)
+        view = ops.cancel_show_and_sell(_cancel_input("evt-no-returns", key="no-returns-1"), SUB)
+        assert view["status"] == "CANCELLED"
+
+    def test_cancel_refuses_oversized_transaction(self, dynamodb_table: Any) -> None:
+        """A cascade past the 100-op TransactWriteItems bound is a CONFLICT, not the uow's INVALID_INPUT.
+
+        49 open allocations land exactly on the bound (2 + 2*49 = 100 ops) and
+        cancel cleanly; the 50th pushes it to 102 and the cancel is refused
+        before the transaction is built, so the caller can shed work and retry.
+        """
+        _seed_full_stack()
+        _seed_event("evt-fits", version=1)
+        for index in range(49):
+            _seed_alloc("evt-fits", product_id=f"PROD#p{index}", allocated=1, remaining=1, version=1)
+        assert ops.cancel_show_and_sell(_cancel_input("evt-fits", key="fits-1"), SUB)["status"] == "CANCELLED"
+        _seed_event("evt-too-big", version=1)
+        for index in range(50):
+            _seed_alloc("evt-too-big", product_id=f"PROD#p{index}", allocated=1, remaining=1, version=1)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-too-big", key="big-1"), SUB)
+        )
+        assert error.message == (
+            "This event has too many open allocations and active signups to cancel in a single "
+            "transaction; cancel some signups or clear allocations first and retry"
+        )
+        assert error.error_code == ErrorCode.CONFLICT  # the retryable code, never the uow's INVALID_INPUT
+        assert _ledger_row("EVENT#evt-too-big")["status"] == "SCHEDULED"
+        assert _ledger_row(store._alloc_sk("PROD#p0", "evt-too-big"))["version"] == 1  # untouched
+        assert _idem_marker("cancelShowAndSell", "big-1") is None
+
+    def test_cancel_clears_confirmation_and_rounding_draft(self, dynamodb_table: Any) -> None:
+        """A cancelled signup drops its work confirmation, and the event drops any rounding draft."""
+        _seed_full_stack()
+        _seed_event("evt-confirm", slots=[_slot("s1", F_1200, F_1330, capacity=4, active_count=1)])
+        tables.unit_campaign_ledger.update_item(
+            Key={"pk": LEDGER_PK, "sk": "EVENT#evt-confirm"},
+            UpdateExpression="SET #draft = :draft",
+            ExpressionAttributeNames={"#draft": "roundingDraftByProfileId"},
+            ExpressionAttributeValues={":draft": {PROFILE_ID: 50}},
+        )
+        # A CONFIRMED signup: the work-confirmation audit pair the cancel must clear.
+        tables.unit_campaign_ledger.put_item(
+            Item={
+                "pk": LEDGER_PK,
+                "sk": store._signup_sk("evt-confirm", "s1", PROFILE_ID),
+                "status": "ACTIVE",
+                "actualMinutes": 30,
+                "version": 1,
+                "campaignId": CAMPAIGN_ID,
+                "profileId": PROFILE_ID,
+                "showAndSellId": "evt-confirm",
+                "slotId": "s1",
+                "unitCampaignId": UC_ID,
+                "confirmedAt": SEED_TS,
+                "confirmedByAccountId": DB_CALLER,
+                "createdAt": SEED_TS,
+                "updatedAt": SEED_TS,
+            }
+        )
+        view = ops.cancel_show_and_sell(_cancel_input("evt-confirm", key="confirm-1"), SUB)
+        assert view["status"] == "CANCELLED"
+        assert view["roundingDraft"] == []
+        signup = _ledger_row(store._signup_sk("evt-confirm", "s1", PROFILE_ID))
+        assert signup["status"] == "CANCELLED"
+        assert signup["actualMinutes"] == 0
+        assert signup["confirmedAt"] is None
+        assert signup["confirmedByAccountId"] is None
+        assert _ledger_row("EVENT#evt-confirm")["roundingDraftByProfileId"] == {}
+
+    def test_cancel_reads_no_catalog_or_seller_name(self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The cancel cascade reads neither the catalog nor the seller-name GSI (PERF-1)."""
+        _seed_full_stack()
+        _seed_event("evt-no-reads", slots=[_slot("s1", F_1200, F_1330, capacity=2, active_count=1)])
+        _seed_alloc("evt-no-reads", allocated=2, remaining=2, version=1)
+        _seed_signup("evt-no-reads", "s1", PROFILE_ID, version=1)
+        _seed_commitment(PROFILE_ID, "evt-no-reads", "s1", start_at=F_1200, end_at=F_1330)
+
+        def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("the cancel cascade must not read the catalog or seller names")
+
+        monkeypatch.setattr(ops.ledger, "_catalog_products", forbidden)
+        monkeypatch.setattr(ops.ledger, "_seller_name", forbidden)
+        view = ops.cancel_show_and_sell(_cancel_input("evt-no-reads", key="no-reads-1"), SUB)
+        assert view["status"] == "CANCELLED"
 
 
 class TestAssignShowAndSellInventory:

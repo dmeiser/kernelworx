@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 # Handle both Lambda (absolute) and unit test (relative) imports.
 try:  # pragma: no cover
     from domain import show_and_sell as ss_rules
+    from domain import show_and_sell_sales as sales_rules
     from domain.units import validate_idempotency_key
     from handlers import inventory_ledger_ops as ledger
     from handlers import reporting_dataset_ops as reporting
@@ -20,11 +21,12 @@ try:  # pragma: no cover
     from handlers import show_and_sell_we_owe_ops as we_owe
     from handlers import unit_campaign_ops as campaign
     from handlers import unit_payment_ops as payment
-    from storage.uow import TransactUnitOfWork
+    from storage.uow import _MAX_TRANSACTION_ITEMS, TransactUnitOfWork
     from utils import appsync_types, errors, ids
     from utils.handlers import lambda_handler as with_error_handling
 except ModuleNotFoundError:  # pragma: no cover
     from ..domain import show_and_sell as ss_rules
+    from ..domain import show_and_sell_sales as sales_rules
     from ..domain.units import validate_idempotency_key
     from ..handlers import inventory_ledger_ops as ledger
     from ..handlers import reporting_dataset_ops as reporting
@@ -36,7 +38,7 @@ except ModuleNotFoundError:  # pragma: no cover
     from ..handlers import show_and_sell_we_owe_ops as we_owe
     from ..handlers import unit_campaign_ops as campaign
     from ..handlers import unit_payment_ops as payment
-    from ..storage.uow import TransactUnitOfWork
+    from ..storage.uow import _MAX_TRANSACTION_ITEMS, TransactUnitOfWork
     from ..utils import appsync_types, errors, ids
     from ..utils.handlers import lambda_handler as with_error_handling
 
@@ -48,6 +50,25 @@ _CANCELLED_STATUS, _VOIDED_STATUS = "CANCELLED", "VOIDED"
 _JOIN_PK, _ACTIVE_UC_ATTR = "CAMPAIGN_JOIN#", "activeUnitCampaignId"
 _LIVE_STATUSES = frozenset({ss_rules.STATUS_SCHEDULED, ss_rules.STATUS_ACTIVE})
 _RELEASE, _ZERO_DELTAS = ss_rules.MOVEMENT_EVENT_RELEASE, (0, 0, 0, 0)
+# The cancel cascade's fixed transaction ops: the event-row update plus the idempotency marker.
+_MAX_CANCEL_FIXED_OPS = 2
+# The CONFLICT messages the ARCH-1 cancel guards raise, plus the oversized-cascade refusal.
+_MSG_CANCEL_ACTIVE_SALES = (
+    "An event with active sales cannot be cancelled: void mistaken sales first, "
+    "or finalize the event to settle real sales"
+)
+_MSG_CANCEL_OPEN_OBLIGATIONS = (
+    "An event with open We Owe obligations cannot be cancelled: fulfill the obligations "
+    "or void the sales that created them first"
+)
+_MSG_CANCEL_RETURN_VARIANCE = (
+    "A reopened event with prior stock return variance cannot be cancelled: "
+    "re-finalize the event to settle the return variance first"
+)
+_MSG_CANCEL_TOO_LARGE = (
+    "This event has too many open allocations and active signups to cancel in a single "
+    "transaction; cancel some signups or clear allocations first and retry"
+)
 _QUERY_FIELDS = frozenset(
     {"unitCampaignShowAndSells", "showAndSellSchedule", "scoutCampaignOpportunities", "showAndSellDataset"}
     | {"unitCampaignWeOweObligations", "unitCampaignCreditSummaries", "unitCampaignDataset"}
@@ -226,52 +247,188 @@ def _cancelled_row(row: Row, now: str, **changes: Any) -> Row:
     return cancelled
 
 
-def _queue_cancel_allocs(unit: TransactUnitOfWork, bundle: Row, event_id: str, now: str, actor: str, idem: str) -> Rows:
-    names, table, views = ledger._catalog_products(bundle["catalogId"]), store._ledger().table_name, []
-    for row in _event_allocations(bundle["pk"], event_id):
-        if row.get("status") == ss_rules.STATUS_OPEN:
-            released = store._int_of(row.get("releasedQty")) + store._int_of(row.get("remainingQty"))
-            cancelled = _cancelled_row(row, now, remainingQty=0, releasedQty=released)
-            pid = str(row.get("productId", ""))
-            unit.put(table, cancelled)
-            unit.put(table, _event_movement(bundle, str(uuid.uuid4()), _RELEASE, pid, event_id, now, actor, idem))
-            views.append(store._allocation_view(cancelled, names))
-    return views
+def _queue_cancelled_put(unit: TransactUnitOfWork, table: str, row: Row, expected_version: int) -> None:
+    """Put a rewritten ledger row, refused when its version moved since the read.
+
+    The cancel cascade rewrites allocation and signup rows it read moments
+    earlier; under the new any-unlocked-event contract a concurrent sale or
+    signup write may have versioned one of them in between, so every rewrite
+    carries its read version as a CAS. A lost CAS fails the whole
+    TransactWriteItems, and the admin retries against a fresh read.
+    """
+    unit.put(
+        table,
+        row,
+        condition=store._version_clause(expected_version),
+        expr_names={"#v": "version"},
+        expr_values={":expectedVersion": expected_version},
+    )
 
 
-def _queue_cancel_signups(unit: TransactUnitOfWork, pk: str, event: Row, event_id: str, now: str) -> Rows:
-    signups = schedule._active_signups(pk, f"{store._SIGNUP_PREFIX}{event_id}#")
-    guards = {pid: store._guard_version(pid) for pid in {str(row.get("profileId", "")) for row in signups}}
-    views: Rows = []
+def _return_variance_by_product(final_rows: Rows) -> Dict[str, int]:
+    """The net stock return variance each product's FINAL# rows applied to its BAL# row.
+
+    Every finalization records the incremental ``varianceQty`` it counted and
+    applies that same delta to the product's balance row, so the stranded
+    adjustment left on ``BAL#<pid>`` after a suspension is the NET sum across
+    all of the event's finalizations -- not any single row's.
+    """
+    totals: Dict[str, int] = {}
+    for row in final_rows:
+        for line in row.get("returnLines") or []:
+            pid = str(line.get("productId", ""))
+            totals[pid] = totals.get(pid, 0) + store._int_of(line.get("varianceQty"))
+    return totals
+
+
+def _require_no_active_sales(pk: str, event_id: str) -> None:
+    """Refuse cancelling an event that still carries active (non-voided) sales."""
+    if dataset._active_sales(we_owe._event_sales(pk, event_id)):
+        raise AppError(ErrorCode.CONFLICT, _MSG_CANCEL_ACTIVE_SALES)
+
+
+def _require_no_open_obligations(pk: str, event_id: str) -> None:
+    """Refuse cancelling an event that still carries open We Owe obligations.
+
+    Obligations key off ``WE_OWE#<weOweId>`` (not an event-scoped prefix) and
+    are matched to the event by their ``showAndSellId`` attribute, so this
+    rides the shared ``_event_we_owes`` reader rather than a prefix scan.
+    """
+    obligations = we_owe._event_we_owes(pk, event_id)
+    open_obligations = [view for view in obligations if view["status"] == sales_rules.WE_OWE_STATUS_OPEN]
+    if open_obligations:
+        raise AppError(ErrorCode.CONFLICT, _MSG_CANCEL_OPEN_OBLIGATIONS)
+
+
+def _require_no_stranded_variance(pk: str, event_id: str) -> None:
+    """Refuse cancelling a reopened event whose finalizations left net BAL# return variance."""
+    variances = _return_variance_by_product(dataset._event_finalization_rows(pk, event_id))
+    stranded = [pid for pid, total in variances.items() if total != 0]
+    if stranded:
+        raise AppError(ErrorCode.CONFLICT, _MSG_CANCEL_RETURN_VARIANCE)
+
+
+def _require_cancellable_ledger(pk: str, event_id: str) -> None:
+    """The ARCH-1 precondition: no live sales, open obligations, or stranded return variance.
+
+    Cancellation unwinds only the event's own stock and commitment state; it
+    never touches the financial ledger. An event that still carries active
+    sales, open We Owe obligations, or net return variance from a suspended
+    finalization must have those settled (void or finalize) first, so the
+    cancel is refused with a retryable CONFLICT rather than stranding them.
+    """
+    _require_no_active_sales(pk, event_id)
+    _require_no_open_obligations(pk, event_id)
+    _require_no_stranded_variance(pk, event_id)
+
+
+def _open_allocation_rows(pk: str, event_id: str) -> Rows:
+    """The event's OPEN allocation rows -- the only ones the cancel cascade releases."""
+    return [row for row in _event_allocations(pk, event_id) if row.get("status") == ss_rules.STATUS_OPEN]
+
+
+def _signup_guard_versions(signups: Rows) -> Dict[str, int]:
+    """Each distinct signup profile's current GUARD version (the commitment-race CAS)."""
+    return {pid: store._guard_version(pid) for pid in {str(row.get("profileId", "")) for row in signups}}
+
+
+def _require_cancel_transaction_fits(open_allocs: Rows, signups: Rows, guards: Dict[str, int]) -> None:
+    """Refuse a cancel cascade that would exceed TransactWriteItems' 100-op bound.
+
+    The cascade queues two ops per open allocation (the guarded release put
+    plus its EVENT_RELEASE movement), two per signup (the cancellation put
+    plus its commitment delete), one guard bump per distinct profile, the
+    event-row update, and the idempotency marker -- ``2 + 2A + 2S + G`` total.
+    A cascade that would exceed the bound is refused as a retryable CONFLICT,
+    never the uow's internal INVALID_INPUT, so the caller can shed work and retry.
+    """
+    total = _MAX_CANCEL_FIXED_OPS + 2 * len(open_allocs) + 2 * len(signups) + len(guards)
+    if total > _MAX_TRANSACTION_ITEMS:
+        raise AppError(ErrorCode.CONFLICT, _MSG_CANCEL_TOO_LARGE)
+
+
+def _queue_cancel_allocs(
+    unit: TransactUnitOfWork, bundle: Row, event_id: str, now: str, actor: str, idem: str, allocs: Rows
+) -> None:
+    """Queue each OPEN allocation's version-guarded release and its EVENT_RELEASE movement.
+
+    The catalog product names and allocation views are deliberately NOT read
+    here: the release movement carries the product id alone, so an in-window
+    catalog GetItem would be pure dead weight inside the OCC window.
+    """
+    table = store._ledger().table_name
+    for row in allocs:
+        released = store._int_of(row.get("releasedQty")) + store._int_of(row.get("remainingQty"))
+        cancelled = _cancelled_row(row, now, remainingQty=0, releasedQty=released)
+        pid = str(row.get("productId", ""))
+        _queue_cancelled_put(unit, table, cancelled, store._int_of(row.get("version")))
+        unit.put(table, _event_movement(bundle, str(uuid.uuid4()), _RELEASE, pid, event_id, now, actor, idem))
+
+
+def _queue_cancel_signups(
+    unit: TransactUnitOfWork, event: Row, event_id: str, now: str, signups: Rows, guards: Dict[str, int]
+) -> None:
+    """Queue each ACTIVE signup's cancellation, its commitment delete, and each guard bump.
+
+    A cancelled signup clears its work confirmation (``actualMinutes`` and the
+    ``confirmedAt``/``confirmedByAccountId`` audit pair) so no stale credit
+    survives; the admin signup views that read the seller-name GSI are NOT
+    built here, keeping that lookup out of the OCC window.
+    """
+    table = store._ledger().table_name
     for row in signups:
-        cancelled = _cancelled_row(row, now, actualMinutes=0)
-        unit.put(store._ledger().table_name, cancelled)
+        cancelled = _cancelled_row(row, now, actualMinutes=0, confirmedAt=None, confirmedByAccountId=None)
+        _queue_cancelled_put(unit, table, cancelled, store._int_of(row.get("version")))
         schedule._queue_commit_delete(unit, event, event_id, str(row.get("slotId", "")), str(row.get("profileId", "")))
-        views.append(store._signup_view(cancelled))
     for profile_id, expected in guards.items():
         store._queue_commit_guard_bump(unit, profile_id, expected, now)
-    return views
 
 
 def cancel_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
-    """Cancel a not-yet-started scheduled event: release allocations, cancel signups, zero slots."""
+    """Cancel an event that is not FINALIZED/CANCELLED: release allocations, cancel signups, zero slots.
+
+    Cancellation is open to every unlocked status -- SCHEDULED, ACTIVE,
+    ENDED, and REOPENED (``validate_cancel_event``) -- and lands as ONE
+    transaction: the version-guarded event row, the version-guarded
+    allocation releases and signup cancellations (``_queue_cancelled_put``),
+    the commitment deletes with their guard bumps, and the idempotency
+    marker. Any concurrent writer that versioned a row between this read and
+    the commit fails the CAS and the whole write retries cleanly.
+
+    Before queuing, the event's ledger state is screened
+    (``_require_cancellable_ledger``): active sales, open We Owe obligations,
+    or net return variance from a suspended finalization all refuse the
+    cancel with a CONFLICT, and a cascade that would exceed the 100-op
+    transaction bound is refused before it is built
+    (``_require_cancel_transaction_fits``).
+    """
     bundle = store._event_admin_context(payment._clean_text(arguments, "showAndSellId"), caller_id)
     if (replay := store._check_replay(arguments, caller_id, "cancelShowAndSell")) is not None:
         return dict(replay)
     event, now = bundle["event"], store._now_canonical()
-    ev_status, ev_start = str(event.get("status", "")), str(event.get("startAt", ""))
-    reason = ss_rules.validate_cancel_event(ev_status, ev_start, now, arguments.get("reason"))
+    reason = ss_rules.validate_cancel_event(store._effective_status(event, now), arguments.get("reason"))
     expected_version = store._require_non_neg_int(arguments.get("expectedVersion"), "expectedVersion")
     idem, event_id = validate_idempotency_key(arguments.get("idempotencyKey")), str(event.get("showAndSellId", ""))
+    pk = bundle["pk"]
+    _require_cancellable_ledger(pk, event_id)
+    open_allocs = _open_allocation_rows(pk, event_id)
+    signups = schedule._active_signups(pk, f"{store._SIGNUP_PREFIX}{event_id}#")
+    guards = _signup_guard_versions(signups)
+    _require_cancel_transaction_fits(open_allocs, signups, guards)
     slots = [{**slot, "activeCount": 0} for slot in event.get("slots") or []]
-    changes: Dict[str, Any] = {"status": _CANCELLED_STATUS, "cancellationReason": reason, "slots": slots}
+    changes: Dict[str, Any] = {
+        "status": _CANCELLED_STATUS,
+        "cancellationReason": reason,
+        "slots": slots,
+        "roundingDraftByProfileId": {},
+    }
     actor = payment._db_caller(caller_id)
     updated: Row = {**event, **changes, "version": expected_version + 1, "updatedAt": now}
 
     def queue(unit: TransactUnitOfWork) -> Tuple[Optional[Dict[str, Any]], None]:
-        _queue_cancel_allocs(unit, bundle, event_id, now, actor, idem)
-        _queue_cancel_signups(unit, bundle["pk"], event, event_id, now)
-        store._queue_event_fields_update(unit, bundle["pk"], event_id, changes, expected_version, now)
+        _queue_cancel_allocs(unit, bundle, event_id, now, actor, idem, open_allocs)
+        _queue_cancel_signups(unit, event, event_id, now, signups, guards)
+        store._queue_event_fields_update(unit, pk, event_id, changes, expected_version, now)
         return store._event_view(updated, now), None
 
     return store._commit_write(arguments, caller_id, "cancelShowAndSell", event_id, queue)

@@ -2400,8 +2400,8 @@ input JoinUnitCampaignInput {
   joinCode: String!
   """The ID of the seller profile to link to the unit campaign."""
   profileId: ID!
-  """The ID of the seller's campaign to link."""
-  campaignId: ID!
+  """The seller campaign to link. Omit it for the one-click join flow: the server then deterministically provisions or selects the profile's campaign (its oldest active campaign on the unit campaign's catalog whose membership guard is free, else a fresh campaign named after the unit campaign's), so joiners never manage seller-campaign setup. A supplied id keeps the explicit checks."""
+  campaignId: ID
   """A client-chosen key that makes the join idempotent across retries."""
   idempotencyKey: String!
 }
@@ -2597,7 +2597,7 @@ input UpdateShowAndSellInput {
   idempotencyKey: String!
 }
 
-"""Input for cancelShowAndSell. Cancels a scheduled or active event and releases its allocations."""
+"""Input for cancelShowAndSell. Cancels a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED): releases its stock allocations, cancels its signups and commitments, and zeroes its slot counts. Cancellation unwinds only the event's own stock and commitment state, so an event with active (non-voided) sales, open We Owe obligations, or stock return variance from a prior suspended finalization is refused with a CONFLICT: void the mistaken sales or finalize to settle real sales, fulfill or void the open obligations, and re-finalize a reopened event before cancelling it."""
 input CancelShowAndSellInput {
   """The event to cancel."""
   showAndSellId: ID!
@@ -3396,7 +3396,7 @@ type Mutation {
     """The unit campaign ID, expected version, and fields to update."""
     input: UpdateUnitCampaignInput!
   ): UnitCampaign!
-  """Join a unit campaign with its join code, linking one of the caller's profiles. Returns the created membership."""
+  """Join a unit campaign with its join code, linking one of the caller's profiles. Without a campaignId the server provisions or selects the profile's seller campaign deterministically. Returns the created membership."""
   joinUnitCampaign(
     """The join code and the profile/campaign to link."""
     input: JoinUnitCampaignInput!
@@ -3455,7 +3455,7 @@ type Mutation {
     """The event ID, expected version, fields to update, and idempotency key."""
     input: UpdateShowAndSellInput!
   ): ShowAndSell!
-  """Cancel a scheduled or active Show & Sell event and release its allocations. Returns the updated event."""
+  """Cancel a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED) and release its allocations. Returns the updated event."""
   cancelShowAndSell(
     """The event ID, expected version, cancellation reason, and idempotency key."""
     input: CancelShowAndSellInput!

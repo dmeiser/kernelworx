@@ -160,12 +160,13 @@ AUTHED_ROUTES: tuple[Route, ...] = (
         "cognito",
         "FLOW-CONTROLS, FLOW-INVENTORY-04, FLOW-INVENTORY-05, FLOW-INVENTORY-06, FLOW-INVENTORY-07, "
         "FLOW-INVENTORY-08, FLOW-INVENTORY-09, FLOW-INVENTORY-10, FLOW-INVENTORY-11, FLOW-INVENTORY-12, "
-        "FLOW-OVERLAP, FLOW-PROOF-SEED, FLOW-SS-10, FLOW-SS-12, FLOW-UNIT-STOCK",
+        "FLOW-OVERLAP, FLOW-PROOF-SEED, FLOW-SS-10, FLOW-SS-12, FLOW-SS-14, FLOW-UNIT-STOCK",
     ),
     Route(
         "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
         "cognito",
-        "FLOW-SS-03, FLOW-SS-04, FLOW-SS-05, FLOW-SS-06, FLOW-SS-07, FLOW-SS-08, FLOW-SS-09, FLOW-SS-11, FLOW-SS-13",
+        "FLOW-SS-03, FLOW-SS-04, FLOW-SS-05, FLOW-SS-06, FLOW-SS-07, FLOW-SS-08, FLOW-SS-09, FLOW-SS-11, "
+        "FLOW-SS-13, FLOW-SS-14",
     ),
     Route("/campaigns/:campaignId/opportunities", "cognito", "FLOW-SS-04"),
     Route(
@@ -804,15 +805,15 @@ FLOWS: tuple[Flow, ...] = (
     ),
     Flow(
         "FLOW-UNITS-14",
-        "Join unit campaign WITHOUT an existing seller campaign (create-then-join)",
+        "Join unit campaign WITHOUT an existing seller campaign (one-click provision-or-select)",
         "units",
         ("/join",),
         (
             "test_proof_controls_actionable.py::test_proof_join_unit_campaign_without_seller_campaign",
-            "test_smoke_unit_campaign_join.py::test_scout_without_campaign_creates_campaign_and_joins",
+            "test_smoke_unit_campaign_join.py::test_scout_without_campaign_joins_with_one_click",
         ),
         "new",
-        "Reported defect: /join dead-ends on 'This profile has no campaigns yet.' Fixed in integrated parent 9671278f, frontend-only: inline Create Campaign on the locked unit catalog + auto-select, then the existing JOIN_UNIT_CAMPAIGN (no backend change). Test drives create-then-join with a zero-campaign actor; Join stays disabled until a campaign exists. Lane-2 smoke adds the functional counterpart.",
+        "Reported defect: /join dead-ended on 'This profile has no campaigns yet.' Product correction: the seller campaign is no longer a client decision — the join page shows the unit campaign, one Scout-profile pick, and a single Join Campaign action; joinUnitCampaign provisions or selects the profile's seller campaign server-side (deterministic, idempotent, inside the membership transaction). Tests drive the one-click path with zero-campaign actors; the page carries no campaign picker or create-campaign prompt. Lane-2 smoke adds the functional counterpart.",
     ),
     Flow(
         "FLOW-UNITS-15",
@@ -1113,11 +1114,12 @@ FLOWS: tuple[Flow, ...] = (
         (
             "test_proof_controls_actionable.py::test_proof_add_slot_actionable_on_active_event",
             "test_smoke_ui_remediation.py::test_active_event_slot_management",
+            "test_smoke_ui_remediation.py::test_unlabelled_slot_identity_survives_reload",
             "test_smoke_ui_remediation.py::test_cancelled_event_is_locked",
             "test_smoke_ui_remediation.py::test_finalized_event_is_locked",
         ),
         "new",
-        "Reported defect: no Add Slot on ACTIVE events (isScheduled gates the button to SCHEDULED). Test creates a now-ACTIVE event (minute-precision start) — no waiting. Remediation lane (80a03669) landed the §4.3 fix (backend require_not_locked + UI); its smoke module adds the full ACTIVE lifecycle plus the CANCELLED/FINALIZED lock matrix.",
+        "Reported defect: no Add Slot on ACTIVE events (isScheduled gates the button to SCHEDULED). Test creates a now-ACTIVE event (minute-precision start) — no waiting. Remediation lane (80a03669) landed the §4.3 fix (backend require_not_locked + UI); its smoke module adds the full ACTIVE lifecycle plus the CANCELLED/FINALIZED lock matrix, and an unlabelled-slot identity check that survives a full page reload (the single-day model's time-only slot inputs and window-text identity).",
     ),
     Flow(
         "FLOW-SS-12",
@@ -1134,7 +1136,7 @@ FLOWS: tuple[Flow, ...] = (
         "new",
         "Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile. The "
         "measured pairs now include the card's location heading and its Edit action, not just the window line "
-        "and chips, and a long-text stress case (~110-character location, 5-day window) covers the surface "
+        "and chips, and a long-text stress case (~110-character location, all-day single-day window) covers the surface "
         "where the defect class is most likely to reappear. Remediation (80a03669) shrank the create-dialog "
         "labels; the remediation module carries the sibling stress test.",
     ),
@@ -1153,8 +1155,32 @@ FLOWS: tuple[Flow, ...] = (
         "Same defect class on the event page header, desktop + mobile. The measured pairs include the header's "
         "location title (the PageHeader h1); the header's action slot is the status chip + Printable Sheets "
         "only — there is no Edit action on this surface (Edit lives on the event card). A long-text stress "
-        "case (long location + 5-day window) covers the surface where the defect class is most likely to "
+        "case (long location + all-day single-day window) covers the surface where the defect class is most likely to "
         "reappear; the remediation module carries the sibling stress test.",
+    ),
+    Flow(
+        "FLOW-SS-14",
+        "ACTIVE event cancellation, persistence, and operational lock",
+        "show-sell",
+        (
+            "/units/:unitId/campaigns/:unitCampaignId",
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
+        ),
+        (
+            "test_smoke_show_sell_cancellation.py::test_seed_catalog_unit_and_campaign",
+            "test_smoke_show_sell_cancellation.py::test_active_event_cancels_through_the_ui",
+            "test_smoke_show_sell_cancellation.py::test_cancelled_event_persists_and_locks",
+        ),
+        "new",
+        'Reported defect: "I can\'t cancel a show and sell" — the ACTIVE card offered no Cancel Event '
+        "action and the backend refused any post-start cancellation. The remediation widened the contract "
+        "to every unlocked status (SCHEDULED/ACTIVE/ENDED/REOPENED; FINALIZED reopens first, CANCELLED is "
+        "terminal) across the domain rules, the cancel handler, the card gate, and the schema description. "
+        "This module proves the ACTIVE path end to end: cancel through the dialog, the card flips to "
+        "Cancelled and loses both actions, the reserved allocation releases, a full reload still reads "
+        "Cancelled, the ledger row says CANCELLED with the recorded reason, and the event page's "
+        "allocations/slots/sales/finalization surfaces are operationally locked. The pre-start path stays "
+        "covered by FLOW-SS-05.",
     ),
     # -- Reports -------------------------------------------------------------------------
     Flow(

@@ -176,13 +176,6 @@ class TestStatusGuards:
         assert sas.require_not_locked("ENDED", "finalize") is None
         assert sas.require_not_locked("REOPENED", "finalize") is None
 
-    def test_require_scheduled_blocks_non_scheduled(self):
-        for status in ("ACTIVE", "ENDED", "REOPENED", "FINALIZED", "CANCELLED"):
-            _expect_app_error(ErrorCode.CONFLICT, lambda: sas.require_scheduled(status, "cancel"))
-
-    def test_require_scheduled_allows_scheduled(self):
-        assert sas.require_scheduled("SCHEDULED", "cancel") is None
-
     def test_require_work_confirmable_blocks_scheduled_and_locked(self):
         for status in ("SCHEDULED", "FINALIZED", "CANCELLED"):
             _expect_app_error(ErrorCode.CONFLICT, lambda: sas.require_work_confirmable(status))
@@ -193,45 +186,24 @@ class TestStatusGuards:
 
 
 class TestCancelEvent:
-    def test_cancel_a_not_yet_started_scheduled_event(self):
-        reason = sas.validate_cancel_event("SCHEDULED", EVENT_START, "2026-01-15T08:00:00Z", "  Plans changed  ")
+    """The cancellation state contract: every unlocked status cancels; the locked pair refuses."""
+
+    @pytest.mark.parametrize("status", ["SCHEDULED", "ACTIVE", "ENDED", "REOPENED"])
+    def test_every_unlocked_status_can_cancel(self, status):
+        reason = sas.validate_cancel_event(status, "  Plans changed  ")
         assert reason == "Plans changed"
 
-    def test_refuses_non_scheduled_statuses(self):
-        raised = _expect_app_error(
-            ErrorCode.CONFLICT,
-            lambda: sas.validate_cancel_event("ACTIVE", EVENT_START, "2026-01-15T08:00:00Z", "why"),
-        )
-        assert raised.message == "Only a scheduled Show & Sell that has not started can be cancelled"
-
-    def test_refuses_cancellation_at_or_after_the_start(self):
-        raised = _expect_app_error(
-            ErrorCode.CONFLICT,
-            lambda: sas.validate_cancel_event("SCHEDULED", EVENT_START, EVENT_START, "why"),
-        )
-        assert raised.message == "Only a scheduled Show & Sell that has not started can be cancelled"
-        _expect_app_error(
-            ErrorCode.CONFLICT,
-            lambda: sas.validate_cancel_event("SCHEDULED", EVENT_START, "2026-01-15T10:00:00Z", "why"),
-        )
+    @pytest.mark.parametrize("status", ["FINALIZED", "CANCELLED"])
+    def test_refuses_the_locked_statuses(self, status):
+        raised = _expect_app_error(ErrorCode.CONFLICT, lambda: sas.validate_cancel_event(status, "why"))
+        assert raised.message == f"Cannot cancel a {status} Show & Sell event"
 
     def test_refuses_missing_or_unbounded_reason(self):
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT,
-            lambda: sas.validate_cancel_event("SCHEDULED", EVENT_START, "2026-01-15T08:00:00Z", None),
-        )
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT,
-            lambda: sas.validate_cancel_event("SCHEDULED", EVENT_START, "2026-01-15T08:00:00Z", "  "),
-        )
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT,
-            lambda: sas.validate_cancel_event("SCHEDULED", EVENT_START, "2026-01-15T08:00:00Z", 5),
-        )
-        _expect_app_error(
-            ErrorCode.INVALID_INPUT,
-            lambda: sas.validate_cancel_event("SCHEDULED", EVENT_START, "2026-01-15T08:00:00Z", "r" * 301),
-        )
+        for status in ("SCHEDULED", "ACTIVE", "ENDED", "REOPENED"):
+            _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_cancel_event(status, None))
+            _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_cancel_event(status, "  "))
+            _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_cancel_event(status, 5))
+            _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_cancel_event(status, "r" * 301))
 
 
 class TestAllocationBatch:
