@@ -1,7 +1,13 @@
 {# cspell:ignore endcall endmacro hx kw oob tablist tabpanel urlencode #}
 {% from 'partials/macros.html' import breadcrumbs, chip, page_header %}
 {% macro uc_shell_header(unit, campaign, oob=False) -%}
-<div id="kw-uc-shell-header"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+<div id="kw-uc-shell-header" class="kw-stack kw-stack--lg"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+  {{ breadcrumbs([
+    {'label': 'Units', 'href': '/units'},
+    {'label': unit.displayName, 'href': '/units/' ~ (unit.unitId | urlencode)},
+    {'label': campaign.campaignName ~ ' ' ~ campaign.campaignYear}
+  ]) }}
+
   {% call page_header(
     campaign.campaignName ~ ' (' ~ campaign.campaignYear ~ ')',
     subtitle='Catalog: ' ~ campaign.catalogName,
@@ -17,13 +23,7 @@
 </div>
 {%- endmacro %}
 {% if active_tab is defined %}
-<div class="kw-stack kw-stack--lg kw-unit-page">
-  {{ breadcrumbs([
-    {'label': 'Units', 'href': '/units'},
-    {'label': unit.displayName, 'href': '/units/' ~ (unit.unitId | urlencode)},
-    {'label': campaign.campaignName ~ ' ' ~ campaign.campaignYear}
-  ]) }}
-
+<div class="kw-stack kw-stack--lg kw-unit-page" data-uc-shell-key="{{ unit.unitId }}|{{ campaign.unitCampaignId }}">
   {{ uc_shell_header(unit, campaign) }}
 
   <div role="tablist" aria-label="Unit campaign tabs" class="kw-tabs">
@@ -33,10 +33,8 @@
       aria-selected="{{ 'true' if active_tab == 'overview' else 'false' }}"
       aria-controls="kw-uc-tab-panel"
       class="kw-tab{{ ' kw-tab--active' if active_tab == 'overview' else '' }}"
-      hx-get="/api/ui/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}"
-      hx-target="#kw-uc-tab-panel"
-      hx-swap="innerHTML"
-      hx-push-url="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}"
+      data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}"
+      data-uc-tab="overview"
     >Overview</button>
     <button
       type="button"
@@ -44,10 +42,8 @@
       aria-selected="{{ 'true' if active_tab == 'inventory' else 'false' }}"
       aria-controls="kw-uc-tab-panel"
       class="kw-tab{{ ' kw-tab--active' if active_tab == 'inventory' else '' }}"
-      hx-get="/api/ui/inventory/unit-campaigns/{{ campaign.unitCampaignId | urlencode }}/panel"
-      hx-target="#kw-uc-tab-panel"
-      hx-swap="innerHTML"
-      hx-push-url="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/inventory"
+      data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/inventory"
+      data-uc-tab="inventory"
     >Inventory &amp; Custody</button>
     <button
       type="button"
@@ -55,10 +51,8 @@
       aria-selected="{{ 'true' if active_tab == 'fulfillment' else 'false' }}"
       aria-controls="kw-uc-tab-panel"
       class="kw-tab{{ ' kw-tab--active' if active_tab == 'fulfillment' else '' }}"
-      hx-get="/api/ui/inventory/unit-campaigns/{{ campaign.unitCampaignId | urlencode }}/fulfillment"
-      hx-target="#kw-uc-tab-panel"
-      hx-swap="innerHTML"
-      hx-push-url="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/fulfillment"
+      data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/fulfillment"
+      data-uc-tab="fulfillment"
     >Order Fulfillment</button>
   </div>
 

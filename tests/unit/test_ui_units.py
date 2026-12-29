@@ -762,6 +762,8 @@ def test_unit_campaigns_join_roster_and_iam_scope(monkeypatch: pytest.MonkeyPatc
     oob_header = upd_soup.select_one("#kw-uc-shell-header")
     assert oob_header is not None
     assert oob_header.get("hx-swap-oob") == "outerHTML"
+    assert oob_header.select_one("nav.kw-breadcrumbs") is not None
+    assert "Fall Sale Revised 2027" in oob_header.select_one("nav.kw-breadcrumbs").get_text()
     assert "Fall Sale Revised (2027)" in oob_header.get_text()
     assert "Inactive" in oob_header.get_text()
 
@@ -1049,7 +1051,7 @@ def test_join_preview_template_blocks_missing_and_mismatched_campaigns() -> None
     assert 'data-membership-campaign-id="CAMPAIGN#taken"' not in mixed_elsewhere_html
 
 
-def test_unit_campaign_shell_tabs_clamping_and_auth() -> None:
+def test_unit_campaign_shell_tabs_clamping_and_auth(monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_catalog("CATALOG#cat-shell", name="Shell Popcorn")
     unit = _seed_unit(unit_number=88, city="Boulder", display_name="Pack 88 Boulder")
     enc_uid = _enc(unit["unitId"])
@@ -1063,6 +1065,9 @@ def test_unit_campaign_shell_tabs_clamping_and_auth() -> None:
 
     assert _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell", sub=OTHER_SUB)["statusCode"] == 404
 
+    # PERF-4: lightweight shell read performs zero Query calls on units, zero profiles calls, and zero S3 calls.
+    shell_recorder = DynamoDbAndS3CallRecorder(monkeypatch)
+    shell_recorder.attach()
     for query, expected_active in (
         ({}, "Overview"),
         ({"tab": "overview"}, "Overview"),
@@ -1074,38 +1079,29 @@ def test_unit_campaign_shell_tabs_clamping_and_auth() -> None:
         assert resp["statusCode"] == 200
         assert resp["headers"]["Cache-Control"] == "no-store"
         soup = BeautifulSoup(resp["body"], "html.parser")
-        assert soup.select_one("nav.kw-breadcrumbs") is not None
+        shell_root = soup.select_one(".kw-unit-page")
+        assert shell_root is not None
+        assert shell_root["data-uc-shell-key"] == f"{unit['unitId']}|{uc['unitCampaignId']}"
         header = soup.select_one("#kw-uc-shell-header")
         assert header is not None and header.get("hx-swap-oob") is None
+        assert header.select_one("nav.kw-breadcrumbs") is not None
         assert "Fall Shell (2026)" in header.get_text()
         assert "Active" in header.get_text()
         tablist = soup.select_one("div[role='tablist'][aria-label='Unit campaign tabs'].kw-tabs")
         assert tablist is not None
         tabs = tablist.select("button[role='tab']")
         assert len(tabs) == 3
-        expected_urls = [
-            (
-                f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}",
-                f"/units/{enc_uid}/campaigns/{enc_uc_id}",
-                "Overview",
-            ),
-            (
-                f"/api/ui/inventory/unit-campaigns/{enc_uc_id}/panel",
-                f"/units/{enc_uid}/campaigns/{enc_uc_id}/inventory",
-                "Inventory & Custody",
-            ),
-            (
-                f"/api/ui/inventory/unit-campaigns/{enc_uc_id}/fulfillment",
-                f"/units/{enc_uid}/campaigns/{enc_uc_id}/fulfillment",
-                "Order Fulfillment",
-            ),
+        expected_tabs = [
+            (f"/units/{enc_uid}/campaigns/{enc_uc_id}", "overview", "Overview"),
+            (f"/units/{enc_uid}/campaigns/{enc_uc_id}/inventory", "inventory", "Inventory & Custody"),
+            (f"/units/{enc_uid}/campaigns/{enc_uc_id}/fulfillment", "fulfillment", "Order Fulfillment"),
         ]
-        for tab_el, (hx_get, push_url, label) in zip(tabs, expected_urls, strict=True):
+        for tab_el, (nav_url, uc_tab, label) in zip(tabs, expected_tabs, strict=True):
             assert tab_el.get_text(strip=True) == label
-            assert tab_el["hx-get"] == hx_get
-            assert tab_el["hx-target"] == "#kw-uc-tab-panel"
-            assert tab_el["hx-swap"] == "innerHTML"
-            assert tab_el["hx-push-url"] == push_url
+            assert tab_el["data-nav"] == nav_url
+            assert tab_el["data-uc-tab"] == uc_tab
+            assert not tab_el.has_attr("hx-get")
+            assert not tab_el.has_attr("hx-push-url")
             is_selected = label == expected_active
             assert tab_el["aria-selected"] == ("true" if is_selected else "false")
             classes = tab_el.get("class") or []
@@ -1114,6 +1110,76 @@ def test_unit_campaign_shell_tabs_clamping_and_auth() -> None:
         assert panel is not None
         assert panel["role"] == "tabpanel"
         assert panel.has_attr("data-kw-unit-campaign-panel")
+
+    assert all(
+        not (op == "Query" and table == "kernelworx-units-ue1-dev") for op, table in shell_recorder.dynamodb_calls
+    )
+    assert all(table != "kernelworx-profiles-v2-ue1-dev" for _, table in shell_recorder.dynamodb_calls)
+    assert shell_recorder.s3_checks == []
+
+    # ARCH-5: verify table scroll wrappers expose keyboard focus region attributes.
+    for path in (
+        f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}",
+        "/api/ui/units/join",
+    ):
+        html_resp = _ui_call("GET", path)
+        assert html_resp["statusCode"] == 200
+        for wrap in BeautifulSoup(html_resp["body"], "html.parser").select(".kw-table-wrap"):
+            assert wrap.get("tabindex") == "0"
+            assert wrap.get("role") == "region"
+            assert bool(wrap.get("aria-label", "").strip())
+
+    # Also verify non-empty campaign_detail.html and join.html wrappers via template rendering.
+    from src.utils.jinja import render_template
+
+    detail_html = render_template(
+        "units/campaign_detail.html",
+        unit={"unitId": unit["unitId"], "displayName": "Pack 88 Boulder"},
+        campaign={
+            "unitCampaignId": uc["unitCampaignId"],
+            "campaignName": "Fall Shell",
+            "campaignYear": 2026,
+            "joinCode": uc["joinCode"],
+            "isActive": True,
+            "version": 1,
+        },
+        members=[{"profileId": "PROFILE#s1", "sellerName": "Scout One", "status": "ACTIVE", "joinedAt": ""}],
+        builtin_payment_methods=[],
+        active_custom_payment_methods=[{"displayName": "Venmo", "qrCodeUrl": ""}],
+        campaign_error=None,
+        format_date=lambda _v: "",
+        include_oob_header=False,
+    )
+    detail_wraps = BeautifulSoup(detail_html, "html.parser").select(".kw-table-wrap")
+    assert len(detail_wraps) == 2
+    for wrap in detail_wraps:
+        assert wrap.get("tabindex") == "0"
+        assert wrap.get("role") == "region"
+        assert bool(wrap.get("aria-label", "").strip())
+
+    join_html = render_template(
+        "units/join.html",
+        memberships=[
+            {
+                "sellerName": "Scout One",
+                "unitDisplayName": "Pack 88",
+                "campaignName": "Fall Shell",
+                "campaignYear": 2026,
+                "status": "ACTIVE",
+                "joinedAt": "",
+            }
+        ],
+        initial_code="",
+        preview=None,
+        preview_error=None,
+        joined_membership=None,
+        format_date=lambda _v: "",
+    )
+    join_wraps = BeautifulSoup(join_html, "html.parser").select(".kw-table-wrap")
+    assert len(join_wraps) == 1
+    assert join_wraps[0].get("tabindex") == "0"
+    assert join_wraps[0].get("role") == "region"
+    assert bool(join_wraps[0].get("aria-label", "").strip())
 
     status, _ = _v1_call(
         "PATCH",

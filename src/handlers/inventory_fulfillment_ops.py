@@ -1,0 +1,593 @@
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
+
+from boto3.dynamodb.conditions import Key
+
+if TYPE_CHECKING:  # pragma: no cover
+    from src.domain import inventory as inv_d
+    from src.domain import orders as ord_d
+    from src.storage import unit_ledger as ledger
+    from src.storage.uow import TransactUnitOfWork
+    from src.utils import ids
+    from src.utils.dynamodb import tables
+    from src.utils.errors import AppError, ErrorCode
+    from src.utils.http_router import HttpRequest, HttpResponse, json_response
+    from src.utils.logging import get_logger
+else:  # pragma: no cover
+    try:
+        from domain import inventory as inv_d
+        from domain import orders as ord_d
+        from storage import unit_ledger as ledger
+        from storage.uow import TransactUnitOfWork
+        from utils import ids
+        from utils.dynamodb import tables
+        from utils.errors import AppError, ErrorCode
+        from utils.http_router import HttpRequest, HttpResponse, json_response
+        from utils.logging import get_logger
+    except ModuleNotFoundError:
+        from ..domain import inventory as inv_d
+        from ..domain import orders as ord_d
+        from ..storage import unit_ledger as ledger
+        from ..storage.uow import TransactUnitOfWork
+        from ..utils import ids
+        from ..utils.dynamodb import tables
+        from ..utils.errors import AppError, ErrorCode
+        from ..utils.http_router import HttpRequest, HttpResponse, json_response
+        from ..utils.logging import get_logger
+
+logger = get_logger(__name__)
+
+_UNIT_ORDERS_GSI = "unitCampaignId-orderSortKey-index"
+_ORDER_ID_GSI = "orderId-index"
+_ORDER_VERSION_MISMATCH_MSG = "Order fulfillment was modified concurrently — please refresh and try again"
+_MOVEMENT_TYPES_BY_SOURCE = {
+    "KERNEL_STOCK": "ORDER_FULFILLMENT_KERNEL_STOCK",
+    "SCOUT_CUSTODY": "ORDER_FULFILLMENT_SCOUT_CUSTODY",
+    "EXTERNAL_COUNCIL": "ORDER_FULFILLMENT_EXTERNAL_COUNCIL",
+}
+
+
+def _decode_order_cursor(token: str | None, unit_campaign_pk: str) -> dict[str, str] | None:
+    from . import rest_inventory as inv_ops
+
+    decoded = inv_ops._decode_cursor_dict(token, {"unitCampaignId", "orderSortKey", "campaignId", "orderId"})
+    if decoded is None:
+        return None
+    if decoded["unitCampaignId"] != unit_campaign_pk:
+        raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken")
+    return decoded
+
+
+def _query_order_key(raw_order_id: str) -> dict[str, Any]:
+    order_id = ids.ensure_order_id(raw_order_id.strip())
+    if not order_id or not ids.strip_prefix(order_id):
+        raise AppError(ErrorCode.NOT_FOUND, "Order not found")
+    items = (
+        tables.orders.query(
+            IndexName=_ORDER_ID_GSI,
+            KeyConditionExpression=Key("orderId").eq(order_id),
+            Limit=1,
+        ).get("Items")
+        or []
+    )
+    if not items:
+        raise AppError(ErrorCode.NOT_FOUND, "Order not found")
+    return {"campaignId": items[0]["campaignId"], "orderId": items[0]["orderId"]}
+
+
+def _load_unit_order(unit_campaign_pk: str, raw_order_id: str) -> dict[str, Any]:
+    key = _query_order_key(raw_order_id)
+    row = tables.orders.get_item(Key=key, ConsistentRead=True).get("Item")
+    if not isinstance(row, Mapping) or row.get("unitCampaignId") != unit_campaign_pk:
+        raise AppError(ErrorCode.NOT_FOUND, "Order not found")
+    return dict(row)
+
+
+def _order_version_condition(expected_version: int) -> tuple[str, dict[str, Any]]:
+    if expected_version == 0:
+        return (
+            "attribute_exists(orderId) AND unitCampaignId = :uc_pk "
+            "AND (attribute_not_exists(fulfillmentVersion) OR fulfillmentVersion = :expected_fv)",
+            {":expected_fv": 0},
+        )
+    return (
+        "attribute_exists(orderId) AND unitCampaignId = :uc_pk AND fulfillmentVersion = :expected_fv",
+        {":expected_fv": expected_version},
+    )
+
+
+def _append_order_fulfillment_update(
+    uow: TransactUnitOfWork,
+    order: Mapping[str, Any],
+    unit_campaign_pk: str,
+    *,
+    updated_lines: Sequence[Mapping[str, Any]],
+    updated_fulfillments: Sequence[Mapping[str, Any]],
+    expected_version: int,
+    next_version: int,
+    now: str,
+) -> None:
+    cond_expr, cond_vals = _order_version_condition(expected_version)
+    uow.update(
+        tables.orders.table_name,
+        {"campaignId": str(order["campaignId"]), "orderId": str(order["orderId"])},
+        "SET lineItems = :lines, fulfillments = :fulfillments, fulfillmentVersion = :next_fv, updatedAt = :now",
+        condition_expression=cond_expr,
+        expression_attribute_values={
+            **cond_vals,
+            ":uc_pk": unit_campaign_pk,
+            ":lines": [dict(line) for line in updated_lines],
+            ":fulfillments": [dict(entry) for entry in updated_fulfillments],
+            ":next_fv": next_version,
+            ":now": now,
+        },
+    )
+
+
+def _member_seller_name(unit_campaign_pk: str, profile_id: str) -> str:
+    from . import rest_inventory as inv_ops
+
+    if not profile_id:
+        return ""
+    member = tables.units.get_item(
+        Key={"pk": unit_campaign_pk, "sk": f"MEMBER#{profile_id}"},
+        ConsistentRead=True,
+    ).get("Item")
+    raw_members = [dict(member)] if isinstance(member, Mapping) else []
+    live_names = inv_ops._hydrate_live_seller_names(raw_members, (profile_id,))
+    if profile_id in live_names:
+        return live_names[profile_id]
+    return str(member.get("sellerName", "")) if isinstance(member, Mapping) else ""
+
+
+def _member_seller_names_map(raw_members: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    return {
+        str(member["profileId"]): str(member.get("sellerName", "")) for member in raw_members if member.get("profileId")
+    }
+
+
+def _single_order_seller_names(unit_campaign_pk: str, profile_id: str) -> tuple[dict[str, str], dict[str, str]]:
+    from . import rest_inventory as inv_ops
+
+    if not profile_id:
+        return {}, {}
+    member = tables.units.get_item(
+        Key={"pk": unit_campaign_pk, "sk": f"MEMBER#{profile_id}"},
+        ConsistentRead=True,
+    ).get("Item")
+    raw_members = [dict(member)] if isinstance(member, Mapping) else []
+    live_names = inv_ops._hydrate_live_seller_names(raw_members, (profile_id,))
+    return live_names, _member_seller_names_map(raw_members)
+
+
+def _project_order_with_live_name(
+    order: Mapping[str, Any],
+    *,
+    live_names: Mapping[str, str],
+    member_names: Mapping[str, str],
+) -> dict[str, Any]:
+    profile_id = str(order.get("profileId", ""))
+    fallback = member_names.get(profile_id, "")
+    projected = ord_d.project_unit_order_redacted(order, seller_name_fallback=fallback)
+    if profile_id in live_names:
+        projected["sellerName"] = live_names[profile_id]
+    return projected
+
+
+def _query_unit_orders_page(
+    unit_campaign_pk: str,
+    limit: int,
+    start_key: dict[str, str] | None,
+) -> dict[str, Any]:
+    query_kwargs: dict[str, Any] = {
+        "IndexName": _UNIT_ORDERS_GSI,
+        "KeyConditionExpression": Key("unitCampaignId").eq(unit_campaign_pk),
+        "ScanIndexForward": False,
+        "Limit": limit,
+    }
+    if start_key is not None:
+        query_kwargs["ExclusiveStartKey"] = start_key
+    return dict(tables.orders.query(**query_kwargs))
+
+
+def list_unit_orders(
+    req: HttpRequest,
+    *,
+    verified_uc: tuple[dict[str, Any], dict[str, Any]] | None = None,
+) -> HttpResponse:
+    from . import rest_inventory as inv_ops
+
+    _, unit_campaign = inv_ops._resolve_uc_admin(req, verified_uc)
+    unit_campaign_pk = str(unit_campaign["unitCampaignId"])
+    limit = inv_ops._parse_limit(req)
+    start_key = _decode_order_cursor(req.query_params.get("nextToken"), unit_campaign_pk)
+    response = _query_unit_orders_page(unit_campaign_pk, limit, start_key)
+    rows = response.get("Items") or []
+    raw_members = inv_ops._load_uc_members(unit_campaign_pk)
+    order_profile_ids = [str(row["profileId"]) for row in rows if row.get("profileId")]
+    live_names = inv_ops._hydrate_live_seller_names(raw_members, order_profile_ids)
+    member_names = _member_seller_names_map(raw_members)
+    projected = [_project_order_with_live_name(row, live_names=live_names, member_names=member_names) for row in rows]
+    return json_response(
+        {
+            "orders": projected,
+            "nextToken": inv_ops._encode_cursor(response.get("LastEvaluatedKey")),
+        }
+    )
+
+
+def _deduct_kernel_stock(
+    uow: TransactUnitOfWork,
+    unit_campaign_pk: str,
+    product_id: str,
+    quantity: int,
+    *,
+    explicit_balance_version: int | None,
+    now: str,
+) -> int:
+    balance = ledger.balance_from_item(
+        product_id, ledger.get_ledger_item(unit_campaign_pk, ledger.balance_sk(product_id))
+    )
+    expected_version = balance.version if explicit_balance_version is None else explicit_balance_version
+    ledger.assert_version_matches(balance.version, expected_version)
+    ledger.assert_sellable_available(balance, quantity)
+    ledger.append_balance_delta_update(uow, unit_campaign_pk, balance, quantity_delta=-quantity, now=now)
+    return -quantity
+
+
+def _deduct_custody_stock(
+    uow: TransactUnitOfWork,
+    unit_campaign_pk: str,
+    profile_id: str,
+    product_id: str,
+    quantity: int,
+    *,
+    explicit_custody_version: int | None,
+    now: str,
+) -> int:
+    custody = ledger.load_custody_for_return(unit_campaign_pk, profile_id, product_id, quantity)
+    actual_version = ledger.as_int(custody.get("version"))
+    expected_version = actual_version if explicit_custody_version is None else explicit_custody_version
+    ledger.assert_version_matches(actual_version, expected_version)
+    ledger.append_custody_delta_update(uow, unit_campaign_pk, custody, quantity_delta=-quantity, now=now)
+    return -quantity
+
+
+def _apply_fulfillment_stock_delta(
+    uow: TransactUnitOfWork,
+    unit_campaign_pk: str,
+    order: Mapping[str, Any],
+    plan: ord_d.LineFulfillmentPlan,
+    *,
+    explicit_balance_version: int | None,
+    explicit_custody_version: int | None,
+    now: str,
+) -> int:
+    if plan.source == "KERNEL_STOCK":
+        return _deduct_kernel_stock(
+            uow,
+            unit_campaign_pk,
+            plan.product_id,
+            plan.quantity,
+            explicit_balance_version=explicit_balance_version,
+            now=now,
+        )
+    if plan.source == "SCOUT_CUSTODY":
+        return _deduct_custody_stock(
+            uow,
+            unit_campaign_pk,
+            str(order.get("profileId", "")),
+            plan.product_id,
+            plan.quantity,
+            explicit_custody_version=explicit_custody_version,
+            now=now,
+        )
+    return 0
+
+
+def fulfill_unit_order(
+    req: HttpRequest,
+    *,
+    verified_uc: tuple[dict[str, Any], dict[str, Any]] | None = None,
+) -> HttpResponse:
+    from . import rest_inventory as inv_ops
+
+    _, unit_campaign = inv_ops._resolve_uc_admin(req, verified_uc)
+    assert req.caller_account_id is not None
+    unit_campaign_pk = str(unit_campaign["unitCampaignId"])
+    order = _load_unit_order(unit_campaign_pk, req.path_params["orderId"])
+    body = inv_ops._require_dict_body(req.json_body)
+    line_item_id = inv_ops._require_non_blank_str(body.get("lineItemId"), "lineItemId")
+    source = inv_d.validate_fulfillment_source(body.get("source"))
+    quantity = inv_d.validate_positive_qty(body.get("quantity"), label="quantity")
+    expected_fv = inv_d.validate_expected_version(
+        body.get("expectedFulfillmentVersion"), label="expectedFulfillmentVersion"
+    )
+    explicit_balance_version = inv_ops._optional_expected_version(
+        body.get("expectedBalanceVersion"), "expectedBalanceVersion"
+    )
+    explicit_custody_version = inv_ops._optional_expected_version(
+        body.get("expectedCustodyVersion"), "expectedCustodyVersion"
+    )
+    reason = inv_d.validate_reason(body.get("reason"), required=False)
+    idempotency_key = inv_d.validate_optional_idempotency_key(body.get("idempotencyKey"))
+    idem_payload = {"orderId": str(order["orderId"]), "body": body}
+    replay = ledger.check_idempotency_replay(
+        req.caller_account_id, "fulfillOrder", unit_campaign_pk, idempotency_key, idem_payload
+    )
+    if replay is not None:
+        return json_response(replay)
+    current_fv = ledger.as_int(order.get("fulfillmentVersion"))
+    ledger.assert_version_matches(current_fv, expected_fv, _ORDER_VERSION_MISMATCH_MSG)
+    now = ledger.utc_now_iso()
+    actor_label = inv_ops._actor_label(req)
+    movement_id = str(uuid.uuid4())
+    fulfillment_id = str(uuid.uuid4())
+    plan = ord_d.plan_line_fulfillment(
+        order,
+        line_item_id=line_item_id,
+        source=source,
+        quantity=quantity,
+        actor_account_id=req.caller_account_id,
+        actor_label=actor_label,
+        created_at=now,
+        reason=reason,
+        fulfillment_id=fulfillment_id,
+        movement_id=movement_id,
+    )
+    uow = TransactUnitOfWork()
+    _append_order_fulfillment_update(
+        uow,
+        order,
+        unit_campaign_pk,
+        updated_lines=plan.updated_lines,
+        updated_fulfillments=plan.updated_fulfillments,
+        expected_version=expected_fv,
+        next_version=plan.next_fulfillment_version,
+        now=now,
+    )
+    movement_delta = _apply_fulfillment_stock_delta(
+        uow,
+        unit_campaign_pk,
+        order,
+        plan,
+        explicit_balance_version=explicit_balance_version,
+        explicit_custody_version=explicit_custody_version,
+        now=now,
+    )
+    movement_item = ledger.build_movement_item(
+        unit_campaign_pk=unit_campaign_pk,
+        movement_type=_MOVEMENT_TYPES_BY_SOURCE[plan.source],
+        product_id=plan.product_id,
+        quantity_delta=movement_delta,
+        actor_account_id=req.caller_account_id,
+        actor_label=actor_label,
+        reason=reason,
+        occurred_at=now,
+        movement_id=movement_id,
+        profile_id=str(order.get("profileId", "")),
+        order_id=str(order["orderId"]),
+        line_item_id=line_item_id,
+        fulfillment_id=fulfillment_id,
+        source=plan.source,
+    )
+    uow.put(tables.unit_campaign_ledger.table_name, movement_item)
+    updated_order = {
+        **order,
+        "lineItems": plan.updated_lines,
+        "fulfillments": plan.updated_fulfillments,
+        "fulfillmentVersion": plan.next_fulfillment_version,
+    }
+    live_names, member_names = _single_order_seller_names(unit_campaign_pk, str(order.get("profileId", "")))
+    redacted_order = _project_order_with_live_name(updated_order, live_names=live_names, member_names=member_names)
+    result = ledger.commit_uow(
+        uow,
+        actor_id=req.caller_account_id,
+        operation="fulfillOrder",
+        unit_campaign_pk=unit_campaign_pk,
+        idempotency_key=idempotency_key,
+        payload=idem_payload,
+        result_payload={"order": redacted_order, "fulfillment": plan.new_fulfillment},
+        conflict_message=_ORDER_VERSION_MISMATCH_MSG,
+    )
+    return json_response(result)
+
+
+def _restore_kernel_stock(
+    uow: TransactUnitOfWork,
+    unit_campaign_pk: str,
+    product_id: str,
+    quantity: int,
+    *,
+    explicit_balance_version: int | None,
+    now: str,
+) -> int:
+    balance = ledger.balance_from_item(
+        product_id, ledger.get_ledger_item(unit_campaign_pk, ledger.balance_sk(product_id))
+    )
+    expected_version = balance.version if explicit_balance_version is None else explicit_balance_version
+    ledger.assert_version_matches(balance.version, expected_version)
+    if expected_version == 0:
+        ledger.append_balance_put(
+            uow, unit_campaign_pk, product_id, kernel_physical_qty=quantity, council_on_order_qty=0, now=now
+        )
+    else:
+        ledger.append_balance_delta_update(uow, unit_campaign_pk, balance, quantity_delta=quantity, now=now)
+    return quantity
+
+
+def _restore_custody_stock(
+    uow: TransactUnitOfWork,
+    unit_campaign_pk: str,
+    profile_id: str,
+    campaign_id: str,
+    product_id: str,
+    quantity: int,
+    *,
+    explicit_custody_version: int | None,
+    now: str,
+) -> int:
+    custody = ledger.get_ledger_item(unit_campaign_pk, ledger.custody_sk(profile_id, product_id))
+    actual_version = ledger.custody_item_version(custody)
+    expected_version = actual_version if explicit_custody_version is None else explicit_custody_version
+    ledger.assert_version_matches(actual_version, expected_version)
+    if custody is None:
+        ledger.append_custody_put(
+            uow, unit_campaign_pk, profile_id, campaign_id, product_id, quantity=quantity, now=now
+        )
+    else:
+        ledger.append_custody_delta_update(uow, unit_campaign_pk, custody, quantity_delta=quantity, now=now)
+    return quantity
+
+
+def _apply_reversal_stock_delta(
+    uow: TransactUnitOfWork,
+    unit_campaign_pk: str,
+    order: Mapping[str, Any],
+    plan: ord_d.ReversalPlan,
+    *,
+    explicit_balance_version: int | None,
+    explicit_custody_version: int | None,
+    now: str,
+) -> int:
+    if plan.stock_restore_source == "KERNEL_STOCK":
+        return _restore_kernel_stock(
+            uow,
+            unit_campaign_pk,
+            plan.product_id,
+            plan.quantity,
+            explicit_balance_version=explicit_balance_version,
+            now=now,
+        )
+    if plan.stock_restore_source == "SCOUT_CUSTODY":
+        return _restore_custody_stock(
+            uow,
+            unit_campaign_pk,
+            str(order.get("profileId", "")),
+            str(order.get("campaignId", "")),
+            plan.product_id,
+            plan.quantity,
+            explicit_custody_version=explicit_custody_version,
+            now=now,
+        )
+    return 0
+
+
+def reverse_unit_order_fulfillment(
+    req: HttpRequest,
+    *,
+    verified_uc: tuple[dict[str, Any], dict[str, Any]] | None = None,
+) -> HttpResponse:
+    from . import rest_inventory as inv_ops
+
+    _, unit_campaign = inv_ops._resolve_uc_admin(req, verified_uc)
+    assert req.caller_account_id is not None
+    unit_campaign_pk = str(unit_campaign["unitCampaignId"])
+    order = _load_unit_order(unit_campaign_pk, req.path_params["orderId"])
+    target_fulfillment_id = inv_ops._require_non_blank_str(req.path_params["fulfillmentId"], "fulfillmentId")
+    body = inv_ops._require_dict_body(req.json_body)
+    expected_fv = inv_d.validate_expected_version(
+        body.get("expectedFulfillmentVersion"), label="expectedFulfillmentVersion"
+    )
+    explicit_balance_version = inv_ops._optional_expected_version(
+        body.get("expectedBalanceVersion"), "expectedBalanceVersion"
+    )
+    explicit_custody_version = inv_ops._optional_expected_version(
+        body.get("expectedCustodyVersion"), "expectedCustodyVersion"
+    )
+    reason = inv_d.validate_reason(body.get("reason"), required=False)
+    idempotency_key = inv_d.validate_optional_idempotency_key(body.get("idempotencyKey"))
+    idem_payload = {
+        "orderId": str(order["orderId"]),
+        "fulfillmentId": target_fulfillment_id,
+        "body": body,
+    }
+    replay = ledger.check_idempotency_replay(
+        req.caller_account_id, "reverseFulfillment", unit_campaign_pk, idempotency_key, idem_payload
+    )
+    if replay is not None:
+        return json_response(replay)
+    current_fv = ledger.as_int(order.get("fulfillmentVersion"))
+    ledger.assert_version_matches(current_fv, expected_fv, _ORDER_VERSION_MISMATCH_MSG)
+    now = ledger.utc_now_iso()
+    actor_label = inv_ops._actor_label(req)
+    movement_id = str(uuid.uuid4())
+    reversal_id = str(uuid.uuid4())
+    plan = ord_d.plan_fulfillment_reversal(
+        order,
+        target_fulfillment_id=target_fulfillment_id,
+        actor_account_id=req.caller_account_id,
+        actor_label=actor_label,
+        created_at=now,
+        reason=reason,
+        reversal_id=reversal_id,
+        movement_id=movement_id,
+    )
+    uow = TransactUnitOfWork()
+    _append_order_fulfillment_update(
+        uow,
+        order,
+        unit_campaign_pk,
+        updated_lines=plan.updated_lines,
+        updated_fulfillments=plan.updated_fulfillments,
+        expected_version=expected_fv,
+        next_version=plan.next_fulfillment_version,
+        now=now,
+    )
+    movement_delta = _apply_reversal_stock_delta(
+        uow,
+        unit_campaign_pk,
+        order,
+        plan,
+        explicit_balance_version=explicit_balance_version,
+        explicit_custody_version=explicit_custody_version,
+        now=now,
+    )
+    movement_item = ledger.build_movement_item(
+        unit_campaign_pk=unit_campaign_pk,
+        movement_type="ORDER_FULFILLMENT_REVERSAL",
+        product_id=plan.product_id,
+        quantity_delta=movement_delta,
+        actor_account_id=req.caller_account_id,
+        actor_label=actor_label,
+        reason=reason,
+        occurred_at=now,
+        movement_id=movement_id,
+        profile_id=str(order.get("profileId", "")),
+        order_id=str(order["orderId"]),
+        line_item_id=str(plan.reversal_record["lineItemId"]),
+        fulfillment_id=reversal_id,
+        source=plan.stock_restore_source,
+    )
+    uow.put(tables.unit_campaign_ledger.table_name, movement_item)
+    updated_order = {
+        **order,
+        "lineItems": plan.updated_lines,
+        "fulfillments": plan.updated_fulfillments,
+        "fulfillmentVersion": plan.next_fulfillment_version,
+    }
+    live_names, member_names = _single_order_seller_names(unit_campaign_pk, str(order.get("profileId", "")))
+    redacted_order = _project_order_with_live_name(updated_order, live_names=live_names, member_names=member_names)
+    result = ledger.commit_uow(
+        uow,
+        actor_id=req.caller_account_id,
+        operation="reverseFulfillment",
+        unit_campaign_pk=unit_campaign_pk,
+        idempotency_key=idempotency_key,
+        payload=idem_payload,
+        result_payload={"order": redacted_order, "reversal": plan.reversal_record},
+        conflict_message=_ORDER_VERSION_MISMATCH_MSG,
+    )
+    logger.info(
+        "ORDER_FULFILLMENT_REVERSED",
+        actor_sub=req.caller_sub,
+        unitCampaignId=unit_campaign_pk,
+        orderId=str(order["orderId"]),
+        fulfillmentId=target_fulfillment_id,
+        reversalId=reversal_id,
+        movementId=movement_id,
+    )
+    return json_response(result)

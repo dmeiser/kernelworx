@@ -266,10 +266,11 @@ resource "aws_iam_role_policy" "lambda_admin_cloudfront" {
 #
 # Scoped to campaign/order/profile/sharing domain reads plus the Phase 1
 # campaign-order REST writes (PutItem/UpdateItem/DeleteItem/ConditionCheckItem/
-# TransactWriteItems on campaigns, orders, profiles, and unit_campaign_ledger
-# for atomic CONSUME_SCOUT_CUSTODY door-to-door order creation, plus
-# BatchWriteItem on orders for batch_writer deletes). No S3, CloudFront, or
-# Cognito permissions.
+# TransactWriteItems on campaigns, orders, and profiles; non-deleting
+# PutItem/UpdateItem/ConditionCheckItem/TransactWriteItems on
+# unit_campaign_ledger for atomic CONSUME_SCOUT_CUSTODY door-to-door order
+# creation; and BatchWriteItem on orders for batch_writer deletes). No S3,
+# CloudFront, or Cognito permissions.
 
 locals {
   campaign_table_keys = [
@@ -279,7 +280,7 @@ locals {
   campaign_table_arns = [for k in local.campaign_table_keys : var.dynamodb_table_arns[k]]
   campaign_index_arns = [for arn in local.campaign_table_arns : "${arn}/index/*"]
   campaign_write_table_arns = [
-    for k in ["campaigns", "orders", "profiles", "unit_campaign_ledger"] : var.dynamodb_table_arns[k]
+    for k in ["campaigns", "orders", "profiles"] : var.dynamodb_table_arns[k]
   ]
 }
 
@@ -319,6 +320,17 @@ data "aws_iam_policy_document" "lambda_campaign_dynamodb" {
       "dynamodb:TransactWriteItems",
     ]
     resources = local.campaign_write_table_arns
+  }
+
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [var.dynamodb_table_arns["unit_campaign_ledger"]]
   }
 
   # boto3 batch_writer issues BatchWriteItem, which IAM cannot restrict to

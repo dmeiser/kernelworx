@@ -85,7 +85,7 @@
   <section class="kw-paper kw-paper--padded" aria-labelledby="kw-uc-roster-heading">
     <h2 id="kw-uc-roster-heading" class="kw-h6 kw-gutter-bottom">Scout Roster</h2>
     {% if members %}
-    <div class="kw-table-wrap kw-table-wrap--borderless">
+    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Scout roster table">
       <table class="kw-table kw-table--compact">
         <thead class="kw-table-head-muted">
           <tr>
@@ -141,7 +141,7 @@
       {% endfor %}
     </div>
     {% if active_custom_payment_methods %}
-    <div class="kw-table-wrap kw-table-wrap--borderless">
+    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Shared unit payment methods table">
       <table class="kw-table kw-table--compact">
         <thead class="kw-table-head-muted">
           <tr>

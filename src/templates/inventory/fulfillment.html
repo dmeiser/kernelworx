@@ -2,6 +2,7 @@
 {% from 'partials/macros.html' import callout, chip %}
 {% macro order_cards(orders, uc_encoded, format_date, new_idempotency_key) %}
 {% for order in orders %}
+{% set order_error_id = 'kw-order-error-' ~ loop.index %}
 <article class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-order-heading-{{ order.orderId }}">
   <div class="kw-unit-table-meta">
     <div>
@@ -12,6 +13,8 @@
     </div>
     {{ chip(order.status or 'PENDING', variant='default') }}
   </div>
+
+  <div id="{{ order_error_id }}" class="kw-error-slot"></div>
 
   <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Order line items for {{ order.orderId }}">
     <table class="kw-table kw-table--compact">
@@ -40,9 +43,9 @@
               hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/orders/{{ order.orderId | urlencode }}/fulfill"
               hx-target="#kw-uc-tab-panel"
               hx-swap="innerHTML"
-              hx-target-404="#kw-fulfillment-error"
-              hx-target-409="#kw-fulfillment-error"
-              hx-target-422="#kw-fulfillment-error"
+              hx-target-404="#{{ order_error_id }}"
+              hx-target-409="#{{ order_error_id }}"
+              hx-target-422="#{{ order_error_id }}"
             >
               <input type="hidden" name="lineItemId" value="{{ line.lineItemId }}">
               <input type="hidden" name="expectedFulfillmentVersion" value="{{ order.fulfillmentVersion }}">
@@ -109,7 +112,7 @@
         </thead>
         <tbody>
           {% for f in order.fulfillments %}
-          <tr>
+          <tr data-fulfillment-id="{{ f.fulfillmentId }}" data-source="{{ f.source }}" data-record-type="{{ f.recordType }}">
             <td>{{ f.productName }}</td>
             <td>{{ f.recordType }}</td>
             <td>{{ f.source }}</td>
@@ -123,9 +126,9 @@
                 hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/orders/{{ order.orderId | urlencode }}/fulfillments/{{ f.fulfillmentId | urlencode }}/reverse"
                 hx-target="#kw-uc-tab-panel"
                 hx-swap="innerHTML"
-                hx-target-404="#kw-fulfillment-error"
-                hx-target-409="#kw-fulfillment-error"
-                hx-target-422="#kw-fulfillment-error"
+                hx-target-404="#{{ order_error_id }}"
+                hx-target-409="#{{ order_error_id }}"
+                hx-target-422="#{{ order_error_id }}"
               >
                 <input type="hidden" name="expectedFulfillmentVersion" value="{{ order.fulfillmentVersion }}">
                 <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
@@ -162,6 +165,10 @@
       hx-get="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/fulfillment?nextToken={{ next_token | urlencode }}&amp;append=1"
       hx-target="#kw-orders-list"
       hx-swap="beforeend"
+      hx-target-404="#kw-fulfillment-error"
+      hx-target-422="#kw-fulfillment-error"
+      hx-target-error="#kw-fulfillment-error"
+      hx-disabled-elt="this"
     >
       Load More Orders
     </button>

@@ -235,9 +235,18 @@ def test_ui_helper_edge_cases() -> None:
     assert ui_inventory._parse_optional_int_field(None, "ver") is None
     assert ui_inventory._parse_optional_int_field("   ", "ver") is None
     assert ui_inventory._parse_optional_int_field("3", "ver") == 3
-    assert ui_inventory._resolve_custody_version(UC_PK, None, BUTTER) == 0
-    assert ui_inventory._resolve_custody_version(UC_PK, SCOUT_1, "  ") == 0
-    assert ui_inventory._resolve_custody_version(UC_PK, SCOUT_1, BUTTER) == 0
+    assert "expectedCustodyVersion" not in ui_inventory._custody_issue_payload(
+        {"profileId": SCOUT_1, "productId": BUTTER, "quantity": "1", "expectedBalanceVersion": "0"}
+    )
+    assert ui_inventory._overlay_order([{"orderId": ORDER_1}], None) == [{"orderId": ORDER_1}]
+    assert ui_inventory._overlay_order([{"orderId": ORDER_1}], {}) == [{"orderId": ORDER_1}]
+    assert ui_inventory._overlay_order([{"orderId": ORDER_1}], {"orderId": "ORDER#camp-1#ui-o2"}) == [
+        {"orderId": "ORDER#camp-1#ui-o2"},
+        {"orderId": ORDER_1},
+    ]
+    assert ui_inventory._overlay_order(
+        [{"orderId": ORDER_1, "fulfillmentVersion": 0}], {"orderId": ORDER_1, "fulfillmentVersion": 1}
+    ) == [{"orderId": ORDER_1, "fulfillmentVersion": 1}]
 
 
 def test_ui_panel_empty_inactive_and_both_need_bases() -> None:
@@ -503,3 +512,174 @@ def test_ui_fulfillment_redaction_actions_and_conflicts() -> None:
     )
     assert missing["statusCode"] == 404
     assert ui_inventory._is_version_mismatch(AppError(ErrorCode.CONFLICT, "x", details={"subcode": "OTHER"})) is False
+
+
+def test_ui_round2_auth_before_parse_replay_overlay_and_template_attrs() -> None:
+    from unittest.mock import patch
+
+    _seed_base(basis="PHYSICAL_STOCK")
+    _seed_order()
+
+    # SEC-2: unauthorized malformed POST returns 404, never 422.
+    for path in (
+        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/receipts",
+        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/adjustments",
+        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/council-on-order",
+        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/custody/return",
+        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/f1/reverse",
+    ):
+        event = {
+            "httpMethod": "POST",
+            "path": path,
+            "queryStringParameters": {},
+            "headers": {
+                "content-type": "application/x-www-form-urlencoded",
+                "hx-request": "true",
+                "x-requested-with": "fetch",
+            },
+            "body": urlencode({"quantity": "not-an-int", "expectedFulfillmentVersion": "bad"}),
+            "requestContext": {
+                "requestId": "req-unauth",
+                "authorizer": {
+                    "claims": {"sub": "intruder-sub", "email": "x@example.com", "token_use": "id", "mfa": False}
+                },
+            },
+        }
+        resp = rest_inventory.lambda_handler(event, None)
+        assert resp["statusCode"] == 404, path
+
+    # PERF-4: single UI mutation performs exactly one admin-verification pass.
+    with patch.object(
+        rest_inventory, "_require_unit_campaign_admin", wraps=rest_inventory._require_unit_campaign_admin
+    ) as mock_verify:
+        receipt_resp = _ui_call(
+            "POST",
+            f"/api/ui/inventory/unit-campaigns/{ENC_UC}/receipts",
+            form={"productId": BUTTER, "quantity": "10", "expectedVersion": "0"},
+        )
+    assert receipt_resp["statusCode"] == 200
+    assert mock_verify.call_count == 1
+    panel_soup = BeautifulSoup(receipt_resp["body"], "html.parser")
+    assert panel_soup.select_one(f'tr[data-product-id="{BUTTER}"]') is not None
+
+    # SEC-2: duplicate UI custody/issue without expectedCustodyVersion replays cleanly without double-deducting.
+    issue_form = {
+        "profileId": SCOUT_1,
+        "productId": BUTTER,
+        "quantity": "2",
+        "expectedBalanceVersion": "1",
+        "idempotencyKey": "ui-issue-replay-1",
+    }
+    first_issue = _ui_call("POST", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/custody/issue", form=issue_form)
+    dup_issue = _ui_call("POST", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/custody/issue", form=issue_form)
+    assert first_issue["statusCode"] == 200
+    assert dup_issue["statusCode"] == 200
+    bal = _ledger().get_item(Key={"pk": UC_PK, "sk": f"BAL#{BUTTER}"})["Item"]
+    custody = _ledger().get_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_1}#{BUTTER}"})["Item"]
+    assert bal["kernelPhysicalQty"] == 8
+    assert custody["withScoutQty"] == 2
+
+    # FUNC-4: Load More buttons on _movements.html and fulfillment.html include error targets + hx-disabled-elt.
+    m_page = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/movements", query={"limit": "1"})
+    assert m_page["statusCode"] == 200
+    m_btn = BeautifulSoup(m_page["body"], "html.parser").select_one("#kw-movements-load-more button")
+    assert m_btn is not None
+    assert m_btn["hx-target-404"] == "#kw-inventory-error"
+    assert m_btn["hx-target-422"] == "#kw-inventory-error"
+    assert m_btn["hx-target-error"] == "#kw-inventory-error"
+    assert m_btn["hx-disabled-elt"] == "this"
+
+    # FUNC-6: missing line productName falls back to catalog product name on fulfillment view.
+    _orders().update_item(
+        Key={"campaignId": CAMP_1, "orderId": ORDER_1},
+        UpdateExpression="SET lineItems = :lines",
+        ExpressionAttributeValues={
+            ":lines": [{"lineItemId": "line-1", "productId": BUTTER, "quantity": 3, "fulfilledQuantity": 0}]
+        },
+    )
+    f_page = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/fulfillment")
+    assert f_page["statusCode"] == 200
+    assert "Butter" in f_page["body"]
+
+    # PERF-2: stale GSI read after fulfill still renders mutated order (remainingQuantity=2, version=1).
+    stale_list_resp = rest_inventory.json_response(
+        {
+            "orders": [
+                {
+                    "orderId": ORDER_1,
+                    "campaignId": CAMP_1,
+                    "profileId": SCOUT_1,
+                    "sellerName": "Avery",
+                    "orderDate": "2026-10-01",
+                    "status": "CONFIRMED",
+                    "fulfillmentVersion": 0,
+                    "totalAmountCents": 6000,
+                    "fulfillments": [],
+                    "lineItems": [
+                        {
+                            "lineItemId": "line-1",
+                            "productId": BUTTER,
+                            "productName": "",
+                            "quantity": 3,
+                            "fulfilledQuantity": 0,
+                            "remainingQuantity": 3,
+                        }
+                    ],
+                }
+            ],
+            "nextToken": "tok-1",
+        }
+    )
+    with patch.object(rest_inventory, "list_unit_orders", return_value=stale_list_resp):
+        fulfilled = _ui_call(
+            "POST",
+            f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+            form={
+                "lineItemId": "line-1",
+                "source": "KERNEL_STOCK",
+                "quantity": "1",
+                "expectedFulfillmentVersion": "0",
+            },
+        )
+    assert fulfilled["statusCode"] == 200
+    f_soup = BeautifulSoup(fulfilled["body"], "html.parser")
+    article = f_soup.select_one("article")
+    assert article is not None
+    assert article.select_one("#kw-order-error-1") is not None
+    fulfill_form = article.select_one(f'form[data-testid="fulfill-form-{ORDER_1}-line-1"]')
+    assert fulfill_form is not None
+    assert fulfill_form["hx-target-404"] == "#kw-order-error-1"
+    assert fulfill_form["hx-target-409"] == "#kw-order-error-1"
+    assert fulfill_form["hx-target-422"] == "#kw-order-error-1"
+    assert fulfill_form.select_one('input[name="expectedFulfillmentVersion"]')["value"] == "1"
+    assert "Version 1" in article.get_text()
+    hist_row = article.select_one("tr[data-fulfillment-id]")
+    assert hist_row is not None
+    assert hist_row["data-source"] == "KERNEL_STOCK"
+    assert hist_row["data-record-type"] == "FULFILLMENT"
+    rev_form = hist_row.select_one("form")
+    assert rev_form is not None
+    assert rev_form["hx-target-404"] == "#kw-order-error-1"
+    assert rev_form["hx-target-409"] == "#kw-order-error-1"
+    assert rev_form["hx-target-422"] == "#kw-order-error-1"
+    f_btn = f_soup.select_one("#kw-orders-load-more button")
+    assert f_btn is not None
+    assert f_btn["hx-target-404"] == "#kw-fulfillment-error"
+    assert f_btn["hx-target-422"] == "#kw-fulfillment-error"
+    assert f_btn["hx-target-error"] == "#kw-fulfillment-error"
+    assert f_btn["hx-disabled-elt"] == "this"
+
+    # PERF-2: empty GSI lag response still renders mutated order via override_order prepend.
+    empty_list_resp = rest_inventory.json_response({"orders": [], "nextToken": None})
+    fid = hist_row["data-fulfillment-id"]
+    with patch.object(rest_inventory, "list_unit_orders", return_value=empty_list_resp):
+        reversed_resp = _ui_call(
+            "POST",
+            f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fid}/reverse",
+            form={"expectedFulfillmentVersion": "1"},
+        )
+    assert reversed_resp["statusCode"] == 200
+    assert ORDER_1 in reversed_resp["body"]
+    assert "Version 2" in reversed_resp["body"]

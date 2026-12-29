@@ -21,6 +21,10 @@
       hx-get="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/movements?nextToken={{ next_token | urlencode }}&amp;append=1"
       hx-target="#kw-movements-tbody"
       hx-swap="beforeend"
+      hx-target-404="#kw-inventory-error"
+      hx-target-422="#kw-inventory-error"
+      hx-target-error="#kw-inventory-error"
+      hx-disabled-elt="this"
     >
       Load More
     </button>

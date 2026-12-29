@@ -11,6 +11,7 @@ from boto3.dynamodb.conditions import Key
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain import units as ud
+    from src.utils import unit_auth
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router
@@ -27,6 +28,7 @@ if TYPE_CHECKING:  # pragma: no cover
 else:  # pragma: no cover
     try:
         from domain import units as ud
+        from utils import unit_auth
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router
@@ -42,6 +44,7 @@ else:  # pragma: no cover
         )
     except ModuleNotFoundError:
         from ..domain import units as ud
+        from ..utils import unit_auth
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router
@@ -415,15 +418,30 @@ def _campaign_detail_html(
     )
 
 
-def _campaign_shell_html(req: HttpRequest) -> HttpResponse:
-    from . import rest_units as ops
+def _load_uc_shell_context(req: HttpRequest) -> tuple[dict[str, Any], dict[str, Any]]:
+    from . import unit_campaign_ops as uc_ops
 
-    campaign = parse_json_response(ops.get_unit_campaign(_child_request(req)))
+    assert req.caller_account_id is not None
+    meta, _ = unit_auth.verify_unit_admin(req.caller_account_id, req.path_params["unitId"])
+    unit_pk = str(meta["unitId"])
+    uc = uc_ops._load_uc_for_unit(unit_pk, req.path_params["unitCampaignId"])
+    catalog_id = str(uc["catalogId"])
+    unit_ctx = {"unitId": unit_pk, "displayName": str(meta.get("displayName", ""))}
+    campaign_ctx = {
+        **uc_ops._format_uc_summary(uc),
+        "catalogId": catalog_id,
+        "catalogName": uc_ops._catalog_name(catalog_id),
+    }
+    return unit_ctx, campaign_ctx
+
+
+def _campaign_shell_html(req: HttpRequest) -> HttpResponse:
+    unit_ctx, campaign_ctx = _load_uc_shell_context(req)
     return render_ui(
         "units/campaign_shell.html",
         cache_control=_NO_STORE,
-        campaign=campaign,
-        unit=campaign["unit"],
+        campaign=campaign_ctx,
+        unit=unit_ctx,
         active_tab=_active_uc_tab(req.query_params.get("tab")),
     )
 

@@ -242,41 +242,62 @@ def evaluate_allocation_windows(
     )
 
 
+def _assert_single_product_allocations(open_allocations: Sequence[AllocationWindow]) -> None:
+    product_ids = {window.product_id for window in open_allocations}
+    if len(product_ids) > 1:
+        raise AppError(ErrorCode.INVALID_INPUT, "All allocations must belong to the same productId")
+
+
 def _validate_positive_allocations(
     open_allocations: Sequence[AllocationWindow],
-) -> list[tuple[datetime, AllocationWindow]]:
-    positive: list[tuple[datetime, AllocationWindow]] = []
+) -> list[tuple[datetime, datetime, AllocationWindow]]:
+    positive: list[tuple[datetime, datetime, AllocationWindow]] = []
     for window in open_allocations:
-        _, end_dt = _parse_window_interval(window)
+        start_dt, end_dt = _parse_window_interval(window)
         if window.remaining_qty > 0:
-            positive.append((end_dt, window))
+            positive.append((start_dt, end_dt, window))
     return positive
+
+
+def _clipped_peak_on_window(
+    accepted: Sequence[tuple[datetime, datetime, int]],
+    w_start: datetime,
+    w_end: datetime,
+) -> int:
+    events: list[tuple[datetime, int, int]] = []
+    for a_start, a_end, qty in accepted:
+        if a_end > w_start and w_end > a_start:
+            events.append((max(a_start, w_start), 1, qty))
+            events.append((min(a_end, w_end), 0, -qty))
+    return _compute_concurrent_peak(events)
 
 
 def plan_allocation_auto_reduction(
     sellable_kernel_qty: int,
     open_allocations: Sequence[AllocationWindow],
 ) -> tuple[AutoReductionStep, ...]:
+    _assert_single_product_allocations(open_allocations)
     positive = _validate_positive_allocations(open_allocations)
-    excess = sum(window.remaining_qty for _, window in positive) - max(0, sellable_kernel_qty)
-    if excess <= 0:
-        return ()
-    positive.sort(key=lambda pair: (pair[0], pair[1].show_and_sell_id), reverse=True)
+    positive.sort(key=lambda item: (item[0], item[1], item[2].show_and_sell_id))
+    available = max(0, sellable_kernel_qty)
+    accepted: list[tuple[datetime, datetime, int]] = []
     steps: list[AutoReductionStep] = []
-    for _, window in positive:
-        if excess == 0:
-            break
-        reduction = min(window.remaining_qty, excess)
-        steps.append(
-            AutoReductionStep(
-                show_and_sell_id=window.show_and_sell_id,
-                product_id=window.product_id,
-                previous_remaining_qty=window.remaining_qty,
-                new_remaining_qty=window.remaining_qty - reduction,
-                reduction_qty=reduction,
+    for w_start, w_end, window in positive:
+        peak_on_w = _clipped_peak_on_window(accepted, w_start, w_end)
+        allowed = max(0, available - peak_on_w)
+        kept = min(window.remaining_qty, allowed)
+        if kept < window.remaining_qty:
+            steps.append(
+                AutoReductionStep(
+                    show_and_sell_id=window.show_and_sell_id,
+                    product_id=window.product_id,
+                    previous_remaining_qty=window.remaining_qty,
+                    new_remaining_qty=kept,
+                    reduction_qty=window.remaining_qty - kept,
+                )
             )
-        )
-        excess -= reduction
+        if kept > 0:
+            accepted.append((w_start, w_end, kept))
     return tuple(steps)
 
 

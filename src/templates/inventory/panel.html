@@ -37,7 +37,7 @@
         </thead>
         <tbody>
           {% for p in products %}
-          <tr>
+          <tr data-product-id="{{ p.productId }}">
             <td>{{ p.productName }}</td>
             <td class="kw-text-right kw-mono" data-testid="kernel-physical-{{ p.productId }}">{{ p.kernelPhysicalQty }}</td>
             <td class="kw-text-right kw-mono">{{ p.soldInPossessionQty }}</td>

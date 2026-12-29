@@ -281,9 +281,14 @@ def test_helper_edge_cases() -> None:
     with pytest.raises(AppError) as exc_info:
         rest_inventory._require_profile_id("PROFILE#")
     assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
-    with pytest.raises(AppError) as exc_info:
-        rest_inventory._require_non_blank_str("   ", "productId")
-    assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+    for bad_pid in ("PROFILE#a#b", "PROFILE#a/b", "PROFILE#a\\b", "PROFILE#a\x00b", "PROFILE#a\x7fb"):
+        with pytest.raises(AppError) as exc_info:
+            rest_inventory._require_profile_id(bad_pid)
+        assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+    for bad_text in ("   ", "bad\ntext", "bad\x00text", "bad\x7f text"):
+        with pytest.raises(AppError) as exc_info:
+            rest_inventory._require_non_blank_str(bad_text, "productId")
+        assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
     assert rest_inventory._optional_expected_version(None, "expectedBalanceVersion") is None
     assert rest_inventory._optional_expected_version(2, "expectedBalanceVersion") == 2
 
@@ -777,12 +782,14 @@ def test_movements_and_unit_orders_pagination_and_redaction() -> None:
         )
         assert status == 400
 
-    # Tampered tokens rejected.
+    # Tampered tokens rejected before touching DynamoDB.
     for bad_token in (
         "not-base64!!!",
         _encode_token(["not-a-dict"]),
         _encode_token({"pk": "UC#other", "sk": "MOV#1"}),
         _encode_token({"pk": UC_PK, "sk": "BAL#1"}),
+        _encode_token({"pk": UC_PK, "sk": "MOV#"}),
+        _encode_token({"pk": UC_PK, "sk": "MOV#1\x00"}),
         _encode_token({"pk": UC_PK, "sk": ""}),
     ):
         status, _ = _call(
@@ -1167,3 +1174,248 @@ def test_off_catalog_product_custody_return_and_in_catalog_flag() -> None:
     assert status == 201
     assert returned["custody"]["withScoutQty"] == 0
     assert returned["balance"]["kernelPhysicalQty"] == 2
+
+
+def test_round2_security_audit_perf_sparse_gsi_and_live_names(capsys: pytest.CaptureFixture[str]) -> None:
+    from unittest.mock import patch
+
+    from boto3.dynamodb.conditions import Key
+
+    _seed_base(is_active=True)
+    profiles = _table("kernelworx-profiles-v2-ue1-dev")
+    profiles.put_item(
+        Item={"ownerAccountId": f"ACCOUNT#{OWNER_SUB}", "profileId": SCOUT_1, "sellerName": "Renamed Avery"}
+    )
+    profiles.put_item(
+        Item={"ownerAccountId": "ACCOUNT#other-owner", "profileId": SCOUT_2, "sellerName": "Renamed Blake"}
+    )
+    profiles.put_item(Item={"ownerAccountId": "ACCOUNT#blank", "profileId": "PROFILE#blank", "sellerName": ""})
+    _units().update_item(
+        Key={"pk": UC_PK, "sk": f"MEMBER#{SCOUT_1}"},
+        UpdateExpression="SET profileOwnerAccountId = :owner",
+        ExpressionAttributeValues={":owner": f"ACCOUNT#{OWNER_SUB}"},
+    )
+    _seed_order(ORDER_1, seller_name="Stale Order Name")
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"CUSTODY#{SCOUT_1}#{BUTTER}",
+            "profileId": SCOUT_1,
+            "campaignId": CAMP_1,
+            "productId": BUTTER,
+            "withScoutQty": 1,
+            "version": 1,
+        }
+    )
+
+    # ARCH-4: issue_custody rejects unknown/off-catalog products.
+    status, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts",
+        body={"productId": BUTTER, "quantity": 6, "expectedVersion": 0},
+    )
+    assert status == 201
+    status, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+        body={"profileId": SCOUT_1, "productId": "PROD#off-catalog", "quantity": 1, "expectedBalanceVersion": 1},
+    )
+    assert status == 400
+
+    # SEC-1: return_custody rejects non-members with 404.
+    status, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return",
+        body={
+            "profileId": "PROFILE#non-member",
+            "productId": BUTTER,
+            "quantity": 1,
+            "expectedBalanceVersion": 1,
+            "expectedCustodyVersion": 0,
+        },
+    )
+    assert status == 404
+
+    # SEC-2: issue_custody allows omitting expectedCustodyVersion and replays cleanly; stale explicit fails 409.
+    issue_body = {
+        "profileId": SCOUT_1,
+        "productId": BUTTER,
+        "quantity": 2,
+        "expectedBalanceVersion": 1,
+        "idempotencyKey": "issue-no-custody-ver",
+    }
+    status, issued1 = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue", body=issue_body)
+    assert status == 201
+    assert issued1["custody"]["withScoutQty"] == 3
+    status, issued1_replay = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue", body=issue_body)
+    assert status == 201
+    assert issued1_replay == issued1
+    status, stale_issue = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+        body={
+            "profileId": SCOUT_1,
+            "productId": BUTTER,
+            "quantity": 1,
+            "expectedBalanceVersion": 2,
+            "expectedCustodyVersion": 0,
+        },
+    )
+    assert status == 409
+
+    # ARCH-3: MOV# rows carry scoutProfileId, never profileId, so profileId-sk-index stays strictly sparse.
+    mov_items = _ledger().query(KeyConditionExpression=Key("pk").eq(UC_PK) & Key("sk").begins_with("MOV#"))["Items"]
+    issue_mov = next(item for item in mov_items if item["movementType"] == "CUSTODY_ISSUE")
+    assert issue_mov["scoutProfileId"] == SCOUT_1
+    assert "profileId" not in issue_mov
+    assert issued1["movement"]["profileId"] == SCOUT_1
+    gsi_items = _ledger().query(
+        IndexName="profileId-sk-index",
+        KeyConditionExpression=Key("profileId").eq(SCOUT_1),
+    )["Items"]
+    assert all(not item["sk"].startswith("MOV#") for item in gsi_items)
+
+    # SEC-4: negative adjustment emits INVENTORY_NEGATIVE_ADJUSTMENT; positive does not.
+    capsys.readouterr()
+    status, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/adjustments",
+        body={"productId": BUTTER, "quantityDelta": 1, "reason": "Found", "expectedVersion": 2},
+    )
+    assert status == 201
+    assert "INVENTORY_NEGATIVE_ADJUSTMENT" not in capsys.readouterr().out
+
+    status, neg_adj = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/adjustments",
+        body={"productId": BUTTER, "quantityDelta": -1, "reason": "Damaged", "expectedVersion": 3},
+    )
+    assert status == 201
+    neg_logs = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    neg_audit = next(entry for entry in neg_logs if entry.get("message") == "INVENTORY_NEGATIVE_ADJUSTMENT")
+    assert neg_audit["actor_sub"] == OWNER_SUB
+    assert neg_audit["unitCampaignId"] == UC_PK
+    assert neg_audit["movementId"] == neg_adj["movement"]["movementId"]
+    assert neg_audit["productId"] == BUTTER
+    assert neg_audit["quantityDelta"] == -1
+
+    # FUNC-6: live sellerName hydrated via batch_get_chunked (SCOUT_1) and profileId-index fallback (SCOUT_2).
+    status, inv = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}")
+    assert status == 200
+    member_names = {m["profileId"]: m["sellerName"] for m in inv["members"]}
+    assert member_names[SCOUT_1] == "Renamed Avery"
+    assert member_names[SCOUT_2] == "Renamed Blake"
+    assert inv["custodyBalances"][0]["sellerName"] == "Renamed Avery"
+    assert rest_inventory._hydrate_live_seller_names([], ()) == {}
+    assert rest_inventory._query_profile_seller_name("PROFILE#blank") == ""
+    assert rest_inventory._query_profile_seller_name("PROFILE#nonexistent") == ""
+    from src.handlers import inventory_fulfillment_ops
+
+    assert rest_inventory._member_seller_name(UC_PK, SCOUT_1) == "Renamed Avery"
+    assert rest_inventory._member_seller_name(UC_PK, "PROFILE#ghost") == ""
+    assert inventory_fulfillment_ops._single_order_seller_names(UC_PK, "") == ({}, {})
+    assert (
+        rest_inventory._batch_hydrate_profiles([{"ownerAccountId": "ACCOUNT#blank", "profileId": "PROFILE#blank"}])
+        == {}
+    )
+
+    status, orders_page = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/unit-orders")
+    assert status == 200
+    assert orders_page["orders"][0]["sellerName"] == "Renamed Avery"
+
+    # PERF-1: bounded ledger prefix queries and orders GSI ProjectionExpression="lineItems".
+    with (
+        patch.object(
+            rest_inventory.ledger, "query_ledger_prefix", wraps=rest_inventory.ledger.query_ledger_prefix
+        ) as mock_prefix,
+        patch.object(rest_inventory, "query_all_items", wraps=rest_inventory.query_all_items) as mock_query_all,
+    ):
+        status, _ = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}")
+    assert status == 200
+    assert [call.args[1] for call in mock_prefix.call_args_list] == ["BAL#", "CUSTODY#", "ALLOC#", "WE_OWE#"]
+    order_query_call = next(
+        call
+        for call in mock_query_all.call_args_list
+        if call.args[1].get("IndexName") == "unitCampaignId-orderSortKey-index"
+    )
+    assert order_query_call.args[1].get("ProjectionExpression") == "lineItems"
+
+    # PRIN-1: body keys cannot overwrite path orderId / fulfillmentId in idempotency fingerprints.
+    _seed_order(ORDER_2, seller_name="Stale Order 2")
+    status, f1 = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        body={
+            "orderId": ORDER_1,
+            "lineItemId": "line-1",
+            "source": "EXTERNAL_COUNCIL",
+            "quantity": 1,
+            "expectedFulfillmentVersion": 0,
+            "idempotencyKey": "prin1-fulfill",
+        },
+    )
+    assert status == 200
+    assert f1["order"]["sellerName"] == "Renamed Avery"
+    status, mismatch_o2 = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O2}/fulfill",
+        body={
+            "orderId": ORDER_1,
+            "lineItemId": "line-1",
+            "source": "EXTERNAL_COUNCIL",
+            "quantity": 1,
+            "expectedFulfillmentVersion": 0,
+            "idempotencyKey": "prin1-fulfill",
+        },
+    )
+    assert status == 400
+    assert "Idempotency key reused" in mismatch_o2["error"]["message"]
+
+    status, f2 = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O2}/fulfill",
+        body={
+            "lineItemId": "line-1",
+            "source": "EXTERNAL_COUNCIL",
+            "quantity": 1,
+            "expectedFulfillmentVersion": 0,
+            "idempotencyKey": "prin1-o2",
+        },
+    )
+    assert status == 200
+    fid1 = f1["fulfillment"]["fulfillmentId"]
+    fid2 = f2["fulfillment"]["fulfillmentId"]
+    capsys.readouterr()
+    status, r1 = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fid1}/reverse",
+        body={"fulfillmentId": fid1, "expectedFulfillmentVersion": 1, "idempotencyKey": "prin1-rev"},
+    )
+    assert status == 200
+    assert r1["order"]["sellerName"] == "Renamed Avery"
+    rev_logs = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    rev_audit = next(entry for entry in rev_logs if entry.get("message") == "ORDER_FULFILLMENT_REVERSED")
+    assert rev_audit["actor_sub"] == OWNER_SUB
+    assert rev_audit["orderId"] == ORDER_1
+    assert rev_audit["fulfillmentId"] == fid1
+    assert rev_audit["reversalId"] == r1["reversal"]["fulfillmentId"]
+    assert rev_audit["movementId"] == r1["reversal"]["movementId"]
+
+    status, mismatch_rev = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O2}/fulfillments/{fid2}/reverse",
+        body={"fulfillmentId": fid1, "expectedFulfillmentVersion": 1, "idempotencyKey": "prin1-rev"},
+    )
+    assert status == 400
+    assert "Idempotency key reused" in mismatch_rev["error"]["message"]
+
+    # Order cursor rejects control chars too.
+    bad_ctrl_token = _encode_token(
+        {"unitCampaignId": UC_PK, "orderSortKey": "s\x01", "campaignId": CAMP_1, "orderId": ORDER_1}
+    )
+    status, _ = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/unit-orders",
+        query={"nextToken": bad_ctrl_token},
+    )
+    assert status == 400

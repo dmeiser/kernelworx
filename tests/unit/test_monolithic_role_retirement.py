@@ -279,11 +279,40 @@ class TestPhase1TableAndRoleConsolidation:
 
     def test_campaign_write_tables_include_unit_campaign_ledger(self) -> None:
         campaign_writes = _locals(IAM_DOC)["campaign_write_table_arns"]
-        assert campaign_writes == (
-            '${[for k in ["campaigns", "orders", "profiles", "unit_campaign_ledger"] : var.dynamodb_table_arns[k]]}'
-        )
+        assert campaign_writes == ('${[for k in ["campaigns", "orders", "profiles"] : var.dynamodb_table_arns[k]]}')
+        assert '"unit_campaign_ledger"' not in campaign_writes
         assert '"units"' not in campaign_writes
         assert '"accounts"' not in campaign_writes
+
+        statements = _policy_document(IAM_DOC, "lambda_campaign_dynamodb")["statement"]
+        ledger_write_stmts = [
+            stmt
+            for stmt in statements
+            if stmt.get("resources") == ['${var.dynamodb_table_arns["unit_campaign_ledger"]}']
+        ]
+        assert len(ledger_write_stmts) == 1
+        assert sorted(ledger_write_stmts[0]["actions"]) == [
+            "dynamodb:ConditionCheckItem",
+            "dynamodb:PutItem",
+            "dynamodb:TransactWriteItems",
+            "dynamodb:UpdateItem",
+        ]
+        assert "dynamodb:DeleteItem" not in ledger_write_stmts[0]["actions"]
+        assert "dynamodb:BatchWriteItem" not in ledger_write_stmts[0]["actions"]
+
+        write_actions = {
+            "dynamodb:PutItem",
+            "dynamodb:UpdateItem",
+            "dynamodb:DeleteItem",
+            "dynamodb:BatchWriteItem",
+            "dynamodb:TransactWriteItems",
+            "dynamodb:ConditionCheckItem",
+        }
+        for stmt in statements:
+            if set(stmt.get("actions", [])) & write_actions:
+                resources_text = str(stmt.get("resources", []))
+                assert '"units"' not in resources_text
+                assert '"accounts"' not in resources_text
 
     def test_dataset_role_is_strictly_read_only_and_new_role_outputs_exist(self) -> None:
         attached = _inline_policy_statements(IAM_DOC, "lambda_dataset_execution")

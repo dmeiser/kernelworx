@@ -207,25 +207,66 @@ def test_evaluate_allocation_windows_ss_sm_05_and_boundaries() -> None:
 def test_plan_allocation_auto_reduction() -> None:
     w_zero = inv.AllocationWindow("EVENT#0", "PRODUCT#c", "2026-10-10T08:00:00Z", "2026-10-10T09:00:00Z", 0)
     w_early = inv.AllocationWindow("EVENT#1", "PRODUCT#c", "2026-10-10T10:00:00Z", "2026-10-10T12:00:00Z", 2)
-    w_tie_a = inv.AllocationWindow("EVENT#a", "PRODUCT#c", "2026-10-10T13:00:00Z", "2026-10-10T16:00:00Z", 3)
-    w_tie_b = inv.AllocationWindow("EVENT#b", "PRODUCT#c", "2026-10-10T13:00:00Z", "2026-10-10T16:00:00Z", 2)
+    w_adj = inv.AllocationWindow("EVENT#2", "PRODUCT#c", "2026-10-10T12:00:00Z", "2026-10-10T14:00:00Z", 3)
+    w_later = inv.AllocationWindow("EVENT#3", "PRODUCT#c", "2026-10-10T15:00:00Z", "2026-10-10T17:00:00Z", 4)
 
-    assert inv.plan_allocation_auto_reduction(10, [w_zero, w_early, w_tie_a, w_tie_b]) == ()
+    # Empty input and sequential/adjacent windows summing above stock require zero reductions.
+    assert inv.plan_allocation_auto_reduction(5, []) == ()
+    assert inv.plan_allocation_auto_reduction(4, [w_zero, w_early, w_adj, w_later]) == ()
 
-    single_step = inv.plan_allocation_auto_reduction(2, [w_tie_a])
-    assert single_step == (inv.AutoReductionStep("EVENT#a", "PRODUCT#c", 3, 2, 1),)
+    # Single window exceeding stock is clamped directly.
+    assert inv.plan_allocation_auto_reduction(2, [w_adj]) == (inv.AutoReductionStep("EVENT#2", "PRODUCT#c", 3, 2, 1),)
 
-    multi = inv.plan_allocation_auto_reduction(3, [w_zero, w_early, w_tie_a, w_tie_b])
-    assert multi == (
+    # Ascending (start_dt, end_dt, show_and_sell_id) order preserves earlier window and tie-breaks cleanly.
+    tie_b = inv.AllocationWindow("EVENT#b", "PRODUCT#c", "2026-10-10T13:00:00Z", "2026-10-10T16:00:00Z", 2)
+    tie_a = inv.AllocationWindow("EVENT#a", "PRODUCT#c", "2026-10-10T13:00:00Z", "2026-10-10T16:00:00Z", 3)
+    shorter = inv.AllocationWindow("EVENT#z", "PRODUCT#c", "2026-10-10T13:00:00Z", "2026-10-10T15:00:00Z", 2)
+    assert inv.plan_allocation_auto_reduction(4, [tie_b, tie_a, shorter]) == (
+        inv.AutoReductionStep("EVENT#a", "PRODUCT#c", 3, 2, 1),
         inv.AutoReductionStep("EVENT#b", "PRODUCT#c", 2, 0, 2),
-        inv.AutoReductionStep("EVENT#a", "PRODUCT#c", 3, 1, 2),
     )
 
-    negative_stock = inv.plan_allocation_auto_reduction(-2, [w_early, w_tie_a])
-    assert negative_stock == (
-        inv.AutoReductionStep("EVENT#a", "PRODUCT#c", 3, 0, 3),
-        inv.AutoReductionStep("EVENT#1", "PRODUCT#c", 2, 0, 2),
+    # Reduced-to-zero overlapping window does not block a later non-overlapping window.
+    blocked_mid = inv.AllocationWindow("EVENT#mid", "PRODUCT#c", "2026-10-10T10:30:00Z", "2026-10-10T11:30:00Z", 3)
+    w_adj_fits = inv.AllocationWindow("EVENT#2", "PRODUCT#c", "2026-10-10T12:00:00Z", "2026-10-10T14:00:00Z", 2)
+    assert inv.plan_allocation_auto_reduction(2, [w_early, blocked_mid, w_adj_fits]) == (
+        inv.AutoReductionStep("EVENT#mid", "PRODUCT#c", 3, 0, 3),
     )
+
+    # Mid-interval sub-window overlap raises peak inside [w_start, w_end) beyond the value at w_start.
+    from datetime import UTC, datetime
+
+    sub_peak = inv._clipped_peak_on_window(
+        [
+            (datetime(2026, 10, 10, 10, 0, tzinfo=UTC), datetime(2026, 10, 10, 11, 0, tzinfo=UTC), 1),
+            (datetime(2026, 10, 10, 11, 0, tzinfo=UTC), datetime(2026, 10, 10, 12, 0, tzinfo=UTC), 4),
+            (datetime(2026, 10, 10, 13, 0, tzinfo=UTC), datetime(2026, 10, 10, 14, 0, tzinfo=UTC), 9),
+        ],
+        datetime(2026, 10, 10, 10, 0, tzinfo=UTC),
+        datetime(2026, 10, 10, 12, 30, tzinfo=UTC),
+    )
+    assert sub_peak == 4
+
+    outer = inv.AllocationWindow("EVENT#outer", "PRODUCT#c", "2026-10-10T10:00:00Z", "2026-10-10T14:00:00Z", 1)
+    inner = inv.AllocationWindow("EVENT#inner", "PRODUCT#c", "2026-10-10T10:00:00Z", "2026-10-10T11:00:00Z", 2)
+    late_sub = inv.AllocationWindow("EVENT#late", "PRODUCT#c", "2026-10-10T11:00:00Z", "2026-10-10T13:00:00Z", 2)
+    wide_later = inv.AllocationWindow("EVENT#wide", "PRODUCT#c", "2026-10-10T10:30:00Z", "2026-10-10T13:30:00Z", 3)
+    assert inv.plan_allocation_auto_reduction(5, [wide_later, late_sub, outer, inner]) == (
+        inv.AutoReductionStep("EVENT#wide", "PRODUCT#c", 3, 2, 1),
+    )
+
+    # Negative sellable stock clamps to 0 and reduces all positive windows in ascending start order.
+    assert inv.plan_allocation_auto_reduction(-2, [w_adj, w_early]) == (
+        inv.AutoReductionStep("EVENT#1", "PRODUCT#c", 2, 0, 2),
+        inv.AutoReductionStep("EVENT#2", "PRODUCT#c", 3, 0, 3),
+    )
+
+    # Mixed productIds are rejected even when the second product has remaining_qty == 0.
+    other_zero = inv.AllocationWindow("EVENT#o", "PRODUCT#b", "2026-10-10T08:00:00Z", "2026-10-10T09:00:00Z", 0)
+    with pytest.raises(AppError) as exc_info:
+        inv.plan_allocation_auto_reduction(10, [w_early, other_zero])
+    assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+    assert exc_info.value.message == "All allocations must belong to the same productId"
 
 
 def test_inventory_validators() -> None:
