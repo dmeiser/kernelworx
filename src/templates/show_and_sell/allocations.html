@@ -1,0 +1,81 @@
+{# cspell:ignore hx kw oob testid urlencode #}
+{% from 'partials/macros.html' import callout %}
+{% from 'show_and_sell/event_shell.html' import ss_shell_header %}
+{% set ev_enc = event.showAndSellId | urlencode %}
+{{ ss_shell_header(unit, campaign, event, oob=True) }}
+<div class="kw-stack kw-stack--lg" data-kw-show-sell-panel>
+  {% for warn in warnings %}
+  <div role="alert" class="kw-callout kw-callout--warning" data-testid="alloc-warning-{{ warn.code }}">
+    <div class="kw-callout__body">
+      <div class="kw-callout__title">{{ warn.code }}</div>
+      <div class="kw-callout__message">
+        {{ warn.productName }}: available {{ warn.available }}, assigned {{ warn.assigned }}, overage {{ warn.overage }}.
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+
+  <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-alloc-heading">
+    <h2 id="kw-ss-alloc-heading" class="kw-h6">Product Allocations</h2>
+    <div id="kw-ss-alloc-error" class="kw-error-slot"></div>
+    {% if allocations %}
+    <form
+      class="kw-stack"
+      data-testid="ss-allocations-form"
+      hx-post="/api/ui/show-and-sells/{{ ev_enc }}/allocations"
+      hx-target="#kw-ss-tab-panel"
+      hx-swap="innerHTML"
+      hx-target-400="#kw-ss-alloc-error"
+      hx-target-409="#kw-ss-alloc-error"
+      hx-target-422="#kw-ss-alloc-error"
+      hx-disabled-elt="find button[type='submit']"
+    >
+      <input type="hidden" name="expectedVersion" value="{{ event.version }}">
+      <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Show and Sell allocations table">
+        <table class="kw-table kw-table--compact">
+          <thead class="kw-table-head-muted">
+            <tr>
+              <th scope="col">Product</th>
+              <th scope="col" class="kw-text-right">Sellable Kernel Stock</th>
+              <th scope="col" class="kw-text-right">Allocated</th>
+              <th scope="col" class="kw-text-right">Sold</th>
+              <th scope="col" class="kw-text-right">Remaining</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in allocations %}
+            <tr data-product-id="{{ row.productId }}">
+              <td>{{ row.productName }}</td>
+              <td class="kw-text-right kw-mono">{{ row.sellableKernelQty }}</td>
+              <td class="kw-text-right">
+                <input type="hidden" name="productId" value="{{ row.productId }}">
+                <input
+                  class="kw-input kw-sales-desk__qty-input"
+                  type="number"
+                  name="allocatedQty"
+                  min="{{ row.soldQty }}"
+                  step="1"
+                  value="{{ row.allocatedQty }}"
+                  aria-label="Allocated quantity for {{ row.productName }}"
+                  {% if not can_edit_allocations %}disabled{% endif %}
+                  required
+                >
+              </td>
+              <td class="kw-text-right kw-mono">{{ row.soldQty }}</td>
+              <td class="kw-text-right kw-mono">{{ row.remainingQty }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if can_edit_allocations %}
+      <div class="kw-sales-desk__actions">
+        <button type="submit" class="kw-btn kw-btn--primary">Save Allocations</button>
+      </div>
+      {% endif %}
+    </form>
+    {% else %}
+    {{ callout('No products configured for this Show & Sell event.', severity='info') }}
+    {% endif %}
+  </section>
+</div>

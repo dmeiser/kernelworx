@@ -1,0 +1,86 @@
+{# cspell:ignore endcall endmacro hx kw labelledby oob tablist tabpanel urlencode #}
+{% from 'partials/macros.html' import breadcrumbs, page_header %}
+{% macro ss_shell_header(unit, campaign, event, oob=False) -%}
+{% set unit_enc = unit.unitId | urlencode %}
+{% set uc_enc = campaign.unitCampaignId | urlencode %}
+<div id="kw-ss-shell-header" class="kw-stack kw-stack--lg"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+  {{ breadcrumbs([
+    {'label': 'Units', 'href': '/units'},
+    {'label': unit.displayName, 'href': '/units/' ~ unit_enc},
+    {'label': campaign.campaignName ~ ' ' ~ campaign.campaignYear, 'href': '/units/' ~ unit_enc ~ '/campaigns/' ~ uc_enc ~ '/show-sells'},
+    {'label': event.locationName}
+  ]) }}
+
+  {% call page_header(
+    event.locationName,
+    subtitle=event.get('address') or ('Split: ' ~ event.splitMethod),
+    back_href='/units/' ~ unit_enc ~ '/campaigns/' ~ uc_enc ~ '/show-sells',
+    back_aria_label='Back to Show and Sell events'
+  ) %}
+    <span class="kw-status-chip kw-status-chip--{{ event.statusClass }}">{{ event.status }}</span>
+  {% endcall %}
+</div>
+{%- endmacro %}
+{% if active_tab is defined %}
+{% set unit_enc = unit.unitId | urlencode %}
+{% set uc_enc = campaign.unitCampaignId | urlencode %}
+{% set ev_enc = event.showAndSellId | urlencode %}
+<div class="kw-stack kw-stack--lg kw-unit-page" data-kw-shell-key="ss|{{ unit.unitId }}|{{ campaign.unitCampaignId }}|{{ event.showAndSellId }}">
+  {{ ss_shell_header(unit, campaign, event) }}
+
+  <div role="tablist" aria-label="Show and Sell tabs" class="kw-tabs">
+    <button
+      type="button"
+      role="tab"
+      id="kw-ss-tab-slots"
+      aria-selected="{{ 'true' if active_tab == 'slots' else 'false' }}"
+      aria-controls="kw-ss-tab-panel"
+      class="kw-tab{{ ' kw-tab--active' if active_tab == 'slots' else '' }}"
+      data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/slots"
+      data-kw-tab="slots"
+    >Slots</button>
+    <button
+      type="button"
+      role="tab"
+      id="kw-ss-tab-allocations"
+      aria-selected="{{ 'true' if active_tab == 'allocations' else 'false' }}"
+      aria-controls="kw-ss-tab-panel"
+      class="kw-tab{{ ' kw-tab--active' if active_tab == 'allocations' else '' }}"
+      data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/allocations"
+      data-kw-tab="allocations"
+    >Allocations</button>
+    <button
+      type="button"
+      role="tab"
+      id="kw-ss-tab-sales"
+      aria-selected="{{ 'true' if active_tab == 'sales' else 'false' }}"
+      aria-controls="kw-ss-tab-panel"
+      class="kw-tab{{ ' kw-tab--active' if active_tab == 'sales' else '' }}"
+      data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/sales"
+      data-kw-tab="sales"
+    >Sales</button>
+    <button
+      type="button"
+      role="tab"
+      id="kw-ss-tab-print"
+      aria-selected="{{ 'true' if active_tab == 'print' else 'false' }}"
+      aria-controls="kw-ss-tab-panel"
+      class="kw-tab{{ ' kw-tab--active' if active_tab == 'print' else '' }}"
+      data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/print"
+      data-kw-tab="print"
+    >Print</button>
+    <button
+      type="button"
+      role="tab"
+      id="kw-ss-tab-finalization"
+      aria-selected="{{ 'true' if active_tab == 'finalization' else 'false' }}"
+      aria-controls="kw-ss-tab-panel"
+      class="kw-tab{{ ' kw-tab--active' if active_tab == 'finalization' else '' }}"
+      data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/finalization"
+      data-kw-tab="finalization"
+    >Finalization</button>
+  </div>
+
+  <div id="kw-ss-tab-panel" role="tabpanel" aria-labelledby="kw-ss-tab-{{ active_tab }}" data-kw-show-sell-panel></div>
+</div>
+{% endif %}

@@ -718,4 +718,8 @@ _ROUTE_TABLE = (
 for _method, _pattern, _handler in _ROUTE_TABLE:
     router.route(_method, _pattern, auth="cognito", require_mfa=False, cache_control="no-store")(_handler)
 
+from .ui_show_and_sell import register_ui_routes  # noqa: E402
+
+register_ui_routes(router)
+
 lambda_handler = router.as_lambda_handler()

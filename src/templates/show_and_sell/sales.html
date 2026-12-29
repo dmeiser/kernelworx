@@ -1,0 +1,70 @@
+{# cspell:ignore kw oob testid tojson urlencode #}
+{% from 'show_and_sell/event_shell.html' import ss_shell_header %}
+{% set ev_enc = event.showAndSellId | urlencode %}
+{{ ss_shell_header(unit, campaign, event, oob=True) }}
+<div class="kw-stack kw-stack--lg" data-kw-show-sell-panel>
+  <section class="kw-stack" aria-labelledby="kw-ss-sales-desk-heading">
+    <h2 id="kw-ss-sales-desk-heading" class="kw-h6">Sales Desk</h2>
+    <kw-sales-desk>
+      <script type="application/json" data-kw-sales-desk-config>{{ sales_desk_config | tojson }}</script>
+    </kw-sales-desk>
+  </section>
+
+  <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-sales-history-heading">
+    <h2 id="kw-ss-sales-history-heading" class="kw-h6">Recorded Sales</h2>
+    {% if sales %}
+    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Recorded sales table">
+      <table class="kw-table kw-table--compact">
+        <thead class="kw-table-head-muted">
+          <tr>
+            <th scope="col">Time</th>
+            <th scope="col">Status</th>
+            <th scope="col">Payment Method</th>
+            <th scope="col">Items</th>
+            <th scope="col" class="kw-text-right">Total</th>
+            <th scope="col" class="kw-text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for sale in sales %}
+          <tr data-testid="ss-sale-row-{{ sale.saleId }}">
+            <td>{{ sale.saleAtLocal }}</td>
+            <td><span class="kw-status-chip kw-status-chip--{{ sale.statusClass }}">{{ sale.status }}</span></td>
+            <td>
+              <div>{{ sale.paymentDisplayName }}</div>
+              {% if sale.otherDetails %}<div class="kw-caption kw-text-muted">{{ sale.otherDetails }}</div>{% endif %}
+            </td>
+            <td>
+              {% for line in sale.lineItems %}
+              <div class="kw-caption">
+                {{ line.productNameSnapshot }}: {{ line.immediateQty }} immediate{% if line.weOweQty %}, {{ line.weOweQty }} We Owe{% endif %}
+              </div>
+              {% endfor %}
+            </td>
+            <td class="kw-text-right kw-mono">{{ sale.totalCents | format_cents }}</td>
+            <td class="kw-text-right">
+              {% if sale.status == 'ACTIVE' and can_void_sales %}
+              <button
+                type="button"
+                class="kw-btn kw-btn--danger kw-btn--sm"
+                data-void-sale
+                data-sale-id="{{ sale.saleId }}"
+                data-show-and-sell-id="{{ event.showAndSellId }}"
+                data-expected-version="{{ event.version }}"
+                data-void-url="/api/v1/show-and-sells/{{ ev_enc }}/sales/{{ sale.saleId | urlencode }}/void"
+                aria-label="Void sale {{ sale.saleId }}"
+              >Void</button>
+              {% elif sale.status == 'VOIDED' and sale.get('voidReason') %}
+              <span class="kw-caption kw-text-muted">{{ sale.get('voidReason') }}</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">No sales recorded for this event yet.</p>
+    {% endif %}
+  </section>
+</div>

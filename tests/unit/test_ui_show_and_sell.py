@@ -1,0 +1,840 @@
+# cspell:ignore doseq testid tojson
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urlencode
+
+import boto3
+import pytest
+from bs4 import BeautifulSoup
+
+from src.handlers import rest_show_and_sell, ui_show_and_sell
+from src.utils.errors import AppError, ErrorCode
+from src.utils.http_router import HttpRequest
+from tests.unit.table_schemas import TABLE_NAMES
+
+ADMIN_SUB = "ui-ss-admin"
+PARENT_SUB = "ui-ss-parent"
+READ_SUB = "ui-ss-reader"
+OUTSIDER_SUB = "ui-ss-outsider"
+UNIT_PK = "UNIT#u-ui-ss-1"
+UC_PK = "UC#uc-ui-ss-1"
+CAT_ID = "CATALOG#cat-ui-ss-1"
+PROD_1 = "PRODUCT#butter"
+PROD_2 = "PRODUCT#caramel"
+SCOUT_1 = "PROFILE#scout-1"
+SCOUT_2 = "PROFILE#scout-2"
+CAMP_1 = "CAMPAIGN#camp-1"
+CAMP_2 = "CAMPAIGN#camp-2"
+ENC_UNIT = quote(UNIT_PK, safe="")
+ENC_UC = quote(UC_PK, safe="")
+ENC_CAMP_1 = quote(CAMP_1, safe="")
+ENC_CAMP_2 = quote(CAMP_2, safe="")
+ENC_S1 = quote(SCOUT_1, safe="")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TEMPLATES_DIR = REPO_ROOT / "src" / "templates" / "show_and_sell"
+
+_EXPECTED_UI_ROUTES = [
+    ("GET", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}"),
+    ("POST", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}"),
+    ("GET", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}/we-owe"),
+    ("POST", "/api/ui/show-and-sells/we-owe/{weOweId}/reserve"),
+    ("POST", "/api/ui/show-and-sells/we-owe/{weOweId}/release"),
+    ("POST", "/api/ui/show-and-sells/we-owe/{weOweId}/fulfill"),
+    ("POST", "/api/ui/show-and-sells/we-owe/{weOweId}/cancel"),
+    ("GET", "/api/ui/show-and-sells/campaigns/{campaignId}/opportunities"),
+    ("POST", "/api/ui/show-and-sells/campaigns/{campaignId}/opportunities/{showAndSellId}/slots/{slotId}/signup"),
+    ("POST", "/api/ui/show-and-sells/campaigns/{campaignId}/opportunities/{showAndSellId}/slots/{slotId}/cancel"),
+    ("GET", "/api/ui/show-and-sells/{showAndSellId}/shell"),
+    ("GET", "/api/ui/show-and-sells/{showAndSellId}/slots"),
+    ("POST", "/api/ui/show-and-sells/{showAndSellId}/settings"),
+    ("POST", "/api/ui/show-and-sells/{showAndSellId}/cancel"),
+    ("POST", "/api/ui/show-and-sells/{showAndSellId}/slots"),
+    ("POST", "/api/ui/show-and-sells/{showAndSellId}/slots/{slotId}/signups"),
+    ("POST", "/api/ui/show-and-sells/{showAndSellId}/slots/{slotId}/signups/{profileId}/cancel"),
+    ("POST", "/api/ui/show-and-sells/{showAndSellId}/slots/{slotId}/signups/{profileId}/work"),
+    ("GET", "/api/ui/show-and-sells/{showAndSellId}/allocations"),
+    ("POST", "/api/ui/show-and-sells/{showAndSellId}/allocations"),
+    ("GET", "/api/ui/show-and-sells/{showAndSellId}/sales"),
+    ("GET", "/api/ui/show-and-sells/{showAndSellId}/print"),
+    ("GET", "/api/ui/show-and-sells/{showAndSellId}/finalization"),
+]
+
+
+@pytest.fixture(autouse=True)
+def _aws(dynamodb_table: Any) -> None:
+    pass
+
+
+def _table(key: str) -> Any:
+    return boto3.resource("dynamodb", region_name="us-east-1").Table(TABLE_NAMES[key])
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _future_window(hours: int = 24, duration: int = 4) -> tuple[str, str]:
+    base = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) + timedelta(hours=hours)
+    return _iso(base), _iso(base + timedelta(hours=duration))
+
+
+def _past_window(hours_ago: int = 6, duration: int = 4) -> tuple[str, str]:
+    base = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) - timedelta(hours=hours_ago)
+    return _iso(base), _iso(base + timedelta(hours=duration))
+
+
+def _api(
+    method: str,
+    path: str,
+    *,
+    sub: str = ADMIN_SUB,
+    body: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    event = {
+        "httpMethod": method,
+        "path": path,
+        "queryStringParameters": {},
+        "headers": {"content-type": "application/json", "x-requested-with": "fetch"},
+        "body": json.dumps(body) if body is not None else "",
+        "requestContext": {
+            "requestId": "req-ui-ss-api",
+            "authorizer": {"claims": {"sub": sub, "email": f"{sub}@example.com", "token_use": "id", "mfa": False}},
+        },
+    }
+    resp = rest_show_and_sell.lambda_handler(event, None)
+    return resp["statusCode"], json.loads(resp["body"])
+
+
+def _ui(
+    method: str,
+    path: str,
+    *,
+    sub: str = ADMIN_SUB,
+    form: dict[str, Any] | list[tuple[str, str]] | None = None,
+    json_body: dict[str, Any] | None = None,
+    query: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    if json_body is not None:
+        headers = {"content-type": "application/json", "hx-request": "true", "x-requested-with": "fetch"}
+        body = json.dumps(json_body)
+    else:
+        headers = {
+            "content-type": "application/x-www-form-urlencoded",
+            "hx-request": "true",
+            "x-requested-with": "fetch",
+        }
+        body = urlencode(form or {}, doseq=True)
+    event = {
+        "httpMethod": method,
+        "path": path,
+        "queryStringParameters": query or {},
+        "headers": headers,
+        "body": body,
+        "requestContext": {
+            "requestId": "req-ui-ss",
+            "authorizer": {"claims": {"sub": sub, "email": f"{sub}@example.com", "token_use": "id", "mfa": False}},
+        },
+    }
+    return rest_show_and_sell.lambda_handler(event, None)
+
+
+def _seed_base(*, is_active: bool = True, joined_camp2: bool = False) -> None:
+    _table("units").put_item(
+        Item={
+            "pk": UNIT_PK,
+            "sk": "METADATA",
+            "unitId": UNIT_PK,
+            "displayName": "Pack 42 Denver",
+            "timezone": "America/Denver",
+            "splitDefault": "EQUAL",
+            "paymentMethods": [
+                {
+                    "paymentMethodId": "pm-venmo",
+                    "displayName": "Venmo Pack",
+                    "normalizedName": "venmo pack",
+                    "isActive": True,
+                    "version": 1,
+                }
+            ],
+        }
+    )
+    _table("units").put_item(
+        Item={
+            "pk": UNIT_PK,
+            "sk": f"GRANT#ACCOUNT#{ADMIN_SUB}",
+            "unitId": UNIT_PK,
+            "accountId": f"ACCOUNT#{ADMIN_SUB}",
+            "role": "UNIT_ADMIN",
+        }
+    )
+    _table("units").put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": "METADATA",
+            "unitId": UNIT_PK,
+            "unitCampaignId": UC_PK,
+            "catalogId": CAT_ID,
+            "campaignName": "Fall Sale",
+            "campaignYear": 2026,
+            "isActive": is_active,
+        }
+    )
+    _table("catalogs").put_item(
+        Item={
+            "catalogId": CAT_ID,
+            "catalogName": "Popcorn 2026",
+            "products": [
+                {"productId": PROD_1, "productName": "Butter Tin", "priceCents": 1500},
+                {"productId": PROD_2, "productName": "Caramel Corn", "priceCents": 2000},
+            ],
+        }
+    )
+    _table("profiles").put_item(
+        Item={"ownerAccountId": f"ACCOUNT#{PARENT_SUB}", "profileId": SCOUT_1, "sellerName": "Alex Scout"}
+    )
+    _table("profiles").put_item(
+        Item={"ownerAccountId": f"ACCOUNT#{ADMIN_SUB}", "profileId": SCOUT_2, "sellerName": "Sam Scout"}
+    )
+    _table("shares").put_item(
+        Item={
+            "profileId": SCOUT_1,
+            "targetAccountId": f"ACCOUNT#{READ_SUB}",
+            "ownerAccountId": f"ACCOUNT#{PARENT_SUB}",
+            "permissions": ["READ"],
+        }
+    )
+    _table("campaigns").put_item(
+        Item={
+            "profileId": SCOUT_1,
+            "campaignId": CAMP_1,
+            "campaignName": "Fall",
+            "campaignYear": 2026,
+            "catalogId": CAT_ID,
+            "unitCampaignId": UC_PK,
+            "unitId": UNIT_PK,
+        }
+    )
+    _table("campaigns").put_item(
+        Item={
+            "profileId": SCOUT_2,
+            "campaignId": CAMP_2,
+            "campaignName": "Fall 2",
+            "campaignYear": 2026,
+            "catalogId": CAT_ID,
+            **({"unitCampaignId": UC_PK, "unitId": UNIT_PK} if joined_camp2 else {}),
+        }
+    )
+    _table("units").put_item(
+        Item={
+            "pk": f"CAMPAIGN_JOIN#{CAMP_1}",
+            "sk": "GUARD",
+            "campaignId": CAMP_1,
+            "profileId": SCOUT_1,
+            "activeUnitCampaignId": UC_PK,
+            "unitId": UNIT_PK,
+        }
+    )
+    _table("units").put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"MEMBER#{SCOUT_1}",
+            "unitCampaignId": UC_PK,
+            "unitId": UNIT_PK,
+            "profileId": SCOUT_1,
+            "campaignId": CAMP_1,
+            "sellerName": "Alex Scout",
+            "status": "ACTIVE",
+        }
+    )
+    _table("units").put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"MEMBER#{SCOUT_2}",
+            "unitCampaignId": UC_PK,
+            "unitId": UNIT_PK,
+            "profileId": SCOUT_2,
+            "campaignId": CAMP_2,
+            "sellerName": "Sam Scout",
+            "status": "ACTIVE",
+        }
+    )
+    for pid, qty in ((PROD_1, 10), (PROD_2, 10)):
+        _table("unit_campaign_ledger").put_item(
+            Item={
+                "pk": UC_PK,
+                "sk": f"BAL#{pid}",
+                "productId": pid,
+                "kernelPhysicalQty": qty,
+                "soldInPossessionQty": 0,
+                "councilOnOrderQty": 0,
+                "version": 1,
+            }
+        )
+
+
+def _create_event(
+    *,
+    location: str = "Main Street Market",
+    start_at: str | None = None,
+    end_at: str | None = None,
+    we_owe: bool = False,
+    split_method: str = "EQUAL",
+    product_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    s, e = (start_at, end_at) if start_at and end_at else _future_window()
+    st, data = _api(
+        "POST",
+        f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC}",
+        body={
+            "locationName": location,
+            "address": "100 Main St",
+            "startAt": s,
+            "endAt": e,
+            "splitMethod": split_method,
+            "weOweEnabled": we_owe,
+            "productIds": product_ids or [PROD_1, PROD_2],
+            "slots": [{"label": "Shift A", "startAt": s, "endAt": e, "capacity": 2}],
+        },
+    )
+    assert st == 201, data
+    return data["event"]
+
+
+def _assert_table_regions(html_body: str) -> None:
+    soup = BeautifulSoup(html_body, "html.parser")
+    for wrap in soup.select(".kw-table-wrap"):
+        assert wrap.get("tabindex") == "0"
+        assert wrap.get("role") == "region"
+        assert wrap.get("aria-label")
+
+
+def test_ui_routes_registered_with_expected_security_metadata() -> None:
+    ui_routes = [r for r in rest_show_and_sell.router.list_routes() if r.pattern.startswith("/api/ui/")]
+    assert [(r.method, r.pattern) for r in ui_routes] == _EXPECTED_UI_ROUTES
+    for spec in ui_routes:
+        assert spec.auth == "cognito"
+        assert spec.require_admin is False
+        assert spec.require_mfa is False
+        assert spec.cache_control == "no-store"
+
+
+def test_templates_have_no_unsafe_directives_or_inline_styles() -> None:
+    files = sorted(TEMPLATES_DIR.glob("*.html"))
+    assert len(files) == 9
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"\|\s*safe\b|\{%[-+]?\s*autoescape\b", text, re.IGNORECASE), path
+        assert 'style="' not in text, path
+        forbidden_brand = "Kernel" + "worx"
+        for marker in ("TO" + "DO", "FIX" + "ME", "X" * 3, forbidden_brand):
+            assert marker not in text, path
+
+
+def test_unit_list_and_create_event_flow() -> None:
+    _seed_base()
+    # Empty list
+    resp = _ui("GET", f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}")
+    assert resp["statusCode"] == 200
+    assert resp["headers"]["Cache-Control"] == "no-store"
+    assert "No Show &amp; Sell events yet" in resp["body"]
+    assert 'id="kw-uc-shell-header"' in resp["body"]
+    assert 'hx-swap-oob="outerHTML"' in resp["body"]
+
+    # Create via form with local datetime (America/Denver)
+    create_resp = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}",
+        form=[
+            ("locationName", "<script>Booth</script>"),
+            ("address", "42 Elm Ave"),
+            ("startAt", "2027-07-04T10:00"),
+            ("endAt", "2027-07-04T14:00"),
+            ("splitMethod", "EQUAL"),
+            ("weOweEnabled", "true"),
+            ("productIds", PROD_1),
+            ("slotLabel", "Morning"),
+            ("slotStartAt", "2027-07-04T10:00"),
+            ("slotEndAt", "2027-07-04T14:00"),
+            ("slotCapacity", "3"),
+            ("idempotencyKey", "idem-ui-create-1"),
+        ],
+    )
+    assert create_resp["statusCode"] == 200
+    assert "&lt;script&gt;Booth&lt;/script&gt;" in create_resp["body"]
+    assert "<script>Booth</script>" not in create_resp["body"]
+    assert "Show &amp; Sell event created" in create_resp["body"]
+    _assert_table_regions(create_resp["body"])
+
+    # Create via JSON body (list slots branch)
+    s, e = _future_window(hours=96)
+    json_create = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}",
+        json_body={
+            "locationName": "Park Kiosk",
+            "startAt": s,
+            "endAt": e,
+            "splitMethod": "TIME_WORKED",
+            "weOweEnabled": False,
+            "productIds": [PROD_1],
+            "slots": [{"label": "Shift 1", "startAt": s, "endAt": e, "capacity": 2}],
+        },
+    )
+    assert json_create["statusCode"] == 200
+    assert "Park Kiosk" in json_create["body"]
+
+
+def test_unit_list_inactive_uc_and_create_validation_errors() -> None:
+    _seed_base(is_active=False)
+    resp = _ui("GET", f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}")
+    assert resp["statusCode"] == 200
+    assert "inactive" in resp["body"].lower()
+
+    # Auth runs before parsing invalid datetime/slots
+    denied = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}",
+        sub=OUTSIDER_SUB,
+        form={"startAt": "", "slots": "not-json"},
+    )
+    assert denied["statusCode"] == 404
+
+    # Validation helper branches
+    assert ui_show_and_sell._status_class("UNKNOWN") == "default"
+    assert ui_show_and_sell._active_ss_tab("bogus") == "slots"
+    assert ui_show_and_sell._zone("Invalid/Zone") == UTC
+    assert ui_show_and_sell._as_str_list(123) == []
+    assert ui_show_and_sell._as_str_list("one") == ["one"]
+    assert ui_show_and_sell._to_utc_iso("2027-07-04T10:00:30", "America/Denver", "startAt").endswith("Z")
+    assert ui_show_and_sell._to_utc_iso("not-a-date", "America/Denver", "startAt") == "not-a-date"
+    with pytest.raises(AppError) as exc_missing:
+        ui_show_and_sell._to_utc_iso("", "UTC", "startAt")
+    assert exc_missing.value.error_code == ErrorCode.INVALID_INPUT
+    with pytest.raises(AppError):
+        ui_show_and_sell._parse_json_list("{bad", "slots")
+    with pytest.raises(AppError):
+        ui_show_and_sell._parse_json_list("{}", "slots")
+    with pytest.raises(AppError):
+        ui_show_and_sell._load_catalog("CATALOG#missing")
+    # JSON string slots/allocations parsing
+    assert ui_show_and_sell._parse_slots({"slots": json.dumps([{"label": "A"}])}, "UTC", assign_id=False) == [
+        {"label": "A"}
+    ]
+    assert ui_show_and_sell._parse_alloc_pairs(
+        {"allocations": json.dumps([{"productId": PROD_1, "allocatedQty": 2}])}
+    ) == [{"productId": PROD_1, "allocatedQty": 2}]
+    assert ui_show_and_sell._parse_alloc_pairs({"allocations": [{"productId": PROD_1, "allocatedQty": 3}]}) == [
+        {"productId": PROD_1, "allocatedQty": 3}
+    ]
+
+
+def test_event_shell_slots_settings_signups_work_and_cancel() -> None:
+    _seed_base()
+    ev = _create_event()
+    eid = ev["showAndSellId"]
+    enc_ev = quote(eid, safe="")
+    slot_id = ev["slots"][0]["slotId"]
+    enc_slot = quote(slot_id, safe="")
+
+    # Shell
+    shell = _ui("GET", f"/api/ui/show-and-sells/{enc_ev}/shell", query={"tab": "sales"})
+    assert shell["statusCode"] == 200
+    assert f'data-kw-shell-key="ss|{UNIT_PK}|{UC_PK}|{eid}"' in shell["body"]
+    assert 'aria-labelledby="kw-ss-tab-sales"' in shell["body"]
+    assert "data-kw-show-sell-panel" in shell["body"]
+    for tab in ("slots", "allocations", "sales", "print", "finalization"):
+        assert f'id="kw-ss-tab-{tab}"' in shell["body"]
+
+    # Slots initial GET
+    slots_resp = _ui("GET", f"/api/ui/show-and-sells/{enc_ev}/slots")
+    assert slots_resp["statusCode"] == 200
+    assert 'id="kw-ss-shell-header"' in slots_resp["body"]
+    assert 'hx-swap-oob="outerHTML"' in slots_resp["body"]
+    assert "0 / 2" in slots_resp["body"]
+    assert "ss-settings-form" in slots_resp["body"]
+    assert "ss-cancel-form" in slots_resp["body"]
+    # Settings form has NO startAt/endAt inputs
+    soup = BeautifulSoup(slots_resp["body"], "html.parser")
+    settings_form = soup.select_one('[data-testid="ss-settings-form"]')
+    assert settings_form is not None
+    assert settings_form.select_one('[name="startAt"]') is None
+    assert settings_form.select_one('[name="endAt"]') is None
+
+    # Admin signup
+    signup_resp = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_ev}/slots/{enc_slot}/signups",
+        form={"profileId": SCOUT_1, "idempotencyKey": "idem-su-1"},
+    )
+    assert signup_resp["statusCode"] == 200
+    assert "Alex Scout" in signup_resp["body"]
+    assert "1 / 2" in signup_resp["body"]
+    assert "<kw-ics-button" in signup_resp["body"]
+    _assert_table_regions(signup_resp["body"])
+
+    # Confirm work on a SCHEDULED event returns conflict (no minutes allowed yet) -> test on active event below
+    # Update settings (reschedule excluded)
+    set_resp = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_ev}/settings",
+        form={
+            "expectedVersion": "2",
+            "locationName": "Updated Market",
+            "address": "200 Oak St",
+            "splitMethod": "TIME_WORKED",
+            "weOweEnabled": "true",
+            "startAt": "2030-01-01T00:00:00Z",
+        },
+    )
+    assert set_resp["statusCode"] == 200
+    assert "Updated Market" in set_resp["body"]
+
+    # Update slots (preserve existing slot + add blank slotId new slot)
+    s_new, e_new = ev["startAt"], ev["endAt"]
+    up_slots = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_ev}/slots",
+        form=[
+            ("expectedVersion", "3"),
+            ("slotId", slot_id),
+            ("slotLabel", "Shift A Updated"),
+            ("slotStartAt", s_new),
+            ("slotEndAt", e_new),
+            ("slotCapacity", "3"),
+            ("slotId", ""),
+            ("slotLabel", "Shift B"),
+            ("slotStartAt", s_new),
+            ("slotEndAt", e_new),
+            ("slotCapacity", "2"),
+        ],
+    )
+    assert up_slots["statusCode"] == 200
+    assert "Shift A Updated" in up_slots["body"]
+    assert "Shift B" in up_slots["body"]
+
+    # Admin cancel signup
+    can_su = _ui("POST", f"/api/ui/show-and-sells/{enc_ev}/slots/{enc_slot}/signups/{ENC_S1}/cancel")
+    assert can_su["statusCode"] == 200
+    assert "Signup cancelled" in can_su["body"]
+
+    # Cancel event
+    can_ev = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_ev}/cancel",
+        form={"expectedVersion": "5", "reason": "Rain delay", "idempotencyKey": "idem-can-1"},
+    )
+    assert can_ev["statusCode"] == 200
+    assert "CANCELLED" in can_ev["body"]
+    assert "ss-cancel-form" not in can_ev["body"]
+
+
+def test_allocations_warning_sales_print_work_and_finalization() -> None:
+    _seed_base()
+    # Event 1 in the past (ENDED) for sales, work confirmation, print, and finalization
+    p_start, p_end = _past_window(hours_ago=8, duration=4)
+    ev1 = _create_event(location="Ended Booth", start_at=p_start, end_at=p_end, we_owe=True, split_method="TIME_WORKED")
+    eid1 = ev1["showAndSellId"]
+    enc_ev1 = quote(eid1, safe="")
+    slot1 = ev1["slots"][0]["slotId"]
+    enc_slot1 = quote(slot1, safe="")
+
+    # Event 2 in the future (non-overlapping) to trigger SEQUENTIAL_OVER_ASSIGNMENT warning
+    f_start, f_end = _future_window(hours=48, duration=4)
+    ev2 = _create_event(location="Future Booth", start_at=f_start, end_at=f_end)
+    eid2 = ev2["showAndSellId"]
+    enc_ev2 = quote(eid2, safe="")
+
+    # Allocations GET & POST on ev1 (no warning)
+    alloc_get = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/allocations")
+    assert alloc_get["statusCode"] == 200
+    assert 'hx-swap-oob="outerHTML"' in alloc_get["body"]
+    _assert_table_regions(alloc_get["body"])
+
+    alloc_ok = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_ev1}/allocations",
+        form=[("expectedVersion", "1"), ("productId", PROD_1), ("allocatedQty", "8")],
+    )
+    assert alloc_ok["statusCode"] == 200
+    assert "Allocations updated" in alloc_ok["body"]
+
+    # Allocations POST on ev2 -> SEQUENTIAL_OVER_ASSIGNMENT warning (8 + 5 > 10)
+    alloc_warn = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_ev2}/allocations",
+        form=[("expectedVersion", "1"), ("productId", PROD_1), ("allocatedQty", "5")],
+    )
+    assert alloc_warn["statusCode"] == 200
+    assert 'role="alert"' in alloc_warn["body"]
+    assert "SEQUENTIAL_OVER_ASSIGNMENT" in alloc_warn["body"]
+    assert "available 10, assigned 13, overage 3" in alloc_warn["body"]
+
+    # Print tab on 0-sale event
+    print_zero = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/print")
+    assert print_zero["statusCode"] == 200
+    assert "<kw-print-sheets>" in print_zero["body"]
+    soup_p = BeautifulSoup(print_zero["body"], "html.parser")
+    print_cfg = json.loads(soup_p.select_one("script[data-kw-print-config]").text)
+    assert print_cfg["locationName"] == "Ended Booth"
+    assert print_cfg["paymentMethods"] == [{"displayName": "Venmo Pack", "qrCodeUrl": None}]
+    assert any(p["productName"] == "Butter Tin" and p["allocatedQty"] == 8 for p in print_cfg["products"])
+
+    # Admin signups + confirm work (with and without expectedVersion)
+    assert (
+        _api("POST", f"/api/v1/show-and-sells/{enc_ev1}/slots/{enc_slot1}/signups", body={"profileId": SCOUT_1})[0]
+        == 201
+    )
+    assert (
+        _api("POST", f"/api/v1/show-and-sells/{enc_ev1}/slots/{enc_slot1}/signups", body={"profileId": SCOUT_2})[0]
+        == 201
+    )
+    w1 = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_ev1}/slots/{enc_slot1}/signups/{ENC_S1}/work",
+        form={"actualMinutes": "120", "expectedVersion": "1"},
+    )
+    assert w1["statusCode"] == 200
+    assert "Work minutes confirmed" in w1["body"]
+    # Second scout stays at 0 minutes to cover eligible_scouts filter; also confirm with omitted expectedVersion
+    w2 = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_ev1}/slots/{enc_slot1}/signups/{quote(SCOUT_2, safe='')}/work",
+        form={"actualMinutes": "0"},
+    )
+    assert w2["statusCode"] == 200
+
+    # Record active sale (Other + We Owe) and a voided sale
+    sale_time = (datetime.fromisoformat(p_start.replace("Z", "+00:00")) + timedelta(hours=1)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    st, s1 = _api(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_ev1}/sales",
+        body={
+            "expectedVersion": 4,
+            "saleAt": sale_time,
+            "paymentMethod": "Other",
+            "otherDetails": "Cash $15 + Venmo $15",
+            "buyerName": "Jordan Buyer",
+            "items": [{"productId": PROD_1, "immediateQty": 1, "weOweQty": 1}],
+        },
+    )
+    assert st == 201, s1
+    st, s2 = _api(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_ev1}/sales",
+        body={
+            "expectedVersion": 5,
+            "saleAt": sale_time,
+            "paymentMethod": "Cash",
+            "items": [{"productId": PROD_2, "immediateQty": 1, "weOweQty": 0}],
+        },
+    )
+    assert st == 201, s2
+    st, _ = _api(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_ev1}/sales/{quote(s2['sale']['saleId'], safe='')}/void",
+        body={"expectedVersion": 6, "reason": "Duplicate"},
+    )
+    assert st == 200
+
+    # Sales tab
+    sales_resp = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/sales")
+    assert sales_resp["statusCode"] == 200
+    assert "<kw-sales-desk>" in sales_resp["body"]
+    assert "Cash $15 + Venmo $15" in sales_resp["body"]
+    assert "Other" in sales_resp["body"]
+    assert "VOIDED" in sales_resp["body"]
+    assert "data-void-sale" in sales_resp["body"]
+    soup_s = BeautifulSoup(sales_resp["body"], "html.parser")
+    sd_cfg = json.loads(soup_s.select_one("script[data-kw-sales-desk-config]").text)
+    assert sd_cfg["weOweEnabled"] is True
+    assert sd_cfg["showAndSellId"] == eid1
+    assert any(p.get("remainingQty") == 7 for p in sd_cfg["products"])
+    _assert_table_regions(sales_resp["body"])
+
+    # Finalization tab before finalize
+    fin_pre = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/finalization")
+    assert fin_pre["statusCode"] == 200
+    assert "<kw-finalization-form>" in fin_pre["body"]
+    soup_f1 = BeautifulSoup(fin_pre["body"], "html.parser")
+    fin_cfg1 = json.loads(soup_f1.select_one("script[data-kw-finalization-config]").text)
+    assert fin_cfg1["isReopen"] is False
+    assert "approvedFinalizationVersion" not in fin_cfg1
+    assert [s["profileId"] for s in fin_cfg1["eligibleScouts"]] == [SCOUT_1]
+
+    # Finalize, then verify finalization tab with APPROVED snapshot, then reopen and verify SUSPENDED + prefill
+    st, _ = _api(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_ev1}/finalize",
+        body={
+            "expectedVersion": 7,
+            "returnsByProductId": {PROD_1: 7},
+            "actualCashCents": 0,
+            "roundingAssignments": {SCOUT_1: 0},
+        },
+    )
+    assert st == 200
+    fin_app = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/finalization")
+    assert fin_app["statusCode"] == 200
+    soup_f2 = BeautifulSoup(fin_app["body"], "html.parser")
+    fin_cfg2 = json.loads(soup_f2.select_one("script[data-kw-finalization-config]").text)
+    assert fin_cfg2["approvedFinalizationVersion"] == 1
+    assert fin_cfg2["returnProducts"][0]["actualReturnQty"] == 7
+    assert "APPROVED" in fin_app["body"]
+    _assert_table_regions(fin_app["body"])
+
+    # Reopen
+    st, _ = _api("POST", f"/api/v1/show-and-sells/{enc_ev1}/reopen", body={"expectedVersion": 8, "reason": "Recount"})
+    assert st == 200
+    fin_re = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/finalization")
+    assert fin_re["statusCode"] == 200
+    assert "SUSPENDED" in fin_re["body"]
+    assert "Recount" in fin_re["body"]
+    soup_f3 = BeautifulSoup(fin_re["body"], "html.parser")
+    fin_cfg3 = json.loads(soup_f3.select_one("script[data-kw-finalization-config]").text)
+    assert fin_cfg3["isReopen"] is True
+    assert "approvedFinalizationVersion" not in fin_cfg3
+
+    # Also test We Owe reserve / release / fulfill / cancel UI flows on the created We Owe row
+    ow_list = _ui("GET", f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}/we-owe")
+    assert ow_list["statusCode"] == 200
+    assert "Jordan Buyer" in ow_list["body"]
+    assert 'id="kw-uc-shell-header"' in ow_list["body"]
+    assert 'hx-swap-oob="outerHTML"' in ow_list["body"]
+    _assert_table_regions(ow_list["body"])
+
+    ow_items = _api("GET", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC}/we-owe")[1]["obligations"]
+    wid = quote(ow_items[0]["weOweId"], safe="")
+    r1 = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/we-owe/{wid}/reserve",
+        form={"expectedVersion": "1", "quantity": "1", "idempotencyKey": "idem-res-1"},
+    )
+    assert r1["statusCode"] == 200 and "Stock reserved for We Owe" in r1["body"]
+    r2 = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/we-owe/{wid}/release",
+        form={"expectedVersion": "2", "quantity": "1"},
+    )
+    assert r2["statusCode"] == 200 and "Reserved stock released" in r2["body"]
+    r3 = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/we-owe/{wid}/fulfill",
+        form={"expectedVersion": "3", "quantity": "1", "source": "EXTERNAL_COUNCIL", "reason": "Council pickup"},
+    )
+    assert r3["statusCode"] == 200 and "We Owe fulfilled" in r3["body"]
+
+    # Cancel a second We Owe obligation created from a second sale
+    st, s3 = _api(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_ev1}/sales",
+        body={
+            "expectedVersion": 9,
+            "saleAt": sale_time,
+            "paymentMethod": "Cash",
+            "buyerName": "Taylor Cancel",
+            "items": [{"productId": PROD_1, "immediateQty": 0, "weOweQty": 1}],
+        },
+    )
+    assert st == 201, s3
+    # Re-finalize ev1 so the reopened We Owe sale produces a We Owe obligation to cancel
+    st, _ = _api(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_ev1}/finalize",
+        body={
+            "expectedVersion": 10,
+            "returnsByProductId": {PROD_1: 7},
+            "actualCashCents": 1500,
+            "roundingAssignments": {SCOUT_1: 0},
+        },
+    )
+    assert st == 200
+    ow_after = _api("GET", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC}/we-owe")[1]["obligations"]
+    open_ow = [item for item in ow_after if item["status"] == "OPEN"]
+    wid2 = quote(open_ow[0]["weOweId"], safe="")
+    r4 = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/we-owe/{wid2}/cancel",
+        form={"expectedVersion": "1", "quantity": "1", "reason": "Refunded"},
+    )
+    assert r4["statusCode"] == 200 and "We Owe cancelled" in r4["body"]
+    assert "CLOSED" in r4["body"]
+
+
+def test_opportunities_owner_read_unjoined_and_no_pii_leak() -> None:
+    _seed_base(joined_camp2=False)
+    ev = _create_event(location="Community Plaza")
+    eid = ev["showAndSellId"]
+    enc_ev = quote(eid, safe="")
+    slot_id = ev["slots"][0]["slotId"]
+    enc_slot = quote(slot_id, safe="")
+
+    # READ share -> 403
+    read_resp = _ui("GET", f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities", sub=READ_SUB)
+    assert read_resp["statusCode"] == 403
+
+    # Unjoined campaign -> friendly empty state
+    unjoined = _ui("GET", f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_2}/opportunities", sub=ADMIN_SUB)
+    assert unjoined["statusCode"] == 200
+    assert "Not joined to a unit campaign" in unjoined["body"]
+
+    # Owner views opportunities and joins
+    view = _ui("GET", f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities", sub=PARENT_SUB)
+    assert view["statusCode"] == 200
+    assert "Community Plaza" in view["body"]
+    assert "Join" in view["body"]
+    # Zero admin/other-scout PII
+    assert "Sam Scout" not in view["body"]
+    assert "buyerName" not in view["body"]
+    assert "cashExpected" not in view["body"]
+
+    joined = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities/{enc_ev}/slots/{enc_slot}/signup",
+        sub=PARENT_SUB,
+        form={"idempotencyKey": "idem-opp-1"},
+    )
+    assert joined["statusCode"] == 200
+    assert "Signed up for shift" in joined["body"]
+    assert "<kw-ics-button" in joined["body"]
+    assert "Leave" in joined["body"]
+
+    left = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities/{enc_ev}/slots/{enc_slot}/cancel",
+        sub=PARENT_SUB,
+    )
+    assert left["statusCode"] == 200
+    assert "Shift signup cancelled" in left["body"]
+
+
+def test_direct_auth_before_parse_on_mutating_routes() -> None:
+    # Unauthenticated request fails before form parsing
+    bad_req = HttpRequest(
+        method="POST",
+        raw_path="/api/ui/show-and-sells/we-owe/WE_OWE%23x/reserve",
+        path="/api/ui/show-and-sells/we-owe/WE_OWE#x/reserve",
+        path_params={"weOweId": "WE_OWE#x"},
+        query_params={},
+        headers={"content-type": "application/x-www-form-urlencoded"},
+        body_raw="quantity=not-an-int&expectedVersion=not-an-int",
+        json_body=None,
+        claims={},
+        caller_sub=None,
+        caller_account_id=None,
+        is_admin=False,
+        has_mfa=False,
+        is_htmx=True,
+        request_id="req-auth-first",
+    )
+    with pytest.raises(AppError) as exc:
+        ui_show_and_sell._ui_we_owe_reserve(bad_req)
+    assert exc.value.error_code == ErrorCode.UNAUTHORIZED
+    assert ui_show_and_sell._approved_final_version({}, [{"finalizationId": "F#1", "versionNumber": 1}]) is None
+    assert ui_show_and_sell._eligible_scouts([{"status": "CANCELLED", "profileId": SCOUT_1, "actualMinutes": 60}]) == []

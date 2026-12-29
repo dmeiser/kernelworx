@@ -1,0 +1,8 @@
+{# cspell:ignore kw oob tojson #}
+{% from 'show_and_sell/event_shell.html' import ss_shell_header %}
+{{ ss_shell_header(unit, campaign, event, oob=True) }}
+<div class="kw-stack kw-stack--lg" data-kw-show-sell-panel>
+  <kw-print-sheets>
+    <script type="application/json" data-kw-print-config>{{ print_config | tojson }}</script>
+  </kw-print-sheets>
+</div>

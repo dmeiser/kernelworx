@@ -1,0 +1,154 @@
+{# cspell:ignore datetime hx kw oob testid urlencode #}
+{% from 'partials/macros.html' import callout, empty_state %}
+{% from 'units/campaign_shell.html' import uc_shell_header %}
+{{ uc_shell_header(unit, campaign, oob=True) }}
+<div class="kw-stack kw-stack--lg" data-kw-unit-campaign-panel>
+  {% if error_message %}
+  {{ callout(error_message, severity='error') }}
+  {% endif %}
+  <div id="kw-ss-list-error" class="kw-error-slot"></div>
+
+  <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-events-heading">
+    <h2 id="kw-ss-events-heading" class="kw-h6">Show &amp; Sell Events</h2>
+    {% if events %}
+    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Show and Sell events table">
+      <table class="kw-table kw-table--compact">
+        <thead class="kw-table-head-muted">
+          <tr>
+            <th scope="col">Location</th>
+            <th scope="col">Status</th>
+            <th scope="col">Schedule</th>
+            <th scope="col" class="kw-text-right">Slots</th>
+            <th scope="col" class="kw-text-right">Signups</th>
+            <th scope="col" class="kw-text-right">Sales</th>
+            <th scope="col" class="kw-text-right">Total</th>
+            <th scope="col" class="kw-text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for ev in events %}
+          <tr data-testid="ss-event-row-{{ ev.showAndSellId }}">
+            <td>
+              <div class="kw-font-bold">{{ ev.locationName }}</div>
+              {% if ev.get('address') %}<div class="kw-caption kw-text-muted">{{ ev.get('address') }}</div>{% endif %}
+            </td>
+            <td><span class="kw-status-chip kw-status-chip--{{ ev.statusClass }}">{{ ev.status }}</span></td>
+            <td>{{ ev.dateRange }}</td>
+            <td class="kw-text-right kw-mono">{{ ev.slotCount }}</td>
+            <td class="kw-text-right kw-mono">{{ ev.totalSignups }} / {{ ev.totalCapacity }}</td>
+            <td class="kw-text-right kw-mono">{{ ev.saleCount }}</td>
+            <td class="kw-text-right kw-mono">{{ ev.totalSalesCents | format_cents }}</td>
+            <td class="kw-text-right">
+              <a
+                class="kw-btn kw-btn--outlined kw-btn--sm"
+                href="/units/{{ unit_encoded }}/campaigns/{{ uc_encoded }}/show-sells/{{ ev.showAndSellId | urlencode }}"
+                data-nav="/units/{{ unit_encoded }}/campaigns/{{ uc_encoded }}/show-sells/{{ ev.showAndSellId | urlencode }}"
+              >Manage</a>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    {{ empty_state('No Show & Sell events yet', 'Create an event below to schedule booth shifts and track sales.') }}
+    {% endif %}
+  </section>
+
+  {% if campaign.isActive %}
+  <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-create-heading">
+    <h2 id="kw-ss-create-heading" class="kw-h6">Create Show &amp; Sell Event</h2>
+    <div id="kw-ss-create-error" class="kw-error-slot"></div>
+    <form
+      class="kw-stack"
+      data-testid="ss-create-form"
+      data-rotate-idempotency-on-edit
+      hx-post="/api/ui/show-and-sells/unit-campaigns/{{ uc_encoded }}"
+      hx-target="#kw-uc-tab-panel"
+      hx-swap="innerHTML"
+      hx-target-400="#kw-ss-create-error"
+      hx-target-404="#kw-ss-create-error"
+      hx-target-409="#kw-ss-create-error"
+      hx-target-422="#kw-ss-create-error"
+      hx-disabled-elt="find button[type='submit']"
+    >
+      <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+      <div class="kw-unit-form-grid">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-ss-location">Location Name</label>
+          <input id="kw-ss-location" class="kw-input" type="text" name="locationName" maxlength="200" required>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-ss-address">Address (optional)</label>
+          <input id="kw-ss-address" class="kw-input" type="text" name="address" maxlength="500">
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-ss-start">Start ({{ unit.timezone }})</label>
+          <input id="kw-ss-start" class="kw-input" type="datetime-local" name="startAt" required>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-ss-end">End ({{ unit.timezone }})</label>
+          <input id="kw-ss-end" class="kw-input" type="datetime-local" name="endAt" required>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-ss-split">Split Method</label>
+          <select id="kw-ss-split" class="kw-select" name="splitMethod">
+            <option value="EQUAL"{% if default_split_method == 'EQUAL' %} selected{% endif %}>Equal</option>
+            <option value="TIME_WORKED"{% if default_split_method == 'TIME_WORKED' %} selected{% endif %}>Time Worked</option>
+          </select>
+        </div>
+        <div class="kw-field">
+          <label class="kw-checkbox-label" for="kw-ss-we-owe">
+            <input id="kw-ss-we-owe" type="checkbox" name="weOweEnabled" value="true">
+            <span>Enable We Owe sales</span>
+          </label>
+        </div>
+      </div>
+
+      <fieldset class="kw-stack kw-stack--sm">
+        <legend class="kw-label">Products</legend>
+        {% if products %}
+        <div class="kw-unit-form-grid">
+          {% for prod in products %}
+          <label class="kw-checkbox-label" for="kw-ss-prod-{{ loop.index }}">
+            <input id="kw-ss-prod-{{ loop.index }}" type="checkbox" name="productIds" value="{{ prod.productId }}" checked>
+            <span>{{ prod.productName or prod.productId }} ({{ prod.priceCents | format_cents }})</span>
+          </label>
+          {% endfor %}
+        </div>
+        {% else %}
+        <p class="kw-body2 kw-text-muted">No catalog products available.</p>
+        {% endif %}
+      </fieldset>
+
+      <fieldset class="kw-stack kw-stack--sm">
+        <legend class="kw-label">Initial Shift Slot</legend>
+        <div class="kw-unit-form-grid">
+          <div class="kw-field">
+            <label class="kw-label" for="kw-ss-slot-label">Slot Label</label>
+            <input id="kw-ss-slot-label" class="kw-input" type="text" name="slotLabel" maxlength="100" required>
+          </div>
+          <div class="kw-field">
+            <label class="kw-label" for="kw-ss-slot-start">Slot Start ({{ unit.timezone }})</label>
+            <input id="kw-ss-slot-start" class="kw-input" type="datetime-local" name="slotStartAt" required>
+          </div>
+          <div class="kw-field">
+            <label class="kw-label" for="kw-ss-slot-end">Slot End ({{ unit.timezone }})</label>
+            <input id="kw-ss-slot-end" class="kw-input" type="datetime-local" name="slotEndAt" required>
+          </div>
+          <div class="kw-field">
+            <label class="kw-label" for="kw-ss-slot-cap">Capacity</label>
+            <input id="kw-ss-slot-cap" class="kw-input" type="number" name="slotCapacity" min="1" max="100" step="1" value="2" required>
+          </div>
+        </div>
+      </fieldset>
+
+      <div class="kw-sales-desk__actions">
+        <button type="submit" class="kw-btn kw-btn--primary">Create Event</button>
+      </div>
+    </form>
+  </section>
+  {% else %}
+  {{ callout('This Unit Campaign is inactive. New Show & Sell events cannot be created.', severity='info') }}
+  {% endif %}
+</div>
