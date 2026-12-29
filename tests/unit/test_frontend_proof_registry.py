@@ -12,9 +12,13 @@ router.  This guard parses the real ``path="..."`` declarations out of
 It also enforces the registry's internal contract: unique flow ids, valid
 statuses, every flow carrying at least one test mapping unless it is marked
 blocked-with-notes, every ``new`` flow pointing at a ``test_proof_*`` file
-(this lane's own tests — plus one explicitly justified allowlist entry for
-FLOW-AUTH-05), and every mapped test node resolving to a real test function
-(a renamed test must not silently become a NO-RUN flow).
+(this lane's own tests — plus the five explicitly authorized remediation
+smoke files, self-validating against staleness), every mapped test node
+resolving to a real test function (a renamed test must not silently become
+a NO-RUN flow), and REVERSE CLOSURE: every ``@pytest.mark.smoke`` e2e test
+must be claimed by at least one flow, so no smoke test can escape the
+matrix (the summarizer's ``--strict`` mode enforces the same rule on live
+run output).
 
 Pure data + file parsing: no browser, no network, no AWS.  Runs in the CI
 unit job (``pytest tests/unit``).
@@ -124,49 +128,78 @@ class TestRegistryInternalContract:
         ]
         assert not broken, f"Flows without test mappings or blocked notes: {broken}"
 
-    # Parent-authorized exceptions (lane 4 follow-ups): these two flows prove
-    # their happy paths inside existing smoke files rather than in new
-    # ``test_proof_*`` files.
-    # * FLOW-AUTH-05 replaces the render-only placeholder skipped pending #117
-    #   (request-half proof; completion stays blocked, no email read).
-    # * FLOW-AUTH-06 replaces the owner-based test skipped under #117 with a
-    #   per-run throwaway Cognito user (shared identities never touched; no
-    #   email sent or read).
-    # Paths are in the registry's own format (relative to ``tests/e2e/``). The
-    # allowlisted file must exist, the flow's mappings must point inside it,
-    # and an entry is valid only while its flow's status is ``new`` (stale
-    # entries fail).
-    NEW_FLOW_FILE_ALLOWLIST: dict[str, str] = {
-        "FLOW-AUTH-05": "test_smoke_forgot_pwd.py",
-        "FLOW-AUTH-06": "test_smoke_pass_change.py",
-    }
+    # Parent-authorized remediation smoke files (lane-4 follow-up). The
+    # sibling fix lanes landed real browser tests for the same defect
+    # classes this lane's proof tests target; mapping them into the matrix
+    # lets the strongest remediation evidence drive the per-flow verdicts,
+    # so ``new`` flows may also be backed by these files — and ONLY these.
+    # Every entry must exist and must be cited by at least one ``new`` flow
+    # (stale entries fail).
+    REMEDIATION_SMOKE_FILES: frozenset[str] = frozenset(
+        {
+            "test_smoke_forgot_pwd.py",  # FLOW-AUTH-05: #117 placeholder replacement (request half)
+            "test_smoke_pass_change.py",  # FLOW-AUTH-06: throwaway-user password change
+            "test_smoke_unit_campaign_join.py",  # lane-2 unit-join create path / QR / invite mode (9671278f)
+            "test_smoke_ui_remediation.py",  # lane-1 layout + §4.3 slot-gating remediation (80a03669)
+            "test_smoke_sharing.py",  # share-controls regression test (592803ad)
+        }
+    )
+
+    @staticmethod
+    def _mapped_file(test: str) -> str:
+        """The file part of a registry test mapping (``file.py::name`` -> ``file.py``)."""
+        return test.partition("::")[0]
 
     def test_new_flows_point_at_proof_lane_tests(self) -> None:
-        """``new`` status is reserved for this lane's tests (or the one allowlisted file)."""
-        wrong: list[tuple[str, str]] = []
-        for flow in FLOWS:
-            if flow.status != "new":
-                continue
-            allowed_file = self.NEW_FLOW_FILE_ALLOWLIST.get(flow.flow_id)
-            for test in flow.tests:
-                if "test_proof_" in test:
-                    continue
-                if allowed_file is None:
-                    wrong.append((flow.flow_id, test))
-                elif test != allowed_file and not test.startswith(allowed_file + "::"):
-                    wrong.append((flow.flow_id, test))
+        """``new`` status is reserved for this lane's tests (or the authorized remediation files)."""
+        wrong = [
+            (flow.flow_id, test)
+            for flow in FLOWS
+            if flow.status == "new"
+            for test in flow.tests
+            if "test_proof_" not in test and self._mapped_file(test) not in self.REMEDIATION_SMOKE_FILES
+        ]
         assert not wrong, f"'new' flows not backed by this lane's tests: {wrong}"
 
-    def test_allowlist_entries_stay_valid(self) -> None:
-        """Allowlist entries name existing files and flows that are still ``new``."""
-        by_id = {flow.flow_id: flow for flow in FLOWS}
-        for flow_id, rel_path in self.NEW_FLOW_FILE_ALLOWLIST.items():
+    def test_remediation_allowlist_entries_stay_valid(self) -> None:
+        """Every authorized remediation file exists and a ``new`` flow cites it."""
+        cited_by_new = {
+            self._mapped_file(test)
+            for flow in FLOWS
+            if flow.status == "new"
+            for test in flow.tests
+            if self._mapped_file(test) in self.REMEDIATION_SMOKE_FILES
+        }
+        for rel_path in sorted(self.REMEDIATION_SMOKE_FILES):
             resolved = _REPO_ROOT / "tests" / "e2e" / rel_path
-            assert resolved.is_file(), f"Allowlisted file no longer exists: {rel_path}"
-            flow = by_id.get(flow_id)
-            assert flow is not None and flow.status == "new", (
-                f"Allowlist entry {flow_id} is stale: flow missing or no longer 'new'"
+            assert resolved.is_file(), f"Authorized remediation file no longer exists: {rel_path}"
+            assert rel_path in cited_by_new, (
+                f"Stale remediation-allowlist entry {rel_path}: no 'new' flow cites it anymore"
             )
+
+    def test_every_smoke_test_maps_to_a_flow(self) -> None:
+        """Reverse closure: every ``@pytest.mark.smoke`` e2e test is claimed by ≥1 flow.
+
+        Matching uses the same substring semantics as the summarizer
+        (``pattern in node_id``), so file-level and prefix mappings count.
+        A smoke test that escapes the matrix fails here — and under
+        ``--strict`` the summarizer also fails the run on any Unmapped
+        testcase, so drift is caught offline AND in the live proof run.
+        """
+        e2e_dir = _REPO_ROOT / "tests" / "e2e"
+        unmapped: list[str] = []
+        for path in sorted(e2e_dir.rglob("test_*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_"):
+                    continue
+                markers = [ast.unparse(dec) for dec in node.decorator_list]
+                if not any("smoke" in marker for marker in markers):
+                    continue
+                node_id = f"{path.relative_to(_REPO_ROOT).as_posix()}::{node.name}"
+                if not any(pattern in node_id for flow in FLOWS for pattern in flow.tests):
+                    unmapped.append(node_id)
+        assert not unmapped, f"Smoke tests no flow claims (map them in proof_registry.py): {unmapped}"
 
     def test_mapped_test_nodes_exist(self) -> None:
         """Every flow mapping resolves to a real test (no dead or renamed mappings).

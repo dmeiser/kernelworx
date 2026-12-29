@@ -86,8 +86,8 @@ for cleanup). The CI equivalent runs inside
 | `tests/e2e/test_proof_route_reachability.py` | 22 tests: every route renders for its auth class — signature element, no ErrorBoundary/RouteErrorBoundary fallback, no silent `/login` bounce, catch-all redirect — each with an always-on evidence screenshot. |
 | `tests/e2e/test_proof_controls_actionable.py` | 10 tests: actionability proof for the reported control defects (inventory actions, Add Slot on ACTIVE, Accept Invite modes, Write/Generate Invite, unit-join QR, join-without-campaign), desktop + mobile where the defect class demands it. |
 | `tests/e2e/test_proof_layout_no_overlap.py` | 7 tests: bounding-box non-overlap for the reported label/action collisions (inventory row actions, event-card datetime line vs chips/actions, event-header window subtitle vs chip/actions), desktop + mobile. |
-| `tests/unit/test_frontend_proof_registry.py` | 113 offline assertions: the registry's route inventory must match the `path="..."` declarations parsed out of `AuthedRoutes.tsx`, `App.tsx`, and `CampaignLayout.tsx` **in both directions**, plus registry-internal consistency (unique ids, valid statuses, `new` ⇒ `test_proof_*` backing, every flow mapped, every route claimed). |
-| `scripts/run_frontend_proof.sh` + `scripts/emit_frontend_proof_summary.py` | The repeatable evidence command and the JUnit→per-flow summarizer. |
+| `tests/unit/test_frontend_proof_registry.py` | 116 offline assertions: the registry's route inventory must match the `path="..."` declarations parsed out of `AuthedRoutes.tsx`, `App.tsx`, and `CampaignLayout.tsx` **in both directions**, plus registry-internal consistency (unique ids, valid statuses, `new` ⇒ `test_proof_*` backing **or the five parent-authorized remediation smoke files — self-validating against staleness**, every flow mapped, every route claimed, every mapped node resolving to a real test function) and **reverse closure: every `@pytest.mark.smoke` e2e test must be claimed by ≥1 flow**, so no smoke test can escape the matrix. |
+| `scripts/run_frontend_proof.sh` + `scripts/emit_frontend_proof_summary.py` | The repeatable evidence command and the JUnit→per-flow summarizer. `--strict` (used by CI) exits 2 on any FAIL/NO-RUN flow **or any Unmapped testcase** — the live-run half of the reverse-closure rule. |
 | `Makefile` | `test-e2e-proof` target. |
 
 ## 3. Route inventory (36 routes)
@@ -165,19 +165,20 @@ generated table is Appendix A; the registry is authoritative.
 
 ## 6. Defect-gap proof (the seven screenshots)
 
-Each reported defect now has an executable, gap-specific assertion. "Expected
-on unfixed dev" states what the proof run must show **before** the sibling
-fix lanes land — a red test there is the audit's evidence, not a regression.
+Each reported defect now has an executable, gap-specific assertion. The
+sibling fix lanes have landed on the integrated stack (`9671278f`,
+`592803ad`, `80a03669`), so the expected column describes the **integrated
+tree**; a red there is evidence, and the wording says which kind.
 
-| # | Reported defect | Product area | Proof flow(s) | New test(s) | Expected on unfixed dev |
+| # | Reported defect | Product area | Proof flow(s) | New test(s) | Expected on the integrated stack |
 |---|---|---|---|---|---|
-| 1 | Overlapping inventory actions | `InventoryPositionsSection` row actions | FLOW-OVERLAP, FLOW-CONTROLS | `test_proof_inventory_row_actions_no_overlap_{desktop,mobile}`, `test_proof_inventory_actions_actionable_{desktop,mobile}` | RED (overlap real) until fix; actionability half may be green |
-| 2 | Overlapping Show & Sell datetime labels | `ShowAndSellsSection` card + `ShowAndSellDetailPage` header | FLOW-SS-12, FLOW-SS-13 | `test_proof_event_card_datetime_no_overlap_{desktop,mobile}`, `test_proof_event_header_window_no_overlap_{desktop,mobile}` | RED until fix |
-| 3 | No *Add Slot* on ACTIVE event | `EventSlotsAndSignupsSection` `isScheduled` gate | FLOW-SS-11 | `test_proof_add_slot_actionable_on_active_event` (seeds a provably ACTIVE event; asserts button actionable **and** its dialog's Label field actionable) | RED until fix |
-| 4 | Impossible unit join without existing campaign | `JoinUnitCampaignPage` selection gate | FLOW-UNITS-14 | `test_proof_join_unit_campaign_without_seller_campaign` (zero-campaign profile → lookup → *Create Campaign* prompt actionable + Join disabled → dialog defaults to the unit campaign's name with the catalog locked → submit → auto-select → Join actionable → success alert → membership on the unit) | RED on unfixed dev; **fixed in integrated parent 9671278f (frontend-only — no backend contract change)**: inline create via the existing `CREATE_CAMPAIGN` on the unit catalog, then the existing `JOIN_UNIT_CAMPAIGN` |
-| 5 | No Unit Campaign option on Accept Invite | `AcceptInvitePage` toggle group | FLOW-UNITS-16 | `test_proof_accept_invite_modes_actionable_{desktop,mobile}` (all three toggles actionable; unit-mode form usable; unit-campaign mode renders the shared join workflow — Join Code + Look Up actionable) | RED on unfixed dev (option absent); fixed in integrated parent 9671278f (`?mode=unit-campaign` third mode) |
+| 1 | Overlapping inventory actions | `InventoryPositionsSection` row actions | FLOW-OVERLAP, FLOW-CONTROLS | `test_proof_inventory_row_actions_no_overlap_{desktop,mobile}`, `test_proof_inventory_actions_actionable_{desktop,mobile}` | **GREEN** — fixed in 80a03669; the remediation smoke adds geometric non-overlap evidence at wide+narrow viewports |
+| 2 | Overlapping Show & Sell datetime labels | `ShowAndSellsSection` card + `ShowAndSellDetailPage` header | FLOW-SS-12, FLOW-SS-13 | `test_proof_event_card_datetime_no_overlap_{desktop,mobile}`, `test_proof_event_header_window_no_overlap_{desktop,mobile}` | Split surface: the **create-dialog** labels were fixed in 80a03669 (`InputLabelProps shrink`, corroborated by `test_create_show_and_sell_date_labels_do_not_intersect`); the **event-card** and **header** surfaces asserted here were not touched by any lane — RED there is evidence the surface was never remediated, GREEN means the card/header were never overlapping |
+| 3 | No *Add Slot* on ACTIVE event | `EventSlotsAndSignupsSection` `isScheduled` gate | FLOW-SS-11 | `test_proof_add_slot_actionable_on_active_event` (seeds a provably ACTIVE event; asserts button actionable **and** its dialog's Label field actionable) | **GREEN** — §4.3 gating fixed in 80a03669 (backend `require_not_locked` + UI); the remediation smoke adds the full ACTIVE lifecycle plus the CANCELLED/FINALIZED lock matrix |
+| 4 | Impossible unit join without existing campaign | `JoinUnitCampaignPage` selection gate | FLOW-UNITS-14 | `test_proof_join_unit_campaign_without_seller_campaign` (zero-campaign profile → lookup → *Create Campaign* prompt actionable + Join disabled → dialog defaults to the unit campaign's name with the catalog locked → submit → auto-select → Join actionable → success alert → membership on the unit) | **GREEN** — fixed in integrated parent 9671278f (frontend-only — no backend contract change): inline create via the existing `CREATE_CAMPAIGN` on the unit catalog, then the existing `JOIN_UNIT_CAMPAIGN`; the lane-2 smoke adds the functional counterpart |
+| 5 | No Unit Campaign option on Accept Invite | `AcceptInvitePage` toggle group | FLOW-UNITS-16 | `test_proof_accept_invite_modes_actionable_{desktop,mobile}` (all three toggles actionable; unit-mode form usable; unit-campaign mode renders the shared join workflow — Join Code + Look Up actionable) | **GREEN** — fixed in integrated parent 9671278f (`?mode=unit-campaign` third mode); the lane-2 smoke completes a real join through the page |
 | 6 | Broken Write/Generate Invite controls | `ScoutManagementPage` permission checkboxes + disabled-state logic | FLOW-INVITE-UI | `test_proof_share_invite_controls_actionable_{desktop,mobile}` (Read checked by default, Write toggles checked, Generate actionable → click → `New Invite Code:` alert) | Green either way: 592803ad's Real-Chromium repro proved the toggle logic was never broken (the screenshot state was an unexplained empty-selection state); its fix adds inline error visibility, which this test does not depend on |
-| 7 | Missing unit-join QR | `UnitCampaignsSection` join-code row (copy-text only today) | FLOW-UNITS-15 | `test_proof_unit_join_qr_present` (*Join Invite* action actionable → dialog carries an alt-identified QR as a PNG data URL, the visible join code, and the canonical `/join?code=` URL) | RED on unfixed dev (copy-text only); fixed in integrated parent 9671278f (Join Invite dialog with QR) |
+| 7 | Missing unit-join QR | `UnitCampaignsSection` join-code row (copy-text only today) | FLOW-UNITS-15 | `test_proof_unit_join_qr_present` (*Join Invite* action actionable → dialog carries an alt-identified QR as a PNG data URL, the visible join code, and the canonical `/join?code=` URL) | **GREEN** — fixed in integrated parent 9671278f (Join Invite dialog with QR); the lane-2 smoke adds the clipboard round-trip evidence |
 
 ## 7. Shallow-test ledger (honest inventory)
 
@@ -209,31 +210,34 @@ business assertions live in sibling flows as noted.
 | — proven (existing deep/render browser tests) | 90 |
 | — new (this lane's tests, incl. the parent-authorized FLOW-AUTH-05/06 placeholder replacements) | 13 |
 | — blocked (reason recorded) | 0 — none at present; the #117 items are now proven (FLOW-AUTH-06) or scoped to the request half (FLOW-AUTH-05, §9-B3) |
-| Flow→test mappings | 121 (unmapped testcases are flagged by the summarizer, never dropped) |
-| Browser tests collected (`pytest tests/e2e`) | 197 (158 pre-existing + 39 new) |
+| Flow→test mappings | 134 (unmapped testcases are flagged by the summarizer — and fail `--strict` — never dropped; the offline guard enforces the same rule via reverse closure) |
+| Browser tests collected (`pytest tests/e2e`) | 210 (171 pre-existing/sibling-lane + 39 new) |
 | New proof tests | 22 reachability + 10 controls + 7 overlap |
-| Registry drift-guard assertions (offline) | 113, passing |
+| Registry drift-guard assertions (offline) | 116, passing |
 | Root GraphQL operations | 108 (108/108 live-API contract coverage, gate-enforced; 107/108 frontend-referenced) |
 | Overlap/actionability viewports | desktop 1280×720 + phone 390×844 |
 
 ## 9. Blockers & items requiring the integrated live run
 
 * **B1 — No live run in this worktree.** The audit worktree has no `.env`, no
-  AWS credentials, and no deployed stack, so none of the 197 browser tests
-  (old or new) were executed here. What *was* executed: the 113 registry
-  drift-guard assertions, the 16 security-fidelity/closure guards, full
-  `pytest --collect-only` (197 e2e tests, 0 errors), `ruff check`/`format`,
+  AWS credentials, and no deployed stack, so none of the 210 browser tests
+  (old or new) were executed here. What *was* executed: the 116 registry
+  drift-guard assertions (incl. the reverse-closure rule), the 16
+  security-fidelity/closure guards, full
+  `pytest --collect-only` (210 e2e tests, 0 errors), `ruff check`/`format`,
   and `shellcheck` on the runner. First verdicts come from
   `make test-e2e-proof` (local, against dev) or the CI ephemeral E2E job.
-* **B2 — Expected-red flows until sibling fix lanes merge.** Defect gaps
-  §6 rows 1–3 (FLOW-OVERLAP, FLOW-SS-11/12/13) are written against the
-  *desired* product behaviour and must be RED on unfixed dev; a green proof
-  run *before* those fixes land would mean the assertion is wrong, not that
-  the defect was never real. Rows 4, 5 and 7 (FLOW-UNITS-14/15/16) are
-  already fixed on the integrated parent (9671278f): they must be **GREEN**
-  on the integrated tree — a red there means the proof test drifted from the
-  shipped UI or the fix is incomplete, and the test (not the fix) is what to
-  re-inspect first.
+* **B2 — The fix lanes landed: expected-red is now historical.** §6 rows
+  1–3 (FLOW-OVERLAP, FLOW-SS-11/12/13) and rows 4/5/7 (FLOW-UNITS-14/15/16)
+  are fixed on the integrated stack (`80a03669`, `9671278f`) and must be
+  **GREEN** there — a red means the proof test drifted from the shipped UI
+  or the fix is incomplete, and the test (not the fix) is what to
+  re-inspect first. One nuance: the Show & Sell datetime defect (§6 row 2)
+  was remediated only on the **create-dialog** surface; the **event-card**
+  and **detail-header** surfaces FLOW-SS-12/13 assert were not touched by
+  any lane — a red there is evidence the defect was never remediated (confirm
+  and file it), not a wrong assertion. On *unfixed* dev these flows were still
+  red; that expectation no longer applies to the integrated tree.
 * **B3 — Password change is PROVEN; the reset-completion round-trip is the
   only remaining #117 blocker.** FLOW-AUTH-06 (settings *Change Password*) now
   has a real browser proof on a per-run throwaway Cognito user
@@ -279,9 +283,9 @@ business assertions live in sibling flows as noted.
 | `FLOW-AUTH-02` | auth | Invalid credentials are rejected without leaking account state | **proven** | `test_smoke_auth.py::test_login_invalid_credentials` |  |
 | `FLOW-AUTH-03` | auth | Sign out clears the session | **proven** | `test_smoke_auth.py::test_logout` |  |
 | `FLOW-AUTH-04` | auth | Signup creates a confirmed throwaway user | **proven** | `test_smoke_signup.py::test_signup_ui_renders`<br>`test_smoke_signup.py::test_signup_completes_after_backend_confirmation`<br>`test_smoke_signup.py::test_signup_shows_verification_prompt` | smoke+ users are purged by the conftest pre/post-suite cleanup. |
-| `FLOW-AUTH-05` | auth | Forgot-password code request reaches the code-sent confirmation state | **new** | `test_smoke_forgot_pwd.py::test_forgot_password_code_request_reaches_confirmation` | Browser-proven REQUEST half (existing-account email → Send Reset Code → anti-enumeration success alert + confirmation step), replacing the render-o... |
-| `FLOW-AUTH-06` | auth | Password change after sign-in | **new** | `test_smoke_pass_change.py::test_password_change_flow` | Browser-proven on a per-run throwaway Cognito user (admin_create_user + SUPPRESS, deleted in finally; smoke+ conftest sweep is the backstop): sign ... |
-| `FLOW-AUTH-07` | auth | TOTP MFA challenge on sign-in | **proven** | `test_smoke_auth.py::test_login_success` | Implicit-but-mandatory: the mapped test (and every authenticated test) logs in through utils/totp.py — LoginPage.answer_totp_challenge fails the ru... |
+| `FLOW-AUTH-05` | auth | Forgot-password code request reaches the code-sent confirmation state | **new** | `test_smoke_forgot_pwd.py::test_forgot_password_code_request_reaches_confirmation` | Browser-proven REQUEST half (existing-account email → Send Reset Code → anti-enumeration success alert + confirmation step), replacing the render-only placeholder skipped pending #117. Completion (code + new password) stays blocked per #117 — needs an inbox; never claimed. One Cognito email per run (quota note in the test). |
+| `FLOW-AUTH-06` | auth | Password change after sign-in | **new** | `test_smoke_pass_change.py::test_password_change_flow` | Browser-proven on a per-run throwaway Cognito user (admin_create_user + SUPPRESS, deleted in finally; smoke+ conftest sweep is the backstop): sign in → settings Change Password → success alert → old password rejected at login → new password signs in. Never touches shared TEST_* identities; no email sent or read. Replaces the owner-based test skipped under #117 (identity-risk, not flow-defect). |
+| `FLOW-AUTH-07` | auth | TOTP MFA challenge on sign-in | **proven** | `test_smoke_auth.py::test_login_success` | Implicit-but-mandatory: the mapped test (and every authenticated test) logs in through utils/totp.py — LoginPage.answer_totp_challenge fails the run when the challenge is not answered; test users are TOTP-provisioned by scripts/create-test-users.sh / create-ephemeral-test-users.sh. |
 | `FLOW-AUTH-08` | auth | Auth boundary: anonymous redirect + API-key cannot reach Cognito-only fields | **proven** | `test_smoke_auth_boundary.py::` | 6 tests incl. the parameterized public-API-key rejection matrix. |
 | `FLOW-PROFILES-01` | profiles | Owned profile visible after login | **proven** | `test_smoke_profile.py::test_profile_visible_after_login` |  |
 | `FLOW-PROFILES-02` | profiles | Create profile via UI dialog | **proven** | `test_smoke_profile.py::test_create_profile_via_ui` |  |
@@ -293,7 +297,7 @@ business assertions live in sibling flows as noted.
 | `FLOW-SHARE-03` | sharing | Revoke share | **proven** | `test_smoke_sharing.py::test_revoke_share` |  |
 | `FLOW-SHARE-04` | sharing | READ-only share cannot modify | **proven** | `test_smoke_sharing.py::test_readonly_share_cannot_modify` |  |
 | `FLOW-SHARE-05` | sharing | WRITE share contributor can create order | **proven** | `test_smoke_sharing.py::test_write_share_contributor_can_create_order` |  |
-| `FLOW-INVITE-UI` | sharing | Write/Generate Invite controls are visible, enabled, clickable | **new** | `test_proof_controls_actionable.py::test_proof_share_invite_controls_actionable` | Geometry-level proof of the reported 'broken Write/Generate Invite controls' class; desktop + mobile. |
+| `FLOW-INVITE-UI` | sharing | Write/Generate Invite controls are visible, enabled, clickable | **new** | `test_proof_controls_actionable.py::test_proof_share_invite_controls_actionable`<br>`test_smoke_sharing.py::test_invite_permission_controls_and_readonly_invite` | Geometry-level proof of the reported 'broken Write/Generate Invite controls' class; desktop + mobile. Share-lane regression test (592803ad) adds the full controls + create + delete lifecycle on the real UI. |
 | `FLOW-CAMPAIGNS-01` | campaigns | Campaign list renders per profile | **proven** | `test_smoke_campaign.py::test_campaign_list_visible` |  |
 | `FLOW-CAMPAIGNS-02` | campaigns | Create campaign with catalog | **proven** | `test_smoke_campaign.py::test_create_campaign`<br>`test_smoke_campaign.py::test_catalog_selected_in_campaign` |  |
 | `FLOW-CAMPAIGNS-03` | campaigns | View campaign detail | **proven** | `test_smoke_campaign.py::test_view_campaign_detail` |  |
@@ -329,11 +333,11 @@ business assertions live in sibling flows as noted.
 | `FLOW-UNITS-09` | units | Sole admin cannot revoke own grant | **proven** | `test_smoke_unit_onboarding.py::test_sole_admin_cannot_revoke_own_grant` |  |
 | `FLOW-UNITS-10` | units | Duplicate unit metadata warns | **proven** | `test_smoke_unit_onboarding.py::test_duplicate_unit_metadata_warns` |  |
 | `FLOW-UNITS-11` | units | Same number + different city creates cleanly | **proven** | `test_smoke_unit_onboarding.py::test_same_number_different_city_creates_cleanly` |  |
-| `FLOW-UNITS-12` | units | Unit campaign exposes join code | **proven** | `test_smoke_unit_onboarding.py::test_create_unit_campaign_and_join_code` |  |
-| `FLOW-UNITS-13` | units | Join unit campaign via code + remove membership | **proven** | `test_smoke_unit_onboarding.py::test_join_unit_campaign_membership_and_removal` |  |
-| `FLOW-UNITS-14` | units | Join unit campaign WITHOUT an existing seller campaign (create-then-join) | **new** | `test_proof_controls_actionable.py::test_proof_join_unit_campaign_without_seller_campaign` | Reported defect: /join dead-ends on 'This profile has no campaigns yet.' Fixed in integrated parent 9671278f, frontend-only: inline Create Campaign... |
-| `FLOW-UNITS-15` | units | Unit join QR is present in the Join Invite presentation | **new** | `test_proof_controls_actionable.py::test_proof_unit_join_qr_present` | Reported defect: join code is copy-text only, no scannable QR. Fixed in integrated parent 9671278f: the row's Join Invite dialog presents an alt-id... |
-| `FLOW-UNITS-16` | units | Accept Invite offers all three invite kinds with actionable mode forms | **new** | `test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable_desktop`<br>`test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable_mobile` | Reported defect: no Unit Campaign option on Accept Invite. Fixed in integrated parent 9671278f: third toggle (Unit Campaign Invite, ?mode=unit-camp... |
+| `FLOW-UNITS-12` | units | Unit campaign exposes join code | **proven** | `test_smoke_unit_onboarding.py::test_create_unit_campaign_and_join_code`<br>`test_smoke_unit_campaign_join.py::test_owner_creates_unit_and_campaign` |  |
+| `FLOW-UNITS-13` | units | Join unit campaign via code + remove membership | **proven** | `test_smoke_unit_onboarding.py::test_join_unit_campaign_membership_and_removal`<br>`test_smoke_unit_campaign_join.py::test_membership_persists_after_hard_reload` |  |
+| `FLOW-UNITS-14` | units | Join unit campaign WITHOUT an existing seller campaign (create-then-join) | **new** | `test_proof_controls_actionable.py::test_proof_join_unit_campaign_without_seller_campaign`<br>`test_smoke_unit_campaign_join.py::test_scout_without_campaign_creates_campaign_and_joins` | Reported defect: /join dead-ends on 'This profile has no campaigns yet.' Fixed in integrated parent 9671278f, frontend-only: inline Create Campaign on the locked unit catalog + auto-select, then the existing JOIN_UNIT_CAMPAIGN (no backend change). Test drives create-then-join with a zero-campaign actor; Join stays disabled until a campaign exists. Lane-2 smoke adds the functional counterpart. |
+| `FLOW-UNITS-15` | units | Unit join QR is present in the Join Invite presentation | **new** | `test_proof_controls_actionable.py::test_proof_unit_join_qr_present`<br>`test_smoke_unit_campaign_join.py::test_join_invite_dialog_shows_qr_code_and_copy_actions` | Reported defect: join code is copy-text only, no scannable QR. Fixed in integrated parent 9671278f: the row's Join Invite dialog presents an alt-identified QR (PNG data URL) plus the visible join code and the canonical /join?code= URL. Test proves the control actionable and the dialog content. Lane-2 smoke adds the clipboard round-trip evidence. |
+| `FLOW-UNITS-16` | units | Accept Invite offers all three invite kinds with actionable mode forms | **new** | `test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable_desktop`<br>`test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable_mobile`<br>`test_smoke_unit_campaign_join.py::test_accept_unit_campaign_invite_from_accept_invite_page` | Reported defect: no Unit Campaign option on Accept Invite. Fixed in integrated parent 9671278f: third toggle (Unit Campaign Invite, ?mode=unit-campaign) renders the shared join workflow. Test asserts all three toggles + unit-mode form + unit-campaign-mode join UI actionable, desktop + mobile; the lane-2 smoke completes a real join through the page. |
 | `FLOW-INVENTORY-01` | inventory | Seed catalog/unit/campaigns for inventory world | **proven** | `test_smoke_custody_and_fulfillment.py::test_seed_catalog_unit_and_campaigns` | Module seeding step. |
 | `FLOW-INVENTORY-02` | inventory | Create scout profiles and campaigns | **proven** | `test_smoke_custody_and_fulfillment.py::test_create_scout_profiles_and_campaigns` |  |
 | `FLOW-INVENTORY-03` | inventory | Scouts join unit campaigns | **proven** | `test_smoke_custody_and_fulfillment.py::test_scouts_join_unit_campaigns` |  |
@@ -348,10 +352,10 @@ business assertions live in sibling flows as noted.
 | `FLOW-INVENTORY-12` | inventory | Fulfill from council direct leaves kernel | **proven** | `test_smoke_custody_and_fulfillment.py::test_fulfill_from_council_direct_leaves_kernel` |  |
 | `FLOW-UNIT-STOCK` | inventory | Opening receipt + adjustments + movement history + second admin | **proven** | `test_smoke_unit_payments_and_stock.py::test_record_opening_receipt`<br>`test_smoke_unit_payments_and_stock.py::test_adjust_stock_up_and_down`<br>`test_smoke_unit_payments_and_stock.py::test_movement_history_records_receipts_and_adjustments`<br>`test_smoke_unit_payments_and_stock.py::test_second_admin_records_receipt_with_distinct_actor` |  |
 | `FLOW-CONTROLS` | inventory | Inventory row actions are visible/enabled/clickable (desktop + mobile) | **new** | `test_proof_controls_actionable.py::test_proof_inventory_actions_actionable` | Reported defect: overlapping inventory actions. Functional tests click the buttons but never proved they were unobscured/uncollided. |
-| `FLOW-OVERLAP` | inventory | Inventory action buttons do not overlap (desktop + mobile) | **new** | `test_proof_layout_no_overlap.py::test_proof_inventory_row_actions_no_overlap` | Bounding-box proof of the reported overlapping-inventory-actions screenshot. |
+| `FLOW-OVERLAP` | inventory | Inventory action buttons do not overlap (desktop + mobile) | **new** | `test_proof_layout_no_overlap.py::test_proof_inventory_row_actions_no_overlap`<br>`test_smoke_ui_remediation.py::test_inventory_position_actions_never_overlap` | Bounding-box proof of the reported overlapping-inventory-actions screenshot. Remediation lane (80a03669) fixed InventoryPositionsSection; its smoke test adds geometric non-overlap evidence at wide + narrow viewports. |
 | `FLOW-UNIT-PAYMENTS` | unit-payments | Unit payment methods: built-ins, named methods, QR, shared across admins | **proven** | `test_smoke_unit_payments_and_stock.py::test_create_unit_for_payments`<br>`test_smoke_unit_payments_and_stock.py::test_builtin_payment_methods_present`<br>`test_smoke_unit_payments_and_stock.py::test_add_named_methods_with_and_without_qr`<br>`test_smoke_unit_payments_and_stock.py::test_owner_invites_second_admin`<br>`test_smoke_unit_payments_and_stock.py::test_second_admin_sees_shared_methods`<br>`test_smoke_unit_payments_and_stock.py::test_seed_stock_catalog_and_campaign` |  |
-| `FLOW-SS-01` | show-sell | Seed catalog/unit/campaign/timezone for Show & Sell | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_seed_catalog_unit_and_campaign` | Module seeding step. |
-| `FLOW-SS-02` | show-sell | Scout joins unit campaign (ACTIVE roster) | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_scout_joins_unit_campaign` |  |
+| `FLOW-SS-01` | show-sell | Seed catalog/unit/campaign/timezone for Show & Sell | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_seed_catalog_unit_and_campaign`<br>`test_smoke_ui_remediation.py::test_seed_catalog_unit_and_campaign` | Module seeding step. |
+| `FLOW-SS-02` | show-sell | Scout joins unit campaign (ACTIVE roster) | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_scout_joins_unit_campaign`<br>`test_smoke_ui_remediation.py::test_scout_joins_unit_campaign` |  |
 | `FLOW-SS-03` | show-sell | Allocation warning + over-assignment help toggle | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_allocation_warning_and_help_toggle` |  |
 | `FLOW-SS-04` | show-sell | Slots, capacity, signups, and ICS download | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_slots_capacity_and_signup_ics` | Also proves the opportunities route + ICS parsing. |
 | `FLOW-SS-05` | show-sell | Pre-start cancellation, no reschedule | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_pre_start_cancellation_and_no_reschedule` |  |
@@ -360,15 +364,15 @@ business assertions live in sibling flows as noted.
 | `FLOW-SS-08` | show-sell | Whole-event pool payment snapshot + rounding cent block | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_whole_event_pool_payment_snapshot_and_rounding_cent_block` |  |
 | `FLOW-SS-09` | show-sell | Reopen suspends credit, preserves stock, refinalizes | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_reopen_suspends_credit_preserves_stock_and_refinalizes` |  |
 | `FLOW-SS-10` | reports | Inventory list, council needs, and exports | **proven** | `test_smoke_browser_reports.py::test_ss_sm_10_inventory_list_council_needs_and_exports` |  |
-| `FLOW-SS-11` | show-sell | Add Slot is actionable on an ACTIVE event | **new** | `test_proof_controls_actionable.py::test_proof_add_slot_actionable_on_active_event` | Reported defect: no Add Slot on ACTIVE events (isScheduled gates the button to SCHEDULED). Test creates a now-ACTIVE event (minute-precision start)... |
-| `FLOW-SS-12` | show-sell | Event card datetime label does not overlap status/slot chips or actions | **new** | `test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap` | Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile. |
-| `FLOW-SS-13` | show-sell | Event header window does not overlap status chip / Printable Sheets | **new** | `test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap` | Same defect class on the event page header, desktop + mobile. |
+| `FLOW-SS-11` | show-sell | Add Slot is actionable on an ACTIVE event | **new** | `test_proof_controls_actionable.py::test_proof_add_slot_actionable_on_active_event`<br>`test_smoke_ui_remediation.py::test_active_event_slot_management`<br>`test_smoke_ui_remediation.py::test_cancelled_event_is_locked`<br>`test_smoke_ui_remediation.py::test_finalized_event_is_locked` | Reported defect: no Add Slot on ACTIVE events (isScheduled gates the button to SCHEDULED). Test creates a now-ACTIVE event (minute-precision start) — no waiting. Remediation lane (80a03669) landed the §4.3 fix (backend require_not_locked + UI); its smoke module adds the full ACTIVE lifecycle plus the CANCELLED/FINALIZED lock matrix. |
+| `FLOW-SS-12` | show-sell | Event card datetime label does not overlap status/slot chips or actions | **new** | `test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap`<br>`test_smoke_ui_remediation.py::test_create_show_and_sell_date_labels_do_not_intersect` | Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile. Remediation (80a03669) shrank the create-dialog labels; the event-card surface asserted here was not addressed by any lane — red here is evidence the surface was never remediated, not a wrong assertion. |
+| `FLOW-SS-13` | show-sell | Event header window does not overlap status chip / Printable Sheets | **new** | `test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap` | Same defect class on the event page header, desktop + mobile. No remediation lane touched ShowAndSellDetailPage — red here is evidence the surface was never remediated, not a wrong assertion. |
 | `FLOW-REPORTS` | reports | Campaign reports tab + seller/scout browser reports (CSV/XLSX) | **proven** | `test_smoke_reports.py::test_campaign_reports_tab_loads`<br>`test_smoke_browser_reports.py::test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization` | Campaign reports tab is render-level; the browser-report builder test asserts file contents + formula neutralization. |
 | `FLOW-PUBLIC-01` | public | Landing page renders hero + CTA | **proven** | `test_smoke_public_pages.py::test_landing_page_loads` |  |
 | `FLOW-PUBLIC-02` | public | Privacy policy renders | **proven** | `test_smoke_public_pages.py::test_privacy_policy_page_loads` |  |
 | `FLOW-PUBLIC-03` | public | Story page renders | **proven** | `test_smoke_public_pages.py::test_story_page_loads` |  |
 | `FLOW-PUBLIC-04` | public | Public header navigation | **proven** | `test_smoke_public_pages.py::test_public_pages_header_navigation` |  |
-| `FLOW-PUBLIC-ORDERS` | public-orders | Public order offer → buy → receipt → confirm lifecycle | **proven** | `test_smoke_public_orders.py::` | 21 tests: offer render, method allowlist, QR presign+referrer guard+decode, token rotation, tamper handling, noindex/robots, console-token guard, b... |
+| `FLOW-PUBLIC-ORDERS` | public-orders | Public order offer → buy → receipt → confirm lifecycle | **proven** | `test_smoke_public_orders.py::` | 21 tests: offer render, method allowlist, QR presign+referrer guard+decode, token rotation, tamper handling, noindex/robots, console-token guard, buyer submit with/without email, receipt reopen, status chip + confirm, disable-kills-share, API-key reachability. |
 | `FLOW-ADMIN` | admin | Admin surfaces: users search, managed catalogs, system info | **proven** | `test_smoke_admin.py::` | 5 tests; page-load tests are render-level, managed-catalog CRUD is deep. |
 | `FLOW-ADMIN-05` | admin | Admin user-data tabs for a target account | **proven** | `test_smoke_admin_user_data.py::test_admin_user_data_tabs` |  |
 | `FLOW-ADMIN-06` | admin | Account deletion: discoverable UI + happy path | **proven** | `test_smoke_account_deletion.py::` | Client-side cascade per #521; throwaway user only. |
@@ -376,7 +380,7 @@ business assertions live in sibling flows as noted.
 | `FLOW-USER-SETTINGS` | settings | Edit account info | **proven** | `test_smoke_user_settings.py::test_edit_account_info` |  |
 | `FLOW-HOME` | home | Home page: quick actions + navigation | **proven** | `test_smoke_home.py::` | 4 tests; page-load is render-level, quick-action navigation is deep. |
 | `FLOW-MOBILE` | navigation | Mobile viewport rendering + hamburger drawer | **proven** | `test_smoke_mobile.py::` | 7 render-level tests incl. a full mobile order submission; geometry proof added by FLOW-OVERLAP/FLOW-CONTROLS mobile variants. |
-| `FLOW-PROOF-ROUTES` | proof | Every route renders for its auth class (no error boundary, no silent bounce) | **new** | `test_proof_route_reachability.py::` | Per-route browser evidence: signature element + no ErrorBoundary + no /login bounce + always-on screenshot. Depth is reachability; business depth l... |
+| `FLOW-PROOF-ROUTES` | proof | Every route renders for its auth class (no error boundary, no silent bounce) | **new** | `test_proof_route_reachability.py::` | Per-route browser evidence: signature element + no ErrorBoundary + no /login bounce + always-on screenshot. Depth is reachability; business depth lives in the flow rows above. |
 | `FLOW-PROOF-SEED` | proof | Proof-lane world seeding (unit campaign + receipt + ACTIVE event) | **new** | `test_proof_controls_actionable.py::test_proof_seed_unit_campaign_world`<br>`test_proof_layout_no_overlap.py::test_proof_seed_overlap_world` | Infrastructure seeding step for the controls/overlap lanes; its evidence screenshot is the seeded world. Cleaned by the suite-wide TypeScript cleanup. |
 
 ---

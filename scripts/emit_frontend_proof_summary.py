@@ -18,9 +18,13 @@ Flow aggregation rules:
 
 Testcases that match no flow are listed under **Unmapped** so a new test can
 never silently escape the matrix.  The script exits 0 on a normal run; with
-``--strict`` it exits 2 when any mapped flow is FAIL or NO-RUN (a hidden
-failure — e.g. a mapped test deselected out of the run, or a dead mapping),
-which is the gate ``scripts/run_frontend_proof.sh`` enforces in CI.
+``--strict`` it exits 2 when any mapped flow is FAIL or NO-RUN **or when any
+testcase is Unmapped** (a hidden failure — e.g. a mapped test deselected out
+of the run, a dead mapping, or a new smoke test that escaped the matrix),
+which is the gate ``scripts/run_frontend_proof.sh`` enforces in CI. The
+offline reverse-closure guard
+(``tests/unit/test_frontend_proof_registry.py::test_every_smoke_test_maps_to_a_flow``)
+catches the same drift before a run.
 
 Usage::
 
@@ -205,13 +209,20 @@ def main() -> int:
 
     if args.strict:
         offenders = [row for row in rows if row["status"] in ("FAIL", "NO-RUN")]
-        if offenders:
-            print(
-                "[proof-summary] STRICT: {} flow(s) FAIL or NO-RUN: {}".format(
-                    len(offenders), ", ".join(f"{row['flow_id']}({row['status']})" for row in offenders)
-                ),
-                file=sys.stderr,
-            )
+        if offenders or unmapped:
+            parts = []
+            if offenders:
+                parts.append(
+                    f"{len(offenders)} flow(s) FAIL or NO-RUN: "
+                    + ", ".join(f"{row['flow_id']}({row['status']})" for row in offenders)
+                )
+            if unmapped:
+                shown = ", ".join(r.display for r in unmapped[:10])
+                more = f" (+{len(unmapped) - 10} more)" if len(unmapped) > 10 else ""
+                parts.append(
+                    f"{len(unmapped)} unmapped testcase(s) — every smoke test must map to a flow: {shown}{more}"
+                )
+            print("[proof-summary] STRICT: " + " | ".join(parts), file=sys.stderr)
             return 2
     return 0
 

@@ -156,7 +156,7 @@ def record_seed_receipt(page: Page, seeded: SeededUnitCampaign, quantity: int = 
     campaign_page.record_receipt(seeded.product_name, quantity, "Proof seed receipt")
 
 
-def seed_active_event(page: Page, seeded: SeededUnitCampaign, suffix: str = "") -> str:
+def seed_active_event(page: Page, seeded: SeededUnitCampaign, suffix: str = "") -> tuple[str, str]:
     """Create a Show & Sell event whose window is ACTIVE right now.
 
     ``derive_effective_status`` maps ``[start, end)`` to ACTIVE, and neither

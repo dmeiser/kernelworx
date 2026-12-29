@@ -298,9 +298,12 @@ FLOWS: tuple[Flow, ...] = (
         "Write/Generate Invite controls are visible, enabled, clickable",
         "sharing",
         ("/scouts/:profileId/manage",),
-        ("test_proof_controls_actionable.py::test_proof_share_invite_controls_actionable",),
+        (
+            "test_proof_controls_actionable.py::test_proof_share_invite_controls_actionable",
+            "test_smoke_sharing.py::test_invite_permission_controls_and_readonly_invite",
+        ),
         "new",
-        "Geometry-level proof of the reported 'broken Write/Generate Invite controls' class; desktop + mobile.",
+        "Geometry-level proof of the reported 'broken Write/Generate Invite controls' class; desktop + mobile. Share-lane regression test (592803ad) adds the full controls + create + delete lifecycle on the real UI.",
     ),
     # -- Campaigns ----------------------------------------------------------
     Flow(
@@ -627,7 +630,10 @@ FLOWS: tuple[Flow, ...] = (
         "Unit campaign exposes join code",
         "units",
         ("/units/:unitId",),
-        ("test_smoke_unit_onboarding.py::test_create_unit_campaign_and_join_code",),
+        (
+            "test_smoke_unit_onboarding.py::test_create_unit_campaign_and_join_code",
+            "test_smoke_unit_campaign_join.py::test_owner_creates_unit_and_campaign",
+        ),
         "proven",
         "",
     ),
@@ -636,7 +642,10 @@ FLOWS: tuple[Flow, ...] = (
         "Join unit campaign via code + remove membership",
         "units",
         ("/join",),
-        ("test_smoke_unit_onboarding.py::test_join_unit_campaign_membership_and_removal",),
+        (
+            "test_smoke_unit_onboarding.py::test_join_unit_campaign_membership_and_removal",
+            "test_smoke_unit_campaign_join.py::test_membership_persists_after_hard_reload",
+        ),
         "proven",
         "",
     ),
@@ -645,18 +654,24 @@ FLOWS: tuple[Flow, ...] = (
         "Join unit campaign WITHOUT an existing seller campaign (create-then-join)",
         "units",
         ("/join",),
-        ("test_proof_controls_actionable.py::test_proof_join_unit_campaign_without_seller_campaign",),
+        (
+            "test_proof_controls_actionable.py::test_proof_join_unit_campaign_without_seller_campaign",
+            "test_smoke_unit_campaign_join.py::test_scout_without_campaign_creates_campaign_and_joins",
+        ),
         "new",
-        "Reported defect: /join dead-ends on 'This profile has no campaigns yet.' Fixed in integrated parent 9671278f, frontend-only: inline Create Campaign on the locked unit catalog + auto-select, then the existing JOIN_UNIT_CAMPAIGN (no backend change). Test drives create-then-join with a zero-campaign actor; Join stays disabled until a campaign exists.",
+        "Reported defect: /join dead-ends on 'This profile has no campaigns yet.' Fixed in integrated parent 9671278f, frontend-only: inline Create Campaign on the locked unit catalog + auto-select, then the existing JOIN_UNIT_CAMPAIGN (no backend change). Test drives create-then-join with a zero-campaign actor; Join stays disabled until a campaign exists. Lane-2 smoke adds the functional counterpart.",
     ),
     Flow(
         "FLOW-UNITS-15",
         "Unit join QR is present in the Join Invite presentation",
         "units",
         ("/units/:unitId",),
-        ("test_proof_controls_actionable.py::test_proof_unit_join_qr_present",),
+        (
+            "test_proof_controls_actionable.py::test_proof_unit_join_qr_present",
+            "test_smoke_unit_campaign_join.py::test_join_invite_dialog_shows_qr_code_and_copy_actions",
+        ),
         "new",
-        "Reported defect: join code is copy-text only, no scannable QR. Fixed in integrated parent 9671278f: the row's Join Invite dialog presents an alt-identified QR (PNG data URL) plus the visible join code and the canonical /join?code= URL. Test proves the control actionable and the dialog content.",
+        "Reported defect: join code is copy-text only, no scannable QR. Fixed in integrated parent 9671278f: the row's Join Invite dialog presents an alt-identified QR (PNG data URL) plus the visible join code and the canonical /join?code= URL. Test proves the control actionable and the dialog content. Lane-2 smoke adds the clipboard round-trip evidence.",
     ),
     Flow(
         "FLOW-UNITS-16",
@@ -666,9 +681,10 @@ FLOWS: tuple[Flow, ...] = (
         (
             "test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable_desktop",
             "test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable_mobile",
+            "test_smoke_unit_campaign_join.py::test_accept_unit_campaign_invite_from_accept_invite_page",
         ),
         "new",
-        "Reported defect: no Unit Campaign option on Accept Invite. Fixed in integrated parent 9671278f: third toggle (Unit Campaign Invite, ?mode=unit-campaign) renders the shared join workflow. Test asserts all three toggles + unit-mode form + unit-campaign-mode join UI actionable, desktop + mobile; the completed join via this page is proven by the lane-2 smoke suite.",
+        "Reported defect: no Unit Campaign option on Accept Invite. Fixed in integrated parent 9671278f: third toggle (Unit Campaign Invite, ?mode=unit-campaign) renders the shared join workflow. Test asserts all three toggles + unit-mode form + unit-campaign-mode join UI actionable, desktop + mobile; the lane-2 smoke completes a real join through the page.",
     ),
     # -- Unit campaign detail: inventory, custody, fulfillment -----------------------
     Flow(
@@ -807,9 +823,12 @@ FLOWS: tuple[Flow, ...] = (
         "Inventory action buttons do not overlap (desktop + mobile)",
         "inventory",
         ("/units/:unitId/campaigns/:unitCampaignId",),
-        ("test_proof_layout_no_overlap.py::test_proof_inventory_row_actions_no_overlap",),
+        (
+            "test_proof_layout_no_overlap.py::test_proof_inventory_row_actions_no_overlap",
+            "test_smoke_ui_remediation.py::test_inventory_position_actions_never_overlap",
+        ),
         "new",
-        "Bounding-box proof of the reported overlapping-inventory-actions screenshot.",
+        "Bounding-box proof of the reported overlapping-inventory-actions screenshot. Remediation lane (80a03669) fixed InventoryPositionsSection; its smoke test adds geometric non-overlap evidence at wide + narrow viewports.",
     ),
     # -- Unit payment methods ---------------------------------------------------------
     Flow(
@@ -834,7 +853,10 @@ FLOWS: tuple[Flow, ...] = (
         "Seed catalog/unit/campaign/timezone for Show & Sell",
         "show-sell",
         ("/units/:unitId",),
-        ("test_smoke_show_sell_schedule_and_ics.py::test_seed_catalog_unit_and_campaign",),
+        (
+            "test_smoke_show_sell_schedule_and_ics.py::test_seed_catalog_unit_and_campaign",
+            "test_smoke_ui_remediation.py::test_seed_catalog_unit_and_campaign",
+        ),
         "proven",
         "Module seeding step.",
     ),
@@ -843,7 +865,10 @@ FLOWS: tuple[Flow, ...] = (
         "Scout joins unit campaign (ACTIVE roster)",
         "show-sell",
         ("/join",),
-        ("test_smoke_show_sell_schedule_and_ics.py::test_scout_joins_unit_campaign",),
+        (
+            "test_smoke_show_sell_schedule_and_ics.py::test_scout_joins_unit_campaign",
+            "test_smoke_ui_remediation.py::test_scout_joins_unit_campaign",
+        ),
         "proven",
         "",
     ),
@@ -928,18 +953,26 @@ FLOWS: tuple[Flow, ...] = (
         "Add Slot is actionable on an ACTIVE event",
         "show-sell",
         ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
-        ("test_proof_controls_actionable.py::test_proof_add_slot_actionable_on_active_event",),
+        (
+            "test_proof_controls_actionable.py::test_proof_add_slot_actionable_on_active_event",
+            "test_smoke_ui_remediation.py::test_active_event_slot_management",
+            "test_smoke_ui_remediation.py::test_cancelled_event_is_locked",
+            "test_smoke_ui_remediation.py::test_finalized_event_is_locked",
+        ),
         "new",
-        "Reported defect: no Add Slot on ACTIVE events (isScheduled gates the button to SCHEDULED). Test creates a now-ACTIVE event (minute-precision start) — no waiting.",
+        "Reported defect: no Add Slot on ACTIVE events (isScheduled gates the button to SCHEDULED). Test creates a now-ACTIVE event (minute-precision start) — no waiting. Remediation lane (80a03669) landed the §4.3 fix (backend require_not_locked + UI); its smoke module adds the full ACTIVE lifecycle plus the CANCELLED/FINALIZED lock matrix.",
     ),
     Flow(
         "FLOW-SS-12",
         "Event card datetime label does not overlap status/slot chips or actions",
         "show-sell",
         ("/units/:unitId/campaigns/:unitCampaignId",),
-        ("test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap",),
+        (
+            "test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap",
+            "test_smoke_ui_remediation.py::test_create_show_and_sell_date_labels_do_not_intersect",
+        ),
         "new",
-        "Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile.",
+        "Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile. Remediation (80a03669) shrank the create-dialog labels; the event-card surface asserted here was not addressed by any lane — red here is evidence the surface was never remediated, not a wrong assertion.",
     ),
     Flow(
         "FLOW-SS-13",
@@ -948,7 +981,7 @@ FLOWS: tuple[Flow, ...] = (
         ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
         ("test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap",),
         "new",
-        "Same defect class on the event page header, desktop + mobile.",
+        "Same defect class on the event page header, desktop + mobile. No remediation lane touched ShowAndSellDetailPage — red here is evidence the surface was never remediated, not a wrong assertion.",
     ),
     # -- Reports -------------------------------------------------------------------------
     Flow(
