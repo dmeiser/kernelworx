@@ -510,3 +510,236 @@ def test_all_22_routes_stay_within_lambda_show_sell_ops_execution(
     ]
     assert ledger_deletes == []
     assert_within_role_scope("lambda_show_sell_ops_execution", recorder)
+
+
+def _ui_invoke(method: str, path: str, *, sub: str = ADMIN_SUB, body: Any = None) -> int:
+    ev = _event(method, path, sub=sub, body=body)
+    ev["headers"]["hx-request"] = "true"
+    resp = rest_show_and_sell.lambda_handler(ev, None)
+    return int(resp["statusCode"])
+
+
+def test_all_23_ui_routes_stay_within_lambda_show_sell_ops_execution(
+    aws_env: tuple[Any, Any],
+    recorder: DynamoDbAndS3CallRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ddb, s3 = aws_env
+    _seed(ddb, s3)
+    presigned_keys = _attach_presign_recorder(monkeypatch, s3, recorder)
+    recorder.attach()
+    clock = [datetime(2026, 10, 10, 14, 0, tzinfo=UTC)]
+    monkeypatch.setattr(common, "now_utc", lambda: clock[0])
+
+    # 1. GET unit list
+    assert _ui_invoke("GET", f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}") == 200
+    # 2. POST create event (main + cancel target)
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}",
+            body={
+                "locationName": "UI Scope Main",
+                "startAt": "2026-10-10T15:00:00Z",
+                "endAt": "2026-10-10T18:00:00Z",
+                "weOweEnabled": True,
+                "productIds": [CARAMEL, CHOC],
+                "slots": [
+                    {
+                        "slotId": "SLOT#ui1",
+                        "label": "Shift",
+                        "startAt": "2026-10-10T15:00:00Z",
+                        "endAt": "2026-10-10T18:00:00Z",
+                        "capacity": 2,
+                    }
+                ],
+            },
+        )
+        == 200
+    )
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}",
+            body={
+                "locationName": "UI Scope Cancel",
+                "startAt": "2026-10-11T15:00:00Z",
+                "endAt": "2026-10-11T18:00:00Z",
+                "productIds": [CARAMEL],
+                "slots": [
+                    {
+                        "slotId": "SLOT#uic1",
+                        "label": "Shift",
+                        "startAt": "2026-10-11T15:00:00Z",
+                        "endAt": "2026-10-11T18:00:00Z",
+                        "capacity": 1,
+                    }
+                ],
+            },
+        )
+        == 200
+    )
+    listed = _invoke("GET", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC}")[1]["events"]
+    eid1 = next(e["showAndSellId"] for e in listed if e["locationName"] == "UI Scope Main")
+    eid2 = next(e["showAndSellId"] for e in listed if e["locationName"] == "UI Scope Cancel")
+    enc_e1, enc_e2 = quote(eid1, safe=""), quote(eid2, safe="")
+
+    # 3-5. Opportunities list, signup, cancel (participant)
+    assert _ui_invoke("GET", f"/api/ui/show-and-sells/campaigns/{ENC_CAMP}/opportunities", sub=PARENT_SUB) == 200
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/campaigns/{ENC_CAMP}/opportunities/{enc_e1}/slots/SLOT%23ui1/signup",
+            sub=PARENT_SUB,
+            body={},
+        )
+        == 200
+    )
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/campaigns/{ENC_CAMP}/opportunities/{enc_e1}/slots/SLOT%23ui1/cancel",
+            sub=PARENT_SUB,
+        )
+        == 200
+    )
+    # 6-12. Shell, slots GET, settings, slots PUT, admin signup, admin cancel signup, event cancel
+    assert _ui_invoke("GET", f"/api/ui/show-and-sells/{enc_e1}/shell") == 200
+    assert _ui_invoke("GET", f"/api/ui/show-and-sells/{enc_e1}/slots") == 200
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/{enc_e1}/settings",
+            body={
+                "expectedVersion": 3,
+                "locationName": "UI Scope Main Updated",
+                "splitMethod": "EQUAL",
+                "weOweEnabled": True,
+            },
+        )
+        == 200
+    )
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/{enc_e1}/slots",
+            body={
+                "expectedVersion": 4,
+                "slots": [
+                    {
+                        "slotId": "SLOT#ui1",
+                        "label": "Shift",
+                        "startAt": "2026-10-10T15:30:00Z",
+                        "endAt": "2026-10-10T18:00:00Z",
+                        "capacity": 2,
+                    }
+                ],
+            },
+        )
+        == 200
+    )
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/{enc_e1}/slots/SLOT%23ui1/signups",
+            body={"profileId": PROFILE_1},
+        )
+        == 200
+    )
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/{enc_e2}/slots/SLOT%23uic1/signups",
+            body={"profileId": PROFILE_1},
+        )
+        == 200
+    )
+    assert _ui_invoke("POST", f"/api/ui/show-and-sells/{enc_e2}/slots/SLOT%23uic1/signups/{ENC_P1}/cancel") == 200
+    assert (
+        _ui_invoke("POST", f"/api/ui/show-and-sells/{enc_e2}/cancel", body={"expectedVersion": 3, "reason": "Rain"})
+        == 200
+    )
+    # 13-14. Allocations GET & POST
+    assert _ui_invoke("GET", f"/api/ui/show-and-sells/{enc_e1}/allocations") == 200
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/{enc_e1}/allocations",
+            body={
+                "expectedVersion": 6,
+                "allocations": [{"productId": CARAMEL, "allocatedQty": 2}, {"productId": CHOC, "allocatedQty": 2}],
+            },
+        )
+        == 200
+    )
+    # 15. Work confirmation (ACTIVE window)
+    clock[0] = datetime(2026, 10, 10, 16, 0, tzinfo=UTC)
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/{enc_e1}/slots/SLOT%23ui1/signups/{ENC_P1}/work",
+            body={"actualMinutes": 60, "expectedVersion": 3},
+        )
+        == 200
+    )
+    # Create a sale with We Owe via v1 API so We Owe & Sales/Print/Finalization UI tabs exercise full data
+    st, sale_resp = _invoke(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e1}/sales",
+        body={
+            "expectedVersion": 7,
+            "saleAt": "2026-10-10T16:00:00Z",
+            "paymentMethod": "Venmo Pack",
+            "items": [{"productId": CHOC, "immediateQty": 1, "weOweQty": 2}],
+            "buyerName": "Quinn",
+        },
+    )
+    assert st == 201
+    enc_w1 = quote(sale_resp["createdWeOwe"][0]["weOweId"], safe="")
+    # 16-18. Sales, Print, Finalization GET
+    assert _ui_invoke("GET", f"/api/ui/show-and-sells/{enc_e1}/sales") == 200
+    assert _ui_invoke("GET", f"/api/ui/show-and-sells/{enc_e1}/print") == 200
+    assert _ui_invoke("GET", f"/api/ui/show-and-sells/{enc_e1}/finalization") == 200
+    # 19-23. We Owe GET, reserve, release, fulfill, cancel
+    assert _ui_invoke("GET", f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}/we-owe") == 200
+    assert (
+        _ui_invoke(
+            "POST", f"/api/ui/show-and-sells/we-owe/{enc_w1}/reserve", body={"expectedVersion": 1, "quantity": 1}
+        )
+        == 200
+    )
+    assert (
+        _ui_invoke(
+            "POST", f"/api/ui/show-and-sells/we-owe/{enc_w1}/release", body={"expectedVersion": 2, "quantity": 1}
+        )
+        == 200
+    )
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/we-owe/{enc_w1}/fulfill",
+            body={"expectedVersion": 3, "quantity": 1, "source": "EXTERNAL_COUNCIL"},
+        )
+        == 200
+    )
+    assert (
+        _ui_invoke("POST", f"/api/ui/show-and-sells/we-owe/{enc_w1}/cancel", body={"expectedVersion": 4, "quantity": 1})
+        == 200
+    )
+
+    assert QR_KEY in presigned_keys
+    assert all(table not in (TABLE_NAMES["accounts"], TABLE_NAMES["orders"]) for _, table in recorder.dynamodb_calls)
+    unit_writes = [
+        (act, res)
+        for act, res in recorder.dynamodb_checks
+        if res.startswith(_table_arn(TABLE_NAMES["units"]))
+        and act in {"dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"}
+    ]
+    assert unit_writes == []
+    ledger_deletes = [
+        (act, res)
+        for act, res in recorder.dynamodb_checks
+        if res.startswith(_table_arn(TABLE_NAMES["unit_campaign_ledger"])) and act == "dynamodb:DeleteItem"
+    ]
+    assert ledger_deletes == []
+    assert_within_role_scope("lambda_show_sell_ops_execution", recorder)

@@ -26,8 +26,18 @@ from .show_sell_sales_ops import (
     release_we_owe,
     reserve_we_owe,
 )
+from .show_sell_signups_ops import (
+    _load_campaign_by_id,
+    _require_profile_write,
+    cancel_slot_signup,
+    confirm_signup_work,
+    create_slot_signup,
+    list_campaign_opportunities,
+    set_event_allocations,
+)
 
 if TYPE_CHECKING:  # pragma: no cover
+    from src.utils import unit_auth
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router
@@ -43,6 +53,7 @@ if TYPE_CHECKING:  # pragma: no cover
     )
 else:  # pragma: no cover
     try:
+        from utils import unit_auth
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router
@@ -57,6 +68,7 @@ else:  # pragma: no cover
             with_toast,
         )
     except ModuleNotFoundError:
+        from ..utils import unit_auth
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router
@@ -73,6 +85,9 @@ else:  # pragma: no cover
 
 _NO_STORE = "no-store"
 _SS_TABS = frozenset({"slots", "allocations", "sales", "print", "finalization"})
+_STALE_SUB_CODES = frozenset({"VERSION_MISMATCH", "WE_OWE_VERSION_STALE"})
+_STALE_EVENT_WARNING = "This Show & Sell event was updated elsewhere. The view has been refreshed — please try again."
+_STALE_WE_OWE_WARNING = "This We Owe obligation was updated elsewhere. The view has been refreshed — please try again."
 _LOCAL_DATETIME_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$")
 _STATUS_CHIP_MAP: dict[str, str] = {
     "SCHEDULED": "scheduled",
@@ -117,33 +132,39 @@ def _zone(tz_name: str) -> ZoneInfo | Any:
         return UTC
 
 
-def _has_tz_offset(text: str) -> bool:
-    return text.endswith("Z") or "+" in text[10:] or (len(text) > 19 and "-" in text[19:])
+def _is_stale_conflict(exc: AppError) -> bool:
+    return exc.error_code == ErrorCode.CONFLICT and exc.details.get("subcode") in _STALE_SUB_CODES
 
 
-def _format_local_match(match: re.Match[str], tz_name: str, label: str) -> str:
-    sec = int(match.group(6)) if match.group(6) else 0
-    try:
-        local_dt = datetime(
-            int(match.group(1)),
-            int(match.group(2)),
-            int(match.group(3)),
-            int(match.group(4)),
-            int(match.group(5)),
-            sec,
-            tzinfo=_zone(tz_name),
-        )
-    except ValueError:
-        raise AppError(ErrorCode.INVALID_INPUT, f"{label} is not a valid date/time") from None
-    return local_dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _stale_headers(panel_id: str) -> dict[str, str]:
+    return {"HX-Retarget": f"#{panel_id}", "HX-Reswap": "innerHTML"}
+
+
+def _invalid_datetime_fallback(text: str, label: str) -> str:
+    if _LOCAL_DATETIME_RE.fullmatch(text):
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} is not a valid date/time")
+    return text
 
 
 def _to_utc_iso(raw: Any, tz_name: str, label: str) -> str:
-    if not isinstance(raw, str) or not raw.strip():
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text:
         raise AppError(ErrorCode.INVALID_INPUT, f"{label} is required")
-    text = raw.strip()
-    match = None if _has_tz_offset(text) else _LOCAL_DATETIME_RE.fullmatch(text)
-    return _format_local_match(match, tz_name, label) if match else text
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return _invalid_datetime_fallback(text, label)
+    localized = parsed.replace(tzinfo=_zone(tz_name)) if parsed.tzinfo is None else parsed
+    return localized.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _to_local_input(iso_utc: str, tz_name: str) -> str:
+    try:
+        parsed = datetime.fromisoformat(str(iso_utc).strip())
+    except ValueError:
+        return ""
+    utc_dt = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
+    return utc_dt.astimezone(_zone(tz_name)).strftime("%Y-%m-%dT%H:%M")
 
 
 def _load_catalog(catalog_id: str) -> tuple[str, dict[str, dict[str, Any]]]:
@@ -233,16 +254,30 @@ def _at(values: Sequence[str], idx: int, default: str = "") -> str:
     return values[idx] if idx < len(values) else default
 
 
-def _dicts_only(items: list[Any]) -> list[dict[str, Any]]:
-    return [dict(item) for item in items if isinstance(item, Mapping)]
+def _dicts_only(items: list[Any], label: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, Mapping):
+            raise AppError(ErrorCode.INVALID_INPUT, f"{label} entries must be objects")
+        out.append(dict(item))
+    return out
 
 
 def _extract_dict_list(raw: Any, label: str) -> list[dict[str, Any]] | None:
     if isinstance(raw, list):
-        return _dicts_only(raw)
+        return _dicts_only(raw, label)
     if isinstance(raw, str) and raw.strip():
-        return _dicts_only(_parse_json_list(raw, label))
+        return _dicts_only(_parse_json_list(raw, label), label)
     return None
+
+
+def _normalize_json_slot(item: dict[str, Any], tz_name: str) -> dict[str, Any]:
+    out = dict(item)
+    if "startAt" in out:
+        out["startAt"] = _to_utc_iso(out["startAt"], tz_name, "slotStartAt")
+    if "endAt" in out:
+        out["endAt"] = _to_utc_iso(out["endAt"], tz_name, "slotEndAt")
+    return out
 
 
 def _slot_row_from_parallel(
@@ -276,7 +311,7 @@ def _slot_row_from_parallel(
 def _parse_slots(data: Mapping[str, Any], tz_name: str, *, assign_id: bool) -> list[dict[str, Any]]:
     parsed = _extract_dict_list(data.get("slots"), "slots")
     if parsed is not None:
-        return parsed
+        return [_normalize_json_slot(row, tz_name) for row in parsed]
     labels = _as_raw_str_list(data.get("slotLabel"))
     starts = _as_raw_str_list(data.get("slotStartAt"))
     ends = _as_raw_str_list(data.get("slotEndAt"))
@@ -302,7 +337,7 @@ def _parse_alloc_pairs(data: Mapping[str, Any]) -> list[dict[str, Any]]:
         return parsed
     product_ids = _as_raw_str_list(data.get("productId"))
     quantities = _as_raw_str_list(data.get("allocatedQty"))
-    return [_alloc_pair_from_parallel(pid, _at(quantities, idx, "0")) for idx, pid in enumerate(product_ids)]
+    return [_alloc_pair_from_parallel(pid, _at(quantities, idx)) for idx, pid in enumerate(product_ids)]
 
 
 def _decorate_event_summary(ev: Mapping[str, Any], tz_name: str) -> dict[str, Any]:
@@ -328,7 +363,7 @@ def _render_unit_list(
     catalog_name, prods = _load_catalog(str(uc["catalogId"]))
     unit_ctx, uc_ctx = _uc_header_ctx(meta, uc, catalog_name)
     tz_name = unit_ctx["timezone"]
-    data = parse_json_response(list_show_and_sells(child_request(req)))
+    data = parse_json_response(list_show_and_sells(child_request(req), verified_uc=(dict(meta), dict(uc))))
     events = [_decorate_event_summary(ev, tz_name) for ev in data["events"]]
     products = sorted(prods.values(), key=lambda p: str(p.get("productName") or p.get("productId", "")).casefold())
     return render_ui(
@@ -391,21 +426,35 @@ def _decorate_obligation(
     }
 
 
-def _render_we_owe(req: HttpRequest, meta: Mapping[str, Any], uc: Mapping[str, Any]) -> HttpResponse:
+def _render_we_owe(
+    req: HttpRequest,
+    meta: Mapping[str, Any],
+    uc: Mapping[str, Any],
+    *,
+    stale_warning: str | None = None,
+    status_code: int = 200,
+    extra_headers: Mapping[str, str] | None = None,
+) -> HttpResponse:
     catalog_name, _ = _load_catalog(str(uc["catalogId"]))
     unit_ctx, uc_ctx = _uc_header_ctx(meta, uc, catalog_name)
     data = parse_json_response(
-        list_we_owe(child_request(req, path_params={"unitCampaignId": uc_ctx["unitCampaignId"]}))
+        list_we_owe(
+            child_request(req, path_params={"unitCampaignId": uc_ctx["unitCampaignId"]}),
+            verified_uc=(dict(meta), dict(uc)),
+        )
     )
     product_names = data["productNames"]
     sellable = data["sellableKernelQtyByProduct"]
     obligations = [_decorate_obligation(ow, product_names, sellable) for ow in data["obligations"]]
     return render_ui(
         "show_and_sell/we_owe.html",
+        status_code=status_code,
+        headers=extra_headers,
         cache_control=_NO_STORE,
         unit=unit_ctx,
         campaign=uc_ctx,
         obligations=obligations,
+        stale_warning=stale_warning,
         new_idempotency_key=_new_idempotency_key,
     )
 
@@ -434,7 +483,19 @@ def _ui_we_owe_action(
         payload["source"] = data.get("source")
     _copy_opt_reason(payload, data)
     _copy_opt_idempotency(payload, data)
-    handler(child_request(req, body=payload))
+    try:
+        handler(child_request(req, body=payload))
+    except AppError as exc:
+        if _is_stale_conflict(exc):
+            return _render_we_owe(
+                req,
+                meta,
+                uc,
+                stale_warning=_STALE_WE_OWE_WARNING,
+                status_code=409,
+                extra_headers=_stale_headers("kw-uc-tab-panel"),
+            )
+        raise
     return with_toast(_render_we_owe(req, meta, uc), toast_msg)
 
 
@@ -473,11 +534,28 @@ def _decorate_opp_event(ev: Mapping[str, Any], tz_name: str) -> dict[str, Any]:
     }
 
 
-def _render_opportunities(req: HttpRequest, campaign_id: str) -> HttpResponse:
-    from . import rest_show_and_sell as rest
+def _require_opp_campaign_origin(caller_id: str, raw_cid: str) -> tuple[str, dict[str, Any], str, str]:
+    cid, camp = _load_campaign_by_id(raw_cid)
+    pid = str(camp["profileId"])
+    _require_profile_write(caller_id, pid)
+    origin, err = unit_auth.resolve_active_unit_origin_status(cid, camp, use_batch_get=False)
+    uc_pk = str(origin.get("unitCampaignId") or "")
+    if err is not None or not uc_pk:
+        raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
+    return cid, camp, pid, uc_pk
 
+
+def _render_opportunities(
+    req: HttpRequest,
+    campaign_id: str,
+    *,
+    verified_campaign: tuple[str, dict[str, Any]] | None = None,
+) -> HttpResponse:
     data = parse_json_response(
-        rest.list_campaign_opportunities(child_request(req, path_params={"campaignId": campaign_id}))
+        list_campaign_opportunities(
+            child_request(req, path_params={"campaignId": campaign_id}),
+            verified_campaign=verified_campaign,
+        )
     )
     tz_name = str(data.get("timezone") or "UTC")
     events = [_decorate_opp_event(ev, tz_name) for ev in data["events"]]
@@ -499,33 +577,27 @@ def _ui_opportunities(req: HttpRequest) -> HttpResponse:
 
 
 def _ui_opp_signup(req: HttpRequest) -> HttpResponse:
-    from . import rest_show_and_sell as rest
-
     caller_id = common.require_caller_id(req)
-    cid, camp = rest._load_campaign_by_id(req.path_params["campaignId"])
-    pid = str(camp["profileId"])
-    rest._require_profile_write(caller_id, pid)
+    cid, camp, pid, uc_pk = _require_opp_campaign_origin(caller_id, req.path_params["campaignId"])
     data = parse_request_data(req)
     payload: dict[str, Any] = {"profileId": pid}
     _copy_opt_idempotency(payload, data)
-    rest.create_slot_signup(
+    create_slot_signup(
         child_request(
             req,
             path_params={"showAndSellId": req.path_params["showAndSellId"], "slotId": req.path_params["slotId"]},
             body=payload,
-        )
+        ),
+        participant_only=True,
+        expected_uc_pk=uc_pk,
     )
-    return with_toast(_render_opportunities(req, cid), "Signed up for shift")
+    return with_toast(_render_opportunities(req, cid, verified_campaign=(cid, camp)), "Signed up for shift")
 
 
 def _ui_opp_cancel(req: HttpRequest) -> HttpResponse:
-    from . import rest_show_and_sell as rest
-
     caller_id = common.require_caller_id(req)
-    cid, camp = rest._load_campaign_by_id(req.path_params["campaignId"])
-    pid = str(camp["profileId"])
-    rest._require_profile_write(caller_id, pid)
-    rest.cancel_slot_signup(
+    cid, camp, pid, uc_pk = _require_opp_campaign_origin(caller_id, req.path_params["campaignId"])
+    cancel_slot_signup(
         child_request(
             req,
             path_params={
@@ -533,17 +605,29 @@ def _ui_opp_cancel(req: HttpRequest) -> HttpResponse:
                 "slotId": req.path_params["slotId"],
                 "profileId": pid,
             },
-        )
+        ),
+        participant_only=True,
+        expected_uc_pk=uc_pk,
     )
-    return with_toast(_render_opportunities(req, cid), "Shift signup cancelled")
+    return with_toast(_render_opportunities(req, cid, verified_campaign=(cid, camp)), "Shift signup cancelled")
 
 
-def _load_event_detail(req: HttpRequest) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+def _load_event_detail(
+    req: HttpRequest,
+    *,
+    sections: frozenset[str],
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     caller_id = common.require_caller_id(req)
-    meta, uc, _ = common.load_event_for_admin(caller_id, req.path_params["showAndSellId"])
+    meta, uc, event = common.load_event_for_admin(caller_id, req.path_params["showAndSellId"])
     catalog_name, _ = _load_catalog(str(uc["catalogId"]))
     unit_ctx, uc_ctx = _uc_header_ctx(meta, uc, catalog_name)
-    detail = parse_json_response(get_show_and_sell(child_request(req)))
+    detail = parse_json_response(
+        get_show_and_sell(
+            child_request(req),
+            verified_context=(meta, uc, event),
+            sections=sections,
+        )
+    )
     detail["event"]["statusClass"] = _status_class(str(detail["event"]["status"]))
     return unit_ctx, uc_ctx, detail["event"], detail
 
@@ -574,12 +658,16 @@ def _active_signups_by_slot(signups: Sequence[Mapping[str, Any]]) -> dict[str, l
 
 
 def _decorate_admin_slot(slot: Mapping[str, Any], signups: Sequence[dict[str, Any]], tz_name: str) -> dict[str, Any]:
-    start_local = format_unit_local_datetime(str(slot["startAt"]), tz_name)
-    end_local = format_unit_local_datetime(str(slot["endAt"]), tz_name)
+    start_at = str(slot["startAt"])
+    end_at = str(slot["endAt"])
+    start_local = format_unit_local_datetime(start_at, tz_name)
+    end_local = format_unit_local_datetime(end_at, tz_name)
     return {
         **dict(slot),
         "startLocal": start_local,
         "endLocal": end_local,
+        "startLocalInput": _to_local_input(start_at, tz_name),
+        "endLocalInput": _to_local_input(end_at, tz_name),
         "dateRange": f"{start_local} - {end_local}",
         "signups": list(signups),
         "errorId": _safe_error_id("kw-slot-error", str(slot["slotId"])),
@@ -593,14 +681,22 @@ def _can_cancel_event(ev: Mapping[str, Any]) -> bool:
     return common.now_utc() < start_dt
 
 
-def _render_slots(req: HttpRequest) -> HttpResponse:
-    unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req)
+def _render_slots(
+    req: HttpRequest,
+    *,
+    stale_warning: str | None = None,
+    status_code: int = 200,
+    extra_headers: Mapping[str, str] | None = None,
+) -> HttpResponse:
+    unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req, sections=frozenset({"slots"}))
     tz_name = str(detail["timezone"])
     by_slot = _active_signups_by_slot(detail["signups"])
     slots = [_decorate_admin_slot(slot, by_slot.get(str(slot["slotId"]), []), tz_name) for slot in ev_ctx["slots"]]
     status = ev_ctx["status"]
     return render_ui(
         "show_and_sell/slots.html",
+        status_code=status_code,
+        headers=extra_headers,
         cache_control=_NO_STORE,
         unit=unit_ctx,
         campaign=uc_ctx,
@@ -614,8 +710,24 @@ def _render_slots(req: HttpRequest) -> HttpResponse:
         can_edit_work=status in {"ACTIVE", "ENDED", "REOPENED"},
         can_edit_settings=status in {"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"},
         can_add_scouts=status in {"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"} and uc_ctx["isActive"],
+        stale_warning=stale_warning,
         new_idempotency_key=_new_idempotency_key,
     )
+
+
+def _run_slots_mutation(req: HttpRequest, action: Callable[[], Any], toast_msg: str) -> HttpResponse:
+    try:
+        action()
+    except AppError as exc:
+        if _is_stale_conflict(exc):
+            return _render_slots(
+                req,
+                stale_warning=_STALE_EVENT_WARNING,
+                status_code=409,
+                extra_headers=_stale_headers("kw-ss-tab-panel"),
+            )
+        raise
+    return with_toast(_render_slots(req), toast_msg)
 
 
 def _ui_event_slots(req: HttpRequest) -> HttpResponse:
@@ -634,8 +746,11 @@ def _ui_update_settings(req: HttpRequest) -> HttpResponse:
         "splitMethod": data.get("splitMethod"),
         "weOweEnabled": parse_bool_field(data, "weOweEnabled"),
     }
-    update_show_and_sell(child_request(req, body=payload))
-    return with_toast(_render_slots(req), "Event settings updated")
+    return _run_slots_mutation(
+        req,
+        lambda: update_show_and_sell(child_request(req, body=payload)),
+        "Event settings updated",
+    )
 
 
 def _ui_cancel_event(req: HttpRequest) -> HttpResponse:
@@ -647,8 +762,11 @@ def _ui_cancel_event(req: HttpRequest) -> HttpResponse:
         "reason": data.get("reason"),
     }
     _copy_opt_idempotency(payload, data)
-    cancel_show_and_sell(child_request(req, body=payload))
-    return with_toast(_render_slots(req), "Event cancelled")
+    return _run_slots_mutation(
+        req,
+        lambda: cancel_show_and_sell(child_request(req, body=payload)),
+        "Event cancelled",
+    )
 
 
 def _ui_update_slots(req: HttpRequest) -> HttpResponse:
@@ -659,34 +777,31 @@ def _ui_update_slots(req: HttpRequest) -> HttpResponse:
         "expectedVersion": parse_int_field(data, "expectedVersion", "expectedVersion", minimum=1),
         "slots": _parse_slots(data, str(meta.get("timezone", "UTC")), assign_id=True),
     }
-    update_show_and_sell_slots(child_request(req, body=payload))
-    return with_toast(_render_slots(req), "Slots updated")
+    return _run_slots_mutation(
+        req,
+        lambda: update_show_and_sell_slots(child_request(req, body=payload)),
+        "Slots updated",
+    )
 
 
 def _ui_admin_signup(req: HttpRequest) -> HttpResponse:
-    from . import rest_show_and_sell as rest
-
     caller_id = common.require_caller_id(req)
     common.load_event_for_admin(caller_id, req.path_params["showAndSellId"])
     data = parse_request_data(req)
     payload: dict[str, Any] = {"profileId": data.get("profileId")}
     _copy_opt_idempotency(payload, data)
-    rest.create_slot_signup(child_request(req, body=payload))
+    create_slot_signup(child_request(req, body=payload))
     return with_toast(_render_slots(req), "Scout signed up for slot")
 
 
 def _ui_admin_cancel_signup(req: HttpRequest) -> HttpResponse:
-    from . import rest_show_and_sell as rest
-
     caller_id = common.require_caller_id(req)
     common.load_event_for_admin(caller_id, req.path_params["showAndSellId"])
-    rest.cancel_slot_signup(child_request(req))
+    cancel_slot_signup(child_request(req))
     return with_toast(_render_slots(req), "Signup cancelled")
 
 
 def _ui_confirm_work(req: HttpRequest) -> HttpResponse:
-    from . import rest_show_and_sell as rest
-
     caller_id = common.require_caller_id(req)
     common.load_event_for_admin(caller_id, req.path_params["showAndSellId"])
     data = parse_request_data(req)
@@ -695,8 +810,11 @@ def _ui_confirm_work(req: HttpRequest) -> HttpResponse:
     }
     if _has_present_field(data, "expectedVersion"):
         payload["expectedVersion"] = parse_int_field(data, "expectedVersion", "expectedVersion", minimum=1)
-    rest.confirm_signup_work(child_request(req, body=payload))
-    return with_toast(_render_slots(req), "Work minutes confirmed")
+    return _run_slots_mutation(
+        req,
+        lambda: confirm_signup_work(child_request(req, body=payload)),
+        "Work minutes confirmed",
+    )
 
 
 def _build_alloc_rows(
@@ -721,17 +839,27 @@ def _build_alloc_rows(
     return rows
 
 
-def _render_allocations(req: HttpRequest, *, warnings: Sequence[Mapping[str, Any]] = ()) -> HttpResponse:
-    unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req)
+def _render_allocations(
+    req: HttpRequest,
+    *,
+    warnings: Sequence[Mapping[str, Any]] = (),
+    stale_warning: str | None = None,
+    status_code: int = 200,
+    extra_headers: Mapping[str, str] | None = None,
+) -> HttpResponse:
+    unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req, sections=frozenset({"allocations"}))
     rows = _build_alloc_rows(uc_ctx["unitCampaignId"], detail["products"], detail["allocations"])
     return render_ui(
         "show_and_sell/allocations.html",
+        status_code=status_code,
+        headers=extra_headers,
         cache_control=_NO_STORE,
         unit=unit_ctx,
         campaign=uc_ctx,
         event=ev_ctx,
         allocations=rows,
         warnings=list(warnings),
+        stale_warning=stale_warning,
         can_edit_allocations=ev_ctx["status"] in {"SCHEDULED", "ACTIVE", "ENDED"},
     )
 
@@ -740,9 +868,13 @@ def _ui_event_allocations(req: HttpRequest) -> HttpResponse:
     return _render_allocations(req)
 
 
-def _ui_set_allocations(req: HttpRequest) -> HttpResponse:
-    from . import rest_show_and_sell as rest
+def _alloc_toast(req: HttpRequest, warnings: Sequence[Mapping[str, Any]]) -> HttpResponse:
+    resp = _render_allocations(req, warnings=warnings)
+    message = "Allocations saved with sequential over-assignment warnings" if warnings else "Allocations updated"
+    return with_toast(resp, message, severity="warning" if warnings else "success")
 
+
+def _ui_set_allocations(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     common.load_event_for_admin(caller_id, req.path_params["showAndSellId"])
     data = parse_request_data(req)
@@ -750,14 +882,18 @@ def _ui_set_allocations(req: HttpRequest) -> HttpResponse:
         "expectedVersion": parse_int_field(data, "expectedVersion", "expectedVersion", minimum=1),
         "allocations": _parse_alloc_pairs(data),
     }
-    res = parse_json_response(rest.set_event_allocations(child_request(req, body=payload)))
-    warnings = res.get("warnings") or []
-    resp = _render_allocations(req, warnings=warnings)
-    return with_toast(
-        resp,
-        "Allocations saved with sequential over-assignment warnings" if warnings else "Allocations updated",
-        severity="warning" if warnings else "success",
-    )
+    try:
+        res = parse_json_response(set_event_allocations(child_request(req, body=payload)))
+    except AppError as exc:
+        if _is_stale_conflict(exc):
+            return _render_allocations(
+                req,
+                stale_warning=_STALE_EVENT_WARNING,
+                status_code=409,
+                extra_headers=_stale_headers("kw-ss-tab-panel"),
+            )
+        raise
+    return _alloc_toast(req, res.get("warnings") or [])
 
 
 def _custom_payment_options(payment_methods: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -802,6 +938,7 @@ def _sale_edit_payload(sale: Mapping[str, Any], payment_display: str, other_deta
     return {
         "saleId": str(sale["saleId"]),
         "saleAt": str(sale["saleAt"]),
+        "revision": int(sale.get("revision", 1)),
         "paymentMethod": payment_display,
         "otherDetails": _str_or_empty(other_details),
         "buyerName": _str_or_empty(sale.get("buyerName")),
@@ -826,7 +963,7 @@ def _decorate_sale_row(sale: Mapping[str, Any], tz_name: str) -> dict[str, Any]:
 
 
 def _ui_event_sales(req: HttpRequest) -> HttpResponse:
-    unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req)
+    unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req, sections=frozenset({"sales"}))
     tz_name = str(detail["timezone"])
     config = {
         "showAndSellId": ev_ctx["showAndSellId"],
@@ -870,7 +1007,7 @@ def _print_products(
 
 
 def _ui_event_print(req: HttpRequest) -> HttpResponse:
-    unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req)
+    unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req, sections=frozenset({"print"}))
     tz_name = str(detail["timezone"])
     start_local = format_unit_local_datetime(str(ev_ctx["startAt"]), tz_name)
     end_local = format_unit_local_datetime(str(ev_ctx["endAt"]), tz_name)
@@ -1007,7 +1144,7 @@ def _build_finalization_config(
 
 
 def _ui_event_finalization(req: HttpRequest) -> HttpResponse:
-    unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req)
+    unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req, sections=frozenset({"finalization"}))
     tz_name = str(detail["timezone"])
     finalizations = detail["finalizations"]
     config = _build_finalization_config(ev_ctx, detail, finalizations)

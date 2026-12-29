@@ -66,6 +66,17 @@ _MOVEMENT_LABELS: dict[str, str] = {
     "ORDER_FULFILLMENT_SCOUT_CUSTODY": "Order Fulfilled (Scout Custody)",
     "ORDER_FULFILLMENT_EXTERNAL_COUNCIL": "Order Fulfilled (External Council)",
     "ORDER_FULFILLMENT_REVERSAL": "Fulfillment Reversed",
+    "EVENT_ALLOCATION_RELEASE": "Event Allocation Released",
+    "EVENT_AUTO_REDUCE": "Event Allocation Auto-Reduced",
+    "SHOW_AND_SELL_FINALIZATION_VARIANCE": "Show & Sell Finalization Variance",
+    "SHOW_AND_SELL_SALE": "Show & Sell Sale",
+    "SHOW_AND_SELL_SALE_CORRECTION": "Show & Sell Sale Corrected",
+    "SHOW_AND_SELL_SALE_VOID": "Show & Sell Sale Voided",
+    "WE_OWE_RESERVE": "We Owe Reserved",
+    "WE_OWE_RELEASE": "We Owe Released",
+    "WE_OWE_FULFILLMENT": "We Owe Fulfilled (Kernel Stock)",
+    "WE_OWE_EXTERNAL_FULFILLMENT": "We Owe Fulfilled (External Council)",
+    "WE_OWE_CANCEL": "We Owe Cancelled",
 }
 
 VerifiedUc = tuple[dict[str, Any], dict[str, Any]]
@@ -214,23 +225,21 @@ def _decorate_orders(
     return [_decorate_order(order, product_names) for order in orders]
 
 
+def _normalize_order_sort_date(raw_date: str) -> str:
+    if _ISO_DATE_RE.fullmatch(raw_date):
+        return f"{raw_date}T00:00:00.000000Z"
+    try:
+        return datetime.fromisoformat(raw_date.replace("Z", "+00:00")).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    except ValueError:
+        return raw_date
+
+
 def _order_sort_tuple(order: Mapping[str, Any]) -> tuple[str, str]:
     sort_key = order.get("orderSortKey")
+    order_id = str(order.get("orderId") or "")
     if isinstance(sort_key, str) and sort_key.strip():
-        return sort_key, str(order.get("orderId") or "")
-    raw_date = str(order.get("orderDate") or "")
-    if _ISO_DATE_RE.fullmatch(raw_date):
-        sort_date = f"{raw_date}T00:00:00.000000Z"
-    else:
-        try:
-            sort_date = (
-                datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
-                .astimezone(UTC)
-                .strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-            )
-        except ValueError:
-            sort_date = raw_date
-    return sort_date, str(order.get("orderId") or "")
+        return sort_key, order_id
+    return _normalize_order_sort_date(str(order.get("orderDate") or "")), order_id
 
 
 def _is_older_than_page_tail(

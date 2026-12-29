@@ -11,7 +11,7 @@
   <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-events-heading">
     <h2 id="kw-ss-events-heading" class="kw-h6">Show &amp; Sell Events</h2>
     {% if events %}
-    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Show and Sell events table">
+    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Show &amp; Sell events table">
       <table class="kw-table kw-table--compact">
         <thead class="kw-table-head-muted">
           <tr>
@@ -70,6 +70,7 @@
       hx-target-404="#kw-ss-create-error"
       hx-target-409="#kw-ss-create-error"
       hx-target-422="#kw-ss-create-error"
+      hx-target-error="#kw-ss-create-error"
       hx-disabled-elt="find button[type='submit']"
     >
       <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
@@ -121,25 +122,56 @@
         {% endif %}
       </fieldset>
 
-      <fieldset class="kw-stack kw-stack--sm">
-        <legend class="kw-label">Initial Shift Slot</legend>
-        <div class="kw-unit-form-grid">
-          <div class="kw-field">
-            <label class="kw-label" for="kw-ss-slot-label">Slot Label</label>
-            <input id="kw-ss-slot-label" class="kw-input" type="text" name="slotLabel" maxlength="100" required>
+      <fieldset class="kw-stack kw-stack--sm" data-ss-slots-editor data-max-slots="20" data-min-slots="1">
+        <legend class="kw-label">Shift Slots</legend>
+        <div class="kw-stack kw-stack--sm" data-ss-slots-list>
+          <div class="kw-unit-form-grid" data-ss-slot-row>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-ss-slot-label-1">Slot Label</label>
+              <input id="kw-ss-slot-label-1" class="kw-input" type="text" name="slotLabel" maxlength="100" pattern=".*\S.*" required>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-ss-slot-start-1">Slot Start ({{ unit.timezone }})</label>
+              <input id="kw-ss-slot-start-1" class="kw-input" type="datetime-local" name="slotStartAt" required>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-ss-slot-end-1">Slot End ({{ unit.timezone }})</label>
+              <input id="kw-ss-slot-end-1" class="kw-input" type="datetime-local" name="slotEndAt" required>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-ss-slot-cap-1">Capacity</label>
+              <input id="kw-ss-slot-cap-1" class="kw-input" type="number" name="slotCapacity" min="1" max="100" step="1" value="2" required>
+            </div>
+            <div class="kw-field">
+              <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-ss-remove-slot disabled>Remove</button>
+            </div>
           </div>
-          <div class="kw-field">
-            <label class="kw-label" for="kw-ss-slot-start">Slot Start ({{ unit.timezone }})</label>
-            <input id="kw-ss-slot-start" class="kw-input" type="datetime-local" name="slotStartAt" required>
+        </div>
+        <template data-ss-slot-template>
+          <div class="kw-unit-form-grid" data-ss-slot-row>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-ss-slot-label-0">Slot Label</label>
+              <input id="kw-ss-slot-label-0" class="kw-input" type="text" name="slotLabel" maxlength="100" pattern=".*\S.*" required>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-ss-slot-start-0">Slot Start ({{ unit.timezone }})</label>
+              <input id="kw-ss-slot-start-0" class="kw-input" type="datetime-local" name="slotStartAt" required>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-ss-slot-end-0">Slot End ({{ unit.timezone }})</label>
+              <input id="kw-ss-slot-end-0" class="kw-input" type="datetime-local" name="slotEndAt" required>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-ss-slot-cap-0">Capacity</label>
+              <input id="kw-ss-slot-cap-0" class="kw-input" type="number" name="slotCapacity" min="1" max="100" step="1" value="2" required>
+            </div>
+            <div class="kw-field">
+              <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-ss-remove-slot>Remove</button>
+            </div>
           </div>
-          <div class="kw-field">
-            <label class="kw-label" for="kw-ss-slot-end">Slot End ({{ unit.timezone }})</label>
-            <input id="kw-ss-slot-end" class="kw-input" type="datetime-local" name="slotEndAt" required>
-          </div>
-          <div class="kw-field">
-            <label class="kw-label" for="kw-ss-slot-cap">Capacity</label>
-            <input id="kw-ss-slot-cap" class="kw-input" type="number" name="slotCapacity" min="1" max="100" step="1" value="2" required>
-          </div>
+        </template>
+        <div class="kw-sales-desk__actions">
+          <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-ss-add-slot>Add Slot</button>
         </div>
       </fieldset>
 

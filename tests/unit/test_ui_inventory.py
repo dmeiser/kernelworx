@@ -805,3 +805,46 @@ def test_ui_round2_auth_before_parse_replay_overlay_and_template_attrs() -> None
     a_soup = BeautifulSoup(append_resp["body"], "html.parser")
     assert a_soup.select_one(f"#{ui_inventory._order_error_id('ORDER#camp-1#page2')}") is not None
     assert a_soup.select_one("#kw-order-error-1") is None
+
+
+def test_movement_labels_cover_all_domain_types_and_hx_target_error() -> None:
+    from src.domain import inventory as inv_d
+
+    assert set(ui_inventory._MOVEMENT_LABELS.keys()) == inv_d.MOVEMENT_TYPES
+    _seed_base(basis="PHYSICAL_STOCK")
+    _seed_order()
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"CUSTODY#{SCOUT_2}#{BUTTER}",
+            "profileId": SCOUT_2,
+            "campaignId": CAMP_2,
+            "productId": BUTTER,
+            "withScoutQty": 1,
+            "version": 1,
+        }
+    )
+    panel = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/panel")
+    assert panel["statusCode"] == 200
+    for form in BeautifulSoup(panel["body"], "html.parser").select("form"):
+        assert form.get("hx-target-error"), form
+
+    _ui_call(
+        "POST",
+        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/receipts",
+        form={"productId": BUTTER, "quantity": "3", "expectedVersion": "0"},
+    )
+    _ui_call(
+        "POST",
+        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        form={
+            "lineItemId": "line-1",
+            "source": "KERNEL_STOCK",
+            "quantity": "1",
+            "expectedFulfillmentVersion": "0",
+        },
+    )
+    fulfill = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/fulfillment")
+    assert fulfill["statusCode"] == 200
+    for form in BeautifulSoup(fulfill["body"], "html.parser").select("form"):
+        assert form.get("hx-target-error"), form

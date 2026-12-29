@@ -15,7 +15,7 @@
     event.locationName,
     subtitle=event.get('address') or ('Split: ' ~ event.splitMethod),
     back_href='/units/' ~ unit_enc ~ '/campaigns/' ~ uc_enc ~ '/show-sells',
-    back_aria_label='Back to Show and Sell events'
+    back_aria_label='Back to Show & Sell events'
   ) %}
     <span class="kw-status-chip kw-status-chip--{{ event.statusClass }}">{{ event.status }}</span>
   {% endcall %}
@@ -28,7 +28,7 @@
 <div class="kw-stack kw-stack--lg kw-unit-page" data-kw-shell-key="ss|{{ unit.unitId }}|{{ campaign.unitCampaignId }}|{{ event.showAndSellId }}">
   {{ ss_shell_header(unit, campaign, event) }}
 
-  <div role="tablist" aria-label="Show and Sell tabs" class="kw-tabs">
+  <div role="tablist" aria-label="Show &amp; Sell tabs" class="kw-tabs">
     <button
       type="button"
       role="tab"

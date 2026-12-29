@@ -1,7 +1,12 @@
 {# cspell:ignore hx kw testid urlencode #}
 {% from 'partials/macros.html' import empty_state, page_header %}
-<div class="kw-stack kw-stack--lg" data-testid="ss-opportunities-page">
-  {{ page_header('Show & Sell Opportunities', subtitle=unit_display_name or 'View and join upcoming unit booth shifts') }}
+<div class="kw-stack kw-stack--lg kw-unit-page" data-testid="ss-opportunities-page">
+  {{ page_header(
+    'Show & Sell Opportunities',
+    subtitle=unit_display_name or 'View and join upcoming unit booth shifts',
+    back_href='/scouts/' ~ (profile_id | urlencode) ~ '/campaigns/' ~ (campaign_id | urlencode) ~ '/orders',
+    back_aria_label='Back to campaign orders'
+  ) }}
   <div id="kw-opp-error" class="kw-error-slot"></div>
 
   {% if not joined %}

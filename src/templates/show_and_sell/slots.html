@@ -1,8 +1,12 @@
 {# cspell:ignore datetime hx kw oob testid urlencode #}
+{% from 'partials/macros.html' import callout %}
 {% from 'show_and_sell/event_shell.html' import ss_shell_header %}
 {% set ev_enc = event.showAndSellId | urlencode %}
 {{ ss_shell_header(unit, campaign, event, oob=True) }}
 <div class="kw-stack kw-stack--lg" data-kw-show-sell-panel>
+  {% if stale_warning is defined and stale_warning %}
+  {{ callout(stale_warning, severity='warning') }}
+  {% endif %}
   <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-slots-heading">
     <h2 id="kw-ss-slots-heading" class="kw-h6">Shift Slots &amp; Signups</h2>
     <div class="kw-slot-grid">
@@ -136,29 +140,62 @@
       hx-disabled-elt="find button[type='submit']"
     >
       <input type="hidden" name="expectedVersion" value="{{ event.version }}">
-      {% for slot in slots %}
-      <div class="kw-unit-form-grid">
-        <input type="hidden" name="slotId" value="{{ slot.slotId }}">
-        <div class="kw-field">
-          <label class="kw-label" for="kw-edit-slot-label-{{ loop.index }}">Label</label>
-          <input id="kw-edit-slot-label-{{ loop.index }}" class="kw-input" type="text" name="slotLabel" value="{{ slot.label }}" maxlength="100" pattern=".*\S.*" required>
+      <div class="kw-stack kw-stack--sm" data-ss-slots-editor data-max-slots="20" data-min-slots="1">
+        <div class="kw-stack kw-stack--sm" data-ss-slots-list>
+          {% for slot in slots %}
+          {% set has_signups = slot.activeCount > 0 %}
+          <div class="kw-unit-form-grid" data-ss-slot-row{% if has_signups %} data-has-signups="true"{% endif %}>
+            <input type="hidden" name="slotId" value="{{ slot.slotId }}">
+            <div class="kw-field">
+              <label class="kw-label" for="kw-edit-slot-label-{{ loop.index }}">Label</label>
+              <input id="kw-edit-slot-label-{{ loop.index }}" class="kw-input" type="text" name="slotLabel" value="{{ slot.label }}" maxlength="100" pattern=".*\S.*" required>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-edit-slot-start-{{ loop.index }}">Start ({{ timezone }})</label>
+              <input id="kw-edit-slot-start-{{ loop.index }}" class="kw-input" type="datetime-local" name="slotStartAt" value="{{ slot.startLocalInput }}" required>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-edit-slot-end-{{ loop.index }}">End ({{ timezone }})</label>
+              <input id="kw-edit-slot-end-{{ loop.index }}" class="kw-input" type="datetime-local" name="slotEndAt" value="{{ slot.endLocalInput }}" required>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-edit-slot-cap-{{ loop.index }}">Capacity</label>
+              <input id="kw-edit-slot-cap-{{ loop.index }}" class="kw-input" type="number" name="slotCapacity" min="1" max="100" step="1" value="{{ slot.capacity }}" required>
+            </div>
+            <div class="kw-field">
+              <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-ss-remove-slot{% if has_signups or (slots | length) <= 1 %} disabled{% endif %}>Remove</button>
+            </div>
+          </div>
+          {% endfor %}
         </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-edit-slot-start-{{ loop.index }}">Start (UTC ISO)</label>
-          <input id="kw-edit-slot-start-{{ loop.index }}" class="kw-input" type="text" name="slotStartAt" value="{{ slot.startAt }}" required>
+        <template data-ss-slot-template>
+          <div class="kw-unit-form-grid" data-ss-slot-row>
+            <input type="hidden" name="slotId" value="">
+            <div class="kw-field">
+              <label class="kw-label" for="kw-edit-slot-label-0">Label</label>
+              <input id="kw-edit-slot-label-0" class="kw-input" type="text" name="slotLabel" value="" maxlength="100" pattern=".*\S.*" required>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-edit-slot-start-0">Start ({{ timezone }})</label>
+              <input id="kw-edit-slot-start-0" class="kw-input" type="datetime-local" name="slotStartAt" value="" required>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-edit-slot-end-0">End ({{ timezone }})</label>
+              <input id="kw-edit-slot-end-0" class="kw-input" type="datetime-local" name="slotEndAt" value="" required>
+            </div>
+            <div class="kw-field">
+              <label class="kw-label" for="kw-edit-slot-cap-0">Capacity</label>
+              <input id="kw-edit-slot-cap-0" class="kw-input" type="number" name="slotCapacity" min="1" max="100" step="1" value="2" required>
+            </div>
+            <div class="kw-field">
+              <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-ss-remove-slot>Remove</button>
+            </div>
+          </div>
+        </template>
+        <div class="kw-sales-desk__actions">
+          <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-ss-add-slot{% if (slots | length) >= 20 %} disabled{% endif %}>Add Slot</button>
+          <button type="submit" class="kw-btn kw-btn--outlined">Save Slots</button>
         </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-edit-slot-end-{{ loop.index }}">End (UTC ISO)</label>
-          <input id="kw-edit-slot-end-{{ loop.index }}" class="kw-input" type="text" name="slotEndAt" value="{{ slot.endAt }}" required>
-        </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-edit-slot-cap-{{ loop.index }}">Capacity</label>
-          <input id="kw-edit-slot-cap-{{ loop.index }}" class="kw-input" type="number" name="slotCapacity" min="1" max="100" step="1" value="{{ slot.capacity }}" required>
-        </div>
-      </div>
-      {% endfor %}
-      <div class="kw-sales-desk__actions">
-        <button type="submit" class="kw-btn kw-btn--outlined">Save Slots</button>
       </div>
     </form>
   </section>

@@ -57,6 +57,7 @@
                   data-sale-id="{{ sale.saleId }}"
                   data-show-and-sell-id="{{ event.showAndSellId }}"
                   data-expected-version="{{ event.version }}"
+                  data-expected-revision="{{ sale.revision }}"
                   data-void-url="/api/v1/show-and-sells/{{ ev_enc }}/sales/{{ sale.saleId | urlencode }}/void"
                   aria-label="Void sale {{ sale.saleId }}"
                 >Void</button>

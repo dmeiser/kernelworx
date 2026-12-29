@@ -1,4 +1,4 @@
-# cspell:ignore doseq testid tojson
+# cspell:ignore doseq reswap retarget testid tojson
 from __future__ import annotations
 
 import json
@@ -330,9 +330,384 @@ def test_templates_have_no_unsafe_directives_or_inline_styles() -> None:
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"\|\s*safe\b|\{%[-+]?\s*autoescape\b", text, re.IGNORECASE), path
         assert 'style="' not in text, path
+        assert "Show and Sell" not in text, path
         forbidden_brand = "Kernel" + "worx"
         for marker in ("TO" + "DO", "FIX" + "ME", "X" * 3, forbidden_brand):
             assert marker not in text, path
+    ui_source = (REPO_ROOT / "src" / "handlers" / "ui_show_and_sell.py").read_text(encoding="utf-8")
+    assert "Show and Sell" not in ui_source
+    assert "rest_show_and_sell" not in ui_source
+    assert not hasattr(rest_show_and_sell, "_load_campaign_by_id")
+    assert not hasattr(rest_show_and_sell, "_require_profile_write")
+
+
+def test_p5_r2_ui_slot_editors_hx_target_error_and_opportunities_shell() -> None:
+    _seed_base()
+    ev = _create_event()
+    eid = ev["showAndSellId"]
+    enc_ev = quote(eid, safe="")
+    slot_id = ev["slots"][0]["slotId"]
+    enc_slot = quote(slot_id, safe="")
+
+    # Unit list slot editor DOM contract + hx-target-error + Show & Sell aria-label
+    ul_resp = _ui("GET", f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}")
+    assert ul_resp["statusCode"] == 200
+    ul_soup = BeautifulSoup(ul_resp["body"], "html.parser")
+    create_form = ul_soup.select_one('[data-testid="ss-create-form"]')
+    assert create_form is not None and create_form.get("hx-target-error") == "#kw-ss-create-error"
+    editor = create_form.select_one('[data-ss-slots-editor][data-max-slots="20"][data-min-slots="1"]')
+    assert editor is not None
+    assert editor.select_one("[data-ss-slots-list] [data-ss-slot-row]") is not None
+    assert editor.select_one("[data-ss-remove-slot]") is not None
+    assert editor.select_one("[data-ss-remove-slot]").has_attr("disabled")
+    assert editor.select_one("[data-ss-add-slot]") is not None
+    slot_template = editor.select_one("template[data-ss-slot-template]")
+    assert slot_template is not None and "data-ss-slot-row" in str(slot_template)
+
+    # Sign up scout so slot has activeCount > 0 -> data-has-signups="true" and remove disabled
+    assert (
+        _api("POST", f"/api/v1/show-and-sells/{enc_ev}/slots/{enc_slot}/signups", body={"profileId": SCOUT_1})[0] == 201
+    )
+    sl_resp = _ui("GET", f"/api/ui/show-and-sells/{enc_ev}/slots")
+    assert sl_resp["statusCode"] == 200
+    sl_soup = BeautifulSoup(sl_resp["body"], "html.parser")
+    sl_editor = sl_soup.select_one('[data-testid="ss-slot-editor-form"] [data-ss-slots-editor]')
+    assert sl_editor is not None
+    row = sl_editor.select_one("[data-ss-slots-list] [data-ss-slot-row]")
+    assert row is not None and row.get("data-has-signups") == "true"
+    assert row.select_one("[data-ss-remove-slot]").has_attr("disabled")
+    start_inp = row.select_one('input[name="slotStartAt"]')
+    end_inp = row.select_one('input[name="slotEndAt"]')
+    assert start_inp is not None and start_inp.get("type") == "datetime-local"
+    assert end_inp is not None and end_inp.get("type") == "datetime-local"
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", str(start_inp.get("value")))
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", str(end_inp.get("value")))
+    assert "Start (America/Denver)" in sl_editor.get_text()
+    assert sl_editor.select_one("template[data-ss-slot-template]") is not None
+    assert sl_editor.select_one("[data-ss-add-slot]") is not None
+
+    # Allocations form has hx-target-error
+    al_resp = _ui("GET", f"/api/ui/show-and-sells/{enc_ev}/allocations")
+    al_soup = BeautifulSoup(al_resp["body"], "html.parser")
+    al_form = al_soup.select_one('[data-testid="ss-allocations-form"]')
+    assert al_form is not None and al_form.get("hx-target-error") == "#kw-ss-alloc-error"
+
+    # Opportunities page has kw-unit-page and back_href to orders
+    opp_resp = _ui("GET", f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities", sub=PARENT_SUB)
+    opp_soup = BeautifulSoup(opp_resp["body"], "html.parser")
+    opp_root = opp_soup.select_one('[data-testid="ss-opportunities-page"]')
+    assert opp_root is not None and "kw-unit-page" in (opp_root.get("class") or [])
+    back_btn = opp_soup.select_one(".kw-page-header__back")
+    assert back_btn is not None
+    assert back_btn.get("data-nav") == f"/scouts/{ENC_S1}/campaigns/{ENC_CAMP_1}/orders"
+
+
+def test_p5_r2_ui_sec1_participant_only_and_origin_binding() -> None:
+    _seed_base(joined_camp2=False)
+    # Also grant PARENT_SUB UNIT_ADMIN so we prove participant_only=True still blocks ACTIVE event signup/cancel!
+    _table("units").put_item(
+        Item={
+            "pk": UNIT_PK,
+            "sk": f"GRANT#ACCOUNT#{PARENT_SUB}",
+            "unitId": UNIT_PK,
+            "accountId": f"ACCOUNT#{PARENT_SUB}",
+            "role": "UNIT_ADMIN",
+        }
+    )
+    # Second unit & event to test cross-UC origin mismatch
+    unit2 = "UNIT#u-other"
+    uc2 = "UC#uc-other"
+    _table("units").put_item(
+        Item={"pk": unit2, "sk": "METADATA", "unitId": unit2, "displayName": "Other", "timezone": "UTC"}
+    )
+    _table("units").put_item(
+        Item={
+            "pk": unit2,
+            "sk": f"GRANT#ACCOUNT#{PARENT_SUB}",
+            "unitId": unit2,
+            "accountId": f"ACCOUNT#{PARENT_SUB}",
+            "role": "UNIT_ADMIN",
+        }
+    )
+    _table("units").put_item(
+        Item={
+            "pk": uc2,
+            "sk": "METADATA",
+            "unitId": unit2,
+            "unitCampaignId": uc2,
+            "catalogId": CAT_ID,
+            "campaignName": "Other",
+            "campaignYear": 2026,
+            "isActive": True,
+        }
+    )
+    s_f, e_f = _future_window(hours=24, duration=4)
+    st, ev_other_data = _api(
+        "POST",
+        f"/api/v1/show-and-sells/unit-campaigns/{quote(uc2, safe='')}",
+        sub=PARENT_SUB,
+        body={
+            "locationName": "Other Booth",
+            "startAt": s_f,
+            "endAt": e_f,
+            "productIds": [PROD_1],
+            "slots": [{"label": "Shift", "startAt": s_f, "endAt": e_f, "capacity": 2}],
+        },
+    )
+    assert st == 201
+    ev_other = ev_other_data["event"]
+
+    # Unjoined campaign on signup/cancel -> 404
+    ev_fut = _create_event(location="Future Booth")
+    enc_ev_fut = quote(ev_fut["showAndSellId"], safe="")
+    enc_slot_fut = quote(ev_fut["slots"][0]["slotId"], safe="")
+    assert (
+        _ui(
+            "POST",
+            f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_2}/opportunities/{enc_ev_fut}/slots/{enc_slot_fut}/signup",
+            sub=ADMIN_SUB,
+        )["statusCode"]
+        == 404
+    )
+    assert (
+        _ui(
+            "POST",
+            f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_2}/opportunities/{enc_ev_fut}/slots/{enc_slot_fut}/cancel",
+            sub=ADMIN_SUB,
+        )["statusCode"]
+        == 404
+    )
+
+    # Cross-UC mismatch ({campaignId} UC != {showAndSellId} UC) -> 404 even for Unit Admin
+    assert (
+        _ui(
+            "POST",
+            f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities/{quote(ev_other['showAndSellId'], safe='')}/slots/{quote(ev_other['slots'][0]['slotId'], safe='')}/signup",
+            sub=PARENT_SUB,
+        )["statusCode"]
+        == 404
+    )
+
+    # ACTIVE event: parent who is also Unit Admin is blocked by participant_only=True
+    p_start, p_end = _past_window(hours_ago=1, duration=4)
+    ev_act = _create_event(location="Active Booth", start_at=p_start, end_at=p_end)
+    enc_act = quote(ev_act["showAndSellId"], safe="")
+    enc_act_slot = quote(ev_act["slots"][0]["slotId"], safe="")
+    blocked = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities/{enc_act}/slots/{enc_act_slot}/signup",
+        sub=PARENT_SUB,
+    )
+    assert blocked["statusCode"] == 409
+
+    # Even if admin signed them up directly, opp cancel route is blocked once ACTIVE
+    assert (
+        _api("POST", f"/api/v1/show-and-sells/{enc_act}/slots/{enc_act_slot}/signups", body={"profileId": SCOUT_1})[0]
+        == 201
+    )
+    blocked_cancel = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities/{enc_act}/slots/{enc_act_slot}/cancel",
+        sub=PARENT_SUB,
+    )
+    assert blocked_cancel["statusCode"] == 409
+
+
+def test_p5_r2_ui_stale_conflicts_on_all_9_versioned_routes() -> None:
+    _seed_base()
+    p_start, p_end = _past_window(hours_ago=6, duration=4)
+    ev_fut = _create_event(location="Future Stale")
+    enc_fut = quote(ev_fut["showAndSellId"], safe="")
+    ev_end = _create_event(location="Ended Stale", start_at=p_start, end_at=p_end, we_owe=True)
+    enc_end = quote(ev_end["showAndSellId"], safe="")
+    slot_end = ev_end["slots"][0]["slotId"]
+    enc_slot_end = quote(slot_end, safe="")
+
+    # Advance ev_fut to version 2 so expectedVersion=1 is stale on slots/settings/cancel/allocations
+    assert (
+        _api(
+            "PATCH",
+            f"/api/v1/show-and-sells/{enc_fut}",
+            body={"expectedVersion": 1, "locationName": "Future Moved"},
+        )[0]
+        == 200
+    )
+
+    for path, form in (
+        (
+            f"/api/ui/show-and-sells/{enc_fut}/slots",
+            [
+                ("expectedVersion", "1"),
+                ("slotId", ev_fut["slots"][0]["slotId"]),
+                ("slotLabel", "Shift A"),
+                ("slotStartAt", ev_fut["startAt"]),
+                ("slotEndAt", ev_fut["endAt"]),
+                ("slotCapacity", "2"),
+            ],
+        ),
+        (
+            f"/api/ui/show-and-sells/{enc_fut}/settings",
+            {"expectedVersion": "1", "locationName": "Stale", "splitMethod": "EQUAL"},
+        ),
+        (
+            f"/api/ui/show-and-sells/{enc_fut}/cancel",
+            {"expectedVersion": "1", "reason": "Stale cancel"},
+        ),
+    ):
+        resp = _ui("POST", path, form=form)
+        assert resp["statusCode"] == 409, path
+        assert resp["headers"]["HX-Retarget"] == "#kw-ss-tab-panel"
+        assert resp["headers"]["HX-Reswap"] == "innerHTML"
+        assert "updated elsewhere" in resp["body"]
+        assert "hx-swap-oob=" in resp["body"]
+        assert BeautifulSoup(resp["body"], "html.parser").select_one(".kw-callout--warning") is not None
+
+    # Allocations stale conflict
+    al_stale = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_fut}/allocations",
+        form=[("expectedVersion", "1"), ("productId", PROD_1), ("allocatedQty", "2")],
+    )
+    assert al_stale["statusCode"] == 409
+    assert al_stale["headers"]["HX-Retarget"] == "#kw-ss-tab-panel"
+    assert al_stale["headers"]["HX-Reswap"] == "innerHTML"
+    assert "updated elsewhere" in al_stale["body"]
+    assert BeautifulSoup(al_stale["body"], "html.parser").select_one(".kw-callout--warning") is not None
+
+    # Non-stale error on settings route re-raises (not swallowed as stale banner)
+    non_stale = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_end}/settings",
+        form={"expectedVersion": "1", "locationName": "Bad", "splitMethod": "BOGUS"},
+    )
+    assert non_stale["statusCode"] == 422
+
+    # Non-stale 409 on allocations (ALLOCATION_BELOW_SOLD after sale) re-raises
+    assert (
+        _api(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_end}/allocations",
+            body={"expectedVersion": 1, "allocations": [{"productId": PROD_1, "allocatedQty": 2}]},
+        )[0]
+        == 200
+    )
+    sale_time = (datetime.fromisoformat(p_start.replace("Z", "+00:00")) + timedelta(hours=1)).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    st, sale_data = _api(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_end}/sales",
+        body={
+            "expectedVersion": 2,
+            "saleAt": sale_time,
+            "paymentMethod": "Cash",
+            "buyerName": "Stale Buyer",
+            "items": [{"productId": PROD_1, "immediateQty": 1, "weOweQty": 2}],
+        },
+    )
+    assert st == 201
+    below_sold = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_end}/allocations",
+        form=[("expectedVersion", "3"), ("productId", PROD_1), ("allocatedQty", "0")],
+    )
+    assert below_sold["statusCode"] == 409
+    assert "updated elsewhere" not in below_sold["body"]
+
+    # Confirm work stale conflict
+    assert (
+        _api("POST", f"/api/v1/show-and-sells/{enc_end}/slots/{enc_slot_end}/signups", body={"profileId": SCOUT_1})[0]
+        == 201
+    )
+    assert (
+        _api(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_end}/slots/{enc_slot_end}/signups/{ENC_S1}/work",
+            body={"actualMinutes": 30, "expectedVersion": 1},
+        )[0]
+        == 200
+    )
+    work_stale = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_end}/slots/{enc_slot_end}/signups/{ENC_S1}/work",
+        form={"actualMinutes": "60", "expectedVersion": "1"},
+    )
+    assert work_stale["statusCode"] == 409
+    assert work_stale["headers"]["HX-Retarget"] == "#kw-ss-tab-panel"
+    assert work_stale["headers"]["HX-Reswap"] == "innerHTML"
+    assert "updated elsewhere" in work_stale["body"]
+
+    # Non-stale 409 on confirm_work (e.g. scheduled event) re-raises
+    assert (
+        _api(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_fut}/slots/{quote(ev_fut['slots'][0]['slotId'], safe='')}/signups",
+            body={"profileId": SCOUT_1},
+        )[0]
+        == 201
+    )
+    work_non_stale = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_fut}/slots/{quote(ev_fut['slots'][0]['slotId'], safe='')}/signups/{ENC_S1}/work",
+        form={"actualMinutes": "10", "expectedVersion": "1"},
+    )
+    assert work_non_stale["statusCode"] == 409
+    assert "updated elsewhere" not in work_non_stale["body"]
+
+    # We Owe stale conflict on all 4 actions + non-stale 409 re-raise
+    wid = quote(sale_data["createdWeOwe"][0]["weOweId"], safe="")
+    assert (
+        _api("POST", f"/api/v1/show-and-sells/we-owe/{wid}/reserve", body={"expectedVersion": 1, "quantity": 1})[0]
+        == 200
+    )
+    for action in ("reserve", "release", "fulfill", "cancel"):
+        form = {"expectedVersion": "1", "quantity": "1"}
+        if action == "fulfill":
+            form["source"] = "KERNEL_STOCK"
+        resp = _ui("POST", f"/api/ui/show-and-sells/we-owe/{wid}/{action}", form=form)
+        assert resp["statusCode"] == 409, action
+        assert resp["headers"]["HX-Retarget"] == "#kw-uc-tab-panel"
+        assert resp["headers"]["HX-Reswap"] == "innerHTML"
+        assert "updated elsewhere" in resp["body"]
+        assert "hx-swap-oob=" in resp["body"]
+        ow_soup = BeautifulSoup(resp["body"], "html.parser")
+        assert ow_soup.select_one(".kw-callout--warning") is not None
+        for f in ow_soup.select("form"):
+            assert f.get("hx-target-error") is not None
+
+    # Non-stale 409 on We Owe (release more than reserved) re-raises
+    ow_non_stale = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/we-owe/{wid}/release",
+        form={"expectedVersion": "2", "quantity": "99"},
+    )
+    assert ow_non_stale["statusCode"] == 409
+    assert "updated elsewhere" not in ow_non_stale["body"]
+
+
+def test_p5_r2_ui_tab_sections_passed_to_get_show_and_sell(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_base()
+    ev = _create_event(location="Sections Booth")
+    enc_ev = quote(ev["showAndSellId"], safe="")
+    captured: list[frozenset[str] | None] = []
+    orig_get = ui_show_and_sell.get_show_and_sell
+
+    def spy_get(req: HttpRequest, **kwargs: Any) -> Any:
+        assert kwargs.get("verified_context") is not None
+        captured.append(kwargs.get("sections"))
+        return orig_get(req, **kwargs)
+
+    monkeypatch.setattr(ui_show_and_sell, "get_show_and_sell", spy_get)
+    for tab, expected in (
+        ("slots", frozenset({"slots"})),
+        ("allocations", frozenset({"allocations"})),
+        ("sales", frozenset({"sales"})),
+        ("print", frozenset({"print"})),
+        ("finalization", frozenset({"finalization"})),
+    ):
+        captured.clear()
+        assert _ui("GET", f"/api/ui/show-and-sells/{enc_ev}/{tab}")["statusCode"] == 200
+        assert captured == [expected]
 
 
 def test_unit_list_and_create_event_flow() -> None:
@@ -417,8 +792,14 @@ def test_unit_list_inactive_uc_and_create_validation_errors() -> None:
     assert ui_show_and_sell._has_present_field({"expectedVersion": None}, "expectedVersion") is False
     assert ui_show_and_sell._has_present_field({"expectedVersion": "   "}, "expectedVersion") is False
     assert ui_show_and_sell._has_present_field({"expectedVersion": 2}, "expectedVersion") is True
-    assert ui_show_and_sell._to_utc_iso("2027-07-04T10:00:30", "America/Denver", "startAt").endswith("Z")
+    assert ui_show_and_sell._to_utc_iso("2027-07-04T10:00:30", "America/Denver", "startAt") == "2027-07-04T16:00:30Z"
+    assert ui_show_and_sell._to_utc_iso("2027-07-04T10:00Z", "America/Denver", "startAt") == "2027-07-04T10:00:00Z"
+    assert ui_show_and_sell._to_utc_iso("2027-07-04T10:00-06:00", "America/Denver", "startAt") == "2027-07-04T16:00:00Z"
     assert ui_show_and_sell._to_utc_iso("not-a-date", "America/Denver", "startAt") == "not-a-date"
+    assert ui_show_and_sell._to_local_input("2027-07-04T16:00:00Z", "America/Denver") == "2027-07-04T10:00"
+    assert ui_show_and_sell._to_local_input("2027-07-04T16:00:00", "America/Denver") == "2027-07-04T10:00"
+    assert ui_show_and_sell._to_local_input("not-a-date", "America/Denver") == ""
+    assert not hasattr(ui_show_and_sell, "_has_tz_offset")
     with pytest.raises(AppError) as exc_invalid_cal:
         ui_show_and_sell._to_utc_iso("2027-02-30T10:00", "America/Denver", "startAt")
     assert exc_invalid_cal.value.error_code == ErrorCode.INVALID_INPUT
@@ -430,12 +811,30 @@ def test_unit_list_inactive_uc_and_create_validation_errors() -> None:
         ui_show_and_sell._parse_json_list("{bad", "slots")
     with pytest.raises(AppError):
         ui_show_and_sell._parse_json_list("{}", "slots")
+    with pytest.raises(AppError) as exc_non_obj_slot:
+        ui_show_and_sell._parse_slots({"slots": json.dumps(["bad"])}, "UTC", assign_id=False)
+    assert exc_non_obj_slot.value.error_code == ErrorCode.INVALID_INPUT
+    with pytest.raises(AppError) as exc_non_obj_alloc:
+        ui_show_and_sell._parse_alloc_pairs({"allocations": [123]})
+    assert exc_non_obj_alloc.value.error_code == ErrorCode.INVALID_INPUT
+    with pytest.raises(AppError) as exc_missing_qty:
+        ui_show_and_sell._parse_alloc_pairs({"productId": [PROD_1, PROD_2], "allocatedQty": ["3"]})
+    assert exc_missing_qty.value.error_code == ErrorCode.INVALID_INPUT
     with pytest.raises(AppError):
         ui_show_and_sell._load_catalog("CATALOG#missing")
-    # JSON string slots/allocations parsing
+    # JSON string slots/allocations parsing (converts naive local & offset timestamps via Unit TZ)
     assert ui_show_and_sell._parse_slots({"slots": json.dumps([{"label": "A"}])}, "UTC", assign_id=False) == [
         {"label": "A"}
     ]
+    assert ui_show_and_sell._parse_slots(
+        {
+            "slots": json.dumps(
+                [{"label": "A", "startAt": "2027-07-04T10:00", "endAt": "2027-07-04T12:00-06:00", "capacity": 2}]
+            )
+        },
+        "America/Denver",
+        assign_id=False,
+    ) == [{"label": "A", "startAt": "2027-07-04T16:00:00Z", "endAt": "2027-07-04T18:00:00Z", "capacity": 2}]
     assert ui_show_and_sell._parse_alloc_pairs(
         {"allocations": json.dumps([{"productId": PROD_1, "allocatedQty": 2}])}
     ) == [{"productId": PROD_1, "allocatedQty": 2}]
@@ -765,16 +1164,18 @@ def test_allocations_warning_sales_print_work_and_finalization() -> None:
     assert sd_cfg["weOweEnabled"] is True
     assert sd_cfg["showAndSellId"] == eid1
     assert any(p.get("remainingQty") == 7 for p in sd_cfg["products"])
-    # Sale Edit button + JSON payload matches Shared Contract #1 (#16).
+    # Sale Edit button + JSON payload matches Shared Contract #1 (#16) and carries revision (PRIN-1).
     actions_div = soup_s.select_one(".kw-sales-desk__actions")
     assert actions_div is not None
     edit_btn = actions_div.select_one("button[data-edit-sale]")
     void_btn = actions_div.select_one("button[data-void-sale]")
     assert edit_btn is not None and void_btn is not None
+    assert void_btn.get("data-expected-revision") == "1"
     edit_payload = json.loads(edit_btn["data-edit-sale"])
     assert edit_payload == {
         "saleId": s1["sale"]["saleId"],
         "saleAt": sale_time,
+        "revision": 1,
         "paymentMethod": "Other",
         "otherDetails": "Cash $15 + Venmo $15",
         "buyerName": "Jordan Buyer",

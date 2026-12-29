@@ -21,28 +21,12 @@ from .show_sell_sales_ops import (
     update_sale,
     void_sale,
 )
-
-# Temporary Wave 1 compat re-exports for ui_show_and_sell.py (removed in Wave 2).
 from .show_sell_signups_ops import (
-    _load_campaign_by_id as _load_campaign_by_id,
-)
-from .show_sell_signups_ops import (
-    _require_profile_write as _require_profile_write,
-)
-from .show_sell_signups_ops import (
-    cancel_slot_signup as cancel_slot_signup,
-)
-from .show_sell_signups_ops import (
-    confirm_signup_work as confirm_signup_work,
-)
-from .show_sell_signups_ops import (
-    create_slot_signup as create_slot_signup,
-)
-from .show_sell_signups_ops import (
-    list_campaign_opportunities as list_campaign_opportunities,
-)
-from .show_sell_signups_ops import (
-    set_event_allocations as set_event_allocations,
+    cancel_slot_signup,
+    confirm_signup_work,
+    create_slot_signup,
+    list_campaign_opportunities,
+    set_event_allocations,
 )
 
 if TYPE_CHECKING:  # pragma: no cover

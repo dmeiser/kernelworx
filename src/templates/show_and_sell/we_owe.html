@@ -1,8 +1,11 @@
 {# cspell:ignore hx kw oob testid urlencode #}
-{% from 'partials/macros.html' import empty_state %}
+{% from 'partials/macros.html' import callout, empty_state %}
 {% from 'units/campaign_shell.html' import uc_shell_header %}
 {{ uc_shell_header(unit, campaign, oob=True) }}
 <div class="kw-stack kw-stack--lg" data-kw-unit-campaign-panel>
+  {% if stale_warning is defined and stale_warning %}
+  {{ callout(stale_warning, severity='warning') }}
+  {% endif %}
   <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-we-owe-heading">
     <h2 id="kw-we-owe-heading" class="kw-h6">We Owe Obligations</h2>
     {% if obligations %}
@@ -52,6 +55,7 @@
                   hx-target-404="#{{ ow.errorId }}"
                   hx-target-409="#{{ ow.errorId }}"
                   hx-target-422="#{{ ow.errorId }}"
+                  hx-target-error="#{{ ow.errorId }}"
                   hx-disabled-elt="find button[type='submit']"
                 >
                   <input type="hidden" name="expectedVersion" value="{{ ow.version }}">
@@ -70,6 +74,7 @@
                   hx-target-404="#{{ ow.errorId }}"
                   hx-target-409="#{{ ow.errorId }}"
                   hx-target-422="#{{ ow.errorId }}"
+                  hx-target-error="#{{ ow.errorId }}"
                   hx-disabled-elt="find button[type='submit']"
                 >
                   <input type="hidden" name="expectedVersion" value="{{ ow.version }}">
@@ -88,6 +93,7 @@
                   hx-target-404="#{{ ow.errorId }}"
                   hx-target-409="#{{ ow.errorId }}"
                   hx-target-422="#{{ ow.errorId }}"
+                  hx-target-error="#{{ ow.errorId }}"
                   hx-disabled-elt="find button[type='submit']"
                 >
                   <input type="hidden" name="expectedVersion" value="{{ ow.version }}">
@@ -110,6 +116,7 @@
                   hx-target-404="#{{ ow.errorId }}"
                   hx-target-409="#{{ ow.errorId }}"
                   hx-target-422="#{{ ow.errorId }}"
+                  hx-target-error="#{{ ow.errorId }}"
                   hx-disabled-elt="find button[type='submit']"
                 >
                   <input type="hidden" name="expectedVersion" value="{{ ow.version }}">
