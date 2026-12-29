@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.conditions import Attr, Key
 from botocore.exceptions import ClientError
 
 from .campaign_operations import _verify_campaign_deleted, _verify_order_keys_deleted
@@ -44,7 +44,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
     from src.utils.ids import ensure_account_id, ensure_profile_id, strip_prefix
     from src.utils.logging import get_logger
-    from src.utils.pagination import query_all_items
+    from src.utils.pagination import query_all_items, query_all_items_iter
     from src.utils.validation import validate_unit_number
 else:  # pragma: no cover
     try:
@@ -56,7 +56,7 @@ else:  # pragma: no cover
         from utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from utils.ids import ensure_account_id, ensure_profile_id, strip_prefix
         from utils.logging import get_logger
-        from utils.pagination import query_all_items
+        from utils.pagination import query_all_items, query_all_items_iter
         from utils.validation import validate_unit_number
     except ModuleNotFoundError:
         from ..domain.units import UNIT_TYPES
@@ -67,7 +67,7 @@ else:  # pragma: no cover
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from ..utils.ids import ensure_account_id, ensure_profile_id, strip_prefix
         from ..utils.logging import get_logger
-        from ..utils.pagination import query_all_items
+        from ..utils.pagination import query_all_items, query_all_items_iter
         from ..utils.validation import validate_unit_number
 
 router = Router()
@@ -254,28 +254,41 @@ def _batch_load_pinned_campaigns(profiles: list[dict[str, Any]]) -> dict[str, di
 
 
 def _query_newest_active_campaign(profile_id: str) -> dict[str, Any] | None:
-    rows = query_all_items(
+    for row in query_all_items_iter(
         tables.campaigns,
         {
             "IndexName": "profileId-createdAt-index",
             "KeyConditionExpression": Key("profileId").eq(profile_id),
+            "FilterExpression": Attr("isActive").ne(False),
             "ScanIndexForward": False,
+            "Limit": 5,
         },
-    )
-    for row in rows:
-        if row.get("isActive") is not False:
-            return _project_latest_campaign(row)
+    ):
+        return _project_latest_campaign(row)
     return None
+
+
+def _campaign_created_at(campaign: Mapping[str, Any]) -> str:
+    raw = campaign.get("createdAt")
+    return str(raw) if raw is not None else ""
+
+
+def _pick_newer_campaign(pinned: dict[str, Any] | None, newest: dict[str, Any] | None) -> dict[str, Any] | None:
+    if newest is None:
+        return pinned
+    if pinned is None:
+        return newest
+    if _campaign_created_at(newest) > _campaign_created_at(pinned):
+        return newest
+    return pinned
 
 
 def _load_latest_campaigns(profiles: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     loaded = _batch_load_pinned_campaigns(profiles)
     for pid in dict.fromkeys(str(p["profileId"]) for p in profiles if p.get("profileId")):
-        if pid in loaded:
-            continue
-        fallback = _query_newest_active_campaign(pid)
-        if fallback is not None:
-            loaded[pid] = fallback
+        chosen = _pick_newer_campaign(loaded.get(pid), _query_newest_active_campaign(pid))
+        if chosen is not None:
+            loaded[pid] = chosen
     return loaded
 
 

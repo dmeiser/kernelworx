@@ -968,3 +968,81 @@ def test_list_my_profiles_cursor_with_no_missing_shares(dynamodb_table: Any) -> 
     resp = lambda_handler(_apigw_event("GET", "/api/v1/profiles/shared", sub="empty-user"), None)
     assert resp["statusCode"] == 200
     assert json.loads(resp["body"]) == []
+
+
+def test_latest_campaign_prefers_newer_active_and_bounds_gsi_query(dynamodb_table: Any) -> None:
+    from src.handlers import rest_profiles
+
+    pid = "PROFILE#p-newer"
+    _profiles().put_item(
+        Item={
+            "ownerAccountId": "ACCOUNT#owner-1",
+            "profileId": pid,
+            "sellerName": "Sam",
+            "latestCampaignId": "CAMPAIGN#c-pinned-old",
+        }
+    )
+    _campaigns().put_item(
+        Item={
+            "profileId": pid,
+            "campaignId": "CAMPAIGN#c-pinned-old",
+            "campaignName": "Pinned Old",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "isActive": True,
+        }
+    )
+    _campaigns().put_item(
+        Item={
+            "profileId": pid,
+            "campaignId": "CAMPAIGN#c-newer-active",
+            "campaignName": "Newer Active",
+            "createdAt": "2026-06-01T00:00:00Z",
+            "isActive": True,
+        }
+    )
+    resp = lambda_handler(_apigw_event("GET", f"/api/v1/profiles/{pid}"), None)
+    assert resp["statusCode"] == 200
+    assert json.loads(resp["body"])["latestCampaign"]["campaignId"] == "CAMPAIGN#c-newer-active"
+
+    # Newer pinned active campaign survives when GSI query returns an older item (GSI lag).
+    pinned = {"campaignId": "CAMPAIGN#new", "createdAt": "2026-09-01T00:00:00Z"}
+    older = {"campaignId": "CAMPAIGN#old", "createdAt": "2026-01-01T00:00:00Z"}
+    assert rest_profiles._pick_newer_campaign(pinned, older) == pinned
+    assert rest_profiles._pick_newer_campaign({"campaignId": "CAMPAIGN#no-ts"}, older) == older
+
+    # _query_newest_active_campaign bounds page size to Limit=5, filters inactive, and stops on first match.
+    calls: list[dict[str, Any]] = []
+
+    def _recording_iter(table: Any, kwargs: dict[str, Any]) -> Any:
+        calls.append(kwargs)
+        yield {"profileId": pid, "campaignId": "CAMPAIGN#first", "isActive": True}
+        raise AssertionError("must stop iterating after first active match")
+
+    with patch.object(rest_profiles, "query_all_items_iter", side_effect=_recording_iter):
+        match = rest_profiles._query_newest_active_campaign(pid)
+    assert match == {"profileId": pid, "campaignId": "CAMPAIGN#first", "isActive": True}
+    assert calls[0]["Limit"] == 5
+    assert calls[0]["ScanIndexForward"] is False
+    assert "FilterExpression" in calls[0]
+
+    # Paginates past >5 newer inactive campaigns to locate an older active one.
+    pid2 = "PROFILE#p-paged"
+    for idx in range(6):
+        _campaigns().put_item(
+            Item={
+                "profileId": pid2,
+                "campaignId": f"CAMPAIGN#inactive-{idx}",
+                "createdAt": f"2026-12-0{idx + 1}T00:00:00Z",
+                "isActive": False,
+            }
+        )
+    _campaigns().put_item(
+        Item={
+            "profileId": pid2,
+            "campaignId": "CAMPAIGN#older-ok",
+            "createdAt": "2026-02-01T00:00:00Z",
+            "isActive": True,
+        }
+    )
+    found = rest_profiles._query_newest_active_campaign(pid2)
+    assert found is not None and found["campaignId"] == "CAMPAIGN#older-ok"

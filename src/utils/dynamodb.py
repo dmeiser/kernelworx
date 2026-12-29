@@ -150,6 +150,17 @@ def _batch_get_attempt(
     return _unprocessed_keys(response, table_name)
 
 
+def _deduplicate_keys(keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[tuple[str, Any], ...]] = set()
+    unique: list[dict[str, Any]] = []
+    for key in keys:
+        signature = tuple(sorted(key.items()))
+        if signature not in seen:
+            seen.add(signature)
+            unique.append(key)
+    return unique
+
+
 def batch_get_chunked(
     table_name: str,
     keys: list[dict[str, Any]],
@@ -184,9 +195,10 @@ def batch_get_chunked(
     if not keys:
         return
 
+    unique_keys = _deduplicate_keys(keys)
     log = logger if logger is not None else _logger
-    for start in range(0, len(keys), BATCH_GET_CHUNK_SIZE):
-        pending: list[dict[str, Any]] = list(keys[start : start + BATCH_GET_CHUNK_SIZE])
+    for start in range(0, len(unique_keys), BATCH_GET_CHUNK_SIZE):
+        pending: list[dict[str, Any]] = list(unique_keys[start : start + BATCH_GET_CHUNK_SIZE])
         for attempt in range(max_attempts):
             if not pending:
                 break

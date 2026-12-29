@@ -361,6 +361,13 @@ def validate_custom_payment_method_name(
     return display_name, normalized
 
 
+def validate_qr_sha256(value: Any) -> str:
+    cleaned_sha = _require_clean_str(value, "sha256").strip()
+    if not _SHA256_HEX_RE.fullmatch(cleaned_sha):
+        raise AppError(ErrorCode.INVALID_INPUT, "sha256 must be a 64-character hex string")
+    return cleaned_sha.lower()
+
+
 def validate_qr_upload_request(content_type: Any, sha256: Any = None) -> tuple[str, str, str | None]:
     mime = _require_clean_str(content_type, "contentType").strip().lower()
     ext = ALLOWED_QR_CONTENT_TYPES.get(mime)
@@ -368,10 +375,7 @@ def validate_qr_upload_request(content_type: Any, sha256: Any = None) -> tuple[s
         raise AppError(ErrorCode.INVALID_INPUT, "QR code must be image/png, image/jpeg, or image/webp")
     if sha256 is None:
         return mime, ext, None
-    cleaned_sha = _require_clean_str(sha256, "sha256").strip()
-    if not _SHA256_HEX_RE.fullmatch(cleaned_sha):
-        raise AppError(ErrorCode.INVALID_INPUT, "sha256 must be a 64-character hex string")
-    return mime, ext, cleaned_sha.lower()
+    return mime, ext, validate_qr_sha256(sha256)
 
 
 def extract_unit_qr_upload_sha256(s3_key: str) -> str | None:

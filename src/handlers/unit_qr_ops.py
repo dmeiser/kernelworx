@@ -354,7 +354,7 @@ def confirm_unit_qr_upload(req: HttpRequest) -> HttpResponse:
     body = require_dict_body(req.json_body)
     s3_key = ud.validate_unit_qr_upload_key(unit_pk, method_id, body.get("s3Key"))
     raw_sha = body.get("sha256")
-    expected_sha = None if raw_sha is None else ud.validate_qr_upload_request("image/png", raw_sha)[2]
+    expected_sha = None if raw_sha is None else ud.validate_qr_sha256(raw_sha)
     s3_client, bucket = get_s3_client(), get_required_env("EXPORTS_BUCKET")
     data, verified_mime, ext, actual_sha = _load_and_verify_qr_upload(s3_client, bucket, s3_key, expected_sha)
     attachment_key = ud.build_unit_qr_attachment_key(unit_pk, method_id, actual_sha, ext, uuid.uuid4().hex[:12])

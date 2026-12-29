@@ -23,12 +23,19 @@ See tests/unit/test_except_syntax.py.
 
 import math
 import re
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from .errors import AppError, ErrorCode
 
+if TYPE_CHECKING:  # pragma: no cover
+    from src.domain.units import MAX_UNIT_NUMBER as MAX_UNIT_NUMBER
+else:  # pragma: no cover
+    try:
+        from domain.units import MAX_UNIT_NUMBER
+    except ModuleNotFoundError:
+        from ..domain.units import MAX_UNIT_NUMBER
+
 MAX_PHONE_LENGTH = 64
-MAX_UNIT_NUMBER = 999_999
 ASCII_ZIP_RE = re.compile(r"^[0-9]{5}(?:[ -]?[0-9]{4})?$")
 _ASCII_ZIP_RE = ASCII_ZIP_RE
 _PHONE_ERROR = "Phone number must be a valid 10-digit US number"

@@ -231,6 +231,11 @@ def test_custom_payment_method_name_validation() -> None:
 
 def test_qr_upload_keys_validation_and_magic_bytes() -> None:
     digest = hashlib.sha256(PNG_BYTES).hexdigest()
+    assert units.validate_qr_sha256(f"  {digest.upper()}  ") == digest
+    for bad_direct_sha in (None, 123, "not-hex", "a" * 63, f"{digest}\n"):
+        with pytest.raises(AppError) as sha_exc:
+            units.validate_qr_sha256(bad_direct_sha)
+        assert sha_exc.value.error_code == ErrorCode.INVALID_INPUT
     assert units.validate_qr_upload_request("IMAGE/PNG") == ("image/png", "png", None)
     assert units.validate_qr_upload_request("image/jpeg", digest.upper()) == ("image/jpeg", "jpg", digest)
     assert units.validate_qr_upload_request("image/webp", digest) == ("image/webp", "webp", digest)

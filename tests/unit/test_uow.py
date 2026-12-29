@@ -469,8 +469,10 @@ class TestIdempotencyGuard:
                 payload=payload,
                 result_payload={"unitId": "UNIT#LOSE"},
                 conflict_subcode="REAL_CONFLICT",
+                conflict_message="Custom idempotent conflict",
             )
         assert conflict.value.error_code == ErrorCode.CONFLICT
+        assert conflict.value.message == "Custom idempotent conflict"
         assert conflict.value.details == {"subcode": "REAL_CONFLICT"}
 
         client.get_item.side_effect = [{}]

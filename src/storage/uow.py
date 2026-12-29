@@ -325,6 +325,7 @@ class IdempotencyGuard:
         payload: Any,
         result_payload: dict[str, Any],
         conflict_subcode: str | None = None,
+        conflict_message: str | None = None,
     ) -> dict[str, Any]:
         replay = self.check_or_prepare(
             uow,
@@ -337,7 +338,7 @@ class IdempotencyGuard:
         if replay is not None:
             return copy.deepcopy(replay)
         try:
-            uow.commit(conflict_subcode=conflict_subcode)
+            uow.commit(conflict_subcode=conflict_subcode, conflict_message=conflict_message)
         except AppError as exc:
             if exc.error_code != ErrorCode.CONFLICT:
                 raise

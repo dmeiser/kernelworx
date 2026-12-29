@@ -184,25 +184,34 @@ def _invite_throttle_key(caller_account_id: str) -> tuple[str, str]:
     return window, f"UNIT_INVITE_REDEMPTION#{caller_account_id}#WINDOW#{window}"
 
 
-def _enforce_invite_throttle_preflight(caller_account_id: str) -> None:
-    _, key = _invite_throttle_key(caller_account_id)
-    item = tables.public_order_throttles.get_item(Key={"key": key}, ConsistentRead=True).get("Item")
-    if item and int(cast(Any, item.get("attempts", 0))) >= ud.UNIT_INVITE_MAX_FAILED_PER_HOUR:
-        _record_failed_invite_attempt(caller_account_id)
-
-
-def _record_failed_invite_attempt(caller_account_id: str) -> NoReturn:
-    window, key = _invite_throttle_key(caller_account_id)
+def _increment_invite_throttle(key: str) -> int:
     attrs = tables.public_order_throttles.update_item(
         Key={"key": key},
         UpdateExpression="ADD attempts :one SET expiresAt = if_not_exists(expiresAt, :exp)",
         ExpressionAttributeValues={":one": 1, ":exp": int(time.time()) + _THROTTLE_TTL_SECONDS},
         ReturnValues="UPDATED_NEW",
     ).get("Attributes", {})
-    attempts = int(cast(Any, attrs.get("attempts", 0)))
+    return int(cast(Any, attrs.get("attempts", 0)))
+
+
+def _raise_invite_throttle_exceeded(caller_account_id: str, window: str, attempts: int) -> NoReturn:
+    logger.warning("INVITE_REDEMPTION_THROTTLE", account_id=caller_account_id, window=window, attempts=attempts)
+    raise AppError(ErrorCode.RATE_LIMIT_EXCEEDED, "Too many failed invite attempts. Please try again later.")
+
+
+def _enforce_invite_throttle_preflight(caller_account_id: str) -> None:
+    window, key = _invite_throttle_key(caller_account_id)
+    item = tables.public_order_throttles.get_item(Key={"key": key}, ConsistentRead=True).get("Item")
+    if item and int(cast(Any, item.get("attempts", 0))) >= ud.UNIT_INVITE_MAX_FAILED_PER_HOUR:
+        attempts = _increment_invite_throttle(key)
+        _raise_invite_throttle_exceeded(caller_account_id, window, attempts)
+
+
+def _record_failed_invite_attempt(caller_account_id: str) -> NoReturn:
+    window, key = _invite_throttle_key(caller_account_id)
+    attempts = _increment_invite_throttle(key)
     if attempts > ud.UNIT_INVITE_MAX_FAILED_PER_HOUR:
-        logger.warning("INVITE_REDEMPTION_THROTTLE", account_id=caller_account_id, window=window, attempts=attempts)
-        raise AppError(ErrorCode.RATE_LIMIT_EXCEEDED, "Too many failed invite attempts. Please try again later.")
+        _raise_invite_throttle_exceeded(caller_account_id, window, attempts)
     raise AppError(ErrorCode.NOT_FOUND, "Invite not found or expired")
 
 
@@ -246,15 +255,22 @@ def _update_unit_metadata_tx(
     return {**dict(updates), "version": next_version, "updatedAt": now, "updatedByAccountId": caller}
 
 
-def _load_redeem_context(code: str, caller: str) -> tuple[str, dict[str, Any], dict[str, Any] | None]:
+def _fetch_live_invite_context(code: str, caller: str) -> tuple[str, dict[str, Any], dict[str, Any] | None] | None:
     pointer = get_unit_item(f"INVITE#{code}", "POINTER")
     if pointer is None or int(pointer.get("expiresAtEpoch", 0)) <= int(time.time()):
-        _record_failed_invite_attempt(caller)
+        return None
     unit_pk = str(pointer["unitId"])
     meta = get_unit_item(unit_pk, "METADATA")
     if meta is None:
-        _record_failed_invite_attempt(caller)
+        return None
     return unit_pk, meta, get_unit_item(unit_pk, str(ids.unit_grant_sk(caller)))
+
+
+def _load_redeem_context(code: str, caller: str) -> tuple[str, dict[str, Any], dict[str, Any] | None]:
+    context = _fetch_live_invite_context(code, caller)
+    if context is None:
+        _record_failed_invite_attempt(caller)
+    return context
 
 
 def _build_invite_redeem_uow(
@@ -316,20 +332,6 @@ def _build_invite_redeem_uow(
     return uow
 
 
-def _load_live_redeem_retry_state(
-    code: str,
-    caller: str,
-    unit_pk: str,
-) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
-    pointer = get_unit_item(f"INVITE#{code}", "POINTER")
-    if pointer is None or int(pointer.get("expiresAtEpoch", 0)) <= int(time.time()):
-        return None
-    fresh_meta = get_unit_item(unit_pk, "METADATA")
-    if fresh_meta is None:
-        return None
-    return fresh_meta, get_unit_item(unit_pk, str(ids.unit_grant_sk(caller)))
-
-
 def _commit_invite_redeem(
     code: str,
     caller: str,
@@ -357,11 +359,11 @@ def _commit_invite_redeem(
         if saved is not None:
             return saved
         if retry_allowed:
-            retry_state = _load_live_redeem_retry_state(code, caller, unit_pk)
-            if retry_state is not None:
-                fresh_meta, fresh_grant = retry_state
+            retry_context = _fetch_live_invite_context(code, caller)
+            if retry_context is not None:
+                fresh_unit_pk, fresh_meta, fresh_grant = retry_context
                 return _commit_invite_redeem(
-                    code, caller, unit_pk, fresh_meta, fresh_grant, idem, fingerprint, retry_allowed=False
+                    code, caller, fresh_unit_pk, fresh_meta, fresh_grant, idem, fingerprint, retry_allowed=False
                 )
         _record_failed_invite_attempt(caller)
     logger.info(

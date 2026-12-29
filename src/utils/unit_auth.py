@@ -144,11 +144,21 @@ def _unit_id_from_metadata(uc_id: str) -> str | None:
     return str(item["unitId"])
 
 
-def resolve_active_unit_origin(db_campaign_id: str, campaign: Mapping[str, Any]) -> dict[str, Any]:
-    guard = tables.units.get_item(
+def _get_campaign_join_guard(db_campaign_id: str) -> dict[str, Any] | None:
+    item = tables.units.get_item(
         Key={"pk": f"CAMPAIGN_JOIN#{db_campaign_id}", "sk": "GUARD"},
         ConsistentRead=True,
     ).get("Item")
+    return dict(item) if isinstance(item, Mapping) else None
+
+
+def has_active_campaign_join_guard(db_campaign_id: str) -> bool:
+    guard = _get_campaign_join_guard(db_campaign_id)
+    return bool(guard and guard.get("activeUnitCampaignId"))
+
+
+def resolve_active_unit_origin(db_campaign_id: str, campaign: Mapping[str, Any]) -> dict[str, Any]:
+    guard = _get_campaign_join_guard(db_campaign_id)
     if not guard or not guard.get("activeUnitCampaignId"):
         return {}
     uc_id = cast(str, ensure_unit_campaign_id(str(guard["activeUnitCampaignId"])))

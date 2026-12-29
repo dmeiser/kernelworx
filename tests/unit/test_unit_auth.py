@@ -190,3 +190,28 @@ def test_resolve_active_unit_origin(ddb: Any) -> None:
         "unitId": None,
         "unitCampaignId": "UC#uc-4",
     }
+
+
+def test_has_active_campaign_join_guard_consistent_read(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#empty", "sk": "GUARD", "activeUnitCampaignId": ""}
+    )
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#active", "sk": "GUARD", "activeUnitCampaignId": "UC#1"}
+    )
+    seen_calls: list[dict[str, Any]] = []
+    orig_get_item = tables.units.get_item
+
+    def _recording_get_item(**kwargs: Any) -> Any:
+        seen_calls.append(kwargs)
+        return orig_get_item(**kwargs)
+
+    monkeypatch.setattr(tables.units, "get_item", _recording_get_item)
+    assert unit_auth.has_active_campaign_join_guard("CAMPAIGN#missing") is False
+    assert unit_auth.has_active_campaign_join_guard("CAMPAIGN#empty") is False
+    assert unit_auth.has_active_campaign_join_guard("CAMPAIGN#active") is True
+    assert seen_calls == [
+        {"Key": {"pk": "CAMPAIGN_JOIN#CAMPAIGN#missing", "sk": "GUARD"}, "ConsistentRead": True},
+        {"Key": {"pk": "CAMPAIGN_JOIN#CAMPAIGN#empty", "sk": "GUARD"}, "ConsistentRead": True},
+        {"Key": {"pk": "CAMPAIGN_JOIN#CAMPAIGN#active", "sk": "GUARD"}, "ConsistentRead": True},
+    ]

@@ -34,6 +34,7 @@ from .delete_profile_cascade import _delete_s3_reports
 # Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
     from storage.uow import MAX_TRANSACT_ITEMS, TransactUnitOfWork
+    from utils import unit_auth
     from utils.cognito import is_transient_cognito_error
     from utils.dynamodb import is_transient_client_error, tables
     from utils.errors import AppError, ErrorCode
@@ -42,6 +43,7 @@ try:  # pragma: no cover
     from utils.payment_methods import delete_all_user_qr_codes
 except ModuleNotFoundError:  # pragma: no cover
     from ..storage.uow import MAX_TRANSACT_ITEMS, TransactUnitOfWork
+    from ..utils import unit_auth
     from ..utils.cognito import is_transient_cognito_error
     from ..utils.dynamodb import is_transient_client_error, tables
     from ..utils.errors import AppError, ErrorCode
@@ -110,14 +112,6 @@ def _check_profile_custody(db_profile_id: str) -> None:
         raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with Scout custody inventory balance")
 
 
-def _campaign_has_active_unit_guard(campaign_id: str) -> bool:
-    guard = tables.units.get_item(
-        Key={"pk": f"CAMPAIGN_JOIN#{campaign_id}", "sk": "GUARD"},
-        ConsistentRead=True,
-    ).get("Item")
-    return bool(guard and guard.get("activeUnitCampaignId"))
-
-
 def _check_profile_orders(db_profile_id: str, campaigns: list[Dict[str, Any]] | None) -> None:
     target_campaigns = (
         query_all_items(
@@ -131,7 +125,7 @@ def _check_profile_orders(db_profile_id: str, campaigns: list[Dict[str, Any]] | 
         campaign_id = campaign.get("campaignId")
         if not campaign_id:
             continue
-        if _campaign_has_active_unit_guard(str(campaign_id)):
+        if unit_auth.has_active_campaign_join_guard(str(campaign_id)):
             raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with active Unit Campaign membership")
         orders = query_all_items(
             tables.orders,

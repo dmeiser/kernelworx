@@ -847,9 +847,8 @@ def test_join_preview_template_blocks_missing_and_mismatched_campaigns() -> None
         "catalogName": "Popcorn",
         "joinCode": "ABCD2345",
     }
-    mixed_html = render_template(
-        "units/_join_preview.html",
-        preview={
+    mixed_preview = ui_units._decorate_join_preview(
+        {
             **base_preview,
             "eligibleProfiles": [
                 {
@@ -877,41 +876,98 @@ def test_join_preview_template_blocks_missing_and_mismatched_campaigns() -> None
                     },
                 },
                 {
+                    "profileId": "PROFILE#rejoin",
+                    "sellerName": "Rejoin Scout",
+                    "matchingCampaigns": [
+                        {"campaignId": "CAMPAIGN#orig", "campaignName": "Orig", "campaignYear": 2026}
+                    ],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#orig",
+                        "status": "REMOVED",
+                        "version": 2,
+                        "campaignExists": True,
+                        "catalogMatches": True,
+                        "campaignAvailable": True,
+                    },
+                },
+                {
+                    "profileId": "PROFILE#active",
+                    "sellerName": "Active Scout",
+                    "matchingCampaigns": [{"campaignId": "CAMPAIGN#act", "campaignName": "Act", "campaignYear": 2026}],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#act",
+                        "status": "ACTIVE",
+                        "version": 1,
+                        "campaignExists": True,
+                        "catalogMatches": True,
+                        "campaignAvailable": True,
+                    },
+                },
+                {
+                    "profileId": "PROFILE#other",
+                    "sellerName": "Other Status Scout",
+                    "matchingCampaigns": [],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#other",
+                        "status": "PENDING",
+                        "version": 1,
+                    },
+                },
+                {
                     "profileId": "PROFILE#ok",
                     "sellerName": "Ok Scout",
                     "matchingCampaigns": [],
                     "existingMembership": None,
                 },
             ],
-        },
-        preview_error=None,
+        }
     )
+    by_pid = {ep["profileId"]: ep for ep in mixed_preview["eligibleProfiles"]}
+    assert by_pid["PROFILE#missing"]["joinMode"] == "BLOCKED"
+    assert by_pid["PROFILE#mismatch"]["joinMode"] == "BLOCKED"
+    assert by_pid["PROFILE#rejoin"]["joinMode"] == "REJOIN"
+    assert by_pid["PROFILE#rejoin"]["isRejoin"] is True
+    assert by_pid["PROFILE#rejoin"]["lockedCampaignId"] == "CAMPAIGN#orig"
+    assert by_pid["PROFILE#active"]["joinMode"] == "ACTIVE"
+    assert by_pid["PROFILE#active"]["lockedCampaignId"] == "CAMPAIGN#act"
+    assert by_pid["PROFILE#other"]["statusLabel"] == ""
+    assert by_pid["PROFILE#other"]["lockedCampaignId"] == ""
+    assert by_pid["PROFILE#ok"]["joinMode"] == "NEW"
+    assert mixed_preview["hasSelectableProfiles"] is True
+
+    mixed_html = render_template("units/_join_preview.html", preview=mixed_preview, preview_error=None)
     assert "Original Scout Campaign" not in mixed_html
     assert 'data-membership-status="REMOVED_MISSING"' in mixed_html
     assert 'data-membership-status="REMOVED_MISMATCH"' in mixed_html
+    assert 'data-membership-status="REMOVED"' in mixed_html
+    assert 'data-membership-campaign-id="CAMPAIGN#orig"' in mixed_html
+    assert "(Previously joined — will reactivate)" in mixed_html
+    assert "(Already joined)" in mixed_html
     assert "(Original campaign deleted — cannot rejoin)" in mixed_html
     assert "(Original campaign changed catalog — cannot rejoin)" in mixed_html
     assert 'hx-target-404="#kw-join-error"' in mixed_html
 
     all_blocked_html = render_template(
         "units/_join_preview.html",
-        preview={
-            **base_preview,
-            "eligibleProfiles": [
-                {
-                    "profileId": "PROFILE#mismatch",
-                    "sellerName": "Mismatch Scout",
-                    "matchingCampaigns": [],
-                    "existingMembership": {
-                        "campaignId": "CAMPAIGN#changed",
-                        "status": "REMOVED",
-                        "version": 2,
-                        "campaignExists": True,
-                        "catalogMatches": False,
-                    },
-                }
-            ],
-        },
+        preview=ui_units._decorate_join_preview(
+            {
+                **base_preview,
+                "eligibleProfiles": [
+                    {
+                        "profileId": "PROFILE#mismatch",
+                        "sellerName": "Mismatch Scout",
+                        "matchingCampaigns": [],
+                        "existingMembership": {
+                            "campaignId": "CAMPAIGN#changed",
+                            "status": "REMOVED",
+                            "version": 2,
+                            "campaignExists": True,
+                            "catalogMatches": False,
+                        },
+                    }
+                ],
+            }
+        ),
         preview_error=None,
     )
     assert "deleted, changed catalog, or joined another Unit Campaign" in all_blocked_html
@@ -919,24 +975,26 @@ def test_join_preview_template_blocks_missing_and_mismatched_campaigns() -> None
 
     elsewhere_html = render_template(
         "units/_join_preview.html",
-        preview={
-            **base_preview,
-            "eligibleProfiles": [
-                {
-                    "profileId": "PROFILE#elsewhere",
-                    "sellerName": "Elsewhere Scout",
-                    "matchingCampaigns": [],
-                    "existingMembership": {
-                        "campaignId": "CAMPAIGN#taken",
-                        "status": "REMOVED",
-                        "version": 2,
-                        "campaignExists": True,
-                        "catalogMatches": True,
-                        "campaignAvailable": False,
-                    },
-                }
-            ],
-        },
+        preview=ui_units._decorate_join_preview(
+            {
+                **base_preview,
+                "eligibleProfiles": [
+                    {
+                        "profileId": "PROFILE#elsewhere",
+                        "sellerName": "Elsewhere Scout",
+                        "matchingCampaigns": [],
+                        "existingMembership": {
+                            "campaignId": "CAMPAIGN#taken",
+                            "status": "REMOVED",
+                            "version": 2,
+                            "campaignExists": True,
+                            "catalogMatches": True,
+                            "campaignAvailable": False,
+                        },
+                    }
+                ],
+            }
+        ),
         preview_error=None,
     )
     assert "joined another Unit Campaign" in elsewhere_html
@@ -944,30 +1002,32 @@ def test_join_preview_template_blocks_missing_and_mismatched_campaigns() -> None
 
     mixed_elsewhere_html = render_template(
         "units/_join_preview.html",
-        preview={
-            **base_preview,
-            "eligibleProfiles": [
-                {
-                    "profileId": "PROFILE#elsewhere",
-                    "sellerName": "Elsewhere Scout",
-                    "matchingCampaigns": [],
-                    "existingMembership": {
-                        "campaignId": "CAMPAIGN#taken",
-                        "status": "REMOVED",
-                        "version": 2,
-                        "campaignExists": True,
-                        "catalogMatches": True,
-                        "campaignAvailable": False,
+        preview=ui_units._decorate_join_preview(
+            {
+                **base_preview,
+                "eligibleProfiles": [
+                    {
+                        "profileId": "PROFILE#elsewhere",
+                        "sellerName": "Elsewhere Scout",
+                        "matchingCampaigns": [],
+                        "existingMembership": {
+                            "campaignId": "CAMPAIGN#taken",
+                            "status": "REMOVED",
+                            "version": 2,
+                            "campaignExists": True,
+                            "catalogMatches": True,
+                            "campaignAvailable": False,
+                        },
                     },
-                },
-                {
-                    "profileId": "PROFILE#ok",
-                    "sellerName": "Ok Scout",
-                    "matchingCampaigns": [],
-                    "existingMembership": None,
-                },
-            ],
-        },
+                    {
+                        "profileId": "PROFILE#ok",
+                        "sellerName": "Ok Scout",
+                        "matchingCampaigns": [],
+                        "existingMembership": None,
+                    },
+                ],
+            }
+        ),
         preview_error=None,
     )
     assert 'data-membership-status="REMOVED_ELSEWHERE"' in mixed_elsewhere_html

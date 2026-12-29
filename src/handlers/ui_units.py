@@ -422,6 +422,86 @@ def _join_html(
     )
 
 
+def _classify_removed_membership(membership: Mapping[str, Any], has_stored_campaign: bool) -> dict[str, Any]:
+    if not membership.get("campaignExists", True):
+        return {
+            "joinMode": "BLOCKED",
+            "isRejoin": False,
+            "lockedCampaignId": "",
+            "campaignAvailable": False,
+            "membershipStatus": "REMOVED_MISSING",
+            "statusLabel": " (Original campaign deleted — cannot rejoin)",
+        }
+    if not membership.get("catalogMatches", True):
+        return {
+            "joinMode": "BLOCKED",
+            "isRejoin": False,
+            "lockedCampaignId": "",
+            "campaignAvailable": False,
+            "membershipStatus": "REMOVED_MISMATCH",
+            "statusLabel": " (Original campaign changed catalog — cannot rejoin)",
+        }
+    available = bool(membership.get("campaignAvailable", True)) and has_stored_campaign
+    if not available:
+        return {
+            "joinMode": "BLOCKED",
+            "isRejoin": False,
+            "lockedCampaignId": "",
+            "campaignAvailable": False,
+            "membershipStatus": "REMOVED_ELSEWHERE",
+            "statusLabel": " (Original campaign joined to another Unit Campaign — cannot rejoin)",
+        }
+    return {
+        "joinMode": "REJOIN",
+        "isRejoin": True,
+        "lockedCampaignId": str(membership["campaignId"]),
+        "campaignAvailable": True,
+        "membershipStatus": "REMOVED",
+        "statusLabel": " (Previously joined — will reactivate)",
+    }
+
+
+def _decorate_existing_membership(membership: Mapping[str, Any], matching_ids: set[str]) -> dict[str, Any]:
+    campaign_id = str(membership["campaignId"])
+    has_stored_campaign = campaign_id in matching_ids
+    status = str(membership["status"])
+    if status == "REMOVED":
+        return _classify_removed_membership(membership, has_stored_campaign)
+    return {
+        "joinMode": "ACTIVE",
+        "isRejoin": False,
+        "lockedCampaignId": campaign_id if has_stored_campaign else "",
+        "campaignAvailable": has_stored_campaign,
+        "membershipStatus": status,
+        "statusLabel": " (Already joined)" if status == "ACTIVE" else "",
+    }
+
+
+def _decorate_eligible_profile(ep: Mapping[str, Any]) -> dict[str, Any]:
+    membership = ep.get("existingMembership")
+    if not isinstance(membership, Mapping):
+        return {
+            **dict(ep),
+            "joinMode": "NEW",
+            "isRejoin": False,
+            "lockedCampaignId": "",
+            "campaignAvailable": True,
+            "membershipStatus": "",
+            "statusLabel": "",
+        }
+    matching_ids = {str(c["campaignId"]) for c in ep.get("matchingCampaigns") or []}
+    return {**dict(ep), **_decorate_existing_membership(membership, matching_ids)}
+
+
+def _decorate_join_preview(preview: Mapping[str, Any]) -> dict[str, Any]:
+    profiles = [_decorate_eligible_profile(ep) for ep in preview.get("eligibleProfiles") or []]
+    return {
+        **dict(preview),
+        "eligibleProfiles": profiles,
+        "hasSelectableProfiles": any(ep["joinMode"] != "BLOCKED" for ep in profiles),
+    }
+
+
 def _load_join_preview(req: HttpRequest, code: str, *, catch_invalid: bool) -> tuple[dict[str, Any] | None, str | None]:
     from . import rest_units as ops
 
@@ -431,7 +511,7 @@ def _load_join_preview(req: HttpRequest, code: str, *, catch_invalid: bool) -> t
         if exc.error_code == ErrorCode.NOT_FOUND or (catch_invalid and exc.error_code == ErrorCode.INVALID_INPUT):
             return None, exc.message
         raise
-    return preview, None
+    return _decorate_join_preview(preview), None
 
 
 def register_ui_routes(router: Router) -> None:

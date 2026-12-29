@@ -13,18 +13,7 @@
   <div id="kw-join-error" class="kw-error-slot"></div>
 
   {% if preview.eligibleProfiles %}
-  {% set ns = namespace(selectable=0) %}
-  {% for ep in preview.eligibleProfiles %}
-    {% set membership = ep.get('existingMembership') %}
-    {% set matching_ids = ep.matchingCampaigns | map(attribute='campaignId') | list %}
-    {% set has_stored_campaign = membership and (membership.campaignId in matching_ids) %}
-    {% set removed_missing = membership and membership.status == 'REMOVED' and not membership.get('campaignExists', True) %}
-    {% set removed_mismatch = membership and membership.status == 'REMOVED' and membership.get('campaignExists', True) and not membership.get('catalogMatches', True) %}
-    {% set removed_elsewhere = membership and membership.status == 'REMOVED' and membership.get('campaignExists', True) and membership.get('catalogMatches', True) and (not membership.get('campaignAvailable', True) or not has_stored_campaign) %}
-    {% set removed_blocked = removed_missing or removed_mismatch or removed_elsewhere %}
-    {% if not removed_blocked %}{% set ns.selectable = ns.selectable + 1 %}{% endif %}
-  {% endfor %}
-  {% if ns.selectable > 0 %}
+  {% if preview.hasSelectableProfiles %}
   <form
     class="kw-stack"
     hx-post="/api/ui/units/join"
@@ -41,21 +30,13 @@
       <div class="kw-input-box">
         <select id="kw-join-profile-select" class="kw-select" name="profileId" data-join-profile-select required>
           {% for ep in preview.eligibleProfiles %}
-          {% set membership = ep.get('existingMembership') %}
-          {% set matching_ids = ep.matchingCampaigns | map(attribute='campaignId') | list %}
-          {% set has_stored_campaign = membership and (membership.campaignId in matching_ids) %}
-          {% set removed_missing = membership and membership.status == 'REMOVED' and not membership.get('campaignExists', True) %}
-          {% set removed_mismatch = membership and membership.status == 'REMOVED' and membership.get('campaignExists', True) and not membership.get('catalogMatches', True) %}
-          {% set removed_elsewhere = membership and membership.status == 'REMOVED' and membership.get('campaignExists', True) and membership.get('catalogMatches', True) and (not membership.get('campaignAvailable', True) or not has_stored_campaign) %}
-          {% set removed_blocked = removed_missing or removed_mismatch or removed_elsewhere %}
-          {% set lock_campaign = membership and (membership.status == 'ACTIVE' or (membership.status == 'REMOVED' and not removed_blocked)) and has_stored_campaign %}
           <option
             value="{{ ep.profileId }}"
-            data-membership-status="{{ 'REMOVED_MISSING' if removed_missing else ('REMOVED_MISMATCH' if removed_mismatch else ('REMOVED_ELSEWHERE' if removed_elsewhere else (membership.status if membership else ''))) }}"
-            data-membership-campaign-id="{{ membership.campaignId if lock_campaign else '' }}"
-            {% if removed_blocked %}disabled{% endif %}
+            data-membership-status="{{ ep.membershipStatus }}"
+            data-membership-campaign-id="{{ ep.lockedCampaignId }}"
+            {% if ep.joinMode == 'BLOCKED' %}disabled{% endif %}
           >
-            {{ ep.sellerName }}{% if membership and membership.status == 'ACTIVE' %} (Already joined){% elif removed_missing %} (Original campaign deleted — cannot rejoin){% elif removed_mismatch %} (Original campaign changed catalog — cannot rejoin){% elif removed_elsewhere %} (Original campaign joined to another Unit Campaign — cannot rejoin){% elif membership and membership.status == 'REMOVED' %} (Previously joined — will reactivate){% endif %}
+            {{ ep.sellerName }}{{ ep.statusLabel }}
           </option>
           {% endfor %}
         </select>

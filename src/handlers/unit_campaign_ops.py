@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 from boto3.dynamodb.conditions import Key
 
@@ -237,12 +237,59 @@ def _member_item(
     return item
 
 
+def _raise_campaign_conflict(
+    fresh_camp: Mapping[str, Any] | None,
+    expected_catalog_id: str,
+    *,
+    is_reactivation: bool,
+) -> None:
+    if fresh_camp is None:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Original Scout Campaign no longer exists",
+            details={"subcode": "MEMBERSHIP_CAMPAIGN_DELETED"},
+        )
+    if fresh_camp.get("catalogId") != expected_catalog_id:
+        if is_reactivation:
+            raise AppError(
+                ErrorCode.CONFLICT,
+                "Original Scout Campaign changed catalog and cannot rejoin this Unit Campaign",
+                details={"subcode": "MEMBERSHIP_CATALOG_MISMATCH"},
+            )
+        raise AppError(ErrorCode.INVALID_INPUT, "Selected Scout Campaign does not match the Unit Campaign catalog")
+
+
+def _disambiguate_join_conflict(
+    exc: AppError,
+    uc_pk: str,
+    db_pid: str,
+    checked_campaign_id: str | None,
+    expected_catalog_id: str,
+    *,
+    is_reactivation: bool,
+) -> NoReturn:
+    if exc.error_code != ErrorCode.CONFLICT:
+        raise exc
+    fresh_uc = get_unit_item(uc_pk, "METADATA")
+    if fresh_uc is None or fresh_uc.get("isActive") is not True:
+        raise AppError(ErrorCode.NOT_FOUND, "Join code not found or inactive") from exc
+    if checked_campaign_id is not None:
+        fresh_camp = tables.campaigns.get_item(
+            Key={"profileId": db_pid, "campaignId": checked_campaign_id},
+            ConsistentRead=True,
+        ).get("Item")
+        _raise_campaign_conflict(fresh_camp, expected_catalog_id, is_reactivation=is_reactivation)
+    raise exc
+
+
 def _reactivate_removed_membership(
     existing: Mapping[str, Any],
     uc: Mapping[str, Any],
     unit_meta: Mapping[str, Any],
     seller: str,
     caller: str,
+    *,
+    profile_owner_account_id: str = "",
 ) -> HttpResponse:
     uc_pk, unit_pk, db_pid = str(uc["unitCampaignId"]), str(unit_meta["unitId"]), str(existing["profileId"])
     stored_cid = str(existing["campaignId"])
@@ -263,6 +310,22 @@ def _reactivate_removed_membership(
         )
     expected_ver = int(existing["version"])
     next_ver, now = expected_ver + 1, utc_now_iso()
+    update_expr = (
+        "SET #status = :active, joinedByAccountId = :caller, joinedAt = :now, sellerName = :seller, version = :next_ver"
+    )
+    update_values: dict[str, Any] = {
+        ":active": "ACTIVE",
+        ":removed": "REMOVED",
+        ":caller": caller,
+        ":now": now,
+        ":seller": seller,
+        ":next_ver": next_ver,
+        ":expected_ver": expected_ver,
+    }
+    if profile_owner_account_id:
+        update_expr += ", profileOwnerAccountId = :owner_id"
+        update_values[":owner_id"] = profile_owner_account_id
+    update_expr += " REMOVE removedByAccountId, removedAt"
     uow = TransactUnitOfWork()
     uow.condition_check(
         tables.units.table_name,
@@ -273,19 +336,10 @@ def _reactivate_removed_membership(
     uow.update(
         tables.units.table_name,
         {"pk": uc_pk, "sk": f"MEMBER#{db_pid}"},
-        "SET #status = :active, joinedByAccountId = :caller, joinedAt = :now, sellerName = :seller, "
-        "version = :next_ver REMOVE removedByAccountId, removedAt",
+        update_expr,
         condition_expression="#status = :removed AND version = :expected_ver",
         expression_attribute_names={"#status": "status"},
-        expression_attribute_values={
-            ":active": "ACTIVE",
-            ":removed": "REMOVED",
-            ":caller": caller,
-            ":now": now,
-            ":seller": seller,
-            ":next_ver": next_ver,
-            ":expected_ver": expected_ver,
-        },
+        expression_attribute_values=update_values,
     )
     uow.update(
         tables.campaigns.table_name,
@@ -300,10 +354,13 @@ def _reactivate_removed_membership(
         condition_expression="attribute_not_exists(pk) OR attribute_not_exists(activeUnitCampaignId) OR activeUnitCampaignId = :none OR activeUnitCampaignId = :uc_pk",
         expression_attribute_values={":none": None, ":uc_pk": uc_pk},
     )
-    uow.commit(
-        conflict_subcode="CAMPAIGN_ALREADY_JOINED",
-        conflict_message="This Scout Campaign cannot be reactivated in this Unit Campaign",
-    )
+    try:
+        uow.commit(
+            conflict_subcode="CAMPAIGN_ALREADY_JOINED",
+            conflict_message="This Scout Campaign cannot be reactivated in this Unit Campaign",
+        )
+    except AppError as exc:
+        _disambiguate_join_conflict(exc, uc_pk, db_pid, stored_cid, str(uc["catalogId"]), is_reactivation=True)
     logger.info(
         "UNIT_CAMPAIGN_JOINED",
         unit_id=unit_pk,
@@ -325,6 +382,8 @@ def _handle_existing_membership(
     unit_meta: Mapping[str, Any],
     seller: str,
     caller: str,
+    *,
+    profile_owner_account_id: str = "",
 ) -> HttpResponse:
     stored_cid = str(existing["campaignId"])
     if existing["status"] == "ACTIVE":
@@ -337,7 +396,9 @@ def _handle_existing_membership(
         raise AppError(
             ErrorCode.CONFLICT, _REACTIVATE_CAMPAIGN_MSG, details={"subcode": "MEMBERSHIP_CAMPAIGN_IMMUTABLE"}
         )
-    return _reactivate_removed_membership(existing, uc, unit_meta, seller, caller)
+    return _reactivate_removed_membership(
+        existing, uc, unit_meta, seller, caller, profile_owner_account_id=profile_owner_account_id
+    )
 
 
 def _commit_new_membership(
@@ -426,10 +487,13 @@ def _commit_new_membership(
         profile_owner_account_id=profile_owner_account_id,
     )
     uow.put(tables.units.table_name, member, condition_expression="attribute_not_exists(pk)")
-    uow.commit(
-        conflict_subcode="CAMPAIGN_ALREADY_JOINED",
-        conflict_message="This Scout Campaign is already joined to a Unit Campaign",
-    )
+    try:
+        uow.commit(
+            conflict_subcode="CAMPAIGN_ALREADY_JOINED",
+            conflict_message="This Scout Campaign is already joined to a Unit Campaign",
+        )
+    except AppError as exc:
+        _disambiguate_join_conflict(exc, uc_pk, db_pid, db_cid, str(uc["catalogId"]), is_reactivation=False)
     logger.info(
         "UNIT_CAMPAIGN_JOINED",
         unit_id=unit_pk,
@@ -531,10 +595,9 @@ def _hydrate_member_seller_names(raw_members: Sequence[Mapping[str, Any]]) -> di
 
 def _resolve_member_seller_name(member: Mapping[str, Any], hydrated: Mapping[str, str]) -> str:
     pid = str(member["profileId"])
-    fallback = str(member.get("sellerName", ""))
-    if member.get("profileOwnerAccountId"):
-        return hydrated.get(pid, fallback)
-    return _profile_seller_name(pid, fallback)
+    if pid in hydrated:
+        return hydrated[pid]
+    return _profile_seller_name(pid, str(member.get("sellerName", "")))
 
 
 def get_unit_campaign(req: HttpRequest) -> HttpResponse:
@@ -717,7 +780,13 @@ def get_join_preview(req: HttpRequest) -> HttpResponse:
     profile_ids = [str(p["profileId"]) for p in profiles]
     memberships_by_pid = _batch_load_memberships(uc_pk, profile_ids)
     campaigns_by_pid = {
-        pid: query_all_items(tables.campaigns, {"KeyConditionExpression": Key("profileId").eq(pid)})
+        pid: query_all_items(
+            tables.campaigns,
+            {
+                "KeyConditionExpression": Key("profileId").eq(pid),
+                "ProjectionExpression": "campaignId, campaignName, campaignYear, catalogId, isActive",
+            },
+        )
         for pid in profile_ids
     }
     matching_campaign_ids = [
@@ -768,7 +837,9 @@ def join_unit_campaign(req: HttpRequest) -> HttpResponse:
     owner_id = str(profile.get("ownerAccountId", ""))
     existing = get_unit_item(str(uc["unitCampaignId"]), f"MEMBER#{db_pid}")
     if existing is not None:
-        return _handle_existing_membership(existing, db_cid, uc, unit_meta, seller, req.caller_account_id)
+        return _handle_existing_membership(
+            existing, db_cid, uc, unit_meta, seller, req.caller_account_id, profile_owner_account_id=owner_id
+        )
     member = _commit_new_membership(
         uc, unit_meta, db_pid, db_cid, seller, req.caller_account_id, profile_owner_account_id=owner_id
     )

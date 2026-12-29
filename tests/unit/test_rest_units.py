@@ -434,11 +434,46 @@ def test_admins_invites_redeem_and_throttling(capsys: Any) -> None:
         )
     with (
         patch.object(rest_units.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "race")),
-        patch.object(rest_units, "_load_live_redeem_retry_state", return_value=None),
+        patch.object(
+            rest_units,
+            "_fetch_live_invite_context",
+            side_effect=[(uid, {"displayName": "Pack 42"}, None), None],
+        ),
     ):
         assert _call("POST", "/api/v1/units/invites/redeem", sub="racer-9", body={"inviteCode": fourth_code})[0] == 404
-    assert rest_units._load_live_redeem_retry_state("MISSING000000000", "ACCOUNT#x", uid) is None
-    assert rest_units._load_live_redeem_retry_state("GHOST00000000000", "ACCOUNT#x", "UNIT#missing") is None
+    assert rest_units._fetch_live_invite_context("MISSING000000000", "ACCOUNT#x") is None
+    assert rest_units._fetch_live_invite_context("GHOST00000000000", "ACCOUNT#x") is None
+
+    # Preflight breach computes window/key once and raises 429 directly (no UTC hour rollover fallthrough).
+    rollover_window, rollover_key = rest_units._invite_throttle_key("ACCOUNT#rollover")
+    _throttles().put_item(
+        Item={"key": rollover_key, "attempts": ud.UNIT_INVITE_MAX_FAILED_PER_HOUR, "expiresAt": int(time.time()) + 3600}
+    )
+    with patch.object(
+        rest_units,
+        "_invite_throttle_key",
+        side_effect=[(rollover_window, rollover_key), ("2099-01-01T00", "unused-next-hour")],
+    ) as mock_key:
+        with pytest.raises(AppError) as rollover_exc:
+            rest_units._enforce_invite_throttle_preflight("ACCOUNT#rollover")
+    assert rollover_exc.value.error_code == ErrorCode.RATE_LIMIT_EXCEEDED
+    assert mock_key.call_count == 1
+    assert int(_throttles().get_item(Key={"key": rollover_key})["Item"]["attempts"]) == (
+        ud.UNIT_INVITE_MAX_FAILED_PER_HOUR + 1
+    )
+
+    # Concurrent race hitting _record_failed_invite_attempt past max raises 429.
+    _, race_limit_key = rest_units._invite_throttle_key("ACCOUNT#race-limit")
+    _throttles().put_item(
+        Item={
+            "key": race_limit_key,
+            "attempts": ud.UNIT_INVITE_MAX_FAILED_PER_HOUR,
+            "expiresAt": int(time.time()) + 3600,
+        }
+    )
+    with pytest.raises(AppError) as race_limit_exc:
+        rest_units._record_failed_invite_attempt("ACCOUNT#race-limit")
+    assert race_limit_exc.value.error_code == ErrorCode.RATE_LIMIT_EXCEEDED
     with (
         patch.object(rest_units.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "race")),
         patch.object(
@@ -762,8 +797,20 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants(capsys: Any) -> No
         }
     )
 
-    status, preview = _call("GET", f"/api/v1/units/join/{join_code}")
+    orig_query_all = unit_campaign_ops.query_all_items
+    campaign_queries: list[dict[str, Any]] = []
+
+    def _recording_query_all(table: Any, kwargs: dict[str, Any], *args: Any, **kw: Any) -> list[dict[str, Any]]:
+        if table.table_name == _campaigns().table_name:
+            campaign_queries.append(kwargs)
+        return orig_query_all(table, kwargs, *args, **kw)
+
+    with patch.object(unit_campaign_ops, "query_all_items", side_effect=_recording_query_all):
+        status, preview = _call("GET", f"/api/v1/units/join/{join_code}")
     assert status == 200
+    assert campaign_queries
+    for q_kwargs in campaign_queries:
+        assert q_kwargs["ProjectionExpression"] == "campaignId, campaignName, campaignYear, catalogId, isActive"
     assert "admins" not in preview and "invites" not in preview and "createdByAccountId" not in preview
     profile_ids = [p["profileId"] for p in preview["eligibleProfiles"]]
     assert profile_ids == ["PROFILE#p-own", "PROFILE#p-write"]
@@ -892,6 +939,21 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants(capsys: Any) -> No
     _units().delete_item(Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-blank"})
     _profiles().delete_item(Key={"ownerAccountId": OWNER_ID, "profileId": "PROFILE#p-blank"})
 
+    # BatchGetItem miss on stale profileOwnerAccountId falls back to _profile_seller_name.
+    _units().update_item(
+        Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-own"},
+        UpdateExpression="SET profileOwnerAccountId = :stale",
+        ExpressionAttributeValues={":stale": "ACCOUNT#stale-owner"},
+    )
+    stale_owner_detail = _call("GET", f"{camp_base}/{_enc(uc_id)}")[1]
+    stale_names = {m["profileId"]: m["sellerName"] for m in stale_owner_detail["members"]}
+    assert stale_names["PROFILE#p-own"] == "Own Scout"
+    _units().update_item(
+        Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-own"},
+        UpdateExpression="SET profileOwnerAccountId = :owner",
+        ExpressionAttributeValues={":owner": OWNER_ID},
+    )
+
     # Seed ledger row and confirm member removal leaves ledger untouched.
     _ledger().put_item(
         Item={
@@ -917,6 +979,11 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants(capsys: Any) -> No
         )[0]
         == 409
     )
+    # Reactivation preserves existing profileOwnerAccountId when omitted, and sets it when provided.
+    _units().update_item(
+        Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-own"},
+        UpdateExpression="REMOVE profileOwnerAccountId",
+    )
     status, react = _call("POST", "/api/v1/units/join", body={"joinCode": join_code, "profileId": "PROFILE#p-own"})
     assert (
         status == 200
@@ -924,7 +991,148 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants(capsys: Any) -> No
         and react["campaignId"] == "CAMPAIGN#match"
         and react["version"] == 3
     )
+    react_member = _units().get_item(Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-own"})["Item"]
+    assert react_member["profileOwnerAccountId"] == OWNER_ID
 
+    assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")[0] == 200
+    _units().update_item(
+        Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-own"},
+        UpdateExpression="SET profileOwnerAccountId = :kept",
+        ExpressionAttributeValues={":kept": "ACCOUNT#kept"},
+    )
+    unit_campaign_ops._reactivate_removed_membership(
+        _units().get_item(Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-own"})["Item"],
+        _units().get_item(Key={"pk": uc_id, "sk": "METADATA"})["Item"],
+        _units().get_item(Key={"pk": uid, "sk": "METADATA"})["Item"],
+        "Own Scout",
+        OWNER_ID,
+    )
+    kept_member = _units().get_item(Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-own"})["Item"]
+    assert kept_member["profileOwnerAccountId"] == "ACCOUNT#kept"
+
+    # Join/reactivate conflict disambiguation covers non-conflict, inactive UC, deleted/mismatched camp, and fallback.
+    uc_meta = _units().get_item(Key={"pk": uc_id, "sk": "METADATA"})["Item"]
+    with pytest.raises(AppError) as busy_exc:
+        unit_campaign_ops._disambiguate_join_conflict(
+            AppError(ErrorCode.RESOURCE_BUSY, "busy"),
+            uc_id,
+            "PROFILE#p-own",
+            "CAMPAIGN#match",
+            "CATALOG#pub",
+            is_reactivation=True,
+        )
+    assert busy_exc.value.error_code == ErrorCode.RESOURCE_BUSY
+
+    with (
+        patch.object(unit_campaign_ops, "get_unit_item", return_value={**uc_meta, "isActive": False}),
+        pytest.raises(AppError) as inactive_exc,
+    ):
+        unit_campaign_ops._disambiguate_join_conflict(
+            AppError(ErrorCode.CONFLICT, "race"),
+            uc_id,
+            "PROFILE#p-own",
+            "CAMPAIGN#match",
+            "CATALOG#pub",
+            is_reactivation=True,
+        )
+    assert inactive_exc.value.error_code == ErrorCode.NOT_FOUND
+
+    assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")[0] == 200
+    with (
+        patch.object(unit_campaign_ops.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "race")),
+    ):
+        status, fallback_react = _call(
+            "POST", "/api/v1/units/join", body={"joinCode": join_code, "profileId": "PROFILE#p-own"}
+        )
+    assert status == 409 and fallback_react["message"] == "race"
+
+    with (
+        patch.object(unit_campaign_ops.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "race")),
+        patch.object(
+            unit_campaign_ops.tables.campaigns,
+            "get_item",
+            side_effect=[
+                {"Item": {"profileId": "PROFILE#p-own", "campaignId": "CAMPAIGN#match", "catalogId": "CATALOG#pub"}},
+                {},
+            ],
+        ),
+    ):
+        status, del_race = _call(
+            "POST", "/api/v1/units/join", body={"joinCode": join_code, "profileId": "PROFILE#p-own"}
+        )
+    assert status == 409 and del_race["error"]["details"]["subcode"] == "MEMBERSHIP_CAMPAIGN_DELETED"
+
+    _campaigns().put_item(
+        Item={
+            "profileId": "PROFILE#p-own",
+            "campaignId": "CAMPAIGN#new-race",
+            "campaignName": "New Race",
+            "campaignYear": 2026,
+            "catalogId": "CATALOG#pub",
+        }
+    )
+    _seed_profile(OWNER_SUB, "PROFILE#p-race-new", "Race Scout")
+    _campaigns().put_item(
+        Item={
+            "profileId": "PROFILE#p-race-new",
+            "campaignId": "CAMPAIGN#new-race",
+            "campaignName": "New Race",
+            "campaignYear": 2026,
+            "catalogId": "CATALOG#pub",
+        }
+    )
+    with (
+        patch.object(unit_campaign_ops.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "race")),
+        patch.object(
+            unit_campaign_ops.tables.campaigns,
+            "get_item",
+            side_effect=[
+                {
+                    "Item": {
+                        "profileId": "PROFILE#p-race-new",
+                        "campaignId": "CAMPAIGN#new-race",
+                        "catalogId": "CATALOG#pub",
+                    }
+                },
+                {
+                    "Item": {
+                        "profileId": "PROFILE#p-race-new",
+                        "campaignId": "CAMPAIGN#new-race",
+                        "catalogId": "CATALOG#mine",
+                    }
+                },
+            ],
+        ),
+    ):
+        status, cat_race_new = _call(
+            "POST",
+            "/api/v1/units/join",
+            body={"joinCode": join_code, "profileId": "PROFILE#p-race-new", "campaignId": "CAMPAIGN#new-race"},
+        )
+    assert status == 400 and cat_race_new["errorCode"] == "INVALID_INPUT"
+
+    with pytest.raises(AppError) as cat_race_react:
+        unit_campaign_ops._raise_campaign_conflict({"catalogId": "CATALOG#mine"}, "CATALOG#pub", is_reactivation=True)
+    assert cat_race_react.value.error_code == ErrorCode.CONFLICT
+    assert cat_race_react.value.details == {"subcode": "MEMBERSHIP_CATALOG_MISMATCH"}
+
+    with pytest.raises(AppError) as already_joined_exc:
+        unit_campaign_ops._disambiguate_join_conflict(
+            AppError(ErrorCode.CONFLICT, "joined"),
+            uc_id,
+            "PROFILE#p-race-new",
+            None,
+            "CATALOG#pub",
+            is_reactivation=False,
+        )
+    assert already_joined_exc.value.error_code == ErrorCode.CONFLICT
+    assert already_joined_exc.value.message == "joined"
+
+    _campaigns().delete_item(Key={"profileId": "PROFILE#p-own", "campaignId": "CAMPAIGN#new-race"})
+    _campaigns().delete_item(Key={"profileId": "PROFILE#p-race-new", "campaignId": "CAMPAIGN#new-race"})
+    _profiles().delete_item(Key={"ownerAccountId": OWNER_ID, "profileId": "PROFILE#p-race-new"})
+
+    assert _call("POST", "/api/v1/units/join", body={"joinCode": join_code, "profileId": "PROFILE#p-own"})[0] == 200
     assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")[0] == 200
     _campaigns().update_item(
         Key={"profileId": "PROFILE#p-own", "campaignId": "CAMPAIGN#match"},
