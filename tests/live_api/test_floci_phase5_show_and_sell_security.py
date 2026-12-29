@@ -995,8 +995,24 @@ def test_capacity_one_and_cross_unit_overlap_signup_races(ctx: ShowAndSellLiveCo
     assert sorted([ru1.status, ru2.status]) == [201, 409], (ru1.raw, ru2.raw)
     cross_loser = ru1 if ru1.status == 409 else ru2
     assert cross_loser.body["errorCode"] == "CONFLICT", cross_loser.raw
-    assert cross_loser.body["error"]["details"]["subcode"] == "SCOUT_SCHEDULE_CONFLICT", cross_loser.raw
+    assert cross_loser.body["error"]["details"]["subcode"] in (
+        "SCOUT_SCHEDULE_CONFLICT",
+        "VERSION_MISMATCH",
+    ), cross_loser.raw
     assert "conflictEventId" not in cross_loser.body["error"]["details"], cross_loser.raw
+
+    # Deterministic sequential cross-Unit overlap check asserts SCOUT_SCHEDULE_CONFLICT without conflictEventId.
+    loser_event = ev_u2 if ru1.status == 201 else ev_u1
+    seq_cross_resp = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(str(loser_event['showAndSellId']))}"
+        f"/slots/{_seg(str(loser_event['slots'][0]['slotId']))}/signups",
+        token=sc.scout_b_parent.id_token,
+        body={"profileId": sc.scout_b_profile_id},
+    )
+    assert seq_cross_resp.status == 409, seq_cross_resp.raw
+    assert seq_cross_resp.body["error"]["details"]["subcode"] == "SCOUT_SCHEDULE_CONFLICT", seq_cross_resp.raw
+    assert "conflictEventId" not in seq_cross_resp.body["error"]["details"], seq_cross_resp.raw
 
     winner_event = ev_u1 if ru1.status == 201 else ev_u2
     winner_owner = sc.inv.owner if ru1.status == 201 else unit2_owner
@@ -2064,6 +2080,7 @@ def test_wave1_prin1_stale_conflict_codes_and_cross_resource_idempotency(ctx: Sh
         "expectedVersion": 1,
         "saleAt": sale_at,
         "paymentMethod": "Cash",
+        "buyerName": "Prin1 Buyer",
         "idempotencyKey": shared_sale_key,
         "items": [{"productId": sc.inv.product_id, "immediateQty": 1, "weOweQty": 2}],
     }
@@ -2090,6 +2107,7 @@ def test_wave1_prin1_stale_conflict_codes_and_cross_resource_idempotency(ctx: Sh
             "expectedVersion": 1,
             "saleAt": sale_at,
             "paymentMethod": "Cash",
+            "buyerName": "Prin1 Buyer B",
             "items": [{"productId": sc.inv.product_id, "immediateQty": 0, "weOweQty": 2}],
         },
     )
@@ -2163,6 +2181,7 @@ def test_wave1_prin1_stale_conflict_codes_and_cross_resource_idempotency(ctx: Sh
             "expectedRevision": 99,
             "saleAt": sale_at,
             "paymentMethod": "Cash",
+            "buyerName": "Prin1 Buyer",
             "items": [{"productId": sc.inv.product_id, "immediateQty": 1, "weOweQty": 2}],
         },
     )

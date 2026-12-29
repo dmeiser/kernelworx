@@ -1221,8 +1221,15 @@ def test_phase5_show_and_sell_wcag_aaa_accessibility(
         ) as edit_resp:
             ss.sales_desk().get_by_role("button", name="Update Sale", exact=True).click()
         assert edit_resp.value.status == 200, edit_resp.value.text()
+        assert edit_resp.value.json()["sale"]["buyerName"] == "AAA Buyer Updated"
+        assert edit_resp.value.json()["sale"]["revision"] == 2
         ss.wait_for_settled()
-        expect(ss.sale_row(sale_id)).to_contain_text("AAA Buyer Updated", timeout=10_000)
+        updated_payload_raw = ss.sale_row(sale_id).locator("button[data-edit-sale]").get_attribute("data-edit-sale")
+        assert updated_payload_raw is not None
+        updated_payload = json.loads(updated_payload_raw)
+        assert updated_payload["buyerName"] == "AAA Buyer Updated"
+        assert updated_payload["revision"] == 2
+        expect(ss.sale_row(sale_id)).not_to_contain_text("AAA Buyer Updated")
 
         # Exercise inline Void confirm sibling form + WCAG AAA check + Enter-to-void.
         void_box = ss.open_void_sale(sale_id)
