@@ -124,14 +124,22 @@ class TestRegistryInternalContract:
         ]
         assert not broken, f"Flows without test mappings or blocked notes: {broken}"
 
-    # Parent-authorized exception (lane 4 follow-up): FLOW-AUTH-05's proof
-    # replaces the render-only placeholder skipped pending #117 inside the
-    # existing smoke file, rather than a new ``test_proof_*`` file. The flow
-    # proves the code REQUEST only; completion stays blocked. Paths are in the
-    # registry's own format (relative to ``tests/e2e/``). The allowlisted file
-    # must exist, the flow's mappings must point inside it, and the entry is
-    # valid only while the flow's status is ``new`` (stale entries fail).
-    NEW_FLOW_FILE_ALLOWLIST: dict[str, str] = {"FLOW-AUTH-05": "test_smoke_forgot_pwd.py"}
+    # Parent-authorized exceptions (lane 4 follow-ups): these two flows prove
+    # their happy paths inside existing smoke files rather than in new
+    # ``test_proof_*`` files.
+    # * FLOW-AUTH-05 replaces the render-only placeholder skipped pending #117
+    #   (request-half proof; completion stays blocked, no email read).
+    # * FLOW-AUTH-06 replaces the owner-based test skipped under #117 with a
+    #   per-run throwaway Cognito user (shared identities never touched; no
+    #   email sent or read).
+    # Paths are in the registry's own format (relative to ``tests/e2e/``). The
+    # allowlisted file must exist, the flow's mappings must point inside it,
+    # and an entry is valid only while its flow's status is ``new`` (stale
+    # entries fail).
+    NEW_FLOW_FILE_ALLOWLIST: dict[str, str] = {
+        "FLOW-AUTH-05": "test_smoke_forgot_pwd.py",
+        "FLOW-AUTH-06": "test_smoke_pass_change.py",
+    }
 
     def test_new_flows_point_at_proof_lane_tests(self) -> None:
         """``new`` status is reserved for this lane's tests (or the one allowlisted file)."""

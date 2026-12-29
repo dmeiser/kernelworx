@@ -111,7 +111,7 @@ route ships without a row here or a row outlives its route.
 | `/scouts/:profileId/manage` | cognito | FLOW-SHARE-01, FLOW-INVITE-UI, reachability |
 | `/scouts/:profileId/campaigns/:campaignId/*` | cognito | FLOW-CAMPAIGNS-03, FLOW-CAMPAIGN-TABS, reachability |
 | `/settings` | cognito | FLOW-SETTINGS, reachability |
-| `/account/settings` | cognito | FLOW-USER-SETTINGS, reachability |
+| `/account/settings` | cognito | FLOW-USER-SETTINGS, FLOW-AUTH-06 (password change), reachability |
 | `/catalogs` | cognito | FLOW-CATALOGS-01, reachability |
 | `/catalogs/:catalogId/preview` | cognito | FLOW-CATALOGS-09, reachability |
 | `/campaign-reports` | cognito | FLOW-REPORTS (render-level), reachability |
@@ -160,7 +160,7 @@ Mutation root fields):
 103 flows across 19 domains (auth 8, profiles 5, sharing 6, campaigns 8,
 orders 6, catalogs 9, payments 1, units 16, inventory 15, unit-payments 1,
 show-sell 12, reports 2, public 4, public-orders 1, admin 3, settings 2, home
-1, navigation 1, proof 2). **90 proven · 12 new · 1 blocked.** The full
+1, navigation 1, proof 2). **90 proven · 13 new · 0 blocked.** The full
 generated table is Appendix A; the registry is authoritative.
 
 ## 6. Defect-gap proof (the seven screenshots)
@@ -207,8 +207,8 @@ business assertions live in sibling flows as noted.
 | Routes inventoried / with a browser proof test | 36 / 36 |
 | Flows in registry | 103 |
 | — proven (existing deep/render browser tests) | 90 |
-| — new (this lane's tests, incl. the parent-authorized FLOW-AUTH-05 placeholder replacement) | 12 |
-| — blocked (reason recorded; incl. FLOW-AUTH-06, whose mapped test is skipped pending #117) | 1 |
+| — new (this lane's tests, incl. the parent-authorized FLOW-AUTH-05/06 placeholder replacements) | 13 |
+| — blocked (reason recorded) | 0 — none at present; the #117 items are now proven (FLOW-AUTH-06) or scoped to the request half (FLOW-AUTH-05, §9-B3) |
 | Flow→test mappings | 121 (unmapped testcases are flagged by the summarizer, never dropped) |
 | Browser tests collected (`pytest tests/e2e`) | 197 (158 pre-existing + 39 new) |
 | New proof tests | 22 reachability + 10 controls + 7 overlap |
@@ -234,15 +234,21 @@ business assertions live in sibling flows as noted.
   on the integrated tree — a red there means the proof test drifted from the
   shipped UI or the fix is incomplete, and the test (not the fix) is what to
   re-inspect first.
-* **B3 — Reset COMPLETION and password change are BLOCKED; the reset REQUEST
-  is now browser-proven.** FLOW-AUTH-05 proves the request half in a real
-  browser (existing-account email → *Send Reset Code* → the anti-enumeration
-  code-sent alert + confirmation step); it never reads email and never claims
-  completion. The completion round-trip (code entry + new password) and
-  FLOW-AUTH-06 (password change, whose mapped test is unconditionally skipped)
-  both need an email-free strategy this harness cannot provide (#117). Do not
-  "fix" this by inventing a mail harness inside the e2e lane. Quota note: the
-  request test consumes one Cognito confirmation email per suite run.
+* **B3 — Password change is PROVEN; the reset-completion round-trip is the
+  only remaining #117 blocker.** FLOW-AUTH-06 (settings *Change Password*) now
+  has a real browser proof on a per-run throwaway Cognito user
+  (`admin_create_user` + `MessageActions=["SUPPRESS"]`, deleted in `finally`,
+  `smoke+` conftest sweep as backstop): sign in → change → success alert → old
+  password rejected at login → new password signs in. The legacy owner-based
+  test was skipped under #117 because of identity risk (a failed revert could
+  lock out the shared owner), not because the flow was defective; the
+  throwaway design removes that risk, sends no email, and never touches
+  TEST_OWNER/CONTRIBUTOR/READONLY. FLOW-AUTH-05's request half is browser-
+  proven (code-sent confirmation state). Still blocked: the reset COMPLETION
+  round-trip (code entry + new password) — it needs an inbox this harness
+  cannot read. Do not "fix" that by inventing a mail harness inside the e2e
+  lane. Quota note: the request test consumes one Cognito confirmation email
+  per suite run; the password-change test consumes none (SUPPRESS).
 * **B4 — Print/PDF fidelity is browser-level only.** Printable sales/payment
   sheets are asserted as in-browser content (PRINT-02/03 anchors inside
   FLOW-SS-07); actual print-media/PDF rendering is outside the Playwright
@@ -274,7 +280,7 @@ business assertions live in sibling flows as noted.
 | `FLOW-AUTH-03` | auth | Sign out clears the session | **proven** | `test_smoke_auth.py::test_logout` |  |
 | `FLOW-AUTH-04` | auth | Signup creates a confirmed throwaway user | **proven** | `test_smoke_signup.py::test_signup_ui_renders`<br>`test_smoke_signup.py::test_signup_completes_after_backend_confirmation`<br>`test_smoke_signup.py::test_signup_shows_verification_prompt` | smoke+ users are purged by the conftest pre/post-suite cleanup. |
 | `FLOW-AUTH-05` | auth | Forgot-password code request reaches the code-sent confirmation state | **new** | `test_smoke_forgot_pwd.py::test_forgot_password_code_request_reaches_confirmation` | Browser-proven REQUEST half (existing-account email → Send Reset Code → anti-enumeration success alert + confirmation step), replacing the render-o... |
-| `FLOW-AUTH-06` | auth | Password change after sign-in | **blocked** | `test_smoke_pass_change.py::test_password_change_flow` | NOT claimed as proven: the mapped test is unconditionally skipped pending an email-free password-change strategy (#117). Re-map status to proven on... |
+| `FLOW-AUTH-06` | auth | Password change after sign-in | **new** | `test_smoke_pass_change.py::test_password_change_flow` | Browser-proven on a per-run throwaway Cognito user (admin_create_user + SUPPRESS, deleted in finally; smoke+ conftest sweep is the backstop): sign ... |
 | `FLOW-AUTH-07` | auth | TOTP MFA challenge on sign-in | **proven** | `test_smoke_auth.py::test_login_success` | Implicit-but-mandatory: the mapped test (and every authenticated test) logs in through utils/totp.py — LoginPage.answer_totp_challenge fails the ru... |
 | `FLOW-AUTH-08` | auth | Auth boundary: anonymous redirect + API-key cannot reach Cognito-only fields | **proven** | `test_smoke_auth_boundary.py::` | 6 tests incl. the parameterized public-API-key rejection matrix. |
 | `FLOW-PROFILES-01` | profiles | Owned profile visible after login | **proven** | `test_smoke_profile.py::test_profile_visible_after_login` |  |

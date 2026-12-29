@@ -178,8 +178,8 @@ FLOWS: tuple[Flow, ...] = (
         "auth",
         ("/account/settings",),
         ("test_smoke_pass_change.py::test_password_change_flow",),
-        "blocked",
-        "NOT claimed as proven: the mapped test is unconditionally skipped pending an email-free password-change strategy (#117). Re-map status to proven only when that test runs.",
+        "new",
+        "Browser-proven on a per-run throwaway Cognito user (admin_create_user + SUPPRESS, deleted in finally; smoke+ conftest sweep is the backstop): sign in → settings Change Password → success alert → old password rejected at login → new password signs in. Never touches shared TEST_* identities; no email sent or read. Replaces the owner-based test skipped under #117 (identity-risk, not flow-defect).",
     ),
     Flow(
         "FLOW-AUTH-07",
