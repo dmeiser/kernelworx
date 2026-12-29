@@ -27,19 +27,27 @@
 #   E2E_PROOF_OUT         artifact root (default: test-results/proof)
 #   E2E_PROOF_VIDEO       set to 1/on/true/yes to keep failure videos (default: off)
 #   FRONTEND_PROOF_SELECT pytest selection (default: "-m smoke"; e.g.
-#                         "tests/e2e/test_proof_controls_actionable.py" or "-k proof")
-#   Plus everything tests/e2e/conftest.py needs (.env: E2E_BASE_URL, TEST_*_EMAIL,
-#   TEST_*_PASSWORD, TEST_USER_POOL_ID, ... — see tests/e2e/README.md).
+#                         "tests/e2e/test_proof_controls_actionable.py" or "-k proof").
+#                         A flag selection (-m/-k/...) collects from the suite
+#                         root tests/e2e/; a file-path selection runs exactly
+#                         the named files (the suite root is NOT prepended —
+#                         doing so would union the whole suite back in).
+#                         Plus everything tests/e2e/conftest.py needs (.env: E2E_BASE_URL, TEST_*_EMAIL,
+#                         TEST_*_PASSWORD, TEST_USER_POOL_ID, ... — see tests/e2e/README.md).
 #
 # Strictness:
-#   A FULL run (no FRONTEND_PROOF_SELECT) enforces the strict summary gate
-#   (--strict): exit 2 on any FAIL/NO-RUN flow, any Unmapped testcase, or any
-#   skipped testcase in a NEVER_SKIP_FLOWS flow (the defect-proof,
-#   reachability, AUTH-05/06, and account-deletion flows — a partial skip on
-#   those hides an unproven slice).  A NARROWED run (FRONTEND_PROOF_SELECT
-#   set) passes --no-strict instead: flows outside the selection are NO-RUN by
-#   construction, and the global gate would drown real signal — the summary is
-#   still emitted for reference, and pytest's own exit status still applies.
+#   A FULL run enforces the strict summary gate (--strict): exit 2 on any
+#   FAIL/NO-RUN flow, any Unmapped testcase, or any skipped testcase in a
+#   NEVER_SKIP_FLOWS flow (the defect-proof, reachability, seed, AUTH-04/05/06,
+#   and account-deletion flows — a partial skip on those hides an unproven
+#   slice).  A FULL run is either the default selection (FRONTEND_PROOF_SELECT
+#   unset) or the default spelled out explicitly (FRONTEND_PROOF_SELECT="-m
+#   smoke") — the smoke-marked suite IS the matrix, so both stay strict.
+#   Any other explicit selection — a file path, a -k/-m narrowing — is
+#   NARROWED and passes --no-strict instead: flows outside the selection are
+#   NO-RUN by construction, and the global gate would drown real signal — the
+#   summary is still emitted for reference, and pytest's own exit status still
+#   applies.
 #
 # Exit status: pytest's own when pytest fails; otherwise the summary gate's
 # (2 on a strict violation). The summary is always emitted (even on failure)
@@ -51,11 +59,16 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
 OUT="${E2E_PROOF_OUT:-test-results/proof}"
-SELECT="${FRONTEND_PROOF_SELECT:--m smoke}"
+DEFAULT_SELECT="-m smoke"
+SELECT="${FRONTEND_PROOF_SELECT:-$DEFAULT_SELECT}"
 
-# A narrowed selection => skip the global strict gate (see header).
+# A narrowed selection => skip the global strict gate (see header). The
+# default selection is a FULL run even when spelled out explicitly
+# (FRONTEND_PROOF_SELECT="-m smoke" == make test-e2e-proof): it must stay
+# strict. Any other explicit selection — a file path, a -k/-m narrowing — is
+# narrowed by definition.
 NARROWED=0
-if [ -n "${FRONTEND_PROOF_SELECT:-}" ]; then
+if [ -n "${FRONTEND_PROOF_SELECT:-}" ] && [ "$SELECT" != "$DEFAULT_SELECT" ]; then
   NARROWED=1
 fi
 
@@ -81,14 +94,20 @@ if [ "$NARROWED" -eq 1 ]; then
   echo "[frontend-proof] narrowed selection: strict summary gate SKIPPED (--no-strict)"
 fi
 
-# shellcheck disable=SC2086  # SELECT is deliberately word-split (selection expression)
-uv run pytest tests/e2e/ $SELECT -v \
-  --junitxml="$OUT/junit.xml" \
-  --screenshot=on \
-  --video="$VIDEO_MODE" \
-  --tracing=retain-on-failure \
-  --output="$OUT/test-results" \
-  2>&1 | tee "$OUT/pytest.log"
+# pytest targets: a flag selection (-m/-k/...) needs the suite root to
+# collect from; a file-path selection already names its own targets, so
+# prepending tests/e2e/ there would UNION the whole suite back in and
+# silently undo the narrowing (the named files would run alongside every
+# other test).
+PYTEST_ARGS=()
+case "$SELECT" in
+  -*) PYTEST_ARGS+=(tests/e2e/) ;;
+esac
+# shellcheck disable=SC2206  # SELECT is deliberately word-split (selection expression / file paths)
+PYTEST_ARGS+=( $SELECT )
+PYTEST_ARGS+=(-v "--junitxml=$OUT/junit.xml" "--screenshot=on" "--video=$VIDEO_MODE" "--tracing=retain-on-failure" "--output=$OUT/test-results")
+
+uv run pytest "${PYTEST_ARGS[@]}" 2>&1 | tee "$OUT/pytest.log"
 status="${PIPESTATUS[0]}"
 
 SUMMARY_ARGS=(--junit "$OUT/junit.xml" --out "$OUT")

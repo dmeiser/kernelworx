@@ -167,6 +167,28 @@ def test_strict_gate_fails_when_admin_deletion_did_not_run(tmp_path: Path) -> No
     assert ADMIN_DELETION_FLOW in result.stderr
 
 
+AUTH_SIGNUP_FLOW = "FLOW-AUTH-04"  # signup render+link proof
+PROOF_SEED_FLOW = "FLOW-PROOF-SEED"  # controls/overlap lanes' world seeding
+
+
+@pytest.mark.parametrize("flow_id", [AUTH_SIGNUP_FLOW, PROOF_SEED_FLOW])
+def test_strict_gate_fails_when_critical_proof_flows_skipped(flow_id: str, tmp_path: Path) -> None:
+    """FLOW-AUTH-04 (signup render+link) and FLOW-PROOF-SEED (world seeding) are
+    part of the never-skip contract: a SKIP there must fail ``--strict``.
+
+    AUTH-04: its gated native-submission sibling (FLOW-AUTH-09) used to ride
+    the same row, and the sibling's default skip hid inside the row's
+    partial-skip PASS — the honest split only stays honest if AUTH-04's own
+    tests never skip.  PROOF-SEED: a skipped seed silently empties every flow
+    built on the seeded world; the gate must name the seed as the root cause
+    instead of leaving only the downstream failures to point at it.
+    """
+    junit = _write_synthetic_junit(tmp_path, {flow_id: "skipped"})
+    result = _run_strict(junit, tmp_path)
+    assert result.returncode == 2, f"SKIP of {flow_id} must fail the strict gate"
+    assert flow_id in result.stderr, "the violation message must name the skipped flow"
+
+
 def test_strict_gate_does_not_punish_skips_of_other_flows(tmp_path: Path) -> None:
     """The gate is per-flow: a SKIP outside NEVER_SKIP_FLOWS still exits 0."""
     junit = _write_synthetic_junit(tmp_path, {SETTINGS_FLOW: "skipped"})
@@ -225,11 +247,14 @@ def test_never_skip_set_is_the_full_pinned_list() -> None:
 
     The set is the never-skip contract: CONTROLS/OVERLAP/SS-11..13/UNITS-14..16/
     INVITE-UI (the reported defects), PROOF-ROUTES (the reachability proof),
+    PROOF-SEED (the seeded proof world), AUTH-04 (signup render+link — the
+    row whose gated sibling's skip once hid in a partial-skip PASS),
     AUTH-05/06 (#117 placeholder replacement), and ADMIN-06 (the incident).
     """
     assert _SUMMARY.NEVER_SKIP_FLOWS == frozenset(
         {
             "FLOW-ADMIN-06",
+            "FLOW-AUTH-04",
             "FLOW-CONTROLS",
             "FLOW-OVERLAP",
             "FLOW-INVITE-UI",
@@ -240,6 +265,7 @@ def test_never_skip_set_is_the_full_pinned_list() -> None:
             "FLOW-UNITS-15",
             "FLOW-UNITS-16",
             "FLOW-PROOF-ROUTES",
+            "FLOW-PROOF-SEED",
             "FLOW-AUTH-05",
             "FLOW-AUTH-06",
         }

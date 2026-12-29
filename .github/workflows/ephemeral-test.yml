@@ -174,11 +174,14 @@ jobs:
         # collection (JUnit XML, per-flow summary.md/json, screenshot on EVERY
         # test, traces/videos on failure, named flow captures under
         # test-results/proof/) and exits non-zero on any FAIL or NO-RUN flow,
-        # any unmapped testcase, or a SKIP of a NEVER_SKIP_FLOWS flow (currently
-        # FLOW-ADMIN-06, account deletion), so the job cannot go green with a
-        # silently skipped or unmapped proof. Same suite, same env contract as
-        # the raw pytest call it replaces (E2E_FAIL_ON_CLEANUP_ERROR still
-        # drives the canonical session-scoped cleanup).
+        # any unmapped testcase, or a SKIP of ANY flow in NEVER_SKIP_FLOWS —
+        # the reported-defect flows, the reachability + proof-seed proofs,
+        # FLOW-AUTH-04/05/06, and FLOW-ADMIN-06 (the authoritative, pinned list
+        # lives in scripts/emit_frontend_proof_summary.py) — so the job cannot
+        # go green with a silently skipped or unmapped proof. Same suite, same
+        # env contract as the raw pytest call it replaces
+        # (E2E_FAIL_ON_CLEANUP_ERROR still drives the canonical session-scoped
+        # cleanup).
         run: bash scripts/run_frontend_proof.sh
 
       - name: Stop Vite preview

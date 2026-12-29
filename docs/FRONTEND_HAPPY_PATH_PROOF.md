@@ -77,12 +77,17 @@ E2E_PROOF_VIDEO=1 make test-e2e-proof
 uv run pytest tests/unit/test_frontend_proof_registry.py -q
 ```
 
-A **narrowed** run (`FRONTEND_PROOF_SELECT` set) automatically passes
-`--no-strict` to the summarizer: flows outside the selection are NO-RUN by
-construction, and the global gate would drown real signal — the summary is
-still emitted for reference. A **full** run enforces `--strict` (exit 2 on any
-FAIL/NO-RUN flow, any Unmapped testcase, or any skipped testcase in a
-`NEVER_SKIP_FLOWS` flow — a partial skip counts, see §5/§2.1).
+A **full** run enforces `--strict` (exit 2 on any FAIL/NO-RUN flow, any
+Unmapped testcase, or any skipped testcase in a `NEVER_SKIP_FLOWS` flow — a
+partial skip counts, see §5/§2.1): either the default selection or the
+default spelled out explicitly (`FRONTEND_PROOF_SELECT="-m smoke"` — the
+smoke-marked suite IS the matrix, so it stays strict). Any other explicit
+selection — a file path, a `-k`/`-m` narrowing — is a **narrowed** run and
+automatically passes `--no-strict` to the summarizer: flows outside the
+selection are NO-RUN by construction, and the global gate would drown real
+signal — the summary is still emitted for reference. A file-path selection
+runs exactly the named files: the suite root is NOT prepended to it, so a
+file-path selection can never silently union with the whole suite.
 
 Prerequisites are unchanged from `tests/e2e/README.md` (`.env` with
 `E2E_BASE_URL` + `TEST_*` credentials, provisioned test users, AWS credentials
@@ -123,8 +128,8 @@ route ships without a row here or a row outlives its route.
 | `/home` | cognito | FLOW-HOME, reachability |
 | `/scouts` | cognito | FLOW-PROFILES-01, reachability |
 | `/scouts/:profileId/campaigns` | cognito | FLOW-CAMPAIGNS-01, reachability |
-| `/scouts/:profileId/manage` | cognito | FLOW-SHARE-01, FLOW-INVITE-UI, reachability |
-| `/scouts/:profileId/campaigns/:campaignId/*` | cognito | FLOW-CAMPAIGNS-03, FLOW-CAMPAIGN-TABS, reachability |
+| `/scouts/:profileId/manage` | cognito | FLOW-SHARE-01, FLOW-SHARE-03, FLOW-INVITE-UI, FLOW-PROFILES-03/05 |
+| `/scouts/:profileId/campaigns/:campaignId/*` | cognito | FLOW-CAMPAIGNS-03, FLOW-CAMPAIGN-TABS |
 | `/settings` | cognito | FLOW-SETTINGS, reachability |
 | `/account/settings` | cognito | FLOW-USER-SETTINGS, FLOW-AUTH-06 (password change), reachability |
 | `/catalogs` | cognito | FLOW-CATALOGS-01, reachability |
@@ -132,10 +137,10 @@ route ships without a row here or a row outlives its route.
 | `/campaign-reports` | cognito | FLOW-REPORTS (render-level), reachability |
 | `/payment-methods` | cognito | FLOW-PAYMENTS, reachability |
 | `/units` | cognito | FLOW-UNITS-01, reachability |
-| `/units/:unitId` | cognito | FLOW-UNITS-02, FLOW-INVENTORY, FLOW-CONTROLS (seeded) |
-| `/units/:unitId/campaigns/:unitCampaignId` | cognito | FLOW-INVENTORY, FLOW-UNIT-PAYMENTS, FLOW-CONTROLS/OVERLAP (seeded) |
-| `/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId` | cognito | FLOW-SS-*, FLOW-CONTROLS/OVERLAP (seeded) |
-| `/campaigns/:campaignId/opportunities` | cognito | FLOW-SS-04 (signups + ICS), FLOW-SS-05 |
+| `/units/:unitId` | cognito | FLOW-UNITS-02/03/04/08/09/12/15, FLOW-INVENTORY-01, FLOW-PROOF-SEED, FLOW-SS-01, FLOW-UNIT-PAYMENTS (seeded) |
+| `/units/:unitId/campaigns/:unitCampaignId` | cognito | FLOW-CONTROLS, FLOW-OVERLAP, FLOW-PROOF-SEED, FLOW-INVENTORY-04..12, FLOW-SS-10, FLOW-SS-12, FLOW-UNIT-STOCK (seeded) |
+| `/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId` | cognito | FLOW-SS-03/04/05/06/07/08/09, FLOW-SS-11, FLOW-SS-13 |
+| `/campaigns/:campaignId/opportunities` | cognito | FLOW-SS-04 (signups + ICS) |
 | `/join` | cognito | FLOW-UNITS-13, FLOW-UNITS-14, reachability |
 | `/accept-invite` | cognito | FLOW-SHARE-01, FLOW-UNITS-05/06/07, FLOW-UNITS-16, reachability |
 | `/create-campaign` | cognito | FLOW-CAMPAIGNS-02, reachability |
@@ -149,6 +154,15 @@ re-seed the public-order world (a `public_orders_setup` session fixture would
 duplicate work the 21 existing deep tests already fund). Those routes are
 proven by navigating them live inside `test_smoke_public_orders.py`; the
 registry marks them `FLOW-PUBLIC-ORDERS` only.
+
+A `reachability` token in the table above means
+`test_proof_route_reachability.py` visits the route — it visits exactly the
+22 routes `REACHABILITY_PROOF_ROUTES` lists (`tests/e2e/proof_registry.py`),
+and the registry gives `FLOW-PROOF-ROUTES` no other claim. The manage page,
+the wildcard campaign parent, the seeded unit/unit-campaign surfaces, the
+show-sell detail route, and the opportunities route therefore carry
+business-depth claimants only (no `reachability` token) — exactly the
+claimants the registry's `covered_by` data lists for them.
 
 ## 4. GraphQL operation inventory (108 root operations)
 
@@ -181,10 +195,14 @@ unit guard asserts this doc's Appendix A matches it row-for-row).
 
 The strict gate's never-skip set is the defect-proof contract: FLOW-CONTROLS,
 FLOW-OVERLAP, FLOW-INVITE-UI, FLOW-SS-11/12/13, FLOW-UNITS-14/15/16 (the
-reported defects), FLOW-PROOF-ROUTES (reachability), FLOW-AUTH-05/06 (#117
-placeholder replacements), and FLOW-ADMIN-06 (the SKIP-passes-proof incident).
-A skip anywhere in those flows — even a partial one (one pass + one skip,
-which aggregates PASS) — fails a full strict run.
+reported defects), FLOW-PROOF-ROUTES (reachability), FLOW-PROOF-SEED (the
+controls/overlap lanes' world seeding — a skipped seed empties every flow
+built on it), FLOW-AUTH-04 (signup render+link — its gated
+native-submission sibling's default skip once hid inside this row's
+partial-skip PASS), FLOW-AUTH-05/06 (#117 placeholder replacements), and
+FLOW-ADMIN-06 (the SKIP-passes-proof incident). A skip anywhere in those
+flows — even a partial one (one pass + one skip, which aggregates PASS) —
+fails a full strict run.
 
 ## 6. Defect-gap proof (the seven screenshots)
 
@@ -217,7 +235,7 @@ business assertions live in sibling flows as noted.
 | `test_smoke_home.py::test_home_page_loads` | Renders `/home` only | Quick-action navigation tests (deep) in same file; reachability |
 | `test_smoke_admin.py::test_admin_page_loads`, `::test_admin_system_info_tab_loads` | Tab renders only | Users-search + managed-catalog CRUD tests (deep) in same file; reachability |
 | `test_smoke_reports.py::test_campaign_reports_tab_loads` | Tab renders only | `/campaign-reports` remains render-level proven; report **content** is proven deep by `test_smoke_browser_reports.py` (CSV/XLSX assertions) |
-| `test_smoke_forgot_pwd.py::test_forgot_password_code_request_reaches_confirmation` | Request-half proof (new) | Code-sent confirmation state asserted in-browser; the placeholder it replaces was skipped render-only (#117). Reset COMPLETION and FLOW-AUTH-06 password change stay blocked (§9-B3) |
+| `test_smoke_forgot_pwd.py::test_forgot_password_code_request_reaches_confirmation` | Request-half proof (new) | Code-sent confirmation state asserted in-browser; the placeholder it replaces was skipped render-only (#117). Reset COMPLETION stays blocked (§9-B3 — it needs an inbox the harness cannot read); the FLOW-AUTH-06 password change the old placeholder covered is now browser-proven by `test_smoke_pass_change.py` on a per-run throwaway user (§9-B3) |
 | `test_smoke_catalogs.py::test_catalogs_page_loads`, `::test_managed_catalogs_tab_loads` | Renders only | CRUD/product tests (deep) in same file |
 | `test_smoke_payment_methods.py::test_payment_methods_page_loads` | Renders only | add/delete/rename/QR tests (deep) in same file |
 | `test_smoke_units_page_loads` (unit_onboarding) | Renders two header actions | Create/edit/invite/join tests (deep) in same file |

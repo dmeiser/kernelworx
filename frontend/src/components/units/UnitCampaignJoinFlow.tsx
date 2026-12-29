@@ -19,11 +19,15 @@
  * unit campaign's, locks its catalog to the unit campaign's catalog, and
  * selects it as soon as it exists. The server-side join invariants — active
  * check, catalog match, membership binding, idempotent replay — are untouched;
- * this only gives the user a path to satisfy them.
+ * this only gives the user a path to satisfy them. When matching campaigns do
+ * already exist, the contained prompt steps aside for a secondary outlined
+ * *Create New Campaign* action below the select, preserving the
+ * create-after-bound option (a matching campaign may already be bound to
+ * another unit campaign and refuse the join).
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link as RouterLink } from 'react-router-dom';
 import { useApolloClient, useLazyQuery, useMutation } from '@apollo/client/react';
 import {
   Alert,
@@ -76,7 +80,8 @@ import {
   resolveLookupOutcome,
   SELECT_PROFILE_FIRST_MESSAGE,
   selectedCampaignMatchesCatalog,
-  shouldOfferCampaignCreation,
+  campaignCreationOffer,
+  mergeCreatedCampaigns,
   trimCode,
   validateCreateCampaignForm,
   CREATE_CAMPAIGN_REQUIRED_MESSAGE,
@@ -89,7 +94,7 @@ import type {
   GqlJoinUnitCampaignMutation,
   GqlUnitCampaignJoinInfoQuery,
 } from '../../types/graphql-generated';
-import type { CampaignOption, JoinableProfile, JoinInfo } from '../../lib/unitCampaignJoin';
+import type { CampaignOption, JoinableProfile, JoinInfo, CampaignCreationOffer } from '../../lib/unitCampaignJoin';
 
 export interface UnitCampaignJoinFlowProps {
   /** Pre-filled join code (e.g. from `?code=`); a non-empty value auto-looks-up. */
@@ -178,8 +183,7 @@ const ProfileSection: React.FC<{
   value: string;
   onChange: (profileId: string) => void;
   disabled: boolean;
-  onGoToScouts: () => void;
-}> = ({ profiles, loading, value, onChange, disabled, onGoToScouts }) => {
+}> = ({ profiles, loading, value, onChange, disabled }) => {
   if (loading) {
     return (
       <Stack spacing={1}>
@@ -194,8 +198,9 @@ const ProfileSection: React.FC<{
         <Typography variant="h6">Select Profile</Typography>
         <Typography color="text.secondary">{NO_PROFILES_MESSAGE}</Typography>
         {/* Zero joinable profiles is a dead end without a way out: link to the
-            Scout profiles page where one can be created. */}
-        <Link onClick={onGoToScouts} underline="always" sx={{ alignSelf: 'flex-start' }}>
+            Scout profiles page where one can be created. A real router link keeps
+            it a keyboard-focusable link (FUNC-4). */}
+        <Link component={RouterLink} to="/scouts" underline="always" sx={{ alignSelf: 'flex-start' }}>
           Go to My Scouts
         </Link>
       </Stack>
@@ -238,6 +243,25 @@ const CreateCampaignPrompt: React.FC<{ onOpen: () => void; disabled: boolean }> 
   </Stack>
 );
 
+/** The create action shown below the campaign select when matching campaigns
+ * already exist: preserves the create-after-bound option (a matching campaign
+ * may already be bound to another unit campaign and refuse the join) as a
+ * secondary, outlined action instead of the contained primary prompt. */
+const SecondaryCreateCampaignButton: React.FC<{ onOpen: () => void; disabled: boolean }> = ({
+  onOpen,
+  disabled,
+}) => (
+  <Button
+    variant="outlined"
+    onClick={onOpen}
+    disabled={disabled}
+    startIcon={<AddIcon />}
+    sx={{ alignSelf: 'flex-start' }}
+  >
+    Create New Campaign
+  </Button>
+);
+
 const CampaignLoadingState: React.FC = () => (
   <Stack spacing={1}>
     <Typography variant="h6">Select Campaign</Typography>
@@ -258,31 +282,36 @@ const CampaignMessageState: React.FC<{ message: string; onRetry?: () => void }> 
 );
 
 /** The campaign list body for a selected profile: the no-campaigns hint or the
- * catalog-matched select, plus the Create escape hatch when it is offered. */
+ * catalog-matched select, plus the create affordance the current offer calls
+ * for (contained primary prompt when creation is needed, secondary outlined
+ * action below the select when matching campaigns already exist). */
 const CampaignListBody: React.FC<{
   campaigns: CampaignOption[];
   joinInfo: JoinInfo | null;
-  showCreate: boolean;
+  creationOffer: CampaignCreationOffer;
   value: string;
   onChange: (campaignId: string) => void;
   disabled: boolean;
   onOpenCreateDialog: () => void;
-}> = ({ campaigns, joinInfo, showCreate, value, onChange, disabled, onOpenCreateDialog }) => {
-  const createPrompt = showCreate ? <CreateCampaignPrompt onOpen={onOpenCreateDialog} disabled={disabled} /> : null;
+}> = ({ campaigns, joinInfo, creationOffer, value, onChange, disabled, onOpenCreateDialog }) => {
+  const showPrimaryCreate = creationOffer === 'primary';
   if (campaigns.length === 0) {
     return (
       <Stack spacing={1}>
         <Typography variant="h6">Select Campaign</Typography>
         <Typography color="text.secondary">{NO_CAMPAIGNS_MESSAGE}</Typography>
-        {createPrompt}
+        {showPrimaryCreate && <CreateCampaignPrompt onOpen={onOpenCreateDialog} disabled={disabled} />}
       </Stack>
     );
   }
   return (
     <Stack spacing={1}>
       <NoMatchingCatalogAlert campaigns={campaigns} joinInfo={joinInfo} />
-      {createPrompt}
+      {showPrimaryCreate && <CreateCampaignPrompt onOpen={onOpenCreateDialog} disabled={disabled} />}
       <CampaignSelect campaigns={campaigns} joinInfo={joinInfo} value={value} onChange={onChange} disabled={disabled} />
+      {creationOffer === 'secondary' && (
+        <SecondaryCreateCampaignButton onOpen={onOpenCreateDialog} disabled={disabled} />
+      )}
     </Stack>
   );
 };
@@ -325,7 +354,7 @@ const CampaignSection: React.FC<{
     <CampaignListBody
       campaigns={campaigns}
       joinInfo={joinInfo}
-      showCreate={shouldOfferCampaignCreation(profileSelected, joinInfo)}
+      creationOffer={campaignCreationOffer(profileSelected, campaigns, joinInfo)}
       value={value}
       onChange={onChange}
       disabled={disabled}
@@ -492,11 +521,12 @@ const JoinSubmitButton: React.FC<{ disabled: boolean; joining: boolean; onJoin: 
   </Button>
 );
 
-const JoinSuccessPanel: React.FC<{ message: string; onViewScouts: () => void }> = ({ message, onViewScouts }) => (
+const JoinSuccessPanel: React.FC<{ message: string }> = ({ message }) => (
   <Alert severity="success" icon={<CheckIcon />}>
     <Stack spacing={1}>
       <Typography>{message}</Typography>
-      <Link onClick={onViewScouts} underline="always">
+      {/* A real router link keeps the way out keyboard-focusable (FUNC-4). */}
+      <Link component={RouterLink} to="/scouts" underline="always">
         View My Scouts
       </Link>
     </Stack>
@@ -508,7 +538,6 @@ const JoinSuccessPanel: React.FC<{ message: string; onViewScouts: () => void }> 
 // ---------------------------------------------------------------------------
 
 export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ initialCode = '' }) => {
-  const navigate = useNavigate();
   const apolloClient = useApolloClient();
 
   const [joinCode, setJoinCode] = useState(initialCode);
@@ -535,6 +564,12 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   const pendingLookupCodeRef = useRef('');
   const campaignsRequestIdRef = useRef(0);
   const joinIdempotencyKeyRef = useRef<string | null>(null);
+  // Campaigns created in this session for the currently selected profile. The
+  // listCampaignsByProfile query can lag the write (eventual consistency), so a
+  // background refresh unions these back in instead of dropping them; the set
+  // is cleared whenever the profile selection changes, so a deliberate switch
+  // can never revive another profile's campaigns.
+  const createdCampaignsRef = useRef<CampaignOption[]>([]);
 
   const rotateJoinIdempotencyKey = useCallback(() => {
     joinIdempotencyKeyRef.current = null;
@@ -665,15 +700,17 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   );
 
   // Non-destructive background refresh after a campaign is created: replaces the
-  // list on success and leaves the already-merged list intact on failure, so a
-  // transient fetch error can never wipe the campaign the user just made (ARCH-1).
+  // list on success — union-preserving any session-created campaign the lagging
+  // list query has not projected yet — and leaves the already-merged list intact
+  // on failure, so a transient fetch error can never wipe the campaign the user
+  // just made (ARCH-1).
   const refreshCampaigns = useCallback(
     async (profileId: string) => {
       const requestId = ++campaignsRequestIdRef.current;
       try {
         const nextCampaigns = await fetchCampaignsForProfile(apolloClient, profileId);
         if (requestId === campaignsRequestIdRef.current) {
-          setCampaigns(nextCampaigns);
+          setCampaigns(mergeCreatedCampaigns(nextCampaigns, createdCampaignsRef.current));
         }
       } catch {
         // Keep the merged list; the created campaign is already selected.
@@ -701,6 +738,9 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   const handleProfileChange = (profileId: string) => {
     setSelectedProfileId(profileId);
     setSelectedCampaignId('');
+    // A deliberate profile switch resets the session-created set so a lagging
+    // refresh can never revive the previous profile's campaigns here.
+    createdCampaignsRef.current = [];
     clearJoinOutcome();
     rotateJoinIdempotencyKey();
   };
@@ -720,12 +760,15 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   };
 
   /** A created campaign is merged into the list and selected immediately, then a
-   * non-destructive background refresh syncs the rest (ARCH-1). */
+   * non-destructive background refresh syncs the rest (ARCH-1). The creation is
+   * also a join transition: a stale success (which would keep Join disabled for
+   * the OLD selection) or a stale error (e.g. a CONFLICT on a campaign bound to
+   * another unit) must not linger across the newly created campaign. */
   const handleCampaignCreated = (campaign: CampaignOption) => {
     setCreateDialogOpen(false);
-    setCampaigns((prev) =>
-      prev.some((existing) => existing.campaignId === campaign.campaignId) ? prev : [...prev, campaign],
-    );
+    clearJoinOutcome();
+    createdCampaignsRef.current = mergeCreatedCampaigns(createdCampaignsRef.current, [campaign]);
+    setCampaigns((prev) => mergeCreatedCampaigns(prev, [campaign]));
     setSelectedCampaignId(campaign.campaignId);
     rotateJoinIdempotencyKey();
     void refreshCampaigns(selectedProfileId);
@@ -796,9 +839,6 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
         value={selectedProfileId}
         onChange={handleProfileChange}
         disabled={joining}
-        onGoToScouts={() => {
-          void navigate('/scouts');
-        }}
       />
 
       <CampaignSection
@@ -822,14 +862,7 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
         }}
       />
 
-      {joinMessage && (
-        <JoinSuccessPanel
-          message={joinMessage}
-          onViewScouts={() => {
-            void navigate('/scouts');
-          }}
-        />
-      )}
+      {joinMessage && <JoinSuccessPanel message={joinMessage} />}
 
       <CreateSellerCampaignDialog
         open={createDialogOpen}

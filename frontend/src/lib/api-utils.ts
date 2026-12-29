@@ -6,6 +6,7 @@
  */
 
 import type { GraphQLFormattedError } from 'graphql';
+import { isBuyerFacingMessage, normalizeErrorCode } from './errorCodes';
 
 /**
  * Error type compatible with Apollo Client errors.
@@ -130,6 +131,13 @@ export function isApolloLikeError(error: unknown): error is ApolloLikeError {
  * reader that only looks there returns `undefined` for every real backend
  * error and every code-based UX decision degrades to "unknown".
  *
+ * The extracted code is canonicalized with `normalizeErrorCode` (ARCH-1):
+ * AppSync's own auth layer emits mixed-case `Unauthorized` /
+ * `UnauthorizedException` errorTypes, which would otherwise miss the
+ * uppercase UNAUTHORIZED matchers (`isAuthError`, the global toast's sign-in
+ * guidance). Only those exact spellings are rewritten — UNKNOWN and every
+ * other code passes through untouched.
+ *
  * This is the single source of truth for the all-shape read; `getErrorCode`
  * applies it to the first error of a whole Apollo error, and the Apollo client
  * error handlers apply it to the one error they are processing.
@@ -148,13 +156,13 @@ export function getErrorCodeFromGraphQLError(error: GraphQLFormattedError): stri
   // resolvers emit via util.error's 4th (errorInfo) argument.
   const structured = typedErr.errorInfo?.errorCode;
   if (typeof structured === 'string') {
-    return structured;
+    return normalizeErrorCode(structured);
   }
 
   // Top-level errorType: util.error(message, type) puts the type here, and so
   // does AppSync's own auth layer ("Unauthorized").
   if (typeof typedErr.errorType === 'string') {
-    return typedErr.errorType;
+    return normalizeErrorCode(typedErr.errorType);
   }
 
   // extensions: the generic GraphQL convention, kept as defense in depth.
@@ -163,7 +171,7 @@ export function getErrorCodeFromGraphQLError(error: GraphQLFormattedError): stri
     for (const key of ['errorCode', 'code', 'errorType'] as const) {
       const value = extensions[key];
       if (typeof value === 'string') {
-        return value;
+        return normalizeErrorCode(value);
       }
     }
   }
@@ -280,19 +288,10 @@ const PUBLIC_CHECKOUT_ERROR_MESSAGES: Record<string, string> = {
 };
 
 /**
- * Wording that betrays the stack rather than the order: SDK exception names,
- * service endpoints, throttling verdicts. Even a code we preserve the message
- * for can carry one of these if a fault was re-wrapped as `INVALID_INPUT`.
+ * The infrastructure-leak check (`isBuyerFacingMessage`) lives in
+ * `errorCodes.ts` — it is shared with the global toast mapping, which
+ * preserves resolver messages for the same codes.
  */
-const INFRASTRUCTURE_MESSAGE_PATTERN =
-  /dynamodb|conditionalcheck|resourceinuse|throttl|accessdenied|amazonaws|\.amazon\.|internal server error|an error occurred \(|cannot deserialize|unmarshalling|stack trace|traceback/i;
-
-/** Whether a server message is safe to show a buyer verbatim. */
-export function isBuyerFacingMessage(message: string): boolean {
-  const trimmed = message.trim();
-  if (!trimmed || trimmed.length > 500) return false;
-  return !INFRASTRUCTURE_MESSAGE_PATTERN.test(trimmed);
-}
 
 /** Whether the failure is a transport one — no server answer at all. */
 function isNetworkFailure(error: unknown): boolean {

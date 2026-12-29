@@ -269,6 +269,166 @@ describe('lib/apollo', () => {
       window.removeEventListener('graphql-error', handler as any);
     });
 
+    it('dispatches graphql-error with sign-in guidance for an AppSync auth-layer "Unauthorized" errorType (ARCH-1)', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      // AppSync's own auth layer emits mixed-case "Unauthorized" as a
+      // top-level errorType — neither the backend's uppercase vocabulary nor
+      // inside extensions. The global toast must canonicalize it and show the
+      // sign-in guidance, not the raw server text.
+      const graphQLErrors = [
+        {
+          message: 'Unauthorized',
+          locations: [{ line: 1, column: 2 }],
+          path: ['getProfile'],
+          errorType: 'Unauthorized',
+        },
+      ];
+
+      const error = new CombinedGraphQLErrors({
+        errors: graphQLErrors,
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'GetProfile' },
+      } as any);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      const ev = (handler.mock.calls[0] as any)[0];
+      expect(ev.detail).toMatchObject({ errorCode: 'UNAUTHORIZED', operation: 'GetProfile' });
+      expect(ev.detail.message).toBe('Please sign in to continue.');
+
+      window.removeEventListener('graphql-error', handler as any);
+    });
+
+    it('dispatches graphql-error preserving the resolver INVALID_INPUT message', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      // Field-level resolver wording is written on purpose; the global toast
+      // must not flatten it to the generic boilerplate.
+      const graphQLErrors = [
+        {
+          message: 'ZIP code must be 5 or 9 digits',
+          locations: [{ line: 1, column: 2 }],
+          path: ['createOrder'],
+          errorType: 'INVALID_INPUT',
+        },
+      ];
+
+      const error = new CombinedGraphQLErrors({
+        errors: graphQLErrors,
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'CreateOrder' },
+      } as any);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      const ev = (handler.mock.calls[0] as any)[0];
+      expect(ev.detail).toMatchObject({ errorCode: 'INVALID_INPUT', operation: 'CreateOrder' });
+      expect(ev.detail.message).toBe('ZIP code must be 5 or 9 digits');
+
+      window.removeEventListener('graphql-error', handler as any);
+    });
+
+    it('dispatches graphql-error preserving a safe resolver CONFLICT message', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      const graphQLErrors = [
+        {
+          message: 'This profile cannot be deleted while shares exist',
+          locations: [{ line: 1, column: 2 }],
+          path: ['deleteProfile'],
+          errorInfo: { errorCode: 'CONFLICT' },
+        },
+      ];
+
+      const error = new CombinedGraphQLErrors({
+        errors: graphQLErrors,
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'DeleteProfile' },
+      } as any);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      const ev = (handler.mock.calls[0] as any)[0];
+      expect(ev.detail.errorCode).toBe('CONFLICT');
+      expect(ev.detail.message).toBe('This profile cannot be deleted while shares exist');
+
+      window.removeEventListener('graphql-error', handler as any);
+    });
+
+    it('keeps the optimistic-lock ConflictException message pass-through', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      // The #433 optimistic-lock conflict is in neither the curated nor the
+      // preserved set: its existing pass-through behavior is unchanged.
+      const graphQLErrors = [
+        {
+          message: 'concurrent update; retry',
+          locations: [{ line: 1, column: 2 }],
+          path: ['updatePaymentMethod'],
+          errorType: 'ConflictException',
+        },
+      ];
+
+      const error = new CombinedGraphQLErrors({
+        errors: graphQLErrors,
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'UpdatePaymentMethod' },
+      } as any);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      const ev = (handler.mock.calls[0] as any)[0];
+      expect(ev.detail.errorCode).toBe('ConflictException');
+      expect(ev.detail.message).toBe('concurrent update; retry');
+
+      window.removeEventListener('graphql-error', handler as any);
+    });
+
+    it('dispatches mfa-required for the real AppSync errorInfo shape without relying on the message', () => {
+      const mfaHandler = vi.fn();
+      window.addEventListener('mfa-required', mfaHandler as any);
+
+      // #451 keys the MFA UI off the MFA_REQUIRED code, not the wording; the
+      // code is read with the all-shape reader, so a changed message no longer
+      // hides the MFA prompt.
+      const graphQLErrors = [
+        {
+          message: 'You must finish MFA setup before continuing',
+          locations: [{ line: 1, column: 1 }],
+          path: ['adminDeleteUser'],
+          errorInfo: { errorCode: 'MFA_REQUIRED' },
+        },
+      ];
+
+      const error = new CombinedGraphQLErrors({
+        errors: graphQLErrors,
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'AdminDeleteUser' },
+      } as any);
+
+      expect(mfaHandler).toHaveBeenCalledTimes(1);
+      const ev = (mfaHandler.mock.calls[0] as any)[0];
+      expect(ev.detail).toMatchObject({ errorCode: 'MFA_REQUIRED', message: 'MFA required', operation: 'AdminDeleteUser' });
+
+      window.removeEventListener('mfa-required', mfaHandler as any);
+    });
+
     it('dispatches mfa-required event when GraphQL error message is "MFA required"', () => {
       const mfaHandler = vi.fn();
       window.addEventListener('mfa-required', mfaHandler as any);

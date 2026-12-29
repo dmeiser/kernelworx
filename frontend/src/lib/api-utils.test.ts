@@ -387,6 +387,53 @@ describe('isAuthError', () => {
     ]);
     expect(isAuthError(forbiddenResolverError)).toBe(false);
   });
+
+  it('should recognize the AppSync auth-layer mixed-case errorTypes (ARCH-1)', () => {
+    // AppSync's own auth layer emits "Unauthorized" / "UnauthorizedException"
+    // as a top-level errorType — not the backend's uppercase vocabulary. The
+    // all-shape read canonicalizes them, so isAuthError fires (sign-in
+    // redirect) instead of degrading to "unknown".
+    const unauthorized = createV4AppSyncError({ message: 'Unauthorized', errorType: 'Unauthorized' });
+    expect(getErrorCode(unauthorized)).toBe('UNAUTHORIZED');
+    expect(isAuthError(unauthorized)).toBe(true);
+
+    const exception = createV4AppSyncError({
+      message: 'UnauthorizedException',
+      errorType: 'UnauthorizedException',
+    });
+    expect(getErrorCode(exception)).toBe('UNAUTHORIZED');
+    expect(isAuthError(exception)).toBe(true);
+  });
+
+  it('should not misclassify other mixed-case codes as auth (ARCH-1)', () => {
+    // Exact spellings only: a blanket case-fold would fold custom codes that
+    // differ only in case, and UNKNOWN must keep its semantics.
+    const forbiddenMixed = createV4AppSyncError({ message: 'Forbidden', errorType: 'Forbidden' });
+    expect(getErrorCode(forbiddenMixed)).toBe('Forbidden');
+    expect(isAuthError(forbiddenMixed)).toBe(false);
+    expect(isForbiddenError(forbiddenMixed)).toBe(false);
+
+    const unknown = createV4AppSyncError({ message: 'bad request', errorType: 'UNKNOWN' });
+    expect(getErrorCode(unknown)).toBe('UNKNOWN');
+    expect(isAuthError(unknown)).toBe(false);
+
+    const lowercase = createV4AppSyncError({ message: 'bad', errorType: 'unauthorized' });
+    expect(getErrorCode(lowercase)).toBe('unauthorized');
+    expect(isAuthError(lowercase)).toBe(false);
+  });
+
+  it('should canonicalize the mixed-case spelling when it arrives via legacy extensions', () => {
+    const error = createApolloError('Unauthorized', [
+      {
+        message: 'Unauthorized',
+        locations: [],
+        path: ['query'],
+        extensions: { errorCode: 'UnauthorizedException' },
+      },
+    ]);
+    expect(getErrorCode(error)).toBe('UNAUTHORIZED');
+    expect(isAuthError(error)).toBe(true);
+  });
 });
 
 describe('isForbiddenError', () => {

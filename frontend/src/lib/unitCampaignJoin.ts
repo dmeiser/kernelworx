@@ -268,15 +268,45 @@ export const isJoinSelectionReady = (
 export const needsCampaignCreation = (campaigns: CampaignOption[], joinInfo: JoinInfo | null): boolean =>
   campaigns.length === 0 || hasNoMatchingCampaigns(campaigns, joinInfo);
 
+/** Which create-campaign affordance the campaign section shows:
+ * - `primary`: the contained prompt in the campaign section, shown only when
+ *   creation is genuinely needed (the profile has no campaign, or none on the
+ *   unit campaign's catalog);
+ * - `secondary`: an outlined action below the campaign select, shown when a
+ *   matching campaign already exists — it preserves the create-after-bound
+ *   option, because such a campaign may already be bound to another unit
+ *   campaign and refuse the join;
+ * - `none`: no profile selected, or the unit campaign is inactive. */
+export type CampaignCreationOffer = 'none' | 'primary' | 'secondary';
+
+/** Picks the create-campaign affordance for the current selection. */
+export const campaignCreationOffer = (
+  profileSelected: boolean,
+  campaigns: CampaignOption[],
+  joinInfo: JoinInfo | null,
+): CampaignCreationOffer => {
+  if (!profileSelected || !hasActiveCampaign(joinInfo)) {
+    return 'none';
+  }
+  return needsCampaignCreation(campaigns, joinInfo) ? 'primary' : 'secondary';
+};
+
 /**
- * Whether the Create Campaign escape hatch is offered: a profile is selected
- * and the unit campaign is active. It is offered even when the profile already
- * has campaigns on the catalog, because such a campaign may already be bound to
- * another unit campaign and refuse the join — gating Create on "no matching
- * campaign" would then hide the only way forward.
+ * Unions session-created campaigns into a freshly fetched campaign list. The
+ * fetched rows are authoritative and win on overlap (they are fresher); a
+ * created campaign the fetch has not projected yet — listCampaignsByProfile
+ * can lag the write — is appended exactly once; nothing else is resurrected,
+ * so a deliberate list change can never revive stale rows.
  */
-export const shouldOfferCampaignCreation = (profileSelected: boolean, joinInfo: JoinInfo | null): boolean =>
-  profileSelected && hasActiveCampaign(joinInfo);
+export const mergeCreatedCampaigns = (
+  campaigns: CampaignOption[],
+  created: CampaignOption[],
+): CampaignOption[] => {
+  const missing = created.filter(
+    (campaign) => !campaigns.some((existing) => existing.campaignId === campaign.campaignId),
+  );
+  return missing.length === 0 ? campaigns : [...campaigns, ...missing];
+};
 
 /** The new campaign defaults to the unit campaign's name; the user can rename it. */
 export const defaultCreateCampaignName = (joinInfo: JoinInfo | null): string => joinInfo?.campaignName ?? '';

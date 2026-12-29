@@ -39,11 +39,15 @@ case).  A flow in :data:`NEVER_SKIP_FLOWS` must instead produce COMPLETE
 evidence — every mapped testcase accounted for, none skipped — in every
 proof run.  The set holds the seven reported-defect flows (CONTROLS,
 OVERLAP, SS-11/12/13, UNITS-14/15/16, INVITE-UI), the route-reachability
-proof, the #117 placeholder replacements (AUTH-05/06), and account deletion
-(ADMIN-06 — the first deployed proof shipped green while both of its tests
-sat skipped behind a ``RUN_ACCOUNT_DELETION`` opt-in gate).  Add a flow id
-here only when its tests are safe to run in every proof environment
-(throwaway identities, no shared-state mutation, no quota-burning opt-in).
+proof, the proof-lane world seeding (PROOF-SEED — a skipped seed silently
+empties every flow built on it), the #117 placeholder replacements
+(AUTH-05/06), the signup render+link proof (AUTH-04 — its gated
+native-submission sibling's default skip once hid inside this row's
+partial-skip PASS), and account deletion (ADMIN-06 — the first deployed
+proof shipped green while both of its tests sat skipped behind a
+``RUN_ACCOUNT_DELETION`` opt-in gate).  Add a flow id here only when its
+tests are safe to run in every proof environment (throwaway identities, no
+shared-state mutation, no quota-burning opt-in).
 
 ``--no-strict`` skips the gate entirely (the summary is still written) —
 ``run_frontend_proof.sh`` passes it for narrowed ``FRONTEND_PROOF_SELECT``
@@ -82,6 +86,7 @@ _FLOW_STATUSES = ("PASS", "FAIL", "SKIP", "NO-RUN")
 NEVER_SKIP_FLOWS: frozenset[str] = frozenset(
     {
         "FLOW-ADMIN-06",  # account deletion — the SKIP-passes-proof incident
+        "FLOW-AUTH-04",  # signup render+link proof — the gated native-submission sibling's default skip once hid inside this row's partial-skip PASS
         "FLOW-CONTROLS",  # reported defect: overlapping inventory actions
         "FLOW-OVERLAP",  # reported defect: inventory action overlap (geometry)
         "FLOW-INVITE-UI",  # reported defect: broken Write/Generate Invite controls
@@ -92,6 +97,7 @@ NEVER_SKIP_FLOWS: frozenset[str] = frozenset(
         "FLOW-UNITS-15",  # reported defect: missing unit-join QR
         "FLOW-UNITS-16",  # reported defect: no Unit Campaign option on Accept Invite
         "FLOW-PROOF-ROUTES",  # the reachability proof must visit all 22 routes
+        "FLOW-PROOF-SEED",  # the controls/overlap lanes' world seeding — a skipped seed empties every flow built on it
         "FLOW-AUTH-05",  # #117 placeholder replacement (request half)
         "FLOW-AUTH-06",  # #117 placeholder replacement (password change)
     }
