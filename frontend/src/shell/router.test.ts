@@ -484,6 +484,10 @@ describe('shell/router', () => {
     expect(scoutsNav.classList.contains('kw-nav-item--active')).toBe(true);
     expect(homeNav.classList.contains('kw-nav-item--active')).toBe(false);
 
+    syncActiveNav('/campaigns/CAMP%231/opportunities');
+    expect(scoutsNav.classList.contains('kw-nav-item--active')).toBe(true);
+    expect(homeNav.classList.contains('kw-nav-item--active')).toBe(false);
+
     const loginBtn = document.createElement('button');
     loginBtn.type = 'button';
     loginBtn.setAttribute('data-nav', '/login');
@@ -1104,7 +1108,7 @@ describe('shell/router', () => {
     const frame = installMockShellFrame();
     const main = frame.querySelector('main')!;
     main.innerHTML =
-      '<div data-uc-shell-key="UNIT#1|UC#2">' +
+      '<div data-kw-shell-key="UNIT#1|UC#2">' +
       '<div role="tablist">' +
       '<button type="button" role="tab" data-uc-tab="overview" aria-selected="true" class="kw-tab kw-tab--active"></button>' +
       '<button type="button" role="tab" data-uc-tab="inventory" aria-selected="false" class="kw-tab"></button>' +
@@ -1113,7 +1117,7 @@ describe('shell/router', () => {
       '<div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div>' +
       '</div>';
     document.getElementById('app')!.appendChild(frame);
-    const shellRoot = main.querySelector('[data-uc-shell-key]')!;
+    const shellRoot = main.querySelector('[data-kw-shell-key]')!;
     const panel = document.getElementById('kw-uc-tab-panel')!;
     const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
 
@@ -1127,7 +1131,7 @@ describe('shell/router', () => {
     const invTab = shellRoot.querySelector('[data-uc-tab="inventory"]')!;
     const overviewTab = shellRoot.querySelector('[data-uc-tab="overview"]')!;
     const fulfillTab = shellRoot.querySelector('[data-uc-tab="fulfillment"]')!;
-    expect(main.querySelector('[data-uc-shell-key]')).toBe(shellRoot);
+    expect(main.querySelector('[data-kw-shell-key]')).toBe(shellRoot);
     expect(invTab.getAttribute('aria-selected')).toBe('true');
     expect(invTab.classList.contains('kw-tab--active')).toBe(true);
     expect(overviewTab.getAttribute('aria-selected')).toBe('false');
@@ -1144,7 +1148,7 @@ describe('shell/router', () => {
       );
     });
     expect(ajaxSpy).toHaveBeenCalledTimes(1);
-    expect(main.querySelector('[data-uc-shell-key]')).toBe(shellRoot);
+    expect(main.querySelector('[data-kw-shell-key]')).toBe(shellRoot);
     expect(fulfillTab.getAttribute('aria-selected')).toBe('true');
     expect(invTab.getAttribute('aria-selected')).toBe('false');
   });
@@ -1153,7 +1157,7 @@ describe('shell/router', () => {
     const frame = installMockShellFrame();
     const main = frame.querySelector('main')!;
     main.innerHTML =
-      '<div data-uc-shell-key="UNIT#1|UC#2">' +
+      '<div data-kw-shell-key="UNIT#1|UC#2">' +
       '<button type="button" role="tab" data-uc-tab="inventory"></button>' +
       '<button type="button" role="tab" data-uc-tab="fulfillment"></button>' +
       '<div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div>' +
@@ -1187,7 +1191,9 @@ describe('shell/router', () => {
       expect.objectContaining({ target: main }),
     );
 
-    main.innerHTML = '<div data-uc-shell-key="UNIT#1|UC#2"></div>';
+    // Retired data-uc-shell-key attribute is ignored and triggers shell refetch.
+    main.innerHTML =
+      '<div data-uc-shell-key="UNIT#1|UC#2"><div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div></div>';
     ajaxSpy.mockClear();
     await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
     expect(ajaxSpy).toHaveBeenCalledWith(
@@ -1195,6 +1201,34 @@ describe('shell/router', () => {
       '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=inventory',
       expect.objectContaining({ target: main }),
     );
+
+    main.innerHTML = '<div data-kw-shell-key="UNIT#1|UC#2"></div>';
+    ajaxSpy.mockClear();
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
+    expect(ajaxSpy).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=inventory',
+      expect.objectContaining({ target: main }),
+    );
+  });
+
+  it('aborts in-flight descendants inside panel slot even when progressbar spinner is already present', async () => {
+    const frame = installMockShellFrame();
+    const main = frame.querySelector('main')!;
+    main.innerHTML =
+      '<div data-kw-shell-key="UNIT#1|UC#2">' +
+      '<div id="kw-uc-tab-panel" data-kw-unit-campaign-panel>' +
+      '<div role="progressbar"></div>' +
+      '<div class="htmx-request" id="inflight-child"></div>' +
+      '</div></div>';
+    document.getElementById('app')!.appendChild(frame);
+    const inflight = document.getElementById('inflight-child')!;
+    const triggerSpy = vi.mocked(htmx.trigger!);
+    triggerSpy.mockClear();
+    vi.spyOn(htmx, 'ajax').mockResolvedValueOnce(undefined);
+
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
+    expect(triggerSpy).toHaveBeenCalledWith(inflight, 'htmx:abort');
   });
 
   it('clears dataset.idemRotated in rotateFormIdempotencyKey and on resettable dialog close', () => {

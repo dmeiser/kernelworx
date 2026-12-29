@@ -312,6 +312,80 @@ function removeCatalogProductRow(btn: Element): void {
   renumberProductRows(list, dialog ? dialog.id : '');
 }
 
+function readSlotBound(editor: Element, attr: string, fallback: number): number {
+  const parsed = parseIntAttr(editor.getAttribute(attr));
+  return parsed !== null && parsed >= 0 ? parsed : fallback;
+}
+
+function renumberedSlotId(rawId: string, num: number): string {
+  return /-\d+$/.test(rawId) ? rawId.replace(/-\d+$/, `-${num}`) : `${rawId}-${num}`;
+}
+
+function renumberSlotRow(row: Element, num: number): void {
+  const idMap = new Map<string, string>();
+  for (const control of Array.from(row.querySelectorAll<HTMLElement>('[id]'))) {
+    const nextId = renumberedSlotId(control.id, num);
+    idMap.set(control.id, nextId);
+    control.id = nextId;
+  }
+  for (const label of Array.from(row.querySelectorAll<HTMLLabelElement>('label[for]'))) {
+    const mapped = idMap.get(label.getAttribute('for') ?? '');
+    if (mapped) label.setAttribute('for', mapped);
+  }
+}
+
+function syncSlotEditor(editor: Element): void {
+  const list = editor.querySelector('[data-ss-slots-list]');
+  const rows = list ? Array.from(list.querySelectorAll('[data-ss-slot-row]')) : [];
+  const maxSlots = readSlotBound(editor, 'data-max-slots', 20);
+  const minSlots = readSlotBound(editor, 'data-min-slots', 1);
+  const addBtn = editor.querySelector<HTMLButtonElement>('[data-ss-add-slot]');
+  if (addBtn) addBtn.disabled = rows.length >= maxSlots;
+  const canRemoveCount = rows.length > minSlots;
+  rows.forEach((row, idx) => {
+    renumberSlotRow(row, idx + 1);
+    const removeBtn = row.querySelector<HTMLButtonElement>('[data-ss-remove-slot]');
+    if (removeBtn) {
+      removeBtn.disabled = !canRemoveCount || row.getAttribute('data-has-signups') === 'true';
+    }
+  });
+}
+
+function syncAllSlotEditors(root: ParentNode = document): void {
+  for (const editor of Array.from(root.querySelectorAll('[data-ss-slots-editor]'))) {
+    syncSlotEditor(editor);
+  }
+}
+
+function resolveSlotEditorContext(btn: Element): { editor: Element; list: Element } | null {
+  const editor = btn.closest('[data-ss-slots-editor]');
+  const list = editor?.querySelector('[data-ss-slots-list]');
+  return editor && list ? { editor, list } : null;
+}
+
+function handleAddSlot(btn: Element): void {
+  const ctx = resolveSlotEditorContext(btn);
+  const template = ctx?.editor.querySelector<HTMLTemplateElement>('template[data-ss-slot-template]');
+  if (!ctx || !template) return;
+  const maxSlots = readSlotBound(ctx.editor, 'data-max-slots', 20);
+  if (ctx.list.querySelectorAll('[data-ss-slot-row]').length >= maxSlots) {
+    syncSlotEditor(ctx.editor);
+    return;
+  }
+  ctx.list.appendChild(template.content.cloneNode(true));
+  syncSlotEditor(ctx.editor);
+}
+
+function handleRemoveSlot(btn: Element): void {
+  const ctx = resolveSlotEditorContext(btn);
+  const row = btn.closest('[data-ss-slot-row]');
+  if (!ctx || !row || row.getAttribute('data-has-signups') === 'true') return;
+  const minSlots = readSlotBound(ctx.editor, 'data-min-slots', 1);
+  if (ctx.list.querySelectorAll('[data-ss-slot-row]').length <= minSlots) return;
+  row.remove();
+  syncSlotEditor(ctx.editor);
+}
+
 function recalcPublicOrderTotal(form: Element): void {
   const rows = Array.from(form.querySelectorAll<HTMLElement>('[data-testid^="product-row-"]'));
   const total = rows.reduce((sum, row) => {
@@ -793,6 +867,8 @@ const CLICK_HANDLERS: readonly [string, (el: Element) => void][] = [
   ['[data-remove-line-item]', removeOrderLineItem],
   ['[data-add-product-row]', addCatalogProductRow],
   ['[data-remove-product-row]', removeCatalogProductRow],
+  ['[data-ss-add-slot]', handleAddSlot],
+  ['[data-ss-remove-slot]', handleRemoveSlot],
   ['[data-testid="no-email-continue"]', handleNoEmailContinue],
   [
     '[data-testid="no-email-go-back"]',
@@ -1239,6 +1315,7 @@ function handleAfterSwap(evt: Event): void {
   syncCreateCampaignSubmit();
   syncPublicSettingsEnable();
   syncJoinCampaignSelect(document);
+  syncAllSlotEditors(document);
   const detail = (evt as CustomEvent<HtmxAfterSwapDetail>).detail;
   scheduleRedirectIfPresent(detail?.target ?? document.body);
 }
@@ -1279,6 +1356,7 @@ export function installFormInteractions(): () => void {
   document.body.addEventListener('htmx:afterSwap', handleAfterSwap);
   syncCreateCampaignSubmit();
   syncPublicSettingsEnable();
+  syncAllSlotEditors(document);
   return () => {
     handleAuthCleared();
     document.removeEventListener('click', handleFormClick);

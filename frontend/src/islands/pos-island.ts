@@ -1,9 +1,11 @@
 /* cspell:ignore describedby finalizable finalization finalized novalidate tabpanel */
 import htmx from 'htmx.org';
 import { formatCents, formatCentsDecimal } from '../lib/reportExport';
+import { localInputToIso, toLocalInputValue } from '../lib/timezone';
 import { isSafeQrImageUrl } from '../lib/urlSafety';
 import { clearEl, createCallout, el } from '../shell/dom';
-import { authenticatedFetch, extractErrorMessage } from '../shell/htmxBridge';
+import { authenticatedFetch, awaitPendingTargetRetry, extractErrorMessage, getAuthEpoch } from '../shell/htmxBridge';
+import { getCurrentRenderSeq, seedTargetRenderSeq } from '../shell/router';
 import { showToast } from '../shell/toast';
 
 export class WriteIntent {
@@ -54,6 +56,7 @@ export interface EditSaleDetail {
   saleId: string;
   saleAt: string;
   paymentMethod: string;
+  revision?: number;
   otherDetails?: string;
   buyerName?: string;
   buyerPhone?: string;
@@ -115,28 +118,106 @@ const OTHER_HELP_TEXT = 'For split payments, select Other and enter each payment
 const DEFAULT_VOID_REASON = 'Voided from Sales Desk';
 const INVALID_QTY_MSG = 'Enter whole numbers (0 or greater) for all product quantities.';
 const INVALID_FINALIZATION_INT_MSG = 'Enter whole numbers (0 or greater) for all return and rounding quantities.';
+const INVALID_ROUNDING_INT_MSG = 'Enter whole numbers (0 or greater) for all rounding quantities.';
+const NO_ELIGIBLE_SCOUTS_MSG = 'No eligible Scouts with recorded minutes. Record Scout minutes before finalizing.';
 const BUILTIN_PAYMENT_METHODS = ['Cash', 'Check', 'Other'] as const;
 const RECORDABLE_STATUSES = new Set(['ACTIVE', 'ENDED', 'REOPENED']);
-const DOLLAR_INPUT_RE = /^(-?)\$?(?:(\d{1,3}(?:,\d{3})+)|(\d+))(?:\.(\d{1,2}))?$/;
-const LOCAL_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
-const IANA_TZ_RE = /^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+)*$/;
+const DOLLAR_INPUT_RE = /^([+-]?)\$?(?:(\d{1,3}(?:,\d{3})+)|(\d+))(?:\.(\d{1,2}))?$/;
 const NON_NEGATIVE_INT_RE = /^\d+$/;
+const POSITIVE_INT_RE = /^[1-9]\d*$/;
+
+type RefreshResult = 'ok' | 'failed' | 'stale';
 
 interface PendingVoidState {
   url: string;
   saleId: string;
   expectedVersion: number;
+  expectedRevision?: number;
+}
+
+interface RefreshContext {
+  panel: HTMLElement;
+  shellKey: string | null;
+  seq: number;
+  startEpoch: number;
+  signal: AbortSignal;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function hasStringFields(obj: Record<string, unknown>, keys: string[]): boolean {
+  return keys.every((key) => typeof obj[key] === 'string');
+}
+
+function parsePositiveIntNumber(raw: number): number | undefined {
+  return Number.isInteger(raw) && raw > 0 ? raw : undefined;
+}
+
+function parsePositiveIntString(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  return POSITIVE_INT_RE.test(trimmed) ? Number.parseInt(trimmed, 10) : undefined;
+}
+
+function parsePositiveInt(raw: unknown): number | undefined {
+  if (typeof raw === 'number') return parsePositiveIntNumber(raw);
+  if (typeof raw === 'string') return parsePositiveIntString(raw);
+  return undefined;
+}
+
+function hasValidSalesDeskCollections(obj: Record<string, unknown>): boolean {
+  return Array.isArray(obj.products) && Array.isArray(obj.paymentMethods);
+}
+
+function isValidSalesDeskConfig(value: unknown): value is SalesDeskConfig {
+  if (!isPlainObject(value)) return false;
+  const stringsOk = hasStringFields(value, ['showAndSellId', 'status', 'startAt', 'endAt', 'timezone']);
+  const scalarsOk = typeof value.weOweEnabled === 'boolean' && isFiniteNumber(value.eventVersion);
+  return stringsOk && scalarsOk && hasValidSalesDeskCollections(value);
+}
+
+function hasValidFinalizationNumbers(obj: Record<string, unknown>): boolean {
+  return (
+    isFiniteNumber(obj.eventVersion) &&
+    isFiniteNumber(obj.wholePoolCents) &&
+    isFiniteNumber(obj.calculatedExpectedCashCents)
+  );
+}
+
+function hasValidFinalizationCollections(obj: Record<string, unknown>): boolean {
+  return (
+    Array.isArray(obj.returnProducts) &&
+    Array.isArray(obj.eligibleScouts) &&
+    isPlainObject(obj.roundingDraftByProfileId)
+  );
+}
+
+function isValidSplitMethod(value: unknown): value is 'EQUAL' | 'TIME_WORKED' {
+  return value === 'EQUAL' || value === 'TIME_WORKED';
+}
+
+function hasValidFinalizationHeader(obj: Record<string, unknown>): boolean {
+  return hasStringFields(obj, ['showAndSellId', 'status']) && isValidSplitMethod(obj.splitMethod);
+}
+
+function isValidFinalizationConfig(value: unknown): value is FinalizationFormConfig {
+  if (!isPlainObject(value)) return false;
+  return (
+    hasValidFinalizationHeader(value) &&
+    hasValidFinalizationNumbers(value) &&
+    typeof value.isReopen === 'boolean' &&
+    hasValidFinalizationCollections(value)
+  );
+}
+
 function isValidEditSaleDetail(value: unknown): value is EditSaleDetail {
   if (!isPlainObject(value)) return false;
-  const hasStrings =
-    typeof value.saleId === 'string' && typeof value.saleAt === 'string' && typeof value.paymentMethod === 'string';
-  return hasStrings && Array.isArray(value.items);
+  return hasStringFields(value, ['saleId', 'saleAt', 'paymentMethod']) && Array.isArray(value.items);
 }
 
 function parseEditSalePayload(raw: string | undefined): EditSaleDetail | null {
@@ -149,12 +230,12 @@ function parseEditSalePayload(raw: string | undefined): EditSaleDetail | null {
   }
 }
 
-function readJsonConfig<T>(host: HTMLElement, scriptSelector: string): T | null {
-  const scriptEl = host.querySelector<HTMLScriptElement>(scriptSelector);
-  const raw = scriptEl?.textContent ?? host.getAttribute('data-config');
+function readJsonConfig<T>(host: HTMLElement, guard: (value: unknown) => value is T): T | null {
+  const raw = host.getAttribute('data-config');
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as T;
+    const parsed: unknown = JSON.parse(raw);
+    return guard(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -196,82 +277,46 @@ function parseIntMap(inputs: Map<string, HTMLInputElement>): Record<string, numb
   return out;
 }
 
-function createWallClockFormatter(timeZone: string): Intl.DateTimeFormat | null {
-  if (!IANA_TZ_RE.test(timeZone)) return null;
+function isRequestStale(host: HTMLElement, signal: AbortSignal, startEpoch: number): boolean {
+  return signal.aborted || !host.isConnected || getAuthEpoch() !== startEpoch;
+}
+
+function isShellKeyMismatch(panel: HTMLElement, shellKey: string | null): boolean {
+  if (shellKey === null) return false;
+  const currentKey = panel.closest('[data-kw-shell-key]')?.getAttribute('data-kw-shell-key');
+  return currentKey !== shellKey;
+}
+
+function isPanelRefreshStale(ctx: RefreshContext): boolean {
+  const disconnected = ctx.signal.aborted || !ctx.panel.isConnected;
+  const superseded = getAuthEpoch() !== ctx.startEpoch || getCurrentRenderSeq() !== ctx.seq;
+  return disconnected || superseded || isShellKeyMismatch(ctx.panel, ctx.shellKey);
+}
+
+function readShellKey(panel: HTMLElement): string | null {
+  return panel.closest('[data-kw-shell-key]')?.getAttribute('data-kw-shell-key') ?? null;
+}
+
+function isSignalStale(signal: AbortSignal, startEpoch: number): boolean {
+  return signal.aborted || getAuthEpoch() !== startEpoch;
+}
+
+function buildRefreshContext(host: HTMLElement, startEpoch: number, signal: AbortSignal): RefreshContext | null {
+  const panel = host.closest<HTMLElement>('#kw-ss-tab-panel');
+  if (!panel || !panel.isConnected) return null;
+  return { panel, shellKey: readShellKey(panel), seq: getCurrentRenderSeq(), startEpoch, signal };
+}
+
+async function executePanelSwap(ctx: RefreshContext, showAndSellId: string, tab: 'sales' | 'finalization') {
+  seedTargetRenderSeq(ctx.panel, ctx.seq);
+  const url = `/api/ui/show-and-sells/${encodeURIComponent(showAndSellId)}/${tab}`;
   try {
-    return new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: 'h23',
-    });
+    await htmx.ajax('get', url, { target: ctx.panel, source: ctx.panel, swap: 'innerHTML' });
+    await awaitPendingTargetRetry(ctx.panel);
+    return isPanelRefreshStale(ctx) ? 'stale' : 'ok';
   } catch {
-    return null;
+    return isPanelRefreshStale(ctx) ? 'stale' : 'failed';
   }
-}
-
-function readDateParts(date: Date, formatter: Intl.DateTimeFormat): Record<string, string> {
-  const parts: Record<string, string> = {};
-  for (const part of formatter.formatToParts(date)) {
-    parts[part.type] = part.value;
-  }
-  return parts;
-}
-
-function pad2(value: number): string {
-  return String(value).padStart(2, '0');
-}
-
-function toUtcLocalValue(date: Date): string {
-  const y = String(date.getUTCFullYear()).padStart(4, '0');
-  const mo = pad2(date.getUTCMonth() + 1);
-  const d = pad2(date.getUTCDate());
-  return `${y}-${mo}-${d}T${pad2(date.getUTCHours())}:${pad2(date.getUTCMinutes())}`;
-}
-
-function toLocalInputValue(iso: string, timezone: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  const formatter = createWallClockFormatter(timezone);
-  if (!formatter) return toUtcLocalValue(date);
-  const p = readDateParts(date, formatter);
-  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
-}
-
-function computeZoneOffsetMs(epochMs: number, formatter: Intl.DateTimeFormat): number {
-  const p = readDateParts(new Date(epochMs), formatter);
-  const zonedAsUtc = Date.UTC(
-    Number(p.year),
-    Number(p.month) - 1,
-    Number(p.day),
-    Number(p.hour),
-    Number(p.minute),
-    Number(p.second),
-  );
-  const roundedEpoch = epochMs - (epochMs % 1000);
-  return zonedAsUtc - roundedEpoch;
-}
-
-function localInputToIso(localValue: string, timezone: string): string | null {
-  const match = LOCAL_DATETIME_RE.exec(localValue.trim());
-  if (!match) return null;
-  const naiveUtc = Date.UTC(
-    Number(match[1]),
-    Number(match[2]) - 1,
-    Number(match[3]),
-    Number(match[4]),
-    Number(match[5]),
-    0,
-  );
-  const formatter = createWallClockFormatter(timezone);
-  if (!formatter) return new Date(naiveUtc).toISOString();
-  const firstGuess = naiveUtc - computeZoneOffsetMs(naiveUtc, formatter);
-  const resolved = naiveUtc - computeZoneOffsetMs(firstGuess, formatter);
-  return new Date(resolved).toISOString();
 }
 
 function clampSaleAtIso(startAt: string, endAt: string, nowMs = Date.now()): string {
@@ -284,16 +329,33 @@ function clampSaleAtIso(startAt: string, endAt: string, nowMs = Date.now()): str
   return new Date(clamped).toISOString();
 }
 
-async function refreshShowAndSellPanel(showAndSellId: string, tab: 'sales' | 'finalization'): Promise<boolean> {
-  const panel = document.getElementById('kw-ss-tab-panel');
-  if (!panel) return false;
-  const url = `/api/ui/show-and-sells/${encodeURIComponent(showAndSellId)}/${tab}`;
-  try {
-    await htmx.ajax('get', url, { target: panel, source: panel, swap: 'innerHTML' });
-    return true;
-  } catch {
-    return false;
+async function refreshShowAndSellPanel(
+  host: HTMLElement,
+  showAndSellId: string,
+  tab: 'sales' | 'finalization',
+  startEpoch: number,
+  signal: AbortSignal,
+): Promise<RefreshResult> {
+  if (isSignalStale(signal, startEpoch)) return 'stale';
+  const ctx = buildRefreshContext(host, startEpoch, signal);
+  return ctx ? executePanelSwap(ctx, showAndSellId, tab) : 'failed';
+}
+
+function maybeRenderRefreshWarning(
+  result: RefreshResult,
+  host: HTMLElement,
+  slot: HTMLElement,
+  warningText: string,
+  onReload: () => void,
+): void {
+  if (result === 'failed' && host.isConnected) {
+    renderAlertWithReload(slot, 'warning', warningText, onReload);
   }
+}
+
+function dispatchUpdateEvent(host: HTMLElement, panel: HTMLElement | null, eventName: string): void {
+  const target = host.isConnected ? host : panel?.isConnected ? panel : null;
+  target?.dispatchEvent(new CustomEvent(eventName, { bubbles: true }));
 }
 
 function renderAlert(slot: HTMLElement, severity: 'error' | 'warning' | 'info', message: string | null): void {
@@ -305,8 +367,7 @@ function renderAlertWithReload(
   slot: HTMLElement,
   severity: 'error' | 'warning' | 'info',
   message: string,
-  showAndSellId: string,
-  tab: 'sales' | 'finalization',
+  onReload: () => void,
 ): void {
   clearEl(slot);
   const reloadBtn = el('button', {
@@ -314,22 +375,14 @@ function renderAlertWithReload(
     text: 'Reload latest data',
     attrs: { type: 'button', 'data-reload-panel': '' },
   });
-  reloadBtn.addEventListener('click', () => {
-    void refreshShowAndSellPanel(showAndSellId, tab);
-  });
+  reloadBtn.addEventListener('click', onReload);
   slot.appendChild(createCallout(severity, [el('span', { text: message }), reloadBtn]));
 }
 
-function renderApiError(
-  slot: HTMLElement,
-  res: Response,
-  bodyText: string,
-  showAndSellId: string,
-  tab: 'sales' | 'finalization',
-): void {
+function renderApiError(slot: HTMLElement, res: Response, bodyText: string, onReload: () => void): void {
   const message = readErrorResponseMessage(res, bodyText);
   if (res.status === 409) {
-    renderAlertWithReload(slot, 'error', message, showAndSellId, tab);
+    renderAlertWithReload(slot, 'error', message, onReload);
     return;
   }
   renderAlert(slot, 'error', message);
@@ -364,12 +417,23 @@ function computeTimeWorkedShares(poolCents: number, eligible: FinalizationEligib
   };
 }
 
+function dedupeEligibleScouts(scouts: FinalizationEligibleScout[]): FinalizationEligibleScout[] {
+  const seen = new Set<string>();
+  const out: FinalizationEligibleScout[] = [];
+  for (const scout of scouts) {
+    if (scout.actualMinutes <= 0 || seen.has(scout.profileId)) continue;
+    seen.add(scout.profileId);
+    out.push(scout);
+  }
+  return out;
+}
+
 export function computeSplitPreview(
   poolCents: number,
   splitMethod: 'EQUAL' | 'TIME_WORKED',
   scouts: FinalizationEligibleScout[],
 ): SplitPreviewResult {
-  const eligible = scouts.filter((scout) => scout.actualMinutes > 0);
+  const eligible = dedupeEligibleScouts(scouts);
   if (eligible.length === 0) {
     return { eligible: [], baseSharesByProfileId: {}, unassignedCents: poolCents };
   }
@@ -424,11 +488,14 @@ function buildLabeledField(labelText: string, control: HTMLElement, id: string, 
 
 export class KwSalesDesk extends HTMLElement {
   private config: SalesDeskConfig | null = null;
+  private abortCtrl: AbortController | null = null;
   private lines = new Map<string, SalesLineState>();
   private invalidQtyInputs = new Set<HTMLInputElement>();
+  private subtotalCells = new Map<string, HTMLTableCellElement>();
   private paymentOptions: SalesDeskPaymentMethod[] = [];
   private qrVisible = false;
   private editingSaleId: string | null = null;
+  private editingSaleRevision: number | undefined = undefined;
   private pendingVoid: PendingVoidState | null = null;
   private initialSaleAtIso = '';
   private initialLocalValue = '';
@@ -439,7 +506,7 @@ export class KwSalesDesk extends HTMLElement {
   private errorSlot!: HTMLDivElement;
   private editBanner!: HTMLDivElement;
   private editLabel!: HTMLSpanElement;
-  private voidConfirmBox!: HTMLDivElement;
+  private voidConfirmBox!: HTMLFormElement;
   private voidConfirmLabel!: HTMLSpanElement;
   private voidReasonInput!: HTMLInputElement;
   private voidConfirmBtn!: HTMLButtonElement;
@@ -459,9 +526,13 @@ export class KwSalesDesk extends HTMLElement {
   private submitBtn!: HTMLButtonElement;
   private qtyInputs: HTMLInputElement[] = [];
 
+  private readonly onAuthCleared = (): void => {
+    this.abortPendingRequests();
+  };
+
   private readonly onEditSale = (evt: Event): void => {
     const detail = (evt as CustomEvent<EditSaleDetail | undefined>).detail;
-    if (!detail || !this.config) return;
+    if (this.submitting || !detail || !this.config) return;
     this.applyEditSale(detail);
   };
 
@@ -471,26 +542,50 @@ export class KwSalesDesk extends HTMLElement {
   }
 
   private readonly onEditSaleClick = (evt: Event): void => {
-    if (!this.config) return;
+    if (this.submitting || !this.config) return;
     const btn = this.findEventButton(evt, 'button[data-edit-sale]', this.config.showAndSellId);
     const detail = btn ? parseEditSalePayload(btn.dataset.editSale) : null;
     if (detail) this.applyEditSale(detail);
   };
 
+  private buildExpectedVoidUrl(saleId: string): string | null {
+    if (!this.config || !saleId) return null;
+    return `/api/v1/show-and-sells/${encodeURIComponent(this.config.showAndSellId)}/sales/${encodeURIComponent(saleId)}/void`;
+  }
+
   private extractVoidUrl(btn: HTMLButtonElement | null): string | null {
-    const url = btn?.dataset.voidUrl;
-    return url && url.startsWith('/api/v1/show-and-sells/') ? url : null;
+    if (!btn) return null;
+    const expected = this.buildExpectedVoidUrl((btn.dataset.saleId || '').trim());
+    return expected === btn.dataset.voidUrl ? expected : null;
   }
 
   private readonly onVoidSaleClick = (evt: Event): void => {
-    if (!this.config) return;
+    if (this.submitting || !this.config) return;
     const btn = this.findEventButton(evt, 'button[data-void-sale]', this.config.showAndSellId);
     const url = this.extractVoidUrl(btn);
     if (btn && url) this.openVoidConfirm(this.config, btn, url);
   };
 
+  private abortPendingRequests(): void {
+    this.abortCtrl?.abort();
+    this.abortCtrl = null;
+  }
+
+  private beginRequest(): { signal: AbortSignal; startEpoch: number } {
+    this.abortPendingRequests();
+    const ctrl = new AbortController();
+    this.abortCtrl = ctrl;
+    return { signal: ctrl.signal, startEpoch: getAuthEpoch() };
+  }
+
+  private triggerReloadPanel(showAndSellId: string): void {
+    const { signal, startEpoch } = this.beginRequest();
+    void refreshShowAndSellPanel(this, showAndSellId, 'sales', startEpoch, signal);
+  }
+
   connectedCallback(): void {
-    this.config = readJsonConfig<SalesDeskConfig>(this, 'script[data-kw-sales-desk-config]');
+    this.abortPendingRequests();
+    this.config = readJsonConfig(this, isValidSalesDeskConfig);
     this.detachEditListeners();
     clearEl(this);
     if (!this.config) {
@@ -506,6 +601,7 @@ export class KwSalesDesk extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    this.abortPendingRequests();
     this.detachEditListeners();
   }
 
@@ -514,6 +610,7 @@ export class KwSalesDesk extends HTMLElement {
     document.addEventListener('kw:ss-edit-sale', this.onEditSale);
     document.addEventListener('click', this.onEditSaleClick);
     document.addEventListener('click', this.onVoidSaleClick);
+    document.addEventListener('kw:auth-cleared', this.onAuthCleared);
   }
 
   private detachEditListeners(): void {
@@ -521,11 +618,13 @@ export class KwSalesDesk extends HTMLElement {
     document.removeEventListener('kw:ss-edit-sale', this.onEditSale);
     document.removeEventListener('click', this.onEditSaleClick);
     document.removeEventListener('click', this.onVoidSaleClick);
+    document.removeEventListener('kw:auth-cleared', this.onAuthCleared);
   }
 
   private initState(config: SalesDeskConfig): void {
     this.lines.clear();
     this.invalidQtyInputs.clear();
+    this.subtotalCells.clear();
     this.qtyInputs = [];
     for (const product of config.products) {
       this.lines.set(product.productId, { immediateQty: 0, weOweQty: 0 });
@@ -533,6 +632,7 @@ export class KwSalesDesk extends HTMLElement {
     this.paymentOptions = buildPaymentOptionsList(config.paymentMethods);
     this.qrVisible = false;
     this.editingSaleId = null;
+    this.editingSaleRevision = undefined;
     this.pendingVoid = null;
     this.submitting = false;
     this.writeIntent.reset();
@@ -541,7 +641,7 @@ export class KwSalesDesk extends HTMLElement {
     this.initialLocalValue = toLocalInputValue(this.initialSaleAtIso, config.timezone);
   }
 
-  private buildVoidConfirmBox(): HTMLDivElement {
+  private buildVoidConfirmBox(): HTMLFormElement {
     this.voidConfirmLabel = el('span', { className: 'kw-body2 kw-font-bold' });
     this.voidReasonInput = el('input', {
       className: 'kw-input',
@@ -557,24 +657,22 @@ export class KwSalesDesk extends HTMLElement {
     this.voidConfirmBtn = el('button', {
       className: 'kw-btn kw-btn--danger kw-btn--sm',
       text: 'Confirm Void',
-      attrs: { type: 'button', 'data-confirm-void-sale': '' },
+      attrs: { type: 'submit', 'data-confirm-void-sale': '' },
     });
     const cancelBtn = el('button', {
       className: 'kw-btn kw-btn--outlined kw-btn--sm',
       text: 'Cancel',
       attrs: { type: 'button', 'data-cancel-void-sale': '' },
     });
-    this.voidConfirmBtn.addEventListener('click', () => {
-      void this.handleVoidConfirm(this.config!);
-    });
     cancelBtn.addEventListener('click', () => {
       this.clearVoidConfirm();
       renderAlert(this.errorSlot, 'error', null);
     });
-    return el('div', {
+    const form = el('form', {
       className: 'kw-sales-desk__void-confirm kw-stack kw-stack--sm',
       attrs: {
         hidden: true,
+        novalidate: true,
         role: 'region',
         'aria-label': 'Confirm void sale',
         'data-void-confirm-box': '',
@@ -585,6 +683,11 @@ export class KwSalesDesk extends HTMLElement {
         el('div', { className: 'kw-sales-desk__actions', children: [cancelBtn, this.voidConfirmBtn] }),
       ],
     });
+    form.addEventListener('submit', (evt) => {
+      evt.preventDefault();
+      void this.handleVoidConfirm(this.config!);
+    });
+    return form;
   }
 
   private buildEditBanner(): HTMLDivElement {
@@ -615,27 +718,28 @@ export class KwSalesDesk extends HTMLElement {
       this.qtyInputs.push(weOweInput);
       cells.push(el('td', { children: [weOweInput] }));
     }
-    cells.push(
-      el('td', {
-        className: 'kw-text-right kw-font-bold',
-        text: '$0.00',
-        attrs: { 'data-line-subtotal': product.productId },
-      }),
-    );
+    const subtotalCell = el('td', {
+      className: 'kw-text-right kw-font-bold',
+      text: '$0.00',
+      attrs: { 'data-line-subtotal': product.productId },
+    });
+    this.subtotalCells.set(product.productId, subtotalCell);
+    cells.push(subtotalCell);
     return el('tr', { children: cells });
   }
 
   private buildProductsTable(config: SalesDeskConfig): HTMLDivElement {
     const headers = [
-      el('th', { text: 'Product' }),
-      el('th', { className: 'kw-text-right', text: 'Price' }),
-      el('th', { text: 'Immediate Qty' }),
+      el('th', { text: 'Product', attrs: { scope: 'col' } }),
+      el('th', { className: 'kw-text-right', text: 'Price', attrs: { scope: 'col' } }),
+      el('th', { text: 'Immediate Qty', attrs: { scope: 'col' } }),
     ];
-    if (config.weOweEnabled) headers.push(el('th', { text: 'We Owe Qty' }));
-    headers.push(el('th', { className: 'kw-text-right', text: 'Subtotal' }));
+    if (config.weOweEnabled) headers.push(el('th', { text: 'We Owe Qty', attrs: { scope: 'col' } }));
+    headers.push(el('th', { className: 'kw-text-right', text: 'Subtotal', attrs: { scope: 'col' } }));
     const rows = config.products.map((product) => this.buildProductRow(product, config.weOweEnabled));
     return el('div', {
       className: 'kw-table-wrap kw-sales-desk__products',
+      attrs: { tabindex: '0', role: 'region', 'aria-label': 'Sales desk products table' },
       children: [
         el('table', {
           className: 'kw-table kw-table--compact',
@@ -647,7 +751,7 @@ export class KwSalesDesk extends HTMLElement {
 
   private buildPaymentSection(): HTMLDivElement {
     this.paymentSelect = el('select', {
-      className: 'kw-input',
+      className: 'kw-select',
       attrs: { id: 'kw-sd-payment-method', name: 'paymentMethod' },
       children: this.paymentOptions.map((opt) =>
         el('option', { text: opt.displayName, attrs: { value: opt.displayName } }),
@@ -662,6 +766,7 @@ export class KwSalesDesk extends HTMLElement {
       className: 'kw-qr-img kw-sales-desk__qr',
       attrs: { alt: 'Payment QR code' },
     });
+    this.qrImg.crossOrigin = 'anonymous';
     this.qrImg.referrerPolicy = 'no-referrer';
     this.qrErrorEl = el('p', {
       className: 'kw-body2 kw-sales-desk__help',
@@ -710,7 +815,7 @@ export class KwSalesDesk extends HTMLElement {
   private buildBuyerAndTimeSection(): HTMLDivElement {
     this.buyerNameInput = el('input', {
       className: 'kw-input',
-      attrs: { id: 'kw-sd-buyer-name', name: 'buyerName', type: 'text', maxlength: '200' },
+      attrs: { id: 'kw-sd-buyer-name', name: 'buyerName', type: 'text', maxlength: '200', autocomplete: 'off' },
     });
     this.buyerNameLabel = el('label', {
       className: 'kw-label',
@@ -719,11 +824,11 @@ export class KwSalesDesk extends HTMLElement {
     });
     this.buyerPhoneInput = el('input', {
       className: 'kw-input',
-      attrs: { id: 'kw-sd-buyer-phone', name: 'buyerPhone', type: 'tel' },
+      attrs: { id: 'kw-sd-buyer-phone', name: 'buyerPhone', type: 'tel', maxlength: '50', autocomplete: 'off' },
     });
     this.buyerEmailInput = el('input', {
       className: 'kw-input',
-      attrs: { id: 'kw-sd-buyer-email', name: 'buyerEmail', type: 'email' },
+      attrs: { id: 'kw-sd-buyer-email', name: 'buyerEmail', type: 'email', maxlength: '254', autocomplete: 'off' },
     });
     this.saleAtInput = el('input', {
       className: 'kw-input',
@@ -761,7 +866,6 @@ export class KwSalesDesk extends HTMLElement {
     }
     formChildren.push(
       this.editBanner,
-      this.voidConfirmBox,
       this.errorSlot,
       this.buildProductsTable(config),
       el('div', {
@@ -777,6 +881,7 @@ export class KwSalesDesk extends HTMLElement {
       attrs: { novalidate: true },
       children: formChildren,
     });
+    this.appendChild(this.voidConfirmBox);
     this.appendChild(form);
   }
 
@@ -792,7 +897,7 @@ export class KwSalesDesk extends HTMLElement {
       this.qrVisible = !this.qrVisible;
       this.syncQrPreview();
     });
-    const form = this.querySelector('form') as HTMLFormElement;
+    const form = this.querySelector('form.kw-sales-desk') as HTMLFormElement;
     form.addEventListener('submit', (evt) => {
       evt.preventDefault();
       void this.handleSubmit(config);
@@ -829,7 +934,8 @@ export class KwSalesDesk extends HTMLElement {
       const lineTotal = (state.immediateQty + state.weOweQty) * product.priceCents;
       grandTotal += lineTotal;
       totalWeOwe += state.weOweQty;
-      this.querySelector(`[data-line-subtotal="${product.productId}"]`)!.textContent = formatCents(lineTotal);
+      const subtotalCell = this.subtotalCells.get(product.productId);
+      if (subtotalCell) subtotalCell.textContent = formatCents(lineTotal);
     }
     this.totalValueEl.textContent = this.invalidQtyInputs.size > 0 ? '$0.00' : formatCents(grandTotal);
     const needBuyer = totalWeOwe > 0;
@@ -895,7 +1001,9 @@ export class KwSalesDesk extends HTMLElement {
   }
 
   private applyEditSale(detail: EditSaleDetail): void {
+    this.clearVoidConfirm();
     this.editingSaleId = detail.saleId;
+    this.editingSaleRevision = parsePositiveInt(detail.revision);
     this.writeIntent.reset();
     this.editBanner.hidden = false;
     this.editLabel.textContent = `Editing sale ${detail.saleId}`;
@@ -949,6 +1057,7 @@ export class KwSalesDesk extends HTMLElement {
 
   private resetForm(config: SalesDeskConfig): void {
     this.editingSaleId = null;
+    this.editingSaleRevision = undefined;
     this.editBanner.hidden = true;
     this.clearVoidConfirm();
     this.submitBtn.textContent = 'Record Sale';
@@ -972,7 +1081,7 @@ export class KwSalesDesk extends HTMLElement {
   private resolveSaleAtIso(config: SalesDeskConfig): string | null {
     const raw = this.saleAtInput.value.trim();
     if (raw === this.initialLocalValue) {
-      return this.editingSaleId !== null ? this.initialSaleAtIso : clampSaleAtIso(config.startAt, config.endAt);
+      return this.initialSaleAtIso;
     }
     return localInputToIso(raw, config.timezone);
   }
@@ -1026,6 +1135,9 @@ export class KwSalesDesk extends HTMLElement {
       paymentMethod: this.paymentSelect.value,
       items,
     };
+    if (this.editingSaleId !== null && this.editingSaleRevision !== undefined) {
+      payload.expectedRevision = this.editingSaleRevision;
+    }
     if (this.paymentSelect.value === 'Other') {
       this.setOptionalPayloadField(payload, 'otherDetails', this.otherInput.value);
     }
@@ -1066,79 +1178,121 @@ export class KwSalesDesk extends HTMLElement {
     this.voidReasonInput.value = DEFAULT_VOID_REASON;
   }
 
-  private openVoidConfirm(config: SalesDeskConfig, btn: HTMLButtonElement, url: string): void {
+  private buildPendingVoidState(config: SalesDeskConfig, btn: HTMLButtonElement, url: string): PendingVoidState {
     const saleId = btn.dataset.saleId?.trim() || 'selected sale';
     const expectedVersion = Number(btn.dataset.expectedVersion ?? config.eventVersion);
-    this.pendingVoid = { url, saleId, expectedVersion };
-    this.voidConfirmLabel.textContent = `Confirm voiding sale ${saleId}`;
+    const expectedRevision = parsePositiveInt(btn.dataset.expectedRevision);
+    const state: PendingVoidState = { url, saleId, expectedVersion };
+    if (expectedRevision !== undefined) state.expectedRevision = expectedRevision;
+    return state;
+  }
+
+  private openVoidConfirm(config: SalesDeskConfig, btn: HTMLButtonElement, url: string): void {
+    if (this.editingSaleId !== null) this.resetForm(config);
+    this.pendingVoid = this.buildPendingVoidState(config, btn, url);
+    this.voidConfirmLabel.textContent = `Confirm voiding sale ${this.pendingVoid.saleId}`;
     this.voidReasonInput.value = DEFAULT_VOID_REASON;
     this.voidConfirmBox.hidden = false;
     renderAlert(this.errorSlot, 'error', null);
     this.voidReasonInput.focus();
   }
 
-  private async finishSaleSuccess(config: SalesDeskConfig, wasEdit: boolean): Promise<boolean> {
+  private async finishPanelRefresh(
+    config: SalesDeskConfig,
+    signal: AbortSignal,
+    startEpoch: number,
+    warningText: string,
+  ): Promise<boolean> {
+    const panel = this.closest<HTMLElement>('#kw-ss-tab-panel');
+    const result = await refreshShowAndSellPanel(this, config.showAndSellId, 'sales', startEpoch, signal);
+    if (result === 'stale' || isSignalStale(signal, startEpoch)) return false;
+    maybeRenderRefreshWarning(result, this, this.errorSlot, warningText, () => {
+      this.triggerReloadPanel(config.showAndSellId);
+    });
+    dispatchUpdateEvent(this, panel, 'kw:ss-sales-updated');
+    return result === 'ok';
+  }
+
+  private async finishSaleSuccess(
+    config: SalesDeskConfig,
+    wasEdit: boolean,
+    signal: AbortSignal,
+    startEpoch: number,
+  ): Promise<boolean> {
     this.writeIntent.reset();
     this.resetForm(config);
     showToast(wasEdit ? 'Sale updated.' : 'Sale recorded.', 'success');
-    const refreshed = await refreshShowAndSellPanel(config.showAndSellId, 'sales');
-    if (!refreshed) {
-      renderAlertWithReload(
-        this.errorSlot,
-        'warning',
-        'Sale saved, but failed to refresh latest data.',
-        config.showAndSellId,
-        'sales',
-      );
-    }
-    this.dispatchEvent(new CustomEvent('kw:ss-sales-updated', { bubbles: true }));
-    return refreshed;
+    return this.finishPanelRefresh(config, signal, startEpoch, 'Sale saved, but failed to refresh latest data.');
   }
 
-  private async finishVoidSuccess(config: SalesDeskConfig, url: string): Promise<boolean> {
+  private async finishVoidSuccess(
+    config: SalesDeskConfig,
+    url: string,
+    signal: AbortSignal,
+    startEpoch: number,
+  ): Promise<boolean> {
     this.voidIntents.delete(url);
     this.clearVoidConfirm();
     showToast('Sale voided.', 'success');
-    const refreshed = await refreshShowAndSellPanel(config.showAndSellId, 'sales');
-    if (!refreshed) {
-      renderAlertWithReload(
-        this.errorSlot,
-        'warning',
-        'Sale voided, but failed to refresh latest data.',
-        config.showAndSellId,
-        'sales',
-      );
+    return this.finishPanelRefresh(config, signal, startEpoch, 'Sale voided, but failed to refresh latest data.');
+  }
+
+  private finishRequestState(
+    config: SalesDeskConfig,
+    signal: AbortSignal,
+    startEpoch: number,
+    keepDisabled: boolean,
+  ): void {
+    if (this.abortCtrl?.signal === signal) this.abortCtrl = null;
+    this.submitting = false;
+    if (!isRequestStale(this, signal, startEpoch)) {
+      this.setSubmissionDisabled(config, keepDisabled);
     }
-    this.dispatchEvent(new CustomEvent('kw:ss-sales-updated', { bubbles: true }));
-    return refreshed;
+  }
+
+  private async sendVoidFetch(
+    config: SalesDeskConfig,
+    pending: PendingVoidState,
+    reason: string,
+    signal: AbortSignal,
+    startEpoch: number,
+  ): Promise<boolean> {
+    const intentPayload = {
+      expectedVersion: pending.expectedVersion,
+      ...(pending.expectedRevision !== undefined ? { expectedRevision: pending.expectedRevision } : {}),
+      reason,
+    };
+    const idempotencyKey = this.voidIntentFor(pending.url).keyFor(intentPayload);
+    const res = await authenticatedFetch(pending.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...intentPayload, idempotencyKey }),
+      signal,
+    });
+    if (isRequestStale(this, signal, startEpoch)) return false;
+    const bodyText = await res.text();
+    if (isRequestStale(this, signal, startEpoch)) return false;
+    if (!res.ok) {
+      renderApiError(this.errorSlot, res, bodyText, () => this.triggerReloadPanel(config.showAndSellId));
+      return false;
+    }
+    return this.finishVoidSuccess(config, pending.url, signal, startEpoch);
   }
 
   private async executeVoidRequest(config: SalesDeskConfig, pending: PendingVoidState, reason: string): Promise<void> {
-    const idempotencyKey = this.voidIntentFor(pending.url).keyFor({
-      expectedVersion: pending.expectedVersion,
-      reason,
-    });
+    const { signal, startEpoch } = this.beginRequest();
     let keepDisabled = false;
     this.submitting = true;
     this.setSubmissionDisabled(config);
     renderAlert(this.errorSlot, 'error', null);
     try {
-      const res = await authenticatedFetch(pending.url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ expectedVersion: pending.expectedVersion, reason, idempotencyKey }),
-      });
-      if (!res.ok) {
-        renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'sales');
-        return;
-      }
-      await res.text();
-      keepDisabled = await this.finishVoidSuccess(config, pending.url);
+      keepDisabled = await this.sendVoidFetch(config, pending, reason, signal, startEpoch);
     } catch {
-      renderAlert(this.errorSlot, 'error', 'Network error while voiding sale. Please try again.');
+      if (!isRequestStale(this, signal, startEpoch)) {
+        renderAlert(this.errorSlot, 'error', 'Network error while voiding sale. Please try again.');
+      }
     } finally {
-      this.submitting = false;
-      this.setSubmissionDisabled(config, keepDisabled);
+      this.finishRequestState(config, signal, startEpoch, keepDisabled);
     }
   }
 
@@ -1152,31 +1306,44 @@ export class KwSalesDesk extends HTMLElement {
     await this.executeVoidRequest(config, this.pendingVoid, reason);
   }
 
-  private async submitSaleRequest(config: SalesDeskConfig, payload: Record<string, unknown>): Promise<void> {
+  private async sendSaleFetch(
+    config: SalesDeskConfig,
+    payload: Record<string, unknown>,
+    signal: AbortSignal,
+    startEpoch: number,
+  ): Promise<boolean> {
     const idempotencyKey = this.writeIntent.keyFor(payload);
     const { url, method } = this.resolveSubmitTarget(config.showAndSellId);
-    const wasEdit = method === 'PUT';
+    const res = await authenticatedFetch(url, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...payload, idempotencyKey }),
+      signal,
+    });
+    if (isRequestStale(this, signal, startEpoch)) return false;
+    const bodyText = await res.text();
+    if (isRequestStale(this, signal, startEpoch)) return false;
+    if (!res.ok) {
+      renderApiError(this.errorSlot, res, bodyText, () => this.triggerReloadPanel(config.showAndSellId));
+      return false;
+    }
+    return this.finishSaleSuccess(config, method === 'PUT', signal, startEpoch);
+  }
+
+  private async submitSaleRequest(config: SalesDeskConfig, payload: Record<string, unknown>): Promise<void> {
+    const { signal, startEpoch } = this.beginRequest();
     let keepDisabled = false;
     this.submitting = true;
     this.setSubmissionDisabled(config);
     renderAlert(this.errorSlot, 'error', null);
     try {
-      const res = await authenticatedFetch(url, {
-        method,
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ ...payload, idempotencyKey }),
-      });
-      if (!res.ok) {
-        renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'sales');
-        return;
-      }
-      await res.text();
-      keepDisabled = await this.finishSaleSuccess(config, wasEdit);
+      keepDisabled = await this.sendSaleFetch(config, payload, signal, startEpoch);
     } catch {
-      renderAlert(this.errorSlot, 'error', 'Network error while saving sale. Please try again.');
+      if (!isRequestStale(this, signal, startEpoch)) {
+        renderAlert(this.errorSlot, 'error', 'Network error while saving sale. Please try again.');
+      }
     } finally {
-      this.submitting = false;
-      this.setSubmissionDisabled(config, keepDisabled);
+      this.finishRequestState(config, signal, startEpoch, keepDisabled);
     }
   }
 
@@ -1196,10 +1363,13 @@ export class KwSalesDesk extends HTMLElement {
 
 export class KwFinalizationForm extends HTMLElement {
   private config: FinalizationFormConfig | null = null;
+  private abortCtrl: AbortController | null = null;
   private writeIntent = new WriteIntent();
   private submitting = false;
+  private showingInvalidIntError = false;
   private returnInputs = new Map<string, HTMLInputElement>();
   private roundingInputs = new Map<string, HTMLInputElement>();
+  private finalShareCells = new Map<string, HTMLTableCellElement>();
   private splitPreview!: SplitPreviewResult;
 
   private errorSlot!: HTMLDivElement;
@@ -1218,17 +1388,43 @@ export class KwFinalizationForm extends HTMLElement {
   private reopenReasonInput!: HTMLTextAreaElement;
   private reopenBtn!: HTMLButtonElement;
 
+  private readonly onAuthCleared = (): void => {
+    this.abortPendingRequests();
+  };
+
+  private abortPendingRequests(): void {
+    this.abortCtrl?.abort();
+    this.abortCtrl = null;
+  }
+
+  private beginRequest(): { signal: AbortSignal; startEpoch: number } {
+    this.abortPendingRequests();
+    const ctrl = new AbortController();
+    this.abortCtrl = ctrl;
+    return { signal: ctrl.signal, startEpoch: getAuthEpoch() };
+  }
+
+  private triggerReloadPanel(showAndSellId: string): void {
+    const { signal, startEpoch } = this.beginRequest();
+    void refreshShowAndSellPanel(this, showAndSellId, 'finalization', startEpoch, signal);
+  }
+
   connectedCallback(): void {
-    this.config = readJsonConfig<FinalizationFormConfig>(this, 'script[data-kw-finalization-config]');
+    this.abortPendingRequests();
+    document.removeEventListener('kw:auth-cleared', this.onAuthCleared);
+    this.config = readJsonConfig(this, isValidFinalizationConfig);
     clearEl(this);
     if (!this.config) {
       this.appendChild(createCallout('error', 'Unable to load finalization configuration.'));
       return;
     }
+    document.addEventListener('kw:auth-cleared', this.onAuthCleared);
     this.writeIntent.reset();
     this.submitting = false;
+    this.showingInvalidIntError = false;
     this.returnInputs.clear();
     this.roundingInputs.clear();
+    this.finalShareCells.clear();
     if (this.config.status === 'FINALIZED') {
       this.renderReopenForm(this.config);
       return;
@@ -1236,11 +1432,16 @@ export class KwFinalizationForm extends HTMLElement {
     this.renderFinalizeForm(this.config);
   }
 
+  disconnectedCallback(): void {
+    this.abortPendingRequests();
+    document.removeEventListener('kw:auth-cleared', this.onAuthCleared);
+  }
+
   private renderReopenForm(config: FinalizationFormConfig): void {
     this.errorSlot = el('div', { attrs: { 'data-finalization-error': '' } });
     this.reopenReasonInput = el('textarea', {
-      className: 'kw-input',
-      attrs: { id: 'kw-reopen-reason', name: 'reason', rows: '3', required: true },
+      className: 'kw-textarea',
+      attrs: { id: 'kw-reopen-reason', name: 'reason', rows: '3', maxlength: '500', required: true },
     });
     this.reopenBtn = el('button', {
       className: 'kw-btn kw-btn--primary',
@@ -1268,21 +1469,85 @@ export class KwFinalizationForm extends HTMLElement {
     this.appendChild(form);
   }
 
-  private async finishReopenSuccess(config: FinalizationFormConfig): Promise<boolean> {
+  private async finishPanelRefresh(
+    config: FinalizationFormConfig,
+    signal: AbortSignal,
+    startEpoch: number,
+    warningText: string,
+  ): Promise<boolean> {
+    const panel = this.closest<HTMLElement>('#kw-ss-tab-panel');
+    const result = await refreshShowAndSellPanel(this, config.showAndSellId, 'finalization', startEpoch, signal);
+    if (result === 'stale' || isSignalStale(signal, startEpoch)) return false;
+    maybeRenderRefreshWarning(result, this, this.errorSlot, warningText, () => {
+      this.triggerReloadPanel(config.showAndSellId);
+    });
+    dispatchUpdateEvent(this, panel, 'kw:ss-finalization-updated');
+    return result === 'ok';
+  }
+
+  private async finishReopenSuccess(
+    config: FinalizationFormConfig,
+    signal: AbortSignal,
+    startEpoch: number,
+  ): Promise<boolean> {
     this.writeIntent.reset();
     showToast('Event reopened.', 'success');
-    const refreshed = await refreshShowAndSellPanel(config.showAndSellId, 'finalization');
-    if (!refreshed) {
-      renderAlertWithReload(
-        this.errorSlot,
-        'warning',
-        'Event reopened, but failed to refresh latest data.',
-        config.showAndSellId,
-        'finalization',
-      );
+    return this.finishPanelRefresh(config, signal, startEpoch, 'Event reopened, but failed to refresh latest data.');
+  }
+
+  private async sendReopenFetch(
+    config: FinalizationFormConfig,
+    payload: Record<string, unknown>,
+    signal: AbortSignal,
+    startEpoch: number,
+  ): Promise<boolean> {
+    const idempotencyKey = this.writeIntent.keyFor(payload);
+    const res = await authenticatedFetch(`/api/v1/show-and-sells/${encodeURIComponent(config.showAndSellId)}/reopen`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...payload, idempotencyKey }),
+      signal,
+    });
+    if (isRequestStale(this, signal, startEpoch)) return false;
+    const bodyText = await res.text();
+    if (isRequestStale(this, signal, startEpoch)) return false;
+    if (!res.ok) {
+      renderApiError(this.errorSlot, res, bodyText, () => this.triggerReloadPanel(config.showAndSellId));
+      return false;
     }
-    this.dispatchEvent(new CustomEvent('kw:ss-finalization-updated', { bubbles: true }));
-    return refreshed;
+    return this.finishReopenSuccess(config, signal, startEpoch);
+  }
+
+  private clearActiveAbort(signal: AbortSignal): void {
+    if (this.abortCtrl?.signal === signal) this.abortCtrl = null;
+    this.submitting = false;
+  }
+
+  private finishReopenState(signal: AbortSignal, startEpoch: number, keepDisabled: boolean): void {
+    this.clearActiveAbort(signal);
+    if (!isRequestStale(this, signal, startEpoch)) this.reopenBtn.disabled = keepDisabled;
+  }
+
+  private async runReopenRequest(config: FinalizationFormConfig, reason: string): Promise<void> {
+    const { signal, startEpoch } = this.beginRequest();
+    let keepDisabled = false;
+    this.submitting = true;
+    this.reopenBtn.disabled = true;
+    renderAlert(this.errorSlot, 'error', null);
+    try {
+      keepDisabled = await this.sendReopenFetch(
+        config,
+        { expectedVersion: config.eventVersion, reason },
+        signal,
+        startEpoch,
+      );
+    } catch {
+      if (!isRequestStale(this, signal, startEpoch)) {
+        renderAlert(this.errorSlot, 'error', 'Network error while reopening event. Please try again.');
+      }
+    } finally {
+      this.finishReopenState(signal, startEpoch, keepDisabled);
+    }
   }
 
   private async handleReopenSubmit(config: FinalizationFormConfig): Promise<void> {
@@ -1292,33 +1557,7 @@ export class KwFinalizationForm extends HTMLElement {
       renderAlert(this.errorSlot, 'error', 'Enter a reason for reopening this event.');
       return;
     }
-    const payload = { expectedVersion: config.eventVersion, reason };
-    const idempotencyKey = this.writeIntent.keyFor(payload);
-    let keepDisabled = false;
-    this.submitting = true;
-    this.reopenBtn.disabled = true;
-    renderAlert(this.errorSlot, 'error', null);
-    try {
-      const res = await authenticatedFetch(
-        `/api/v1/show-and-sells/${encodeURIComponent(config.showAndSellId)}/reopen`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ ...payload, idempotencyKey }),
-        },
-      );
-      if (!res.ok) {
-        renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'finalization');
-        return;
-      }
-      await res.text();
-      keepDisabled = await this.finishReopenSuccess(config);
-    } catch {
-      renderAlert(this.errorSlot, 'error', 'Network error while reopening event. Please try again.');
-    } finally {
-      this.submitting = false;
-      this.reopenBtn.disabled = keepDisabled;
-    }
+    await this.runReopenRequest(config, reason);
   }
 
   private buildReturnsSection(config: FinalizationFormConfig): HTMLElement {
@@ -1354,6 +1593,7 @@ export class KwFinalizationForm extends HTMLElement {
         el('h3', { className: 'kw-h6', text: 'Returned Inventory' }),
         el('div', {
           className: 'kw-table-wrap',
+          attrs: { tabindex: '0', role: 'region', 'aria-label': 'Returned inventory table' },
           children: [
             el('table', {
               className: 'kw-table kw-table--compact',
@@ -1362,10 +1602,10 @@ export class KwFinalizationForm extends HTMLElement {
                   children: [
                     el('tr', {
                       children: [
-                        el('th', { text: 'Product' }),
-                        el('th', { className: 'kw-text-right', text: 'Allocated' }),
-                        el('th', { className: 'kw-text-right', text: 'Sold Immediate' }),
-                        el('th', { text: 'Actual Return' }),
+                        el('th', { text: 'Product', attrs: { scope: 'col' } }),
+                        el('th', { className: 'kw-text-right', text: 'Allocated', attrs: { scope: 'col' } }),
+                        el('th', { className: 'kw-text-right', text: 'Sold Immediate', attrs: { scope: 'col' } }),
+                        el('th', { text: 'Actual Return', attrs: { scope: 'col' } }),
                       ],
                     }),
                   ],
@@ -1386,7 +1626,7 @@ export class KwFinalizationForm extends HTMLElement {
     });
     this.manualAdjReasonInput = el('input', {
       className: 'kw-input',
-      attrs: { id: 'kw-fin-manual-adj-reason', name: 'manualCashAdjustmentReason', type: 'text' },
+      attrs: { id: 'kw-fin-manual-adj-reason', name: 'manualCashAdjustmentReason', type: 'text', maxlength: '500' },
     });
     this.actualCashInput = el('input', {
       className: 'kw-input',
@@ -1399,7 +1639,7 @@ export class KwFinalizationForm extends HTMLElement {
     });
     this.discrepancyReasonInput = el('input', {
       className: 'kw-input',
-      attrs: { id: 'kw-fin-discrepancy-reason', name: 'cashDiscrepancyReason', type: 'text' },
+      attrs: { id: 'kw-fin-discrepancy-reason', name: 'cashDiscrepancyReason', type: 'text', maxlength: '500' },
     });
     this.adjustedExpectedEl = el('span', {
       className: 'kw-font-bold',
@@ -1461,17 +1701,19 @@ export class KwFinalizationForm extends HTMLElement {
       },
     });
     this.roundingInputs.set(scout.profileId, input);
+    const finalCell = el('td', {
+      className: 'kw-text-right kw-font-bold',
+      text: formatCents(baseCents + draftCents),
+      attrs: { 'data-scout-final-cents': scout.profileId },
+    });
+    this.finalShareCells.set(scout.profileId, finalCell);
     return el('tr', {
       children: [
         el('td', { text: scout.displayName }),
         el('td', { className: 'kw-text-right', text: `${scout.actualMinutes}m` }),
         el('td', { className: 'kw-text-right', text: formatCents(baseCents) }),
         el('td', { children: [input] }),
-        el('td', {
-          className: 'kw-text-right kw-font-bold',
-          text: formatCents(baseCents + draftCents),
-          attrs: { 'data-scout-final-cents': scout.profileId },
-        }),
+        finalCell,
       ],
     });
   }
@@ -1487,36 +1729,41 @@ export class KwFinalizationForm extends HTMLElement {
       children: [this.unassignedEl, this.roundingHintEl],
     });
     const rows = this.splitPreview.eligible.map((scout) => this.buildScoutRoundingRow(scout, config));
+    const tableContent: Node =
+      rows.length === 0
+        ? el('p', { className: 'kw-body2 kw-text-muted', text: 'No eligible Scouts with positive worked minutes.' })
+        : el('div', {
+            className: 'kw-table-wrap',
+            attrs: { tabindex: '0', role: 'region', 'aria-label': 'Credit split preview table' },
+            children: [
+              el('table', {
+                className: 'kw-table kw-table--compact',
+                children: [
+                  el('thead', {
+                    children: [
+                      el('tr', {
+                        children: [
+                          el('th', { text: 'Scout', attrs: { scope: 'col' } }),
+                          el('th', { className: 'kw-text-right', text: 'Minutes', attrs: { scope: 'col' } }),
+                          el('th', { className: 'kw-text-right', text: 'Base Share', attrs: { scope: 'col' } }),
+                          el('th', { text: 'Rounding Cents', attrs: { scope: 'col' } }),
+                          el('th', { className: 'kw-text-right', text: 'Final Share', attrs: { scope: 'col' } }),
+                        ],
+                      }),
+                    ],
+                  }),
+                  el('tbody', { children: rows }),
+                ],
+              }),
+            ],
+          });
     return el('section', {
       className: 'kw-finalization__section kw-stack kw-stack--sm',
       children: [
         el('h3', { className: 'kw-h6', text: `Credit Split Preview (${config.splitMethod})` }),
         el('div', { className: 'kw-body2', text: `Event Pool: ${formatCents(config.wholePoolCents)}` }),
         this.roundingBarEl,
-        el('div', {
-          className: 'kw-table-wrap',
-          children: [
-            el('table', {
-              className: 'kw-table kw-table--compact',
-              children: [
-                el('thead', {
-                  children: [
-                    el('tr', {
-                      children: [
-                        el('th', { text: 'Scout' }),
-                        el('th', { className: 'kw-text-right', text: 'Minutes' }),
-                        el('th', { className: 'kw-text-right', text: 'Base Share' }),
-                        el('th', { text: 'Rounding Cents' }),
-                        el('th', { className: 'kw-text-right', text: 'Final Share' }),
-                      ],
-                    }),
-                  ],
-                }),
-                el('tbody', { children: rows }),
-              ],
-            }),
-          ],
-        }),
+        tableContent,
       ],
     });
   }
@@ -1577,8 +1824,8 @@ export class KwFinalizationForm extends HTMLElement {
     for (const scout of this.splitPreview.eligible) {
       const extra = assignments[scout.profileId];
       assignedTotal += extra;
-      const cell = this.querySelector(`[data-scout-final-cents="${scout.profileId}"]`)!;
-      cell.textContent = formatCents(this.splitPreview.baseSharesByProfileId[scout.profileId] + extra);
+      const cell = this.finalShareCells.get(scout.profileId);
+      if (cell) cell.textContent = formatCents(this.splitPreview.baseSharesByProfileId[scout.profileId] + extra);
     }
     return this.splitPreview.unassignedCents - assignedTotal;
   }
@@ -1599,6 +1846,7 @@ export class KwFinalizationForm extends HTMLElement {
 
   private resolveRoundingHint(remaining: number): string {
     if (remaining === 0) return 'All cents assigned. Ready to finalize.';
+    if (this.splitPreview.eligible.length === 0 && remaining > 0) return NO_ELIGIBLE_SCOUTS_MSG;
     if (remaining > 0) return `Assign the remaining ${remaining} cent(s) before finalizing.`;
     return `Rounding exceeds pool by ${Math.abs(remaining)} cent(s).`;
   }
@@ -1609,6 +1857,7 @@ export class KwFinalizationForm extends HTMLElement {
     this.roundingBarEl.classList.add('kw-rounding-bar--blocked');
     this.roundingBarEl.classList.remove('kw-rounding-bar--ready');
     this.finalizeBtn.disabled = true;
+    this.showingInvalidIntError = true;
     renderAlert(this.errorSlot, 'error', INVALID_FINALIZATION_INT_MSG);
   }
 
@@ -1617,6 +1866,10 @@ export class KwFinalizationForm extends HTMLElement {
     assignments: Record<string, number>,
     cashValid: boolean,
   ): void {
+    if (this.showingInvalidIntError) {
+      this.showingInvalidIntError = false;
+      renderAlert(this.errorSlot, 'error', null);
+    }
     const remaining = this.computeRemainingUnassigned(assignments);
     this.unassignedEl.textContent = `Unassigned cents: ${remaining}`;
     this.roundingHintEl.textContent = this.resolveRoundingHint(remaining);
@@ -1637,52 +1890,84 @@ export class KwFinalizationForm extends HTMLElement {
     this.applyValidFinalizeState(config, assignments, cashValid);
   }
 
-  private async applyRoundingDraftResponse(res: Response, config: FinalizationFormConfig): Promise<void> {
+  private async applyRoundingDraftResponse(
+    res: Response,
+    config: FinalizationFormConfig,
+    signal: AbortSignal,
+    startEpoch: number,
+  ): Promise<void> {
     if (!res.ok) {
-      renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'finalization');
+      const bodyText = await res.text();
+      if (isRequestStale(this, signal, startEpoch)) return;
+      renderApiError(this.errorSlot, res, bodyText, () => this.triggerReloadPanel(config.showAndSellId));
       return;
     }
     const data = (await res.json()) as { eventVersion?: number };
+    if (isRequestStale(this, signal, startEpoch)) return;
     if (typeof data.eventVersion === 'number') config.eventVersion = data.eventVersion;
     showToast('Rounding draft saved.', 'success');
   }
 
   private readValidatedDraftAssignments(): Record<string, number> | null {
-    const returns = parseIntMap(this.returnInputs);
     const assignments = parseIntMap(this.roundingInputs);
-    if (returns === null || assignments === null) {
-      renderAlert(this.errorSlot, 'error', INVALID_FINALIZATION_INT_MSG);
+    if (assignments === null) {
+      this.showingInvalidIntError = true;
+      renderAlert(this.errorSlot, 'error', INVALID_ROUNDING_INT_MSG);
       return null;
     }
     return assignments;
   }
 
-  private async handleSaveRoundingDraft(config: FinalizationFormConfig): Promise<void> {
-    if (this.submitting || !RECORDABLE_STATUSES.has(config.status)) return;
-    const roundingAssignments = this.readValidatedDraftAssignments();
-    if (!roundingAssignments) return;
+  private async sendRoundingDraftFetch(
+    config: FinalizationFormConfig,
+    roundingAssignments: Record<string, number>,
+    signal: AbortSignal,
+    startEpoch: number,
+  ): Promise<void> {
+    const res = await authenticatedFetch(
+      `/api/v1/show-and-sells/${encodeURIComponent(config.showAndSellId)}/rounding-draft`,
+      {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedVersion: config.eventVersion, roundingAssignments }),
+        signal,
+      },
+    );
+    if (!isRequestStale(this, signal, startEpoch)) {
+      await this.applyRoundingDraftResponse(res, config, signal, startEpoch);
+    }
+  }
+
+  private finishRoundingDraftState(config: FinalizationFormConfig, signal: AbortSignal, startEpoch: number): void {
+    this.clearActiveAbort(signal);
+    if (!isRequestStale(this, signal, startEpoch)) {
+      this.saveDraftBtn.disabled = !RECORDABLE_STATUSES.has(config.status);
+    }
+  }
+
+  private async runSaveRoundingDraft(
+    config: FinalizationFormConfig,
+    roundingAssignments: Record<string, number>,
+  ): Promise<void> {
+    const { signal, startEpoch } = this.beginRequest();
     this.submitting = true;
     this.saveDraftBtn.disabled = true;
     renderAlert(this.errorSlot, 'error', null);
     try {
-      const res = await authenticatedFetch(
-        `/api/v1/show-and-sells/${encodeURIComponent(config.showAndSellId)}/rounding-draft`,
-        {
-          method: 'PUT',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            expectedVersion: config.eventVersion,
-            roundingAssignments,
-          }),
-        },
-      );
-      await this.applyRoundingDraftResponse(res, config);
+      await this.sendRoundingDraftFetch(config, roundingAssignments, signal, startEpoch);
     } catch {
-      renderAlert(this.errorSlot, 'error', 'Network error while saving rounding draft.');
+      if (!isRequestStale(this, signal, startEpoch)) {
+        renderAlert(this.errorSlot, 'error', 'Network error while saving rounding draft.');
+      }
     } finally {
-      this.submitting = false;
-      this.saveDraftBtn.disabled = !RECORDABLE_STATUSES.has(config.status);
+      this.finishRoundingDraftState(config, signal, startEpoch);
     }
+  }
+
+  private async handleSaveRoundingDraft(config: FinalizationFormConfig): Promise<void> {
+    if (this.submitting || !RECORDABLE_STATUSES.has(config.status)) return;
+    const roundingAssignments = this.readValidatedDraftAssignments();
+    if (roundingAssignments) await this.runSaveRoundingDraft(config, roundingAssignments);
   }
 
   private validateCashReasons(adjCents: number, discrepancyCents: number): string | null {
@@ -1730,22 +2015,13 @@ export class KwFinalizationForm extends HTMLElement {
   private async finishFinalizeSuccess(
     config: FinalizationFormConfig,
     warnings: FinalizationApiWarning[] | undefined,
+    signal: AbortSignal,
+    startEpoch: number,
   ): Promise<boolean> {
     this.writeIntent.reset();
     this.surfaceWarnings(warnings);
     showToast('Event finalized.', 'success');
-    const refreshed = await refreshShowAndSellPanel(config.showAndSellId, 'finalization');
-    if (!refreshed) {
-      renderAlertWithReload(
-        this.errorSlot,
-        'warning',
-        'Event finalized, but failed to refresh latest data.',
-        config.showAndSellId,
-        'finalization',
-      );
-    }
-    this.dispatchEvent(new CustomEvent('kw:ss-finalization-updated', { bubbles: true }));
-    return refreshed;
+    return this.finishPanelRefresh(config, signal, startEpoch, 'Event finalized, but failed to refresh latest data.');
   }
 
   private finishFinalizeUi(config: FinalizationFormConfig, keepDisabled: boolean): void {
@@ -1757,32 +2033,60 @@ export class KwFinalizationForm extends HTMLElement {
     this.syncFinalizeState(config);
   }
 
-  private async submitFinalizeRequest(config: FinalizationFormConfig, payload: Record<string, unknown>): Promise<void> {
+  private async sendFinalizeFetch(
+    config: FinalizationFormConfig,
+    payload: Record<string, unknown>,
+    signal: AbortSignal,
+    startEpoch: number,
+  ): Promise<boolean> {
     const idempotencyKey = this.writeIntent.keyFor(payload);
+    const res = await authenticatedFetch(
+      `/api/v1/show-and-sells/${encodeURIComponent(config.showAndSellId)}/finalize`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ...payload, idempotencyKey }),
+        signal,
+      },
+    );
+    if (isRequestStale(this, signal, startEpoch)) return false;
+    if (!res.ok) {
+      const bodyText = await res.text();
+      if (isRequestStale(this, signal, startEpoch)) return false;
+      renderApiError(this.errorSlot, res, bodyText, () => this.triggerReloadPanel(config.showAndSellId));
+      return false;
+    }
+    const data = (await res.json()) as FinalizationApiResponse;
+    if (isRequestStale(this, signal, startEpoch)) return false;
+    return this.finishFinalizeSuccess(config, data.warnings, signal, startEpoch);
+  }
+
+  private finishFinalizeRequestState(
+    config: FinalizationFormConfig,
+    signal: AbortSignal,
+    startEpoch: number,
+    keepDisabled: boolean,
+  ): void {
+    this.clearActiveAbort(signal);
+    if (!isRequestStale(this, signal, startEpoch)) {
+      this.finishFinalizeUi(config, keepDisabled);
+    }
+  }
+
+  private async submitFinalizeRequest(config: FinalizationFormConfig, payload: Record<string, unknown>): Promise<void> {
+    const { signal, startEpoch } = this.beginRequest();
     let keepDisabled = false;
     this.submitting = true;
     this.finalizeBtn.disabled = true;
     renderAlert(this.errorSlot, 'error', null);
     try {
-      const res = await authenticatedFetch(
-        `/api/v1/show-and-sells/${encodeURIComponent(config.showAndSellId)}/finalize`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ ...payload, idempotencyKey }),
-        },
-      );
-      if (!res.ok) {
-        renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'finalization');
-        return;
-      }
-      const data = (await res.json()) as FinalizationApiResponse;
-      keepDisabled = await this.finishFinalizeSuccess(config, data.warnings);
+      keepDisabled = await this.sendFinalizeFetch(config, payload, signal, startEpoch);
     } catch {
-      renderAlert(this.errorSlot, 'error', 'Network error while finalizing event. Please try again.');
+      if (!isRequestStale(this, signal, startEpoch)) {
+        renderAlert(this.errorSlot, 'error', 'Network error while finalizing event. Please try again.');
+      }
     } finally {
-      this.submitting = false;
-      this.finishFinalizeUi(config, keepDisabled);
+      this.finishFinalizeRequestState(config, signal, startEpoch, keepDisabled);
     }
   }
 

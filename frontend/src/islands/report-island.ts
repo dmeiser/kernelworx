@@ -90,13 +90,13 @@ function buildOrderRow(order: ReportOrder, allProducts: string[]): HTMLTableRowE
 
 function buildTableHead(allProducts: string[]): HTMLTableSectionElement {
   const headerCells = [
-    el('th', { children: [el('strong', { text: 'Name' })] }),
-    el('th', { children: [el('strong', { text: 'Phone' })] }),
-    el('th', { children: [el('strong', { text: 'Address' })] }),
+    el('th', { attrs: { scope: 'col' }, children: [el('strong', { text: 'Name' })] }),
+    el('th', { attrs: { scope: 'col' }, children: [el('strong', { text: 'Phone' })] }),
+    el('th', { attrs: { scope: 'col' }, children: [el('strong', { text: 'Address' })] }),
     ...allProducts.map((product) =>
-      el('th', { className: 'kw-text-center', children: [el('strong', { text: product })] }),
+      el('th', { className: 'kw-text-center', attrs: { scope: 'col' }, children: [el('strong', { text: product })] }),
     ),
-    el('th', { className: 'kw-text-right', children: [el('strong', { text: 'Total' })] }),
+    el('th', { className: 'kw-text-right', attrs: { scope: 'col' }, children: [el('strong', { text: 'Total' })] }),
   ];
   return el('thead', {
     children: [el('tr', { className: 'kw-table-head-muted', children: headerCells })],
@@ -108,6 +108,7 @@ function buildOrdersTable(orders: ReportOrder[]): HTMLDivElement {
   const rows = orders.map((order) => buildOrderRow(order, allProducts));
   return el('div', {
     className: 'kw-table-wrap',
+    attrs: { tabindex: '0', role: 'region', 'aria-label': 'Campaign orders table' },
     children: [
       el('table', {
         className: 'kw-table kw-table--compact',
@@ -343,16 +344,32 @@ export interface PrintSheetsConfig {
   paymentMethods: PrintSheetPaymentMethod[];
 }
 
-const ALLOWED_PRINT_QR_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const QR_FETCH_TIMEOUT_MS = 10_000;
+const MAX_QR_BYTES = 5 * 1024 * 1024;
 const BASE64_CHUNK_SIZE = 8192;
 
-function normalizeQrMime(contentType: string | null): string {
-  const base = (contentType ?? '').split(';')[0].trim().toLowerCase();
-  return ALLOWED_PRINT_QR_MIMES.has(base) ? base : 'image/png';
+function hasBytesAt(bytes: Uint8Array, offset: number, signature: number[]): boolean {
+  if (bytes.length < offset + signature.length) return false;
+  return signature.every((byte, idx) => bytes[offset + idx] === byte);
 }
 
-function bytesToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
+function sniffImageMime(bytes: Uint8Array): string | null {
+  if (hasBytesAt(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
+  if (hasBytesAt(bytes, 0, [0xff, 0xd8, 0xff])) return 'image/jpeg';
+  if (hasBytesAt(bytes, 0, [0x52, 0x49, 0x46, 0x46]) && hasBytesAt(bytes, 8, [0x57, 0x45, 0x42, 0x50])) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function exceedsMaxQrContentLength(res: Response): boolean {
+  const rawLen = res.headers?.get?.('content-length');
+  if (!rawLen) return false;
+  const parsed = Number.parseInt(rawLen, 10);
+  return Number.isFinite(parsed) && parsed > MAX_QR_BYTES;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
   const chunks: string[] = [];
   for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
     chunks.push(String.fromCharCode(...bytes.subarray(i, i + BASE64_CHUNK_SIZE)));
@@ -360,16 +377,56 @@ function bytesToBase64(buffer: ArrayBuffer): string {
   return btoa(chunks.join(''));
 }
 
+function createLinkedTimeoutController(outer: AbortSignal): { controller: AbortController; cleanup: () => void } {
+  const controller = new AbortController();
+  const onOuterAbort = (): void => controller.abort();
+  if (outer.aborted) {
+    controller.abort();
+  } else {
+    outer.addEventListener('abort', onOuterAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), QR_FETCH_TIMEOUT_MS);
+  const cleanup = (): void => {
+    clearTimeout(timer);
+    outer.removeEventListener('abort', onOuterAbort);
+  };
+  return { controller, cleanup };
+}
+
+function bytesToQrDataUrl(buffer: ArrayBuffer): string | null {
+  if (buffer.byteLength === 0 || buffer.byteLength > MAX_QR_BYTES) return null;
+  const bytes = new Uint8Array(buffer);
+  const mime = sniffImageMime(bytes);
+  return mime ? `data:${mime};base64,${bytesToBase64(bytes)}` : null;
+}
+
+async function decodeQrResponse(res: Response): Promise<string | null> {
+  if (!res.ok || exceedsMaxQrContentLength(res)) return null;
+  return bytesToQrDataUrl(await res.arrayBuffer());
+}
+
 async function fetchQrDataUrl(url: string, signal: AbortSignal): Promise<string | null> {
   if (!isSafeQrImageUrl(url)) return null;
+  const { controller, cleanup } = createLinkedTimeoutController(signal);
   try {
-    const res = await fetch(url, { referrerPolicy: 'no-referrer', credentials: 'omit', signal });
-    if (!res.ok) return null;
-    const mime = normalizeQrMime(res.headers.get('content-type'));
-    return `data:${mime};base64,${bytesToBase64(await res.arrayBuffer())}`;
+    const res = await fetch(url, { referrerPolicy: 'no-referrer', credentials: 'omit', signal: controller.signal });
+    return await decodeQrResponse(res);
   } catch {
     return null;
+  } finally {
+    cleanup();
   }
+}
+
+function sanitizeIcsFilename(raw: string): string | null {
+  const base = raw.split(/[/\\]/).pop() ?? '';
+  const cleaned = base
+    .replace(/[^A-Za-z0-9._-]/g, '-')
+    .replace(/^\.+/, '')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!cleaned || cleaned.toLowerCase() === 'ics') return null;
+  return cleaned.toLowerCase().endsWith('.ics') ? cleaned : `${cleaned}.ics`;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -392,8 +449,7 @@ function parsePrintConfigJson(raw: string): PrintSheetsConfig | null {
 }
 
 function readPrintConfig(host: HTMLElement): PrintSheetsConfig | null {
-  const scriptEl = host.querySelector<HTMLScriptElement>('script[data-kw-print-config]');
-  const raw = scriptEl?.textContent ?? host.getAttribute('data-config');
+  const raw = host.getAttribute('data-config');
   return raw ? parsePrintConfigJson(raw) : null;
 }
 
@@ -425,22 +481,28 @@ function buildPrintProductsSection(products: PrintSheetProduct[]): HTMLElement {
     className: 'kw-print-section',
     children: [
       el('h3', { className: 'kw-h6', text: 'Price & Tally Sheet' }),
-      el('table', {
-        className: 'kw-table kw-table--compact',
+      el('div', {
+        className: 'kw-table-wrap',
+        attrs: { tabindex: '0', role: 'region', 'aria-label': 'Price and tally sheet table' },
         children: [
-          el('thead', {
+          el('table', {
+            className: 'kw-table kw-table--compact',
             children: [
-              el('tr', {
+              el('thead', {
                 children: [
-                  el('th', { text: 'Product' }),
-                  el('th', { className: 'kw-text-right', text: 'Price' }),
-                  el('th', { className: 'kw-text-right', text: 'Allocated' }),
-                  el('th', { text: 'Tally' }),
+                  el('tr', {
+                    children: [
+                      el('th', { text: 'Product', attrs: { scope: 'col' } }),
+                      el('th', { className: 'kw-text-right', text: 'Price', attrs: { scope: 'col' } }),
+                      el('th', { className: 'kw-text-right', text: 'Allocated', attrs: { scope: 'col' } }),
+                      el('th', { text: 'Tally', attrs: { scope: 'col' } }),
+                    ],
+                  }),
                 ],
               }),
+              el('tbody', { children: products.map(buildPrintProductRow) }),
             ],
           }),
-          el('tbody', { children: products.map(buildPrintProductRow) }),
         ],
       }),
     ],
@@ -462,7 +524,10 @@ export class KwIcsButton extends HTMLElement {
 
   private buildFileName(): string {
     const explicit = this.getAttribute('data-filename')?.trim();
-    if (explicit) return explicit;
+    if (explicit) {
+      const sanitized = sanitizeIcsFilename(explicit);
+      if (sanitized) return sanitized;
+    }
     const slotId = (this.getAttribute('data-slot-id') || 'shift').replace(/[^A-Za-z0-9._-]/g, '-');
     return `show-and-sell-${slotId}.ics`;
   }
@@ -477,7 +542,7 @@ export class KwIcsButton extends HTMLElement {
       showAndSellId: this.readAttr('data-show-and-sell-id'),
       slotId: this.readAttr('data-slot-id'),
       profileId: this.readAttr('data-profile-id'),
-      summary: this.readAttr('data-summary', 'Show and Sell Shift'),
+      summary: this.readAttr('data-summary', 'Show & Sell Shift'),
       locationName: this.getAttribute('data-location'),
       address: this.getAttribute('data-address'),
       startAt: this.readAttr('data-start-at'),

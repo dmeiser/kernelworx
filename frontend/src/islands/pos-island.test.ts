@@ -79,39 +79,73 @@ function finalizationConfig(overrides: Partial<FinalizationFormConfig> = {}): Fi
   };
 }
 
-function mountSalesDesk(config: SalesDeskConfig, viaAttribute = false): KwSalesDesk {
+function mountSalesDesk(config: SalesDeskConfig, container: HTMLElement = document.body): KwSalesDesk {
   const el = document.createElement('kw-sales-desk') as KwSalesDesk;
-  if (viaAttribute) {
-    el.setAttribute('data-config', JSON.stringify(config));
-  } else {
-    const script = document.createElement('script');
-    script.type = 'application/json';
-    script.setAttribute('data-kw-sales-desk-config', '');
-    script.textContent = JSON.stringify(config);
-    el.appendChild(script);
-  }
-  document.body.appendChild(el);
+  el.setAttribute('data-config', JSON.stringify(config));
+  container.appendChild(el);
   return el;
 }
 
-function mountFinalization(config: FinalizationFormConfig, viaAttribute = false): KwFinalizationForm {
+function mountFinalization(config: FinalizationFormConfig, container: HTMLElement = document.body): KwFinalizationForm {
   const el = document.createElement('kw-finalization-form') as KwFinalizationForm;
-  if (viaAttribute) {
-    el.setAttribute('data-config', JSON.stringify(config));
-  } else {
-    const script = document.createElement('script');
-    script.type = 'application/json';
-    script.setAttribute('data-kw-finalization-config', '');
-    script.textContent = JSON.stringify(config);
-    el.appendChild(script);
-  }
-  document.body.appendChild(el);
+  el.setAttribute('data-config', JSON.stringify(config));
+  container.appendChild(el);
   return el;
 }
 
 function setInput(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
   el.value = value;
   el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function assertRetiredScriptIgnored(tag: string, scriptAttr: string, config: object): void {
+  const host = document.createElement(tag);
+  const script = document.createElement('script');
+  script.type = 'application/json';
+  script.setAttribute(scriptAttr, '');
+  script.textContent = JSON.stringify(config);
+  host.appendChild(script);
+  document.body.appendChild(host);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('Unable to load');
+}
+
+function createVoidTriggerButton(attrs: Record<string, string>): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.setAttribute('data-void-sale', '');
+  for (const [k, v] of Object.entries(attrs)) btn.setAttribute(k, v);
+  document.body.appendChild(btn);
+  return btn;
+}
+
+function assertInvalidVoidButtonsRejected(): void {
+  const invalidBtns: Array<Record<string, string>> = [
+    {
+      'data-show-and-sell-id': 'EVENT#other',
+      'data-sale-id': 'SALE#1',
+      'data-void-url': '/api/v1/show-and-sells/EVENT%23other/sales/SALE%231/void',
+    },
+    { 'data-show-and-sell-id': 'EVENT#ev-1', 'data-sale-id': 'SALE#1' },
+    { 'data-show-and-sell-id': 'EVENT#ev-1', 'data-sale-id': 'SALE#1', 'data-void-url': 'https://evil.example/void' },
+    {
+      'data-show-and-sell-id': 'EVENT#ev-1',
+      'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%231/void',
+    },
+    {
+      'data-show-and-sell-id': 'EVENT#ev-1',
+      'data-sale-id': 'SALE#2',
+      'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%231/void',
+    },
+  ];
+  for (const attrs of invalidBtns) createVoidTriggerButton(attrs).click();
+}
+
+function assertSalesDeskConfigRejection(): void {
+  const badShape = document.createElement('kw-sales-desk');
+  badShape.setAttribute('data-config', JSON.stringify({ showAndSellId: 'EVENT#1' }));
+  document.body.appendChild(badShape);
+  expect(badShape.querySelector('[role="alert"]')?.textContent).toContain('Unable to load sales desk');
+  assertRetiredScriptIgnored('kw-sales-desk', 'data-kw-sales-desk-config', salesConfig());
 }
 
 describe('islands/pos-island', () => {
@@ -148,6 +182,8 @@ describe('islands/pos-island', () => {
     expect(parseDollarsToCents('1,,2', false)).toBeNull();
     expect(parseDollarsToCents('-0.00', true)).toBe(0);
     expect(parseDollarsToCents('-5.25', true)).toBe(-525);
+    expect(parseDollarsToCents('+10.00', false)).toBe(1000);
+    expect(parseDollarsToCents('+-10.00', true)).toBeNull();
     expect(parseDollarsToCents('-5.25', false)).toBeNull();
     expect(parseDollarsToCents('abc', true)).toBeNull();
     expect(parseDollarsToCents('12.345', true)).toBeNull();
@@ -162,9 +198,11 @@ describe('islands/pos-island', () => {
 
     const equal = computeSplitPreview(10000, 'EQUAL', [
       { profileId: 'a', displayName: 'A', actualMinutes: 60 },
+      { profileId: 'a', displayName: 'A dup', actualMinutes: 60 },
       { profileId: 'b', displayName: 'B', actualMinutes: 60 },
       { profileId: 'c', displayName: 'C', actualMinutes: 60 },
     ]);
+    expect(equal.eligible).toHaveLength(3);
     expect(equal.baseSharesByProfileId).toEqual({ a: 3333, b: 3333, c: 3333 });
     expect(equal.unassignedCents).toBe(1);
 
@@ -194,6 +232,8 @@ describe('islands/pos-island', () => {
     document.body.appendChild(invalid);
     expect(invalid.querySelector('[role="alert"]')?.textContent).toContain('Unable to load sales desk');
 
+    assertSalesDeskConfigRejection();
+
     const locked = mountSalesDesk(
       salesConfig({
         status: 'SCHEDULED',
@@ -202,19 +242,29 @@ describe('islands/pos-island', () => {
         startAt: 'invalid',
         endAt: 'invalid',
       }),
-      true,
     );
     expect(locked.textContent).toContain('Sales cannot be recorded while event is SCHEDULED.');
     expect(locked.querySelector('input[data-qty-kind="we-owe"]')).toBeNull();
-    expect(locked.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
-    locked.querySelector('form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(locked.querySelector<HTMLButtonElement>('button.kw-btn--primary[type="submit"]')?.disabled).toBe(true);
+    locked.querySelector('form.kw-sales-desk')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     expect(locked.querySelector('[data-sales-desk-error] [role="alert"]')).toBeNull();
   });
 
   it('validates quantities, Other help text, QR toggle, and We Owe buyerName on kw-sales-desk', () => {
     const desk = mountSalesDesk(salesConfig());
-    const form = desk.querySelector('form')!;
+    const form = desk.querySelector('form.kw-sales-desk')!;
     const submit = () => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+    expect(desk.querySelector('select[name="paymentMethod"]')!.className).toBe('kw-select');
+    expect(desk.querySelector('input[name="buyerName"]')!.getAttribute('autocomplete')).toBe('off');
+    expect(desk.querySelector('input[name="buyerPhone"]')!.getAttribute('autocomplete')).toBe('off');
+    expect(desk.querySelector('input[name="buyerPhone"]')!.getAttribute('maxlength')).toBe('50');
+    expect(desk.querySelector('input[name="buyerEmail"]')!.getAttribute('autocomplete')).toBe('off');
+    expect(desk.querySelector('input[name="buyerEmail"]')!.getAttribute('maxlength')).toBe('254');
+    const wrap = desk.querySelector('.kw-table-wrap')!;
+    expect(wrap.getAttribute('role')).toBe('region');
+    expect(wrap.getAttribute('tabindex')).toBe('0');
+    expect(desk.querySelectorAll('thead th[scope="col"]').length).toBeGreaterThanOrEqual(4);
 
     expect(desk.textContent).toContain('Remaining: 2');
     const options = Array.from(desk.querySelectorAll<HTMLOptionElement>('select[name="paymentMethod"] option')).map(
@@ -251,6 +301,7 @@ describe('islands/pos-island', () => {
     qrBtn.click();
     const qrImg = desk.querySelector<HTMLImageElement>('img.kw-sales-desk__qr')!;
     const qrError = desk.querySelector<HTMLElement>('[data-qr-error]')!;
+    expect(qrImg.crossOrigin).toBe('anonymous');
     expect(qrImg.referrerPolicy).toBe('no-referrer');
     expect(qrImg.getAttribute('src')).toBe('https://example.com/venmo.png');
     qrImg.dispatchEvent(new Event('error'));
@@ -272,6 +323,9 @@ describe('islands/pos-island', () => {
     expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Buyer name is required');
 
     setInput(desk.querySelector<HTMLInputElement>('input[name="buyerName"]')!, 'Quinn');
+    setInput(desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!, '2026-03-08T02:30');
+    submit();
+    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('valid sale date');
     setInput(desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!, '');
     submit();
     expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('valid sale date');
@@ -281,8 +335,8 @@ describe('islands/pos-island', () => {
     const panel = document.createElement('div');
     panel.id = 'kw-ss-tab-panel';
     document.body.appendChild(panel);
-    const desk = mountSalesDesk(salesConfig());
-    const form = desk.querySelector('form')!;
+    const desk = mountSalesDesk(salesConfig(), panel);
+    const form = desk.querySelector('form.kw-sales-desk')!;
     const submit = () => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
 
     setInput(desk.querySelector<HTMLInputElement>('input[data-product-id="p-choc"][data-qty-kind="immediate"]')!, '1');
@@ -328,7 +382,7 @@ describe('islands/pos-island', () => {
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 201 }));
     submit();
     await vi.waitFor(() => expect(updatedListener).toHaveBeenCalledTimes(1));
-    expect(desk.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
+    expect(desk.querySelector<HTMLButtonElement>('button.kw-btn--primary[type="submit"]')!.disabled).toBe(true);
     expect(desk.querySelector<HTMLButtonElement>('[data-confirm-void-sale]')!.disabled).toBe(true);
     expect(htmx.ajax).toHaveBeenCalledWith(
       'get',
@@ -338,24 +392,28 @@ describe('islands/pos-island', () => {
     expect(document.getElementById('kw-toast-region')!.textContent).toContain('Sale recorded.');
 
     // Failed panel refresh re-enables buttons and displays warning with Reload latest data.
-    const desk2 = mountSalesDesk(salesConfig());
-    setInput(desk2.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!, '1');
+    const desk2 = mountSalesDesk(salesConfig(), panel);
+    setInput(
+      desk2.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
+      '1',
+    );
     vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('panel refresh failed'));
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 201 }));
-    desk2.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    desk2.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() =>
       expect(desk2.querySelector('[data-sales-desk-error]')!.textContent).toContain('failed to refresh latest data'),
     );
-    expect(desk2.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(false);
+    expect(desk2.querySelector<HTMLButtonElement>('button.kw-btn--primary[type="submit"]')!.disabled).toBe(false);
     expect(desk2.querySelector('[data-reload-panel]')).not.toBeNull();
   });
 
-  it('supports inline correction via kw:ss-edit-sale, data-edit-sale buttons with legacy payment method, and fresh new-sale saleAt', async () => {
+  it('supports inline correction via kw:ss-edit-sale, data-edit-sale buttons with legacy payment method, and stable saleAt retries', async () => {
     const desk = mountSalesDesk(salesConfig({ timezone: 'Invalid/TZ' }));
     const detail: EditSaleDetail = {
       saleId: 'sale-99',
       saleAt: 'invalid-iso',
       paymentMethod: 'RenamedLegacyPay',
+      revision: 4,
       items: [
         { productId: 'p-butter', immediateQty: 1, weOweQty: 0 },
         { productId: 'unknown', immediateQty: 1, weOweQty: 0 },
@@ -411,36 +469,59 @@ describe('islands/pos-island', () => {
       .spyOn(bridge, 'authenticatedFetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
     setInput(desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!, '2026-07-15T16:15');
-    desk.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() =>
       expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('failed to refresh latest data'),
     );
     expect(fetchSpy.mock.calls[0][0]).toBe('/api/v1/show-and-sells/EVENT%23ev-1/sales/sale-99');
     expect(fetchSpy.mock.calls[0][1]!.method).toBe('PUT');
+    expect(JSON.parse(String(fetchSpy.mock.calls[0][1]!.body)).expectedRevision).toBe(4);
     expect(document.getElementById('kw-toast-region')!.textContent).toContain('Sale updated.');
     expect(paymentSelect.querySelector('option[data-temp-payment-option="true"]')).toBeNull();
 
     // Edit with unchanged initialLocalValue keeps initialSaleAtIso and reuses built-in payment option.
     const unchangedDetail: EditSaleDetail = {
       ...detail,
+      revision: undefined,
       paymentMethod: 'Cash',
       saleAt: '2026-07-15T16:00:00.000Z',
     };
     desk.dispatchEvent(new CustomEvent('kw:ss-edit-sale', { detail: unchangedDetail }));
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
-    desk.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
-    expect(JSON.parse(String(fetchSpy.mock.calls[1][1]!.body)).saleAt).toBe('2026-07-15T16:00:00.000Z');
-    await vi.waitFor(() => expect(desk.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(false));
+    const body1 = JSON.parse(String(fetchSpy.mock.calls[1][1]!.body));
+    expect(body1.saleAt).toBe('2026-07-15T16:00:00.000Z');
+    expect(body1).not.toHaveProperty('expectedRevision');
+    await vi.waitFor(() =>
+      expect(desk.querySelector<HTMLButtonElement>('button.kw-btn--primary[type="submit"]')!.disabled).toBe(false),
+    );
 
-    // New sale with unchanged initialLocalValue computes a fresh clamped saleAt.
-    setInput(desk.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!, '1');
+    // New sale with unchanged initialLocalValue reuses captured initialSaleAtIso across retries so WriteIntent stays stable.
+    const initialSaleAt = desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!.value;
+    setInput(
+      desk.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
+      '1',
+    );
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-15T17:30:00.000Z'));
+    fetchSpy.mockRejectedValueOnce(new Error('offline 1'));
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() =>
+      expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Network error while saving sale'),
+    );
+    const retryBody1 = JSON.parse(String(fetchSpy.mock.calls[2][1]!.body));
+    nowSpy.mockReturnValue(Date.parse('2026-07-15T18:45:00.000Z'));
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 201 }));
-    desk.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(3));
-    expect(JSON.parse(String(fetchSpy.mock.calls[2][1]!.body)).saleAt).toBe('2026-07-15T17:30:00.000Z');
-    await vi.waitFor(() => expect(desk.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(false));
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(4));
+    const retryBody2 = JSON.parse(String(fetchSpy.mock.calls[3][1]!.body));
+    expect(desk.querySelector<HTMLInputElement>('input[name="saleAt"]')!.value).toBe(initialSaleAt);
+    expect(retryBody2.saleAt).toBe(retryBody1.saleAt);
+    expect(retryBody2.idempotencyKey).toBe(retryBody1.idempotencyKey);
+    expect(retryBody2.saleAt).not.toBe('2026-07-15T18:45:00.000Z');
+    await vi.waitFor(() =>
+      expect(desk.querySelector<HTMLButtonElement>('button.kw-btn--primary[type="submit"]')!.disabled).toBe(false),
+    );
     nowSpy.mockRestore();
 
     desk.dispatchEvent(new CustomEvent('kw:ss-edit-sale', { detail }));
@@ -457,16 +538,36 @@ describe('islands/pos-island', () => {
     document.body.appendChild(missing);
     expect(missing.querySelector('[role="alert"]')!.textContent).toContain('Unable to load finalization');
 
-    const locked = mountFinalization(finalizationConfig({ status: 'SCHEDULED' }), true);
+    const badShape = document.createElement('kw-finalization-form');
+    badShape.setAttribute('data-config', JSON.stringify({ showAndSellId: 'EVENT#1' }));
+    document.body.appendChild(badShape);
+    expect(badShape.querySelector('[role="alert"]')!.textContent).toContain('Unable to load finalization');
+
+    const retiredScript = document.createElement('kw-finalization-form');
+    const script = document.createElement('script');
+    script.type = 'application/json';
+    script.setAttribute('data-kw-finalization-config', '');
+    script.textContent = JSON.stringify(finalizationConfig());
+    retiredScript.appendChild(script);
+    document.body.appendChild(retiredScript);
+    expect(retiredScript.querySelector('[role="alert"]')!.textContent).toContain('Unable to load finalization');
+
+    const locked = mountFinalization(finalizationConfig({ status: 'SCHEDULED' }));
     expect(locked.textContent).toContain('Event cannot be finalized while status is SCHEDULED.');
     locked.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     const draftBtn = locked.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!;
     expect(draftBtn.disabled).toBe(true);
     draftBtn.disabled = false;
     draftBtn.click();
+
+    const noScouts = mountFinalization(finalizationConfig({ eligibleScouts: [], wholePoolCents: 500 }));
+    expect(noScouts.textContent).toContain('No eligible Scouts with positive worked minutes.');
+    expect(noScouts.textContent).toContain(
+      'No eligible Scouts with recorded minutes. Record Scout minutes before finalizing.',
+    );
   });
 
-  it('gates finalization on unassigned rounding cents and validates cash reconciliation reasons', () => {
+  it('gates finalization on unassigned rounding cents and validates cash reconciliation reasons', async () => {
     const fin = mountFinalization(finalizationConfig());
     const form = fin.querySelector('form')!;
     const finalizeBtn = fin.querySelector<HTMLButtonElement>('button[type="submit"]')!;
@@ -481,12 +582,22 @@ describe('islands/pos-island', () => {
     setInput(returnInput, '');
     expect(fin.querySelector('[data-unassigned-cents]')!.textContent).toBe('Unassigned cents: Invalid');
     expect(finalizeBtn.disabled).toBe(true);
-    fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.click();
+    // Save Rounding Draft is decoupled from blank return inputs.
+    const draftFetchSpy = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ eventVersion: 5 }), { status: 200 }));
+    const draftBtn = fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!;
+    draftBtn.click();
+    await vi.waitFor(() => expect(draftFetchSpy).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(draftBtn.disabled).toBe(false));
+    draftFetchSpy.mockRestore();
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     expect(fin.querySelector('[data-finalization-error]')!.textContent).toContain(
       'Enter whole numbers (0 or greater) for all return and rounding quantities.',
     );
-    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     setInput(returnInput, '0');
+    // Fixing invalid integer clears errorSlot.
+    expect(fin.querySelector('[data-finalization-error]')!.textContent).toBe('');
 
     setInput(blakeInput, '2');
     expect(fin.querySelector('[data-unassigned-cents]')!.textContent).toBe('Unassigned cents: -1');
@@ -528,7 +639,7 @@ describe('islands/pos-island', () => {
     const panel = document.createElement('div');
     panel.id = 'kw-ss-tab-panel';
     document.body.appendChild(panel);
-    const fin = mountFinalization(finalizationConfig());
+    const fin = mountFinalization(finalizationConfig(), panel);
     const form = fin.querySelector('form')!;
     const draftBtn = fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!;
 
@@ -608,7 +719,7 @@ describe('islands/pos-island', () => {
       expect.objectContaining({ target: panel }),
     );
 
-    const fin2 = mountFinalization(finalizationConfig());
+    const fin2 = mountFinalization(finalizationConfig(), panel);
     setInput(fin2.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
     vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('refresh boom'));
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
@@ -627,6 +738,9 @@ describe('islands/pos-island', () => {
 
     const reopen = mountFinalization(finalizationConfig({ status: 'FINALIZED', approvedFinalizationVersion: 2 }));
     expect(reopen.textContent).toContain('Approved snapshot version 2.');
+    const reopenReason = reopen.querySelector<HTMLTextAreaElement>('textarea[name="reason"]')!;
+    expect(reopenReason.className).toBe('kw-textarea');
+    expect(reopenReason.maxLength).toBe(500);
     const reopenForm = reopen.querySelector('form[data-reopen-form]')!;
     reopenForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     expect(reopen.querySelector('[data-finalization-error]')!.textContent).toContain('Enter a reason');
@@ -664,56 +778,48 @@ describe('islands/pos-island', () => {
     const panel = document.createElement('div');
     panel.id = 'kw-ss-tab-panel';
     document.body.appendChild(panel);
+    const reopenInPanel = mountFinalization(
+      finalizationConfig({ status: 'FINALIZED', approvedFinalizationVersion: 2 }),
+      panel,
+    );
+    const panelReopenEvt = vi.fn();
+    reopenInPanel.addEventListener('kw:ss-finalization-updated', panelReopenEvt);
+    setInput(reopenInPanel.querySelector<HTMLTextAreaElement>('textarea[name="reason"]')!, 'Second reopen');
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
-    reopenForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await vi.waitFor(() => expect(reopenEvt).toHaveBeenCalledTimes(2));
-    expect(reopen.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
+    reopenInPanel
+      .querySelector('form[data-reopen-form]')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(panelReopenEvt).toHaveBeenCalledTimes(1));
+    expect(reopenInPanel.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
   });
 
-  it('voids active sales via inline accessible confirmation box with separate write intents and shared lock', async () => {
+  it('voids active sales via sibling void form with strict URL check, expectedRevision, mutual exclusion, and shared lock', async () => {
     const desk = mountSalesDesk(salesConfig());
-    const makeBtn = (attrs: Record<string, string>) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.setAttribute('data-void-sale', '');
-      for (const [k, v] of Object.entries(attrs)) btn.setAttribute(k, v);
-      document.body.appendChild(btn);
-      return btn;
-    };
-
     const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
     const unrelated = document.createElement('span');
     document.body.appendChild(unrelated);
     unrelated.click();
     document.dispatchEvent(new Event('click'));
 
-    const wrongEventBtn = makeBtn({
-      'data-show-and-sell-id': 'EVENT#other',
-      'data-void-url': '/api/v1/show-and-sells/EVENT%23other/sales/SALE%231/void',
-    });
-    wrongEventBtn.click();
-
-    const missingUrlBtn = makeBtn({ 'data-show-and-sell-id': 'EVENT#ev-1' });
-    missingUrlBtn.click();
-
-    const badUrlBtn = makeBtn({
-      'data-show-and-sell-id': 'EVENT#ev-1',
-      'data-void-url': 'https://evil.example/void',
-    });
-    badUrlBtn.click();
+    assertInvalidVoidButtonsRejected();
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    const voidBtn = makeBtn({
+    const voidBtn = createVoidTriggerButton({
       'data-show-and-sell-id': 'EVENT#ev-1',
       'data-sale-id': 'SALE#1',
+      'data-expected-revision': '7',
       'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%231/void',
     });
-    const confirmBox = desk.querySelector<HTMLElement>('[data-void-confirm-box]')!;
+    const confirmBox = desk.querySelector<HTMLFormElement>('form[data-void-confirm-box]')!;
+    const salesForm = desk.querySelector<HTMLFormElement>('form.kw-sales-desk')!;
     const reasonInput = desk.querySelector<HTMLInputElement>('input[data-void-reason]')!;
     const confirmBtn = desk.querySelector<HTMLButtonElement>('button[data-confirm-void-sale]')!;
     const cancelBtn = desk.querySelector<HTMLButtonElement>('button[data-cancel-void-sale]')!;
-    const submitBtn = desk.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const submitBtn = salesForm.querySelector<HTMLButtonElement>('button[type="submit"]')!;
 
+    // Void confirmation box is a sibling <form> outside form.kw-sales-desk so Enter never records a sale.
+    expect(salesForm.contains(confirmBox)).toBe(false);
+    expect(confirmBox.tagName).toBe('FORM');
     expect(confirmBox.getAttribute('role')).toBe('region');
     expect(confirmBox.getAttribute('aria-label')).toBe('Confirm void sale');
     expect(reasonInput.id).toBe('kw-sd-void-reason');
@@ -721,36 +827,42 @@ describe('islands/pos-island', () => {
     expect(reasonInput.value).toBe('Voided from Sales Desk');
 
     // Guard when no pendingVoid is active.
-    confirmBtn.click();
+    confirmBox.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    // Clicking void reveals confirmation box without immediately POSTing.
+    // Mutual exclusion: entering edit closes void; entering void exits edit.
     voidBtn.click();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(confirmBox.hidden).toBe(false);
+    desk.dispatchEvent(
+      new CustomEvent('kw:ss-edit-sale', {
+        detail: { saleId: 'SALE#2', saleAt: '2026-07-15T16:00:00Z', paymentMethod: 'Cash', items: [] },
+      }),
+    );
+    expect(confirmBox.hidden).toBe(true);
+    expect(desk.querySelector('[data-edit-banner]')!.hasAttribute('hidden')).toBe(false);
+    voidBtn.click();
+    expect(confirmBox.hidden).toBe(false);
+    expect(desk.querySelector('[data-edit-banner]')!.hasAttribute('hidden')).toBe(true);
 
     // Cancel hides box and clears state.
     cancelBtn.click();
     expect(confirmBox.hidden).toBe(true);
 
-    // Reopen without data-sale-id falls back to generic label.
-    const voidNoSaleIdBtn = makeBtn({
-      'data-show-and-sell-id': 'EVENT#ev-1',
-      'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%231/void',
-    });
-    voidNoSaleIdBtn.click();
-    expect(confirmBox.textContent).toContain('selected sale');
-
-    // Rejects blank trimmed reason.
+    // Reopen and reject blank trimmed reason on void form submit (never triggers salesForm).
+    voidBtn.click();
     setInput(reasonInput, '   ');
-    confirmBtn.click();
+    confirmBox.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Enter a reason');
     expect(fetchSpy).not.toHaveBeenCalled();
 
     // Failed sale leaves pending sale WriteIntent intact even across a void.
-    setInput(desk.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!, '1');
+    setInput(
+      desk.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
+      '1',
+    );
     fetchSpy.mockRejectedValueOnce(new Error('sale timeout'));
-    desk.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    salesForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() =>
       expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Network error while saving sale'),
     );
@@ -764,8 +876,15 @@ describe('islands/pos-island', () => {
           resolveVoid409 = resolve;
         }),
     );
-    confirmBtn.click();
-    confirmBtn.click();
+    confirmBox.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    confirmBox.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    // Edit/Void clicks while submitting are ignored.
+    desk.dispatchEvent(
+      new CustomEvent('kw:ss-edit-sale', {
+        detail: { saleId: 'SALE#ignored', saleAt: '2026-07-15T16:00:00Z', paymentMethod: 'Cash', items: [] },
+      }),
+    );
+    expect(desk.querySelector('[data-edit-banner]')!.hasAttribute('hidden')).toBe(true);
     expect(submitBtn.disabled).toBe(true);
     expect(confirmBtn.disabled).toBe(true);
     resolveVoid409(new Response(JSON.stringify({ message: 'Fulfilled We Owe' }), { status: 409 }));
@@ -773,14 +892,15 @@ describe('islands/pos-island', () => {
       expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Fulfilled We Owe'),
     );
     expect(desk.querySelector('[data-reload-panel]')).not.toBeNull();
-    const voidKey1 = JSON.parse(String(fetchSpy.mock.calls[1][1]!.body)).idempotencyKey;
-    expect(voidKey1).not.toBe(saleKey1);
+    const voidBody1 = JSON.parse(String(fetchSpy.mock.calls[1][1]!.body));
+    expect(voidBody1.expectedRevision).toBe(7);
+    expect(voidBody1.idempotencyKey).not.toBe(saleKey1);
 
     voidBtn.setAttribute('data-expected-version', '5');
     voidBtn.click();
     setInput(reasonInput, 'Duplicate entry');
     fetchSpy.mockRejectedValueOnce(new Error('offline'));
-    confirmBtn.click();
+    confirmBox.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() =>
       expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Network error'),
     );
@@ -788,7 +908,7 @@ describe('islands/pos-island', () => {
     const updatedEvt = vi.fn();
     desk.addEventListener('kw:ss-sales-updated', updatedEvt);
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
-    confirmBtn.click();
+    confirmBox.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(updatedEvt).toHaveBeenCalledTimes(1));
     expect(document.getElementById('kw-toast-region')!.textContent).toContain('Sale voided.');
     expect(confirmBox.hidden).toBe(true);
@@ -796,7 +916,7 @@ describe('islands/pos-island', () => {
 
     // Pending sale retry key must be preserved across a void!
     fetchSpy.mockRejectedValueOnce(new Error('sale timeout 2'));
-    desk.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    salesForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() =>
       expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Network error while saving sale'),
     );
@@ -806,12 +926,63 @@ describe('islands/pos-island', () => {
     const panel = document.createElement('div');
     panel.id = 'kw-ss-tab-panel';
     document.body.appendChild(panel);
+    const deskInPanel = mountSalesDesk(salesConfig(), panel);
+    const panelUpdatedEvt = vi.fn();
+    deskInPanel.addEventListener('kw:ss-sales-updated', panelUpdatedEvt);
     voidBtn.click();
     fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
-    confirmBtn.click();
-    await vi.waitFor(() => expect(updatedEvt).toHaveBeenCalledTimes(2));
-    expect(confirmBtn.disabled).toBe(true);
-    expect(submitBtn.disabled).toBe(true);
+    deskInPanel
+      .querySelector<HTMLFormElement>('form[data-void-confirm-box]')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(panelUpdatedEvt).toHaveBeenCalledTimes(1));
+    expect(deskInPanel.querySelector<HTMLButtonElement>('button[data-confirm-void-sale]')!.disabled).toBe(true);
+    expect(deskInPanel.querySelector<HTMLButtonElement>('form.kw-sales-desk button[type="submit"]')!.disabled).toBe(
+      true,
+    );
     desk.remove();
+    deskInPanel.remove();
+  });
+
+  it('aborts in-flight requests on disconnect and kw:auth-cleared without touching DOM or toasts', async () => {
+    const captureDeferredFetch = () => {
+      let signal: AbortSignal | undefined;
+      let resolve!: (res: Response) => void;
+      vi.spyOn(bridge, 'authenticatedFetch').mockImplementationOnce((_url, init) => {
+        signal = init?.signal as AbortSignal | undefined;
+        return new Promise((res) => {
+          resolve = res;
+        });
+      });
+      return { getSignal: () => signal, resolve: (r: Response) => resolve(r) };
+    };
+    const assertNoToast = () => {
+      const region = document.getElementById('kw-toast-region');
+      expect(region ? region.textContent : '').toBe('');
+    };
+
+    const desk = mountSalesDesk(salesConfig());
+    setInput(
+      desk.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
+      '1',
+    );
+    const saleDeferred = captureDeferredFetch();
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(saleDeferred.getSignal()!.aborted).toBe(false);
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    expect(saleDeferred.getSignal()!.aborted).toBe(true);
+    saleDeferred.resolve(new Response(JSON.stringify({ ok: true }), { status: 201 }));
+    await Promise.resolve();
+    assertNoToast();
+
+    const fin = mountFinalization(finalizationConfig());
+    setInput(fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+    const finDeferred = captureDeferredFetch();
+    fin.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(finDeferred.getSignal()!.aborted).toBe(false);
+    fin.remove();
+    expect(finDeferred.getSignal()!.aborted).toBe(true);
+    finDeferred.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    await Promise.resolve();
+    assertNoToast();
   });
 });

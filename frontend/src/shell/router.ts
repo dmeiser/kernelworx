@@ -463,12 +463,19 @@ async function ensureShellFrame(root: HTMLElement, seq: number): Promise<HTMLEle
   return findReadyShellMain();
 }
 
+const OPPORTUNITIES_PATH_RE = /^\/campaigns\/[^/]+\/opportunities\/?$/;
+
+function isNavItemActive(nav: string | null, clean: string): boolean {
+  if (!nav) return false;
+  if (clean === nav || clean.startsWith(`${nav}/`)) return true;
+  return nav === '/scouts' && OPPORTUNITIES_PATH_RE.test(clean);
+}
+
 export function syncActiveNav(pathname: string): void {
   const clean = pathname.split(/[?#]/)[0] ?? pathname;
   const items = document.querySelectorAll('.kw-nav-item[data-nav]');
   for (const item of items) {
-    const nav = item.getAttribute('data-nav');
-    const isActive = Boolean(nav && (clean === nav || clean.startsWith(`${nav}/`)));
+    const isActive = isNavItemActive(item.getAttribute('data-nav'), clean);
     item.classList.toggle('kw-nav-item--active', isActive);
   }
 }
@@ -482,8 +489,8 @@ function findMountedPanelSlot(mainEl: HTMLElement, panelId?: string): HTMLElemen
 }
 
 function preparePanelSlot(bodySlot: HTMLElement): void {
-  if (bodySlot.querySelector('[role="progressbar"]')) return;
   abortInFlightDescendants(bodySlot);
+  if (bodySlot.querySelector('[role="progressbar"]')) return;
   clearEl(bodySlot);
   const spinner = createSpinner('Loading content');
   if (bodySlot.id === CAMPAIGN_PANEL_ID) {
@@ -568,7 +575,7 @@ function syncMountedShellTabs(shellRoot: Element, activeTab: string | undefined,
 }
 
 function readShellKeyAttr(shellRoot: Element): string | null {
-  return shellRoot.getAttribute('data-kw-shell-key') ?? shellRoot.getAttribute('data-uc-shell-key');
+  return shellRoot.getAttribute('data-kw-shell-key');
 }
 
 function shellKeyMatches(shellRoot: Element, expectedKey: string): boolean {
@@ -578,7 +585,7 @@ function shellKeyMatches(shellRoot: Element, expectedKey: string): boolean {
 
 function findMountedShell(mainEl: HTMLElement, shellKey: string | undefined): Element | null {
   if (!shellKey) return null;
-  const shellRoot = mainEl.querySelector('[data-kw-shell-key]') ?? mainEl.querySelector('[data-uc-shell-key]');
+  const shellRoot = mainEl.querySelector('[data-kw-shell-key]');
   return shellRoot && shellKeyMatches(shellRoot, shellKey) ? shellRoot : null;
 }
 

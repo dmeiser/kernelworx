@@ -1719,4 +1719,70 @@ describe('shell/formInteractions', () => {
     await Promise.resolve();
     expect(toastSpy).not.toHaveBeenCalled();
   });
+
+  it('adds, renumbers, removes, and gates Show & Sell slot editor rows', () => {
+    document.body.innerHTML = `
+      <div data-ss-slots-editor data-min-slots="1" data-max-slots="3">
+        <div data-ss-slots-list>
+          <div data-ss-slot-row data-has-signups="true">
+            <label for="slot-label-1">Label</label>
+            <input id="slot-label-1" name="slotLabel" value="Morning">
+            <button type="button" data-ss-remove-slot>Remove</button>
+          </div>
+        </div>
+        <button type="button" data-ss-add-slot>Add Slot</button>
+        <template data-ss-slot-template>
+          <div data-ss-slot-row>
+            <label for="slot-label-template">Label</label>
+            <input id="slot-label-template" name="slotLabel" value="">
+            <button type="button" data-ss-remove-slot>Remove</button>
+          </div>
+        </template>
+      </div>
+    `;
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: document.body } }));
+
+    const addBtn = document.querySelector<HTMLButtonElement>('[data-ss-add-slot]')!;
+    const firstRemove = document.querySelector<HTMLButtonElement>('[data-ss-remove-slot]')!;
+    expect(addBtn.disabled).toBe(false);
+    expect(firstRemove.disabled).toBe(true);
+
+    addBtn.click();
+    let rows = Array.from(document.querySelectorAll('[data-ss-slot-row]'));
+    expect(rows).toHaveLength(2);
+    expect(rows[0].querySelector('input')!.id).toBe('slot-label-1');
+    expect(rows[0].querySelector('label')!.getAttribute('for')).toBe('slot-label-1');
+    expect(rows[1].querySelector('input')!.id).toBe('slot-label-template-2');
+    expect(rows[1].querySelector('label')!.getAttribute('for')).toBe('slot-label-template-2');
+    // Row with signups stays non-removable even when row count > minSlots.
+    expect(rows[0].querySelector<HTMLButtonElement>('[data-ss-remove-slot]')!.disabled).toBe(true);
+    expect(rows[1].querySelector<HTMLButtonElement>('[data-ss-remove-slot]')!.disabled).toBe(false);
+
+    addBtn.click();
+    rows = Array.from(document.querySelectorAll('[data-ss-slot-row]'));
+    expect(rows).toHaveLength(3);
+    expect(addBtn.disabled).toBe(true);
+
+    // Extra click while at max does not exceed data-max-slots.
+    addBtn.disabled = false;
+    addBtn.click();
+    expect(document.querySelectorAll('[data-ss-slot-row]')).toHaveLength(3);
+    expect(addBtn.disabled).toBe(true);
+
+    // Attempting to remove a row with signups is a no-op.
+    rows[0].querySelector<HTMLButtonElement>('[data-ss-remove-slot]')!.click();
+    expect(document.querySelectorAll('[data-ss-slot-row]')).toHaveLength(3);
+
+    rows[1].querySelector<HTMLButtonElement>('[data-ss-remove-slot]')!.click();
+    rows = Array.from(document.querySelectorAll('[data-ss-slot-row]'));
+    expect(rows).toHaveLength(2);
+    expect(addBtn.disabled).toBe(false);
+    expect(rows[1].querySelector('input')!.id).toBe('slot-label-template-2');
+
+    // Removing down to minSlots disables remaining remove buttons.
+    rows[1].querySelector<HTMLButtonElement>('[data-ss-remove-slot]')!.click();
+    rows = Array.from(document.querySelectorAll('[data-ss-slot-row]'));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].querySelector<HTMLButtonElement>('[data-ss-remove-slot]')!.disabled).toBe(true);
+  });
 });

@@ -6178,7 +6178,8 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
   color: #7a0029;
 }
 
-.kw-sales-desk__void-confirm .kw-label {
+.kw-sales-desk__void-confirm .kw-label,
+.kw-sales-desk__void-confirm .kw-body2 {
   color: #7a0029;
 }
 
@@ -6365,6 +6366,82 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
   border-bottom: 1px solid #595959;
 }
 
+:is(
+    .kw-sales-desk,
+    .kw-finalization,
+    [data-kw-show-sell-panel],
+    [data-kw-unit-campaign-panel],
+    [data-testid='ss-opportunities-page']
+  )
+  :is(.kw-input, .kw-select, .kw-textarea) {
+  border: 1px solid #595959;
+  border-radius: var(--kw-radius-md);
+  background-color: #ffffff;
+  color: #1a1a1a;
+  min-height: 36px;
+  padding: 6px 12px;
+}
+
+:is(
+    .kw-sales-desk,
+    .kw-finalization,
+    [data-kw-show-sell-panel],
+    [data-kw-unit-campaign-panel],
+    [data-testid='ss-opportunities-page']
+  )
+  :is(.kw-input, .kw-select, .kw-textarea):focus-visible {
+  outline: 3px solid #003865;
+  outline-offset: 2px;
+  border-color: #003865;
+}
+
+:is(
+    .kw-sales-desk,
+    .kw-finalization,
+    [data-kw-show-sell-panel],
+    [data-kw-unit-campaign-panel],
+    [data-testid='ss-opportunities-page']
+  )
+  .kw-textarea {
+  min-height: 72px;
+  resize: vertical;
+}
+
+:is(.kw-sales-desk, .kw-finalization, [data-kw-show-sell-panel]) :is(.kw-sales-desk__qty-input, .kw-rounding-input) {
+  max-width: 96px;
+}
+
+.kw-btn--danger {
+  background-color: #9e0036;
+  color: #ffffff;
+  border: 1px solid #9e0036;
+}
+
+.kw-btn--danger:hover:not(:disabled) {
+  background-color: #7a0029;
+  border-color: #7a0029;
+}
+
+.kw-btn--danger:active:not(:disabled) {
+  background-color: #5c001f;
+  border-color: #5c001f;
+}
+
+.kw-btn--danger:focus-visible {
+  outline: 3px solid #7a0029;
+  outline-offset: 2px;
+}
+
+.kw-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  color: #1a1a1a;
+  font-size: 0.875rem;
+  user-select: none;
+}
+
 @media print {
   body:has(.kw-print-sheets) .kw-appbar,
   body:has(.kw-print-sheets) .kw-drawer,
@@ -6377,7 +6454,9 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
   body:has(.kw-print-sheets) .kw-no-print,
   body:has(.kw-print-sheets) .kw-print-sheets__toolbar,
   body:has(.kw-print-sheets) .kw-page-header__actions,
-  body:has(.kw-print-sheets) .kw-page-header__back {
+  body:has(.kw-print-sheets) .kw-page-header__back,
+  body:has(.kw-print-sheets) .kw-toolbar-spacer,
+  body:has(.kw-print-sheets) #kw-ss-shell-header {
     display: none !important;
   }
 

@@ -1,4 +1,6 @@
 /* cspell:ignore CALSCALE DTSTAMP PRODID TZID TZNAME TZOFFSETFROM TZOFFSETTO VTIMEZONE */
+import { createZoneFormatter, formatZonedDateTime, getUtcOffsetMinutes, pad2, readDateParts } from './timezone';
+
 export interface SignupIcsInput {
   showAndSellId: string;
   slotId: string;
@@ -16,7 +18,6 @@ export interface SignupIcsInput {
 
 const MAX_ICS_LINE_OCTETS = 75;
 const MAX_ICS_BYTES = 65536;
-const IANA_TZ_RE = /^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+)*$/;
 const SAFE_TZNAME_RE = /^[A-Za-z0-9+-]+$/;
 const UNSAFE_UID_PART_RE = /[^A-Za-z0-9._-]/g;
 const UNSAFE_EXPLICIT_UID_RE = /[^A-Za-z0-9._@-]/g;
@@ -75,70 +76,43 @@ function parseIcsDate(raw: Date | string, label: string): Date {
   return date;
 }
 
-function pad2(value: number): string {
-  return String(value).padStart(2, '0');
-}
-
-function formatUtcDateTime(date: Date): string {
+function formatNaiveUtcDateTime(date: Date): string {
   const y = String(date.getUTCFullYear()).padStart(4, '0');
   const mo = pad2(date.getUTCMonth() + 1);
   const d = pad2(date.getUTCDate());
   const h = pad2(date.getUTCHours());
   const mi = pad2(date.getUTCMinutes());
   const s = pad2(date.getUTCSeconds());
-  return `${y}${mo}${d}T${h}${mi}${s}Z`;
+  return `${y}${mo}${d}T${h}${mi}${s}`;
 }
 
-function createZoneFormatter(timezone: string): Intl.DateTimeFormat | null {
-  if (!IANA_TZ_RE.test(timezone)) return null;
-  try {
-    return new Intl.DateTimeFormat('en-US', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      timeZoneName: 'short',
-      hourCycle: 'h23',
-    });
-  } catch {
-    return null;
-  }
-}
-
-function readDateParts(date: Date, formatter: Intl.DateTimeFormat): Record<string, string> {
-  const parts: Record<string, string> = {};
-  for (const part of formatter.formatToParts(date)) {
-    parts[part.type] = part.value;
-  }
-  return parts;
-}
-
-function formatZonedDateTime(date: Date, formatter: Intl.DateTimeFormat): string {
-  const parts = readDateParts(date, formatter);
-  return `${parts.year}${parts.month}${parts.day}T${parts.hour}${parts.minute}${parts.second}`;
-}
-
-function getUtcOffsetMinutes(date: Date, formatter: Intl.DateTimeFormat): number {
-  const parts = readDateParts(date, formatter);
-  const zonedAsUtc = Date.UTC(
-    Number(parts.year),
-    Number(parts.month) - 1,
-    Number(parts.day),
-    Number(parts.hour),
-    Number(parts.minute),
-    Number(parts.second),
-  );
-  const roundedMs = Math.floor(date.getTime() / 1000) * 1000;
-  return Math.round((zonedAsUtc - roundedMs) / 60000);
+function formatUtcDateTime(date: Date): string {
+  return `${formatNaiveUtcDateTime(date)}Z`;
 }
 
 function formatOffset(offsetMinutes: number): string {
   const sign = offsetMinutes < 0 ? '-' : '+';
   const abs = Math.abs(offsetMinutes);
   return `${sign}${pad2(Math.floor(abs / 60))}${pad2(abs % 60)}`;
+}
+
+function findOffsetTransitionMs(
+  startMs: number,
+  endMs: number,
+  endOffset: number,
+  formatter: Intl.DateTimeFormat,
+): number {
+  let lo = Math.floor(startMs / 1000) * 1000;
+  let hi = Math.floor(endMs / 1000) * 1000;
+  while (hi - lo > 1000) {
+    const mid = lo + Math.floor((hi - lo) / 2000) * 1000;
+    if (getUtcOffsetMinutes(new Date(mid), formatter) === endOffset) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return hi;
 }
 
 function isDaylightOffset(date: Date, offsetMinutes: number, formatter: Intl.DateTimeFormat): boolean {
@@ -150,6 +124,7 @@ function isDaylightOffset(date: Date, offsetMinutes: number, formatter: Intl.Dat
 
 function buildTimezoneSubComponent(
   date: Date,
+  dtStart: string,
   formatter: Intl.DateTimeFormat,
   fromOffset: number,
   toOffset: number,
@@ -158,7 +133,7 @@ function buildTimezoneSubComponent(
   const parts = readDateParts(date, formatter);
   const lines = [
     `BEGIN:${kind}`,
-    `DTSTART:${parts.year}${parts.month}${parts.day}T${parts.hour}${parts.minute}${parts.second}`,
+    `DTSTART:${dtStart}`,
     `TZOFFSETFROM:${formatOffset(fromOffset)}`,
     `TZOFFSETTO:${formatOffset(toOffset)}`,
   ];
@@ -182,10 +157,13 @@ function buildVTimezoneLines(
   const lines = [
     'BEGIN:VTIMEZONE',
     `TZID:${timezone}`,
-    ...buildTimezoneSubComponent(start, formatter, startOffset, startOffset),
+    ...buildTimezoneSubComponent(start, formatZonedDateTime(start, formatter), formatter, startOffset, startOffset),
   ];
   if (endOffset !== startOffset) {
-    lines.push(...buildTimezoneSubComponent(end, formatter, startOffset, endOffset));
+    const transitionMs = findOffsetTransitionMs(start.getTime(), end.getTime(), endOffset, formatter);
+    // RFC 5545 §3.6.5 expresses transition DTSTART in the offset active immediately before onset.
+    const dtStart = formatNaiveUtcDateTime(new Date(transitionMs + startOffset * 60_000));
+    lines.push(...buildTimezoneSubComponent(new Date(transitionMs), dtStart, formatter, startOffset, endOffset));
   }
   lines.push('END:VTIMEZONE');
   return lines;
@@ -239,13 +217,16 @@ function appendOptionalFields(lines: string[], input: SignupIcsInput): void {
 export function buildSignupIcs(input: SignupIcsInput): string {
   const start = parseIcsDate(input.startAt, 'startAt');
   const end = parseIcsDate(input.endAt, 'endAt');
+  if (end.getTime() < start.getTime()) {
+    throw new Error('Calendar invite endAt must not be before startAt.');
+  }
   const dtstamp = parseIcsDate(input.dtstamp ?? new Date(), 'dtstamp');
   const timezone = input.timezone.trim();
   const formatter = createZoneFormatter(timezone);
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//KernelWorx//Show and Sell//EN',
+    'PRODID:-//KernelWorx//Show & Sell//EN',
     'CALSCALE:GREGORIAN',
     ...buildVTimezoneLines(start, end, timezone, formatter),
     'BEGIN:VEVENT',

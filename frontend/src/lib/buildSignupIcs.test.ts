@@ -35,7 +35,7 @@ describe('lib/buildSignupIcs', () => {
     const flatSummer = unfold(summer);
     expect(flatSummer).toContain('BEGIN:VCALENDAR\r\n');
     expect(flatSummer).toContain('VERSION:2.0\r\n');
-    expect(flatSummer).toContain('PRODID:-//KernelWorx//Show and Sell//EN\r\n');
+    expect(flatSummer).toContain('PRODID:-//KernelWorx//Show & Sell//EN\r\n');
     expect(flatSummer).toContain('CALSCALE:GREGORIAN\r\n');
     expect(flatSummer).toContain(
       'BEGIN:VTIMEZONE\r\nTZID:America/Denver\r\nBEGIN:DAYLIGHT\r\nDTSTART:20260715T090000\r\nTZOFFSETFROM:-0600\r\nTZOFFSETTO:-0600\r\nTZNAME:MDT\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n',
@@ -99,6 +99,9 @@ describe('lib/buildSignupIcs', () => {
 
     expect(() => buildSignupIcs(baseInput({ startAt: 'not-a-date' }))).toThrow(/Invalid startAt/);
     expect(() => buildSignupIcs(baseInput({ endAt: 'bad' }))).toThrow(/Invalid endAt/);
+    expect(() => buildSignupIcs(baseInput({ startAt: '2026-07-15T18:00:00Z', endAt: '2026-07-15T16:00:00Z' }))).toThrow(
+      /endAt must not be before startAt/,
+    );
   });
 
   it('escapes RFC 5545 delimiters, strips control characters, and blocks CRLF property injection', () => {
@@ -136,8 +139,29 @@ describe('lib/buildSignupIcs', () => {
       }),
     );
     const flatCross = unfold(dstCross);
-    expect(flatCross).toContain('BEGIN:STANDARD\r\nDTSTART:20260308T010000\r\nTZOFFSETFROM:-0700\r\nTZOFFSETTO:-0700\r\n');
-    expect(flatCross).toContain('BEGIN:DAYLIGHT\r\nDTSTART:20260308T040000\r\nTZOFFSETFROM:-0700\r\nTZOFFSETTO:-0600\r\n');
+    expect(flatCross).toContain(
+      'BEGIN:STANDARD\r\nDTSTART:20260308T010000\r\nTZOFFSETFROM:-0700\r\nTZOFFSETTO:-0700\r\n',
+    );
+    // RFC 5545 §3.6.5: spring-forward onset is 2026-03-08T09:00:00Z expressed in MST (-0700) => 02:00:00.
+    expect(flatCross).toContain(
+      'BEGIN:DAYLIGHT\r\nDTSTART:20260308T020000\r\nTZOFFSETFROM:-0700\r\nTZOFFSETTO:-0600\r\n',
+    );
+
+    const fallBack = buildSignupIcs(
+      baseInput({
+        startAt: '2026-11-01T07:00:00Z',
+        endAt: '2026-11-01T09:00:00Z',
+        timezone: 'America/Denver',
+      }),
+    );
+    const flatFallBack = unfold(fallBack);
+    expect(flatFallBack).toContain(
+      'BEGIN:DAYLIGHT\r\nDTSTART:20261101T010000\r\nTZOFFSETFROM:-0600\r\nTZOFFSETTO:-0600\r\n',
+    );
+    // RFC 5545 §3.6.5: fall-back onset is 2026-11-01T08:00:00Z expressed in MDT (-0600) => 02:00:00.
+    expect(flatFallBack).toContain(
+      'BEGIN:STANDARD\r\nDTSTART:20261101T020000\r\nTZOFFSETFROM:-0600\r\nTZOFFSETTO:-0700\r\n',
+    );
 
     const kolkata = buildSignupIcs(
       baseInput({

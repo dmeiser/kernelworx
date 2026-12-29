@@ -125,6 +125,11 @@ describe('islands/report-island', () => {
       'Chocolate Drizzle',
       'Total',
     ]);
+    expect(node.querySelectorAll('thead th[scope="col"]')).toHaveLength(7);
+    const wrap = node.querySelector('.kw-table-wrap')!;
+    expect(wrap.getAttribute('role')).toBe('region');
+    expect(wrap.getAttribute('tabindex')).toBe('0');
+    expect(wrap.getAttribute('aria-label')).toBe('Campaign orders table');
 
     expect(node.textContent).toContain('(303) 555-0101');
     expect(node.textContent).toContain('(303) 555-0144');
@@ -266,7 +271,12 @@ describe('islands/report-island', () => {
     const createObjectURL = vi.fn().mockReturnValue('blob:ics-test');
     const revokeObjectURL = vi.fn();
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL }));
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const capturedDownloads: string[] = [];
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      capturedDownloads.push(this.getAttribute('download') ?? '');
+    });
 
     const btnHost = document.createElement('kw-ics-button');
     btnHost.setAttribute('data-show-and-sell-id', 'ev-1');
@@ -284,10 +294,11 @@ describe('islands/report-island', () => {
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     expect(clickSpy).toHaveBeenCalledTimes(1);
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:ics-test');
+    expect(capturedDownloads[0]).toBe('show-and-sell-slot-1.ics');
 
     const customBtn = document.createElement('kw-ics-button');
     customBtn.setAttribute('data-label', 'Save Shift');
-    customBtn.setAttribute('data-filename', 'custom.ics');
+    customBtn.setAttribute('data-filename', '../../evil/my shift');
     customBtn.setAttribute('data-uid', 'fixed-uid@kernelworx.app');
     customBtn.setAttribute('data-start-at', '2026-07-15T15:00:00Z');
     customBtn.setAttribute('data-end-at', '2026-07-15T16:30:00Z');
@@ -295,13 +306,18 @@ describe('islands/report-island', () => {
     expect(customBtn.textContent).toContain('Save Shift');
     customBtn.querySelector<HTMLButtonElement>('button')!.click();
     expect(createObjectURL).toHaveBeenCalledTimes(2);
+    expect(capturedDownloads[1]).toBe('my-shift.ics');
 
     const defaultSlotBtn = document.createElement('kw-ics-button');
+    defaultSlotBtn.setAttribute('data-filename', '...');
     defaultSlotBtn.setAttribute('data-start-at', '2026-07-15T15:00:00Z');
     defaultSlotBtn.setAttribute('data-end-at', '2026-07-15T16:30:00Z');
     document.body.appendChild(defaultSlotBtn);
     defaultSlotBtn.querySelector<HTMLButtonElement>('button')!.click();
     expect(createObjectURL).toHaveBeenCalledTimes(3);
+    expect(capturedDownloads[2]).toBe('show-and-sell-shift.ics');
+    const lastBlob = createObjectURL.mock.calls[2][0] as Blob;
+    expect(lastBlob.type).toBe('text/calendar;charset=utf-8');
 
     const errBtn = document.createElement('kw-ics-button');
     errBtn.setAttribute('data-start-at', 'bad-date');
@@ -313,40 +329,68 @@ describe('islands/report-island', () => {
     );
   });
 
-  it('renders kw-print-sheets for 0-sale events, embeds data: QR bytes, invokes window.print, and handles failures', async () => {
-    const missing = document.createElement('kw-print-sheets');
-    document.body.appendChild(missing);
-    expect(missing.querySelector('[role="alert"]')?.textContent).toContain('Unable to load print sheet');
+  it('renders kw-print-sheets for 0-sale events, embeds data: QR bytes, invokes window.print, and handles failures', () => {
+    const assertInvalid = (setup: (el: HTMLElement) => void): void => {
+      const node = document.createElement('kw-print-sheets');
+      setup(node);
+      document.body.appendChild(node);
+      expect(node.querySelector('[role="alert"]')!.textContent).toContain('Unable to load print sheet');
+    };
+    assertInvalid(() => {});
+    assertInvalid((el) => el.setAttribute('data-config', '{invalid'));
+    assertInvalid((el) => el.setAttribute('data-config', JSON.stringify({ locationName: 'X' })));
+    assertInvalid((el) => el.setAttribute('data-config', JSON.stringify(['not', 'an', 'object'])));
+    // Retired <script data-kw-print-config> fallback is ignored.
+    assertInvalid((el) => {
+      const script = document.createElement('script');
+      script.type = 'application/json';
+      script.setAttribute('data-kw-print-config', '');
+      script.textContent = JSON.stringify({
+        locationName: 'Legacy',
+        dateRange: 'July 15, 2026',
+        products: [],
+        paymentMethods: [],
+      });
+      el.appendChild(script);
+    });
+  });
 
-    const invalid = document.createElement('kw-print-sheets');
-    invalid.setAttribute('data-config', '{invalid');
-    document.body.appendChild(invalid);
-    expect(invalid.querySelector('[role="alert"]')?.textContent).toContain('Unable to load print sheet');
+  it('uses Show & Sell Shift as default ICS summary', async () => {
+    const createObjectURL = vi.fn().mockReturnValue('blob:ics-summary');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL }));
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 
-    const malformed = document.createElement('kw-print-sheets');
-    malformed.setAttribute('data-config', JSON.stringify({ locationName: 'X' }));
-    document.body.appendChild(malformed);
-    expect(malformed.querySelector('[role="alert"]')?.textContent).toContain('Unable to load print sheet');
-
-    const arrayConfig = document.createElement('kw-print-sheets');
-    arrayConfig.setAttribute('data-config', JSON.stringify(['not', 'an', 'object']));
-    document.body.appendChild(arrayConfig);
-    expect(arrayConfig.querySelector('[role="alert"]')?.textContent).toContain('Unable to load print sheet');
+    const host = document.createElement('kw-ics-button');
+    host.setAttribute('data-start-at', '2026-07-15T15:00:00Z');
+    host.setAttribute('data-end-at', '2026-07-15T16:30:00Z');
+    document.body.appendChild(host);
+    host.querySelector<HTMLButtonElement>('button')!.click();
+    const blob = createObjectURL.mock.calls[0][0] as Blob;
+    const text = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+    expect(text).toContain('SUMMARY:Show & Sell Shift\r\n');
   });
 
   it('embeds chunked QR bytes, gates print button until ready, preserves cached config on re-attach, and handles abort', async () => {
-
     const largeQrBytes = new Uint8Array(10000);
-    largeQrBytes.set([137, 80, 78, 71], 0);
-    const qrBytes = new Uint8Array([137, 80, 78, 71]).buffer;
+    largeQrBytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).buffer;
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).buffer;
+    const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]).buffer;
+    const badBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(
         new Response(largeQrBytes.buffer, { status: 200, headers: { 'content-type': 'image/png; charset=binary' } }),
       )
-      .mockResolvedValueOnce(
-        new Response(qrBytes, { status: 200, headers: { 'content-type': 'application/octet-stream' } }),
-      )
+      .mockResolvedValueOnce(new Response(jpegBytes, { status: 200, headers: { 'content-type': 'image/jpeg' } }))
+      .mockResolvedValueOnce(new Response(webpBytes, { status: 200, headers: { 'content-type': 'image/webp' } }))
+      .mockResolvedValueOnce(new Response(badBytes, { status: 200, headers: { 'content-type': 'image/png' } }))
       .mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockRejectedValueOnce(new Error('offline'));
 
@@ -360,7 +404,9 @@ describe('islands/report-island', () => {
       ],
       paymentMethods: [
         { displayName: 'Venmo', qrCodeUrl: 'https://example.com/venmo.png' },
-        { displayName: 'Custom', qrCodeUrl: 'https://example.com/custom.bin' },
+        { displayName: 'JpegPay', qrCodeUrl: 'https://example.com/pay.jpg' },
+        { displayName: 'WebpPay', qrCodeUrl: 'https://example.com/pay.webp' },
+        { displayName: 'BadMagic', qrCodeUrl: 'https://example.com/bad.png' },
         { displayName: 'Missing404', qrCodeUrl: 'https://example.com/missing.png' },
         { displayName: 'Offline', qrCodeUrl: 'https://example.com/offline.png' },
         { displayName: 'Unsafe', qrCodeUrl: 'javascript:alert(1)' },
@@ -369,11 +415,7 @@ describe('islands/report-island', () => {
     };
 
     const sheet = document.createElement('kw-print-sheets');
-    const script = document.createElement('script');
-    script.type = 'application/json';
-    script.setAttribute('data-kw-print-config', '');
-    script.textContent = JSON.stringify(config);
-    sheet.appendChild(script);
+    sheet.setAttribute('data-config', JSON.stringify(config));
     const readySpy = vi.fn();
     sheet.addEventListener('kw:print-qr-ready', readySpy);
     document.body.appendChild(sheet);
@@ -392,14 +434,19 @@ describe('islands/report-island', () => {
     expect(sheet.textContent).toContain('Market Square');
     expect(sheet.textContent).toContain('100 Main St');
     expect(sheet.querySelector('[data-print-timestamp]')?.textContent).toContain('Generated');
+    const printWrap = sheet.querySelector('.kw-table-wrap')!;
+    expect(printWrap.getAttribute('role')).toBe('region');
+    expect(printWrap.getAttribute('tabindex')).toBe('0');
+    expect(sheet.querySelectorAll('thead th[scope="col"]')).toHaveLength(4);
     expect(fetchSpy.mock.calls[0][1]).toEqual(
       expect.objectContaining({ referrerPolicy: 'no-referrer', credentials: 'omit' }),
     );
     const imgs = Array.from(sheet.querySelectorAll<HTMLImageElement>('img.kw-print-qr-img'));
-    expect(imgs).toHaveLength(2);
+    expect(imgs).toHaveLength(3);
     expect(imgs[0].src.startsWith('data:image/png;base64,')).toBe(true);
     expect(imgs[0].referrerPolicy).toBe('no-referrer');
-    expect(imgs[1].src.startsWith('data:image/png;base64,')).toBe(true);
+    expect(imgs[1].src.startsWith('data:image/jpeg;base64,')).toBe(true);
+    expect(imgs[2].src.startsWith('data:image/webp;base64,')).toBe(true);
     expect(sheet.textContent).toContain('QR unavailable offline');
     expect(sheet.textContent).toContain('No QR code');
 
@@ -407,8 +454,8 @@ describe('islands/report-island', () => {
     readyPrintBtn.click();
     expect(printSpy).toHaveBeenCalledTimes(1);
 
-    // Re-attaching preserves cached config after clearEl removed the original <script>.
-    fetchSpy.mockResolvedValue(new Response(qrBytes, { status: 200, headers: { 'content-type': 'image/png' } }));
+    // Re-attaching preserves cached config after clearEl removed the original DOM.
+    fetchSpy.mockResolvedValue(new Response(pngBytes, { status: 200, headers: { 'content-type': 'image/png' } }));
     sheet.remove();
     document.body.appendChild(sheet);
     expect(sheet.hasAttribute('data-qr-ready')).toBe(false);
@@ -448,8 +495,53 @@ describe('islands/report-island', () => {
     );
     document.body.appendChild(detached);
     detached.remove();
-    resolveLate(new Response(qrBytes, { status: 200 }));
+    resolveLate(new Response(pngBytes, { status: 200 }));
     await Promise.resolve();
     expect(detached.getAttribute('data-qr-ready')).toBeNull();
+  });
+
+  it('enforces 5 MB size cap and 10 s timeout on QR image fetches', async () => {
+    vi.useFakeTimers();
+    const oversized = new Uint8Array(5 * 1024 * 1024 + 1);
+    oversized.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    const tinyPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(tinyPng, {
+          status: 200,
+          headers: { 'content-type': 'image/png', 'content-length': String(5 * 1024 * 1024 + 10) },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(oversized, { status: 200, headers: { 'content-type': 'image/png' } }))
+      .mockImplementationOnce(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+            });
+          }),
+      );
+
+    const sheet = document.createElement('kw-print-sheets');
+    sheet.setAttribute(
+      'data-config',
+      JSON.stringify({
+        locationName: 'Caps Event',
+        dateRange: 'July 18, 2026',
+        products: [],
+        paymentMethods: [
+          { displayName: 'HeaderBig', qrCodeUrl: 'https://example.com/header-big.png' },
+          { displayName: 'BodyBig', qrCodeUrl: 'https://example.com/body-big.png' },
+          { displayName: 'Slow', qrCodeUrl: 'https://example.com/slow.png' },
+        ],
+      }),
+    );
+    document.body.appendChild(sheet);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(sheet.getAttribute('data-qr-ready')).toBe('true'));
+    expect(sheet.querySelectorAll('img.kw-print-qr-img')).toHaveLength(0);
+    expect(sheet.textContent?.match(/QR unavailable offline/g)).toHaveLength(3);
+    expect(sheet.querySelector<HTMLButtonElement>('[data-print-sheets-btn]')!.disabled).toBe(false);
+    vi.useRealTimers();
   });
 });
