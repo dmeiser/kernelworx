@@ -217,7 +217,7 @@ what to re-inspect first.
 | 1 | Overlapping inventory actions | `InventoryPositionsSection` row actions | FLOW-OVERLAP, FLOW-CONTROLS | `test_proof_inventory_row_actions_no_overlap_{desktop,mobile}`, `test_proof_inventory_actions_actionable_{desktop,mobile}` | **GREEN** — fixed in 80a03669; the remediation smoke adds geometric non-overlap evidence at wide+narrow viewports |
 | 2 | Overlapping Show & Sell datetime labels | `ShowAndSellsSection` card + `ShowAndSellDetailPage` header | FLOW-SS-12, FLOW-SS-13 | `test_proof_event_card_datetime_no_overlap_{desktop,mobile}`, `test_proof_event_header_window_no_overlap_{desktop,mobile}`, long-text stress pairs `test_proof_event_{card,header}_long_text_never_overlap` | **GREEN** — the create-dialog labels were fixed in 80a03669 (`InputLabelProps shrink`, corroborated by `test_create_show_and_sell_date_labels_do_not_intersect`); the event-card and header surfaces were **measured geometry-clean on a real-browser baseline** (cf77fd55, 1280×720 + 390×844) and now carry standing regression coverage — this lane's geometry pairs + long-text stress pairs, plus the remediation smoke's long-text tests |
 | 3 | No *Add Slot* on ACTIVE event | `EventSlotsAndSignupsSection` `isScheduled` gate | FLOW-SS-11 | `test_proof_add_slot_actionable_on_active_event` (seeds a provably ACTIVE event; asserts button actionable **and** its dialog's Label field actionable) | **GREEN** — §4.3 gating fixed in 80a03669 (backend `require_not_locked` + UI); the remediation smoke adds the full ACTIVE lifecycle plus the CANCELLED/FINALIZED lock matrix |
-| 4 | Impossible unit join without existing campaign | `JoinUnitCampaignPage` selection gate | FLOW-UNITS-14 | `test_proof_join_unit_campaign_without_seller_campaign` (zero-campaign profile → lookup → *Create Campaign* prompt actionable + Join disabled → dialog defaults to the unit campaign's name with the catalog locked → submit → auto-select → Join actionable → success alert → membership on the unit) | **GREEN** — fixed in integrated parent 9671278f (frontend-only — no backend contract change): inline create via the existing `CREATE_CAMPAIGN` on the unit catalog, then the existing `JOIN_UNIT_CAMPAIGN`; the lane-2 smoke adds the functional counterpart |
+| 4 | Impossible unit join without existing campaign | `JoinUnitCampaignPage` selection gate | FLOW-UNITS-14 | `test_proof_join_unit_campaign_without_seller_campaign` (zero-campaign profile → lookup → no campaign picker / no create-campaign prompt on the page → profile pick → single *Join Campaign* action → success alert naming the unit campaign → membership on the unit) | **GREEN** — product correction: the seller campaign is no longer a client decision; `joinUnitCampaign` provisions or selects the profile's seller campaign server-side (deterministic, idempotent, inside the membership transaction); the lane-2 smoke adds the functional counterpart |
 | 5 | No Unit Campaign option on Accept Invite | `AcceptInvitePage` toggle group | FLOW-UNITS-16 | `test_proof_accept_invite_modes_actionable_{desktop,mobile}` (all three toggles actionable; unit-mode form usable; unit-campaign mode renders the shared join workflow — Join Code + Look Up actionable) | **GREEN** — fixed in integrated parent 9671278f (`?mode=unit-campaign` third mode); the lane-2 smoke completes a real join through the page |
 | 6 | Broken Write/Generate Invite controls | `ScoutManagementPage` permission checkboxes + disabled-state logic | FLOW-INVITE-UI | `test_proof_share_invite_controls_actionable_{desktop,mobile}` (Read checked by default, Write toggles checked, Generate actionable → click → `New Invite Code:` alert) | **GREEN** — 592803ad's Real-Chromium repro proved the toggle logic was never broken (the screenshot state was an unexplained empty-selection state); its fix adds inline error visibility, which this test does not depend on |
 | 7 | Missing unit-join QR | `UnitCampaignsSection` join-code row (copy-text only today) | FLOW-UNITS-15 | `test_proof_unit_join_qr_present` (*Join Invite* action actionable → dialog carries an alt-identified QR as a PNG data URL, the visible join code, and the canonical `/join?code=` URL) | **GREEN** — fixed in integrated parent 9671278f (Join Invite dialog with QR); the lane-2 smoke adds the clipboard round-trip evidence |
@@ -305,18 +305,22 @@ business assertions live in sibling flows as noted.
 * **B5 — `shareProfileDirect` has no browser happy path.** The mutation is
   reachable only via API (live-API contract covered); there is no UI that
   calls it, so no e2e flow can claim it. Recorded in Appendix B.
-* **B6 — (RESOLVED, was) FLOW-UNITS-14 server-side dependency.** The earlier
-  claim that `JOIN_UNIT_CAMPAIGN` itself must accept a missing seller campaign
-  was obsolete: the integrated fix (9671278f) is frontend-only. The no-campaigns
-  state offers an inline *Create Campaign* step (name/year defaulted to the
-  unit campaign, catalog locked to the unit campaign's — the create pipeline's
-  catalog-match requirement is satisfied, not bypassed), runs the standard
-  `CREATE_CAMPAIGN` mutation, auto-selects the created campaign, and joins via
-  the existing `JOIN_UNIT_CAMPAIGN` with all server-side invariants untouched
-  (active check, catalog match, membership binding, idempotent replay). The
-  proof test now drives exactly that create-then-join UI with the zero-campaign
-  actor, so the user's no-preexisting-campaign scenario is still what is
-  proven. No backend contract change is needed or demanded.
+* **B6 — (RESOLVED) FLOW-UNITS-14 seller-campaign dependency.** The earlier
+  claim that `JOIN_UNIT_CAMPAIGN` must be driven by a client-chosen seller
+  campaign is gone: the product correction makes the join one click. The page
+  shows what is being joined (unit, campaign, catalog), one Scout-profile
+  pick, and a single *Join Campaign* action — no campaign picker, no
+  create-campaign prompt, no campaign-management vocabulary. `campaignId`
+  became optional on `JoinUnitCampaignInput`; when omitted, the handler
+  deterministically provisions or selects the profile's seller campaign
+  (reuse a removed membership's own joinable campaign, else the oldest
+  ACTIVE campaign on the unit campaign's catalog whose join guard is free or
+  bound to this same unit campaign, else provision a fresh campaign stamped
+  into `profiles.latestCampaignId`) — all inside the join's own transaction,
+  with the membership-write invariants untouched (active-member refusal,
+  one-active-membership guard, idempotent replay). The proof test drives the
+  one-click path with the zero-campaign actor, so the user's
+  no-preexisting-campaign scenario is still what is proven.
 
 ---
 
@@ -381,7 +385,7 @@ business assertions live in sibling flows as noted.
 | `FLOW-UNITS-11` | units | Same number + different city creates cleanly | **proven** | `test_smoke_unit_onboarding.py::test_same_number_different_city_creates_cleanly` |  |
 | `FLOW-UNITS-12` | units | Unit campaign exposes join code | **proven** | `test_smoke_unit_onboarding.py::test_create_unit_campaign_and_join_code`<br>`test_smoke_unit_campaign_join.py::test_owner_creates_unit_and_campaign` |  |
 | `FLOW-UNITS-13` | units | Join unit campaign via code + remove membership | **proven** | `test_smoke_unit_onboarding.py::test_join_unit_campaign_membership_and_removal`<br>`test_smoke_unit_campaign_join.py::test_membership_persists_after_hard_reload` |  |
-| `FLOW-UNITS-14` | units | Join unit campaign WITHOUT an existing seller campaign (create-then-join) | **new** | `test_proof_controls_actionable.py::test_proof_join_unit_campaign_without_seller_campaign`<br>`test_smoke_unit_campaign_join.py::test_scout_without_campaign_creates_campaign_and_joins` | Reported defect: /join dead-ends on 'This profile has no campaigns yet.' Fixed in integrated parent 9671278f, frontend-only: inline Create Campaign on the locked unit catalog + auto-select, then the existing JOIN_UNIT_CAMPAIGN (no backend change). Test drives create-then-join with a zero-campaign actor; Join stays disabled until a campaign exists. Lane-2 smoke adds the functional counterpart. |
+| `FLOW-UNITS-14` | units | Join unit campaign WITHOUT an existing seller campaign (one-click provision-or-select) | **new** | `test_proof_controls_actionable.py::test_proof_join_unit_campaign_without_seller_campaign`<br>`test_smoke_unit_campaign_join.py::test_scout_without_campaign_joins_with_one_click` | Reported defect: /join dead-ended on 'This profile has no campaigns yet.' Product correction: the seller campaign is no longer a client decision — the join page shows the unit campaign, one Scout-profile pick, and a single Join Campaign action; joinUnitCampaign provisions or selects the profile's seller campaign server-side (deterministic, idempotent, inside the membership transaction). Tests drive the one-click path with zero-campaign actors; the page carries no campaign picker or create-campaign prompt. Lane-2 smoke adds the functional counterpart. |
 | `FLOW-UNITS-15` | units | Unit join QR is present in the Join Invite presentation | **new** | `test_proof_controls_actionable.py::test_proof_unit_join_qr_present`<br>`test_smoke_unit_campaign_join.py::test_join_invite_dialog_shows_qr_code_and_copy_actions` | Reported defect: join code is copy-text only, no scannable QR. Fixed in integrated parent 9671278f: the row's Join Invite dialog presents an alt-identified QR (PNG data URL) plus the visible join code and the canonical /join?code= URL. Test proves the control actionable and the dialog content. Lane-2 smoke adds the clipboard round-trip evidence. |
 | `FLOW-UNITS-16` | units | Accept Invite offers all three invite kinds with actionable mode forms | **new** | `test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable_desktop`<br>`test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable_mobile`<br>`test_smoke_unit_campaign_join.py::test_accept_unit_campaign_invite_from_accept_invite_page` | Reported defect: no Unit Campaign option on Accept Invite. Fixed in integrated parent 9671278f: third toggle (Unit Campaign Invite, ?mode=unit-campaign) renders the shared join workflow. Test asserts all three toggles + unit-mode form + unit-campaign-mode join UI actionable, desktop + mobile; the lane-2 smoke completes a real join through the page. |
 | `FLOW-INVENTORY-01` | inventory | Seed catalog/unit/campaigns for inventory world | **proven** | `test_smoke_custody_and_fulfillment.py::test_seed_catalog_unit_and_campaigns` | Module seeding step. |

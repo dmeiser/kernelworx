@@ -24,8 +24,8 @@ Status legend (mirrored in ``tests/e2e/proof_registry.py`` and
 ``docs/FRONTEND_HAPPY_PATH_PROOF.md``): every test here is a REGRESSION
 GUARD.  The remediation lanes have landed on
 the integrated stack (80a03669 for the §4.3 slot gating and the
-inventory-action overlap fix, 9671278f for the join-QR dialog, the
-create-then-join path, and the Accept Invite unit-campaign mode, 592803ad for
+inventory-action overlap fix, 9671278f for the join-QR dialog and the
+Accept Invite unit-campaign mode, 592803ad for
 the share controls), so green proves the fixes hold and a red run is
 regression evidence — the executable proof that a reported defect came back,
 not a pending fix.
@@ -375,23 +375,23 @@ def test_proof_unit_join_qr_present(owner_page: Page, _module_state: dict[str, o
 
 
 # ---------------------------------------------------------------------------
-# Join WITHOUT an existing seller campaign — create-then-join path (9671278f)
+# Join WITHOUT an existing seller campaign — one-click provision-or-select
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.smoke
 @pytest.mark.slow
 def test_proof_join_unit_campaign_without_seller_campaign(owner_page: Page, _module_state: dict[str, object]) -> None:
-    """A profile with zero campaigns can still join, via the create-then-join path.
+    """A profile with zero campaigns joins with ONE click (no campaign setup).
 
     Regression guard for the reported dead end: ``/join`` used to dead-end on
-    *"This profile has no campaigns yet."* with Join disabled. The fix
-    (9671278f) is frontend-only — no backend contract change: the no-campaigns
-    state offers *Create Campaign* (name/year defaulted to the unit campaign, catalog
-    locked to the unit campaign's), the standard ``CREATE_CAMPAIGN`` mutation
-    runs, the created campaign is auto-selected, and ``JOIN_UNIT_CAMPAIGN``
-    completes with its server-side invariants untouched. The user's scenario —
-    no pre-existing campaign — is still the actor here.
+    *"This profile has no campaigns yet."* with Join disabled, then offered a
+    create-campaign detour. The product correction (one-click join) removes
+    the seller-campaign decision from the client entirely: the profile pick is
+    the only selection, *Join Campaign* is the single action, and the server
+    provisions or selects the seller campaign inside the join transaction
+    (deterministic + idempotent, membership-write invariants untouched). The
+    user's scenario — no pre-existing campaign — is still the actor here.
     """
     seeded = _require(_module_state, "seeded")
     fresh_name = f"Proof Joiner {uuid4().hex[:8]}"
@@ -407,36 +407,26 @@ def test_proof_join_unit_campaign_without_seller_campaign(owner_page: Page, _mod
     units.wait_for_join_workflow_active()
     units.select_profile(fresh_name)
 
-    # The former dead end now offers the obvious create path, and Join stays
-    # locked until a campaign on the unit catalog exists (server invariant).
-    expect(owner_page.get_by_text("This profile has no campaigns yet").first).to_be_visible(timeout=15_000)
-    create_prompt = owner_page.get_by_role("button", name="Create Campaign", exact=True).first
-    expect_actionable(owner_page, create_prompt, name="Create Campaign prompt (no-campaigns join state)")
-    expect(units.get_by_role_button("Join Campaign")).to_be_disabled()
+    # The one-click contract: no campaign picker, no create-campaign prompt,
+    # no campaign-management vocabulary — Join is the single action.
+    expect(owner_page.get_by_label("Campaign")).to_have_count(0)
+    expect(owner_page.get_by_role("button", name="Create Campaign")).to_have_count(0)
+    expect(owner_page.get_by_text("no campaigns yet")).to_have_count(0)
+    capture_evidence(owner_page, FLOW_JOIN_NO_CAMPAIGN, "one-click-join-state")
 
-    dialog = units.open_create_join_campaign_dialog()
-    expect_actionable(
-        owner_page, dialog.get_by_label("Campaign Name").first, name="Campaign Name (create-for-join dialog)"
-    )
-    assert units.create_join_campaign_default_name(dialog) == seeded.unit_campaign_name, (
-        "The new campaign must default to the unit campaign's name"
-    )
-    assert units.locked_catalog_label_visible(dialog), "The catalog must be locked to the unit campaign's"
-    capture_evidence(owner_page, FLOW_JOIN_NO_CAMPAIGN, "create-campaign-for-join-dialog")
-
-    units.submit_create_join_campaign_dialog(dialog, campaign_name=f"Proof Join Seller Campaign {uuid4().hex[:8]}")
-
-    # The created campaign is auto-selected and unlocks the join.
     join_button = units.get_by_role_button("Join Campaign")
-    expect_actionable(owner_page, join_button, name="Join Campaign (after auto-selected created campaign)")
-    capture_evidence(owner_page, FLOW_JOIN_NO_CAMPAIGN, "join-unlocked-after-create")
+    expect_actionable(owner_page, join_button, name="Join Campaign (one-click, zero-campaign profile)")
+    capture_evidence(owner_page, FLOW_JOIN_NO_CAMPAIGN, "join-actionable")
     join_button.click()
     alert = owner_page.get_by_role("alert").first
     expect(alert).to_be_visible(timeout=15_000)
     assert "successfully joined" in alert.inner_text().lower(), (
         f"Join success message expected; got: {alert.inner_text()!r}"
     )
-    capture_evidence(owner_page, FLOW_JOIN_NO_CAMPAIGN, "join-success-after-create")
+    assert seeded.unit_campaign_name in alert.inner_text(), (
+        f"Success alert must name the unit campaign; got: {alert.inner_text()!r}"
+    )
+    capture_evidence(owner_page, FLOW_JOIN_NO_CAMPAIGN, "join-success-one-click")
 
     # The membership renders on the unit's Campaigns tab.
     units.goto_unit(seeded.unit_id)
