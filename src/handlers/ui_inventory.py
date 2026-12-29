@@ -175,8 +175,43 @@ def _reversed_fulfillment_ids(order: Mapping[str, Any]) -> set[str]:
     return {target for target in targets if target is not None}
 
 
+def _fulfillment_product_names(order: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+    by_line: dict[str, str] = {}
+    by_product: dict[str, str] = {}
+    for line in order.get("lineItems") or []:
+        product_id = str(line.get("productId") or "")
+        product_name = str(line.get("productName") or product_id)
+        by_line[str(line["lineItemId"])] = product_name
+        by_product[product_id] = product_name
+    return by_line, by_product
+
+
+def _decorate_single_fulfillment(
+    entry: Mapping[str, Any],
+    by_line: Mapping[str, str],
+    by_product: Mapping[str, str],
+) -> dict[str, Any]:
+    item = dict(entry)
+    line_id = str(item.get("lineItemId") or "")
+    product_id = str(item.get("productId") or "")
+    item["productName"] = by_line.get(line_id) or by_product.get(product_id) or product_id
+    return item
+
+
+def _decorate_fulfillments(order: Mapping[str, Any]) -> list[dict[str, Any]]:
+    by_line, by_product = _fulfillment_product_names(order)
+    return [_decorate_single_fulfillment(entry, by_line, by_product) for entry in order.get("fulfillments") or []]
+
+
 def _decorate_orders(orders: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    return [{**dict(order), "reversedFulfillmentIds": _reversed_fulfillment_ids(order)} for order in orders]
+    return [
+        {
+            **dict(order),
+            "fulfillments": _decorate_fulfillments(order),
+            "reversedFulfillmentIds": _reversed_fulfillment_ids(order),
+        }
+        for order in orders
+    ]
 
 
 def _receipt_payload(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -302,6 +337,7 @@ def _panel_html(
         active_members=[member for member in members if member.get("status") == "ACTIVE"],
         movements=movements_data["movements"],
         next_token=movements_data["nextToken"],
+        append_mode=False,
         movement_labels=_MOVEMENT_LABELS,
         warning_banner=warning_banner,
         format_date=_format_short_date,
@@ -324,6 +360,7 @@ def _movements_html(req: HttpRequest) -> HttpResponse:
         uc_encoded=quote(str(ids.ensure_unit_campaign_id(req.path_params["unitCampaignId"])), safe=""),
         movements=movements_data["movements"],
         next_token=movements_data["nextToken"],
+        append_mode=req.query_params.get("append") == "1",
         product_names=product_names,
         movement_labels=_MOVEMENT_LABELS,
         format_date=_format_short_date,
@@ -350,6 +387,7 @@ def _fulfillment_html(
         uc_encoded=quote(unit_campaign_id, safe=""),
         orders=_decorate_orders(orders_data["orders"]),
         next_token=orders_data["nextToken"],
+        append_mode=req.query_params.get("append") == "1",
         movement_labels=_MOVEMENT_LABELS,
         warning_banner=warning_banner,
         format_date=_format_short_date,

@@ -17,7 +17,7 @@
       {{ chip('Primary basis: ' ~ ('After Assignments' if council_need_basis == 'AFTER_ASSIGNMENTS' else 'Physical Stock'), variant='primary') }}
     </div>
     {% if products %}
-    <div class="kw-table-wrap kw-table-wrap--borderless">
+    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Inventory positions table">
       <table class="kw-table kw-table--compact">
         <thead class="kw-table-head-muted">
           <tr>
@@ -88,6 +88,9 @@
       </div>
     </div>
 
+    <div id="kw-product-error-{{ loop.index }}" class="kw-error-slot"></div>
+
+    {% if p.inCatalog %}
     <div class="kw-stack">
       <form
         class="kw-unit-form-grid"
@@ -95,9 +98,9 @@
         hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/receipts"
         hx-target="#kw-uc-tab-panel"
         hx-swap="innerHTML"
-        hx-target-404="#kw-inventory-error"
-        hx-target-409="#kw-inventory-error"
-        hx-target-422="#kw-inventory-error"
+        hx-target-404="#kw-product-error-{{ loop.index }}"
+        hx-target-409="#kw-product-error-{{ loop.index }}"
+        hx-target-422="#kw-product-error-{{ loop.index }}"
       >
         <input type="hidden" name="productId" value="{{ p.productId }}">
         <input type="hidden" name="expectedVersion" value="{{ p.version }}">
@@ -123,9 +126,9 @@
         hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/adjustments"
         hx-target="#kw-uc-tab-panel"
         hx-swap="innerHTML"
-        hx-target-404="#kw-inventory-error"
-        hx-target-409="#kw-inventory-error"
-        hx-target-422="#kw-inventory-error"
+        hx-target-404="#kw-product-error-{{ loop.index }}"
+        hx-target-409="#kw-product-error-{{ loop.index }}"
+        hx-target-422="#kw-product-error-{{ loop.index }}"
       >
         <input type="hidden" name="productId" value="{{ p.productId }}">
         <input type="hidden" name="expectedVersion" value="{{ p.version }}">
@@ -151,9 +154,9 @@
         hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/council-on-order"
         hx-target="#kw-uc-tab-panel"
         hx-swap="innerHTML"
-        hx-target-404="#kw-inventory-error"
-        hx-target-409="#kw-inventory-error"
-        hx-target-422="#kw-inventory-error"
+        hx-target-404="#kw-product-error-{{ loop.index }}"
+        hx-target-409="#kw-product-error-{{ loop.index }}"
+        hx-target-422="#kw-product-error-{{ loop.index }}"
       >
         <input type="hidden" name="productId" value="{{ p.productId }}">
         <input type="hidden" name="expectedVersion" value="{{ p.version }}">
@@ -180,9 +183,9 @@
         hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/custody/issue"
         hx-target="#kw-uc-tab-panel"
         hx-swap="innerHTML"
-        hx-target-404="#kw-inventory-error"
-        hx-target-409="#kw-inventory-error"
-        hx-target-422="#kw-inventory-error"
+        hx-target-404="#kw-product-error-{{ loop.index }}"
+        hx-target-409="#kw-product-error-{{ loop.index }}"
+        hx-target-422="#kw-product-error-{{ loop.index }}"
       >
         <input type="hidden" name="productId" value="{{ p.productId }}">
         <input type="hidden" name="expectedBalanceVersion" value="{{ p.version }}">
@@ -213,13 +216,16 @@
       </form>
       {% endif %}
     </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">This product is no longer in the active catalog. Historical balances remain visible; any remaining Scout custody can still be returned below.</p>
+    {% endif %}
   </section>
   {% endfor %}
 
   <section class="kw-paper kw-paper--padded" aria-labelledby="kw-custody-heading">
     <h2 id="kw-custody-heading" class="kw-h6 kw-gutter-bottom">Scout Custody</h2>
     {% if custody_balances %}
-    <div class="kw-table-wrap kw-table-wrap--borderless">
+    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Scout custody table">
       <table class="kw-table kw-table--compact">
         <thead class="kw-table-head-muted">
           <tr>
@@ -244,15 +250,16 @@
             <td>{{ c.productName }}</td>
             <td class="kw-text-right kw-mono">{{ c.withScoutQty }}</td>
             <td class="kw-text-right">
+              <div id="kw-custody-error-{{ loop.index }}" class="kw-error-slot"></div>
               <form
                 class="kw-unit-form-grid"
                 data-rotate-idempotency-on-edit
                 hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/custody/return"
                 hx-target="#kw-uc-tab-panel"
                 hx-swap="innerHTML"
-                hx-target-404="#kw-inventory-error"
-                hx-target-409="#kw-inventory-error"
-                hx-target-422="#kw-inventory-error"
+                hx-target-404="#kw-custody-error-{{ loop.index }}"
+                hx-target-409="#kw-custody-error-{{ loop.index }}"
+                hx-target-422="#kw-custody-error-{{ loop.index }}"
               >
                 <input type="hidden" name="profileId" value="{{ c.profileId }}">
                 <input type="hidden" name="productId" value="{{ c.productId }}">

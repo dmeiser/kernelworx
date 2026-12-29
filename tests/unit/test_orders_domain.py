@@ -190,6 +190,61 @@ def test_plan_line_fulfillment_and_errors() -> None:
     assert over_exc.value.details == {"subcode": "OVER_FULFILLMENT"}
 
 
+def test_plan_line_fulfillment_enforces_embedded_limit_and_keeps_reversal_headroom() -> None:
+    existing = [
+        {
+            "fulfillmentId": f"f-{i}",
+            "recordType": "FULFILLMENT",
+            "lineItemId": "l1",
+            "productId": "PRODUCT#butter",
+            "quantity": 1,
+            "source": "EXTERNAL_COUNCIL",
+        }
+        for i in range(orders.MAX_EMBEDDED_FULFILLMENTS)
+    ]
+    order: dict[str, Any] = {
+        "orderId": "ORDER#cap",
+        "fulfillmentVersion": orders.MAX_EMBEDDED_FULFILLMENTS,
+        "lineItems": [
+            {
+                "lineItemId": "l1",
+                "productId": "PRODUCT#butter",
+                "quantity": orders.MAX_EMBEDDED_FULFILLMENTS + 5,
+                "fulfilledQuantity": orders.MAX_EMBEDDED_FULFILLMENTS,
+            }
+        ],
+        "fulfillments": existing,
+    }
+    with pytest.raises(AppError) as cap_exc:
+        orders.plan_line_fulfillment(
+            order,
+            line_item_id="l1",
+            source="EXTERNAL_COUNCIL",
+            quantity=1,
+            actor_account_id="ACCOUNT#admin",
+            actor_label="Alex",
+            created_at="2026-10-10T15:00:00Z",
+            reason="",
+            fulfillment_id="f-overflow",
+            movement_id="m-overflow",
+        )
+    assert cap_exc.value.error_code == ErrorCode.CONFLICT
+    assert cap_exc.value.details == {"subcode": "FULFILLMENT_HISTORY_LIMIT"}
+
+    # Reversals remain allowed even when the fulfillment cap has been reached.
+    rev = orders.plan_fulfillment_reversal(
+        order,
+        target_fulfillment_id="f-0",
+        actor_account_id="ACCOUNT#admin",
+        actor_label="Alex",
+        created_at="2026-10-10T16:00:00Z",
+        reason="undo",
+        reversal_id="r-0",
+        movement_id="m-r-0",
+    )
+    assert rev.updated_lines[0]["fulfilledQuantity"] == orders.MAX_EMBEDDED_FULFILLMENTS - 1
+
+
 def test_plan_fulfillment_reversal_and_errors() -> None:
     order: dict[str, Any] = {
         "orderId": "ORDER#1",

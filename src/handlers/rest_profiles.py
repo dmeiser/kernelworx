@@ -259,7 +259,7 @@ def _query_newest_active_campaign(profile_id: str) -> dict[str, Any] | None:
         {
             "IndexName": "profileId-createdAt-index",
             "KeyConditionExpression": Key("profileId").eq(profile_id),
-            "FilterExpression": Attr("isActive").ne(False),
+            "FilterExpression": Attr("isActive").not_exists() | Attr("isActive").ne(False),
             "ScanIndexForward": False,
             "Limit": 5,
         },

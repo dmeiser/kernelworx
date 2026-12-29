@@ -1072,3 +1072,98 @@ def test_fulfill_and_reverse_all_sources_and_errors() -> None:
     assert rc_put["order"]["fulfillmentVersion"] == 4
     assert _ledger().get_item(Key={"pk": UC_PK, "sk": f"BAL#{BUTTER}"})["Item"]["kernelPhysicalQty"] == 1
     assert _ledger().get_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_1}#{BUTTER}"})["Item"]["withScoutQty"] == 1
+
+
+def test_idempotency_fingerprint_scopes_order_and_fulfillment_ids() -> None:
+    _seed_base()
+    _seed_order("ORDER#camp-1#o1")
+    _seed_order("ORDER#camp-1#o2")
+    status, f1 = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23camp-1%23o1/fulfill",
+        body={
+            "lineItemId": "line-1",
+            "source": "EXTERNAL_COUNCIL",
+            "quantity": 1,
+            "expectedFulfillmentVersion": 0,
+            "idempotencyKey": "shared-fulfill-key",
+        },
+    )
+    assert status == 200
+    # Reusing the same idempotency key on a different order must fail instead of silently replaying o1.
+    status, mismatch = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23camp-1%23o2/fulfill",
+        body={
+            "lineItemId": "line-1",
+            "source": "EXTERNAL_COUNCIL",
+            "quantity": 1,
+            "expectedFulfillmentVersion": 0,
+            "idempotencyKey": "shared-fulfill-key",
+        },
+    )
+    assert status == 400
+    assert "Idempotency key reused" in mismatch["error"]["message"]
+
+    status, f2 = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23camp-1%23o2/fulfill",
+        body={
+            "lineItemId": "line-1",
+            "source": "EXTERNAL_COUNCIL",
+            "quantity": 1,
+            "expectedFulfillmentVersion": 0,
+            "idempotencyKey": "o2-fulfill-key",
+        },
+    )
+    assert status == 200
+    fid1 = f1["fulfillment"]["fulfillmentId"]
+    fid2 = f2["fulfillment"]["fulfillmentId"]
+    status, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23camp-1%23o1/fulfillments/{fid1}/reverse",
+        body={"expectedFulfillmentVersion": 1, "idempotencyKey": "shared-rev-key"},
+    )
+    assert status == 200
+    status, rev_mismatch = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23camp-1%23o2/fulfillments/{fid2}/reverse",
+        body={"expectedFulfillmentVersion": 1, "idempotencyKey": "shared-rev-key"},
+    )
+    assert status == 400
+    assert "Idempotency key reused" in rev_mismatch["error"]["message"]
+
+
+def test_off_catalog_product_custody_return_and_in_catalog_flag() -> None:
+    _seed_base()
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"CUSTODY#{SCOUT_1}#PRODUCT#removed",
+            "profileId": SCOUT_1,
+            "campaignId": CAMP_1,
+            "productId": "PRODUCT#removed",
+            "withScoutQty": 2,
+            "version": 1,
+        }
+    )
+    status, inv = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}")
+    assert status == 200
+    by_pid = {p["productId"]: p for p in inv["products"]}
+    assert by_pid[BUTTER]["inCatalog"] is True
+    assert by_pid["PRODUCT#removed"]["inCatalog"] is False
+
+    status, returned = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return",
+        body={
+            "profileId": SCOUT_1,
+            "productId": "PRODUCT#removed",
+            "quantity": 2,
+            "expectedBalanceVersion": 0,
+            "expectedCustodyVersion": 1,
+        },
+    )
+    assert status == 201
+    assert returned["custody"]["withScoutQty"] == 0
+    assert returned["balance"]["kernelPhysicalQty"] == 2

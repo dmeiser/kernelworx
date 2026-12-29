@@ -331,7 +331,7 @@ class InventoryPage(BasePage):
             row = history_rows.nth(idx)
             cells = [cell.strip() for cell in row.locator("td").all_inner_texts()]
             btn = row.locator('button[data-testid^="reverse-btn-"]')
-            if len(cells) >= 2 and cells[0] == "FULFILLMENT" and cells[1] == source and btn.count() > 0:
+            if len(cells) >= 3 and cells[1] == "FULFILLMENT" and cells[2] == source and btn.count() > 0:
                 test_id = btn.first.get_attribute("data-testid") or ""
                 return test_id.removeprefix("reverse-btn-")
         raise AssertionError(f"No reversible FULFILLMENT row with source={source!r} found for {order_id}")

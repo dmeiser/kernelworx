@@ -168,15 +168,15 @@ def _seed_base(*, is_active: bool = True, basis: str = "PHYSICAL_STOCK", include
     )
 
 
-def _seed_order(*, fulfilled: int = 0) -> None:
+def _seed_order(*, order_id: str = ORDER_1, fulfilled: int = 0) -> None:
     _orders().put_item(
         Item={
             "campaignId": CAMP_1,
-            "orderId": ORDER_1,
+            "orderId": order_id,
             "profileId": SCOUT_1,
             "unitId": UNIT_PK,
             "unitCampaignId": UC_PK,
-            "orderSortKey": f"2026-10-01T00:00:00.000000Z#{ORDER_1}",
+            "orderSortKey": f"2026-10-01T00:00:00.000000Z#{order_id}",
             "orderDate": "2026-10-01",
             "status": "CONFIRMED",
             "customerName": "Confidential Buyer",
@@ -393,9 +393,30 @@ def test_ui_panel_mutations_xss_escaping_and_conflicts() -> None:
     m2 = _ui_call(
         "GET",
         f"/api/ui/inventory/unit-campaigns/{ENC_UC}/movements",
-        query={"limit": "2", "nextToken": unquote(next_token)},
+        query={"limit": "2", "nextToken": unquote(next_token), "append": "1"},
     )
     assert m2["statusCode"] == 200
+    assert 'id="kw-movements-load-more"' in m2["body"]
+    assert "hx-swap-oob=" in m2["body"]
+    assert "<table" not in m2["body"]
+
+    # Fulfillment append mode returns article cards + OOB load-more wrapper.
+    _seed_order(order_id="ORDER#camp-1#o-1")
+    _seed_order(order_id="ORDER#camp-1#o-2")
+    f1 = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/fulfillment", query={"limit": "1"})
+    assert f1["statusCode"] == 200
+    assert "Load More Orders" in f1["body"]
+    f_soup = BeautifulSoup(f1["body"], "html.parser")
+    f_token = re.search(r"nextToken=([^&]+)", f_soup.select_one("button[hx-get]")["hx-get"]).group(1)
+    f2 = _ui_call(
+        "GET",
+        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/fulfillment",
+        query={"limit": "1", "nextToken": unquote(f_token), "append": "1"},
+    )
+    assert f2["statusCode"] == 200
+    assert 'id="kw-orders-load-more"' in f2["body"]
+    assert "hx-swap-oob=" in f2["body"]
+    assert "data-kw-unit-campaign-panel" not in f2["body"]
 
 
 def test_ui_fulfillment_redaction_actions_and_conflicts() -> None:

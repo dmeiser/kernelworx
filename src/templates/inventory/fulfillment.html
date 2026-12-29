@@ -1,5 +1,178 @@
-{# cspell:ignore hx kw urlencode #}
+{# cspell:ignore beforeend endmacro hx kw urlencode #}
 {% from 'partials/macros.html' import callout, chip %}
+{% macro order_cards(orders, uc_encoded, format_date, new_idempotency_key) %}
+{% for order in orders %}
+<article class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-order-heading-{{ order.orderId }}">
+  <div class="kw-unit-table-meta">
+    <div>
+      <h3 id="kw-order-heading-{{ order.orderId }}" class="kw-h6 kw-mono">{{ order.orderId }}</h3>
+      <p class="kw-caption kw-text-muted">
+        Scout: {{ order.sellerName or order.profileId }} · Ordered {{ format_date(order.orderDate) or order.orderDate }} · Version {{ order.fulfillmentVersion }}
+      </p>
+    </div>
+    {{ chip(order.status or 'PENDING', variant='default') }}
+  </div>
+
+  <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Order line items for {{ order.orderId }}">
+    <table class="kw-table kw-table--compact">
+      <thead class="kw-table-head-muted">
+        <tr>
+          <th scope="col">Product</th>
+          <th scope="col" class="kw-text-right">Ordered</th>
+          <th scope="col" class="kw-text-right">Fulfilled</th>
+          <th scope="col" class="kw-text-right">Remaining</th>
+          <th scope="col">Fulfill</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for line in order.lineItems %}
+        <tr>
+          <td>{{ line.productName or line.productId }}</td>
+          <td class="kw-text-right kw-mono">{{ line.quantity }}</td>
+          <td class="kw-text-right kw-mono">{{ line.fulfilledQuantity }}</td>
+          <td class="kw-text-right kw-mono">{{ line.remainingQuantity }}</td>
+          <td>
+            {% if line.remainingQuantity > 0 %}
+            <form
+              class="kw-unit-form-grid"
+              data-testid="fulfill-form-{{ order.orderId }}-{{ line.lineItemId }}"
+              data-rotate-idempotency-on-edit
+              hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/orders/{{ order.orderId | urlencode }}/fulfill"
+              hx-target="#kw-uc-tab-panel"
+              hx-swap="innerHTML"
+              hx-target-404="#kw-fulfillment-error"
+              hx-target-409="#kw-fulfillment-error"
+              hx-target-422="#kw-fulfillment-error"
+            >
+              <input type="hidden" name="lineItemId" value="{{ line.lineItemId }}">
+              <input type="hidden" name="expectedFulfillmentVersion" value="{{ order.fulfillmentVersion }}">
+              <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+              <div class="kw-field">
+                <label class="kw-label" for="kw-fulfill-source-{{ order.orderId }}-{{ line.lineItemId }}">Source</label>
+                <div class="kw-input-box">
+                  <select id="kw-fulfill-source-{{ order.orderId }}-{{ line.lineItemId }}" class="kw-select" name="source" required>
+                    <option value="KERNEL_STOCK">Kernel Stock</option>
+                    <option value="SCOUT_CUSTODY">Scout Custody</option>
+                    <option value="EXTERNAL_COUNCIL">External Council</option>
+                  </select>
+                </div>
+              </div>
+              <div class="kw-field">
+                <label class="kw-label" for="kw-fulfill-qty-{{ order.orderId }}-{{ line.lineItemId }}">Quantity</label>
+                <div class="kw-input-box">
+                  <input
+                    id="kw-fulfill-qty-{{ order.orderId }}-{{ line.lineItemId }}"
+                    class="kw-input"
+                    type="number"
+                    name="quantity"
+                    min="1"
+                    max="{{ line.remainingQuantity }}"
+                    step="1"
+                    value="1"
+                    required
+                  >
+                </div>
+              </div>
+              <div class="kw-field">
+                <label class="kw-label" for="kw-fulfill-reason-{{ order.orderId }}-{{ line.lineItemId }}">Reason (optional)</label>
+                <div class="kw-input-box">
+                  <input id="kw-fulfill-reason-{{ order.orderId }}-{{ line.lineItemId }}" class="kw-input" type="text" name="reason" maxlength="500">
+                </div>
+              </div>
+              <button type="submit" class="kw-btn kw-btn--primary kw-btn--sm">Fulfill</button>
+            </form>
+            {% else %}
+            {{ chip('Fulfilled', variant='success') }}
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if order.fulfillments %}
+  <div>
+    <h4 class="kw-body2 kw-gutter-bottom">Fulfillment History</h4>
+    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Fulfillment history for {{ order.orderId }}">
+      <table class="kw-table kw-table--compact">
+        <thead class="kw-table-head-muted">
+          <tr>
+            <th scope="col">Product</th>
+            <th scope="col">Type</th>
+            <th scope="col">Source</th>
+            <th scope="col" class="kw-text-right">Quantity</th>
+            <th scope="col">Actor</th>
+            <th scope="col">Date</th>
+            <th scope="col" class="kw-text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for f in order.fulfillments %}
+          <tr>
+            <td>{{ f.productName }}</td>
+            <td>{{ f.recordType }}</td>
+            <td>{{ f.source }}</td>
+            <td class="kw-text-right kw-mono">{{ f.quantity }}</td>
+            <td>{{ f.actorLabel or f.actorAccountId }}</td>
+            <td>{{ format_date(f.createdAt) or f.createdAt }}</td>
+            <td class="kw-text-right">
+              {% if f.recordType == 'FULFILLMENT' and f.fulfillmentId not in order.reversedFulfillmentIds %}
+              <form
+                data-rotate-idempotency-on-edit
+                hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/orders/{{ order.orderId | urlencode }}/fulfillments/{{ f.fulfillmentId | urlencode }}/reverse"
+                hx-target="#kw-uc-tab-panel"
+                hx-swap="innerHTML"
+                hx-target-404="#kw-fulfillment-error"
+                hx-target-409="#kw-fulfillment-error"
+                hx-target-422="#kw-fulfillment-error"
+              >
+                <input type="hidden" name="expectedFulfillmentVersion" value="{{ order.fulfillmentVersion }}">
+                <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+                <button
+                  type="submit"
+                  class="kw-btn kw-btn--outlined-danger kw-btn--sm"
+                  data-testid="reverse-btn-{{ f.fulfillmentId }}"
+                  aria-label="Reverse {{ f.quantity }} {{ f.productName }} ({{ f.source }})"
+                >
+                  Reverse
+                </button>
+              </form>
+              {% elif f.recordType == 'FULFILLMENT' %}
+              {{ chip('Reversed', variant='filled-default') }}
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+</article>
+{% endfor %}
+{% endmacro %}
+{% macro orders_load_more(uc_encoded, next_token, oob=False) %}
+<div id="kw-orders-load-more"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+  {% if next_token %}
+  <div class="kw-row kw-row--right kw-mt-2">
+    <button
+      type="button"
+      class="kw-btn kw-btn--outlined kw-btn--sm"
+      hx-get="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/fulfillment?nextToken={{ next_token | urlencode }}&amp;append=1"
+      hx-target="#kw-orders-list"
+      hx-swap="beforeend"
+    >
+      Load More Orders
+    </button>
+  </div>
+  {% endif %}
+</div>
+{% endmacro %}
+{% if append_mode %}
+{{ order_cards(orders, uc_encoded, format_date, new_idempotency_key) }}
+{{ orders_load_more(uc_encoded, next_token, oob=True) }}
+{% else %}
 <div class="kw-stack kw-stack--lg" data-kw-unit-campaign-panel>
   <div id="kw-fulfillment-error" class="kw-error-slot">
     {% if warning_banner %}
@@ -14,170 +187,13 @@
     </div>
 
     {% if orders %}
-    <div class="kw-stack kw-stack--lg">
-      {% for order in orders %}
-      <article class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-order-heading-{{ order.orderId }}">
-        <div class="kw-unit-table-meta">
-          <div>
-            <h3 id="kw-order-heading-{{ order.orderId }}" class="kw-h6 kw-mono">{{ order.orderId }}</h3>
-            <p class="kw-caption kw-text-muted">
-              Scout: {{ order.sellerName or order.profileId }} · Ordered {{ format_date(order.orderDate) or order.orderDate }} · Version {{ order.fulfillmentVersion }}
-            </p>
-          </div>
-          {{ chip(order.status or 'PENDING', variant='default') }}
-        </div>
-
-        <div class="kw-table-wrap kw-table-wrap--borderless">
-          <table class="kw-table kw-table--compact">
-            <thead class="kw-table-head-muted">
-              <tr>
-                <th scope="col">Product</th>
-                <th scope="col" class="kw-text-right">Ordered</th>
-                <th scope="col" class="kw-text-right">Fulfilled</th>
-                <th scope="col" class="kw-text-right">Remaining</th>
-                <th scope="col">Fulfill</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for line in order.lineItems %}
-              <tr>
-                <td>{{ line.productName or line.productId }}</td>
-                <td class="kw-text-right kw-mono">{{ line.quantity }}</td>
-                <td class="kw-text-right kw-mono">{{ line.fulfilledQuantity }}</td>
-                <td class="kw-text-right kw-mono">{{ line.remainingQuantity }}</td>
-                <td>
-                  {% if line.remainingQuantity > 0 %}
-                  <form
-                    class="kw-unit-form-grid"
-                    data-testid="fulfill-form-{{ order.orderId }}-{{ line.lineItemId }}"
-                    data-rotate-idempotency-on-edit
-                    hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/orders/{{ order.orderId | urlencode }}/fulfill"
-                    hx-target="#kw-uc-tab-panel"
-                    hx-swap="innerHTML"
-                    hx-target-404="#kw-fulfillment-error"
-                    hx-target-409="#kw-fulfillment-error"
-                    hx-target-422="#kw-fulfillment-error"
-                  >
-                    <input type="hidden" name="lineItemId" value="{{ line.lineItemId }}">
-                    <input type="hidden" name="expectedFulfillmentVersion" value="{{ order.fulfillmentVersion }}">
-                    <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
-                    <div class="kw-field">
-                      <label class="kw-label" for="kw-fulfill-source-{{ order.orderId }}-{{ line.lineItemId }}">Source</label>
-                      <div class="kw-input-box">
-                        <select id="kw-fulfill-source-{{ order.orderId }}-{{ line.lineItemId }}" class="kw-select" name="source" required>
-                          <option value="KERNEL_STOCK">Kernel Stock</option>
-                          <option value="SCOUT_CUSTODY">Scout Custody</option>
-                          <option value="EXTERNAL_COUNCIL">External Council</option>
-                        </select>
-                      </div>
-                    </div>
-                    <div class="kw-field">
-                      <label class="kw-label" for="kw-fulfill-qty-{{ order.orderId }}-{{ line.lineItemId }}">Quantity</label>
-                      <div class="kw-input-box">
-                        <input
-                          id="kw-fulfill-qty-{{ order.orderId }}-{{ line.lineItemId }}"
-                          class="kw-input"
-                          type="number"
-                          name="quantity"
-                          min="1"
-                          max="{{ line.remainingQuantity }}"
-                          step="1"
-                          value="1"
-                          required
-                        >
-                      </div>
-                    </div>
-                    <div class="kw-field">
-                      <label class="kw-label" for="kw-fulfill-reason-{{ order.orderId }}-{{ line.lineItemId }}">Reason (optional)</label>
-                      <div class="kw-input-box">
-                        <input id="kw-fulfill-reason-{{ order.orderId }}-{{ line.lineItemId }}" class="kw-input" type="text" name="reason" maxlength="500">
-                      </div>
-                    </div>
-                    <button type="submit" class="kw-btn kw-btn--primary kw-btn--sm">Fulfill</button>
-                  </form>
-                  {% else %}
-                  {{ chip('Fulfilled', variant='success') }}
-                  {% endif %}
-                </td>
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-
-        {% if order.fulfillments %}
-        <div>
-          <h4 class="kw-body2 kw-gutter-bottom">Fulfillment History</h4>
-          <div class="kw-table-wrap kw-table-wrap--borderless">
-            <table class="kw-table kw-table--compact">
-              <thead class="kw-table-head-muted">
-                <tr>
-                  <th scope="col">Type</th>
-                  <th scope="col">Source</th>
-                  <th scope="col" class="kw-text-right">Quantity</th>
-                  <th scope="col">Actor</th>
-                  <th scope="col">Date</th>
-                  <th scope="col" class="kw-text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {% for f in order.fulfillments %}
-                <tr>
-                  <td>{{ f.recordType }}</td>
-                  <td>{{ f.source }}</td>
-                  <td class="kw-text-right kw-mono">{{ f.quantity }}</td>
-                  <td>{{ f.actorLabel or f.actorAccountId }}</td>
-                  <td>{{ format_date(f.createdAt) or f.createdAt }}</td>
-                  <td class="kw-text-right">
-                    {% if f.recordType == 'FULFILLMENT' and f.fulfillmentId not in order.reversedFulfillmentIds %}
-                    <form
-                      data-rotate-idempotency-on-edit
-                      hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/orders/{{ order.orderId | urlencode }}/fulfillments/{{ f.fulfillmentId | urlencode }}/reverse"
-                      hx-target="#kw-uc-tab-panel"
-                      hx-swap="innerHTML"
-                      hx-target-404="#kw-fulfillment-error"
-                      hx-target-409="#kw-fulfillment-error"
-                      hx-target-422="#kw-fulfillment-error"
-                    >
-                      <input type="hidden" name="expectedFulfillmentVersion" value="{{ order.fulfillmentVersion }}">
-                      <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
-                      <button
-                        type="submit"
-                        class="kw-btn kw-btn--outlined-danger kw-btn--sm"
-                        data-testid="reverse-btn-{{ f.fulfillmentId }}"
-                      >
-                        Reverse
-                      </button>
-                    </form>
-                    {% elif f.recordType == 'FULFILLMENT' %}
-                    {{ chip('Reversed', variant='filled-default') }}
-                    {% endif %}
-                  </td>
-                </tr>
-                {% endfor %}
-              </tbody>
-            </table>
-          </div>
-        </div>
-        {% endif %}
-      </article>
-      {% endfor %}
+    <div id="kw-orders-list" class="kw-stack kw-stack--lg">
+      {{ order_cards(orders, uc_encoded, format_date, new_idempotency_key) }}
     </div>
-    {% if next_token %}
-    <div class="kw-row kw-row--right kw-mt-2">
-      <button
-        type="button"
-        class="kw-btn kw-btn--outlined kw-btn--sm"
-        hx-get="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/fulfillment?nextToken={{ next_token | urlencode }}"
-        hx-target="#kw-uc-tab-panel"
-        hx-swap="innerHTML"
-      >
-        Load More Orders
-      </button>
-    </div>
-    {% endif %}
+    {{ orders_load_more(uc_encoded, next_token) }}
     {% else %}
     <p class="kw-body2 kw-text-muted">No individual Scout orders are linked to this Unit Campaign yet.</p>
     {% endif %}
   </section>
 </div>
+{% endif %}

@@ -17,6 +17,8 @@ else:  # pragma: no cover
 
 FULFILLMENT_MODES: frozenset[str] = frozenset({"STANDARD", "CONSUME_SCOUT_CUSTODY"})
 _CUSTODY_SALE_REASON = "Door-to-door Scout custody sale"
+MAX_EMBEDDED_FULFILLMENTS = 150
+
 _ALLOWLISTED_FULFILLMENT_FIELDS = (
     "fulfillmentId",
     "recordType",
@@ -239,6 +241,10 @@ def _has_existing_reversal(fulfillments: Sequence[dict[str, Any]], target_fulfil
     )
 
 
+def _embedded_fulfillment_count(fulfillments: Sequence[dict[str, Any]]) -> int:
+    return sum(1 for entry in fulfillments if entry.get("recordType") == "FULFILLMENT")
+
+
 def plan_line_fulfillment(
     order: Mapping[str, Any],
     *,
@@ -286,6 +292,12 @@ def plan_line_fulfillment(
         reason=cleaned_reason,
     )
     updated_fulfillments = _copy_mapping_list(order.get("fulfillments"))
+    if _embedded_fulfillment_count(updated_fulfillments) >= MAX_EMBEDDED_FULFILLMENTS:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"Order reached the maximum of {MAX_EMBEDDED_FULFILLMENTS} embedded fulfillments",
+            details={"subcode": "FULFILLMENT_HISTORY_LIMIT"},
+        )
     updated_fulfillments.append(new_fulfillment)
     return LineFulfillmentPlan(
         updated_lines=updated_lines,

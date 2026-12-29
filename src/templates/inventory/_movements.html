@@ -1,6 +1,38 @@
-{# cspell:ignore hx kw urlencode #}
-{% if movements %}
-<div class="kw-table-wrap kw-table-wrap--borderless">
+{# cspell:ignore beforeend endmacro hx kw urlencode #}
+{% macro movement_rows(movements, product_names, movement_labels, format_date) %}
+{% for m in movements %}
+<tr>
+  <td>{{ format_date(m.occurredAt) or m.occurredAt }}</td>
+  <td>{{ movement_labels.get(m.movementType, m.movementType) }}</td>
+  <td>{{ product_names.get(m.productId, m.productId) }}</td>
+  <td class="kw-text-right kw-mono">{{ '+' ~ m.quantityDelta if m.quantityDelta > 0 else m.quantityDelta }}</td>
+  <td>{{ m.actorLabel }}</td>
+  <td>{{ m.reason or '—' }}</td>
+</tr>
+{% endfor %}
+{% endmacro %}
+{% macro movements_load_more(uc_encoded, next_token, oob=False) %}
+<div id="kw-movements-load-more"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+  {% if next_token %}
+  <div class="kw-row kw-row--right kw-mt-2">
+    <button
+      type="button"
+      class="kw-btn kw-btn--outlined kw-btn--sm"
+      hx-get="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/movements?nextToken={{ next_token | urlencode }}&amp;append=1"
+      hx-target="#kw-movements-tbody"
+      hx-swap="beforeend"
+    >
+      Load More
+    </button>
+  </div>
+  {% endif %}
+</div>
+{% endmacro %}
+{% if append_mode %}
+{{ movement_rows(movements, product_names, movement_labels, format_date) }}
+{{ movements_load_more(uc_encoded, next_token, oob=True) }}
+{% elif movements %}
+<div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Inventory movements table">
   <table class="kw-table kw-table--compact">
     <thead class="kw-table-head-muted">
       <tr>
@@ -12,33 +44,12 @@
         <th scope="col">Reason</th>
       </tr>
     </thead>
-    <tbody>
-      {% for m in movements %}
-      <tr>
-        <td>{{ format_date(m.occurredAt) or m.occurredAt }}</td>
-        <td>{{ movement_labels.get(m.movementType, m.movementType) }}</td>
-        <td>{{ product_names.get(m.productId, m.productId) }}</td>
-        <td class="kw-text-right kw-mono">{{ '+' ~ m.quantityDelta if m.quantityDelta > 0 else m.quantityDelta }}</td>
-        <td>{{ m.actorLabel }}</td>
-        <td>{{ m.reason or '—' }}</td>
-      </tr>
-      {% endfor %}
+    <tbody id="kw-movements-tbody">
+      {{ movement_rows(movements, product_names, movement_labels, format_date) }}
     </tbody>
   </table>
 </div>
-{% if next_token %}
-<div class="kw-row kw-row--right kw-mt-2">
-  <button
-    type="button"
-    class="kw-btn kw-btn--outlined kw-btn--sm"
-    hx-get="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/movements?nextToken={{ next_token | urlencode }}"
-    hx-target="#kw-inventory-movements"
-    hx-swap="innerHTML"
-  >
-    Load More
-  </button>
-</div>
-{% endif %}
+{{ movements_load_more(uc_encoded, next_token) }}
 {% else %}
 <p class="kw-body2 kw-text-muted">No inventory movements recorded yet.</p>
 {% endif %}

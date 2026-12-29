@@ -776,17 +776,20 @@ def _build_product_positions(
     we_owe_reserved: Mapping[str, int],
 ) -> list[dict[str, Any]]:
     return [
-        inv_d.compute_product_position(
-            product_id=pid,
-            product_name=product_names[pid],
-            price_cents=_as_int(catalog_products.get(pid, {}).get("priceCents")),
-            balance=balances.get(pid),
-            assigned_open_qty=assigned_open.get(pid, 0),
-            with_scout_qty=with_scout_by_product.get(pid, 0),
-            unfulfilled_individual_order_qty=unfulfilled_orders.get(pid, 0),
-            open_we_owe_remaining_qty=we_owe_remaining.get(pid, 0),
-            open_we_owe_reserved_qty=we_owe_reserved.get(pid, 0),
-        ).to_dict()
+        {
+            **inv_d.compute_product_position(
+                product_id=pid,
+                product_name=product_names[pid],
+                price_cents=_as_int(catalog_products.get(pid, {}).get("priceCents")),
+                balance=balances.get(pid),
+                assigned_open_qty=assigned_open.get(pid, 0),
+                with_scout_qty=with_scout_by_product.get(pid, 0),
+                unfulfilled_individual_order_qty=unfulfilled_orders.get(pid, 0),
+                open_we_owe_remaining_qty=we_owe_remaining.get(pid, 0),
+                open_we_owe_reserved_qty=we_owe_reserved.get(pid, 0),
+            ).to_dict(),
+            "inCatalog": pid in catalog_products,
+        }
         for pid in product_ids
     ]
 
@@ -1132,8 +1135,7 @@ def issue_custody(req: HttpRequest) -> HttpResponse:
     unit_campaign_pk = str(unit_campaign["unitCampaignId"])
     body = _require_dict_body(req.json_body)
     profile_id = _require_profile_id(body.get("profileId"))
-    product = _require_catalog_product(str(unit_campaign["catalogId"]), body.get("productId"))
-    product_id = str(product["productId"])
+    product_id = _require_non_blank_str(body.get("productId"), "productId")
     quantity = inv_d.validate_positive_qty(body.get("quantity"), label="quantity")
     expected_balance_version = inv_d.validate_expected_version(
         body.get("expectedBalanceVersion"), label="expectedBalanceVersion", default=0
@@ -1202,8 +1204,7 @@ def return_custody(req: HttpRequest) -> HttpResponse:
     unit_campaign_pk = str(unit_campaign["unitCampaignId"])
     body = _require_dict_body(req.json_body)
     profile_id = _require_profile_id(body.get("profileId"))
-    product = _require_catalog_product(str(unit_campaign["catalogId"]), body.get("productId"))
-    product_id = str(product["productId"])
+    product_id = _require_non_blank_str(body.get("productId"), "productId")
     quantity = inv_d.validate_positive_qty(body.get("quantity"), label="quantity")
     expected_balance_version = inv_d.validate_expected_version(
         body.get("expectedBalanceVersion"), label="expectedBalanceVersion", default=0
@@ -1413,7 +1414,10 @@ def fulfill_unit_order(req: HttpRequest) -> HttpResponse:
     explicit_custody_version = _optional_expected_version(body.get("expectedCustodyVersion"), "expectedCustodyVersion")
     reason = inv_d.validate_reason(body.get("reason"), required=False)
     idempotency_key = inv_d.validate_optional_idempotency_key(body.get("idempotencyKey"))
-    replay = _check_idempotency_replay(req.caller_account_id, "fulfillOrder", unit_campaign_pk, idempotency_key, body)
+    idem_payload = {"orderId": str(order["orderId"]), **body}
+    replay = _check_idempotency_replay(
+        req.caller_account_id, "fulfillOrder", unit_campaign_pk, idempotency_key, idem_payload
+    )
     if replay is not None:
         return json_response(replay)
     current_fv = _as_int(order.get("fulfillmentVersion"))
@@ -1487,7 +1491,7 @@ def fulfill_unit_order(req: HttpRequest) -> HttpResponse:
         operation="fulfillOrder",
         unit_campaign_pk=unit_campaign_pk,
         idempotency_key=idempotency_key,
-        payload=body,
+        payload=idem_payload,
         result_payload={"order": redacted_order, "fulfillment": plan.new_fulfillment},
         conflict_message=_ORDER_VERSION_MISMATCH_MSG,
     )
@@ -1587,8 +1591,13 @@ def reverse_unit_order_fulfillment(req: HttpRequest) -> HttpResponse:
     explicit_custody_version = _optional_expected_version(body.get("expectedCustodyVersion"), "expectedCustodyVersion")
     reason = inv_d.validate_reason(body.get("reason"), required=False)
     idempotency_key = inv_d.validate_optional_idempotency_key(body.get("idempotencyKey"))
+    idem_payload = {
+        "orderId": str(order["orderId"]),
+        "fulfillmentId": target_fulfillment_id,
+        **body,
+    }
     replay = _check_idempotency_replay(
-        req.caller_account_id, "reverseFulfillment", unit_campaign_pk, idempotency_key, body
+        req.caller_account_id, "reverseFulfillment", unit_campaign_pk, idempotency_key, idem_payload
     )
     if replay is not None:
         return json_response(replay)
@@ -1661,7 +1670,7 @@ def reverse_unit_order_fulfillment(req: HttpRequest) -> HttpResponse:
         operation="reverseFulfillment",
         unit_campaign_pk=unit_campaign_pk,
         idempotency_key=idempotency_key,
-        payload=body,
+        payload=idem_payload,
         result_payload={"order": redacted_order, "reversal": plan.reversal_record},
         conflict_message=_ORDER_VERSION_MISMATCH_MSG,
     )
