@@ -15,6 +15,8 @@
  * `QRCode.toDataURL`) lives in the dialog test, which mocks the encoder.
  */
 
+// cspell:ignore unscannable Rasterizes
+
 import { describe, test, expect } from 'vitest';
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';

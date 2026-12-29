@@ -10,6 +10,8 @@
  * join is accepted.
  */
 
+// cspell:ignore joinability
+
 import { describe, test, expect } from 'vitest';
 import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import type { GqlListCampaignsByProfileQuery } from '../../src/types/graphql-generated';

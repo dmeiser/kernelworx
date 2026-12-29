@@ -15,6 +15,8 @@
  * all describe the same `/join?code=...` destination.
  */
 
+// cspell:ignore joinability
+
 import type { ApolloClient } from '@apollo/client';
 import { isNotFoundError } from './api-utils';
 import { LIST_CAMPAIGNS_BY_PROFILE, LIST_MY_SHARES } from './graphql';

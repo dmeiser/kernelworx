@@ -1,3 +1,4 @@
+# cspell:ignore disjointness DTSTART DTEND unshrunk
 """Smoke tests for the lane-1 remediation: action-label layout robustness,
 shrunk datetime labels, and the §4.3 slot-gating correction.
 
