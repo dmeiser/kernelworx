@@ -117,8 +117,9 @@ vi.mock('../src/components/showSell/EventSlotsAndSignupsSection', () => ({
 }));
 
 vi.mock('../src/components/showSell/EventWorkSection', () => ({
-  EventWorkSection: ({ onChanged }: { onChanged: () => void }) => (
+  EventWorkSection: ({ unitTimezone, onChanged }: { unitTimezone: string; onChanged: () => void }) => (
     <div data-testid="work-section">
+      <span data-testid="work-section-timezone">{unitTimezone}</span>
       <button data-testid="work-section-changed" onClick={onChanged}>
         Changed
       </button>
@@ -713,6 +714,9 @@ describe('ShowAndSellDetailPage', () => {
     await waitFor(() => {
       expect(screen.getByTestId('work-section')).toBeInTheDocument();
     });
+    // The work section receives the dataset's timezone so an unlabeled slot
+    // renders its formatted window instead of a raw slot id.
+    expect(screen.getByTestId('work-section-timezone')).toHaveTextContent('America/Chicago');
     expect(screen.queryByTestId('slots-section')).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: /sales desk/i }));

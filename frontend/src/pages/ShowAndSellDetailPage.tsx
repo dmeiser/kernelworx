@@ -244,8 +244,8 @@ const renderSlotsAndSignupsSection = ({ event, unitTimezone, signups, roster, re
   />
 );
 
-const renderWorkSection = ({ event, signups, refetchAll }: SectionProps) => (
-  <EventWorkSection event={event} signups={signups} onChanged={refetchAll} />
+const renderWorkSection = ({ event, unitTimezone, signups, refetchAll }: SectionProps) => (
+  <EventWorkSection event={event} unitTimezone={unitTimezone} signups={signups} onChanged={refetchAll} />
 );
 
 const renderSalesSection = ({

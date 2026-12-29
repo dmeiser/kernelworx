@@ -953,7 +953,44 @@ describe('ScoutReportPanel', () => {
 
     const commitments = screen.getByRole('table', { name: 'Event commitments' });
     expect(within(commitments).getByText('Morning shift')).toBeInTheDocument();
-    expect(within(commitments).getByText('slot-2')).toBeInTheDocument();
+    // The null-label slot renders its formatted window in the unit's timezone,
+    // never the raw slot id.
+    expect(within(commitments).getByText('Feb 1, 2026, 3:00 AM – 11:00 AM')).toBeInTheDocument();
+  });
+
+  it('renders a null or blank commitment slot label as the formatted window, never the raw slot id', () => {
+    render(
+      <ScoutReportPanel
+        dataset={scoutDataset({
+          commitments: [
+            commitment({
+              slotId: 'slot-null',
+              slotLabel: null,
+              locationName: 'North hall',
+              startAt: '2026-02-01T09:00:00.000Z',
+              endAt: '2026-02-01T17:00:00.000Z',
+            }),
+            commitment({
+              slotId: 'slot-blank',
+              slotLabel: '   ',
+              locationName: 'South hall',
+              startAt: '2026-02-01T09:00:00.000Z',
+              endAt: '2026-02-01T17:00:00.000Z',
+            }),
+          ],
+        })}
+        orders={[]}
+        generatedAt={GENERATED_AT}
+        onRefresh={vi.fn()}
+      />,
+    );
+
+    const commitments = screen.getByRole('table', { name: 'Event commitments' });
+    // 09:00Z–17:00Z = 3:00–11:00 AM CST (Feb 1 = CST, before the March DST change).
+    expect(within(commitments).getAllByText('Feb 1, 2026, 3:00 AM – 11:00 AM')).toHaveLength(2);
+    // The raw slot ids never surface as the slot identity.
+    expect(within(commitments).queryByText('slot-null')).not.toBeInTheDocument();
+    expect(within(commitments).queryByText('slot-blank')).not.toBeInTheDocument();
   });
 
   it('keeps the credit table strictly participant-safe: Event, Date, Credit, Minutes only', () => {

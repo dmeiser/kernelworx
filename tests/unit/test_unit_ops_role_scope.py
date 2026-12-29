@@ -3,10 +3,12 @@
 The unit-operations Lambda runs under the scoped per-domain role in
 ``tofu/application/modules/iam/main.tf``: full CRUD on ``units`` (the primary
 writable DynamoDB table), keyed GetItem/UpdateItem on
-``public_order_throttles``, PutItem/UpdateItem on ``campaigns`` and
-``profiles`` (the one-click join's provision-or-select writes: the campaign
-row a join provisions and the profile's latestCampaignId stamp, #331),
-read-only joins for the authorization reads (accounts, catalogs, campaigns,
+``public_order_throttles``, PutItem + ConditionCheckItem on ``campaigns`` and
+UpdateItem ONLY on ``profiles`` (the one-click join's seller-campaign writes:
+the campaign row a join provisions, the in-transaction check that an existing
+campaign is still joinable, and the profile's latestCampaignId stamp, #331 —
+no whole-item PutItem on ``profiles``), read-only joins for the
+authorization reads (accounts, catalogs, campaigns,
 profiles, shares) and the ledger's
 active-signup guard query (unit_campaign_ledger), and S3 scoped to
 ``payment-qr-codes/units/*``. No Scan anywhere in the unit-ops policy.
@@ -81,10 +83,13 @@ UNIT_OPS_WRITE_ACTIONS = {
 }
 THROTTLE_ACTIONS = {"GetItem", "UpdateItem"}
 READ_ONLY_ACTIONS = {"GetItem", "Query", "BatchGetItem"}
-# The one-click join's provision-or-select writes: the campaigns row a join
-# provisions and the profile's latestCampaignId stamp (#331). Put/Update only.
-PROVISION_WRITE_ACTIONS = {"PutItem", "UpdateItem"}
-PROVISION_WRITE_TABLES = {CAMPAIGNS_TABLE, PROFILES_TABLE}
+# The one-click join's seller-campaign writes, split per table: campaigns
+# carries the provisioned row's PutItem plus the ConditionCheckItem that
+# refuses to bind a membership to a campaign that vanished or deactivated
+# since it was read; profiles carries ONLY the latestCampaignId stamp's
+# UpdateItem (#331) — never a whole-item PutItem.
+CAMPAIGN_JOIN_ACTIONS = {"PutItem", "ConditionCheckItem"}
+PROFILE_STAMP_ACTIONS = {"UpdateItem"}
 READ_ONLY_TABLES = {ACCOUNTS_TABLE, CATALOGS_TABLE, CAMPAIGNS_TABLE, PROFILES_TABLE, SHARES_TABLE, LEDGER_TABLE}
 ALLOWED_S3_OPERATIONS = {"PutObject", "GetObject", "DeleteObject"}
 ALLOWED_S3_PREFIX = "payment-qr-codes/units/"
@@ -165,9 +170,12 @@ def assert_within_unit_ops_role_scope(recorder: ApiCallRecorder, *, expect_dynam
             assert op in UNIT_OPS_WRITE_ACTIONS, f"unexpected units action: {op}"
         elif table == THROTTLES_TABLE:
             assert op in THROTTLE_ACTIONS, f"throttle table write action beyond Get/Update: {op}"
-        elif table in PROVISION_WRITE_TABLES:
-            allowed = READ_ONLY_ACTIONS | PROVISION_WRITE_ACTIONS
-            assert op in allowed, f"action beyond the join provisioning grants: {op} on {table}"
+        elif table == CAMPAIGNS_TABLE:
+            allowed = READ_ONLY_ACTIONS | CAMPAIGN_JOIN_ACTIONS
+            assert op in allowed, f"action beyond the join campaign grants: {op} on campaigns"
+        elif table == PROFILES_TABLE:
+            allowed = READ_ONLY_ACTIONS | PROFILE_STAMP_ACTIONS
+            assert op in allowed, f"action beyond the latestCampaignId stamp grant: {op} on profiles"
         elif table in READ_ONLY_TABLES:
             assert op in READ_ONLY_ACTIONS, f"write action on a read-only joined table: {op} on {table}"
         else:
@@ -397,7 +405,7 @@ class TestPaymentConfirm:
 
 
 class TestJoinAndRemove:
-    """join/remove: authorization reads stay read-only; the explicit join's writes ride the units table, and the one-click join's provisioning writes ride the campaigns/profiles Put/Update grants."""
+    """join/remove: authorization reads stay read-only; the explicit join's writes ride the units table plus the campaigns ConditionCheckItem bind check, and the one-click join's provisioning writes ride the campaigns PutItem / profiles UpdateItem grants."""
 
     def test_join(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
         _seed_uc_row_and_pointer()
@@ -417,11 +425,14 @@ class TestJoinAndRemove:
         assert ("GetItem", PROFILES_TABLE) in api_calls.dynamodb_calls
         assert ("GetItem", CAMPAIGNS_TABLE) in api_calls.dynamodb_calls
         assert ("PutItem", UNITS_TABLE) in api_calls.dynamodb_calls
+        # The bind-existing path queues the in-transaction campaign
+        # existence/isActive check (ConditionCheckItem on campaigns).
+        assert ("ConditionCheckItem", CAMPAIGNS_TABLE) in api_calls.dynamodb_calls
 
     def test_join_auto_provision(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
         # The one-click join (no campaignId) on a zero-campaign profile: the
         # provisioned campaign row and the latestCampaignId stamp are the only
-        # campaigns/profiles writes, and both stay inside the Put/Update grant.
+        # campaigns/profiles writes, and both stay inside the split grants.
         _seed_uc_row_and_pointer()
         tables.profiles.put_item(
             Item={"ownerAccountId": DB_CALLER, "profileId": PROFILE_ID, "sellerName": "Sam Seller"}
@@ -433,10 +444,14 @@ class TestJoinAndRemove:
         assert ("PutItem", CAMPAIGNS_TABLE) in api_calls.dynamodb_calls
         assert ("UpdateItem", PROFILES_TABLE) in api_calls.dynamodb_calls
         assert ("PutItem", UNITS_TABLE) in api_calls.dynamodb_calls
-        # No delete/condition-check escalation on the provisioned tables.
+        # The provision path queues no campaign-bind check, and neither table
+        # receives a DeleteItem or a whole-item PutItem on profiles.
+        assert ("ConditionCheckItem", CAMPAIGNS_TABLE) not in api_calls.dynamodb_calls
         for op, table in api_calls.dynamodb_calls:
-            if table in (CAMPAIGNS_TABLE, PROFILES_TABLE):
-                assert op in PROVISION_WRITE_ACTIONS | {"GetItem", "Query", "BatchGetItem"}, f"{op} on {table}"
+            if table == CAMPAIGNS_TABLE:
+                assert op in CAMPAIGN_JOIN_ACTIONS | READ_ONLY_ACTIONS, f"{op} on campaigns"
+            if table == PROFILES_TABLE:
+                assert op in PROFILE_STAMP_ACTIONS | READ_ONLY_ACTIONS, f"{op} on profiles"
 
     def test_remove(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
         _seed_unit()
@@ -474,11 +489,21 @@ class TestTofuRoleScopeTieIn:
     def test_table_key_scopes(self) -> None:
         normalized = " ".join(IAM_MAIN_TF.read_text().split())
         assert 'unit_ops_write_table_keys = ["units"]' in normalized
-        assert 'unit_ops_provision_table_keys = ["campaigns", "profiles"]' in normalized
         assert (
             'unit_ops_read_table_keys = ["accounts", "catalogs", "campaigns", "profiles", "shares", "unit_campaign_ledger"]'
             in normalized
         )
+        # The per-table split replaced the old combined provision local.
+        assert "unit_ops_provision" not in normalized
+
+    def test_split_provision_statements(self) -> None:
+        normalized = " ".join(IAM_MAIN_TF.read_text().split())
+        # campaigns: the provisioned row's PutItem + the bind check's ConditionCheckItem.
+        assert 'actions = ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]' in normalized
+        assert 'resources = [var.dynamodb_table_arns["campaigns"]]' in normalized
+        # profiles: the latestCampaignId stamp's UpdateItem ONLY — no PutItem.
+        assert 'actions = ["dynamodb:UpdateItem"]' in normalized
+        assert 'resources = [var.dynamodb_table_arns["profiles"]]' in normalized
 
     def test_granted_actions(self) -> None:
         text = IAM_MAIN_TF.read_text()

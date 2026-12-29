@@ -596,12 +596,13 @@ const CancelShowAndSellDialog: React.FC<CancelShowAndSellDialogProps> = ({ event
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   /**
-   * What the cancellation does — stated in the dialog because the action is
-   * offered on events that already ran (ACTIVE/ENDED/REOPENED), where the
-   * blast radius is larger than for a pre-start event.
+   * What cancelling does AND what blocks it — stated in the dialog because the
+   * action is offered on events that already ran (ACTIVE/ENDED/REOPENED), and
+   * the backend refuses a cancel while the event still carries live sales,
+   * open We Owe obligations, or stranded finalization variance.
    */
   const impactNote =
-    'Cancelling releases the event’s reserved stock, cancels its signups and commitments, and zeroes its slot counts. Recorded sales and We Owe obligations are unaffected. This cannot be undone.';
+    'Cancelling releases the event’s open stock allocations, cancels its active scout signups and commitments, and zeroes its slot counts. This cannot be undone. An event cannot be cancelled while it still has active (non-voided) sales, open We Owe obligations, or stock variance from a prior finalization — void any mistaken sales, or finalize the event to settle its real sales, first.';
 
   const handleClose = (): void => {
     if (!isLoading) {

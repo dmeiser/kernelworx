@@ -23,6 +23,7 @@ import userEvent from '@testing-library/user-event';
 import { GraphQLError } from 'graphql';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
+import { InMemoryCache } from '@apollo/client';
 import { MemoryRouter, Routes, Route, Link } from 'react-router-dom';
 
 // Fixed idempotency key so the join mutation mock can match variables exactly.
@@ -180,9 +181,9 @@ const joinSuccessMock: MockedResponse = {
   result: joinSuccessResult,
 };
 
-const renderPage = (initialEntry: string, mocks: MockedResponse[]) =>
+const renderPage = (initialEntry: string, mocks: MockedResponse[], cache?: InMemoryCache) =>
   render(
-    <MockedProvider mocks={mocks}>
+    <MockedProvider mocks={mocks} cache={cache}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
           <Route path="/join" element={<JoinUnitCampaignPage />} />
@@ -287,6 +288,82 @@ describe('JoinUnitCampaignPage', () => {
     renderPage('/join?code=FAILED1', [profilesMock, emptySharesMock, errorMock]);
 
     expect(await screen.findByText(/Lookup service unavailable/i)).toBeInTheDocument();
+  });
+
+  test('the join-code lookup re-fetches from the network on a repeat Look Up (network-only)', async () => {
+    const user = userEvent.setup();
+    // Two mocks for the SAME code return different campaigns. A repeat lookup
+    // served from cache would keep showing the FIRST campaign; one that
+    // re-fetches (fetchPolicy: 'network-only') shows the SECOND.
+    const firstMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'JOIN123' } },
+      result: { data: { unitCampaignJoinInfo: { ...baseJoinInfo, campaignName: 'Campaign Alpha' } } },
+    };
+    const secondMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'JOIN123' } },
+      result: { data: { unitCampaignJoinInfo: { ...baseJoinInfo, campaignName: 'Campaign Beta' } } },
+    };
+    renderPage('/join', [profilesMock, emptySharesMock, firstMock, secondMock]);
+
+    const codeInput = (await screen.findByLabelText(/Join Code/i)) as HTMLInputElement;
+    await user.type(codeInput, 'JOIN123');
+    await user.click(screen.getByRole('button', { name: /Look Up/i }));
+    expect(await screen.findByText(/Campaign Alpha/)).toBeInTheDocument();
+
+    // A repeat lookup of the SAME code hits the network again, so it renders the
+    // second (freshly fetched) campaign instead of the cached first one.
+    await user.click(screen.getByRole('button', { name: /Look Up/i }));
+    expect(await screen.findByText(/Campaign Beta/)).toBeInTheDocument();
+    expect(screen.queryByText(/Campaign Alpha/)).not.toBeInTheDocument();
+  });
+
+  test('ignores a lookup that resolves after the join code was edited (stale result)', async () => {
+    const user = userEvent.setup();
+    // A slow lookup for JOIN123: it resolves long after the code is edited.
+    const slowJoinInfoMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'JOIN123' } },
+      result: { data: { unitCampaignJoinInfo: baseJoinInfo } },
+      delay: 700,
+    };
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, slowJoinInfoMock]);
+
+    // The auto-lookup is in flight. Edit the code before it resolves:
+    // handleCodeChange bumps the request id, so the in-flight lookup is stale.
+    const codeInput = (await screen.findByLabelText(/Join Code/i)) as HTMLInputElement;
+    await user.clear(codeInput);
+    await user.type(codeInput, 'JOIN999');
+
+    // Wait past the slow lookup's delay. Its completion must be discarded as
+    // stale, so Springfield Pack never appears — the reset alone is not enough,
+    // because a stale completion would re-apply it.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1000);
+    });
+    expect(screen.queryByText('Springfield Pack')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pack 124/)).not.toBeInTheDocument();
+  });
+
+  test('a successful join evicts the cached campaign and profile list fields', async () => {
+    const user = userEvent.setup();
+    const cache = new InMemoryCache();
+    const evictSpy = vi.spyOn(cache, 'evict');
+    const gcSpy = vi.spyOn(cache, 'gc');
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, joinSuccessMock], cache);
+
+    // Auto-lookup resolves, then the one-click join runs.
+    expect(await screen.findByText('Springfield Pack')).toBeInTheDocument();
+    await selectProfile(/Scout Alpha/i);
+    await user.click(screen.getByRole('button', { name: /Join Campaign/i }));
+
+    // The success panel confirms the join landed; handleJoinCompleted then
+    // evicts both cached list fields and collects garbage so the next read
+    // refetches instead of showing a stale pre-join snapshot.
+    expect(await screen.findByText(/Successfully joined/i)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(evictSpy).toHaveBeenCalledWith({ fieldName: 'listCampaignsByProfile' });
+      expect(evictSpy).toHaveBeenCalledWith({ fieldName: 'listMyProfiles' });
+      expect(gcSpy).toHaveBeenCalled();
+    });
   });
 
   test('merges LIST_MY_SHARES WRITE profiles and filters out READ shares', async () => {
@@ -558,5 +635,48 @@ describe('JoinUnitCampaignPage', () => {
     const joinButton = await screen.findByRole('button', { name: /Join Campaign/i });
     expect(joinButton).toBeDisabled();
     expect(await screen.findByText('Springfield Pack')).toBeInTheDocument();
+  });
+
+  test('ignores a stale lookup rejection after the user edits the code and resets when navigating to an empty code', async () => {
+    const user = userEvent.setup();
+    const slowErrorMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'SLOW999' } },
+      delay: 80,
+      error: new Error('stale network failure'),
+    };
+    render(
+      <MockedProvider mocks={[profilesMock, emptySharesMock, slowErrorMock, joinInfoMock]}>
+        <MemoryRouter initialEntries={['/join?code=SLOW999']}>
+          <Routes>
+            <Route
+              path="/join"
+              element={
+                <>
+                  <Link to="/join">Clear Code</Link>
+                  <JoinUnitCampaignPage />
+                </>
+              }
+            />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    // Edit the code while the failing lookup is still in flight; its rejection
+    // must be ignored once superseded.
+    const input = await screen.findByLabelText(/Join Code/i);
+    await user.clear(input);
+    await user.type(input, 'JOIN123');
+    await user.click(screen.getByRole('button', { name: /Look Up/i }));
+
+    expect(await screen.findByText('Springfield Pack')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 110));
+    expect(screen.queryByText(/stale network failure/i)).not.toBeInTheDocument();
+
+    // Navigating to /join (empty code) resets the lookup state cleanly.
+    await user.click(screen.getByRole('link', { name: 'Clear Code' }));
+    await waitFor(() => {
+      expect(screen.queryByText('Springfield Pack')).not.toBeInTheDocument();
+    });
   });
 });

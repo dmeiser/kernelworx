@@ -32,7 +32,7 @@ import { formatCents } from '../../lib/money';
 import { downloadTableCsv, downloadWorkbookXlsx } from '../../lib/reportExport';
 import { downloadSignupIcs } from '../../lib/buildSignupIcs';
 import type { SignupIcsInput } from '../../lib/buildSignupIcs';
-import { buildScoutCampaignReport } from '../../lib/reports/buildScoutCampaignReport';
+import { buildScoutCampaignReport, commitmentSlotCell } from '../../lib/reports/buildScoutCampaignReport';
 import { formatPrintTimestamp } from '../../lib/printSheets';
 import type {
   ApprovedCredit,
@@ -122,11 +122,11 @@ function custodyScopeRows(scopes: CustodyScope[]): (string | number)[][] {
   return scopes.map((scope) => [scope.productName, scope.withScoutQty]);
 }
 
-/** The commitments as display rows: location, slot (its label when it has one), start, end, minutes logged. */
+/** The commitments as display rows: location, slot (label or formatted window, never a raw id), start, end, minutes logged. */
 function commitmentRows(commitments: ScoutCommitment[], timeZone: string): (string | number)[][] {
   return commitments.map((commitment) => [
     commitment.locationName,
-    commitment.slotLabel ?? commitment.slotId,
+    commitmentSlotCell(commitment),
     formatPrintTimestamp(commitment.startAt, timeZone),
     formatPrintTimestamp(commitment.endAt, timeZone),
     commitment.actualMinutes,

@@ -3,8 +3,9 @@
  * event (Show & Sell, slice 3C).
  *
  * Renders one confirmation row per ACTIVE scout signup: the scout's name
- * (falling back to the profile id), the signup's slot with its label and
- * whole-minute duration ("N min max"), the minutes already confirmed for
+ * (falling back to the profile id), the signup's slot (its stored label, else
+ * its formatted time window in the unit's timezone — never the raw slot id)
+ * and whole-minute duration ("N min max"), the minutes already confirmed for
  * that signup, and an editable minutes input seeded with the current
  * confirmation. Saving validates every draft as a whole number within
  * 0..the slot duration - 0 removes the scout's confirmation, 1..duration
@@ -25,6 +26,7 @@ import { Alert, Button, Stack, TextField, Typography } from '@mui/material';
 
 import { CONFIRM_SHOW_AND_SELL_WORK } from '../../lib/showAndSellGraphql';
 import { createIdempotencyKey } from '../../lib/idempotency';
+import { formatWindowInTimezone } from '../../lib/zoneTime';
 import type {
   GqlConfirmWorkEntryInput,
   GqlShowAndSellFieldsFragment,
@@ -53,12 +55,21 @@ const slotForSignup = (signup: SignupRow, slots: SlotRow[]): SlotRow | undefined
 const slotDurationMinutes = (slot: SlotRow): number =>
   Math.round((Date.parse(slot.endAt) - Date.parse(slot.startAt)) / 60000);
 
-/** The signup's slot label, falling back to the slot id. */
-const slotLabelFor = (slot: SlotRow | undefined, signup: SignupRow): string => {
+/**
+ * The signup's slot display label: a non-blank stored label, else the slot's
+ * formatted time window in the unit's timezone, else (only when the event no
+ * longer carries the slot at all) the slot id. A null/blank label NEVER falls
+ * through to the raw 36-char slotId UUID — the window is the readable identity.
+ */
+const slotDisplayLabel = (slot: SlotRow | undefined, signup: SignupRow, unitTimezone: string): string => {
   if (slot === undefined) {
     return signup.slotId;
   }
-  return slot.label ?? signup.slotId;
+  const label = slot.label?.trim();
+  if (label) {
+    return label;
+  }
+  return formatWindowInTimezone(slot.startAt, slot.endAt, unitTimezone);
 };
 
 /** The signup's slot max minutes; 0 when the event no longer carries the slot. */
@@ -81,7 +92,12 @@ interface WorkRow {
 }
 
 /** The active signup rows paired with their slots and draft values. */
-const buildWorkRows = (event: EventRow, signups: SignupRow[], overrides: Record<string, string>): WorkRow[] =>
+const buildWorkRows = (
+  event: EventRow,
+  signups: SignupRow[],
+  overrides: Record<string, string>,
+  unitTimezone: string,
+): WorkRow[] =>
   signups
     .filter((signup) => signup.status === 'ACTIVE')
     .map((signup) => {
@@ -89,7 +105,7 @@ const buildWorkRows = (event: EventRow, signups: SignupRow[], overrides: Record<
       return {
         signup,
         name: scoutName(signup),
-        slotLabel: slotLabelFor(slot, signup),
+        slotLabel: slotDisplayLabel(slot, signup, unitTimezone),
         duration: maxMinutesFor(slot),
         draft: overrides[workKey(signup)] ?? String(signup.actualMinutes),
       };
@@ -227,12 +243,13 @@ const WorkBody: React.FC<WorkBodyProps> = ({ rows, disabled, onDraftChange, onSu
 
 export interface EventWorkSectionProps {
   event: EventRow;
+  unitTimezone: string;
   signups: SignupRow[];
   onChanged: () => Promise<unknown> | void;
 }
 
 /** The work confirmation section for one Show & Sell event. */
-export const EventWorkSection: React.FC<EventWorkSectionProps> = ({ event, signups, onChanged }) => {
+export const EventWorkSection: React.FC<EventWorkSectionProps> = ({ event, unitTimezone, signups, onChanged }) => {
   const [draftOverrides, setDraftOverrides] = useState<Record<string, string>>({});
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -243,7 +260,7 @@ export const EventWorkSection: React.FC<EventWorkSectionProps> = ({ event, signu
     },
   });
 
-  const rows = buildWorkRows(event, signups, draftOverrides);
+  const rows = buildWorkRows(event, signups, draftOverrides, unitTimezone);
 
   const handleDraftChange = (key: string, value: string) => {
     setDraftOverrides((prev) => ({ ...prev, [key]: value }));

@@ -1225,7 +1225,7 @@ _WINDOW_DASH = "–"
 
 
 def _event_card_geometry_pairs(card: Locator) -> list[tuple[str, Locator]]:
-    """The event card's window line vs every chip and its Open action.
+    """The event card's window line vs every chip and its Open Event, Edit, and Cancel Event actions.
 
     Mirrors the proof suite's ``_event_card_pairs`` (kept local so this
     module stays self-contained): the window line is the only ``p`` pairing
@@ -1243,6 +1243,11 @@ def _event_card_geometry_pairs(card: Locator) -> list[tuple[str, Locator]]:
     for index in range(chips.count()):
         pairs.append((f"event card chip #{index}", chips.nth(index)))
     pairs.append(("Open Event action", card.get_by_role("button", name="Open Event", exact=True)))
+    # The only caller measures an ACTIVE event (the all-day window contains
+    # now), which both isEditable and isCancellable admit: Edit and Cancel
+    # Event render beside Open Event and join the measured pairs.
+    pairs.append(("Edit action", card.get_by_role("button", name="Edit", exact=True)))
+    pairs.append(("Cancel Event action", card.get_by_role("button", name="Cancel Event", exact=True)))
     return pairs
 
 
@@ -1256,8 +1261,9 @@ def test_event_card_long_text_never_overlap(
 
     The card stacks its lines in a vertical ``Stack`` and wraps its
     chip/action row (``flexWrap: 'wrap'``), so long text must push layout,
-    never interleave: the window line, every chip, and *Open Event* stay
-    pairwise disjoint at both the desktop and the phone viewport.
+    never interleave: the window line, every chip, and the *Open Event*,
+    *Edit*, and *Cancel Event* actions stay pairwise disjoint at both the
+    desktop and the phone viewport.
     """
     unit_id = _require(_module_state, "unit_id")
     unit_campaign_id = _require(_module_state, "unit_campaign_id")

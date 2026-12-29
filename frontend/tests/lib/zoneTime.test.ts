@@ -10,7 +10,12 @@
  */
 
 import { describe, expect, test } from 'vitest';
-import { formatWindowInTimezone, instantFromWallClock, wallClockInTimezone } from '../../src/lib/zoneTime';
+import {
+  formatDateInTimezone,
+  formatWindowInTimezone,
+  instantFromWallClock,
+  wallClockInTimezone,
+} from '../../src/lib/zoneTime';
 
 describe('wallClockInTimezone', () => {
   test('reads a winter instant in the unit zone', () => {
@@ -113,6 +118,51 @@ describe('instantFromWallClock', () => {
 
   test.each(['25:00', '10:60', '9:5', 'ab:cd', ''])('refuses the unparseable time %j', (timeRaw) => {
     expect(instantFromWallClock('2026-01-15', timeRaw, 'America/Chicago')).toBeNull();
+  });
+
+  test('rejects a sub-1000 year (an intermediate <input type="date"> value)', () => {
+    // "0202-04-01" is what a date input yields mid-typing; it must resolve to
+    // null, never feed a NaN year into the numeric offset math and crash.
+    expect(instantFromWallClock('0202-04-01', '09:00', 'UTC')).toBeNull();
+    expect(instantFromWallClock('0001-01-01', '09:00', 'UTC')).toBeNull();
+    expect(instantFromWallClock('0999-12-31', '23:59', 'UTC')).toBeNull();
+  });
+
+  test('returns null for an empty or unknown timezone instead of mis-reading the wall time as UTC', () => {
+    // A wall-clock conversion never silently re-interprets the input as UTC.
+    expect(instantFromWallClock('2026-01-15', '09:00', '')).toBeNull();
+    expect(instantFromWallClock('2026-01-15', '09:00', '   ')).toBeNull();
+    expect(instantFromWallClock('2026-01-15', '09:00', 'Not/AZone')).toBeNull();
+  });
+
+  test('resolves a UTC+ fall-back time to its first (DST) occurrence (Europe/Berlin)', () => {
+    // Europe/Berlin DST ends 2026-10-25: 02:30 occurs twice (CEST then CET);
+    // the first occurrence (CEST, UTC+2) is 00:30Z, matching the Python mirror.
+    expect(instantFromWallClock('2026-10-25', '02:30', 'Europe/Berlin')).toBe('2026-10-25T00:30:00.000Z');
+  });
+
+  test('resolves a UTC+ fall-back time to its first occurrence (Australia/Sydney)', () => {
+    // Australia/Sydney DST ends 2026-04-05: 02:30 occurs twice (daylight time
+    // UTC+11, then standard time UTC+10); the first occurrence is
+    // 2026-04-04T15:30Z, matching the Python mirror.
+    expect(instantFromWallClock('2026-04-05', '02:30', 'Australia/Sydney')).toBe('2026-04-04T15:30:00.000Z');
+  });
+});
+
+describe('display helpers degrade to UTC on an empty or unknown timezone', () => {
+  test('wallClockInTimezone renders the instant in UTC without throwing', () => {
+    expect(wallClockInTimezone('2026-01-15T15:00:00.000Z', '')).toEqual({ date: '2026-01-15', time: '15:00' });
+    expect(wallClockInTimezone('2026-01-15T15:00:00.000Z', 'Not/AZone')).toEqual({
+      date: '2026-01-15',
+      time: '15:00',
+    });
+  });
+
+  test('formatDateInTimezone and formatWindowInTimezone render in UTC without throwing', () => {
+    expect(formatDateInTimezone('2026-01-15T15:00:00.000Z', 'Not/AZone')).toBe('Jan 15, 2026');
+    expect(formatWindowInTimezone('2026-01-15T15:00:00.000Z', '2026-01-15T17:30:00.000Z', '')).toBe(
+      'Jan 15, 2026, 3:00 PM – 5:30 PM',
+    );
   });
 });
 

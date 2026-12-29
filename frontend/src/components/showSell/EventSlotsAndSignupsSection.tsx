@@ -32,9 +32,11 @@
  * (if any) rides through an edit untouched so it is never silently
  * erased. Start/end are time-only inputs on the event's date, converted
  * to ISO UTC instants in the UNIT's timezone by `zoneTime` (never the
- * browser's); a legacy slot whose stored window falls off the event date
- * keeps full datetime-local inputs so editing it cannot move it onto the
- * event date.
+ * browser's); a slot whose stored window falls off the event date, or whose
+ * stored instant sits on the second occurrence of an ambiguous DST fall-back
+ * (which `instantFromWallClock` resolves to the first), keeps full
+ * datetime-local inputs and its stored instants so editing it cannot move it
+ * onto the event date or an hour.
  */
 
 import React, { useRef, useState } from 'react';
@@ -182,10 +184,25 @@ const isOutsideEventWindow = (
  */
 type SlotDialogMode = 'time-only' | 'legacy';
 
-/** True when the slot's stored window falls entirely on the event's date. */
-const slotFitsEventDate = (slot: SlotRow, eventDate: string, unitTimezone: string): boolean =>
-  wallClockInTimezone(slot.startAt, unitTimezone).date === eventDate &&
-  wallClockInTimezone(slot.endAt, unitTimezone).date === eventDate;
+/**
+ * True when one stored instant can be re-expressed as a time-only input on
+ * the event's date WITHOUT changing: its wall clock falls on ``eventDate``
+ * AND re-deriving through ``instantFromWallClock`` yields the identical
+ * instant. An ambiguous DST fall-back instant stored on its second
+ * (standard-time) occurrence fails this round-trip — the wall time resolves
+ * to the first (DST) occurrence — so the dialog must not offer it as a
+ * time-only input that would silently move the slot.
+ */
+const slotInstantRoundTrips = (iso: string, eventDate: string, unitTimezone: string): boolean => {
+  const wall = wallClockInTimezone(iso, unitTimezone);
+  const resolved = instantFromWallClock(eventDate, wall.time, unitTimezone);
+  return wall.date === eventDate && resolved !== null && new Date(resolved).getTime() === new Date(iso).getTime();
+};
+
+/** True when the slot's stored window needs full datetime-local inputs. */
+const slotNeedsLegacyInputs = (slot: SlotRow, eventDate: string, unitTimezone: string): boolean =>
+  !slotInstantRoundTrips(slot.startAt, eventDate, unitTimezone) ||
+  !slotInstantRoundTrips(slot.endAt, eventDate, unitTimezone);
 
 /** Resolves one dialog start/end input to its ISO UTC instant in the unit's zone. */
 const resolveDialogInstant = (
@@ -203,6 +220,35 @@ const resolveDialogInstant = (
   }
   return instantFromWallClock(eventDate, raw, unitTimezone);
 };
+
+/**
+ * The instant a dialog start/end input submits. An existing slot's stored
+ * instant is kept VERBATIM while its input is untouched, so a capacity-only
+ * edit can never move an ambiguous DST fall-back slot to the other
+ * occurrence; a changed (or new) input resolves through the unit's zone.
+ */
+const resolveSubmissionInstant = (
+  preserved: string | null,
+  raw: string,
+  prefill: string,
+  mode: SlotDialogMode,
+  eventDate: string,
+  unitTimezone: string,
+): string | null => {
+  if (preserved !== null && raw === prefill) {
+    return preserved;
+  }
+  return resolveDialogInstant(raw, mode, eventDate, unitTimezone);
+};
+
+/**
+ * The instants an existing slot preserves across an edit: a null (new) slot has
+ * none. Split out so the dialog's submit handler stays within the complexity
+ * budget — `slot?.startAt ?? null` and its end twin each add a branch the
+ * handler does not need to own.
+ */
+const preservedSlotInstants = (slot: SlotRow | null): { startAt: string | null; endAt: string | null } =>
+  slot === null ? { startAt: null, endAt: null } : { startAt: slot.startAt, endAt: slot.endAt };
 
 /** Validates that start and end resolve, start < end, and the window stays inside the event. */
 const validateSlotWindow = (
@@ -226,23 +272,15 @@ const validateSlotWindow = (
   return { ok: true, startAt, endAt };
 };
 
-/** Validates the slot form: a valid window inside the event and a capacity from 1 to 100. */
+/** Validates the slot form: a valid resolved window inside the event and a capacity from 1 to 100. */
 const validateSlotForm = (
-  startRaw: string,
-  endRaw: string,
+  startAt: string | null,
+  endAt: string | null,
   capacityRaw: string,
-  mode: SlotDialogMode,
-  eventDate: string,
   eventStartAt: string,
   eventEndAt: string,
-  unitTimezone: string,
 ): SlotValidation => {
-  const window = validateSlotWindow(
-    resolveDialogInstant(startRaw, mode, eventDate, unitTimezone),
-    resolveDialogInstant(endRaw, mode, eventDate, unitTimezone),
-    eventStartAt,
-    eventEndAt,
-  );
+  const window = validateSlotWindow(startAt, endAt, eventStartAt, eventEndAt);
   if (!window.ok) {
     return { ok: false, error: window.error };
   }
@@ -285,10 +323,10 @@ const slotDialogSetup = (
   slot: SlotRow | null,
   eventStartAt: string,
   unitTimezone: string,
-): { mode: SlotDialogMode; eventDate: string; legacyMode: boolean; initials: { startRaw: string; endRaw: string; capacityRaw: string } } => {
+): { mode: SlotDialogMode; eventDate: string; initials: { startRaw: string; endRaw: string; capacityRaw: string } } => {
   const eventDate = wallClockInTimezone(eventStartAt, unitTimezone).date;
-  const legacyMode = slot !== null && !slotFitsEventDate(slot, eventDate, unitTimezone);
-  return { mode: legacyMode ? 'legacy' : 'time-only', eventDate, legacyMode, initials: slotDialogInitials(slot, legacyMode, unitTimezone) };
+  const legacyMode = slot !== null && slotNeedsLegacyInputs(slot, eventDate, unitTimezone);
+  return { mode: legacyMode ? 'legacy' : 'time-only', eventDate, initials: slotDialogInitials(slot, legacyMode, unitTimezone) };
 };
 
 /** The submission a slot dialog saves: the validated window plus the carried label. */
@@ -322,8 +360,10 @@ interface SlotDialogProps {
  * There is deliberately no Label field: the slot's readable identity is its
  * start–end window (the card renders it), so a name would be redundant work.
  * Start/end are time-only inputs on the event's date, converted to ISO UTC
- * instants in the unit's timezone; a legacy slot whose stored window falls
- * off the event date keeps full datetime-local inputs.
+ * instants in the unit's timezone; a slot whose stored window falls off the
+ * event date, or whose stored instant sits on the second occurrence of an
+ * ambiguous DST fall-back, keeps full datetime-local inputs and its stored
+ * instants so editing it cannot silently move it.
  */
 const SlotDialog: React.FC<SlotDialogProps> = ({
   title,
@@ -335,7 +375,7 @@ const SlotDialog: React.FC<SlotDialogProps> = ({
   onClose,
   onSubmit,
 }) => {
-  const { mode, eventDate, legacyMode, initials } = slotDialogSetup(slot, eventStartAt, unitTimezone);
+  const { mode, eventDate, initials } = slotDialogSetup(slot, eventStartAt, unitTimezone);
   const [startRaw, setStartRaw] = useState(initials.startRaw);
   const [endRaw, setEndRaw] = useState(initials.endRaw);
   const [capacityRaw, setCapacityRaw] = useState(initials.capacityRaw);
@@ -349,16 +389,13 @@ const SlotDialog: React.FC<SlotDialogProps> = ({
   };
 
   const handleSubmit = async (): Promise<void> => {
-    const validated = validateSlotForm(
-      startRaw,
-      endRaw,
-      capacityRaw,
-      mode,
-      eventDate,
-      eventStartAt,
-      eventEndAt,
-      unitTimezone,
-    );
+    // An untouched time input on an existing slot keeps its stored instant
+    // verbatim, so a capacity-only edit can never move an ambiguous DST
+    // fall-back slot to the other occurrence.
+    const preserved = preservedSlotInstants(slot);
+    const startAt = resolveSubmissionInstant(preserved.startAt, startRaw, initials.startRaw, mode, eventDate, unitTimezone);
+    const endAt = resolveSubmissionInstant(preserved.endAt, endRaw, initials.endRaw, mode, eventDate, unitTimezone);
+    const validated = validateSlotForm(startAt, endAt, capacityRaw, eventStartAt, eventEndAt);
     if (!validated.ok) {
       setFormError(validated.error);
       return;
@@ -375,7 +412,7 @@ const SlotDialog: React.FC<SlotDialogProps> = ({
     }
   };
 
-  const inputType = legacyMode ? 'datetime-local' : 'time';
+  const inputType = mode === 'legacy' ? 'datetime-local' : 'time';
 
   return (
     <Dialog open onClose={handleClose} fullWidth>
@@ -414,7 +451,7 @@ const SlotDialog: React.FC<SlotDialogProps> = ({
             required
           />
           <Typography variant="body2" color="text.secondary">
-            {legacyMode
+            {mode === 'legacy'
               ? 'This slot keeps full date-and-time inputs: its stored window does not fall on the event date.'
               : `Slots run on ${formatDateInTimezone(eventStartAt, unitTimezone)} in ${unitTimezone}.`}
           </Typography>

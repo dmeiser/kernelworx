@@ -686,9 +686,16 @@ def _seed_finalization(
     *,
     event_id: str = EVENT_ID,
     version_number: int = 1,
+    status: str = "APPROVED",
     credits: Optional[List[Dict[str, Any]]] = None,
+    return_lines: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
-    """Seed one APPROVED FINAL# row carrying the given scout credits."""
+    """Seed one FINAL# row carrying the given scout credits and reconciliation lines.
+
+    ``return_lines`` mirrors the stored ``returnLines`` shape: each line's
+    ``varianceQty`` is the incremental physical adjustment that finalization
+    applied to its product's BAL# row (the cancel guard sums them per product).
+    """
     if credits is None:
         credits = [
             {
@@ -701,24 +708,25 @@ def _seed_finalization(
                 "totalCreditCents": 2 * PRICE_CENTS,
             }
         ]
-    tables.unit_campaign_ledger.put_item(
-        Item={
-            "pk": LEDGER_PK,
-            "sk": f"FINAL#{event_id}#{version_number:04d}",
-            "finalizationId": finalization_id,
-            "showAndSellId": event_id,
-            "unitCampaignId": UC_ID,
-            "versionNumber": version_number,
-            "sourceEventVersion": version_number,
-            "status": "APPROVED",
-            "wholePoolCents": 2 * PRICE_CENTS,
-            "saleCount": 1,
-            "totalConfirmedMinutes": 30,
-            "credits": credits,
-            "createdAt": _ts(timedelta(days=-7)),
-            "updatedAt": _ts(timedelta(days=-7)),
-        }
-    )
+    item: Dict[str, Any] = {
+        "pk": LEDGER_PK,
+        "sk": f"FINAL#{event_id}#{version_number:04d}",
+        "finalizationId": finalization_id,
+        "showAndSellId": event_id,
+        "unitCampaignId": UC_ID,
+        "versionNumber": version_number,
+        "sourceEventVersion": version_number,
+        "status": status,
+        "wholePoolCents": 2 * PRICE_CENTS,
+        "saleCount": 1,
+        "totalConfirmedMinutes": 30,
+        "credits": credits,
+        "createdAt": _ts(timedelta(days=-7)),
+        "updatedAt": _ts(timedelta(days=-7)),
+    }
+    if return_lines is not None:
+        item["returnLines"] = return_lines
+    tables.unit_campaign_ledger.put_item(Item=item)
 
 
 def _seed_credit_summary(
@@ -1146,6 +1154,11 @@ class TestShowSellMutations:
         _seed_commitment(slot_start, slot_end)
         _seed_commit_guard(version=1)
         _seed_allocation(slot_start, slot_end)
+        # The ARCH-1 guard's three ledger reads, each in a non-blocking shape: a
+        # voided sale, a CLOSED obligation, and a zero-variance finalization.
+        _seed_sale_row(status="VOIDED")
+        _seed_obligation(status="CLOSED", fulfilled=5, remaining=0)
+        _seed_finalization(return_lines=[{"productId": PRODUCT, "varianceQty": 0}])
         api_calls.attach()
         view = _ss_dispatch(
             "cancelShowAndSell",
@@ -1163,7 +1176,15 @@ class TestShowSellMutations:
         assert ("DeleteItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the commitment releases with the cancel"
         assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls
         assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls
-        assert ("GetItem", CATALOGS_TABLE) in api_calls.dynamodb_calls, "the release movement names the products"
+        # The ARCH-1 guard reads the SALE#/WE_OWE#/FINAL# prefixes and the cascade the
+        # ALLOC#/SIGNUP# prefixes -- every read is a ledger Query, inside the role's scope.
+        assert ("Query", LEDGER_TABLE) in api_calls.dynamodb_calls, "the cancel guard reads the ledger prefixes"
+        # PERF-1: the cascade reads neither the catalog (product names) nor the profiles
+        # seller-name GSI -- both were dead weight inside the OCC window and are gone.
+        assert ("GetItem", CATALOGS_TABLE) not in api_calls.dynamodb_calls, "the cancel no longer reads the catalog"
+        assert ("Query", PROFILES_TABLE) not in api_calls.dynamodb_calls, (
+            "the cancelled signups need no seller-name GSI"
+        )
 
 
 class TestShowSellDatasetQueries:

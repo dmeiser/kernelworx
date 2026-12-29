@@ -28,14 +28,14 @@ overlaps — the remediation lanes (80a03669, 9671278f) have landed, so green
 proves the fixes hold and red is regression evidence, not a pending fix.
 
 The measured pairs cover every element that shares a surface with the window
-text: on the event card, the location heading and the Edit action join the
-window line, chips, and Open Event; on the event page header, the location
-title joins the window subtitle, status chip, and Printable Sheets (the
-header's action slot has no Edit — Edit lives on the card). The two stress
-tests re-measure the same extended pairs under a ~110-character location and
-the all-day single-day window ("12:00 AM – 11:59 PM"), the longest window
-text the single-day model can render, where the defect class is most likely
-to reappear.
+text: on the event card, the location heading and the Edit and Cancel Event
+actions join the window line, chips, and Open Event; on the event page
+header, the location title joins the window subtitle, status chip, and
+Printable Sheets (the header's action slot has no Edit — Edit lives on the
+card). The two stress tests re-measure the same extended pairs under a
+~110-character location and the all-day single-day window ("12:00 AM –
+11:59 PM"), the longest window text the single-day model can render, where
+the defect class is most likely to reappear.
 """
 
 from __future__ import annotations
@@ -173,10 +173,11 @@ def _event_card_pairs(page: Page, seeded: SeededUnitCampaign, location: str) -> 
     """Return every element sharing the event card surface as named locators.
 
     The pairs cover the location heading, the window line, every chip, and
-    the card's actions (Open Event + Edit) — the full set that stacks or
-    wraps around the datetime text, so a collision with any neighbour fails.
-    The heading locator mirrors the page object's card anchor (the location
-    name is the card's first line) so this module stays self-contained.
+    the card's actions (Open Event, Edit, Cancel Event) — the full set that
+    stacks or wraps around the datetime text, so a collision with any
+    neighbour fails.  The heading locator mirrors the page object's card
+    anchor (the location name is the card's first line) so this module stays
+    self-contained.
     """
     ss = ShowAndSellPage(page)
     ss.goto_campaign(seeded.unit_id, seeded.unit_campaign_id)
@@ -194,9 +195,11 @@ def _event_card_pairs(page: Page, seeded: SeededUnitCampaign, location: str) -> 
     for index in range(chips.count()):
         pairs.append((f"event card chip #{index}", chips.nth(index)))
     pairs.append(("Open Event action", card.get_by_role("button", name="Open Event", exact=True)))
-    # isEditable excludes FINALIZED/CANCELLED only, so an ACTIVE event always
-    # carries the Edit action next to Open Event.
+    # isEditable excludes FINALIZED/CANCELLED only, and isCancellable admits
+    # every unlocked status, so an ACTIVE event always carries both the Edit
+    # and the Cancel Event actions next to Open Event.
     pairs.append(("Edit action", card.get_by_role("button", name="Edit", exact=True)))
+    pairs.append(("Cancel Event action", card.get_by_role("button", name="Cancel Event", exact=True)))
     return pairs
 
 
@@ -226,7 +229,8 @@ def test_proof_event_card_long_text_never_overlap(owner_page: Page, _module_stat
     The stress surface for the reported defect class: the card stacks its
     lines and wraps its chip/action row, so long text must push the layout,
     never interleave. Measures the same extended pairs (location heading,
-    window line, chips, Open Event, Edit) at desktop and at 390x844.
+    window line, chips, Open Event, Edit, Cancel Event) at desktop and at
+    390x844.
     """
     seeded = _require_seeded(_module_state)
     ss = ShowAndSellPage(owner_page)

@@ -26,14 +26,11 @@ are run-scoped (unique suffixes) and are left to the suite's cleanup harness.
 
 import re
 import time
-import urllib.parse
 from uuid import uuid4
 
 import pytest
 from playwright.sync_api import Browser, Page, expect
 
-from tests.e2e.pages.campaign_page import CampaignPage
-from tests.e2e.pages.dashboard_page import DashboardPage
 from tests.e2e.pages.units_page import UnitsPage
 from tests.e2e.utils.auth import login_as_readonly
 
@@ -365,37 +362,24 @@ def test_create_unit_campaign_and_join_code(
 @pytest.mark.smoke
 @pytest.mark.slow
 def test_join_unit_campaign_membership_and_removal(
-    owner_page: Page, ensure_owner_profile: str, ensure_owner_catalog: None, _module_state: dict[str, str]
+    owner_page: Page, ensure_owner_profile: str, _module_state: dict[str, str]
 ) -> None:
     """SS-SM-02 steps 4 and 8 (adapted): join via the code, then remove the membership.
 
     The plan's roster flow has Morgan join five scout campaigns through the
     join code; the e2e environment fixes three personas, so this exercises the
-    same contract with the owner linking their own profile's campaign through
-    the join code, then removing the membership from the unit's Campaigns tab.
+    same contract with the owner joining with their own profile through the
+    join code, then removing the membership from the unit's Campaigns tab.
     Removal blocks new signups only — it is not a historical cascade.
     """
     unit_id = _require(_module_state, "unit_id")
     join_code = _require(_module_state, "join_code")
     seller_name = ensure_owner_profile
-    campaign_name = f"Join Smoke Campaign {uuid4().hex[:8]}"
-
-    # Locate the owner's profile and give it a campaign to join with.
-    dashboard = DashboardPage(owner_page)
-    dashboard.goto()
-    dashboard.wait_for_profiles_loaded()
-    dashboard.click_profile(seller_name)
-    match = re.search(r"/scouts/([^/]+)/campaigns", owner_page.url)
-    assert match, f"Expected /scouts/{{id}}/campaigns after profile click; got: {owner_page.url}"
-    profile_id = urllib.parse.unquote(match.group(1))
-    campaign_page = CampaignPage(owner_page)
-    campaign_page.goto(profile_id)
-    campaign_page.wait_for_loading()
-    campaign_page.create_campaign_first_catalog(campaign_name, profile_id)
 
     # Join through the join code (the page auto-looks-up the prefilled code).
-    # The seller campaign is not a client decision anymore — the server
-    # provisions or selects the profile's joinable campaign inside the join.
+    # No seller-campaign setup is needed beforehand — the server provisions
+    # or selects the profile's joinable campaign inside the join (locked to
+    # the unit campaign's catalog), so the one-click flow has nothing to pick.
     units = UnitsPage(owner_page)
     units.goto_join(join_code)
     expect(units.page.get_by_text("Status: Active").first).to_be_visible(timeout=15_000)

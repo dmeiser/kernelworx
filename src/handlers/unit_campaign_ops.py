@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from botocore.exceptions import ClientError
 
 try:  # pragma: no cover
+    from domain.inventory import canonical_utc_iso
     from domain.units import generate_join_code, validate_idempotency_key
     from handlers.unit_payment_ops import _clean_text, _db_caller
     from storage.uow import TransactUnitOfWork, check_idempotency_replay, compute_request_fingerprint, version_condition
@@ -17,6 +18,7 @@ try:  # pragma: no cover
     from utils.pagination import query_all_items
     from utils.unit_auth import assert_no_active_unit_campaign_signups, require_unit_admin
 except ModuleNotFoundError:  # pragma: no cover
+    from ..domain.inventory import canonical_utc_iso
     from ..domain.units import generate_join_code, validate_idempotency_key
     from ..handlers.unit_payment_ops import _clean_text, _db_caller
     from ..storage.uow import TransactUnitOfWork, check_idempotency_replay  # isort: split
@@ -97,10 +99,15 @@ def _load_join_target(join_code: str) -> Tuple[str, Dict[str, Any]]:
     return unit_id, _load_unit_campaign(unit_id, uc_sk)
 
 
-def _assert_catalog_match(row: Dict[str, Any], camp: Dict[str, Any]) -> None:
+def _catalogs_match(camp: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """True when the campaign sells from the same catalog as the unit campaign row."""
     camp_cat = ensure_catalog_id(str(camp.get("catalogId") or "").strip())
     uc_cat = ensure_catalog_id(str(row.get("catalogId") or "").strip())
-    if not camp_cat or camp_cat != uc_cat:
+    return bool(camp_cat) and camp_cat == uc_cat
+
+
+def _assert_catalog_match(row: Dict[str, Any], camp: Dict[str, Any]) -> None:
+    if not _catalogs_match(camp, row):
         raise AppError(ErrorCode.CONFLICT, "Seller campaign catalog must match the unit campaign catalog")
 
 
@@ -148,13 +155,24 @@ def _is_condition_failed(reasons: List[Dict[str, Any]], idx: int) -> bool:
 
 
 def _join_cancellation(reasons: List[Dict[str, Any]], error: ClientError) -> None:
-    """Map a cancelled join transaction to the membership conflict it hit."""
+    """Map a cancelled join transaction to the membership conflict it hit.
+
+    The join's transaction queues [0] the campaign guard put, [1] the
+    membership put, [2] the unit campaign's isActive check, and — when the
+    membership binds an EXISTING campaign — [3] that campaign's own
+    existence/isActive check (the provision path spends slot [3] on the
+    campaign put, which a fresh uuid-based id cannot fail).
+    """
     if _is_condition_failed(reasons, 0):
         raise AppError(
             ErrorCode.CONFLICT, "This seller campaign already has an active unit campaign membership"
         ) from error
     if _is_condition_failed(reasons, 1):
         raise AppError(ErrorCode.CONFLICT, "This profile is already a member of this unit campaign") from error
+    if _is_condition_failed(reasons, 3):
+        raise AppError(
+            ErrorCode.CONFLICT, "This seller campaign is no longer available for this unit campaign"
+        ) from error
 
 
 def _redeem_cancellation(reasons: List[Dict[str, Any]], error: ClientError) -> None:
@@ -295,10 +313,11 @@ def unit_campaign_join_info(arguments: Dict[str, Any]) -> Dict[str, Any]:
 def join_unit_campaign(arguments: Dict[str, Any], caller_id: str) -> Any:
     """Link one of the caller's profiles to a unit campaign via its join code.
 
-    The explicit-campaign path (``campaignId`` supplied) keeps its exact
-    existing checks. Without a ``campaignId`` the join provisions or selects
-    the profile's seller campaign server-side — the one-click flow — so the
-    seller-campaign requirement stays an internal detail the joiner never
+    The explicit-campaign path (``campaignId`` supplied) keeps its existing
+    checks plus the in-transaction refusal of a campaign that vanished or
+    deactivated since it was read. Without a ``campaignId`` the join provisions
+    or selects the profile's seller campaign server-side — the one-click flow —
+    so the seller-campaign requirement stays an internal detail the joiner never
     manages (see :func:`_resolve_or_provision_join_campaign`).
     """
     db_profile_id = ensure_profile_id(_clean_text(arguments, "profileId"))
@@ -337,59 +356,87 @@ def _resolve_explicit_join_campaign(arguments: Dict[str, Any], row: Dict[str, An
     return db_campaign_id
 
 
-def _campaign_is_joinable(camp: Dict[str, Any], row: Dict[str, Any], unit_campaign_id: str) -> bool:
-    """True when a stored campaign row can carry a membership on this unit campaign.
+def _is_candidate(camp: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """True when a stored campaign passes the pre-guard screen for this unit campaign.
 
-    The campaign must be active and sell from the unit campaign's catalog, and
-    its single-membership guard must be absent, empty, or bound to this same
-    unit campaign: a guard bound elsewhere means the campaign is already
-    committed to another unit campaign and must never be reused.
+    An omitted ``isActive`` reads as active — the same default the AppSync
+    campaign resolvers and this module's join-info path apply — and the
+    campaign must sell from the unit campaign's catalog.
     """
-    if not camp.get("isActive"):
-        return False
-    camp_cat = ensure_catalog_id(str(camp.get("catalogId") or "").strip())
-    uc_cat = ensure_catalog_id(str(row.get("catalogId") or "").strip())
-    if not camp_cat or camp_cat != uc_cat:
-        return False
+    return camp.get("isActive") is not False and _catalogs_match(camp, row)
+
+
+def _guard_is_reusable(camp: Dict[str, Any], unit_campaign_id: str) -> bool:
+    """True when the campaign's single-membership guard is absent, empty, or bound here.
+
+    A guard bound to another unit campaign means the campaign is already
+    committed to it and must never be reused.
+    """
     guard = _get_item(tables.units, f"{_GUARD_PK_PREFIX}{camp['campaignId']}", _GUARD_SK)
     active_uc = str((guard or {}).get("activeUnitCampaignId", _EMPTY_ACTIVE))
     return active_uc in (_EMPTY_ACTIVE, unit_campaign_id)
 
 
-def _joinable_campaign_candidates(
-    db_profile_id: str, row: Dict[str, Any], unit_campaign_id: str
-) -> List[Dict[str, Any]]:
-    """The profile's campaigns that can carry a membership on this unit campaign.
+def _campaign_is_joinable(camp: Dict[str, Any], row: Dict[str, Any], unit_campaign_id: str) -> bool:
+    """True when a stored campaign row can carry a membership on this unit campaign."""
+    return _is_candidate(camp, row) and _guard_is_reusable(camp, unit_campaign_id)
 
-    Ordered deterministically — oldest first by ``createdAt``, ``campaignId``
-    as the tie-break — so a retry or a second joiner lands on the same choice.
-    A profile carries a handful of campaigns, so the per-campaign guard read
-    stays sequential and strongly consistent.
+
+def _first_joinable_campaign(
+    db_profile_id: str, row: Dict[str, Any], unit_campaign_id: str
+) -> Optional[Dict[str, Any]]:
+    """The first of the profile's campaigns that can carry a membership on this unit campaign.
+
+    Active, catalog-matched campaigns are ordered deterministically — oldest
+    first by ``createdAt``, ``campaignId`` as the tie-break — so a retry or a
+    second joiner lands on the same choice. The base-table query is strongly
+    consistent (a campaign written moments before the join must be a
+    candidate), and the CAMPAIGN_JOIN# guard is read only until the first free
+    candidate is found: one GetItem in the common case instead of one per
+    campaign.
     """
-    campaigns = query_all_items(
+    # The dual absolute/relative import above resolves query_all_items to Any
+    # for mypy (same pattern as _resolve_explicit_join_campaign's annotation),
+    # so the annotated local keeps the sorted items concrete.
+    campaigns: List[Dict[str, Any]] = query_all_items(
         tables.campaigns,
         {
             "KeyConditionExpression": "profileId = :profileId",
             "ExpressionAttributeValues": {":profileId": db_profile_id},
+            "ConsistentRead": True,
         },
     )
-    candidates = [camp for camp in campaigns if _campaign_is_joinable(camp, row, unit_campaign_id)]
-    return sorted(candidates, key=lambda camp: (str(camp.get("createdAt", "")), str(camp.get("campaignId", ""))))
+    candidates = sorted(
+        (camp for camp in campaigns if _is_candidate(camp, row)),
+        key=lambda camp: (str(camp.get("createdAt", "")), str(camp.get("campaignId", ""))),
+    )
+    for camp in candidates:
+        if _guard_is_reusable(camp, unit_campaign_id):
+            return camp
+    return None
 
 
 def _profile_owner_id(db_profile_id: str, db_caller: str) -> str:
     """The profile's ownerAccountId — the profiles-table hash key the stamp needs.
 
     The caller's own partition is read first (strongly consistent: the common
-    owner case, zero GSI lag); a shared profile's owner is located through the
-    eventually-consistent profileId-index GSI, the same locator the access
-    check itself falls back to.
+    owner case, zero GSI lag). A WRITE-shared profile's owner is then read
+    straight off the share row — also strongly consistent, and the share is
+    what granted the access — and only a share carrying no ownerAccountId
+    falls back to the eventually-consistent profileId-index GSI, the locator
+    the access check itself falls back to.
     """
     item = tables.profiles.get_item(
         Key={"ownerAccountId": db_caller, "profileId": db_profile_id}, ConsistentRead=True
     ).get("Item")
     if item is not None:
         return db_caller
+    share = tables.shares.get_item(
+        Key={"profileId": db_profile_id, "targetAccountId": db_caller}, ConsistentRead=True
+    ).get("Item")
+    share_owner = str((share or {}).get("ownerAccountId", ""))
+    if share_owner:
+        return share_owner
     rows = query_all_items(
         tables.profiles,
         {
@@ -416,11 +463,14 @@ def _provision_join_campaign(
 
     Name and year come from the unit campaign — the event's own identity — and
     the catalog is locked to the unit campaign's, the same defaults the retired
-    create-for-join dialog used. Returns (campaign_id, campaign row, profile
-    key whose latestCampaignId to stamp).
+    create-for-join dialog used. Timestamps carry the campaigns table's
+    canonical ``...Z`` form (matching createCampaign) and the #746 counters
+    start at zero, so the Campaign field resolvers answer totalOrders and
+    totalRevenue without a COUNT/SUM query. Returns (campaign_id, campaign
+    row, profile key whose latestCampaignId to stamp).
     """
     campaign_id = f"CAMPAIGN#{uuid.uuid4()}"
-    now_iso = _now_iso()
+    now_iso = canonical_utc_iso(datetime.now(timezone.utc))
     catalog_id = ensure_catalog_id(str(row.get("catalogId") or "").strip())
     assert catalog_id is not None  # _resolve_or_provision_join_campaign rejected the empty
     campaign_row: Dict[str, Any] = {
@@ -432,9 +482,45 @@ def _provision_join_campaign(
         "isActive": True,
         "createdAt": now_iso,
         "updatedAt": now_iso,
+        "totalOrders": 0,
+        "totalRevenueCents": 0,
     }
     owner_id = _profile_owner_id(db_profile_id, db_caller)
     return campaign_id, campaign_row, {"ownerAccountId": owner_id, "profileId": db_profile_id}
+
+
+def _rejoin_block_reason(camp: Optional[Dict[str, Any]], row: Dict[str, Any]) -> str:
+    """Why a REMOVED membership's own seller campaign cannot carry the rejoin."""
+    if camp is None:
+        return "it no longer exists"
+    if camp.get("isActive") is False:
+        return "it is no longer active"
+    if not _catalogs_match(camp, row):
+        return "its catalog no longer matches the unit campaign's catalog"
+    return "it is already bound to a different unit campaign"
+
+
+def _resolve_removed_membership_campaign(
+    existing: Dict[str, Any], row: Dict[str, Any], db_profile_id: str, unit_campaign_id: str
+) -> str:
+    """The campaign a REMOVED membership rejoins, or the conflict that explains why it cannot.
+
+    The membership row stays bound to its campaign forever, so the stored
+    campaign is reused while it is still joinable. When it is gone, deactivated,
+    off-catalog, or bound to another unit campaign there is no rejoin to offer:
+    the conflict names the reason instead of falling through to a different
+    campaign that the membership-binding check would then refuse.
+    """
+    stored_id = str(existing.get("campaignId", ""))
+    camp = tables.campaigns.get_item(
+        Key={"profileId": db_profile_id, "campaignId": stored_id}, ConsistentRead=True
+    ).get("Item")
+    if camp is not None and _campaign_is_joinable(camp, row, unit_campaign_id):
+        return stored_id
+    raise AppError(
+        ErrorCode.CONFLICT,
+        f"This membership can only rejoin its original seller campaign, but {_rejoin_block_reason(camp, row)}",
+    )
 
 
 def _resolve_or_provision_join_campaign(
@@ -444,9 +530,9 @@ def _resolve_or_provision_join_campaign(
 
     Deterministic, and the choice is hidden from the user entirely:
 
-    1. A removed membership's own campaign is reused while it is still
-       joinable — the membership row stays bound to its campaign forever, so
-       everything else keeps hitting the binding conflict below.
+    1. A removed membership rejoins its own campaign while that campaign is
+       still joinable; when it is not, the join refuses with the conflict that
+       names why (the membership row stays bound to its campaign forever).
     2. Otherwise the OLDEST active campaign on the unit campaign's catalog
        whose guard is free or bound to this same unit campaign wins
        (``createdAt``, then ``campaignId``). A campaign ACTIVE-bound elsewhere
@@ -462,15 +548,10 @@ def _resolve_or_provision_join_campaign(
     if not ensure_catalog_id(str(row.get("catalogId") or "").strip()):
         raise AppError(ErrorCode.INTERNAL_ERROR, "Unit campaign has no catalog to sell from")
     if existing is not None:
-        stored_id = str(existing.get("campaignId", ""))
-        camp = tables.campaigns.get_item(
-            Key={"profileId": db_profile_id, "campaignId": stored_id}, ConsistentRead=True
-        ).get("Item")
-        if camp is not None and _campaign_is_joinable(camp, row, unit_campaign_id):
-            return stored_id, None
-    candidates = _joinable_campaign_candidates(db_profile_id, row, unit_campaign_id)
-    if candidates:
-        return str(candidates[0]["campaignId"]), None
+        return _resolve_removed_membership_campaign(existing, row, db_profile_id, unit_campaign_id), None
+    first = _first_joinable_campaign(db_profile_id, row, unit_campaign_id)
+    if first is not None:
+        return str(first["campaignId"]), None
     campaign_id, campaign_row, profile_key = _provision_join_campaign(row, db_profile_id, db_caller)
     return campaign_id, (campaign_row, profile_key)
 
@@ -503,7 +584,7 @@ def _queue_join(unit: TransactUnitOfWork, arguments: Dict[str, Any], db_caller: 
     join_code = _clean_text(arguments, "joinCode").upper()
     db_profile_id = ensure_profile_id(_clean_text(arguments, "profileId"))
     unit_id, row = _load_join_target(join_code)
-    if not row.get("isActive"):
+    if row.get("isActive") is False:
         raise AppError(ErrorCode.NOT_FOUND, "This unit campaign is not accepting new sellers")
     unit_pk = f"UNIT#{unit_id}"
     existing = _get_item(tables.units, unit_pk, f"{row['sk']}{_MEMBER_SK_SEPARATOR}{db_profile_id}")
@@ -540,9 +621,22 @@ def _queue_join(unit: TransactUnitOfWork, arguments: Dict[str, Any], db_caller: 
         expr_values={":removed": _REMOVED_STATUS},
     )
     unit.condition_check(
-        tables.units.table_name, {"pk": unit_pk, "sk": row["sk"]}, "isActive = :true", expr_values={":true": True}
+        tables.units.table_name,
+        {"pk": unit_pk, "sk": row["sk"]},
+        "attribute_not_exists(isActive) OR isActive = :true",
+        expr_values={":true": True},
     )
-    if provisioning is not None:
+    if provisioning is None:
+        # Binding an EXISTING campaign: refuse the join in-transaction when the
+        # campaign vanished or deactivated since it was read (an omitted
+        # isActive reads as active, the same default the screen applies).
+        unit.condition_check(
+            tables.campaigns.table_name,
+            {"profileId": db_profile_id, "campaignId": db_campaign_id},
+            "attribute_exists(campaignId) AND (attribute_not_exists(isActive) OR isActive = :true)",
+            expr_values={":true": True},
+        )
+    else:
         _queue_provisioning_writes(unit, provisioning, db_campaign_id)
     return member, _join_cancellation
 

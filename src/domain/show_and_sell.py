@@ -192,11 +192,21 @@ def validate_cancel_event(effective_status: str, reason: Any) -> str:
     CANCELLED (``LOCKED_STATUSES``): SCHEDULED (window not open), ACTIVE
     (window open), ENDED (window closed, not yet finalized), and REOPENED
     (a finalized event whose approval was suspended and whose credits were
-    rolled back, so no live financial state remains to unwind). A FINALIZED
-    event is financially settled -- reopen it before cancelling; a CANCELLED
-    event is terminal, so a second cancellation is refused instead of
-    repeated. Recorded sales and We Owe obligations are buyer commitments
-    and survive the cancellation. The reason is required bounded text.
+    rolled back). A FINALIZED event is financially settled -- reopen it
+    before cancelling; a CANCELLED event is terminal, so a second
+    cancellation is refused instead of repeated. The reason is required
+    bounded text.
+
+    Status is only the first precondition. Cancellation unwinds the event's
+    own stock and commitment state (allocations, signups, commitments) and
+    never touches the financial ledger, so the handler layer additionally
+    refuses to cancel an event that still carries live (non-voided) sales,
+    open We Owe obligations, or net stock return variance recorded by a prior
+    (suspended) finalization: a reopen rolls the credits back but leaves the
+    finalization's ``BAL#`` return-variance adjustments in place, so such an
+    event must have its sales voided or finalized, its obligations fulfilled
+    or voided, or be re-finalized first. See
+    ``handlers.show_and_sell_operations._require_cancellable_ledger``.
     """
     require_not_locked(effective_status, "cancel")
     return _require_bounded_text(reason, "Cancellation reason", MAX_ADDRESS_LEN)

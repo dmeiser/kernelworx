@@ -592,6 +592,25 @@ _CONFIRM_WORK = """mutation ConfirmShowAndSellWork($input: ConfirmShowAndSellWor
   }
 }"""
 
+# A sale is recorded against an already-open event; the cancellation guard
+# (ARCH-1) refuses to cancel an event that still carries a non-VOIDED sale.
+_CREATE_SALE = """mutation CreateShowAndSellSale($input: CreateShowAndSellSaleInput!) {
+  createShowAndSellSale(input: $input) {
+    saleId
+    status
+    totalCents
+    version
+  }
+}"""
+
+_VOID_SALE = """mutation VoidShowAndSellSale($input: VoidShowAndSellSaleInput!) {
+  voidShowAndSellSale(input: $input) {
+    saleId
+    status
+    version
+  }
+}"""
+
 
 # ---------------------------------------------------------------------------
 # Show & Sell read/write helpers
@@ -2007,7 +2026,7 @@ class TestEventLifecycle:
         assert cancel.data["cancelShowAndSell"]["cancellationReason"] == "Weather forecast"
         # The cancellation released the allocation and both signups.
         view = _schedule(stack.owner, event_id)
-        assert all(alloc["status"] != "OPEN" for alloc in view["allocations"]), (
+        assert all(alloc["status"] == "CANCELLED" for alloc in view["allocations"]), (
             f"the cancelled event still holds an open allocation: {view['allocations']!r}"
         )
         assert view["signups"], "the cancelled event's signups vanished from the schedule"
@@ -2052,7 +2071,7 @@ class TestEventLifecycle:
         assert cancel.data["cancelShowAndSell"]["status"] == "CANCELLED"
         assert cancel.data["cancelShowAndSell"]["cancellationReason"] == "Event called off mid-window"
         view = _schedule(stack.owner, event_id)
-        assert all(alloc["status"] != "OPEN" for alloc in view["allocations"]), (
+        assert all(alloc["status"] == "CANCELLED" for alloc in view["allocations"]), (
             f"the cancelled event still holds an open allocation: {view['allocations']!r}"
         )
         assert view["signups"], "the cancelled event's signups vanished from the schedule"
@@ -2072,6 +2091,87 @@ class TestEventLifecycle:
         )
         _expect_error(refused, "CONFLICT")
         assert _schedule(stack.owner, event_id)["event"]["effectiveStatus"] == "CANCELLED"
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_cancellation_refused_while_a_sale_is_active_then_succeeds_once_voided(
+        self, show_and_sell_stack: _ShowAndSellStack
+    ) -> None:
+        stack = show_and_sell_stack
+        # A fresh unit campaign keeps this sale's stock receipts and OPEN
+        # allocation isolated from every other test's running balance.
+        campaign_id = _create_fresh_unit_campaign(stack.owner, stack.cleaner, stack.unit_id, stack.catalog_id)
+        _receipt(stack.owner, campaign_id, stack.caramel_id, 2, "Active-sale cancellation stock")
+        # An ENDED event (sales are allowed on it) with stock assigned, so an
+        # immediate sale fits the OPEN allocation.
+        event = _create_event(stack.owner, stack.cleaner, campaign_id, _at_offset(-120), _at_offset(-60))
+        event_id = str(event["showAndSellId"])
+        assert event["effectiveStatus"] == "ENDED", f"the event is not ended: {event!r}"
+        _assign(stack.owner, event_id, stack.caramel_id, 2, _event_version(stack.owner, event_id))
+        sale = expect_data(
+            stack.owner.execute(
+                _CREATE_SALE,
+                {
+                    "input": {
+                        "showAndSellId": event_id,
+                        "paymentMethodCode": "CASH",
+                        "lineItems": [{"productId": stack.caramel_id, "immediateQty": 1, "weOweQty": 0}],
+                        "expectedEventVersion": _event_version(stack.owner, event_id),
+                        "idempotencyKey": _idem(),
+                    }
+                },
+            ),
+            "createShowAndSellSale",
+        )
+        sale_id, sale_version = str(sale["saleId"]), int(sale["version"])
+        # The active sale refuses the cancellation with a CONFLICT, and the
+        # refused write leaves the event untouched (still ENDED).
+        refused = stack.owner.execute(
+            _CANCEL_EVENT,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "expectedVersion": _event_version(stack.owner, event_id),
+                    "reason": "Cannot cancel over a live sale",
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(refused, "CONFLICT")
+        assert _schedule(stack.owner, event_id)["event"]["status"] == "ENDED"
+        # Voiding the sale settles it (status VOIDED), which releases the guard.
+        voided = expect_data(
+            stack.owner.execute(
+                _VOID_SALE,
+                {
+                    "input": {
+                        "showAndSellId": event_id,
+                        "saleId": sale_id,
+                        "reason": "Buyer paid on a later visit",
+                        "expectedSaleVersion": sale_version,
+                        "expectedEventVersion": _event_version(stack.owner, event_id),
+                        "idempotencyKey": _idem(),
+                    }
+                },
+            ),
+            "voidShowAndSellSale",
+        )
+        assert voided["status"] == "VOIDED"
+        # With the sale voided, the cancellation now succeeds.
+        cancel = stack.owner.execute(
+            _CANCEL_EVENT,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "expectedVersion": _event_version(stack.owner, event_id),
+                    "reason": "Sale voided; the event is now safe to cancel",
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        assert cancel.is_ok, f"the cancellation after voiding the sale failed: {cancel.raw_body[:500]}"
+        assert cancel.data["cancelShowAndSell"]["status"] == "CANCELLED"
+        assert _schedule(stack.owner, event_id)["event"]["status"] == "CANCELLED"
 
     @pytest.mark.live_api
     @security_contract("SEC-INVENTORY-CUSTODY-OCC")

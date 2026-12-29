@@ -20,6 +20,7 @@
  */
 
 import { formatCents } from '../money';
+import { formatWindowInTimezone } from '../zoneTime';
 import type {
   ApprovedCredit,
   CustodyScope,
@@ -95,9 +96,26 @@ function custodyRows(scopes: CustodyScope[]): (string | number)[][] {
   return scopes.map((scope) => [scope.productName, scope.withScoutQty]);
 }
 
-/** The event commitments as sheet rows: location, slot (its label when it has one), start, end, minutes logged. */
+/**
+ * The commitment's slot cell: a non-blank stored label, else the slot's
+ * formatted time window in the commitment's unit timezone, else (only if the
+ * window instants are missing) the slot id. A null/blank label NEVER falls
+ * through to the raw 36-char slotId UUID — the window is the readable identity.
+ */
+export function commitmentSlotCell(commitment: ScoutCommitment): string {
+  const label = commitment.slotLabel?.trim();
+  if (label) {
+    return label;
+  }
+  if (commitment.startAt && commitment.endAt) {
+    return formatWindowInTimezone(commitment.startAt, commitment.endAt, commitment.unitTimezone);
+  }
+  return commitment.slotId;
+}
+
+/** The event commitments as sheet rows: location, slot (label or formatted window, never a raw id), start, end, minutes logged. */
 function commitmentRows(commitments: ScoutCommitment[]): (string | number)[][] {
-  return commitments.map((commitment) => [commitment.locationName, commitment.slotLabel ?? commitment.slotId, commitment.startAt, commitment.endAt, commitment.actualMinutes]);
+  return commitments.map((commitment) => [commitment.locationName, commitmentSlotCell(commitment), commitment.startAt, commitment.endAt, commitment.actualMinutes]);
 }
 
 /** Every participant-safe sheet of the report, in summary-first order. */

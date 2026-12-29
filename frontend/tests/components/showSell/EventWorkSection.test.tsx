@@ -4,7 +4,8 @@
  * Covers the SCHEDULED info alert with disabled inputs/submit, the FINALIZED
  * and CANCELLED locked states (disabled inputs/submit, no info alert), the
  * no-active-signups empty state, the per-signup rows (name fallback to the
- * profile id, slot label fallback to the slot id, missing-slot fallback,
+ * profile id, slot label fallback to the formatted time window in the unit's
+ * timezone — never the raw slot id — with the missing-slot fallback to the id,
  * duration and confirmed minutes, seeded drafts, and the running total),
  * the validation gate (non-integer, negative, and out-of-range drafts with
  * the dismissible alert), a full-duration confirmation, the other
@@ -111,6 +112,9 @@ const confirmErrorMock: MockedResponse = {
   error: new Error('confirm refused'),
 };
 
+/** The unit timezone every fixture renders in (March 1 = CST, UTC-6). */
+const UNIT_TZ = 'America/Chicago';
+
 /** Renders the section with the given event/signups/mocks; returns the harness. */
 const renderSection = (
   event: EventRow,
@@ -120,7 +124,7 @@ const renderSection = (
 ) => {
   const result = render(
     <MockedProvider mocks={mocks}>
-      <EventWorkSection event={event} signups={signups} onChanged={onChanged} />
+      <EventWorkSection event={event} unitTimezone={UNIT_TZ} signups={signups} onChanged={onChanged} />
     </MockedProvider>,
   );
   return { ...result, onChanged };
@@ -195,10 +199,10 @@ describe('EventWorkSection', () => {
     ];
     renderSection(event, signups);
 
-    // The labeled slot shows its label; the unlabeled slot and the removed
-    // slot fall back to their slot ids.
+    // The labeled slot shows its label; the unlabeled slot shows its formatted
+    // window; the removed slot (no longer on the event) falls back to its id.
     await screen.findByText('Morning · 120 min max · Confirmed: 45 min');
-    expect(screen.getByText('slot-2 · 150 min max · Confirmed: 0 min')).toBeInTheDocument();
+    expect(screen.getByText('Mar 1, 2026, 7:00 AM – 9:30 AM · 150 min max · Confirmed: 0 min')).toBeInTheDocument();
     expect(screen.getByText('slot-9 · 0 min max · Confirmed: 10 min')).toBeInTheDocument();
 
     // The name falls back to the profile id when sellerName is null.
@@ -208,12 +212,46 @@ describe('EventWorkSection', () => {
 
     // Each draft is seeded with the signup's current confirmed minutes.
     expect(screen.getByLabelText('Minutes for Ada Scout (Morning)')).toHaveValue('45');
-    expect(screen.getByLabelText('Minutes for profile-2 (slot-2)')).toHaveValue('0');
+    expect(screen.getByLabelText('Minutes for profile-2 (Mar 1, 2026, 7:00 AM – 9:30 AM)')).toHaveValue('0');
     expect(screen.getByLabelText('Minutes for Cy Scout (slot-9)')).toHaveValue('10');
 
     // The total sums the seeded drafts.
     expect(screen.getByText('Total Confirmed Minutes: 55')).toBeInTheDocument();
     expect(saveButton()).toBeEnabled();
+  });
+
+  test('a null or blank slot label renders the formatted time window, never the raw slot id', async () => {
+    // Two slots without a usable label: one null, one whitespace-only. Both must
+    // render their formatted window in the unit's timezone, never the raw
+    // 36-char slotId UUID (the deployed bug surfaced the UUID as the identity).
+    const nullLabelSlot = makeSlot({
+      slotId: 'slot-null-label',
+      label: null,
+      startAt: '2026-03-01T13:00:00.000Z',
+      endAt: '2026-03-01T15:30:00.000Z',
+    });
+    const blankLabelSlot = makeSlot({
+      slotId: 'slot-blank-label',
+      label: '   ',
+      startAt: '2026-03-01T16:00:00.000Z',
+      endAt: '2026-03-01T17:00:00.000Z',
+    });
+    const event = makeEvent({ slots: [nullLabelSlot, blankLabelSlot] });
+    const signups = [
+      makeSignup({ slotId: 'slot-null-label', profileId: 'profile-null', sellerName: 'Null Scout', actualMinutes: 0 }),
+      makeSignup({ slotId: 'slot-blank-label', profileId: 'profile-blank', sellerName: 'Blank Scout', actualMinutes: 0 }),
+    ];
+    renderSection(event, signups);
+
+    // 13:00Z–15:30Z = 7:00–9:30 AM CST (150 min); 16:00Z–17:00Z = 10:00–11:00 AM CST (60 min).
+    expect(screen.getByText('Mar 1, 2026, 7:00 AM – 9:30 AM · 150 min max · Confirmed: 0 min')).toBeInTheDocument();
+    expect(screen.getByText('Mar 1, 2026, 10:00 AM – 11:00 AM · 60 min max · Confirmed: 0 min')).toBeInTheDocument();
+    expect(screen.getByLabelText('Minutes for Null Scout (Mar 1, 2026, 7:00 AM – 9:30 AM)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Minutes for Blank Scout (Mar 1, 2026, 10:00 AM – 11:00 AM)')).toBeInTheDocument();
+
+    // The raw slot ids never surface as the slot identity.
+    expect(screen.queryByText(/slot-null-label/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/slot-blank-label/)).not.toBeInTheDocument();
   });
 
   test('rejects non-integer, negative, and out-of-range drafts with a dismissible alert', async () => {
@@ -272,8 +310,8 @@ describe('EventWorkSection', () => {
     await user.type(screen.getByLabelText('Minutes for Ada Scout (Morning)'), '0');
     await user.clear(screen.getByLabelText('Minutes for Bo Scout (Morning)'));
     await user.type(screen.getByLabelText('Minutes for Bo Scout (Morning)'), '75');
-    await user.clear(screen.getByLabelText('Minutes for Cy Scout (slot-2)'));
-    await user.type(screen.getByLabelText('Minutes for Cy Scout (slot-2)'), '115');
+    await user.clear(screen.getByLabelText('Minutes for Cy Scout (Mar 1, 2026, 7:00 AM – 9:30 AM)'));
+    await user.type(screen.getByLabelText('Minutes for Cy Scout (Mar 1, 2026, 7:00 AM – 9:30 AM)'), '115');
 
     expect(screen.getByText('Total Confirmed Minutes: 190')).toBeInTheDocument();
     await user.click(saveButton());

@@ -94,8 +94,9 @@ const makeEvent = (overrides: Partial<EventRow> = {}): EventRow => ({
 /**
  * The list used by most tests: a SCHEDULED event with everything set (Edit +
  * Cancel Event, address, we-owe chip, two slots), an ACTIVE event without an
- * address or we-owe (Edit only, one slot), and FINALIZED / CANCELLED events
- * that offer neither action.
+ * address or we-owe (Edit + Cancel Event, since cancellation is offered on
+ * every unlocked status, one slot), and FINALIZED / CANCELLED events that
+ * offer neither action.
  */
 const LIST_EVENTS: EventRow[] = [
   makeEvent({
@@ -558,6 +559,14 @@ describe('ShowAndSellsSection', () => {
 
     await user.click(within(cardFor('Community Center')).getByRole('button', { name: /^Cancel Event$/ }));
     const reopened = await screen.findByRole('dialog');
+
+    // The dialog states what cancelling does and — matching the backend's
+    // _require_cancellable_ledger precondition — what blocks it: live sales,
+    // open We Owe obligations, or stranded finalization variance. The old
+    // "recorded sales ... are unaffected" claim is gone.
+    expect(within(reopened).getByText(/open stock allocations/)).toBeInTheDocument();
+    expect(within(reopened).getByText(/cannot be cancelled while it still has active/)).toBeInTheDocument();
+    expect(within(reopened).queryByText(/unaffected/)).not.toBeInTheDocument();
 
     await user.click(within(reopened).getByRole('button', { name: /^cancel event$/i }));
     await waitFor(() => {

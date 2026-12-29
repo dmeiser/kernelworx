@@ -622,6 +622,103 @@ describe('EventSlotsAndSignupsSection', () => {
     });
   });
 
+  test('editing a legacy slot window validates malformed datetime-local input and submits updated instants', async () => {
+    const user = userEvent.setup();
+    const { onChanged } = renderSection([upsertMock()], {
+      event: makeEvent({
+        startAt: '2026-01-15T12:00:00.000Z',
+        endAt: '2026-01-16T12:00:00.000Z',
+        slots: [
+          makeSlot({
+            slotId: 'slot-legacy-edit',
+            label: 'Legacy Shift',
+            startAt: '2026-01-16T06:00:00.000Z',
+            endAt: '2026-01-16T08:00:00.000Z',
+            capacity: 2,
+            activeCount: 0,
+            version: 22,
+          }),
+        ],
+      }),
+    });
+
+    await user.click(screen.getByRole('button', { name: /^Edit Slot$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Clearing the start input (no 'T' separator) fails client-side validation.
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '' } });
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+    await waitFor(() => {
+      expect(within(dialog).getByText('Enter a valid start time.')).toBeInTheDocument();
+    });
+
+    // Updating both datetime-local fields resolves them through the unit timezone.
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: legacyPrefill('2026-01-16T07:00:00.000Z') } });
+    fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: legacyPrefill('2026-01-16T09:00:00.000Z') } });
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+
+    await waitFor(() => {
+      expect(capturedUpsertInput).toBeDefined();
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+    expect(capturedUpsertInput).toMatchObject({
+      startAt: '2026-01-16T07:00:00.000Z',
+      endAt: '2026-01-16T09:00:00.000Z',
+      slotId: 'slot-legacy-edit',
+    });
+  });
+
+  test('a slot on the second DST fall-back occurrence keeps datetime-local inputs and never shifts on a capacity edit', async () => {
+    const user = userEvent.setup();
+    // Europe/Berlin DST ends 2026-10-25: local 02:30 occurs twice. The slot is
+    // stored on its SECOND (standard-time, CET) occurrence — 01:30Z — which
+    // instantFromWallClock resolves to the FIRST (00:30Z). A time-only dialog
+    // would silently move the slot an hour earlier on any edit, so the dialog
+    // must keep full datetime-local inputs and the stored instants.
+    const dstSlot = makeSlot({
+      slotId: 'slot-dst',
+      label: null,
+      startAt: '2026-10-25T01:30:00.000Z',
+      endAt: '2026-10-25T02:30:00.000Z',
+      capacity: 2,
+      activeCount: 0,
+      version: 31,
+    });
+    const { onChanged } = renderSection([upsertMock()], {
+      unitTimezone: 'Europe/Berlin',
+      event: makeEvent({
+        startAt: '2026-10-25T00:00:00.000Z',
+        endAt: '2026-10-25T04:00:00.000Z',
+        slots: [dstSlot],
+      }),
+    });
+
+    await user.click(screen.getByRole('button', { name: /^Edit Slot$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Full datetime-local inputs (legacy mode), prefilled from the unit's wall clock.
+    expect(within(dialog).getByLabelText(/^Start/)).toHaveAttribute('type', 'datetime-local');
+    expect(within(dialog).getByLabelText(/^Start/)).toHaveValue('2026-10-25T02:30');
+    expect(within(dialog).getByLabelText(/^End/)).toHaveValue('2026-10-25T03:30');
+
+    // A capacity-only edit keeps the stored instants verbatim: the slot is NOT
+    // shifted to the first (00:30Z) fall-back occurrence.
+    fireEvent.change(within(dialog).getByLabelText(/^Capacity/), { target: { value: '5' } });
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+
+    await waitFor(() => {
+      expect(capturedUpsertInput).toBeDefined();
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+    expect(capturedUpsertInput).toMatchObject({
+      startAt: '2026-10-25T01:30:00.000Z',
+      endAt: '2026-10-25T02:30:00.000Z',
+      capacity: 5,
+      slotId: 'slot-dst',
+      expectedSlotVersion: 31,
+    });
+  });
+
   test('the edit dialog prefills times for an unlabelled slot, offers no label field, and Cancel writes nothing', async () => {
     const user = userEvent.setup();
     renderSection([]);

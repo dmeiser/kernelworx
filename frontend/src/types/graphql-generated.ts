@@ -253,7 +253,7 @@ export type GqlCampaignState =
   /** Public orders are enabled and the campaign is active. */
   | 'OK';
 
-/** Input for cancelShowAndSell. Cancels a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED): releases its stock allocations, cancels its signups and commitments, and zeroes its slot counts. Recorded sales and We Owe obligations survive the cancellation. */
+/** Input for cancelShowAndSell. Cancels a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED): releases its stock allocations, cancels its signups and commitments, and zeroes its slot counts. Cancellation unwinds only the event's own stock and commitment state, so an event with active (non-voided) sales, open We Owe obligations, or stock return variance from a prior suspended finalization is refused with a CONFLICT: void the mistaken sales or finalize to settle real sales, fulfill or void the open obligations, and re-finalize a reopened event before cancelling it. */
 export type GqlCancelShowAndSellInput = {
   /** The event version the caller read; the write is refused when it is stale. */
   expectedVersion: Scalars['Int']['input'];

@@ -237,6 +237,8 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   const lastInitialCodeRef = useRef<string | null>(null);
   const pendingLookupCodeRef = useRef('');
   const joinIdempotencyKeyRef = useRef<string | null>(null);
+  // Monotonic lookup id: only the latest lookup's completion may write state.
+  const lookupRequestIdRef = useRef(0);
 
   const rotateJoinIdempotencyKey = useCallback(() => {
     joinIdempotencyKeyRef.current = null;
@@ -247,8 +249,12 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
     return joinIdempotencyKeyRef.current;
   };
 
-  const [lookupJoinInfo, { data: lookupData, error: lookupError, loading: lookupLoading }] =
-    useLazyQuery<GqlUnitCampaignJoinInfoQuery>(UNIT_CAMPAIGN_JOIN_INFO);
+  const [lookupJoinInfo, { loading: lookupLoading }] =
+    useLazyQuery<GqlUnitCampaignJoinInfoQuery>(UNIT_CAMPAIGN_JOIN_INFO, {
+      // Always hit the network: a join code may have been revoked, or the
+      // campaign activated/deactivated, since a prior lookup was cached.
+      fetchPolicy: 'network-only',
+    });
 
   // Clears the join outcome (success/error/done) so a stale result from a prior
   // selection can never linger across a code, lookup, or profile change.
@@ -263,6 +269,11 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
     setJoinError('');
     setJoinCompleted(true);
     rotateJoinIdempotencyKey();
+    // The join mutated server-side membership: drop the cached list fields so
+    // the next read refetches instead of showing a stale pre-join snapshot.
+    apolloClient.cache.evict({ fieldName: 'listCampaignsByProfile' });
+    apolloClient.cache.evict({ fieldName: 'listMyProfiles' });
+    apolloClient.cache.gc();
   };
 
   const handleJoinError = (err: Error) => {
@@ -279,21 +290,49 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
     onError: handleJoinError,
   });
 
+  // Apply a finished lookup (found, not found, or error) to the page state.
+  const applyLookupOutcome = useCallback((data: GqlUnitCampaignJoinInfoQuery | undefined, error: unknown) => {
+    const outcome = resolveLookupOutcome(data, error);
+    setJoinInfo(outcome.info);
+    setVerifiedCode(outcome.info ? pendingLookupCodeRef.current : '');
+    setLookupMessage(outcome.message);
+  }, []);
+
   const runLookup = useCallback(
     (code: string) => {
       const normalized = trimCode(code);
       pendingLookupCodeRef.current = normalized;
+      // A lookup that completes after a newer one started — or after the code
+      // was edited — is stale and must not overwrite the page.
+      const requestId = ++lookupRequestIdRef.current;
       setJoinInfo(null);
       setVerifiedCode('');
       setLookupMessage('');
       clearJoinOutcome();
       rotateJoinIdempotencyKey();
-      void lookupJoinInfo({ variables: { joinCode: normalized } });
+      // Apollo v4 rejects the execute promise on a query error, so both the
+      // found and the not-found/error paths are applied here instead of in an
+      // effect that cannot tell which request a result belongs to.
+      void lookupJoinInfo({ variables: { joinCode: normalized } })
+        .then((result) => {
+          if (requestId !== lookupRequestIdRef.current) {
+            return;
+          }
+          applyLookupOutcome(result.data, undefined);
+        })
+        .catch((err: unknown) => {
+          if (requestId !== lookupRequestIdRef.current) {
+            return;
+          }
+          applyLookupOutcome(undefined, err);
+        });
     },
-    [lookupJoinInfo, rotateJoinIdempotencyKey, clearJoinOutcome],
+    [lookupJoinInfo, rotateJoinIdempotencyKey, clearJoinOutcome, applyLookupOutcome],
   );
 
   const resetLookupState = useCallback(() => {
+    // Invalidate any in-flight lookup: its completion is now stale.
+    lookupRequestIdRef.current += 1;
     setJoinInfo(null);
     setVerifiedCode('');
     setLookupMessage('');
@@ -317,17 +356,6 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
     resetLookupState();
   }, [initialCode, runLookup, resetLookupState]);
 
-  // Apply each finished lookup (found, not found, or error) to the page state.
-  useEffect(() => {
-    if (lookupLoading || (!lookupData && !lookupError)) {
-      return;
-    }
-    const outcome = resolveLookupOutcome(lookupData, lookupError);
-    setJoinInfo(outcome.info);
-    setVerifiedCode(outcome.info ? pendingLookupCodeRef.current : '');
-    setLookupMessage(outcome.message);
-  }, [lookupData, lookupError, lookupLoading]);
-
   const loadProfiles = useCallback(async () => {
     setProfilesLoading(true);
     setProfilesMessage('');
@@ -345,6 +373,8 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   }, [loadProfiles]);
 
   const handleCodeChange = (nextCode: string) => {
+    // Editing the code invalidates any in-flight lookup for the old code.
+    lookupRequestIdRef.current += 1;
     setJoinCode(nextCode);
     setJoinInfo(null);
     setVerifiedCode('');

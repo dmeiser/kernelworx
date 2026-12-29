@@ -888,12 +888,15 @@ resource "aws_iam_role_policy" "lambda_public_orders_ses" {
 #     (GetItem/Query/BatchGetItem) for the join/redeem authorization reads —
 #     the caller's account, the catalog a unit campaign sells from, and the
 #     profile/campaign/share rows a join links — plus their GSIs.
-#   - campaigns, profiles: PutItem + UpdateItem ONLY, for the one-click join's
-#     server-side provision-or-select step (joinUnitCampaign without a
-#     campaignId creates the profile's seller campaign and stamps its
-#     latestCampaignId pointer, #331, in the join's own transaction). No other
-#     unit-operations handler writes these tables, and no index arns are
-#     needed for writes.
+#   - campaigns: PutItem + ConditionCheckItem ONLY, for the one-click join's
+#     seller-campaign writes: the provisioned campaign row's PutItem and the
+#     ConditionCheckItem that refuses to bind a membership to a campaign that
+#     vanished or deactivated since it was read (joinUnitCampaign without a
+#     campaignId creates the profile's seller campaign, #331).
+#   - profiles: UpdateItem ONLY, for the provisioned campaign's
+#     latestCampaignId pointer stamp (#331) — never a whole-item PutItem.
+#     No other unit-operations handler writes these tables, and no index arns
+#     are needed for writes.
 #   - unit_campaign_ledger: read-only (GetItem/Query/BatchGetItem) so
 #     removeUnitCampaignMembership can check the SCOUT_COMMIT# and EVENT#
 #     ledger rows the membership release guards on — plus its GSIs.
@@ -908,10 +911,6 @@ resource "aws_iam_role_policy" "lambda_public_orders_ses" {
 
 locals {
   unit_ops_write_table_keys = ["units"]
-  # The one-click join's provision-or-select writes: the campaign row a join
-  # provisions and the profile's latestCampaignId stamp (#331), both queued in
-  # the join's own transaction. Put/Update only — see the policy statement.
-  unit_ops_provision_table_keys = ["campaigns", "profiles"]
   # SHOULD-5: unit_campaign_ledger joins the read-only set so
   # removeUnitCampaignMembership can check the SCOUT_COMMIT# and EVENT# ledger
   # rows the membership release guards on (no write action is granted here -
@@ -921,7 +920,6 @@ locals {
   unit_ops_write_index_arns = [for arn in local.unit_ops_write_arns : "${arn}/index/*"]
   unit_ops_read_arns        = [for k in local.unit_ops_read_table_keys : var.dynamodb_table_arns[k]]
   unit_ops_read_index_arns  = [for arn in local.unit_ops_read_arns : "${arn}/index/*"]
-  unit_ops_provision_arns   = [for k in local.unit_ops_provision_table_keys : var.dynamodb_table_arns[k]]
 }
 
 resource "aws_iam_role" "lambda_unit_ops_execution" {
@@ -965,18 +963,23 @@ data "aws_iam_policy_document" "lambda_unit_ops_dynamodb" {
     resources = [var.dynamodb_table_arns["public_order_throttles"]]
   }
 
-  # The one-click join's provision-or-select writes: joinUnitCampaign without
-  # a campaignId creates the profile's seller campaign (campaigns) and stamps
-  # its latestCampaignId pointer (profiles, #331) in the join's own
-  # transaction. PutItem/UpdateItem only — every other unit-operations handler
-  # keeps these tables read-only, and writes need no index arns.
+  # The one-click join's seller-campaign writes, split per table so neither
+  # grant covers the other's action: campaigns carries the provisioned
+  # campaign row's PutItem and the ConditionCheckItem that refuses to bind a
+  # membership to a campaign that vanished or deactivated since it was read;
+  # profiles carries ONLY the latestCampaignId stamp's UpdateItem (#331) —
+  # never a whole-item PutItem. No index arns on either: both writes key the
+  # base tables.
   statement {
-    effect = "Allow"
-    actions = [
-      "dynamodb:PutItem",
-      "dynamodb:UpdateItem",
-    ]
-    resources = local.unit_ops_provision_arns
+    effect    = "Allow"
+    actions   = ["dynamodb:PutItem", "dynamodb:ConditionCheckItem"]
+    resources = [var.dynamodb_table_arns["campaigns"]]
+  }
+
+  statement {
+    effect    = "Allow"
+    actions   = ["dynamodb:UpdateItem"]
+    resources = [var.dynamodb_table_arns["profiles"]]
   }
 
   # Read-only joins for the authorization reads, plus their GSIs.
