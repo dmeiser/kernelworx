@@ -1,10 +1,20 @@
 /**
  * Utilities for matching MFA required API errors
  *
- * The backend emits ErrorCode.MFA_REQUIRED (#451) in the GraphQL error
- * extensions; matching the exact 'MFA required' message string is kept
- * only as a fallback for errors that lack the code.
+ * The backend emits ErrorCode.MFA_REQUIRED (#451) as a structured error code;
+ * matching the exact 'MFA required' message string is kept only as a fallback
+ * for errors that lack the code. The #451 contract keys the MFA UI off the
+ * CODE, not the message, so the code is read with
+ * `getErrorCodeFromGraphQLError` (api-utils) — the all-shape reader. AppSync's
+ * real resolver errors carry the code as a top-level `errorInfo.errorCode` /
+ * `errorType`, not inside `extensions`; an extensions-only scan misses those
+ * shapes and leaves only the message fallback to catch them, which breaks the
+ * moment the wording changes. The exhaustive extensions scan and the exact
+ * message stay as additional fallbacks.
  */
+
+import type { GraphQLFormattedError } from 'graphql';
+import { getErrorCodeFromGraphQLError } from './api-utils';
 
 export const MFA_REQUIRED_MESSAGE = 'MFA required';
 export const MFA_REQUIRED_ERROR_CODE = 'MFA_REQUIRED';
@@ -18,6 +28,9 @@ interface ErrorExtensions {
 interface ErrorItem {
   message?: unknown;
   extensions?: ErrorExtensions;
+  /** AppSync resolver errors carry the code at the top level, not in extensions. */
+  errorType?: unknown;
+  errorInfo?: { errorCode?: unknown } | null;
 }
 
 interface NetworkResult {
@@ -28,6 +41,9 @@ interface NetworkResult {
 interface ErrorLike {
   message?: unknown;
   extensions?: ErrorExtensions;
+  /** AppSync resolver errors carry the code at the top level, not in extensions. */
+  errorType?: unknown;
+  errorInfo?: { errorCode?: unknown } | null;
   graphQLErrors?: ErrorItem[];
   errors?: ErrorItem[];
   networkError?: {
@@ -48,8 +64,13 @@ export const isMfaErrorCode = (val: unknown): boolean => val === MFA_REQUIRED_ER
 const hasMfaCodeInExtensions = (extensions?: ErrorExtensions): boolean =>
   [extensions?.errorCode, extensions?.code, extensions?.errorType].some(isMfaErrorCode);
 
+// The all-shape reader takes a GraphQLFormattedError; the loose shapes this
+// module matches against are structurally GraphQL errors at their code read.
+const carriesMfaCode = (item: ErrorItem | ErrorLike): boolean =>
+  isMfaErrorCode(getErrorCodeFromGraphQLError(item as unknown as GraphQLFormattedError));
+
 const checkItem = (item: ErrorItem): boolean =>
-  hasMfaCodeInExtensions(item.extensions) || isExactMfaMessage(item.message);
+  carriesMfaCode(item) || hasMfaCodeInExtensions(item.extensions) || isExactMfaMessage(item.message);
 
 const hasMfaInArray = (arr?: ErrorItem[]): boolean => Array.isArray(arr) && arr.some(checkItem);
 
@@ -64,7 +85,10 @@ const hasNetworkMfaError = (netErr?: ErrorLike['networkError']): boolean => {
 };
 
 const hasDirectOrArrayMfa = (err: ErrorLike): boolean => {
-  if (hasMfaCodeInExtensions(err.extensions) || isExactMfaMessage(err.message)) return true;
+  // The direct object is often a single GraphQL error itself (apollo.ts hands
+  // each item of the error list to isMfaRequiredError), so read its code with
+  // the all-shape reader too, then the legacy extensions scan, then the message.
+  if (carriesMfaCode(err) || hasMfaCodeInExtensions(err.extensions) || isExactMfaMessage(err.message)) return true;
   return hasMfaInArray(err.graphQLErrors) || hasMfaInArray(err.errors);
 };
 

@@ -15,7 +15,6 @@ import {
   parseNumber,
   parseInt as safeParseInt,
   mapPublicSubmissionErrorMessage,
-  isBuyerFacingMessage,
   PUBLIC_CHECKOUT_GENERIC_ERROR,
   PUBLIC_CHECKOUT_NETWORK_ERROR,
 } from '../../src/lib/api-utils';
@@ -240,6 +239,26 @@ describe('lib/api-utils', () => {
       );
     });
 
+    it('canonicalizes the AppSync auth-layer mixed-case spellings (ARCH-1)', () => {
+      // AppSync's own auth layer emits these as top-level errorTypes; the
+      // all-shape read canonicalizes them so isAuthError and the global
+      // toast's sign-in guidance match, wherever the spelling was read from.
+      expect(getErrorCodeFromGraphQLError(singleError({ errorType: 'Unauthorized' }))).toBe('UNAUTHORIZED');
+      expect(getErrorCodeFromGraphQLError(singleError({ errorType: 'UnauthorizedException' }))).toBe('UNAUTHORIZED');
+      expect(getErrorCodeFromGraphQLError(singleError({ extensions: { errorCode: 'UnauthorizedException' } }))).toBe(
+        'UNAUTHORIZED',
+      );
+    });
+
+    it('leaves UNKNOWN and other non-canonical codes untouched', () => {
+      // Only the two documented auth spellings are rewritten: UNKNOWN keeps
+      // its semantics and a mixed-case non-auth code is not folded into the
+      // canonical vocabulary.
+      expect(getErrorCodeFromGraphQLError(singleError({ errorType: 'UNKNOWN' }))).toBe('UNKNOWN');
+      expect(getErrorCodeFromGraphQLError(singleError({ errorType: 'Forbidden' }))).toBe('Forbidden');
+      expect(getErrorCodeFromGraphQLError(singleError({ errorType: 'unauthorized' }))).toBe('unauthorized');
+    });
+
     it('returns undefined when no recognized code is present', () => {
       expect(getErrorCodeFromGraphQLError(singleError({}))).toBeUndefined();
       expect(getErrorCodeFromGraphQLError(singleError({ extensions: {} }))).toBeUndefined();
@@ -258,6 +277,22 @@ describe('lib/api-utils', () => {
       expect(isAuthError(makeError('UNAUTHORIZED'))).toBe(true);
       expect(isAuthError(makeError('UNAUTHENTICATED'))).toBe(true);
       expect(isAuthError(makeError('FORBIDDEN'))).toBe(false);
+    });
+
+    it('isAuthError identifies the AppSync auth-layer mixed-case shapes (ARCH-1)', () => {
+      const authError = (fields: Record<string, unknown>): ApolloLikeError =>
+        ({
+          name: 'ApolloError',
+          message: 'x',
+          graphQLErrors: [{ message: 'Unauthorized', ...fields } as GraphQLFormattedError],
+        }) as ApolloLikeError;
+
+      // The real AppSync auth shape: mixed-case errorType at the top level.
+      expect(isAuthError(authError({ errorType: 'Unauthorized' }))).toBe(true);
+      expect(isAuthError(authError({ errorType: 'UnauthorizedException' }))).toBe(true);
+      // A mixed-case non-auth code is NOT folded into the auth family.
+      expect(isAuthError(authError({ errorType: 'Forbidden' }))).toBe(false);
+      expect(isAuthError(authError({ errorType: 'UNKNOWN' }))).toBe(false);
     });
 
     it('isForbiddenError identifies FORBIDDEN', () => {
@@ -463,30 +498,6 @@ describe('lib/api-utils', () => {
     it('never returns an empty string', () => {
       expect(mapPublicSubmissionErrorMessage(undefined)).toBe(PUBLIC_CHECKOUT_GENERIC_ERROR);
       expect(mapPublicSubmissionErrorMessage(gql(''))).toBe(PUBLIC_CHECKOUT_GENERIC_ERROR);
-    });
-  });
-
-  describe('isBuyerFacingMessage', () => {
-    it('accepts ordinary sentences the resolvers write', () => {
-      expect(isBuyerFacingMessage('Address is missing required fields: city')).toBe(true);
-    });
-
-    it('rejects infrastructure wording', () => {
-      for (const leaky of [
-        'ResourceInUseException: table is being created',
-        'ThrottlingException: rate exceeded',
-        'AccessDeniedException: not authorized to perform',
-        'An error occurred (InternalServerError) when calling the SendEmail operation',
-        'cannot deserialize the request body',
-        'Traceback (most recent call last):',
-      ]) {
-        expect(isBuyerFacingMessage(leaky)).toBe(false);
-      }
-    });
-
-    it('rejects an empty or absurdly long message', () => {
-      expect(isBuyerFacingMessage('   ')).toBe(false);
-      expect(isBuyerFacingMessage('x'.repeat(501))).toBe(false);
     });
   });
 

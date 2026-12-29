@@ -60,6 +60,27 @@ describe('mfaErrors', () => {
     expect(isMfaRequiredError({ errors: [] })).toBe(false);
   });
 
+  it('matches the real AppSync shape: top-level errorInfo.errorCode, without relying on the message', () => {
+    // #451 keys the MFA UI off the MFA_REQUIRED code, not the wording. The
+    // code is read with the all-shape reader (top-level errorInfo/errorType),
+    // so a changed message no longer hides the MFA prompt.
+    expect(
+      isMfaRequiredError({ message: 'You must finish MFA setup before continuing', errorInfo: { errorCode: 'MFA_REQUIRED' } }),
+    ).toBe(true);
+    expect(isMfaRequiredError({ errors: [{ message: 'setup pending', errorInfo: { errorCode: 'MFA_REQUIRED' } }] })).toBe(
+      true,
+    );
+    expect(
+      isMfaRequiredError({ graphQLErrors: [{ message: 'setup pending', errorType: 'MFA_REQUIRED' }] }),
+    ).toBe(true);
+  });
+
+  it('does not match a non-MFA code even when the message is absent or different', () => {
+    expect(isMfaRequiredError({ message: 'no permission', errorInfo: { errorCode: 'FORBIDDEN' } })).toBe(false);
+    expect(isMfaRequiredError({ errors: [{ message: 'nope', errorType: 'UNAUTHORIZED' }] })).toBe(false);
+    expect(isMfaRequiredError({ graphQLErrors: [{ message: 'MFA needed' }] })).toBe(false);
+  });
+
   it('matches networkError message, result, and result errors', () => {
     expect(isMfaRequiredError({ networkError: { message: 'MFA required' } })).toBe(true);
     expect(isMfaRequiredError({ networkError: { result: { message: 'MFA required' } } })).toBe(true);
