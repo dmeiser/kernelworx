@@ -277,7 +277,7 @@ class TestPhase1TableAndRoleConsolidation:
             '${[for k in ["units", "public_order_throttles", "campaigns"] : var.dynamodb_table_arns[k]]}'
         )
 
-    def test_campaign_write_tables_include_unit_campaign_ledger(self) -> None:
+    def test_campaign_ledger_policy_omits_standalone_deletes(self) -> None:
         campaign_writes = _locals(IAM_DOC)["campaign_write_table_arns"]
         assert campaign_writes == ('${[for k in ["campaigns", "orders", "profiles"] : var.dynamodb_table_arns[k]]}')
         assert '"unit_campaign_ledger"' not in campaign_writes
@@ -314,6 +314,122 @@ class TestPhase1TableAndRoleConsolidation:
                 assert '"units"' not in resources_text
                 assert '"accounts"' not in resources_text
 
+    def test_inventory_ops_role_policy_tightened(self) -> None:
+        locals_ = _locals(IAM_DOC)
+        assert locals_["inventory_ops_table_keys"] == [
+            "unit_campaign_ledger",
+            "orders",
+            "units",
+            "profiles",
+            "catalogs",
+        ]
+        assert "inventory_ops_write_table_arns" not in locals_
+
+        attached = _inline_policy_statements(IAM_DOC, "lambda_inventory_ops_execution")
+        assert [label for label, _ in attached] == ["lambda_inventory_ops_dynamodb"]
+        statements = _policy_document(IAM_DOC, "lambda_inventory_ops_dynamodb")["statement"]
+        assert len(statements) == 3
+
+        read_stmts = [
+            stmt
+            for stmt in statements
+            if stmt.get("resources") == "${concat(local.inventory_ops_table_arns, local.inventory_ops_index_arns)}"
+        ]
+        assert len(read_stmts) == 1
+        assert sorted(read_stmts[0]["actions"]) == [
+            "dynamodb:BatchGetItem",
+            "dynamodb:GetItem",
+            "dynamodb:Query",
+        ]
+
+        ledger_stmts = [
+            stmt
+            for stmt in statements
+            if stmt.get("resources") == ['${var.dynamodb_table_arns["unit_campaign_ledger"]}']
+        ]
+        assert len(ledger_stmts) == 1
+        assert sorted(ledger_stmts[0]["actions"]) == [
+            "dynamodb:ConditionCheckItem",
+            "dynamodb:PutItem",
+            "dynamodb:TransactWriteItems",
+            "dynamodb:UpdateItem",
+        ]
+        assert "dynamodb:DeleteItem" not in ledger_stmts[0]["actions"]
+
+        order_stmts = [stmt for stmt in statements if stmt.get("resources") == ['${var.dynamodb_table_arns["orders"]}']]
+        assert len(order_stmts) == 1
+        assert sorted(order_stmts[0]["actions"]) == [
+            "dynamodb:ConditionCheckItem",
+            "dynamodb:TransactWriteItems",
+            "dynamodb:UpdateItem",
+        ]
+        assert "dynamodb:PutItem" not in order_stmts[0]["actions"]
+        assert "dynamodb:DeleteItem" not in order_stmts[0]["actions"]
+
+    def test_show_sell_ops_role_policy_tightened_and_s3_read_only(self) -> None:
+        locals_ = _locals(IAM_DOC)
+        assert locals_["show_sell_ops_table_keys"] == [
+            "unit_campaign_ledger",
+            "units",
+            "profiles",
+            "shares",
+            "campaigns",
+            "catalogs",
+        ]
+        assert "show_sell_ops_write_table_arns" not in locals_
+
+        attached = _inline_policy_statements(IAM_DOC, "lambda_show_sell_ops_execution")
+        assert {label for label, _ in attached} == {
+            "lambda_show_sell_ops_dynamodb",
+            "lambda_show_sell_ops_s3",
+        }
+
+        statements = _policy_document(IAM_DOC, "lambda_show_sell_ops_dynamodb")["statement"]
+        assert len(statements) == 3
+
+        read_stmts = [
+            stmt
+            for stmt in statements
+            if stmt.get("resources") == "${concat(local.show_sell_ops_table_arns, local.show_sell_ops_index_arns)}"
+        ]
+        assert len(read_stmts) == 1
+        assert sorted(read_stmts[0]["actions"]) == [
+            "dynamodb:BatchGetItem",
+            "dynamodb:GetItem",
+            "dynamodb:Query",
+        ]
+
+        ledger_stmts = [
+            stmt
+            for stmt in statements
+            if stmt.get("resources") == ['${var.dynamodb_table_arns["unit_campaign_ledger"]}']
+        ]
+        assert len(ledger_stmts) == 1
+        assert sorted(ledger_stmts[0]["actions"]) == [
+            "dynamodb:ConditionCheckItem",
+            "dynamodb:PutItem",
+            "dynamodb:TransactWriteItems",
+            "dynamodb:UpdateItem",
+        ]
+        assert "dynamodb:DeleteItem" not in ledger_stmts[0]["actions"]
+
+        units_stmts = [stmt for stmt in statements if stmt.get("resources") == ['${var.dynamodb_table_arns["units"]}']]
+        assert len(units_stmts) == 1
+        assert sorted(units_stmts[0]["actions"]) == [
+            "dynamodb:ConditionCheckItem",
+            "dynamodb:TransactWriteItems",
+        ]
+        assert {"dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem"}.isdisjoint(units_stmts[0]["actions"])
+
+        s3_policy = first_resource(IAM_DOC, "aws_iam_role_policy", "lambda_show_sell_ops_s3")
+        assert s3_policy["name"] == "s3-unit-qr-read"
+        assert s3_policy["role"] == "${aws_iam_role.lambda_show_sell_ops_execution.id}"
+        s3_stmts = _policy_document(IAM_DOC, "lambda_show_sell_ops_s3")["statement"]
+        assert len(s3_stmts) == 1
+        assert s3_stmts[0]["effect"] == "Allow"
+        assert s3_stmts[0]["actions"] == ["s3:GetObject"]
+        assert s3_stmts[0]["resources"] == ["${var.exports_bucket_arn}/payment-qr-codes/units/*"]
+
     def test_dataset_role_is_strictly_read_only_and_new_role_outputs_exist(self) -> None:
         attached = _inline_policy_statements(IAM_DOC, "lambda_dataset_execution")
         assert [label for label, _ in attached] == ["lambda_dataset_dynamodb"]
@@ -347,6 +463,7 @@ class TestPhase1TableAndRoleConsolidation:
             "campaign-order-operations": ("handlers.rest_campaigns_orders.lambda_handler", 30, 256),
             "unit-operations": ("handlers.rest_units.lambda_handler", 30, 256),
             "inventory-operations": ("handlers.rest_inventory.lambda_handler", 30, 256),
+            "show-and-sell-operations": ("handlers.rest_show_and_sell.lambda_handler", 30, 256),
         }
         for key, (handler, timeout, memory) in expected_functions.items():
             spec = locals_["functions"][key]
@@ -369,6 +486,7 @@ class TestPhase1TableAndRoleConsolidation:
             "campaign-order-operations": "${module.iam.lambda_campaign_execution_role_arn}",
             "unit-operations": "${module.iam.lambda_unit_ops_execution_role_arn}",
             "inventory-operations": "${module.iam.lambda_inventory_ops_execution_role_arn}",
+            "show-and-sell-operations": "${module.iam.lambda_show_sell_ops_execution_role_arn}",
         }
         for env in ENVIRONMENTS:
             domain_map = _lambda_module_block(env)["lambda_domain_role_arns"]
@@ -401,12 +519,21 @@ class TestPhase1TableAndRoleConsolidation:
                 ("campaigns", "campaigns"),
                 ("units", "units"),
                 ("inventory", "inventory"),
+                ("show_and_sells", "show-and-sells"),
                 ("admin", "admin"),
             ):
                 assert routes[f"{tier}_{label}"]["prefix"] == prefix
                 assert routes[f"{tier}_{label}"].get("sub_path") is None
             assert routes[f"{tier}_units"]["lambda_key"] == "unit-operations"
             assert routes[f"{tier}_inventory"]["lambda_key"] == "inventory-operations"
+            show_sell_route = routes[f"{tier}_show_and_sells"]
+            assert show_sell_route["lambda_key"] == "show-and-sell-operations"
+            assert show_sell_route["lambda_invoke_arn"] == (
+                '${module.lambda.function_invoke_arns["show-and-sell-operations"]}'
+            )
+            assert show_sell_route["lambda_function_name"] == (
+                '${module.lambda.function_names["show-and-sell-operations"]}'
+            )
 
         assert all(r.get("sub_path") != "me" for r in routes.values())
         tuples = [(r["tier"], r["prefix"], r.get("sub_path")) for r in routes.values()]

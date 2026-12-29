@@ -127,6 +127,7 @@ module "lambda" {
     "campaign-order-operations"      = module.iam.lambda_campaign_execution_role_arn
     "unit-operations"                = module.iam.lambda_unit_ops_execution_role_arn
     "inventory-operations"           = module.iam.lambda_inventory_ops_execution_role_arn
+    "show-and-sell-operations"       = module.iam.lambda_show_sell_ops_execution_role_arn
   }
 
   exports_bucket_name = module.s3.exports_bucket_name
@@ -326,6 +327,13 @@ module "apigateway" {
       lambda_invoke_arn    = module.lambda.function_invoke_arns["inventory-operations"]
       lambda_function_name = module.lambda.function_names["inventory-operations"]
     }
+    v1_show_and_sells = {
+      tier                 = "v1"
+      prefix               = "show-and-sells"
+      lambda_key           = "show-and-sell-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["show-and-sell-operations"]
+      lambda_function_name = module.lambda.function_names["show-and-sell-operations"]
+    }
     v1_admin = {
       tier                 = "v1"
       prefix               = "admin"
@@ -389,6 +397,13 @@ module "apigateway" {
       lambda_key           = "inventory-operations"
       lambda_invoke_arn    = module.lambda.function_invoke_arns["inventory-operations"]
       lambda_function_name = module.lambda.function_names["inventory-operations"]
+    }
+    ui_show_and_sells = {
+      tier                 = "ui"
+      prefix               = "show-and-sells"
+      lambda_key           = "show-and-sell-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["show-and-sell-operations"]
+      lambda_function_name = module.lambda.function_names["show-and-sell-operations"]
     }
     ui_admin = {
       tier                 = "ui"

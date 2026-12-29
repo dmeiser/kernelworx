@@ -873,22 +873,16 @@ locals {
   ]
 
   inventory_ops_table_keys = [
-    "unit_campaign_ledger", "orders", "units", "profiles", "shares", "campaigns", "catalogs",
+    "unit_campaign_ledger", "orders", "units", "profiles", "catalogs",
   ]
   inventory_ops_table_arns = [for k in local.inventory_ops_table_keys : var.dynamodb_table_arns[k]]
   inventory_ops_index_arns = [for arn in local.inventory_ops_table_arns : "${arn}/index/*"]
-  inventory_ops_write_table_arns = [
-    for k in ["unit_campaign_ledger", "orders"] : var.dynamodb_table_arns[k]
-  ]
 
   show_sell_ops_table_keys = [
-    "unit_campaign_ledger", "units", "profiles", "shares", "campaigns", "catalogs", "accounts",
+    "unit_campaign_ledger", "units", "profiles", "shares", "campaigns", "catalogs",
   ]
   show_sell_ops_table_arns = [for k in local.show_sell_ops_table_keys : var.dynamodb_table_arns[k]]
   show_sell_ops_index_arns = [for arn in local.show_sell_ops_table_arns : "${arn}/index/*"]
-  show_sell_ops_write_table_arns = [
-    for k in ["unit_campaign_ledger", "units"] : var.dynamodb_table_arns[k]
-  ]
 
   dataset_table_keys = [
     "units", "unit_campaign_ledger", "orders", "campaigns", "profiles", "shares", "catalogs", "accounts",
@@ -990,16 +984,31 @@ data "aws_iam_policy_document" "lambda_inventory_ops_dynamodb" {
     resources = concat(local.inventory_ops_table_arns, local.inventory_ops_index_arns)
   }
 
+  # Omit standalone DeleteItem on the ledger; TransactWriteItems remains
+  # required for atomic commits (IAM cannot restrict individual Put, Update, or
+  # Delete operations inside a DynamoDB transaction).
   statement {
     effect = "Allow"
     actions = [
       "dynamodb:PutItem",
       "dynamodb:UpdateItem",
-      "dynamodb:DeleteItem",
       "dynamodb:ConditionCheckItem",
       "dynamodb:TransactWriteItems",
     ]
-    resources = local.inventory_ops_write_table_arns
+    resources = [var.dynamodb_table_arns["unit_campaign_ledger"]]
+  }
+
+  # Inventory only updates fulfillment state on existing orders (no PutItem or
+  # DeleteItem); TransactWriteItems remains required for atomic fulfillment
+  # commits (IAM cannot split operations inside a DynamoDB transaction).
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:UpdateItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [var.dynamodb_table_arns["orders"]]
   }
 }
 
@@ -1035,16 +1044,31 @@ data "aws_iam_policy_document" "lambda_show_sell_ops_dynamodb" {
     resources = concat(local.show_sell_ops_table_arns, local.show_sell_ops_index_arns)
   }
 
+  # Cancellations, voids, and closes use status updates (no standalone
+  # DeleteItem); TransactWriteItems remains required for atomic commits (IAM
+  # cannot restrict individual Put, Update, or Delete operations inside a
+  # DynamoDB transaction).
   statement {
     effect = "Allow"
     actions = [
       "dynamodb:PutItem",
       "dynamodb:UpdateItem",
-      "dynamodb:DeleteItem",
       "dynamodb:ConditionCheckItem",
       "dynamodb:TransactWriteItems",
     ]
-    resources = local.show_sell_ops_write_table_arns
+    resources = [var.dynamodb_table_arns["unit_campaign_ledger"]]
+  }
+
+  # No PutItem, UpdateItem, or DeleteItem on units: condition checks only
+  # inside atomic transactions, which requires TransactWriteItems (IAM cannot
+  # restrict individual operations inside a DynamoDB transaction).
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [var.dynamodb_table_arns["units"]]
   }
 }
 
@@ -1052,6 +1076,27 @@ resource "aws_iam_role_policy" "lambda_show_sell_ops_dynamodb" {
   name   = "dynamodb-access"
   role   = aws_iam_role.lambda_show_sell_ops_execution.id
   policy = data.aws_iam_policy_document.lambda_show_sell_ops_dynamodb.json
+}
+
+data "aws_iam_policy_document" "lambda_show_sell_ops_s3" {
+  # Sales Desk and Print Sheets issue pre-signed GET URLs for unit payment QR
+  # codes; S3 authorizes pre-signed requests against the signing role's policy
+  # at request time, so read-only GetObject is required on the unit QR prefix.
+  # kics-scan disable-line
+  statement {
+    effect = "Allow"
+    # kics-scan ignore-line
+    actions = [
+      "s3:GetObject",
+    ]
+    resources = ["${var.exports_bucket_arn}/payment-qr-codes/units/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_show_sell_ops_s3" {
+  name   = "s3-unit-qr-read"
+  role   = aws_iam_role.lambda_show_sell_ops_execution.id
+  policy = data.aws_iam_policy_document.lambda_show_sell_ops_s3.json
 }
 
 resource "aws_iam_role" "lambda_dataset_execution" {

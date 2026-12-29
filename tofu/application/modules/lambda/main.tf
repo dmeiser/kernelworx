@@ -235,6 +235,11 @@ locals {
       timeout     = 30
       memory_size = 256
     }
+    "show-and-sell-operations" = {
+      handler     = "handlers.rest_show_and_sell.lambda_handler"
+      timeout     = 30
+      memory_size = 256
+    }
     # Public buyer order offer + receipt (API key auth, #679) and the
     # best-effort order-confirmation mailer (KW-PUBLIC-ORDERS-SES-1). One
     # Lambda serves all three surfaces; the handler dispatches on

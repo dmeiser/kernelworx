@@ -305,6 +305,7 @@ import_ephemeral_resources() {
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_inventory_ops_dynamodb" "${lambda_inventory_ops_exec_role}:dynamodb-access"
   import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_show_sell_ops_basic" "${lambda_show_sell_ops_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_show_sell_ops_dynamodb" "${lambda_show_sell_ops_exec_role}:dynamodb-access"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_show_sell_ops_s3" "${lambda_show_sell_ops_exec_role}:s3-unit-qr-read"
   import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_dataset_basic" "${lambda_dataset_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_dataset_dynamodb" "${lambda_dataset_exec_role}:dynamodb-access"
 
