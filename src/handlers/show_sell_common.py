@@ -5,8 +5,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from boto3.dynamodb.conditions import Key
-
 from . import unit_qr_ops
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -18,7 +16,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest
-    from src.utils.pagination import query_all_items
 else:  # pragma: no cover
     try:
         from domain import inventory as inv_d
@@ -29,7 +26,6 @@ else:  # pragma: no cover
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest
-        from utils.pagination import query_all_items
     except ModuleNotFoundError:
         from ..domain import inventory as inv_d
         from ..domain import show_and_sell as ss
@@ -39,7 +35,6 @@ else:  # pragma: no cover
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest
-        from ..utils.pagination import query_all_items
 
 BUILTIN_BY_LOWER_NAME = {
     "cash": ss.BUILTIN_CASH_METHOD_CODE,
@@ -47,9 +42,25 @@ BUILTIN_BY_LOWER_NAME = {
     "other": ss.BUILTIN_OTHER_METHOD_CODE,
 }
 _OPT_EVENT_KEYS = ("address", "approvedFinalizationId", "latestFinalizationId", "cancellationReason")
-_OPT_SALE_KEYS = ("buyerName", "buyerPhone", "buyerEmail", "voidReason", "voidedAt")
+_OPT_SALE_KEYS = (
+    "buyerName",
+    "buyerPhone",
+    "buyerEmail",
+    "voidReason",
+    "voidedAt",
+    "updatedByAccountId",
+    "voidedByAccountId",
+)
 _OPT_WE_OWE_KEYS = ("buyerPhone", "buyerEmail", "closeReason", "updatedAt", "createdAt")
-_MOV_EXTRA_KEYS = ("showAndSellId", "saleId", "weOweId")
+
+EVENT_VERSION_MISMATCH_MSG = "Show & Sell event was modified concurrently — please refresh and try again"
+SIGNUP_VERSION_MISMATCH_MSG = "Signup was modified concurrently — please refresh and try again"
+WE_OWE_VERSION_MISMATCH_MSG = "We Owe obligation was modified concurrently — please refresh and try again"
+SALE_REVISION_MISMATCH_MSG = "Sale was modified concurrently — please refresh and try again"
+
+check_profile_access_level = auth.check_profile_access_level
+load_catalog_products = ledger.load_catalog_products
+load_uc_members = ledger.load_uc_members
 
 
 @dataclass(frozen=True)
@@ -188,67 +199,98 @@ def _require_found(item: dict[str, Any] | None, label: str) -> dict[str, Any]:
     return item
 
 
+def _unit_id_str(mapping: Mapping[str, Any]) -> str:
+    return str(mapping.get("unitId") or "")
+
+
+def _verify_item_binding(
+    ptr: Mapping[str, Any],
+    meta: Mapping[str, Any],
+    uc: Mapping[str, Any],
+    item: Mapping[str, Any],
+    uc_pk: str,
+    label: str,
+) -> None:
+    unit_ids = {_unit_id_str(ptr), _unit_id_str(meta), _unit_id_str(uc), _unit_id_str(item)}
+    if "" in unit_ids or len(unit_ids) != 1 or str(item.get("unitCampaignId") or "") != uc_pk:
+        raise AppError(ErrorCode.NOT_FOUND, f"{label} not found")
+
+
 def load_event_context(raw_event_id: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     eid, ptr = _lookup_ptr(raw_event_id, normalize_event_id, ledger.event_lookup_pk, "Show & Sell event")
     uid, uc_pk = str(ptr.get("unitId") or ""), str(ptr["unitCampaignId"])
     unit_meta = _require_found(get_unit_item(uid, "METADATA") if uid else None, "Show & Sell event")
     uc = _require_found(get_unit_item(uc_pk, "METADATA"), "Show & Sell event")
-    return unit_meta, uc, _require_found(ledger.get_ledger_item(uc_pk, eid), "Show & Sell event")
+    event = _require_found(ledger.get_ledger_item(uc_pk, eid), "Show & Sell event")
+    _verify_item_binding(ptr, unit_meta, uc, event, uc_pk, "Show & Sell event")
+    return unit_meta, uc, event
 
 
 def load_event_for_admin(caller_id: str, raw_event_id: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     eid, ptr = _lookup_ptr(raw_event_id, normalize_event_id, ledger.event_lookup_pk, "Show & Sell event")
     uc_pk = str(ptr["unitCampaignId"])
     meta, uc = _uc_admin_uniform(caller_id, uc_pk, "Show & Sell event")
-    return meta, uc, _require_found(ledger.get_ledger_item(uc_pk, eid), "Show & Sell event")
+    event = _require_found(ledger.get_ledger_item(uc_pk, eid), "Show & Sell event")
+    _verify_item_binding(ptr, meta, uc, event, uc_pk, "Show & Sell event")
+    return meta, uc, event
 
 
 def load_we_owe_for_admin(caller_id: str, raw_we_owe_id: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     wid, ptr = _lookup_ptr(raw_we_owe_id, normalize_we_owe_id, ledger.we_owe_lookup_pk, "We Owe obligation")
     uc_pk = str(ptr["unitCampaignId"])
     meta, uc = _uc_admin_uniform(caller_id, uc_pk, "We Owe obligation")
-    return meta, uc, _require_found(ledger.get_ledger_item(uc_pk, wid), "We Owe obligation")
+    item = _require_found(ledger.get_ledger_item(uc_pk, wid), "We Owe obligation")
+    _verify_item_binding(ptr, meta, uc, item, uc_pk, "We Owe obligation")
+    return meta, uc, item
 
 
-def _valid_share_perms(caller_id: str, profile_id: str) -> list[str]:
-    share = tables.shares.get_item(
-        Key={"profileId": profile_id, "targetAccountId": caller_id}, ConsistentRead=True
-    ).get("Item")
-    if not isinstance(share, Mapping):
-        return []
-    owner_id = str(share.get("ownerAccountId", ""))
-    if not owner_id:
-        return []
-    prof = tables.profiles.get_item(Key={"ownerAccountId": owner_id, "profileId": profile_id}, ConsistentRead=True).get(
-        "Item"
-    )
-    return auth.normalize_permissions(share.get("permissions", [])) if isinstance(prof, Mapping) else []
+def load_event_allocations_batch(uc_pk: str, event_id: str, product_ids: Sequence[str]) -> list[dict[str, Any]]:
+    sks = [ledger.alloc_sk(pid, event_id) for pid in dict.fromkeys(product_ids)]
+    return ledger.batch_get_ledger_items(uc_pk, sks)
 
 
-def check_profile_access_level(caller_id: str, profile_id: str) -> str:
-    owned = tables.profiles.get_item(
-        Key={"ownerAccountId": caller_id, "profileId": profile_id}, ConsistentRead=True
-    ).get("Item")
-    if isinstance(owned, Mapping):
-        return "OWNER"
-    perms = _valid_share_perms(caller_id, profile_id)
-    return "WRITE" if "WRITE" in perms else ("READ" if "READ" in perms else "NONE")
-
-
-def load_catalog_products(catalog_id: str) -> dict[str, dict[str, Any]]:
-    item = tables.catalogs.get_item(Key={"catalogId": catalog_id}, ConsistentRead=True).get("Item")
-    if not isinstance(item, Mapping):
-        raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
+def _sale_product_ids(sales: Sequence[Mapping[str, Any]]) -> set[str]:
     return {
-        str(e["productId"]): dict(e) for e in as_list(item, "products") if isinstance(e, Mapping) and e.get("productId")
+        str(ln["productId"])
+        for sale in sales
+        for ln in as_list(sale, "lineItems")
+        if isinstance(ln, Mapping) and ln.get("productId")
     }
 
 
-def load_uc_members(uc_pk: str) -> list[dict[str, Any]]:
-    return query_all_items(
-        tables.units,
-        {"KeyConditionExpression": Key("pk").eq(uc_pk) & Key("sk").begins_with("MEMBER#"), "ConsistentRead": True},
-    )
+def _final_product_ids(finals: Sequence[Mapping[str, Any]]) -> set[str]:
+    return {
+        str(ln["productId"])
+        for fin in finals
+        for ln in as_list(fin, "returnLines")
+        if isinstance(ln, Mapping) and ln.get("productId")
+    }
+
+
+def _alloc_product_ids(allocs: Sequence[Mapping[str, Any]]) -> set[str]:
+    return {str(a["productId"]) for a in allocs if ledger.as_int(a.get("allocatedQty")) > 0 and a.get("productId")}
+
+
+def _resolve_event_allocs(
+    uc_pk: str, event_id: str, allocs: Sequence[Mapping[str, Any]] | None
+) -> Sequence[Mapping[str, Any]]:
+    if allocs is not None:
+        return allocs
+    return [r for r in ledger.query_ledger_prefix(uc_pk, "ALLOC#") if r.get("showAndSellId") == event_id]
+
+
+def event_historical_product_ids(
+    uc_pk: str,
+    event_id: str,
+    *,
+    allocs: Sequence[Mapping[str, Any]] | None = None,
+    sales: Sequence[Mapping[str, Any]] | None = None,
+    finals: Sequence[Mapping[str, Any]] | None = None,
+) -> set[str]:
+    ev_allocs = _resolve_event_allocs(uc_pk, event_id, allocs)
+    ev_sales = sales if sales is not None else ledger.query_ledger_prefix(uc_pk, f"SALE#{event_id}#")
+    ev_finals = finals if finals is not None else ledger.query_ledger_prefix(uc_pk, f"FINAL#{event_id}#")
+    return _alloc_product_ids(ev_allocs) | _sale_product_ids(ev_sales) | _final_product_ids(ev_finals)
 
 
 def sellable_by_product(uc_pk: str) -> dict[str, int]:
@@ -259,9 +301,16 @@ def sellable_by_product(uc_pk: str) -> dict[str, int]:
     }
 
 
-def check_idempotency(req: HttpRequest, op: str, uc_pk: str, body: Mapping[str, Any]) -> tuple[str | None, Any]:
+def scoped_idem_payload(resource_scope: str, body: Mapping[str, Any]) -> dict[str, Any]:
+    return {"__resource": resource_scope, "body": dict(body)}
+
+
+def check_idempotency(
+    req: HttpRequest, op: str, uc_pk: str, body: Mapping[str, Any], *, resource_scope: str = ""
+) -> tuple[str | None, Any]:
     key = inv_d.validate_optional_idempotency_key(body.get("idempotencyKey"))
-    return key, ledger.prepare_idempotency_check(require_caller_id(req), op, uc_pk, key, body)
+    scoped = scoped_idem_payload(resource_scope or uc_pk, body)
+    return key, ledger.prepare_idempotency_check(require_caller_id(req), op, uc_pk, key, scoped)
 
 
 def require_status_in(actual: str, allowed: frozenset[str], message: str, subcode: str) -> None:
@@ -279,7 +328,28 @@ def _check_op_preconditions(
 ) -> None:
     if allowed is not None:
         require_status_in(eff, allowed, disallow_msg, disallow_subcode)
-    ledger.assert_version_matches(ledger.as_int(event.get("version"), 1), exp_ver)
+    ledger.assert_version_matches(ledger.as_int(event.get("version"), 1), exp_ver, EVENT_VERSION_MISMATCH_MSG)
+
+
+def begin_sale_op(
+    req: HttpRequest,
+    op: str,
+    *,
+    allowed: frozenset[str] | None = None,
+    disallow_msg: str = "",
+    disallow_subcode: str = "",
+) -> tuple[EventOp, str]:
+    caller_id = require_caller_id(req)
+    meta, uc, event = load_event_for_admin(caller_id, req.path_params["showAndSellId"])
+    uc_pk, event_id, body = str(uc["unitCampaignId"]), str(event["showAndSellId"]), require_dict_body(req.json_body)
+    exp_ver = inv_d.validate_expected_version(body.get("expectedVersion"))
+    sale_id = normalize_sale_id_param(req.path_params["saleId"])
+    idem_pair = check_idempotency(req, op, uc_pk, body, resource_scope=f"{event_id}#{sale_id}")
+    replay = idem_pair[1].replay if idem_pair[1] is not None else None
+    eff = effective_status(event)
+    if replay is None:
+        _check_op_preconditions(event, eff, exp_ver, allowed, disallow_msg, disallow_subcode)
+    return EventOp(meta, uc, event, uc_pk, event_id, body, exp_ver, eff, idem_pair, replay), sale_id
 
 
 def begin_event_op(
@@ -295,7 +365,7 @@ def begin_event_op(
     meta, uc, event = load_event_for_admin(caller_id, req.path_params["showAndSellId"])
     uc_pk, event_id, body = str(uc["unitCampaignId"]), str(event["showAndSellId"]), require_dict_body(req.json_body)
     exp_ver = inv_d.validate_expected_version(body.get("expectedVersion"))
-    idem_pair = check_idempotency(req, op, uc_pk, body) if idempotent else (None, None)
+    idem_pair = check_idempotency(req, op, uc_pk, body, resource_scope=event_id) if idempotent else (None, None)
     replay = idem_pair[1].replay if idem_pair[1] is not None else None
     eff = effective_status(event)
     if replay is None:
@@ -348,21 +418,24 @@ def commit_tx(
     body: Mapping[str, Any],
     result_payload: dict[str, Any],
     *,
+    resource_scope: str = "",
     idem_pair: tuple[str | None, Any] = (None, None),
-    conflict_msg: str | None = None,
+    conflict_subcode: str = "VERSION_MISMATCH",
+    conflict_msg: str = EVENT_VERSION_MISMATCH_MSG,
 ) -> dict[str, Any]:
     caller_id = require_caller_id(req)
-    kwargs: dict[str, Any] = {"conflict_message": conflict_msg} if conflict_msg else {}
+    scoped = scoped_idem_payload(resource_scope or uc_pk, body)
     return ledger.commit_uow(
         uow,
         actor_id=caller_id,
         operation=op,
         unit_campaign_pk=uc_pk,
         idempotency_key=idem_pair[0],
-        payload=body,
+        payload=scoped,
         result_payload=result_payload,
+        conflict_subcode=conflict_subcode,
+        conflict_message=conflict_msg,
         idempotency_check=idem_pair[1],
-        **kwargs,
     )
 
 
@@ -423,22 +496,13 @@ def append_balance_upsert(
 def append_scout_guard_bump(
     uow: TransactUnitOfWork, profile_id: str, guard_item: Mapping[str, Any] | None, now: str
 ) -> None:
-    guard_pk = ledger.scout_commit_pk(profile_id)
-    if guard_item is None:
-        ledger_put(
-            uow,
-            {"pk": guard_pk, "sk": "GUARD", "scoutProfileId": profile_id, "version": 1, "updatedAt": now},
-            cond="attribute_not_exists(pk)",
-        )
-        return
-    cond, vals = expected_version_condition(ledger.as_int(guard_item.get("version")))
-    ledger_update(
+    ledger.append_guard_bump(
         uow,
-        guard_pk,
+        ledger.scout_commit_pk(profile_id),
         "GUARD",
-        "SET version = version + :o, updatedAt = :n",
-        cond=cond,
-        vals={**vals, ":o": 1, ":n": now},
+        guard_item,
+        now,
+        create_attrs={"scoutProfileId": profile_id},
     )
 
 
@@ -474,14 +538,16 @@ def put_ss_movement(
         actor_label=actor_label(req),
         reason=reason,
         occurred_at=now,
+        show_and_sell_id=event_id,
+        sale_id=sale_id,
+        we_owe_id=we_owe_id,
     )
-    _copy_opt(item, {"showAndSellId": event_id, "saleId": sale_id, "weOweId": we_owe_id}, _MOV_EXTRA_KEYS)
     ledger_put(uow, item)
     return item
 
 
 def format_ss_movement(item: Mapping[str, Any]) -> dict[str, Any]:
-    return _copy_opt(ledger.format_movement(item), item, _MOV_EXTRA_KEYS)
+    return ledger.format_movement(item)
 
 
 def _match_pm_active(raw_lower: str, methods: Sequence[Mapping[str, Any]], *, want_active: bool) -> str | None:

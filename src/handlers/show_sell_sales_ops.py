@@ -14,6 +14,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.storage.uow import TransactUnitOfWork, expected_version_condition
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, json_response
+    from src.utils.logging import get_logger
 else:  # pragma: no cover
     try:
         from domain import inventory as inv_d
@@ -22,6 +23,7 @@ else:  # pragma: no cover
         from storage.uow import TransactUnitOfWork, expected_version_condition
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, json_response
+        from utils.logging import get_logger
     except ModuleNotFoundError:
         from ..domain import inventory as inv_d
         from ..domain import show_and_sell as ss
@@ -29,13 +31,25 @@ else:  # pragma: no cover
         from ..storage.uow import TransactUnitOfWork, expected_version_condition
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, json_response
+        from ..utils.logging import get_logger
 
+logger = get_logger(__name__)
 _WE_OWE_MOVEMENTS = {"RESERVE": "WE_OWE_RESERVE", "RELEASE": "WE_OWE_RELEASE", "CANCEL": "WE_OWE_CANCEL"}
 
 
-def list_we_owe(req: HttpRequest) -> HttpResponse:
-    caller_id = common.require_caller_id(req)
-    _, uc = common.require_uc_admin(caller_id, req.path_params["unitCampaignId"])
+def _resolve_we_owe_uc(req: HttpRequest, verified_uc: tuple[dict[str, Any], dict[str, Any]] | None) -> dict[str, Any]:
+    if verified_uc is not None:
+        return verified_uc[1]
+    _, uc = common.require_uc_admin(common.require_caller_id(req), req.path_params["unitCampaignId"])
+    return uc
+
+
+def list_we_owe(
+    req: HttpRequest,
+    *,
+    verified_uc: tuple[dict[str, Any], dict[str, Any]] | None = None,
+) -> HttpResponse:
+    uc = _resolve_we_owe_uc(req, verified_uc)
     uc_pk = str(uc["unitCampaignId"])
     prods = common.load_catalog_products(str(uc["catalogId"]))
     obligations = sorted(
@@ -66,11 +80,9 @@ def _mov_meta(plan: ss.WeOweTransitionPlan) -> tuple[str, int]:
         if plan.action == "FULFILL"
         else _WE_OWE_MOVEMENTS[plan.action]
     )
-    delta = (
-        plan.kernel_physical_delta
-        if plan.kernel_physical_delta != 0
-        else (-plan.sold_in_possession_delta if plan.sold_in_possession_delta != 0 else plan.qty)
-    )
+    if mov_type in {"WE_OWE_EXTERNAL_FULFILLMENT", "WE_OWE_CANCEL"}:
+        return mov_type, 0
+    delta = plan.kernel_physical_delta if plan.kernel_physical_delta != 0 else -plan.sold_in_possession_delta
     return mov_type, delta
 
 
@@ -137,16 +149,37 @@ def _apply_we_owe_bal(
     )
 
 
+def _assert_we_owe_version(ow: Mapping[str, Any], exp_ver: int) -> None:
+    if ledger.as_int(ow.get("version"), 1) != exp_ver:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            common.WE_OWE_VERSION_MISMATCH_MSG,
+            details={"subcode": "WE_OWE_VERSION_STALE"},
+        )
+
+
+def _log_we_owe_cancel(req: HttpRequest, action: str, uc_pk: str, wid: str, eid: str, qty: int) -> None:
+    if action == "CANCEL":
+        logger.info(
+            "SS_WE_OWE_CANCELLED",
+            actor_sub=req.caller_sub,
+            unitCampaignId=uc_pk,
+            weOweId=wid,
+            showAndSellId=eid,
+            quantity=qty,
+        )
+
+
 def _run_we_owe_transition(req: HttpRequest, action: str) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     _, uc, ow = common.load_we_owe_for_admin(caller_id, req.path_params["weOweId"])
     uc_pk, wid, pid = str(uc["unitCampaignId"]), str(ow["weOweId"]), str(ow["productId"])
     body, op_name = common.require_dict_body(req.json_body), f"{action.lower()}WeOwe"
     exp_ver = inv_d.validate_expected_version(body.get("expectedVersion"))
-    idem_pair = common.check_idempotency(req, op_name, uc_pk, body)
+    idem_pair = common.check_idempotency(req, op_name, uc_pk, body, resource_scope=wid)
     if idem_pair[1] is not None and idem_pair[1].replay is not None:
         return json_response(idem_pair[1].replay)
-    ledger.assert_version_matches(ledger.as_int(ow.get("version"), 1), exp_ver)
+    _assert_we_owe_version(ow, exp_ver)
     qty = body["quantity"] if "quantity" in body else body.get("qty")
     reason = inv_d.validate_reason(body.get("reason"), required=False)
     bal = ledger.balance_from_item(pid, ledger.get_ledger_item(uc_pk, ledger.balance_sk(pid)))
@@ -168,21 +201,25 @@ def _run_we_owe_transition(req: HttpRequest, action: str) -> HttpResponse:
         sale_id=str(ow["saleId"]),
         we_owe_id=wid,
     )
-    return json_response(
-        common.commit_tx(
-            uow,
-            req,
-            op_name,
-            uc_pk,
-            body,
-            {
-                "obligation": common.format_we_owe(updated_ow),
-                "balance": bal_item,
-                "movement": common.format_ss_movement(mov),
-            },
-            idem_pair=idem_pair,
-        )
+    payload = {
+        "obligation": common.format_we_owe(updated_ow),
+        "balance": bal_item,
+        "movement": common.format_ss_movement(mov),
+    }
+    result = common.commit_tx(
+        uow,
+        req,
+        op_name,
+        uc_pk,
+        body,
+        payload,
+        resource_scope=wid,
+        idem_pair=idem_pair,
+        conflict_subcode="WE_OWE_VERSION_STALE",
+        conflict_msg=common.WE_OWE_VERSION_MISMATCH_MSG,
     )
+    _log_we_owe_cancel(req, action, uc_pk, wid, str(ow["showAndSellId"]), plan.qty)
+    return json_response(result)
 
 
 def reserve_we_owe(req: HttpRequest) -> HttpResponse:
@@ -297,6 +334,73 @@ def _compute_reconciled_ow(
     return orig, new_can, new_rem, new_res, old_res - new_res, ("CLOSED" if new_rem == 0 and new_res == 0 else "OPEN")
 
 
+def _buyer_sync_clauses(
+    buyer_phone: str | None,
+    buyer_email: str | None,
+    *,
+    sync_buyer_contact: bool,
+) -> tuple[list[str], list[str], dict[str, Any]]:
+    if not sync_buyer_contact:
+        return [], [], {}
+    sets: list[str] = []
+    rems: list[str] = []
+    vals: dict[str, Any] = {}
+    for key, placeholder, raw in (("buyerPhone", ":bp", buyer_phone), ("buyerEmail", ":be", buyer_email)):
+        if raw:
+            sets.append(f"{key} = {placeholder}")
+            vals[placeholder] = raw
+        else:
+            rems.append(key)
+    return sets, rems, vals
+
+
+def _build_reconcile_update(
+    ow: Mapping[str, Any],
+    orig: int,
+    new_can: int,
+    new_rem: int,
+    new_res: int,
+    st: str,
+    buyer_name: str,
+    buyer_phone: str | None,
+    buyer_email: str | None,
+    *,
+    sync_buyer_contact: bool,
+    now: str,
+) -> tuple[str, dict[str, Any]]:
+    ful = ledger.as_int(ow.get("fulfilledQty"))
+    b_sets, b_rems, b_vals = _buyer_sync_clauses(buyer_phone, buyer_email, sync_buyer_contact=sync_buyer_contact)
+    sets = [
+        "originalQty = :orig",
+        "cancelledQty = :can",
+        "remainingQty = :rem",
+        "reservedQty = :res",
+        "#st = :st",
+        "buyerName = :bn",
+        "version = version + :o",
+        "updatedAt = :n",
+        *b_sets,
+    ]
+    vals: dict[str, Any] = {
+        ":orig": orig,
+        ":can": new_can,
+        ":rem": new_rem,
+        ":res": new_res,
+        ":st": st,
+        ":bn": buyer_name or str(ow.get("buyerName", "")),
+        ":o": 1,
+        ":n": now,
+        **b_vals,
+    }
+    if st == "CLOSED":
+        sets.append("closeReason = :cr")
+        vals[":cr"] = "FULFILLED" if ful > 0 else "CANCELLED"
+    else:
+        b_rems.append("closeReason")
+    expr = f"SET {', '.join(sets)}" + (f" REMOVE {', '.join(b_rems)}" if b_rems else "")
+    return expr, vals
+
+
 def reconcile_we_owe_line(
     uow: TransactUnitOfWork,
     uc_pk: str,
@@ -306,6 +410,9 @@ def reconcile_we_owe_line(
     new_qty: int,
     *,
     buyer_name: str,
+    buyer_phone: str | None = None,
+    buyer_email: str | None = None,
+    sync_buyer_contact: bool = False,
     req: HttpRequest,
     reason: str,
     now: str,
@@ -314,25 +421,23 @@ def reconcile_we_owe_line(
     orig, new_can, new_rem, new_res, released, st = _compute_reconciled_ow(
         ow, new_qty, preserve_original=preserve_original
     )
-    ful = ledger.as_int(ow.get("fulfilledQty"))
     cond, cond_vals = expected_version_condition(ledger.as_int(ow.get("version"), 1))
-    expr = "SET originalQty = :orig, cancelledQty = :can, remainingQty = :rem, reservedQty = :res, #st = :st, buyerName = :bn, version = version + :o, updatedAt = :n"
-    vals: dict[str, Any] = {
-        **cond_vals,
-        ":orig": orig,
-        ":can": new_can,
-        ":rem": new_rem,
-        ":res": new_res,
-        ":st": st,
-        ":bn": buyer_name or str(ow.get("buyerName", "")),
-        ":o": 1,
-        ":n": now,
-    }
-    if st == "CLOSED":
-        expr, vals[":cr"] = f"{expr}, closeReason = :cr", ("FULFILLED" if ful > 0 else "CANCELLED")
-    else:
-        expr += " REMOVE closeReason"
-    common.ledger_update(uow, uc_pk, str(ow["sk"]), expr, cond=cond, names={"#st": "status"}, vals=vals)
+    expr, vals = _build_reconcile_update(
+        ow,
+        orig,
+        new_can,
+        new_rem,
+        new_res,
+        st,
+        buyer_name,
+        buyer_phone,
+        buyer_email,
+        sync_buyer_contact=sync_buyer_contact,
+        now=now,
+    )
+    common.ledger_update(
+        uow, uc_pk, str(ow["sk"]), expr, cond=cond, names={"#st": "status"}, vals={**cond_vals, **vals}
+    )
     if released > 0:
         common.put_ss_movement(
             uow,
@@ -429,6 +534,30 @@ def _compute_rem_caps(allocs: Mapping[str, Mapping[str, Any]], existing: Mapping
     return {pid: ledger.as_int(allocs[pid].get("remainingQty")) + old_imm.get(pid, 0) for pid in allocs}
 
 
+def _all_event_alloc_qty(uc_pk: str, event_id: str) -> dict[str, int]:
+    rows = ledger.query_ledger_prefix(uc_pk, "ALLOC#")
+    return {
+        str(r["productId"]): ledger.as_int(r.get("allocatedQty")) for r in rows if r.get("showAndSellId") == event_id
+    }
+
+
+def _active_other_sales_imm(uc_pk: str, event_id: str, exclude_id: str | None) -> dict[str, int]:
+    lines = [
+        ln
+        for s in ledger.query_ledger_prefix(uc_pk, f"SALE#{event_id}#")
+        if s.get("status", "ACTIVE") == "ACTIVE" and str(s.get("saleId")) != exclude_id
+        for ln in common.as_list(s, "lineItems")
+    ]
+    return _sum_imm(lines)
+
+
+def _reopened_rem_caps(uc_pk: str, event_id: str, existing: Mapping[str, Any] | None) -> dict[str, int]:
+    all_ev_allocs = _all_event_alloc_qty(uc_pk, event_id)
+    exclude_id = str(existing["saleId"]) if existing is not None else None
+    sold = _active_other_sales_imm(uc_pk, event_id, exclude_id)
+    return {pid: max(0, all_ev_allocs.get(pid, 0) - sold.get(pid, 0)) for pid in set(all_ev_allocs) | set(sold)}
+
+
 def _price_sale_for_event(
     op: common.EventOp,
     allocs: Mapping[str, Mapping[str, Any]],
@@ -438,7 +567,17 @@ def _price_sale_for_event(
 ) -> ss.PricedSale:
     unit_pms = unit_qr_ops.format_unit_payment_methods(op.unit_meta, sign_qr=False)
     fulfilled = {lid: ledger.as_int(r.get("fulfilledQty")) for lid, r in (existing_ow or {}).items()}
-    return ss.validate_and_price_sale(
+    allowed_product_ids = set(common.as_list(op.event, "productIds"))
+    rem_caps = (
+        None
+        if op.event.get("weOweEnabled", False)
+        else (
+            _reopened_rem_caps(op.uc_pk, op.event_id, existing)
+            if op.eff_status == "REOPENED"
+            else _compute_rem_caps(allocs, existing)
+        )
+    )
+    priced = ss.validate_and_price_sale(
         common.normalize_sale_payload(op.body, unit_pms, existing_sale=existing),
         effective_status=op.eff_status,
         event_start_at=str(op.event["startAt"]),
@@ -446,11 +585,59 @@ def _price_sale_for_event(
         we_owe_enabled=bool(op.event.get("weOweEnabled", False)),
         catalog_products=common.load_catalog_products(str(op.unit_campaign["catalogId"])),
         unit_payment_methods=unit_pms,
-        remaining_allocations=None if op.eff_status == "REOPENED" else _compute_rem_caps(allocs, existing),
+        allowed_product_ids=allowed_product_ids,
+        remaining_allocations=rem_caps,
         existing_sale=existing,
         fulfilled_we_owe_by_line=fulfilled,
         line_id_factory=lambda _i: f"line-{uuid.uuid4().hex[:12]}",
     )
+    _check_we_owe_product_immutable(priced.line_items, existing_ow)
+    return priced
+
+
+def _check_we_owe_product_immutable(
+    lines: Sequence[ss.PricedSaleLine],
+    existing_ow: Mapping[str, Mapping[str, Any]] | None,
+) -> None:
+    if not existing_ow:
+        return
+    for line in lines:
+        ow = existing_ow.get(line.line_item_id)
+        if ow is not None and str(ow.get("productId")) != line.product_id:
+            raise AppError(
+                ErrorCode.INVALID_INPUT,
+                f"Cannot change productId on lineItemId {line.line_item_id} linked to a We Owe obligation",
+            )
+
+
+def _sale_metrics_clauses(count_delta: int, cents_delta: int) -> tuple[tuple[str, ...], dict[str, Any]]:
+    return (
+        (
+            "activeSaleCount = if_not_exists(activeSaleCount, :zero) + :sc_d",
+            "totalSalesCents = if_not_exists(totalSalesCents, :zero) + :tc_d",
+        ),
+        {":zero": 0, ":sc_d": count_delta, ":tc_d": cents_delta},
+    )
+
+
+def _validate_positive_revision(raw: Any) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise AppError(ErrorCode.INVALID_INPUT, "expectedRevision must be a positive integer")
+    return raw
+
+
+def _validate_expected_revision(body: Mapping[str, Any], existing: Mapping[str, Any]) -> int:
+    actual = ledger.as_int(existing.get("revision"), 1)
+    raw = body.get("expectedRevision")
+    if raw is None:
+        return actual
+    if _validate_positive_revision(raw) != actual:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            common.SALE_REVISION_MISMATCH_MSG,
+            details={"subcode": "STALE_SALE_REVISION"},
+        )
+    return actual
 
 
 def _build_sale_item(
@@ -510,7 +697,10 @@ def create_sale(req: HttpRequest) -> HttpResponse:
     )
     sale_item = _build_sale_item(sale_id, op.event_id, op.uc_pk, priced, caller_id, now)
     common.ledger_put(uow, sale_item, cond="attribute_not_exists(pk)")
-    next_ver = common.append_event_version_bump(uow, op.uc_pk, op.event_id, op.expected_version, caller_id, now)
+    m_clauses, m_vals = _sale_metrics_clauses(1, priced.total_cents)
+    next_ver = common.append_event_version_bump(
+        uow, op.uc_pk, op.event_id, op.expected_version, caller_id, now, extra_clauses=m_clauses, extra_values=m_vals
+    )
     created_ow: list[dict[str, Any]] = []
     if op.eff_status != "REOPENED":
         _apply_live_stock(
@@ -534,6 +724,7 @@ def create_sale(req: HttpRequest) -> HttpResponse:
             op.uc_pk,
             op.body,
             {"sale": common.format_sale(sale_item), "eventVersion": next_ver, "createdWeOwe": created_ow},
+            resource_scope=op.event_id,
             idem_pair=op.idem_pair,
         ),
         status_code=201,
@@ -577,6 +768,10 @@ def _add_new_ow_lines(
             )
 
 
+def _opt_str(mapping: Mapping[str, Any], key: str) -> str | None:
+    return str(mapping[key]) if mapping.get(key) is not None else None
+
+
 def _reconcile_updated_ow(
     uow: TransactUnitOfWork,
     uid: str,
@@ -600,6 +795,9 @@ def _reconcile_updated_ow(
             ow,
             new_qty,
             buyer_name=str(sale.get("buyerName") or ""),
+            buyer_phone=_opt_str(sale, "buyerPhone"),
+            buyer_email=_opt_str(sale, "buyerEmail"),
+            sync_buyer_contact=True,
             req=req,
             reason=f"Sale {sale_id} correction",
             now=now,
@@ -609,29 +807,72 @@ def _reconcile_updated_ow(
     return sold_deltas
 
 
+def _is_sale_stale(uc_pk: str, event_id: str, sale_id: str, expected_rev: int) -> bool:
+    fresh = ledger.get_ledger_item(uc_pk, ledger.sale_sk(event_id, sale_id))
+    return fresh is None or fresh.get("status") != "ACTIVE" or ledger.as_int(fresh.get("revision"), 1) != expected_rev
+
+
+def _commit_sale_tx(
+    uow: TransactUnitOfWork,
+    req: HttpRequest,
+    op_name: str,
+    op: common.EventOp,
+    sale_id: str,
+    expected_rev: int,
+    result_payload: dict[str, Any],
+    idem_pair: tuple[str | None, Any],
+) -> dict[str, Any]:
+    scope = f"{op.event_id}#{sale_id}"
+    try:
+        return common.commit_tx(
+            uow, req, op_name, op.uc_pk, op.body, result_payload, resource_scope=scope, idem_pair=idem_pair
+        )
+    except AppError as exc:
+        if exc.error_code == ErrorCode.CONFLICT and _is_sale_stale(op.uc_pk, op.event_id, sale_id, expected_rev):
+            raise AppError(
+                ErrorCode.CONFLICT, common.SALE_REVISION_MISMATCH_MSG, details={"subcode": "STALE_SALE_REVISION"}
+            ) from None
+        raise
+
+
 def update_sale(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
-    op = common.begin_event_op(req, "updateSale", idempotent=True)
+    op, sale_id = common.begin_sale_op(req, "updateSale")
     if op.replay is not None:
         return json_response(op.replay)
-    sale_id, existing = _load_sale(op.uc_pk, op.event_id, req.path_params["saleId"])
+    _, existing = _load_sale(op.uc_pk, op.event_id, sale_id)
     common.require_status_in(
         str(existing.get("status", "ACTIVE")), frozenset({"ACTIVE"}), "Voided sales cannot be edited", "SALE_VOIDED"
     )
+    expected_rev = _validate_expected_revision(op.body, existing)
     allocs, existing_ow = _load_event_allocs(op.uc_pk, op.event_id), _load_sale_we_owe(op.uc_pk, sale_id)
     priced, now, uow = (
         _price_sale_for_event(op, allocs, existing=existing, existing_ow=existing_ow),
         common.now_iso(),
         TransactUnitOfWork(),
     )
+    prior_revs = [*common.as_list(existing, "priorRevisions"), _prior_rev(existing)][-ss.MAX_SALE_PRIOR_REVISIONS :]
     updated = {
-        **_build_sale_item(sale_id, op.event_id, op.uc_pk, priced, caller_id, now),
-        "revision": ledger.as_int(existing.get("revision"), 1) + 1,
-        "priorRevisions": [*common.as_list(existing, "priorRevisions"), _prior_rev(existing)],
+        **_build_sale_item(
+            sale_id, op.event_id, op.uc_pk, priced, str(existing.get("enteredByAccountId") or caller_id), now
+        ),
+        "updatedByAccountId": caller_id,
+        "revision": expected_rev + 1,
+        "priorRevisions": prior_revs,
         "createdAt": str(existing.get("createdAt", now)),
     }
-    common.ledger_put(uow, updated)
-    next_ver = common.append_event_version_bump(uow, op.uc_pk, op.event_id, op.expected_version, caller_id, now)
+    common.ledger_put(
+        uow,
+        updated,
+        cond="revision = :exp_rev AND #st = :active",
+        names={"#st": "status"},
+        vals={":exp_rev": expected_rev, ":active": "ACTIVE"},
+    )
+    cents_delta = priced.total_cents - ledger.as_int(existing.get("totalCents"))
+    m_clauses, m_vals = _sale_metrics_clauses(0, cents_delta)
+    next_ver = common.append_event_version_bump(
+        uow, op.uc_pk, op.event_id, op.expected_version, caller_id, now, extra_clauses=m_clauses, extra_values=m_vals
+    )
     if op.eff_status != "REOPENED":
         sold_d = _reconcile_updated_ow(
             uow, str(op.unit_meta["unitId"]), op.uc_pk, op.event_id, updated, existing_ow, req, now
@@ -641,17 +882,25 @@ def update_sale(req: HttpRequest) -> HttpResponse:
         _apply_live_stock(
             uow, op.uc_pk, op.event, sale_id, allocs, req, "SHOW_AND_SELL_SALE_CORRECTION", imm_d, sold_d, now
         )
-    return json_response(
-        common.commit_tx(
-            uow,
-            req,
-            "updateSale",
-            op.uc_pk,
-            op.body,
-            {"sale": common.format_sale(updated), "eventVersion": next_ver},
-            idem_pair=op.idem_pair,
-        )
+    result = _commit_sale_tx(
+        uow,
+        req,
+        "updateSale",
+        op,
+        sale_id,
+        expected_rev,
+        {"sale": common.format_sale(updated), "eventVersion": next_ver},
+        op.idem_pair,
     )
+    logger.info(
+        "SS_SALE_UPDATED",
+        actor_sub=req.caller_sub,
+        unitCampaignId=op.uc_pk,
+        showAndSellId=op.event_id,
+        saleId=sale_id,
+        revision=expected_rev + 1,
+    )
+    return json_response(result)
 
 
 def _void_linked_ow(
@@ -705,17 +954,17 @@ def _load_voidable_sale(
 
 def void_sale(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
-    op = common.begin_event_op(
+    op, sale_id = common.begin_sale_op(
         req,
         "voidSale",
         allowed=ss.SALE_ALLOWED_STATUSES,
         disallow_msg="Sales cannot be voided in the current event status",
         disallow_subcode="EVENT_STATUS_DISALLOWS_SALE",
-        idempotent=True,
     )
     if op.replay is not None:
         return json_response(op.replay)
-    sale_id, existing, existing_ow = _load_voidable_sale(op.uc_pk, op.event_id, req.path_params["saleId"])
+    _, existing, existing_ow = _load_voidable_sale(op.uc_pk, op.event_id, sale_id)
+    expected_rev = _validate_expected_revision(op.body, existing)
     reason, now, uow = (
         inv_d.validate_reason(op.body.get("reason"), required=False),
         common.now_iso(),
@@ -725,12 +974,15 @@ def void_sale(req: HttpRequest) -> HttpResponse:
         uow,
         op.uc_pk,
         str(existing["sk"]),
-        "SET #st = :v, voidedAt = :n, voidReason = :r, updatedAt = :n",
-        cond="#st = :a",
+        "SET #st = :v, voidedAt = :n, voidReason = :r, voidedByAccountId = :vb, updatedAt = :n",
+        cond="revision = :exp_rev AND #st = :a",
         names={"#st": "status"},
-        vals={":v": "VOIDED", ":a": "ACTIVE", ":n": now, ":r": reason},
+        vals={":v": "VOIDED", ":a": "ACTIVE", ":exp_rev": expected_rev, ":n": now, ":r": reason, ":vb": caller_id},
     )
-    next_ver = common.append_event_version_bump(uow, op.uc_pk, op.event_id, op.expected_version, caller_id, now)
+    m_clauses, m_vals = _sale_metrics_clauses(-1, -ledger.as_int(existing.get("totalCents")))
+    next_ver = common.append_event_version_bump(
+        uow, op.uc_pk, op.event_id, op.expected_version, caller_id, now, extra_clauses=m_clauses, extra_values=m_vals
+    )
     if op.eff_status != "REOPENED":
         sold_d = _void_linked_ow(uow, op.uc_pk, op.event_id, sale_id, existing_ow, req, reason, now)
         imm_d = {pid: -qty for pid, qty in _sum_imm(common.as_list(existing, "lineItems")).items()}
@@ -746,15 +998,29 @@ def void_sale(req: HttpRequest) -> HttpResponse:
             sold_d,
             now,
         )
-    updated = {**existing, "status": "VOIDED", "voidedAt": now, "voidReason": reason, "updatedAt": now}
-    return json_response(
-        common.commit_tx(
-            uow,
-            req,
-            "voidSale",
-            op.uc_pk,
-            op.body,
-            {"sale": common.format_sale(updated), "eventVersion": next_ver},
-            idem_pair=op.idem_pair,
-        )
+    updated = {
+        **existing,
+        "status": "VOIDED",
+        "voidedAt": now,
+        "voidReason": reason,
+        "voidedByAccountId": caller_id,
+        "updatedAt": now,
+    }
+    result = _commit_sale_tx(
+        uow,
+        req,
+        "voidSale",
+        op,
+        sale_id,
+        expected_rev,
+        {"sale": common.format_sale(updated), "eventVersion": next_ver},
+        op.idem_pair,
     )
+    logger.info(
+        "SS_SALE_VOIDED",
+        actor_sub=req.caller_sub,
+        unitCampaignId=op.uc_pk,
+        showAndSellId=op.event_id,
+        saleId=sale_id,
+    )
+    return json_response(result)

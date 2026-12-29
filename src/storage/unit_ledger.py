@@ -13,7 +13,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.domain import inventory as inv_d
     from src.storage.uow import IdempotencyGuard, TransactUnitOfWork, expected_version_condition
     from src.utils import ids
-    from src.utils.dynamodb import tables
+    from src.utils.dynamodb import batch_get_chunked, tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.pagination import query_all_items
 else:  # pragma: no cover
@@ -21,19 +21,27 @@ else:  # pragma: no cover
         from domain import inventory as inv_d
         from storage.uow import IdempotencyGuard, TransactUnitOfWork, expected_version_condition
         from utils import ids
-        from utils.dynamodb import tables
+        from utils.dynamodb import batch_get_chunked, tables
         from utils.errors import AppError, ErrorCode
         from utils.pagination import query_all_items
     except ModuleNotFoundError:
         from ..domain import inventory as inv_d
         from ..utils import ids
-        from ..utils.dynamodb import tables
+        from ..utils.dynamodb import batch_get_chunked, tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.pagination import query_all_items
         from .uow import IdempotencyGuard, TransactUnitOfWork, expected_version_condition
 
 VERSION_MISMATCH_MSG = "Inventory was modified concurrently — please refresh and try again"
-_MOVEMENT_OPTIONAL_STRING_FIELDS: tuple[str, ...] = ("orderId", "lineItemId", "fulfillmentId", "source")
+_MOVEMENT_OPTIONAL_STRING_FIELDS: tuple[str, ...] = (
+    "orderId",
+    "lineItemId",
+    "fulfillmentId",
+    "source",
+    "showAndSellId",
+    "saleId",
+    "weOweId",
+)
 
 
 def _is_integral_decimal(value: Any) -> bool:
@@ -63,12 +71,26 @@ def _require_prefixed_id(normalizer: Callable[[str | None], str | None], raw: st
     return normalized
 
 
+def _is_valid_product_id_value(value: str) -> bool:
+    if "#" not in value:
+        return ids.is_safe_id_part(value)
+    prefix, _, suffix = value.partition("#")
+    return len(value) <= ids.MAX_SAFE_ID_LENGTH and ids.is_safe_id_part(prefix) and ids.is_safe_id_part(suffix)
+
+
+def require_product_id(raw: Any) -> str:
+    if not isinstance(raw, str) or not _is_valid_product_id_value(raw):
+        raise AppError(ErrorCode.INVALID_INPUT, "productId is invalid")
+    return raw
+
+
 def balance_sk(product_id: str) -> str:
-    return f"BAL#{product_id}"
+    return f"BAL#{require_product_id(product_id)}"
 
 
 def custody_sk(profile_id: str, product_id: str) -> str:
-    return f"CUSTODY#{profile_id}#{product_id}"
+    norm_profile = _require_prefixed_id(ids.ensure_profile_id, profile_id, "profileId")
+    return f"CUSTODY#{norm_profile}#{require_product_id(product_id)}"
 
 
 def movement_sk(occurred_at: str, movement_id: str) -> str:
@@ -166,6 +188,71 @@ def query_ledger_prefix(unit_campaign_pk: str, prefix: str) -> list[dict[str, An
             "KeyConditionExpression": Key("pk").eq(unit_campaign_pk) & Key("sk").begins_with(prefix),
             "ConsistentRead": True,
         },
+    )
+
+
+def batch_get_ledger_items(unit_campaign_pk: str, sks: Sequence[str]) -> list[dict[str, Any]]:
+    if not sks:
+        return []
+    keys = [{"pk": unit_campaign_pk, "sk": sk} for sk in sks]
+    items: list[dict[str, Any]] = []
+    batch_get_chunked(
+        tables.unit_campaign_ledger.table_name,
+        keys,
+        lambda row: items.append(dict(row)),
+    )
+    return items
+
+
+def load_catalog(catalog_id: str) -> dict[str, Any]:
+    item = tables.catalogs.get_item(Key={"catalogId": catalog_id}, ConsistentRead=True).get("Item")
+    if not isinstance(item, Mapping):
+        raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
+    return dict(item)
+
+
+def catalog_products_map(catalog: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    products_map: dict[str, dict[str, Any]] = {}
+    for entry in catalog.get("products") or []:
+        if isinstance(entry, Mapping) and entry.get("productId"):
+            products_map[str(entry["productId"])] = dict(entry)
+    return products_map
+
+
+def load_catalog_products(catalog_id: str) -> dict[str, dict[str, Any]]:
+    return catalog_products_map(load_catalog(catalog_id))
+
+
+def load_uc_members(unit_campaign_pk: str) -> list[dict[str, Any]]:
+    return query_all_items(
+        tables.units,
+        {
+            "KeyConditionExpression": Key("pk").eq(unit_campaign_pk) & Key("sk").begins_with("MEMBER#"),
+            "ConsistentRead": True,
+        },
+    )
+
+
+def append_guard_bump(
+    uow: TransactUnitOfWork,
+    pk: str,
+    sk: str,
+    guard_item: Mapping[str, Any] | None,
+    now: str,
+    *,
+    create_attrs: Mapping[str, Any] | None = None,
+) -> None:
+    if guard_item is None:
+        item: dict[str, Any] = {"pk": pk, "sk": sk, **(create_attrs or {}), "version": 1, "updatedAt": now}
+        uow.put(tables.unit_campaign_ledger.table_name, item, condition_expression="attribute_not_exists(pk)")
+        return
+    cond, vals = expected_version_condition(as_int(guard_item.get("version")))
+    uow.update(
+        tables.unit_campaign_ledger.table_name,
+        {"pk": pk, "sk": sk},
+        "SET version = version + :o, updatedAt = :n",
+        condition_expression=cond,
+        expression_attribute_values={**vals, ":o": 1, ":n": now},
     )
 
 
@@ -283,6 +370,9 @@ def build_movement_item(
     line_item_id: str | None = None,
     fulfillment_id: str | None = None,
     source: str | None = None,
+    show_and_sell_id: str | None = None,
+    sale_id: str | None = None,
+    we_owe_id: str | None = None,
     new_council_on_order_qty: int | None = None,
 ) -> dict[str, Any]:
     resolved_id = movement_id if movement_id is not None else str(uuid.uuid4())
@@ -308,6 +398,9 @@ def build_movement_item(
             ("lineItemId", line_item_id),
             ("fulfillmentId", fulfillment_id),
             ("source", source),
+            ("showAndSellId", show_and_sell_id),
+            ("saleId", sale_id),
+            ("weOweId", we_owe_id),
         ),
     )
     if new_council_on_order_qty is not None:
@@ -370,17 +463,6 @@ def prepare_idempotency_check(
         payload=payload,
     )
     return IdempotencyCheck(guard=guard, fingerprint=fingerprint, replay=replay)
-
-
-def check_idempotency_replay(
-    actor_id: str,
-    operation: str,
-    unit_campaign_pk: str,
-    idempotency_key: str | None,
-    payload: Any,
-) -> dict[str, Any] | None:
-    checked = prepare_idempotency_check(actor_id, operation, unit_campaign_pk, idempotency_key, payload)
-    return checked.replay if checked is not None else None
 
 
 def commit_uow(

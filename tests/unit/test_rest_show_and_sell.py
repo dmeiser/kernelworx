@@ -18,6 +18,7 @@ from src.handlers import show_sell_sales_ops as sales_ops
 from src.storage.uow import TransactUnitOfWork
 from src.utils.errors import AppError, ErrorCode
 from src.utils.http_router import HttpRequest
+from tests.unit.table_schemas import TABLE_NAMES
 
 ADMIN_SUB = "ss-admin-1"
 OTHER_ADMIN_SUB = "ss-admin-2"
@@ -90,27 +91,27 @@ def _tbl(name: str) -> Any:
 
 
 def _units() -> Any:
-    return _tbl("kernelworx-units-ue1-dev")
+    return _tbl(TABLE_NAMES["units"])
 
 
 def _ledger() -> Any:
-    return _tbl("kernelworx-unit-campaign-ledger-ue1-dev")
+    return _tbl(TABLE_NAMES["unit_campaign_ledger"])
 
 
 def _profiles() -> Any:
-    return _tbl("kernelworx-profiles-v2-ue1-dev")
+    return _tbl(TABLE_NAMES["profiles"])
 
 
 def _campaigns() -> Any:
-    return _tbl("kernelworx-campaigns-v2-ue1-dev")
+    return _tbl(TABLE_NAMES["campaigns"])
 
 
 def _shares() -> Any:
-    return _tbl("kernelworx-shares-ue1-dev")
+    return _tbl(TABLE_NAMES["shares"])
 
 
 def _catalogs() -> Any:
-    return _tbl("kernelworx-catalogs-ue1-dev")
+    return _tbl(TABLE_NAMES["catalogs"])
 
 
 def _call(
@@ -699,7 +700,7 @@ def test_ss_sm_06_adjacent_slots_cross_unit_overlap_and_work(monkeypatch: pytest
             sub=EMERY_SUB,
             body={"profileId": EMERY_PID},
         )[0]
-        == 403
+        == 404
     )
     assert (
         _call(
@@ -1167,6 +1168,8 @@ def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.M
         body={"expectedVersion": 13, "actualCashCents": 9000, "roundingAssignments": {AVERY_PID: 1}},
     )
     assert st == 200 and fin2["finalization"]["versionNumber"] == 2
+    # FUNC-2: v1 allocated 1, sold 0, returned 1 (net 0); v2 sold 1, returned 1 (max(1,1)=1 -> 1-1=0, wait: net stock_before - 1)
+    assert _get_bal(CARAMEL)["kernelPhysicalQty"] == stock_before - 1
     assert (
         _get_credit(AVERY_CID)["approvedAmountCents"] == 6334 and _get_credit(BLAKE_CID)["approvedAmountCents"] == 6333
     )
@@ -1843,7 +1846,7 @@ def test_common_helpers_and_remaining_edge_branches(monkeypatch: pytest.MonkeyPa
         body={"expectedVersion": 4, "returnsByProductId": {CARAMEL: 0}, "actualCashCents": 9000},
     )
     finalize_ops._subtract_one_credit(
-        TransactUnitOfWork(), UC_1, "EVENT#none", "CAMPAIGN#missing", "2026-10-10T00:00:00Z"
+        TransactUnitOfWork(), UC_1, "EVENT#none", "CAMPAIGN#missing", None, "2026-10-10T00:00:00Z"
     )
     assert (
         _call("POST", f"/api/v1/show-and-sells/{enc_rf}/reopen", body={"expectedVersion": 5, "reason": "Fix"})[0] == 200
@@ -2043,3 +2046,638 @@ def test_common_helpers_and_remaining_edge_branches(monkeypatch: pytest.MonkeyPa
         == 404
     )
     monkeypatch.setattr(rest_show_and_sell.tables.campaigns, "get_item", orig_get_item)
+
+
+def _req(
+    method: str,
+    path: str,
+    *,
+    sub: str = ADMIN_SUB,
+    path_params: dict[str, str] | None = None,
+    body: Any = None,
+) -> HttpRequest:
+    return HttpRequest(
+        method=method,
+        path=path,
+        raw_path=path,
+        path_params=path_params or {},
+        query_params={},
+        headers={"content-type": "application/json", "x-requested-with": "fetch"},
+        json_body=body,
+        body_raw="" if body is None else json.dumps(body),
+        claims={"sub": sub, "token_use": "id", "mfa": False},
+        caller_sub=sub,
+        caller_account_id=f"ACCOUNT#{sub}",
+        is_admin=False,
+        has_mfa=False,
+        is_htmx=False,
+        request_id="req-test",
+    )
+
+
+def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.handlers import show_sell_signups_ops as signups_ops
+
+    _seed_base()
+    _seed_stock(UC_1, BUTTER, 10)
+    _seed_stock(UC_1, CARAMEL, 5)
+    _seed_stock(UC_1, CHOC, 10)
+    _set_clock(monkeypatch, "2026-10-10T10:00:00Z")
+
+    # ARCH-2: verified_uc / verified_context / verified_campaign + sections param.
+    meta, uc = common.require_uc_admin(f"ACCOUNT#{ADMIN_SUB}", UC_1)
+    assert events_ops.list_show_and_sells(_req("GET", "/"), verified_uc=(meta, uc)).status_code == 200
+    assert sales_ops.list_we_owe(_req("GET", "/"), verified_uc=(meta, uc)).status_code == 200
+    cid, camp = signups_ops._load_campaign_by_id(AVERY_CID)
+    assert (
+        signups_ops.list_campaign_opportunities(
+            _req("GET", "/", sub=AVERY_SUB), verified_campaign=(cid, camp)
+        ).status_code
+        == 200
+    )
+
+    # Create event A (for FUNC-1 auto-reduce, FUNC-3, PRIN-1, SEC-1, SEC-2, PERF-1/2).
+    st, ev_a = _create_event(
+        start="2026-10-10T15:00:00Z",
+        end="2026-10-10T18:00:00Z",
+        products=[CARAMEL, BUTTER],
+        we_owe=False,
+        slots=[
+            {
+                "slotId": "SLOT#a1",
+                "label": "A1",
+                "startAt": "2026-10-10T15:00:00Z",
+                "endAt": "2026-10-10T16:30:00Z",
+                "capacity": 5,
+            },
+        ],
+    )
+    assert st == 201
+    eid_a = ev_a["event"]["showAndSellId"]
+    enc_a = quote(eid_a, safe="")
+    _, ev_b = _create_event(
+        start="2026-10-10T19:00:00Z",
+        end="2026-10-10T21:00:00Z",
+        products=[CARAMEL, BUTTER],
+        we_owe=False,
+        slots=[
+            {
+                "slotId": "SLOT#b1",
+                "label": "B1",
+                "startAt": "2026-10-10T19:00:00Z",
+                "endAt": "2026-10-10T20:00:00Z",
+                "capacity": 5,
+            },
+        ],
+    )
+    eid_b = ev_b["event"]["showAndSellId"]
+    enc_b = quote(eid_b, safe="")
+
+    # ARCH-2 + PERF-3: verified_context and narrow sections skip unused partitions.
+    ev_ctx = common.load_event_for_admin(f"ACCOUNT#{ADMIN_SUB}", eid_a)
+    slots_only = json.loads(
+        events_ops.get_show_and_sell(
+            _req("GET", "/", path_params={"showAndSellId": eid_a}),
+            verified_context=ev_ctx,
+            sections=frozenset({"slots"}),
+        ).body
+    )
+    assert slots_only["sales"] == [] and slots_only["allocations"] == []
+    sales_only = json.loads(
+        events_ops.get_show_and_sell(
+            _req("GET", "/", path_params={"showAndSellId": eid_a}),
+            verified_context=ev_ctx,
+            sections=frozenset({"sales"}),
+        ).body
+    )
+    assert sales_only["signups"] == []
+
+    # SEC-5: pointer binding mismatch returns uniform 404.
+    orig_item = _ledger().get_item(Key={"pk": UC_1, "sk": eid_a})["Item"]
+    _ledger().put_item(Item={**orig_item, "unitId": UNIT_2})
+    assert _call("GET", f"/api/v1/show-and-sells/{enc_a}")[0] == 404
+    _ledger().put_item(Item=orig_item)
+
+    # SEC-1: participant_only=True, expected_uc_pk mismatch, pre-lookup syntax, REMOVED member 403 on cancel, no-guard cancel.
+    with pytest.raises(AppError) as bad_uc_exc:
+        signups_ops.create_slot_signup(
+            _req(
+                "POST",
+                "/",
+                sub=ADMIN_SUB,
+                path_params={"showAndSellId": eid_a, "slotId": "SLOT#a1"},
+                body={"profileId": AVERY_PID},
+            ),
+            participant_only=True,
+            expected_uc_pk=UC_2,
+        )
+    assert bad_uc_exc.value.error_code == ErrorCode.NOT_FOUND
+    with pytest.raises(AppError) as bad_cancel_uc:
+        signups_ops.cancel_slot_signup(
+            _req(
+                "DELETE",
+                "/",
+                sub=ADMIN_SUB,
+                path_params={"showAndSellId": eid_a, "slotId": "SLOT#a1", "profileId": AVERY_PID},
+            ),
+            participant_only=True,
+            expected_uc_pk=UC_2,
+        )
+    assert bad_cancel_uc.value.error_code == ErrorCode.NOT_FOUND
+
+    # Sign up Avery (creates GUARD), sign up Charlie, remove Charlie's membership -> cancel blocked with 403.
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_a}/slots/SLOT%23a1/signups",
+            sub=AVERY_SUB,
+            body={"profileId": AVERY_PID, "idempotencyKey": "su-scope-1"},
+        )[0]
+        == 201
+    )
+    # PRIN-1: idempotencyKey reused on distinct event raises 422 IDEMPOTENCY_CONFLICT.
+    st_reuse, reuse_body = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_b}/slots/SLOT%23b1/signups",
+        sub=AVERY_SUB,
+        body={"profileId": AVERY_PID, "idempotencyKey": "su-scope-1"},
+    )
+    assert st_reuse == 400 and reuse_body["error"]["details"]["subcode"] == "IDEMPOTENCY_CONFLICT"
+    # Delete Avery's GUARD row and cancel to exercise no-guard path cleanly, re-signup, then cancel WITH guard.
+    _ledger().delete_item(Key={"pk": f"SCOUT_COMMIT#{AVERY_PID}", "sk": "GUARD"})
+    assert (
+        _call(
+            "DELETE",
+            f"/api/v1/show-and-sells/{enc_a}/slots/SLOT%23a1/signups/{quote(AVERY_PID, safe='')}",
+            sub=AVERY_SUB,
+        )[0]
+        == 200
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_a}/slots/SLOT%23a1/signups",
+            sub=AVERY_SUB,
+            body={"profileId": AVERY_PID},
+        )[0]
+        == 201
+    )
+    uow_bg = TransactUnitOfWork()
+    signups_ops._bump_guard_if_exists(uow_bg, AVERY_PID, common.now_iso())
+    assert uow_bg.item_count == 1
+    # Inactive signup row in _my_signups_by_event is filtered out.
+    assert (
+        _call("GET", f"/api/v1/show-and-sells/campaigns/{quote(AVERY_CID, safe='')}/opportunities", sub=AVERY_SUB)[0]
+        == 200
+    )
+    _ledger().update_item(
+        Key={"pk": UC_1, "sk": f"SIGNUP#{eid_a}#SLOT#a1#{AVERY_PID}"},
+        UpdateExpression="SET #s = :c",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":c": "CANCELLED"},
+    )
+    assert signups_ops._my_signups_by_event(UC_1, AVERY_PID) == {}
+    _ledger().update_item(
+        Key={"pk": UC_1, "sk": f"SIGNUP#{eid_a}#SLOT#a1#{AVERY_PID}"},
+        UpdateExpression="SET #s = :a",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":a": "ACTIVE"},
+    )
+
+    # SEC-2: cross-unit overlap omits conflictEventId.
+    _, ev_u2 = _create_event(
+        uc_enc=ENC_UC2, sub=OTHER_ADMIN_SUB, start="2026-10-10T15:30:00Z", end="2026-10-10T17:00:00Z"
+    )
+    st_xo, xo_body = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{quote(ev_u2['event']['showAndSellId'], safe='')}/slots/SLOT%23s1/signups",
+        sub=OTHER_ADMIN_SUB,
+        body={"profileId": AVERY_PID},
+    )
+    assert st_xo == 409 and "conflictEventId" not in xo_body["error"]["details"]
+
+    # SEC-1: REMOVED member gets 403 on cancel.
+    _seed_member(UC_1, UNIT_1, DEVON_PID, DEVON_CID, DEVON_SUB, "Devon", status="REMOVED")
+    assert (
+        _call(
+            "DELETE",
+            f"/api/v1/show-and-sells/{enc_a}/slots/SLOT%23a1/signups/{quote(DEVON_PID, safe='')}",
+            sub=DEVON_SUB,
+        )[0]
+        == 403
+    )
+
+    # Allocate 3 Caramel on BOTH ev_a and ev_b (sequential).
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_a}/allocations",
+            body={"expectedVersion": 4, "allocations": [{"productId": CARAMEL, "allocatedQty": 3}]},
+        )[0]
+        == 200
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_b}/allocations",
+            body={"expectedVersion": 1, "allocations": [{"productId": CARAMEL, "allocatedQty": 3}]},
+        )[0]
+        == 200
+    )
+    # FUNC-3: cannot remove allocated product in PATCH.
+    st_rm, rm_body = _call(
+        "PATCH", f"/api/v1/show-and-sells/{enc_a}", body={"expectedVersion": 5, "productIds": [BUTTER]}
+    )
+    assert st_rm == 409 and rm_body["error"]["details"]["subcode"] == "PRODUCT_IN_USE"
+    # Removing an UNUSED product succeeds; keeping same productIds is a no-op.
+    assert (
+        _call("PATCH", f"/api/v1/show-and-sells/{enc_a}", body={"expectedVersion": 5, "productIds": [CARAMEL]})[0]
+        == 200
+    )
+    assert (
+        _call("PATCH", f"/api/v1/show-and-sells/{enc_a}", body={"expectedVersion": 6, "productIds": [CARAMEL]})[0]
+        == 200
+    )
+    # Restore ev_a version expectation for subsequent calls below.
+    _ledger().update_item(
+        Key={"pk": UC_1, "sk": eid_a},
+        UpdateExpression="SET version = :v",
+        ExpressionAttributeValues={":v": 6},
+    )
+    # FUNC-3: cannot allocate or sell a product not in event["productIds"].
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_a}/allocations",
+            body={"expectedVersion": 6, "allocations": [{"productId": CHOC, "allocatedQty": 1}]},
+        )[0]
+        == 400
+    )
+
+    # FUNC-1: ev_a sells 2, returns 0 (variance -1 -> sellable 3 -> 2), auto-reduces ev_b from 3 to 2.
+    _set_clock(monkeypatch, "2026-10-10T16:00:00Z")
+    st_sa, sa = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_a}/sales",
+        body={
+            "expectedVersion": 6,
+            "saleAt": "2026-10-10T16:00:00Z",
+            "paymentMethod": "Cash",
+            "items": [{"productId": CARAMEL, "immediateQty": 2, "weOweQty": 0}],
+        },
+    )
+    assert st_sa == 201
+    # Test zero-variance auto-reduce guard check when balance is untouched and auto-reduce fires.
+    assert _call("PUT", f"/api/v1/show-and-sells/{enc_a}/slots/SLOT%23a1/work", body={"actualMinutes": 0})[0] == 404
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_a}/slots/SLOT%23a1/signups/{quote(AVERY_PID, safe='')}/work",
+            body={"actualMinutes": 60},
+        )[0]
+        == 200
+    )
+    # SEC-3: _parse_returns_map rejects invalid entries/duplicates/out-of-event products.
+    for bad_ret in (
+        {"": 1},
+        {CHOC: 1},
+        ["not-a-dict"],
+        [{"productId": CARAMEL, "actualReturnQty": 0}, {"productId": CARAMEL, "actualReturnQty": 0}],
+        [{"productId": "PROD#a#b", "actualReturnQty": 0}],
+    ):
+        with pytest.raises(AppError) as r_exc:
+            finalize_ops._parse_returns_map(bad_ret, allowed_product_ids={CARAMEL})
+        assert r_exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    # SEC-6: rounding draft validation rejects non-mapping and >200 entries.
+    with pytest.raises(AppError):
+        finalize_ops._parse_int_map("bad", "rounding")
+    with pytest.raises(AppError):
+        finalize_ops._parse_rounding_map("bad", "rounding")
+    with pytest.raises(AppError):
+        finalize_ops._parse_rounding_map({f"PROFILE#p{i}": 0 for i in range(201)}, "rounding")
+
+    # PERF-2: finalizing ev_a with FUNC-1 auto-reduce on ev_b (3 -> 2).
+    uow_zero = TransactUnitOfWork()
+    finalize_ops._put_credit_summary(
+        uow_zero, UC_1, eid_a, "FINAL#1", AVERY_PID, AVERY_CID, 0, 0, None, common.now_iso()
+    )
+    assert uow_zero.item_count == 0
+    st_fa, fa = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_a}/finalize",
+        body={
+            "expectedVersion": 7,
+            "returnsByProductId": [{"productId": CARAMEL, "actualReturnQty": 0}],
+            "actualCashCents": 6000,
+            "idempotencyKey": "fin-a-1",
+        },
+    )
+    assert st_fa == 200, fa
+    # Confirm compact IDEM# replay hydrates full finalization.
+    idem_item = _ledger().get_item(
+        Key={"pk": f"IDEM#ACCOUNT#{ADMIN_SUB}#finalizeShowAndSell#{UC_1}#fin-a-1", "sk": "IDEM"}
+    )["Item"]
+    assert "finalization" not in idem_item["resultPayload"]
+    st_fa_r, fa_r = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_a}/finalize",
+        body={
+            "expectedVersion": 7,
+            "returnsByProductId": [{"productId": CARAMEL, "actualReturnQty": 0}],
+            "actualCashCents": 6000,
+            "idempotencyKey": "fin-a-1",
+        },
+    )
+    assert st_fa_r == 200 and fa_r["finalization"]["finalizationId"] == fa["finalization"]["finalizationId"]
+    ev_b_alloc = _ledger().get_item(Key={"pk": UC_1, "sk": f"ALLOC#{CARAMEL}#{eid_b}"})["Item"]
+    assert ev_b_alloc["allocatedQty"] == 2 and ev_b_alloc["remainingQty"] == 2 and ev_b_alloc["releasedQty"] == 0
+    # Sell reduced allocation (2) on ev_b and finalize with actualReturn=0 -> balance_delta == 0!
+    _set_clock(monkeypatch, "2026-10-10T19:30:00Z")
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_b}/sales",
+            body={
+                "expectedVersion": 2,
+                "saleAt": "2026-10-10T19:30:00Z",
+                "paymentMethod": "Cash",
+                "items": [{"productId": CARAMEL, "immediateQty": 2, "weOweQty": 0}],
+            },
+        )[0]
+        == 201
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_b}/slots/SLOT%23b1/signups",
+            body={"profileId": AVERY_PID},
+        )[0]
+        == 201
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_b}/slots/SLOT%23b1/signups/{quote(AVERY_PID, safe='')}/work",
+            body={"actualMinutes": 60},
+        )[0]
+        == 200
+    )
+    st_fb, fb = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_b}/finalize",
+        body={"expectedVersion": 4, "returnsByProductId": {CARAMEL: 0}, "actualCashCents": 6000},
+    )
+    assert st_fb == 200, fb
+    assert fb["finalization"]["returnLines"][0]["balanceDelta"] == 0
+
+    # Zero-variance auto-reduce guard test (ARCH-6).
+    bal_item = _ledger().get_item(Key={"pk": UC_1, "sk": f"BAL#{BUTTER}"})["Item"]
+    uow_g = TransactUnitOfWork()
+    finalize_ops._guard_auto_reduce_balance(
+        uow_g,
+        UC_1,
+        BUTTER,
+        bal_item,
+        None,
+        common.ledger.balance_from_item(BUTTER, bal_item),
+        balance_mutated=False,
+        now=common.now_iso(),
+    )
+    uow_g.commit()
+    uow_g2 = TransactUnitOfWork()
+    finalize_ops._guard_auto_reduce_balance(
+        uow_g2,
+        UC_1,
+        BUTTER,
+        None,
+        None,
+        common.ledger.balance_from_item(BUTTER, None),
+        balance_mutated=True,
+        now=common.now_iso(),
+    )
+
+    # FUNC-2: REOPENED sales with weOweEnabled == False enforce allocatedQty cap.
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_b}/reopen", body={"expectedVersion": 5, "reason": "Test cap"})[0]
+        == 200
+    )
+    st_cap, cap_body = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_b}/sales",
+        body={
+            "expectedVersion": 6,
+            "saleAt": "2026-10-10T19:30:00Z",
+            "paymentMethod": "Cash",
+            "items": [{"productId": CARAMEL, "immediateQty": 1, "weOweQty": 0}],
+        },
+    )
+    assert st_cap == 409 and cap_body["error"]["details"]["subcode"] == "EXCEEDS_REMAINING_ALLOCATION"
+
+    # PRIN-1: STALE_SALE_REVISION & invalid expectedRevision + conditional-write race + WE_OWE_VERSION_STALE.
+    _, ev_c = _create_event(
+        start="2026-10-10T19:00:00Z", end="2026-10-10T22:00:00Z", we_owe=True, products=[BUTTER, CHOC]
+    )
+    eid_c = ev_c["event"]["showAndSellId"]
+    enc_c = quote(eid_c, safe="")
+    _, sc = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_c}/sales",
+        body={
+            "expectedVersion": 1,
+            "saleAt": "2026-10-10T19:30:00Z",
+            "paymentMethod": "Cash",
+            "buyerName": "Sam",
+            "buyerPhone": "555-111-2222",
+            "buyerEmail": "sam@example.com",
+            "items": [{"productId": BUTTER, "immediateQty": 0, "weOweQty": 2}],
+        },
+    )
+    sid_c = sc["sale"]["saleId"]
+    enc_sc = quote(sid_c, safe="")
+    wid_c = sc["createdWeOwe"][0]["weOweId"]
+    enc_wc = quote(wid_c, safe="")
+    # Stale We Owe version emits WE_OWE_VERSION_STALE.
+    st_ws, ws_body = _call(
+        "POST", f"/api/v1/show-and-sells/we-owe/{enc_wc}/reserve", body={"expectedVersion": 99, "quantity": 1}
+    )
+    assert st_ws == 409 and ws_body["error"]["details"]["subcode"] == "WE_OWE_VERSION_STALE"
+    # Invalid expectedRevision -> 422; wrong expectedRevision -> 409 STALE_SALE_REVISION.
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_c}/sales/{enc_sc}",
+            body={
+                "expectedVersion": 2,
+                "expectedRevision": 0,
+                "saleAt": "2026-10-10T19:30:00Z",
+                "paymentMethod": "Cash",
+                "buyerName": "Sam",
+                "items": [{"productId": BUTTER, "immediateQty": 0, "weOweQty": 2}],
+            },
+        )[0]
+        == 400
+    )
+    st_sr, sr_body = _call(
+        "PUT",
+        f"/api/v1/show-and-sells/{enc_c}/sales/{enc_sc}",
+        body={
+            "expectedVersion": 2,
+            "expectedRevision": 99,
+            "saleAt": "2026-10-10T19:30:00Z",
+            "paymentMethod": "Cash",
+            "buyerName": "Sam",
+            "items": [{"productId": BUTTER, "immediateQty": 0, "weOweQty": 2}],
+        },
+    )
+    assert st_sr == 409 and sr_body["error"]["details"]["subcode"] == "STALE_SALE_REVISION"
+    # FUNC-3: cannot change productId on lineItemId linked to WE_OWE#.
+    lid_c = sc["sale"]["lineItems"][0]["lineItemId"]
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_c}/sales/{enc_sc}",
+            body={
+                "expectedVersion": 2,
+                "expectedRevision": 1,
+                "saleAt": "2026-10-10T19:30:00Z",
+                "paymentMethod": "Cash",
+                "buyerName": "Sam",
+                "items": [{"lineItemId": lid_c, "productId": CHOC, "immediateQty": 0, "weOweQty": 2}],
+            },
+        )[0]
+        == 400
+    )
+    # FUNC-3: updating buyerPhone and buyerEmail syncs them; clearing them REMOVEs them from WE_OWE#.
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_c}/sales/{enc_sc}",
+            body={
+                "expectedVersion": 2,
+                "expectedRevision": 1,
+                "saleAt": "2026-10-10T19:30:00Z",
+                "paymentMethod": "Cash",
+                "buyerName": "Sam",
+                "buyerPhone": "555-222-3333",
+                "buyerEmail": "sam2@example.com",
+                "items": [{"lineItemId": lid_c, "productId": BUTTER, "immediateQty": 0, "weOweQty": 2}],
+            },
+        )[0]
+        == 200
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_c}/sales/{enc_sc}",
+            body={
+                "expectedVersion": 3,
+                "expectedRevision": 2,
+                "saleAt": "2026-10-10T19:30:00Z",
+                "paymentMethod": "Cash",
+                "buyerName": "Sam",
+                "items": [{"lineItemId": lid_c, "productId": BUTTER, "immediateQty": 0, "weOweQty": 2}],
+            },
+        )[0]
+        == 200
+    )
+    ow_synced = _ledger().get_item(Key={"pk": UC_1, "sk": wid_c})["Item"]
+    assert "buyerPhone" not in ow_synced and "buyerEmail" not in ow_synced
+    # Cover _reconcile_one_ow_entry match branch + _reconcile_reopened_ow existing key branch.
+    assert (
+        finalize_ops._reconcile_one_ow_entry(
+            TransactUnitOfWork(),
+            UC_1,
+            eid_c,
+            (sid_c, lid_c),
+            ow_synced,
+            {(sid_c, lid_c): ({"buyerName": "Sam", "buyerPhone": "555-111-2222"}, {"weOweQty": 2})},
+            _req("POST", "/"),
+            common.now_iso(),
+        )
+        == 0
+    )
+    assert (
+        finalize_ops._reconcile_existing_ow(
+            TransactUnitOfWork(),
+            UC_1,
+            eid_c,
+            {(sid_c, lid_c): ow_synced},
+            {(sid_c, lid_c): ({"buyerName": "Sam"}, {"weOweQty": 2})},
+            _req("POST", "/"),
+            common.now_iso(),
+        )
+        == {}
+    )
+    assert (
+        finalize_ops._reconcile_reopened_ow(
+            TransactUnitOfWork(),
+            UNIT_1,
+            UC_1,
+            eid_c,
+            [{"saleId": sid_c, "buyerName": "Sam", "lineItems": [{"lineItemId": lid_c, "weOweQty": 2}]}],
+            _req("POST", "/"),
+            common.now_iso(),
+        )
+        == {}
+    )
+    # FUNC-7: WE_OWE_CANCEL movement records quantityDelta == 0.
+    st_wc, wc_res = _call(
+        "POST", f"/api/v1/show-and-sells/we-owe/{enc_wc}/cancel", body={"expectedVersion": 3, "quantity": 2}
+    )
+    assert st_wc == 200 and wc_res["movement"]["quantityDelta"] == 0
+    # FUNC-6: voided CLOSED WE_OWE# skipped on re-finalize; also cover _commit_sale_tx STALE_SALE_REVISION race.
+    assert finalize_ops._is_voided_closed_ow({"status": "CLOSED", "fulfilledQty": 0}) is True
+    assert (
+        finalize_ops._reconcile_one_ow_entry(
+            TransactUnitOfWork(),
+            UC_1,
+            eid_c,
+            (sid_c, lid_c),
+            {"status": "CLOSED", "fulfilledQty": 0},
+            {},
+            _req("POST", "/"),
+            common.now_iso(),
+        )
+        == 0
+    )
+    assert (
+        finalize_ops._reconcile_one_ow_entry(
+            TransactUnitOfWork(),
+            UC_1,
+            eid_c,
+            (sid_c, lid_c),
+            ow_synced,
+            {},
+            _req("POST", "/"),
+            common.now_iso(),
+        )
+        == 0
+    )
+    assert (
+        finalize_ops._campaign_ids_for_reopen(UC_1, eid_c, {"credits": [{"profileId": "PROFILE#x", "campaignId": ""}]})
+        == []
+    )
+
+    # Re-raise non-stale conflict + map stale conflict in _commit_sale_tx.
+    def _boom_stale(*_a: Any, **_kw: Any) -> Any:
+        raise AppError(ErrorCode.CONFLICT, "boom")
+
+    op_stub = common.EventOp(meta, uc, ev_c["event"], UC_1, eid_c, {}, 2, "ACTIVE", (None, None), None)
+    monkeypatch.setattr(common, "commit_tx", _boom_stale)
+    with pytest.raises(AppError) as stale_exc:
+        sales_ops._commit_sale_tx(
+            TransactUnitOfWork(), _req("PUT", "/"), "updateSale", op_stub, sid_c, 99, {}, (None, None)
+        )
+    assert stale_exc.value.details["subcode"] == "STALE_SALE_REVISION"
+    with pytest.raises(AppError) as passthrough_exc:
+        sales_ops._commit_sale_tx(
+            TransactUnitOfWork(), _req("PUT", "/"), "updateSale", op_stub, sid_c, 3, {}, (None, None)
+        )
+    assert passthrough_exc.value.message == "boom"
+    # PERF-2: overflow chunking helpers commit sequential batches cleanly.
+    uow_full = TransactUnitOfWork()
+    overflow: list[TransactUnitOfWork] = []
+    nxt, lim = events_ops._advance_chunk(uow_full, overflow, 91, 90)
+    assert nxt is not uow_full and len(overflow) == 1 and lim == events_ops.MAX_TRANSACT_ITEMS
+    events_ops._commit_overflow(overflow)

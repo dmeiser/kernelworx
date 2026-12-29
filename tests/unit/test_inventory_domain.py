@@ -59,6 +59,17 @@ def test_inventory_module_has_zero_boto_imports_and_constants() -> None:
             "ORDER_FULFILLMENT_SCOUT_CUSTODY",
             "ORDER_FULFILLMENT_EXTERNAL_COUNCIL",
             "ORDER_FULFILLMENT_REVERSAL",
+            "EVENT_ALLOCATION_RELEASE",
+            "EVENT_AUTO_REDUCE",
+            "SHOW_AND_SELL_FINALIZATION_VARIANCE",
+            "SHOW_AND_SELL_SALE",
+            "SHOW_AND_SELL_SALE_CORRECTION",
+            "SHOW_AND_SELL_SALE_VOID",
+            "WE_OWE_RESERVE",
+            "WE_OWE_RELEASE",
+            "WE_OWE_FULFILLMENT",
+            "WE_OWE_EXTERNAL_FULFILLMENT",
+            "WE_OWE_CANCEL",
         }
     )
 
@@ -335,7 +346,16 @@ def test_inventory_validators() -> None:
 
     assert inv.validate_optional_idempotency_key(None) is None
     assert inv.validate_optional_idempotency_key("  idem-1  ") == "idem-1"
-    for bad_key in (123, "", "   ", "bad\x00key", "k" * (inv.MAX_IDEMPOTENCY_KEY_LENGTH + 1)):
+    for bad_key in (
+        123,
+        "",
+        "   ",
+        "bad\x00key",
+        "bad#key",
+        "bad/key",
+        "bad\\key",
+        "k" * (inv.MAX_IDEMPOTENCY_KEY_LENGTH + 1),
+    ):
         with pytest.raises(AppError) as exc:
             inv.validate_optional_idempotency_key(bad_key)
         assert exc.value.error_code == ErrorCode.INVALID_INPUT

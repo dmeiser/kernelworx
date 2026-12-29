@@ -309,6 +309,37 @@ def batch_check_profile_access(
     return {profile_id_map[db_pid] for db_pid in (accessible_db_ids & profile_id_map.keys())}
 
 
+def _valid_share_permissions_strict(caller_id: str, profile_id: str) -> list[str]:
+    share = tables.shares.get_item(
+        Key={"profileId": profile_id, "targetAccountId": caller_id},
+        ConsistentRead=True,
+    ).get("Item")
+    if not isinstance(share, Mapping):
+        return []
+    owner_id = str(share.get("ownerAccountId", ""))
+    if not owner_id:
+        return []
+    if not _is_profile_owner(tables.profiles, owner_id, profile_id):
+        return []
+    return _normalize_permissions(share.get("permissions", []))
+
+
+def check_profile_access_level(caller_id: str, profile_id: str) -> str:
+    """Return 'OWNER', 'WRITE', 'READ', or 'NONE' using strongly consistent base-table reads."""
+    db_caller_id = ensure_account_id(caller_id)
+    assert db_caller_id is not None
+    db_profile_id = ensure_profile_id(profile_id)
+    assert db_profile_id is not None
+    if _is_profile_owner(tables.profiles, db_caller_id, db_profile_id):
+        return "OWNER"
+    perms = _valid_share_permissions_strict(db_caller_id, db_profile_id)
+    if "WRITE" in perms:
+        return "WRITE"
+    if "READ" in perms:
+        return "READ"
+    return "NONE"
+
+
 def require_profile_access(caller_account_id: str, profile_id: str, required_permission: str = "READ") -> None:
     """
     Require caller to have profile access or raise FORBIDDEN error.

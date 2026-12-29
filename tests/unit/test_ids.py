@@ -6,7 +6,6 @@ from src.utils.ids import (
     ensure_account_id,
     ensure_campaign_id,
     ensure_catalog_id,
-    ensure_finalization_id,
     ensure_order_id,
     ensure_prefix,
     ensure_product_id,
@@ -222,7 +221,6 @@ class TestAdditionalEntityPrefixHelpers:
             (ensure_product_id, "PRODUCT"),
             (ensure_sale_id, "SALE"),
             (ensure_slot_id, "SLOT"),
-            (ensure_finalization_id, "FINAL"),
         ]
         for helper, prefix in cases:
             assert helper("abc-123") == f"{prefix}#abc-123"

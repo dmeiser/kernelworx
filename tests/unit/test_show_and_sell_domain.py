@@ -53,12 +53,13 @@ def test_module_has_zero_boto_imports_and_constants() -> None:
     )
     assert proc.returncode == 0, proc.stderr
 
-    assert ss.EVENT_STATUSES == ("SCHEDULED", "ACTIVE", "ENDED", "FINALIZED", "REOPENED", "CANCELLED")
     assert ss.SPLIT_METHODS == ("EQUAL", "TIME_WORKED")
     assert ss.MAX_SLOTS_PER_EVENT == 20
     assert ss.MIN_SLOTS_PER_EVENT == 1
     assert ss.MAX_SLOT_CAPACITY == 100
-    assert ss.MAX_SALE_LINE_ITEMS == 50
+    assert ss.MAX_SALE_LINE_ITEMS == 15
+    assert ss.MAX_EVENT_PRODUCTS == 25
+    assert ss.MAX_SALE_PRIOR_REVISIONS == 20
     assert ss.MAX_LOCATION_NAME_LENGTH == 200
     assert ss.MAX_ADDRESS_LENGTH == 500
     assert ss.MAX_OTHER_DETAILS_LENGTH == 250
@@ -910,7 +911,74 @@ def test_finalization_cash_splits_reopen_02_and_snapshot() -> None:
     assert snapshot["previousFinalizationId"] is None
     assert snapshot["returnLines"][0]["productName"] == "Caramel"
     assert snapshot["credits"] == [
-        {"profileId": "PROFILE#avery", "actualMinutes": 60, "baseAmountCents": 3333, "amountCents": 3333},
-        {"profileId": "PROFILE#blake", "actualMinutes": 60, "baseAmountCents": 3333, "amountCents": 3334},
-        {"profileId": "PROFILE#charlie", "actualMinutes": 60, "baseAmountCents": 3333, "amountCents": 3333},
+        {
+            "profileId": "PROFILE#avery",
+            "campaignId": "",
+            "actualMinutes": 60,
+            "baseAmountCents": 3333,
+            "amountCents": 3333,
+        },
+        {
+            "profileId": "PROFILE#blake",
+            "campaignId": "",
+            "actualMinutes": 60,
+            "baseAmountCents": 3333,
+            "amountCents": 3334,
+        },
+        {
+            "profileId": "PROFILE#charlie",
+            "campaignId": "",
+            "actualMinutes": 60,
+            "baseAmountCents": 3333,
+            "amountCents": 3333,
+        },
     ]
+    assert "pk" not in snapshot["saleSnapshots"][0]
+    assert "sk" not in snapshot["saleSnapshots"][0]
+    assert "priorRevisions" not in snapshot["saleSnapshots"][0]
+    assert all(w["campaignId"] == "" for w in snapshot["workSnapshots"])
+
+    # SEC-8: unknown line-item key rejected; FUNC-3: duplicate productId in one sale rejected.
+    with pytest.raises(AppError) as unk_exc:
+        ss.validate_and_price_sale(
+            {
+                "saleAt": "2026-10-10T16:00:00Z",
+                "paymentMethodId": ss.BUILTIN_CASH_METHOD_CODE,
+                "lineItems": [{"productId": CARAMEL, "immediateQty": 1, "extraBogusKey": "x"}],
+            },
+            effective_status="ACTIVE",
+            event_start_at="2026-10-10T15:00:00Z",
+            event_end_at="2026-10-10T18:00:00Z",
+            we_owe_enabled=False,
+            catalog_products=CATALOG,
+            unit_payment_methods=PAYMENT_METHODS,
+        )
+    assert unk_exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    with pytest.raises(AppError) as dup_exc:
+        ss.validate_and_price_sale(
+            {
+                "saleAt": "2026-10-10T16:00:00Z",
+                "paymentMethodId": ss.BUILTIN_CASH_METHOD_CODE,
+                "lineItems": [
+                    {"productId": CARAMEL, "immediateQty": 1},
+                    {"productId": CARAMEL, "immediateQty": 2},
+                ],
+            },
+            effective_status="ACTIVE",
+            event_start_at="2026-10-10T15:00:00Z",
+            event_end_at="2026-10-10T18:00:00Z",
+            we_owe_enabled=False,
+            catalog_products=CATALOG,
+            unit_payment_methods=PAYMENT_METHODS,
+        )
+    assert dup_exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    # FUNC-2: re-finalization uses max(allocated, sold) on both sides.
+    re_deltas = ss.compute_finalization_stock_deltas(
+        {CARAMEL: 1},
+        {CARAMEL: 2},
+        {CARAMEL: 0},
+        [{"productId": CARAMEL, "allocatedQty": 1, "immediateSoldQty": 1, "actualReturnQty": 0}],
+    )
+    assert re_deltas[0].balance_delta == -1

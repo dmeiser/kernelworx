@@ -31,6 +31,17 @@ MOVEMENT_TYPES: frozenset[str] = frozenset(
         "ORDER_FULFILLMENT_SCOUT_CUSTODY",
         "ORDER_FULFILLMENT_EXTERNAL_COUNCIL",
         "ORDER_FULFILLMENT_REVERSAL",
+        "EVENT_ALLOCATION_RELEASE",
+        "EVENT_AUTO_REDUCE",
+        "SHOW_AND_SELL_FINALIZATION_VARIANCE",
+        "SHOW_AND_SELL_SALE",
+        "SHOW_AND_SELL_SALE_CORRECTION",
+        "SHOW_AND_SELL_SALE_VOID",
+        "WE_OWE_RESERVE",
+        "WE_OWE_RELEASE",
+        "WE_OWE_FULFILLMENT",
+        "WE_OWE_EXTERNAL_FULFILLMENT",
+        "WE_OWE_CANCEL",
     }
 )
 
@@ -367,6 +378,9 @@ def validate_fulfillment_source(raw: Any) -> str:
     return raw
 
 
+_FORBIDDEN_IDEMPOTENCY_CHARS: frozenset[str] = frozenset({"#", "/", "\\"})
+
+
 def validate_optional_idempotency_key(raw: Any) -> str | None:
     if raw is None:
         return None
@@ -378,6 +392,8 @@ def validate_optional_idempotency_key(raw: Any) -> str | None:
             ErrorCode.INVALID_INPUT,
             f"idempotencyKey must be between 1 and {MAX_IDEMPOTENCY_KEY_LENGTH} characters",
         )
+    if not _FORBIDDEN_IDEMPOTENCY_CHARS.isdisjoint(cleaned):
+        raise AppError(ErrorCode.INVALID_INPUT, "idempotencyKey contains invalid characters")
     return cleaned
 
 

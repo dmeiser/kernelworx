@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from . import show_sell_common as common
@@ -11,23 +11,32 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.domain import show_and_sell as ss
     from src.storage import unit_ledger as ledger
     from src.storage.uow import TransactUnitOfWork, expected_version_condition
+    from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, json_response
+    from src.utils.logging import get_logger
 else:  # pragma: no cover
     try:
         from domain import inventory as inv_d
         from domain import show_and_sell as ss
         from storage import unit_ledger as ledger
         from storage.uow import TransactUnitOfWork, expected_version_condition
+        from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, json_response
+        from utils.logging import get_logger
     except ModuleNotFoundError:
         from ..domain import inventory as inv_d
         from ..domain import show_and_sell as ss
         from ..storage import unit_ledger as ledger
         from ..storage.uow import TransactUnitOfWork, expected_version_condition
+        from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, json_response
+        from ..utils.logging import get_logger
+
+logger = get_logger(__name__)
+MAX_ROUNDING_DRAFT_ENTRIES = 200
 
 
 def _require_non_neg_int(val: Any, message: str) -> int:
@@ -42,6 +51,18 @@ def _parse_int_map(raw: Any, label: str) -> dict[str, int]:
     return {str(k): _require_non_neg_int(v, f"{label} values must be non-negative integers") for k, v in raw.items()}
 
 
+def _parse_rounding_map(raw: Any, label: str) -> dict[str, int]:
+    if not isinstance(raw, Mapping):
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} must be an object")
+    if len(raw) > MAX_ROUNDING_DRAFT_ENTRIES:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} must contain at most {MAX_ROUNDING_DRAFT_ENTRIES} entries")
+    out: dict[str, int] = {}
+    for k, v in raw.items():
+        pid = common.normalize_profile_id(k)
+        out[pid] = _require_non_neg_int(v, f"{label} values must be non-negative integers")
+    return out
+
+
 def save_rounding_draft(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     op = common.begin_event_op(
@@ -54,7 +75,7 @@ def save_rounding_draft(req: HttpRequest) -> HttpResponse:
     raw_map = (
         op.body["roundingAssignments"] if "roundingAssignments" in op.body else op.body.get("roundingDraftByProfileId")
     )
-    rounding_map = _parse_int_map(raw_map, "roundingAssignments")
+    rounding_map = _parse_rounding_map(raw_map, "roundingAssignments")
     uow = TransactUnitOfWork()
     next_ver = common.append_event_version_bump(
         uow,
@@ -66,33 +87,61 @@ def save_rounding_draft(req: HttpRequest) -> HttpResponse:
         extra_clauses=("roundingDraftByProfileId = :rd",),
         extra_values={":rd": rounding_map},
     )
-    common.commit_tx(uow, req, "saveRoundingDraft", op.uc_pk, op.body, {})
+    common.commit_tx(uow, req, "saveRoundingDraft", op.uc_pk, op.body, {}, resource_scope=op.event_id)
     return json_response({"eventVersion": next_ver, "version": next_ver, "roundingDraftByProfileId": rounding_map})
 
 
-def _parse_return_entry(entry: Any) -> tuple[str, int]:
-    if not isinstance(entry, Mapping) or not entry.get("productId"):
-        raise AppError(ErrorCode.INVALID_INPUT, "Each return line must include productId")
-    return str(entry["productId"]), _require_non_neg_int(
-        entry.get("actualReturnQty", 0), "actualReturnQty must be a non-negative integer"
-    )
+def _validate_return_product_id(raw_pid: Any, allowed_product_ids: Collection[str]) -> str:
+    if not isinstance(raw_pid, str) or not raw_pid.strip():
+        raise AppError(ErrorCode.INVALID_INPUT, "Each return line must include a valid productId")
+    pid = raw_pid.strip()
+    ledger.balance_sk(pid)
+    if pid not in allowed_product_ids:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Product {pid} is not associated with this event")
+    return pid
 
 
-def _parse_returns_map(raw: Any) -> dict[str, int]:
+def _parse_return_entry(entry: Any, allowed_product_ids: Collection[str], seen: set[str]) -> tuple[str, int]:
+    if not isinstance(entry, Mapping):
+        raise AppError(ErrorCode.INVALID_INPUT, "Each return line must be an object")
+    pid = _validate_return_product_id(entry.get("productId"), allowed_product_ids)
+    if pid in seen:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Duplicate return line for productId: {pid}")
+    seen.add(pid)
+    return pid, _require_non_neg_int(entry.get("actualReturnQty", 0), "actualReturnQty must be a non-negative integer")
+
+
+def _parse_returns_mapping(raw: Mapping[Any, Any], allowed_product_ids: Collection[str]) -> dict[str, int]:
+    return {
+        _validate_return_product_id(k, allowed_product_ids): _require_non_neg_int(
+            v, "returnsByProductId values must be non-negative integers"
+        )
+        for k, v in raw.items()
+    }
+
+
+def _parse_returns_map(raw: Any, *, allowed_product_ids: Collection[str]) -> dict[str, int]:
     if raw is None:
         return {}
     if isinstance(raw, Mapping):
-        return _parse_int_map(raw, "returnsByProductId")
+        return _parse_returns_mapping(raw, allowed_product_ids)
     if not isinstance(raw, list):
         raise AppError(ErrorCode.INVALID_INPUT, "returnsByProductId must be an object or list")
-    return dict(_parse_return_entry(e) for e in raw)
+    seen: set[str] = set()
+    return dict(_parse_return_entry(e, allowed_product_ids, seen) for e in raw)
 
 
-def _resolve_rounding(body: Mapping[str, Any], event: Mapping[str, Any]) -> dict[str, int] | None:
+def _prune_rounding_draft(saved: Mapping[str, Any], eligible_ids: set[str]) -> dict[str, int] | None:
+    pruned = {str(k): amt for k, v in saved.items() if (amt := ledger.as_int(v)) > 0 and str(k) in eligible_ids}
+    return pruned or None
+
+
+def _resolve_rounding(
+    body: Mapping[str, Any], event: Mapping[str, Any], eligible_ids: set[str]
+) -> dict[str, int] | None:
     if body.get("roundingAssignments") is not None:
         return _parse_int_map(body["roundingAssignments"], "roundingAssignments")
-    saved = common.as_dict(event, "roundingDraftByProfileId")
-    return {str(k): ledger.as_int(v) for k, v in saved.items()} if saved else None
+    return _prune_rounding_draft(common.as_dict(event, "roundingDraftByProfileId"), eligible_ids)
 
 
 def _desired_ow_lines(
@@ -106,6 +155,14 @@ def _desired_ow_lines(
     }
 
 
+def _opt_str(mapping: Mapping[str, Any], key: str) -> str | None:
+    return str(mapping[key]) if mapping.get(key) is not None else None
+
+
+def _is_voided_closed_ow(ow: Mapping[str, Any]) -> bool:
+    return ow.get("status") == "CLOSED" and ledger.as_int(ow.get("fulfilledQty")) == 0
+
+
 def _reconcile_one_ow_entry(
     uow: TransactUnitOfWork,
     uc_pk: str,
@@ -117,10 +174,27 @@ def _reconcile_one_ow_entry(
     now: str,
 ) -> int:
     match = desired.get(key)
-    qty = ledger.as_int(match[1].get("weOweQty")) if match is not None else 0
-    buyer_name = str(match[0].get("buyerName") or "") if match is not None else ""
+    if match is None:
+        if _is_voided_closed_ow(ow):
+            return 0
+        return sales_ops.reconcile_we_owe_line(
+            uow, uc_pk, eid, key[0], ow, 0, buyer_name="", req=req, reason=f"Re-finalize {eid}", now=now
+        )
+    sale, ln = match
     return sales_ops.reconcile_we_owe_line(
-        uow, uc_pk, eid, key[0], ow, qty, buyer_name=buyer_name, req=req, reason=f"Re-finalize {eid}", now=now
+        uow,
+        uc_pk,
+        eid,
+        key[0],
+        ow,
+        ledger.as_int(ln.get("weOweQty")),
+        buyer_name=str(sale.get("buyerName") or ""),
+        buyer_phone=_opt_str(sale, "buyerPhone"),
+        buyer_email=_opt_str(sale, "buyerEmail"),
+        sync_buyer_contact=True,
+        req=req,
+        reason=f"Re-finalize {eid}",
+        now=now,
     )
 
 
@@ -181,10 +255,18 @@ def _apply_auto_step(
         uow,
         uc_pk,
         str(row["sk"]),
-        "SET remainingQty = :rem, releasedQty = releasedQty + :red, version = version + :o, updatedAt = :n",
-        cond=f"{cond} AND #st = :op",
+        "SET allocatedQty = allocatedQty - :red, remainingQty = :rem, version = version + :o, updatedAt = :n",
+        cond=f"{cond} AND #st = :op AND allocatedQty >= :red AND remainingQty = :exp_rem",
         names={"#st": "status"},
-        vals={**vals, ":rem": step.new_remaining_qty, ":red": step.reduction_qty, ":o": 1, ":n": now, ":op": "OPEN"},
+        vals={
+            **vals,
+            ":rem": step.new_remaining_qty,
+            ":exp_rem": step.previous_remaining_qty,
+            ":red": step.reduction_qty,
+            ":o": 1,
+            ":n": now,
+            ":op": "OPEN",
+        },
     )
     common.put_ss_movement(
         uow,
@@ -259,6 +341,47 @@ def _release_event_allocs(uow: TransactUnitOfWork, uc_pk: str, allocs: Sequence[
             )
 
 
+def _bucket_bal_or_guard(
+    row: dict[str, Any], balances: dict[str, dict[str, Any]], guards: dict[str, dict[str, Any]]
+) -> None:
+    sk, pid = str(row.get("sk", "")), str(row.get("productId", ""))
+    target = balances if sk.startswith("BAL#") else guards
+    target[pid] = row
+
+
+def _prefetch_bal_and_guards(
+    uc_pk: str, product_ids: Sequence[str]
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    sks = [sk for pid in product_ids for sk in (ledger.balance_sk(pid), f"ALLOC_GUARD#{pid}")]
+    balances: dict[str, dict[str, Any]] = {}
+    guards: dict[str, dict[str, Any]] = {}
+    for row in ledger.batch_get_ledger_items(uc_pk, sks):
+        _bucket_bal_or_guard(row, balances, guards)
+    return balances, guards
+
+
+def _guard_auto_reduce_balance(
+    uow: TransactUnitOfWork,
+    uc_pk: str,
+    pid: str,
+    bal_item: Mapping[str, Any] | None,
+    guard_item: Mapping[str, Any] | None,
+    bal: inv_d.ProductBalance,
+    *,
+    balance_mutated: bool,
+    now: str,
+) -> None:
+    ledger.append_guard_bump(uow, uc_pk, f"ALLOC_GUARD#{pid}", guard_item, now, create_attrs={"productId": pid})
+    if not balance_mutated and bal_item is not None:
+        bal_cond, bal_vals = expected_version_condition(bal.version)
+        uow.condition_check(
+            tables.unit_campaign_ledger.table_name,
+            {"pk": uc_pk, "sk": ledger.balance_sk(pid)},
+            bal_cond,
+            expression_attribute_values=bal_vals,
+        )
+
+
 def _apply_one_finalize_product(
     uow: TransactUnitOfWork,
     uc_pk: str,
@@ -266,13 +389,16 @@ def _apply_one_finalize_product(
     pid: str,
     pd: int,
     sd: int,
+    bal_item: Mapping[str, Any] | None,
+    guard_item: Mapping[str, Any] | None,
     other_open: Sequence[Mapping[str, Any]],
     product_names: Mapping[str, str],
     req: HttpRequest,
     now: str,
 ) -> list[dict[str, Any]]:
-    bal = ledger.balance_from_item(pid, ledger.get_ledger_item(uc_pk, ledger.balance_sk(pid)))
-    if pd != 0 or sd != 0:
+    bal = ledger.balance_from_item(pid, bal_item)
+    balance_mutated = pd != 0 or sd != 0
+    if balance_mutated:
         common.append_balance_upsert(uow, uc_pk, bal, phys_delta=pd, sold_delta=sd, now=now)
     if pd != 0:
         common.put_ss_movement(
@@ -287,7 +413,10 @@ def _apply_one_finalize_product(
             event_id=eid,
         )
     sellable = (bal.kernel_physical_qty + pd) - (bal.sold_in_possession_qty + sd)
-    return _auto_reduce_product(uow, uc_pk, eid, pid, product_names.get(pid, pid), sellable, other_open, req, now)
+    steps = _auto_reduce_product(uow, uc_pk, eid, pid, product_names.get(pid, pid), sellable, other_open, req, now)
+    if steps:
+        _guard_auto_reduce_balance(uow, uc_pk, pid, bal_item, guard_item, bal, balance_mutated=balance_mutated, now=now)
+    return steps
 
 
 def _apply_stock_and_reductions(
@@ -302,38 +431,70 @@ def _apply_stock_and_reductions(
     now: str,
 ) -> list[dict[str, Any]]:
     by_pid = {d.product_id: d for d in deltas}
+    all_product_ids = sorted(set(by_pid) | set(ow_deltas) | {str(r["productId"]) for r in other_open})
+    balances, guards = _prefetch_bal_and_guards(uc_pk, all_product_ids)
     warnings: list[dict[str, Any]] = []
-    for pid in sorted(set(by_pid) | set(ow_deltas) | {str(r["productId"]) for r in other_open}):
+    for pid in all_product_ids:
         pd = by_pid[pid].balance_delta if pid in by_pid else 0
         warnings.extend(
             _apply_one_finalize_product(
-                uow, uc_pk, eid, pid, pd, ow_deltas.get(pid, 0), other_open, product_names, req, now
+                uow,
+                uc_pk,
+                eid,
+                pid,
+                pd,
+                ow_deltas.get(pid, 0),
+                balances.get(pid),
+                guards.get(pid),
+                other_open,
+                product_names,
+                req,
+                now,
             )
         )
     return warnings
 
 
+def _prefetch_credit_summaries(uc_pk: str, campaign_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+    sks = [ledger.credit_summary_sk(cid) for cid in dict.fromkeys(campaign_ids)]
+    return {str(row["campaignId"]): row for row in ledger.batch_get_ledger_items(uc_pk, sks) if row.get("campaignId")}
+
+
+def _sum_credit_cents(by_event: Mapping[str, Any]) -> int:
+    return sum(ledger.as_int(v.get("amountCents")) for v in by_event.values() if isinstance(v, Mapping))
+
+
+def _next_credit_version(existing: Mapping[str, Any] | None) -> int:
+    return (ledger.as_int(existing.get("version")) + 1) if existing is not None else 1
+
+
 def _put_credit_summary(
-    uow: TransactUnitOfWork, uc_pk: str, eid: str, fid: str, pid: str, cid: str, amt: int, mins: int, now: str
+    uow: TransactUnitOfWork,
+    uc_pk: str,
+    eid: str,
+    fid: str,
+    pid: str,
+    cid: str,
+    amt: int,
+    mins: int,
+    existing: Mapping[str, Any] | None,
+    now: str,
 ) -> None:
-    sk = ledger.credit_summary_sk(cid)
-    existing = ledger.get_ledger_item(uc_pk, sk)
-    by_event = {
-        **common.as_dict(existing or {}, "byShowAndSellId"),
-        eid: {"finalizationId": fid, "amountCents": amt, "actualMinutes": mins},
-    }
-    total = sum(ledger.as_int(v.get("amountCents")) for v in by_event.values() if isinstance(v, Mapping))
+    prior_events = common.as_dict(existing or {}, "byShowAndSellId")
+    if amt == 0 and mins == 0 and eid not in prior_events:
+        return
+    by_event = {**prior_events, eid: {"finalizationId": fid, "amountCents": amt, "actualMinutes": mins}}
     common.put_versioned_item(
         uow,
         {
             "pk": uc_pk,
-            "sk": sk,
+            "sk": ledger.credit_summary_sk(cid),
             "unitCampaignId": uc_pk,
             "campaignId": cid,
             "profileId": pid,
-            "approvedAmountCents": total,
+            "approvedAmountCents": _sum_credit_cents(by_event),
             "byShowAndSellId": by_event,
-            "version": (ledger.as_int(existing.get("version")) + 1) if existing else 1,
+            "version": _next_credit_version(existing),
             "updatedAt": now,
         },
         existing,
@@ -350,9 +511,13 @@ def _update_credit_summaries(
     mins_by_pid: Mapping[str, int],
     now: str,
 ) -> None:
+    campaign_ids = [camp_by_pid[pid] for pid in sorted(split.final_shares_by_profile) if camp_by_pid.get(pid)]
+    existing_map = _prefetch_credit_summaries(uc_pk, campaign_ids)
     for pid, amt in sorted(split.final_shares_by_profile.items()):
         if cid := camp_by_pid.get(pid, ""):
-            _put_credit_summary(uow, uc_pk, eid, fid, pid, cid, amt, mins_by_pid.get(pid, 0), now)
+            _put_credit_summary(
+                uow, uc_pk, eid, fid, pid, cid, amt, mins_by_pid.get(pid, 0), existing_map.get(cid), now
+            )
 
 
 def _sum_imm_sold(sales: Sequence[Mapping[str, Any]]) -> dict[str, int]:
@@ -448,6 +613,15 @@ def _product_name_map(catalog_id: str) -> dict[str, str]:
     return {pid: str(d.get("productName") or pid) for pid, d in common.load_catalog_products(catalog_id).items()}
 
 
+def _allowed_finalize_product_ids(
+    op: common.EventOp, ev_allocs: Sequence[Mapping[str, Any]], prior: Mapping[str, Any] | None
+) -> set[str]:
+    allowed = {str(pid) for pid in common.as_list(op.event, "productIds")}
+    prior_list = [prior] if prior is not None else []
+    allowed.update(common.event_historical_product_ids(op.uc_pk, op.event_id, allocs=ev_allocs, finals=prior_list))
+    return allowed
+
+
 def _compute_finalize_inputs(
     op: common.EventOp,
 ) -> tuple[
@@ -467,6 +641,7 @@ def _compute_finalize_inputs(
     product_names = _product_name_map(str(op.unit_campaign["catalogId"]))
     ev_allocs, other_open = _partition_allocs(op.uc_pk, op.event_id)
     sales = _active_event_sales(op.uc_pk, op.event_id)
+    prior = _prior_suspended(op)
     work, mins, camps = _collect_work(ledger.query_ledger_prefix(op.uc_pk, f"SIGNUP#{op.event_id}#"))
     cash = ss.compute_cash_reconciliation(
         sales,
@@ -475,8 +650,9 @@ def _compute_finalize_inputs(
         op.body.get("actualCashCents"),
         op.body.get("cashDiscrepancyReason", op.body.get("discrepancyExplanation")),
     )
-    returns_map = _parse_returns_map(op.body.get("returnsByProductId"))
-    rounding = _resolve_rounding(op.body, op.event)
+    allowed_product_ids = _allowed_finalize_product_ids(op, ev_allocs, prior)
+    returns_map = _parse_returns_map(op.body.get("returnsByProductId"), allowed_product_ids=allowed_product_ids)
+    rounding = _resolve_rounding(op.body, op.event, {pid for pid, m in mins.items() if m > 0})
     split = ss.compute_event_split_preview(
         ss.compute_whole_event_pool_cents(sales),
         str(op.event.get("splitMethod", "EQUAL")),
@@ -484,11 +660,26 @@ def _compute_finalize_inputs(
         rounding,
         require_resolved=True,
     )
-    prior = _prior_suspended(op)
     alloc_map = {str(r["productId"]): ledger.as_int(r.get("allocatedQty")) for r in ev_allocs}
-    prior_lines = prior.get("returnLines") if prior else None
-    deltas = ss.compute_finalization_stock_deltas(alloc_map, _sum_imm_sold(sales), returns_map, prior_lines)
+    deltas = ss.compute_finalization_stock_deltas(
+        alloc_map, _sum_imm_sold(sales), returns_map, prior.get("returnLines") if prior else None
+    )
     return product_names, ev_allocs, other_open, sales, work, mins, camps, cash, rounding, split, prior, deltas
+
+
+def _load_replay_finalization(uc_pk: str, fin_id: str) -> dict[str, Any]:
+    fin_item = ledger.get_ledger_item(uc_pk, fin_id) if fin_id else None
+    return common.format_finalization(fin_item) if fin_item is not None else {}
+
+
+def _hydrate_finalize_replay(op: common.EventOp) -> dict[str, Any]:
+    replay = op.replay if op.replay is not None else {}
+    ev_item = ledger.get_ledger_item(op.uc_pk, op.event_id) or op.event
+    return {
+        "finalization": _load_replay_finalization(op.uc_pk, str(replay.get("finalizationId") or "")),
+        "event": common.format_event(ev_item),
+        "warnings": list(replay.get("warnings") or []),
+    }
 
 
 def _next_final_ver(uc_pk: str, event_id: str) -> int:
@@ -512,7 +703,7 @@ def finalize_show_and_sell(req: HttpRequest) -> HttpResponse:
         idempotent=True,
     )
     if op.replay is not None:
-        return json_response(op.replay)
+        return json_response(_hydrate_finalize_replay(op))
     product_names, ev_allocs, other_open, sales, work, mins, camps, cash, rounding, split, prior, deltas = (
         _compute_finalize_inputs(op)
     )
@@ -545,31 +736,49 @@ def finalize_show_and_sell(req: HttpRequest) -> HttpResponse:
         previous_finalization_id=prev_id,
         product_names=product_names,
         warnings=warnings,
+        campaign_ids_by_profile=camps,
     )
     _update_credit_summaries(uow, op.uc_pk, op.event_id, fid, camps, split, mins, now)
     updated = _write_snapshot(uow, op, fid, snap, prior, rounding, caller_id, now)
+    compact_replay = {
+        "finalizationId": fid,
+        "versionNumber": ver_num,
+        "eventVersion": updated["version"],
+        "warnings": warnings,
+    }
+    common.commit_tx(
+        uow,
+        req,
+        "finalizeShowAndSell",
+        op.uc_pk,
+        op.body,
+        compact_replay,
+        resource_scope=op.event_id,
+        idem_pair=op.idem_pair,
+    )
+    logger.info(
+        "SS_EVENT_FINALIZED",
+        actor_sub=req.caller_sub,
+        unitCampaignId=op.uc_pk,
+        showAndSellId=op.event_id,
+        finalizationId=fid,
+        versionNumber=ver_num,
+    )
     return json_response(
-        common.commit_tx(
-            uow,
-            req,
-            "finalizeShowAndSell",
-            op.uc_pk,
-            op.body,
-            {
-                "finalization": common.format_finalization(snap),
-                "event": common.format_event(updated),
-                "warnings": warnings,
-            },
-            idem_pair=op.idem_pair,
-        )
+        {
+            "finalization": common.format_finalization(snap),
+            "event": common.format_event(updated),
+            "warnings": warnings,
+        }
     )
 
 
-def _subtract_one_credit(uow: TransactUnitOfWork, uc_pk: str, eid: str, cid: str, now: str) -> None:
-    sk = ledger.credit_summary_sk(cid)
-    existing = ledger.get_ledger_item(uc_pk, sk)
+def _subtract_one_credit(
+    uow: TransactUnitOfWork, uc_pk: str, eid: str, cid: str, existing: Mapping[str, Any] | None, now: str
+) -> None:
     if existing is None:
         return
+    sk = ledger.credit_summary_sk(cid)
     by_event = common.as_dict(existing, "byShowAndSellId")
     by_event.pop(eid, None)
     total = sum(ledger.as_int(v.get("amountCents")) for v in by_event.values() if isinstance(v, Mapping))
@@ -584,24 +793,30 @@ def _subtract_one_credit(uow: TransactUnitOfWork, uc_pk: str, eid: str, cid: str
     )
 
 
+def _extract_credit_campaign_ids(finalization: Mapping[str, Any], camp_by_pid: Mapping[str, str]) -> list[str]:
+    return sorted(
+        {
+            cid
+            for c in common.as_list(finalization, "credits")
+            if (cid := str(c.get("campaignId") or camp_by_pid.get(str(c.get("profileId", "")), "")))
+        }
+    )
+
+
 def _campaign_ids_for_reopen(uc_pk: str, eid: str, finalization: Mapping[str, Any]) -> list[str]:
     camp_by_pid = {
         common.signup_profile_id(r): str(r["campaignId"])
         for r in ledger.query_ledger_prefix(uc_pk, f"SIGNUP#{eid}#")
         if r.get("campaignId")
     }
-    return sorted(
-        {
-            camp_by_pid[pid]
-            for c in common.as_list(finalization, "credits")
-            if (pid := str(c.get("profileId", ""))) in camp_by_pid
-        }
-    )
+    return _extract_credit_campaign_ids(finalization, camp_by_pid)
 
 
 def _subtract_credits(uow: TransactUnitOfWork, uc_pk: str, eid: str, finalization: Mapping[str, Any], now: str) -> None:
-    for cid in _campaign_ids_for_reopen(uc_pk, eid, finalization):
-        _subtract_one_credit(uow, uc_pk, eid, cid, now)
+    campaign_ids = _campaign_ids_for_reopen(uc_pk, eid, finalization)
+    existing_map = _prefetch_credit_summaries(uc_pk, campaign_ids)
+    for cid in campaign_ids:
+        _subtract_one_credit(uow, uc_pk, eid, cid, existing_map.get(cid), now)
 
 
 def _load_approved_finalization(uc_pk: str, event: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -663,14 +878,21 @@ def reopen_show_and_sell(req: HttpRequest) -> HttpResponse:
         "suspendedAt": now,
         "suspensionReason": reason,
     }
-    return json_response(
-        common.commit_tx(
-            uow,
-            req,
-            "reopenShowAndSell",
-            op.uc_pk,
-            op.body,
-            {"event": common.format_event(updated), "suspendedFinalization": common.format_finalization(suspended)},
-            idem_pair=op.idem_pair,
-        )
+    result = common.commit_tx(
+        uow,
+        req,
+        "reopenShowAndSell",
+        op.uc_pk,
+        op.body,
+        {"event": common.format_event(updated), "suspendedFinalization": common.format_finalization(suspended)},
+        resource_scope=op.event_id,
+        idem_pair=op.idem_pair,
     )
+    logger.info(
+        "SS_EVENT_REOPENED",
+        actor_sub=req.caller_sub,
+        unitCampaignId=op.uc_pk,
+        showAndSellId=op.event_id,
+        suspendedFinalizationId=approved_id,
+    )
+    return json_response(result)

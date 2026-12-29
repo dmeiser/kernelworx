@@ -222,8 +222,7 @@ def child_request(
 
 
 def with_toast(resp: HttpResponse, message: str, *, severity: str = "success") -> HttpResponse:
-    resp.body += toast_oob_html(message, severity=severity)
-    return resp
+    return replace(resp, body=resp.body + toast_oob_html(message, severity=severity))
 
 
 def _extract_field_value(values: Mapping[str, Any], key: str) -> Any:

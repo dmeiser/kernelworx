@@ -130,10 +130,6 @@ def ensure_slot_id(id_value: Optional[str]) -> Optional[str]:
     return ensure_prefix("SLOT", id_value)
 
 
-def ensure_finalization_id(id_value: Optional[str]) -> Optional[str]:
-    return ensure_prefix("FINAL", id_value)
-
-
 def build_unit_campaign_key(
     unit_type: str, unit_number: int, city: str, state: str, campaign_name: str, campaign_year: Union[int, str]
 ) -> str:

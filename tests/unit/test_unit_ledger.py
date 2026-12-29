@@ -208,8 +208,10 @@ def test_movement_item_uses_scout_profile_id_and_keeps_gsi_sparse() -> None:
 
 
 def test_assertions_uow_idempotency_and_custody_key_mismatch() -> None:
-    assert ledger.check_idempotency_replay("ACCOUNT#a", "op", UC_PK, None, {}) is None
-    assert ledger.check_idempotency_replay("ACCOUNT#a", "op", UC_PK, "k1", {"x": 1}) is None
+    assert ledger.prepare_idempotency_check("ACCOUNT#a", "op", UC_PK, None, {}) is None
+    assert (
+        ck := ledger.prepare_idempotency_check("ACCOUNT#a", "op", UC_PK, "k1", {"x": 1})
+    ) is not None and ck.replay is None
 
     uow = TransactUnitOfWork()
     bal_put = ledger.append_balance_put(
@@ -225,7 +227,8 @@ def test_assertions_uow_idempotency_and_custody_key_mismatch() -> None:
         payload={"x": 1},
         result_payload={"balance": bal_put, "custody": custody_put},
     ) == {"balance": bal_put, "custody": custody_put}
-    assert ledger.check_idempotency_replay("ACCOUNT#a", "op", UC_PK, "k1", {"x": 1}) == {
+    replayed = ledger.prepare_idempotency_check("ACCOUNT#a", "op", UC_PK, "k1", {"x": 1})
+    assert replayed is not None and replayed.replay == {
         "balance": bal_put,
         "custody": custody_put,
     }
@@ -365,3 +368,34 @@ def test_confirm_positive_custody_for_profile(monkeypatch: pytest.MonkeyPatch) -
     assert (
         ledger.confirm_positive_custody_for_profile(SCOUT_1, campaign_id="camp-other", unit_campaign_id=UC_PK) is True
     )
+
+
+def test_sec3_and_func7_key_builders_and_movement_fields() -> None:
+    assert ledger.balance_sk("PROD#butter") == "BAL#PROD#butter"
+    assert ledger.custody_sk("scout-1", "PROD#butter") == "CUSTODY#PROFILE#scout-1#PROD#butter"
+    for bad_pid in ("", "   ", "PROD#", "PRODUCT#a#b", "PROD#a/b", "PROD#a\\b", "a\x00b", 123):
+        with pytest.raises(AppError) as exc:
+            ledger.balance_sk(bad_pid)  # type: ignore[arg-type]
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+    with pytest.raises(AppError) as profile_exc:
+        ledger.custody_sk("PROFILE#a#b", BUTTER)
+    assert profile_exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    mov = ledger.build_movement_item(
+        unit_campaign_pk=UC_PK,
+        movement_type="WE_OWE_CANCEL",
+        product_id=BUTTER,
+        quantity_delta=0,
+        actor_account_id="ACCOUNT#a1",
+        actor_label="admin@example.com",
+        reason="Cancelled",
+        occurred_at="2026-10-03T00:00:00.000000Z",
+        show_and_sell_id="EVENT#e1",
+        sale_id="SALE#s1",
+        we_owe_id="WE_OWE#w1",
+    )
+    fmt = ledger.format_movement(mov)
+    assert fmt["showAndSellId"] == "EVENT#e1"
+    assert fmt["saleId"] == "SALE#s1"
+    assert fmt["weOweId"] == "WE_OWE#w1"
+    assert fmt["quantityDelta"] == 0

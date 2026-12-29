@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,7 +22,6 @@ else:  # pragma: no cover
         from ..utils.ids import ensure_slot_id, is_safe_id_part, strip_prefix
         from ..utils.validation import normalize_optional_us_phone
 
-EVENT_STATUSES: tuple[str, ...] = ("SCHEDULED", "ACTIVE", "ENDED", "FINALIZED", "REOPENED", "CANCELLED")
 SPLIT_METHODS: tuple[str, ...] = ("EQUAL", "TIME_WORKED")
 WE_OWE_FULFILLMENT_SOURCES: tuple[str, ...] = ("KERNEL_STOCK", "EXTERNAL_COUNCIL")
 BUILTIN_CASH_METHOD_CODE = "builtin:cash"
@@ -42,16 +42,18 @@ MAX_SLOTS_PER_EVENT = 20
 MIN_SLOTS_PER_EVENT = 1
 MAX_SLOT_CAPACITY = 100
 MAX_SLOT_LABEL_LENGTH = 100
-MAX_SALE_LINE_ITEMS = 50
+MAX_SALE_LINE_ITEMS = 15
+MAX_SALE_PRIOR_REVISIONS = 20
 MAX_LOCATION_NAME_LENGTH = 200
 MAX_ADDRESS_LENGTH = 500
 MAX_OTHER_DETAILS_LENGTH = 250
 MAX_BUYER_NAME_LENGTH = 200
-MAX_BUYER_PHONE_LENGTH = 64
 MAX_BUYER_EMAIL_LENGTH = 254
 MAX_REASON_LENGTH = 500
 MAX_SALE_QTY = 100_000
-MAX_EVENT_PRODUCTS = 200
+MAX_EVENT_PRODUCTS = 25
+
+_ALLOWED_SALE_LINE_KEYS: frozenset[str] = frozenset({"lineItemId", "productId", "immediateQty", "weOweQty"})
 
 FORBIDDEN_SALE_PRICE_FIELDS: frozenset[str] = frozenset(
     {
@@ -726,19 +728,30 @@ def _resolve_line_item_id(raw_line_id: Any, idx: int, line_id_factory: Callable[
     return line_id_factory(idx) if line_id_factory is not None else f"line-{idx + 1}"
 
 
+def _reject_unknown_sale_line_keys(line: Mapping[str, Any]) -> None:
+    unknown = sorted(key for key in line if key not in _ALLOWED_SALE_LINE_KEYS)
+    if unknown:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"Unsupported fields in sale line item: {', '.join(unknown)}",
+        )
+
+
 def _price_single_sale_line(
     raw_line: Any,
     idx: int,
     *,
     catalog_products: Mapping[str, Mapping[str, Any]],
+    allowed_product_ids: Collection[str] | None,
     we_owe_enabled: bool,
     line_id_factory: Callable[[int], str] | None,
 ) -> PricedSaleLine:
     line = _require_mapping(raw_line, "Sale line item")
     _reject_forbidden_price_fields(line, "sale line item")
+    _reject_unknown_sale_line_keys(line)
     product_id = _require_bounded_text(line.get("productId"), "productId", 128)
     product = catalog_products.get(product_id)
-    if product is None:
+    if product is None or (allowed_product_ids is not None and product_id not in allowed_product_ids):
         raise AppError(ErrorCode.INVALID_INPUT, f"Unknown productId: {product_id}")
     immediate_qty, we_owe_qty = _validate_line_quantities(line, we_owe_enabled=we_owe_enabled)
     unit_price_cents = money.parse_stored_cents(product.get("priceCents"))
@@ -795,10 +808,15 @@ def _check_immediate_allocation_cap(
             )
 
 
-def _append_unique_sale_line(line: PricedSaleLine, seen_ids: set[str], priced: list[PricedSaleLine]) -> None:
+def _append_unique_sale_line(
+    line: PricedSaleLine, seen_ids: set[str], seen_products: set[str], priced: list[PricedSaleLine]
+) -> None:
     if line.line_item_id in seen_ids:
         raise AppError(ErrorCode.INVALID_INPUT, f"Duplicate lineItemId: {line.line_item_id}")
+    if line.product_id in seen_products:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Duplicate productId: {line.product_id}")
     seen_ids.add(line.line_item_id)
+    seen_products.add(line.product_id)
     priced.append(line)
 
 
@@ -806,6 +824,7 @@ def _validate_sale_lines(
     raw_lines: Any,
     *,
     catalog_products: Mapping[str, Mapping[str, Any]],
+    allowed_product_ids: Collection[str] | None,
     we_owe_enabled: bool,
     line_id_factory: Callable[[int], str] | None,
 ) -> tuple[PricedSaleLine, ...]:
@@ -814,16 +833,18 @@ def _validate_sale_lines(
     if not 1 <= len(raw_lines) <= MAX_SALE_LINE_ITEMS:
         raise AppError(ErrorCode.INVALID_INPUT, f"lineItems must contain 1 to {MAX_SALE_LINE_ITEMS} items")
     seen_ids: set[str] = set()
+    seen_products: set[str] = set()
     priced: list[PricedSaleLine] = []
     for idx, raw_line in enumerate(raw_lines):
         line = _price_single_sale_line(
             raw_line,
             idx,
             catalog_products=catalog_products,
+            allowed_product_ids=allowed_product_ids,
             we_owe_enabled=we_owe_enabled,
             line_id_factory=line_id_factory,
         )
-        _append_unique_sale_line(line, seen_ids, priced)
+        _append_unique_sale_line(line, seen_ids, seen_products, priced)
     return tuple(priced)
 
 
@@ -836,6 +857,7 @@ def validate_and_price_sale(
     we_owe_enabled: bool,
     catalog_products: Mapping[str, Mapping[str, Any]],
     unit_payment_methods: Sequence[Mapping[str, Any]],
+    allowed_product_ids: Collection[str] | None = None,
     remaining_allocations: Mapping[str, int] | None = None,
     existing_sale: Mapping[str, Any] | None = None,
     fulfilled_we_owe_by_line: Mapping[str, int] | None = None,
@@ -856,6 +878,7 @@ def validate_and_price_sale(
     priced_lines = _validate_sale_lines(
         data.get("lineItems"),
         catalog_products=catalog_products,
+        allowed_product_ids=allowed_product_ids,
         we_owe_enabled=we_owe_enabled,
         line_id_factory=line_id_factory,
     )
@@ -1202,14 +1225,15 @@ def compute_event_split_preview(
 
 def _prior_returns_by_product(
     prior_snapshot_return_lines: Sequence[Mapping[str, Any]] | None,
-) -> dict[str, tuple[int, int]] | None:
+) -> dict[str, tuple[int, int, int]] | None:
     if prior_snapshot_return_lines is None:
         return None
-    prior: dict[str, tuple[int, int]] = {}
+    prior: dict[str, tuple[int, int, int]] = {}
     for line in prior_snapshot_return_lines:
         pid = str(line["productId"])
         prior[pid] = (
             money.parse_stored_cents(line.get("allocatedQty")),
+            money.parse_stored_cents(line.get("immediateSoldQty")),
             money.parse_stored_cents(line.get("actualReturnQty")),
         )
     return prior
@@ -1220,15 +1244,17 @@ def _build_product_stock_delta(
     allocated: int,
     sold: int,
     actual_return: int,
-    prior_by_product: Mapping[str, tuple[int, int]] | None,
+    prior_by_product: Mapping[str, tuple[int, int, int]] | None,
 ) -> FinalizationStockDelta:
     expected_return = max(0, allocated - sold)
     variance = actual_return - expected_return
     if prior_by_product is None:
         balance_delta = actual_return - expected_return
     else:
-        prior_allocated, prior_actual_return = prior_by_product.get(product_id, (0, 0))
-        balance_delta = (actual_return - allocated) - (prior_actual_return - prior_allocated)
+        prior_allocated, prior_sold, prior_actual_return = prior_by_product.get(product_id, (0, 0, 0))
+        balance_delta = (actual_return - max(allocated, sold)) - (
+            prior_actual_return - max(prior_allocated, prior_sold)
+        )
     return FinalizationStockDelta(
         product_id=product_id,
         allocated_qty=allocated,
@@ -1266,7 +1292,9 @@ def compute_finalization_stock_deltas(
 def _snapshot_credits(
     split_preview: EventSplitPreview,
     work_entries: Sequence[Mapping[str, Any]],
+    campaign_ids_by_profile: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
+    camps = campaign_ids_by_profile or {}
     minutes_by_profile: dict[str, int] = {}
     for entry in work_entries:
         pid = str(entry["profileId"])
@@ -1274,6 +1302,7 @@ def _snapshot_credits(
     return [
         {
             "profileId": pid,
+            "campaignId": str(camps.get(pid, "")),
             "actualMinutes": minutes_by_profile.get(pid, 0),
             "baseAmountCents": split_preview.base_shares_by_profile.get(pid, 0),
             "amountCents": amount_cents,
@@ -1283,7 +1312,37 @@ def _snapshot_credits(
 
 
 def _copy_mappings(entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    return [dict(entry) for entry in entries]
+    return [copy.deepcopy(dict(entry)) for entry in entries]
+
+
+def _project_sale_snapshot(sale: Mapping[str, Any]) -> dict[str, Any]:
+    raw_lines = sale.get("lineItems") or []
+    return {
+        "saleId": str(sale["saleId"]),
+        "saleAt": str(sale.get("saleAt", "")),
+        "revision": money.parse_stored_cents(sale.get("revision")) or 1,
+        "totalCents": money.parse_stored_cents(sale.get("totalCents")),
+        "paymentMethodSnapshot": copy.deepcopy(dict(sale.get("paymentMethodSnapshot") or {})),
+        "lineItems": copy.deepcopy([dict(ln) for ln in raw_lines]),
+    }
+
+
+def _compact_sale_snapshots(active_sales: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return [_project_sale_snapshot(sale) for sale in active_sales]
+
+
+def _snapshot_work_entries(
+    work_entries: Sequence[Mapping[str, Any]],
+    campaign_ids_by_profile: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    camps = campaign_ids_by_profile or {}
+    out: list[dict[str, Any]] = []
+    for entry in work_entries:
+        copied = copy.deepcopy(dict(entry))
+        pid = str(copied["profileId"])
+        copied["campaignId"] = str(copied.get("campaignId") or camps.get(pid, ""))
+        out.append(copied)
+    return out
 
 
 def _build_return_lines(
@@ -1311,6 +1370,7 @@ def build_finalization_snapshot(
     previous_finalization_id: str | None = None,
     product_names: Mapping[str, str] | None = None,
     warnings: Sequence[Mapping[str, Any]] = (),
+    campaign_ids_by_profile: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     if (
         split_preview.unassigned_cents > 0
@@ -1333,9 +1393,9 @@ def build_finalization_snapshot(
         "splitMethod": split_preview.split_method,
         "cash": cash.to_dict(),
         "returnLines": _build_return_lines(stock_deltas, product_names),
-        "saleSnapshots": _copy_mappings(active_sales),
-        "workSnapshots": _copy_mappings(work_entries),
-        "credits": _snapshot_credits(split_preview, work_entries),
+        "saleSnapshots": _compact_sale_snapshots(active_sales),
+        "workSnapshots": _snapshot_work_entries(work_entries, campaign_ids_by_profile),
+        "credits": _snapshot_credits(split_preview, work_entries, campaign_ids_by_profile),
         "warnings": _copy_mappings(warnings),
         "approvedByAccountId": approved_by_account_id,
         "approvedAt": approved_at,

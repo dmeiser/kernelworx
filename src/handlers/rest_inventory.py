@@ -75,33 +75,9 @@ def _require_profile_id(raw: Any) -> str:
     return normalized
 
 
-def _is_valid_product_id(value: str) -> bool:
-    if "#" not in value:
-        return ids.is_safe_id_part(value)
-    prefix, _, suffix = value.partition("#")
-    return len(value) <= ids.MAX_SAFE_ID_LENGTH and ids.is_safe_id_part(prefix) and ids.is_safe_id_part(suffix)
-
-
-def _require_product_id(raw: Any) -> str:
-    if not isinstance(raw, str) or not _is_valid_product_id(raw):
-        raise AppError(ErrorCode.INVALID_INPUT, "productId is invalid")
-    return raw
-
-
-def _load_catalog(catalog_id: str) -> dict[str, Any]:
-    item = tables.catalogs.get_item(Key={"catalogId": catalog_id}, ConsistentRead=True).get("Item")
-    if not isinstance(item, Mapping):
-        raise AppError(ErrorCode.NOT_FOUND, "Catalog not found")
-    return dict(item)
-
-
-def _catalog_products_map(catalog: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    products_map: dict[str, dict[str, Any]] = {}
-    for entry in catalog.get("products") or []:
-        if isinstance(entry, Mapping) and entry.get("productId"):
-            product_id = str(entry["productId"])
-            products_map[product_id] = dict(entry)
-    return products_map
+_require_product_id = ledger.require_product_id
+_load_catalog = ledger.load_catalog
+_catalog_products_map = ledger.catalog_products_map
 
 
 def _require_catalog_product(catalog_id: str, raw_product_id: Any) -> dict[str, Any]:

@@ -14,68 +14,69 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.domain import inventory as inv_d
     from src.domain import show_and_sell as ss
     from src.storage import unit_ledger as ledger
-    from src.storage.uow import TransactUnitOfWork, expected_version_condition
+    from src.storage.uow import MAX_TRANSACT_ITEMS, TransactUnitOfWork, expected_version_condition
     from src.utils import ids, unit_auth
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, json_response
+    from src.utils.logging import get_logger
     from src.utils.pagination import query_all_items
 else:  # pragma: no cover
     try:
         from domain import inventory as inv_d
         from domain import show_and_sell as ss
         from storage import unit_ledger as ledger
-        from storage.uow import TransactUnitOfWork, expected_version_condition
+        from storage.uow import MAX_TRANSACT_ITEMS, TransactUnitOfWork, expected_version_condition
         from utils import ids, unit_auth
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, json_response
+        from utils.logging import get_logger
         from utils.pagination import query_all_items
     except ModuleNotFoundError:
         from ..domain import inventory as inv_d
         from ..domain import show_and_sell as ss
         from ..storage import unit_ledger as ledger
-        from ..storage.uow import TransactUnitOfWork, expected_version_condition
+        from ..storage.uow import MAX_TRANSACT_ITEMS, TransactUnitOfWork, expected_version_condition
         from ..utils import ids, unit_auth
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, json_response
+        from ..utils.logging import get_logger
         from ..utils.pagination import query_all_items
 
+logger = get_logger(__name__)
 _EDITABLE_STATUSES: frozenset[str] = frozenset({"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"})
+_ALL_SECTIONS: frozenset[str] = frozenset({"slots", "allocations", "sales", "weOwe", "finalization", "print"})
 
 
-def _event_sale_metrics(sales: Sequence[Mapping[str, Any]]) -> dict[str, tuple[int, int]]:
-    metrics: dict[str, tuple[int, int]] = {}
-    for sale in sales:
-        if sale.get("status", "ACTIVE") == "ACTIVE":
-            eid = str(sale.get("showAndSellId", ""))
-            cnt, tot = metrics.get(eid, (0, 0))
-            metrics[eid] = (cnt + 1, tot + ledger.as_int(sale.get("totalCents")))
-    return metrics
-
-
-def _summarize_event(event: Mapping[str, Any], metrics: Mapping[str, tuple[int, int]], now: datetime) -> dict[str, Any]:
+def _summarize_event(event: Mapping[str, Any], now: datetime) -> dict[str, Any]:
     row = common.format_event(event, now)
     slots = row["slots"]
-    sale_count, total_cents = metrics.get(row["showAndSellId"], (0, 0))
     row.update(
         slotCount=len(slots),
         totalCapacity=sum(s["capacity"] for s in slots),
         totalSignups=sum(s["activeCount"] for s in slots),
-        saleCount=sale_count,
-        totalSalesCents=total_cents,
+        saleCount=ledger.as_int(event.get("activeSaleCount")),
+        totalSalesCents=ledger.as_int(event.get("totalSalesCents")),
     )
     return row
 
 
-def list_show_and_sells(req: HttpRequest) -> HttpResponse:
-    caller_id = common.require_caller_id(req)
-    meta, uc = common.require_uc_admin(caller_id, req.path_params["unitCampaignId"])
+def list_show_and_sells(
+    req: HttpRequest,
+    *,
+    verified_uc: tuple[dict[str, Any], dict[str, Any]] | None = None,
+) -> HttpResponse:
+    if verified_uc is not None:
+        meta, uc = verified_uc
+    else:
+        caller_id = common.require_caller_id(req)
+        meta, uc = common.require_uc_admin(caller_id, req.path_params["unitCampaignId"])
     uc_pk = str(uc["unitCampaignId"])
-    metrics, now = _event_sale_metrics(ledger.query_ledger_prefix(uc_pk, "SALE#")), common.now_utc()
+    now = common.now_utc()
     events = sorted(
-        (_summarize_event(e, metrics, now) for e in ledger.query_ledger_prefix(uc_pk, "EVENT#")),
+        (_summarize_event(e, now) for e in ledger.query_ledger_prefix(uc_pk, "EVENT#")),
         key=lambda i: (i["startAt"], i["showAndSellId"]),
     )
     return json_response(
@@ -115,6 +116,8 @@ def _build_event_item(
         "productIds": list(v.product_ids),
         "slots": [s.to_dict() for s in v.slots],
         "roundingDraftByProfileId": {},
+        "activeSaleCount": 0,
+        "totalSalesCents": 0,
         "version": 1,
         "createdByAccountId": caller_id,
         "updatedByAccountId": caller_id,
@@ -159,7 +162,7 @@ def create_show_and_sell(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     meta, uc = common.require_uc_admin(caller_id, req.path_params["unitCampaignId"])
     uc_pk, uid, body = str(uc["unitCampaignId"]), str(meta["unitId"]), common.require_dict_body(req.json_body)
-    idem_pair = common.check_idempotency(req, "createShowAndSell", uc_pk, body)
+    idem_pair = common.check_idempotency(req, "createShowAndSell", uc_pk, body, resource_scope=uc_pk)
     if idem_pair[1] is not None and idem_pair[1].replay is not None:
         return json_response(idem_pair[1].replay, status_code=201)
     if uc.get("isActive", True) is False:
@@ -183,6 +186,7 @@ def create_show_and_sell(req: HttpRequest) -> HttpResponse:
         body,
         {"event": common.format_event(event_item)},
         idem_pair=idem_pair,
+        resource_scope=uc_pk,
         conflict_msg="Unable to create Show & Sell event — verify Unit Campaign is active",
     )
     return json_response(res, status_code=201)
@@ -222,7 +226,9 @@ def _roster_list(members: Sequence[Mapping[str, Any]], live_names: Mapping[str, 
     return sorted(rows, key=lambda i: (i["sellerName"].casefold(), i["profileId"]))
 
 
-def _event_allocs(uc_pk: str, event_id: str, prods: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+def _event_allocs(
+    uc_pk: str, event_id: str, product_ids: Sequence[str], prods: Mapping[str, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
     sellable = common.sellable_by_product(uc_pk)
     return [
         common.format_allocation(
@@ -230,17 +236,9 @@ def _event_allocs(uc_pk: str, event_id: str, prods: Mapping[str, Mapping[str, An
             product_name=str(prods.get(str(r["productId"]), {}).get("productName", r["productId"])),
             sellable_kernel_qty=sellable.get(str(r["productId"]), 0),
         )
-        for r in ledger.query_ledger_prefix(uc_pk, "ALLOC#")
+        for r in common.load_event_allocations_batch(uc_pk, event_id, product_ids)
         if r.get("showAndSellId") == event_id
     ]
-
-
-def _detail_finals(uc_pk: str, event_id: str) -> list[dict[str, Any]]:
-    return sorted(
-        (common.format_finalization(r) for r in ledger.query_ledger_prefix(uc_pk, f"FINAL#{event_id}#")),
-        key=lambda i: ledger.as_int(i.get("versionNumber")),
-        reverse=True,
-    )
 
 
 def _event_we_owe(uc_pk: str, eid: str) -> list[dict[str, Any]]:
@@ -249,36 +247,128 @@ def _event_we_owe(uc_pk: str, eid: str) -> list[dict[str, Any]]:
     ]
 
 
-def _event_products(event: Mapping[str, Any], prods: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
-    return [dict(prods[pid]) for pid in common.as_list(event, "productIds") if pid in prods]
+def _event_products(
+    event: Mapping[str, Any],
+    prods: Mapping[str, Mapping[str, Any]],
+    historical_ids: set[str],
+) -> list[dict[str, Any]]:
+    ordered = list(dict.fromkeys(str(pid) for pid in common.as_list(event, "productIds")))
+    ordered.extend(sorted(pid for pid in historical_ids if pid not in ordered))
+    return [dict(prods.get(pid, {"productId": pid, "productName": pid, "priceCents": 0})) for pid in ordered]
 
 
-def get_show_and_sell(req: HttpRequest) -> HttpResponse:
-    caller_id = common.require_caller_id(req)
-    meta, uc, event = common.load_event_for_admin(caller_id, req.path_params["showAndSellId"])
-    uc_pk, eid = str(uc["unitCampaignId"]), str(event["showAndSellId"])
-    prods, members = common.load_catalog_products(str(uc["catalogId"])), common.load_uc_members(uc_pk)
+def _needs_section(active: frozenset[str], *targets: str) -> bool:
+    return any(t in active for t in targets)
+
+
+def _active_member_ids(members: Sequence[Mapping[str, Any]]) -> list[str]:
+    return [str(m["profileId"]) for m in members if m.get("status", "ACTIVE") == "ACTIVE" and m.get("profileId")]
+
+
+def _detail_roster_and_signups(
+    uc_pk: str, eid: str, active: frozenset[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
+    if not _needs_section(active, "slots", "finalization", "print"):
+        return [], [], {}
+    members = common.load_uc_members(uc_pk)
     signups = ledger.query_ledger_prefix(uc_pk, f"SIGNUP#{eid}#")
-    names = unit_auth.hydrate_live_seller_names(members, profile_ids=[common.signup_profile_id(r) for r in signups])
-    sales = ledger.query_ledger_prefix(uc_pk, f"SALE#{eid}#")
+    all_profile_ids = [*_active_member_ids(members), *(common.signup_profile_id(r) for r in signups)]
+    names = unit_auth.hydrate_live_seller_names(members, profile_ids=all_profile_ids)
+    return members, signups, names
+
+
+def _resolve_event_context(
+    req: HttpRequest, verified_context: tuple[dict[str, Any], dict[str, Any], dict[str, Any]] | None
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    if verified_context is not None:
+        return verified_context
+    return common.load_event_for_admin(common.require_caller_id(req), req.path_params["showAndSellId"])
+
+
+def _load_detail_allocs(
+    uc_pk: str,
+    eid: str,
+    event: Mapping[str, Any],
+    prods: Mapping[str, Mapping[str, Any]],
+    *,
+    want_allocs: bool,
+    sales: Sequence[Mapping[str, Any]] | None,
+    finals: Sequence[Mapping[str, Any]] | None,
+) -> tuple[list[dict[str, Any]], set[str]]:
+    if not want_allocs:
+        return [], set()
+    historical_ids = common.event_historical_product_ids(uc_pk, eid, sales=sales, finals=finals)
+    all_product_ids = list(
+        dict.fromkeys([*(str(p) for p in common.as_list(event, "productIds")), *sorted(historical_ids)])
+    )
+    return _event_allocs(uc_pk, eid, all_product_ids, prods), historical_ids
+
+
+def _load_prefix_if(uc_pk: str, prefix: str, wanted: bool) -> list[dict[str, Any]]:
+    return ledger.query_ledger_prefix(uc_pk, prefix) if wanted else []
+
+
+def _load_detail_sections(
+    uc_pk: str, eid: str, event: Mapping[str, Any], active: frozenset[str], prods: Mapping[str, Mapping[str, Any]]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], set[str]]:
+    want_sales = _needs_section(active, "sales", "finalization", "print")
+    want_finals = _needs_section(active, "finalization", "allocations", "print")
+    sales = _load_prefix_if(uc_pk, f"SALE#{eid}#", want_sales)
+    finals = _load_prefix_if(uc_pk, f"FINAL#{eid}#", want_finals)
+    allocs, historical_ids = _load_detail_allocs(
+        uc_pk,
+        eid,
+        event,
+        prods,
+        want_allocs=_needs_section(active, "allocations", "sales", "finalization", "print"),
+        sales=sales if want_sales else None,
+        finals=finals if want_finals else None,
+    )
+    we_owe = _event_we_owe(uc_pk, eid) if _needs_section(active, "weOwe", "sales", "finalization", "print") else []
+    return sales, finals, allocs, we_owe, historical_ids
+
+
+def _format_finals_desc(finals: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
+        (common.format_finalization(r) for r in finals),
+        key=lambda i: ledger.as_int(i.get("versionNumber")),
+        reverse=True,
+    )
+
+
+def get_show_and_sell(
+    req: HttpRequest,
+    *,
+    verified_context: tuple[dict[str, Any], dict[str, Any], dict[str, Any]] | None = None,
+    sections: frozenset[str] | None = None,
+) -> HttpResponse:
+    meta, uc, event = _resolve_event_context(req, verified_context)
+    active = _ALL_SECTIONS if sections is None else sections
+    uc_pk, eid = str(uc["unitCampaignId"]), str(event["showAndSellId"])
+    prods = common.load_catalog_products(str(uc["catalogId"]))
+    members, signups, names = _detail_roster_and_signups(uc_pk, eid, active)
+    sales, finals, allocs, we_owe, historical_ids = _load_detail_sections(uc_pk, eid, event, active, prods)
     split = ss.compute_event_split_preview(
         ss.compute_whole_event_pool_cents(sales), str(event.get("splitMethod", "EQUAL")), _active_minutes(signups)
     )
     tz = str(meta.get("timezone", "UTC"))
+    pms = (
+        unit_qr_ops.format_unit_payment_methods(meta, sign_qr=True) if _needs_section(active, "sales", "print") else []
+    )
     return json_response(
         {
             "event": common.format_event(event),
             "timezone": tz,
             "unit": {"unitId": str(meta["unitId"]), "displayName": str(meta.get("displayName", "")), "timezone": tz},
-            "paymentMethods": unit_qr_ops.format_unit_payment_methods(meta, sign_qr=True),
-            "products": _event_products(event, prods),
-            "allocations": _event_allocs(uc_pk, eid, prods),
+            "paymentMethods": pms,
+            "products": _event_products(event, prods, historical_ids),
+            "allocations": allocs,
             "signups": [
                 common.format_signup(r, seller_name=names.get(common.signup_profile_id(r), "")) for r in signups
             ],
             "sales": [common.format_sale(r) for r in sales],
-            "weOwe": _event_we_owe(uc_pk, eid),
-            "finalizations": _detail_finals(uc_pk, eid),
+            "weOwe": we_owe,
+            "finalizations": _format_finals_desc(finals),
             "splitPreview": common.format_split_preview(split),
             "cashExpectedCents": _cash_expected(sales),
             "activeRosterMembers": _roster_list(members, names),
@@ -329,6 +419,24 @@ def _patched_event_dict(
     return merged
 
 
+def _assert_products_removable(op: common.EventOp, removed: set[str]) -> None:
+    in_use = removed & common.event_historical_product_ids(op.uc_pk, op.event_id)
+    if in_use:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Cannot remove products that have allocations, sales, or finalizations on this event",
+            details={"subcode": "PRODUCT_IN_USE", "productIds": sorted(in_use)},
+        )
+
+
+def _check_removed_products(op: common.EventOp, updates: Mapping[str, Any]) -> None:
+    if "productIds" not in updates:
+        return
+    removed = {str(pid) for pid in common.as_list(op.event, "productIds")} - {str(pid) for pid in updates["productIds"]}
+    if removed:
+        _assert_products_removable(op, removed)
+
+
 def update_show_and_sell(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     op = common.begin_event_op(
@@ -341,6 +449,7 @@ def update_show_and_sell(req: HttpRequest) -> HttpResponse:
     prods = common.load_catalog_products(str(op.unit_campaign["catalogId"]))
     used = op.body.get("weOweEnabled") is False and _has_we_owe_usage(op.uc_pk, op.event_id)
     updates = ss.validate_event_patch(op.body, valid_product_ids=prods.keys(), has_we_owe_usage=used)
+    _check_removed_products(op, updates)
     sets, rems, names, vals = _patch_expr(updates)
     now, next_ver, uow = common.now_iso(), op.expected_version + 1, TransactUnitOfWork()
     cond, cond_vals = expected_version_condition(op.expected_version)
@@ -353,7 +462,7 @@ def update_show_and_sell(req: HttpRequest) -> HttpResponse:
         names=names or None,
         vals={**cond_vals, ":nv": next_ver, ":n": now, ":c": caller_id, **vals},
     )
-    common.commit_tx(uow, req, "updateShowAndSell", op.uc_pk, op.body, {})
+    common.commit_tx(uow, req, "updateShowAndSell", op.uc_pk, op.body, {}, resource_scope=op.event_id)
     return json_response({"event": common.format_event(_patched_event_dict(op.event, updates, next_ver, now))})
 
 
@@ -388,32 +497,68 @@ def _cancel_allocs(uow: TransactUnitOfWork, uc_pk: str, eid: str, reason: str, r
     return len(rows)
 
 
-def _cancel_signups(
-    uow: TransactUnitOfWork, uc_pk: str, eid: str, slots_by_id: Mapping[str, Mapping[str, Any]], now: str
-) -> int:
-    rows = [s for s in ledger.query_ledger_prefix(uc_pk, f"SIGNUP#{eid}#") if s.get("status") == "ACTIVE"]
-    for s in rows:
-        sid, pid = str(s["slotId"]), common.signup_profile_id(s)
-        cond, cond_vals = expected_version_condition(ledger.as_int(s.get("version"), 1))
+def _append_one_signup_cancel(
+    uow: TransactUnitOfWork,
+    uc_pk: str,
+    eid: str,
+    s: Mapping[str, Any],
+    slots_by_id: Mapping[str, Mapping[str, Any]],
+    now: str,
+) -> None:
+    sid, pid = str(s["slotId"]), common.signup_profile_id(s)
+    cond, cond_vals = expected_version_condition(ledger.as_int(s.get("version"), 1))
+    common.ledger_update(
+        uow,
+        uc_pk,
+        str(s["sk"]),
+        "SET #st = :can, version = version + :o, updatedAt = :n",
+        cond=cond,
+        names={"#st": "status"},
+        vals={**cond_vals, ":can": "CANCELLED", ":o": 1, ":n": now},
+    )
+    if sid in slots_by_id:
         common.ledger_update(
             uow,
-            uc_pk,
-            str(s["sk"]),
-            "SET #st = :can, version = version + :o, updatedAt = :n",
-            cond=cond,
+            ledger.scout_commit_pk(pid),
+            ledger.scout_commit_sk(str(slots_by_id[sid]["startAt"]), eid, sid),
+            "SET #st = :can, updatedAt = :n",
             names={"#st": "status"},
-            vals={**cond_vals, ":can": "CANCELLED", ":o": 1, ":n": now},
+            vals={":can": "CANCELLED", ":n": now},
         )
-        if sid in slots_by_id:
-            common.ledger_update(
-                uow,
-                ledger.scout_commit_pk(pid),
-                ledger.scout_commit_sk(str(slots_by_id[sid]["startAt"]), eid, sid),
-                "SET #st = :can, updatedAt = :n",
-                names={"#st": "status"},
-                vals={":can": "CANCELLED", ":n": now},
-            )
-    return len(rows)
+
+
+def _advance_chunk(
+    current: TransactUnitOfWork, overflow: list[TransactUnitOfWork], needed: int, limit: int
+) -> tuple[TransactUnitOfWork, int]:
+    if current.item_count + needed > limit:
+        nxt = TransactUnitOfWork()
+        overflow.append(nxt)
+        return nxt, MAX_TRANSACT_ITEMS
+    return current, limit
+
+
+def _cancel_signup_chunks(
+    primary_uow: TransactUnitOfWork,
+    uc_pk: str,
+    eid: str,
+    slots_by_id: Mapping[str, Mapping[str, Any]],
+    now: str,
+    *,
+    reserve_for_idem: int,
+) -> tuple[int, list[TransactUnitOfWork]]:
+    rows = [s for s in ledger.query_ledger_prefix(uc_pk, f"SIGNUP#{eid}#") if s.get("status") == "ACTIVE"]
+    overflow: list[TransactUnitOfWork] = []
+    current, limit = primary_uow, MAX_TRANSACT_ITEMS - reserve_for_idem
+    for s in rows:
+        needed = 2 if str(s["slotId"]) in slots_by_id else 1
+        current, limit = _advance_chunk(current, overflow, needed, limit)
+        _append_one_signup_cancel(current, uc_pk, eid, s, slots_by_id, now)
+    return len(rows), overflow
+
+
+def _commit_overflow(overflow: Sequence[TransactUnitOfWork]) -> None:
+    for extra_uow in overflow:
+        extra_uow.commit(conflict_subcode="VERSION_MISMATCH", conflict_message=common.EVENT_VERSION_MISMATCH_MSG)
 
 
 def cancel_show_and_sell(req: HttpRequest) -> HttpResponse:
@@ -421,12 +566,12 @@ def cancel_show_and_sell(req: HttpRequest) -> HttpResponse:
     _, uc, event = common.load_event_for_admin(caller_id, req.path_params["showAndSellId"])
     uc_pk, eid, body = str(uc["unitCampaignId"]), str(event["showAndSellId"]), common.require_dict_body(req.json_body)
     exp_ver = inv_d.validate_expected_version(body.get("expectedVersion"))
-    idem_pair = common.check_idempotency(req, "cancelShowAndSell", uc_pk, body)
+    idem_pair = common.check_idempotency(req, "cancelShowAndSell", uc_pk, body, resource_scope=eid)
     if idem_pair[1] is not None and idem_pair[1].replay is not None:
         return json_response(idem_pair[1].replay)
     now_dt = common.now_utc()
     reason = ss.validate_event_cancel(str(event["status"]), str(event["startAt"]), now_dt, body.get("reason"))
-    ledger.assert_version_matches(ledger.as_int(event.get("version"), 1), exp_ver)
+    ledger.assert_version_matches(ledger.as_int(event.get("version"), 1), exp_ver, common.EVENT_VERSION_MISMATCH_MSG)
     now, raw_slots = now_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), common.as_list(event, "slots")
     zeroed, uow = [{**dict(s), "activeCount": 0} for s in raw_slots], TransactUnitOfWork()
     next_ver = common.append_event_version_bump(
@@ -441,7 +586,9 @@ def cancel_show_and_sell(req: HttpRequest) -> HttpResponse:
         extra_values={":c": "CANCELLED", ":r": reason, ":s": zeroed},
     )
     released = _cancel_allocs(uow, uc_pk, eid, reason, req, now)
-    cancelled = _cancel_signups(uow, uc_pk, eid, {str(s["slotId"]): s for s in raw_slots}, now)
+    cancelled, overflow = _cancel_signup_chunks(
+        uow, uc_pk, eid, {str(s["slotId"]): s for s in raw_slots}, now, reserve_for_idem=int(idem_pair[0] is not None)
+    )
     updated = {
         **event,
         "status": "CANCELLED",
@@ -455,7 +602,19 @@ def cancel_show_and_sell(req: HttpRequest) -> HttpResponse:
         "releasedAllocations": released,
         "cancelledSignups": cancelled,
     }
-    return json_response(common.commit_tx(uow, req, "cancelShowAndSell", uc_pk, body, payload, idem_pair=idem_pair))
+    result = common.commit_tx(
+        uow, req, "cancelShowAndSell", uc_pk, body, payload, resource_scope=eid, idem_pair=idem_pair
+    )
+    _commit_overflow(overflow)
+    logger.info(
+        "SS_EVENT_CANCELLED",
+        actor_sub=req.caller_sub,
+        unitCampaignId=uc_pk,
+        showAndSellId=eid,
+        releasedAllocations=released,
+        cancelledSignups=cancelled,
+    )
+    return json_response(result)
 
 
 def _changed_slot_ids(old_slots: Mapping[str, Mapping[str, Any]], new_slots: Mapping[str, ss.SlotSpec]) -> set[str]:
@@ -530,19 +689,37 @@ def _active_slots_by_profile(uc_pk: str, eid: str) -> dict[str, list[str]]:
     return by_pid
 
 
-def _apply_shifts(
-    uow: TransactUnitOfWork,
+def _shift_ops_needed(
+    shifted: Sequence[str], old_slots: Mapping[str, Mapping[str, Any]], new_slots: Mapping[str, ss.SlotSpec]
+) -> int:
+    return 1 + sum(1 if str(old_slots[sid]["startAt"]) == new_slots[sid].start_at else 2 for sid in shifted)
+
+
+def _scout_shift_entries(uc_pk: str, event_id: str, changed: set[str]) -> list[tuple[str, list[str], list[str]]]:
+    entries: list[tuple[str, list[str], list[str]]] = []
+    for pid, held in sorted(_active_slots_by_profile(uc_pk, event_id).items()):
+        if shifted := [sid for sid in held if sid in changed]:
+            entries.append((pid, held, shifted))
+    return entries
+
+
+def _apply_shifts_chunked(
+    primary_uow: TransactUnitOfWork,
     uc_pk: str,
     event: Mapping[str, Any],
     old_slots: Mapping[str, Mapping[str, Any]],
     new_slots: Mapping[str, ss.SlotSpec],
     changed: set[str],
     now: str,
-) -> None:
-    for pid, held in sorted(_active_slots_by_profile(uc_pk, str(event["showAndSellId"])).items()):
-        shifted = [sid for sid in held if sid in changed]
-        if shifted:
-            _shift_one_scout(uow, pid, held, shifted, event, old_slots, new_slots, now)
+) -> list[TransactUnitOfWork]:
+    if not changed:
+        return []
+    overflow: list[TransactUnitOfWork] = []
+    current, limit = primary_uow, MAX_TRANSACT_ITEMS - 1
+    for pid, held, shifted in _scout_shift_entries(uc_pk, str(event["showAndSellId"]), changed):
+        current, limit = _advance_chunk(current, overflow, _shift_ops_needed(shifted, old_slots, new_slots), limit)
+        _shift_one_scout(current, pid, held, shifted, event, old_slots, new_slots, now)
+    return overflow
 
 
 def _shift_one_scout(
@@ -581,8 +758,7 @@ def update_show_and_sell_slots(req: HttpRequest) -> HttpResponse:
     )
     old_slots, new_slots = {str(s["slotId"]): s for s in raw_slots}, {sp.slot_id: sp for sp in validated}
     changed, now, uow = _changed_slot_ids(old_slots, new_slots), common.now_iso(), TransactUnitOfWork()
-    if changed:
-        _apply_shifts(uow, op.uc_pk, op.event, old_slots, new_slots, changed, now)
+    overflow = _apply_shifts_chunked(uow, op.uc_pk, op.event, old_slots, new_slots, changed, now)
     slot_dicts = [sp.to_dict() for sp in validated]
     next_ver = common.append_event_version_bump(
         uow,
@@ -594,7 +770,8 @@ def update_show_and_sell_slots(req: HttpRequest) -> HttpResponse:
         extra_clauses=("slots = :slots",),
         extra_values={":slots": slot_dicts},
     )
-    common.commit_tx(uow, req, "updateShowAndSellSlots", op.uc_pk, op.body, {})
+    common.commit_tx(uow, req, "updateShowAndSellSlots", op.uc_pk, op.body, {}, resource_scope=op.event_id)
+    _commit_overflow(overflow)
     return json_response(
         {"event": common.format_event({**op.event, "slots": slot_dicts, "version": next_ver, "updatedAt": now})}
     )
