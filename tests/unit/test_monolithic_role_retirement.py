@@ -277,6 +277,14 @@ class TestPhase1TableAndRoleConsolidation:
             '${[for k in ["units", "public_order_throttles", "campaigns"] : var.dynamodb_table_arns[k]]}'
         )
 
+    def test_campaign_write_tables_include_unit_campaign_ledger(self) -> None:
+        campaign_writes = _locals(IAM_DOC)["campaign_write_table_arns"]
+        assert campaign_writes == (
+            '${[for k in ["campaigns", "orders", "profiles", "unit_campaign_ledger"] : var.dynamodb_table_arns[k]]}'
+        )
+        assert '"units"' not in campaign_writes
+        assert '"accounts"' not in campaign_writes
+
     def test_dataset_role_is_strictly_read_only_and_new_role_outputs_exist(self) -> None:
         attached = _inline_policy_statements(IAM_DOC, "lambda_dataset_execution")
         assert [label for label, _ in attached] == ["lambda_dataset_dynamodb"]
@@ -309,6 +317,7 @@ class TestPhase1TableAndRoleConsolidation:
             "catalog-operations": ("handlers.rest_catalogs.lambda_handler", 15, 256),
             "campaign-order-operations": ("handlers.rest_campaigns_orders.lambda_handler", 30, 256),
             "unit-operations": ("handlers.rest_units.lambda_handler", 30, 256),
+            "inventory-operations": ("handlers.rest_inventory.lambda_handler", 30, 256),
         }
         for key, (handler, timeout, memory) in expected_functions.items():
             spec = locals_["functions"][key]
@@ -330,6 +339,7 @@ class TestPhase1TableAndRoleConsolidation:
             "profile-sharing-operations": "${module.iam.lambda_profile_sharing_execution_role_arn}",
             "campaign-order-operations": "${module.iam.lambda_campaign_execution_role_arn}",
             "unit-operations": "${module.iam.lambda_unit_ops_execution_role_arn}",
+            "inventory-operations": "${module.iam.lambda_inventory_ops_execution_role_arn}",
         }
         for env in ENVIRONMENTS:
             domain_map = _lambda_module_block(env)["lambda_domain_role_arns"]
