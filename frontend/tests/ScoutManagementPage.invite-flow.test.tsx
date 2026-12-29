@@ -279,6 +279,37 @@ describe('ScoutManagementPage — invite permission controls', () => {
     expect(button).toBeDisabled();
     expect(button.querySelector('[role="progressbar"]')).toBeTruthy();
   });
+
+  it('disables the READ/WRITE checkboxes while the mutation is in flight', async () => {
+    // The permissions are already committed to the in-flight request; toggling
+    // them mid-flight would leave the UI out of sync with what the server is creating.
+    testMutationLoadings.CreateProfileInvite = true;
+    renderPage();
+
+    await expect(readCheckbox()).resolves.toBeDisabled();
+    await expect(writeCheckbox()).resolves.toBeDisabled();
+  });
+
+  it('clears a prior success alert when a later attempt fails', async () => {
+    createInviteMock.mockResolvedValue({
+      data: { createProfileInvite: { inviteCode: 'TESTCODE', permissions: ['READ'] } },
+    });
+    renderPage();
+    const user = userEvent.setup();
+
+    // First attempt succeeds and shows the success alert with its code.
+    await user.click(await generateButton());
+    expect(await screen.findByText(/New Invite Code:/i)).toBeInTheDocument();
+    expect(screen.getByText('TESTCODE')).toBeInTheDocument();
+
+    // A later attempt fails: the stale success must not linger beside the error.
+    createInviteMock.mockRejectedValueOnce(new Error('second attempt failed'));
+    await user.click(await generateButton());
+
+    await waitFor(() => expect(screen.getByText(/second attempt failed/i)).toBeInTheDocument());
+    expect(screen.queryByText('TESTCODE')).not.toBeInTheDocument();
+    expect(screen.queryByText(/New Invite Code:/i)).not.toBeInTheDocument();
+  });
 });
 
 describe('ScoutManagementPage — invite mutation failure surfacing', () => {
@@ -382,5 +413,50 @@ describe('getSharingErrorMessage', () => {
     expect(getSharingErrorMessage(new Error('network down'), 'fallback')).toBe('network down');
     expect(getSharingErrorMessage(undefined, 'fallback')).toBe('fallback');
     expect(getSharingErrorMessage({}, 'fallback')).toBe('fallback');
+  });
+});
+
+describe('getSharingErrorMessage — real AppSync resolver error shapes', () => {
+  // AppSync's JS/Lambda resolvers emit the backend code as a TOP-LEVEL
+  // `errorInfo.errorCode` (util.error's 4th argument, what the Lambda
+  // passthrough/unit resolvers pass) or `errorType` (util.error's 2nd argument)
+  // — never inside `extensions`. A reader that only looks at extensions returns
+  // undefined for every real backend error. These shapes are what the live
+  // stack actually returns.
+  // getErrorCode/getErrorMessage duck-type via isApolloLikeError (any object
+  // with an `errors` array), so a plain literal reproduces the exact shape the
+  // resolvers emit without needing the Apollo wrapper class.
+  const appsyncError = (fields: Record<string, unknown>) => ({
+    errors: [{ message: 'appsync resolver error', locations: [], path: ['createProfileInvite'], ...fields }],
+  });
+
+  it('maps a top-level errorInfo.errorCode (Lambda passthrough/unit resolvers)', () => {
+    const err = appsyncError({ message: 'nope', errorInfo: { errorCode: 'FORBIDDEN' } });
+    expect(getSharingErrorMessage(err, 'fallback')).toBe('You do not have permission to perform this action.');
+  });
+
+  it('maps a top-level errorType (util.error message/type, and AppSync auth)', () => {
+    const err = appsyncError({ message: 'gone', errorType: 'NOT_FOUND' });
+    expect(getSharingErrorMessage(err, 'fallback')).toBe('The requested resource was not found.');
+  });
+
+  it('prefers errorInfo.errorCode over a top-level errorType when both are present', () => {
+    const err = appsyncError({ message: 'x', errorInfo: { errorCode: 'FORBIDDEN' }, errorType: 'NOT_FOUND' });
+    expect(getSharingErrorMessage(err, 'fallback')).toBe('You do not have permission to perform this action.');
+  });
+
+  it('still reads extensions.errorCode/code as defense in depth', () => {
+    expect(getSharingErrorMessage({ errors: [{ extensions: { code: 'RESOURCE_BUSY' } }] }, 'fallback')).toBe(
+      'This operation could not be completed right now. Please try again.',
+    );
+  });
+
+  it('falls back to the resolver message when the code is unknown', () => {
+    const err = appsyncError({ message: 'resolver said no', errorInfo: { errorCode: 'SOME_UNKNOWN_CODE' } });
+    expect(getSharingErrorMessage(err, 'fallback')).toBe('resolver said no');
+  });
+
+  it('falls back to the provided fallback for a plain network Error', () => {
+    expect(getSharingErrorMessage(new Error('network down'), 'fallback')).toBe('network down');
   });
 });

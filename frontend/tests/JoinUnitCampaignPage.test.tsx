@@ -827,4 +827,194 @@ describe('JoinUnitCampaignPage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled();
   });
+
+  // --- FUNC-7: neutral pre-selection copy, zero-profile escape, Create availability ---
+
+  test('shows neutral select-profile copy before a profile is chosen, not "no campaigns yet"', async () => {
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock]);
+
+    await screen.findByText('Springfield Pack');
+    // No profile is selected yet, so claiming "this profile has no campaigns" would
+    // be misleading (there is no profile). The neutral prompt stands in instead.
+    expect(screen.getByText(/Select a Scout profile to see its campaigns/i)).toBeInTheDocument();
+    expect(screen.queryByText(/This profile has no campaigns yet/i)).not.toBeInTheDocument();
+  });
+
+  test('links to /scouts from the zero-joinable-profiles state', async () => {
+    const readOnlyOnlyMock: MockedResponse = {
+      request: { query: LIST_MY_PROFILES },
+      result: {
+        data: {
+          listMyProfiles: {
+            profiles: [readOnlyProfile],
+            nextToken: null,
+          },
+        },
+      },
+    };
+    renderPage('/join?code=JOIN123', [readOnlyOnlyMock, emptySharesMock, joinInfoMock]);
+
+    expect(await screen.findByText(/don't have any Scout profiles with write access/i)).toBeInTheDocument();
+    // Zero joinable profiles is a dead end without a way out: the link to the Scout
+    // profiles page (where one can be created) must be present and navigate.
+    fireEvent.click(screen.getByText(/Go to My Scouts/i));
+    expect(mockNavigate).toHaveBeenCalledWith('/scouts');
+  });
+
+  test('still offers Create Campaign when a matching campaign already exists', async () => {
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, campaignsMock]);
+
+    await screen.findByText('Springfield Pack');
+    await selectProfile(/Scout Alpha/i);
+
+    // campaignsMock's campaign matches the unit catalog, so it is selectable — and
+    // the Create escape hatch is offered anyway, because that campaign may already
+    // be bound to another unit campaign and refuse the join.
+    expect(await screen.findByRole('combobox', { name: /^Campaign$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Create Campaign/i })).toBeInTheDocument();
+  });
+
+  // --- FUNC-8: stale join outcome cleared on transitions; Join disabled after success ---
+
+  test('clears the join success message when the join code changes', async () => {
+    const user = userEvent.setup();
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, campaignsMock, joinSuccessMock]);
+
+    await screen.findByText('Springfield Pack');
+    await selectProfileAndCampaign();
+    await waitFor(() => expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: /Join Campaign/i }));
+    expect(await screen.findByText(/Successfully joined/i)).toBeInTheDocument();
+
+    // A code edit is a transition: the stale success must clear with it.
+    await user.type(screen.getByLabelText(/Join Code/i), 'X');
+    await waitFor(() => expect(screen.queryByText(/Successfully joined/i)).not.toBeInTheDocument());
+  });
+
+  test('disables Join after a successful join so the selection cannot double-submit', async () => {
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, campaignsMock, joinSuccessMock]);
+
+    await screen.findByText('Springfield Pack');
+    await selectProfileAndCampaign();
+    const joinButton = await screen.findByRole('button', { name: /Join Campaign/i });
+    await waitFor(() => expect(joinButton).toBeEnabled());
+    await userEvent.click(joinButton);
+
+    expect(await screen.findByText(/Successfully joined/i)).toBeInTheDocument();
+    // The current selection has joined: Join is disabled so a second click cannot
+    // mint a fresh idempotency key and pair a conflict with the success alert.
+    await waitFor(() => expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled());
+  });
+
+  // --- ARCH-1: Retry on campaign-load failure; created campaign survives a failed refetch ---
+
+  test('offers Retry when the campaign list fails to load, and it recovers', async () => {
+    const campaignsErrorMock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      error: new Error('Campaigns unavailable'),
+    };
+    const campaignsOkMock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      result: {
+        data: {
+          listCampaignsByProfile: {
+            __typename: 'CampaignConnection',
+            campaigns: [profileCampaign],
+            nextToken: null,
+          },
+        },
+      },
+    };
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, campaignsErrorMock, campaignsOkMock]);
+
+    await screen.findByText('Springfield Pack');
+    await selectProfile(/Scout Alpha/i);
+    expect(await screen.findByText(/Campaigns could not be loaded/i)).toBeInTheDocument();
+
+    // Retry re-issues the load; the campaign list then appears.
+    await userEvent.click(screen.getByRole('button', { name: /^Retry$/i }));
+    expect(await screen.findByRole('combobox', { name: /^Campaign$/i })).toBeInTheDocument();
+  });
+
+  test('keeps the created campaign selected when the post-create refetch fails', async () => {
+    const user = userEvent.setup();
+    const emptyCampaignsMock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      result: {
+        data: { listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [], nextToken: null } },
+      },
+    };
+    const createdCampaign = {
+      ...profileCampaign,
+      campaignId: 'CAMPAIGN#new1',
+      campaignName: 'Fall 2026',
+      catalogId: 'CATALOG#cat1',
+    };
+    const createCampaignMock: MockedResponse = {
+      request: {
+        query: CREATE_CAMPAIGN,
+        variables: {
+          input: {
+            profileId: 'PROFILE#p1',
+            campaignName: 'Fall 2026',
+            campaignYear: 2026,
+            catalogId: 'CATALOG#cat1',
+          },
+        },
+      },
+      result: { data: { createCampaign: createdCampaign } },
+    };
+    // The background refresh after creation fails; the merged + selected campaign
+    // must survive it so the join stays unblocked (the old code cleared the list
+    // first, so a failed refetch wiped the campaign the user just made).
+    const refetchErrorMock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      error: new Error('refetch failed'),
+    };
+    const joinNewMock: MockedResponse = {
+      request: {
+        query: JOIN_UNIT_CAMPAIGN,
+        variables: { input: { ...joinInput, campaignId: 'CAMPAIGN#new1' } },
+      },
+      result: {
+        data: {
+          joinUnitCampaign: {
+            __typename: 'UnitCampaignMembership',
+            unitCampaignId: 'UNITCAMPAIGN#uc1',
+            unitId: 'UNIT#u1',
+            profileId: 'PROFILE#p1',
+            campaignId: 'CAMPAIGN#new1',
+            sellerName: 'Scout Alpha',
+            campaignName: 'Fall 2026',
+            status: 'ACTIVE',
+            joinedByAccountId: 'acct-1',
+            joinedAt: TIMESTAMP,
+            version: 1,
+          },
+        },
+      },
+    };
+
+    renderPage('/join?code=JOIN123', [
+      profilesMock,
+      emptySharesMock,
+      joinInfoMock,
+      emptyCampaignsMock,
+      createCampaignMock,
+      refetchErrorMock,
+      joinNewMock,
+    ]);
+
+    await screen.findByText('Springfield Pack');
+    await selectProfile(/Scout Alpha/i);
+    await user.click(await screen.findByRole('button', { name: /Create Campaign/i }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Create Campaign' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const joinButton = await screen.findByRole('button', { name: /Join Campaign/i });
+    await waitFor(() => expect(joinButton).toBeEnabled());
+    await user.click(joinButton);
+    expect(await screen.findByText(/Successfully joined/i)).toBeInTheDocument();
+  });
 });

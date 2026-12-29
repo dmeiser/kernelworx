@@ -58,8 +58,8 @@ import {
 import { ensureProfileId } from '../lib/ids';
 import { formatDisplayDate } from '../lib/date-utils';
 import { brand } from '../lib/theme';
-import { extractErrorCode, mapErrorCodeToMessage } from '../lib/errorCodes';
-import type { GraphQLErrorExtensions } from '../lib/errorCodes';
+import { getErrorCode, getErrorMessage } from '../lib/api-utils';
+import { mapErrorCodeToMessage } from '../lib/errorCodes';
 import type { GqlSellerProfile, GqlShare, GqlProfileInvite } from '../types';
 
 // Helper to get display email for a share
@@ -264,33 +264,18 @@ const NewInviteCodeAlert: React.FC<{
     </Alert>
   ) : null;
 
-interface SharingGraphQLError {
-  message?: string;
-  extensions?: GraphQLErrorExtensions;
-}
-
-// Helper to pull the first GraphQL error off an Apollo CombinedGraphQLErrors
-// rejection (plain network failures carry no `errors` list).
-const firstGraphQLError = (err: unknown): SharingGraphQLError | undefined => {
-  const gqlErrors = (err as { errors?: SharingGraphQLError[] } | undefined)?.errors;
-  if (!Array.isArray(gqlErrors) || gqlErrors.length === 0) {
-    return undefined;
-  }
-  return gqlErrors[0];
-};
-
-// Helper to derive a user-facing message from a failed sharing mutation.
-// Apollo rejects with CombinedGraphQLErrors (a list of GraphQL errors carrying
-// backend error codes in extensions) for GraphQL failures and with a plain
-// Error for network failures; map known codes to the shared vocabulary and
-// fall back to the raw message.
+// Derive a user-facing message from a failed sharing mutation. Apollo rejects
+// with CombinedGraphQLErrors for GraphQL failures and a plain Error for network
+// failures. AppSync's JS/Lambda resolvers carry the backend code as a top-level
+// `errorInfo.errorCode` / `errorType` — NOT inside `extensions` — so the code is
+// read with `getErrorCode` (which checks errorInfo, then errorType, then
+// extensions as defense in depth) and mapped through the shared vocabulary; the
+// first GraphQL/network message is the fallback for unmapped or absent codes.
 // eslint-disable-next-line react-refresh/only-export-components -- exported for unit tests
 export const getSharingErrorMessage = (err: unknown, fallback: string): string => {
-  const gqlError = firstGraphQLError(err);
-  if (gqlError) {
-    return mapErrorCodeToMessage(extractErrorCode(gqlError.extensions), gqlError.message || fallback);
-  }
-  return (err as Error)?.message || fallback;
+  const code = getErrorCode(err);
+  const message = getErrorMessage(err, fallback);
+  return code === undefined ? message : mapErrorCodeToMessage(code, message);
 };
 
 // Helper to toggle permission in array
@@ -562,6 +547,10 @@ export const ScoutManagementPage: React.FC = () => {
     if (!dbProfileId) return;
     /* v8 ignore stop */
     setCreateError(null);
+    // Clear any prior success before attempting, so a failure on this attempt
+    // can never leave the previous invite's success alert on screen.
+    setInviteCode(null);
+    setCreatedInvitePermissions(null);
     try {
       await maybeCreateInvite(canCreate, createInvite, dbProfileId, invitePermissions, setInvitePermissions);
     } catch (err) {
@@ -718,6 +707,7 @@ export const ScoutManagementPage: React.FC = () => {
                   <Checkbox
                     checked={invitePermissions.includes('READ')}
                     onChange={(e) => togglePermission('READ', e.target.checked, setInvitePermissions)}
+                    disabled={creatingInvite}
                   />
                 }
                 label="Read (view campaigns and orders)"
@@ -727,6 +717,7 @@ export const ScoutManagementPage: React.FC = () => {
                   <Checkbox
                     checked={invitePermissions.includes('WRITE')}
                     onChange={(e) => togglePermission('WRITE', e.target.checked, setInvitePermissions)}
+                    disabled={creatingInvite}
                   />
                 }
                 label="Write (edit campaigns and orders)"

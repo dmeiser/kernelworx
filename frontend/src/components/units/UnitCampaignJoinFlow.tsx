@@ -64,17 +64,19 @@ import {
   hasNoMatchingCampaigns,
   INACTIVE_MESSAGE,
   isCampaignCatalogMatch,
+  isCodeEmpty,
   isJoinDisabled,
   isJoinSelectionReady,
   isLookupDisabled,
   JOIN_FALLBACK_MESSAGE,
-  needsSellerCampaignCreation,
   NO_CAMPAIGNS_MESSAGE,
   NO_PROFILES_MESSAGE,
   noMatchingCatalogMessage,
   PROFILES_FALLBACK_MESSAGE,
   resolveLookupOutcome,
+  SELECT_PROFILE_FIRST_MESSAGE,
   selectedCampaignMatchesCatalog,
+  shouldOfferCampaignCreation,
   trimCode,
   validateCreateCampaignForm,
   CREATE_CAMPAIGN_REQUIRED_MESSAGE,
@@ -176,7 +178,8 @@ const ProfileSection: React.FC<{
   value: string;
   onChange: (profileId: string) => void;
   disabled: boolean;
-}> = ({ profiles, loading, value, onChange, disabled }) => {
+  onGoToScouts: () => void;
+}> = ({ profiles, loading, value, onChange, disabled, onGoToScouts }) => {
   if (loading) {
     return (
       <Stack spacing={1}>
@@ -190,6 +193,11 @@ const ProfileSection: React.FC<{
       <Stack spacing={1}>
         <Typography variant="h6">Select Profile</Typography>
         <Typography color="text.secondary">{NO_PROFILES_MESSAGE}</Typography>
+        {/* Zero joinable profiles is a dead end without a way out: link to the
+            Scout profiles page where one can be created. */}
+        <Link onClick={onGoToScouts} underline="always" sx={{ alignSelf: 'flex-start' }}>
+          Go to My Scouts
+        </Link>
       </Stack>
     );
   }
@@ -237,31 +245,30 @@ const CampaignLoadingState: React.FC = () => (
   </Stack>
 );
 
-const CampaignMessageState: React.FC<{ message: string }> = ({ message }) => (
+const CampaignMessageState: React.FC<{ message: string; onRetry?: () => void }> = ({ message, onRetry }) => (
   <Stack spacing={1}>
     <Typography variant="h6">Select Campaign</Typography>
     <Typography color="text.secondary">{message}</Typography>
+    {onRetry && (
+      <Button onClick={onRetry} variant="outlined" size="small" sx={{ alignSelf: 'flex-start' }}>
+        Retry
+      </Button>
+    )}
   </Stack>
 );
 
-const CampaignSection: React.FC<{
+/** The campaign list body for a selected profile: the no-campaigns hint or the
+ * catalog-matched select, plus the Create escape hatch when it is offered. */
+const CampaignListBody: React.FC<{
   campaigns: CampaignOption[];
   joinInfo: JoinInfo | null;
-  loading: boolean;
-  hasError: boolean;
+  showCreate: boolean;
   value: string;
   onChange: (campaignId: string) => void;
   disabled: boolean;
   onOpenCreateDialog: () => void;
-}> = ({ campaigns, joinInfo, loading, hasError, value, onChange, disabled, onOpenCreateDialog }) => {
-  if (loading) {
-    return <CampaignLoadingState />;
-  }
-  if (hasError) {
-    return <CampaignMessageState message="Campaigns could not be loaded." />;
-  }
-  const needsCampaign = needsSellerCampaignCreation(campaigns, joinInfo);
-  const createPrompt = needsCampaign ? <CreateCampaignPrompt onOpen={onOpenCreateDialog} disabled={disabled} /> : null;
+}> = ({ campaigns, joinInfo, showCreate, value, onChange, disabled, onOpenCreateDialog }) => {
+  const createPrompt = showCreate ? <CreateCampaignPrompt onOpen={onOpenCreateDialog} disabled={disabled} /> : null;
   if (campaigns.length === 0) {
     return (
       <Stack spacing={1}>
@@ -277,6 +284,53 @@ const CampaignSection: React.FC<{
       {createPrompt}
       <CampaignSelect campaigns={campaigns} joinInfo={joinInfo} value={value} onChange={onChange} disabled={disabled} />
     </Stack>
+  );
+};
+
+const CampaignSection: React.FC<{
+  campaigns: CampaignOption[];
+  joinInfo: JoinInfo | null;
+  profileSelected: boolean;
+  loading: boolean;
+  hasError: boolean;
+  value: string;
+  onChange: (campaignId: string) => void;
+  disabled: boolean;
+  onOpenCreateDialog: () => void;
+  onRetry: () => void;
+}> = ({
+  campaigns,
+  joinInfo,
+  profileSelected,
+  loading,
+  hasError,
+  value,
+  onChange,
+  disabled,
+  onOpenCreateDialog,
+  onRetry,
+}) => {
+  if (loading) {
+    return <CampaignLoadingState />;
+  }
+  if (hasError) {
+    return <CampaignMessageState message="Campaigns could not be loaded." onRetry={onRetry} />;
+  }
+  // Before a profile is picked there is no profile whose campaigns could be
+  // missing, so the neutral select-profile copy replaces "no campaigns yet".
+  if (!profileSelected) {
+    return <CampaignMessageState message={SELECT_PROFILE_FIRST_MESSAGE} />;
+  }
+  return (
+    <CampaignListBody
+      campaigns={campaigns}
+      joinInfo={joinInfo}
+      showCreate={shouldOfferCampaignCreation(profileSelected, joinInfo)}
+      value={value}
+      onChange={onChange}
+      disabled={disabled}
+      onOpenCreateDialog={onOpenCreateDialog}
+    />
   );
 };
 
@@ -334,7 +388,7 @@ const CreateSellerCampaignDialog: React.FC<{
   joinInfo: JoinInfo | null;
   profileId: string;
   onClose: () => void;
-  onCreated: (campaignId: string) => void;
+  onCreated: (campaign: CampaignOption) => void;
 }> = ({ open, joinInfo, profileId, onClose, onCreated }) => {
   const [campaignName, setCampaignName] = useState('');
   const [campaignYear, setCampaignYear] = useState(0);
@@ -351,7 +405,9 @@ const CreateSellerCampaignDialog: React.FC<{
 
   const [createCampaign, { loading }] = useMutation<GqlCreateCampaignMutation>(CREATE_CAMPAIGN, {
     onCompleted: (data) => {
-      onCreated(data.createCampaign.campaignId);
+      // Hand the whole created campaign back so the caller can merge and select
+      // it immediately instead of refetching and hoping (ARCH-1).
+      onCreated(data.createCampaign);
     },
   });
 
@@ -469,6 +525,10 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   const [selectedCampaignId, setSelectedCampaignId] = useState('');
   const [joinMessage, setJoinMessage] = useState('');
   const [joinError, setJoinError] = useState('');
+  // Set once the current selection has joined successfully: the Join button stays
+  // disabled for that selection so a second click cannot mint a fresh
+  // idempotency key and pair a conflict with the lingering success alert.
+  const [joinCompleted, setJoinCompleted] = useState(false);
   const [createDialogOpen, setCreateDialogOpen] = useState(false);
 
   const lastInitialCodeRef = useRef<string | null>(null);
@@ -488,14 +548,25 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   const [lookupJoinInfo, { data: lookupData, error: lookupError, loading: lookupLoading }] =
     useLazyQuery<GqlUnitCampaignJoinInfoQuery>(UNIT_CAMPAIGN_JOIN_INFO);
 
+  // Clears the join outcome (success/error/done) so a stale result from a prior
+  // selection can never linger across a code, lookup, profile, or campaign change.
+  const clearJoinOutcome = useCallback(() => {
+    setJoinMessage('');
+    setJoinError('');
+    setJoinCompleted(false);
+  }, []);
+
   const handleJoinCompleted = (data: { joinUnitCampaign: { campaignName?: string | null } }) => {
     setJoinMessage(buildJoinSuccessMessage(joinInfo?.campaignName ?? data.joinUnitCampaign.campaignName));
     setJoinError('');
+    setJoinCompleted(true);
     rotateJoinIdempotencyKey();
   };
 
   const handleJoinError = (err: Error) => {
     setJoinError(getErrorMessage(err, JOIN_FALLBACK_MESSAGE));
+    // A failure replaces any prior success so the two alerts never stack.
+    setJoinMessage('');
   };
 
   const [joinUnitCampaign, { loading: joining }] = useMutation<GqlJoinUnitCampaignMutation>(JOIN_UNIT_CAMPAIGN, {
@@ -510,28 +581,31 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
       setJoinInfo(null);
       setVerifiedCode('');
       setLookupMessage('');
+      clearJoinOutcome();
       rotateJoinIdempotencyKey();
       void lookupJoinInfo({ variables: { joinCode: normalized } });
     },
-    [lookupJoinInfo, rotateJoinIdempotencyKey],
+    [lookupJoinInfo, rotateJoinIdempotencyKey, clearJoinOutcome],
   );
 
   const resetLookupState = useCallback(() => {
     setJoinInfo(null);
     setVerifiedCode('');
     setLookupMessage('');
+    clearJoinOutcome();
     rotateJoinIdempotencyKey();
-  }, [rotateJoinIdempotencyKey]);
+  }, [rotateJoinIdempotencyKey, clearJoinOutcome]);
 
   // Sync the input and trigger a lookup whenever the initial code changes
-  // (including mount), so invite-style links land straight on the campaign.
+  // (including mount), so invite-style links land straight on the campaign. A
+  // whitespace-only code is treated as empty so it never fires a pointless lookup.
   useEffect(() => {
     if (initialCode === lastInitialCodeRef.current) {
       return;
     }
     lastInitialCodeRef.current = initialCode;
     setJoinCode(initialCode);
-    if (initialCode !== '') {
+    if (!isCodeEmpty(initialCode)) {
       runLookup(initialCode);
       return;
     }
@@ -590,6 +664,24 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
     [apolloClient],
   );
 
+  // Non-destructive background refresh after a campaign is created: replaces the
+  // list on success and leaves the already-merged list intact on failure, so a
+  // transient fetch error can never wipe the campaign the user just made (ARCH-1).
+  const refreshCampaigns = useCallback(
+    async (profileId: string) => {
+      const requestId = ++campaignsRequestIdRef.current;
+      try {
+        const nextCampaigns = await fetchCampaignsForProfile(apolloClient, profileId);
+        if (requestId === campaignsRequestIdRef.current) {
+          setCampaigns(nextCampaigns);
+        }
+      } catch {
+        // Keep the merged list; the created campaign is already selected.
+      }
+    },
+    [apolloClient],
+  );
+
   // Loading campaigns for a profile whenever the selection changes.
   useEffect(() => {
     if (selectedProfileId !== '') {
@@ -602,17 +694,20 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
     setJoinInfo(null);
     setVerifiedCode('');
     setLookupMessage('');
+    clearJoinOutcome();
     rotateJoinIdempotencyKey();
   };
 
   const handleProfileChange = (profileId: string) => {
     setSelectedProfileId(profileId);
     setSelectedCampaignId('');
+    clearJoinOutcome();
     rotateJoinIdempotencyKey();
   };
 
   const handleCampaignChange = (campaignId: string) => {
     setSelectedCampaignId(campaignId);
+    clearJoinOutcome();
     rotateJoinIdempotencyKey();
   };
 
@@ -624,15 +719,22 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
     setCreateDialogOpen(false);
   };
 
-  /** A created campaign joins the list, is selected, and unlocks the join. */
-  const handleCampaignCreated = (campaignId: string) => {
+  /** A created campaign is merged into the list and selected immediately, then a
+   * non-destructive background refresh syncs the rest (ARCH-1). */
+  const handleCampaignCreated = (campaign: CampaignOption) => {
     setCreateDialogOpen(false);
-    setSelectedCampaignId(campaignId);
+    setCampaigns((prev) =>
+      prev.some((existing) => existing.campaignId === campaign.campaignId) ? prev : [...prev, campaign],
+    );
+    setSelectedCampaignId(campaign.campaignId);
     rotateJoinIdempotencyKey();
-    void loadCampaigns(selectedProfileId);
+    void refreshCampaigns(selectedProfileId);
   };
 
   const handleSubmit = async () => {
+    // Defensive backstop: the Join button is already disabled whenever the
+    // selection is not catalog-ready, so this branch is not reachable through the
+    // UI. Real join failures clear any stale success in handleJoinError instead.
     if (!selectedCampaignMatchesCatalog(campaigns, selectedCampaignId, joinInfo)) {
       setJoinError('The selected campaign does not use the same catalog as this unit campaign.');
       return;
@@ -656,6 +758,18 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   };
 
   const selectionReady = isJoinSelectionReady(joinInfo, selectedProfileId, selectedCampaignId, verifiedCode, campaigns);
+
+  // Retry the primary campaign load (the error state's only way out); a created
+  // campaign uses the non-destructive refresh instead.
+  const retryLoadCampaigns = () => {
+    if (selectedProfileId !== '') {
+      void loadCampaigns(selectedProfileId);
+    }
+  };
+
+  // Join stays disabled once the current selection has succeeded, so a second
+  // click cannot mint a fresh idempotency key and stack a conflict on success.
+  const joinDisabled = isJoinDisabled(joining, lookupLoading, selectionReady) || joinCompleted;
 
   return (
     <Stack spacing={3}>
@@ -682,21 +796,26 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
         value={selectedProfileId}
         onChange={handleProfileChange}
         disabled={joining}
+        onGoToScouts={() => {
+          void navigate('/scouts');
+        }}
       />
 
       <CampaignSection
         campaigns={campaigns}
         joinInfo={joinInfo}
+        profileSelected={selectedProfileId !== ''}
         loading={campaignsLoading}
         hasError={campaignsMessage !== ''}
         value={selectedCampaignId}
         onChange={handleCampaignChange}
         disabled={joining || selectedProfileId === ''}
         onOpenCreateDialog={openCreateDialog}
+        onRetry={retryLoadCampaigns}
       />
 
       <JoinSubmitButton
-        disabled={isJoinDisabled(joining, lookupLoading, selectionReady)}
+        disabled={joinDisabled}
         joining={joining}
         onJoin={() => {
           void handleSubmit();

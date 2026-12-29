@@ -165,6 +165,36 @@ describe('InventoryPositionsSection', () => {
     expect(screen.getByText(/After Assignments: 6/)).toBeInTheDocument();
   });
 
+  test('pins the Product column to the left so identity survives horizontal scroll', () => {
+    renderSection([makePosition()]);
+
+    // The Product header and every body Product cell are sticky at left: 0 with
+    // an opaque paper background and a z-index that keeps the scrolling metric
+    // cells from showing through or sliding over the row identity.
+    const productHeader = screen.getByRole('columnheader', { name: /^Product$/ });
+    const productCell = screen.getByText('Popcorn').closest('td') as HTMLElement;
+
+    expect(productHeader).toHaveStyle({ position: 'sticky', left: '0px' });
+    expect(productCell).toHaveStyle({ position: 'sticky', left: '0px' });
+    // Header sits one layer above the body cells; both above the static metric cells.
+    expect(productHeader).toHaveStyle({ zIndex: '3', backgroundColor: '#ffffff' });
+    expect(productCell).toHaveStyle({ zIndex: '2', backgroundColor: '#ffffff' });
+  });
+
+  test('preserves the wide scrollable ledger: all metric columns and the nowrap actions remain', () => {
+    renderSection([makePosition()]);
+
+    // The table keeps its full width (Product + 12 metric columns + Actions), so
+    // the TableContainer's horizontal scroll is still what reveals the metrics —
+    // the sticky Product column is the fix for identity, not a reason to crush it.
+    const headerCells = screen.getAllByRole('columnheader');
+    expect(headerCells).toHaveLength(14);
+    // The three ledger writes stay on one line (nowrap) in the Actions column.
+    expect(screen.getByRole('button', { name: /^record receipt$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^adjust stock$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^adjust on order$/i })).toBeInTheDocument();
+  });
+
   test('the AFTER_ASSIGNMENTS basis makes the other reading primary', () => {
     renderSection([makePosition()], [], vi.fn(), 'AFTER_ASSIGNMENTS');
 

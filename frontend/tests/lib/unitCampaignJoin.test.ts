@@ -42,6 +42,7 @@ import {
   normalizeCatalogId,
   resolveLookupOutcome,
   selectedCampaignMatchesCatalog,
+  shouldOfferCampaignCreation,
   trimCode,
   validateCreateCampaignForm,
   type JoinInfo,
@@ -302,6 +303,19 @@ describe('unitCampaignJoin create-campaign path', () => {
     expect(needsCampaignCreation([otherCatalogCampaign], baseJoinInfo)).toBe(true);
     expect(needsCampaignCreation([profileCampaign], baseJoinInfo)).toBe(false);
     expect(needsCampaignCreation([otherCatalogCampaign, profileCampaign], baseJoinInfo)).toBe(false);
+  });
+
+  test('shouldOfferCampaignCreation needs a selected profile plus an active unit campaign', () => {
+    // No profile selected: never offered (creating a campaign needs a profile to own it).
+    expect(shouldOfferCampaignCreation(false, baseJoinInfo)).toBe(false);
+    expect(shouldOfferCampaignCreation(false, null)).toBe(false);
+    // Profile selected but no lookup yet, or an inactive unit campaign: not offered.
+    expect(shouldOfferCampaignCreation(true, null)).toBe(false);
+    expect(shouldOfferCampaignCreation(true, { ...baseJoinInfo, isActive: false })).toBe(false);
+    // Profile selected + active campaign: offered. This is independent of whether a
+    // matching campaign already exists — that one may be bound to another unit
+    // campaign and refuse the join, so Create must stay available as the way out.
+    expect(shouldOfferCampaignCreation(true, baseJoinInfo)).toBe(true);
   });
 
   test('create dialog defaults name and year to the unit campaign', () => {

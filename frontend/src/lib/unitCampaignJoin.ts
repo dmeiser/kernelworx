@@ -48,6 +48,9 @@ export const NO_PROFILES_MESSAGE = "You don't have any Scout profiles with write
 export const NO_CAMPAIGNS_MESSAGE = 'This profile has no campaigns yet.';
 export const CREATE_CAMPAIGN_REQUIRED_MESSAGE =
   'Create a campaign for this profile from the unit campaign catalog, then join with it.';
+// Neutral copy shown while no profile is selected yet: claiming "this profile has
+// no campaigns" before a profile exists is misleading (there is no profile).
+export const SELECT_PROFILE_FIRST_MESSAGE = 'Select a Scout profile to see its campaigns.';
 
 // ---------------------------------------------------------------------------
 // Code and error helpers
@@ -266,12 +269,14 @@ export const needsCampaignCreation = (campaigns: CampaignOption[], joinInfo: Joi
   campaigns.length === 0 || hasNoMatchingCampaigns(campaigns, joinInfo);
 
 /**
- * True when joining requires creating a campaign: the unit campaign is active
- * and the profile's campaigns do not cover its catalog (including the
- * zero-campaign case the join page used to dead-end on).
+ * Whether the Create Campaign escape hatch is offered: a profile is selected
+ * and the unit campaign is active. It is offered even when the profile already
+ * has campaigns on the catalog, because such a campaign may already be bound to
+ * another unit campaign and refuse the join — gating Create on "no matching
+ * campaign" would then hide the only way forward.
  */
-export const needsSellerCampaignCreation = (campaigns: CampaignOption[], joinInfo: JoinInfo | null): boolean =>
-  hasActiveCampaign(joinInfo) && needsCampaignCreation(campaigns, joinInfo);
+export const shouldOfferCampaignCreation = (profileSelected: boolean, joinInfo: JoinInfo | null): boolean =>
+  profileSelected && hasActiveCampaign(joinInfo);
 
 /** The new campaign defaults to the unit campaign's name; the user can rename it. */
 export const defaultCreateCampaignName = (joinInfo: JoinInfo | null): string => joinInfo?.campaignName ?? '';

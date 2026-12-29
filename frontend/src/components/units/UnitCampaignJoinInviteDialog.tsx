@@ -55,21 +55,24 @@ const getJoinInviteUrl = (joinCode: string): string => buildJoinInviteUrl(window
 const qrAltText = (campaign: UnitCampaign): string =>
   `Join invite QR code for ${campaign.campaignName} (${campaign.campaignYear})`;
 
-/** The QR preview: spinner while generating, an alert on failure, the image otherwise. */
+/** The QR preview: an alert only for an actual generation failure, a spinner
+ * while generating OR before the hook has produced a data URL (the initial
+ * frame is loading=false + data=null, which must not flash the error), and the
+ * image once the data URL arrives. */
 const QrPreview: React.FC<{ campaign: UnitCampaign; url: string }> = ({ campaign, url }) => {
   const { qrDataUrl, loading, error } = useQrDataUrl(url, DIALOG_QR_OPTIONS);
-  if (loading) {
-    return (
-      <Stack alignItems="center" sx={{ width: 220, height: 220, justifyContent: 'center' }}>
-        <CircularProgress />
-      </Stack>
-    );
-  }
-  if (error || qrDataUrl === null) {
+  if (error !== null) {
     return (
       <Alert severity="error" sx={{ width: '100%' }}>
         The QR code could not be generated. Copy the join code or link instead.
       </Alert>
+    );
+  }
+  if (loading || qrDataUrl === null) {
+    return (
+      <Stack alignItems="center" sx={{ width: 220, height: 220, justifyContent: 'center' }}>
+        <CircularProgress />
+      </Stack>
     );
   }
   return (
