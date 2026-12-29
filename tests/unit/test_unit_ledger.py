@@ -245,7 +245,7 @@ def test_assertions_uow_idempotency_and_custody_key_mismatch() -> None:
     updated_bal = ledger.append_balance_delta_update(
         uow2, UC_PK, balance, quantity_delta=-1, now="2026-10-02T00:00:00Z"
     )
-    custody = ledger.load_custody_for_return(UC_PK, SCOUT_1, BUTTER, 2)
+    custody = ledger.load_custody_for_debit(UC_PK, SCOUT_1, BUTTER, 2)
     updated_custody = ledger.append_custody_delta_update(
         uow2, UC_PK, custody, quantity_delta=-1, now="2026-10-02T00:00:00Z"
     )
@@ -264,16 +264,16 @@ def test_assertions_uow_idempotency_and_custody_key_mismatch() -> None:
     uow3 = TransactUnitOfWork()
     bal2 = ledger.balance_from_item(BUTTER, ledger.get_ledger_item(UC_PK, ledger.balance_sk(BUTTER)))
     ledger.append_balance_delta_update(uow3, UC_PK, bal2, quantity_delta=2, now="2026-10-03T00:00:00Z")
-    custody2 = ledger.load_custody_for_return(UC_PK, SCOUT_1, BUTTER, 1)
+    custody2 = ledger.load_custody_for_debit(UC_PK, SCOUT_1, BUTTER, 1)
     ledger.append_custody_delta_update(uow3, UC_PK, custody2, quantity_delta=1, now="2026-10-03T00:00:00Z")
     uow3.commit()
 
     with pytest.raises(AppError) as missing_exc:
-        ledger.load_custody_for_return(UC_PK, "PROFILE#nobody", BUTTER, 1)
+        ledger.load_custody_for_debit(UC_PK, "PROFILE#nobody", BUTTER, 1)
     assert missing_exc.value.details["subcode"] == "INSUFFICIENT_CUSTODY_STOCK"
 
     with pytest.raises(AppError) as short_exc:
-        ledger.load_custody_for_return(UC_PK, SCOUT_1, BUTTER, 99)
+        ledger.load_custody_for_debit(UC_PK, SCOUT_1, BUTTER, 99)
     assert short_exc.value.details["subcode"] == "INSUFFICIENT_CUSTODY_STOCK"
 
     tables.unit_campaign_ledger.put_item(
@@ -286,8 +286,6 @@ def test_assertions_uow_idempotency_and_custody_key_mismatch() -> None:
             "version": 1,
         }
     )
-    assert ledger.load_custody_for_return is ledger.load_custody_for_debit
-
     with pytest.raises(AppError) as mismatch_exc:
         ledger.load_custody_for_debit(UC_PK, "PROFILE#bad", BUTTER, 1)
     assert mismatch_exc.value.details["subcode"] == "CUSTODY_MISMATCH"

@@ -518,9 +518,6 @@ def load_custody_for_debit(unit_campaign_pk: str, profile_id: str, product_id: s
     return custody
 
 
-load_custody_for_return = load_custody_for_debit
-
-
 def append_balance_put(
     uow: TransactUnitOfWork,
     unit_campaign_pk: str,
