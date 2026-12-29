@@ -136,17 +136,38 @@ jobs:
           aws-region: ${{ secrets.AWS_REGION }}
           role-session-name: github-actions-ephemeral-test
 
-      - name: Run E2E smoke tests
+      - name: Run E2E smoke tests (frontend proof evidence)
         id: e2e
         if: steps.ephemeral_up.outcome == 'success'
         env:
           E2E_FAIL_ON_CLEANUP_ERROR: "1"
-        run: uv run pytest tests/e2e/ -m smoke -v
+        # The proof runner wraps this same `-m smoke` selection with evidence
+        # collection (JUnit XML, per-flow summary.md/json, screenshot on EVERY
+        # test, traces/videos on failure, named flow captures under
+        # test-results/proof/) and exits non-zero on any FAIL or NO-RUN flow,
+        # so the job cannot go green with a silently skipped or unmapped
+        # proof. Same suite, same env contract as the raw pytest call it
+        # replaces (E2E_FAIL_ON_CLEANUP_ERROR still drives the canonical
+        # session-scoped cleanup).
+        run: bash scripts/run_frontend_proof.sh
 
       - name: Stop Vite preview
         if: always() && env.PREVIEW_PID != ''
         run: kill "${PREVIEW_PID}" || true
         continue-on-error: true
+
+      - name: Upload frontend proof evidence
+        # Per-flow evidence for docs/FRONTEND_HAPPY_PATH_PROOF.md:
+        # proof/summary.md + summary.json, proof/artifacts/ named captures +
+        # evidence.jsonl, pass screenshots, failure traces/videos,
+        # junit.xml and pytest.log — everything under test-results/.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-proof-evidence
+          path: test-results/
+          retention-days: 14
+          if-no-files-found: warn
 
   sweep:
     name: Sweep stale ephemeral environments

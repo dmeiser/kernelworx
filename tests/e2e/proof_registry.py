@@ -165,12 +165,12 @@ FLOWS: tuple[Flow, ...] = (
     ),
     Flow(
         "FLOW-AUTH-05",
-        "Forgot-password request",
+        "Forgot-password code request reaches the code-sent confirmation state",
         "auth",
         ("/forgot-password",),
-        ("test_smoke_forgot_pwd.py::test_forgot_password_page_loads",),
-        "blocked",
-        "Only page render is automated; the reset email round-trip needs an inbox the harness cannot read. Deep proof requires a mail-harness (out of scope).",
+        ("test_smoke_forgot_pwd.py::test_forgot_password_code_request_reaches_confirmation",),
+        "new",
+        "Browser-proven REQUEST half (existing-account email → Send Reset Code → anti-enumeration success alert + confirmation step), replacing the render-only placeholder skipped pending #117. Completion (code + new password) stays blocked per #117 — needs an inbox; never claimed. One Cognito email per run (quota note in the test).",
     ),
     Flow(
         "FLOW-AUTH-06",
@@ -178,8 +178,8 @@ FLOWS: tuple[Flow, ...] = (
         "auth",
         ("/account/settings",),
         ("test_smoke_pass_change.py::test_password_change_flow",),
-        "proven",
-        "",
+        "blocked",
+        "NOT claimed as proven: the mapped test is unconditionally skipped pending an email-free password-change strategy (#117). Re-map status to proven only when that test runs.",
     ),
     Flow(
         "FLOW-AUTH-07",

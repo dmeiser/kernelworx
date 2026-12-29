@@ -100,7 +100,7 @@ route ships without a row here or a row outlives its route.
 | `/` | public | FLOW-PUBLIC-01, reachability |
 | `/login` | public | FLOW-AUTH-01/02/03, reachability |
 | `/signup` | public | FLOW-AUTH-04, reachability |
-| `/forgot-password` | public | reachability only (deep reset **blocked**, §9-B3) |
+| `/forgot-password` | public | FLOW-AUTH-05 (code-request proof); reset completion **blocked** (§9-B3) |
 | `/privacy` | public | FLOW-PUBLIC-02, reachability |
 | `/story` | public | FLOW-PUBLIC-03, reachability |
 | `/o/:campaignId/:token` | api-key token | FLOW-PUBLIC-ORDERS (21 live tests navigate it), reachability n/a |
@@ -160,7 +160,7 @@ Mutation root fields):
 103 flows across 19 domains (auth 8, profiles 5, sharing 6, campaigns 8,
 orders 6, catalogs 9, payments 1, units 16, inventory 15, unit-payments 1,
 show-sell 12, reports 2, public 4, public-orders 1, admin 3, settings 2, home
-1, navigation 1, proof 2). **91 proven · 11 new · 1 blocked.** The full
+1, navigation 1, proof 2). **90 proven · 12 new · 1 blocked.** The full
 generated table is Appendix A; the registry is authoritative.
 
 ## 6. Defect-gap proof (the seven screenshots)
@@ -192,7 +192,7 @@ business assertions live in sibling flows as noted.
 | `test_smoke_home.py::test_home_page_loads` | Renders `/home` only | Quick-action navigation tests (deep) in same file; reachability |
 | `test_smoke_admin.py::test_admin_page_loads`, `::test_admin_system_info_tab_loads` | Tab renders only | Users-search + managed-catalog CRUD tests (deep) in same file; reachability |
 | `test_smoke_reports.py::test_campaign_reports_tab_loads` | Tab renders only | `/campaign-reports` remains render-level proven; report **content** is proven deep by `test_smoke_browser_reports.py` (CSV/XLSX assertions) |
-| `test_smoke_forgot_pwd.py::test_forgot_password_page_loads` | **Skipped** (#117) | Reachability heading check only; deep reset BLOCKED (§9-B3) |
+| `test_smoke_forgot_pwd.py::test_forgot_password_code_request_reaches_confirmation` | Request-half proof (new) | Code-sent confirmation state asserted in-browser; the placeholder it replaces was skipped render-only (#117). Reset COMPLETION and FLOW-AUTH-06 password change stay blocked (§9-B3) |
 | `test_smoke_catalogs.py::test_catalogs_page_loads`, `::test_managed_catalogs_tab_loads` | Renders only | CRUD/product tests (deep) in same file |
 | `test_smoke_payment_methods.py::test_payment_methods_page_loads` | Renders only | add/delete/rename/QR tests (deep) in same file |
 | `test_smoke_units_page_loads` (unit_onboarding) | Renders two header actions | Create/edit/invite/join tests (deep) in same file |
@@ -206,10 +206,10 @@ business assertions live in sibling flows as noted.
 |---|---|
 | Routes inventoried / with a browser proof test | 36 / 36 |
 | Flows in registry | 103 |
-| — proven (existing deep/render browser tests) | 91 |
-| — new (this lane's `test_proof_*`) | 11 |
-| — blocked (reason recorded) | 1 |
-| Flow→test mappings | 120 (unmapped testcases are flagged by the summarizer, never dropped) |
+| — proven (existing deep/render browser tests) | 90 |
+| — new (this lane's tests, incl. the parent-authorized FLOW-AUTH-05 placeholder replacement) | 12 |
+| — blocked (reason recorded; incl. FLOW-AUTH-06, whose mapped test is skipped pending #117) | 1 |
+| Flow→test mappings | 121 (unmapped testcases are flagged by the summarizer, never dropped) |
 | Browser tests collected (`pytest tests/e2e`) | 197 (158 pre-existing + 39 new) |
 | New proof tests | 22 reachability + 10 controls + 7 overlap |
 | Registry drift-guard assertions (offline) | 113, passing |
@@ -234,10 +234,15 @@ business assertions live in sibling flows as noted.
   on the integrated tree — a red there means the proof test drifted from the
   shipped UI or the fix is incomplete, and the test (not the fix) is what to
   re-inspect first.
-* **B3 — FLOW-AUTH-05 (password reset) is BLOCKED.** The reset-email
-  round-trip needs an inbox the harness cannot read; `test_forgot_password_page_loads`
-  is skipped pending #117. Only the render-level reachability check exists.
-  Do not "fix" this by inventing a mail harness inside the e2e lane.
+* **B3 — Reset COMPLETION and password change are BLOCKED; the reset REQUEST
+  is now browser-proven.** FLOW-AUTH-05 proves the request half in a real
+  browser (existing-account email → *Send Reset Code* → the anti-enumeration
+  code-sent alert + confirmation step); it never reads email and never claims
+  completion. The completion round-trip (code entry + new password) and
+  FLOW-AUTH-06 (password change, whose mapped test is unconditionally skipped)
+  both need an email-free strategy this harness cannot provide (#117). Do not
+  "fix" this by inventing a mail harness inside the e2e lane. Quota note: the
+  request test consumes one Cognito confirmation email per suite run.
 * **B4 — Print/PDF fidelity is browser-level only.** Printable sales/payment
   sheets are asserted as in-browser content (PRINT-02/03 anchors inside
   FLOW-SS-07); actual print-media/PDF rendering is outside the Playwright
@@ -268,8 +273,8 @@ business assertions live in sibling flows as noted.
 | `FLOW-AUTH-02` | auth | Invalid credentials are rejected without leaking account state | **proven** | `test_smoke_auth.py::test_login_invalid_credentials` |  |
 | `FLOW-AUTH-03` | auth | Sign out clears the session | **proven** | `test_smoke_auth.py::test_logout` |  |
 | `FLOW-AUTH-04` | auth | Signup creates a confirmed throwaway user | **proven** | `test_smoke_signup.py::test_signup_ui_renders`<br>`test_smoke_signup.py::test_signup_completes_after_backend_confirmation`<br>`test_smoke_signup.py::test_signup_shows_verification_prompt` | smoke+ users are purged by the conftest pre/post-suite cleanup. |
-| `FLOW-AUTH-05` | auth | Forgot-password request | **blocked** | `test_smoke_forgot_pwd.py::test_forgot_password_page_loads` | Only page render is automated; the reset email round-trip needs an inbox the harness cannot read. Deep proof requires a mail-harness (out of scope). |
-| `FLOW-AUTH-06` | auth | Password change after sign-in | **proven** | `test_smoke_pass_change.py::test_password_change_flow` |  |
+| `FLOW-AUTH-05` | auth | Forgot-password code request reaches the code-sent confirmation state | **new** | `test_smoke_forgot_pwd.py::test_forgot_password_code_request_reaches_confirmation` | Browser-proven REQUEST half (existing-account email → Send Reset Code → anti-enumeration success alert + confirmation step), replacing the render-o... |
+| `FLOW-AUTH-06` | auth | Password change after sign-in | **blocked** | `test_smoke_pass_change.py::test_password_change_flow` | NOT claimed as proven: the mapped test is unconditionally skipped pending an email-free password-change strategy (#117). Re-map status to proven on... |
 | `FLOW-AUTH-07` | auth | TOTP MFA challenge on sign-in | **proven** | `test_smoke_auth.py::test_login_success` | Implicit-but-mandatory: the mapped test (and every authenticated test) logs in through utils/totp.py — LoginPage.answer_totp_challenge fails the ru... |
 | `FLOW-AUTH-08` | auth | Auth boundary: anonymous redirect + API-key cannot reach Cognito-only fields | **proven** | `test_smoke_auth_boundary.py::` | 6 tests incl. the parameterized public-API-key rejection matrix. |
 | `FLOW-PROFILES-01` | profiles | Owned profile visible after login | **proven** | `test_smoke_profile.py::test_profile_visible_after_login` |  |

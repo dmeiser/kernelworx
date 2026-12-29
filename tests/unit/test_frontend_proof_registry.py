@@ -11,8 +11,10 @@ router.  This guard parses the real ``path="..."`` declarations out of
 
 It also enforces the registry's internal contract: unique flow ids, valid
 statuses, every flow carrying at least one test mapping unless it is marked
-blocked-with-notes, and every ``new`` flow pointing at a ``test_proof_*`` file
-(this lane's own tests) so status and evidence can never drift apart.
+blocked-with-notes, every ``new`` flow pointing at a ``test_proof_*`` file
+(this lane's own tests — plus one explicitly justified allowlist entry for
+FLOW-AUTH-05), and every mapped test node resolving to a real test function
+(a renamed test must not silently become a NO-RUN flow).
 
 Pure data + file parsing: no browser, no network, no AWS.  Runs in the CI
 unit job (``pytest tests/unit``).
@@ -20,6 +22,7 @@ unit job (``pytest tests/unit``).
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -121,14 +124,75 @@ class TestRegistryInternalContract:
         ]
         assert not broken, f"Flows without test mappings or blocked notes: {broken}"
 
+    # Parent-authorized exception (lane 4 follow-up): FLOW-AUTH-05's proof
+    # replaces the render-only placeholder skipped pending #117 inside the
+    # existing smoke file, rather than a new ``test_proof_*`` file. The flow
+    # proves the code REQUEST only; completion stays blocked. Paths are in the
+    # registry's own format (relative to ``tests/e2e/``). The allowlisted file
+    # must exist, the flow's mappings must point inside it, and the entry is
+    # valid only while the flow's status is ``new`` (stale entries fail).
+    NEW_FLOW_FILE_ALLOWLIST: dict[str, str] = {"FLOW-AUTH-05": "test_smoke_forgot_pwd.py"}
+
     def test_new_flows_point_at_proof_lane_tests(self) -> None:
-        """``new`` status is reserved for this lane's test_proof_* files."""
-        wrong = [
-            flow.flow_id
-            for flow in FLOWS
-            if flow.status == "new" and not all("test_proof_" in test for test in flow.tests)
-        ]
-        assert not wrong, f"'new' flows not backed by test_proof_* files: {wrong}"
+        """``new`` status is reserved for this lane's tests (or the one allowlisted file)."""
+        wrong: list[tuple[str, str]] = []
+        for flow in FLOWS:
+            if flow.status != "new":
+                continue
+            allowed_file = self.NEW_FLOW_FILE_ALLOWLIST.get(flow.flow_id)
+            for test in flow.tests:
+                if "test_proof_" in test:
+                    continue
+                if allowed_file is None:
+                    wrong.append((flow.flow_id, test))
+                elif test != allowed_file and not test.startswith(allowed_file + "::"):
+                    wrong.append((flow.flow_id, test))
+        assert not wrong, f"'new' flows not backed by this lane's tests: {wrong}"
+
+    def test_allowlist_entries_stay_valid(self) -> None:
+        """Allowlist entries name existing files and flows that are still ``new``."""
+        by_id = {flow.flow_id: flow for flow in FLOWS}
+        for flow_id, rel_path in self.NEW_FLOW_FILE_ALLOWLIST.items():
+            resolved = _REPO_ROOT / "tests" / "e2e" / rel_path
+            assert resolved.is_file(), f"Allowlisted file no longer exists: {rel_path}"
+            flow = by_id.get(flow_id)
+            assert flow is not None and flow.status == "new", (
+                f"Allowlist entry {flow_id} is stale: flow missing or no longer 'new'"
+            )
+
+    def test_mapped_test_nodes_exist(self) -> None:
+        """Every flow mapping resolves to a real test (no dead or renamed mappings).
+
+        File-level mappings (``file.py::``) require the file to exist; specific
+        names require a ``test_`` function of that name in that file. A renamed
+        test would otherwise turn its flow into a permanent NO-RUN in every
+        proof run — this is the offline gate that catches it.
+        """
+        broken: list[tuple[str, str]] = []
+        for flow in FLOWS:
+            for test in flow.tests:
+                path_part, _, name = test.partition("::")
+                file_path = _REPO_ROOT / "tests" / "e2e" / path_part
+                if not file_path.is_file():
+                    broken.append((flow.flow_id, test))
+                    continue
+                if not name:
+                    continue  # file-level mapping; existence already verified
+                tree = ast.parse(file_path.read_text(encoding="utf-8"))
+                names = {
+                    node.name
+                    for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
+                }
+                # The registry maps by node-id *substring* (the summarizer does
+                # ``pattern in node_id``), so a mapping may name a shared prefix
+                # that several real tests extend (``..._actionable`` ->
+                # ``..._actionable_desktop``/``_mobile``). Require the mapped
+                # name to be a prefix of at least one real test function; a
+                # dead or renamed mapping matches nothing and still fails.
+                if not any(candidate.startswith(name) for candidate in names):
+                    broken.append((flow.flow_id, test))
+        assert not broken, f"Flow mappings that do not resolve to a real test: {broken}"
 
     def test_flow_routes_exist_in_the_inventory(self) -> None:
         """Every route a flow cites is a documented route (no typos)."""

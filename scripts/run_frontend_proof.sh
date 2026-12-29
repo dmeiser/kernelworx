@@ -22,8 +22,10 @@
 #   Plus everything tests/e2e/conftest.py needs (.env: E2E_BASE_URL, TEST_*_EMAIL,
 #   TEST_*_PASSWORD, TEST_USER_POOL_ID, ... — see tests/e2e/README.md).
 #
-# Exit status is pytest's own; the summary is always emitted (even on failure)
-# so a red run still produces per-flow evidence.
+# Exit status: pytest's own when pytest fails; otherwise the strict summary
+# gate's (2 when any mapped flow is FAIL or NO-RUN — a hidden failure). The
+# summary is always emitted (even on failure) so a red run still produces
+# per-flow evidence.
 
 set -uo pipefail
 
@@ -49,12 +51,18 @@ uv run pytest tests/e2e/ $SELECT -v \
   2>&1 | tee "$OUT/pytest.log"
 status="${PIPESTATUS[0]}"
 
-uv run python scripts/emit_frontend_proof_summary.py --junit "$OUT/junit.xml" --out "$OUT"
+uv run python scripts/emit_frontend_proof_summary.py \
+  --junit "$OUT/junit.xml" --out "$OUT" --strict
 summary_status=$?
-if [ "$summary_status" -ne 0 ]; then
-  echo "[frontend-proof] WARNING: summary emission failed (exit $summary_status)" >&2
-fi
 
 echo "[frontend-proof] summary: $OUT/summary.md"
 echo "[frontend-proof] pytest exit status: $status"
-exit "$status"
+if [ "$status" -ne 0 ]; then
+  exit "$status"
+fi
+if [ "$summary_status" -ne 0 ]; then
+  echo "[frontend-proof] STRICT summary gate failed (exit $summary_status):" \
+    "FAIL/NO-RUN flows present — see $OUT/summary.md" >&2
+  exit "$summary_status"
+fi
+exit 0

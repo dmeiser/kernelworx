@@ -17,13 +17,15 @@ Flow aggregation rules:
 * ``NO-RUN`` — no testcase matched the flow's patterns (selection gap).
 
 Testcases that match no flow are listed under **Unmapped** so a new test can
-never silently escape the matrix.  The script always exits 0; the runner
-propagates pytest's own exit status.
+never silently escape the matrix.  The script exits 0 on a normal run; with
+``--strict`` it exits 2 when any mapped flow is FAIL or NO-RUN (a hidden
+failure — e.g. a mapped test deselected out of the run, or a dead mapping),
+which is the gate ``scripts/run_frontend_proof.sh`` enforces in CI.
 
 Usage::
 
     uv run python scripts/emit_frontend_proof_summary.py \
-        --junit test-results/proof/junit.xml --out test-results/proof
+        --junit test-results/proof/junit.xml --out test-results/proof --strict
 """
 
 from __future__ import annotations
@@ -156,6 +158,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--junit", required=True, type=Path, help="pytest --junitxml report path")
     parser.add_argument("--out", required=True, type=Path, help="artifact directory for summary.md/json")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit 2 when any mapped flow is FAIL or NO-RUN (hidden-failure gate)",
+    )
     args = parser.parse_args()
 
     if not args.junit.is_file():
@@ -195,6 +202,17 @@ def main() -> int:
         encoding="utf-8",
     )
     print(markdown)
+
+    if args.strict:
+        offenders = [row for row in rows if row["status"] in ("FAIL", "NO-RUN")]
+        if offenders:
+            print(
+                "[proof-summary] STRICT: {} flow(s) FAIL or NO-RUN: {}".format(
+                    len(offenders), ", ".join(f"{row['flow_id']}({row['status']})" for row in offenders)
+                ),
+                file=sys.stderr,
+            )
+            return 2
     return 0
 
 
