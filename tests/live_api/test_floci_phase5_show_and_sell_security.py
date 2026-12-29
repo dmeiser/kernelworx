@@ -2078,8 +2078,8 @@ def test_wave1_func2_reopened_we_owe_and_non_we_owe_allocation_cap(ctx: ShowAndS
         sc.inv.owner,
         sc.inv.uc_id,
         location_name="Reopen WeOwe Guard",
-        start_at=_iso_offset(-6),
-        end_at=_iso_offset(-3),
+        start_at=_iso_offset(-10),
+        end_at=_iso_offset(-7),
         product_ids=[sc.inv.product_id],
         we_owe_enabled=True,
     )
@@ -2108,7 +2108,7 @@ def test_wave1_func2_reopened_we_owe_and_non_we_owe_allocation_cap(ctx: ShowAndS
         token=sc.inv.owner.id_token,
         body={
             "expectedVersion": 2,
-            "saleAt": _iso_offset(-5),
+            "saleAt": _iso_offset(-9),
             "paymentMethod": "Cash",
             "buyerName": "Reopen Guard Buyer",
             "items": [{"productId": sc.inv.product_id, "immediateQty": 0, "weOweQty": 1}],
