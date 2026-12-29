@@ -1,0 +1,2041 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import quote
+
+import boto3
+import pytest
+from boto3.dynamodb.conditions import Key
+
+from src.domain import inventory as inv_d
+from src.handlers import rest_show_and_sell
+from src.handlers import show_sell_common as common
+from src.handlers import show_sell_events_ops as events_ops
+from src.handlers import show_sell_finalize_ops as finalize_ops
+from src.handlers import show_sell_sales_ops as sales_ops
+from src.storage.uow import TransactUnitOfWork
+from src.utils.errors import AppError, ErrorCode
+from src.utils.http_router import HttpRequest
+
+ADMIN_SUB = "ss-admin-1"
+OTHER_ADMIN_SUB = "ss-admin-2"
+GLOBAL_ADMIN_SUB = "ss-global-admin"
+STRANGER_SUB = "ss-stranger"
+READ_COLLABORATOR_SUB = "ss-reader"
+WRITE_COLLABORATOR_SUB = "ss-writer"
+AVERY_SUB = "parent-avery"
+BLAKE_SUB = "parent-blake"
+CHARLIE_SUB = "parent-charlie"
+DEVON_SUB = "parent-devon"
+EMERY_SUB = "parent-emery"
+
+UNIT_1 = "UNIT#u-ss-1"
+UNIT_2 = "UNIT#u-ss-2"
+UC_1 = "UC#uc-ss-1"
+UC_2 = "UC#uc-ss-2"
+CAT_1 = "CATALOG#cat-ss-1"
+CARAMEL = "PRODUCT#caramel"
+BUTTER = "PRODUCT#butter"
+CHOC = "PRODUCT#chocolate"
+
+AVERY_PID = "PROFILE#avery"
+BLAKE_PID = "PROFILE#blake"
+CHARLIE_PID = "PROFILE#charlie"
+DEVON_PID = "PROFILE#devon"
+EMERY_PID = "PROFILE#emery"
+AVERY_CID = "CAMPAIGN#camp-avery"
+BLAKE_CID = "CAMPAIGN#camp-blake"
+CHARLIE_CID = "CAMPAIGN#camp-charlie"
+DEVON_CID = "CAMPAIGN#camp-devon"
+EMERY_CID = "CAMPAIGN#camp-emery"
+
+ENC_UC1 = quote(UC_1, safe="")
+ENC_UC2 = quote(UC_2, safe="")
+
+_EXPECTED_ROUTES = [
+    ("GET", "/api/v1/show-and-sells/unit-campaigns/{unitCampaignId}"),
+    ("POST", "/api/v1/show-and-sells/unit-campaigns/{unitCampaignId}"),
+    ("GET", "/api/v1/show-and-sells/campaigns/{campaignId}/opportunities"),
+    ("GET", "/api/v1/show-and-sells/unit-campaigns/{unitCampaignId}/we-owe"),
+    ("POST", "/api/v1/show-and-sells/we-owe/{weOweId}/reserve"),
+    ("POST", "/api/v1/show-and-sells/we-owe/{weOweId}/release"),
+    ("POST", "/api/v1/show-and-sells/we-owe/{weOweId}/fulfill"),
+    ("POST", "/api/v1/show-and-sells/we-owe/{weOweId}/cancel"),
+    ("GET", "/api/v1/show-and-sells/{showAndSellId}"),
+    ("PATCH", "/api/v1/show-and-sells/{showAndSellId}"),
+    ("POST", "/api/v1/show-and-sells/{showAndSellId}/cancel"),
+    ("PUT", "/api/v1/show-and-sells/{showAndSellId}/slots"),
+    ("POST", "/api/v1/show-and-sells/{showAndSellId}/slots/{slotId}/signups"),
+    ("DELETE", "/api/v1/show-and-sells/{showAndSellId}/slots/{slotId}/signups/{profileId}"),
+    ("PUT", "/api/v1/show-and-sells/{showAndSellId}/slots/{slotId}/signups/{profileId}/work"),
+    ("PUT", "/api/v1/show-and-sells/{showAndSellId}/allocations"),
+    ("POST", "/api/v1/show-and-sells/{showAndSellId}/sales"),
+    ("PUT", "/api/v1/show-and-sells/{showAndSellId}/sales/{saleId}"),
+    ("POST", "/api/v1/show-and-sells/{showAndSellId}/sales/{saleId}/void"),
+    ("PUT", "/api/v1/show-and-sells/{showAndSellId}/rounding-draft"),
+    ("POST", "/api/v1/show-and-sells/{showAndSellId}/finalize"),
+    ("POST", "/api/v1/show-and-sells/{showAndSellId}/reopen"),
+]
+
+
+@pytest.fixture(autouse=True)
+def _aws(dynamodb_table: Any) -> None:
+    pass
+
+
+def _tbl(name: str) -> Any:
+    return boto3.resource("dynamodb", region_name="us-east-1").Table(name)
+
+
+def _units() -> Any:
+    return _tbl("kernelworx-units-ue1-dev")
+
+
+def _ledger() -> Any:
+    return _tbl("kernelworx-unit-campaign-ledger-ue1-dev")
+
+
+def _profiles() -> Any:
+    return _tbl("kernelworx-profiles-v2-ue1-dev")
+
+
+def _campaigns() -> Any:
+    return _tbl("kernelworx-campaigns-v2-ue1-dev")
+
+
+def _shares() -> Any:
+    return _tbl("kernelworx-shares-ue1-dev")
+
+
+def _catalogs() -> Any:
+    return _tbl("kernelworx-catalogs-ue1-dev")
+
+
+def _call(
+    method: str,
+    path: str,
+    *,
+    sub: str | None = ADMIN_SUB,
+    email: str | None = None,
+    groups: list[str] | None = None,
+    body: Any = None,
+    csrf: bool = True,
+) -> tuple[int, dict[str, Any]]:
+    claims: dict[str, Any] = {}
+    if sub is not None:
+        claims = {"sub": sub, "token_use": "id", "mfa": False}
+        if email is not None:
+            claims["email"] = email
+        if groups is not None:
+            claims["cognito:groups"] = groups
+    headers = {"content-type": "application/json"}
+    if csrf:
+        headers["x-requested-with"] = "fetch"
+    event = {
+        "httpMethod": method,
+        "path": path,
+        "headers": headers,
+        "queryStringParameters": {},
+        "body": json.dumps(body) if body is not None else "",
+        "requestContext": {"requestId": "req-ss", "authorizer": {"claims": claims}},
+    }
+    resp = rest_show_and_sell.lambda_handler(event, None)
+    return resp["statusCode"], json.loads(resp["body"])
+
+
+def _seed_stock(uc_pk: str, product_id: str, physical: int, *, sold: int = 0) -> None:
+    _ledger().put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": f"BAL#{product_id}",
+            "productId": product_id,
+            "kernelPhysicalQty": physical,
+            "soldInPossessionQty": sold,
+            "councilOnOrderQty": 0,
+            "version": 1,
+        }
+    )
+
+
+def _seed_member(
+    uc_pk: str, unit_pk: str, pid: str, cid: str, owner_sub: str, name: str, *, status: str = "ACTIVE"
+) -> None:
+    owner_acct = f"ACCOUNT#{owner_sub}"
+    _profiles().put_item(Item={"ownerAccountId": owner_acct, "profileId": pid, "sellerName": name})
+    _campaigns().put_item(Item={"profileId": pid, "campaignId": cid, "catalogId": CAT_1, "campaignName": "Fall"})
+    _units().put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": f"MEMBER#{pid}",
+            "unitCampaignId": uc_pk,
+            "unitId": unit_pk,
+            "profileId": pid,
+            "profileOwnerAccountId": owner_acct,
+            "campaignId": cid,
+            "sellerName": name,
+            "status": status,
+            "version": 1,
+        }
+    )
+    if status == "ACTIVE":
+        _units().put_item(
+            Item={
+                "pk": f"CAMPAIGN_JOIN#{cid}",
+                "sk": "GUARD",
+                "campaignId": cid,
+                "profileId": pid,
+                "unitId": unit_pk,
+                "activeUnitCampaignId": uc_pk,
+            }
+        )
+
+
+def _seed_base(*, split_default: str = "EQUAL", uc_active: bool = True, include_pm: bool = True) -> None:
+    pms = (
+        [
+            {
+                "paymentMethodId": "pm-venmo",
+                "displayName": "Venmo Pack",
+                "normalizedName": "venmo pack",
+                "isActive": True,
+                "version": 1,
+            },
+            {
+                "paymentMethodId": "pm-old",
+                "displayName": "Legacy Pay",
+                "normalizedName": "legacy pay",
+                "isActive": False,
+                "version": 1,
+            },
+        ]
+        if include_pm
+        else []
+    )
+    _units().put_item(
+        Item={
+            "pk": UNIT_1,
+            "sk": "METADATA",
+            "unitId": UNIT_1,
+            "displayName": "Pack 3149",
+            "timezone": "America/Denver",
+            "splitDefault": split_default,
+            "paymentMethods": pms,
+        }
+    )
+    _units().put_item(
+        Item={
+            "pk": UNIT_1,
+            "sk": f"GRANT#ACCOUNT#{ADMIN_SUB}",
+            "unitId": UNIT_1,
+            "accountId": f"ACCOUNT#{ADMIN_SUB}",
+            "role": "UNIT_ADMIN",
+        }
+    )
+    _units().put_item(
+        Item={
+            "pk": UC_1,
+            "sk": "METADATA",
+            "unitCampaignId": UC_1,
+            "unitId": UNIT_1,
+            "catalogId": CAT_1,
+            "isActive": uc_active,
+            "version": 1,
+        }
+    )
+    _units().put_item(
+        Item={
+            "pk": UNIT_2,
+            "sk": "METADATA",
+            "unitId": UNIT_2,
+            "displayName": "Troop 7150",
+            "timezone": "America/Denver",
+            "splitDefault": "EQUAL",
+            "paymentMethods": [],
+        }
+    )
+    _units().put_item(
+        Item={
+            "pk": UNIT_2,
+            "sk": f"GRANT#ACCOUNT#{OTHER_ADMIN_SUB}",
+            "unitId": UNIT_2,
+            "accountId": f"ACCOUNT#{OTHER_ADMIN_SUB}",
+            "role": "UNIT_ADMIN",
+        }
+    )
+    _units().put_item(
+        Item={
+            "pk": UC_2,
+            "sk": "METADATA",
+            "unitCampaignId": UC_2,
+            "unitId": UNIT_2,
+            "catalogId": CAT_1,
+            "isActive": True,
+            "version": 1,
+        }
+    )
+    _catalogs().put_item(
+        Item={
+            "catalogId": CAT_1,
+            "products": [
+                {"productId": CARAMEL, "productName": "Caramel", "priceCents": 3000},
+                {"productId": BUTTER, "productName": "Butter", "priceCents": 2000},
+                {"productId": CHOC, "productName": "Chocolate", "priceCents": 2500},
+            ],
+        }
+    )
+    _seed_member(UC_1, UNIT_1, AVERY_PID, AVERY_CID, AVERY_SUB, "Avery")
+    _seed_member(UC_1, UNIT_1, BLAKE_PID, BLAKE_CID, BLAKE_SUB, "Blake")
+    _seed_member(UC_1, UNIT_1, CHARLIE_PID, CHARLIE_CID, CHARLIE_SUB, "Charlie")
+    _seed_member(UC_1, UNIT_1, DEVON_PID, DEVON_CID, DEVON_SUB, "Devon")
+    _profiles().put_item(Item={"ownerAccountId": f"ACCOUNT#{EMERY_SUB}", "profileId": EMERY_PID, "sellerName": "Emery"})
+    _campaigns().put_item(
+        Item={"profileId": EMERY_PID, "campaignId": EMERY_CID, "catalogId": CAT_1, "campaignName": "Unjoined"}
+    )
+    _shares().put_item(
+        Item={
+            "profileId": AVERY_PID,
+            "targetAccountId": f"ACCOUNT#{READ_COLLABORATOR_SUB}",
+            "ownerAccountId": f"ACCOUNT#{AVERY_SUB}",
+            "permissions": ["READ"],
+        }
+    )
+    _shares().put_item(
+        Item={
+            "profileId": AVERY_PID,
+            "targetAccountId": f"ACCOUNT#{WRITE_COLLABORATOR_SUB}",
+            "ownerAccountId": f"ACCOUNT#{AVERY_SUB}",
+            "permissions": ["WRITE"],
+        }
+    )
+
+
+def _create_event(
+    *,
+    uc_enc: str = ENC_UC1,
+    sub: str = ADMIN_SUB,
+    location: str = "Grocery Booth",
+    address: str | None = None,
+    start: str = "2026-10-10T15:00:00Z",
+    end: str = "2026-10-10T18:00:00Z",
+    split_method: str | None = None,
+    we_owe: bool = False,
+    products: list[str] | None = None,
+    slots: list[dict[str, Any]] | None = None,
+    idem: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    body: dict[str, Any] = {
+        "locationName": location,
+        "startAt": start,
+        "endAt": end,
+        "weOweEnabled": we_owe,
+        "productIds": products or [CARAMEL, BUTTER, CHOC],
+        "slots": slots
+        if slots is not None
+        else [{"slotId": "SLOT#s1", "label": "Shift", "startAt": start, "endAt": end, "capacity": 4}],
+    }
+    if address is not None:
+        body["address"] = address
+    if split_method is not None:
+        body["splitMethod"] = split_method
+    if idem is not None:
+        body["idempotencyKey"] = idem
+    return _call("POST", f"/api/v1/show-and-sells/unit-campaigns/{uc_enc}", sub=sub, body=body)
+
+
+def _set_clock(monkeypatch: pytest.MonkeyPatch, iso_dt: str) -> None:
+    dt = datetime.fromisoformat(iso_dt.replace("Z", "+00:00")).astimezone(UTC)
+    monkeypatch.setattr(common, "now_utc", lambda: dt)
+
+
+def _get_bal(product_id: str) -> dict[str, Any]:
+    return dict(_ledger().get_item(Key={"pk": UC_1, "sk": f"BAL#{product_id}"})["Item"])
+
+
+def _get_credit(campaign_id: str) -> dict[str, Any]:
+    item = _ledger().get_item(Key={"pk": UC_1, "sk": f"CREDIT_SUMMARY#{campaign_id}"}).get("Item")
+    return dict(item) if item else {}
+
+
+def _walk_keys(obj: Any) -> set[str]:
+    found: set[str] = set()
+    if isinstance(obj, dict):
+        for key, val in obj.items():
+            found.add(key)
+            found.update(_walk_keys(val))
+    elif isinstance(obj, list):
+        for entry in obj:
+            found.update(_walk_keys(entry))
+    return found
+
+
+def test_route_table_contract_and_order() -> None:
+    specs = rest_show_and_sell.router.list_routes()
+    assert [(s.method, s.pattern) for s in specs] == _EXPECTED_ROUTES
+    for spec in specs:
+        assert spec.auth == "cognito"
+        assert spec.require_mfa is False
+        assert spec.cache_control == "no-store"
+    # Static prefixes must appear before /{showAndSellId}.
+    dynamic_idx = next(i for i, s in enumerate(specs) if s.pattern == "/api/v1/show-and-sells/{showAndSellId}")
+    for i in range(dynamic_idx):
+        assert not specs[i].pattern.startswith("/api/v1/show-and-sells/{showAndSellId}")
+
+
+def test_auth_authz_matrix_and_participant_redaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_base()
+    _set_clock(monkeypatch, "2026-10-10T14:00:00Z")
+    st, ev_resp = _create_event(address="123 Main", we_owe=True)
+    assert st == 201
+    eid = ev_resp["event"]["showAndSellId"]
+    enc_e = quote(eid, safe="")
+
+    # Anonymous & missing CSRF.
+    assert _call("GET", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC1}", sub=None)[0] == 401
+    assert _call("POST", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC1}", body={}, csrf=False)[0] == 403
+    # Non-admin parent (SS-API-03), cross-Unit admin, global ADMIN without Unit grant (SS-API-04).
+    for caller, groups in ((AVERY_SUB, None), (OTHER_ADMIN_SUB, None), (GLOBAL_ADMIN_SUB, ["ADMIN"])):
+        assert _call("GET", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC1}", sub=caller, groups=groups)[0] == 404
+        assert _call("GET", f"/api/v1/show-and-sells/{enc_e}", sub=caller, groups=groups)[0] == 404
+        assert (
+            _call("GET", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC1}/we-owe", sub=caller, groups=groups)[0] == 404
+        )
+        assert (
+            _call(
+                "POST",
+                "/api/v1/show-and-sells/we-owe/WE_OWE%23none/reserve",
+                sub=caller,
+                groups=groups,
+                body={"expectedVersion": 1, "quantity": 1},
+            )[0]
+            == 404
+        )
+    # Opportunities auth: READ -> 403, stranger -> 404, unjoined -> 200 joined=False, WRITE -> 200.
+    enc_avery_c = quote(AVERY_CID, safe="")
+    assert (
+        _call("GET", f"/api/v1/show-and-sells/campaigns/{enc_avery_c}/opportunities", sub=READ_COLLABORATOR_SUB)[0]
+        == 403
+    )
+    assert _call("GET", f"/api/v1/show-and-sells/campaigns/{enc_avery_c}/opportunities", sub=STRANGER_SUB)[0] == 404
+    assert _call("GET", "/api/v1/show-and-sells/campaigns/CAMPAIGN%23missing/opportunities", sub=AVERY_SUB)[0] == 404
+    st, unjoined = _call(
+        "GET", f"/api/v1/show-and-sells/campaigns/{quote(EMERY_CID, safe='')}/opportunities", sub=EMERY_SUB
+    )
+    assert st == 200 and unjoined["joined"] is False and unjoined["events"] == []
+
+    # Create a cancelled event + Blake signup + Avery signup to verify participant projection redaction.
+    _, cancelled_ev = _create_event(location="Cancelled", start="2026-10-12T15:00:00Z", end="2026-10-12T18:00:00Z")
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{quote(cancelled_ev['event']['showAndSellId'], safe='')}/cancel",
+            body={"expectedVersion": 1, "reason": "Rain"},
+        )[0]
+        == 200
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23s1/signups",
+            sub=WRITE_COLLABORATOR_SUB,
+            body={"profileId": AVERY_PID},
+        )[0]
+        == 201
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23s1/signups",
+            sub=BLAKE_SUB,
+            body={"profileId": BLAKE_PID},
+        )[0]
+        == 201
+    )
+    st, opportunities = _call("GET", f"/api/v1/show-and-sells/campaigns/{enc_avery_c}/opportunities", sub=AVERY_SUB)
+    assert st == 200 and opportunities["joined"] is True and len(opportunities["events"]) == 1
+    assert opportunities["events"][0]["slots"][0]["mySignup"] == {"status": "ACTIVE", "actualMinutes": 0}
+    forbidden_keys = {
+        "buyerName",
+        "buyerPhone",
+        "buyerEmail",
+        "sales",
+        "weOwe",
+        "allocations",
+        "finalizations",
+        "cashExpectedCents",
+        "splitPreview",
+        "roundingDraftByProfileId",
+        "enteredByAccountId",
+        "createdByAccountId",
+        "updatedByAccountId",
+        "otherDetails",
+        "signups",
+        "activeRosterMembers",
+    }
+    assert _walk_keys(opportunities).isdisjoint(forbidden_keys)
+    assert "Blake" not in json.dumps(opportunities)
+
+    # Past ended event without mySignup is hidden; with mySignup stays visible.
+    _set_clock(monkeypatch, "2026-10-11T00:00:00Z")
+    _, avery_past = _call("GET", f"/api/v1/show-and-sells/campaigns/{enc_avery_c}/opportunities", sub=AVERY_SUB)
+    _, charlie_past = _call(
+        "GET", f"/api/v1/show-and-sells/campaigns/{quote(CHARLIE_CID, safe='')}/opportunities", sub=CHARLIE_SUB
+    )
+    assert len(avery_past["events"]) == 1 and charlie_past["events"] == []
+
+
+def test_ss_sm_05_sequential_overlap_sale_work_finalize_auto_reduce(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_base(split_default="TIME_WORKED")
+    _seed_stock(UC_1, CARAMEL, 4)
+    _set_clock(monkeypatch, "2026-10-10T08:00:00Z")
+
+    _, m_resp = _create_event(
+        location="Morning", start="2026-10-10T09:00:00Z", end="2026-10-10T12:00:00Z", products=[CARAMEL]
+    )
+    _, a_resp = _create_event(
+        location="Afternoon", start="2026-10-10T13:00:00Z", end="2026-10-10T16:00:00Z", products=[CARAMEL]
+    )
+    _, o_resp = _create_event(
+        location="Overlap", start="2026-10-10T10:00:00Z", end="2026-10-10T11:00:00Z", products=[CARAMEL]
+    )
+    m_id, a_id, o_id = (
+        m_resp["event"]["showAndSellId"],
+        a_resp["event"]["showAndSellId"],
+        o_resp["event"]["showAndSellId"],
+    )
+    enc_m, enc_a, enc_o = quote(m_id, safe=""), quote(a_id, safe=""), quote(o_id, safe="")
+
+    st, alloc_m = _call(
+        "PUT",
+        f"/api/v1/show-and-sells/{enc_m}/allocations",
+        body={"expectedVersion": 1, "allocations": [{"productId": CARAMEL, "allocatedQty": 3}]},
+    )
+    assert st == 200 and alloc_m["warnings"] == []
+    st, alloc_a = _call(
+        "PUT",
+        f"/api/v1/show-and-sells/{enc_a}/allocations",
+        body={"expectedVersion": 1, "allocations": [{"productId": CARAMEL, "allocatedQty": 3}]},
+    )
+    assert st == 200 and alloc_a["warnings"][0]["code"] == "SEQUENTIAL_OVER_ASSIGNMENT"
+    assert (
+        alloc_a["warnings"][0]["available"],
+        alloc_a["warnings"][0]["assigned"],
+        alloc_a["warnings"][0]["overage"],
+    ) == (4, 6, 2)
+    st, err_o = _call(
+        "PUT",
+        f"/api/v1/show-and-sells/{enc_o}/allocations",
+        body={"expectedVersion": 1, "allocations": [{"productId": CARAMEL, "allocatedQty": 3}]},
+    )
+    assert st == 409 and err_o["error"]["details"]["subcode"] == "CONCURRENT_OVER_ASSIGNMENT"
+
+    for pid in (AVERY_PID, BLAKE_PID, CHARLIE_PID, DEVON_PID):
+        assert (
+            _call("POST", f"/api/v1/show-and-sells/{enc_m}/slots/SLOT%23s1/signups", body={"profileId": pid})[0] == 201
+        )
+    _set_clock(monkeypatch, "2026-10-10T10:00:00Z")
+    st, sale = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_m}/sales",
+        email="admin@example.com",
+        body={
+            "expectedVersion": 6,
+            "saleAt": "2026-10-10T10:00:00Z",
+            "paymentMethod": "cash",
+            "items": [{"productId": CARAMEL, "immediateQty": 2, "weOweQty": 0}],
+        },
+    )
+    assert st == 201 and sale["sale"]["totalCents"] == 6000
+    assert _get_bal(CARAMEL)["kernelPhysicalQty"] == 2
+
+    for pid, mins in ((AVERY_PID, 180), (BLAKE_PID, 60), (CHARLIE_PID, 60), (DEVON_PID, 60)):
+        assert (
+            _call(
+                "PUT",
+                f"/api/v1/show-and-sells/{enc_m}/slots/SLOT%23s1/signups/{quote(pid, safe='')}/work",
+                body={"actualMinutes": mins, "expectedVersion": 1},
+            )[0]
+            == 200
+        )
+    st, detail = _call("GET", f"/api/v1/show-and-sells/{enc_m}")
+    assert st == 200 and detail["splitPreview"]["baseSharesByProfileId"] == {
+        AVERY_PID: 3000,
+        BLAKE_PID: 1000,
+        CHARLIE_PID: 1000,
+        DEVON_PID: 1000,
+    }
+    assert detail["cashExpectedCents"] == 6000
+
+    st, fin = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_m}/finalize",
+        body={
+            "expectedVersion": 7,
+            "returnsByProductId": [{"productId": CARAMEL, "actualReturnQty": 1}],
+            "actualCashCents": 6000,
+            "idempotencyKey": "fin-m-1",
+        },
+    )
+    assert st == 200 and fin["warnings"][0]["code"] == "AUTOMATIC_ALLOCATION_REDUCTION"
+    assert (fin["warnings"][0]["previousRemainingQty"], fin["warnings"][0]["newRemainingQty"]) == (3, 2)
+    # Idempotent replay (SS-API-05).
+    st_r, fin_r = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_m}/finalize",
+        body={
+            "expectedVersion": 7,
+            "returnsByProductId": [{"productId": CARAMEL, "actualReturnQty": 1}],
+            "actualCashCents": 6000,
+            "idempotencyKey": "fin-m-1",
+        },
+    )
+    assert st_r == 200 and fin_r == fin
+    assert _ledger().get_item(Key={"pk": UC_1, "sk": f"ALLOC#{CARAMEL}#{a_id}"})["Item"]["remainingQty"] == 2
+    assert _get_credit(AVERY_CID)["approvedAmountCents"] == 3000
+    assert _get_credit(BLAKE_CID)["approvedAmountCents"] == 1000
+
+
+def test_ss_sm_06_adjacent_slots_cross_unit_overlap_and_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_base()
+    _seed_member(UC_2, UNIT_2, AVERY_PID, "CAMPAIGN#camp-avery-u2", AVERY_SUB, "Avery")
+    _set_clock(monkeypatch, "2026-10-10T08:00:00Z")
+    slots = [
+        {"label": "First Sales", "startAt": "2026-10-10T15:00:00Z", "endAt": "2026-10-10T16:30:00Z", "capacity": 1},
+        {
+            "slotId": "SLOT#midday",
+            "label": "Midday",
+            "startAt": "2026-10-10T16:30:00Z",
+            "endAt": "2026-10-10T18:30:00Z",
+            "capacity": 1,
+        },
+        {
+            "slotId": "SLOT#full",
+            "label": "Full Booth",
+            "startAt": "2026-10-10T15:00:00Z",
+            "endAt": "2026-10-10T18:00:00Z",
+            "capacity": 1,
+        },
+    ]
+    st, ev = _create_event(start="2026-10-10T15:00:00Z", end="2026-10-10T18:30:00Z", slots=slots, idem="ev-06")
+    assert st == 201 and "address" not in ev["event"]
+    # Idempotent replay returns exact original event with generated slotId.
+    assert _create_event(start="2026-10-10T15:00:00Z", end="2026-10-10T18:30:00Z", slots=slots, idem="ev-06")[1] == ev
+    eid = ev["event"]["showAndSellId"]
+    first_sid = ev["event"]["slots"][0]["slotId"]
+    enc_e, enc_first = quote(eid, safe=""), quote(first_sid, safe="")
+
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/{enc_first}/signups",
+            sub=AVERY_SUB,
+            body={"profileId": AVERY_PID, "idempotencyKey": "su-1"},
+        )[0]
+        == 201
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/{enc_first}/signups",
+            sub=AVERY_SUB,
+            body={"profileId": AVERY_PID, "idempotencyKey": "su-1"},
+        )[0]
+        == 201
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/{enc_first}/signups",
+            sub=AVERY_SUB,
+            body={"profileId": AVERY_PID},
+        )[1]["error"]["details"]["subcode"]
+        == "ALREADY_SIGNED_UP"
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/{enc_first}/signups",
+            sub=BLAKE_SUB,
+            body={"profileId": BLAKE_PID},
+        )[1]["error"]["details"]["subcode"]
+        == "SLOT_FULL"
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23midday/signups",
+            sub=AVERY_SUB,
+            body={"profileId": AVERY_PID},
+        )[0]
+        == 201
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23full/signups",
+            sub=AVERY_SUB,
+            body={"profileId": AVERY_PID},
+        )[1]["error"]["details"]["subcode"]
+        == "SCOUT_SCHEDULE_CONFLICT"
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23full/signups",
+            sub=CHARLIE_SUB,
+            body={"profileId": CHARLIE_PID},
+        )[0]
+        == 201
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23full/signups",
+            sub=EMERY_SUB,
+            body={"profileId": EMERY_PID},
+        )[0]
+        == 403
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23full/signups",
+            sub=READ_COLLABORATOR_SUB,
+            body={"profileId": AVERY_PID},
+        )[0]
+        == 403
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23full/signups", body={"profileId": EMERY_PID})[1][
+            "error"
+        ]["details"]["subcode"]
+        == "SCOUT_NOT_ACTIVE"
+    )
+
+    # Cross-Unit overlap blocked on UNIT_2.
+    _, ev2 = _create_event(
+        uc_enc=ENC_UC2, sub=OTHER_ADMIN_SUB, start="2026-10-10T15:30:00Z", end="2026-10-10T17:00:00Z"
+    )
+    st, x_err = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{quote(ev2['event']['showAndSellId'], safe='')}/slots/SLOT%23s1/signups",
+        sub=OTHER_ADMIN_SUB,
+        body={"profileId": AVERY_PID},
+    )
+    assert st == 409 and x_err["error"]["details"]["subcode"] == "SCOUT_SCHEDULE_CONFLICT"
+
+    _set_clock(monkeypatch, "2026-10-10T16:00:00Z")
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23midday/signups",
+            sub=DEVON_SUB,
+            body={"profileId": DEVON_PID},
+        )[0]
+        == 409
+    )
+    assert (
+        _call(
+            "DELETE",
+            f"/api/v1/show-and-sells/{enc_e}/slots/{enc_first}/signups/{quote(AVERY_PID, safe='')}",
+            sub=AVERY_SUB,
+        )[0]
+        == 409
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/slots/{enc_first}/signups/{quote(AVERY_PID, safe='')}/work",
+            body={"actualMinutes": 75},
+        )[0]
+        == 200
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23midday/signups/{quote(AVERY_PID, safe='')}/work",
+            body={"actualMinutes": 115},
+        )[0]
+        == 200
+    )
+    assert _call("GET", f"/api/v1/show-and-sells/{enc_e}")[1]["splitPreview"]["totalWorkedMinutes"] == 190
+
+
+def test_ss_sm_07_we_owe_lifecycle_and_cash_reconciliation(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_base()
+    _seed_stock(UC_1, CHOC, 3)
+    _seed_stock(UC_1, BUTTER, 1)
+    _set_clock(monkeypatch, "2026-10-10T14:00:00Z")
+    _, ev = _create_event(we_owe=False, products=[CHOC, BUTTER])
+    eid = ev["event"]["showAndSellId"]
+    enc_e = quote(eid, safe="")
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/allocations",
+            body={
+                "expectedVersion": 1,
+                "allocations": [{"productId": CHOC, "allocatedQty": 2}, {"productId": BUTTER, "allocatedQty": 1}],
+            },
+        )[0]
+        == 200
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23s1/signups", body={"profileId": AVERY_PID})[0]
+        == 201
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23s1/signups", body={"profileId": BLAKE_PID})[0]
+        == 201
+    )
+
+    _set_clock(monkeypatch, "2026-10-10T16:00:00Z")
+    # weOweEnabled=false rejects over_sale; client price fields rejected 400.
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/sales",
+            body={
+                "expectedVersion": 4,
+                "saleAt": "2026-10-10T16:00:00Z",
+                "paymentMethod": "Cash",
+                "items": [{"productId": CHOC, "immediateQty": 3, "weOweQty": 0}],
+            },
+        )[0]
+        == 409
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/sales",
+            body={
+                "expectedVersion": 4,
+                "saleAt": "2026-10-10T16:00:00Z",
+                "paymentMethod": "Cash",
+                "totalCents": 1,
+                "items": [{"productId": CHOC, "immediateQty": 1, "weOweQty": 0}],
+            },
+        )[0]
+        == 400
+    )
+    assert (
+        _call("PATCH", f"/api/v1/show-and-sells/{enc_e}", body={"expectedVersion": 4, "weOweEnabled": True})[0] == 200
+    )
+
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/sales",
+            body={
+                "expectedVersion": 5,
+                "saleAt": "2026-10-10T16:00:00Z",
+                "paymentMethod": "Cash",
+                "lineItems": [{"productId": CHOC, "immediateQty": 1, "weOweQty": 0}],
+                "idempotencyKey": "s1",
+            },
+        )[0]
+        == 201
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/sales",
+            body={
+                "expectedVersion": 5,
+                "saleAt": "2026-10-10T16:00:00Z",
+                "paymentMethod": "Cash",
+                "lineItems": [{"productId": CHOC, "immediateQty": 1, "weOweQty": 0}],
+                "idempotencyKey": "s1",
+            },
+        )[0]
+        == 201
+    )
+    st, sale2 = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/sales",
+        body={
+            "expectedVersion": 6,
+            "saleAt": "2026-10-10T16:00:00Z",
+            "paymentMethod": "Other",
+            "otherDetails": "Pending",
+            "buyerName": "Quinn",
+            "buyerPhone": "303-555-0101",
+            "buyerEmail": "q@example.com",
+            "items": [{"productId": CHOC, "immediateQty": 1, "weOweQty": 2}],
+        },
+    )
+    assert st == 201 and sale2["sale"]["totalCents"] == 7500
+    wid = sale2["createdWeOwe"][0]["weOweId"]
+    enc_w = quote(wid, safe="")
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/sales",
+            body={
+                "expectedVersion": 7,
+                "saleAt": "2026-10-10T16:00:00Z",
+                "paymentMethod": "Other",
+                "otherDetails": "$10 cash + $10 Venmo",
+                "buyerName": "Sam",
+                "items": [{"productId": BUTTER, "immediateQty": 1, "weOweQty": 0}],
+            },
+        )[0]
+        == 201
+    )
+
+    # Disabling weOweEnabled is blocked once used (SS-SM-11).
+    assert (
+        _call("PATCH", f"/api/v1/show-and-sells/{enc_e}", body={"expectedVersion": 8, "weOweEnabled": False})[1][
+            "error"
+        ]["details"]["subcode"]
+        == "WE_OWE_IN_USE"
+    )
+    st, res = _call(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{enc_w}/reserve",
+        body={"expectedVersion": 1, "quantity": 1, "idempotencyKey": "wr-1"},
+    )
+    assert st == 200 and res["obligation"]["reservedQty"] == 1 and _get_bal(CHOC)["soldInPossessionQty"] == 1
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/we-owe/{enc_w}/reserve",
+            body={"expectedVersion": 1, "quantity": 1, "idempotencyKey": "wr-1"},
+        )[0]
+        == 200
+    )
+    assert (
+        _call("GET", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC1}/we-owe")[1]["sellableKernelQtyByProduct"][CHOC]
+        == 0
+    )
+
+    for pid in (AVERY_PID, BLAKE_PID):
+        assert (
+            _call(
+                "PUT",
+                f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23s1/signups/{quote(pid, safe='')}/work",
+                body={"actualMinutes": 60},
+            )[0]
+            == 200
+        )
+    st, fin = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/finalize",
+        body={
+            "expectedVersion": 8,
+            "returnsByProductId": {CHOC: 0, BUTTER: 0},
+            "manualCashAdjustmentCents": 1000,
+            "manualCashAdjustmentReason": "Starting till",
+            "actualCashCents": 3400,
+            "cashDiscrepancyReason": "Short $1",
+        },
+    )
+    assert st == 200
+    assert fin["finalization"]["cash"] == {
+        "calculatedExpectedCashCents": 2500,
+        "manualAdjustmentCents": 1000,
+        "adjustmentReason": "Starting till",
+        "adjustedExpectedCashCents": 3500,
+        "actualCashCents": 3400,
+        "discrepancyCents": -100,
+        "discrepancyExplanation": "Short $1",
+    }
+    assert (
+        _get_credit(AVERY_CID)["approvedAmountCents"] == 6000 and _get_credit(BLAKE_CID)["approvedAmountCents"] == 6000
+    )
+
+    st, fk = _call(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{enc_w}/fulfill",
+        body={"expectedVersion": 2, "quantity": 1, "source": "KERNEL_STOCK"},
+    )
+    assert (
+        st == 200
+        and fk["obligation"]["remainingQty"] == 1
+        and _get_bal(CHOC)["kernelPhysicalQty"] == 0
+        and _get_bal(CHOC)["soldInPossessionQty"] == 0
+    )
+    st, fe = _call(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{enc_w}/fulfill",
+        body={"expectedVersion": 3, "quantity": 1, "source": "EXTERNAL_COUNCIL"},
+    )
+    assert (
+        st == 200
+        and fe["obligation"]["status"] == "CLOSED"
+        and fe["obligation"]["closeReason"] == "FULFILLED"
+        and fe["balance"] is None
+    )
+
+
+def test_ss_sm_08_09_reopen_02_deactivated_pm_and_rounding(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_base()
+    _seed_stock(UC_1, CARAMEL, 10)
+    _seed_stock(UC_1, BUTTER, 10)
+    _set_clock(monkeypatch, "2026-10-10T16:00:00Z")
+    _, ev = _create_event(we_owe=True, products=[CARAMEL, BUTTER])
+    eid = ev["event"]["showAndSellId"]
+    enc_e = quote(eid, safe="")
+    for pid in (AVERY_PID, BLAKE_PID, CHARLIE_PID):
+        assert (
+            _call("POST", f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23s1/signups", body={"profileId": pid})[0] == 201
+        )
+        assert (
+            _call(
+                "PUT",
+                f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23s1/signups/{quote(pid, safe='')}/work",
+                body={"actualMinutes": 60},
+            )[0]
+            == 200
+        )
+
+    # Deactivated custom method blocked on new sale; active Venmo Pack allowed.
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/sales",
+            body={
+                "expectedVersion": 4,
+                "saleAt": "2026-10-10T16:00:00Z",
+                "paymentMethod": "Legacy Pay",
+                "items": [{"productId": BUTTER, "immediateQty": 1, "weOweQty": 0}],
+            },
+        )[1]["error"]["details"]["subcode"]
+        == "PAYMENT_METHOD_INACTIVE"
+    )
+    _, sale_v = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/sales",
+        body={
+            "expectedVersion": 4,
+            "saleAt": "2026-10-10T16:00:00Z",
+            "paymentMethod": "Venmo Pack",
+            "buyerName": "Buyer",
+            "items": [{"productId": BUTTER, "immediateQty": 5, "weOweQty": 0}],
+        },
+    )
+    sid_v = sale_v["sale"]["saleId"]
+    enc_sv = quote(sid_v, safe="")
+    # Rename & deactivate Venmo Pack on unit metadata; correction retains original snapshot.
+    _units().update_item(
+        Key={"pk": UNIT_1, "sk": "METADATA"},
+        UpdateExpression="SET paymentMethods = :p",
+        ExpressionAttributeValues={
+            ":p": [
+                {
+                    "paymentMethodId": "pm-venmo",
+                    "displayName": "Venmo (Unit)",
+                    "normalizedName": "venmo (unit)",
+                    "isActive": False,
+                    "version": 2,
+                }
+            ]
+        },
+    )
+    st, corr = _call(
+        "PUT",
+        f"/api/v1/show-and-sells/{enc_e}/sales/{enc_sv}",
+        body={
+            "expectedVersion": 5,
+            "saleAt": "2026-10-10T16:00:00Z",
+            "paymentMethod": "Venmo Pack",
+            "items": [{"productId": BUTTER, "immediateQty": 5, "weOweQty": 0}],
+            "idempotencyKey": "upd-1",
+        },
+    )
+    assert (
+        st == 200
+        and corr["sale"]["paymentMethodSnapshot"]["displayName"] == "Venmo Pack"
+        and corr["sale"]["revision"] == 2
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/sales/{enc_sv}",
+            body={
+                "expectedVersion": 5,
+                "saleAt": "2026-10-10T16:00:00Z",
+                "paymentMethod": "Venmo Pack",
+                "items": [{"productId": BUTTER, "immediateQty": 5, "weOweQty": 0}],
+                "idempotencyKey": "upd-1",
+            },
+        )[0]
+        == 200
+    )
+
+    # Rounding block (10000 cents / 3 = 3333 each + 1 unassigned), save draft, finalize -> Blake 3334.
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_e}/finalize", body={"expectedVersion": 6, "actualCashCents": 0})[1][
+            "error"
+        ]["details"]["subcode"]
+        == "UNASSIGNED_ROUNDING_CENTS"
+    )
+    st, draft = _call(
+        "PUT",
+        f"/api/v1/show-and-sells/{enc_e}/rounding-draft",
+        body={"expectedVersion": 6, "roundingAssignments": {BLAKE_PID: 1}},
+    )
+    assert st == 200 and draft["eventVersion"] == 7
+    st, fin1 = _call(
+        "POST", f"/api/v1/show-and-sells/{enc_e}/finalize", body={"expectedVersion": 7, "actualCashCents": 0}
+    )
+    assert (
+        st == 200
+        and _get_credit(BLAKE_CID)["approvedAmountCents"] == 3334
+        and _get_credit(AVERY_CID)["approvedAmountCents"] == 3333
+    )
+
+    # REOPEN-02: zero stock movement, credits suspended, sales edits touch ONLY SALE# + EVENT#.
+    stock_before = _get_bal(CARAMEL)["kernelPhysicalQty"]
+    st, reopened = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/reopen",
+        body={"expectedVersion": 8, "reason": "Reassign cent", "idempotencyKey": "ro-1"},
+    )
+    assert (
+        st == 200
+        and reopened["suspendedFinalization"]["status"] == "SUSPENDED"
+        and _get_credit(BLAKE_CID)["approvedAmountCents"] == 0
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/reopen",
+            body={"expectedVersion": 8, "reason": "Reassign cent", "idempotencyKey": "ro-1"},
+        )[0]
+        == 200
+    )
+    assert _get_bal(CARAMEL)["kernelPhysicalQty"] == stock_before
+
+    # While REOPENED: create + edit + void sales mutate zero stock / zero WE_OWE#.
+    st, r_sale = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/sales",
+        body={
+            "expectedVersion": 9,
+            "saleAt": "2026-10-10T16:00:00Z",
+            "paymentMethod": "Cash",
+            "buyerName": "Reopen Buyer",
+            "items": [{"productId": CARAMEL, "immediateQty": 1, "weOweQty": 1}],
+        },
+    )
+    assert st == 201 and r_sale["createdWeOwe"] == [] and _get_bal(CARAMEL)["kernelPhysicalQty"] == stock_before
+    enc_rs = quote(r_sale["sale"]["saleId"], safe="")
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/sales/{enc_rs}",
+            body={
+                "expectedVersion": 10,
+                "saleAt": "2026-10-10T16:00:00Z",
+                "paymentMethod": "Cash",
+                "buyerName": "Reopen Buyer",
+                "items": [{"productId": CARAMEL, "immediateQty": 1, "weOweQty": 2}],
+            },
+        )[0]
+        == 200
+    )
+    st, r_void = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/sales",
+        body={
+            "expectedVersion": 11,
+            "saleAt": "2026-10-10T16:00:00Z",
+            "paymentMethod": "Cash",
+            "items": [{"productId": BUTTER, "immediateQty": 1, "weOweQty": 0}],
+        },
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/sales/{quote(r_void['sale']['saleId'], safe='')}/void",
+            body={"expectedVersion": 12, "reason": "Undo"},
+        )[0]
+        == 200
+    )
+    assert _get_bal(CARAMEL)["kernelPhysicalQty"] == stock_before
+
+    # Re-finalize: reassign cent Blake -> Avery; reconcile newly created WE_OWE# + mark v1 SUPERSEDED.
+    st, fin2 = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/finalize",
+        body={"expectedVersion": 13, "actualCashCents": 9000, "roundingAssignments": {AVERY_PID: 1}},
+    )
+    assert st == 200 and fin2["finalization"]["versionNumber"] == 2
+    assert (
+        _get_credit(AVERY_CID)["approvedAmountCents"] == 6334 and _get_credit(BLAKE_CID)["approvedAmountCents"] == 6333
+    )
+    v1_item = _ledger().get_item(Key={"pk": UC_1, "sk": fin1["finalization"]["finalizationId"]})["Item"]
+    assert v1_item["status"] == "SUPERSEDED"
+    assert any(c["profileId"] == BLAKE_PID and c["amountCents"] == 3334 for c in v1_item["credits"])
+    # Sparse profileId-sk-index contains only CREDIT_SUMMARY#* (and CUSTODY#* when present).
+    gsi = _ledger().query(IndexName="profileId-sk-index", KeyConditionExpression=Key("profileId").eq(AVERY_PID))[
+        "Items"
+    ]
+    assert [row["sk"] for row in gsi] == [f"CREDIT_SUMMARY#{AVERY_CID}"]
+
+
+def test_ss_sm_11_cancel_slots_shift_and_edge_cases(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_base()
+    _seed_stock(UC_1, BUTTER, 5)
+    _set_clock(monkeypatch, "2026-10-10T10:00:00Z")
+    _, ev = _create_event(
+        start="2026-10-10T15:00:00Z",
+        end="2026-10-10T19:00:00Z",
+        we_owe=True,
+        address="Old Addr",
+        slots=[
+            {
+                "slotId": "SLOT#a",
+                "label": "A",
+                "startAt": "2026-10-10T15:00:00Z",
+                "endAt": "2026-10-10T16:00:00Z",
+                "capacity": 2,
+            },
+            {
+                "slotId": "SLOT#b",
+                "label": "B",
+                "startAt": "2026-10-10T16:00:00Z",
+                "endAt": "2026-10-10T17:00:00Z",
+                "capacity": 2,
+            },
+        ],
+    )
+    eid = ev["event"]["showAndSellId"]
+    enc_e = quote(eid, safe="")
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/allocations",
+            body={"expectedVersion": 1, "allocations": [{"productId": BUTTER, "allocatedQty": 2}]},
+        )[0]
+        == 200
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23a/signups", body={"profileId": AVERY_PID})[0] == 201
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_e}/slots/SLOT%23b/signups", body={"profileId": AVERY_PID})[0] == 201
+    )
+
+    # Patch rejects startAt/endAt; clears address when blank.
+    assert (
+        _call(
+            "PATCH", f"/api/v1/show-and-sells/{enc_e}", body={"expectedVersion": 4, "startAt": "2026-10-10T14:00:00Z"}
+        )[0]
+        == 400
+    )
+    st, patched = _call("PATCH", f"/api/v1/show-and-sells/{enc_e}", body={"expectedVersion": 4, "address": ""})
+    assert st == 200 and "address" not in patched["event"]
+
+    # Slot time shift: endAt-only shift, then startAt shift, plus internal overlap conflict.
+    st, ov = _call(
+        "PUT",
+        f"/api/v1/show-and-sells/{enc_e}/slots",
+        body={
+            "expectedVersion": 5,
+            "slots": [
+                {
+                    "slotId": "SLOT#a",
+                    "label": "A",
+                    "startAt": "2026-10-10T15:00:00Z",
+                    "endAt": "2026-10-10T16:30:00Z",
+                    "capacity": 2,
+                },
+                {
+                    "slotId": "SLOT#b",
+                    "label": "B",
+                    "startAt": "2026-10-10T16:00:00Z",
+                    "endAt": "2026-10-10T17:00:00Z",
+                    "capacity": 2,
+                },
+            ],
+        },
+    )
+    assert st == 409 and ov["error"]["details"]["subcode"] == "SCOUT_SCHEDULE_CONFLICT"
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/slots",
+            body={
+                "expectedVersion": 5,
+                "slots": [
+                    {
+                        "slotId": "SLOT#a",
+                        "label": "A",
+                        "startAt": "2026-10-10T15:00:00Z",
+                        "endAt": "2026-10-10T15:45:00Z",
+                        "capacity": 2,
+                    },
+                    {
+                        "slotId": "SLOT#b",
+                        "label": "B",
+                        "startAt": "2026-10-10T16:15:00Z",
+                        "endAt": "2026-10-10T17:30:00Z",
+                        "capacity": 2,
+                    },
+                ],
+            },
+        )[0]
+        == 200
+    )
+    # Unchanged slot edit skips shift.
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/slots",
+            body={
+                "expectedVersion": 6,
+                "slots": [
+                    {
+                        "slotId": "SLOT#a",
+                        "label": "A2",
+                        "startAt": "2026-10-10T15:00:00Z",
+                        "endAt": "2026-10-10T15:45:00Z",
+                        "capacity": 2,
+                    },
+                    {
+                        "slotId": "SLOT#b",
+                        "label": "B",
+                        "startAt": "2026-10-10T16:15:00Z",
+                        "endAt": "2026-10-10T17:30:00Z",
+                        "capacity": 2,
+                    },
+                ],
+            },
+        )[0]
+        == 200
+    )
+
+    # Cancel before start releases alloc + signup + COMMIT#; replay succeeds.
+    st, can = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/cancel",
+        body={"expectedVersion": 7, "reason": "Storm", "idempotencyKey": "c-1"},
+    )
+    assert st == 200 and can["releasedAllocations"] == 1 and can["cancelledSignups"] == 2
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/cancel",
+            body={"expectedVersion": 7, "reason": "Storm", "idempotencyKey": "c-1"},
+        )[0]
+        == 200
+    )
+    assert (
+        _ledger().get_item(Key={"pk": f"SCOUT_COMMIT#{AVERY_PID}", "sk": f"COMMIT#2026-10-10T15:00:00Z#{eid}#SLOT#a"})[
+            "Item"
+        ]["status"]
+        == "CANCELLED"
+    )
+
+    # Cancel after startAt -> 409 EVENT_ALREADY_STARTED.
+    _, ev2 = _create_event(start="2026-10-10T15:00:00Z", end="2026-10-10T18:00:00Z")
+    _set_clock(monkeypatch, "2026-10-10T15:00:00Z")
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{quote(ev2['event']['showAndSellId'], safe='')}/cancel",
+            body={"expectedVersion": 1, "reason": "Late"},
+        )[1]["error"]["details"]["subcode"]
+        == "EVENT_ALREADY_STARTED"
+    )
+
+
+def test_sales_we_owe_reconcile_void_and_misc_branches(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_base()
+    _seed_stock(UC_1, CHOC, 6)
+    _seed_stock(UC_1, BUTTER, 4)
+    _set_clock(monkeypatch, "2026-10-10T16:00:00Z")
+    _, ev = _create_event(we_owe=True, products=[CHOC, BUTTER])
+    eid = ev["event"]["showAndSellId"]
+    enc_e = quote(eid, safe="")
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/allocations",
+            body={"expectedVersion": 1, "allocations": [{"productId": CHOC, "allocatedQty": 3}]},
+        )[0]
+        == 200
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/allocations",
+            body={
+                "expectedVersion": 2,
+                "allocations": [{"productId": CHOC, "allocatedQty": 3}, {"productId": BUTTER, "allocatedQty": 0}],
+            },
+        )[0]
+        == 200
+    )
+    assert (
+        _call("PUT", f"/api/v1/show-and-sells/{enc_e}/allocations", body={"expectedVersion": 3, "allocations": "bad"})[
+            0
+        ]
+        == 400
+    )
+    assert (
+        _call(
+            "PUT", f"/api/v1/show-and-sells/{enc_e}/allocations", body={"expectedVersion": 3, "allocations": ["bad"]}
+        )[0]
+        == 400
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/allocations",
+            body={"expectedVersion": 3, "allocations": [{"productId": "NOPE", "allocatedQty": 1}]},
+        )[0]
+        == 400
+    )
+
+    # Create sale with We Owe + reserve + edit reducing We Owe clamps reservedQty & writes WE_OWE_RELEASE.
+    _, s1 = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/sales",
+        body={
+            "expectedVersion": 3,
+            "saleAt": "2026-10-10T16:00:00Z",
+            "paymentMethod": "pm-venmo",
+            "buyerName": "Pat",
+            "items": [{"productId": CHOC, "immediateQty": 1, "weOweQty": 3}],
+        },
+    )
+    sid1, wid1 = s1["sale"]["saleId"], s1["createdWeOwe"][0]["weOweId"]
+    enc_s1, enc_w1 = quote(sid1, safe=""), quote(wid1, safe="")
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/allocations",
+            body={"expectedVersion": 4, "allocations": [{"productId": CHOC, "allocatedQty": 0}]},
+        )[1]["error"]["details"]["subcode"]
+        == "ALLOCATION_BELOW_SOLD"
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/we-owe/{enc_w1}/reserve", body={"expectedVersion": 1, "qty": 3})[0]
+        == 200
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/sales/{enc_s1}",
+            body={
+                "expectedVersion": 4,
+                "saleAt": "2026-10-10T16:00:00Z",
+                "paymentMethod": "Cash",
+                "buyerName": "Pat",
+                "items": [
+                    {"productId": CHOC, "immediateQty": 1, "weOweQty": 1},
+                    {"productId": BUTTER, "immediateQty": 0, "weOweQty": 1},
+                ],
+            },
+        )[0]
+        == 200
+    )
+    ow1_after = _ledger().get_item(Key={"pk": UC_1, "sk": wid1})["Item"]
+    assert ow1_after["reservedQty"] == 1 and ow1_after["originalQty"] == 1 and ow1_after["version"] == 3
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/we-owe/{enc_w1}/release", body={"expectedVersion": 3, "quantity": 1})[0]
+        == 200
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/we-owe/{enc_w1}/reserve", body={"expectedVersion": 4, "quantity": 1})[0]
+        == 200
+    )
+    # Void sale with reserved unfulfilled We Owe restores stock, releases reservation, preserves originalQty.
+    st, v1 = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/sales/{enc_s1}/void",
+        body={"expectedVersion": 5, "reason": "Cancel", "idempotencyKey": "v-1"},
+    )
+    assert st == 200 and v1["sale"]["status"] == "VOIDED"
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/sales/{enc_s1}/void",
+            body={"expectedVersion": 5, "reason": "Cancel", "idempotencyKey": "v-1"},
+        )[0]
+        == 200
+    )
+    ow1_voided = _ledger().get_item(Key={"pk": UC_1, "sk": wid1})["Item"]
+    assert (
+        ow1_voided["status"] == "CLOSED"
+        and ow1_voided["originalQty"] == 1
+        and ow1_voided["cancelledQty"] == 1
+        and ow1_voided["reservedQty"] == 0
+    )
+
+    # Sale with fulfilled We Owe cannot be voided; missing/already-voided checks.
+    _, s2 = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/sales",
+        body={
+            "expectedVersion": 6,
+            "saleAt": "2026-10-10T16:00:00Z",
+            "paymentMethod": "Cash",
+            "buyerName": "Kim",
+            "items": [{"productId": CHOC, "immediateQty": 0, "weOweQty": 2}],
+        },
+    )
+    enc_s2, enc_w2 = quote(s2["sale"]["saleId"], safe=""), quote(s2["createdWeOwe"][0]["weOweId"], safe="")
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/we-owe/{enc_w2}/fulfill",
+            body={"expectedVersion": 1, "quantity": 1, "source": "EXTERNAL_COUNCIL"},
+        )[0]
+        == 200
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_e}/sales/{enc_s2}/void", body={"expectedVersion": 7})[1]["error"][
+            "details"
+        ]["subcode"]
+        == "WE_OWE_ALREADY_FULFILLED"
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/sales/{enc_s2}",
+            body={
+                "expectedVersion": 7,
+                "saleAt": "2026-10-10T16:00:00Z",
+                "paymentMethod": "Cash",
+                "buyerName": "Kim",
+                "items": [{"productId": CHOC, "immediateQty": 1, "weOweQty": 0}],
+            },
+        )[1]["error"]["details"]["subcode"]
+        == "WE_OWE_BELOW_FULFILLED"
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_e}/sales/SALE%23missing/void", body={"expectedVersion": 7})[0]
+        == 404
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/we-owe/{enc_w2}/cancel", body={"expectedVersion": 2, "quantity": 1})[0]
+        == 200
+    )
+
+    # Rounding draft & finalize input validation branches + reopen/inactive guards.
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/rounding-draft",
+            body={"expectedVersion": 7, "roundingDraftByProfileId": {AVERY_PID: -1}},
+        )[0]
+        == 400
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_e}/rounding-draft",
+            body={"expectedVersion": 7, "roundingDraftByProfileId": "bad"},
+        )[0]
+        == 400
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/finalize",
+            body={"expectedVersion": 7, "actualCashCents": 5000, "returnsByProductId": "bad"},
+        )[0]
+        == 400
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/finalize",
+            body={"expectedVersion": 7, "actualCashCents": 5000, "returnsByProductId": [{"no": 1}]},
+        )[0]
+        == 400
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_e}/finalize",
+            body={
+                "expectedVersion": 7,
+                "actualCashCents": 5000,
+                "returnsByProductId": [{"productId": CHOC, "actualReturnQty": 0}],
+            },
+        )[0]
+        == 409
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_e}/reopen", body={"expectedVersion": 7, "reason": "No"})[1][
+            "error"
+        ]["details"]["subcode"]
+        == "EVENT_NOT_FINALIZED"
+    )
+
+
+def test_common_helpers_and_remaining_edge_branches(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_base()
+    # require_caller_id None path, require_dict_body non-dict, actor_label fallback, _norm_id errors.
+    synth = HttpRequest("GET", "/", "/", {}, {}, {}, "", None, {}, None, None, False, False, False, "r1")
+    with pytest.raises(AppError) as unauth:
+        common.require_caller_id(synth)
+    assert unauth.value.error_code == ErrorCode.UNAUTHORIZED
+    assert (
+        common.actor_label(
+            HttpRequest("GET", "/", "/", {}, {}, {}, "", None, {}, "s", "ACCOUNT#s", False, False, False, "r1")
+        )
+        == "ACCOUNT#s"
+    )
+    with pytest.raises(AppError):
+        common.require_dict_body(["not-dict"])
+    with pytest.raises(AppError):
+        common.normalize_event_id("EVENT#bad#id")
+    with pytest.raises(AppError):
+        common.normalize_profile_id(123)
+
+    # is_unit_admin returns False for NOT_FOUND and re-raises unexpected errors.
+    assert common.is_unit_admin(f"ACCOUNT#{STRANGER_SUB}", UNIT_1) is False
+    monkeypatch.setattr(
+        common.unit_auth,
+        "verify_unit_admin",
+        lambda _a, _u: (_ for _ in ()).throw(AppError(ErrorCode.RESOURCE_BUSY, "busy")),
+    )
+    with pytest.raises(AppError) as busy_exc:
+        common.is_unit_admin(f"ACCOUNT#{ADMIN_SUB}", UNIT_1)
+    assert busy_exc.value.error_code == ErrorCode.RESOURCE_BUSY
+    monkeypatch.undo()
+
+    # Uniform 404 on missing pointers, missing event/we-owe rows, missing catalog.
+    for fn in (
+        lambda: common.load_event_context("EVENT#missing"),
+        lambda: common.load_event_for_admin(f"ACCOUNT#{ADMIN_SUB}", "EVENT#missing"),
+        lambda: common.load_we_owe_for_admin(f"ACCOUNT#{ADMIN_SUB}", "WE_OWE#missing"),
+        lambda: common.load_catalog_products("CATALOG#missing"),
+    ):
+        with pytest.raises(AppError) as nf:
+            fn()
+        assert nf.value.error_code == ErrorCode.NOT_FOUND
+
+    # Stale/missing share ownerAccountId -> NONE.
+    _shares().put_item(Item={"profileId": AVERY_PID, "targetAccountId": "ACCOUNT#no-owner", "permissions": ["WRITE"]})
+    _shares().put_item(
+        Item={
+            "profileId": AVERY_PID,
+            "targetAccountId": "ACCOUNT#gone-owner",
+            "ownerAccountId": "ACCOUNT#missing",
+            "permissions": ["WRITE"],
+        }
+    )
+    assert common.check_profile_access_level("ACCOUNT#no-owner", AVERY_PID) == "NONE"
+    assert common.check_profile_access_level("ACCOUNT#gone-owner", AVERY_PID) == "NONE"
+
+    # Non-FOUND AppError propagation in _uc_admin_uniform.
+    monkeypatch.setattr(
+        common.unit_auth,
+        "verify_unit_campaign_admin",
+        lambda _a, _u: (_ for _ in ()).throw(AppError(ErrorCode.RESOURCE_BUSY, "busy")),
+    )
+    _ledger().put_item(
+        Item={"pk": "EVENT_LOOKUP#EVENT#ghost", "sk": "POINTER", "unitId": UNIT_1, "unitCampaignId": UC_1}
+    )
+    with pytest.raises(AppError) as busy_uc:
+        common.load_event_for_admin(f"ACCOUNT#{ADMIN_SUB}", "EVENT#ghost")
+    assert busy_uc.value.error_code == ErrorCode.RESOURCE_BUSY
+    monkeypatch.undo()
+    with pytest.raises(AppError) as ghost_nf:
+        common.load_event_for_admin(f"ACCOUNT#{ADMIN_SUB}", "EVENT#ghost")
+    assert ghost_nf.value.error_code == ErrorCode.NOT_FOUND
+    _ledger().put_item(
+        Item={"pk": "WE_OWE_LOOKUP#WE_OWE#ghost", "sk": "POINTER", "unitId": UNIT_1, "unitCampaignId": UC_1}
+    )
+    with pytest.raises(AppError) as ghost_ow:
+        common.load_we_owe_for_admin(f"ACCOUNT#{ADMIN_SUB}", "WE_OWE#ghost")
+    assert ghost_ow.value.error_code == ErrorCode.NOT_FOUND
+
+    # append_balance_upsert insufficient stock and version=0 put path + payment matcher edge paths.
+    uow = TransactUnitOfWork()
+    with pytest.raises(AppError):
+        common.append_balance_upsert(
+            uow,
+            UC_1,
+            inv_d.ProductBalance(CARAMEL, 1, 0, 0, 1),
+            phys_delta=-2,
+            sold_delta=0,
+            now="2026-10-10T00:00:00Z",
+        )
+    created_bal = common.append_balance_upsert(
+        uow, UC_1, inv_d.ProductBalance(CARAMEL, 0, 0, 0, 0), phys_delta=2, sold_delta=0, now="2026-10-10T00:00:00Z"
+    )
+    assert created_bal["version"] == 1
+    assert (
+        common.normalize_sale_payload(
+            {"paymentMethod": 123, "items": [{"productId": CARAMEL}]},
+            [],
+            existing_sale={"lineItems": [{"productId": CARAMEL, "lineItemId": "ln-1"}]},
+        )["paymentMethodId"]
+        == 123
+    )
+    assert (
+        common.normalize_sale_payload({"paymentMethod": "unknown", "lineItems": "not-list"}, [])["paymentMethodId"]
+        == "unknown"
+    )
+    assert common.normalize_sale_payload(
+        {"lineItems": ["str-line"]}, [], existing_sale={"lineItems": [{"productId": CARAMEL, "lineItemId": "ln-1"}]}
+    )["lineItems"] == ["str-line"]
+    assert common.normalize_sale_payload(
+        {"lineItems": [{"productId": BUTTER}]},
+        [],
+        existing_sale={"lineItems": [{"productId": CARAMEL, "lineItemId": "ln-1"}]},
+    )["lineItems"] == [{"productId": BUTTER}]
+    assert (
+        common.format_allocation({"productId": CARAMEL, "showAndSellId": "EVENT#1", "startAt": "s", "endAt": "e"})[
+            "productName"
+        ]
+        == CARAMEL
+    )
+    assert events_ops._prep_slots("not-list") == "not-list"
+    assert common.now_iso().endswith("Z")
+
+    # Inactive UC rejects event creation and parent signup; cancel_slot_signup missing/admin checks; work missing/not-active.
+    _units().update_item(
+        Key={"pk": UC_1, "sk": "METADATA"},
+        UpdateExpression="SET isActive = :f",
+        ExpressionAttributeValues={":f": False},
+    )
+    assert _create_event()[1]["error"]["details"]["subcode"] == "UNIT_CAMPAIGN_INACTIVE"
+    _units().update_item(
+        Key={"pk": UC_1, "sk": "METADATA"}, UpdateExpression="SET isActive = :t", ExpressionAttributeValues={":t": True}
+    )
+    _, ev_c = _create_event(start="2026-10-10T15:00:00Z", end="2026-10-10T18:00:00Z")
+    enc_ec = quote(ev_c["event"]["showAndSellId"], safe="")
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_ec}/slots/SLOT%23missing/signups", body={"profileId": AVERY_PID})[0]
+        == 404
+    )
+    assert (
+        _call("DELETE", f"/api/v1/show-and-sells/{enc_ec}/slots/SLOT%23s1/signups/{quote(AVERY_PID, safe='')}")[0]
+        == 404
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_ec}/slots/SLOT%23s1/signups/{quote(AVERY_PID, safe='')}/work",
+            body={"actualMinutes": 0},
+        )[0]
+        == 404
+    )
+    _units().update_item(
+        Key={"pk": UC_1, "sk": "METADATA"},
+        UpdateExpression="SET isActive = :f",
+        ExpressionAttributeValues={":f": False},
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_ec}/slots/SLOT%23s1/signups", body={"profileId": AVERY_PID})[1][
+            "error"
+        ]["details"]["subcode"]
+        == "UNIT_CAMPAIGN_INACTIVE"
+    )
+    _units().update_item(
+        Key={"pk": UC_1, "sk": "METADATA"}, UpdateExpression="SET isActive = :t", ExpressionAttributeValues={":t": True}
+    )
+
+    # Re-signup after cancel reuses existing row and increments signup version; GUARD absent path on cancel_slot_signup.
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_ec}/slots/SLOT%23s1/signups", body={"profileId": AVERY_PID})[0]
+        == 201
+    )
+    _ledger().delete_item(Key={"pk": f"SCOUT_COMMIT#{AVERY_PID}", "sk": "GUARD"})
+    assert (
+        _call("DELETE", f"/api/v1/show-and-sells/{enc_ec}/slots/SLOT%23s1/signups/{quote(AVERY_PID, safe='')}")[0]
+        == 200
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_ec}/slots/SLOT%23s1/signups", body={"profileId": AVERY_PID})[1][
+            "signup"
+        ]["version"]
+        == 3
+    )
+
+    # REOPEN-02 re-finalize closing removed We Owe + missing approved finalization + zero-qty alloc cancel.
+    _set_clock(monkeypatch, "2026-10-10T16:00:00Z")
+    _seed_stock(UC_1, CARAMEL, 3)
+    _, ev_rf = _create_event(we_owe=True, products=[CARAMEL])
+    enc_rf = quote(ev_rf["event"]["showAndSellId"], safe="")
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_rf}/allocations",
+            body={"expectedVersion": 1, "allocations": [{"productId": CARAMEL, "allocatedQty": 2}]},
+        )[0]
+        == 200
+    )
+    _, s_rf = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_rf}/sales",
+        body={
+            "expectedVersion": 2,
+            "saleAt": "2026-10-10T16:00:00Z",
+            "paymentMethod": "Cash",
+            "buyerName": "Jo",
+            "items": [{"productId": CARAMEL, "immediateQty": 1, "weOweQty": 2}],
+        },
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_rf}/slots/SLOT%23s1/signups", body={"profileId": BLAKE_PID})[0]
+        == 201
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_rf}/slots/SLOT%23s1/signups/{quote(BLAKE_PID, safe='')}/work",
+            body={"actualMinutes": 60},
+        )[0]
+        == 200
+    )
+    # Reserve 1 on We Owe, finalize, reopen, void sale while REOPENED, re-finalize (closes We Owe & releases reserve).
+    enc_wrf = quote(s_rf["createdWeOwe"][0]["weOweId"], safe="")
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/we-owe/{enc_wrf}/reserve", body={"expectedVersion": 1, "quantity": 1})[0]
+        == 200
+    )
+    # Exercise finalize with a CANCELLED signup, a 0-minute signup, and a signup without campaignId.
+    ev_rf_id = ev_rf["event"]["showAndSellId"]
+    _ledger().put_item(
+        Item={
+            "pk": UC_1,
+            "sk": f"SIGNUP#{ev_rf_id}#SLOT#s1#{CHARLIE_PID}",
+            "showAndSellId": ev_rf_id,
+            "slotId": "SLOT#s1",
+            "scoutProfileId": CHARLIE_PID,
+            "status": "CANCELLED",
+            "actualMinutes": 0,
+            "version": 1,
+        }
+    )
+    _ledger().put_item(
+        Item={
+            "pk": UC_1,
+            "sk": f"SIGNUP#{ev_rf_id}#SLOT#s1#{DEVON_PID}",
+            "showAndSellId": ev_rf_id,
+            "slotId": "SLOT#s1",
+            "scoutProfileId": DEVON_PID,
+            "status": "ACTIVE",
+            "actualMinutes": 0,
+            "version": 1,
+        }
+    )
+    _ledger().put_item(
+        Item={
+            "pk": UC_1,
+            "sk": f"SIGNUP#{ev_rf_id}#SLOT#s1#{EMERY_PID}",
+            "showAndSellId": ev_rf_id,
+            "slotId": "SLOT#s1",
+            "scoutProfileId": EMERY_PID,
+            "status": "ACTIVE",
+            "actualMinutes": 60,
+            "version": 1,
+        }
+    )
+    _, f_rf = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_rf}/finalize",
+        body={"expectedVersion": 4, "returnsByProductId": {CARAMEL: 0}, "actualCashCents": 9000},
+    )
+    finalize_ops._subtract_one_credit(
+        TransactUnitOfWork(), UC_1, "EVENT#none", "CAMPAIGN#missing", "2026-10-10T00:00:00Z"
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_rf}/reopen", body={"expectedVersion": 5, "reason": "Fix"})[0] == 200
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_rf}/sales/{quote(s_rf['sale']['saleId'], safe='')}/void",
+            body={"expectedVersion": 6, "reason": "Drop"},
+        )[0]
+        == 200
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_rf}/finalize",
+            body={"expectedVersion": 7, "returnsByProductId": {CARAMEL: 1}, "actualCashCents": 0},
+        )[0]
+        == 200
+    )
+    assert _ledger().get_item(Key={"pk": UC_1, "sk": s_rf["createdWeOwe"][0]["weOweId"]})["Item"]["status"] == "CLOSED"
+    caramel_bal = _get_bal(CARAMEL)
+    assert caramel_bal["kernelPhysicalQty"] == 2 and caramel_bal["soldInPossessionQty"] == 0
+
+    # Missing approved finalization guard on reopen.
+    _ledger().update_item(
+        Key={"pk": UC_1, "sk": ev_rf_id},
+        UpdateExpression="SET approvedFinalizationId = :m",
+        ExpressionAttributeValues={":m": "FINAL#missing"},
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_rf}/reopen", body={"expectedVersion": 8, "reason": "Oops"})[1][
+            "error"
+        ]["details"]["subcode"]
+        == "FINALIZATION_MISSING"
+    )
+    assert f_rf["finalization"]["versionNumber"] == 1
+    assert sales_ops._load_sale_we_owe(UC_1, "SALE#none") == {}
+    with pytest.raises(AppError) as low_ow:
+        sales_ops._compute_reconciled_ow({"weOweId": "WE_OWE#1", "fulfilledQty": 2}, 1, preserve_original=False)
+    assert low_ow.value.details["subcode"] == "WE_OWE_BELOW_FULFILLED"
+
+    # Cover list_show_and_sells sale metrics (active + voided), get_show_and_sell with REMOVED member,
+    # PATCH weOweEnabled=False with voided We Owe sale, and void_sale on already-CLOSED linked We Owe.
+    _seed_member(UC_1, UNIT_1, "PROFILE#removed", "CAMPAIGN#removed", STRANGER_SUB, "Gone", status="REMOVED")
+    assert _call("GET", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC1}")[0] == 200
+    _set_clock(monkeypatch, "2026-10-10T10:00:00Z")
+    _, ev_m = _create_event(
+        start="2026-10-12T15:00:00Z",
+        end="2026-10-12T19:00:00Z",
+        we_owe=True,
+        products=[CHOC],
+        slots=[
+            {
+                "slotId": "SLOT#x1",
+                "label": "X1",
+                "startAt": "2026-10-12T15:00:00Z",
+                "endAt": "2026-10-12T16:00:00Z",
+                "capacity": 2,
+            },
+            {
+                "slotId": "SLOT#x2",
+                "label": "X2",
+                "startAt": "2026-10-12T17:00:00Z",
+                "endAt": "2026-10-12T18:00:00Z",
+                "capacity": 2,
+            },
+        ],
+    )
+    evm_id = ev_m["event"]["showAndSellId"]
+    enc_em = quote(evm_id, safe="")
+    # Allocate product with no BAL# row, then cancel after signup + orphaned signup + cancelled signup + unchanged scout.
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_em}/allocations",
+            body={"expectedVersion": 1, "allocations": [{"productId": CHOC, "allocatedQty": 0}]},
+        )[0]
+        == 200
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_em}/slots/SLOT%23x1/signups", body={"profileId": CHARLIE_PID})[0]
+        == 201
+    )
+    _ledger().put_item(
+        Item={
+            "pk": UC_1,
+            "sk": f"SIGNUP#{evm_id}#SLOT#x2#{DEVON_PID}",
+            "showAndSellId": evm_id,
+            "slotId": "SLOT#x2",
+            "scoutProfileId": DEVON_PID,
+            "status": "CANCELLED",
+            "actualMinutes": 0,
+            "version": 1,
+        }
+    )
+    assert (
+        _call(
+            "PUT",
+            f"/api/v1/show-and-sells/{enc_em}/slots",
+            body={
+                "expectedVersion": 3,
+                "slots": [
+                    {
+                        "slotId": "SLOT#x1",
+                        "label": "X1",
+                        "startAt": "2026-10-12T15:00:00Z",
+                        "endAt": "2026-10-12T16:00:00Z",
+                        "capacity": 2,
+                    },
+                    {
+                        "slotId": "SLOT#x2",
+                        "label": "X2",
+                        "startAt": "2026-10-12T17:15:00Z",
+                        "endAt": "2026-10-12T18:15:00Z",
+                        "capacity": 2,
+                    },
+                ],
+            },
+        )[0]
+        == 200
+    )
+    assert (
+        _call("PATCH", f"/api/v1/show-and-sells/{enc_em}", body={"expectedVersion": 4, "weOweEnabled": False})[0] == 200
+    )
+    assert _call("GET", f"/api/v1/show-and-sells/{enc_em}")[0] == 200
+    _ledger().put_item(
+        Item={
+            "pk": UC_1,
+            "sk": f"SIGNUP#{evm_id}#SLOT#orphan#{EMERY_PID}",
+            "showAndSellId": evm_id,
+            "slotId": "SLOT#orphan",
+            "scoutProfileId": EMERY_PID,
+            "status": "ACTIVE",
+            "actualMinutes": 0,
+            "version": 1,
+        }
+    )
+    assert (
+        _call("POST", f"/api/v1/show-and-sells/{enc_em}/cancel", body={"expectedVersion": 5, "reason": "Zero alloc"})[0]
+        == 200
+    )
+
+    # Void sale whose linked We Owe was already cancelled/CLOSED (fulfilledQty == 0).
+    _set_clock(monkeypatch, "2026-10-13T16:00:00Z")
+    _seed_stock(UC_1, CHOC, 2)
+    _, ev_v = _create_event(start="2026-10-13T15:00:00Z", end="2026-10-13T18:00:00Z", we_owe=True, products=[CHOC])
+    enc_ev = quote(ev_v["event"]["showAndSellId"], safe="")
+    _, s_v = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_ev}/sales",
+        body={
+            "expectedVersion": 1,
+            "saleAt": "2026-10-13T16:00:00Z",
+            "paymentMethod": "Cash",
+            "buyerName": "Bo",
+            "items": [{"productId": CHOC, "immediateQty": 0, "weOweQty": 1}],
+        },
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/we-owe/{quote(s_v['createdWeOwe'][0]['weOweId'], safe='')}/cancel",
+            body={"expectedVersion": 1, "quantity": 1},
+        )[0]
+        == 200
+    )
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_ev}/sales/{quote(s_v['sale']['saleId'], safe='')}/void",
+            body={"expectedVersion": 2, "reason": "Done"},
+        )[0]
+        == 200
+    )
+    # Active sale metrics in list_show_and_sells.
+    assert (
+        _call(
+            "POST",
+            f"/api/v1/show-and-sells/{enc_ev}/sales",
+            body={
+                "expectedVersion": 3,
+                "saleAt": "2026-10-13T16:00:00Z",
+                "paymentMethod": "Cash",
+                "items": [{"productId": CHOC, "immediateQty": 1, "weOweQty": 0}],
+            },
+        )[0]
+        == 201
+    )
+    listed = _call("GET", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC1}")[1]
+    assert any(e["saleCount"] == 1 for e in listed["events"])
+    # Stale campaign GSI row missing from base table -> 404 on opportunities.
+    orig_get_item = rest_show_and_sell.tables.campaigns.get_item
+    monkeypatch.setattr(rest_show_and_sell.tables.campaigns, "get_item", lambda **_kw: {})
+    assert (
+        _call("GET", f"/api/v1/show-and-sells/campaigns/{quote(AVERY_CID, safe='')}/opportunities", sub=AVERY_SUB)[0]
+        == 404
+    )
+    monkeypatch.setattr(rest_show_and_sell.tables.campaigns, "get_item", orig_get_item)
