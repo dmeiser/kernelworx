@@ -4,6 +4,7 @@ const startSpy = vi.fn();
 const dataSpy = vi.fn();
 const registerAuth = vi.fn();
 const registerMedia = vi.fn();
+const registerPos = vi.fn();
 const registerReport = vi.fn();
 const installBridge = vi.fn();
 const installHub = vi.fn();
@@ -23,6 +24,7 @@ vi.mock('htmx.org', () => ({
 vi.mock('../lib/amplify', () => ({}));
 vi.mock('../islands/auth-island', () => ({ registerAuthIslands: registerAuth }));
 vi.mock('../islands/media-admin-island', () => ({ registerMediaAdminIslands: registerMedia }));
+vi.mock('../islands/pos-island', () => ({ registerPosIslands: registerPos }));
 vi.mock('../islands/report-island', () => ({ registerReportIslands: registerReport }));
 vi.mock('./htmxBridge', () => ({ installAuthHubListener: installHub, installHtmxBridge: installBridge }));
 vi.mock('./toast', () => ({ installToastListeners: installToasts }));
@@ -35,10 +37,12 @@ describe('shell/main', () => {
     await import('./main');
     expect(registerAuth).toHaveBeenCalledTimes(1);
     expect(registerMedia).toHaveBeenCalledTimes(1);
+    expect(registerPos).toHaveBeenCalledTimes(1);
     expect(registerReport).toHaveBeenCalledTimes(1);
     expect(htmxConfig.includeIndicatorStyles).toBe(false);
     expect(htmxConfig.selfRequestsOnly).toBe(true);
     expect(htmxConfig.historyEnabled).toBe(false);
+    expect(htmxConfig.historyCacheSize).toBe(0);
     expect(htmxConfig.allowScriptTags).toBe(false);
     expect(htmxConfig.allowEval).toBe(false);
     expect(installHub).toHaveBeenCalledTimes(1);

@@ -640,19 +640,36 @@ function renderStandardInlineError(target: Element, status: number, bodyText: st
   appendStandardError(target, alert, pathname);
 }
 
+const SIMPLE_ID_SELECTOR_RE = /^#[^\s>+~[\]:.,()]+$/;
+
+export function resolveSelectorElement(selector: string | null): Element | null {
+  if (!selector) return null;
+  if (SIMPLE_ID_SELECTOR_RE.test(selector)) {
+    const byId = document.getElementById(selector.slice(1));
+    if (byId) return byId;
+  }
+  try {
+    return document.querySelector(selector);
+  } catch {
+    return null;
+  }
+}
+
 function findSelectErrorTarget(target: Element): Element | null {
   const selector = target.getAttribute('hx-target-error') ?? target.closest('form')?.getAttribute('hx-target-422');
-  return selector ? document.querySelector(selector) : null;
+  return resolveSelectorElement(selector ?? null);
 }
 
 function findSourceInlineErrorTarget(source: Element | null | undefined): Element | null {
   const selector = source ? readClosestAttr(source, 'hx-target-error') : null;
-  return selector ? document.querySelector(selector) : null;
+  return resolveSelectorElement(selector);
 }
 
 function resolveInlineErrorTarget(target: Element, source?: Element | null): Element | null {
-  const sourceTarget = findSourceInlineErrorTarget(source);
-  if (sourceTarget) return sourceTarget;
+  const sourceSelector = source ? readClosestAttr(source, 'hx-target-error') : null;
+  if (sourceSelector !== null) {
+    return resolveSelectorElement(sourceSelector);
+  }
   return target.tagName === 'SELECT' ? findSelectErrorTarget(target) : target;
 }
 
@@ -763,16 +780,16 @@ function readClosestAttr(elt: Element, attr: string): string | null {
   return elt.closest(`[${attr}]`)?.getAttribute(attr) ?? null;
 }
 
-function findErrorTargetSelector(elt: Element | null | undefined, status: number): string | null {
+function resolveErrorSlotSelector(elt: Element | null | undefined, status?: number): string | null {
   if (!elt) return null;
-  const exact = readClosestAttr(elt, `hx-target-${status}`);
-  if (exact) return exact;
-  return status === 404 ? null : readClosestAttr(elt, 'hx-target-422');
+  const byStatus = status !== undefined ? readClosestAttr(elt, `hx-target-${status}`) : null;
+  return byStatus ?? readClosestAttr(elt, 'hx-target-422') ?? readClosestAttr(elt, 'hx-target-error');
 }
 
 function isSwappable404(detail: ExtendedBeforeSwapDetails, pathname: string): boolean {
   if (detail.xhr.status !== 404) return false;
-  return isPublicBuyerPath(pathname) || Boolean(findErrorTargetSelector(resolveSourceElement(detail), 404));
+  const source = resolveSourceElement(detail);
+  return isPublicBuyerPath(pathname) || Boolean(source && readClosestAttr(source, 'hx-target-404'));
 }
 
 function isSwappablePublic503(detail: ExtendedBeforeSwapDetails, pathname: string): boolean {
@@ -787,19 +804,13 @@ function isSwappableHtmlStatus(detail: ExtendedBeforeSwapDetails, pathname: stri
   return isSwappable404(detail, pathname) || isSwappablePublic503(detail, pathname);
 }
 
-function findMutationErrorTargetSelector(elt: Element | null | undefined, status: number): string | null {
-  if (!elt) return null;
-  return readClosestAttr(elt, `hx-target-${status}`) ?? readClosestAttr(elt, 'hx-target-422');
-}
-
 function hasServerRetargetHeader(xhr: Pick<XMLHttpRequest, 'getResponseHeader'>): boolean {
   return Boolean(xhr.getResponseHeader?.('HX-Retarget'));
 }
 
 function applyErrorTarget(detail: ExtendedBeforeSwapDetails): void {
   if (!ERROR_TARGET_STATUSES.has(detail.xhr.status) || hasServerRetargetHeader(detail.xhr)) return;
-  const selector = findErrorTargetSelector(resolveSourceElement(detail), detail.xhr.status);
-  const targetEl = selector ? document.querySelector(selector) : null;
+  const targetEl = resolveSelectorElement(resolveErrorSlotSelector(resolveSourceElement(detail), detail.xhr.status));
   if (!targetEl) return;
   detail.target = targetEl;
   detail.swapOverride = 'innerHTML';
@@ -847,9 +858,9 @@ function handleBeforeRequest(evt: Event): void {
   const detail = (evt as CustomEvent<ExtendedBeforeRequestDetails | undefined>).detail;
   const xhr = detail?.xhr;
   if (!xhr) return;
-  clearSourceErrorSlot(detail);
   recordRequestRenderSeq(detail, xhr);
   recordRequestAuthEpoch(detail, xhr);
+  clearSourceErrorSlot(detail);
 }
 
 export function isStaleAuthXhr(xhr: XMLHttpRequest | undefined): boolean {
@@ -1011,8 +1022,7 @@ function startAuthRetry(detail: ExtendedResponseInfo): void {
 function handleMutationError(detail: ExtendedResponseInfo): void {
   const { xhr } = detail;
   const message = xhr.status >= 500 ? GENERIC_ERROR_TOAST : extractErrorMessage(xhr.responseText, xhr.status);
-  const selector = findMutationErrorTargetSelector(resolveSourceElement(detail), xhr.status);
-  const errorSlot = selector ? document.querySelector(selector) : null;
+  const errorSlot = resolveSelectorElement(resolveErrorSlotSelector(resolveSourceElement(detail), xhr.status));
   if (errorSlot) {
     clearEl(errorSlot);
     errorSlot.appendChild(createCallout('error', message));
@@ -1065,9 +1075,7 @@ function isManagedHtmxRequest(detail: Partial<ExtendedResponseInfo> | undefined)
 }
 
 function findNetworkErrorSlot(source: Element | null): Element | null {
-  if (!source) return null;
-  const selector = readClosestAttr(source, 'hx-target-error') ?? readClosestAttr(source, 'hx-target-422');
-  return selector ? document.querySelector(selector) : null;
+  return resolveSelectorElement(resolveErrorSlotSelector(source));
 }
 
 function shouldIgnoreTransportError(detail: Partial<ExtendedResponseInfo> | undefined): boolean {

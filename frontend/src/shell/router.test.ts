@@ -1,4 +1,4 @@
-/* cspell:ignore appbar */
+/* cspell:ignore appbar tablist tabpanel */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import htmx from 'htmx.org';
 import * as authUtils from '../lib/authUtils';
@@ -186,6 +186,45 @@ describe('shell/router', () => {
       panelId: 'kw-uc-tab-panel',
       shellKey: 'UNIT#1|UC#2',
       activeTab: 'inventory',
+    });
+    expect(resolveRoute('/units/1/campaigns/2/show-sells')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=show-sells',
+      apiPath: '/api/ui/show-and-sells/unit-campaigns/2',
+      panelId: 'kw-uc-tab-panel',
+      shellKey: 'UNIT#1|UC#2',
+      activeTab: 'show-sells',
+    });
+    expect(resolveRoute('/units/UNIT%231/campaigns/UC%232/we-owe')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=we-owe',
+      apiPath: '/api/ui/show-and-sells/unit-campaigns/UC%232/we-owe',
+      panelId: 'kw-uc-tab-panel',
+      shellKey: 'UNIT#1|UC#2',
+      activeTab: 'we-owe',
+    });
+    expect(resolveRoute('/units/u1/campaigns/uc2/show-sells/ev3')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/show-and-sells/ev3/shell?tab=slots',
+      apiPath: '/api/ui/show-and-sells/ev3/slots',
+      panelId: 'kw-ss-tab-panel',
+      shellKey: 'ss|UNIT#u1|UC#uc2|EVENT#ev3',
+      activeTab: 'slots',
+    });
+    for (const tab of ['slots', 'allocations', 'sales', 'print', 'finalization']) {
+      expect(resolveRoute(`/units/UNIT%231/campaigns/UC%232/show-sells/EVENT%233/${tab}`)).toEqual({
+        kind: 'authed',
+        shellPath: `/api/ui/show-and-sells/EVENT%233/shell?tab=${tab}`,
+        apiPath: `/api/ui/show-and-sells/EVENT%233/${tab}`,
+        panelId: 'kw-ss-tab-panel',
+        shellKey: 'ss|UNIT#1|UC#2|EVENT#3',
+        activeTab: tab,
+      });
+    }
+    expect(resolveRoute('/units/u1/campaigns/uc2/show-sells/ev3/unknown')).toEqual({ kind: 'unknown' });
+    expect(resolveRoute('/campaigns/CAMP%231/opportunities/')).toEqual({
+      kind: 'authed',
+      apiPath: '/api/ui/show-and-sells/campaigns/CAMP%231/opportunities',
     });
     expect(resolveRoute('/units/u1/campaigns/uc1/unknown')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/units/u1/campaigns/uc1/toString')).toEqual({ kind: 'unknown' });
@@ -1174,5 +1213,97 @@ describe('shell/router', () => {
     dlg.querySelector('form')!.dataset.idemRotated = '1';
     closeModalDialog(dlg);
     expect(dlg.querySelector('form')?.dataset.idemRotated).toBeUndefined();
+  });
+
+  it('reuses generic data-kw-shell-key Show & Sell shells, normalizes unprefixed keys, and syncs aria-labelledby', async () => {
+    const frame = installMockShellFrame();
+    const main = frame.querySelector('main')!;
+    main.innerHTML =
+      '<div data-kw-shell-key="ss|u1|uc2|ev3">' +
+      '<div role="tablist">' +
+      '<button id="tab-slots" type="button" role="tab" data-kw-tab="slots" aria-controls="kw-ss-tab-panel" aria-selected="true" class="kw-tab kw-tab--active"></button>' +
+      '<button id="tab-sales" type="button" role="tab" data-kw-tab="sales" aria-controls="kw-ss-tab-panel" aria-selected="false" class="kw-tab"></button>' +
+      '</div>' +
+      '<div id="kw-ss-tab-panel" data-kw-ss-panel></div>' +
+      '</div>';
+    document.getElementById('app')!.appendChild(frame);
+    const shellRoot = main.querySelector('[data-kw-shell-key]')!;
+    const panel = document.getElementById('kw-ss-tab-panel')!;
+    const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
+
+    await renderCurrentRoute('/units/UNIT%23u1/campaigns/UC%23uc2/show-sells/EVENT%23ev3/sales');
+    expect(ajaxSpy).toHaveBeenCalledTimes(1);
+    expect(ajaxSpy).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/show-and-sells/EVENT%23ev3/sales',
+      expect.objectContaining({ target: panel }),
+    );
+    expect(main.querySelector('[data-kw-shell-key]')).toBe(shellRoot);
+    expect(panel.getAttribute('aria-labelledby')).toBe('tab-sales');
+    expect(shellRoot.querySelector('#tab-sales')?.getAttribute('aria-selected')).toBe('true');
+
+    // Non-standard key format falls through cleanly to shell refetch.
+    main.innerHTML = '<div data-kw-shell-key="custom"></div><div id="kw-ss-tab-panel"></div>';
+    ajaxSpy.mockClear();
+    await renderCurrentRoute('/units/u1/campaigns/uc2/show-sells/ev3/slots');
+    expect(ajaxSpy).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/show-and-sells/ev3/shell?tab=slots',
+      expect.objectContaining({ target: main }),
+    );
+  });
+
+  it('aborts connected .htmx-request descendants before clearing DOM, ignores modified tab clicks, and replaces same-path navigate', async () => {
+    mountRouter();
+    const frame = installMockShellFrame();
+    const main = frame.querySelector('main')!;
+    const reqNode = document.createElement('div');
+    reqNode.className = 'htmx-request';
+    const nestedPanel = document.createElement('div');
+    nestedPanel.id = 'kw-ss-tab-panel';
+    main.append(reqNode, nestedPanel);
+    document.getElementById('app')!.appendChild(frame);
+    const triggerSpy = vi.mocked(htmx.trigger!);
+    triggerSpy.mockClear();
+    vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
+
+    await renderCurrentRoute('/units');
+    expect(triggerSpy).toHaveBeenCalledWith(reqNode, 'htmx:abort');
+    expect(triggerSpy).toHaveBeenCalledWith(nestedPanel, 'htmx:abort');
+
+    const tablist = document.createElement('div');
+    tablist.setAttribute('role', 'tablist');
+    const tabA = document.createElement('button');
+    tabA.id = 'kw-click-tab-a';
+    tabA.setAttribute('role', 'tab');
+    tabA.setAttribute('aria-selected', 'true');
+    tabA.setAttribute('aria-controls', 'kw-click-panel');
+    tabA.className = 'kw-tab kw-tab--active';
+    const tabB = document.createElement('button');
+    tabB.id = 'kw-click-tab-b';
+    tabB.setAttribute('role', 'tab');
+    tabB.setAttribute('aria-selected', 'false');
+    tabB.setAttribute('aria-controls', 'kw-click-panel');
+    tabB.className = 'kw-tab';
+    const panel = document.createElement('div');
+    panel.id = 'kw-click-panel';
+    tablist.append(tabA, tabB);
+    document.body.append(tablist, panel);
+
+    tabB.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
+    expect(tabA.getAttribute('aria-selected')).toBe('true');
+    expect(tabB.getAttribute('aria-selected')).toBe('false');
+
+    tabB.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    expect(tabB.getAttribute('aria-selected')).toBe('true');
+    expect(panel.getAttribute('aria-labelledby')).toBe('kw-click-tab-b');
+
+    const pushSpy = vi.spyOn(window.history, 'pushState');
+    const replaceSpy = vi.spyOn(window.history, 'replaceState');
+    window.history.replaceState({}, '', '/privacy');
+    replaceSpy.mockClear();
+    navigate('/privacy');
+    expect(replaceSpy).toHaveBeenCalledWith({}, '', '/privacy');
+    expect(pushSpy).not.toHaveBeenCalled();
   });
 });

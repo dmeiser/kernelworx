@@ -32,6 +32,7 @@ import {
   renderInlineError,
   renderMfaRequiredState,
   resolveAuthApiUrl,
+  resolveSelectorElement,
   scrollActiveTabIntoView,
   SHELL_FRAME_ID,
   wipeMfaDialogs,
@@ -2162,7 +2163,84 @@ describe('shell/htmxBridge', () => {
       }),
     );
     const fallbackTarget = document.createElement('div');
+    fallbackTarget.textContent = 'Keep existing content';
     renderInlineError(fallbackTarget, 500, JSON.stringify({ message: 'Fallback' }), '/units', missingBtn);
-    expect(fallbackTarget.querySelector('[role="alert"]')?.textContent).toContain('Fallback');
+    expect(fallbackTarget.textContent).toBe('Keep existing content');
+    expect(document.getElementById('kw-toast-region')?.textContent).toContain(GENERIC_ERROR_TOAST);
+  });
+
+  it('resolves hash IDs safely via getElementById and catches invalid CSS selectors', () => {
+    document.body.innerHTML =
+      '<div id="valid-id"></div><div id="UNIT#1"></div><div id="123"></div><div class="slot" data-k="1"></div>';
+
+    expect(resolveSelectorElement(null)).toBeNull();
+    expect(resolveSelectorElement('')).toBeNull();
+    expect(resolveSelectorElement('#valid-id')).toBe(document.getElementById('valid-id'));
+    expect(resolveSelectorElement('#UNIT#1')).toBe(document.getElementById('UNIT#1'));
+    expect(resolveSelectorElement('#123')).toBe(document.getElementById('123'));
+    expect(resolveSelectorElement('#does-not-exist')).toBeNull();
+    expect(resolveSelectorElement('#UNIT#missing')).toBeNull();
+    expect(resolveSelectorElement('.slot[data-k="1"]')).toBe(document.querySelector('.slot'));
+    expect(resolveSelectorElement('[invalid')).toBeNull();
+  });
+
+  it('consolidates error slot fallback and records render/auth state before clearing error slot', () => {
+    mountBridge();
+    document.body.innerHTML =
+      '<div id="err-fallback"></div>' +
+      '<form id="err-form" hx-target-error="#err-fallback"><button id="err-btn" type="submit">Go</button></form>';
+    const errFallback = document.getElementById('err-fallback')!;
+    const errBtn = document.getElementById('err-btn')!;
+
+    const swapDetail: Record<string, unknown> = {
+      xhr: {
+        status: 422,
+        responseText: '<p>bad</p>',
+        getResponseHeader: (h: string) => (h === 'Content-Type' ? 'text/html' : null),
+      },
+      elt: errBtn,
+      target: document.body,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swapDetail }));
+    expect(swapDetail.target).toBe(errFallback);
+    expect(swapDetail.shouldSwap).toBe(true);
+
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: {
+            status: 422,
+            responseText: JSON.stringify({ message: 'Fallback mutation error' }),
+            getResponseHeader: () => 'application/json',
+          },
+          elt: errBtn,
+          target: errBtn,
+          requestConfig: { verb: 'post', path: '/api/v1/units/u1', headers: {} },
+        },
+      }),
+    );
+    expect(errFallback.textContent).toContain('Fallback mutation error');
+
+    const callOrder: string[] = [];
+    const spyBtn = document.createElement('button');
+    spyBtn.closest = () => {
+      callOrder.push('clearSourceErrorSlot');
+      return null;
+    };
+    const xhr = Object.assign(new EventTarget(), { abort: vi.fn(), status: 200 }) as unknown as XMLHttpRequest;
+    vi.mocked(router.consumeTargetRenderSeq).mockImplementationOnce(() => {
+      callOrder.push('recordRequestRenderSeq');
+      return 7;
+    });
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', {
+        detail: { target: document.body, xhr, elt: spyBtn, requestConfig: { path: '/api/ui/units' } },
+      }),
+    );
+    expect(callOrder).toEqual(['recordRequestRenderSeq', 'clearSourceErrorSlot']);
+    clearCachedToken();
+    expect(isStaleAuthXhr(xhr)).toBe(true);
   });
 });

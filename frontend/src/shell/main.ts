@@ -15,6 +15,7 @@ import Alpine from '@alpinejs/csp';
 import htmx from 'htmx.org';
 import { registerAuthIslands } from '../islands/auth-island';
 import { registerMediaAdminIslands } from '../islands/media-admin-island';
+import { registerPosIslands } from '../islands/pos-island';
 import { registerReportIslands } from '../islands/report-island';
 import { registerAlpineComponents } from './alpineComponents';
 import { mountDevFooter } from './devFooter';
@@ -35,6 +36,7 @@ export function configureHtmx(): void {
 export function bootstrapShell(): void {
   registerAuthIslands();
   registerMediaAdminIslands();
+  registerPosIslands();
   registerReportIslands();
   configureHtmx();
   installAuthHubListener();

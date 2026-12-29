@@ -1,0 +1,120 @@
+/* cspell:ignore CALSCALE DTSTAMP PRODID TZID */
+import { describe, expect, it } from 'vitest';
+import { buildSignupIcs, type SignupIcsInput } from './buildSignupIcs';
+
+const encoder = new TextEncoder();
+
+function baseInput(overrides: Partial<SignupIcsInput> = {}): SignupIcsInput {
+  return {
+    showAndSellId: 'EVENT#ev-1',
+    slotId: 'SLOT#1',
+    profileId: 'PROFILE#avery',
+    summary: 'Show & Sell Shift',
+    startAt: '2026-07-15T15:00:00Z',
+    endAt: '2026-07-15T16:30:00Z',
+    timezone: 'America/Denver',
+    dtstamp: new Date('2026-07-01T12:00:00Z'),
+    ...overrides,
+  };
+}
+
+function unfold(ics: string): string {
+  return ics.replace(/\r\n /g, '');
+}
+
+describe('lib/buildSignupIcs', () => {
+  it('emits RFC 5545 VCALENDAR with deterministic UID, UTC DTSTAMP, and TZID wall-clock times across DST', () => {
+    const summer = buildSignupIcs(
+      baseInput({
+        locationName: 'Market Square',
+        address: '100 Main St, Denver, CO',
+        description: 'Bring apron',
+      }),
+    );
+    expect(summer.endsWith('\r\n')).toBe(true);
+    const flatSummer = unfold(summer);
+    expect(flatSummer).toContain('BEGIN:VCALENDAR\r\n');
+    expect(flatSummer).toContain('VERSION:2.0\r\n');
+    expect(flatSummer).toContain('PRODID:-//KernelWorx//Show and Sell//EN\r\n');
+    expect(flatSummer).toContain('CALSCALE:GREGORIAN\r\n');
+    expect(flatSummer).toContain('UID:EVENT_23ev-1.SLOT_231.PROFILE_23avery@kernelworx.app\r\n');
+    expect(flatSummer).toContain('DTSTAMP:20260701T120000Z\r\n');
+    expect(flatSummer).toContain('DTSTART;TZID=America/Denver:20260715T090000\r\n');
+    expect(flatSummer).toContain('DTEND;TZID=America/Denver:20260715T103000\r\n');
+    expect(flatSummer).toContain('LOCATION:Market Square\\, 100 Main St\\, Denver\\, CO\r\n');
+    expect(flatSummer).toContain('DESCRIPTION:Bring apron\r\n');
+    expect(flatSummer).toContain('END:VEVENT\r\nEND:VCALENDAR\r\n');
+
+    const winter = buildSignupIcs(
+      baseInput({
+        startAt: '2026-01-15T16:00:00Z',
+        endAt: '2026-01-15T18:00:00Z',
+        dtstamp: '2026-01-01T00:00:00Z',
+      }),
+    );
+    expect(unfold(winter)).toContain('DTSTART;TZID=America/Denver:20260115T090000\r\n');
+    expect(unfold(winter)).toContain('DTEND;TZID=America/Denver:20260115T110000\r\n');
+    expect(unfold(winter)).toContain('DTSTAMP:20260101T000000Z\r\n');
+
+    const midnight = buildSignupIcs(
+      baseInput({
+        startAt: '2026-07-15T06:00:00Z',
+        endAt: '2026-07-15T07:00:00Z',
+      }),
+    );
+    expect(unfold(midnight)).toContain('DTSTART;TZID=America/Denver:20260715T000000\r\n');
+  });
+
+  it('normalizes explicit UIDs, supports default dtstamp, and handles empty or partial LOCATION', () => {
+    const withDomain = buildSignupIcs(baseInput({ uid: 'custom-uid@example.org', locationName: 'Grocery Booth' }));
+    expect(unfold(withDomain)).toContain('UID:custom-uid@example.org\r\n');
+    expect(unfold(withDomain)).toContain('LOCATION:Grocery Booth\r\n');
+    expect(unfold(withDomain)).not.toContain('DESCRIPTION:');
+
+    const withoutDomain = buildSignupIcs(
+      baseInput({ uid: 'custom-id\r\nBAD', locationName: '   ', address: '', dtstamp: undefined }),
+    );
+    expect(unfold(withoutDomain)).toContain('UID:custom-idBAD@kernelworx.app\r\n');
+    expect(unfold(withoutDomain)).not.toContain('LOCATION:');
+    expect(unfold(withoutDomain)).toMatch(/DTSTAMP:\d{8}T\d{6}Z\r\n/);
+
+    const strippedEmptyUid = buildSignupIcs(baseInput({ uid: '!!!' }));
+    expect(unfold(strippedEmptyUid)).toContain('UID:EVENT_23ev-1.SLOT_231.PROFILE_23avery@kernelworx.app\r\n');
+  });
+
+  it('falls back to UTC Z for invalid or unsafe timezones and throws on invalid dates', () => {
+    const badTz = buildSignupIcs(baseInput({ timezone: 'Not/A_Zone' }));
+    expect(unfold(badTz)).toContain('DTSTART:20260715T150000Z\r\n');
+    expect(unfold(badTz)).not.toContain('TZID=');
+
+    const injectedTz = buildSignupIcs(baseInput({ timezone: 'America/Denver\r\nX-EVIL:1' }));
+    expect(unfold(injectedTz)).toContain('DTSTART:20260715T150000Z\r\n');
+    expect(unfold(injectedTz)).not.toContain('X-EVIL');
+
+    expect(() => buildSignupIcs(baseInput({ startAt: 'not-a-date' }))).toThrow(/Invalid startAt/);
+    expect(() => buildSignupIcs(baseInput({ endAt: 'bad' }))).toThrow(/Invalid endAt/);
+  });
+
+  it('escapes RFC 5545 delimiters, strips control characters, and blocks CRLF property injection', () => {
+    const ics = buildSignupIcs(
+      baseInput({
+        summary: 'Booth; A, B\\C\r\nX-INJECTED:1\u0000\u0007\rline2\nline3',
+      }),
+    );
+    const flat = unfold(ics);
+    expect(flat).toContain('SUMMARY:Booth\\; A\\, B\\\\C\\nX-INJECTED:1\\nline2\\nline3\r\n');
+    expect(ics).not.toMatch(/\r\nX-INJECTED:/);
+  });
+
+  it('folds long multi-byte UTF-8 lines at 75 octets without splitting code points and caps at 65536 bytes', () => {
+    const summary = `Café 🌟 Popcorn ${'🍿'.repeat(30)}`;
+    const ics = buildSignupIcs(baseInput({ summary }));
+    const physicalLines = ics.split('\r\n').filter((line) => line.length > 0);
+    for (const line of physicalLines) {
+      expect(encoder.encode(line).byteLength).toBeLessThanOrEqual(75);
+    }
+    expect(unfold(ics)).toContain(`SUMMARY:${summary}\r\n`);
+
+    expect(() => buildSignupIcs(baseInput({ description: 'A'.repeat(66000) }))).toThrow(/65536 byte limit/);
+  });
+});

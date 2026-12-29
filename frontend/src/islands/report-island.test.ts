@@ -5,7 +5,13 @@ vi.mock('htmx.org', () => ({
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as reportExport from '../lib/reportExport';
 import * as bridge from '../shell/htmxBridge';
-import { KwReportViewer, registerReportIslands } from './report-island';
+import {
+  KwIcsButton,
+  KwPrintSheets,
+  KwReportViewer,
+  type PrintSheetsConfig,
+  registerReportIslands,
+} from './report-island';
 
 function createDeferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve!: (value: T) => void;
@@ -43,9 +49,11 @@ describe('islands/report-island', () => {
     vi.unstubAllGlobals();
   });
 
-  it('registers kw-report-viewer idempotently', () => {
+  it('registers kw-report-viewer, kw-ics-button, and kw-print-sheets idempotently', () => {
     registerReportIslands();
     expect(customElements.get('kw-report-viewer')).toBe(KwReportViewer);
+    expect(customElements.get('kw-ics-button')).toBe(KwIcsButton);
+    expect(customElements.get('kw-print-sheets')).toBe(KwPrintSheets);
   });
 
   it('renders loading spinner on desktop, then populated integer-cent table and CSV/XLSX exports', async () => {
@@ -252,5 +260,164 @@ describe('islands/report-island', () => {
       '/api/v1/campaigns/camp-paged/orders?limit=100',
       '/api/v1/campaigns/camp-paged/orders?limit=100&nextToken=tok-2',
     ]);
+  });
+
+  it('downloads RFC 5545 .ics file from kw-ics-button and handles invalid date errors', () => {
+    const createObjectURL = vi.fn().mockReturnValue('blob:ics-test');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL }));
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const btnHost = document.createElement('kw-ics-button');
+    btnHost.setAttribute('data-show-and-sell-id', 'ev-1');
+    btnHost.setAttribute('data-slot-id', 'slot#1');
+    btnHost.setAttribute('data-profile-id', 'prof-1');
+    btnHost.setAttribute('data-summary', 'Morning Booth');
+    btnHost.setAttribute('data-location', 'Main Market');
+    btnHost.setAttribute('data-address', '123 Oak St');
+    btnHost.setAttribute('data-start-at', '2026-07-15T15:00:00Z');
+    btnHost.setAttribute('data-end-at', '2026-07-15T16:30:00Z');
+    btnHost.setAttribute('data-timezone', 'America/Denver');
+    document.body.appendChild(btnHost);
+
+    btnHost.querySelector<HTMLButtonElement>('button')!.click();
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:ics-test');
+
+    const customBtn = document.createElement('kw-ics-button');
+    customBtn.setAttribute('data-label', 'Save Shift');
+    customBtn.setAttribute('data-filename', 'custom.ics');
+    customBtn.setAttribute('data-uid', 'fixed-uid@kernelworx.app');
+    customBtn.setAttribute('data-start-at', '2026-07-15T15:00:00Z');
+    customBtn.setAttribute('data-end-at', '2026-07-15T16:30:00Z');
+    document.body.appendChild(customBtn);
+    expect(customBtn.textContent).toContain('Save Shift');
+    customBtn.querySelector<HTMLButtonElement>('button')!.click();
+    expect(createObjectURL).toHaveBeenCalledTimes(2);
+
+    const defaultSlotBtn = document.createElement('kw-ics-button');
+    defaultSlotBtn.setAttribute('data-start-at', '2026-07-15T15:00:00Z');
+    defaultSlotBtn.setAttribute('data-end-at', '2026-07-15T16:30:00Z');
+    document.body.appendChild(defaultSlotBtn);
+    defaultSlotBtn.querySelector<HTMLButtonElement>('button')!.click();
+    expect(createObjectURL).toHaveBeenCalledTimes(3);
+
+    const errBtn = document.createElement('kw-ics-button');
+    errBtn.setAttribute('data-start-at', 'bad-date');
+    errBtn.setAttribute('data-end-at', 'bad-date');
+    document.body.appendChild(errBtn);
+    errBtn.querySelector<HTMLButtonElement>('button')!.click();
+    expect(document.querySelector('#kw-toast-region [role="alert"]')?.textContent).toContain(
+      'Failed to generate calendar invite.',
+    );
+  });
+
+  it('renders kw-print-sheets for 0-sale events, embeds data: QR bytes, invokes window.print, and handles failures', async () => {
+    const missing = document.createElement('kw-print-sheets');
+    document.body.appendChild(missing);
+    expect(missing.querySelector('[role="alert"]')?.textContent).toContain('Unable to load print sheet');
+
+    const invalid = document.createElement('kw-print-sheets');
+    invalid.setAttribute('data-config', '{invalid');
+    document.body.appendChild(invalid);
+    expect(invalid.querySelector('[role="alert"]')?.textContent).toContain('Unable to load print sheet');
+
+    const qrBytes = new Uint8Array([137, 80, 78, 71]).buffer;
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(qrBytes, { status: 200, headers: { 'content-type': 'image/png; charset=binary' } }),
+      )
+      .mockResolvedValueOnce(
+        new Response(qrBytes, { status: 200, headers: { 'content-type': 'application/octet-stream' } }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockRejectedValueOnce(new Error('offline'));
+
+    const config: PrintSheetsConfig = {
+      locationName: 'Market Square',
+      address: '100 Main St',
+      dateRange: 'July 15, 2026 9:00 AM - 12:00 PM',
+      products: [
+        { productName: 'Caramel Corn', priceCents: 3000, allocatedQty: 4 },
+        { productName: 'Butter Popcorn', priceCents: 2000 },
+      ],
+      paymentMethods: [
+        { displayName: 'Venmo', qrCodeUrl: 'https://example.com/venmo.png' },
+        { displayName: 'Custom', qrCodeUrl: 'https://example.com/custom.bin' },
+        { displayName: 'Missing404', qrCodeUrl: 'https://example.com/missing.png' },
+        { displayName: 'Offline', qrCodeUrl: 'https://example.com/offline.png' },
+        { displayName: 'Unsafe', qrCodeUrl: 'javascript:alert(1)' },
+        { displayName: 'Zelle' },
+      ],
+    };
+
+    const sheet = document.createElement('kw-print-sheets');
+    const script = document.createElement('script');
+    script.type = 'application/json';
+    script.setAttribute('data-kw-print-config', '');
+    script.textContent = JSON.stringify(config);
+    sheet.appendChild(script);
+    const readySpy = vi.fn();
+    sheet.addEventListener('kw:print-qr-ready', readySpy);
+    document.body.appendChild(sheet);
+
+    await vi.waitFor(() => expect(sheet.getAttribute('data-qr-ready')).toBe('true'));
+    expect(readySpy).toHaveBeenCalledTimes(1);
+    expect(sheet.textContent).toContain('Market Square');
+    expect(sheet.textContent).toContain('100 Main St');
+    expect(sheet.querySelector('[data-print-timestamp]')?.textContent).toContain('Generated');
+    expect(fetchSpy.mock.calls[0][1]).toEqual(
+      expect.objectContaining({ referrerPolicy: 'no-referrer', credentials: 'omit' }),
+    );
+    const imgs = Array.from(sheet.querySelectorAll<HTMLImageElement>('img.kw-print-qr-img'));
+    expect(imgs).toHaveLength(2);
+    expect(imgs[0].src.startsWith('data:image/png;base64,')).toBe(true);
+    expect(imgs[0].referrerPolicy).toBe('no-referrer');
+    expect(imgs[1].src.startsWith('data:image/png;base64,')).toBe(true);
+    expect(sheet.textContent).toContain('QR unavailable offline');
+    expect(sheet.textContent).toContain('No QR code');
+
+    const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
+    sheet.querySelector<HTMLButtonElement>('[data-print-sheets-btn]')!.click();
+    expect(printSpy).toHaveBeenCalledTimes(1);
+
+    const emptySheet = document.createElement('kw-print-sheets');
+    emptySheet.setAttribute(
+      'data-config',
+      JSON.stringify({
+        locationName: 'Zero Event',
+        dateRange: 'July 16, 2026',
+        products: [],
+        paymentMethods: [],
+      }),
+    );
+    document.body.appendChild(emptySheet);
+    await vi.waitFor(() => expect(emptySheet.getAttribute('data-qr-ready')).toBe('true'));
+    expect(emptySheet.textContent).toContain('No products configured for this event.');
+
+    let resolveLate!: (res: Response) => void;
+    fetchSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    const detached = document.createElement('kw-print-sheets');
+    detached.setAttribute(
+      'data-config',
+      JSON.stringify({
+        locationName: 'Abort Event',
+        dateRange: 'July 17, 2026',
+        products: [],
+        paymentMethods: [{ displayName: 'Venmo', qrCodeUrl: 'https://example.com/slow.png' }],
+      }),
+    );
+    document.body.appendChild(detached);
+    detached.remove();
+    resolveLate(new Response(qrBytes, { status: 200 }));
+    await Promise.resolve();
+    expect(detached.getAttribute('data-qr-ready')).toBeNull();
   });
 });

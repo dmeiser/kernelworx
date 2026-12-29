@@ -1,4 +1,4 @@
-/* cspell:ignore appbar */
+/* cspell:ignore appbar tablist */
 import htmx from 'htmx.org';
 import { handleSignOutAndRedirect } from '../lib/authUtils';
 import { getSafeRedirect, sanitizeRedirect } from '../lib/redirect';
@@ -11,6 +11,7 @@ import {
   redirectToLogin,
   refreshIdToken,
   renderInlineError,
+  resolveSelectorElement,
   scrollActiveTabIntoView,
   SHELL_FRAME_ID,
 } from './htmxBridge';
@@ -20,13 +21,18 @@ const APP_ROOT_ID = 'app';
 const CAMPAIGN_PANEL_ID = 'kw-campaign-tab-panel';
 const PROFILE_CAMPAIGNS_PANEL_ID = 'kw-profile-campaigns-panel';
 const UNIT_CAMPAIGN_PANEL_ID = 'kw-uc-tab-panel';
+const SHOW_AND_SELL_PANEL_ID = 'kw-ss-tab-panel';
 const SILENT_INDICATOR_ATTR = 'hx-indicator';
 const PANEL_SELECTORS_BY_ID: Record<string, string> = {
   'kw-campaign-tab-panel': '[data-kw-campaign-panel]',
   'kw-profile-campaigns-panel': '[data-kw-profile-campaigns-panel]',
   'kw-uc-tab-panel': '[data-kw-unit-campaign-panel]',
+  'kw-ss-tab-panel': '[data-kw-ss-panel]',
   'kw-user-data-tab-panel': '[data-kw-admin-user-panel]',
 };
+const MOUNTED_PANEL_SELECTOR = Object.entries(PANEL_SELECTORS_BY_ID)
+  .map(([id, attr]) => `#${id}, ${attr}`)
+  .join(', ');
 let renderSeq = 0;
 const targetRenderSequenceMap = new WeakMap<Element, number>();
 
@@ -79,6 +85,21 @@ function handleRenderAjaxError(target: HTMLElement, err: unknown, seq: number, s
 
 function abortTarget(target: Element): void {
   htmx.trigger?.(target, 'htmx:abort');
+}
+
+function addConnectedNodes(targets: Set<Element>, nodes: NodeListOf<Element>): void {
+  for (const node of nodes) {
+    if (node.isConnected) targets.add(node);
+  }
+}
+
+function abortInFlightDescendants(container: Element): void {
+  const targets = new Set<Element>();
+  addConnectedNodes(targets, container.querySelectorAll('.htmx-request'));
+  addConnectedNodes(targets, container.querySelectorAll(MOUNTED_PANEL_SELECTOR));
+  for (const node of targets) {
+    abortTarget(node);
+  }
 }
 
 function buildRenderAjaxOptions(
@@ -235,13 +256,32 @@ function resolveCampaignSubRoute(pathname: string): ResolvedRoute | null {
   return matchBareCampaignRoute(pathname);
 }
 
+function normalizePrefix(prefix: string, raw: string): string {
+  const decoded = safeDecodeSegment(raw);
+  if (!decoded || decoded.includes('#')) return decoded;
+  return `${prefix}#${decoded}`;
+}
+
+function normalizeShellKey(rawKey: string): string {
+  const parts = rawKey.split('|');
+  if (parts.length === 2) {
+    return `${normalizePrefix('UNIT', parts[0])}|${normalizePrefix('UC', parts[1])}`;
+  }
+  if (parts.length === 4 && parts[0] === 'ss') {
+    return `ss|${normalizePrefix('UNIT', parts[1])}|${normalizePrefix('UC', parts[2])}|${normalizePrefix('EVENT', parts[3])}`;
+  }
+  return rawKey;
+}
+
 const UNIT_CAMPAIGN_TAB_ROUTES = {
   overview: (uid: string, ucId: string) => `/api/ui/units/${uid}/campaigns/${ucId}`,
   inventory: (_uid: string, ucId: string) => `/api/ui/inventory/unit-campaigns/${ucId}/panel`,
   fulfillment: (_uid: string, ucId: string) => `/api/ui/inventory/unit-campaigns/${ucId}/fulfillment`,
+  'show-sells': (_uid: string, ucId: string) => `/api/ui/show-and-sells/unit-campaigns/${ucId}`,
+  'we-owe': (_uid: string, ucId: string) => `/api/ui/show-and-sells/unit-campaigns/${ucId}/we-owe`,
 } satisfies Record<string, (uid: string, ucId: string) => string>;
 
-export type UnitCampaignTab = keyof typeof UNIT_CAMPAIGN_TAB_ROUTES;
+type UnitCampaignTab = keyof typeof UNIT_CAMPAIGN_TAB_ROUTES;
 
 function isUnitCampaignTab(value: string): value is UnitCampaignTab {
   return Object.hasOwn(UNIT_CAMPAIGN_TAB_ROUTES, value);
@@ -255,7 +295,7 @@ function buildUnitCampaignRoute(uidRaw: string, ucIdRaw: string, tab: UnitCampai
     shellPath: `/api/ui/units/${uid}/campaigns/${ucId}/shell?tab=${tab}`,
     apiPath: UNIT_CAMPAIGN_TAB_ROUTES[tab](uid, ucId),
     panelId: UNIT_CAMPAIGN_PANEL_ID,
-    shellKey: `${safeDecodeSegment(uidRaw)}|${safeDecodeSegment(ucIdRaw)}`,
+    shellKey: `${normalizePrefix('UNIT', uidRaw)}|${normalizePrefix('UC', ucIdRaw)}`,
     activeTab: tab,
   };
 }
@@ -264,6 +304,28 @@ function matchUnitCampaignTabRoute(pathname: string): ResolvedRoute | null {
   const match = /^\/units\/([^/]+)\/campaigns\/([^/]+)\/([^/]+)\/?$/.exec(pathname);
   if (!match || !isUnitCampaignTab(match[3])) return null;
   return buildUnitCampaignRoute(match[1], match[2], match[3]);
+}
+
+const SHOW_AND_SELL_TABS = new Set(['slots', 'allocations', 'sales', 'print', 'finalization']);
+
+function buildShowAndSellRoute(uidRaw: string, ucIdRaw: string, ssIdRaw: string, tab: string): ResolvedRoute {
+  const ssId = safeEncodeSegment(ssIdRaw);
+  return {
+    kind: 'authed',
+    shellPath: `/api/ui/show-and-sells/${ssId}/shell?tab=${tab}`,
+    apiPath: `/api/ui/show-and-sells/${ssId}/${tab}`,
+    panelId: SHOW_AND_SELL_PANEL_ID,
+    shellKey: `ss|${normalizePrefix('UNIT', uidRaw)}|${normalizePrefix('UC', ucIdRaw)}|${normalizePrefix('EVENT', ssIdRaw)}`,
+    activeTab: tab,
+  };
+}
+
+function matchShowAndSellRoute(pathname: string): ResolvedRoute | null {
+  const match = /^\/units\/([^/]+)\/campaigns\/([^/]+)\/show-sells\/([^/]+)(?:\/([^/]+))?\/?$/.exec(pathname);
+  if (!match) return null;
+  const tab = match[4] ?? 'slots';
+  if (!SHOW_AND_SELL_TABS.has(tab)) return null;
+  return buildShowAndSellRoute(match[1], match[2], match[3], tab);
 }
 
 const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
@@ -298,6 +360,12 @@ const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
       kind: 'authed',
       apiPath: `/api/ui/catalogs/${safeEncodeSegment(m[1])}/preview`,
     })),
+  (p) =>
+    matchRegex(p, /^\/campaigns\/([^/]+)\/opportunities\/?$/, (m) => ({
+      kind: 'authed',
+      apiPath: `/api/ui/show-and-sells/campaigns/${safeEncodeSegment(m[1])}/opportunities`,
+    })),
+  matchShowAndSellRoute,
   matchUnitCampaignTabRoute,
   (p) =>
     matchRegex(p, /^\/units\/([^/]+)\/campaigns\/([^/]+)\/?$/, (m) => buildUnitCampaignRoute(m[1], m[2], 'overview')),
@@ -349,6 +417,7 @@ function renderStaticPage(
   root: HTMLElement,
   page: 'landing' | 'privacy' | 'story' | 'login' | 'signup' | 'forgot-password',
 ): void {
+  abortInFlightDescendants(root);
   clearEl(root);
   if (page === 'landing') {
     root.appendChild(renderLandingPage());
@@ -367,6 +436,7 @@ function renderStaticPage(
 
 async function renderPublicApiPage(root: HTMLElement, apiPath: string, seq: number): Promise<void> {
   setRobotsNoIndex(true);
+  abortInFlightDescendants(root);
   clearEl(root);
   root.appendChild(el('div', { className: 'kw-public-loading', children: [createSpinner('Loading')] }));
   await ajaxForRender(root, apiPath, seq, { headers: { 'HX-Request': 'true' } });
@@ -383,6 +453,7 @@ async function ensureShellFrame(root: HTMLElement, seq: number): Promise<HTMLEle
   if (existingMain) {
     return existingMain;
   }
+  abortInFlightDescendants(root);
   clearEl(root);
   const frame = el('div', { attrs: { id: SHELL_FRAME_ID } });
   root.appendChild(frame);
@@ -412,6 +483,7 @@ function findMountedPanelSlot(mainEl: HTMLElement, panelId?: string): HTMLElemen
 
 function preparePanelSlot(bodySlot: HTMLElement): void {
   if (bodySlot.querySelector('[role="progressbar"]')) return;
+  abortInFlightDescendants(bodySlot);
   clearEl(bodySlot);
   const spinner = createSpinner('Loading content');
   if (bodySlot.id === CAMPAIGN_PANEL_ID) {
@@ -447,6 +519,7 @@ async function loadSimpleAuthedPage(
   currentPath: string,
   seq: number,
 ): Promise<void> {
+  abortInFlightDescendants(mainEl);
   clearEl(mainEl);
   restoreModalDrawerIfNoOpenDialog();
   const spinner = createSpinner('Loading page');
@@ -468,30 +541,58 @@ async function loadPanelIntoSlot(
   await ajaxForRender(bodySlot, route.apiPath, seq, route.panelBootstrap ? { silent: true } : undefined);
 }
 
-function syncMountedUcTabs(shellRoot: Element, activeTab: string | undefined): void {
-  for (const tab of shellRoot.querySelectorAll('[role="tab"][data-uc-tab]')) {
-    const active = tab.getAttribute('data-uc-tab') === activeTab;
-    tab.setAttribute('aria-selected', String(active));
-    tab.classList.toggle('kw-tab--active', active);
+function readTabKeyAttr(tab: Element): string | null {
+  return tab.getAttribute('data-kw-tab') ?? tab.getAttribute('data-uc-tab');
+}
+
+function queryMountedTabs(shellRoot: Element): NodeListOf<Element> {
+  const generic = shellRoot.querySelectorAll('[role="tab"][data-kw-tab]');
+  return generic.length > 0 ? generic : shellRoot.querySelectorAll('[role="tab"][data-uc-tab]');
+}
+
+function setPanelLabelledBy(panel: HTMLElement | null, activeTabEl: Element | null): void {
+  if (panel && activeTabEl?.id) {
+    panel.setAttribute('aria-labelledby', activeTabEl.id);
   }
 }
 
-function findMountedUcShell(mainEl: HTMLElement, shellKey: string | undefined): Element | null {
-  if (!shellKey) return null;
-  const shellRoot = mainEl.querySelector('[data-uc-shell-key]');
-  return shellRoot?.getAttribute('data-uc-shell-key') === shellKey ? shellRoot : null;
+function syncMountedShellTabs(shellRoot: Element, activeTab: string | undefined, bodySlot: HTMLElement): void {
+  let activeTabEl: Element | null = null;
+  for (const tab of queryMountedTabs(shellRoot)) {
+    const active = readTabKeyAttr(tab) === activeTab;
+    tab.setAttribute('aria-selected', String(active));
+    tab.classList.toggle('kw-tab--active', active);
+    if (active) activeTabEl = tab;
+  }
+  setPanelLabelledBy(bodySlot, activeTabEl);
 }
 
-async function tryReuseMountedUcShell(mainEl: HTMLElement, route: ShellAuthedRoute, seq: number): Promise<boolean> {
-  const shellRoot = findMountedUcShell(mainEl, route.shellKey);
+function readShellKeyAttr(shellRoot: Element): string | null {
+  return shellRoot.getAttribute('data-kw-shell-key') ?? shellRoot.getAttribute('data-uc-shell-key');
+}
+
+function shellKeyMatches(shellRoot: Element, expectedKey: string): boolean {
+  const raw = readShellKeyAttr(shellRoot);
+  return raw !== null && normalizeShellKey(raw) === normalizeShellKey(expectedKey);
+}
+
+function findMountedShell(mainEl: HTMLElement, shellKey: string | undefined): Element | null {
+  if (!shellKey) return null;
+  const shellRoot = mainEl.querySelector('[data-kw-shell-key]') ?? mainEl.querySelector('[data-uc-shell-key]');
+  return shellRoot && shellKeyMatches(shellRoot, shellKey) ? shellRoot : null;
+}
+
+async function tryReuseMountedShell(mainEl: HTMLElement, route: ShellAuthedRoute, seq: number): Promise<boolean> {
+  const shellRoot = findMountedShell(mainEl, route.shellKey);
   const bodySlot = shellRoot ? findMountedPanelSlot(mainEl, route.panelId) : null;
   if (!shellRoot || !bodySlot) return false;
-  syncMountedUcTabs(shellRoot, route.activeTab);
+  syncMountedShellTabs(shellRoot, route.activeTab, bodySlot);
   await loadPanelIntoSlot(bodySlot, route, seq);
   return true;
 }
 
 async function mountShellAndPanel(mainEl: HTMLElement, route: ShellAuthedRoute, seq: number): Promise<void> {
+  abortInFlightDescendants(mainEl);
   clearEl(mainEl);
   restoreModalDrawerIfNoOpenDialog();
   mainEl.appendChild(createSpinner('Loading page'));
@@ -502,7 +603,7 @@ async function mountShellAndPanel(mainEl: HTMLElement, route: ShellAuthedRoute, 
 }
 
 async function loadShellAuthedPage(mainEl: HTMLElement, route: ShellAuthedRoute, seq: number): Promise<void> {
-  if (await tryReuseMountedUcShell(mainEl, route, seq)) return;
+  if (await tryReuseMountedShell(mainEl, route, seq)) return;
   await mountShellAndPanel(mainEl, route, seq);
 }
 
@@ -578,13 +679,18 @@ export async function renderCurrentRoute(pathname = window.location.pathname): P
   }
 }
 
+function updateHistoryState(safePath: string, replace: boolean): void {
+  const currentPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (replace || safePath === currentPath) {
+    window.history.replaceState({}, '', safePath);
+    return;
+  }
+  window.history.pushState({}, '', safePath);
+}
+
 export function navigate(path: string, replace = false): void {
   const safePath = sanitizeRedirect(path, '/home');
-  if (replace) {
-    window.history.replaceState({}, '', safePath);
-  } else {
-    window.history.pushState({}, '', safePath);
-  }
+  updateHistoryState(safePath, replace);
   if (!window.location.hash) {
     window.scrollTo?.(0, 0);
   }
@@ -839,9 +945,9 @@ function tryHandleNavClick(target: Element, event: MouseEvent): void {
 
 function prepareAdminTabLoading(tab: Element): void {
   if (tab.getAttribute('hx-get') !== '/api/ui/admin/catalogs') return;
-  const targetSelector = tab.getAttribute('hx-target');
-  const panel = targetSelector ? document.querySelector(targetSelector) : null;
+  const panel = resolveSelectorElement(tab.getAttribute('hx-target'));
   if (!panel) return;
+  abortInFlightDescendants(panel);
   clearEl(panel);
   panel.appendChild(
     el('section', {
@@ -862,18 +968,34 @@ function prepareAdminTabLoading(tab: Element): void {
   );
 }
 
-function syncClickedTab(target: Element): void {
-  const tab = target.closest('[role="tab"]');
-  if (!tab) return;
-  const tablist = tab.closest('[role="tablist"]');
-  if (!tablist) return;
+function syncControlledPanelLabel(tab: Element): void {
+  const panelId = tab.getAttribute('aria-controls');
+  if (!panelId || !tab.id) return;
+  setPanelLabelledBy(document.getElementById(panelId), tab);
+}
+
+function syncTablistSelection(tablist: Element, tab: Element): void {
   for (const item of tablist.querySelectorAll('[role="tab"]')) {
     const active = item === tab;
     item.setAttribute('aria-selected', String(active));
     item.classList.toggle('kw-tab--active', active);
   }
-  scrollActiveTabIntoView(tablist.parentNode ?? document);
-  prepareAdminTabLoading(tab);
+  syncControlledPanelLabel(tab);
+}
+
+function resolveTabAndList(target: Element): { tab: Element; tablist: Element } | null {
+  const tab = target.closest('[role="tab"]');
+  const tablist = tab?.closest('[role="tablist"]');
+  return tab && tablist ? { tab, tablist } : null;
+}
+
+function syncClickedTab(target: Element, event: MouseEvent): void {
+  if (!isPlainPrimaryClick(event)) return;
+  const pair = resolveTabAndList(target);
+  if (!pair) return;
+  syncTablistSelection(pair.tablist, pair.tab);
+  scrollActiveTabIntoView(pair.tablist.parentNode ?? document);
+  prepareAdminTabLoading(pair.tab);
 }
 
 function tryHandleTabScrollClick(target: Element): boolean {
@@ -893,7 +1015,7 @@ function tryHandleSpecialClick(target: Element, event: MouseEvent): boolean {
 function handleDocumentClick(event: MouseEvent): void {
   const target = event.target instanceof Element ? event.target : null;
   if (!target || tryHandleSpecialClick(target, event)) return;
-  syncClickedTab(target);
+  syncClickedTab(target, event);
   tryHandleNavClick(target, event);
 }
 

@@ -1,6 +1,8 @@
+import { buildSignupIcs } from '../lib/buildSignupIcs';
 import { downloadAsCSV, downloadAsXLSX, formatCents, formatPhone } from '../lib/reportExport';
+import { isSafeQrImageUrl } from '../lib/urlSafety';
 import type { GqlAddress, GqlOrder } from '../types';
-import { clearEl, createIcon, createSpinner, el } from '../shell/dom';
+import { clearEl, createCallout, createIcon, createSpinner, el } from '../shell/dom';
 import { authenticatedFetch } from '../shell/htmxBridge';
 import { showToast } from '../shell/toast';
 
@@ -322,8 +324,300 @@ export class KwReportViewer extends HTMLElement {
   }
 }
 
+export interface PrintSheetProduct {
+  productName: string;
+  priceCents: number;
+  allocatedQty?: number;
+}
+
+export interface PrintSheetPaymentMethod {
+  displayName: string;
+  qrCodeUrl?: string | null;
+}
+
+export interface PrintSheetsConfig {
+  locationName: string;
+  address?: string | null;
+  dateRange: string;
+  products: PrintSheetProduct[];
+  paymentMethods: PrintSheetPaymentMethod[];
+}
+
+const ALLOWED_PRINT_QR_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+function normalizeQrMime(contentType: string | null): string {
+  const base = (contentType ?? '').split(';')[0].trim().toLowerCase();
+  return ALLOWED_PRINT_QR_MIMES.has(base) ? base : 'image/png';
+}
+
+function bytesToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+async function fetchQrDataUrl(url: string, signal: AbortSignal): Promise<string | null> {
+  if (!isSafeQrImageUrl(url)) return null;
+  try {
+    const res = await fetch(url, { referrerPolicy: 'no-referrer', credentials: 'omit', signal });
+    if (!res.ok) return null;
+    const mime = normalizeQrMime(res.headers.get('content-type'));
+    return `data:${mime};base64,${bytesToBase64(await res.arrayBuffer())}`;
+  } catch {
+    return null;
+  }
+}
+
+function readPrintConfig(host: HTMLElement): PrintSheetsConfig | null {
+  const scriptEl = host.querySelector<HTMLScriptElement>('script[data-kw-print-config]');
+  const raw = scriptEl?.textContent ?? host.getAttribute('data-config');
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as PrintSheetsConfig;
+  } catch {
+    return null;
+  }
+}
+
+function buildPrintProductRow(product: PrintSheetProduct): HTMLTableRowElement {
+  return el('tr', {
+    children: [
+      el('td', { text: product.productName }),
+      el('td', { className: 'kw-text-right', text: formatCents(product.priceCents) }),
+      el('td', {
+        className: 'kw-text-right',
+        text: product.allocatedQty !== undefined ? String(product.allocatedQty) : '-',
+      }),
+      el('td', { className: 'kw-print-tally-cell', text: '' }),
+    ],
+  });
+}
+
+function buildPrintProductsSection(products: PrintSheetProduct[]): HTMLElement {
+  if (products.length === 0) {
+    return el('section', {
+      className: 'kw-print-section',
+      children: [
+        el('h3', { className: 'kw-h6', text: 'Price & Tally Sheet' }),
+        el('p', { className: 'kw-body2 kw-text-muted', text: 'No products configured for this event.' }),
+      ],
+    });
+  }
+  return el('section', {
+    className: 'kw-print-section',
+    children: [
+      el('h3', { className: 'kw-h6', text: 'Price & Tally Sheet' }),
+      el('table', {
+        className: 'kw-table kw-table--compact',
+        children: [
+          el('thead', {
+            children: [
+              el('tr', {
+                children: [
+                  el('th', { text: 'Product' }),
+                  el('th', { className: 'kw-text-right', text: 'Price' }),
+                  el('th', { className: 'kw-text-right', text: 'Allocated' }),
+                  el('th', { text: 'Tally' }),
+                ],
+              }),
+            ],
+          }),
+          el('tbody', { children: products.map(buildPrintProductRow) }),
+        ],
+      }),
+    ],
+  });
+}
+
+export class KwIcsButton extends HTMLElement {
+  connectedCallback(): void {
+    clearEl(this);
+    const label = this.getAttribute('data-label') || 'Add to Calendar';
+    const btn = el('button', {
+      className: 'kw-btn kw-btn--outlined kw-btn--sm',
+      attrs: { type: 'button', 'data-ics-download': '' },
+      children: [createIcon('Download', 'kw-icon--sm'), label],
+    });
+    btn.addEventListener('click', () => this.downloadIcs());
+    this.appendChild(btn);
+  }
+
+  private buildFileName(): string {
+    const explicit = this.getAttribute('data-filename')?.trim();
+    if (explicit) return explicit;
+    const slotId = (this.getAttribute('data-slot-id') || 'shift').replace(/[^A-Za-z0-9._-]/g, '-');
+    return `show-and-sell-${slotId}.ics`;
+  }
+
+  private readAttr(name: string, fallback = ''): string {
+    return this.getAttribute(name) ?? fallback;
+  }
+
+  private buildIcsInput() {
+    return {
+      uid: this.getAttribute('data-uid'),
+      showAndSellId: this.readAttr('data-show-and-sell-id'),
+      slotId: this.readAttr('data-slot-id'),
+      profileId: this.readAttr('data-profile-id'),
+      summary: this.readAttr('data-summary', 'Show and Sell Shift'),
+      locationName: this.getAttribute('data-location'),
+      address: this.getAttribute('data-address'),
+      startAt: this.readAttr('data-start-at'),
+      endAt: this.readAttr('data-end-at'),
+      timezone: this.readAttr('data-timezone', 'UTC'),
+    };
+  }
+
+  private triggerBlobDownload(ics: string): void {
+    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = el('a', { attrs: { href: url, download: this.buildFileName(), hidden: true } });
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  private downloadIcs(): void {
+    try {
+      this.triggerBlobDownload(buildSignupIcs(this.buildIcsInput()));
+    } catch {
+      showToast('Failed to generate calendar invite.', 'error');
+    }
+  }
+}
+
+export class KwPrintSheets extends HTMLElement {
+  private abortController: AbortController | null = null;
+  private qrSlots: Array<{ method: PrintSheetPaymentMethod; container: HTMLDivElement }> = [];
+
+  connectedCallback(): void {
+    this.abortController?.abort();
+    const config = readPrintConfig(this);
+    clearEl(this);
+    this.qrSlots = [];
+    if (!config) {
+      this.appendChild(createCallout('error', 'Unable to load print sheet configuration.'));
+      return;
+    }
+    this.renderSheet(config);
+    void this.embedQrCodes();
+  }
+
+  disconnectedCallback(): void {
+    this.abortController?.abort();
+    this.abortController = null;
+  }
+
+  private buildHeader(config: PrintSheetsConfig): HTMLElement {
+    const metaChildren: Node[] = [el('p', { className: 'kw-body1 kw-font-bold', text: config.dateRange })];
+    if (config.address?.trim()) {
+      metaChildren.push(el('p', { className: 'kw-body2', text: config.address.trim() }));
+    }
+    metaChildren.push(
+      el('p', {
+        className: 'kw-body2 kw-text-muted',
+        text: `Generated ${new Date().toLocaleString()}`,
+        attrs: { 'data-print-timestamp': '' },
+      }),
+    );
+    return el('header', {
+      className: 'kw-print-sheets__header',
+      children: [
+        el('h2', { className: 'kw-h5', text: config.locationName }),
+        el('div', { className: 'kw-print-sheets__meta', children: metaChildren }),
+      ],
+    });
+  }
+
+  private buildPaymentQrSection(methods: PrintSheetPaymentMethod[]): HTMLElement {
+    const cards = methods.map((method) => {
+      const container = el('div', { className: 'kw-print-qr-slot' });
+      this.qrSlots.push({ method, container });
+      return el('article', {
+        className: 'kw-print-qr-card',
+        children: [el('h4', { className: 'kw-subtitle2', text: method.displayName }), container],
+      });
+    });
+    return el('section', {
+      className: 'kw-print-section',
+      children: [
+        el('h3', { className: 'kw-h6', text: 'Payment QR Codes' }),
+        el('div', { className: 'kw-print-qr-grid', children: cards }),
+      ],
+    });
+  }
+
+  private renderSheet(config: PrintSheetsConfig): void {
+    const printBtn = el('button', {
+      className: 'kw-btn kw-btn--primary kw-no-print',
+      text: 'Print Sheets',
+      attrs: { type: 'button', 'data-print-sheets-btn': '' },
+    });
+    printBtn.addEventListener('click', () => window.print());
+    const toolbar = el('div', { className: 'kw-print-sheets__toolbar kw-no-print', children: [printBtn] });
+    const root = el('div', {
+      className: 'kw-print-sheets kw-stack',
+      children: [
+        toolbar,
+        this.buildHeader(config),
+        buildPrintProductsSection(config.products),
+        this.buildPaymentQrSection(config.paymentMethods),
+      ],
+    });
+    this.appendChild(root);
+  }
+
+  private async populateQrSlot(
+    method: PrintSheetPaymentMethod,
+    container: HTMLDivElement,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!method.qrCodeUrl) {
+      container.appendChild(el('p', { className: 'kw-body2 kw-text-muted', text: 'No QR code' }));
+      return;
+    }
+    const dataUrl = await fetchQrDataUrl(method.qrCodeUrl, signal);
+    if (signal.aborted) return;
+    if (!dataUrl) {
+      container.appendChild(el('p', { className: 'kw-body2 kw-text-muted', text: 'QR unavailable offline' }));
+      return;
+    }
+    const img = el('img', {
+      className: 'kw-print-qr-img',
+      attrs: { src: dataUrl, alt: `${method.displayName} QR code` },
+    });
+    img.referrerPolicy = 'no-referrer';
+    container.appendChild(img);
+  }
+
+  private async embedQrCodes(): Promise<void> {
+    const controller = new AbortController();
+    this.abortController = controller;
+    await Promise.all(
+      this.qrSlots.map(({ method, container }) => this.populateQrSlot(method, container, controller.signal)),
+    );
+    if (controller.signal.aborted) return;
+    this.abortController = null;
+    this.setAttribute('data-qr-ready', 'true');
+    this.dispatchEvent(new CustomEvent('kw:print-qr-ready', { bubbles: true }));
+  }
+}
+
 export function registerReportIslands(): void {
   if (!customElements.get('kw-report-viewer')) {
     customElements.define('kw-report-viewer', KwReportViewer);
+  }
+  if (!customElements.get('kw-ics-button')) {
+    customElements.define('kw-ics-button', KwIcsButton);
+  }
+  if (!customElements.get('kw-print-sheets')) {
+    customElements.define('kw-print-sheets', KwPrintSheets);
   }
 }
