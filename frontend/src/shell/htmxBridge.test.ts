@@ -2053,4 +2053,81 @@ describe('shell/htmxBridge', () => {
     renderMfaRequiredState(main);
     expect(drawer.hasAttribute('aria-hidden')).toBe(false);
   });
+
+  it('clears HTMX history sessionStorage keys on clearAuthShellState and tolerates restricted storage', () => {
+    sessionStorage.setItem('htmx-history-cache', 'cached-dom');
+    sessionStorage.setItem('htmx-current-path-for-history', '/units/UNIT%231');
+    clearAuthShellState();
+    expect(sessionStorage.getItem('htmx-history-cache')).toBeNull();
+    expect(sessionStorage.getItem('htmx-current-path-for-history')).toBeNull();
+
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementationOnce(() => {
+      throw new Error('storage restricted');
+    });
+    expect(() => clearAuthShellState()).not.toThrow();
+  });
+
+  it('routes failed Load More requests to hx-target-error without wiping list containers', () => {
+    mountBridge();
+    document.body.innerHTML =
+      '<div id="kw-inventory-error"></div>' +
+      '<table><tbody id="kw-movements-tbody"><tr id="existing-row"><td>Existing</td></tr></tbody></table>' +
+      '<button id="load-more-mov" hx-target="#kw-movements-tbody" hx-target-error="#kw-inventory-error">Load More</button>' +
+      '<div id="kw-fulfillment-error"></div>' +
+      '<div id="kw-orders-list"><article id="existing-order">Order 1</article></div>' +
+      '<button id="load-more-ord" hx-target="#kw-orders-list" hx-target-error="#kw-fulfillment-error">Load More Orders</button>';
+
+    const tbody = document.getElementById('kw-movements-tbody')!;
+    const movBtn = document.getElementById('load-more-mov')!;
+    const movErr = document.getElementById('kw-inventory-error')!;
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeSwap', {
+        detail: {
+          xhr: {
+            status: 500,
+            responseText: JSON.stringify({ message: 'Movements down' }),
+            getResponseHeader: () => '',
+          },
+          elt: movBtn,
+          target: tbody,
+          requestConfig: { verb: 'get', elt: movBtn },
+          shouldSwap: true,
+          isError: true,
+        },
+      }),
+    );
+    expect(document.getElementById('existing-row')).not.toBeNull();
+    expect(movErr.querySelector('[role="alert"]')?.textContent).toContain('Movements down');
+
+    const ordersList = document.getElementById('kw-orders-list')!;
+    const ordBtn = document.getElementById('load-more-ord')!;
+    const ordErr = document.getElementById('kw-fulfillment-error')!;
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:responseError', {
+        detail: {
+          xhr: {
+            status: 404,
+            responseText: JSON.stringify({ message: 'Orders missing' }),
+            getResponseHeader: () => '',
+          },
+          elt: ordBtn,
+          target: ordersList,
+          requestConfig: {
+            verb: 'get',
+            path: '/api/ui/inventory/unit-campaigns/uc1/fulfillment',
+            headers: {},
+            elt: ordBtn,
+          },
+        },
+      }),
+    );
+    expect(document.getElementById('existing-order')).not.toBeNull();
+    expect(ordErr.querySelector('[role="alert"]')?.textContent).toContain('Orders missing');
+
+    const missingBtn = document.createElement('button');
+    missingBtn.setAttribute('hx-target-error', '#does-not-exist');
+    const fallbackTarget = document.createElement('div');
+    renderInlineError(fallbackTarget, 500, JSON.stringify({ message: 'Fallback' }), '/units', missingBtn);
+    expect(fallbackTarget.querySelector('[role="alert"]')?.textContent).toContain('Fallback');
+  });
 });

@@ -412,6 +412,10 @@ def test_ss_sm_03_shared_unit_payment_methods_and_qr(
         panel.get_by_role("button", name="Save Campaign", exact=True).click()
     assert rename_resp.value.status == 200
     expect(header.get_by_role("heading", name="Spring 2027 Renamed (2027)", exact=True)).to_be_visible(timeout=15_000)
+    expect(header.locator('.kw-breadcrumbs__current[aria-current="page"]')).to_contain_text(
+        "Spring 2027 Renamed",
+        timeout=15_000,
+    )
     expect(panel.locator('[data-testid="unit-campaign-join-code"]')).to_be_visible(timeout=15_000)
     alex.wait_for_settled()
 

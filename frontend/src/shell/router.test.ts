@@ -152,30 +152,40 @@ describe('shell/router', () => {
       shellPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232/shell?tab=overview',
       apiPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232',
       panelId: 'kw-uc-tab-panel',
+      shellKey: 'UNIT#1|CAMP#2',
+      activeTab: 'overview',
     });
     expect(resolveRoute('/units/UNIT%231/campaigns/CAMP%232/overview')).toEqual({
       kind: 'authed',
       shellPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232/shell?tab=overview',
       apiPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232',
       panelId: 'kw-uc-tab-panel',
+      shellKey: 'UNIT#1|CAMP#2',
+      activeTab: 'overview',
     });
     expect(resolveRoute('/units/UNIT%231/campaigns/CAMP%232/inventory')).toEqual({
       kind: 'authed',
       shellPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232/shell?tab=inventory',
       apiPath: '/api/ui/inventory/unit-campaigns/CAMP%232/panel',
       panelId: 'kw-uc-tab-panel',
+      shellKey: 'UNIT#1|CAMP#2',
+      activeTab: 'inventory',
     });
     expect(resolveRoute('/units/UNIT%231/campaigns/CAMP%232/fulfillment')).toEqual({
       kind: 'authed',
       shellPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232/shell?tab=fulfillment',
       apiPath: '/api/ui/inventory/unit-campaigns/CAMP%232/fulfillment',
       panelId: 'kw-uc-tab-panel',
+      shellKey: 'UNIT#1|CAMP#2',
+      activeTab: 'fulfillment',
     });
     expect(resolveRoute('/units/UNIT#1/campaigns/UC#2/inventory')).toEqual({
       kind: 'authed',
       shellPath: '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=inventory',
       apiPath: '/api/ui/inventory/unit-campaigns/UC%232/panel',
       panelId: 'kw-uc-tab-panel',
+      shellKey: 'UNIT#1|UC#2',
+      activeTab: 'inventory',
     });
     expect(resolveRoute('/units/u1/campaigns/uc1/unknown')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/units/u1/campaigns/uc1/toString')).toEqual({ kind: 'unknown' });
@@ -1048,5 +1058,121 @@ describe('shell/router', () => {
 
     const noKeyForm = document.createElement('form');
     expect(() => rotateFormIdempotencyKey(noKeyForm)).not.toThrow();
+  });
+
+  it('reuses mounted Unit Campaign shell across tab switches and popstate', async () => {
+    mountRouter();
+    const frame = installMockShellFrame();
+    const main = frame.querySelector('main')!;
+    main.innerHTML =
+      '<div data-uc-shell-key="UNIT#1|UC#2">' +
+      '<div role="tablist">' +
+      '<button type="button" role="tab" data-uc-tab="overview" aria-selected="true" class="kw-tab kw-tab--active"></button>' +
+      '<button type="button" role="tab" data-uc-tab="inventory" aria-selected="false" class="kw-tab"></button>' +
+      '<button type="button" role="tab" data-uc-tab="fulfillment" aria-selected="false" class="kw-tab"></button>' +
+      '</div>' +
+      '<div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div>' +
+      '</div>';
+    document.getElementById('app')!.appendChild(frame);
+    const shellRoot = main.querySelector('[data-uc-shell-key]')!;
+    const panel = document.getElementById('kw-uc-tab-panel')!;
+    const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
+
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
+    expect(ajaxSpy).toHaveBeenCalledTimes(1);
+    expect(ajaxSpy).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/inventory/unit-campaigns/UC%232/panel',
+      expect.objectContaining({ target: panel, swap: 'innerHTML' }),
+    );
+    const invTab = shellRoot.querySelector('[data-uc-tab="inventory"]')!;
+    const overviewTab = shellRoot.querySelector('[data-uc-tab="overview"]')!;
+    const fulfillTab = shellRoot.querySelector('[data-uc-tab="fulfillment"]')!;
+    expect(main.querySelector('[data-uc-shell-key]')).toBe(shellRoot);
+    expect(invTab.getAttribute('aria-selected')).toBe('true');
+    expect(invTab.classList.contains('kw-tab--active')).toBe(true);
+    expect(overviewTab.getAttribute('aria-selected')).toBe('false');
+    expect(overviewTab.classList.contains('kw-tab--active')).toBe(false);
+
+    ajaxSpy.mockClear();
+    window.history.replaceState({}, '', '/units/UNIT%231/campaigns/UC%232/fulfillment');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await vi.waitFor(() => {
+      expect(ajaxSpy).toHaveBeenCalledWith(
+        'get',
+        '/api/ui/inventory/unit-campaigns/UC%232/fulfillment',
+        expect.objectContaining({ target: panel, swap: 'innerHTML' }),
+      );
+    });
+    expect(ajaxSpy).toHaveBeenCalledTimes(1);
+    expect(main.querySelector('[data-uc-shell-key]')).toBe(shellRoot);
+    expect(fulfillTab.getAttribute('aria-selected')).toBe('true');
+    expect(invTab.getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('aborts stale Unit Campaign tab request and refetches shell on key mismatch or missing panel', async () => {
+    const frame = installMockShellFrame();
+    const main = frame.querySelector('main')!;
+    main.innerHTML =
+      '<div data-uc-shell-key="UNIT#1|UC#2">' +
+      '<button type="button" role="tab" data-uc-tab="inventory"></button>' +
+      '<button type="button" role="tab" data-uc-tab="fulfillment"></button>' +
+      '<div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div>' +
+      '</div>';
+    document.getElementById('app')!.appendChild(frame);
+    const panel = document.getElementById('kw-uc-tab-panel')!;
+    const triggerSpy = vi.mocked(htmx.trigger!);
+    let resolveSlow!: () => void;
+    const ajaxSpy = vi.spyOn(htmx, 'ajax').mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSlow = resolve;
+        }),
+    );
+
+    const firstTab = renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
+    await vi.waitFor(() => expect(typeof resolveSlow).toBe('function'));
+    const firstSeq = getCurrentRenderSeq();
+    ajaxSpy.mockResolvedValueOnce(undefined);
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/fulfillment');
+    expect(getCurrentRenderSeq()).toBeGreaterThan(firstSeq);
+    expect(triggerSpy).toHaveBeenCalledWith(panel, 'htmx:abort');
+    resolveSlow();
+    await firstTab;
+
+    ajaxSpy.mockClear();
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%2399/overview');
+    expect(ajaxSpy).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/units/UNIT%231/campaigns/UC%2399/shell?tab=overview',
+      expect.objectContaining({ target: main }),
+    );
+
+    main.innerHTML = '<div data-uc-shell-key="UNIT#1|UC#2"></div>';
+    ajaxSpy.mockClear();
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
+    expect(ajaxSpy).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=inventory',
+      expect.objectContaining({ target: main }),
+    );
+  });
+
+  it('clears dataset.idemRotated in rotateFormIdempotencyKey and on resettable dialog close', () => {
+    const directForm = document.createElement('form');
+    directForm.dataset.idemRotated = '1';
+    directForm.innerHTML = '<input name="idempotencyKey" value="seed-key">';
+    rotateFormIdempotencyKey(directForm);
+    expect(directForm.dataset.idemRotated).toBeUndefined();
+    expect(directForm.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')?.value).not.toBe('seed-key');
+
+    const dlg = document.createElement('dialog');
+    dlg.dataset.resetOnClose = 'true';
+    dlg.innerHTML = '<form><input name="idempotencyKey" value="old-key"></form>';
+    document.body.appendChild(dlg);
+    openModalDialog(dlg);
+    dlg.querySelector('form')!.dataset.idemRotated = '1';
+    closeModalDialog(dlg);
+    expect(dlg.querySelector('form')?.dataset.idemRotated).toBeUndefined();
   });
 });

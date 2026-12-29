@@ -783,6 +783,7 @@ function handleFormSubmit(evt: Event): void {
   }
   if (isInviteRedeemActive() && evt.target.closest('form[data-accept-invite-form]')) {
     evt.preventDefault();
+    evt.stopPropagation();
   }
 }
 
@@ -907,8 +908,8 @@ function rotateFormIdempotencyKeyOnce(target: Element): void {
   const form = target.closest<HTMLFormElement>(ROTATE_IDEMPOTENCY_FORM_SELECTOR);
   if (!form || target.getAttribute('name') === 'idempotencyKey') return;
   if (form.dataset.idemRotated === '1') return;
-  form.dataset.idemRotated = '1';
   rotateFormIdempotencyKey(form);
+  form.dataset.idemRotated = '1';
 }
 
 function clearFormIdemRotated(target: Element): void {

@@ -126,15 +126,30 @@ async function ajaxForRender(
 export type ResolvedRoute =
   | { kind: 'static'; page: 'landing' | 'privacy' | 'story' | 'login' | 'signup' | 'forgot-password' }
   | { kind: 'public-api'; apiPath: string }
-  | { kind: 'authed'; apiPath: string; shellPath?: string; panelId?: string; panelBootstrap?: boolean }
+  | {
+      kind: 'authed';
+      apiPath: string;
+      shellPath?: string;
+      panelId?: string;
+      panelBootstrap?: boolean;
+      shellKey?: string;
+      activeTab?: string;
+    }
   | { kind: 'unknown' };
 
-function safeEncodeSegment(segment: string): string {
+type AuthedRoute = Extract<ResolvedRoute, { kind: 'authed' }>;
+type ShellAuthedRoute = AuthedRoute & { shellPath: string };
+
+function safeDecodeSegment(segment: string): string {
   try {
-    return encodeURIComponent(decodeURIComponent(segment));
+    return decodeURIComponent(segment);
   } catch {
-    return encodeURIComponent(segment);
+    return segment;
   }
+}
+
+function safeEncodeSegment(segment: string): string {
+  return encodeURIComponent(safeDecodeSegment(segment));
 }
 
 function matchRegex(
@@ -220,13 +235,19 @@ function resolveCampaignSubRoute(pathname: string): ResolvedRoute | null {
   return matchBareCampaignRoute(pathname);
 }
 
-const UNIT_CAMPAIGN_TAB_ROUTES: Record<string, (uid: string, ucId: string) => string> = {
-  overview: (uid, ucId) => `/api/ui/units/${uid}/campaigns/${ucId}`,
-  inventory: (_uid, ucId) => `/api/ui/inventory/unit-campaigns/${ucId}/panel`,
-  fulfillment: (_uid, ucId) => `/api/ui/inventory/unit-campaigns/${ucId}/fulfillment`,
-};
+const UNIT_CAMPAIGN_TAB_ROUTES = {
+  overview: (uid: string, ucId: string) => `/api/ui/units/${uid}/campaigns/${ucId}`,
+  inventory: (_uid: string, ucId: string) => `/api/ui/inventory/unit-campaigns/${ucId}/panel`,
+  fulfillment: (_uid: string, ucId: string) => `/api/ui/inventory/unit-campaigns/${ucId}/fulfillment`,
+} satisfies Record<string, (uid: string, ucId: string) => string>;
 
-function buildUnitCampaignRoute(uidRaw: string, ucIdRaw: string, tab: string): ResolvedRoute {
+export type UnitCampaignTab = keyof typeof UNIT_CAMPAIGN_TAB_ROUTES;
+
+function isUnitCampaignTab(value: string): value is UnitCampaignTab {
+  return Object.hasOwn(UNIT_CAMPAIGN_TAB_ROUTES, value);
+}
+
+function buildUnitCampaignRoute(uidRaw: string, ucIdRaw: string, tab: UnitCampaignTab): ResolvedRoute {
   const uid = safeEncodeSegment(uidRaw);
   const ucId = safeEncodeSegment(ucIdRaw);
   return {
@@ -234,12 +255,14 @@ function buildUnitCampaignRoute(uidRaw: string, ucIdRaw: string, tab: string): R
     shellPath: `/api/ui/units/${uid}/campaigns/${ucId}/shell?tab=${tab}`,
     apiPath: UNIT_CAMPAIGN_TAB_ROUTES[tab](uid, ucId),
     panelId: UNIT_CAMPAIGN_PANEL_ID,
+    shellKey: `${safeDecodeSegment(uidRaw)}|${safeDecodeSegment(ucIdRaw)}`,
+    activeTab: tab,
   };
 }
 
 function matchUnitCampaignTabRoute(pathname: string): ResolvedRoute | null {
   const match = /^\/units\/([^/]+)\/campaigns\/([^/]+)\/([^/]+)\/?$/.exec(pathname);
-  if (!match || !Object.hasOwn(UNIT_CAMPAIGN_TAB_ROUTES, match[3])) return null;
+  if (!match || !isUnitCampaignTab(match[3])) return null;
   return buildUnitCampaignRoute(match[1], match[2], match[3]);
 }
 
@@ -445,19 +468,42 @@ async function loadPanelIntoSlot(
   await ajaxForRender(bodySlot, route.apiPath, seq, route.panelBootstrap ? { silent: true } : undefined);
 }
 
-async function loadShellAuthedPage(
-  mainEl: HTMLElement,
-  route: { apiPath: string; shellPath: string; panelId?: string; panelBootstrap?: boolean },
-  seq: number,
-): Promise<void> {
+function syncMountedUcTabs(shellRoot: Element, activeTab: string | undefined): void {
+  for (const tab of shellRoot.querySelectorAll('[role="tab"][data-uc-tab]')) {
+    const active = tab.getAttribute('data-uc-tab') === activeTab;
+    tab.setAttribute('aria-selected', String(active));
+    tab.classList.toggle('kw-tab--active', active);
+  }
+}
+
+function findMountedUcShell(mainEl: HTMLElement, shellKey: string | undefined): Element | null {
+  if (!shellKey) return null;
+  const shellRoot = mainEl.querySelector('[data-uc-shell-key]');
+  return shellRoot?.getAttribute('data-uc-shell-key') === shellKey ? shellRoot : null;
+}
+
+async function tryReuseMountedUcShell(mainEl: HTMLElement, route: ShellAuthedRoute, seq: number): Promise<boolean> {
+  const shellRoot = findMountedUcShell(mainEl, route.shellKey);
+  const bodySlot = shellRoot ? findMountedPanelSlot(mainEl, route.panelId) : null;
+  if (!shellRoot || !bodySlot) return false;
+  syncMountedUcTabs(shellRoot, route.activeTab);
+  await loadPanelIntoSlot(bodySlot, route, seq);
+  return true;
+}
+
+async function mountShellAndPanel(mainEl: HTMLElement, route: ShellAuthedRoute, seq: number): Promise<void> {
   clearEl(mainEl);
   restoreModalDrawerIfNoOpenDialog();
   mainEl.appendChild(createSpinner('Loading page'));
   const shellOk = await ajaxForRender(mainEl, route.shellPath, seq, { silent: true });
   if (!shellOk || seq !== renderSeq) return;
   const bodySlot = findMountedPanelSlot(mainEl, route.panelId);
-  if (!bodySlot) return;
-  await loadPanelIntoSlot(bodySlot, route, seq);
+  if (bodySlot) await loadPanelIntoSlot(bodySlot, route, seq);
+}
+
+async function loadShellAuthedPage(mainEl: HTMLElement, route: ShellAuthedRoute, seq: number): Promise<void> {
+  if (await tryReuseMountedUcShell(mainEl, route, seq)) return;
+  await mountShellAndPanel(mainEl, route, seq);
 }
 
 async function requireAuthenticatedShell(
@@ -477,7 +523,7 @@ async function requireAuthenticatedShell(
 
 async function renderAuthedRoute(
   root: HTMLElement,
-  route: { apiPath: string; shellPath?: string; panelId?: string; panelBootstrap?: boolean },
+  route: AuthedRoute,
   currentPath: string,
   seq: number,
 ): Promise<void> {
@@ -681,6 +727,7 @@ function clearDialogErrorSlots(node: HTMLDialogElement): void {
 }
 
 export function rotateFormIdempotencyKey(form: HTMLFormElement): void {
+  delete form.dataset.idemRotated;
   const input = form.querySelector('input[name="idempotencyKey"]');
   if (input instanceof HTMLInputElement && typeof crypto?.randomUUID === 'function') {
     input.value = crypto.randomUUID();

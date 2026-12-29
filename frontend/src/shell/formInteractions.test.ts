@@ -1521,20 +1521,18 @@ describe('shell/formInteractions', () => {
     resolveLeg2Retry();
     await vi.waitFor(() => expect(freshForm.dataset.submitLocked).toBeUndefined());
 
-    // Capture-phase submit interception blocks bubble-phase listeners while locked.
+    // Capture-phase submit interception stops propagation before target/bubble listeners fire while locked.
     document.body.dispatchEvent(
       new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: freshForm } }),
     );
-    let bubbleSawPrevented: boolean | null = null;
-    freshForm.addEventListener(
-      'submit',
-      (evt) => {
-        bubbleSawPrevented = evt.defaultPrevented;
-      },
-      { once: true },
-    );
-    freshForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    expect(bubbleSawPrevented).toBe(true);
+    const targetSubmitListener = vi.fn();
+    freshForm.addEventListener('submit', targetSubmitListener, { once: true });
+    const blockedSubmit = new Event('submit', { bubbles: true, cancelable: true });
+    const stopPropSpy = vi.spyOn(blockedSubmit, 'stopPropagation');
+    freshForm.dispatchEvent(blockedSubmit);
+    expect(blockedSubmit.defaultPrevented).toBe(true);
+    expect(stopPropSpy).toHaveBeenCalledTimes(1);
+    expect(targetSubmitListener).not.toHaveBeenCalled();
 
     // Settlement from a different accept-invite form or stale auth XHR leaves active form locked.
     const rivalForm = document.createElement('form');

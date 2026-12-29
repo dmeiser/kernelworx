@@ -1,6 +1,8 @@
-# cspell:ignore Broomfield kw worktrees
+# cspell:ignore Broomfield chdir kw tfstate worktrees
+import functools
 import json
 import os
+import subprocess
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -79,22 +81,86 @@ def _is_loopback_endpoint(url: str) -> bool:
     return (urllib.parse.urlparse(candidate).hostname or "").lower() in _LOOPBACK_HOSTS
 
 
-def _ddb_table(logical_name: str) -> Any:
-    dashed = logical_name.replace("_", "-")
-    table_name = os.getenv(f"{logical_name.upper()}_TABLE_NAME", "").strip()
-    if not table_name:
-        catalogs = os.getenv("CATALOGS_TABLE_NAME", "").strip()
-        table_name = (
-            catalogs.replace("-catalogs-", f"-{dashed}-", 1)
-            if "-catalogs-" in catalogs
-            else f"kernelworx-{dashed}-ue1-floci"
+def _extract_tofu_output_values(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {}
+    return {key: entry.get("value") for key, entry in payload.items() if isinstance(entry, dict) and "value" in entry}
+
+
+@functools.lru_cache(maxsize=1)
+def _floci_stack_outputs() -> dict[str, Any]:
+    floci_dir = _REPO_ROOT / "tofu" / "application" / "environments" / "floci"
+    try:
+        proc = subprocess.run(
+            ["tofu", f"-chdir={floci_dir}", "output", "-json"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
         )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return _extract_tofu_output_values(json.loads(proc.stdout))
+    except OSError, subprocess.TimeoutExpired, ValueError:
+        pass
+    candidates = [floci_dir / "terraform.tfstate"]
+    candidates.extend(_REPO_ROOT.parent.glob("*/tofu/application/environments/floci/terraform.tfstate"))
+    existing = sorted((p for p in candidates if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
+    for state_path in existing:
+        try:
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+            outputs = _extract_tofu_output_values(raw.get("outputs"))
+            if outputs:
+                return outputs
+        except OSError, ValueError:
+            continue
+    return {}
+
+
+def _resolve_table_name(logical_name: str, *, region: str, endpoint: str) -> str:
+    explicit = os.getenv(f"{logical_name.upper()}_TABLE_NAME", "").strip()
+    if explicit:
+        return explicit
+    dashed = logical_name.replace("_", "-")
+    for env_key, token in (("CATALOGS_TABLE_NAME", "-catalogs-"), ("UNITS_TABLE_NAME", "-units-")):
+        sibling = os.getenv(env_key, "").strip()
+        if token in sibling:
+            return sibling.replace(token, f"-{dashed}-", 1)
+    region_abbrev = "".join(part[0] for part in region.split("-") if part)
+    if _is_loopback_endpoint(endpoint):
+        outputs = _floci_stack_outputs()
+        table_names = outputs.get("table_names")
+        if isinstance(table_names, dict) and table_names.get(logical_name):
+            return str(table_names[logical_name])
+        output_key = f"{logical_name}_table_name"
+        if outputs.get(output_key):
+            return str(outputs[output_key])
+        return f"kernelworx-{dashed}-{region_abbrev}-floci"
+    base_url = os.getenv("E2E_BASE_URL", "https://dev.kernelworx.app")
+    host = (urllib.parse.urlparse(base_url).hostname or "").lower()
+    if host in ("kernelworx.app", "www.kernelworx.app"):
+        environment = "prod"
+    elif not host or host == "localhost" or host.endswith(".localhost"):
+        environment = "dev"
+    else:
+        environment = host.split(".")[0]
+    return f"kernelworx-{dashed}-{region_abbrev}-{environment}"
+
+
+def _ddb_table(logical_name: str) -> Any:
     region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
     endpoint = os.getenv("AWS_ENDPOINT_URL", "").strip()
+    table_name = _resolve_table_name(logical_name, region=region, endpoint=endpoint)
     kwargs: dict[str, str] = {"region_name": region}
     if _is_loopback_endpoint(endpoint):
         kwargs.update(endpoint_url=endpoint, aws_access_key_id="test", aws_secret_access_key="test")
     return boto3.resource("dynamodb", **kwargs).Table(table_name)
+
+
+def _assert_uc_tab_path_and_no_history_cache(page: Page, expected_path: str) -> None:
+    actual_path = page.evaluate("() => window.location.pathname")
+    assert actual_path == expected_path, f"Expected pathname {expected_path!r}, got {actual_path!r}"
+    history_cache = page.evaluate("() => window.sessionStorage.getItem('htmx-history-cache')")
+    assert history_cache in (None, ""), f"Unexpected htmx-history-cache content: {history_cache!r}"
 
 
 def _load_axe_source() -> str:
@@ -229,10 +295,15 @@ def test_ss_sm_03_inventory_receipt_trade_gift_audit(contributor_page: Page) -> 
     actor_email = os.environ["TEST_CONTRIBUTOR_EMAIL"]
 
     catalog_id, butter_id = _create_butter_catalog(contributor_page, run)
-    _, uc_id, _ = _create_unit_and_campaign(contributor_page, city, catalog_id)
+    unit_id, uc_id, _ = _create_unit_and_campaign(contributor_page, city, catalog_id)
+    base_path = f"/units/{_seg(unit_id)}/campaigns/{_seg(uc_id)}"
+    inv_path = f"{base_path}/inventory"
+    ful_path = f"{base_path}/fulfillment"
 
     inv = InventoryPage(contributor_page)
+    _assert_uc_tab_path_and_no_history_cache(contributor_page, base_path)
     inv.open_inventory_tab()
+    _assert_uc_tab_path_and_no_history_cache(contributor_page, inv_path)
 
     inv.record_receipt(butter_id, 2)
     assert inv.kernel_physical_qty(butter_id) == 2
@@ -265,9 +336,33 @@ def test_ss_sm_03_inventory_receipt_trade_gift_audit(contributor_page: Page) -> 
     assert movements[2]["actor"] == actor_email
 
     inv.open_fulfillment_tab()
+    _assert_uc_tab_path_and_no_history_cache(contributor_page, ful_path)
     expect(
         inv.tab_panel().get_by_text("No individual Scout orders are linked to this Unit Campaign yet.", exact=True)
     ).to_be_visible(timeout=15_000)
+
+    inv.open_overview_tab()
+    _assert_uc_tab_path_and_no_history_cache(contributor_page, base_path)
+
+    contributor_page.go_back()
+    inv.wait_for_fulfillment_loaded()
+    expect(inv.tab_button("Order Fulfillment")).to_have_attribute("aria-selected", "true", timeout=10_000)
+    _assert_uc_tab_path_and_no_history_cache(contributor_page, ful_path)
+
+    contributor_page.go_back()
+    inv.wait_for_inventory_loaded()
+    expect(inv.tab_button("Inventory & Custody")).to_have_attribute("aria-selected", "true", timeout=10_000)
+    _assert_uc_tab_path_and_no_history_cache(contributor_page, inv_path)
+
+    contributor_page.go_forward()
+    inv.wait_for_fulfillment_loaded()
+    expect(inv.tab_button("Order Fulfillment")).to_have_attribute("aria-selected", "true", timeout=10_000)
+    _assert_uc_tab_path_and_no_history_cache(contributor_page, ful_path)
+
+    contributor_page.go_forward()
+    inv.wait_for_overview_loaded()
+    expect(inv.tab_button("Overview")).to_have_attribute("aria-selected", "true", timeout=10_000)
+    _assert_uc_tab_path_and_no_history_cache(contributor_page, base_path)
 
     orders_status, orders_body = _browser_api_fetch(
         contributor_page,
@@ -277,7 +372,13 @@ def test_ss_sm_03_inventory_receipt_trade_gift_audit(contributor_page: Page) -> 
     assert orders_status == 200, orders_body
     assert orders_body["orders"] == []
 
-    ledger_rows = _ddb_table("unit_campaign_ledger").query(KeyConditionExpression=Key("pk").eq(uc_id))["Items"]
+    ledger_rows = _ddb_table("unit_campaign_ledger").query(
+        KeyConditionExpression=Key("pk").eq(uc_id),
+        ConsistentRead=True,
+    )["Items"]
+    assert len(ledger_rows) == 4, ledger_rows
+    assert sum(1 for row in ledger_rows if str(row["sk"]).startswith("BAL#")) == 1
+    assert sum(1 for row in ledger_rows if str(row["sk"]).startswith("MOV#")) == 3
     assert all(not str(row["sk"]).startswith(("SALE#", "WE_OWE#", "CREDIT_SUMMARY#")) for row in ledger_rows)
 
 
@@ -424,10 +525,18 @@ def test_ss_sm_10_council_needs_side_by_side_and_order_fulfillment(
     for pii in ("Hidden Buyer", "3035550101", "303-555-0101", "(303) 555-0101"):
         assert pii not in dom_html
         assert pii not in body_text
-    assert inv.get_order_line_quantities(order_id, "Butter") == {"ordered": 10, "fulfilled": 0, "remaining": 10}
+    assert inv.get_order_line_quantities(order_id, "Butter", product_id=butter_id) == {
+        "ordered": 10,
+        "fulfilled": 0,
+        "remaining": 10,
+    }
 
     inv.fulfill_order_line(order_id, line_item_id, source="KERNEL_STOCK", quantity=1)
-    assert inv.get_order_line_quantities(order_id, "Butter") == {"ordered": 10, "fulfilled": 1, "remaining": 9}
+    assert inv.get_order_line_quantities(order_id, "Butter", product_id=butter_id) == {
+        "ordered": 10,
+        "fulfilled": 1,
+        "remaining": 9,
+    }
     kernel_fulfillment_id = inv.find_fulfillment_id(order_id, source="KERNEL_STOCK")
 
     inv.open_inventory_tab()
@@ -438,7 +547,11 @@ def test_ss_sm_10_council_needs_side_by_side_and_order_fulfillment(
 
     inv.open_fulfillment_tab()
     inv.fulfill_order_line(order_id, line_item_id, source="EXTERNAL_COUNCIL", quantity=1)
-    assert inv.get_order_line_quantities(order_id, "Butter") == {"ordered": 10, "fulfilled": 2, "remaining": 8}
+    assert inv.get_order_line_quantities(order_id, "Butter", product_id=butter_id) == {
+        "ordered": 10,
+        "fulfilled": 2,
+        "remaining": 8,
+    }
 
     inv.open_inventory_tab()
     assert inv.kernel_physical_qty(butter_id) == 5
@@ -448,7 +561,11 @@ def test_ss_sm_10_council_needs_side_by_side_and_order_fulfillment(
 
     inv.open_fulfillment_tab()
     inv.reverse_fulfillment(order_id, kernel_fulfillment_id)
-    assert inv.get_order_line_quantities(order_id, "Butter") == {"ordered": 10, "fulfilled": 1, "remaining": 9}
+    assert inv.get_order_line_quantities(order_id, "Butter", product_id=butter_id) == {
+        "ordered": 10,
+        "fulfilled": 1,
+        "remaining": 9,
+    }
     expect(contributor_page.get_by_test_id(f"reverse-btn-{kernel_fulfillment_id}")).to_have_count(0)
     expect(inv.order_article(order_id).get_by_text("Reversed", exact=True)).to_be_visible(timeout=10_000)
 

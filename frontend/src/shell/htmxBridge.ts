@@ -195,11 +195,21 @@ export function wipeMfaDialogs(): void {
   }
 }
 
+function clearHtmxHistoryStorage(): void {
+  try {
+    sessionStorage.removeItem('htmx-history-cache');
+    sessionStorage.removeItem('htmx-current-path-for-history');
+  } catch {
+    return;
+  }
+}
+
 function teardownPreviousAccountDom(): void {
   wipeMfaDialogs();
   bumpShellCacheVersion();
   lastAppliedShellVersion = shellCacheVersion;
   clearToasts();
+  clearHtmxHistoryStorage();
   document.getElementById(SHELL_FRAME_ID)?.remove();
   document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
 }
@@ -630,10 +640,20 @@ function renderStandardInlineError(target: Element, status: number, bodyText: st
   appendStandardError(target, alert, pathname);
 }
 
-function resolveInlineErrorTarget(target: Element): Element | null {
-  if (target.tagName !== 'SELECT') return target;
+function findSelectErrorTarget(target: Element): Element | null {
   const selector = target.getAttribute('hx-target-error') ?? target.closest('form')?.getAttribute('hx-target-422');
   return selector ? document.querySelector(selector) : null;
+}
+
+function findSourceInlineErrorTarget(source: Element | null | undefined): Element | null {
+  const selector = source ? readClosestAttr(source, 'hx-target-error') : null;
+  return selector ? document.querySelector(selector) : null;
+}
+
+function resolveInlineErrorTarget(target: Element, source?: Element | null): Element | null {
+  const sourceTarget = findSourceInlineErrorTarget(source);
+  if (sourceTarget) return sourceTarget;
+  return target.tagName === 'SELECT' ? findSelectErrorTarget(target) : target;
 }
 
 function renderPublicInlineError(target: Element, status: number, pathname: string): void {
@@ -648,8 +668,14 @@ function renderPublicInlineError(target: Element, status: number, pathname: stri
   renderPublicUnavailable(target);
 }
 
-export function renderInlineError(target: Element, status: number, bodyText: string, pathname: string): void {
-  const resolved = resolveInlineErrorTarget(target);
+export function renderInlineError(
+  target: Element,
+  status: number,
+  bodyText: string,
+  pathname: string,
+  source?: Element | null,
+): void {
+  const resolved = resolveInlineErrorTarget(target, source);
   if (!resolved) {
     showToast(GENERIC_ERROR_TOAST, 'error');
     return;
@@ -835,7 +861,7 @@ function handleServerErrorBeforeSwap(detail: ExtendedBeforeSwapDetails, pathname
     return;
   }
   detail.isError = false;
-  renderInlineError(detail.target, detail.xhr.status, detail.xhr.responseText, pathname);
+  renderInlineError(detail.target, detail.xhr.status, detail.xhr.responseText, pathname, resolveSourceElement(detail));
 }
 
 function handleBeforeSwap(evt: Event): void {
@@ -992,7 +1018,13 @@ function dispatchHttpError(detail: ExtendedResponseInfo): void {
     handleMutationError(detail);
     return;
   }
-  renderInlineError(detail.target, detail.xhr.status, detail.xhr.responseText, window.location.pathname);
+  renderInlineError(
+    detail.target,
+    detail.xhr.status,
+    detail.xhr.responseText,
+    window.location.pathname,
+    resolveSourceElement(detail),
+  );
 }
 
 function isRetryableAuthError(detail: ExtendedResponseInfo): boolean {
