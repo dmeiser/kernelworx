@@ -139,6 +139,136 @@ describe('lib/apollo', () => {
       window.removeEventListener('graphql-error', handler as any);
     });
 
+    it('dispatches graphql-error with the code from a top-level errorInfo.errorCode (Lambda passthrough/unit resolver)', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      // AppSync's util.error(message, type, data, errorInfo) returns the 4th
+      // argument as a TOP-LEVEL errorInfo field on the error -- the shape the
+      // Lambda passthrough/unit resolvers emit. It is NOT inside extensions, so
+      // a reader that only looks at extensions reports "unknown" for every one
+      // of these real backend errors.
+      const graphQLErrors = [
+        {
+          message: 'Only the profile owner can create invites',
+          locations: [{ line: 1, column: 2 }],
+          path: ['createProfileInvite'],
+          errorInfo: { errorCode: 'FORBIDDEN' },
+        },
+      ];
+
+      const error = new CombinedGraphQLErrors({
+        errors: graphQLErrors,
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'CreateProfileInvite' },
+      } as any);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      const ev = (handler.mock.calls[0] as any)[0];
+      expect(ev.detail).toMatchObject({ errorCode: 'FORBIDDEN', operation: 'CreateProfileInvite' });
+      expect(ev.detail.message).toBe('You do not have permission to perform this action.');
+
+      window.removeEventListener('graphql-error', handler as any);
+    });
+
+    it('dispatches graphql-error with the code from a top-level errorType (util.error type / AppSync auth)', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      // util.error(message, type) puts the type at the top level, and AppSync's
+      // own auth layer puts "Unauthorized" there too -- neither is in extensions.
+      const graphQLErrors = [
+        {
+          message: 'Unauthorized access',
+          locations: [{ line: 1, column: 2 }],
+          path: ['getProfile'],
+          errorType: 'UNAUTHORIZED',
+        },
+      ];
+
+      const error = new CombinedGraphQLErrors({
+        errors: graphQLErrors,
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'GetProfile' },
+      } as any);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      const ev = (handler.mock.calls[0] as any)[0];
+      expect(ev.detail).toMatchObject({ errorCode: 'UNAUTHORIZED', operation: 'GetProfile' });
+      expect(ev.detail.message).toBe('Please sign in to continue.');
+
+      window.removeEventListener('graphql-error', handler as any);
+    });
+
+    it('prefers a top-level errorInfo.errorCode over legacy extensions when both are present', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      const graphQLErrors = [
+        {
+          message: 'conflict',
+          locations: [{ line: 1, column: 1 }],
+          path: ['updateOrder'],
+          errorInfo: { errorCode: 'CONFLICT' },
+          extensions: { errorCode: 'NOT_FOUND' },
+        },
+      ];
+
+      const error = new CombinedGraphQLErrors({
+        errors: graphQLErrors,
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'UpdateOrder' },
+      } as any);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      const ev = (handler.mock.calls[0] as any)[0];
+      // The structured top-level code wins; extensions is defense in depth only.
+      expect(ev.detail.errorCode).toBe('CONFLICT');
+
+      window.removeEventListener('graphql-error', handler as any);
+    });
+
+    it('falls back to the resolver message for an unmapped top-level errorInfo.errorCode', () => {
+      const handler = vi.fn();
+      window.addEventListener('graphql-error', handler as any);
+
+      const graphQLErrors = [
+        {
+          message: 'resolver said no',
+          locations: [{ line: 1, column: 1 }],
+          path: ['someOp'],
+          errorInfo: { errorCode: 'SOME_UNKNOWN_CODE' },
+        },
+      ];
+
+      const error = new CombinedGraphQLErrors({
+        errors: graphQLErrors,
+      });
+
+      handleApolloError({
+        error,
+        operation: { operationName: 'SomeOp' },
+      } as any);
+
+      expect(handler).toHaveBeenCalledTimes(1);
+      const ev = (handler.mock.calls[0] as any)[0];
+      expect(ev.detail.errorCode).toBe('SOME_UNKNOWN_CODE');
+      // Friendly mapping only rewrites codes the shared vocabulary knows; an
+      // unmapped code keeps the resolver's own message.
+      expect(ev.detail.message).toBe('resolver said no');
+
+      window.removeEventListener('graphql-error', handler as any);
+    });
+
     it('dispatches mfa-required event when GraphQL error message is "MFA required"', () => {
       const mfaHandler = vi.fn();
       window.addEventListener('mfa-required', mfaHandler as any);

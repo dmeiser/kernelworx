@@ -115,13 +115,12 @@ export function isApolloLikeError(error: unknown): error is ApolloLikeError {
 }
 
 /**
- * Extract error code from an Apollo error if available.
- *
- * Reads, in priority order:
+ * Extract the backend error code from a SINGLE GraphQL error, reading every
+ * shape the backend can emit, in priority order:
  * 1. `errorInfo.errorCode` — AppSync's JS resolver `util.error(message, type,
  *    data, errorInfo)` returns the 4th argument as a TOP-LEVEL `errorInfo`
- *    field on each GraphQL error (NOT inside `extensions`); the Lambda
- *    passthrough/unit resolvers pass `{ errorCode }` there.
+ *    field on the error (NOT inside `extensions`); the Lambda passthrough/unit
+ *    resolvers pass `{ errorCode }` there.
  * 2. Top-level `errorType` — where `util.error(message, type)` puts the type,
  *    and where AppSync's own auth layer puts `Unauthorized`.
  * 3. `extensions.errorCode` / `extensions.code` / `extensions.errorType` —
@@ -131,40 +130,35 @@ export function isApolloLikeError(error: unknown): error is ApolloLikeError {
  * reader that only looks there returns `undefined` for every real backend
  * error and every code-based UX decision degrades to "unknown".
  *
- * @param error - The Apollo error object
+ * This is the single source of truth for the all-shape read; `getErrorCode`
+ * applies it to the first error of a whole Apollo error, and the Apollo client
+ * error handlers apply it to the one error they are processing.
+ *
+ * @param error - A single GraphQL error (one element of an error list)
  * @returns Error code string or undefined
  */
 // eslint-disable-next-line complexity
-export function getErrorCode(error: ApolloLikeError | unknown): string | undefined {
-  if (!isApolloLikeError(error)) {
-    return undefined;
-  }
-
-  const firstError = graphqlErrorsOf(error)[0] as
-    | (GraphQLFormattedError & {
-        errorType?: unknown;
-        errorInfo?: { errorCode?: unknown } | null;
-      })
-    | undefined;
-  if (!firstError) {
-    return undefined;
-  }
+export function getErrorCodeFromGraphQLError(error: GraphQLFormattedError): string | undefined {
+  const typedErr = error as GraphQLFormattedError & {
+    errorType?: unknown;
+    errorInfo?: { errorCode?: unknown } | null;
+  };
 
   // errorInfo.errorCode: the structured code the Lambda passthrough/unit
   // resolvers emit via util.error's 4th (errorInfo) argument.
-  const structured = firstError.errorInfo?.errorCode;
+  const structured = typedErr.errorInfo?.errorCode;
   if (typeof structured === 'string') {
     return structured;
   }
 
   // Top-level errorType: util.error(message, type) puts the type here, and so
   // does AppSync's own auth layer ("Unauthorized").
-  if (typeof firstError.errorType === 'string') {
-    return firstError.errorType;
+  if (typeof typedErr.errorType === 'string') {
+    return typedErr.errorType;
   }
 
   // extensions: the generic GraphQL convention, kept as defense in depth.
-  const extensions = firstError.extensions as Record<string, unknown> | undefined;
+  const extensions = typedErr.extensions as Record<string, unknown> | undefined;
   if (extensions) {
     for (const key of ['errorCode', 'code', 'errorType'] as const) {
       const value = extensions[key];
@@ -175,6 +169,25 @@ export function getErrorCode(error: ApolloLikeError | unknown): string | undefin
   }
 
   return undefined;
+}
+
+/**
+ * Extract error code from an Apollo error if available.
+ *
+ * Applies the all-shape read (top-level `errorInfo.errorCode`, then
+ * `errorType`, then `extensions`) to the first GraphQL error, so AppSync
+ * resolver errors — which carry the code at the top level, not in
+ * `extensions` — are handled, not just the legacy extensions spelling.
+ *
+ * @param error - The Apollo error object
+ * @returns Error code string or undefined
+ */
+export function getErrorCode(error: ApolloLikeError | unknown): string | undefined {
+  if (!isApolloLikeError(error)) {
+    return undefined;
+  }
+  const firstError = graphqlErrorsOf(error)[0];
+  return firstError ? getErrorCodeFromGraphQLError(firstError) : undefined;
 }
 
 /**
