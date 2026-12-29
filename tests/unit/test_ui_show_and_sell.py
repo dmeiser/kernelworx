@@ -669,9 +669,10 @@ def test_allocations_warning_sales_print_work_and_finalization() -> None:
     # Print tab on 0-sale event
     print_zero = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/print")
     assert print_zero["statusCode"] == 200
-    assert "<kw-print-sheets>" in print_zero["body"]
+    assert "<kw-print-sheets" in print_zero["body"]
     soup_p = BeautifulSoup(print_zero["body"], "html.parser")
-    print_cfg = json.loads(soup_p.select_one("script[data-kw-print-config]").text)
+    assert soup_p.find("script") is None
+    print_cfg = json.loads(soup_p.select_one("kw-print-sheets")["data-config"])
     assert print_cfg["locationName"] == "Ended Booth"
     assert print_cfg["paymentMethods"] == [{"displayName": "Venmo Pack", "qrCodeUrl": None}]
     assert any(p["productName"] == "Butter Tin" and p["allocatedQty"] == 8 for p in print_cfg["products"])
@@ -753,13 +754,14 @@ def test_allocations_warning_sales_print_work_and_finalization() -> None:
     # Sales tab
     sales_resp = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/sales")
     assert sales_resp["statusCode"] == 200
-    assert "<kw-sales-desk>" in sales_resp["body"]
+    assert "<kw-sales-desk" in sales_resp["body"]
     assert "Cash $15 + Venmo $15" in sales_resp["body"]
     assert "Other" in sales_resp["body"]
     assert "VOIDED" in sales_resp["body"]
     assert "data-void-sale" in sales_resp["body"]
     soup_s = BeautifulSoup(sales_resp["body"], "html.parser")
-    sd_cfg = json.loads(soup_s.select_one("script[data-kw-sales-desk-config]").text)
+    assert soup_s.find("script") is None
+    sd_cfg = json.loads(soup_s.select_one("kw-sales-desk")["data-config"])
     assert sd_cfg["weOweEnabled"] is True
     assert sd_cfg["showAndSellId"] == eid1
     assert any(p.get("remainingQty") == 7 for p in sd_cfg["products"])
@@ -785,9 +787,10 @@ def test_allocations_warning_sales_print_work_and_finalization() -> None:
     # Finalization tab before finalize
     fin_pre = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/finalization")
     assert fin_pre["statusCode"] == 200
-    assert "<kw-finalization-form>" in fin_pre["body"]
+    assert "<kw-finalization-form" in fin_pre["body"]
     soup_f1 = BeautifulSoup(fin_pre["body"], "html.parser")
-    fin_cfg1 = json.loads(soup_f1.select_one("script[data-kw-finalization-config]").text)
+    assert soup_f1.find("script") is None
+    fin_cfg1 = json.loads(soup_f1.select_one("kw-finalization-form")["data-config"])
     assert fin_cfg1["isReopen"] is False
     assert "approvedFinalizationVersion" not in fin_cfg1
     assert [s["profileId"] for s in fin_cfg1["eligibleScouts"]] == [SCOUT_1]
@@ -807,7 +810,8 @@ def test_allocations_warning_sales_print_work_and_finalization() -> None:
     fin_app = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/finalization")
     assert fin_app["statusCode"] == 200
     soup_f2 = BeautifulSoup(fin_app["body"], "html.parser")
-    fin_cfg2 = json.loads(soup_f2.select_one("script[data-kw-finalization-config]").text)
+    assert soup_f2.find("script") is None
+    fin_cfg2 = json.loads(soup_f2.select_one("kw-finalization-form")["data-config"])
     assert fin_cfg2["approvedFinalizationVersion"] == 1
     assert fin_cfg2["returnProducts"][0]["actualReturnQty"] == 7
     assert "APPROVED" in fin_app["body"]
@@ -852,7 +856,8 @@ def test_allocations_warning_sales_print_work_and_finalization() -> None:
     assert "SUSPENDED" in fin_re["body"]
     assert "Recount" in fin_re["body"]
     soup_f3 = BeautifulSoup(fin_re["body"], "html.parser")
-    fin_cfg3 = json.loads(soup_f3.select_one("script[data-kw-finalization-config]").text)
+    assert soup_f3.find("script") is None
+    fin_cfg3 = json.loads(soup_f3.select_one("kw-finalization-form")["data-config"])
     assert fin_cfg3["isReopen"] is True
     assert "approvedFinalizationVersion" not in fin_cfg3
 
@@ -1016,3 +1021,79 @@ def test_direct_auth_before_parse_on_mutating_routes() -> None:
     assert exc.value.error_code == ErrorCode.UNAUTHORIZED
     assert ui_show_and_sell._approved_final_version({}, [{"finalizationId": "F#1", "versionNumber": 1}]) is None
     assert ui_show_and_sell._eligible_scouts([{"status": "CANCELLED", "profileId": SCOUT_1, "actualMinutes": 60}]) == []
+
+
+def test_slots_and_opportunities_render_without_optional_address() -> None:
+    from src.utils import jinja as jinja_utils
+
+    slots_html = jinja_utils.render_template(
+        "show_and_sell/slots.html",
+        unit={"unitId": UNIT_PK, "displayName": "Pack 42", "timezone": "America/Denver"},
+        campaign={"unitCampaignId": UC_PK, "campaignName": "Fall", "campaignYear": 2026, "isActive": True},
+        event={
+            "showAndSellId": "EVENT#no-addr",
+            "locationName": "Park Booth",
+            "status": "ACTIVE",
+            "statusClass": "active",
+            "splitMethod": "EQUAL",
+            "weOweEnabled": False,
+            "version": 1,
+        },
+        timezone="America/Denver",
+        slots=[
+            {
+                "slotId": "SLOT#1",
+                "label": "Morning",
+                "startAt": "2026-10-01T15:00:00Z",
+                "endAt": "2026-10-01T17:00:00Z",
+                "capacity": 2,
+                "activeCount": 1,
+                "isFull": False,
+                "dateRange": "Oct 1",
+                "errorId": "kw-slot-error-1",
+                "signups": [{"profileId": SCOUT_1, "sellerName": "Avery", "actualMinutes": 0, "version": 1}],
+            }
+        ],
+        active_roster=[{"profileId": SCOUT_1, "sellerName": "Avery"}],
+        can_edit_slots=False,
+        can_cancel_event=False,
+        can_manage_signups=True,
+        can_edit_work=True,
+        can_edit_settings=True,
+        can_add_scouts=True,
+        new_idempotency_key=lambda: "idem-1",
+    )
+    assert 'data-address=""' in slots_html
+
+    opp_html = jinja_utils.render_template(
+        "show_and_sell/opportunities.html",
+        joined=True,
+        profile_id=SCOUT_1,
+        campaign_id=CAMP_1,
+        unit_display_name="Pack 42",
+        timezone="America/Denver",
+        events=[
+            {
+                "showAndSellId": "EVENT#no-addr",
+                "locationName": "Park Booth",
+                "status": "SCHEDULED",
+                "statusClass": "scheduled",
+                "dateRange": "Oct 1",
+                "slots": [
+                    {
+                        "slotId": "SLOT#1",
+                        "label": "Morning",
+                        "startAt": "2026-10-01T15:00:00Z",
+                        "endAt": "2026-10-01T17:00:00Z",
+                        "capacity": 2,
+                        "activeCount": 1,
+                        "isFull": False,
+                        "mySignup": True,
+                        "dateRange": "Oct 1",
+                    }
+                ],
+            }
+        ],
+        new_idempotency_key=lambda: "idem-2",
+    )
+    assert 'data-address=""' in opp_html

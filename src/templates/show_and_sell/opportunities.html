@@ -19,7 +19,7 @@
       </div>
       <div class="kw-ss-card__meta">
         <div>{{ ev.dateRange }}</div>
-        {% if ev.address %}<div>{{ ev.address }}</div>{% endif %}
+        {% if ev.get('address') %}<div>{{ ev.get('address') }}</div>{% endif %}
       </div>
       <div class="kw-slot-grid">
         {% for slot in ev.slots %}
@@ -39,7 +39,7 @@
               data-profile-id="{{ profile_id }}"
               data-summary="{{ ev.locationName }} - {{ slot.label }}"
               data-location="{{ ev.locationName }}"
-              data-address="{{ ev.address or '' }}"
+              data-address="{{ ev.get('address') or '' }}"
               data-start-at="{{ slot.startAt }}"
               data-end-at="{{ slot.endAt }}"
               data-timezone="{{ timezone }}"

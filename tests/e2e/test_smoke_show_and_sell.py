@@ -70,7 +70,7 @@ def _create_denver_unit(page: Page, tracker: CleanupTracker, city: str) -> str:
         },
     )
     assert status == 201, f"Unit creation failed ({status}): {body}"
-    return tracker.track_unit(str(body["unit"]["unitId"]))
+    return tracker.track_unit(str(body["unitId"]))
 
 
 def _create_unit_campaign(
@@ -88,9 +88,8 @@ def _create_unit_campaign(
         {"campaignName": name, "campaignYear": year, "catalogId": catalog_id},
     )
     assert status == 201, f"Unit Campaign creation failed ({status}): {body}"
-    uc = body["unitCampaign"]
-    uc_id = tracker.track_unit_campaign(str(uc["unitCampaignId"]))
-    return uc_id, str(uc["joinCode"])
+    uc_id = tracker.track_unit_campaign(str(body["unitCampaignId"]))
+    return uc_id, str(body["joinCode"])
 
 
 def _create_profile(page: Page, tracker: CleanupTracker, seller_name: str) -> str:
@@ -727,7 +726,8 @@ def test_ss_sm_08_whole_event_pool_payment_snapshot_and_rounding_block(
             {"displayName": orig_pm_name},
         )
         assert pm_status == 201, pm_body
-        pm_id = str(pm_body["paymentMethod"]["paymentMethodId"])
+        pm_id = str(pm_body["paymentMethodId"])
+        pm_version = int(pm_body["version"])
 
         inv = InventoryPage(contributor_page)
         _seed_stock(inv, unit_id, uc_id, {caramel_id: 10, butter_id: 10})
@@ -773,7 +773,7 @@ def test_ss_sm_08_whole_event_pool_payment_snapshot_and_rounding_block(
             contributor_page,
             "PATCH",
             f"/api/v1/units/{seg(unit_id)}/payment-methods/{seg(pm_id)}",
-            {"displayName": renamed_pm_name},
+            {"displayName": renamed_pm_name, "expectedVersion": pm_version},
         )
         assert ren_status == 200, ren_body
 

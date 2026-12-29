@@ -1,12 +1,10 @@
-{# cspell:ignore kw oob testid tojson #}
+{# cspell:ignore forceescape kw oob testid tojson #}
 {% from 'show_and_sell/event_shell.html' import ss_shell_header %}
 {{ ss_shell_header(unit, campaign, event, oob=True) }}
 <div class="kw-stack kw-stack--lg" data-kw-show-sell-panel>
   <section class="kw-stack" aria-labelledby="kw-ss-fin-heading">
     <h2 id="kw-ss-fin-heading" class="kw-h6">Finalization</h2>
-    <kw-finalization-form>
-      <script type="application/json" data-kw-finalization-config>{{ finalization_config | tojson }}</script>
-    </kw-finalization-form>
+    <kw-finalization-form data-config="{{ finalization_config | tojson | forceescape }}"></kw-finalization-form>
     {% if latest_warnings %}
     <div id="kw-ss-fin-warnings" class="kw-stack kw-stack--sm">
       {% for w in latest_warnings %}

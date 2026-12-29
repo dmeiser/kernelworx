@@ -942,8 +942,11 @@ def contributor_page(page: Page, request: pytest.FixtureRequest) -> Generator[Pa
 
 
 @pytest.fixture(scope="function")
-def readonly_page(page: Page, request: pytest.FixtureRequest) -> Generator[Page, None, None]:
+def readonly_page(browser: Browser, request: pytest.FixtureRequest) -> Generator[Page, None, None]:
     """Yield a browser Page already logged in as the read-only test user."""
+    # Isolated context so readonly_page can coexist with contributor_page in a single test.
+    context: BrowserContext = browser.new_context(ignore_https_errors=True)
+    page: Page = context.new_page()
     console_log: list[str] = []
     _attach_console_log(page, console_log)
     try:
@@ -951,6 +954,7 @@ def readonly_page(page: Page, request: pytest.FixtureRequest) -> Generator[Page,
         yield page
     finally:
         _dump_console_log_on_failure(request, console_log)
+        context.close()
 
 
 @pytest.fixture(scope="function")

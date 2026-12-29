@@ -5,9 +5,7 @@
 <div class="kw-stack kw-stack--lg" data-kw-show-sell-panel>
   <section class="kw-stack" aria-labelledby="kw-ss-sales-desk-heading">
     <h2 id="kw-ss-sales-desk-heading" class="kw-h6">Sales Desk</h2>
-    <kw-sales-desk>
-      <script type="application/json" data-kw-sales-desk-config>{{ sales_desk_config | tojson }}</script>
-    </kw-sales-desk>
+    <kw-sales-desk data-config="{{ sales_desk_config | tojson | forceescape }}"></kw-sales-desk>
   </section>
 
   <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-sales-history-heading">
@@ -32,7 +30,7 @@
             <td><span class="kw-status-chip kw-status-chip--{{ sale.statusClass }}">{{ sale.status }}</span></td>
             <td>
               <div>{{ sale.paymentDisplayName }}</div>
-              {% if sale.otherDetails %}<div class="kw-caption kw-text-muted">{{ sale.otherDetails }}</div>{% endif %}
+              {% if sale.get('otherDetails') %}<div class="kw-caption kw-text-muted">{{ sale.get('otherDetails') }}</div>{% endif %}
             </td>
             <td>
               {% for line in sale.lineItems %}

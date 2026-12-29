@@ -60,7 +60,7 @@
                     data-profile-id="{{ su.profileId }}"
                     data-summary="{{ event.locationName }} - {{ slot.label }}"
                     data-location="{{ event.locationName }}"
-                    data-address="{{ event.address or '' }}"
+                    data-address="{{ event.get('address') or '' }}"
                     data-start-at="{{ slot.startAt }}"
                     data-end-at="{{ slot.endAt }}"
                     data-timezone="{{ timezone }}"
