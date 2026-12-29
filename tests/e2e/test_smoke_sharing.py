@@ -211,9 +211,7 @@ def test_revoke_share(owner_page: Page, _module_state: dict[str, str]) -> None:
 
 
 @pytest.mark.smoke
-def test_invite_permission_controls_and_readonly_invite(
-    owner_page: Page, ensure_owner_profile: str
-) -> None:
+def test_invite_permission_controls_and_readonly_invite(owner_page: Page, ensure_owner_profile: str) -> None:
     """Create-share controls behave correctly through the real UI.
 
     Regression cover for the "Create a share is broken — I cannot select write
