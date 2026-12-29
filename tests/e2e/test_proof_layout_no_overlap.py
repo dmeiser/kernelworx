@@ -182,7 +182,7 @@ def _event_header_pairs(page: Page, seeded: SeededUnitCampaign, event_id: str) -
     subtitle = page.get_by_text(re.compile(r"\d{1,2}:\d{2}.*" + _WINDOW_DASH + r".*·")).first
     expect(subtitle).to_be_visible(timeout=15_000)
     pairs: list[tuple[str, Locator]] = [("event header window subtitle", subtitle)]
-    pairs.append(("event header status chip", page.get_by_text("ACTIVE", exact=True).first))
+    pairs.append(("event header status chip", page.get_by_text("Active", exact=True).first))
     pairs.append(("Printable Sheets action", page.get_by_role("button", name="Printable Sheets", exact=True)))
     return pairs
 

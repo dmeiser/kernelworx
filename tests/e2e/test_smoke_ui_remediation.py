@@ -27,7 +27,11 @@ CANCELLED and FINALIZED events stay locked.
 Layout assertions are geometric (bounding-box disjointness), not
 screenshot-specific: the actions must stay on one non-overlapping line at
 both a wide and a narrow viewport, and the shrunk labels must clear the
-input boxes entirely. The locked-event action matrix is additionally pinned
+input boxes entirely. The FLOW-SS-12/13 surfaces (event card, event detail
+header) were verified geometry-clean in a real browser at desktop and phone
+viewports; the two tests at the end of this module stretch them with a long
+location and a 5-day window so the verification stands as a regression
+guard. The locked-event action matrix is additionally pinned
 by the component tests
 (``frontend/tests/components/showSell/EventSlotsAndSignupsSection.test.tsx``)
 and the backend refusals by ``tests/unit/test_show_and_sell_schedule_ops.py``.
@@ -41,6 +45,8 @@ from a per-test base instant truncated to a whole minute so the dialogs'
 minute-precision ``datetime-local`` inputs submit exactly the requested
 instants regardless of the browser's timezone.
 """
+
+# cspell:ignore DTSTART DTEND unshrunk disjointness
 
 import os
 import re
@@ -62,6 +68,8 @@ from tests.e2e.pages.show_and_sell_page import ShowAndSellPage
 from tests.e2e.pages.show_and_sell_sales_page import ShowAndSellSalesPage
 from tests.e2e.pages.unit_campaign_page import UnitCampaignPage
 from tests.e2e.pages.units_page import UnitsPage
+from tests.e2e.utils.mobile import use_mobile_viewport
+from tests.e2e.utils.ui_geometry import expect_no_pairwise_overlap
 
 _PRODUCT: str = "Caramel"
 _PRODUCT_PRICE: float = 15.0
@@ -751,12 +759,12 @@ def test_scout_joins_unit_campaign(
 # Tests — lane-1 remediation: layout robustness + §4.3 slot gating
 # ---------------------------------------------------------------------------
 
-# The event detail page's header chip renders the RAW enum (ShowAndSellDetailPage.tsx
-# uses ``event.effectiveStatus`` directly); the campaign tab's event cards
-# render the STATUS_LABELS spellings ("Active" / "Finalized"). These are the
-# detail page's renderings, which is where both assertions below look.
-_STATUS_ACTIVE = "ACTIVE"
-_STATUS_FINALIZED = "FINALIZED"
+# The effective-status renderings shared by the campaign tab's event cards and
+# the event page's header chip (ShowAndSellDetailPage.tsx renders STATUS_LABELS
+# from ShowAndSellsSection.tsx — the chip-normalization follow-up aligned the
+# two surfaces).
+_STATUS_ACTIVE = "Active"
+_STATUS_FINALIZED = "Finalized"
 
 # A shrunk MUI label sits above its input; allow a small tolerance for
 # border/underline geometry. The deployed bug's unshrunk label sat inside the
@@ -932,7 +940,7 @@ def test_active_event_slot_management(
     event_id = ss.open_event(location)
     _show_sell_cleaner.track_show_and_sell(event_id)
 
-    # The status chip reads ACTIVE — the state the deployed bug locked out.
+    # The status chip reads Active — the state the deployed bug locked out.
     expect(owner_page.get_by_text(_STATUS_ACTIVE, exact=True).first).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
     ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
@@ -1061,7 +1069,7 @@ def test_finalized_event_is_locked(
 
     A zero-activity event with a past window finalizes in one click (no
     products were ever allocated or sold, so no returns are required and the
-    cash pool is $0). After finalization the status chip reads FINALIZED and
+    cash pool is $0). After finalization the status chip reads Finalized and
     the Slots tab drops *Add Slot*; the per-slot-action matrix for locked
     events is pinned by the component tests, and the backend refusals by the
     unit tests.
@@ -1085,3 +1093,115 @@ def test_finalized_event_is_locked(
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SLOTS)
     expect(owner_page.get_by_text(_STATUS_FINALIZED, exact=True).first).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
     expect(sales.get_by_role_button(ShowAndSellPage._ADD_SLOT_BTN)).to_have_count(0, timeout=_SETTLE_TIMEOUT_MS)
+
+
+# ---------------------------------------------------------------------------
+# Tests — long-text stress for the FLOW-SS-12/13 surfaces
+# ---------------------------------------------------------------------------
+
+# The proof suite's seed world uses a short location ("Proof Active Event
+# <suffix>") and a 3-hour window; the reported defect class (datetime text
+# colliding with chips/actions) is most likely to surface under long text,
+# so these tests stretch both surfaces — a 94-character location (the
+# backend caps location names at 120 characters, MAX_LOCATION_NAME_LEN, and
+# the 8-character run suffix must fit under it) and a 5-day window — before
+# measuring the same pairs the proof suite measures, at desktop and at the
+# 390x844 phone viewport.
+_LONG_LOCATION = "Community Center for the Arts, Sciences, and Historic Preservation Annual Fundraising Showcase"
+_WINDOW_DASH = "–"
+
+
+def _event_card_geometry_pairs(card: Locator) -> list[tuple[str, Locator]]:
+    """The event card's window line vs every chip and its Open action.
+
+    Mirrors the proof suite's ``_event_card_pairs`` (kept local so this
+    module stays self-contained): the window line is the only ``p`` pairing
+    the two instants with the production en dash.
+
+    Args:
+        card: The event card locator.
+
+    Returns:
+        ``(label, locator)`` pairs for :func:`expect_no_pairwise_overlap`.
+    """
+    window = card.locator("p").filter(has_text=_WINDOW_DASH).first
+    pairs: list[tuple[str, Locator]] = [("event card window line", window)]
+    chips = card.locator(".MuiChip-root")
+    for index in range(chips.count()):
+        pairs.append((f"event card chip #{index}", chips.nth(index)))
+    pairs.append(("Open Event action", card.get_by_role("button", name="Open Event", exact=True)))
+    return pairs
+
+
+@pytest.mark.smoke
+def test_event_card_long_text_never_overlap(
+    owner_page: Page,
+    _module_state: dict[str, str],
+    _show_sell_cleaner: "_ShowAndSellResourceCleaner",
+) -> None:
+    """A long location + 5-day window never overlap on the event card (FLOW-SS-12).
+
+    The card stacks its lines in a vertical ``Stack`` and wraps its
+    chip/action row (``flexWrap: 'wrap'``), so long text must push layout,
+    never interleave: the window line, every chip, and *Open Event* stay
+    pairwise disjoint at both the desktop and the phone viewport.
+    """
+    unit_id = _require(_module_state, "unit_id")
+    unit_campaign_id = _require(_module_state, "unit_campaign_id")
+    suffix = _require(_module_state, "suffix")
+    base = _base_instant()
+    location = f"{_LONG_LOCATION} {suffix}"
+
+    ss = ShowAndSellPage(owner_page)
+    ss.goto_campaign(unit_id, unit_campaign_id)
+    ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
+    # An ACTIVE event (the window opened 2 hours ago) with a 5-day window:
+    # the longest text the card can render.
+    ss.create_event(location, _iso(base - timedelta(hours=2)), _iso(base + timedelta(days=5)))
+    event_id = ss.open_event(location)
+    _show_sell_cleaner.track_show_and_sell(event_id)
+    _module_state["long_event_id"] = event_id
+
+    # open_event navigated to the event page; the card lives on the campaign
+    # tab — go back before measuring it.
+    ss.goto_campaign(unit_id, unit_campaign_id)
+    ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
+    card = ss.event_card(location)
+    expect(card).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+    # Desktop first (the context default), then the phone viewport + UA.
+    expect_no_pairwise_overlap(_event_card_geometry_pairs(card))
+    use_mobile_viewport(owner_page)
+    expect_no_pairwise_overlap(_event_card_geometry_pairs(card))
+
+
+@pytest.mark.smoke
+def test_event_header_long_text_never_overlap(
+    owner_page: Page,
+    _module_state: dict[str, str],
+) -> None:
+    """A long location + 5-day window never overlap on the event header (FLOW-SS-13).
+
+    The header's ``PageHeader`` stacks the title/subtitle block and the
+    action (status chip + *Printable Sheets*) as wrapping flex items, so the
+    long window subtitle, the status chip, and the button stay pairwise
+    disjoint at both viewports.
+    """
+    unit_id = _require(_module_state, "unit_id")
+    unit_campaign_id = _require(_module_state, "unit_campaign_id")
+    event_id = _require(_module_state, "long_event_id")
+
+    ss = ShowAndSellPage(owner_page)
+    ss.goto_event(unit_id, unit_campaign_id, event_id)
+
+    def pairs() -> list[tuple[str, Locator]]:
+        subtitle = owner_page.get_by_text(re.compile(r"\d{1,2}:\d{2}.*" + _WINDOW_DASH + r".*·")).first
+        expect(subtitle).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+        return [
+            ("event header window subtitle", subtitle),
+            ("event header status chip", owner_page.get_by_text(_STATUS_ACTIVE, exact=True).first),
+            ("Printable Sheets action", owner_page.get_by_role("button", name="Printable Sheets", exact=True)),
+        ]
+
+    expect_no_pairwise_overlap(pairs())
+    use_mobile_viewport(owner_page)
+    expect_no_pairwise_overlap(pairs())

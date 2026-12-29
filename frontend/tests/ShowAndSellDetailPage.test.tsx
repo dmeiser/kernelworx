@@ -630,7 +630,7 @@ describe('ShowAndSellDetailPage', () => {
     // Printable Sheets action button, and the subtitle carrying the unit
     // timezone and the event address.
     expect(screen.getByRole('heading', { name: 'Springfield Armory' })).toBeInTheDocument();
-    expect(screen.getByText('SCHEDULED')).toBeInTheDocument();
+    expect(screen.getByText('Scheduled')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Printable Sheets' })).toBeInTheDocument();
     const subtitle = screen.getByText(/America\/Chicago/);
     expect(subtitle).toHaveTextContent('123 Main St');

@@ -970,18 +970,22 @@ FLOWS: tuple[Flow, ...] = (
         (
             "test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap",
             "test_smoke_ui_remediation.py::test_create_show_and_sell_date_labels_do_not_intersect",
+            "test_smoke_ui_remediation.py::test_event_card_long_text_never_overlap",
         ),
         "new",
-        "Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile. Remediation (80a03669) shrank the create-dialog labels; the event-card surface asserted here was not addressed by any lane — red here is evidence the surface was never remediated, not a wrong assertion.",
+        "Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile. Remediation (80a03669) shrank the create-dialog labels; the event-card surface was verified geometry-clean in a real browser at 1280x720 + 390x844 on the integrated tree (baseline b351f11d), and the remediation module now stress-tests it with a ~110-character location and a 5-day window.",
     ),
     Flow(
         "FLOW-SS-13",
         "Event header window does not overlap status chip / Printable Sheets",
         "show-sell",
         ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
-        ("test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap",),
+        (
+            "test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap",
+            "test_smoke_ui_remediation.py::test_event_header_long_text_never_overlap",
+        ),
         "new",
-        "Same defect class on the event page header, desktop + mobile. No remediation lane touched ShowAndSellDetailPage — red here is evidence the surface was never remediated, not a wrong assertion.",
+        "Same defect class on the event page header, desktop + mobile. Verified geometry-clean in a real browser at 1280x720 + 390x844 on the integrated tree (baseline b351f11d); the header chip now renders STATUS_LABELS (chip-normalization follow-up, shared with the campaign-tab cards) and the remediation module stress-tests the header with a long location + 5-day window.",
     ),
     # -- Reports -------------------------------------------------------------------------
     Flow(

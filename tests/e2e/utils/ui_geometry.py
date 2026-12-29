@@ -196,7 +196,11 @@ def expect_actionable(page: Page, locator: Locator, *, name: str, timeout: int =
         f"(viewport {viewport['width']}x{viewport['height']})"
     )
 
-    covers_itself = locator.evaluate(
+    # page.evaluate, NOT locator.evaluate: locator.evaluate hands the matched
+    # element to the callback as its FIRST argument (the list below would be
+    # the second), so the single destructured parameter would receive the
+    # element instead of [el, cx, cy] and throw "object is not iterable".
+    covers_itself = page.evaluate(
         """([el, cx, cy]) => {
             const node = document.elementFromPoint(cx, cy);
             return node !== null && (node === el || el.contains(node));

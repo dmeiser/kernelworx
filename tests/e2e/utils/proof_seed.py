@@ -182,9 +182,9 @@ def seed_active_event(page: Page, seeded: SeededUnitCampaign, suffix: str = "") 
     ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
     ss.create_event(location, _iso(now - datetime.timedelta(minutes=5)), _iso(now + datetime.timedelta(hours=3)))
     event_id = ss.open_event(location)
-    # The event page's header chip carries the RAW effective status (ACTIVE),
-    # which is the state every ACTIVE-event assertion below depends on.
-    expect(page.get_by_text("ACTIVE", exact=True).first).to_be_visible(timeout=10_000)
+    # The event page's header chip carries the friendly effective-status label
+    # (Active), which is the state every ACTIVE-event assertion below depends on.
+    expect(page.get_by_text("Active", exact=True).first).to_be_visible(timeout=10_000)
     return event_id, location
 
 

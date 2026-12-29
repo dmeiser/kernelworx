@@ -173,9 +173,9 @@ def test_proof_add_slot_actionable_on_active_event(owner_page: Page, _module_sta
     ss.goto_event(seeded.unit_id, seeded.unit_campaign_id, str(_module_state["event_id"]))
     ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
 
-    # The header chip carries the raw effective status — ACTIVE is a premise,
-    # not an assumption this test is making.
-    expect(owner_page.get_by_text("ACTIVE", exact=True).first).to_be_visible(timeout=15_000)
+    # The header chip carries the friendly effective-status label — Active is
+    # a premise, not an assumption this test is making.
+    expect(owner_page.get_by_text("Active", exact=True).first).to_be_visible(timeout=15_000)
     add_slot = owner_page.get_by_role("button", name="Add Slot", exact=True)
     expect_actionable(owner_page, add_slot, name="Add Slot (ACTIVE event)")
 

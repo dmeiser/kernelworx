@@ -376,8 +376,9 @@ describe('ShowAndSellsSection', () => {
     await user.click(screen.getByRole('button', { name: /^create show & sell$/i }));
     const dialog = await screen.findByRole('dialog');
 
-    // The deployed bug: the unshrunk labels sat on top of the native
-    // datetime-local placeholder text. A shrunk label floats above the input.
+    // The deployed bug: the labels were not shrunk and sat on top of the
+    // native datetime-local placeholder text. A shrunk label floats above
+    // the input.
     for (const label of [/^Start/, /^End/]) {
       const input = within(dialog).getByLabelText(label);
       expect(input).toHaveAttribute('type', 'datetime-local');
