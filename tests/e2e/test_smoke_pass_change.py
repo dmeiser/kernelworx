@@ -2,7 +2,7 @@
 """Smoke test for the password change flow (FLOW-AUTH-06).
 
 The change is proven against a per-run THROWAWAY Cognito user — created with
-``admin_create_user`` + ``MessageActions=["SUPPRESS"]`` (no welcome email, no
+``admin_create_user`` + ``MessageAction="SUPPRESS"`` (no welcome email, no
 daily-quota burn) and a known initial password, then deleted in a ``finally``
 block — so the shared TEST_OWNER/CONTRIBUTOR/READONLY identities are never
 touched and a mid-test failure cannot lock anyone out. A leaked user (crash
@@ -58,7 +58,13 @@ def _create_throwaway_user(cognito, pool_id: str, email: str, password: str) -> 
         Username=email,
         UserAttributes=[{"Name": "email", "Value": email}],
         TemporaryPassword=password,
-        MessageActions=["SUPPRESS"],
+        # Singular + string: Cognito's AdminCreateUser parameter is
+        # ``MessageAction`` (scripts/create-ephemeral-test-users.sh passes
+        # ``--message-action SUPPRESS``). The plural list form was rejected
+        # by botocore's client-side param validation on the first live
+        # ephemeral run (PR #1259, run 52427338150) before any network I/O;
+        # tests/unit/test_smoke_pass_change_provisioning.py now guards it.
+        MessageAction="SUPPRESS",
     )
     cognito.admin_set_user_password(UserPoolId=pool_id, Username=email, Password=password, Permanent=True)
 
