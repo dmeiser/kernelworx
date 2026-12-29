@@ -385,9 +385,16 @@ def delete_profile_tree(
     ):
         ledger_tbl.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
 
+    profiles_tbl = profiles if profiles is not None else ddb_table("profiles")
     if owner_account_id:
-        profiles_tbl = profiles if profiles is not None else ddb_table("profiles")
         profiles_tbl.delete_item(Key={"ownerAccountId": owner_account_id, "profileId": profile_id})
+    else:
+        for row in query_partition(
+            profiles_tbl,
+            IndexName="profileId-index",
+            KeyConditionExpression=Key("profileId").eq(profile_id),
+        ):
+            profiles_tbl.delete_item(Key={"ownerAccountId": row["ownerAccountId"], "profileId": row["profileId"]})
 
 
 def delete_catalog(catalog_id: str, *, catalogs: Any | None = None) -> None:

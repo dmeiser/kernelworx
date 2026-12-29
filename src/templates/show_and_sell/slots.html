@@ -33,6 +33,7 @@
               <tr>
                 <td>{{ su.sellerName }}</td>
                 <td>
+                  {% if can_edit_work %}
                   <form
                     class="kw-row kw-row--sm"
                     hx-post="/api/ui/show-and-sells/{{ ev_enc }}/slots/{{ slot_enc }}/signups/{{ pid_enc }}/work"
@@ -41,12 +42,16 @@
                     hx-target-400="#{{ slot.errorId }}"
                     hx-target-409="#{{ slot.errorId }}"
                     hx-target-422="#{{ slot.errorId }}"
+                    hx-target-error="#{{ slot.errorId }}"
                     hx-disabled-elt="find button[type='submit']"
                   >
                     <input type="hidden" name="expectedVersion" value="{{ su.version }}">
                     <input class="kw-input kw-sales-desk__qty-input" type="number" name="actualMinutes" min="0" step="1" value="{{ su.actualMinutes }}" aria-label="Actual minutes for {{ su.sellerName }}" required>
                     <button type="submit" class="kw-btn kw-btn--outlined kw-btn--sm">Save</button>
                   </form>
+                  {% else %}
+                  <span class="kw-body2">{{ su.actualMinutes }}m</span>
+                  {% endif %}
                 </td>
                 <td>
                   <kw-ics-button
@@ -72,6 +77,8 @@
                     hx-target-400="#{{ slot.errorId }}"
                     hx-target-404="#{{ slot.errorId }}"
                     hx-target-409="#{{ slot.errorId }}"
+                    hx-target-422="#{{ slot.errorId }}"
+                    hx-target-error="#{{ slot.errorId }}"
                     hx-disabled-elt="this"
                   >Cancel</button>
                   {% endif %}
@@ -85,7 +92,7 @@
         <p class="kw-body2 kw-text-muted">No Scouts signed up yet.</p>
         {% endif %}
 
-        {% if can_manage_signups and active_roster and not slot.isFull %}
+        {% if can_add_scouts and active_roster and not slot.isFull %}
         <form
           class="kw-row kw-row--sm"
           data-rotate-idempotency-on-edit
@@ -94,6 +101,8 @@
           hx-swap="innerHTML"
           hx-target-400="#{{ slot.errorId }}"
           hx-target-409="#{{ slot.errorId }}"
+          hx-target-422="#{{ slot.errorId }}"
+          hx-target-error="#{{ slot.errorId }}"
           hx-disabled-elt="find button[type='submit']"
         >
           <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
@@ -123,6 +132,7 @@
       hx-target-400="#kw-ss-slots-editor-error"
       hx-target-409="#kw-ss-slots-editor-error"
       hx-target-422="#kw-ss-slots-editor-error"
+      hx-target-error="#kw-ss-slots-editor-error"
       hx-disabled-elt="find button[type='submit']"
     >
       <input type="hidden" name="expectedVersion" value="{{ event.version }}">
@@ -131,7 +141,7 @@
         <input type="hidden" name="slotId" value="{{ slot.slotId }}">
         <div class="kw-field">
           <label class="kw-label" for="kw-edit-slot-label-{{ loop.index }}">Label</label>
-          <input id="kw-edit-slot-label-{{ loop.index }}" class="kw-input" type="text" name="slotLabel" value="{{ slot.label }}" maxlength="100" required>
+          <input id="kw-edit-slot-label-{{ loop.index }}" class="kw-input" type="text" name="slotLabel" value="{{ slot.label }}" maxlength="100" pattern=".*\S.*" required>
         </div>
         <div class="kw-field">
           <label class="kw-label" for="kw-edit-slot-start-{{ loop.index }}">Start (UTC ISO)</label>
@@ -156,6 +166,7 @@
 
   <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-settings-heading">
     <h2 id="kw-ss-settings-heading" class="kw-h6">Event Settings</h2>
+    {% if can_edit_settings %}
     <div id="kw-ss-settings-error" class="kw-error-slot"></div>
     <form
       class="kw-stack"
@@ -166,6 +177,7 @@
       hx-target-400="#kw-ss-settings-error"
       hx-target-409="#kw-ss-settings-error"
       hx-target-422="#kw-ss-settings-error"
+      hx-target-error="#kw-ss-settings-error"
       hx-disabled-elt="find button[type='submit']"
     >
       <input type="hidden" name="expectedVersion" value="{{ event.version }}">
@@ -196,6 +208,26 @@
         <button type="submit" class="kw-btn kw-btn--primary">Save Settings</button>
       </div>
     </form>
+    {% else %}
+    <dl class="kw-unit-form-grid">
+      <div class="kw-field">
+        <dt class="kw-label">Location</dt>
+        <dd class="kw-body2">{{ event.locationName }}</dd>
+      </div>
+      <div class="kw-field">
+        <dt class="kw-label">Address</dt>
+        <dd class="kw-body2">{{ event.get('address') or '—' }}</dd>
+      </div>
+      <div class="kw-field">
+        <dt class="kw-label">Split Method</dt>
+        <dd class="kw-body2">{{ 'Time Worked' if event.splitMethod == 'TIME_WORKED' else 'Equal' }}</dd>
+      </div>
+      <div class="kw-field">
+        <dt class="kw-label">We Owe Enabled</dt>
+        <dd class="kw-body2">{{ 'Yes' if event.weOweEnabled else 'No' }}</dd>
+      </div>
+    </dl>
+    {% endif %}
   </section>
 
   {% if can_cancel_event %}
@@ -212,6 +244,7 @@
       hx-target-400="#kw-ss-cancel-error"
       hx-target-409="#kw-ss-cancel-error"
       hx-target-422="#kw-ss-cancel-error"
+      hx-target-error="#kw-ss-cancel-error"
       hx-disabled-elt="find button[type='submit']"
     >
       <input type="hidden" name="expectedVersion" value="{{ event.version }}">

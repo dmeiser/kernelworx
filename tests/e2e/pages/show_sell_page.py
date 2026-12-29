@@ -424,8 +424,8 @@ class ShowSellPage(BasePage):
         for product_id, (immediate_qty, we_owe_qty) in items.items():
             imm_input = desk.locator(f'input[data-product-id={_css_attr_value(product_id)}][data-qty-kind="immediate"]')
             imm_input.fill(str(immediate_qty))
-            if we_owe_qty > 0:
-                ow_input = desk.locator(f'input[data-product-id={_css_attr_value(product_id)}][data-qty-kind="we-owe"]')
+            ow_input = desk.locator(f'input[data-product-id={_css_attr_value(product_id)}][data-qty-kind="we-owe"]')
+            if ow_input.count() > 0:
                 ow_input.fill(str(we_owe_qty))
 
     def record_sale(
@@ -471,15 +471,22 @@ class ShowSellPage(BasePage):
     def sale_rows(self) -> Locator:
         return self.event_tab_panel().locator('tbody tr[data-testid^="ss-sale-row-"]')
 
-    def void_sale(self, sale_id: str, *, expect_status: int = 200) -> Response:
+    def void_sale(self, sale_id: str, *, reason: str = "", expect_status: int = 200) -> Response:
         row = self.sale_row(sale_id)
         btn = row.locator("button[data-void-sale]")
         expect(btn).to_be_visible(timeout=15_000)
+        btn.click()
+        confirm_btn = self.sales_desk().locator("button[data-confirm-void-sale]")
+        expect(confirm_btn).to_be_visible(timeout=10_000)
+        if reason:
+            reason_input = self.sales_desk().locator("input[data-void-reason]")
+            expect(reason_input).to_be_visible(timeout=10_000)
+            reason_input.fill(reason)
         with self.page.expect_response(
             lambda r: self._is_method_matching(r, "POST", "/void"),
             timeout=15_000,
         ) as resp_info:
-            btn.click()
+            confirm_btn.click()
         assert resp_info.value.status == expect_status, (
             f"Expected {expect_status} voiding sale, got {resp_info.value.status}: {resp_info.value.text()}"
         )

@@ -785,7 +785,8 @@ def campaign_shell_ui(req: HttpRequest) -> HttpResponse:
     campaign, role = rest_campaigns_orders._load_campaign_with_role(caller_id, req.path_params["campaignId"])
     profile_id = str(campaign["profileId"])
     profile = _load_profile_row(profile_id)
-    show_opportunities_link = bool(
+    has_write_permission = role in ("OWNER", "WRITE")
+    show_opportunities_link = has_write_permission and bool(
         resolve_active_unit_origin(str(campaign["campaignId"]), campaign).get("unitCampaignId")
     )
     return render_ui(
@@ -796,7 +797,7 @@ def campaign_shell_ui(req: HttpRequest) -> HttpResponse:
         seller_name=str(profile.get("sellerName") or ""),
         date_range=_format_date_range(campaign.get("startDate"), campaign.get("endDate")),
         active_tab=_active_campaign_tab(req.query_params.get("tab", "orders")),
-        has_write_permission=role in ("OWNER", "WRITE"),
+        has_write_permission=has_write_permission,
         show_opportunities_link=show_opportunities_link,
     )
 

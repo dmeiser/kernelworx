@@ -7,6 +7,13 @@
     <kw-finalization-form>
       <script type="application/json" data-kw-finalization-config>{{ finalization_config | tojson }}</script>
     </kw-finalization-form>
+    {% if latest_warnings %}
+    <div id="kw-ss-fin-warnings" class="kw-stack kw-stack--sm">
+      {% for w in latest_warnings %}
+      <div role="alert" class="kw-callout kw-callout--warning">{{ w.get('message') or w.get('code') or 'Allocation warning' }}</div>
+      {% endfor %}
+    </div>
+    {% endif %}
   </section>
 
   <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-fin-history-heading">
@@ -45,6 +52,11 @@
               <div class="kw-caption">{{ fin.approvedAtLocal }}</div>
               {% if fin.get('suspensionReason') %}
               <div class="kw-caption kw-text-muted">Suspended: {{ fin.get('suspensionReason') }}</div>
+              {% endif %}
+              {% if fin.warnings %}
+              {% for w in fin.warnings %}
+              <div class="kw-caption kw-text-muted">{{ w.get('message') or w.get('code') or 'Allocation warning' }}</div>
+              {% endfor %}
               {% endif %}
             </td>
           </tr>

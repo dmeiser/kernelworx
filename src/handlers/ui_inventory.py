@@ -1,8 +1,10 @@
 # cspell:ignore reswap retarget
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -48,6 +50,7 @@ else:  # pragma: no cover
         )
 
 _NO_STORE = "no-store"
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DEFAULT_MOVEMENTS_LIMIT = 25
 _VERSION_MISMATCH_HEADERS: dict[str, str] = {"HX-Retarget": "#kw-uc-tab-panel", "HX-Reswap": "innerHTML"}
 _STALE_INVENTORY_WARNING = "Inventory was updated elsewhere. The view has been refreshed — please try again."
@@ -212,8 +215,21 @@ def _decorate_orders(
 
 
 def _order_sort_tuple(order: Mapping[str, Any]) -> tuple[str, str]:
+    sort_key = order.get("orderSortKey")
+    if isinstance(sort_key, str) and sort_key.strip():
+        return sort_key, str(order.get("orderId") or "")
     raw_date = str(order.get("orderDate") or "")
-    sort_date = f"{raw_date}T00:00:00.000000Z" if len(raw_date) == 10 else raw_date
+    if _ISO_DATE_RE.fullmatch(raw_date):
+        sort_date = f"{raw_date}T00:00:00.000000Z"
+    else:
+        try:
+            sort_date = (
+                datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
+                .astimezone(UTC)
+                .strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            )
+        except ValueError:
+            sort_date = raw_date
     return sort_date, str(order.get("orderId") or "")
 
 

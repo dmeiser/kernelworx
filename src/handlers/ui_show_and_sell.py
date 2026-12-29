@@ -121,17 +121,20 @@ def _has_tz_offset(text: str) -> bool:
     return text.endswith("Z") or "+" in text[10:] or (len(text) > 19 and "-" in text[19:])
 
 
-def _format_local_match(match: re.Match[str], tz_name: str) -> str:
+def _format_local_match(match: re.Match[str], tz_name: str, label: str) -> str:
     sec = int(match.group(6)) if match.group(6) else 0
-    local_dt = datetime(
-        int(match.group(1)),
-        int(match.group(2)),
-        int(match.group(3)),
-        int(match.group(4)),
-        int(match.group(5)),
-        sec,
-        tzinfo=_zone(tz_name),
-    )
+    try:
+        local_dt = datetime(
+            int(match.group(1)),
+            int(match.group(2)),
+            int(match.group(3)),
+            int(match.group(4)),
+            int(match.group(5)),
+            sec,
+            tzinfo=_zone(tz_name),
+        )
+    except ValueError:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} is not a valid date/time") from None
     return local_dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -140,7 +143,7 @@ def _to_utc_iso(raw: Any, tz_name: str, label: str) -> str:
         raise AppError(ErrorCode.INVALID_INPUT, f"{label} is required")
     text = raw.strip()
     match = None if _has_tz_offset(text) else _LOCAL_DATETIME_RE.fullmatch(text)
-    return _format_local_match(match, tz_name) if match else text
+    return _format_local_match(match, tz_name, label) if match else text
 
 
 def _load_catalog(catalog_id: str) -> tuple[str, dict[str, dict[str, Any]]]:
@@ -179,6 +182,12 @@ def _opt_text(data: Mapping[str, Any], key: str) -> str | None:
     return cleaned or None
 
 
+def _has_present_field(data: Mapping[str, Any], key: str) -> bool:
+    if key not in data or data[key] is None:
+        return False
+    return not (isinstance(data[key], str) and not data[key].strip())
+
+
 def _copy_opt_idempotency(payload: dict[str, Any], data: Mapping[str, Any]) -> None:
     key = _opt_text(data, "idempotencyKey")
     if key is not None:
@@ -200,6 +209,14 @@ def _as_str_list(raw: Any) -> list[str]:
         return _cleaned_str_items(raw)
     cleaned = raw.strip() if isinstance(raw, str) else ""
     return [cleaned] if cleaned else []
+
+
+def _as_raw_str_list(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [str(v) for v in raw]
+    if isinstance(raw, str):
+        return [raw]
+    return []
 
 
 def _parse_json_list(raw: str, label: str) -> list[Any]:
@@ -239,12 +256,15 @@ def _slot_row_from_parallel(
     *,
     assign_id: bool,
 ) -> dict[str, Any]:
+    label = labels[idx].strip()
+    if not label:
+        raise AppError(ErrorCode.INVALID_INPUT, "Slot label is required")
     raw_id = _at(ids_list, idx).strip()
-    cap = parse_int_field({"capacity": _at(caps, idx)}, "capacity", "Slot capacity", minimum=1)
+    cap = parse_int_field({"capacity": _at(caps, idx).strip()}, "capacity", "Slot capacity", minimum=1)
     row: dict[str, Any] = {
-        "label": labels[idx],
-        "startAt": _to_utc_iso(_at(starts, idx), tz_name, "slotStartAt"),
-        "endAt": _to_utc_iso(_at(ends, idx), tz_name, "slotEndAt"),
+        "label": label,
+        "startAt": _to_utc_iso(_at(starts, idx).strip(), tz_name, "slotStartAt"),
+        "endAt": _to_utc_iso(_at(ends, idx).strip(), tz_name, "slotEndAt"),
         "capacity": cap,
     }
     slot_id = raw_id or (f"SLOT#{uuid.uuid4()}" if assign_id else "")
@@ -257,32 +277,32 @@ def _parse_slots(data: Mapping[str, Any], tz_name: str, *, assign_id: bool) -> l
     parsed = _extract_dict_list(data.get("slots"), "slots")
     if parsed is not None:
         return parsed
-    labels = _as_str_list(data.get("slotLabel"))
-    starts = _as_str_list(data.get("slotStartAt"))
-    ends = _as_str_list(data.get("slotEndAt"))
-    caps = _as_str_list(data.get("slotCapacity"))
-    ids_list = _as_str_list(data.get("slotId"))
+    labels = _as_raw_str_list(data.get("slotLabel"))
+    starts = _as_raw_str_list(data.get("slotStartAt"))
+    ends = _as_raw_str_list(data.get("slotEndAt"))
+    caps = _as_raw_str_list(data.get("slotCapacity"))
+    ids_list = _as_raw_str_list(data.get("slotId"))
     return [
         _slot_row_from_parallel(labels, starts, ends, caps, ids_list, idx, tz_name, assign_id=assign_id)
         for idx in range(len(labels))
     ]
 
 
+def _alloc_pair_from_parallel(raw_pid: str, raw_qty: str) -> dict[str, Any]:
+    pid = raw_pid.strip()
+    if not pid:
+        raise AppError(ErrorCode.INVALID_INPUT, "productId is required")
+    qty = parse_int_field({"allocatedQty": raw_qty.strip()}, "allocatedQty", "allocatedQty", minimum=0)
+    return {"productId": pid, "allocatedQty": qty}
+
+
 def _parse_alloc_pairs(data: Mapping[str, Any]) -> list[dict[str, Any]]:
     parsed = _extract_dict_list(data.get("allocations"), "allocations")
     if parsed is not None:
         return parsed
-    product_ids = _as_str_list(data.get("productId"))
-    quantities = _as_str_list(data.get("allocatedQty"))
-    return [
-        {
-            "productId": pid,
-            "allocatedQty": parse_int_field(
-                {"allocatedQty": _at(quantities, idx, "0")}, "allocatedQty", "allocatedQty", minimum=0
-            ),
-        }
-        for idx, pid in enumerate(product_ids)
-    ]
+    product_ids = _as_raw_str_list(data.get("productId"))
+    quantities = _as_raw_str_list(data.get("allocatedQty"))
+    return [_alloc_pair_from_parallel(pid, _at(quantities, idx, "0")) for idx, pid in enumerate(product_ids)]
 
 
 def _decorate_event_summary(ev: Mapping[str, Any], tz_name: str) -> dict[str, Any]:
@@ -578,6 +598,7 @@ def _render_slots(req: HttpRequest) -> HttpResponse:
     tz_name = str(detail["timezone"])
     by_slot = _active_signups_by_slot(detail["signups"])
     slots = [_decorate_admin_slot(slot, by_slot.get(str(slot["slotId"]), []), tz_name) for slot in ev_ctx["slots"]]
+    status = ev_ctx["status"]
     return render_ui(
         "show_and_sell/slots.html",
         cache_control=_NO_STORE,
@@ -587,9 +608,12 @@ def _render_slots(req: HttpRequest) -> HttpResponse:
         timezone=tz_name,
         slots=slots,
         active_roster=detail["activeRosterMembers"],
-        can_edit_slots=ev_ctx["status"] == "SCHEDULED",
+        can_edit_slots=status == "SCHEDULED",
         can_cancel_event=_can_cancel_event(ev_ctx),
-        can_manage_signups=ev_ctx["status"] in {"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"},
+        can_manage_signups=status in {"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"},
+        can_edit_work=status in {"ACTIVE", "ENDED", "REOPENED"},
+        can_edit_settings=status in {"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"},
+        can_add_scouts=status in {"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"} and uc_ctx["isActive"],
         new_idempotency_key=_new_idempotency_key,
     )
 
@@ -669,7 +693,7 @@ def _ui_confirm_work(req: HttpRequest) -> HttpResponse:
     payload: dict[str, Any] = {
         "actualMinutes": parse_int_field(data, "actualMinutes", "actualMinutes", minimum=0),
     }
-    if _opt_text(data, "expectedVersion") is not None:
+    if _has_present_field(data, "expectedVersion"):
         payload["expectedVersion"] = parse_int_field(data, "expectedVersion", "expectedVersion", minimum=1)
     rest.confirm_signup_work(child_request(req, body=payload))
     return with_toast(_render_slots(req), "Work minutes confirmed")
@@ -762,14 +786,42 @@ def _sales_desk_products(
     return out
 
 
+def _sale_edit_item(line: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "productId": str(line["productId"]),
+        "immediateQty": int(line.get("immediateQty") or 0),
+        "weOweQty": int(line.get("weOweQty") or 0),
+    }
+
+
+def _str_or_empty(value: Any) -> str:
+    return str(value) if value else ""
+
+
+def _sale_edit_payload(sale: Mapping[str, Any], payment_display: str, other_details: Any) -> dict[str, Any]:
+    return {
+        "saleId": str(sale["saleId"]),
+        "saleAt": str(sale["saleAt"]),
+        "paymentMethod": payment_display,
+        "otherDetails": _str_or_empty(other_details),
+        "buyerName": _str_or_empty(sale.get("buyerName")),
+        "buyerPhone": _str_or_empty(sale.get("buyerPhone")),
+        "buyerEmail": _str_or_empty(sale.get("buyerEmail")),
+        "items": [_sale_edit_item(ln) for ln in common.as_list(sale, "lineItems")],
+    }
+
+
 def _decorate_sale_row(sale: Mapping[str, Any], tz_name: str) -> dict[str, Any]:
     snap = common.as_dict(sale, "paymentMethodSnapshot")
+    payment_display = str(snap.get("displayName", ""))
+    other_details = snap.get("otherDetails")
     return {
         **dict(sale),
         "saleAtLocal": format_unit_local_datetime(str(sale["saleAt"]), tz_name),
-        "paymentDisplayName": str(snap.get("displayName", "")),
-        "otherDetails": snap.get("otherDetails"),
+        "paymentDisplayName": payment_display,
+        "otherDetails": other_details,
         "statusClass": _status_class(str(sale["status"])),
+        "editPayload": _sale_edit_payload(sale, payment_display, other_details),
     }
 
 
@@ -921,18 +973,21 @@ def _decorate_finalization(fin: Mapping[str, Any], scout_names: Mapping[str, str
         {**dict(c), "displayName": scout_names.get(str(c["profileId"]), str(c["profileId"]))}
         for c in common.as_list(fin, "credits")
     ]
+    warnings = [dict(w) for w in common.as_list(fin, "warnings") if isinstance(w, Mapping)]
     return {
         **dict(fin),
         "statusClass": _status_class(str(fin.get("status", ""))),
         "approvedAtLocal": format_unit_local_datetime(str(fin.get("approvedAt", "")), tz_name),
         "credits": credits,
+        "warnings": warnings,
     }
 
 
-def _ui_event_finalization(req: HttpRequest) -> HttpResponse:
-    unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req)
-    tz_name = str(detail["timezone"])
-    finalizations = detail["finalizations"]
+def _build_finalization_config(
+    ev_ctx: Mapping[str, Any],
+    detail: Mapping[str, Any],
+    finalizations: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
     approved_ver = _approved_final_version(ev_ctx, finalizations)
     config: dict[str, Any] = {
         "showAndSellId": ev_ctx["showAndSellId"],
@@ -948,6 +1003,14 @@ def _ui_event_finalization(req: HttpRequest) -> HttpResponse:
     }
     if approved_ver is not None:
         config["approvedFinalizationVersion"] = approved_ver
+    return config
+
+
+def _ui_event_finalization(req: HttpRequest) -> HttpResponse:
+    unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req)
+    tz_name = str(detail["timezone"])
+    finalizations = detail["finalizations"]
+    config = _build_finalization_config(ev_ctx, detail, finalizations)
     scout_names = {str(s["profileId"]): str(s.get("sellerName") or s["profileId"]) for s in detail["signups"]}
     history = [_decorate_finalization(fin, scout_names, tz_name) for fin in finalizations]
     return render_ui(
@@ -958,6 +1021,7 @@ def _ui_event_finalization(req: HttpRequest) -> HttpResponse:
         event=ev_ctx,
         finalization_config=config,
         finalizations=history,
+        latest_warnings=history[0]["warnings"] if history else [],
     )
 
 

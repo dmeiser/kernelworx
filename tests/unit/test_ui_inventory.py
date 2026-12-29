@@ -280,6 +280,25 @@ def test_ui_helper_edge_cases() -> None:
     assert ui_inventory._overlay_order([], older, next_token="tok") == [older]
 
 
+def test_order_sort_tuple_normalizes_sort_key_and_dates() -> None:
+    assert ui_inventory._order_sort_tuple(
+        {"orderSortKey": "2026-10-02T01:00:00.000000Z#ORDER#1", "orderDate": "2026-10-01", "orderId": "ORDER#1"}
+    ) == ("2026-10-02T01:00:00.000000Z#ORDER#1", "ORDER#1")
+    assert ui_inventory._order_sort_tuple({"orderSortKey": "   ", "orderDate": "2026-10-01", "orderId": "ORDER#2"}) == (
+        "2026-10-01T00:00:00.000000Z",
+        "ORDER#2",
+    )
+    offset_tuple = ui_inventory._order_sort_tuple({"orderDate": "2026-10-01T08:00:00-06:00", "orderId": "ORDER#3"})
+    utc_earlier = ui_inventory._order_sort_tuple({"orderDate": "2026-10-01T12:00:00Z", "orderId": "ORDER#4"})
+    assert offset_tuple == ("2026-10-01T14:00:00.000000Z", "ORDER#3")
+    assert utc_earlier == ("2026-10-01T12:00:00.000000Z", "ORDER#4")
+    assert offset_tuple > utc_earlier
+    assert ui_inventory._order_sort_tuple({"orderDate": "not-a-date", "orderId": "ORDER#5"}) == (
+        "not-a-date",
+        "ORDER#5",
+    )
+
+
 def test_ui_panel_empty_inactive_and_both_need_bases() -> None:
     _seed_base(is_active=False, basis="AFTER_ASSIGNMENTS", include_products=False)
     resp = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/panel")

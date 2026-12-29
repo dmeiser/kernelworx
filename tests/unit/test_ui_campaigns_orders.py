@@ -1472,13 +1472,22 @@ def test_edit_order_sanitizes_order_view_and_shell_opportunities_link(
     assert "actorLabel" not in captured_orders[0]["fulfillments"][0]
     assert "actorAccountId" not in captured_orders[0]["fulfillments"][0]
 
-    # Campaign shell Opportunities link renders ONLY when actively joined to an active Unit Campaign.
-    s_joined, html_joined, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23joined/shell")
-    assert s_joined == 200
-    assert 'data-testid="show-sell-opportunities-link"' in html_joined
-    assert 'href="/campaigns/CAMPAIGN%23joined/opportunities"' in html_joined
-    assert 'data-nav="/campaigns/CAMPAIGN%23joined/opportunities"' in html_joined
-    assert "Show &amp; Sell Opportunities" in html_joined
+    # Campaign shell Opportunities link renders ONLY when actively joined to an active Unit Campaign
+    # AND caller has OWNER or WRITE role (never READ).
+    _seed_share(ddb, "PROFILE#p1", WRITER_ACCOUNT, OWNER_ACCOUNT, ["WRITE"])
+    _seed_share(ddb, "PROFILE#p1", READER_ACCOUNT, OWNER_ACCOUNT, ["READ"])
+    for sub in (OWNER_SUB, WRITER_SUB):
+        s_joined, html_joined, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23joined/shell", sub=sub)
+        assert s_joined == 200
+        assert 'data-testid="show-sell-opportunities-link"' in html_joined
+        assert 'href="/campaigns/CAMPAIGN%23joined/opportunities"' in html_joined
+        assert 'data-nav="/campaigns/CAMPAIGN%23joined/opportunities"' in html_joined
+        assert "Show &amp; Sell Opportunities" in html_joined
+
+    s_read, html_read, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23joined/shell", sub=READER_SUB)
+    assert s_read == 200
+    assert "show-sell-opportunities-link" not in html_read
+    assert "Show &amp; Sell Opportunities" not in html_read
 
     for cid in ("CAMPAIGN%23unjoined", "CAMPAIGN%23inactive-uc", "CAMPAIGN%23removed-mem"):
         s_other, html_other, _ = _call_ui("GET", f"/api/ui/campaigns/{cid}/shell")

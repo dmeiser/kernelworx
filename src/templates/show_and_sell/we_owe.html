@@ -93,10 +93,10 @@
                   <input type="hidden" name="expectedVersion" value="{{ ow.version }}">
                   <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
                   <select class="kw-select" name="source" aria-label="Fulfillment source for {{ ow.buyerName }}" required>
-                    <option value="KERNEL_STOCK">Kernel Stock</option>
-                    <option value="EXTERNAL_COUNCIL">External Council</option>
+                    <option value="KERNEL_STOCK"{% if ow.reservedQty > 0 %} selected{% endif %}>Kernel Stock</option>
+                    <option value="EXTERNAL_COUNCIL"{% if ow.reservedQty <= 0 %} selected{% endif %}>External Council</option>
                   </select>
-                  <input class="kw-input kw-sales-desk__qty-input" type="number" name="quantity" min="1" step="1" value="{{ ow.remainingQty or 1 }}" aria-label="Fulfill quantity for {{ ow.buyerName }}" required>
+                  <input class="kw-input kw-sales-desk__qty-input" type="number" name="quantity" min="1" step="1" value="{{ ow.reservedQty if ow.reservedQty > 0 else (ow.uncoveredQty or 1) }}" aria-label="Fulfill quantity for {{ ow.buyerName }}" required>
                   <button type="submit" class="kw-btn kw-btn--primary kw-btn--sm">Fulfill</button>
                 </form>
                 <form
@@ -114,7 +114,7 @@
                 >
                   <input type="hidden" name="expectedVersion" value="{{ ow.version }}">
                   <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
-                  <input class="kw-input kw-sales-desk__qty-input" type="number" name="quantity" min="1" step="1" value="{{ ow.remainingQty or 1 }}" aria-label="Cancel quantity for {{ ow.buyerName }}" required>
+                  <input class="kw-input kw-sales-desk__qty-input" type="number" name="quantity" min="1" step="1" value="{{ ow.uncoveredQty or 1 }}" aria-label="Cancel quantity for {{ ow.buyerName }}" required>
                   <input class="kw-input" type="text" name="reason" maxlength="500" placeholder="Reason" aria-label="Cancel reason for {{ ow.buyerName }}">
                   <button type="submit" class="kw-btn kw-btn--danger kw-btn--sm">Cancel</button>
                 </form>

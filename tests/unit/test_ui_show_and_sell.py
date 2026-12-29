@@ -410,8 +410,19 @@ def test_unit_list_inactive_uc_and_create_validation_errors() -> None:
     assert ui_show_and_sell._zone("Invalid/Zone") == UTC
     assert ui_show_and_sell._as_str_list(123) == []
     assert ui_show_and_sell._as_str_list("one") == ["one"]
+    assert ui_show_and_sell._as_raw_str_list(["", "two"]) == ["", "two"]
+    assert ui_show_and_sell._as_raw_str_list(" one ") == [" one "]
+    assert ui_show_and_sell._as_raw_str_list(123) == []
+    assert ui_show_and_sell._has_present_field({}, "expectedVersion") is False
+    assert ui_show_and_sell._has_present_field({"expectedVersion": None}, "expectedVersion") is False
+    assert ui_show_and_sell._has_present_field({"expectedVersion": "   "}, "expectedVersion") is False
+    assert ui_show_and_sell._has_present_field({"expectedVersion": 2}, "expectedVersion") is True
     assert ui_show_and_sell._to_utc_iso("2027-07-04T10:00:30", "America/Denver", "startAt").endswith("Z")
     assert ui_show_and_sell._to_utc_iso("not-a-date", "America/Denver", "startAt") == "not-a-date"
+    with pytest.raises(AppError) as exc_invalid_cal:
+        ui_show_and_sell._to_utc_iso("2027-02-30T10:00", "America/Denver", "startAt")
+    assert exc_invalid_cal.value.error_code == ErrorCode.INVALID_INPUT
+    assert "not a valid date/time" in exc_invalid_cal.value.message
     with pytest.raises(AppError) as exc_missing:
         ui_show_and_sell._to_utc_iso("", "UTC", "startAt")
     assert exc_missing.value.error_code == ErrorCode.INVALID_INPUT
@@ -430,6 +441,48 @@ def test_unit_list_inactive_uc_and_create_validation_errors() -> None:
     ) == [{"productId": PROD_1, "allocatedQty": 2}]
     assert ui_show_and_sell._parse_alloc_pairs({"allocations": [{"productId": PROD_1, "allocatedQty": 3}]}) == [
         {"productId": PROD_1, "allocatedQty": 3}
+    ]
+    # Parallel array preservation (#22): blank positions never shift later rows.
+    with pytest.raises(AppError) as exc_blank_label:
+        ui_show_and_sell._parse_slots(
+            {
+                "slotLabel": ["Shift A", "   "],
+                "slotStartAt": ["2027-07-04T10:00Z", "2027-07-04T12:00Z"],
+                "slotEndAt": ["2027-07-04T12:00Z", "2027-07-04T14:00Z"],
+                "slotCapacity": ["2", "3"],
+                "slotId": ["", "SLOT#existing"],
+            },
+            "UTC",
+            assign_id=False,
+        )
+    assert exc_blank_label.value.error_code == ErrorCode.INVALID_INPUT
+    assert exc_blank_label.value.message == "Slot label is required"
+    parsed_slots = ui_show_and_sell._parse_slots(
+        {
+            "slotLabel": [" New ", " Existing "],
+            "slotStartAt": ["2027-07-04T10:00Z", "2027-07-04T12:00Z"],
+            "slotEndAt": ["2027-07-04T12:00Z", "2027-07-04T14:00Z"],
+            "slotCapacity": [" 2 ", " 4 "],
+            "slotId": ["", " SLOT#existing "],
+        },
+        "UTC",
+        assign_id=False,
+    )
+    assert "slotId" not in parsed_slots[0]
+    assert parsed_slots[0]["label"] == "New"
+    assert parsed_slots[0]["capacity"] == 2
+    assert parsed_slots[1]["slotId"] == "SLOT#existing"
+    assert parsed_slots[1]["label"] == "Existing"
+    assert parsed_slots[1]["capacity"] == 4
+    with pytest.raises(AppError) as exc_blank_pid:
+        ui_show_and_sell._parse_alloc_pairs({"productId": ["  ", PROD_1], "allocatedQty": ["1", "2"]})
+    assert exc_blank_pid.value.error_code == ErrorCode.INVALID_INPUT
+    assert exc_blank_pid.value.message == "productId is required"
+    with pytest.raises(AppError) as exc_blank_qty:
+        ui_show_and_sell._parse_alloc_pairs({"productId": [PROD_1, PROD_2], "allocatedQty": ["", "5"]})
+    assert exc_blank_qty.value.error_code == ErrorCode.INVALID_INPUT
+    assert ui_show_and_sell._parse_alloc_pairs({"productId": [f" {PROD_1} "], "allocatedQty": [" 7 "]}) == [
+        {"productId": PROD_1, "allocatedQty": 7}
     ]
 
 
@@ -458,14 +511,22 @@ def test_event_shell_slots_settings_signups_work_and_cancel() -> None:
     assert "0 / 2" in slots_resp["body"]
     assert "ss-settings-form" in slots_resp["body"]
     assert "ss-cancel-form" in slots_resp["body"]
-    # Settings form has NO startAt/endAt inputs
+    # Settings form has NO startAt/endAt inputs; slot editor label enforces non-whitespace pattern.
     soup = BeautifulSoup(slots_resp["body"], "html.parser")
     settings_form = soup.select_one('[data-testid="ss-settings-form"]')
     assert settings_form is not None
     assert settings_form.select_one('[name="startAt"]') is None
     assert settings_form.select_one('[name="endAt"]') is None
+    assert settings_form.get("hx-target-error") == "#kw-ss-settings-error"
+    slot_editor = soup.select_one('[data-testid="ss-slot-editor-form"]')
+    assert slot_editor is not None
+    assert slot_editor.get("hx-target-error") == "#kw-ss-slots-editor-error"
+    label_input = slot_editor.select_one('input[name="slotLabel"]')
+    assert label_input is not None and label_input.get("pattern") == r".*\S.*"
+    cancel_form = soup.select_one('[data-testid="ss-cancel-form"]')
+    assert cancel_form is not None and cancel_form.get("hx-target-error") == "#kw-ss-cancel-error"
 
-    # Admin signup
+    # Admin signup on SCHEDULED event: work minutes cell is plain text (not editable), Add Scout is shown.
     signup_resp = _ui(
         "POST",
         f"/api/ui/show-and-sells/{enc_ev}/slots/{enc_slot}/signups",
@@ -475,7 +536,33 @@ def test_event_shell_slots_settings_signups_work_and_cancel() -> None:
     assert "Alex Scout" in signup_resp["body"]
     assert "1 / 2" in signup_resp["body"]
     assert "<kw-ics-button" in signup_resp["body"]
+    su_soup = BeautifulSoup(signup_resp["body"], "html.parser")
+    assert su_soup.select_one('input[name="actualMinutes"]') is None
+    assert "0m" in su_soup.select_one("tbody tr").get_text()
+    add_scout_form = su_soup.select_one('form[hx-post$="/signups"]')
+    assert add_scout_form is not None
+    assert add_scout_form.get("hx-target-422") is not None
+    assert add_scout_form.get("hx-target-error") is not None
+    cancel_su_btn = su_soup.select_one('button[hx-post$="/cancel"]')
+    assert cancel_su_btn is not None
+    assert cancel_su_btn.get("hx-target-422") is not None
+    assert cancel_su_btn.get("hx-target-error") is not None
     _assert_table_regions(signup_resp["body"])
+
+    # Inactive Unit Campaign hides Add Scout form even on SCHEDULED event (#25).
+    _table("units").update_item(
+        Key={"pk": UC_PK, "sk": "METADATA"},
+        UpdateExpression="SET isActive = :f",
+        ExpressionAttributeValues={":f": False},
+    )
+    inactive_slots = _ui("GET", f"/api/ui/show-and-sells/{enc_ev}/slots")
+    assert inactive_slots["statusCode"] == 200
+    assert BeautifulSoup(inactive_slots["body"], "html.parser").select_one('form[hx-post$="/signups"]') is None
+    _table("units").update_item(
+        Key={"pk": UC_PK, "sk": "METADATA"},
+        UpdateExpression="SET isActive = :t",
+        ExpressionAttributeValues={":t": True},
+    )
 
     # Confirm work on a SCHEDULED event returns conflict (no minutes allowed yet) -> test on active event below
     # Update settings (reschedule excluded)
@@ -522,7 +609,7 @@ def test_event_shell_slots_settings_signups_work_and_cancel() -> None:
     assert can_su["statusCode"] == 200
     assert "Signup cancelled" in can_su["body"]
 
-    # Cancel event
+    # Cancel event -> settings switches to read-only summary (#24).
     can_ev = _ui(
         "POST",
         f"/api/ui/show-and-sells/{enc_ev}/cancel",
@@ -531,6 +618,11 @@ def test_event_shell_slots_settings_signups_work_and_cancel() -> None:
     assert can_ev["statusCode"] == 200
     assert "CANCELLED" in can_ev["body"]
     assert "ss-cancel-form" not in can_ev["body"]
+    can_soup = BeautifulSoup(can_ev["body"], "html.parser")
+    assert can_soup.select_one('[data-testid="ss-settings-form"]') is None
+    assert "Updated Market" in can_ev["body"]
+    assert "Time Worked" in can_ev["body"]
+    assert "Yes" in can_ev["body"]
 
 
 def test_allocations_warning_sales_print_work_and_finalization() -> None:
@@ -600,6 +692,21 @@ def test_allocations_warning_sales_print_work_and_finalization() -> None:
     )
     assert w1["statusCode"] == 200
     assert "Work minutes confirmed" in w1["body"]
+    work_form = BeautifulSoup(w1["body"], "html.parser").select_one('form[hx-post$="/work"]')
+    assert work_form is not None and work_form.get("hx-target-error") is not None
+    # Integer JSON expectedVersion is forwarded (#28): wrong version returns 409 conflict.
+    w1_stale = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_ev1}/slots/{enc_slot1}/signups/{ENC_S1}/work",
+        json_body={"actualMinutes": 125, "expectedVersion": 99},
+    )
+    assert w1_stale["statusCode"] == 409
+    w1_json_ok = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/{enc_ev1}/slots/{enc_slot1}/signups/{ENC_S1}/work",
+        json_body={"actualMinutes": 120, "expectedVersion": 2},
+    )
+    assert w1_json_ok["statusCode"] == 200
     # Second scout stays at 0 minutes to cover eligible_scouts filter; also confirm with omitted expectedVersion
     w2 = _ui(
         "POST",
@@ -656,6 +763,23 @@ def test_allocations_warning_sales_print_work_and_finalization() -> None:
     assert sd_cfg["weOweEnabled"] is True
     assert sd_cfg["showAndSellId"] == eid1
     assert any(p.get("remainingQty") == 7 for p in sd_cfg["products"])
+    # Sale Edit button + JSON payload matches Shared Contract #1 (#16).
+    actions_div = soup_s.select_one(".kw-sales-desk__actions")
+    assert actions_div is not None
+    edit_btn = actions_div.select_one("button[data-edit-sale]")
+    void_btn = actions_div.select_one("button[data-void-sale]")
+    assert edit_btn is not None and void_btn is not None
+    edit_payload = json.loads(edit_btn["data-edit-sale"])
+    assert edit_payload == {
+        "saleId": s1["sale"]["saleId"],
+        "saleAt": sale_time,
+        "paymentMethod": "Other",
+        "otherDetails": "Cash $15 + Venmo $15",
+        "buyerName": "Jordan Buyer",
+        "buyerPhone": "",
+        "buyerEmail": "",
+        "items": [{"productId": PROD_1, "immediateQty": 1, "weOweQty": 1}],
+    }
     _assert_table_regions(sales_resp["body"])
 
     # Finalization tab before finalize
@@ -687,7 +811,38 @@ def test_allocations_warning_sales_print_work_and_finalization() -> None:
     assert fin_cfg2["approvedFinalizationVersion"] == 1
     assert fin_cfg2["returnProducts"][0]["actualReturnQty"] == 7
     assert "APPROVED" in fin_app["body"]
+    assert soup_f2.select_one("#kw-ss-fin-warnings") is None
     _assert_table_regions(fin_app["body"])
+
+    # Persistent finalization warnings render in #kw-ss-fin-warnings and history Notes (#19).
+    fin_rows = _table("unit_campaign_ledger").query(
+        KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
+        ExpressionAttributeValues={":pk": UC_PK, ":prefix": f"FINAL#{eid1}#"},
+    )["Items"]
+    assert fin_rows
+    _table("unit_campaign_ledger").update_item(
+        Key={"pk": fin_rows[0]["pk"], "sk": fin_rows[0]["sk"]},
+        UpdateExpression="SET warnings = :w",
+        ExpressionAttributeValues={
+            ":w": [
+                {"code": "AUTOMATIC_ALLOCATION_REDUCTION", "message": "Reduced later booth by 1"},
+                {"code": "CODE_ONLY_WARNING"},
+                "ignored-non-mapping",
+            ]
+        },
+    )
+    fin_warn = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/finalization")
+    assert fin_warn["statusCode"] == 200
+    soup_fw = BeautifulSoup(fin_warn["body"], "html.parser")
+    warn_alerts = soup_fw.select('#kw-ss-fin-warnings div[role="alert"].kw-callout.kw-callout--warning')
+    assert [el.get_text(strip=True) for el in warn_alerts] == [
+        "Reduced later booth by 1",
+        "CODE_ONLY_WARNING",
+    ]
+    assert "ignored-non-mapping" not in fin_warn["body"]
+    hist_row_text = soup_fw.select_one('[data-testid="ss-fin-row-v1"]').get_text()
+    assert "Reduced later booth by 1" in hist_row_text
+    assert "CODE_ONLY_WARNING" in hist_row_text
 
     # Reopen
     st, _ = _api("POST", f"/api/v1/show-and-sells/{enc_ev1}/reopen", body={"expectedVersion": 8, "reason": "Recount"})
@@ -711,12 +866,27 @@ def test_allocations_warning_sales_print_work_and_finalization() -> None:
 
     ow_items = _api("GET", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC}/we-owe")[1]["obligations"]
     wid = quote(ow_items[0]["weOweId"], safe="")
+    # Unreserved We Owe defaults fulfill source to EXTERNAL_COUNCIL and qty to uncoveredQty (#31, #3).
+    ow_soup0 = BeautifulSoup(ow_list["body"], "html.parser")
+    fulfill_form0 = ow_soup0.select_one(f'[data-testid="we-owe-fulfill-{ow_items[0]["weOweId"]}"]')
+    assert fulfill_form0.select_one('option[value="EXTERNAL_COUNCIL"]').has_attr("selected")
+    assert not fulfill_form0.select_one('option[value="KERNEL_STOCK"]').has_attr("selected")
+    assert fulfill_form0.select_one('input[name="quantity"]')["value"] == "1"
+
     r1 = _ui(
         "POST",
         f"/api/ui/show-and-sells/we-owe/{wid}/reserve",
         form={"expectedVersion": "1", "quantity": "1", "idempotencyKey": "idem-res-1"},
     )
     assert r1["statusCode"] == 200 and "Stock reserved for We Owe" in r1["body"]
+    # Reserved We Owe defaults fulfill source to KERNEL_STOCK and qty to reservedQty; cancel falls back to 1.
+    ow_soup1 = BeautifulSoup(r1["body"], "html.parser")
+    fulfill_form1 = ow_soup1.select_one(f'[data-testid="we-owe-fulfill-{ow_items[0]["weOweId"]}"]')
+    assert fulfill_form1.select_one('option[value="KERNEL_STOCK"]').has_attr("selected")
+    assert not fulfill_form1.select_one('option[value="EXTERNAL_COUNCIL"]').has_attr("selected")
+    assert fulfill_form1.select_one('input[name="quantity"]')["value"] == "1"
+    cancel_form1 = ow_soup1.select_one(f'[data-testid="we-owe-cancel-{ow_items[0]["weOweId"]}"]')
+    assert cancel_form1.select_one('input[name="quantity"]')["value"] == "1"
     r2 = _ui(
         "POST",
         f"/api/ui/show-and-sells/we-owe/{wid}/release",
@@ -789,6 +959,10 @@ def test_opportunities_owner_read_unjoined_and_no_pii_leak() -> None:
     assert view["statusCode"] == 200
     assert "Community Plaza" in view["body"]
     assert "Join" in view["body"]
+    join_btn = BeautifulSoup(view["body"], "html.parser").select_one('button[hx-post$="/signup"]')
+    assert join_btn is not None
+    assert join_btn.get("hx-target-422") == "#kw-opp-error"
+    assert join_btn.get("hx-target-error") == "#kw-opp-error"
     # Zero admin/other-scout PII
     assert "Sam Scout" not in view["body"]
     assert "buyerName" not in view["body"]
@@ -804,6 +978,10 @@ def test_opportunities_owner_read_unjoined_and_no_pii_leak() -> None:
     assert "Signed up for shift" in joined["body"]
     assert "<kw-ics-button" in joined["body"]
     assert "Leave" in joined["body"]
+    leave_btn = BeautifulSoup(joined["body"], "html.parser").select_one('button[hx-post$="/cancel"]')
+    assert leave_btn is not None
+    assert leave_btn.get("hx-target-422") == "#kw-opp-error"
+    assert leave_btn.get("hx-target-error") == "#kw-opp-error"
 
     left = _ui(
         "POST",
