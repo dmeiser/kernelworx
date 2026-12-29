@@ -1136,6 +1136,21 @@ class TestWorkflowDispatchSurface:
         assert set(jobs) == {"ephemeral-test", "sweep"}
         assert "workflow_dispatch" not in (workflow.get("on") or {})
 
+    def test_ephemeral_test_pr_trigger_covers_main_and_dev(self, repo_root: Path) -> None:
+        """The PR trigger filters on the PR's BASE branch: both integration targets must be listed.
+
+        `on.pull_request.branches` gates which PR *targets* trigger the
+        workflow, and a `dev`-targeted PR (the usual shape for integration
+        work) must run the ephemeral proof job. Dropping either entry
+        silently stops the proof runs for that target.
+        """
+        workflow = self._load_workflow(repo_root)
+        pr_trigger = (workflow.get("on") or {}).get("pull_request") or {}
+        branches = pr_trigger.get("branches") or []
+        assert "main" in branches and "dev" in branches, (
+            f"ephemeral-test must trigger for PRs against both main and dev, got: {branches!r}"
+        )
+
     def test_ephemeral_test_job_only_runs_on_pull_request(self, repo_root: Path) -> None:
         workflow = self._load_workflow(repo_root)
         job_if = workflow["jobs"]["ephemeral-test"].get("if", "")
@@ -1149,9 +1164,7 @@ class TestWorkflowDispatchSurface:
         up_step = next(s for s in workflow["jobs"]["ephemeral-test"]["steps"] if s.get("id") == "ephemeral_up")
         run_script = up_step["run"]
         args = self._extract_command_args(run_script, "ephemeral-env.sh", "up")
-        assert args[2] == "pr-${PR_NUMBER}", (
-            "ephemeral-env.sh up must use a PR-numbered run-id"
-        )
+        assert args[2] == "pr-${PR_NUMBER}", "ephemeral-env.sh up must use a PR-numbered run-id"
         assert up_step.get("env", {}).get("PR_NUMBER") == "${{ github.event.pull_request.number }}", (
             "PR number must be bound via env, not interpolated into the shell"
         )

@@ -2,8 +2,13 @@ name: Ephemeral Test Environment
 
 on:
   pull_request:
+    # `branches` filters on the PR's BASE branch: dev is the integration
+    # branch, so PRs targeting it (the usual shape) must trigger the
+    # ephemeral proof job too. The job's own `if` gate (same-repo
+    # pull_request only) and the schedule sweep are unchanged.
     branches:
       - main
+      - dev
   schedule:
     # Nightly sweep for leaked pr-* environments (06:17 UTC).
     - cron: "17 6 * * *"
