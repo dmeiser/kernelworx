@@ -253,7 +253,7 @@ export type GqlCampaignState =
   /** Public orders are enabled and the campaign is active. */
   | 'OK';
 
-/** Input for cancelShowAndSell. Cancels a scheduled or active event and releases its allocations. */
+/** Input for cancelShowAndSell. Cancels a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED): releases its stock allocations, cancels its signups and commitments, and zeroes its slot counts. Recorded sales and We Owe obligations survive the cancellation. */
 export type GqlCancelShowAndSellInput = {
   /** The event version the caller read; the write is refused when it is stale. */
   expectedVersion: Scalars['Int']['input'];
@@ -980,7 +980,7 @@ export type GqlMutation = {
   adminResetUserPassword: Scalars['Boolean']['output'];
   /** Assign kernel stock to the event's products; over-assignment lands with warnings. Returns the updated event with its allocations, positions, and warnings. */
   assignShowAndSellInventory: GqlAssignShowAndSellInventoryResult;
-  /** Cancel a scheduled or active Show & Sell event and release its allocations. Returns the updated event. */
+  /** Cancel a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED) and release its allocations. Returns the updated event. */
   cancelShowAndSell: GqlShowAndSell;
   /** Cancel a scout's signup, freeing slot capacity. Returns the participant-safe signup. */
   cancelShowAndSellSignup: GqlParticipantSignup;

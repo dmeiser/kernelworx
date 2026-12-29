@@ -12,7 +12,7 @@ router.  This guard parses the real ``path="..."`` declarations out of
 It also enforces the registry's internal contract: unique flow ids, valid
 statuses, every flow carrying at least one test mapping unless it is marked
 blocked-with-notes, every ``new`` flow pointing at a ``test_proof_*`` file
-(this lane's own tests — plus the five explicitly authorized remediation
+(this lane's own tests — plus the six explicitly authorized remediation
 smoke files, self-validating against staleness), every mapped test node
 resolving to a real test function under the EXACT matcher semantics (a
 renamed test must not silently become a NO-RUN flow; a prefix mapping must
@@ -153,6 +153,7 @@ class TestRegistryInternalContract:
             "test_smoke_unit_campaign_join.py",  # lane-2 unit-join create path / QR / invite mode (9671278f)
             "test_smoke_ui_remediation.py",  # lane-1 layout + §4.3 slot-gating remediation (80a03669)
             "test_smoke_sharing.py",  # share-controls regression test (592803ad)
+            "test_smoke_show_sell_cancellation.py",  # cancellation remediation: FLOW-SS-14 (ACTIVE-event cancel proof)
         }
     )
 

@@ -160,12 +160,13 @@ AUTHED_ROUTES: tuple[Route, ...] = (
         "cognito",
         "FLOW-CONTROLS, FLOW-INVENTORY-04, FLOW-INVENTORY-05, FLOW-INVENTORY-06, FLOW-INVENTORY-07, "
         "FLOW-INVENTORY-08, FLOW-INVENTORY-09, FLOW-INVENTORY-10, FLOW-INVENTORY-11, FLOW-INVENTORY-12, "
-        "FLOW-OVERLAP, FLOW-PROOF-SEED, FLOW-SS-10, FLOW-SS-12, FLOW-UNIT-STOCK",
+        "FLOW-OVERLAP, FLOW-PROOF-SEED, FLOW-SS-10, FLOW-SS-12, FLOW-SS-14, FLOW-UNIT-STOCK",
     ),
     Route(
         "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
         "cognito",
-        "FLOW-SS-03, FLOW-SS-04, FLOW-SS-05, FLOW-SS-06, FLOW-SS-07, FLOW-SS-08, FLOW-SS-09, FLOW-SS-11, FLOW-SS-13",
+        "FLOW-SS-03, FLOW-SS-04, FLOW-SS-05, FLOW-SS-06, FLOW-SS-07, FLOW-SS-08, FLOW-SS-09, FLOW-SS-11, "
+        "FLOW-SS-13, FLOW-SS-14",
     ),
     Route("/campaigns/:campaignId/opportunities", "cognito", "FLOW-SS-04"),
     Route(
@@ -1155,6 +1156,30 @@ FLOWS: tuple[Flow, ...] = (
         "only — there is no Edit action on this surface (Edit lives on the event card). A long-text stress "
         "case (long location + 5-day window) covers the surface where the defect class is most likely to "
         "reappear; the remediation module carries the sibling stress test.",
+    ),
+    Flow(
+        "FLOW-SS-14",
+        "ACTIVE event cancellation, persistence, and operational lock",
+        "show-sell",
+        (
+            "/units/:unitId/campaigns/:unitCampaignId",
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
+        ),
+        (
+            "test_smoke_show_sell_cancellation.py::test_seed_catalog_unit_and_campaign",
+            "test_smoke_show_sell_cancellation.py::test_active_event_cancels_through_the_ui",
+            "test_smoke_show_sell_cancellation.py::test_cancelled_event_persists_and_locks",
+        ),
+        "new",
+        'Reported defect: "I can\'t cancel a show and sell" — the ACTIVE card offered no Cancel Event '
+        "action and the backend refused any post-start cancellation. The remediation widened the contract "
+        "to every unlocked status (SCHEDULED/ACTIVE/ENDED/REOPENED; FINALIZED reopens first, CANCELLED is "
+        "terminal) across the domain rules, the cancel handler, the card gate, and the schema description. "
+        "This module proves the ACTIVE path end to end: cancel through the dialog, the card flips to "
+        "Cancelled and loses both actions, the reserved allocation releases, a full reload still reads "
+        "Cancelled, the ledger row says CANCELLED with the recorded reason, and the event page's "
+        "allocations/slots/sales/finalization surfaces are operationally locked. The pre-start path stays "
+        "covered by FLOW-SS-05.",
     ),
     # -- Reports -------------------------------------------------------------------------
     Flow(

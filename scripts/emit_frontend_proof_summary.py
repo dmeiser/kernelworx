@@ -37,8 +37,8 @@ gate — some flows may have legitimately skip-prone tests in restricted
 environments (the opt-in FLOW-AUTH-09 native signup is the documented
 case).  A flow in :data:`NEVER_SKIP_FLOWS` must instead produce COMPLETE
 evidence — every mapped testcase accounted for, none skipped — in every
-proof run.  The set holds the seven reported-defect flows (CONTROLS,
-OVERLAP, SS-11/12/13, UNITS-14/15/16, INVITE-UI), the route-reachability
+proof run.  The set holds the eight reported-defect flows (CONTROLS,
+OVERLAP, SS-11/12/13/14, UNITS-14/15/16, INVITE-UI), the route-reachability
 proof, the proof-lane world seeding (PROOF-SEED — a skipped seed silently
 empties every flow built on it), the #117 placeholder replacements
 (AUTH-05/06), the signup render+link proof (AUTH-04 — its gated
@@ -93,6 +93,7 @@ NEVER_SKIP_FLOWS: frozenset[str] = frozenset(
         "FLOW-SS-11",  # reported defect: no Add Slot on ACTIVE events
         "FLOW-SS-12",  # reported defect: overlapping event-card datetime labels
         "FLOW-SS-13",  # reported defect: overlapping event-header window
+        "FLOW-SS-14",  # reported defect: can't cancel a show and sell (ACTIVE-event cancellation)
         "FLOW-UNITS-14",  # reported defect: /join dead-end without a campaign
         "FLOW-UNITS-15",  # reported defect: missing unit-join QR
         "FLOW-UNITS-16",  # reported defect: no Unit Campaign option on Accept Invite

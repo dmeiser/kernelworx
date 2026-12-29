@@ -13,7 +13,10 @@
  *   name, optional address, split method, we-owe flag; expectedVersion guards
  *   against stale writes). No startAt/endAt inputs: rescheduling is not offered.
  * - Cancel Event -> CANCEL_SHOW_AND_SELL from the "Cancel Show & Sell" dialog,
- *   offered only while the event is SCHEDULED, with a required reason.
+ *   offered on every event that is not FINALIZED or CANCELLED (SCHEDULED,
+ *   ACTIVE, ENDED, REOPENED — the same unlocked set the backend gates on),
+ *   with a required reason; the write releases the event's stock allocations,
+ *   cancels its signups and commitments, and zeroes its slot counts.
  *
  * The header's "Create Show & Sell" button opens the CREATE_SHOW_AND_SELL
  * dialog: location name, optional address, start/end datetime-local inputs
@@ -86,8 +89,15 @@ const formatInTimezone = (iso: string, timeZone: string): string =>
 const isEditable = (status: GqlShowAndSellStatus): boolean =>
   status !== 'FINALIZED' && status !== 'CANCELLED';
 
-/** True when an event's effective status still allows cancellation. */
-const isCancellable = (status: GqlShowAndSellStatus): boolean => status === 'SCHEDULED';
+/**
+ * True when an event's effective status still allows cancellation: every
+ * unlocked status (SCHEDULED, ACTIVE, ENDED, REOPENED). FINALIZED events are
+ * financially settled and CANCELLED events are terminal — the backend's
+ * LOCKED_STATUSES, mirrored here so the button never appears where the write
+ * would be refused.
+ */
+const isCancellable = (status: GqlShowAndSellStatus): boolean =>
+  status !== 'FINALIZED' && status !== 'CANCELLED';
 
 /** The slot-count chip label, pluralized. */
 const slotCountLabel = (count: number): string => `${count} ${count === 1 ? 'slot' : 'slots'}`;
@@ -561,6 +571,14 @@ const CancelShowAndSellDialog: React.FC<CancelShowAndSellDialogProps> = ({ event
   const [formError, setFormError] = useState<string | null>(null);
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
+  /**
+   * What the cancellation does — stated in the dialog because the action is
+   * offered on events that already ran (ACTIVE/ENDED/REOPENED), where the
+   * blast radius is larger than for a pre-start event.
+   */
+  const impactNote =
+    'Cancelling releases the event’s reserved stock, cancels its signups and commitments, and zeroes its slot counts. Recorded sales and We Owe obligations are unaffected. This cannot be undone.';
+
   const handleClose = (): void => {
     if (!isLoading) {
       onClose();
@@ -596,6 +614,9 @@ const CancelShowAndSellDialog: React.FC<CancelShowAndSellDialogProps> = ({ event
               {formError}
             </Alert>
           )}
+          <Typography variant="body2" color="text.secondary">
+            {impactNote}
+          </Typography>
           <TextField
             label="Reason"
             value={reason}

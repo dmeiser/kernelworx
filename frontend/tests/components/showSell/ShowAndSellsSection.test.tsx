@@ -8,8 +8,12 @@
  * dialog (window validation, the shrunk datetime-local Start/End labels, cancel,
  * submit with captured idempotency input, refetch, mutation-error alert), the
  * edit dialog (prefill from the event,
- * cancel, validation, submit, mutation-error alert), and the cancel dialog
- * (required reason, cancel, submit, mutation-error alert).
+ * cancel, validation, submit, mutation-error alert), the cancel dialog
+ * (required reason, cancel, submit, mutation-error alert), and the
+ * cancellation state matrix: Cancel Event is offered on every unlocked status
+ * (SCHEDULED, ACTIVE, ENDED, REOPENED) and withheld on the locked pair
+ * (FINALIZED, CANCELLED), with the ACTIVE-event submit proving the new
+ * mid-event cancellation path end to end.
  */
 
 // cspell:ignore unshrunk
@@ -223,6 +227,15 @@ function renderSection(mocks: MockedResponse[], overrides: Partial<ShowAndSellsS
   );
 }
 
+/** The event card container whose location heading matches *locationName*. */
+const cardFor = (locationName: string): HTMLElement => {
+  const card = screen.getByText(locationName).closest('div');
+  if (!card) {
+    throw new Error(`No event card container found for ${locationName}`);
+  }
+  return card as HTMLElement;
+};
+
 describe('ShowAndSellsSection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -269,11 +282,14 @@ describe('ShowAndSellsSection', () => {
     expect(screen.getAllByText('1 slot')).toHaveLength(3);
     expect(screen.getAllByText('We Owe Enabled')).toHaveLength(1);
 
-    // Actions: Open Event on every card; Edit on SCHEDULED/ACTIVE only;
-    // Cancel Event on SCHEDULED only.
+    // Actions: Open Event on every card; Edit and Cancel Event on the
+    // unlocked statuses (SCHEDULED/ACTIVE) only — FINALIZED and CANCELLED
+    // offer neither (the backend's LOCKED_STATUSES, mirrored by isCancellable).
     expect(screen.getAllByRole('button', { name: /^Open Event$/ })).toHaveLength(4);
     expect(screen.getAllByRole('button', { name: /^Edit$/ })).toHaveLength(2);
-    expect(screen.getAllByRole('button', { name: /^Cancel Event$/ })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^Cancel Event$/ })).toHaveLength(2);
+    expect(within(cardFor('School Gym')).queryByRole('button', { name: /^Cancel Event$/ })).not.toBeInTheDocument();
+    expect(within(cardFor('Park Pavilion')).queryByRole('button', { name: /^Cancel Event$/ })).not.toBeInTheDocument();
   });
 
   test('Open Event navigates to the event route with encoded params', async () => {
@@ -507,8 +523,9 @@ describe('ShowAndSellsSection', () => {
     renderSection([eventsMock(LIST_EVENTS), cancelMock(), refetchedMock()]);
     await screen.findByText('Community Center');
 
-    // Only the SCHEDULED event offers Cancel Event.
-    await user.click(screen.getByRole('button', { name: /^cancel event$/i }));
+    // The SCHEDULED event's card offers Cancel Event (scoped so the ACTIVE
+    // card's button — offered under the new contract — cannot absorb the click).
+    await user.click(within(cardFor('Community Center')).getByRole('button', { name: /^Cancel Event$/ }));
     const dialog = await screen.findByRole('dialog');
 
     // The dialog's Cancel button closes it without writing.
@@ -518,7 +535,7 @@ describe('ShowAndSellsSection', () => {
     });
     expect(capturedCancelInput).toBeUndefined();
 
-    await user.click(screen.getByRole('button', { name: /^cancel event$/i }));
+    await user.click(within(cardFor('Community Center')).getByRole('button', { name: /^Cancel Event$/ }));
     const reopened = await screen.findByRole('dialog');
 
     await user.click(within(reopened).getByRole('button', { name: /^cancel event$/i }));
@@ -548,12 +565,82 @@ describe('ShowAndSellsSection', () => {
     await screen.findByText('Refetched Center');
   });
 
+  test('offers Cancel Event on ENDED and REOPENED and withholds it on the locked pair', async () => {
+    const events: EventRow[] = [
+      makeEvent({
+        showAndSellId: 'ss-ended',
+        locationName: 'Ended Event',
+        effectiveStatus: 'ENDED',
+        status: 'ENDED',
+      }),
+      makeEvent({
+        showAndSellId: 'ss-reopened',
+        locationName: 'Reopened Event',
+        effectiveStatus: 'REOPENED',
+        status: 'REOPENED',
+      }),
+      makeEvent({
+        showAndSellId: 'ss-finalized',
+        locationName: 'Finalized Event',
+        effectiveStatus: 'FINALIZED',
+        status: 'FINALIZED',
+      }),
+      makeEvent({
+        showAndSellId: 'ss-cancelled',
+        locationName: 'Cancelled Event',
+        effectiveStatus: 'CANCELLED',
+        status: 'CANCELLED',
+      }),
+    ];
+    renderSection([eventsMock(events)]);
+    await screen.findByText('Ended Event');
+
+    // Every unlocked status offers the action; the locked pair offers neither
+    // Cancel Event nor Edit.
+    for (const locationName of ['Ended Event', 'Reopened Event']) {
+      expect(within(cardFor(locationName)).getByRole('button', { name: /^Cancel Event$/ })).toBeInTheDocument();
+      expect(within(cardFor(locationName)).getByRole('button', { name: /^Edit$/ })).toBeInTheDocument();
+    }
+    for (const locationName of ['Finalized Event', 'Cancelled Event']) {
+      expect(within(cardFor(locationName)).queryByRole('button', { name: /^Cancel Event$/ })).not.toBeInTheDocument();
+      expect(within(cardFor(locationName)).queryByRole('button', { name: /^Edit$/ })).not.toBeInTheDocument();
+    }
+  });
+
+  test('cancels an ACTIVE event: the dialog states the impact and submits the event’s version', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), cancelMock(), refetchedMock()]);
+    await screen.findByText('Fairgrounds');
+
+    // The ACTIVE card offers Cancel Event — the state the deployed defect hid.
+    await user.click(within(cardFor('Fairgrounds')).getByRole('button', { name: /^Cancel Event$/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/Cancelling releases the event/)).toBeInTheDocument();
+
+    await user.type(within(dialog).getByLabelText(/^Reason/), 'Weather forecast');
+    await user.click(within(dialog).getByRole('button', { name: /^cancel event$/i }));
+
+    await waitFor(() => {
+      expect(capturedCancelInput).toBeDefined();
+    });
+    expect(capturedCancelInput).toMatchObject({
+      showAndSellId: 'ss-2',
+      reason: 'Weather forecast',
+      expectedVersion: 3,
+      idempotencyKey: 'test-idempotency-key',
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    await screen.findByText('Refetched Center');
+  });
+
   test('surfaces a cancel mutation error, keeps the dialog open, and dismisses the alert', async () => {
     const user = userEvent.setup();
     renderSection([eventsMock(LIST_EVENTS), cancelErrorMock]);
     await screen.findByText('Community Center');
 
-    await user.click(screen.getByRole('button', { name: /^cancel event$/i }));
+    await user.click(within(cardFor('Community Center')).getByRole('button', { name: /^Cancel Event$/ }));
     const dialog = await screen.findByRole('dialog');
     await user.type(within(dialog).getByLabelText(/^Reason/), 'Weather forecast');
     await user.click(within(dialog).getByRole('button', { name: /^cancel event$/i }));

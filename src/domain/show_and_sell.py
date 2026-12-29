@@ -176,15 +176,6 @@ def require_not_locked(effective_status: str, action: str) -> None:
         )
 
 
-def require_scheduled(effective_status: str, action: str) -> None:
-    """Refuse an action unless the event is still SCHEDULED."""
-    if effective_status != STATUS_SCHEDULED:
-        raise AppError(
-            ErrorCode.CONFLICT,
-            f"Only a scheduled Show & Sell event can be {action}",
-        )
-
-
 def require_work_confirmable(effective_status: str) -> None:
     """Refuse work confirmation unless the event's status allows it."""
     if effective_status not in WORK_CONFIRMABLE_STATUSES:
@@ -194,18 +185,20 @@ def require_work_confirmable(effective_status: str) -> None:
         )
 
 
-def validate_cancel_event(stored_status: str, start_at: str, now_iso: str, reason: Any) -> str:
-    """Validate one cancellation: scheduled-only, pre-start, with a reason.
+def validate_cancel_event(effective_status: str, reason: Any) -> str:
+    """Validate one cancellation against the event's effective status.
 
-    An event that has started (or is no longer SCHEDULED) cannot be
-    cancelled -- a CONFLICT, not INVALID_INPUT: the request is well formed,
-    the event simply cannot absorb it. The reason is required bounded text.
+    Cancellation is available on every event that is neither FINALIZED nor
+    CANCELLED (``LOCKED_STATUSES``): SCHEDULED (window not open), ACTIVE
+    (window open), ENDED (window closed, not yet finalized), and REOPENED
+    (a finalized event whose approval was suspended and whose credits were
+    rolled back, so no live financial state remains to unwind). A FINALIZED
+    event is financially settled -- reopen it before cancelling; a CANCELLED
+    event is terminal, so a second cancellation is refused instead of
+    repeated. Recorded sales and We Owe obligations are buyer commitments
+    and survive the cancellation. The reason is required bounded text.
     """
-    if stored_status != STATUS_SCHEDULED or _parse_canonical(now_iso) >= _parse_canonical(start_at):
-        raise AppError(
-            ErrorCode.CONFLICT,
-            "Only a scheduled Show & Sell that has not started can be cancelled",
-        )
+    require_not_locked(effective_status, "cancel")
     return _require_bounded_text(reason, "Cancellation reason", MAX_ADDRESS_LEN)
 
 

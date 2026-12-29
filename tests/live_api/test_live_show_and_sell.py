@@ -27,8 +27,9 @@ suite to inherit):
   sequential windows that over-assign in total land with a
   ``SEQUENTIAL_OVER_ASSIGNMENT`` warning; overlapping slots are refused while
   adjacent (half-open) slots succeed; a capacity race yields exactly one
-  winner and one ``CONFLICT`` loser; pre-start cancellation releases
-  allocations and signups, an already-started event refuses cancellation,
+  winner and one ``CONFLICT`` loser; an unlocked-event cancellation releases
+  allocations and signups (pre-start or mid-event), a FINALIZED or CANCELLED
+  event refuses cancellation,
   and work confirmation is bounded to ``0..slot duration`` and refused while
   the event is still SCHEDULED.
 
@@ -1962,10 +1963,12 @@ class TestSignupCapacity:
 class TestEventLifecycle:
     """Cancellation and work confirmation are bounded by the event's state.
 
-    A pre-start cancellation releases the event's allocations and signups; an
-    already-started event refuses cancellation with a CONFLICT; and work
-    confirmation is bounded to ``0..slot duration`` and refused while the
-    event is still SCHEDULED.
+    Cancellation is open to every unlocked status: a pre-start cancellation
+    and an ACTIVE (mid-event) cancellation each release the event's
+    allocations and signups, while FINALIZED and CANCELLED events refuse it
+    with a CONFLICT and a second cancellation of an already-CANCELLED event
+    is refused instead of repeated; work confirmation is bounded to
+    ``0..slot duration`` and refused while the event is still SCHEDULED.
     """
 
     @pytest.mark.live_api
@@ -2014,14 +2017,83 @@ class TestEventLifecycle:
 
     @pytest.mark.live_api
     @security_contract("SEC-INVENTORY-CUSTODY-OCC")
-    def test_started_event_cancellation_is_rejected(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+    def test_active_event_cancellation_releases_allocations_and_signups(
+        self, show_and_sell_stack: _ShowAndSellStack
+    ) -> None:
         stack = show_and_sell_stack
-        # An ACTIVE event (window started) cannot be cancelled: the request is
-        # well-formed, the event simply cannot absorb it — a CONFLICT, and the
-        # event stays alive.
+        # An ACTIVE event (window already open) cancels exactly like a
+        # pre-start one: the cancellation releases the allocation and the
+        # signups, and the event settles into CANCELLED. A second
+        # cancellation under a fresh key is refused — a CANCELLED event
+        # offers no duplicate work.
+        _receipt(stack.owner, stack.unit_campaign_id, stack.caramel_id, 2, "Active cancellation stock")
         event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(-60), _at_offset(180))
         event_id = str(event["showAndSellId"])
         assert event["effectiveStatus"] == "ACTIVE", f"the event is not active: {event!r}"
+        # The slot's start stays ahead of now: the event is ACTIVE but the
+        # scouts' self-service signup window requires a not-yet-started slot.
+        slot_event = _upsert_slot(stack.owner, event_id, _at_offset(30), _at_offset(90), 2, int(event["version"]))
+        slot_id = str(slot_event["slots"][0]["slotId"])
+        _assign(stack.owner, event_id, stack.caramel_id, 2, _event_version(stack.owner, event_id))
+        _signup(stack.contributor, event_id, slot_id, stack.scout_profile_id, stack.scout_campaign_id)
+        _signup(stack.readonly, event_id, slot_id, stack.other_scout_profile_id, stack.other_scout_campaign_id)
+        cancel = stack.owner.execute(
+            _CANCEL_EVENT,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "expectedVersion": _event_version(stack.owner, event_id),
+                    "reason": "Event called off mid-window",
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        assert cancel.is_ok, f"the active cancellation failed: {cancel.raw_body[:500]}"
+        assert cancel.data["cancelShowAndSell"]["status"] == "CANCELLED"
+        assert cancel.data["cancelShowAndSell"]["cancellationReason"] == "Event called off mid-window"
+        view = _schedule(stack.owner, event_id)
+        assert all(alloc["status"] != "OPEN" for alloc in view["allocations"]), (
+            f"the cancelled event still holds an open allocation: {view['allocations']!r}"
+        )
+        assert view["signups"], "the cancelled event's signups vanished from the schedule"
+        assert all(entry["status"] == "CANCELLED" for entry in view["signups"]), (
+            f"a signup survived the cancellation: {view['signups']!r}"
+        )
+        refused = stack.owner.execute(
+            _CANCEL_EVENT,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "expectedVersion": int(view["event"]["version"]),
+                    "reason": "Duplicate cancellation",
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        _expect_error(refused, "CONFLICT")
+        assert _schedule(stack.owner, event_id)["event"]["effectiveStatus"] == "CANCELLED"
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_finalized_event_cancellation_is_rejected(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # A FINALIZED event is financially settled: cancellation answers a
+        # CONFLICT and the event stays finalized (reopen it first). The
+        # stored status is seeded straight into the event row the way
+        # ``_seed_slot_and_signup`` seeds states GraphQL cannot reach for a
+        # past-window event — the finalize flow itself is proved in the
+        # sales module.
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(-300), _at_offset(-180))
+        event_id = str(event["showAndSellId"])
+        table = stack.cleaner.ledger_table()
+        if table is None:
+            raise RuntimeError("UNIT_CAMPAIGN_LEDGER_TABLE_NAME is unset; cannot seed a finalized event")
+        table.update_item(
+            Key={"pk": stack.unit_campaign_id, "sk": f"EVENT#{event_id}"},
+            UpdateExpression="SET #status = :finalized",
+            ExpressionAttributeNames={"#status": "status"},
+            ExpressionAttributeValues={":finalized": "FINALIZED"},
+        )
         cancel = stack.owner.execute(
             _CANCEL_EVENT,
             {
@@ -2035,7 +2107,7 @@ class TestEventLifecycle:
         )
         _expect_error(cancel, "CONFLICT")
         view = _schedule(stack.owner, event_id)
-        assert view["event"]["effectiveStatus"] == "ACTIVE", "the refused cancellation changed the event state"
+        assert view["event"]["status"] == "FINALIZED", "the refused cancellation changed the event state"
 
     @pytest.mark.live_api
     @security_contract("SEC-INVENTORY-CUSTODY-OCC")

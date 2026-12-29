@@ -1,7 +1,7 @@
 # KernelWorx Frontend Happy-Path Proof Matrix
 <!-- cspell:ignore junitxml uncollided refinalizes -->
 
-**Status:** Audit complete; executable proof suite final and pinned by an expanded never-skip strict gate. All seven reported defects are fixed on the integrated stack (`80a03669`, `9671278f`, `592803ad`, `cf77fd55`), and the FLOW-SS-12/13 surfaces were measured geometry-clean on a real-browser baseline (`cf77fd55`). The remaining verification step is the first integrated **strict** proof run (`make test-e2e-proof` / the CI ephemeral E2E job).
+**Status:** Audit complete; executable proof suite final and pinned by an expanded never-skip strict gate. Seven of the eight reported defects are fixed on the integrated stack (`80a03669`, `9671278f`, `592803ad`, `cf77fd55`), the FLOW-SS-12/13 surfaces were measured geometry-clean on a real-browser baseline (`cf77fd55`), and the Show & Sell cancellation defect (FLOW-SS-14) is fixed in the cancellation remediation lane (this tree). The remaining verification step is the first integrated **strict** proof run (`make test-e2e-proof` / the CI ephemeral E2E job).
 **Scope:** Every authenticated/public route and every user-facing happy-path use case in the frontend, mapped to concrete automated tests, browser-level assertions, and evidence artifacts.
 **Source of truth:** [`tests/e2e/proof_registry.py`](../tests/e2e/proof_registry.py) — this document's tables (Appendices A and B) are generated from the registry and the shipped router, never hand-maintained against them.
 
@@ -9,12 +9,13 @@
 
 ## 1. Why this document exists
 
-Prior "the frontend works" claims rested on the 155-test smoke suite. Seven
-screenshots then exposed defects that suite provably could not see: overlapping
+Prior "the frontend works" claims rested on the 155-test smoke suite. Screenshots
+and user reports then exposed defects that suite provably could not see: overlapping
 inventory actions, overlapping Show & Sell datetime labels, no *Add Slot* on an
 ACTIVE event, an impossible unit join without an existing campaign, no Unit
-Campaign option on Accept Invite, broken Write/Generate Invite controls, and a
-missing unit-join QR. Every one of them passed `is_visible()` / `inner_text()`
+Campaign option on Accept Invite, broken Write/Generate Invite controls, a
+missing unit-join QR, and a Show & Sell event that could not be cancelled once
+it had started. Every one of them passed `is_visible()` / `inner_text()`
 assertions while failing a human.
 
 This audit therefore separates three claims that had been conflated:
@@ -138,8 +139,8 @@ route ships without a row here or a row outlives its route.
 | `/payment-methods` | cognito | FLOW-PAYMENTS, reachability |
 | `/units` | cognito | FLOW-UNITS-01, reachability |
 | `/units/:unitId` | cognito | FLOW-UNITS-02/03/04/08/09/12/15, FLOW-INVENTORY-01, FLOW-PROOF-SEED, FLOW-SS-01, FLOW-UNIT-PAYMENTS (seeded) |
-| `/units/:unitId/campaigns/:unitCampaignId` | cognito | FLOW-CONTROLS, FLOW-OVERLAP, FLOW-PROOF-SEED, FLOW-INVENTORY-04..12, FLOW-SS-10, FLOW-SS-12, FLOW-UNIT-STOCK (seeded) |
-| `/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId` | cognito | FLOW-SS-03/04/05/06/07/08/09, FLOW-SS-11, FLOW-SS-13 |
+| `/units/:unitId/campaigns/:unitCampaignId` | cognito | FLOW-CONTROLS, FLOW-OVERLAP, FLOW-PROOF-SEED, FLOW-INVENTORY-04..12, FLOW-SS-10, FLOW-SS-12, FLOW-SS-14, FLOW-UNIT-STOCK (seeded) |
+| `/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId` | cognito | FLOW-SS-03/04/05/06/07/08/09, FLOW-SS-11, FLOW-SS-13, FLOW-SS-14 |
 | `/campaigns/:campaignId/opportunities` | cognito | FLOW-SS-04 (signups + ICS) |
 | `/join` | cognito | FLOW-UNITS-13, FLOW-UNITS-14, reachability |
 | `/accept-invite` | cognito | FLOW-SHARE-01, FLOW-UNITS-05/06/07, FLOW-UNITS-16, reachability |
@@ -186,15 +187,15 @@ Mutation root fields):
 
 ## 5. Happy-path flow matrix
 
-104 flows across 19 domains (auth 9, profiles 5, sharing 6, campaigns 8,
+105 flows across 19 domains (auth 9, profiles 5, sharing 6, campaigns 8,
 orders 6, catalogs 9, payments 1, units 16, inventory 15, unit-payments 1,
-show-sell 12, reports 2, public 4, public-orders 1, admin 3, settings 2, home
-1, navigation 1, proof 2). **90 proven · 13 new · 1 optional · 0 blocked.**
+show-sell 13, reports 2, public 4, public-orders 1, admin 3, settings 2, home
+1, navigation 1, proof 2). **90 proven · 14 new · 1 optional · 0 blocked.**
 The full generated table is Appendix A; the registry is authoritative (and a
 unit guard asserts this doc's Appendix A matches it row-for-row).
 
 The strict gate's never-skip set is the defect-proof contract: FLOW-CONTROLS,
-FLOW-OVERLAP, FLOW-INVITE-UI, FLOW-SS-11/12/13, FLOW-UNITS-14/15/16 (the
+FLOW-OVERLAP, FLOW-INVITE-UI, FLOW-SS-11/12/13/14, FLOW-UNITS-14/15/16 (the
 reported defects), FLOW-PROOF-ROUTES (reachability), FLOW-PROOF-SEED (the
 controls/overlap lanes' world seeding — a skipped seed empties every flow
 built on it), FLOW-AUTH-04 (signup render+link — its gated
@@ -204,13 +205,14 @@ FLOW-ADMIN-06 (the SKIP-passes-proof incident). A skip anywhere in those
 flows — even a partial one (one pass + one skip, which aggregates PASS) —
 fails a full strict run.
 
-## 6. Defect-gap proof (the seven screenshots)
+## 6. Defect-gap proof (the eight reported defects)
 
 Each reported defect now has an executable, gap-specific assertion. The
 fix lanes have landed on the integrated stack (`80a03669`, `9671278f`,
-`592803ad`, `cf77fd55` — all ancestors of this tree), so **every row's expected
-verdict is GREEN**: a red is now a regression, and the test (not the fix) is
-what to re-inspect first.
+`592803ad`, `cf77fd55` — all ancestors of this tree) and the cancellation
+remediation (FLOW-SS-14) lands with this lane's commit, so **every row's
+expected verdict is GREEN once deployed**: a red is now a regression, and the
+test (not the fix) is what to re-inspect first.
 
 | # | Reported defect | Product area | Proof flow(s) | New test(s) | Expected verdict (integrated stack) |
 |---|---|---|---|---|---|
@@ -221,6 +223,7 @@ what to re-inspect first.
 | 5 | No Unit Campaign option on Accept Invite | `AcceptInvitePage` toggle group | FLOW-UNITS-16 | `test_proof_accept_invite_modes_actionable_{desktop,mobile}` (all three toggles actionable; unit-mode form usable; unit-campaign mode renders the shared join workflow — Join Code + Look Up actionable) | **GREEN** — fixed in integrated parent 9671278f (`?mode=unit-campaign` third mode); the lane-2 smoke completes a real join through the page |
 | 6 | Broken Write/Generate Invite controls | `ScoutManagementPage` permission checkboxes + disabled-state logic | FLOW-INVITE-UI | `test_proof_share_invite_controls_actionable_{desktop,mobile}` (Read checked by default, Write toggles checked, Generate actionable → click → `New Invite Code:` alert) | **GREEN** — 592803ad's Real-Chromium repro proved the toggle logic was never broken (the screenshot state was an unexplained empty-selection state); its fix adds inline error visibility, which this test does not depend on |
 | 7 | Missing unit-join QR | `UnitCampaignsSection` join-code row (copy-text only today) | FLOW-UNITS-15 | `test_proof_unit_join_qr_present` (*Join Invite* action actionable → dialog carries an alt-identified QR as a PNG data URL, the visible join code, and the canonical `/join?code=` URL) | **GREEN** — fixed in integrated parent 9671278f (Join Invite dialog with QR); the lane-2 smoke adds the clipboard round-trip evidence |
+| 8 | Can't cancel a Show & Sell (ACTIVE event offers no Cancel action; backend refuses post-start cancellation) | `ShowAndSellsSection` card gate (`isCancellable` SCHEDULED-only) + `validate_cancel_event` pre-start rule | FLOW-SS-14 | `test_smoke_show_sell_cancellation.py::test_active_event_cancels_through_the_ui` + `::test_cancelled_event_persists_and_locks` (seeds an event whose window already contains *now*; asserts the Cancel Event action exists on the ACTIVE card, cancels through the dialog, the card flips to Cancelled and loses both actions, the allocation releases, a full reload still reads Cancelled, the ledger row says CANCELLED with the recorded reason, and the event page's allocations/slots/sales/finalization surfaces lock) | **GREEN** — fixed in the cancellation remediation lane (this lane's commit): the contract widened to every unlocked status (SCHEDULED/ACTIVE/ENDED/REOPENED; FINALIZED reopens first, CANCELLED is terminal) across the domain rules, the cancel handler, the card gate, and the schema description; the cancellation smoke proves the ACTIVE path end to end against the deployed stack. The pre-start path stays covered by FLOW-SS-05 |
 
 ## 7. Shallow-test ledger (honest inventory)
 
@@ -248,15 +251,15 @@ business assertions live in sibling flows as noted.
 | Metric | Count |
 |---|---|
 | Routes inventoried / with a browser proof test | 36 / 36 |
-| Flows in registry | 104 |
+| Flows in registry | 105 |
 | — proven (existing deep/render browser tests) | 90 |
-| — new (this lane's tests, incl. the parent-authorized FLOW-AUTH-05/06 placeholder replacements) | 13 |
+| — new (this lane's tests, incl. the parent-authorized FLOW-AUTH-05/06 placeholder replacements) | 14 |
 | — optional (native signup, behind `RUN_NATIVE_SIGNUP`; skip recorded, never gated) | 1 |
 | — blocked (reason recorded) | 0 — none at present; the #117 items are now proven (FLOW-AUTH-06) or scoped to the request half (FLOW-AUTH-05, §9-B3) |
-| Flow→test mappings | 143 (unmapped testcases are flagged by the summarizer — and fail `--strict` — never dropped; the offline guard enforces the same rule via reverse closure) |
-| Browser tests collected (`pytest tests/e2e`) | 214 (173 pre-existing/sibling-lane + 41 new) |
+| Flow→test mappings | 146 (unmapped testcases are flagged by the summarizer — and fail `--strict` — never dropped; the offline guard enforces the same rule via reverse closure) |
+| Browser tests collected (`pytest tests/e2e`) | 217 (176 pre-existing/sibling-lane + 41 new) |
 | New proof tests | 22 reachability + 10 controls + 9 overlap |
-| Registry drift-guard assertions (offline) | 127, passing (incl. Appendix A drift + exact-matcher mutation guards) |
+| Registry drift-guard assertions (offline) | 128, passing (incl. Appendix A drift + exact-matcher mutation guards) |
 | Root GraphQL operations | 108 (108/108 live-API contract coverage, gate-enforced; 107/108 frontend-referenced) |
 | Overlap/actionability viewports | desktop 1280×720 + phone 390×844 |
 
@@ -413,6 +416,7 @@ business assertions live in sibling flows as noted.
 | `FLOW-SS-11` | show-sell | Add Slot is actionable on an ACTIVE event | **new** | `test_proof_controls_actionable.py::test_proof_add_slot_actionable_on_active_event`<br>`test_smoke_ui_remediation.py::test_active_event_slot_management`<br>`test_smoke_ui_remediation.py::test_cancelled_event_is_locked`<br>`test_smoke_ui_remediation.py::test_finalized_event_is_locked` | Reported defect: no Add Slot on ACTIVE events (isScheduled gates the button to SCHEDULED). Test creates a now-ACTIVE event (minute-precision start) — no waiting. Remediation lane (80a03669) landed the §4.3 fix (backend require_not_locked + UI); its smoke module adds the full ACTIVE lifecycle plus the CANCELLED/FINALIZED lock matrix. |
 | `FLOW-SS-12` | show-sell | Event card datetime label does not overlap status/slot chips or actions | **new** | `test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap_desktop`<br>`test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap_mobile`<br>`test_proof_layout_no_overlap.py::test_proof_event_card_long_text_never_overlap`<br>`test_smoke_ui_remediation.py::test_create_show_and_sell_date_labels_do_not_intersect`<br>`test_smoke_ui_remediation.py::test_event_card_long_text_never_overlap` | Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile. The measured pairs now include the card's location heading and its Edit action, not just the window line and chips, and a long-text stress case (~110-character location, 5-day window) covers the surface where the defect class is most likely to reappear. Remediation (80a03669) shrank the create-dialog labels; the remediation module carries the sibling stress test. |
 | `FLOW-SS-13` | show-sell | Event header window does not overlap status chip / Printable Sheets | **new** | `test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap_desktop`<br>`test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap_mobile`<br>`test_proof_layout_no_overlap.py::test_proof_event_header_long_text_never_overlap`<br>`test_smoke_ui_remediation.py::test_event_header_long_text_never_overlap` | Same defect class on the event page header, desktop + mobile. The measured pairs include the header's location title (the PageHeader h1); the header's action slot is the status chip + Printable Sheets only — there is no Edit action on this surface (Edit lives on the event card). A long-text stress case (long location + 5-day window) covers the surface where the defect class is most likely to reappear; the remediation module carries the sibling stress test. |
+| `FLOW-SS-14` | show-sell | ACTIVE event cancellation, persistence, and operational lock | **new** | `test_smoke_show_sell_cancellation.py::test_seed_catalog_unit_and_campaign`<br>`test_smoke_show_sell_cancellation.py::test_active_event_cancels_through_the_ui`<br>`test_smoke_show_sell_cancellation.py::test_cancelled_event_persists_and_locks` | Reported defect: "I can't cancel a show and sell" — the ACTIVE card offered no Cancel Event action and the backend refused any post-start cancellation. The remediation widened the contract to every unlocked status (SCHEDULED/ACTIVE/ENDED/REOPENED; FINALIZED reopens first, CANCELLED is terminal) across the domain rules, the cancel handler, the card gate, and the schema description. This module proves the ACTIVE path end to end: cancel through the dialog, the card flips to Cancelled and loses both actions, the reserved allocation releases, a full reload still reads Cancelled, the ledger row says CANCELLED with the recorded reason, and the event page's allocations/slots/sales/finalization surfaces are operationally locked. The pre-start path stays covered by FLOW-SS-05. |
 | `FLOW-REPORTS` | reports | Campaign reports tab + seller/scout browser reports (CSV/XLSX) | **proven** | `test_smoke_reports.py::test_campaign_reports_tab_loads`<br>`test_smoke_browser_reports.py::test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization` | Campaign reports tab is render-level; the browser-report builder test asserts file contents + formula neutralization. |
 | `FLOW-PUBLIC-01` | public | Landing page renders hero + CTA | **proven** | `test_smoke_public_pages.py::test_landing_page_loads` |  |
 | `FLOW-PUBLIC-02` | public | Privacy policy renders | **proven** | `test_smoke_public_pages.py::test_privacy_policy_page_loads` |  |

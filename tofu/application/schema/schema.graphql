@@ -2597,7 +2597,7 @@ input UpdateShowAndSellInput {
   idempotencyKey: String!
 }
 
-"""Input for cancelShowAndSell. Cancels a scheduled or active event and releases its allocations."""
+"""Input for cancelShowAndSell. Cancels a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED): releases its stock allocations, cancels its signups and commitments, and zeroes its slot counts. Recorded sales and We Owe obligations survive the cancellation."""
 input CancelShowAndSellInput {
   """The event to cancel."""
   showAndSellId: ID!
@@ -3455,7 +3455,7 @@ type Mutation {
     """The event ID, expected version, fields to update, and idempotency key."""
     input: UpdateShowAndSellInput!
   ): ShowAndSell!
-  """Cancel a scheduled or active Show & Sell event and release its allocations. Returns the updated event."""
+  """Cancel a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED) and release its allocations. Returns the updated event."""
   cancelShowAndSell(
     """The event ID, expected version, cancellation reason, and idempotency key."""
     input: CancelShowAndSellInput!

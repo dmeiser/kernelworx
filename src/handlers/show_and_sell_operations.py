@@ -226,6 +226,24 @@ def _cancelled_row(row: Row, now: str, **changes: Any) -> Row:
     return cancelled
 
 
+def _queue_cancelled_put(unit: TransactUnitOfWork, table: str, row: Row, expected_version: int) -> None:
+    """Put a rewritten ledger row, refused when its version moved since the read.
+
+    The cancel cascade rewrites allocation and signup rows it read moments
+    earlier; under the new any-unlocked-event contract a concurrent sale or
+    signup write may have versioned one of them in between, so every rewrite
+    carries its read version as a CAS. A lost CAS fails the whole
+    TransactWriteItems, and the admin retries against a fresh read.
+    """
+    unit.put(
+        table,
+        row,
+        condition=store._version_clause(expected_version),
+        expr_names={"#v": "version"},
+        expr_values={":expectedVersion": expected_version},
+    )
+
+
 def _queue_cancel_allocs(unit: TransactUnitOfWork, bundle: Row, event_id: str, now: str, actor: str, idem: str) -> Rows:
     names, table, views = ledger._catalog_products(bundle["catalogId"]), store._ledger().table_name, []
     for row in _event_allocations(bundle["pk"], event_id):
@@ -233,7 +251,7 @@ def _queue_cancel_allocs(unit: TransactUnitOfWork, bundle: Row, event_id: str, n
             released = store._int_of(row.get("releasedQty")) + store._int_of(row.get("remainingQty"))
             cancelled = _cancelled_row(row, now, remainingQty=0, releasedQty=released)
             pid = str(row.get("productId", ""))
-            unit.put(table, cancelled)
+            _queue_cancelled_put(unit, table, cancelled, store._int_of(row.get("version")))
             unit.put(table, _event_movement(bundle, str(uuid.uuid4()), _RELEASE, pid, event_id, now, actor, idem))
             views.append(store._allocation_view(cancelled, names))
     return views
@@ -245,7 +263,7 @@ def _queue_cancel_signups(unit: TransactUnitOfWork, pk: str, event: Row, event_i
     views: Rows = []
     for row in signups:
         cancelled = _cancelled_row(row, now, actualMinutes=0)
-        unit.put(store._ledger().table_name, cancelled)
+        _queue_cancelled_put(unit, store._ledger().table_name, cancelled, store._int_of(row.get("version")))
         schedule._queue_commit_delete(unit, event, event_id, str(row.get("slotId", "")), str(row.get("profileId", "")))
         views.append(store._signup_view(cancelled))
     for profile_id, expected in guards.items():
@@ -254,13 +272,21 @@ def _queue_cancel_signups(unit: TransactUnitOfWork, pk: str, event: Row, event_i
 
 
 def cancel_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
-    """Cancel a not-yet-started scheduled event: release allocations, cancel signups, zero slots."""
+    """Cancel an event that is not FINALIZED/CANCELLED: release allocations, cancel signups, zero slots.
+
+    Cancellation is open to every unlocked status -- SCHEDULED, ACTIVE,
+    ENDED, and REOPENED (``validate_cancel_event``) -- and lands as ONE
+    transaction: the version-guarded event row, the version-guarded
+    allocation releases and signup cancellations (``_queue_cancelled_put``),
+    the commitment deletes with their guard bumps, and the idempotency
+    marker. Any concurrent writer that versioned a row between this read and
+    the commit fails the CAS and the whole write retries cleanly.
+    """
     bundle = store._event_admin_context(payment._clean_text(arguments, "showAndSellId"), caller_id)
     if (replay := store._check_replay(arguments, caller_id, "cancelShowAndSell")) is not None:
         return dict(replay)
     event, now = bundle["event"], store._now_canonical()
-    ev_status, ev_start = str(event.get("status", "")), str(event.get("startAt", ""))
-    reason = ss_rules.validate_cancel_event(ev_status, ev_start, now, arguments.get("reason"))
+    reason = ss_rules.validate_cancel_event(store._effective_status(event, now), arguments.get("reason"))
     expected_version = store._require_non_neg_int(arguments.get("expectedVersion"), "expectedVersion")
     idem, event_id = validate_idempotency_key(arguments.get("idempotencyKey")), str(event.get("showAndSellId", ""))
     slots = [{**slot, "activeCount": 0} for slot in event.get("slots") or []]

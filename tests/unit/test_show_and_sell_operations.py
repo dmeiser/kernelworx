@@ -1144,22 +1144,108 @@ class TestCancelShowAndSell:
 
     def test_cancel_gates(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
-        _seed_event("evt-started", start_at=P_0900, end_at=FAR_END)  # already under way
+        _seed_event("evt-finalized", status="FINALIZED")
         error = _expect_app_error(
-            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-started", key="cancel-2"), SUB)
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-finalized", key="cancel-2"), SUB)
         )
-        assert error.message == "Only a scheduled Show & Sell that has not started can be cancelled"
-        _seed_event("evt-running", status="ACTIVE")  # no longer a scheduled row
+        assert error.message == "Cannot cancel a FINALIZED Show & Sell event"
+        _seed_event("evt-cancelled", status="CANCELLED")
         error = _expect_app_error(
-            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-running", key="cancel-3"), SUB)
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-cancelled", key="cancel-3"), SUB)
         )
-        assert error.message == "Only a scheduled Show & Sell that has not started can be cancelled"
+        assert error.message == "Cannot cancel a CANCELLED Show & Sell event"
         _seed_event("evt-reason")  # cancellable, so the reason gate is the one that fires
         error = _expect_app_error(
             ErrorCode.INVALID_INPUT,
             lambda: ops.cancel_show_and_sell(_cancel_input("evt-reason", key="cancel-4", reason=None), SUB),
         )
         assert error.message == "Cancellation reason must be a non-empty string"
+
+    def test_cancel_state_matrix(self, dynamodb_table: Any) -> None:
+        """Every unlocked status cancels; the locked pair refuses without touching the row.
+
+        SCHEDULED (window not open), ACTIVE (window straddles now), ENDED
+        (window closed, not finalized), and REOPENED (finalization suspended)
+        all absorb the cancellation; FINALIZED and CANCELLED answer CONFLICT
+        and keep their stored state untouched.
+        """
+        _seed_full_stack()
+        active_start, active_end = _now_window()
+        _seed_event("evt-m-scheduled", start_at=FAR_FUTURE, end_at=FAR_END)
+        _seed_event("evt-m-active", start_at=active_start, end_at=active_end)
+        _seed_event("evt-m-ended", start_at=P_0900, end_at=P_1200)
+        _seed_event("evt-m-reopened", status="REOPENED")
+        now = store._now_canonical()
+        expected = {
+            "evt-m-scheduled": "SCHEDULED",
+            "evt-m-active": "ACTIVE",
+            "evt-m-ended": "ENDED",
+            "evt-m-reopened": "REOPENED",
+        }
+        for event_id, status in expected.items():
+            assert store._effective_status(_ledger_row(f"EVENT#{event_id}") or {}, now) == status
+            view = ops.cancel_show_and_sell(_cancel_input(event_id, key=f"matrix-{event_id}"), SUB)
+            assert view["status"] == "CANCELLED"
+            assert _ledger_row(f"EVENT#{event_id}")["status"] == "CANCELLED"
+        _seed_event("evt-m-finalized", status="FINALIZED")
+        _seed_event("evt-m-cancelled", status="CANCELLED")
+        for event_id, status in (("evt-m-finalized", "FINALIZED"), ("evt-m-cancelled", "CANCELLED")):
+            error = _expect_app_error(
+                ErrorCode.CONFLICT,
+                lambda: ops.cancel_show_and_sell(_cancel_input(event_id, key=f"matrix-{event_id}"), SUB),
+            )
+            assert error.message == f"Cannot cancel a {status} Show & Sell event"
+            row = _ledger_row(f"EVENT#{event_id}")
+            assert row["status"] == status  # the refused write changed nothing
+        assert _movements() == []  # none of the refused writes released stock
+
+    def test_cancel_refuses_a_second_cancellation(self, dynamodb_table: Any) -> None:
+        """A CANCELLED event offers no duplicate work: a fresh key is refused, not replayed."""
+        _seed_full_stack()
+        _seed_event("evt-cancel-twice")
+        _seed_alloc("evt-cancel-twice", allocated=2, remaining=2, version=1)
+        first = ops.cancel_show_and_sell(_cancel_input("evt-cancel-twice", key="twice-1"), SUB)
+        assert first["status"] == "CANCELLED"
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-cancel-twice", key="twice-2"), SUB)
+        )
+        assert error.message == "Cannot cancel a CANCELLED Show & Sell event"
+        row = _ledger_row("EVENT#evt-cancel-twice")
+        assert row["status"] == "CANCELLED"
+        assert row["version"] == 2  # the refused second write changed nothing
+        assert len(_movements()) == 1  # the allocation was not released twice
+
+    def test_cancel_allocation_race_surfaces_as_a_retryable_conflict(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A concurrent allocation rewrite between the read and the commit fails the CAS.
+
+        The stale-read stub reports every allocation one version behind the
+        stored row — the shape a concurrent sale write leaves behind — so the
+        guarded release put's condition cannot match: the whole transaction
+        aborts (event row, movements, and idempotency marker all stay unwritten)
+        and the caller sees the retryable conflict.
+        """
+        _seed_full_stack()
+        _seed_event("evt-cancel-race")
+        _seed_alloc("evt-cancel-race", allocated=3, remaining=3, version=2)
+        real = ops._event_allocations
+
+        def stale_read(pk: str, event_id: str) -> List[Dict[str, Any]]:
+            """Every allocation row one version behind the stored row."""
+            return [{**row, "version": store._int_of(row.get("version")) - 1} for row in real(pk, event_id)]
+
+        monkeypatch.setattr(ops, "_event_allocations", stale_read)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell(_cancel_input("evt-cancel-race", key="race-1"), SUB)
+        )
+        assert error.message == "Concurrent modification conflict"
+        row = _ledger_row("EVENT#evt-cancel-race")
+        assert row["status"] == "SCHEDULED"  # the whole transaction aborted
+        assert row["version"] == 1
+        assert _ledger_row(store._alloc_sk(PRODUCT, "evt-cancel-race"))["version"] == 2
+        assert _movements() == []
+        assert _idem_marker("cancelShowAndSell", "race-1") is None
 
     def test_cancel_event_without_slots(self, dynamodb_table: Any) -> None:
         _seed_full_stack()

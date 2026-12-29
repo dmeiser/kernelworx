@@ -245,7 +245,7 @@ def _flow_row(summary: dict, flow_id: str) -> dict:
 def test_never_skip_set_is_the_full_pinned_list() -> None:
     """The gate set is pinned exactly — widening or narrowing it is a decision.
 
-    The set is the never-skip contract: CONTROLS/OVERLAP/SS-11..13/UNITS-14..16/
+    The set is the never-skip contract: CONTROLS/OVERLAP/SS-11..14/UNITS-14..16/
     INVITE-UI (the reported defects), PROOF-ROUTES (the reachability proof),
     PROOF-SEED (the seeded proof world), AUTH-04 (signup render+link — the
     row whose gated sibling's skip once hid in a partial-skip PASS),
@@ -261,6 +261,7 @@ def test_never_skip_set_is_the_full_pinned_list() -> None:
             "FLOW-SS-11",
             "FLOW-SS-12",
             "FLOW-SS-13",
+            "FLOW-SS-14",
             "FLOW-UNITS-14",
             "FLOW-UNITS-15",
             "FLOW-UNITS-16",
