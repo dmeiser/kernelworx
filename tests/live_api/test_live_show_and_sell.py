@@ -18,8 +18,9 @@ suite to inherit):
   only: a recursive raw-JSON scan of every participant response proves ZERO
   forbidden keys (stock quantities, buyer identity, confirmation actors,
   other-scout data, finalization ids) appear at any depth; an unjoined scout
-  is refused, a READ-only share cannot sign up, and a participant cannot
-  cancel another scout's signup or cancel once the event has started.
+  is refused, a READ-only share cannot sign up, a participant cannot cancel
+  another scout's signup, and on an ACTIVE event a participant can cancel an
+  upcoming slot's signup but not a started slot's.
 * SEC-INVENTORY-CUSTODY-OCC — allocations move ledger stock through bounded
   windows: a candidate that would push CONCURRENT assignments past the
   sellable kernel stock is a ``CONFLICT`` (with zero partial writes), while
@@ -714,7 +715,12 @@ def _upsert_slot(
 
 
 def _slot_of(view: dict[str, Any], slot_id: str) -> dict[str, Any]:
-    """One stored slot by id from a schedule view, or an assertion failure."""
+    """One stored slot by id from a view that carries slots, or an assertion failure.
+
+    Slots ride the EVENT (``unitCampaignShowAndSells``), not the schedule
+    view — read them through ``_event_slots``; pointing this at a schedule
+    response raises KeyError (live run 52480258552).
+    """
     for slot in view["slots"]:
         if slot["slotId"] == slot_id:
             return slot
@@ -729,8 +735,8 @@ def _slot_by_label(view: dict[str, Any], label: str) -> dict[str, Any]:
     raise AssertionError(f"slot {label} missing from {view['slots']!r}")
 
 
-def slot_duration(client: LiveGraphQLClient, show_and_sell_id: str, slot_id: str) -> int:
-    """The whole-minute duration of one stored slot, read through the admin surface.
+def _event_slots(client: LiveGraphQLClient, show_and_sell_id: str) -> dict[str, Any]:
+    """One event's entry — with its slots — from the admin event list.
 
     Slots ride the event (``unitCampaignShowAndSells``), not the schedule
     view; the schedule's event carries the unit campaign id to re-read it.
@@ -741,7 +747,12 @@ def slot_duration(client: LiveGraphQLClient, show_and_sell_id: str, slot_id: str
         client.execute(_UNIT_CAMPAIGN_SHOW_AND_SELLS, {"unitCampaignId": unit_campaign_id}),
         "unitCampaignShowAndSells",
     )
-    event = [entry for entry in listed if entry["showAndSellId"] == show_and_sell_id][0]
+    return [entry for entry in listed if entry["showAndSellId"] == show_and_sell_id][0]
+
+
+def slot_duration(client: LiveGraphQLClient, show_and_sell_id: str, slot_id: str) -> int:
+    """The whole-minute duration of one stored slot, read through the admin surface."""
+    event = _event_slots(client, show_and_sell_id)
     slot = _slot_of(event, slot_id)
     # The backend can return canonical microsecond ISO strings (....000000Z),
     # which strptime's whole-second format rejects; fromisoformat accepts both.
@@ -853,6 +864,62 @@ def _seed_slot_and_signup(
             "updatedAt": now,
         }
     )
+
+
+def _seed_slots_and_scout_signups(
+    stack: _ShowAndSellStack,
+    event_id: str,
+    entries: list[tuple[str, str, str, str]],
+) -> None:
+    """Seed several slots, each with one ACTIVE scout signup, straight into the ledger.
+
+    Mirrors ``_seed_slot_and_signup`` (an ACTIVE event cannot take a
+    participant's own signup for a started slot, so the rows land via direct
+    DynamoDB writes), but writes every slot in one ``SET slots`` so a
+    multi-slot fixture does not overwrite itself. Each entry is
+    ``(slot_id, label, start_at, end_at)``; the signup is the stack scout's,
+    version 1, in the exact shape the signup mutation builds. The rows ride
+    the unit campaign's ledger partition, which the cleaner's
+    ``track_unit_campaign`` sweep already covers.
+    """
+    table = stack.cleaner.ledger_table()
+    if table is None:
+        raise RuntimeError("UNIT_CAMPAIGN_LEDGER_TABLE_NAME is unset; cannot seed active-event signups")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    slots: list[dict[str, Any]] = [
+        {
+            "slotId": slot_id,
+            "label": label,
+            "startAt": start_at,
+            "endAt": end_at,
+            "capacity": 2,
+            "activeCount": 1,
+            "version": 1,
+        }
+        for slot_id, label, start_at, end_at in entries
+    ]
+    table.update_item(
+        Key={"pk": stack.unit_campaign_id, "sk": f"EVENT#{event_id}"},
+        UpdateExpression="SET slots = :slots",
+        ExpressionAttributeValues={":slots": slots},
+    )
+    for slot_id, _label, _start_at, _end_at in entries:
+        table.put_item(
+            Item={
+                "pk": stack.unit_campaign_id,
+                "sk": f"SIGNUP#{event_id}#{slot_id}#{stack.scout_profile_id}",
+                "status": "ACTIVE",
+                "actualMinutes": 0,
+                "version": 1,
+                "campaignId": stack.scout_campaign_id,
+                "profileId": stack.scout_profile_id,
+                "showAndSellId": event_id,
+                "slotId": slot_id,
+                "unitCampaignId": stack.unit_campaign_id,
+                "createdAt": now,
+                "updatedAt": now,
+            }
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1353,8 +1420,9 @@ class TestParticipantProjection:
     A recursive raw-JSON scan of every participant response proves ZERO
     forbidden keys — stock quantities, buyer identity, confirmation actors,
     other-scout data, finalization ids — appear at any depth; an unjoined
-    scout is refused; a READ-only share cannot sign up; and a participant
-    cannot cancel another scout's signup or cancel once the event has started.
+    scout is refused; a READ-only share cannot sign up; a participant cannot
+    cancel another scout's signup; and on an ACTIVE event a participant can
+    cancel an upcoming slot's signup but not a started slot's.
     """
 
     @pytest.mark.live_api
@@ -1531,44 +1599,79 @@ class TestParticipantProjection:
 
     @pytest.mark.live_api
     @security_contract("SEC-PARTICIPANT-PROJECTION")
-    def test_signup_cancel_after_event_start_is_denied(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+    def test_participant_cancel_future_allowed_started_denied(self, show_and_sell_stack: _ShowAndSellStack) -> None:
         stack = show_and_sell_stack
-        # An ACTIVE event (its window has started) can no longer take signups
-        # through GraphQL — both the slot upsert and the signup mutation are
-        # SCHEDULED-only — so the slot and its ACTIVE signup seed straight into
-        # the ledger; once the event has started, a participant's signup
-        # cancellation is refused: the signup stands.
+        # An ACTIVE event (its window has started) cannot take a participant's
+        # own signup for a started slot — the self-service gate refuses it —
+        # so the slot and its signup seed straight into the ledger, mirroring
+        # the sales module's direct-write pattern. The participant's
+        # self-cancel window is the same gate the signup obeys: a slot still
+        # ahead of now may be cancelled by its scout, while a slot that has
+        # already started may not — only a unit admin can release it. Both
+        # halves ride one event, so the boundary is proven against live state.
         event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(-60), _at_offset(180))
         event_id = str(event["showAndSellId"])
         assert event["effectiveStatus"] == "ACTIVE", f"the event is not active: {event!r}"
-        slot_id = str(uuid.uuid4())
-        _seed_slot_and_signup(
+        started_slot, upcoming_slot = str(uuid.uuid4()), str(uuid.uuid4())
+        _seed_slots_and_scout_signups(
             stack,
             event_id,
-            slot_id,
-            "Active Slot",
-            _at_offset(10),
-            _at_offset(50),
-            stack.scout_profile_id,
-            stack.scout_campaign_id,
+            [
+                (started_slot, "Started Slot", _at_offset(-60), _at_offset(-15)),
+                (upcoming_slot, "Upcoming Slot", _at_offset(10), _at_offset(50)),
+            ],
         )
-        attempt = stack.contributor.execute(
+        # Half one: the started slot refuses the participant's cancel with
+        # CONFLICT, and both signups stand untouched.
+        started_attempt = stack.contributor.execute(
             _CANCEL_SIGNUP,
             {
                 "input": {
                     "showAndSellId": event_id,
-                    "slotId": slot_id,
+                    "slotId": started_slot,
                     "profileId": stack.scout_profile_id,
                     "expectedVersion": 1,
                     "idempotencyKey": _idem(),
                 }
             },
         )
-        expect_denied(attempt, ["FORBIDDEN", "NOT_FOUND", "CONFLICT"])
+        _expect_error(started_attempt, "CONFLICT")
         view = _schedule(stack.owner, event_id)
         standing = [entry for entry in view["signups"] if entry["profileId"] == stack.scout_profile_id]
-        assert standing and all(entry["status"] == "ACTIVE" for entry in standing), (
-            f"the refused cancel changed the signup: {view['signups']!r}"
+        assert len(standing) == 2 and all(entry["status"] == "ACTIVE" for entry in standing), (
+            f"the refused cancel changed the signups: {view['signups']!r}"
+        )
+        # Half two: the upcoming slot on the same ACTIVE event cancels —
+        # CANCELLED comes back in the participant-safe projection at version 2,
+        # and the admin views persist it (the signup flips to CANCELLED in the
+        # schedule view; the slot's count drops 1 -> 0 in the event view) while
+        # the started slot's signup and count stand.
+        cancelled = expect_data(
+            stack.contributor.execute(
+                _CANCEL_SIGNUP,
+                {
+                    "input": {
+                        "showAndSellId": event_id,
+                        "slotId": upcoming_slot,
+                        "profileId": stack.scout_profile_id,
+                        "expectedVersion": 1,
+                        "idempotencyKey": _idem(),
+                    }
+                },
+            ),
+            "cancelShowAndSellSignup",
+        )
+        assert cancelled["status"] == "CANCELLED"
+        assert cancelled["version"] == 2
+        assert cancelled["slotId"] == upcoming_slot
+        view = _schedule(stack.owner, event_id)
+        by_slot = {entry["slotId"]: entry for entry in view["signups"] if entry["profileId"] == stack.scout_profile_id}
+        assert by_slot[upcoming_slot]["status"] == "CANCELLED", "the successful cancel did not persist"
+        assert by_slot[started_slot]["status"] == "ACTIVE", "the successful cancel touched the started slot's signup"
+        event_view = _event_slots(stack.owner, event_id)
+        assert _slot_of(event_view, upcoming_slot)["activeCount"] == 0, "the cancelled signup did not free its seat"
+        assert _slot_of(event_view, started_slot)["activeCount"] == 1, (
+            "the refused cancel changed the started slot's count"
         )
 
 

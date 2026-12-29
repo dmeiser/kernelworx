@@ -720,6 +720,14 @@ jobs:
             scripts/provision-user-totp.sh \
             "$TEST_USER_POOL_ID" "$CLIENT_ID" "$TEST_OWNER_EMAIL")
 
+          # This repository is PUBLIC: announce the freshly provisioned secret
+          # with ::add-mask:: BEFORE it rides $GITHUB_ENV into every later
+          # step's environment, so the runner redacts it from all subsequent
+          # log output (job logs, env-dump debug steps). Guard:
+          # tests/unit/test_workflow_credential_exposure.py.
+          if [ -n "$TOTP_SECRET" ]; then
+            printf '::add-mask::%s\n' "$TOTP_SECRET"
+          fi
           echo "TEST_OWNER_TOTP_SECRET=$TOTP_SECRET" >> "$GITHUB_ENV"
 
       # The live HTTPS security-contract suite proves the DEPLOYED AppSync
@@ -790,7 +798,6 @@ jobs:
           # succeeded branch.
           E2E_SES_TEST_RECIPIENT: ${{ vars.E2E_SES_TEST_RECIPIENT }}
           TEST_OWNER_TOTP_SECRET: ${{ env.TEST_OWNER_TOTP_SECRET }}
-          RUN_ACCOUNT_DELETION: "1"
           # In CI, fail the job if pre/post cleanup cannot run successfully.
           E2E_FAIL_ON_CLEANUP_ERROR: "1"
           UNITS_TABLE_NAME: ${{ needs.deploy.outputs.units_table_name }}

@@ -42,6 +42,7 @@ import { EventWorkSection } from '../components/showSell/EventWorkSection';
 import { EventSalesSection } from '../components/showSell/EventSalesSection';
 import { EventFinalizationSection } from '../components/showSell/EventFinalizationSection';
 import { PrintableSheetsDialog } from '../components/showSell/PrintableSheetsDialog';
+import { STATUS_LABELS } from '../lib/showAndSellStatus';
 import type {
   GqlUnitFieldsFragment,
   GqlUnitCampaign,
@@ -356,7 +357,7 @@ const EventDetailView: React.FC<EventDetailViewProps> = ({
         }}
         action={
           <Stack direction="row" spacing={1} alignItems="center">
-            <Chip label={event.effectiveStatus} size="small" variant="outlined" />
+            <Chip label={STATUS_LABELS[event.effectiveStatus]} size="small" variant="outlined" />
             <Button size="small" variant="outlined" onClick={openPrintableSheets}>
               Printable Sheets
             </Button>

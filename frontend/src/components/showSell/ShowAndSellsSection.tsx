@@ -51,6 +51,7 @@ import {
   UPDATE_SHOW_AND_SELL,
   CANCEL_SHOW_AND_SELL,
 } from '../../lib/showAndSellGraphql';
+import { STATUS_LABELS } from '../../lib/showAndSellStatus';
 import { createIdempotencyKey } from '../../lib/idempotency';
 import { LoadingState } from '../LoadingState';
 import { ErrorAlert } from '../ErrorAlert';
@@ -69,16 +70,6 @@ const SPLIT_METHOD_OPTIONS: Array<{ value: GqlSplitMethod; label: string }> = [
   { value: 'EQUAL', label: 'Equal Split' },
   { value: 'TIME_WORKED', label: 'Split by Actual Time Worked' },
 ];
-
-/** Friendly labels for an event's effective status. */
-const STATUS_LABELS: Record<GqlShowAndSellStatus, string> = {
-  SCHEDULED: 'Scheduled',
-  ACTIVE: 'Active',
-  ENDED: 'Ended',
-  FINALIZED: 'Finalized',
-  CANCELLED: 'Cancelled',
-  REOPENED: 'Reopened',
-};
 
 /** Formats an ISO instant in the unit's timezone for display. */
 const formatInTimezone = (iso: string, timeZone: string): string =>
@@ -403,6 +394,7 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
             onChange={(event) => setStartRaw(event.target.value)}
             disabled={isLoading}
             required
+            InputLabelProps={{ shrink: true }}
           />
           <TextField
             label="End"
@@ -411,6 +403,7 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
             onChange={(event) => setEndRaw(event.target.value)}
             disabled={isLoading}
             required
+            InputLabelProps={{ shrink: true }}
           />
           <TextField
             select

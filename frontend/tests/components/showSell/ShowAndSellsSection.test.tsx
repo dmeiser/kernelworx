@@ -5,11 +5,14 @@
  * optional address, the timezone-formatted window, status chip, slot count,
  * the "We Owe Enabled" chip, and the status-gated Open Event / Edit / Cancel
  * Event actions), Open Event navigation with encoded route params, the create
- * dialog (window validation, cancel, submit with captured idempotency input,
- * refetch, mutation-error alert), the edit dialog (prefill from the event,
+ * dialog (window validation, the shrunk datetime-local Start/End labels, cancel,
+ * submit with captured idempotency input, refetch, mutation-error alert), the
+ * edit dialog (prefill from the event,
  * cancel, validation, submit, mutation-error alert), and the cancel dialog
  * (required reason, cancel, submit, mutation-error alert).
  */
+
+// cspell:ignore unshrunk
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
@@ -363,6 +366,26 @@ describe('ShowAndSellsSection', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
     await screen.findByText('Refetched Center');
+  });
+
+  test('the create dialog renders its datetime-local labels shrunk, clear of the placeholder', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS)]);
+    await screen.findByText('Community Center');
+
+    await user.click(screen.getByRole('button', { name: /^create show & sell$/i }));
+    const dialog = await screen.findByRole('dialog');
+
+    // The deployed bug: the labels were not shrunk and sat on top of the
+    // native datetime-local placeholder text. A shrunk label floats above
+    // the input.
+    for (const label of [/^Start/, /^End/]) {
+      const input = within(dialog).getByLabelText(label);
+      expect(input).toHaveAttribute('type', 'datetime-local');
+      const formControl = input.closest('.MuiFormControl-root');
+      expect(formControl).not.toBeNull();
+      expect(formControl?.querySelector('label')).toHaveClass('MuiInputLabel-shrink');
+    }
   });
 
   test('surfaces a create mutation error, keeps the dialog open, and dismisses the alert', async () => {

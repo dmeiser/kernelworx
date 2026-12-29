@@ -52,11 +52,20 @@ SLOT3_START, SLOT3_END = "2099-06-01T12:00:00.000000Z", "2099-06-01T13:30:00.000
 MOVED_START, MOVED_END = "2099-06-01T13:00:00.000000Z", "2099-06-01T14:30:00.000000Z"
 # SLOT1's end extended while its start stays put: an endAt-only edit keeps the commitment key.
 SLOT1_END_EXT = "2099-06-01T11:00:00.000000Z"
+# A 120-minute slot window for the confirmed-minutes floor tests: the 60-minute
+# shrink target, an equal-width move target (MOVED_START + 2h), and a
+# lengthened 180-minute end.
+SLOT120_START, SLOT120_END = "2099-06-01T09:00:00.000000Z", "2099-06-01T11:00:00.000000Z"
+SHRUNK_END = "2099-06-01T10:00:00.000000Z"
+EQUAL_WIDTH_MOVE_END = "2099-06-01T15:00:00.000000Z"
+LENGTHENED_END = "2099-06-01T12:00:00.000000Z"
 # A past-to-far-future window derives ACTIVE; a fully past window derives ENDED.
 ACTIVE_START = "2000-01-01T00:00:00.000000Z"
 ACTIVE_END = "2099-12-31T23:59:59.000000Z"
 ENDED_START = "2000-01-01T00:00:00.000000Z"
 ENDED_END = "2001-01-01T00:00:00.000000Z"
+# A slot window sitting inside the ENDED window, for slot writes on past events.
+PAST_SLOT_START, PAST_SLOT_END = "2000-06-01T09:00:00.000000Z", "2000-06-01T10:30:00.000000Z"
 SEED_TS = "2026-01-15T10:00:00.000000Z"
 SELLER_NAME = "Sam Seller"
 _CANONICAL_TS = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
@@ -685,14 +694,52 @@ class TestUpsertShowAndSellSlot:
         assert "label" not in row["slots"][0]
         assert row["version"] == 1
 
-    def test_non_scheduled_event_is_refused(self, dynamodb_table: Any) -> None:
+    def test_active_event_accepts_slot_creates(self, dynamodb_table: Any) -> None:
+        """§4.3: only FINALIZED/CANCELLED lock operational edits — an ACTIVE event takes slots."""
         _seed_unit_stack()
         _seed_event(status="SCHEDULED", start_at=ACTIVE_START, end_at=ACTIVE_END, slots=[])
+        result = ops.upsert_show_and_sell_slot(_upsert_args(), ADMIN_SUB)
+        assert result["effectiveStatus"] == "ACTIVE"
+        assert len(result["slots"]) == 1
+        row = _event_row()
+        assert row is not None
+        assert len(row["slots"]) == 1
+        assert row["version"] == 2
+
+    @pytest.mark.parametrize(
+        "stored_status,start_at,end_at,slot_start,slot_end",
+        [
+            ("SCHEDULED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END),
+            ("REOPENED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END),
+        ],
+    )
+    def test_ended_and_reopened_events_accept_slot_creates(
+        self,
+        dynamodb_table: Any,
+        stored_status: str,
+        start_at: str,
+        end_at: str,
+        slot_start: str,
+        slot_end: str,
+    ) -> None:
+        """§4.3 locks only FINALIZED/CANCELLED: ENDED and REOPENED stay editable too."""
+        _seed_unit_stack()
+        _seed_event(status=stored_status, start_at=start_at, end_at=end_at, slots=[])
+        result = ops.upsert_show_and_sell_slot(_upsert_args(startAt=slot_start, endAt=slot_end), ADMIN_SUB)
+        assert len(result["slots"]) == 1
+        row = _event_row()
+        assert row is not None
+        assert row["version"] == 2
+
+    @pytest.mark.parametrize("status", ["FINALIZED", "CANCELLED"])
+    def test_locked_events_refuse_slot_creates(self, dynamodb_table: Any, status: str) -> None:
+        _seed_unit_stack()
+        _seed_event(status=status, slots=[])
         error = _expect_app_error(
             ErrorCode.CONFLICT,
             lambda: ops.upsert_show_and_sell_slot(_upsert_args(), ADMIN_SUB),
         )
-        assert error.message == "Only a scheduled Show & Sell event can be upsert slots"
+        assert error.message == f"Cannot upsert slots on a {status} Show & Sell event"
 
     def test_missing_slot_id_is_not_found(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
@@ -771,13 +818,53 @@ class TestDeleteShowAndSellSlot:
         assert len(row["slots"]) == 1
         assert row["version"] == 1
 
-    def test_non_scheduled_event_is_refused(self, dynamodb_table: Any) -> None:
+    def test_active_event_accepts_slot_deletes(self, dynamodb_table: Any) -> None:
+        """§4.3: an ACTIVE event may still delete its (empty) slots."""
         _seed_unit_stack()
         _seed_event(
             status="SCHEDULED", start_at=ACTIVE_START, end_at=ACTIVE_END, slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)]
         )
+        result = ops.delete_show_and_sell_slot(_delete_args(), ADMIN_SUB)
+        assert result["effectiveStatus"] == "ACTIVE"
+        assert result["slots"] == []
+        row = _event_row()
+        assert row is not None
+        assert row["slots"] == []
+        assert row["version"] == 2
+
+    @pytest.mark.parametrize(
+        "stored_status,start_at,end_at,slot_start,slot_end",
+        [
+            ("SCHEDULED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END),
+            ("REOPENED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END),
+        ],
+    )
+    def test_ended_and_reopened_events_accept_slot_deletes(
+        self,
+        dynamodb_table: Any,
+        stored_status: str,
+        start_at: str,
+        end_at: str,
+        slot_start: str,
+        slot_end: str,
+    ) -> None:
+        """§4.3 locks only FINALIZED/CANCELLED: ENDED and REOPENED stay editable too."""
+        _seed_unit_stack()
+        _seed_event(
+            status=stored_status,
+            start_at=start_at,
+            end_at=end_at,
+            slots=[_slot(SLOT1, slot_start, slot_end)],
+        )
+        result = ops.delete_show_and_sell_slot(_delete_args(), ADMIN_SUB)
+        assert result["slots"] == []
+
+    @pytest.mark.parametrize("status", ["FINALIZED", "CANCELLED"])
+    def test_locked_events_refuse_slot_deletes(self, dynamodb_table: Any, status: str) -> None:
+        _seed_unit_stack()
+        _seed_event(status=status, slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)])
         error = _expect_app_error(ErrorCode.CONFLICT, lambda: ops.delete_show_and_sell_slot(_delete_args(), ADMIN_SUB))
-        assert error.message == "Only a scheduled Show & Sell event can be delete slots"
+        assert error.message == f"Cannot delete slots from a {status} Show & Sell event"
 
     def test_idempotency_replay_returns_identical_payload(self, dynamodb_table: Any) -> None:
         _seed_unit_stack()
@@ -792,6 +879,128 @@ class TestDeleteShowAndSellSlot:
         assert len(row["slots"]) == 1
         assert row["slots"][0]["slotId"] == SLOT2
         assert row["version"] == 2
+
+
+def _effective_status_for(stored_status: str, start_at: str, end_at: str) -> str:
+    """The status the handler's gates see for one seeded event row at now."""
+    return store._effective_status(
+        {"status": stored_status, "startAt": start_at, "endAt": end_at}, store._now_canonical()
+    )
+
+
+class TestEditWindowConfirmedMinutesFloor:
+    """FUNC-1: a moved slot may not shrink below its ACTIVE signups' confirmed work.
+
+    ``_revalidate_edit_window`` computes the new whole-minute duration and
+    refuses with CONFLICT when any ACTIVE signup's ``actualMinutes`` exceeds
+    it: the work-confirmation validation and the finalization credit math both
+    assume confirmed minutes never outgrow the slot's window, so a 120 -> 60
+    minute shrink over a confirmed 120 would corrupt the TIME_WORKED credit.
+    """
+
+    def test_shrinking_below_confirmed_minutes_conflicts_and_moves_nothing(self, dynamodb_table: Any) -> None:
+        """120 confirmed minutes over a 60-minute target: refused, slot and commitment intact."""
+        _seed_unit_stack()
+        _seed_event(slots=[_slot(SLOT1, SLOT120_START, SLOT120_END)])
+        _seed_signup(minutes=120)
+        _seed_commit(start_at=SLOT120_START, end_at=SLOT120_END)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.upsert_show_and_sell_slot(_edit_args(endAt=SHRUNK_END, idempotencyKey="edit-floor"), ADMIN_SUB),
+        )
+        assert (
+            error.message == "Slot window cannot drop below 120 confirmed work minutes: the new window spans 60 minutes"
+        )
+        # Nothing moved: the slot keeps its 120-minute window, the signup and commitment with it.
+        row = _event_row()
+        assert row is not None
+        assert row["slots"][0]["endAt"] == SLOT120_END
+        assert row["version"] == 1
+        assert _signup_row()["actualMinutes"] == 120
+        commits = _commit_rows(PROFILE_ID)
+        assert len(commits) == 1
+        assert commits[0]["startAt"] == SLOT120_START
+        assert commits[0]["endAt"] == SLOT120_END
+
+    def test_shrinking_below_partial_confirmation_conflicts(self, dynamodb_table: Any) -> None:
+        """The floor is the confirmed minutes, not the old duration: 90 > the 60-minute target."""
+        _seed_unit_stack()
+        _seed_event(slots=[_slot(SLOT1, SLOT120_START, SLOT120_END)])
+        _seed_signup(minutes=90)
+        _seed_commit(start_at=SLOT120_START, end_at=SLOT120_END)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.upsert_show_and_sell_slot(
+                _edit_args(endAt=SHRUNK_END, idempotencyKey="edit-partial"), ADMIN_SUB
+            ),
+        )
+        assert (
+            error.message == "Slot window cannot drop below 90 confirmed work minutes: the new window spans 60 minutes"
+        )
+        assert _event_row()["version"] == 1
+        assert _signup_row()["actualMinutes"] == 90
+
+    def test_one_over_the_floor_signup_refuses_the_whole_edit(self, dynamodb_table: Any) -> None:
+        """Every ACTIVE signup is checked: one confirmed signup over the floor blocks the edit."""
+        _seed_unit_stack()
+        _seed_event(slots=[_slot(SLOT1, SLOT120_START, SLOT120_END)])
+        _seed_signup()  # p1: no confirmed minutes
+        _seed_signup(profile=PROFILE2_ID, minutes=90)  # p2: over the 60-minute target
+        _seed_commit(profile=PROFILE2_ID, start_at=SLOT120_START, end_at=SLOT120_END)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.upsert_show_and_sell_slot(_edit_args(endAt=SHRUNK_END, idempotencyKey="edit-mixed"), ADMIN_SUB),
+        )
+        assert (
+            error.message == "Slot window cannot drop below 90 confirmed work minutes: the new window spans 60 minutes"
+        )
+        assert _event_row()["version"] == 1
+        assert _signup_row(profile=PROFILE2_ID)["actualMinutes"] == 90
+
+    def test_moving_an_equal_width_window_keeps_confirmed_minutes(self, dynamodb_table: Any) -> None:
+        """A 120-minute move over a confirmed 120 passes: the floor is the duration, not the window."""
+        _seed_unit_stack()
+        _seed_event(slots=[_slot(SLOT1, SLOT120_START, SLOT120_END)])
+        _seed_signup(minutes=120)
+        _seed_commit(start_at=SLOT120_START, end_at=SLOT120_END)
+        result = ops.upsert_show_and_sell_slot(
+            _edit_args(startAt=MOVED_START, endAt=EQUAL_WIDTH_MOVE_END, idempotencyKey="edit-equal"), ADMIN_SUB
+        )
+        assert result["slots"][0]["startAt"] == MOVED_START
+        assert result["slots"][0]["endAt"] == EQUAL_WIDTH_MOVE_END
+        commits = _commit_rows(PROFILE_ID)
+        assert len(commits) == 1
+        assert commits[0]["startAt"] == MOVED_START
+        assert commits[0]["endAt"] == EQUAL_WIDTH_MOVE_END
+        assert _signup_row()["actualMinutes"] == 120
+
+    def test_shrinking_with_unconfirmed_signups_succeeds(self, dynamodb_table: Any) -> None:
+        """No confirmed minutes: the window may shrink freely and the commitment follows."""
+        _seed_unit_stack()
+        _seed_event(slots=[_slot(SLOT1, SLOT120_START, SLOT120_END)])
+        _seed_signup()  # minutes=0
+        _seed_commit(start_at=SLOT120_START, end_at=SLOT120_END)
+        result = ops.upsert_show_and_sell_slot(
+            _edit_args(endAt=SHRUNK_END, idempotencyKey="edit-unconfirmed"), ADMIN_SUB
+        )
+        assert result["slots"][0]["endAt"] == SHRUNK_END
+        commits = _commit_rows(PROFILE_ID)
+        assert len(commits) == 1
+        assert commits[0]["endAt"] == SHRUNK_END
+        assert _signup_row()["actualMinutes"] == 0
+
+    def test_lengthening_with_confirmed_minutes_succeeds(self, dynamodb_table: Any) -> None:
+        """Widening never breaches the floor; the confirmed minutes stay untouched."""
+        _seed_unit_stack()
+        _seed_event(slots=[_slot(SLOT1, SLOT120_START, SLOT120_END)])
+        _seed_signup(minutes=120)
+        _seed_commit(start_at=SLOT120_START, end_at=SLOT120_END)
+        result = ops.upsert_show_and_sell_slot(
+            _edit_args(endAt=LENGTHENED_END, idempotencyKey="edit-lengthen"), ADMIN_SUB
+        )
+        assert result["slots"][0]["endAt"] == LENGTHENED_END
+        assert _signup_row()["actualMinutes"] == 120
+        assert _commit_rows(PROFILE_ID)[0]["endAt"] == LENGTHENED_END
 
 
 class TestSignupScoutForShowAndSellSlot:
@@ -908,15 +1117,56 @@ class TestSignupScoutForShowAndSellSlot:
         assert _signup_row() is None
         assert _event_row()["slots"][0]["activeCount"] == 0
 
-    def test_non_scheduled_event_is_refused(self, dynamodb_table: Any) -> None:
+    def test_active_event_accepts_signups(self, dynamodb_table: Any) -> None:
+        """§4.3: signups are operational edits — an ACTIVE event still takes them."""
         _seed_unit_stack()
         _seed_event(
             status="SCHEDULED", start_at=ACTIVE_START, end_at=ACTIVE_END, slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)]
         )
+        result = ops.signup_scout_for_show_and_sell_slot(_signup_args(), ADMIN_SUB)
+        assert result["status"] == "ACTIVE"
+        assert _signup_row()["status"] == "ACTIVE"
+        assert _event_row()["slots"][0]["activeCount"] == 1
+
+    @pytest.mark.parametrize(
+        "stored_status,start_at,end_at,slot_start,slot_end",
+        [
+            ("SCHEDULED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END),
+            ("REOPENED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END),
+        ],
+    )
+    def test_ended_and_reopened_events_accept_signups(
+        self,
+        dynamodb_table: Any,
+        stored_status: str,
+        start_at: str,
+        end_at: str,
+        slot_start: str,
+        slot_end: str,
+    ) -> None:
+        """§4.3 locks only FINALIZED/CANCELLED: the unit admin may still sign up on ENDED/REOPENED.
+
+        The scout's own writes are narrower — see TestSignupRoleStateSlotContract.
+        """
+        _seed_unit_stack()
+        _seed_event(
+            status=stored_status,
+            start_at=start_at,
+            end_at=end_at,
+            slots=[_slot(SLOT1, slot_start, slot_end)],
+        )
+        result = ops.signup_scout_for_show_and_sell_slot(_signup_args(), ADMIN_SUB)
+        assert result["status"] == "ACTIVE"
+        assert _signup_row()["status"] == "ACTIVE"
+
+    @pytest.mark.parametrize("status", ["FINALIZED", "CANCELLED"])
+    def test_locked_events_refuse_signups(self, dynamodb_table: Any, status: str) -> None:
+        _seed_unit_stack()
+        _seed_event(status=status, slots=[_slot(SLOT1, SLOT1_START, SLOT1_END)])
         error = _expect_app_error(
             ErrorCode.CONFLICT, lambda: ops.signup_scout_for_show_and_sell_slot(_signup_args(), ADMIN_SUB)
         )
-        assert error.message == "Only a scheduled Show & Sell event can be sign up"
+        assert error.message == f"Cannot sign up for a {status} Show & Sell event"
 
     def test_missing_membership_is_not_found(self, dynamodb_table: Any) -> None:
         _seed_unit_stack(member=False)
@@ -1080,7 +1330,15 @@ class TestCancelShowAndSellSignup:
         assert marker is not None
         assert marker["resultId"] == f"{EVENT_ID}#{SLOT1}#{PROFILE_ID}"
 
-    def test_participant_is_refused_once_the_event_starts(self, dynamodb_table: Any) -> None:
+    def test_participant_cancels_a_future_slot_once_the_event_is_active(self, dynamodb_table: Any) -> None:
+        """The self-cancel window mirrors signup: an ACTIVE event's upcoming slot stays cancellable.
+
+        The old contract refused every non-SCHEDULED event, which trapped a
+        scout who signed up before the start; the contract now shares one
+        gate with signup (SCHEDULED/ACTIVE event, slot still ahead), so the
+        write lands here and the started-slot refusal lives in the
+        TestCancelRoleStateSlotContract matrix below.
+        """
         _seed_unit_stack()
         _seed_event(
             status="SCHEDULED",
@@ -1089,12 +1347,12 @@ class TestCancelShowAndSellSignup:
             slots=[_slot(SLOT1, SLOT1_START, SLOT1_END, active_count=1)],
         )
         _seed_signup()
+        _seed_commit()
         _seed_profile()
-        error = _expect_app_error(
-            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell_signup(_cancel_args(), SCOUT_SUB)
-        )
-        assert error.message == "Only a scheduled Show & Sell event can be cancel a signup"
-        assert _signup_row()["status"] == "ACTIVE"
+        result = ops.cancel_show_and_sell_signup(_cancel_args(), SCOUT_SUB)
+        assert result["status"] == "CANCELLED"
+        assert _signup_row()["status"] == "CANCELLED"
+        assert _commit_rows(PROFILE_ID) == []
 
     @pytest.mark.parametrize(
         "stored_status,start_at,end_at",
@@ -1147,7 +1405,7 @@ class TestCancelShowAndSellSignup:
         _seed_signup()
         _seed_profile()
         error = _expect_app_error(ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell_signup(_cancel_args(), caller))
-        assert error.message == f"Cannot cancel a signup a {status} Show & Sell event"
+        assert error.message == f"Cannot cancel a signup for a {status} Show & Sell event"
         assert _signup_row()["status"] == "ACTIVE"
 
     def test_missing_signup_conflicts(self, dynamodb_table: Any) -> None:
@@ -1239,6 +1497,210 @@ class TestCancelShowAndSellSignup:
         assert _event_row()["slots"][0]["activeCount"] == 0
         assert _commit_rows(PROFILE_ID) == []
         assert _guard_row(PROFILE_ID)["version"] == 1
+
+
+class TestSignupRoleStateSlotContract:
+    """SEC-1: the role x state x slot-time contract for signups.
+
+    A unit admin signs up for any unlocked event and any slot (the locked
+    statuses are already covered by ``test_locked_events_refuse_signups``
+    above). A scout's own signup needs a SCHEDULED or ACTIVE event AND a slot
+    whose start is still ahead of now: ENDED/REOPENED events and slots under
+    way refuse the write with CONFLICT and store nothing.
+    """
+
+    @pytest.mark.parametrize(
+        "stored_status,start_at,end_at,slot_start,slot_end,allowed",
+        [
+            # Upcoming event, upcoming slot: the scout's own signup lands.
+            ("SCHEDULED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END, True),
+            # Live event, later slot today: still the scout's to take.
+            ("SCHEDULED", ACTIVE_START, ACTIVE_END, SLOT1_START, SLOT1_END, True),
+            # Live event, slot already under way: the scout is locked out.
+            ("SCHEDULED", ACTIVE_START, ACTIVE_END, PAST_SLOT_START, PAST_SLOT_END, False),
+            # Explicit REOPENED: refused for the scout whatever the slot time.
+            ("REOPENED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END, False),
+            ("REOPENED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END, False),
+            # ENDED: refused whatever the slot time.
+            ("ENDED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END, False),
+            # Locked events: require_not_locked fires before the contract gate.
+            ("FINALIZED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END, False),
+            ("CANCELLED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END, False),
+        ],
+    )
+    def test_scout_signup_matrix(
+        self,
+        dynamodb_table: Any,
+        stored_status: str,
+        start_at: str,
+        end_at: str,
+        slot_start: str,
+        slot_end: str,
+        allowed: bool,
+    ) -> None:
+        _seed_unit_stack()
+        _seed_profile()  # SCOUT_SUB owns the profile: the WRITE access the self path needs
+        _seed_event(
+            status=stored_status,
+            start_at=start_at,
+            end_at=end_at,
+            slots=[_slot(SLOT1, slot_start, slot_end)],
+        )
+        if allowed:
+            result = ops.signup_scout_for_show_and_sell_slot(_signup_args(), SCOUT_SUB)
+            assert result["status"] == "ACTIVE"
+            assert _signup_row()["status"] == "ACTIVE"
+            assert _event_row()["slots"][0]["activeCount"] == 1
+            assert len(_commit_rows(PROFILE_ID)) == 1
+            return
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops.signup_scout_for_show_and_sell_slot(_signup_args(), SCOUT_SUB)
+        )
+        assert _signup_row() is None
+        assert _event_row()["slots"][0]["activeCount"] == 0
+        effective = _effective_status_for(stored_status, start_at, end_at)
+        if effective in ("FINALIZED", "CANCELLED"):
+            assert error.message == f"Cannot sign up for a {effective} Show & Sell event"
+        elif effective not in ("SCHEDULED", "ACTIVE"):
+            assert error.message == (
+                f"Scouts can only sign up on a SCHEDULED or ACTIVE Show & Sell event, not {effective}"
+            )
+        else:
+            assert error.message == "Scouts can only sign up for a slot that has not started yet"
+
+    @pytest.mark.parametrize(
+        "stored_status,start_at,end_at,slot_start,slot_end",
+        [
+            ("SCHEDULED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END),
+            ("SCHEDULED", ACTIVE_START, ACTIVE_END, SLOT1_START, SLOT1_END),
+            # The admin is not bound by the slot-time gate: a started slot still signs up.
+            ("SCHEDULED", ACTIVE_START, ACTIVE_END, PAST_SLOT_START, PAST_SLOT_END),
+            ("REOPENED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END),
+            ("ENDED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END),
+        ],
+    )
+    def test_admin_signup_ignores_the_state_and_slot_time_gates(
+        self,
+        dynamodb_table: Any,
+        stored_status: str,
+        start_at: str,
+        end_at: str,
+        slot_start: str,
+        slot_end: str,
+    ) -> None:
+        _seed_unit_stack()
+        _seed_event(
+            status=stored_status,
+            start_at=start_at,
+            end_at=end_at,
+            slots=[_slot(SLOT1, slot_start, slot_end)],
+        )
+        # No profile row: the admin path never needs profile access.
+        result = ops.signup_scout_for_show_and_sell_slot(_signup_args(), ADMIN_SUB)
+        assert result["status"] == "ACTIVE"
+        assert _signup_row()["status"] == "ACTIVE"
+        assert _event_row()["slots"][0]["activeCount"] == 1
+
+
+class TestCancelRoleStateSlotContract:
+    """SEC-1: the self-cancel window mirrors the signup window exactly.
+
+    Same gate, same inputs: a unit admin cancels on any unlocked event (the
+    locked statuses are covered by
+    ``test_locked_events_refuse_cancel_for_admin_and_participant`` above);
+    a scout's own cancel needs a SCHEDULED or ACTIVE event and a slot whose
+    start is still ahead, so nobody who could sign up is trapped past it.
+    """
+
+    @pytest.mark.parametrize(
+        "stored_status,start_at,end_at,slot_start,slot_end,allowed",
+        [
+            ("SCHEDULED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END, True),
+            ("SCHEDULED", ACTIVE_START, ACTIVE_END, SLOT1_START, SLOT1_END, True),
+            ("SCHEDULED", ACTIVE_START, ACTIVE_END, PAST_SLOT_START, PAST_SLOT_END, False),
+            ("REOPENED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END, False),
+            ("REOPENED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END, False),
+            ("ENDED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END, False),
+            ("FINALIZED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END, False),
+            ("CANCELLED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END, False),
+        ],
+    )
+    def test_scout_cancel_matrix(
+        self,
+        dynamodb_table: Any,
+        stored_status: str,
+        start_at: str,
+        end_at: str,
+        slot_start: str,
+        slot_end: str,
+        allowed: bool,
+    ) -> None:
+        _seed_unit_stack()
+        _seed_profile()
+        _seed_event(
+            status=stored_status,
+            start_at=start_at,
+            end_at=end_at,
+            slots=[_slot(SLOT1, slot_start, slot_end, active_count=1)],
+        )
+        _seed_signup()
+        _seed_commit(start_at=slot_start, end_at=slot_end)
+        if allowed:
+            result = ops.cancel_show_and_sell_signup(_cancel_args(), SCOUT_SUB)
+            assert result["status"] == "CANCELLED"
+            assert _signup_row()["status"] == "CANCELLED"
+            assert _event_row()["slots"][0]["activeCount"] == 0
+            assert _commit_rows(PROFILE_ID) == []
+            return
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops.cancel_show_and_sell_signup(_cancel_args(), SCOUT_SUB)
+        )
+        # The refused write stored nothing: the signup and its commitment stand.
+        assert _signup_row()["status"] == "ACTIVE"
+        assert _event_row()["slots"][0]["activeCount"] == 1
+        assert len(_commit_rows(PROFILE_ID)) == 1
+        effective = _effective_status_for(stored_status, start_at, end_at)
+        if effective in ("FINALIZED", "CANCELLED"):
+            assert error.message == f"Cannot cancel a signup for a {effective} Show & Sell event"
+        elif effective not in ("SCHEDULED", "ACTIVE"):
+            assert error.message == (
+                f"Scouts can only cancel a signup on a SCHEDULED or ACTIVE Show & Sell event, not {effective}"
+            )
+        else:
+            assert error.message == "Scouts can only cancel a signup for a slot that has not started yet"
+
+    @pytest.mark.parametrize(
+        "stored_status,start_at,end_at,slot_start,slot_end",
+        [
+            ("SCHEDULED", SCHEDULED_START, SCHEDULED_END, SLOT1_START, SLOT1_END),
+            ("SCHEDULED", ACTIVE_START, ACTIVE_END, SLOT1_START, SLOT1_END),
+            ("SCHEDULED", ACTIVE_START, ACTIVE_END, PAST_SLOT_START, PAST_SLOT_END),
+            ("REOPENED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END),
+            ("ENDED", ENDED_START, ENDED_END, PAST_SLOT_START, PAST_SLOT_END),
+        ],
+    )
+    def test_admin_cancel_ignores_the_state_and_slot_time_gates(
+        self,
+        dynamodb_table: Any,
+        stored_status: str,
+        start_at: str,
+        end_at: str,
+        slot_start: str,
+        slot_end: str,
+    ) -> None:
+        _seed_unit_stack()
+        _seed_event(
+            status=stored_status,
+            start_at=start_at,
+            end_at=end_at,
+            slots=[_slot(SLOT1, slot_start, slot_end, active_count=1)],
+        )
+        _seed_signup()
+        _seed_commit(start_at=slot_start, end_at=slot_end)
+        result = ops.cancel_show_and_sell_signup(_cancel_args(), ADMIN_SUB)
+        assert result["status"] == "CANCELLED"
+        assert _signup_row()["status"] == "CANCELLED"
+        assert _commit_rows(PROFILE_ID) == []
 
 
 class TestConfirmShowAndSellWork:

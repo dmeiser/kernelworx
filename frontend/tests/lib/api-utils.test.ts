@@ -5,6 +5,7 @@ import {
   getErrorMessage,
   isApolloLikeError,
   getErrorCode,
+  getErrorCodeFromGraphQLError,
   isAuthError,
   isForbiddenError,
   isNotFoundError,
@@ -19,6 +20,7 @@ import {
   PUBLIC_CHECKOUT_NETWORK_ERROR,
 } from '../../src/lib/api-utils';
 import type { ApolloLikeError } from '../../src/lib/api-utils';
+import type { GraphQLFormattedError } from 'graphql';
 
 describe('lib/api-utils', () => {
   describe('ok / err result helpers', () => {
@@ -172,6 +174,75 @@ describe('lib/api-utils', () => {
         graphQLErrors: [{ message: 'x', extensions: {} }],
       };
       expect(getErrorCode(error)).toBeUndefined();
+    });
+
+    it('reads a top-level errorInfo.errorCode off the first GraphQL error (AppSync resolver shape)', () => {
+      // getErrorCode delegates the all-shape read to getErrorCodeFromGraphQLError,
+      // so a Lambda passthrough/unit resolver error carrying the code at the top
+      // level (not in extensions) is resolved, not "unknown".
+      const error: ApolloLikeError = {
+        name: 'ApolloError',
+        message: 'x',
+        graphQLErrors: [{ message: 'x', errorInfo: { errorCode: 'FORBIDDEN' } } as GraphQLFormattedError],
+      };
+      expect(getErrorCode(error)).toBe('FORBIDDEN');
+    });
+  });
+
+  describe('getErrorCodeFromGraphQLError', () => {
+    // GraphQLFormattedError has no index signature, so the AppSync top-level
+    // fields (errorInfo / errorType) are declared on a test-local type; the
+    // helper reads them exactly as the real resolver errors carry them.
+    type AppSyncError = GraphQLFormattedError & {
+      errorType?: string;
+      errorInfo?: { errorCode?: string };
+    };
+    const singleError = (fields: Partial<AppSyncError>): AppSyncError => ({
+      message: 'resolver message',
+      ...fields,
+    });
+
+    it('reads a top-level errorInfo.errorCode (Lambda passthrough/unit resolver shape)', () => {
+      expect(getErrorCodeFromGraphQLError(singleError({ errorInfo: { errorCode: 'FORBIDDEN' } }))).toBe('FORBIDDEN');
+    });
+
+    it('reads a top-level errorType (util.error type / AppSync auth shape)', () => {
+      expect(getErrorCodeFromGraphQLError(singleError({ errorType: 'UNAUTHORIZED' }))).toBe('UNAUTHORIZED');
+    });
+
+    it('prefers errorInfo.errorCode over errorType and extensions', () => {
+      expect(
+        getErrorCodeFromGraphQLError(
+          singleError({
+            errorInfo: { errorCode: 'FORBIDDEN' },
+            errorType: 'NOT_FOUND',
+            extensions: { errorCode: 'INTERNAL_ERROR' },
+          }),
+        ),
+      ).toBe('FORBIDDEN');
+    });
+
+    it('prefers errorType over extensions', () => {
+      expect(
+        getErrorCodeFromGraphQLError(singleError({ errorType: 'NOT_FOUND', extensions: { errorCode: 'INTERNAL_ERROR' } })),
+      ).toBe('NOT_FOUND');
+    });
+
+    it('falls back to legacy extensions.errorCode, then code, then errorType', () => {
+      expect(getErrorCodeFromGraphQLError(singleError({ extensions: { errorCode: 'ALREADY_EXISTS' } }))).toBe(
+        'ALREADY_EXISTS',
+      );
+      expect(getErrorCodeFromGraphQLError(singleError({ extensions: { code: 'DUPLICATE_ENTRY' } }))).toBe(
+        'DUPLICATE_ENTRY',
+      );
+      expect(getErrorCodeFromGraphQLError(singleError({ extensions: { errorType: 'INVITE_EXPIRED' } }))).toBe(
+        'INVITE_EXPIRED',
+      );
+    });
+
+    it('returns undefined when no recognized code is present', () => {
+      expect(getErrorCodeFromGraphQLError(singleError({}))).toBeUndefined();
+      expect(getErrorCodeFromGraphQLError(singleError({ extensions: {} }))).toBeUndefined();
     });
   });
 

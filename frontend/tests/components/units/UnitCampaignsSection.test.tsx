@@ -277,6 +277,65 @@ describe('UnitCampaignsSection', () => {
     });
   });
 
+  test('the Join Invite action opens the join-invite presentation with a QR code, code, and link', async () => {
+    const user = userEvent.setup();
+    renderSection(makeUnit({ campaigns: [makeCampaign({ joinCode: 'JOIN123', campaignName: 'Summer Campaign', campaignYear: 2026 })] }));
+
+    await user.click(screen.getByRole('button', { name: /^join invite$/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Join Invite')).toBeInTheDocument();
+    // The scannable QR carries the canonical invite URL for this campaign.
+    const qrImage = within(dialog).getByRole('img', {
+      name: /Join invite QR code for Summer Campaign \(2026\)/,
+    });
+    expect(qrImage).toHaveAttribute('src', expect.stringContaining('data:image/png;base64,'));
+    // The visible join code and the canonical link are both present and copyable.
+    expect(within(dialog).getByText('JOIN123')).toBeInTheDocument();
+    expect(within(dialog).getByText(`${window.location.origin}/join?code=JOIN123`)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Copy Code/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Copy Link/i })).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => {
+      expect(within(dialog).queryByText('JOIN123')).not.toBeInTheDocument();
+    });
+  });
+
+  test('the Join Invite action sits inside the campaign row the e2e locator scopes to', () => {
+    // The e2e campaign_row locator walks heading -> ancestor::div[2]
+    // (header Stack -> outer row Stack) and clicks Join Invite through that
+    // row: the join-code line (Copy / Join Invite) is a sibling of the header
+    // line under the row root. This pins that DOM contract at the unit level
+    // — a header-only scope (ancestor::div[1]) resolves to zero buttons and
+    // times out in the browser, which is exactly the join-QR proof failure
+    // class this test guards.
+    renderSection(makeUnit({ campaigns: [makeCampaign({ joinCode: 'JOIN123' })] }));
+
+    const heading = screen.getByRole('heading', { name: /Summer Campaign 2026/ });
+    const headerStack = heading.closest('div');
+    expect(headerStack).not.toBeNull();
+    const rowRoot = (headerStack as HTMLElement).parentElement;
+    expect(rowRoot?.tagName).toBe('DIV');
+
+    // The row root contains the Join Invite action...
+    expect(within(rowRoot as HTMLElement).getByRole('button', { name: /^join invite$/i })).toBeInTheDocument();
+    // ...while the header-only scope does not — the under-scope that broke it.
+    expect(within(headerStack as HTMLElement).queryByRole('button', { name: /^join invite$/i })).toBeNull();
+  });
+
+  test('the join-invite presentation warns when the campaign is inactive', async () => {
+    const user = userEvent.setup();
+    renderSection(makeUnit({ campaigns: [makeCampaign({ isActive: false, joinCode: 'JOIN123' })] }));
+
+    await user.click(screen.getByRole('button', { name: /^join invite$/i }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText(/This campaign is inactive\. Sellers cannot join until it is reactivated\./i),
+    ).toBeInTheDocument();
+  });
+
   test('creates a unit campaign from the dialog with name, year, and catalog', async () => {
     const user = userEvent.setup();
     const onUnitChanged = vi.fn();

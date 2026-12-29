@@ -1,4 +1,4 @@
-.PHONY: help test test-frontend test-e2e test-integration test-cleanup test-all \
+.PHONY: help test test-frontend test-e2e test-e2e-proof test-integration test-cleanup test-all \
 	js-resolvers lint lint-python lint-frontend lint-infra spellcheck typecheck \
 	format format-python format-frontend tflint kics all ci ci-full \
 	test-guards clean
@@ -11,6 +11,7 @@ help:
 	@echo "  make test              - Run Python unit tests (pytest)"
 	@echo "  make test-frontend     - Run TypeScript unit tests (vitest)"
 	@echo "  make test-e2e          - Run Python E2E smoke tests (pytest-playwright)"
+	@echo "  make test-e2e-proof    - Run E2E with per-flow proof evidence (JUnit + summary + screenshots + traces)"
 	@echo "  make test-integration  - Run integration tests"
 	@echo "  make test-cleanup      - Run TypeScript global cleanup only"
 	@echo "  make test-all          - Run all tests (unit + guards + frontend + integration + e2e + js-resolvers)"
@@ -52,6 +53,13 @@ test-frontend:
 test-e2e:
 	@echo "Running Python E2E smoke tests..."
 	uv run pytest tests/e2e/ -v
+
+# Frontend proof run: same suite, but every flow emits per-flow evidence
+# (JUnit XML, per-flow summary.md/json, screenshots on every test, traces and
+# videos on failure) under test-results/proof. See docs/FRONTEND_HAPPY_PATH_PROOF.md.
+test-e2e-proof:
+	@echo "Running frontend proof suite with per-flow evidence..."
+	bash scripts/run_frontend_proof.sh
 
 # Integration tests
 test-integration:

@@ -3,8 +3,15 @@ name: Ephemeral Teardown on Merge
 on:
   pull_request:
     types: [closed]
+    # `branches` filters on the PR's BASE branch: ephemeral stacks exist for
+    # PRs against dev (the integration branch) as well as main, so teardown
+    # must trigger for both — dropping either entry silently leaks that
+    # target's stacks until the nightly sweep finds them. The schedule sweep
+    # in ephemeral-test.yml and the manual teardown workflow remain the
+    # backstops for anything missed here.
     branches:
       - main
+      - dev
 
 permissions:
   contents: read
@@ -13,7 +20,19 @@ permissions:
 jobs:
   teardown:
     name: Tear down ephemeral environment for PR #${{ github.event.pull_request.number }}
-    if: github.event.pull_request.merged == true
+    # ANY closed same-repo PR may hold an ephemeral stack: merged AND
+    # closed-unmerged both run `ephemeral-env.sh up` while open, so both need
+    # teardown (a closed-unmerged PR without the merged gate leaked its stack
+    # to the nightly sweep at best, forever at worst). Fork PRs never get a
+    # stack — the ephemeral-test job is same-repo only — and have no access
+    # to the environment secrets, so they are excluded here.
+    #
+    # Missing-state safety lives in scripts/ephemeral-env.sh down: it recovers
+    # the latest S3 state version when the current object is gone, otherwise
+    # continues with empty state, destroys nothing, and tolerates the missing
+    # state object — so a closed PR that never had a stack tears down cleanly
+    # instead of failing the job.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: ephemeral

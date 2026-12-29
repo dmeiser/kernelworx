@@ -181,6 +181,7 @@ jobs:
             scripts/provision-user-totp.sh \
             scripts/recover-deploy.sh \
             scripts/recover-destroy.sh \
+            scripts/run_frontend_proof.sh \
             scripts/sync-to-cloudflare.sh \
             tests/integration/refactor-cleanup.sh \
             tofu/application/scripts/deploy.sh

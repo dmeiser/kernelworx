@@ -509,6 +509,17 @@ class ShowAndSellPage(BasePage):
         """Return ``True`` when the slots list renders its empty state."""
         return self.page.get_by_text(self._SLOTS_EMPTY).first.is_visible()
 
+    def slots_empty_state(self) -> Locator:
+        """Return the slots list's empty-state text locator.
+
+        Locator form of :meth:`has_slots_empty` for Playwright's
+        ``expect(...)`` (which accepts only Page/Locator/APIResponse and
+        raises ``ValueError: Unsupported type: <class 'bool'>`` for a bool):
+        the empty state is then asserted with a settle timeout instead of a
+        one-shot read.
+        """
+        return self.page.get_by_text(self._SLOTS_EMPTY).first
+
     def add_slot(self, label: str, start_at: str, end_at: str, capacity: int) -> None:
         """Create a slot through the *Add Slot* dialog.
 

@@ -47,6 +47,7 @@ import {
 } from '../../lib/inventoryGraphql';
 import { getCouncilNeedsSummary, type CouncilNeedBasis } from '../../lib/inventoryMath';
 import { createIdempotencyKey } from '../../lib/idempotency';
+import { brand } from '../../lib/theme';
 import type { GqlInventoryPositionFieldsFragment } from '../../types';
 
 /** The three ledger writes one position row offers. */
@@ -267,6 +268,20 @@ const POSITION_METRIC_COLUMNS = [
   'Council Need (secondary)',
 ] as const;
 
+// The Product column is each row's identity. With 13 metric columns the table is
+// far wider than the viewport and scrolls horizontally, so Product is pinned to
+// the left edge (position: sticky, left: 0) with an opaque paper background and a
+// z-index that keeps the scrolling metric cells from showing through or sliding
+// over it. Inline styles (rather than `sx`) keep the sticky positioning and
+// z-index assertable in jsdom; the header sits one layer above the body cells.
+const STICKY_PRODUCT_BASE: React.CSSProperties = {
+  position: 'sticky',
+  left: 0,
+  backgroundColor: brand.background.container,
+};
+const STICKY_PRODUCT_HEADER_STYLE: React.CSSProperties = { ...STICKY_PRODUCT_BASE, zIndex: 3 };
+const STICKY_PRODUCT_BODY_STYLE: React.CSSProperties = { ...STICKY_PRODUCT_BASE, zIndex: 2 };
+
 interface PositionRowProps {
   position: GqlInventoryPositionFieldsFragment;
   councilNeedBasis: CouncilNeedBasis;
@@ -278,7 +293,7 @@ const PositionRow: React.FC<PositionRowProps> = ({ position, councilNeedBasis, o
   const summary = getCouncilNeedsSummary(position, councilNeedBasis);
   return (
     <TableRow key={position.productId}>
-      <TableCell>{position.productName}</TableCell>
+      <TableCell style={STICKY_PRODUCT_BODY_STYLE}>{position.productName}</TableCell>
       <TableCell align="right">{position.kernelPhysicalQty}</TableCell>
       <TableCell align="right">{position.soldInPossessionQty}</TableCell>
       <TableCell align="right">{position.sellableKernelQty}</TableCell>
@@ -295,8 +310,11 @@ const PositionRow: React.FC<PositionRowProps> = ({ position, councilNeedBasis, o
       <TableCell align="right" sx={{ color: 'text.secondary' }}>
         {`${summary.secondaryLabel}: ${summary.secondaryQty}`}
       </TableCell>
-      <TableCell align="right">
-        <Stack direction="row" spacing={1} flexWrap="wrap">
+      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+        {/* nowrap keeps the three labels on one line: the table's min-content
+            sizing then refuses to crush this column below the buttons' full
+            width, and the TableContainer scrolls instead of overlapping them. */}
+        <Stack direction="row" spacing={1} sx={{ flexWrap: 'nowrap', justifyContent: 'flex-end' }}>
           <Button size="small" onClick={() => onAction(position, 'receipt')}>
             Record Receipt
           </Button>
@@ -321,10 +339,13 @@ interface PositionsTableProps {
 /** The product-level metrics table: one row per inventory position. */
 const PositionsTable: React.FC<PositionsTableProps> = ({ positions, councilNeedBasis, onAction }) => (
   <TableContainer sx={{ overflowX: 'auto' }}>
-    <Table size="small">
+    {/* border-collapse: separate (spacing 0) is what makes position: sticky work
+        reliably on table cells; the table has no cell borders, so the rendering
+        is otherwise unchanged. */}
+    <Table size="small" sx={{ borderCollapse: 'separate', borderSpacing: 0 }}>
       <TableHead>
         <TableRow>
-          <TableCell>Product</TableCell>
+          <TableCell style={STICKY_PRODUCT_HEADER_STYLE}>Product</TableCell>
           {POSITION_METRIC_COLUMNS.map((column) => (
             <TableCell key={column} align="right">
               {column}

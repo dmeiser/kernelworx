@@ -19,8 +19,9 @@ import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import type { GraphQLFormattedError } from 'graphql';
 import { fetchAuthSession } from 'aws-amplify/auth';
 import { isMfaRequiredError, MFA_REQUIRED_ERROR_CODE } from './mfaErrors';
-import { extractErrorCode, mapErrorCodeToMessage as mapSharedErrorCodeToMessage } from './errorCodes';
+import { mapErrorCodeToMessage as mapSharedErrorCodeToMessage } from './errorCodes';
 import type { GraphQLErrorExtensions } from './errorCodes';
+import { getErrorCodeFromGraphQLError } from './api-utils';
 
 /**
  * HTTP link to AppSync endpoint
@@ -113,8 +114,11 @@ const dispatchGraphQLErrorEvent = (
 
 const processGraphQLError = (err: GraphQLFormattedError, operationName: string | undefined): void => {
   const typedErr = err as GraphQLErrorWithExtensions;
-  const { message, locations, path, extensions } = typedErr;
-  const errorCode = extractErrorCode(extensions);
+  const { message, locations, path } = typedErr;
+  // All-shape read: AppSync's JS/Lambda resolvers carry the backend code as a
+  // top-level errorInfo.errorCode / errorType, not only in extensions, so the
+  // global graphql-error event/toast must see those shapes too.
+  const errorCode = getErrorCodeFromGraphQLError(typedErr);
 
   if (import.meta.env.DEV) {
     console.error(`[GraphQL error]: Message: ${message}, Code: ${errorCode}, Location: ${locations}, Path: ${path}`);

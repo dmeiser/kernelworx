@@ -64,6 +64,7 @@ import {
 } from '../../lib/showAndSellGraphql';
 import { createIdempotencyKey } from '../../lib/idempotency';
 import { formatCents } from '../../lib/money';
+import { STATUS_LABELS } from '../../lib/showAndSellStatus';
 import type {
   GqlCreateShowAndSellSaleMutation,
   GqlCorrectShowAndSellSaleMutation,
@@ -816,7 +817,9 @@ const SalesStatusNotice: React.FC<SalesStatusNoticeProps> = ({ event }) => {
     return <Alert severity="info">Sales entry opens once the Show & Sell starts.</Alert>;
   }
   if (isLockedEvent(event)) {
-    return <Alert severity="warning">{`Sales are locked because this Show & Sell is ${event.effectiveStatus}.`}</Alert>;
+    return (
+      <Alert severity="warning">{`Sales are locked because this Show & Sell is ${STATUS_LABELS[event.effectiveStatus]}.`}</Alert>
+    );
   }
   return null;
 };

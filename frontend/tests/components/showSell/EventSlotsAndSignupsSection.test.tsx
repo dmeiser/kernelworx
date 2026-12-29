@@ -4,9 +4,11 @@
  * Covers the slot list (label with the "Shift" fallback, the timezone-formatted
  * window, the capacity chip, the ACTIVE signups with seller-name display, the
  * "Confirmed: N min" chip, and Cancel Signup gated by the event status), the
- * empty state, the SCHEDULED-only slot management actions (Add Slot, Edit Slot,
- * Delete Slot with its activeCount>0 disable, Sign Up Scout with its
- * full-slot/empty-roster disable), the add/edit slot dialogs (window and
+ * empty state, the §4.3 slot management actions — offered on every unlocked
+ * status (SCHEDULED, ACTIVE, ENDED, REOPENED) and gone on FINALIZED/CANCELLED
+ * (Add Slot, Edit Slot, Delete Slot with its activeCount>0 disable, Sign Up
+ * Scout with its full-slot/empty-roster disable) — the shrunk datetime-local
+ * labels in the slot dialog, the add/edit slot dialogs (window and
  * capacity validation, prefill from the slot, and the upsert inputs with
  * expectedEventVersion / expectedSlotVersion), the signup dialog (selection
  * validation and the signup inputs), and the dismissible mutation-error alerts
@@ -261,6 +263,20 @@ const fillSlotForm = (
   fireEvent.change(within(dialog).getByLabelText(/^Capacity/), { target: { value: capacityRaw } });
 };
 
+/**
+ * Asserts a dialog's datetime-local field renders its label shrunk: the shrunk
+ * label sits above the input instead of on top of the native placeholder text
+ * (the deployed-dialog overlap this lane fixed). Returns the field's input.
+ */
+const expectShrunkDateTimeLabel = (dialog: HTMLElement, label: RegExp): HTMLElement => {
+  const input = within(dialog).getByLabelText(label);
+  expect(input).toHaveAttribute('type', 'datetime-local');
+  const formControl = input.closest('.MuiFormControl-root');
+  expect(formControl).not.toBeNull();
+  expect(formControl?.querySelector('label')).toHaveClass('MuiInputLabel-shrink');
+  return input;
+};
+
 /** Dismisses the alert inside the open dialog. */
 const dismissDialogAlert = async (
   user: ReturnType<typeof userEvent.setup>,
@@ -306,10 +322,36 @@ describe('EventSlotsAndSignupsSection', () => {
     expect(screen.queryByText('Carol')).not.toBeInTheDocument();
     expect(screen.getByText('No signups yet.')).toBeInTheDocument();
 
-    // The SCHEDULED-only actions, one set per slot.
+    // The slot management actions on an unlocked event, one set per slot.
     expect(screen.getAllByRole('button', { name: /^Edit Slot$/ })).toHaveLength(3);
     expect(screen.getAllByRole('button', { name: /^Delete Slot$/ })).toHaveLength(3);
     expect(screen.getAllByRole('button', { name: /^Sign Up Scout$/ })).toHaveLength(3);
+  });
+
+  test.each(['ACTIVE', 'ENDED', 'REOPENED'] as const)(
+    'a %s event keeps the full slot management surface (§4.3 locks only FINALIZED/CANCELLED)',
+    (status) => {
+      renderSection([], { event: makeEvent({ status, effectiveStatus: status }) });
+
+      // The deployed bug: an ACTIVE event rendered no Add Slot control at all.
+      expect(screen.getByRole('button', { name: /^Add Slot$/ })).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: /^Edit Slot$/ })).toHaveLength(3);
+      expect(screen.getAllByRole('button', { name: /^Delete Slot$/ })).toHaveLength(3);
+      expect(screen.getAllByRole('button', { name: /^Sign Up Scout$/ })).toHaveLength(3);
+      // The two ACTIVE signups still offer cancellation.
+      expect(screen.getAllByRole('button', { name: /^Cancel Signup$/ })).toHaveLength(2);
+    },
+  );
+
+  test('an ACTIVE event with no slots still offers Add Slot', async () => {
+    const user = userEvent.setup();
+    renderSection([upsertMock()], {
+      event: makeEvent({ status: 'ACTIVE', effectiveStatus: 'ACTIVE', slots: [] }),
+    });
+
+    expect(screen.getByText('No slots configured yet.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Add Slot$/ }));
+    expect(await screen.findByRole('heading', { name: 'Add Slot' })).toBeInTheDocument();
   });
 
   test('cancels a signup with the signup version and a fresh idempotency key', async () => {
@@ -331,9 +373,9 @@ describe('EventSlotsAndSignupsSection', () => {
     });
   });
 
-  test('a locked event offers no slot management and no signup cancellation', () => {
+  test.each(['FINALIZED', 'CANCELLED'] as const)('a %s event offers no slot management and no signup cancellation', (lockedStatus) => {
     renderSection([], {
-      event: makeEvent({ status: 'FINALIZED', effectiveStatus: 'FINALIZED' }),
+      event: makeEvent({ status: lockedStatus, effectiveStatus: lockedStatus }),
     });
 
     // Slots still render, but every management action is gone.
@@ -358,6 +400,10 @@ describe('EventSlotsAndSignupsSection', () => {
 
     await user.click(screen.getByRole('button', { name: /^Add Slot$/ }));
     const dialog = await screen.findByRole('dialog');
+
+    // The datetime-local labels render shrunk, clear of the native placeholder.
+    expectShrunkDateTimeLabel(dialog, /^Start/);
+    expectShrunkDateTimeLabel(dialog, /^End/);
 
     const slotStartLocal = toDateTimeLocal('2026-01-15T18:00:00.000Z');
     const slotEndLocal = toDateTimeLocal('2026-01-15T20:00:00.000Z');

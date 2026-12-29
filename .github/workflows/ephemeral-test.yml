@@ -2,8 +2,13 @@ name: Ephemeral Test Environment
 
 on:
   pull_request:
+    # `branches` filters on the PR's BASE branch: dev is the integration
+    # branch, so PRs targeting it (the usual shape) must trigger the
+    # ephemeral proof job too. The job's own `if` gate (same-repo
+    # pull_request only) and the schedule sweep are unchanged.
     branches:
       - main
+      - dev
   schedule:
     # Nightly sweep for leaked pr-* environments (06:17 UTC).
     - cron: "17 6 * * *"
@@ -76,7 +81,31 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -o pipefail
-          scripts/ephemeral-env.sh up "pr-${PR_NUMBER}" | grep '^export ' | sed 's/^export //' >> "$GITHUB_ENV"
+          # ephemeral-env.sh exports the fresh stack endpoints AND the
+          # generated test-user credentials (passwords, the owner TOTP
+          # secret, the AppSync API keys). This repository is PUBLIC: every
+          # value is written to $GITHUB_ENV so later steps see it, and the
+          # runner redacts a value from ALL subsequent log output only after
+          # a ::add-mask:: announcement — without the announcements below,
+          # any public job log or env-dump debug step would print live stack
+          # credentials. The mask pattern set must stay in sync with the
+          # sensitive export names (guard: tests/unit/test_workflow_credential_exposure.py).
+          EXPORTS_FILE="$(mktemp)"
+          trap 'rm -f "$EXPORTS_FILE"' EXIT
+          scripts/ephemeral-env.sh up "pr-${PR_NUMBER}" | grep '^export ' | sed 's/^export //' > "$EXPORTS_FILE"
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            key="${line%%=*}"
+            value="${line#*=}"
+            case "$key" in
+              *PASSWORD*|*TOTP_SECRET*|*API_KEY*)
+                if [ -n "$value" ]; then
+                  printf '::add-mask::%s\n' "$value"
+                fi
+                ;;
+            esac
+            printf '%s\n' "$line" >> "$GITHUB_ENV"
+          done < "$EXPORTS_FILE"
 
       - name: Install integration test dependencies
         if: steps.ephemeral_up.outcome == 'success'
@@ -136,17 +165,50 @@ jobs:
           aws-region: ${{ secrets.AWS_REGION }}
           role-session-name: github-actions-ephemeral-test
 
-      - name: Run E2E smoke tests
+      - name: Run E2E smoke tests (frontend proof evidence)
         id: e2e
         if: steps.ephemeral_up.outcome == 'success'
         env:
           E2E_FAIL_ON_CLEANUP_ERROR: "1"
-        run: uv run pytest tests/e2e/ -m smoke -v
+        # The proof runner wraps this same `-m smoke` selection with evidence
+        # collection (JUnit XML, per-flow summary.md/json, screenshot on EVERY
+        # test, traces/videos on failure, named flow captures under
+        # test-results/proof/) and exits non-zero on any FAIL or NO-RUN flow,
+        # any unmapped testcase, or a SKIP of a NEVER_SKIP_FLOWS flow (currently
+        # FLOW-ADMIN-06, account deletion), so the job cannot go green with a
+        # silently skipped or unmapped proof. Same suite, same env contract as
+        # the raw pytest call it replaces (E2E_FAIL_ON_CLEANUP_ERROR still
+        # drives the canonical session-scoped cleanup).
+        run: bash scripts/run_frontend_proof.sh
 
       - name: Stop Vite preview
         if: always() && env.PREVIEW_PID != ''
         run: kill "${PREVIEW_PID}" || true
         continue-on-error: true
+
+      - name: Upload frontend proof evidence
+        # Per-flow evidence for docs/FRONTEND_HAPPY_PATH_PROOF.md:
+        # proof/summary.md + summary.json, proof/artifacts/ named captures +
+        # evidence.jsonl, pass screenshots, failure videos,
+        # junit.xml and pytest.log — everything under test-results/.
+        #
+        # SECURITY: Playwright traces (trace.zip) and any HAR capture record
+        # network traffic verbatim — Cognito auth payloads (passwords, TOTP
+        # challenges), AppSync API keys in request headers — and this
+        # repository is PUBLIC, so the artifact must not ship them. The
+        # recursive exclusions below keep summary/JUnit/log/screenshot/video
+        # evidence and drop only the traffic-recording formats (guard:
+        # tests/unit/test_workflow_credential_exposure.py).
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-proof-evidence
+          path: |
+            test-results/
+            !test-results/**/trace.zip
+            !test-results/**/*.har
+          retention-days: 14
+          if-no-files-found: warn
 
   sweep:
     name: Sweep stale ephemeral environments

@@ -1,112 +1,88 @@
-"""Smoke test for the password change flow.
+# cspell:ignore pwchange
+"""Smoke test for the password change flow (FLOW-AUTH-06).
 
-This test changes the owner user's password through the UI, verifies that the
-new password works by logging in with it, then changes the password back to the
-original value.  A Cognito admin reset in the ``finally`` block guarantees the
-owner account is restored even if the UI flow fails mid-way.
+The change is proven against a per-run THROWAWAY Cognito user managed by the
+shared ``tests.e2e.utils.throwaway_user`` lifecycle: the helper creates the
+user with ``admin_create_user`` + ``MessageAction="SUPPRESS"`` (no welcome
+email, no daily-quota burn) and a known initial password, captures its
+``sub``, and in a ``finally`` removes the user's profile rows, the
+``ACCOUNT#<sub>`` row the post-authentication trigger creates on first
+sign-in, and the Cognito user itself — best effort, never masking a flow
+failure. The shared TEST_OWNER/CONTRIBUTOR/READONLY identities are never
+touched and a mid-test failure cannot lock anyone out. A leaked user (crash
+between create and delete) is swept by the conftest's ``smoke+`` cleanup on
+the next run; the throwaway email is deliberately named ``smoke+pwchange-...``
+so it lands inside that sweep as a second safety net.
+
+Browser-level proof asserted, in order:
+
+1. the throwaway user signs in with the initial password;
+2. the settings *Change Password* UI reports success (the real success alert);
+3. the OLD password is rejected at login (error alert, stays on ``/login``);
+4. the NEW password signs in and reaches ``/home``.
+
+The legacy owner-based version of this test was skipped pending #117 because
+it mutated a shared identity and relied on reverting the password afterwards.
+The throwaway design removes both risks; no email is sent or read anywhere in
+this flow. Password-reset COMPLETION (forgot-password code entry) remains a
+separate blocked concern (#117, FLOW-AUTH-05's doc note) and is out of scope.
 """
 
-import json
-import os
-import subprocess
-import tempfile
-from pathlib import Path
-
 import pytest
-from playwright.sync_api import Browser, BrowserContext, Page
+from playwright.sync_api import Browser, expect
 
+from tests.e2e.pages.login_page import LoginPage
 from tests.e2e.pages.user_settings_page import UserSettingsPage
 from tests.e2e.utils.auth import login
+from tests.e2e.utils.proof_evidence import capture_evidence
+from tests.e2e.utils.throwaway_user import throwaway_cognito_user
+
+# Both satisfy the pool policy (minimum_length=15, upper/lower/number/symbol
+# in tofu/application/modules/cognito) and the client-side PASSWORD_REGEX in
+# frontend/src/hooks/usePasswordChange.ts.
+_INITIAL_PASSWORD = "E2eInitPw!2026x"
+_NEW_PASSWORD = "E2eNewPw!2026xy"
 
 
 @pytest.mark.smoke
-@pytest.mark.skip(reason="Disabled pending an email-free password-change test strategy; see #117")
-def test_password_change_flow(owner_page: Page, browser: Browser) -> None:
-    """Change the owner password, authenticate with the new password, then revert.
-
-    The original password is read from the environment so it can be restored
-    after the test.  This keeps the owner account usable for the rest of the
-    suite and for future runs.
-    """
-    email = os.environ["TEST_OWNER_EMAIL"]
-    original_password = os.environ["TEST_OWNER_PASSWORD"]
-    new_password = f"{original_password}New1!"
-    user_pool_id = os.environ["TEST_USER_POOL_ID"]
-    region = os.environ.get("TEST_REGION", "us-east-1")
-
-    def _reset_password(password: str) -> None:
-        """Force-set the owner password via the Cognito admin CLI.
-
-        Uses ``aws cognito-idp admin-set-user-password`` instead of boto3 so
-        the test inherits the same credential source as the local AWS CLI.
-
-        The password is supplied through ``--cli-input-json`` read from a
-        temporary file so it never appears in the process argument list,
-        preventing leaks if pytest/CalledProcessError echoes the command.
-        """
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as input_file:
-            json.dump(
-                {
-                    "UserPoolId": user_pool_id,
-                    "Username": email,
-                    "Password": password,
-                    "Permanent": True,
-                },
-                input_file,
-            )
-            input_path = input_file.name
-
+def test_password_change_flow(browser: Browser) -> None:
+    """The settings UI changes a throwaway user's password; old fails, new signs in."""
+    with throwaway_cognito_user("pwchange", _INITIAL_PASSWORD) as user:
+        context = browser.new_context(ignore_https_errors=True)
         try:
-            subprocess.run(
-                [
-                    "aws",
-                    "cognito-idp",
-                    "admin-set-user-password",
-                    "--cli-input-json",
-                    f"file://{input_path}",
-                    "--region",
-                    region,
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
+            # (1) The isolated identity signs in with the initial password.
+            page = context.new_page()
+            login(page, user.email, user.password)
+            assert "/home" in page.url, f"Initial sign-in must land on /home; got {page.url}"
+
+            # (2) The settings UI changes the password.
+            settings = UserSettingsPage(page)
+            settings.goto()
+            settings.change_password(_INITIAL_PASSWORD, _NEW_PASSWORD)
+            assert settings.password_change_succeeded(), (
+                "The Change Password UI must show its success alert. An error alert "
+                "here means the flow is defective (usePasswordChange / Amplify "
+                "updatePassword) — report it, do not relax this assertion."
             )
-        finally:
-            Path(input_path).unlink(missing_ok=True)
+            capture_evidence(page, "FLOW-AUTH-06", "password-changed-success-alert")
 
-    try:
-        # Change password through the UI
-        settings = UserSettingsPage(owner_page)
-        settings.goto()
-        settings.change_password(original_password, new_password)
+            # (3) The OLD password no longer signs in.
+            stale_context = browser.new_context(ignore_https_errors=True)
+            stale_page = stale_context.new_page()
+            login_page = LoginPage(stale_page)
+            login_page.goto()
+            login_page.login(email=user.email, password=_INITIAL_PASSWORD)
+            expect(stale_page.get_by_role("alert").first).to_be_visible(timeout=15_000)
+            assert login_page.get_error_message(), "The old password must be rejected with an error alert"
+            assert "/login" in stale_page.url, "A rejected sign-in must stay on /login"
+            stale_context.close()
 
-        # Verify the new password works by logging in with it, then revert.
-        new_context: BrowserContext = browser.new_context(ignore_https_errors=True)
-        verify_page: Page = new_context.new_page()
-        try:
-            login(verify_page, email, new_password)
-            assert "/home" in verify_page.url, f"Expected redirect to /home with new password; got: {verify_page.url}"
+            # (4) The NEW password signs in.
+            fresh_context = browser.new_context(ignore_https_errors=True)
+            fresh_page = fresh_context.new_page()
+            login(fresh_page, user.email, _NEW_PASSWORD)
+            assert "/home" in fresh_page.url, f"New-password sign-in must land on /home; got {fresh_page.url}"
+            capture_evidence(fresh_page, "FLOW-AUTH-06", "new-password-signs-in")
+            fresh_context.close()
         finally:
-            # Always attempt to revert the password through the UI after a
-            # successful change, even if the verification login failed.
-            try:
-                settings = UserSettingsPage(verify_page)
-                settings.goto()
-                settings.change_password(new_password, original_password)
-            except BaseException:
-                pass
-            new_context.close()
-
-        # Confirm the original password still works
-        final_context: BrowserContext = browser.new_context(ignore_https_errors=True)
-        final_page: Page = final_context.new_page()
-        try:
-            login(final_page, email, original_password)
-            assert "/home" in final_page.url, (
-                f"Expected redirect to /home with original password; got: {final_page.url}"
-            )
-        finally:
-            final_context.close()
-    finally:
-        # Guarantee the owner account is restored for the rest of the suite.
-        _reset_password(original_password)
+            context.close()

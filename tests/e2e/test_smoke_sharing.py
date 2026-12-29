@@ -211,6 +211,63 @@ def test_revoke_share(owner_page: Page, _module_state: dict[str, str]) -> None:
 
 
 @pytest.mark.smoke
+def test_invite_permission_controls_and_readonly_invite(owner_page: Page, ensure_owner_profile: str) -> None:
+    """Create-share controls behave correctly through the real UI.
+
+    Regression cover for the "Create a share is broken — I cannot select write
+    and the button is always greyed out" report. Verifies, in order:
+
+    1. Initial state: READ checked, WRITE unchecked, *Generate New Invite*
+       enabled.
+    2. Unchecking the last permission disables the button AND shows the
+       explanatory hint (the silent dead-end that read as "broken").
+    3. READ and WRITE toggle independently; WRITE alone re-enables the button
+       (the backend grants write access with a WRITE-only share).
+    4. A WRITE-only invite is created, the success alert shows the code and
+       the permissions, the invites table lists it with WRITE, and deleting it
+       removes the row.
+
+    Does not touch ``_module_state`` — it creates and deletes its own invite so
+    the accept/revoke flow above is unaffected.
+    """
+    share_page, _profile_id = _navigate_to_share_management(owner_page, ensure_owner_profile)
+
+    # 1. Initial state.
+    assert share_page.permission_checked("READ"), "READ must be checked by default"
+    assert not share_page.permission_checked("WRITE"), "WRITE must be unchecked by default"
+    assert share_page.generate_invite_enabled(), "Generate must be enabled with READ selected"
+
+    # 2. Empty selection: disabled button + explanatory hint.
+    share_page.set_permission("READ", False)
+    assert not share_page.generate_invite_enabled(), "Generate must be disabled with no permissions"
+    assert share_page.empty_selection_hint_visible(), (
+        "Empty selection must explain why Generate is disabled instead of failing silently"
+    )
+
+    # 3. WRITE alone is valid and usable.
+    share_page.set_permission("WRITE", True)
+    assert share_page.generate_invite_enabled(), "WRITE alone must enable Generate"
+    assert not share_page.empty_selection_hint_visible(), "Hint must hide once a permission is selected"
+
+    # 4. WRITE-only invite: create, verify, clean up.
+    share_page.create_invite("WRITE")
+    invite_code = share_page.get_invite_link()
+    assert invite_code, "WRITE-only invite must produce a non-empty invite code"
+
+    alert_text = share_page._new_invite_alert().inner_text()
+    assert "Permissions:" in alert_text and "WRITE" in alert_text, (
+        f"Success alert must show the new code and its permissions; got: {alert_text!r}"
+    )
+
+    share_page.wait_for_loading()
+    assert "WRITE" in share_page.invite_row_permissions(invite_code), (
+        "Invite table must list the new invite with WRITE permissions"
+    )
+
+    share_page.delete_invite(invite_code)
+
+
+@pytest.mark.smoke
 def test_readonly_share_cannot_modify(readonly_page: Page, ensure_readonly_share: None) -> None:
     """READ-only shared user cannot create or modify campaigns on a shared profile.
 

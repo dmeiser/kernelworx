@@ -2,10 +2,12 @@
  * ScoutOpportunitiesPage tests — the loading gate, both query error paths,
  * the missing-campaign and empty-opportunities states, the "Include past
  * Show & Sells" toggle refetching with includePast: true, every slot state
- * (open / full / non-scheduled / signed up / confirmed minutes), the signup
- * and cancel mutations (exact input capture + refetch), the dismissible
- * mutation error alerts, the .ics download payload (including a null
- * address), the back navigation, and the no-campaign-id route.
+ * (open / full / non-self-serviceable / signed up / confirmed minutes), the
+ * signup and cancel mutations (exact input capture + refetch), the
+ * self-service window gating (SCHEDULED/ACTIVE events, upcoming slots only),
+ * the friendly status-label chips, the dismissible mutation error alerts,
+ * the .ics download payload (including a null address), the back navigation,
+ * and the no-campaign-id route.
  */
 
 // cspell:ignore SHOWSELL
@@ -64,12 +66,25 @@ const mockCampaign = {
   },
 };
 
-const slot = (slotId: string, label: string | null, capacity: number, activeCount: number) => ({
+// Far-future defaults keep every fixture slot "upcoming" no matter when the
+// suite runs: the page's signup/cancel gate is the backend's self-service
+// window (SCHEDULED/ACTIVE event + slot not yet started).
+const FUTURE_SLOT_START = '2099-06-01T09:00:00Z';
+const FUTURE_SLOT_END = '2099-06-01T11:00:00Z';
+
+const slot = (
+  slotId: string,
+  label: string | null,
+  capacity: number,
+  activeCount: number,
+  startAt: string = FUTURE_SLOT_START,
+  endAt: string = FUTURE_SLOT_END,
+) => ({
   __typename: 'ShowAndSellSlot',
   slotId,
   label,
-  startAt: '2026-10-03T09:00:00Z',
-  endAt: '2026-10-03T11:00:00Z',
+  startAt,
+  endAt,
   capacity,
   activeCount,
   version: 1,
@@ -103,8 +118,8 @@ const opportunity = (overrides: Record<string, unknown> = {}) => ({
   campaignName: 'Fall Show & Sell',
   locationName: 'Community Library',
   address: null,
-  startAt: '2026-10-03T09:00:00Z',
-  endAt: '2026-10-03T12:00:00Z',
+  startAt: '2099-06-01T09:00:00Z',
+  endAt: '2099-06-01T12:00:00Z',
   effectiveStatus: 'SCHEDULED',
   slots: [],
   mySignups: [],
@@ -112,8 +127,8 @@ const opportunity = (overrides: Record<string, unknown> = {}) => ({
 });
 
 // evt-1 (SCHEDULED): morning = signed up (0 min), afternoon = full with a
-// CANCELLED signup, evening = open. evt-2 (ENDED): park-a = open but the
-// event is not scheduled, park-b = signed up (no cancel). evt-3 (SCHEDULED):
+// CANCELLED signup, evening = open. evt-2 (ENDED): park-a = signup closed by
+// the ended event, park-b = signed up (no cancel). evt-3 (SCHEDULED):
 // depot = signed up with 45 confirmed minutes.
 const baseOpportunities = () => ({
   scoutCampaignOpportunities: [
@@ -288,8 +303,8 @@ describe('ScoutOpportunitiesPage', () => {
     expect(screen.getByText('Park Pavilion')).toBeInTheDocument();
     expect(screen.getByText('123 Trail Rd')).toBeInTheDocument();
     expect(screen.getAllByText('Troop 12 · America/Denver')).toHaveLength(3);
-    expect(screen.getAllByText('SCHEDULED')).toHaveLength(2);
-    expect(screen.getByText('ENDED')).toBeInTheDocument();
+    expect(screen.getAllByText('Scheduled')).toHaveLength(2);
+    expect(screen.getByText('Ended')).toBeInTheDocument();
     expect(screen.getByText('Morning shift')).toBeInTheDocument();
     expect(screen.getByText('Scout talk')).toBeInTheDocument();
     expect(screen.getByText('1 / 3')).toBeInTheDocument();
@@ -298,8 +313,8 @@ describe('ScoutOpportunitiesPage', () => {
     expect(screen.getByText('Confirmed: 45 min')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /download calendar/i })).toHaveLength(3);
     // All six slots share the 09:00–11:00Z window (03:00–05:00 in Denver time).
-    expect(screen.getAllByText('Oct 3, 03:00 – Oct 3, 05:00')).toHaveLength(6);
-    expect(screen.getAllByText('Oct 3, 03:00 – Oct 3, 06:00')).toHaveLength(3);
+    expect(screen.getAllByText('Jun 1, 03:00 – Jun 1, 05:00')).toHaveLength(6);
+    expect(screen.getAllByText('Jun 1, 03:00 – Jun 1, 06:00')).toHaveLength(3);
 
     // Sign Up buttons in DOM order: afternoon (full), evening (open), park-a (ended).
     const signUpButtons = screen.getAllByRole('button', { name: /^sign up$/i });
@@ -308,8 +323,58 @@ describe('ScoutOpportunitiesPage', () => {
     expect(signUpButtons[1]).not.toBeDisabled();
     expect(signUpButtons[2]).toBeDisabled();
 
-    // Cancel Signup only appears for SCHEDULED events (morning, depot).
+    // Cancel Signup appears for upcoming slots on SCHEDULED/ACTIVE events
+    // (morning, depot); the ENDED event's signup carries none.
     expect(screen.getAllByRole('button', { name: /cancel signup/i })).toHaveLength(2);
+  });
+
+  it('opens signup and cancel only for upcoming slots on SCHEDULED or ACTIVE events', async () => {
+    // evt-4 (ACTIVE): an upcoming slot (open), a started slot (closed), and a
+    // signed-up upcoming slot whose cancel stays open. evt-5 (REOPENED): a
+    // future slot the scout may neither take nor release.
+    const activeEvent = opportunity({
+      showAndSellId: 'SHOWSELL#evt-4',
+      locationName: 'Live Depot',
+      effectiveStatus: 'ACTIVE',
+      startAt: '2099-06-01T08:00:00Z',
+      endAt: '2099-06-01T20:00:00Z',
+      slots: [
+        slot('SLOT#live-open', 'Upcoming shift', 2, 0),
+        slot('SLOT#live-started', 'Started shift', 2, 0, '2000-01-01T09:00:00Z', '2000-01-01T11:00:00Z'),
+        slot('SLOT#live-signed', 'Signed shift', 2, 1),
+      ],
+      mySignups: [signup('SHOWSELL#evt-4', 'SLOT#live-signed', 'ACTIVE', 0, 2)],
+    });
+    const reopenedEvent = opportunity({
+      showAndSellId: 'SHOWSELL#evt-5',
+      locationName: 'Reopened Depot',
+      effectiveStatus: 'REOPENED',
+      slots: [slot('SLOT#reopen-future', 'Future shift', 2, 0)],
+    });
+
+    renderPage([
+      campaignMock,
+      opportunitiesMock(false, { scoutCampaignOpportunities: [activeEvent, reopenedEvent] }),
+    ]);
+    await waitFor(() => {
+      expect(screen.getByText('Live Depot')).toBeInTheDocument();
+    });
+
+    // Friendly status labels, not the raw enum spellings.
+    expect(screen.getByText('Active')).toBeInTheDocument();
+    expect(screen.getByText('Reopened')).toBeInTheDocument();
+
+    // Sign Up buttons in DOM order: upcoming (enabled), started (disabled),
+    // reopened-future (disabled). The signed slot renders its actions instead.
+    const signUpButtons = screen.getAllByRole('button', { name: /^sign up$/i });
+    expect(signUpButtons).toHaveLength(3);
+    expect(signUpButtons[0]).not.toBeDisabled();
+    expect(signUpButtons[1]).toBeDisabled();
+    expect(signUpButtons[2]).toBeDisabled();
+
+    // Cancel Signup: only the ACTIVE event's upcoming signed slot; the
+    // started slot's and every REOPENED slot carry none.
+    expect(screen.getAllByRole('button', { name: /cancel signup/i })).toHaveLength(1);
   });
 
   it('refetches with includePast true when the toggle is switched on', async () => {
@@ -578,8 +643,8 @@ describe('ScoutOpportunitiesPage', () => {
       campaignName: 'Fall Show & Sell',
       unitTimezone: 'America/Denver',
       slotLabel: 'Morning shift',
-      startAt: '2026-10-03T09:00:00Z',
-      endAt: '2026-10-03T11:00:00Z',
+      startAt: '2099-06-01T09:00:00Z',
+      endAt: '2099-06-01T11:00:00Z',
     });
   });
 

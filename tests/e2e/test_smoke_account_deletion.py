@@ -1,27 +1,62 @@
-"""Smoke tests for the account-deletion flow.
+"""Smoke tests for the account-deletion flow (FLOW-ADMIN-06).
 
-Account deletion permanently removes the user and all associated data.  This
-module is gated by ``RUN_ACCOUNT_DELETION``.
+Account deletion permanently removes the user and all associated data.  Both
+tests are not gated: they run in every frontend-proof run, so the flow can never
+ship unproven again (the first deployed proof reported this flow SKIP because
+a ``RUN_ACCOUNT_DELETION`` opt-in gate kept both tests skipped while the
+strict summary gate let SKIPs pass — the gate is closed two ways: these tests
+now always run, and ``scripts/emit_frontend_proof_summary.py`` fails its
+``--strict`` mode on a SKIP/NO-RUN verdict for FLOW-ADMIN-06 specifically).
+
+Safety model — identical to the password-change lane
+(``test_smoke_pass_change.py``, FLOW-AUTH-06):
+
+* the happy path deletes a per-run THROWAWAY Cognito user managed by the
+  shared ``tests.e2e.utils.throwaway_user`` lifecycle (``admin_create_user``
+  + ``MessageAction="SUPPRESS"`` — no welcome email, no daily-quota burn —
+  then a permanent known password), so the shared TEST_OWNER/CONTRIBUTOR/
+  READONLY identities are never mutated and a mid-test failure cannot lock
+  anyone out;
+* the shared lifecycle's ``finally`` removes every trace of the throwaway
+  user even when the flow fails mid-way: the profile rows it owned, the
+  ``ACCOUNT#<sub>`` row the post-authentication trigger creates on first
+  sign-in, and the Cognito user itself — best effort, never masking the
+  flow's original failure;
+* the throwaway email is deliberately named ``smoke+del-...`` so it lands
+  inside the conftest ``email ^= "smoke+"`` sweep as a second safety net if a
+  crash leaks the user between create and delete;
+* the discoverability test opens the confirmation dialog and CANCELS it —
+  no data is removed there, on any identity.
+
+Environment contract: ``TEST_USER_POOL_ID`` must be set (the shared helper
+enforces it); a missing pool id FAILS the test with the precise upstream
+error instead of degrading into a generic skip — an external blocker must be
+proven, not hidden.
+
+The client-side per-entity deletion cascade (``useAccountDeletion``: discover
+profiles -> delete each seller profile via DELETE_SELLER_PROFILE -> delete the
+account via DELETE_MY_ACCOUNT last) and the dialog's preflight contract
+(profile preview + typed DELETE confirmation) are the contracts under proof;
+catalogs are never deleted (#521).
 """
 
-import os
-import random
 import re
-import string
-import time
 
-import boto3
 import pytest
+from botocore.exceptions import ClientError
 from playwright.sync_api import Browser, BrowserContext, Page, expect
 
 from tests.e2e.pages.dashboard_page import DashboardPage
 from tests.e2e.pages.user_settings_page import UserSettingsPage
 from tests.e2e.utils.auth import login
+from tests.e2e.utils.proof_evidence import capture_evidence
+from tests.e2e.utils.throwaway_user import throwaway_cognito_user
 
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("RUN_ACCOUNT_DELETION"),
-    reason="Destructive account-deletion test; set RUN_ACCOUNT_DELETION=1 to opt in",
-)
+# Satisfies the pool policy (minimum_length=15, upper/lower/number/symbol in
+# tofu/application/modules/cognito). The password is only used for the initial
+# sign-in — the deletion flow never changes it — so the client-side
+# PASSWORD_REGEX (usePasswordChange) does not apply.
+_INITIAL_PASSWORD = "E2eDelPw!2026xy"
 
 
 @pytest.mark.smoke
@@ -41,6 +76,7 @@ def test_account_deletion_ui_is_discoverable(owner_page: Page) -> None:
     dialog = owner_page.get_by_role("dialog")
     expect(dialog).to_be_visible(timeout=10_000)
     expect(dialog.get_by_text("Confirm Account Deletion")).to_be_visible()
+    capture_evidence(owner_page, "FLOW-ADMIN-06", "delete-account-dialog-discoverable")
 
     # Cancel the destructive action; this test verifies UI reachability and cancel safety.
     dialog.get_by_role("button", name="Cancel").click()
@@ -49,97 +85,70 @@ def test_account_deletion_ui_is_discoverable(owner_page: Page) -> None:
 
 @pytest.mark.smoke
 def test_account_deletion_happy_path(browser: Browser) -> None:
-    """End-to-end happy path test for stepped account deletion.
+    """End-to-end happy path for stepped account deletion, on a throwaway user.
 
-    Creates a disposable Cognito test user, logs in, creates a seller profile,
-    navigates to account settings, executes stepped account deletion, and verifies:
-    - Profiles are previewed in the confirmation modal
-    - Deletion completes sequentially
-    - User is signed out and redirected
-    - Account is removed from Cognito
+    Signs in as a per-run disposable Cognito user, creates one seller profile
+    so the client-side per-entity cascade has real work to do, then drives the
+    stepped deletion through the real UI and verifies:
+
+    - the profile is previewed in the confirmation dialog (preflight),
+    - deletion progresses to completion ("Account Deleted"),
+    - the user is signed out and redirected away from the app,
+    - the Cognito user is actually gone (UserNotFoundException).
     """
-    user_pool_id = os.environ.get("TEST_USER_POOL_ID")
-    region = os.environ.get("TEST_REGION", "us-east-1")
-    if not user_pool_id:
-        pytest.skip("TEST_USER_POOL_ID not set; skipping full account deletion cascade")
+    with throwaway_cognito_user("del", _INITIAL_PASSWORD) as user:
+        context: BrowserContext = browser.new_context(ignore_https_errors=True)
+        page: Page = context.new_page()
 
-    suffix = "".join(random.choices(string.ascii_lowercase + string.digits, k=8))
-    email = f"smoke+del_{suffix}@example-test.invalid"
-    password = f"SmokeT3st!{int(time.time())}"
-
-    cognito = boto3.client("cognito-idp", region_name=region)
-    try:
-        cognito.admin_create_user(
-            UserPoolId=user_pool_id,
-            Username=email,
-            TemporaryPassword=password,
-            MessageAction="SUPPRESS",
-            UserAttributes=[{"Name": "email", "Value": email}, {"Name": "email_verified", "Value": "true"}],
-        )
-        cognito.admin_set_user_password(
-            UserPoolId=user_pool_id,
-            Username=email,
-            Password=password,
-            Permanent=True,
-        )
-    except Exception as exc:
-        pytest.skip(f"Could not provision test user in Cognito: {exc}")
-
-    context: BrowserContext = browser.new_context(ignore_https_errors=True)
-    page: Page = context.new_page()
-
-    try:
-        # 1. Log in as disposable test user
-        login(page, email, password)
-
-        # 2. Create a seller profile so stepped profile deletion runs
-        dashboard = DashboardPage(page)
-        dashboard.goto()
-        dashboard.wait_for_loading()
-        scout_name = f"DelScout {suffix}"
-        dashboard._create_scout_button().click()
-        scout_dialog = page.get_by_role("dialog")
-        page.get_by_label("Scout Name").fill(scout_name)
-        page.get_by_role("button", name="Create Scout").click()
-        expect(scout_dialog).to_be_hidden(timeout=15_000)
-        dashboard.wait_for_loading()
-
-        # 3. Navigate to user settings
-        settings = UserSettingsPage(page)
-        settings.goto()
-
-        # 4. Open delete account dialog
-        delete_btn = page.get_by_role("button", name="Delete My Account")
-        expect(delete_btn).to_be_visible(timeout=10_000)
-        delete_btn.click()
-
-        confirm_dialog = page.get_by_role("dialog")
-        expect(confirm_dialog).to_be_visible(timeout=10_000)
-        expect(confirm_dialog.get_by_text("Confirm Account Deletion")).to_be_visible()
-
-        # 5. Verify profile preview
-        expect(confirm_dialog.get_by_text(scout_name)).to_be_visible(timeout=10_000)
-
-        # 6. Type DELETE to confirm
-        confirm_input = confirm_dialog.get_by_placeholder("Type DELETE to confirm")
-        confirm_input.fill("DELETE")
-        confirm_action_btn = confirm_dialog.get_by_role("button", name="Delete Account")
-        expect(confirm_action_btn).to_be_enabled()
-        confirm_action_btn.click()
-
-        # 7. Verify stepped deletion progresses to completion
-        expect(confirm_dialog.get_by_text("Account Deleted")).to_be_visible(timeout=30_000)
-
-        # 8. Verify sign-out and redirect to root or login
-        page.wait_for_url(re.compile(r"(https?://[^/]+/?$|/login)"), timeout=15_000)
-
-        # 9. Verify Cognito user was deleted
-        with pytest.raises(Exception):
-            cognito.admin_get_user(UserPoolId=user_pool_id, Username=email)
-
-    finally:
-        context.close()
         try:
-            cognito.admin_delete_user(UserPoolId=user_pool_id, Username=email)
-        except Exception:
-            pass
+            # 1. Log in as the disposable test user.
+            login(page, user.email, user.password)
+            assert "/home" in page.url, f"Initial sign-in must land on /home; got {page.url}"
+
+            # 2. Create a seller profile so the stepped profile cascade runs.
+            dashboard = DashboardPage(page)
+            dashboard.goto()
+            scout_name = f"DelScout {user.sub[:8]}"
+            dashboard.create_scout(scout_name)
+
+            # 3. Navigate to account settings and open the delete dialog.
+            settings = UserSettingsPage(page)
+            settings.goto()
+            delete_btn = page.get_by_role("button", name="Delete My Account")
+            expect(delete_btn).to_be_visible(timeout=10_000)
+            delete_btn.click()
+
+            confirm_dialog = page.get_by_role("dialog")
+            expect(confirm_dialog).to_be_visible(timeout=10_000)
+            expect(confirm_dialog.get_by_text("Confirm Account Deletion")).to_be_visible()
+
+            # 4. Preflight contract: the discovered profile is previewed.
+            expect(confirm_dialog.get_by_text(scout_name)).to_be_visible(timeout=10_000)
+            capture_evidence(page, "FLOW-ADMIN-06", "delete-dialog-profile-preview")
+
+            # 5. Type DELETE to confirm and start the cascade.
+            confirm_input = confirm_dialog.get_by_placeholder("Type DELETE to confirm")
+            confirm_input.fill("DELETE")
+            confirm_action_btn = confirm_dialog.get_by_role("button", name="Delete Account")
+            expect(confirm_action_btn).to_be_enabled()
+            confirm_action_btn.click()
+
+            # 6. Stepped deletion progresses to completion.
+            expect(confirm_dialog.get_by_text("Account Deleted")).to_be_visible(timeout=30_000)
+            capture_evidence(page, "FLOW-ADMIN-06", "deletion-completed")
+
+            # 7. Sign-out and redirect to the app root (handleAccountDeleted: logout + navigate('/')).
+            page.wait_for_url(re.compile(r"(https?://[^/]+/?$|/login)"), timeout=15_000)
+            capture_evidence(page, "FLOW-ADMIN-06", "signed-out-after-deletion")
+
+            # 8. The Cognito user is actually gone — a precise check, not a generic
+            #    exception catch: any other failure mode must surface as-is.
+            try:
+                user.cognito.admin_get_user(UserPoolId=user.pool_id, Username=user.email)
+                pytest.fail("The deletion flow must remove the Cognito user; it is still present")
+            except ClientError as exc:
+                assert exc.response["Error"]["Code"] == "UserNotFoundException", (
+                    f"Expected UserNotFoundException after account deletion; got: {exc}"
+                )
+        finally:
+            context.close()

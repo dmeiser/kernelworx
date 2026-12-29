@@ -16,7 +16,7 @@ import { ErrorLink } from '@apollo/client/link/error';
 import { CombinedGraphQLErrors } from '@apollo/client/errors';
 import { setContext } from '@apollo/client/link/context';
 import type { GraphQLFormattedError } from 'graphql';
-import { extractErrorCode } from './errorCodes';
+import { getErrorCodeFromGraphQLError } from './api-utils';
 import type { GraphQLErrorExtensions } from './errorCodes';
 
 /**
@@ -63,8 +63,11 @@ interface GraphQLErrorWithExtensions extends GraphQLFormattedError {
  */
 const processGraphQLError = (err: GraphQLFormattedError): void => {
   const typedErr = err as GraphQLErrorWithExtensions;
-  const { message, locations, path, extensions } = typedErr;
-  const errorCode = extractErrorCode(extensions);
+  const { message, locations, path } = typedErr;
+  // All-shape read: AppSync's JS/Lambda resolvers carry the backend code as a
+  // top-level errorInfo.errorCode / errorType, not only in extensions, so the
+  // logged code matches the code the authenticated client reports.
+  const errorCode = getErrorCodeFromGraphQLError(typedErr);
 
   if (import.meta.env.DEV) {
     console.error(`[GraphQL error]: Message: ${message}, Code: ${errorCode}, Location: ${locations}, Path: ${path}`);

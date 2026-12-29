@@ -139,6 +139,7 @@ neighbour
 prin
 rasterizing
 receipttoken
+rects
 resends
 resourceinuse
 sandboxed
