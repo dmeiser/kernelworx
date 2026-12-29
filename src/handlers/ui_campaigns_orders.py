@@ -785,6 +785,9 @@ def campaign_shell_ui(req: HttpRequest) -> HttpResponse:
     campaign, role = rest_campaigns_orders._load_campaign_with_role(caller_id, req.path_params["campaignId"])
     profile_id = str(campaign["profileId"])
     profile = _load_profile_row(profile_id)
+    show_opportunities_link = bool(
+        resolve_active_unit_origin(str(campaign["campaignId"]), campaign).get("unitCampaignId")
+    )
     return render_ui(
         "campaigns/shell.html",
         cache_control=NO_STORE,
@@ -794,6 +797,7 @@ def campaign_shell_ui(req: HttpRequest) -> HttpResponse:
         date_range=_format_date_range(campaign.get("startDate"), campaign.get("endDate")),
         active_tab=_active_campaign_tab(req.query_params.get("tab", "orders")),
         has_write_permission=role in ("OWNER", "WRITE"),
+        show_opportunities_link=show_opportunities_link,
     )
 
 
@@ -830,7 +834,11 @@ def edit_order_ui(req: HttpRequest) -> HttpResponse:
     caller_id = rest_campaigns_orders._caller_id(req)
     order = _load_order_for_edit(req.path_params["orderId"], req.query_params.get("campaignId"))
     campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, str(order["campaignId"]))
-    return render_ui("campaigns/order_editor.html", cache_control=NO_STORE, **_load_editor_context(campaign, order))
+    return render_ui(
+        "campaigns/order_editor.html",
+        cache_control=NO_STORE,
+        **_load_editor_context(campaign, rest_campaigns_orders._order_view(order)),
+    )
 
 
 def create_order_ui(req: HttpRequest) -> HttpResponse:

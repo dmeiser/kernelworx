@@ -10,7 +10,8 @@ from urllib.parse import quote
 import boto3
 import pytest
 
-from src.handlers import rest_inventory
+from src.handlers import inventory_fulfillment_ops, rest_inventory
+from src.storage import unit_ledger
 from src.utils.errors import AppError, ErrorCode
 
 OWNER_SUB = "owner-inv-1"
@@ -235,13 +236,17 @@ def test_routes_registered_with_auth_and_no_store() -> None:
 
 
 def test_helper_edge_cases() -> None:
-    assert rest_inventory._as_int(True, 7) == 7
-    assert rest_inventory._as_int(5) == 5
-    assert rest_inventory._as_int(Decimal("9")) == 9
-    assert rest_inventory._as_int(Decimal("9.5"), 3) == 3
-    assert rest_inventory._as_int("bad", 4) == 4
-    assert rest_inventory._member_seller_name(UC_PK, "") == ""
-    assert rest_inventory._format_movement(
+    assert not hasattr(rest_inventory, "_member_seller_name")
+    assert not hasattr(inventory_fulfillment_ops, "_member_seller_name")
+    assert not hasattr(rest_inventory, "_as_int")
+    assert not hasattr(rest_inventory, "_build_movement_item")
+    assert not hasattr(rest_inventory, "_format_movement")
+    assert unit_ledger.as_int(True, 7) == 7
+    assert unit_ledger.as_int(5) == 5
+    assert unit_ledger.as_int(Decimal("9")) == 9
+    assert unit_ledger.as_int(Decimal("9.5"), 3) == 3
+    assert unit_ledger.as_int("bad", 4) == 4
+    assert unit_ledger.format_movement(
         {
             "movementId": "m1",
             "unitCampaignId": UC_PK,
@@ -264,7 +269,7 @@ def test_helper_edge_cases() -> None:
         "reason": "",
         "occurredAt": "2026-10-01T00:00:00Z",
     }
-    movement = rest_inventory._build_movement_item(
+    movement = unit_ledger.build_movement_item(
         unit_campaign_pk=UC_PK,
         movement_type="COUNCIL_ON_ORDER_UPDATED",
         product_id=BUTTER,
@@ -277,7 +282,7 @@ def test_helper_edge_cases() -> None:
         new_council_on_order_qty=3,
     )
     assert movement["movementId"] == "fixed-mov-id"
-    assert rest_inventory._format_movement(movement)["newCouncilOnOrderQty"] == 3
+    assert unit_ledger.format_movement(movement)["newCouncilOnOrderQty"] == 3
     with pytest.raises(AppError) as exc_info:
         rest_inventory._require_profile_id("PROFILE#")
     assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
@@ -291,6 +296,28 @@ def test_helper_edge_cases() -> None:
         assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
     assert rest_inventory._optional_expected_version(None, "expectedBalanceVersion") is None
     assert rest_inventory._optional_expected_version(2, "expectedBalanceVersion") == 2
+    assert rest_inventory._require_product_id("PROD#butter") == "PROD#butter"
+    assert rest_inventory._require_product_id("PRODUCT#removed") == "PRODUCT#removed"
+    assert rest_inventory._require_product_id("bare-prod") == "bare-prod"
+    for bad_prod in (
+        123,
+        "",
+        "   ",
+        "PROD#",
+        "#butter",
+        "PROD#a#b",
+        "PROD#a/b",
+        "PROD#a\\b",
+        " PROD#butter ",
+        "PROD#butter ",
+        " PROD#butter",
+        "PROD#a\nb",
+        "PROD#a\x00b",
+        "PROD#" + "x" * 128,
+    ):
+        with pytest.raises(AppError) as exc_info:
+            rest_inventory._require_product_id(bad_prod)
+        assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
 
 
 def test_authz_and_actor_label_rules() -> None:
@@ -1306,18 +1333,7 @@ def test_round2_security_audit_perf_sparse_gsi_and_live_names(capsys: pytest.Cap
     assert member_names[SCOUT_1] == "Renamed Avery"
     assert member_names[SCOUT_2] == "Renamed Blake"
     assert inv["custodyBalances"][0]["sellerName"] == "Renamed Avery"
-    assert rest_inventory._hydrate_live_seller_names([], ()) == {}
-    assert rest_inventory._query_profile_seller_name("PROFILE#blank") == ""
-    assert rest_inventory._query_profile_seller_name("PROFILE#nonexistent") == ""
-    from src.handlers import inventory_fulfillment_ops
-
-    assert rest_inventory._member_seller_name(UC_PK, SCOUT_1) == "Renamed Avery"
-    assert rest_inventory._member_seller_name(UC_PK, "PROFILE#ghost") == ""
     assert inventory_fulfillment_ops._single_order_seller_names(UC_PK, "") == ({}, {})
-    assert (
-        rest_inventory._batch_hydrate_profiles([{"ownerAccountId": "ACCOUNT#blank", "profileId": "PROFILE#blank"}])
-        == {}
-    )
 
     status, orders_page = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/unit-orders")
     assert status == 200
@@ -1419,3 +1435,338 @@ def test_round2_security_audit_perf_sparse_gsi_and_live_names(capsys: pytest.Cap
         query={"nextToken": bad_ctrl_token},
     )
     assert status == 400
+
+
+def test_phase4_polish_security_versions_perf_and_line_condition(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import patch
+
+    import botocore.client
+
+    _seed_base(is_active=True)
+    profiles = _table("kernelworx-profiles-v2-ue1-dev")
+    profiles.put_item(
+        Item={"ownerAccountId": f"ACCOUNT#{OWNER_SUB}", "profileId": SCOUT_1, "sellerName": "Scout One Live"}
+    )
+    profiles.put_item(
+        Item={"ownerAccountId": "ACCOUNT#other-owner", "profileId": SCOUT_2, "sellerName": "Scout Two Live"}
+    )
+    _units().update_item(
+        Key={"pk": UC_PK, "sk": f"MEMBER#{SCOUT_1}"},
+        UpdateExpression="SET profileOwnerAccountId = :owner",
+        ExpressionAttributeValues={":owner": f"ACCOUNT#{OWNER_SUB}"},
+    )
+    _units().update_item(
+        Key={"pk": UC_PK, "sk": f"MEMBER#{SCOUT_2}"},
+        UpdateExpression="SET profileOwnerAccountId = :owner",
+        ExpressionAttributeValues={":owner": "ACCOUNT#other-owner"},
+    )
+
+    # SEC-1: missing UC and unauthorized existing UC share the unified 404 message.
+    st_missing, body_missing = _call("GET", "/api/v1/inventory/unit-campaigns/UC%23nope")
+    st_unauth, body_unauth = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}", sub=OTHER_SUB)
+    assert st_missing == 404 and st_unauth == 404
+    assert body_missing["message"] == body_unauth["message"] == "Unit Campaign not found"
+
+    # PERF-1: empty list_unit_orders short-circuits before member or profile reads.
+    with (
+        patch.object(inventory_fulfillment_ops, "_load_uc_members") as mock_members,
+        patch.object(inventory_fulfillment_ops.unit_auth, "hydrate_live_seller_names") as mock_hydrate,
+    ):
+        empty_st, empty_body = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/unit-orders")
+    assert empty_st == 200
+    assert empty_body == {"orders": [], "nextToken": None}
+    mock_members.assert_not_called()
+    mock_hydrate.assert_not_called()
+
+    # PERF-1: non-empty list_unit_orders hydrates ONLY profileIds on that page.
+    _seed_order(ORDER_1, profile_id=SCOUT_1)
+    with patch.object(
+        inventory_fulfillment_ops.unit_auth,
+        "hydrate_live_seller_names",
+        wraps=inventory_fulfillment_ops.unit_auth.hydrate_live_seller_names,
+    ) as mock_hydrate_page:
+        page_st, page_body = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/unit-orders")
+    assert page_st == 200
+    assert page_body["orders"][0]["sellerName"] == "Scout One Live"
+    assert mock_hydrate_page.call_args.kwargs["profile_ids"] == [SCOUT_1]
+
+    # SEC-5: bad productId rejected on receipt and custody return.
+    for path in (
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return",
+    ):
+        st_bad, _ = _call(
+            "POST",
+            path,
+            body={"profileId": SCOUT_1, "productId": "PROD#a#b", "quantity": 1, "expectedVersion": 0},
+        )
+        assert st_bad == 400
+
+    # Seed balance and test PERF-2 single idempotency GetItem per commit_uow call.
+    idem_gets: list[dict[str, Any]] = []
+    orig_api_call = botocore.client.BaseClient._make_api_call
+
+    def _recording_api_call(self: Any, op_name: str, params: Any) -> Any:
+        raw_pk = params.get("Key", {}).get("pk") if isinstance(params, dict) else None
+        if (
+            op_name == "GetItem"
+            and params.get("TableName") == "kernelworx-unit-campaign-ledger-ue1-dev"
+            and isinstance(raw_pk, dict)
+            and str(raw_pk.get("S", "")).startswith("IDEM#")
+        ):
+            idem_gets.append(params)
+        return orig_api_call(self, op_name, params)
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", _recording_api_call)
+    st_r, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts",
+        body={"productId": BUTTER, "quantity": 5, "expectedVersion": 0, "idempotencyKey": "perf2-rcpt"},
+    )
+    assert st_r == 201
+    assert len(idem_gets) == 1
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", orig_api_call)
+
+    # FUNC-3: missing custody row with explicit non-zero version raises VERSION_MISMATCH; 0/None raises INSUFFICIENT.
+    st_miss_ver, body_miss_ver = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return",
+        body={
+            "profileId": SCOUT_1,
+            "productId": BUTTER,
+            "quantity": 1,
+            "expectedBalanceVersion": 1,
+            "expectedCustodyVersion": 2,
+        },
+    )
+    assert st_miss_ver == 409
+    assert body_miss_ver["error"]["details"]["subcode"] == "VERSION_MISMATCH"
+
+    st_miss_zero, body_miss_zero = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return",
+        body={
+            "profileId": SCOUT_1,
+            "productId": BUTTER,
+            "quantity": 1,
+            "expectedBalanceVersion": 1,
+            "expectedCustodyVersion": 0,
+        },
+    )
+    assert st_miss_zero == 409
+    assert body_miss_zero["error"]["details"]["subcode"] == "INSUFFICIENT_CUSTODY_STOCK"
+
+    st_fulfill_miss_ver, body_fulfill_miss_ver = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        body={
+            "lineItemId": "line-1",
+            "source": "SCOUT_CUSTODY",
+            "quantity": 1,
+            "expectedFulfillmentVersion": 0,
+            "expectedCustodyVersion": 3,
+        },
+    )
+    assert st_fulfill_miss_ver == 409
+    assert body_fulfill_miss_ver["error"]["details"]["subcode"] == "VERSION_MISMATCH"
+
+    # CUSTODY_MISMATCH passes through untouched.
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"CUSTODY#{SCOUT_1}#{CARAMEL}",
+            "profileId": SCOUT_2,
+            "productId": CARAMEL,
+            "withScoutQty": 2,
+            "version": 1,
+        }
+    )
+    with pytest.raises(AppError) as mismatch_exc:
+        inventory_fulfillment_ops._load_and_verify_custody_for_debit(
+            UC_PK, SCOUT_1, CARAMEL, 1, explicit_custody_version=1
+        )
+    assert mismatch_exc.value.details == {"subcode": "CUSTODY_MISMATCH"}
+
+    # Issue custody (qty=2, version=1) and verify version check runs before qty check on return & fulfill.
+    st_i, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+        body={"profileId": SCOUT_1, "productId": BUTTER, "quantity": 2, "expectedBalanceVersion": 1},
+    )
+    assert st_i == 201
+    st_ret_stale_bal, body_ret_stale_bal = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return",
+        body={
+            "profileId": SCOUT_1,
+            "productId": BUTTER,
+            "quantity": 99,
+            "expectedBalanceVersion": 0,
+            "expectedCustodyVersion": 1,
+        },
+    )
+    assert st_ret_stale_bal == 409
+    assert body_ret_stale_bal["error"]["details"]["subcode"] == "VERSION_MISMATCH"
+
+    st_ret_stale_custody, body_ret_stale_custody = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return",
+        body={
+            "profileId": SCOUT_1,
+            "productId": BUTTER,
+            "quantity": 99,
+            "expectedBalanceVersion": 2,
+            "expectedCustodyVersion": 9,
+        },
+    )
+    assert st_ret_stale_custody == 409
+    assert body_ret_stale_custody["error"]["details"]["subcode"] == "VERSION_MISMATCH"
+
+    st_ful_stale_custody, body_ful_stale_custody = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        body={
+            "lineItemId": "line-1",
+            "source": "SCOUT_CUSTODY",
+            "quantity": 5,
+            "expectedFulfillmentVersion": 0,
+            "expectedCustodyVersion": 9,
+        },
+    )
+    assert st_ful_stale_custody == 409
+    assert body_ful_stale_custody["error"]["details"]["subcode"] == "VERSION_MISMATCH"
+
+    # PRIN-1: return_custody allows omitting expectedCustodyVersion and replays cleanly.
+    ret_omit = {
+        "profileId": SCOUT_1,
+        "productId": BUTTER,
+        "quantity": 1,
+        "expectedBalanceVersion": 2,
+        "idempotencyKey": "ret-omit-ver",
+    }
+    st_ret_ok, ret_ok = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return", body=ret_omit)
+    assert st_ret_ok == 201
+    assert ret_ok["custody"]["withScoutQty"] == 1
+    st_ret_rep, ret_rep = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return", body=ret_omit)
+    assert st_ret_rep == 201
+    assert ret_rep == ret_ok
+
+    # SEC-4: losing concurrent idempotent replay emits neither INVENTORY_NEGATIVE_ADJUSTMENT nor ORDER_FULFILLMENT_REVERSED.
+    capsys.readouterr()
+    with patch.object(
+        rest_inventory.ledger,
+        "commit_uow",
+        return_value={"balance": {}, "movement": {"movementId": "winner-mov-id"}},
+    ):
+        st_loss_adj, _ = _call(
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{ENC_UC}/adjustments",
+            body={
+                "productId": BUTTER,
+                "quantityDelta": -1,
+                "reason": "Damaged",
+                "expectedVersion": 3,
+                "idempotencyKey": "adj-race",
+            },
+        )
+    assert st_loss_adj == 201
+    assert "INVENTORY_NEGATIVE_ADJUSTMENT" not in capsys.readouterr().out
+
+    # ARCH-2: concurrent lineItems edit rejects fulfill_unit_order and reverse_unit_order_fulfillment.
+    orig_commit = inventory_fulfillment_ops.TransactUnitOfWork.commit
+
+    def _edit_lines_then_commit(self: Any, **kwargs: Any) -> Any:
+        _orders().update_item(
+            Key={"campaignId": CAMP_1, "orderId": ORDER_1},
+            UpdateExpression="SET lineItems = :lines",
+            ExpressionAttributeValues={
+                ":lines": [
+                    {
+                        "lineItemId": "line-1",
+                        "productId": BUTTER,
+                        "productName": "Butter",
+                        "quantity": 12,
+                        "fulfilledQuantity": 0,
+                    }
+                ]
+            },
+        )
+        return orig_commit(self, **kwargs)
+
+    with patch.object(inventory_fulfillment_ops.TransactUnitOfWork, "commit", _edit_lines_then_commit):
+        st_race_f, body_race_f = _call(
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+            body={"lineItemId": "line-1", "source": "EXTERNAL_COUNCIL", "quantity": 1, "expectedFulfillmentVersion": 0},
+        )
+    assert st_race_f == 409
+    assert body_race_f["error"]["details"]["subcode"] == "VERSION_MISMATCH"
+
+    # Fulfill cleanly, then test losing concurrent reversal log suppression and ARCH-2 on reverse.
+    st_f_ok, f_ok = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        body={"lineItemId": "line-1", "source": "EXTERNAL_COUNCIL", "quantity": 1, "expectedFulfillmentVersion": 0},
+    )
+    assert st_f_ok == 200
+    fid = f_ok["fulfillment"]["fulfillmentId"]
+
+    capsys.readouterr()
+    with patch.object(
+        inventory_fulfillment_ops.ledger,
+        "commit_uow",
+        return_value={"order": {}, "reversal": {"movementId": "winner-rev-mov"}},
+    ):
+        st_loss_rev, _ = _call(
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fid}/reverse",
+            body={"expectedFulfillmentVersion": 1, "idempotencyKey": "rev-race"},
+        )
+    assert st_loss_rev == 200
+    assert "ORDER_FULFILLMENT_REVERSED" not in capsys.readouterr().out
+
+    def _edit_lines_on_rev(self: Any, **kwargs: Any) -> Any:
+        _orders().update_item(
+            Key={"campaignId": CAMP_1, "orderId": ORDER_1},
+            UpdateExpression="SET lineItems = :lines",
+            ExpressionAttributeValues={
+                ":lines": [
+                    {
+                        "lineItemId": "line-1",
+                        "productId": BUTTER,
+                        "productName": "Butter",
+                        "quantity": 15,
+                        "fulfilledQuantity": 1,
+                    }
+                ]
+            },
+        )
+        return orig_commit(self, **kwargs)
+
+    with patch.object(inventory_fulfillment_ops.TransactUnitOfWork, "commit", _edit_lines_on_rev):
+        st_race_r, body_race_r = _call(
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fid}/reverse",
+            body={"expectedFulfillmentVersion": 1},
+        )
+    assert st_race_r == 409
+    assert body_race_r["error"]["details"]["subcode"] == "VERSION_MISMATCH"
+
+    # load_redacted_unit_order: found, NOT_FOUND -> None, non-NOT_FOUND re-raises.
+    loaded = inventory_fulfillment_ops.load_redacted_unit_order(UC_PK, ORDER_1)
+    assert loaded is not None and loaded["orderId"] == ORDER_1
+    assert loaded["sellerName"] == "Scout One Live"
+    assert inventory_fulfillment_ops.load_redacted_unit_order(UC_PK, "ORDER#missing") is None
+    with (
+        patch.object(
+            inventory_fulfillment_ops,
+            "_load_unit_order",
+            side_effect=AppError(ErrorCode.RESOURCE_BUSY, "busy"),
+        ),
+        pytest.raises(AppError) as busy_exc,
+    ):
+        inventory_fulfillment_ops.load_redacted_unit_order(UC_PK, ORDER_1)
+    assert busy_exc.value.error_code == ErrorCode.RESOURCE_BUSY

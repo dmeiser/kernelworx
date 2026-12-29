@@ -33,6 +33,7 @@ from .delete_profile_cascade import _delete_s3_reports
 
 # Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
+    from storage.unit_ledger import confirm_positive_custody_for_profile
     from storage.uow import MAX_TRANSACT_ITEMS, TransactUnitOfWork
     from utils import unit_auth
     from utils.cognito import is_transient_cognito_error
@@ -42,6 +43,7 @@ try:  # pragma: no cover
     from utils.logging import get_logger
     from utils.payment_methods import delete_all_user_qr_codes
 except ModuleNotFoundError:  # pragma: no cover
+    from ..storage.unit_ledger import confirm_positive_custody_for_profile
     from ..storage.uow import MAX_TRANSACT_ITEMS, TransactUnitOfWork
     from ..utils import unit_auth
     from ..utils.cognito import is_transient_cognito_error
@@ -100,25 +102,8 @@ def _check_profile_unit_membership(db_profile_id: str) -> None:
             raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with active Unit Campaign membership")
 
 
-def _has_confirmed_custody(item: Mapping[str, Any]) -> bool:
-    if int(item.get("withScoutQty", 0)) <= 0:
-        return False
-    fresh = tables.unit_campaign_ledger.get_item(
-        Key={"pk": item["pk"], "sk": item["sk"]},
-        ConsistentRead=True,
-    ).get("Item")
-    return isinstance(fresh, Mapping) and int(fresh.get("withScoutQty", 0)) > 0
-
-
 def _check_profile_custody(db_profile_id: str) -> None:
-    ledger_items = query_all_items(
-        tables.unit_campaign_ledger,
-        {
-            "IndexName": "profileId-sk-index",
-            "KeyConditionExpression": Key("profileId").eq(db_profile_id) & Key("sk").begins_with("CUSTODY#"),
-        },
-    )
-    if any(_has_confirmed_custody(item) for item in ledger_items):
+    if confirm_positive_custody_for_profile(db_profile_id):
         raise AppError(
             ErrorCode.CONFLICT,
             "Cannot delete profile with Scout custody inventory balance",

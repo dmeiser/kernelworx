@@ -249,19 +249,10 @@ def test_templates_security_and_accept_invite_attribute() -> None:
 
 
 def test_unit_helpers_and_validation_branches() -> None:
-    req = _dummy_req()
-    child = ui_units._child_request(req, query={"a": "1"}, path_params={"joinCode": "ABCD2345"})
-    assert child.query_params == {"a": "1"}
-    assert child.path_params == {"joinCode": "ABCD2345"}
     assert ui_units._format_short_date(None) == ""
     assert ui_units._format_short_date("2026-05-01T00:00:00Z") == "May 1, 2026"
-    assert ui_units._parse_int_field(7, "num") == 7
     assert ui_units._parse_bool_field(True, "flag") is True
     assert ui_units._parse_bool_field("false", "flag") is False
-    for bad_int in (True, "", "abc", None):
-        with pytest.raises(AppError) as exc_info:
-            ui_units._parse_int_field(bad_int, "num")
-        assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
     for bad_bool in ("maybe", 123):
         with pytest.raises(AppError) as exc_info:
             ui_units._parse_bool_field(bad_bool, "flag")
@@ -555,7 +546,32 @@ def test_unit_detail_update_admins_invites_and_redeem() -> None:
     assert revoked_admin["statusCode"] == 200
     assert "Unit Admin removed" in revoked_admin["body"]
 
+    # FUNC-4: unit detail table scroll wrappers expose keyboard focus region attributes.
+    _ui_call("POST", f"/api/ui/units/{enc_uid}/payment-methods", form={"displayName": "Zelle"})
     inv2 = _ui_call("POST", f"/api/ui/units/{enc_uid}/invites", form={})
+    full_detail_wraps = BeautifulSoup(inv2["body"], "html.parser").select(".kw-table-wrap")
+    assert len(full_detail_wraps) == 3
+    for wrap in full_detail_wraps:
+        assert wrap.get("tabindex") == "0"
+        assert wrap.get("role") == "region"
+        assert bool(wrap.get("aria-label", "").strip())
+
+    # SEC-2: unauthorized malformed mutations return 404 before form coercion, never 422.
+    for method, path, form, query in (
+        ("POST", f"/api/ui/units/{enc_uid}", {"expectedVersion": "bad"}, None),
+        ("DELETE", f"/api/ui/units/{enc_uid}/admins/{_enc(COLLAB_ID)}", None, None),
+        ("POST", f"/api/ui/units/{enc_uid}/invites", {"expiresInDays": "bad"}, None),
+        ("DELETE", f"/api/ui/units/{enc_uid}/invites/INVALID1", None, None),
+        ("POST", f"/api/ui/units/{enc_uid}/payment-methods", {"displayName": "Cash"}, None),
+        ("POST", f"/api/ui/units/{enc_uid}/payment-methods/pm1", {"expectedVersion": "bad", "isActive": "maybe"}, None),
+        ("DELETE", f"/api/ui/units/{enc_uid}/payment-methods/pm1/qr", None, {"expectedVersion": "bad"}),
+        ("POST", f"/api/ui/units/{enc_uid}/campaigns", {"campaignYear": "bad"}, None),
+        ("POST", f"/api/ui/units/{enc_uid}/campaigns/UC%231", {"expectedVersion": "bad", "isActive": "maybe"}, None),
+        ("DELETE", f"/api/ui/units/{enc_uid}/campaigns/UC%231/members/PROFILE%23s1", None, None),
+    ):
+        resp = _ui_call(method, path, sub=OTHER_SUB, form=form, query=query)
+        assert resp["statusCode"] == 404, (method, path)
+
     inv2_code = BeautifulSoup(inv2["body"], "html.parser").select_one("[data-testid='unit-invite-code']")
     assert inv2_code is not None
     revoked_inv = _ui_call("DELETE", f"/api/ui/units/{enc_uid}/invites/{_enc(inv2_code.get_text(strip=True))}")
@@ -723,6 +739,9 @@ def test_unit_campaigns_join_roster_and_iam_scope(monkeypatch: pytest.MonkeyPatc
     uc_detail = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}")
     assert uc_detail["statusCode"] == 200
     uc_soup = BeautifulSoup(uc_detail["body"], "html.parser")
+    overview_oob = uc_soup.select_one("#kw-uc-shell-header")
+    assert overview_oob is not None and overview_oob.get("hx-swap-oob") == "outerHTML"
+    overview_oob.decompose()
     assert uc_soup.select_one("nav.kw-breadcrumbs") is None
     assert uc_soup.select_one(".kw-page-header-card") is None
     assert uc_soup.select_one("[hx-target='#kw-main-content']") is None
@@ -1068,12 +1087,14 @@ def test_unit_campaign_shell_tabs_clamping_and_auth(monkeypatch: pytest.MonkeyPa
     # PERF-4: lightweight shell read performs zero Query calls on units, zero profiles calls, and zero S3 calls.
     shell_recorder = DynamoDbAndS3CallRecorder(monkeypatch)
     shell_recorder.attach()
-    for query, expected_active in (
-        ({}, "Overview"),
-        ({"tab": "overview"}, "Overview"),
-        ({"tab": "inventory"}, "Inventory & Custody"),
-        ({"tab": "fulfillment"}, "Order Fulfillment"),
-        ({"tab": "bogus"}, "Overview"),
+    for query, expected_tab, expected_label in (
+        ({}, "overview", "Overview"),
+        ({"tab": "overview"}, "overview", "Overview"),
+        ({"tab": "inventory"}, "inventory", "Inventory & Custody"),
+        ({"tab": "fulfillment"}, "fulfillment", "Order Fulfillment"),
+        ({"tab": "show-sells"}, "show-sells", "Show & Sells"),
+        ({"tab": "we-owe"}, "we-owe", "We Owe"),
+        ({"tab": "bogus"}, "overview", "Overview"),
     ):
         resp = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell", query=query)
         assert resp["statusCode"] == 200
@@ -1081,7 +1102,7 @@ def test_unit_campaign_shell_tabs_clamping_and_auth(monkeypatch: pytest.MonkeyPa
         soup = BeautifulSoup(resp["body"], "html.parser")
         shell_root = soup.select_one(".kw-unit-page")
         assert shell_root is not None
-        assert shell_root["data-uc-shell-key"] == f"{unit['unitId']}|{uc['unitCampaignId']}"
+        assert shell_root["data-kw-shell-key"] == f"{unit['unitId']}|{uc['unitCampaignId']}"
         header = soup.select_one("#kw-uc-shell-header")
         assert header is not None and header.get("hx-swap-oob") is None
         assert header.select_one("nav.kw-breadcrumbs") is not None
@@ -1090,25 +1111,29 @@ def test_unit_campaign_shell_tabs_clamping_and_auth(monkeypatch: pytest.MonkeyPa
         tablist = soup.select_one("div[role='tablist'][aria-label='Unit campaign tabs'].kw-tabs")
         assert tablist is not None
         tabs = tablist.select("button[role='tab']")
-        assert len(tabs) == 3
+        assert len(tabs) == 5
         expected_tabs = [
             (f"/units/{enc_uid}/campaigns/{enc_uc_id}", "overview", "Overview"),
             (f"/units/{enc_uid}/campaigns/{enc_uc_id}/inventory", "inventory", "Inventory & Custody"),
             (f"/units/{enc_uid}/campaigns/{enc_uc_id}/fulfillment", "fulfillment", "Order Fulfillment"),
+            (f"/units/{enc_uid}/campaigns/{enc_uc_id}/show-sells", "show-sells", "Show & Sells"),
+            (f"/units/{enc_uid}/campaigns/{enc_uc_id}/we-owe", "we-owe", "We Owe"),
         ]
-        for tab_el, (nav_url, uc_tab, label) in zip(tabs, expected_tabs, strict=True):
+        for tab_el, (nav_url, kw_tab, label) in zip(tabs, expected_tabs, strict=True):
             assert tab_el.get_text(strip=True) == label
+            assert tab_el["id"] == f"kw-uc-tab-{kw_tab}"
             assert tab_el["data-nav"] == nav_url
-            assert tab_el["data-uc-tab"] == uc_tab
+            assert tab_el["data-kw-tab"] == kw_tab
             assert not tab_el.has_attr("hx-get")
             assert not tab_el.has_attr("hx-push-url")
-            is_selected = label == expected_active
+            is_selected = label == expected_label
             assert tab_el["aria-selected"] == ("true" if is_selected else "false")
             classes = tab_el.get("class") or []
             assert ("kw-tab--active" in classes) is is_selected
         panel = soup.select_one("#kw-uc-tab-panel")
         assert panel is not None
         assert panel["role"] == "tabpanel"
+        assert panel["aria-labelledby"] == f"kw-uc-tab-{expected_tab}"
         assert panel.has_attr("data-kw-unit-campaign-panel")
 
     assert all(

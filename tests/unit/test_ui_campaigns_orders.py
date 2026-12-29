@@ -1369,3 +1369,119 @@ def test_order_editor_hides_custody_card_when_uc_inactive_or_member_removed(ddb:
     assert s_rem == 200
     assert 'data-testid="consume-scout-custody-toggle"' not in html_rem
     assert "Consume Scout Custody" not in html_rem
+
+
+def test_edit_order_sanitizes_order_view_and_shell_opportunities_link(
+    ddb: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_account(ddb)
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#unjoined")
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#joined")
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#inactive-uc")
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#removed-mem")
+    _seed_order(
+        ddb,
+        campaign_id="CAMPAIGN#joined",
+        order_id="ORDER#joined#sanitized",
+        receiptToken="secret-receipt",
+        fulfillments=[
+            {
+                "fulfillmentId": "f1",
+                "recordType": "FULFILLMENT",
+                "lineItemId": "li-1",
+                "productId": "PRODUCT#p1",
+                "quantity": 1,
+                "source": "KERNEL_STOCK",
+                "actorLabel": "admin@example.com",
+                "actorAccountId": "ACCOUNT#admin",
+            }
+        ],
+    )
+
+    units_table = ddb.Table("kernelworx-units-ue1-dev")
+    units_table.put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#joined",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#opp-active",
+            "unitId": "UNIT#u1",
+        }
+    )
+    units_table.put_item(Item={"pk": "UC#opp-active", "sk": "METADATA", "unitId": "UNIT#u1", "isActive": True})
+    units_table.put_item(
+        Item={
+            "pk": "UC#opp-active",
+            "sk": "MEMBER#PROFILE#p1",
+            "profileId": "PROFILE#p1",
+            "campaignId": "CAMPAIGN#joined",
+            "status": "ACTIVE",
+        }
+    )
+    units_table.put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#inactive-uc",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#opp-off",
+            "unitId": "UNIT#u1",
+        }
+    )
+    units_table.put_item(Item={"pk": "UC#opp-off", "sk": "METADATA", "unitId": "UNIT#u1", "isActive": False})
+    units_table.put_item(
+        Item={
+            "pk": "UC#opp-off",
+            "sk": "MEMBER#PROFILE#p1",
+            "profileId": "PROFILE#p1",
+            "campaignId": "CAMPAIGN#inactive-uc",
+            "status": "ACTIVE",
+        }
+    )
+    units_table.put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#removed-mem",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#opp-rem",
+            "unitId": "UNIT#u1",
+        }
+    )
+    units_table.put_item(Item={"pk": "UC#opp-rem", "sk": "METADATA", "unitId": "UNIT#u1", "isActive": True})
+    units_table.put_item(
+        Item={
+            "pk": "UC#opp-rem",
+            "sk": "MEMBER#PROFILE#p1",
+            "profileId": "PROFILE#p1",
+            "campaignId": "CAMPAIGN#removed-mem",
+            "status": "REMOVED",
+        }
+    )
+
+    # Ensure edit_order_ui passes sanitized _order_view(order) into _load_editor_context.
+    captured_orders: list[Any] = []
+    orig_load_editor = ui._load_editor_context
+
+    def _spy_load_editor(campaign: Any, order: Any) -> dict[str, Any]:
+        captured_orders.append(order)
+        return orig_load_editor(campaign, order)
+
+    monkeypatch.setattr(ui, "_load_editor_context", _spy_load_editor)
+    s_edit, _, _ = _call_ui("GET", "/api/ui/campaigns/orders/ORDER%23joined%23sanitized/edit")
+    assert s_edit == 200
+    assert len(captured_orders) == 1
+    assert "receiptToken" not in captured_orders[0]
+    assert "actorLabel" not in captured_orders[0]["fulfillments"][0]
+    assert "actorAccountId" not in captured_orders[0]["fulfillments"][0]
+
+    # Campaign shell Opportunities link renders ONLY when actively joined to an active Unit Campaign.
+    s_joined, html_joined, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23joined/shell")
+    assert s_joined == 200
+    assert 'data-testid="show-sell-opportunities-link"' in html_joined
+    assert 'href="/campaigns/CAMPAIGN%23joined/opportunities"' in html_joined
+    assert 'data-nav="/campaigns/CAMPAIGN%23joined/opportunities"' in html_joined
+    assert "Show &amp; Sell Opportunities" in html_joined
+
+    for cid in ("CAMPAIGN%23unjoined", "CAMPAIGN%23inactive-uc", "CAMPAIGN%23removed-mem"):
+        s_other, html_other, _ = _call_ui("GET", f"/api/ui/campaigns/{cid}/shell")
+        assert s_other == 200
+        assert "show-sell-opportunities-link" not in html_other
+        assert "Show &amp; Sell Opportunities" not in html_other

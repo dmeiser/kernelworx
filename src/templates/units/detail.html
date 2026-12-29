@@ -154,7 +154,7 @@
       {{ chip(admin_count ~ (' Unit Admin' if admin_count == 1 else ' Unit Admins'), variant='default') }}
     </div>
     <div id="kw-unit-admins-error" class="kw-error-slot"></div>
-    <div class="kw-table-wrap kw-table-wrap--borderless">
+    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Unit admins table">
       <table class="kw-table kw-table--compact">
         <thead class="kw-table-head-muted">
           <tr>
@@ -237,7 +237,7 @@
     </form>
 
     {% if invites %}
-    <div class="kw-table-wrap kw-table-wrap--borderless">
+    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Unit admin invites table">
       <table class="kw-table kw-table--compact">
         <thead class="kw-table-head-muted">
           <tr>

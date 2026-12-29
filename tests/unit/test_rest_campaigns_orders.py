@@ -1137,6 +1137,7 @@ def test_update_order_status_fields_and_line_preservation(ddb: Any) -> None:
     assert data_t["customerName"] == "Grace Hopper" and data_t["customerPhone"] == "+15559990000"
     assert data_t["paymentMethod"] == "Check" and data_t["notes"] == "Updated note"
     assert data_t["lineItems"] == existing_lines
+    assert data_t.get("fulfillmentVersion", 0) == 0
 
     assert _call("PATCH", url, {"customerPhone": ""})[1]["customerPhone"] is None
     assert _call("PATCH", url, {"customerPhone": None})[0] == 200
@@ -1186,6 +1187,7 @@ def test_update_order_status_fields_and_line_preservation(ddb: Any) -> None:
     assert out_lines[1]["lineItemId"] == "LI#2" and out_lines[1]["fulfilledQuantity"] == 0
     assert out_lines[2]["productName"] == "Caramel Corn" and out_lines[2]["subtotalCents"] == 2100
     assert out_lines[3]["fulfilledQuantity"] == 0 and len(out_lines[3]["lineItemId"]) > 10
+    assert updated_l["fulfillmentVersion"] == 1
     assert (
         mod._to_int(Decimal("2")) == 2
         and mod._to_int(Decimal("1.5")) is None
@@ -1674,6 +1676,7 @@ def test_delete_campaign_custody_checks_and_delete_verification(ddb: Any, monkey
     )
     code1, body1 = _call("DELETE", "/api/v1/campaigns/CAMPAIGN#cust-cid")
     assert code1 == 409 and body1["message"] == "Cannot delete campaign with Scout custody inventory balance"
+    assert body1["error"]["details"]["subcode"] == "SCOUT_CUSTODY_NONZERO"
 
     _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#cust-nocid")
     ledger_table.put_item(
@@ -1744,8 +1747,7 @@ def test_delete_campaign_custody_checks_and_delete_verification(ddb: Any, monkey
         pytest.MonkeyPatch.context() as mp,
     ):
         mp.setattr(
-            mod,
-            "query_all_items",
+            "src.storage.unit_ledger.query_all_items",
             lambda table, kwargs: (
                 [
                     {
@@ -1760,7 +1762,7 @@ def test_delete_campaign_custody_checks_and_delete_verification(ddb: Any, monkey
                 else []
             ),
         )
-        mp.setattr(mod.tables.unit_campaign_ledger, "get_item", _stale_zero_get)
+        mp.setattr("src.storage.unit_ledger.tables.unit_campaign_ledger.get_item", _stale_zero_get)
         stale_code, stale_body = _call("DELETE", "/api/v1/campaigns/CAMPAIGN#cust-stale")
     assert stale_code == 200 and stale_body == {"deleted": True}
     assert seen_ledger_gets == [
@@ -1770,8 +1772,7 @@ def test_delete_campaign_custody_checks_and_delete_verification(ddb: Any, monkey
     _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#cust-gone")
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(
-            mod,
-            "query_all_items",
+            "src.storage.unit_ledger.query_all_items",
             lambda table, kwargs: (
                 [
                     {
@@ -1786,7 +1787,7 @@ def test_delete_campaign_custody_checks_and_delete_verification(ddb: Any, monkey
                 else []
             ),
         )
-        mp.setattr(mod.tables.unit_campaign_ledger, "get_item", lambda **_kwargs: {})
+        mp.setattr("src.storage.unit_ledger.tables.unit_campaign_ledger.get_item", lambda **_kwargs: {})
         gone_code, gone_body = _call("DELETE", "/api/v1/campaigns/CAMPAIGN#cust-gone")
     assert gone_code == 200 and gone_body == {"deleted": True}
     assert orig_ledger_get is not None
@@ -2329,13 +2330,28 @@ def test_create_order_consume_scout_custody_full_partial_zero_and_duplicates(ddb
     assert sorted(int(m["quantityDelta"]) for m in part_movements) == [-1, -1]
     assert all(m["actorLabel"] == "Ada Scout" and "profileId" not in m for m in part_movements)
 
-    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#blank-name", sellerName="   ")
-    assert mod._scout_actor_label(OWNER_ACCOUNT, "PROFILE#blank-name") == "Scout"
-    assert mod._scout_actor_label(WRITER_ACCOUNT, "PROFILE#missing") == "Scout"
+    assert mod._scout_actor_label("   ") == "Scout"
+    assert mod._scout_actor_label(None) == "Scout"
+    assert mod._scout_actor_label("Ada Scout") == "Ada Scout"
 
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(mod.tables.profiles, "query", lambda **_kwargs: {"Items": [{"profileId": "PROFILE#no-owner"}]})
-        assert mod._scout_actor_label(WRITER_ACCOUNT, "PROFILE#no-owner") == "Scout"
+    # Legacy share without ownerAccountId resolves profile via profileId-index (and returns NONE if missing).
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#legacy-share", sellerName="Legacy Scout")
+    ddb.Table("kernelworx-shares-ue1-dev").put_item(
+        Item={
+            "profileId": "PROFILE#legacy-share",
+            "targetAccountId": WRITER_ACCOUNT,
+            "permissions": ["WRITE"],
+        }
+    )
+    assert mod._profile_with_role(WRITER_ACCOUNT, "PROFILE#legacy-share")[0] == "WRITE"
+    ddb.Table("kernelworx-shares-ue1-dev").put_item(
+        Item={
+            "profileId": "PROFILE#legacy-missing",
+            "targetAccountId": WRITER_ACCOUNT,
+            "permissions": ["WRITE"],
+        }
+    )
+    assert mod._profile_with_role(WRITER_ACCOUNT, "PROFILE#legacy-missing") == ("NONE", None)
 
     _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#cust-zero", "UC#zero", {"PRODUCT#p1": (0, 1)})
     z_code, z_order = _call_with_claims(
@@ -2592,8 +2608,36 @@ def test_create_order_consume_scout_custody_errors_conflict_and_iam_scope(
     unit_writes = [
         (action, resource)
         for action, resource in recorder.dynamodb_checks
-        if resource.endswith(f"/{UNITS_TABLE}") and action not in {"dynamodb:GetItem", "dynamodb:Query"}
+        if resource.endswith(f"/{UNITS_TABLE}")
+        and action not in {"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"}
     ]
     assert unit_writes == []
     account_calls = [table for _, table in recorder.dynamodb_calls if table == "kernelworx-accounts-ue1-dev"]
     assert account_calls == []
+
+    # Ensure CONSUME_SCOUT_CUSTODY reuses the profile loaded during auth without querying for sellerName.
+    for sub, expected_profile_calls in ((OWNER_SUB, ["GetItem"]), (WRITER_SUB, ["GetItem", "GetItem"])):
+        if sub == WRITER_SUB:
+            ddb.Table("kernelworx-shares-ue1-dev").put_item(
+                Item={
+                    "profileId": "PROFILE#p1",
+                    "targetAccountId": WRITER_ACCOUNT,
+                    "ownerAccountId": OWNER_ACCOUNT,
+                    "permissions": ["WRITE"],
+                }
+            )
+        recorder.dynamodb_calls.clear()
+        recorder.dynamodb_checks.clear()
+        perf_code, _ = _call_with_claims(
+            "POST",
+            "/api/v1/campaigns/CAMPAIGN#cust-scope/orders",
+            _valid_order_body(
+                fulfillmentMode="CONSUME_SCOUT_CUSTODY",
+                lineItems=[{"productId": "PRODUCT#p1", "quantity": 1}],
+            ),
+            sub=sub,
+            email="caller@example.com",
+        )
+        assert perf_code == 201
+        profile_calls = [op for op, table in recorder.dynamodb_calls if table == "kernelworx-profiles-v2-ue1-dev"]
+        assert profile_calls == expected_profile_calls

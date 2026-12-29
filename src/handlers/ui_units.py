@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
@@ -17,13 +16,15 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.http_router import HttpRequest, HttpResponse, Router
     from src.utils.pagination import query_all_items
     from src.utils.ui_helpers import (
+        child_request,
         format_iso_date,
-        parse_checkbox,
+        parse_bool_field,
+        parse_int_field,
         parse_json_response,
         parse_request_data,
         reference_now,
         render_ui,
-        toast_oob_html,
+        with_toast,
     )
 else:  # pragma: no cover
     try:
@@ -34,13 +35,15 @@ else:  # pragma: no cover
         from utils.http_router import HttpRequest, HttpResponse, Router
         from utils.pagination import query_all_items
         from utils.ui_helpers import (
+            child_request,
             format_iso_date,
-            parse_checkbox,
+            parse_bool_field,
+            parse_int_field,
             parse_json_response,
             parse_request_data,
             reference_now,
             render_ui,
-            toast_oob_html,
+            with_toast,
         )
     except ModuleNotFoundError:
         from ..domain import units as ud
@@ -50,13 +53,15 @@ else:  # pragma: no cover
         from ..utils.http_router import HttpRequest, HttpResponse, Router
         from ..utils.pagination import query_all_items
         from ..utils.ui_helpers import (
+            child_request,
             format_iso_date,
-            parse_checkbox,
+            parse_bool_field,
+            parse_int_field,
             parse_json_response,
             parse_request_data,
             reference_now,
             render_ui,
-            toast_oob_html,
+            with_toast,
         )
 
 _NO_STORE = "no-store"
@@ -96,47 +101,17 @@ _UNIT_PATCH_COPY_KEYS: tuple[str, ...] = (
     "splitDefault",
     "councilNeedBasis",
 )
-_UNIT_CAMPAIGN_TABS: tuple[str, ...] = ("overview", "inventory", "fulfillment")
+_UNIT_CAMPAIGN_TABS: tuple[str, ...] = ("overview", "inventory", "fulfillment", "show-sells", "we-owe")
 _BOOL_STRINGS: dict[str, bool] = {"true": True, "false": False}
 
 
-def _child_request(
-    req: HttpRequest,
-    *,
-    body: Mapping[str, Any] | None = None,
-    query: Mapping[str, str] | None = None,
-    path_params: Mapping[str, str] | None = None,
-) -> HttpRequest:
-    return replace(
-        req,
-        json_body=dict(body) if body is not None else None,
-        body_raw="",
-        query_params=dict(query) if query is not None else {},
-        path_params=dict(path_params) if path_params is not None else req.path_params,
-    )
-
-
-def _with_toast(response: HttpResponse, message: str) -> HttpResponse:
-    response.body += toast_oob_html(message)
-    return response
+def _verify_ui_unit_admin(req: HttpRequest) -> None:
+    assert req.caller_account_id is not None
+    unit_auth.verify_unit_admin(req.caller_account_id, req.path_params["unitId"])
 
 
 def _format_short_date(raw: Any) -> str:
     return format_iso_date(raw, style="short") if isinstance(raw, str) else ""
-
-
-def _parse_int_field(raw: Any, label: str) -> int:
-    # bool subclasses int in Python, so reject it explicitly.
-    if isinstance(raw, bool):
-        raise AppError(ErrorCode.INVALID_INPUT, f"{label} must be an integer")
-    if isinstance(raw, int):
-        return raw
-    if isinstance(raw, str) and raw.strip():
-        try:
-            return int(raw.strip())
-        except ValueError:
-            pass
-    raise AppError(ErrorCode.INVALID_INPUT, f"{label} must be an integer")
 
 
 def _parse_bool_field(raw: Any, label: str) -> bool:
@@ -211,10 +186,10 @@ def _copy_non_blank_strings(payload: dict[str, Any], data: Mapping[str, Any], ke
 def _unit_create_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "unitType": data.get("unitType"),
-        "unitNumber": _parse_int_field(data.get("unitNumber"), "unitNumber"),
+        "unitNumber": parse_int_field(data, "unitNumber", "unitNumber"),
         "city": data.get("city"),
         "state": _normalize_state_input(data.get("state")),
-        "duplicateConfirmed": parse_checkbox(data.get("duplicateConfirmed")),
+        "duplicateConfirmed": parse_bool_field(data, "duplicateConfirmed"),
     }
     _copy_non_blank_strings(payload, data, _OPTIONAL_CREATE_STRINGS)
     return payload
@@ -222,11 +197,11 @@ def _unit_create_payload(data: Mapping[str, Any]) -> dict[str, Any]:
 
 def _unit_update_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "expectedVersion": _parse_int_field(data.get("expectedVersion"), "expectedVersion"),
-        "duplicateConfirmed": parse_checkbox(data.get("duplicateConfirmed")),
+        "expectedVersion": parse_int_field(data, "expectedVersion", "expectedVersion"),
+        "duplicateConfirmed": parse_bool_field(data, "duplicateConfirmed"),
     }
     if "unitNumber" in data:
-        payload["unitNumber"] = _parse_int_field(data["unitNumber"], "unitNumber")
+        payload["unitNumber"] = parse_int_field(data, "unitNumber", "unitNumber")
     if "state" in data:
         payload["state"] = _normalize_state_input(data["state"])
     for key in _UNIT_PATCH_COPY_KEYS:
@@ -239,7 +214,7 @@ def _invite_create_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     raw_days = data.get("expiresInDays")
     if raw_days is None or (isinstance(raw_days, str) and not raw_days.strip()):
         return {}
-    return {"expiresInDays": _parse_int_field(raw_days, "expiresInDays")}
+    return {"expiresInDays": parse_int_field(data, "expiresInDays", "expiresInDays")}
 
 
 def _payment_method_create_payload(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -248,7 +223,7 @@ def _payment_method_create_payload(data: Mapping[str, Any]) -> dict[str, Any]:
 
 def _payment_method_update_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "expectedVersion": _parse_int_field(data.get("expectedVersion"), "expectedVersion"),
+        "expectedVersion": parse_int_field(data, "expectedVersion", "expectedVersion"),
     }
     if "displayName" in data:
         payload["displayName"] = data["displayName"]
@@ -260,19 +235,19 @@ def _payment_method_update_payload(data: Mapping[str, Any]) -> dict[str, Any]:
 def _unit_campaign_create_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "campaignName": data.get("campaignName"),
-        "campaignYear": _parse_int_field(data.get("campaignYear"), "campaignYear"),
+        "campaignYear": parse_int_field(data, "campaignYear", "campaignYear"),
         "catalogId": data.get("catalogId"),
     }
 
 
 def _unit_campaign_update_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "expectedVersion": _parse_int_field(data.get("expectedVersion"), "expectedVersion"),
+        "expectedVersion": parse_int_field(data, "expectedVersion", "expectedVersion"),
     }
     if "campaignName" in data:
         payload["campaignName"] = data["campaignName"]
     if "campaignYear" in data:
-        payload["campaignYear"] = _parse_int_field(data["campaignYear"], "campaignYear")
+        payload["campaignYear"] = parse_int_field(data, "campaignYear", "campaignYear")
     if "isActive" in data:
         payload["isActive"] = _parse_bool_field(data["isActive"], "isActive")
     return payload
@@ -329,7 +304,7 @@ def _list_accessible_catalogs(caller_account_id: str) -> list[dict[str, Any]]:
 def _index_html(req: HttpRequest) -> HttpResponse:
     from . import rest_units as ops
 
-    units = parse_json_response(ops.list_units(_child_request(req)))["units"]
+    units = parse_json_response(ops.list_units(child_request(req)))["units"]
     return render_ui(
         "units/index.html",
         cache_control=_NO_STORE,
@@ -341,6 +316,14 @@ def _index_html(req: HttpRequest) -> HttpResponse:
         default_timezone=ud.DEFAULT_UNIT_TIMEZONE,
         idempotency_key=str(uuid.uuid4()),
     )
+
+
+def _split_payment_methods(
+    payment_methods: Sequence[Mapping[str, Any]],
+) -> tuple[list[Mapping[str, Any]], list[Mapping[str, Any]]]:
+    builtin = [pm for pm in payment_methods if pm.get("isBuiltIn")]
+    custom = [pm for pm in payment_methods if not pm.get("isBuiltIn")]
+    return builtin, custom
 
 
 def _detail_html(
@@ -355,11 +338,11 @@ def _detail_html(
     from . import rest_units as ops
 
     assert req.caller_account_id is not None
-    unit = parse_json_response(ops.get_unit(_child_request(req)))
-    admins_resp = parse_json_response(ops.list_unit_admins(_child_request(req)))
-    invites = parse_json_response(ops.list_unit_invites(_child_request(req)))["invites"]
-    campaigns = parse_json_response(ops.list_unit_campaigns(_child_request(req)))["campaigns"]
-    payment_methods = unit["paymentMethods"]
+    unit = parse_json_response(ops.get_unit(child_request(req)))
+    admins_resp = parse_json_response(ops.list_unit_admins(child_request(req)))
+    invites = parse_json_response(ops.list_unit_invites(child_request(req)))["invites"]
+    campaigns = parse_json_response(ops.list_unit_campaigns(child_request(req)))["campaigns"]
+    builtin_payment_methods, custom_payment_methods = _split_payment_methods(unit["paymentMethods"])
     return render_ui(
         "units/detail.html",
         status_code=status_code,
@@ -370,8 +353,8 @@ def _detail_html(
         admin_count=admins_resp["adminCount"],
         invites=invites,
         campaigns=campaigns,
-        builtin_payment_methods=[pm for pm in payment_methods if pm.get("isBuiltIn")],
-        custom_payment_methods=[pm for pm in payment_methods if not pm.get("isBuiltIn")],
+        builtin_payment_methods=builtin_payment_methods,
+        custom_payment_methods=custom_payment_methods,
         catalogs=_list_accessible_catalogs(req.caller_account_id),
         caller_account_id=req.caller_account_id,
         new_invite_code=new_invite_code,
@@ -400,7 +383,7 @@ def _campaign_detail_html(
 ) -> HttpResponse:
     from . import rest_units as ops
 
-    campaign = parse_json_response(ops.get_unit_campaign(_child_request(req)))
+    campaign = parse_json_response(ops.get_unit_campaign(child_request(req)))
     payment_methods = campaign["paymentMethods"]
     return render_ui(
         "units/campaign_detail.html",
@@ -456,7 +439,7 @@ def _join_html(
 ) -> HttpResponse:
     from . import rest_units as ops
 
-    memberships = parse_json_response(ops.list_my_unit_memberships(_child_request(req)))["memberships"]
+    memberships = parse_json_response(ops.list_my_unit_memberships(child_request(req)))["memberships"]
     return render_ui(
         "units/join.html",
         cache_control=_NO_STORE,
@@ -553,7 +536,7 @@ def _load_join_preview(req: HttpRequest, code: str, *, catch_invalid: bool) -> t
     from . import rest_units as ops
 
     try:
-        preview = parse_json_response(ops.get_join_preview(_child_request(req, path_params={"joinCode": code})))
+        preview = parse_json_response(ops.get_join_preview(child_request(req, path_params={"joinCode": code})))
     except AppError as exc:
         if exc.error_code == ErrorCode.NOT_FOUND or (catch_invalid and exc.error_code == ErrorCode.INVALID_INPUT):
             return None, exc.message
@@ -572,7 +555,7 @@ def register_ui_routes(router: Router) -> None:
     def ui_create_unit(req: HttpRequest) -> HttpResponse:
         data = parse_request_data(req)
         try:
-            ops.create_unit(_child_request(req, body=_unit_create_payload(data)))
+            ops.create_unit(child_request(req, body=_unit_create_payload(data)))
         except AppError as exc:
             if _is_duplicate_unit_conflict(exc):
                 return _duplicate_warning_response(
@@ -584,13 +567,13 @@ def register_ui_routes(router: Router) -> None:
                     preserve_keys=_CREATE_PRESERVE_KEYS,
                 )
             raise
-        return _with_toast(_index_html(req), "Unit created")
+        return with_toast(_index_html(req), "Unit created")
 
     @router.route("POST", "/api/ui/units/invites/redeem", auth="cognito", require_mfa=False, cache_control=_NO_STORE)
     def ui_redeem_unit_invite(req: HttpRequest) -> HttpResponse:
         code = _redeem_code(parse_request_data(req))
         try:
-            redeemed = parse_json_response(ops.redeem_unit_invite(_child_request(req, body={"inviteCode": code})))
+            redeemed = parse_json_response(ops.redeem_unit_invite(child_request(req, body={"inviteCode": code})))
         except AppError as exc:
             if exc.error_code == ErrorCode.NOT_FOUND:
                 raise AppError(ErrorCode.INVALID_INPUT, exc.message) from exc
@@ -602,7 +585,7 @@ def register_ui_routes(router: Router) -> None:
             display_name=redeemed["displayName"],
             already_admin=bool(redeemed.get("alreadyAdmin")),
         )
-        return _with_toast(response, "Unit Admin invite accepted")
+        return with_toast(response, "Unit Admin invite accepted")
 
     @router.route("GET", "/api/ui/units/join", auth="cognito", require_mfa=False, cache_control=_NO_STORE)
     def ui_join_page(req: HttpRequest) -> HttpResponse:
@@ -629,9 +612,9 @@ def register_ui_routes(router: Router) -> None:
     @router.route("POST", "/api/ui/units/join", auth="cognito", require_mfa=False, cache_control=_NO_STORE)
     def ui_join_submit(req: HttpRequest) -> HttpResponse:
         joined = parse_json_response(
-            ops.join_unit_campaign(_child_request(req, body=_join_payload(parse_request_data(req))))
+            ops.join_unit_campaign(child_request(req, body=_join_payload(parse_request_data(req))))
         )
-        return _with_toast(_join_html(req, joined_membership=joined), "Joined Unit Campaign")
+        return with_toast(_join_html(req, joined_membership=joined), "Joined Unit Campaign")
 
     @router.route("GET", "/api/ui/units/{unitId}", auth="cognito", require_mfa=False, cache_control=_NO_STORE)
     def ui_get_unit(req: HttpRequest) -> HttpResponse:
@@ -639,9 +622,10 @@ def register_ui_routes(router: Router) -> None:
 
     @router.route("POST", "/api/ui/units/{unitId}", auth="cognito", require_mfa=False, cache_control=_NO_STORE)
     def ui_update_unit(req: HttpRequest) -> HttpResponse:
+        _verify_ui_unit_admin(req)
         data = parse_request_data(req)
         try:
-            ops.update_unit(_child_request(req, body=_unit_update_payload(data)))
+            ops.update_unit(child_request(req, body=_unit_update_payload(data)))
         except AppError as exc:
             if _is_duplicate_unit_conflict(exc):
                 unit_path = quote(req.path_params["unitId"], safe="")
@@ -661,7 +645,7 @@ def register_ui_routes(router: Router) -> None:
                     extra_headers=_version_mismatch_headers(),
                 )
             raise
-        return _with_toast(_detail_html(req), "Unit updated")
+        return with_toast(_detail_html(req), "Unit updated")
 
     @router.route(
         "DELETE",
@@ -671,15 +655,17 @@ def register_ui_routes(router: Router) -> None:
         cache_control=_NO_STORE,
     )
     def ui_revoke_unit_admin(req: HttpRequest) -> HttpResponse:
-        ops.revoke_unit_admin(_child_request(req))
-        return _with_toast(_detail_html(req), "Unit Admin removed")
+        _verify_ui_unit_admin(req)
+        ops.revoke_unit_admin(child_request(req))
+        return with_toast(_detail_html(req), "Unit Admin removed")
 
     @router.route("POST", "/api/ui/units/{unitId}/invites", auth="cognito", require_mfa=False, cache_control=_NO_STORE)
     def ui_create_unit_invite(req: HttpRequest) -> HttpResponse:
+        _verify_ui_unit_admin(req)
         created = parse_json_response(
-            ops.create_unit_invite(_child_request(req, body=_invite_create_payload(parse_request_data(req))))
+            ops.create_unit_invite(child_request(req, body=_invite_create_payload(parse_request_data(req))))
         )
-        return _with_toast(_detail_html(req, new_invite_code=str(created["inviteCode"])), "Unit Admin invite created")
+        return with_toast(_detail_html(req, new_invite_code=str(created["inviteCode"])), "Unit Admin invite created")
 
     @router.route(
         "DELETE",
@@ -689,17 +675,17 @@ def register_ui_routes(router: Router) -> None:
         cache_control=_NO_STORE,
     )
     def ui_revoke_unit_invite(req: HttpRequest) -> HttpResponse:
-        ops.revoke_unit_invite(_child_request(req))
-        return _with_toast(_detail_html(req), "Invite revoked")
+        _verify_ui_unit_admin(req)
+        ops.revoke_unit_invite(child_request(req))
+        return with_toast(_detail_html(req), "Invite revoked")
 
     @router.route(
         "POST", "/api/ui/units/{unitId}/payment-methods", auth="cognito", require_mfa=False, cache_control=_NO_STORE
     )
     def ui_create_unit_payment_method(req: HttpRequest) -> HttpResponse:
-        ops.create_unit_payment_method(
-            _child_request(req, body=_payment_method_create_payload(parse_request_data(req)))
-        )
-        return _with_toast(_detail_html(req), "Payment method added")
+        _verify_ui_unit_admin(req)
+        ops.create_unit_payment_method(child_request(req, body=_payment_method_create_payload(parse_request_data(req))))
+        return with_toast(_detail_html(req), "Payment method added")
 
     @router.route(
         "POST",
@@ -709,9 +695,10 @@ def register_ui_routes(router: Router) -> None:
         cache_control=_NO_STORE,
     )
     def ui_update_unit_payment_method(req: HttpRequest) -> HttpResponse:
+        _verify_ui_unit_admin(req)
         try:
             ops.update_unit_payment_method(
-                _child_request(req, body=_payment_method_update_payload(parse_request_data(req)))
+                child_request(req, body=_payment_method_update_payload(parse_request_data(req)))
             )
         except AppError as exc:
             if _is_version_mismatch(exc):
@@ -722,7 +709,7 @@ def register_ui_routes(router: Router) -> None:
                     extra_headers=_version_mismatch_headers(),
                 )
             raise
-        return _with_toast(_detail_html(req), "Payment method updated")
+        return with_toast(_detail_html(req), "Payment method updated")
 
     @router.route(
         "DELETE",
@@ -732,8 +719,9 @@ def register_ui_routes(router: Router) -> None:
         cache_control=_NO_STORE,
     )
     def ui_delete_unit_qr(req: HttpRequest) -> HttpResponse:
+        _verify_ui_unit_admin(req)
         try:
-            ops.delete_unit_qr(_child_request(req, query=req.query_params))
+            ops.delete_unit_qr(child_request(req, query_params=req.query_params))
         except AppError as exc:
             if _is_version_mismatch(exc):
                 return _detail_html(
@@ -743,14 +731,15 @@ def register_ui_routes(router: Router) -> None:
                     extra_headers=_version_mismatch_headers(),
                 )
             raise
-        return _with_toast(_detail_html(req), "QR code removed")
+        return with_toast(_detail_html(req), "QR code removed")
 
     @router.route(
         "POST", "/api/ui/units/{unitId}/campaigns", auth="cognito", require_mfa=False, cache_control=_NO_STORE
     )
     def ui_create_unit_campaign(req: HttpRequest) -> HttpResponse:
-        ops.create_unit_campaign(_child_request(req, body=_unit_campaign_create_payload(parse_request_data(req))))
-        return _with_toast(_detail_html(req), "Unit Campaign created")
+        _verify_ui_unit_admin(req)
+        ops.create_unit_campaign(child_request(req, body=_unit_campaign_create_payload(parse_request_data(req))))
+        return with_toast(_detail_html(req), "Unit Campaign created")
 
     @router.route(
         "GET",
@@ -770,7 +759,7 @@ def register_ui_routes(router: Router) -> None:
         cache_control=_NO_STORE,
     )
     def ui_get_unit_campaign(req: HttpRequest) -> HttpResponse:
-        return _campaign_detail_html(req)
+        return _campaign_detail_html(req, include_oob_header=True)
 
     @router.route(
         "POST",
@@ -780,8 +769,9 @@ def register_ui_routes(router: Router) -> None:
         cache_control=_NO_STORE,
     )
     def ui_update_unit_campaign(req: HttpRequest) -> HttpResponse:
+        _verify_ui_unit_admin(req)
         try:
-            ops.update_unit_campaign(_child_request(req, body=_unit_campaign_update_payload(parse_request_data(req))))
+            ops.update_unit_campaign(child_request(req, body=_unit_campaign_update_payload(parse_request_data(req))))
         except AppError as exc:
             if _is_version_mismatch(exc):
                 return _campaign_detail_html(
@@ -792,7 +782,7 @@ def register_ui_routes(router: Router) -> None:
                     include_oob_header=True,
                 )
             raise
-        return _with_toast(_campaign_detail_html(req, include_oob_header=True), "Unit Campaign updated")
+        return with_toast(_campaign_detail_html(req, include_oob_header=True), "Unit Campaign updated")
 
     @router.route(
         "DELETE",
@@ -802,5 +792,6 @@ def register_ui_routes(router: Router) -> None:
         cache_control=_NO_STORE,
     )
     def ui_remove_unit_campaign_member(req: HttpRequest) -> HttpResponse:
-        ops.remove_unit_campaign_member(_child_request(req))
-        return _with_toast(_campaign_detail_html(req), "Scout removed from roster")
+        _verify_ui_unit_admin(req)
+        ops.remove_unit_campaign_member(child_request(req))
+        return with_toast(_campaign_detail_html(req), "Scout removed from roster")

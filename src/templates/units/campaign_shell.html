@@ -1,4 +1,4 @@
-{# cspell:ignore endcall endmacro hx kw oob tablist tabpanel urlencode #}
+{# cspell:ignore endcall endmacro hx kw labelledby oob tablist tabpanel urlencode #}
 {% from 'partials/macros.html' import breadcrumbs, chip, page_header %}
 {% macro uc_shell_header(unit, campaign, oob=False) -%}
 <div id="kw-uc-shell-header" class="kw-stack kw-stack--lg"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
@@ -23,39 +23,62 @@
 </div>
 {%- endmacro %}
 {% if active_tab is defined %}
-<div class="kw-stack kw-stack--lg kw-unit-page" data-uc-shell-key="{{ unit.unitId }}|{{ campaign.unitCampaignId }}">
+<div class="kw-stack kw-stack--lg kw-unit-page" data-kw-shell-key="{{ unit.unitId }}|{{ campaign.unitCampaignId }}">
   {{ uc_shell_header(unit, campaign) }}
 
   <div role="tablist" aria-label="Unit campaign tabs" class="kw-tabs">
     <button
       type="button"
       role="tab"
+      id="kw-uc-tab-overview"
       aria-selected="{{ 'true' if active_tab == 'overview' else 'false' }}"
       aria-controls="kw-uc-tab-panel"
       class="kw-tab{{ ' kw-tab--active' if active_tab == 'overview' else '' }}"
       data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}"
-      data-uc-tab="overview"
+      data-kw-tab="overview"
     >Overview</button>
     <button
       type="button"
       role="tab"
+      id="kw-uc-tab-inventory"
       aria-selected="{{ 'true' if active_tab == 'inventory' else 'false' }}"
       aria-controls="kw-uc-tab-panel"
       class="kw-tab{{ ' kw-tab--active' if active_tab == 'inventory' else '' }}"
       data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/inventory"
-      data-uc-tab="inventory"
+      data-kw-tab="inventory"
     >Inventory &amp; Custody</button>
     <button
       type="button"
       role="tab"
+      id="kw-uc-tab-fulfillment"
       aria-selected="{{ 'true' if active_tab == 'fulfillment' else 'false' }}"
       aria-controls="kw-uc-tab-panel"
       class="kw-tab{{ ' kw-tab--active' if active_tab == 'fulfillment' else '' }}"
       data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/fulfillment"
-      data-uc-tab="fulfillment"
+      data-kw-tab="fulfillment"
     >Order Fulfillment</button>
+    <button
+      type="button"
+      role="tab"
+      id="kw-uc-tab-show-sells"
+      aria-selected="{{ 'true' if active_tab == 'show-sells' else 'false' }}"
+      aria-controls="kw-uc-tab-panel"
+      class="kw-tab{{ ' kw-tab--active' if active_tab == 'show-sells' else '' }}"
+      data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/show-sells"
+      data-kw-tab="show-sells"
+    >Show &amp; Sells</button>
+    <button
+      type="button"
+      role="tab"
+      id="kw-uc-tab-we-owe"
+      aria-selected="{{ 'true' if active_tab == 'we-owe' else 'false' }}"
+      aria-controls="kw-uc-tab-panel"
+      class="kw-tab{{ ' kw-tab--active' if active_tab == 'we-owe' else '' }}"
+      data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/we-owe"
+      data-kw-tab="we-owe"
+    >We Owe</button>
   </div>
 
-  <div id="kw-uc-tab-panel" role="tabpanel" data-kw-unit-campaign-panel></div>
+  <div id="kw-uc-tab-panel" role="tabpanel" aria-labelledby="kw-uc-tab-{{ active_tab }}" data-kw-unit-campaign-panel></div>
 </div>
 {% endif %}

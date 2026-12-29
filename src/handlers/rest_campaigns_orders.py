@@ -10,15 +10,19 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
 
-from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import compute_line_subtotal_cents, parse_stored_cents
     from src.domain.orders import CustodyConsumptionPlan, plan_scout_custody_consumption, validate_fulfillment_mode
-    from src.storage.unit_ledger import build_movement_item
+    from src.storage.unit_ledger import (
+        append_custody_delta_update,
+        build_movement_item,
+        confirm_positive_custody_for_profile,
+        query_ledger_prefix,
+    )
     from src.storage.uow import TransactUnitOfWork
-    from src.utils.auth import _is_profile_owner, _is_share_valid, normalize_permissions
+    from src.utils.auth import normalize_permissions
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
@@ -28,7 +32,6 @@ if TYPE_CHECKING:  # pragma: no cover
         ensure_catalog_id,
         ensure_order_id,
         ensure_profile_id,
-        ensure_unit_campaign_id,
     )
     from src.utils.order_keys import build_order_id
     from src.utils.pagination import query_all_items
@@ -38,9 +41,14 @@ else:  # pragma: no cover
     try:
         from domain.money import compute_line_subtotal_cents, parse_stored_cents
         from domain.orders import CustodyConsumptionPlan, plan_scout_custody_consumption, validate_fulfillment_mode
-        from storage.unit_ledger import build_movement_item
+        from storage.unit_ledger import (
+            append_custody_delta_update,
+            build_movement_item,
+            confirm_positive_custody_for_profile,
+            query_ledger_prefix,
+        )
         from storage.uow import TransactUnitOfWork
-        from utils.auth import _is_profile_owner, _is_share_valid, normalize_permissions
+        from utils.auth import normalize_permissions
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import Router, json_response
@@ -50,7 +58,6 @@ else:  # pragma: no cover
             ensure_catalog_id,
             ensure_order_id,
             ensure_profile_id,
-            ensure_unit_campaign_id,
         )
         from utils.order_keys import build_order_id
         from utils.pagination import query_all_items
@@ -59,9 +66,14 @@ else:  # pragma: no cover
     except ModuleNotFoundError:
         from ..domain.money import compute_line_subtotal_cents, parse_stored_cents
         from ..domain.orders import CustodyConsumptionPlan, plan_scout_custody_consumption, validate_fulfillment_mode
-        from ..storage.unit_ledger import build_movement_item
+        from ..storage.unit_ledger import (
+            append_custody_delta_update,
+            build_movement_item,
+            confirm_positive_custody_for_profile,
+            query_ledger_prefix,
+        )
         from ..storage.uow import TransactUnitOfWork
-        from ..utils.auth import _is_profile_owner, _is_share_valid, normalize_permissions
+        from ..utils.auth import normalize_permissions
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import Router, json_response
@@ -71,7 +83,6 @@ else:  # pragma: no cover
             ensure_catalog_id,
             ensure_order_id,
             ensure_profile_id,
-            ensure_unit_campaign_id,
         )
         from ..utils.order_keys import build_order_id
         from ..utils.pagination import query_all_items
@@ -222,21 +233,53 @@ def _encode_token(key: Mapping[str, Any] | None) -> str | None:
     return base64.urlsafe_b64encode(json.dumps(dict(key)).encode("utf-8")).decode("ascii")
 
 
-def _profile_role(caller_id: str, db_profile_id: str) -> str:
-    if _is_profile_owner(tables.profiles, caller_id, db_profile_id):
-        return "OWNER"
-    share = tables.shares.get_item(
-        Key={"profileId": db_profile_id, "targetAccountId": caller_id},
-        ConsistentRead=True,
-    ).get("Item")
-    if not isinstance(share, dict) or not _is_share_valid(share, tables.profiles, db_profile_id):
-        return "NONE"
+def _load_shared_profile(share: Mapping[str, Any], db_profile_id: str) -> dict[str, Any] | None:
+    share_owner = share.get("ownerAccountId")
+    if share_owner:
+        return _consistent_profile(str(share_owner), db_profile_id)
+    items = (
+        tables.profiles.query(
+            IndexName="profileId-index",
+            KeyConditionExpression="profileId = :pid",
+            ExpressionAttributeValues={":pid": db_profile_id},
+            Limit=1,
+        ).get("Items")
+        or []
+    )
+    return dict(items[0]) if items else None
+
+
+def _share_permission_role(share: Mapping[str, Any]) -> str:
     permissions = normalize_permissions(share.get("permissions", []))
     if "WRITE" in permissions:
         return "WRITE"
     if "READ" in permissions:
         return "READ"
     return "NONE"
+
+
+def _load_valid_share_profile(caller_id: str, db_profile_id: str) -> tuple[str, dict[str, Any] | None]:
+    share = tables.shares.get_item(
+        Key={"profileId": db_profile_id, "targetAccountId": caller_id},
+        ConsistentRead=True,
+    ).get("Item")
+    if not isinstance(share, dict):
+        return "NONE", None
+    profile = _load_shared_profile(share, db_profile_id)
+    role = _share_permission_role(share) if profile is not None else "NONE"
+    return (role, profile) if role != "NONE" else ("NONE", None)
+
+
+def _profile_with_role(caller_id: str, db_profile_id: str) -> tuple[str, dict[str, Any] | None]:
+    db_caller_id = ensure_account_id(caller_id) or caller_id
+    owned = _consistent_profile(db_caller_id, db_profile_id)
+    if owned is not None:
+        return "OWNER", owned
+    return _load_valid_share_profile(caller_id, db_profile_id)
+
+
+def _profile_role(caller_id: str, db_profile_id: str) -> str:
+    return _profile_with_role(caller_id, db_profile_id)[0]
 
 
 def _load_campaign_with_role(caller_id: str, raw_campaign_id: str) -> tuple[dict[str, Any], str]:
@@ -255,14 +298,19 @@ def _require_profile_read(caller_id: str, profile_id: Any) -> str:
     return db_pid
 
 
-def _require_profile_write(caller_id: str, profile_id: Any) -> str:
+def _require_profile_write_row(caller_id: str, profile_id: Any) -> tuple[str, dict[str, Any]]:
     db_pid = _norm_id(profile_id, ensure_profile_id, "profileId")
-    role = _profile_role(caller_id, db_pid)
+    role, profile = _profile_with_role(caller_id, db_pid)
     if role == "NONE":
         raise AppError(ErrorCode.NOT_FOUND, "Profile not found")
     if role == "READ":
         raise AppError(ErrorCode.FORBIDDEN, "You do not have WRITE access to this profile")
-    return db_pid
+    assert profile is not None
+    return db_pid, profile
+
+
+def _require_profile_write(caller_id: str, profile_id: Any) -> str:
+    return _require_profile_write_row(caller_id, profile_id)[0]
 
 
 def _require_profile_owner(caller_id: str, db_profile_id: str) -> None:
@@ -340,10 +388,16 @@ def _load_campaign_for_read(caller_id: str, raw_campaign_id: str) -> dict[str, A
     return campaign
 
 
-def _load_campaign_for_write(caller_id: str, raw_campaign_id: str) -> dict[str, Any]:
+def _load_campaign_for_write_with_profile(
+    caller_id: str, raw_campaign_id: str
+) -> tuple[dict[str, Any], dict[str, Any]]:
     campaign = _load_campaign(raw_campaign_id)
-    _require_profile_write(caller_id, campaign.get("profileId"))
-    return campaign
+    _, profile = _require_profile_write_row(caller_id, campaign.get("profileId"))
+    return campaign, profile
+
+
+def _load_campaign_for_write(caller_id: str, raw_campaign_id: str) -> dict[str, Any]:
+    return _load_campaign_for_write_with_profile(caller_id, raw_campaign_id)[0]
 
 
 def _load_order(raw_order_id: str) -> dict[str, Any]:
@@ -867,6 +921,22 @@ def _patch_order_text_fields(
         values["notes"] = _optional_str(body["notes"], "notes")
 
 
+def _patch_order_line_items(raw_line_items: Any, order: Mapping[str, Any], values: dict[str, Any]) -> int:
+    campaign_row = tables.campaigns.get_item(
+        Key={"profileId": order["profileId"], "campaignId": order["campaignId"]},
+        ConsistentRead=True,
+    ).get("Item")
+    if not campaign_row:
+        raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
+    products_map = _catalog_products_map(campaign_row)
+    existing = list(order.get("lineItems") or [])
+    lines, total_cents = _build_updated_lines(raw_line_items, products_map, existing)
+    values["lineItems"] = lines
+    values["totalAmountCents"] = total_cents
+    values["fulfillmentVersion"] = _int_or_zero(order.get("fulfillmentVersion")) + 1
+    return total_cents - parse_stored_cents(order.get("totalAmountCents"))
+
+
 def _order_patch_values(
     body: Mapping[str, Any],
     order: Mapping[str, Any],
@@ -876,20 +946,7 @@ def _order_patch_values(
     remove_fields: list[str] = []
     _apply_status_patch(body, order, caller_id, values)
     _patch_order_text_fields(body, values, remove_fields, str(order["orderId"]))
-    delta = 0
-    if "lineItems" in body:
-        campaign_row = tables.campaigns.get_item(
-            Key={"profileId": order["profileId"], "campaignId": order["campaignId"]},
-            ConsistentRead=True,
-        ).get("Item")
-        if not campaign_row:
-            raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
-        products_map = _catalog_products_map(campaign_row)
-        existing = list(order.get("lineItems") or [])
-        lines, total_cents = _build_updated_lines(body["lineItems"], products_map, existing)
-        values["lineItems"] = lines
-        values["totalAmountCents"] = total_cents
-        delta = total_cents - parse_stored_cents(order.get("totalAmountCents"))
+    delta = _patch_order_line_items(body["lineItems"], order, values) if "lineItems" in body else 0
     if not values and not remove_fields:
         raise AppError(ErrorCode.INVALID_INPUT, "At least one field must be provided")
     values["updatedAt"] = _now_iso()
@@ -1277,46 +1334,22 @@ def list_campaign_orders(req: HttpRequest) -> HttpResponse:
     return _list_campaign_orders_impl(req, campaign)
 
 
-def _load_profile_for_label(caller_id: str, db_pid: str) -> dict[str, Any] | None:
-    direct = _consistent_profile(caller_id, db_pid)
-    if direct is not None:
-        return direct
-    items = tables.profiles.query(
-        IndexName="profileId-index",
-        KeyConditionExpression="profileId = :pid",
-        ExpressionAttributeValues={":pid": db_pid},
-        Limit=1,
-    ).get("Items")
-    if not items:
-        return None
-    owner_id = items[0].get("ownerAccountId")
-    return _consistent_profile(str(owner_id) if owner_id else None, db_pid)
-
-
-def _scout_actor_label(caller_id: str, db_pid: str) -> str:
-    profile = _load_profile_for_label(caller_id, db_pid)
-    raw_name = profile.get("sellerName") if profile is not None else None
-    if isinstance(raw_name, str) and raw_name.strip():
-        return raw_name.strip()
+def _scout_actor_label(seller_name: Any) -> str:
+    if isinstance(seller_name, str) and seller_name.strip():
+        return seller_name.strip()
     return "Scout"
 
 
-def _load_scout_custody(uc_id: str, db_pid: str) -> tuple[dict[str, int], dict[str, int]]:
+def _load_scout_custody(uc_id: str, db_pid: str) -> tuple[dict[str, int], dict[str, dict[str, Any]]]:
     prefix = f"CUSTODY#{db_pid}#"
-    items = query_all_items(
-        tables.unit_campaign_ledger,
-        {
-            "KeyConditionExpression": Key("pk").eq(uc_id) & Key("sk").begins_with(prefix),
-            "ConsistentRead": True,
-        },
-    )
+    items = query_ledger_prefix(uc_id, prefix)
     custody_by_product: dict[str, int] = {}
-    versions_by_product: dict[str, int] = {}
+    custody_rows: dict[str, dict[str, Any]] = {}
     for item in items:
         product_id = str(item.get("productId") or str(item.get("sk", "")).removeprefix(prefix))
         custody_by_product[product_id] = max(0, _int_or_zero(item.get("withScoutQty")))
-        versions_by_product[product_id] = _int_or_zero(item.get("version"))
-    return custody_by_product, versions_by_product
+        custody_rows[product_id] = {**item, "profileId": db_pid, "productId": product_id}
+    return custody_by_product, custody_rows
 
 
 def _attach_custody_ledger_writes(
@@ -1329,22 +1362,11 @@ def _attach_custody_ledger_writes(
     actor_label: str,
     now: str,
     plan: CustodyConsumptionPlan,
-    custody_versions: Mapping[str, int],
+    custody_rows: Mapping[str, Mapping[str, Any]],
 ) -> None:
     ledger_table = tables.unit_campaign_ledger.table_name
     for product_id, qty_consumed in plan.custody_decrements.items():
-        uow.update(
-            ledger_table,
-            {"pk": uc_id, "sk": f"CUSTODY#{db_pid}#{product_id}"},
-            "SET withScoutQty = withScoutQty - :qty, version = version + :one, updatedAt = :now",
-            condition_expression="version = :expected_ver AND withScoutQty >= :qty",
-            expression_attribute_values={
-                ":qty": qty_consumed,
-                ":one": 1,
-                ":now": now,
-                ":expected_ver": custody_versions[product_id],
-            },
-        )
+        append_custody_delta_update(uow, uc_id, custody_rows[product_id], quantity_delta=-qty_consumed, now=now)
     for entry in plan.new_fulfillments:
         uow.put(
             ledger_table,
@@ -1395,6 +1417,7 @@ def _apply_custody_consumption(
     *,
     caller_id: str,
     db_pid: str,
+    seller_name: Any,
     order_id: str,
     lines: Sequence[Mapping[str, Any]],
     order_item: dict[str, Any],
@@ -1404,8 +1427,8 @@ def _apply_custody_consumption(
 ) -> bool:
     _validate_custody_product_limit(lines)
     uc_id_str = _require_custody_unit_campaign_id(unit_origin, origin_error)
-    custody_by_product, custody_versions = _load_scout_custody(uc_id_str, db_pid)
-    actor_label = _scout_actor_label(caller_id, db_pid)
+    custody_by_product, custody_rows = _load_scout_custody(uc_id_str, db_pid)
+    actor_label = _scout_actor_label(seller_name)
     plan = plan_scout_custody_consumption(
         lines,
         custody_by_product,
@@ -1427,7 +1450,7 @@ def _apply_custody_consumption(
         actor_label=actor_label,
         now=now,
         plan=plan,
-        custody_versions=custody_versions,
+        custody_rows=custody_rows,
     )
     return bool(plan.custody_decrements)
 
@@ -1435,7 +1458,7 @@ def _apply_custody_consumption(
 @router.route("POST", "/api/v1/campaigns/{campaignId}/orders")
 def create_order(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
-    campaign = _load_campaign_for_write(caller_id, req.path_params["campaignId"])
+    campaign, profile = _load_campaign_for_write_with_profile(caller_id, req.path_params["campaignId"])
     body = _body(req)
     _check_no_price_fields(body)
     fulfillment_mode = validate_fulfillment_mode(body.get("fulfillmentMode"))
@@ -1469,6 +1492,7 @@ def create_order(req: HttpRequest) -> HttpResponse:
             uow,
             caller_id=caller_id,
             db_pid=db_pid,
+            seller_name=profile.get("sellerName"),
             order_id=order_id,
             lines=lines,
             order_item=order_item,
@@ -1536,40 +1560,13 @@ def update_campaign(req: HttpRequest) -> HttpResponse:
     return _update_campaign_impl(req, caller_id, campaign)
 
 
-def _custody_item_matches_campaign(item: Mapping[str, Any], db_cid: str, uc_pk: str | None) -> bool:
-    item_cid = item.get("campaignId")
-    if not item_cid or item_cid == db_cid:
-        return True
-    return bool(uc_pk and item.get("pk") == uc_pk)
-
-
-def _confirm_positive_custody(item: Mapping[str, Any]) -> bool:
-    fresh = tables.unit_campaign_ledger.get_item(
-        Key={"pk": item["pk"], "sk": item["sk"]},
-        ConsistentRead=True,
-    ).get("Item")
-    return isinstance(fresh, Mapping) and _int_or_zero(fresh.get("withScoutQty")) > 0
-
-
-def _is_confirmed_campaign_custody(item: Mapping[str, Any], db_cid: str, uc_pk: str | None) -> bool:
-    if int(item.get("withScoutQty", 0)) <= 0:
-        return False
-    if not _custody_item_matches_campaign(item, db_cid, uc_pk):
-        return False
-    return _confirm_positive_custody(item)
-
-
 def _campaign_has_custody(campaign: Mapping[str, Any], db_cid: str) -> bool:
-    ledger_items = query_all_items(
-        tables.unit_campaign_ledger,
-        {
-            "IndexName": "profileId-sk-index",
-            "KeyConditionExpression": Key("profileId").eq(str(campaign["profileId"]))
-            & Key("sk").begins_with("CUSTODY#"),
-        },
+    raw_uc_id = campaign.get("unitCampaignId")
+    return confirm_positive_custody_for_profile(
+        str(campaign["profileId"]),
+        campaign_id=db_cid,
+        unit_campaign_id=str(raw_uc_id) if raw_uc_id else None,
     )
-    uc_pk = ensure_unit_campaign_id(str(campaign["unitCampaignId"])) if campaign.get("unitCampaignId") else None
-    return any(_is_confirmed_campaign_custody(item, db_cid, uc_pk) for item in ledger_items)
 
 
 def _delete_campaign_impl(campaign: Mapping[str, Any]) -> HttpResponse:
@@ -1577,7 +1574,11 @@ def _delete_campaign_impl(campaign: Mapping[str, Any]) -> HttpResponse:
     if has_active_campaign_join_guard(db_cid):
         raise AppError(ErrorCode.CONFLICT, "Cannot delete campaign joined to a Unit Campaign")
     if _campaign_has_custody(campaign, db_cid):
-        raise AppError(ErrorCode.CONFLICT, "Cannot delete campaign with Scout custody inventory balance")
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Cannot delete campaign with Scout custody inventory balance",
+            details={"subcode": "SCOUT_CUSTODY_NONZERO"},
+        )
     orders = query_all_items(
         tables.orders,
         {

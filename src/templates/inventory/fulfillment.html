@@ -2,7 +2,6 @@
 {% from 'partials/macros.html' import callout, chip %}
 {% macro order_cards(orders, uc_encoded, format_date, new_idempotency_key) %}
 {% for order in orders %}
-{% set order_error_id = 'kw-order-error-' ~ (order.orderId | replace('#', '-')) %}
 <article class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-order-heading-{{ order.orderId }}">
   <div class="kw-unit-table-meta">
     <div>
@@ -11,10 +10,10 @@
         Scout: {{ order.sellerName or order.profileId }} · Ordered {{ format_date(order.orderDate) or order.orderDate }} · Version {{ order.fulfillmentVersion }}
       </p>
     </div>
-    {{ chip(order.status or 'PENDING', variant='default') }}
+    {{ chip(order.fulfillmentStatus, variant=order.fulfillmentStatusVariant) }}
   </div>
 
-  <div id="{{ order_error_id }}" class="kw-error-slot"></div>
+  <div id="{{ order.orderErrorId }}" class="kw-error-slot"></div>
 
   <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Order line items for {{ order.orderId }}">
     <table class="kw-table kw-table--compact">
@@ -43,9 +42,10 @@
               hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/orders/{{ order.orderId | urlencode }}/fulfill"
               hx-target="#kw-uc-tab-panel"
               hx-swap="innerHTML"
-              hx-target-404="#{{ order_error_id }}"
-              hx-target-409="#{{ order_error_id }}"
-              hx-target-422="#{{ order_error_id }}"
+              hx-target-404="#{{ order.orderErrorId }}"
+              hx-target-409="#{{ order.orderErrorId }}"
+              hx-target-422="#{{ order.orderErrorId }}"
+              hx-disabled-elt="find button[type='submit']"
             >
               <input type="hidden" name="lineItemId" value="{{ line.lineItemId }}">
               <input type="hidden" name="expectedFulfillmentVersion" value="{{ order.fulfillmentVersion }}">
@@ -126,9 +126,10 @@
                 hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/orders/{{ order.orderId | urlencode }}/fulfillments/{{ f.fulfillmentId | urlencode }}/reverse"
                 hx-target="#kw-uc-tab-panel"
                 hx-swap="innerHTML"
-                hx-target-404="#{{ order_error_id }}"
-                hx-target-409="#{{ order_error_id }}"
-                hx-target-422="#{{ order_error_id }}"
+                hx-target-404="#{{ order.orderErrorId }}"
+                hx-target-409="#{{ order.orderErrorId }}"
+                hx-target-422="#{{ order.orderErrorId }}"
+                hx-disabled-elt="find button[type='submit']"
               >
                 <input type="hidden" name="expectedFulfillmentVersion" value="{{ order.fulfillmentVersion }}">
                 <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">

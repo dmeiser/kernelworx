@@ -1610,6 +1610,21 @@ def test_inventory_ops_role_scope(
     assert ("TransactWriteItems", TABLE_NAMES["unit_campaign_ledger"]) in recorder.dynamodb_calls
     assert ("TransactWriteItems", TABLE_NAMES["orders"]) in recorder.dynamodb_calls
     assert all(table != TABLE_NAMES["accounts"] for _, table in recorder.dynamodb_calls)
+    assert all(table != TABLE_NAMES["shares"] for _, table in recorder.dynamodb_calls)
+    assert all(table != TABLE_NAMES["campaigns"] for _, table in recorder.dynamodb_calls)
+    ledger_deletes = [
+        (action, resource)
+        for action, resource in recorder.dynamodb_checks
+        if resource.startswith(_table_arn(TABLE_NAMES["unit_campaign_ledger"])) and action == "dynamodb:DeleteItem"
+    ]
+    assert ledger_deletes == []
+    order_puts_deletes = [
+        (action, resource)
+        for action, resource in recorder.dynamodb_checks
+        if resource.startswith(_table_arn(TABLE_NAMES["orders"]))
+        and action in {"dynamodb:PutItem", "dynamodb:DeleteItem"}
+    ]
+    assert order_puts_deletes == []
     unit_writes = [
         (action, resource)
         for action, resource in recorder.dynamodb_checks
@@ -1626,3 +1641,17 @@ def test_inventory_ops_role_scope(
     assert unit_writes == []
     assert all(action != "dynamodb:Scan" for action, _ in recorder.dynamodb_checks)
     assert_within_role_scope("lambda_inventory_ops_execution", recorder)
+
+    inv_statements = load_role_statements("lambda_inventory_ops_execution")
+    for denied_action, denied_resource in (
+        ("dynamodb:GetItem", _table_arn(TABLE_NAMES["shares"])),
+        ("dynamodb:Query", _table_arn(TABLE_NAMES["shares"])),
+        ("dynamodb:GetItem", _table_arn(TABLE_NAMES["campaigns"])),
+        ("dynamodb:Query", _table_arn(TABLE_NAMES["campaigns"])),
+        ("dynamodb:DeleteItem", _table_arn(TABLE_NAMES["unit_campaign_ledger"])),
+        ("dynamodb:PutItem", _table_arn(TABLE_NAMES["orders"])),
+        ("dynamodb:DeleteItem", _table_arn(TABLE_NAMES["orders"])),
+    ):
+        assert not any(stmt.allows(denied_action, denied_resource) for stmt in inv_statements), (
+            f"lambda_inventory_ops_execution must deny {denied_action} on {denied_resource}"
+        )

@@ -1,15 +1,20 @@
 from __future__ import annotations
 
-import base64
-import binascii
-import json
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from boto3.dynamodb.conditions import Key
 
 from .inventory_fulfillment_ops import (
-    _member_seller_name as _member_seller_name,
+    _actor_label,
+    _idempotency_replay,
+    _load_and_verify_custody_for_debit,
+    _load_uc_members,
+    _optional_expected_version,
+    _parse_limit,
+    _require_dict_body,
+    _require_non_blank_str,
+    _resolve_uc_admin,
 )
 from .inventory_fulfillment_ops import (
     fulfill_unit_order as fulfill_unit_order,
@@ -27,7 +32,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.storage import unit_ledger as ledger
     from src.storage.uow import TransactUnitOfWork, expected_version_condition
     from src.utils import ids, unit_auth
-    from src.utils.dynamodb import batch_get_chunked, tables
+    from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
     from src.utils.logging import get_logger
@@ -39,7 +44,7 @@ else:  # pragma: no cover
         from storage import unit_ledger as ledger
         from storage.uow import TransactUnitOfWork, expected_version_condition
         from utils import ids, unit_auth
-        from utils.dynamodb import batch_get_chunked, tables
+        from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from utils.logging import get_logger
@@ -50,7 +55,7 @@ else:  # pragma: no cover
         from ..storage import unit_ledger as ledger
         from ..storage.uow import TransactUnitOfWork, expected_version_condition
         from ..utils import ids, unit_auth
-        from ..utils.dynamodb import batch_get_chunked, tables
+        from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from ..utils.logging import get_logger
@@ -59,91 +64,28 @@ else:  # pragma: no cover
 logger = get_logger(__name__)
 router = Router()
 
-_DEFAULT_PAGE_LIMIT = 50
-_MAX_PAGE_LIMIT = 100
 _UNIT_ORDERS_GSI = "unitCampaignId-orderSortKey-index"
-_PROFILE_ID_GSI = "profileId-index"
-_FORBIDDEN_ID_CHARS: frozenset[str] = frozenset({"#", "/", "\\"})
-
-# Re-exported shared ledger helpers for callers and unit tests.
-_as_int = ledger.as_int
-_build_movement_item = ledger.build_movement_item
-_format_movement = ledger.format_movement
-
-
-def _has_control_chars(value: str) -> bool:
-    return any(ord(ch) <= 0x1F or ord(ch) == 0x7F for ch in value)
-
-
-def _has_forbidden_id_chars(value: str) -> bool:
-    return any(ch in _FORBIDDEN_ID_CHARS for ch in value)
-
-
-def _require_dict_body(raw: Any) -> dict[str, Any]:
-    if not isinstance(raw, dict):
-        raise AppError(ErrorCode.INVALID_INPUT, "Request body must be a JSON object")
-    return raw
-
-
-def _require_non_blank_str(raw: Any, label: str) -> str:
-    if not isinstance(raw, str) or _has_control_chars(raw) or not raw.strip():
-        raise AppError(ErrorCode.INVALID_INPUT, f"{label} is required")
-    return raw.strip()
 
 
 def _require_profile_id(raw: Any) -> str:
     cleaned = _require_non_blank_str(raw, "profileId")
     normalized = ids.ensure_profile_id(cleaned)
-    suffix = ids.strip_prefix(normalized)
-    if not normalized or not suffix or _has_forbidden_id_chars(suffix):
+    if not normalized or not ids.is_safe_id_part(ids.strip_prefix(normalized)):
         raise AppError(ErrorCode.INVALID_INPUT, "profileId is invalid")
     return normalized
 
 
-def _optional_expected_version(raw: Any, label: str) -> int | None:
-    if raw is None:
-        return None
-    return inv_d.validate_expected_version(raw, label=label)
+def _is_valid_product_id(value: str) -> bool:
+    if "#" not in value:
+        return ids.is_safe_id_part(value)
+    prefix, _, suffix = value.partition("#")
+    return len(value) <= ids.MAX_SAFE_ID_LENGTH and ids.is_safe_id_part(prefix) and ids.is_safe_id_part(suffix)
 
 
-def _actor_label(req: HttpRequest) -> str:
-    # Read identity from Cognito claims directly so this role needs zero accounts-table access.
-    email = req.claims.get("email")
-    if isinstance(email, str) and email.strip():
-        return email.strip()
-    return str(req.caller_account_id)
-
-
-def _normalize_uc_pk(raw_unit_campaign_id: str) -> str:
-    normalized = ids.ensure_unit_campaign_id(raw_unit_campaign_id.strip())
-    if not normalized or not ids.strip_prefix(normalized):
-        raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found")
-    return normalized
-
-
-def _require_unit_campaign_admin(
-    caller_account_id: str,
-    raw_unit_campaign_id: str,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    unit_campaign_pk = _normalize_uc_pk(raw_unit_campaign_id)
-    unit_campaign = tables.units.get_item(
-        Key={"pk": unit_campaign_pk, "sk": "METADATA"},
-        ConsistentRead=True,
-    ).get("Item")
-    if not isinstance(unit_campaign, Mapping) or not unit_campaign.get("unitId"):
-        raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found")
-    unit_meta, _ = unit_auth.verify_unit_admin(caller_account_id, str(unit_campaign["unitId"]))
-    return unit_meta, dict(unit_campaign)
-
-
-def _resolve_uc_admin(
-    req: HttpRequest,
-    verified_uc: tuple[dict[str, Any], dict[str, Any]] | None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    if verified_uc is not None:
-        return verified_uc
-    assert req.caller_account_id is not None
-    return _require_unit_campaign_admin(req.caller_account_id, req.path_params["unitCampaignId"])
+def _require_product_id(raw: Any) -> str:
+    if not isinstance(raw, str) or not _is_valid_product_id(raw):
+        raise AppError(ErrorCode.INVALID_INPUT, "productId is invalid")
+    return raw
 
 
 def _load_catalog(catalog_id: str) -> dict[str, Any]:
@@ -163,7 +105,7 @@ def _catalog_products_map(catalog: Mapping[str, Any]) -> dict[str, dict[str, Any
 
 
 def _require_catalog_product(catalog_id: str, raw_product_id: Any) -> dict[str, Any]:
-    product_id = _require_non_blank_str(raw_product_id, "productId")
+    product_id = _require_product_id(raw_product_id)
     catalog = _load_catalog(catalog_id)
     product = _catalog_products_map(catalog).get(product_id)
     if product is None:
@@ -171,50 +113,8 @@ def _require_catalog_product(catalog_id: str, raw_product_id: Any) -> dict[str, 
     return product
 
 
-def _parse_limit(req: HttpRequest) -> int:
-    raw = req.query_params.get("limit")
-    if raw is None or raw == "":
-        return _DEFAULT_PAGE_LIMIT
-    try:
-        limit = int(raw)
-    except ValueError:
-        raise AppError(ErrorCode.INVALID_INPUT, "limit must be an integer") from None
-    if not 1 <= limit <= _MAX_PAGE_LIMIT:
-        raise AppError(ErrorCode.INVALID_INPUT, f"limit must be between 1 and {_MAX_PAGE_LIMIT}")
-    return limit
-
-
-def _encode_cursor(key: Mapping[str, Any] | None) -> str | None:
-    if not key:
-        return None
-    return base64.urlsafe_b64encode(json.dumps(dict(key)).encode("utf-8")).decode("ascii")
-
-
-def _all_non_empty_str_values(decoded: Mapping[Any, Any], expected_keys: set[str]) -> bool:
-    return set(decoded.keys()) == expected_keys and all(
-        isinstance(decoded[key], str) and bool(decoded[key]) and not _has_control_chars(decoded[key])
-        for key in expected_keys
-    )
-
-
-def _parse_base64_json(token: str) -> Any:
-    try:
-        return json.loads(base64.urlsafe_b64decode(token.encode("utf-8")).decode("utf-8"))
-    except ValueError, binascii.Error, UnicodeDecodeError:
-        raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken") from None
-
-
-def _decode_cursor_dict(token: str | None, expected_keys: set[str]) -> dict[str, str] | None:
-    if not token:
-        return None
-    decoded = _parse_base64_json(token)
-    if not isinstance(decoded, dict) or not _all_non_empty_str_values(decoded, expected_keys):
-        raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken")
-    return {str(key): str(decoded[key]) for key in expected_keys}
-
-
 def _decode_movement_cursor(token: str | None, unit_campaign_pk: str) -> dict[str, str] | None:
-    decoded = _decode_cursor_dict(token, {"pk", "sk"})
+    decoded = unit_auth.decode_cursor_dict(token, {"pk", "sk"})
     if decoded is None:
         return None
     if decoded["pk"] != unit_campaign_pk or not decoded["sk"].startswith("MOV#") or len(decoded["sk"]) <= 4:
@@ -244,16 +144,6 @@ def _format_custody(item: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _load_uc_members(unit_campaign_pk: str) -> list[dict[str, Any]]:
-    return query_all_items(
-        tables.units,
-        {
-            "KeyConditionExpression": Key("pk").eq(unit_campaign_pk) & Key("sk").begins_with("MEMBER#"),
-            "ConsistentRead": True,
-        },
-    )
-
-
 def _load_member_item(unit_campaign_pk: str, profile_id: str) -> dict[str, Any]:
     item = tables.units.get_item(
         Key={"pk": unit_campaign_pk, "sk": f"MEMBER#{profile_id}"},
@@ -264,58 +154,13 @@ def _load_member_item(unit_campaign_pk: str, profile_id: str) -> dict[str, Any]:
     return dict(item)
 
 
-def _collect_profile_ids(raw_members: Sequence[Mapping[str, Any]], extra_profile_ids: Sequence[str]) -> set[str]:
-    profile_ids = {str(member["profileId"]) for member in raw_members if member.get("profileId")}
-    profile_ids.update(pid for pid in extra_profile_ids if pid)
-    return profile_ids
-
-
-def _profile_lookup_keys(raw_members: Sequence[Mapping[str, Any]], profile_ids: set[str]) -> list[dict[str, str]]:
-    keys: list[dict[str, str]] = []
-    for member in raw_members:
-        pid = str(member.get("profileId", ""))
-        owner_id = str(member.get("profileOwnerAccountId", ""))
-        if pid in profile_ids and owner_id:
-            keys.append({"ownerAccountId": owner_id, "profileId": pid})
-    return keys
-
-
-def _batch_hydrate_profiles(keys: list[dict[str, str]]) -> dict[str, str]:
-    hydrated: dict[str, str] = {}
-
-    def _on_profile(item: dict[str, Any]) -> None:
-        if item.get("profileId") and item.get("sellerName"):
-            hydrated[str(item["profileId"])] = str(item["sellerName"])
-
-    batch_get_chunked(tables.profiles.table_name, keys, _on_profile, consistent_read=True)
-    return hydrated
-
-
-def _query_profile_seller_name(profile_id: str) -> str:
-    items = (
-        tables.profiles.query(
-            IndexName=_PROFILE_ID_GSI,
-            KeyConditionExpression=Key("profileId").eq(profile_id),
-            Limit=1,
-        ).get("Items")
-        or []
-    )
-    return str(items[0]["sellerName"]) if items and items[0].get("sellerName") else ""
-
-
-def _hydrate_live_seller_names(
+def _inventory_profile_ids(
     raw_members: Sequence[Mapping[str, Any]],
-    extra_profile_ids: Sequence[str] = (),
-) -> dict[str, str]:
-    profile_ids = _collect_profile_ids(raw_members, extra_profile_ids)
-    if not profile_ids:
-        return {}
-    hydrated = _batch_hydrate_profiles(_profile_lookup_keys(raw_members, profile_ids))
-    for pid in sorted(profile_ids - hydrated.keys()):
-        name = _query_profile_seller_name(pid)
-        if name:
-            hydrated[pid] = name
-    return hydrated
+    custody_rows: Sequence[Mapping[str, Any]],
+) -> set[str]:
+    profile_ids = {str(member["profileId"]) for member in raw_members if member.get("profileId")}
+    profile_ids.update(str(row["profileId"]) for row in custody_rows if row.get("profileId"))
+    return profile_ids
 
 
 def _add_order_line_unfulfilled(totals: dict[str, int], line: Any) -> None:
@@ -491,8 +336,9 @@ def get_unit_campaign_inventory(
     )
     raw_members = _load_uc_members(unit_campaign_pk)
     balances, custody_rows, assigned_open, we_owe_remaining, we_owe_reserved = ledger.partition_ledger_rows(ledger_rows)
-    custody_profile_ids = [str(row["profileId"]) for row in custody_rows if row.get("profileId")]
-    live_names = _hydrate_live_seller_names(raw_members, custody_profile_ids)
+    live_names = unit_auth.hydrate_live_seller_names(
+        raw_members, profile_ids=_inventory_profile_ids(raw_members, custody_rows)
+    )
     members = _format_members_list(raw_members, live_names)
     members_by_pid = {member["profileId"]: member for member in members}
     unfulfilled_orders = _aggregate_unfulfilled_orders(orders)
@@ -558,9 +404,10 @@ def record_receipt(
     reason = inv_d.validate_reason(body.get("reason"), required=False)
     expected_version = inv_d.validate_expected_version(body.get("expectedVersion"), default=0)
     idempotency_key = inv_d.validate_optional_idempotency_key(body.get("idempotencyKey"))
-    replay = ledger.check_idempotency_replay(
+    idem_check = ledger.prepare_idempotency_check(
         req.caller_account_id, "recordReceipt", unit_campaign_pk, idempotency_key, body
     )
+    replay = _idempotency_replay(idem_check)
     if replay is not None:
         return json_response(replay, status_code=201)
     balance = ledger.balance_from_item(
@@ -596,6 +443,7 @@ def record_receipt(
         idempotency_key=idempotency_key,
         payload=body,
         result_payload={"balance": _format_balance(balance_item), "movement": ledger.format_movement(movement_item)},
+        idempotency_check=idem_check,
     )
     return json_response(result, status_code=201)
 
@@ -620,11 +468,13 @@ def _write_balance_adjustment(
 def _log_negative_adjustment(
     req: HttpRequest,
     unit_campaign_pk: str,
+    result: Mapping[str, Any],
     movement_id: str,
     product_id: str,
     quantity_delta: int,
 ) -> None:
-    if quantity_delta < 0:
+    movement = result.get("movement")
+    if quantity_delta < 0 and isinstance(movement, Mapping) and movement.get("movementId") == movement_id:
         logger.info(
             "INVENTORY_NEGATIVE_ADJUSTMENT",
             actor_sub=req.caller_sub,
@@ -650,9 +500,10 @@ def record_adjustment(
     reason = inv_d.validate_reason(body.get("reason"), required=True)
     expected_version = inv_d.validate_expected_version(body.get("expectedVersion"), default=0)
     idempotency_key = inv_d.validate_optional_idempotency_key(body.get("idempotencyKey"))
-    replay = ledger.check_idempotency_replay(
+    idem_check = ledger.prepare_idempotency_check(
         req.caller_account_id, "recordAdjustment", unit_campaign_pk, idempotency_key, body
     )
+    replay = _idempotency_replay(idem_check)
     if replay is not None:
         return json_response(replay, status_code=201)
     balance = ledger.balance_from_item(
@@ -691,8 +542,11 @@ def record_adjustment(
         idempotency_key=idempotency_key,
         payload=body,
         result_payload={"balance": _format_balance(balance_item), "movement": ledger.format_movement(movement_item)},
+        idempotency_check=idem_check,
     )
-    _log_negative_adjustment(req, unit_campaign_pk, str(movement_item["movementId"]), product_id, quantity_delta)
+    _log_negative_adjustment(
+        req, unit_campaign_pk, result, str(movement_item["movementId"]), product_id, quantity_delta
+    )
     return json_response(result, status_code=201)
 
 
@@ -742,9 +596,10 @@ def update_council_on_order(
     reason = inv_d.validate_reason(body.get("reason"), required=False)
     expected_version = inv_d.validate_expected_version(body.get("expectedVersion"), default=0)
     idempotency_key = inv_d.validate_optional_idempotency_key(body.get("idempotencyKey"))
-    replay = ledger.check_idempotency_replay(
+    idem_check = ledger.prepare_idempotency_check(
         req.caller_account_id, "updateCouncilOnOrder", unit_campaign_pk, idempotency_key, body
     )
+    replay = _idempotency_replay(idem_check)
     if replay is not None:
         return json_response(replay)
     balance = ledger.balance_from_item(
@@ -776,6 +631,7 @@ def update_council_on_order(
         idempotency_key=idempotency_key,
         payload=body,
         result_payload={"balance": _format_balance(balance_item), "movement": ledger.format_movement(movement_item)},
+        idempotency_check=idem_check,
     )
     return json_response(result)
 
@@ -854,9 +710,10 @@ def issue_custody(
     explicit_custody_version = _optional_expected_version(body.get("expectedCustodyVersion"), "expectedCustodyVersion")
     reason = inv_d.validate_reason(body.get("reason"), required=False)
     idempotency_key = inv_d.validate_optional_idempotency_key(body.get("idempotencyKey"))
-    replay = ledger.check_idempotency_replay(
+    idem_check = ledger.prepare_idempotency_check(
         req.caller_account_id, "issueCustody", unit_campaign_pk, idempotency_key, body
     )
+    replay = _idempotency_replay(idem_check)
     if replay is not None:
         return json_response(replay, status_code=201)
     member = _validate_active_issue_member(unit_campaign, unit_campaign_pk, profile_id)
@@ -906,6 +763,7 @@ def issue_custody(
             "custody": _format_custody(custody_item),
             "movement": ledger.format_movement(movement_item),
         },
+        idempotency_check=idem_check,
     )
     return json_response(result, status_code=201)
 
@@ -920,29 +778,33 @@ def return_custody(
     unit_campaign_pk = str(unit_campaign["unitCampaignId"])
     body = _require_dict_body(req.json_body)
     profile_id = _require_profile_id(body.get("profileId"))
-    product_id = _require_non_blank_str(body.get("productId"), "productId")
+    product_id = _require_product_id(body.get("productId"))
     quantity = inv_d.validate_positive_qty(body.get("quantity"), label="quantity")
     expected_balance_version = inv_d.validate_expected_version(
         body.get("expectedBalanceVersion"), label="expectedBalanceVersion", default=0
     )
-    expected_custody_version = inv_d.validate_expected_version(
-        body.get("expectedCustodyVersion"), label="expectedCustodyVersion", default=0
-    )
+    explicit_custody_version = _optional_expected_version(body.get("expectedCustodyVersion"), "expectedCustodyVersion")
     reason = inv_d.validate_reason(body.get("reason"), required=False)
     idempotency_key = inv_d.validate_optional_idempotency_key(body.get("idempotencyKey"))
-    replay = ledger.check_idempotency_replay(
+    idem_check = ledger.prepare_idempotency_check(
         req.caller_account_id, "returnCustody", unit_campaign_pk, idempotency_key, body
     )
+    replay = _idempotency_replay(idem_check)
     if replay is not None:
         return json_response(replay, status_code=201)
     # Allow returning custody for both ACTIVE and REMOVED members, never non-members.
     _load_member_item(unit_campaign_pk, profile_id)
-    custody = ledger.load_custody_for_return(unit_campaign_pk, profile_id, product_id, quantity)
     balance = ledger.balance_from_item(
         product_id, ledger.get_ledger_item(unit_campaign_pk, ledger.balance_sk(product_id))
     )
     ledger.assert_version_matches(balance.version, expected_balance_version)
-    ledger.assert_version_matches(ledger.as_int(custody.get("version")), expected_custody_version)
+    custody = _load_and_verify_custody_for_debit(
+        unit_campaign_pk,
+        profile_id,
+        product_id,
+        quantity,
+        explicit_custody_version=explicit_custody_version,
+    )
     now = ledger.utc_now_iso()
     uow = TransactUnitOfWork()
     custody_item = ledger.append_custody_delta_update(uow, unit_campaign_pk, custody, quantity_delta=-quantity, now=now)
@@ -978,6 +840,7 @@ def return_custody(
             "custody": _format_custody(custody_item),
             "movement": ledger.format_movement(movement_item),
         },
+        idempotency_check=idem_check,
     )
     return json_response(result, status_code=201)
 
@@ -1003,7 +866,7 @@ def list_movements(
     return json_response(
         {
             "movements": [ledger.format_movement(row) for row in response.get("Items") or []],
-            "nextToken": _encode_cursor(response.get("LastEvaluatedKey")),
+            "nextToken": unit_auth.encode_cursor(response.get("LastEvaluatedKey")),
         }
     )
 
