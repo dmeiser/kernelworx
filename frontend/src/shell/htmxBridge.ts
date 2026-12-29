@@ -1015,7 +1015,7 @@ function handleResponseError(evt: Event): void {
   }
 }
 
-function isRetryRequest(detail: Partial<ExtendedResponseInfo> | undefined): boolean {
+export function isRetryRequest(detail: { requestConfig?: { headers?: Record<string, string> } } | undefined): boolean {
   const headers = detail?.requestConfig?.headers;
   return Boolean(headers && headers[RETRY_HEADER] === '1');
 }
@@ -1031,9 +1031,13 @@ function findNetworkErrorSlot(source: Element | null): Element | null {
   return selector ? document.querySelector(selector) : null;
 }
 
+function shouldIgnoreTransportError(detail: Partial<ExtendedResponseInfo> | undefined): boolean {
+  return isStaleAuthXhr(detail?.xhr) || isManagedHtmxRequest(detail);
+}
+
 function handleDeclarativeTransportError(evt: Event, message: string): void {
   const detail = (evt as CustomEvent<Partial<ExtendedResponseInfo> | undefined>).detail;
-  if (isManagedHtmxRequest(detail)) return;
+  if (shouldIgnoreTransportError(detail)) return;
   const slot = findNetworkErrorSlot(detail ? resolveSourceElement(detail) : null);
   if (slot) {
     clearEl(slot);

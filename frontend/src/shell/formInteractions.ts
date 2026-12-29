@@ -8,10 +8,18 @@ import {
   authenticatedFetch,
   awaitPendingTargetRetry,
   getAuthEpoch,
+  isRetryRequest,
   isStaleAuthXhr,
   MAIN_CONTENT_ID,
 } from './htmxBridge';
-import { closeModalDialog, getCurrentRenderSeq, navigate, openModalDialog, seedTargetRenderSeq } from './router';
+import {
+  closeModalDialog,
+  getCurrentRenderSeq,
+  navigate,
+  openModalDialog,
+  rotateFormIdempotencyKey,
+  seedTargetRenderSeq,
+} from './router';
 import { showToast } from './toast';
 
 interface HtmxConfirmDetail {
@@ -767,6 +775,7 @@ function handleShowReadOnlyChange(input: HTMLInputElement): void {
 
 function handleFormSubmit(evt: Event): void {
   if (!(evt.target instanceof Element)) return;
+  clearFormIdemRotated(evt.target);
   if (evt.target.closest('[data-admin-transfer-search-form]')) {
     evt.preventDefault();
     void handleAdminTransferSearch();
@@ -892,16 +901,29 @@ function handleChangeEvent(target: Element): void {
   if (target instanceof HTMLInputElement) handleTypedChange(target);
 }
 
-function resolveFreshUuid(): string | null {
-  return typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : null;
+const ROTATE_IDEMPOTENCY_FORM_SELECTOR = '#kw-create-unit-dialog form, form[data-rotate-idempotency-on-edit]';
+
+function rotateFormIdempotencyKeyOnce(target: Element): void {
+  const form = target.closest<HTMLFormElement>(ROTATE_IDEMPOTENCY_FORM_SELECTOR);
+  if (!form || target.getAttribute('name') === 'idempotencyKey') return;
+  if (form.dataset.idemRotated === '1') return;
+  form.dataset.idemRotated = '1';
+  rotateFormIdempotencyKey(form);
 }
 
-function rotateCreateUnitIdempotencyKey(target: Element): void {
-  const form = target.closest('#kw-create-unit-dialog form');
-  if (!form || target.getAttribute('name') === 'idempotencyKey') return;
-  const keyInput = form.querySelector<HTMLInputElement>('input[name="idempotencyKey"]');
-  const nextKey = resolveFreshUuid();
-  if (keyInput && nextKey) keyInput.value = nextKey;
+function clearFormIdemRotated(target: Element): void {
+  const form = target.closest<HTMLFormElement>(ROTATE_IDEMPOTENCY_FORM_SELECTOR);
+  if (form) delete form.dataset.idemRotated;
+}
+
+function clearAllFormIdemRotated(): void {
+  for (const form of document.querySelectorAll<HTMLFormElement>(ROTATE_IDEMPOTENCY_FORM_SELECTOR)) {
+    delete form.dataset.idemRotated;
+  }
+}
+
+function handleFormReset(evt: Event): void {
+  if (evt.target instanceof Element) clearFormIdemRotated(evt.target);
 }
 
 function handleFormInputOrChange(evt: Event): void {
@@ -910,7 +932,7 @@ function handleFormInputOrChange(evt: Event): void {
   syncFormByScope(target);
   syncOrderEditorIfLineItemField(target);
   syncPublicFormIfQty(target);
-  rotateCreateUnitIdempotencyKey(target);
+  rotateFormIdempotencyKeyOnce(target);
   if (evt.type === 'change') handleChangeEvent(target);
 }
 
@@ -933,9 +955,9 @@ function isSubmitMinUnsatisfied(form: HTMLFormElement | null): boolean {
 
 function setFormLockAttr(form: HTMLFormElement, locked: boolean): void {
   if (locked) {
-    form.dataset.inviteRedeemLocked = '1';
+    form.dataset.submitLocked = '1';
   } else {
-    delete form.dataset.inviteRedeemLocked;
+    delete form.dataset.submitLocked;
   }
 }
 
@@ -1022,12 +1044,8 @@ function extractBeforeRequestPath(detail: HtmxBeforeSwapDetail | undefined, form
   return (detail ? extractBeforeSwapRawPath(detail) : undefined) ?? form.getAttribute('hx-post');
 }
 
-function isBridgeRetryRequest(detail: HtmxBeforeSwapDetail | undefined): boolean {
-  return detail?.requestConfig?.headers?.['X-KW-Retry'] === '1';
-}
-
 function isPendingAuthRetryResponse(detail: HtmxBeforeSwapDetail | undefined): boolean {
-  return detail?.xhr?.status === 401 && !isBridgeRetryRequest(detail);
+  return detail?.xhr?.status === 401 && !isRetryRequest(detail);
 }
 
 function resolveProfileInviteForm(evt: Event, detail: HtmxBeforeSwapDetail | undefined): HTMLFormElement | null {
@@ -1040,7 +1058,7 @@ function resolveProfileInviteForm(evt: Event, detail: HtmxBeforeSwapDetail | und
 function handleAcceptInviteBeforeRequest(evt: Event): void {
   const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
   const form = resolveProfileInviteForm(evt, detail);
-  if (!form || isBridgeRetryRequest(detail)) return;
+  if (!form || isRetryRequest(detail)) return;
   if (isInviteRedeemActive()) {
     evt.preventDefault();
     return;
@@ -1058,10 +1076,16 @@ function unlockAfterTargetRetry(target: Element | null, gen: number): void {
   });
 }
 
+function isActiveLeg1Settlement(evt: Event, detail: HtmxBeforeSwapDetail | undefined): boolean {
+  if (isStaleAuthXhr(detail?.xhr)) return false;
+  const form = resolveProfileInviteForm(evt, detail);
+  return Boolean(form && form === activeInviteForm);
+}
+
 function handleAcceptInviteLeg1Settled(evt: Event): void {
   if (!isInviteRedeemActive() || inviteFallbackPending) return;
   const detail = (evt as CustomEvent<HtmxBeforeSwapDetail | undefined>).detail;
-  if (!resolveProfileInviteForm(evt, detail)) return;
+  if (!isActiveLeg1Settlement(evt, detail)) return;
   const gen = inviteRedeemGen;
   if (isPendingAuthRetryResponse(detail)) {
     unlockAfterTargetRetry(document.getElementById('kw-accept-invite-result'), gen);
@@ -1183,11 +1207,7 @@ function notifyUnitRefreshError(seq: number, aborted: boolean): void {
   }
 }
 
-function handleUnitDetailRefresh(evt: Event): void {
-  const main = document.getElementById(MAIN_CONTENT_ID);
-  if (!main || !isEventInsideElement(evt, main)) return;
-  const refresh = resolveUnitDetailRefreshRoot(main);
-  if (!refresh) return;
+async function runUnitDetailRefresh(main: HTMLElement, refresh: { root: Element; url: string }): Promise<void> {
   const seq = getCurrentRenderSeq();
   htmx.trigger?.(refresh.root, 'htmx:abort');
   let aborted = false;
@@ -1196,13 +1216,22 @@ function handleUnitDetailRefresh(evt: Event): void {
   };
   refresh.root.addEventListener('htmx:sendAbort', onSendAbort);
   seedTargetRenderSeq(main, seq);
-  void Promise.resolve(htmx.ajax('get', refresh.url, { target: main, source: refresh.root, swap: 'innerHTML' }))
-    .catch(() => {
-      notifyUnitRefreshError(seq, aborted);
-    })
-    .finally(() => {
-      refresh.root.removeEventListener('htmx:sendAbort', onSendAbort);
-    });
+  try {
+    await htmx.ajax('get', refresh.url, { target: main, source: refresh.root, swap: 'innerHTML' });
+    await awaitPendingTargetRetry(main);
+  } catch {
+    notifyUnitRefreshError(seq, aborted);
+  } finally {
+    refresh.root.removeEventListener('htmx:sendAbort', onSendAbort);
+  }
+}
+
+function handleUnitDetailRefresh(evt: Event): void {
+  const main = document.getElementById(MAIN_CONTENT_ID);
+  if (!main || !isEventInsideElement(evt, main)) return;
+  const refresh = resolveUnitDetailRefreshRoot(main);
+  if (!refresh) return;
+  void runUnitDetailRefresh(main, refresh);
 }
 
 function handleAfterSwap(evt: Event): void {
@@ -1226,11 +1255,13 @@ function handleAuthCleared(): void {
   resetAdminTransferState();
   resetReadOnlyQueueState();
   resetInviteRedeemState();
+  clearAllFormIdemRotated();
 }
 
 export function installFormInteractions(): () => void {
   document.addEventListener('click', handleFormClick);
-  document.addEventListener('submit', handleFormSubmit);
+  document.addEventListener('submit', handleFormSubmit, true);
+  document.addEventListener('reset', handleFormReset);
   document.addEventListener('input', handleFormInputOrChange);
   document.addEventListener('change', handleFormInputOrChange);
   document.addEventListener('kw:admin-users-refresh', handleAdminUsersRefresh);
@@ -1250,7 +1281,8 @@ export function installFormInteractions(): () => void {
   return () => {
     handleAuthCleared();
     document.removeEventListener('click', handleFormClick);
-    document.removeEventListener('submit', handleFormSubmit);
+    document.removeEventListener('submit', handleFormSubmit, true);
+    document.removeEventListener('reset', handleFormReset);
     document.removeEventListener('input', handleFormInputOrChange);
     document.removeEventListener('change', handleFormInputOrChange);
     document.removeEventListener('kw:admin-users-refresh', handleAdminUsersRefresh);

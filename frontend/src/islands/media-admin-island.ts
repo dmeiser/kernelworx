@@ -178,7 +178,11 @@ export class KwQrUploader extends HTMLElement {
   private cancelBtn!: HTMLButtonElement;
   private uploadBtn!: HTMLButtonElement;
   private onDialogClose = (): void => {
-    if (!this.uploading) this.resetSelection();
+    if (this.uploading) {
+      this.clearFileSelection();
+      return;
+    }
+    this.resetSelection();
   };
   private onDialogCancel = (evt: Event): void => {
     if (this.uploading) evt.preventDefault();
@@ -325,7 +329,7 @@ export class KwQrUploader extends HTMLElement {
     this.uploadBtn.disabled = false;
   }
 
-  private resetSelection(): void {
+  private clearFileSelection(): void {
     this.selectedFile = null;
     this.input.value = '';
     this.revokePreview();
@@ -333,6 +337,10 @@ export class KwQrUploader extends HTMLElement {
     this.previewBox.setAttribute('hidden', '');
     this.dropzone.removeAttribute('hidden');
     this.uploadBtn.disabled = true;
+  }
+
+  private resetSelection(): void {
+    this.clearFileSelection();
     setStatus(this.statusSlot, 'info', null);
   }
 
@@ -366,8 +374,9 @@ export class KwQrUploader extends HTMLElement {
     setStatus(this.statusSlot, 'error', err instanceof Error ? err.message : 'Upload failed');
   }
 
-  private clearBusyAfterUpload(uploadId: number): void {
+  private clearBusyAfterUpload(uploadId: number, guardActive: boolean): void {
     if (!this.isConnected || this.activeUploadId !== uploadId) return;
+    if (!guardActive) setStatus(this.statusSlot, 'info', null);
     this.setBusy(false);
   }
 
@@ -384,7 +393,7 @@ export class KwQrUploader extends HTMLElement {
     } catch (err: unknown) {
       this.reportUploadError(err, guard());
     } finally {
-      this.clearBusyAfterUpload(uploadId);
+      this.clearBusyAfterUpload(uploadId, guard());
     }
   }
 

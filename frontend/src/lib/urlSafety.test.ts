@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   hasAsciiControlChar,
   hasUrlCredentials,
@@ -10,6 +10,10 @@ import {
 } from './urlSafety';
 
 describe('urlSafety', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   describe('hasAsciiControlChar', () => {
     it('returns false for empty, printable ASCII, and UTF-8 strings', () => {
       expect(hasAsciiControlChar('')).toBe(false);
@@ -84,6 +88,10 @@ describe('urlSafety', () => {
       for (const url of [
         'https://amazonaws.com/bucket',
         'https://.amazonaws.com/bucket',
+        'https://..amazonaws.com/bucket',
+        'https://.s3.amazonaws.com/bucket',
+        'https://a..b.amazonaws.com/bucket',
+        'https://a..amazonaws.com/bucket',
         'https://evilamazonaws.com/bucket',
         'https://bucket.amazonaws.com.evil.test/bucket',
         'https://s3.example.com/bucket',
@@ -100,6 +108,13 @@ describe('urlSafety', () => {
       ]) {
         expect(isSafePresignedUploadUrl(url)).toBe(false);
       }
+    });
+
+    it('rejects http loopback URLs when page origin is not loopback', () => {
+      vi.stubGlobal('location', { ...window.location, hostname: 'app.kernelworx.app' });
+      expect(isSafePresignedUploadUrl('http://localhost:4566/bucket')).toBe(false);
+      expect(isSafePresignedUploadUrl('http://127.0.0.1:4566/bucket')).toBe(false);
+      expect(isSafePresignedUploadUrl('https://bucket.s3.us-east-1.amazonaws.com/key')).toBe(true);
     });
   });
 
@@ -132,6 +147,12 @@ describe('urlSafety', () => {
         expect(isSafeQrImageUrl(url)).toBe(false);
       }
     });
+
+    it('rejects http loopback URLs when page origin is not loopback', () => {
+      vi.stubGlobal('location', { ...window.location, hostname: 'app.kernelworx.app' });
+      expect(isSafeQrImageUrl('http://localhost:4566/bucket/qr.png')).toBe(false);
+      expect(isSafeQrImageUrl('https://cdn.example.com/qr.png')).toBe(true);
+    });
   });
 
   describe('resolveSameOriginPathname', () => {
@@ -141,9 +162,16 @@ describe('urlSafety', () => {
       expect(resolveSameOriginPathname(`${window.location.origin}/api/ui/units/1?a=1`)).toBe('/api/ui/units/1');
     });
 
-    it('rejects cross-origin, malformed, control-char, blank, and non-string values', () => {
+    it('rejects cross-origin, protocol-relative, backslash, credential, relative, malformed, control-char, blank, and non-string values', () => {
       for (const value of [
         'https://evil.example/api/ui/units/1',
+        '//evil.example/api/ui/units/1',
+        '/\\evil.example/api',
+        '/api/ui/a\\b',
+        `${window.location.origin}/api/ui/a\\b`,
+        'api/ui/units/1',
+        `${window.location.protocol}//user:pass@${window.location.host}/api/ui/units/1`,
+        `${window.location.protocol}//user@${window.location.host}/api/ui/units/1`,
         'http://[bad',
         '/api/ui/a\nb',
         '',

@@ -18,6 +18,7 @@ import {
   installHtmxBridge,
   isAuthApiPath,
   isMfaRequiredResponse,
+  isRetryRequest,
   isStaleAuthXhr,
   MAIN_CONTENT_ID,
   openMfaDialog,
@@ -1457,6 +1458,32 @@ describe('shell/htmxBridge', () => {
     document.body.dispatchEvent(new CustomEvent('htmx:sendError'));
     expect(document.querySelectorAll('.kw-toast')).toHaveLength(beforeManaged + 1);
 
+    expect(isRetryRequest(undefined)).toBe(false);
+    expect(isRetryRequest({ requestConfig: { headers: {} } })).toBe(false);
+    expect(isRetryRequest({ requestConfig: { headers: { 'X-KW-Retry': '1' } } })).toBe(true);
+
+    netErr.textContent = '';
+    const staleTransportXhr = Object.assign(new EventTarget(), {
+      abort: vi.fn(),
+      status: 0,
+      getResponseHeader: () => null,
+    }) as unknown as XMLHttpRequest;
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', {
+        detail: { target: document.body, xhr: staleTransportXhr, requestConfig: { path: '/api/ui/units' } },
+      }),
+    );
+    clearCachedToken();
+    const beforeStale = document.querySelectorAll('#kw-toast-region .kw-toast').length;
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:sendError', { detail: { xhr: staleTransportXhr, requestConfig: { elt: netForm } } }),
+    );
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:timeout', { detail: { xhr: staleTransportXhr, requestConfig: { elt: netForm } } }),
+    );
+    expect(document.querySelectorAll('#kw-toast-region .kw-toast')).toHaveLength(beforeStale);
+    expect(netErr.textContent).toBe('');
+
     disposeBridge?.();
     disposeBridge = null;
     document.body.dispatchEvent(new CustomEvent('htmx:sendError'));
@@ -1920,6 +1947,7 @@ describe('shell/htmxBridge', () => {
       '<form id="retarget-form" hx-target-409="#tiny-err" hx-target-422="#form-err"><button type="submit" id="save-btn">Save</button></form>' +
       '<form id="explicit-404-form" hx-target-404="#err-404" hx-target-422="#form-err"><button type="submit" id="del-btn">Del</button></form>';
     const main = document.getElementById('kw-main-content')!;
+    const tinyErr = document.getElementById('tiny-err')!;
     const formErr = document.getElementById('form-err')!;
     const err404 = document.getElementById('err-404')!;
     const saveBtn = document.getElementById('save-btn')!;
@@ -1975,7 +2003,8 @@ describe('shell/htmxBridge', () => {
       }),
     );
     expect(formErr.textContent).toContain('Unit not found');
-    expect(document.body.textContent).toContain('Unit not found');
+    expect(tinyErr.textContent).toBe('');
+    expect(document.getElementById('kw-toast-region')?.textContent).toContain('Unit not found');
 
     document.body.dispatchEvent(
       new CustomEvent('htmx:responseError', {
@@ -2006,7 +2035,8 @@ describe('shell/htmxBridge', () => {
         },
       }),
     );
-    expect(document.body.textContent).toContain('No source element');
+    expect(document.getElementById('kw-toast-region')?.textContent).toContain('No source element');
+    expect(tinyErr.textContent).toBe('');
 
     const drawer = document.createElement('aside');
     drawer.className = 'kw-drawer';

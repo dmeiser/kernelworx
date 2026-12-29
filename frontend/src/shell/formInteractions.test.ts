@@ -1458,7 +1458,7 @@ describe('shell/formInteractions', () => {
     document.body.dispatchEvent(
       new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: navOldForm } }),
     );
-    expect(navOldForm.dataset.inviteRedeemLocked).toBe('1');
+    expect(navOldForm.dataset.submitLocked).toBe('1');
     navOldForm.remove();
     const freshForm = document.createElement('form');
     freshForm.setAttribute('data-accept-invite-form', '');
@@ -1477,9 +1477,9 @@ describe('shell/formInteractions', () => {
         detail: { elt: freshForm, requestConfig: { path: '/api/ui/units/invites/redeem' } },
       }),
     );
-    expect(freshForm.dataset.inviteRedeemLocked).toBe('1');
+    expect(freshForm.dataset.submitLocked).toBe('1');
     document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: freshForm } }));
-    expect(freshForm.dataset.inviteRedeemLocked).toBeUndefined();
+    expect(freshForm.dataset.submitLocked).toBeUndefined();
     expect(freshSubmit.disabled).toBe(true);
     freshInput.value = 'NEWCODE';
     document.body.dispatchEvent(
@@ -1502,9 +1502,9 @@ describe('shell/formInteractions', () => {
         detail: { elt: freshForm, xhr: { status: 401 }, requestConfig: { headers: {} } },
       }),
     );
-    expect(freshForm.dataset.inviteRedeemLocked).toBe('1');
+    expect(freshForm.dataset.submitLocked).toBe('1');
     resolveLeg1Retry();
-    await vi.waitFor(() => expect(freshForm.dataset.inviteRedeemLocked).toBeUndefined());
+    await vi.waitFor(() => expect(freshForm.dataset.submitLocked).toBeUndefined());
     expect(freshSubmit.disabled).toBe(false);
 
     // Leg 2 awaits pending target retry before unlocking.
@@ -1517,11 +1517,41 @@ describe('shell/formInteractions', () => {
       }),
     );
     await vi.waitFor(() => expect(typeof resolveLeg2Retry).toBe('function'));
-    expect(freshForm.dataset.inviteRedeemLocked).toBe('1');
+    expect(freshForm.dataset.submitLocked).toBe('1');
     resolveLeg2Retry();
-    await vi.waitFor(() => expect(freshForm.dataset.inviteRedeemLocked).toBeUndefined());
+    await vi.waitFor(() => expect(freshForm.dataset.submitLocked).toBeUndefined());
 
-    // Create Unit dialog rotates idempotencyKey when user edits a field (but not key itself).
+    // Capture-phase submit interception blocks bubble-phase listeners while locked.
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', { cancelable: true, detail: { elt: freshForm } }),
+    );
+    let bubbleSawPrevented: boolean | null = null;
+    freshForm.addEventListener(
+      'submit',
+      (evt) => {
+        bubbleSawPrevented = evt.defaultPrevented;
+      },
+      { once: true },
+    );
+    freshForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(bubbleSawPrevented).toBe(true);
+
+    // Settlement from a different accept-invite form or stale auth XHR leaves active form locked.
+    const rivalForm = document.createElement('form');
+    rivalForm.setAttribute('data-accept-invite-form', '');
+    rivalForm.setAttribute('hx-post', '/api/ui/profiles/invites/redeem');
+    document.body.appendChild(rivalForm);
+    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: rivalForm } }));
+    expect(freshForm.dataset.submitLocked).toBe('1');
+
+    const staleLeg1Spy = vi.spyOn(bridge, 'isStaleAuthXhr').mockReturnValue(true);
+    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: freshForm } }));
+    expect(freshForm.dataset.submitLocked).toBe('1');
+    staleLeg1Spy.mockRestore();
+    document.body.dispatchEvent(new CustomEvent('htmx:afterRequest', { detail: { elt: freshForm } }));
+    expect(freshForm.dataset.submitLocked).toBeUndefined();
+
+    // Create Unit dialog and opt-in forms skip idempotencyKey input and rotate once per edit cycle.
     const createDlg = document.createElement('dialog');
     createDlg.id = 'kw-create-unit-dialog';
     createDlg.innerHTML =
@@ -1529,10 +1559,50 @@ describe('shell/formInteractions', () => {
     document.body.appendChild(createDlg);
     const keyInput = createDlg.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!;
     const cityInput = createDlg.querySelector<HTMLInputElement>('input[name="city"]')!;
+    const createForm = createDlg.querySelector<HTMLFormElement>('form')!;
     keyInput.dispatchEvent(new Event('input', { bubbles: true }));
     expect(keyInput.value).toBe('orig-key');
     cityInput.dispatchEvent(new Event('input', { bubbles: true }));
-    expect(keyInput.value).not.toBe('orig-key');
+    const firstRotated = keyInput.value;
+    expect(firstRotated).not.toBe('orig-key');
+    expect(createForm.dataset.idemRotated).toBe('1');
+    cityInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(keyInput.value).toBe(firstRotated);
+
+    createForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(createForm.dataset.idemRotated).toBeUndefined();
+    cityInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const afterSubmitRotated = keyInput.value;
+    expect(afterSubmitRotated).not.toBe(firstRotated);
+
+    createForm.dispatchEvent(new Event('reset', { bubbles: true }));
+    expect(createForm.dataset.idemRotated).toBeUndefined();
+    cityInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const afterResetRotated = keyInput.value;
+    expect(afterResetRotated).not.toBe(afterSubmitRotated);
+
+    document.dispatchEvent(new Event('reset'));
+    expect(createForm.dataset.idemRotated).toBe('1');
+
+    const optInForm = document.createElement('form');
+    optInForm.setAttribute('data-rotate-idempotency-on-edit', '');
+    optInForm.innerHTML = '<input name="idempotencyKey" value="opt-key"><input name="qty" value="2">';
+    document.body.appendChild(optInForm);
+    const optKey = optInForm.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!;
+    const optQty = optInForm.querySelector<HTMLInputElement>('input[name="qty"]')!;
+    optKey.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(optKey.value).toBe('opt-key');
+    optQty.dispatchEvent(new Event('input', { bubbles: true }));
+    const optRotated = optKey.value;
+    expect(optRotated).not.toBe('opt-key');
+    optQty.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(optKey.value).toBe(optRotated);
+
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    expect(createForm.dataset.idemRotated).toBeUndefined();
+    expect(optInForm.dataset.idemRotated).toBeUndefined();
+    optQty.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(optKey.value).not.toBe(optRotated);
   });
 
   it('filters join campaign options by selected profile and locks existing memberships', () => {
@@ -1634,6 +1704,20 @@ describe('shell/formInteractions', () => {
       throw undefined;
     });
     main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    await Promise.resolve();
+    expect(toastSpy).not.toHaveBeenCalled();
+
+    toastSpy.mockClear();
+    let rejectRetry!: (err: Error) => void;
+    vi.mocked(htmx.ajax).mockResolvedValueOnce(undefined);
+    vi.spyOn(bridge, 'awaitPendingTargetRetry').mockImplementationOnce(
+      () => new Promise<void>((_r, rej) => (rejectRetry = rej)),
+    );
+    main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    await vi.waitFor(() => expect(typeof rejectRetry).toBe('function'));
+    root.dispatchEvent(new CustomEvent('htmx:sendAbort'));
+    rejectRetry(new Error('retry aborted'));
+    await Promise.resolve();
     await Promise.resolve();
     expect(toastSpy).not.toHaveBeenCalled();
   });

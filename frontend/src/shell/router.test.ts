@@ -14,6 +14,7 @@ import {
   renderCurrentRoute,
   resolveRoute,
   restoreModalDrawerIfNoOpenDialog,
+  rotateFormIdempotencyKey,
   seedTargetRenderSeq,
   setModalDrawerHidden,
   syncActiveNav,
@@ -148,8 +149,36 @@ describe('shell/router', () => {
     expect(resolveRoute('/units/UNIT%231')).toEqual({ kind: 'authed', apiPath: '/api/ui/units/UNIT%231' });
     expect(resolveRoute('/units/UNIT%231/campaigns/CAMP%232')).toEqual({
       kind: 'authed',
+      shellPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232/shell?tab=overview',
       apiPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232',
+      panelId: 'kw-uc-tab-panel',
     });
+    expect(resolveRoute('/units/UNIT%231/campaigns/CAMP%232/overview')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232/shell?tab=overview',
+      apiPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232',
+      panelId: 'kw-uc-tab-panel',
+    });
+    expect(resolveRoute('/units/UNIT%231/campaigns/CAMP%232/inventory')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232/shell?tab=inventory',
+      apiPath: '/api/ui/inventory/unit-campaigns/CAMP%232/panel',
+      panelId: 'kw-uc-tab-panel',
+    });
+    expect(resolveRoute('/units/UNIT%231/campaigns/CAMP%232/fulfillment')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/units/UNIT%231/campaigns/CAMP%232/shell?tab=fulfillment',
+      apiPath: '/api/ui/inventory/unit-campaigns/CAMP%232/fulfillment',
+      panelId: 'kw-uc-tab-panel',
+    });
+    expect(resolveRoute('/units/UNIT#1/campaigns/UC#2/inventory')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=inventory',
+      apiPath: '/api/ui/inventory/unit-campaigns/UC%232/panel',
+      panelId: 'kw-uc-tab-panel',
+    });
+    expect(resolveRoute('/units/u1/campaigns/uc1/unknown')).toEqual({ kind: 'unknown' });
+    expect(resolveRoute('/units/u1/campaigns/uc1/toString')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/units/u-1/reports')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/admin/user-data/ACCOUNT%239')).toEqual({
       kind: 'authed',
@@ -230,6 +259,19 @@ describe('shell/router', () => {
     expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/profiles/p1/campaigns-shell', expect.anything());
     expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/campaigns/by-profile/p1', expect.anything());
     expect(document.getElementById(bridge.MAIN_CONTENT_ID)?.hasAttribute('hx-indicator')).toBe(false);
+
+    vi.mocked(htmx.ajax).mockClear();
+    vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
+      const target = (opts as { target: HTMLElement }).target;
+      target.innerHTML = '<div data-kw-unit-campaign-panel></div>';
+    });
+    await renderCurrentRoute('/units/u1/campaigns/uc1/inventory');
+    expect(htmx.ajax).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/units/u1/campaigns/uc1/shell?tab=inventory',
+      expect.anything(),
+    );
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/inventory/unit-campaigns/uc1/panel', expect.anything());
 
     vi.mocked(htmx.ajax).mockClear();
     vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
@@ -957,14 +999,14 @@ describe('shell/router', () => {
 
     mountRouter();
     const lockedForm = document.createElement('form');
-    lockedForm.dataset.inviteRedeemLocked = '1';
+    lockedForm.dataset.submitLocked = '1';
     lockedForm.innerHTML = '<input data-enable-submit-min="1" value="ABC"><button type="submit" disabled>Go</button>';
     document.body.appendChild(lockedForm);
     const lockedInput = lockedForm.querySelector<HTMLInputElement>('input')!;
     const lockedSubmit = lockedForm.querySelector<HTMLButtonElement>('button')!;
     lockedInput.dispatchEvent(new Event('input', { bubbles: true }));
     expect(lockedSubmit.disabled).toBe(true);
-    delete lockedForm.dataset.inviteRedeemLocked;
+    delete lockedForm.dataset.submitLocked;
     lockedInput.dispatchEvent(new Event('input', { bubbles: true }));
     expect(lockedSubmit.disabled).toBe(false);
 
@@ -996,5 +1038,15 @@ describe('shell/router', () => {
     const rotatedKey = resetDialog.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')?.value;
     expect(rotatedKey).toBeTruthy();
     expect(rotatedKey).not.toBe('old-key');
+
+    const directForm = document.createElement('form');
+    directForm.innerHTML = '<input name="idempotencyKey" value="seed-key">';
+    rotateFormIdempotencyKey(directForm);
+    const directKey = directForm.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')?.value;
+    expect(directKey).toBeTruthy();
+    expect(directKey).not.toBe('seed-key');
+
+    const noKeyForm = document.createElement('form');
+    expect(() => rotateFormIdempotencyKey(noKeyForm)).not.toThrow();
   });
 });

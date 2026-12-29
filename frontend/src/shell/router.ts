@@ -19,10 +19,12 @@ import { renderAuthPage, renderLandingPage, renderPrivacyPage, renderStoryPage }
 const APP_ROOT_ID = 'app';
 const CAMPAIGN_PANEL_ID = 'kw-campaign-tab-panel';
 const PROFILE_CAMPAIGNS_PANEL_ID = 'kw-profile-campaigns-panel';
+const UNIT_CAMPAIGN_PANEL_ID = 'kw-uc-tab-panel';
 const SILENT_INDICATOR_ATTR = 'hx-indicator';
 const PANEL_SELECTORS_BY_ID: Record<string, string> = {
   'kw-campaign-tab-panel': '[data-kw-campaign-panel]',
   'kw-profile-campaigns-panel': '[data-kw-profile-campaigns-panel]',
+  'kw-uc-tab-panel': '[data-kw-unit-campaign-panel]',
   'kw-user-data-tab-panel': '[data-kw-admin-user-panel]',
 };
 let renderSeq = 0;
@@ -218,6 +220,29 @@ function resolveCampaignSubRoute(pathname: string): ResolvedRoute | null {
   return matchBareCampaignRoute(pathname);
 }
 
+const UNIT_CAMPAIGN_TAB_ROUTES: Record<string, (uid: string, ucId: string) => string> = {
+  overview: (uid, ucId) => `/api/ui/units/${uid}/campaigns/${ucId}`,
+  inventory: (_uid, ucId) => `/api/ui/inventory/unit-campaigns/${ucId}/panel`,
+  fulfillment: (_uid, ucId) => `/api/ui/inventory/unit-campaigns/${ucId}/fulfillment`,
+};
+
+function buildUnitCampaignRoute(uidRaw: string, ucIdRaw: string, tab: string): ResolvedRoute {
+  const uid = safeEncodeSegment(uidRaw);
+  const ucId = safeEncodeSegment(ucIdRaw);
+  return {
+    kind: 'authed',
+    shellPath: `/api/ui/units/${uid}/campaigns/${ucId}/shell?tab=${tab}`,
+    apiPath: UNIT_CAMPAIGN_TAB_ROUTES[tab](uid, ucId),
+    panelId: UNIT_CAMPAIGN_PANEL_ID,
+  };
+}
+
+function matchUnitCampaignTabRoute(pathname: string): ResolvedRoute | null {
+  const match = /^\/units\/([^/]+)\/campaigns\/([^/]+)\/([^/]+)\/?$/.exec(pathname);
+  if (!match || !Object.hasOwn(UNIT_CAMPAIGN_TAB_ROUTES, match[3])) return null;
+  return buildUnitCampaignRoute(match[1], match[2], match[3]);
+}
+
 const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
   (p) =>
     matchRegex(p, /^\/o\/([^/]+)\/([^/]+)\/?$/, (m) => ({
@@ -250,11 +275,9 @@ const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
       kind: 'authed',
       apiPath: `/api/ui/catalogs/${safeEncodeSegment(m[1])}/preview`,
     })),
+  matchUnitCampaignTabRoute,
   (p) =>
-    matchRegex(p, /^\/units\/([^/]+)\/campaigns\/([^/]+)\/?$/, (m) => ({
-      kind: 'authed',
-      apiPath: `/api/ui/units/${safeEncodeSegment(m[1])}/campaigns/${safeEncodeSegment(m[2])}`,
-    })),
+    matchRegex(p, /^\/units\/([^/]+)\/campaigns\/([^/]+)\/?$/, (m) => buildUnitCampaignRoute(m[1], m[2], 'overview')),
   (p) =>
     matchRegex(p, /^\/units\/([^/]+)\/?$/, (m) => ({
       kind: 'authed',
@@ -657,7 +680,7 @@ function clearDialogErrorSlots(node: HTMLDialogElement): void {
   }
 }
 
-function rotateFormIdempotencyKey(form: HTMLFormElement): void {
+export function rotateFormIdempotencyKey(form: HTMLFormElement): void {
   const input = form.querySelector('input[name="idempotencyKey"]');
   if (input instanceof HTMLInputElement && typeof crypto?.randomUUID === 'function') {
     input.value = crypto.randomUUID();
@@ -828,7 +851,7 @@ function handleDocumentClick(event: MouseEvent): void {
 }
 
 function computeSubmitMinDisabled(input: HTMLInputElement, rawMin: string): boolean {
-  if (input.form?.dataset.inviteRedeemLocked === '1') return true;
+  if (input.form?.dataset.submitLocked === '1') return true;
   return input.value.trim().length < Number(rawMin);
 }
 

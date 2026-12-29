@@ -5826,3 +5826,225 @@ kw-security-settings div:has(> .kw-settings-mfa-btn) {
   outline: 2px solid #7a0029;
   outline-offset: 2px;
 }
+
+.kw-unit-callout__link:hover {
+  filter: none;
+  color: #003865;
+  text-decoration: underline;
+}
+
+.kw-unit-callout__link:active {
+  filter: none;
+  color: #00265e;
+}
+
+.kw-unit-page .kw-breadcrumbs__link:hover {
+  color: #003865;
+}
+
+.kw-unit-page .kw-breadcrumbs__link:active {
+  color: #00265e;
+}
+
+.kw-unit-page .kw-breadcrumbs__item + .kw-breadcrumbs__item::before {
+  color: var(--kw-text);
+}
+
+.kw-unit-page .kw-btn--primary {
+  background-color: #004e89;
+  border-color: #004e89;
+  color: #ffffff;
+}
+
+.kw-unit-page .kw-btn--primary:hover {
+  filter: none;
+  background-color: #003865;
+  border-color: #003865;
+  color: #ffffff;
+}
+
+.kw-unit-page .kw-btn--primary:active {
+  filter: none;
+  background-color: #00265e;
+  border-color: #00265e;
+  color: #ffffff;
+}
+
+.kw-unit-page .kw-btn--outlined {
+  background-color: #ffffff;
+  color: #004e89;
+  border-color: #004e89;
+}
+
+.kw-unit-page .kw-btn--outlined:hover {
+  filter: none;
+  background-color: #e8f4fd;
+  color: #003865;
+  border-color: #003865;
+}
+
+.kw-unit-page .kw-btn--outlined:active {
+  filter: none;
+  background-color: #d6ecfc;
+  color: #00265e;
+  border-color: #00265e;
+}
+
+.kw-unit-page .kw-btn--outlined-danger:hover {
+  filter: none;
+  background-color: #fdecea;
+  color: #7a0029;
+  border-color: #7a0029;
+}
+
+.kw-unit-page .kw-btn--outlined-danger:active {
+  filter: none;
+  background-color: #fbd5d2;
+  color: #5c001f;
+  border-color: #5c001f;
+}
+
+.kw-unit-page .kw-btn--text {
+  color: #004e89;
+}
+
+.kw-unit-page .kw-btn--text:hover {
+  filter: none;
+  color: #003865;
+  background-color: transparent;
+  text-decoration: underline;
+}
+
+.kw-unit-page .kw-btn--text:active {
+  filter: none;
+  color: #00265e;
+  background-color: transparent;
+}
+
+.kw-btn--unit-danger:hover {
+  filter: none;
+}
+
+.kw-btn--unit-danger:active {
+  filter: none;
+  background-color: #5c001f;
+  border-color: #5c001f;
+}
+
+.kw-unit-page .kw-tab {
+  color: #333333;
+}
+
+.kw-unit-page .kw-tab:hover {
+  filter: none;
+  color: #004e89;
+  background-color: #e8f4fd;
+}
+
+.kw-unit-page .kw-tab:active {
+  filter: none;
+  color: #003865;
+}
+
+.kw-unit-page .kw-tab--active,
+.kw-unit-page .kw-tab[aria-selected='true'] {
+  color: #003865;
+}
+
+.kw-unit-page .kw-tab--active:hover,
+.kw-unit-page .kw-tab[aria-selected='true']:hover {
+  filter: none;
+  color: #003865;
+  background-color: #e8f4fd;
+}
+
+.kw-unit-page .kw-tab--active::after,
+.kw-unit-page .kw-tab[aria-selected='true']::after {
+  background-color: #004e89;
+}
+
+body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
+  color: inherit;
+}
+
+.kw-unit-page .kw-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 32px 16px;
+}
+
+.kw-unit-page .kw-empty-state__icon {
+  width: 40px;
+  height: 40px;
+  font-size: 2.5rem;
+  color: var(--kw-text);
+}
+
+.kw-unit-page .kw-empty-state__title {
+  margin: 0;
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: #1a1a1a;
+}
+
+.kw-unit-page .kw-empty-state__message {
+  margin: 0;
+  max-width: 48ch;
+  color: var(--kw-text);
+}
+
+.kw-unit-page .kw-empty-state__actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.kw-unit-needs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.kw-unit-need-card {
+  background-color: #ffffff;
+  border: 1px solid #595959;
+  border-radius: var(--kw-radius-md);
+  padding: 16px;
+}
+
+.kw-unit-need-card--primary {
+  border: 2px solid #004e89;
+  background-color: #e8f4fd;
+}
+
+.kw-unit-need-card__label {
+  color: #1a1a1a;
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+
+.kw-unit-need-card__value {
+  color: #003865;
+  font-weight: 700;
+  font-size: 1.5rem;
+}
+
+.kw-unit-table-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.kw-unit-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px 16px;
+  align-items: end;
+}

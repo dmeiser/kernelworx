@@ -33,33 +33,59 @@ function parseCredentialFreeUrl(rawUrl: unknown): URL | null {
 
 function isAwsSubdomain(hostname: string): boolean {
   const host = hostname.toLowerCase();
-  return host.endsWith(AWS_DOMAIN_SUFFIX) && host.length > AWS_DOMAIN_SUFFIX.length;
+  if (!host.endsWith(AWS_DOMAIN_SUFFIX)) return false;
+  const prefix = host.slice(0, -AWS_DOMAIN_SUFFIX.length);
+  return prefix.split('.').every((label) => label.length > 0);
 }
 
 export function isLoopbackHostname(hostname: string): boolean {
   return LOOPBACK_HOSTNAMES.has(hostname.toLowerCase());
 }
 
+function isLoopbackPageOrigin(): boolean {
+  return typeof window !== 'undefined' && isLoopbackHostname(window.location.hostname);
+}
+
+function isAllowedHttpLoopbackUrl(url: URL): boolean {
+  return url.protocol === 'http:' && isLoopbackPageOrigin() && isLoopbackHostname(url.hostname);
+}
+
 export function isSafePresignedUploadUrl(rawUrl: unknown): boolean {
   const url = parseCredentialFreeUrl(rawUrl);
   if (!url) return false;
   if (url.protocol === 'https:') return isAwsSubdomain(url.hostname);
-  return url.protocol === 'http:' && isLoopbackHostname(url.hostname);
+  return isAllowedHttpLoopbackUrl(url);
 }
 
 export function isSafeQrImageUrl(rawUrl: unknown): boolean {
   const url = parseCredentialFreeUrl(rawUrl);
   if (!url) return false;
   if (url.protocol === 'https:') return url.hostname.length > 0;
-  return url.protocol === 'http:' && isLoopbackHostname(url.hostname);
+  return isAllowedHttpLoopbackUrl(url);
+}
+
+function tryParseUrl(rawPath: string, base?: string): URL | null {
+  try {
+    return base ? new URL(rawPath, base) : new URL(rawPath);
+  } catch {
+    return null;
+  }
+}
+
+function parseSameOriginCandidate(rawPath: string): URL | null {
+  if (rawPath.startsWith('/')) {
+    return isRootRelativePath(rawPath) ? tryParseUrl(rawPath, window.location.origin) : null;
+  }
+  return rawPath.includes('\\') ? null : tryParseUrl(rawPath);
+}
+
+function isSameOriginCredentialFree(url: URL): boolean {
+  return url.origin === window.location.origin && !hasUrlCredentials(url);
 }
 
 export function resolveSameOriginPathname(rawPath: unknown): string | null {
   if (!isCleanNonBlankString(rawPath)) return null;
-  try {
-    const url = new URL(rawPath, window.location.origin);
-    return url.origin === window.location.origin ? url.pathname : null;
-  } catch {
-    return null;
-  }
+  const url = parseSameOriginCandidate(rawPath);
+  if (!url || !isSameOriginCredentialFree(url)) return null;
+  return url.pathname;
 }

@@ -675,12 +675,19 @@ describe('islands/media-admin-island', () => {
     vi.spyOn(bridge, 'authenticatedFetch').mockImplementationOnce(
       () => new Promise<Response>((r) => (resolveUpload = r)),
     );
+    const midRevokeUrl = vi.fn();
+    stubBlobUrlMethods(vi.fn().mockReturnValue('blob:mid-close'), midRevokeUrl);
     const dlg = document.createElement('dialog');
     const uploader = document.createElement('kw-qr-uploader');
     uploader.setAttribute('data-method-name', 'Venmo');
     dlg.appendChild(uploader);
     document.body.appendChild(dlg);
     const input = uploader.querySelector('input[type="file"]') as HTMLInputElement;
+    const previewBox = uploader.querySelector<HTMLElement>('.kw-qr-preview-box')!;
+    const dropzone = uploader.querySelector<HTMLElement>('.kw-qr-dropzone')!;
+    const uploadBtn = Array.from(uploader.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Upload'),
+    ) as HTMLButtonElement;
     Object.defineProperty(input, 'files', {
       value: [new File([new Uint8Array([1, 2, 3])], 'qr.png', { type: 'image/png' })],
       configurable: true,
@@ -689,17 +696,21 @@ describe('islands/media-admin-island', () => {
     const idleCancel = new Event('cancel', { cancelable: true });
     dlg.dispatchEvent(idleCancel);
     expect(idleCancel.defaultPrevented).toBe(false);
-    Array.from(uploader.querySelectorAll('button'))
-      .find((b) => b.textContent?.includes('Upload'))!
-      .click();
+    uploadBtn.click();
     const cancelEvt = new Event('cancel', { cancelable: true });
     dlg.dispatchEvent(cancelEvt);
     expect(cancelEvt.defaultPrevented).toBe(true);
     dlg.dispatchEvent(new Event('close'));
+    expect(input.value).toBe('');
+    expect(previewBox.hidden).toBe(true);
+    expect(dropzone.hidden).toBe(false);
+    expect(midRevokeUrl).toHaveBeenCalledWith('blob:mid-close');
+    expect(uploadBtn.disabled).toBe(true);
     expect(uploader.textContent).toContain('Uploading QR code...');
     await vi.waitFor(() => expect(typeof resolveUpload).toBe('function'));
     resolveUpload(new Response(null, { status: 500 }));
     await vi.waitFor(() => expect(uploader.textContent).toContain('Request failed (500)'));
+    expect(uploadBtn.disabled).toBe(true);
   });
 
   it('revokes stale preview URLs on uploader reconnect and standalone upload completion', async () => {
@@ -1023,6 +1034,7 @@ describe('islands/media-admin-island', () => {
     await flush();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(refreshSpy).not.toHaveBeenCalled();
+    expect(step2.uploader.textContent).not.toContain('Uploading QR code...');
     step2.uploader.remove();
 
     // 3. authEpoch changes while parsing ticketRes.json().
@@ -1039,6 +1051,7 @@ describe('islands/media-admin-island', () => {
     resolveJson({ uploadUrl: VALID_PRESIGNED_URL, fields: {}, s3Key: 'k.png' });
     await flush();
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(step3.uploader.textContent).not.toContain('Uploading QR code...');
     step3.uploader.remove();
 
     // 4. Disconnect during presigned upload POST.
@@ -1071,7 +1084,22 @@ describe('islands/media-admin-island', () => {
     resolveConfirm(new Response(null, { status: 200 }));
     await flush();
     expect(refreshSpy).not.toHaveBeenCalled();
+    expect(step5.uploader.textContent).not.toContain('Uploading QR code...');
     step5.uploader.remove();
+
+    // 5b. authEpoch changes while connected and presign rejects: clears uploading status and unlocks controls.
+    const step5b = mount();
+    let rejectStaleEpoch!: (err: Error) => void;
+    authFetch.mockImplementationOnce(() => new Promise<Response>((_r, rej) => (rejectStaleEpoch = rej)));
+    step5b.btn.click();
+    await vi.waitFor(() => expect(typeof rejectStaleEpoch).toBe('function'));
+    bridge.clearCachedToken();
+    rejectStaleEpoch(new Error('stale epoch boom'));
+    await flush();
+    expect(step5b.uploader.textContent).not.toContain('Uploading QR code...');
+    expect(step5b.uploader.textContent).not.toContain('stale epoch boom');
+    expect((step5b.uploader.querySelector('input[type="file"]') as HTMLInputElement).disabled).toBe(false);
+    step5b.uploader.remove();
 
     // 6. Disconnect before upload error rejects (must not write error into detached DOM).
     const step6 = mount();
