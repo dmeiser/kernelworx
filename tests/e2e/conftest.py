@@ -51,6 +51,17 @@ from botocore.exceptions import ClientError
 from dotenv import load_dotenv
 from playwright.sync_api import Browser, BrowserContext, Page, expect
 
+from tests.e2e.floci_helpers import (
+    aws_cli_endpoint_args,
+    aws_cli_env,
+    boto3_endpoint_kwargs,
+    ddb_table,
+    delete_profile_dependents,
+    delete_profile_unit_dependents,
+    delete_unit_tree,
+    loopback_aws_endpoint,
+    query_partition,
+)
 from tests.e2e.pages.catalogs_page import CatalogsPage
 from tests.e2e.pages.dashboard_page import DashboardPage
 from tests.e2e.pages.share_page import SharePage
@@ -122,165 +133,12 @@ def _handle_cleanup_error(message: str, exc: Exception) -> None:
     warnings.warn(formatted, stacklevel=2)
 
 
-_LOOPBACK_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1", "::1"})
 _KNOWN_USER_EMAIL_ENV_KEYS: tuple[str, ...] = (
     "TEST_OWNER_EMAIL",
     "TEST_CONTRIBUTOR_EMAIL",
     "TEST_READONLY_EMAIL",
     "TEST_SMOKE_EMAIL",
 )
-
-
-def _is_loopback_endpoint(url: str | None) -> bool:
-    if not url:
-        return False
-    candidate = url if "://" in url else f"http://{url}"
-    hostname = (urllib.parse.urlparse(candidate).hostname or "").lower()
-    return hostname in _LOOPBACK_HOSTS
-
-
-def _loopback_aws_endpoint() -> str | None:
-    endpoint = os.getenv("AWS_ENDPOINT_URL", "").strip()
-    return endpoint if _is_loopback_endpoint(endpoint) else None
-
-
-def _boto3_endpoint_kwargs() -> dict[str, str]:
-    endpoint = _loopback_aws_endpoint()
-    if not endpoint:
-        return {}
-    return {
-        "endpoint_url": endpoint,
-        "aws_access_key_id": "test",
-        "aws_secret_access_key": "test",
-    }
-
-
-def _aws_cli_endpoint_args() -> list[str]:
-    endpoint = _loopback_aws_endpoint()
-    return ["--endpoint-url", endpoint] if endpoint else []
-
-
-def _aws_cli_env() -> dict[str, str] | None:
-    if not _loopback_aws_endpoint():
-        return None
-    env = dict(os.environ)
-    env.setdefault("AWS_ACCESS_KEY_ID", "test")
-    env.setdefault("AWS_SECRET_ACCESS_KEY", "test")
-    return env
-
-
-def _cleanup_table_name(logical_name: str) -> str:
-    dashed = logical_name.replace("_", "-")
-    explicit = os.getenv(f"{logical_name.upper()}_TABLE_NAME", "").strip()
-    if explicit:
-        return explicit
-    catalogs_table = os.getenv("CATALOGS_TABLE_NAME", "").strip()
-    if "-catalogs-" in catalogs_table:
-        return catalogs_table.replace("-catalogs-", f"-{dashed}-", 1)
-    return f"kernelworx-{dashed}-ue1-floci"
-
-
-def _query_partition(table: Any, **query_kwargs: Any) -> Generator[dict[str, Any], None, None]:
-    last_key: dict[str, Any] | None = None
-    while True:
-        if last_key is not None:
-            query_kwargs["ExclusiveStartKey"] = last_key
-        response = table.query(**query_kwargs)
-        yield from response.get("Items", [])
-        last_key = response.get("LastEvaluatedKey")
-        if not last_key:
-            return
-
-
-def _delete_s3_prefix(s3_client: Any, bucket: str, prefix: str) -> None:
-    token: str | None = None
-    while True:
-        kwargs: dict[str, Any] = {"Bucket": bucket, "Prefix": prefix}
-        if token:
-            kwargs["ContinuationToken"] = token
-        try:
-            resp = s3_client.list_objects_v2(**kwargs)
-        except ClientError as exc:
-            if exc.response.get("Error", {}).get("Code") == "NoSuchBucket":
-                return
-            raise
-        for obj in resp.get("Contents", []):
-            s3_client.delete_object(Bucket=bucket, Key=obj["Key"])
-        if not resp.get("IsTruncated"):
-            return
-        token = resp.get("NextContinuationToken")
-        if not token:
-            return
-
-
-def _delete_unit_campaign_tree(uc_id: str, fallback_join_code: str, units: Any, ledger: Any) -> None:
-    join_codes: set[str] = {fallback_join_code} if fallback_join_code else set()
-    uc_meta = units.get_item(Key={"pk": uc_id, "sk": "METADATA"}).get("Item")
-    if uc_meta and uc_meta.get("joinCode"):
-        join_codes.add(str(uc_meta["joinCode"]))
-    for join_code in join_codes:
-        units.delete_item(Key={"pk": f"JOIN#{join_code}", "sk": "POINTER"})
-    for uc_item in _query_partition(units, KeyConditionExpression=Key("pk").eq(uc_id)):
-        if str(uc_item["sk"]).startswith("MEMBER#") and uc_item.get("campaignId"):
-            units.delete_item(Key={"pk": f"CAMPAIGN_JOIN#{uc_item['campaignId']}", "sk": "GUARD"})
-        units.delete_item(Key={"pk": uc_item["pk"], "sk": uc_item["sk"]})
-    for row in _query_partition(ledger, KeyConditionExpression=Key("pk").eq(uc_id)):
-        ledger.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
-
-
-def _delete_unit_tree(unit_id: str, units: Any, ledger: Any, s3_client: Any, exports_bucket: str) -> None:
-    for item in _query_partition(units, KeyConditionExpression=Key("pk").eq(unit_id)):
-        sk = str(item["sk"])
-        if sk.startswith("INVITE#") and item.get("inviteCode"):
-            units.delete_item(Key={"pk": f"INVITE#{item['inviteCode']}", "sk": "POINTER"})
-        elif sk.startswith("CAMPAIGN#") and item.get("unitCampaignId"):
-            _delete_unit_campaign_tree(str(item["unitCampaignId"]), str(item.get("joinCode") or ""), units, ledger)
-        units.delete_item(Key={"pk": item["pk"], "sk": item["sk"]})
-    if s3_client is not None and exports_bucket:
-        _delete_s3_prefix(s3_client, exports_bucket, f"payment-qr-codes/units/{unit_id.removeprefix('UNIT#')}/")
-
-
-def _delete_profile_unit_dependents(profile_id: str, units: Any, ledger: Any) -> None:
-    for member in _query_partition(
-        units,
-        IndexName="profileId-unitCampaignId-index",
-        KeyConditionExpression=Key("profileId").eq(profile_id),
-    ):
-        if member.get("campaignId"):
-            units.delete_item(Key={"pk": f"CAMPAIGN_JOIN#{member['campaignId']}", "sk": "GUARD"})
-        units.delete_item(Key={"pk": member["pk"], "sk": member["sk"]})
-    for row in _query_partition(
-        ledger,
-        IndexName="profileId-sk-index",
-        KeyConditionExpression=Key("profileId").eq(profile_id),
-    ):
-        ledger.delete_item(Key={"pk": row["pk"], "sk": row["sk"]})
-
-
-def _delete_profile_dependents(
-    profile_id: str,
-    shares: Any,
-    invites: Any,
-    campaigns: Any,
-    orders: Any,
-    units: Any,
-) -> None:
-    for share in _query_partition(shares, KeyConditionExpression=Key("profileId").eq(profile_id)):
-        shares.delete_item(Key={"profileId": share["profileId"], "targetAccountId": share["targetAccountId"]})
-
-    for invite in _query_partition(
-        invites,
-        IndexName="profileId-index",
-        KeyConditionExpression=Key("profileId").eq(profile_id),
-    ):
-        invites.delete_item(Key={"inviteCode": invite["inviteCode"]})
-
-    for campaign in _query_partition(campaigns, KeyConditionExpression=Key("profileId").eq(profile_id)):
-        campaign_id = campaign["campaignId"]
-        units.delete_item(Key={"pk": f"CAMPAIGN_JOIN#{campaign_id}", "sk": "GUARD"})
-        for order in _query_partition(orders, KeyConditionExpression=Key("campaignId").eq(campaign_id)):
-            orders.delete_item(Key={"campaignId": order["campaignId"], "orderId": order["orderId"]})
-        campaigns.delete_item(Key={"profileId": campaign["profileId"], "campaignId": campaign_id})
 
 
 def _revoke_shared_unit_admin_grant(units: Any, unit_id: str, account_id: str) -> None:
@@ -314,24 +172,6 @@ def _revoke_shared_unit_admin_grant(units: Any, unit_id: str, account_id: str) -
             raise RuntimeError(f"Could not revoke admin grant for {account_id} on shared unit {unit_id}") from exc
 
 
-def _cleanup_aws_table_name(logical_name: str) -> str:
-    explicit = os.getenv(f"{logical_name.upper()}_TABLE_NAME", "").strip()
-    if explicit:
-        return explicit
-    region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
-    region_abbrev = "".join(part[0] for part in region.split("-") if part)
-    base_url = os.getenv("E2E_BASE_URL", "https://dev.kernelworx.app")
-    host = (urllib.parse.urlparse(base_url).hostname or "").lower()
-    if host in ("kernelworx.app", "www.kernelworx.app"):
-        environment = "prod"
-    elif not host or host == "localhost" or host.endswith(".localhost"):
-        environment = "dev"
-    else:
-        environment = host.split(".")[0]
-    dashed = logical_name.replace("_", "-")
-    return f"kernelworx-{dashed}-{region_abbrev}-{environment}"
-
-
 def _cleanup_units_for_accounts(
     account_ids: set[str],
     units: Any,
@@ -343,7 +183,7 @@ def _cleanup_units_for_accounts(
     utc_hour = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H")
     unit_ids: set[str] = set()
     for account_id in account_ids:
-        for grant in _query_partition(
+        for grant in query_partition(
             units,
             IndexName="accountId-unitId-index",
             KeyConditionExpression=Key("accountId").eq(account_id),
@@ -353,7 +193,7 @@ def _cleanup_units_for_accounts(
     for unit_id in unit_ids:
         meta = units.get_item(Key={"pk": unit_id, "sk": "METADATA"}).get("Item") or {}
         if meta.get("createdByAccountId") in account_ids:
-            _delete_unit_tree(unit_id, units, ledger, s3_client, exports_bucket)
+            delete_unit_tree(unit_id, units=units, ledger=ledger, s3_client=s3_client, exports_bucket=exports_bucket)
         else:
             for account_id in account_ids:
                 _revoke_shared_unit_admin_grant(units, unit_id, account_id)
@@ -365,7 +205,7 @@ def _resolve_cleanup_account_ids(accounts: Any) -> set[str]:
     emails = [email for key in _KNOWN_USER_EMAIL_ENV_KEYS if (email := os.getenv(key, "").strip())]
     account_ids: set[str] = set()
     for email in emails:
-        for item in _query_partition(
+        for item in query_partition(
             accounts,
             IndexName="email-index",
             KeyConditionExpression=Key("email").eq(email),
@@ -377,21 +217,19 @@ def _resolve_cleanup_account_ids(accounts: Any) -> set[str]:
 
 def _run_units_python_cleanup() -> None:
     region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
-    endpoint_kwargs = _boto3_endpoint_kwargs()
-    dynamodb = boto3.resource("dynamodb", region_name=region, **endpoint_kwargs)
-    accounts = dynamodb.Table(_cleanup_aws_table_name("accounts"))
-    profiles = dynamodb.Table(_cleanup_aws_table_name("profiles"))
-    units = dynamodb.Table(_cleanup_aws_table_name("units"))
-    ledger = dynamodb.Table(_cleanup_aws_table_name("unit_campaign_ledger"))
-    throttles = dynamodb.Table(_cleanup_aws_table_name("public_order_throttles"))
+    accounts = ddb_table("accounts")
+    profiles = ddb_table("profiles")
+    units = ddb_table("units")
+    ledger = ddb_table("unit_campaign_ledger")
+    throttles = ddb_table("public_order_throttles")
     exports_bucket = os.getenv("EXPORTS_BUCKET", "").strip()
-    s3_client = boto3.client("s3", region_name=region, **endpoint_kwargs) if exports_bucket else None
+    s3_client = boto3.client("s3", region_name=region, **boto3_endpoint_kwargs()) if exports_bucket else None
     try:
         account_ids = _resolve_cleanup_account_ids(accounts)
         _cleanup_units_for_accounts(account_ids, units, ledger, throttles, s3_client, exports_bucket)
         for account_id in account_ids:
-            for profile in _query_partition(profiles, KeyConditionExpression=Key("ownerAccountId").eq(account_id)):
-                _delete_profile_unit_dependents(profile["profileId"], units, ledger)
+            for profile in query_partition(profiles, KeyConditionExpression=Key("ownerAccountId").eq(account_id)):
+                delete_profile_unit_dependents(profile["profileId"], units=units, ledger=ledger)
     except Exception as exc:
         _handle_cleanup_error("Unit cleanup failed", exc)
 
@@ -400,26 +238,24 @@ def _run_floci_python_cleanup() -> None:
     # Floci cleanup must stay O(partition size): scans over shared local tables
     # are slow and can touch records owned by other local suites.
     region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
-    endpoint_kwargs = _boto3_endpoint_kwargs()
-    dynamodb = boto3.resource("dynamodb", region_name=region, **endpoint_kwargs)
-    accounts = dynamodb.Table(_cleanup_table_name("accounts"))
-    profiles = dynamodb.Table(_cleanup_table_name("profiles"))
-    campaigns = dynamodb.Table(_cleanup_table_name("campaigns"))
-    catalogs = dynamodb.Table(_cleanup_table_name("catalogs"))
-    orders = dynamodb.Table(_cleanup_table_name("orders"))
-    shares = dynamodb.Table(_cleanup_table_name("shares"))
-    invites = dynamodb.Table(_cleanup_table_name("invites"))
-    units = dynamodb.Table(_cleanup_table_name("units"))
-    ledger = dynamodb.Table(_cleanup_table_name("unit_campaign_ledger"))
-    throttles = dynamodb.Table(_cleanup_table_name("public_order_throttles"))
+    accounts = ddb_table("accounts")
+    profiles = ddb_table("profiles")
+    campaigns = ddb_table("campaigns")
+    catalogs = ddb_table("catalogs")
+    orders = ddb_table("orders")
+    shares = ddb_table("shares")
+    invites = ddb_table("invites")
+    units = ddb_table("units")
+    ledger = ddb_table("unit_campaign_ledger")
+    throttles = ddb_table("public_order_throttles")
     exports_bucket = os.getenv("EXPORTS_BUCKET", "").strip()
-    s3_client = boto3.client("s3", region_name=region, **endpoint_kwargs) if exports_bucket else None
+    s3_client = boto3.client("s3", region_name=region, **boto3_endpoint_kwargs()) if exports_bucket else None
 
     account_ids = _resolve_cleanup_account_ids(accounts)
     _cleanup_units_for_accounts(account_ids, units, ledger, throttles, s3_client, exports_bucket)
 
     for account_id in account_ids:
-        for share in _query_partition(
+        for share in query_partition(
             shares,
             IndexName="targetAccountId-index",
             KeyConditionExpression=Key("targetAccountId").eq(account_id),
@@ -436,13 +272,20 @@ def _run_floci_python_cleanup() -> None:
                 ExpressionAttributeValues={":prefs": prefs},
             )
 
-        for profile in _query_partition(profiles, KeyConditionExpression=Key("ownerAccountId").eq(account_id)):
-            _delete_profile_unit_dependents(profile["profileId"], units, ledger)
-            _delete_profile_dependents(profile["profileId"], shares, invites, campaigns, orders, units)
+        for profile in query_partition(profiles, KeyConditionExpression=Key("ownerAccountId").eq(account_id)):
+            delete_profile_unit_dependents(profile["profileId"], units=units, ledger=ledger)
+            delete_profile_dependents(
+                profile["profileId"],
+                shares=shares,
+                invites=invites,
+                campaigns=campaigns,
+                orders=orders,
+                units=units,
+            )
             profiles.delete_item(Key={"ownerAccountId": profile["ownerAccountId"], "profileId": profile["profileId"]})
 
     for flag in ("true", "false"):
-        for item in _query_partition(
+        for item in query_partition(
             catalogs,
             IndexName="isPublic-createdAt-index",
             KeyConditionExpression=Key("isPublicStr").eq(flag),
@@ -459,7 +302,7 @@ def _run_floci_python_cleanup() -> None:
 
 
 def _run_data_cleanup() -> None:
-    if _loopback_aws_endpoint():
+    if loopback_aws_endpoint():
         _run_floci_python_cleanup()
     else:
         _run_units_python_cleanup()
@@ -524,10 +367,10 @@ def _cleanup_unconfirmed_smoke_users(user_pool_id: str) -> None:
         ]
         if region:
             cmd.extend(["--region", region])
-        cmd.extend(_aws_cli_endpoint_args())
+        cmd.extend(aws_cli_endpoint_args())
         if next_token:
             cmd.extend(["--starting-token", next_token])
-        result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120, env=_aws_cli_env())
+        result = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=120, env=aws_cli_env())
         if result.returncode != 0:
             raise RuntimeError(f"aws list-users failed: {result.stderr}")
 
@@ -547,9 +390,9 @@ def _cleanup_unconfirmed_smoke_users(user_pool_id: str) -> None:
             ]
             if region:
                 delete_cmd.extend(["--region", region])
-            delete_cmd.extend(_aws_cli_endpoint_args())
+            delete_cmd.extend(aws_cli_endpoint_args())
             del_result = subprocess.run(
-                delete_cmd, check=False, capture_output=True, text=True, timeout=120, env=_aws_cli_env()
+                delete_cmd, check=False, capture_output=True, text=True, timeout=120, env=aws_cli_env()
             )
             if del_result.returncode != 0:
                 stderr = del_result.stderr
@@ -771,7 +614,7 @@ def ensure_managed_catalog() -> Generator[None, None, None]:
 
     try:
         region = os.getenv("AWS_REGION", "us-east-1")
-        dynamodb = boto3.resource("dynamodb", region_name=region, **_boto3_endpoint_kwargs())
+        dynamodb = boto3.resource("dynamodb", region_name=region, **boto3_endpoint_kwargs())
         table = dynamodb.Table(table_name)
 
         response = table.query(

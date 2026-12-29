@@ -100,6 +100,47 @@ class BasePage:
         # Timeout: loading spinner may still be visible, but proceed so the caller
         # can fail with a meaningful assertion instead of hanging here.
 
+    def wait_for_settled(self, timeout: int = 15_000) -> None:
+        deadline = time.monotonic() + timeout / 1000
+        quiet_ms = 0
+        last_state: dict[str, int] = {}
+        while time.monotonic() < deadline:
+            state = self.page.evaluate(
+                """() => {
+                    const isVisible = (el) => {
+                        const style = window.getComputedStyle(el);
+                        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+                            return false;
+                        }
+                        const rect = el.getBoundingClientRect();
+                        return rect.width > 0 && rect.height > 0;
+                    };
+                    const progressBars = Array.from(document.querySelectorAll('[role="progressbar"]'))
+                        .filter(isVisible).length;
+                    const kwSpinners = Array.from(document.querySelectorAll('.kw-spinner'))
+                        .filter(isVisible).length;
+                    const htmxRequests = document.querySelectorAll('.htmx-request').length;
+                    const htmxSettling = document.querySelectorAll('.htmx-settling').length;
+                    return { progressBars, kwSpinners, htmxRequests, htmxSettling };
+                }"""
+            )
+            last_state = dict(state)
+            busy = sum(last_state.values())
+            if busy == 0:
+                quiet_ms += 100
+                if quiet_ms >= 200:
+                    return
+            else:
+                quiet_ms = 0
+            self.page.wait_for_timeout(100)
+        raise AssertionError(
+            f"Page did not settle within {timeout}ms at {self.page.url!r}: "
+            f".kw-spinner={last_state.get('kwSpinners', 0)}, "
+            f"[role='progressbar']={last_state.get('progressBars', 0)}, "
+            f".htmx-request={last_state.get('htmxRequests', 0)}, "
+            f".htmx-settling={last_state.get('htmxSettling', 0)}"
+        )
+
     def wait_for_dialog(self, title: str, timeout: int = 5_000) -> Locator:
         """Wait for a MUI Dialog with the given title to become visible.
 

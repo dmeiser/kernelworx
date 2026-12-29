@@ -268,6 +268,7 @@ def test_ss_sm_05_allocations_sequential_warning_time_worked_and_auto_reduction(
             )
         )
         afternoon_start, afternoon_end = base + timedelta(hours=1), base + timedelta(hours=4)
+        afternoon_mid = base + timedelta(hours=2, minutes=30)
         afternoon_id = tracker.track_event(
             ss.create_event(
                 location_name=f"Afternoon Booth {run}",
@@ -275,8 +276,16 @@ def test_ss_sm_05_allocations_sequential_warning_time_worked_and_auto_reduction(
                 end_local=_fmt_local(afternoon_end),
                 slot_label="Afternoon Shift",
                 slot_start_local=_fmt_local(afternoon_start),
-                slot_end_local=_fmt_local(afternoon_end),
+                slot_end_local=_fmt_local(afternoon_mid),
                 slot_capacity=4,
+                extra_slots=[
+                    {
+                        "label": "Afternoon Shift 2",
+                        "startLocal": _fmt_local(afternoon_mid),
+                        "endLocal": _fmt_local(afternoon_end),
+                        "capacity": 2,
+                    }
+                ],
                 split_method="TIME_WORKED",
                 product_ids=[caramel_id],
             )
@@ -362,6 +371,22 @@ def test_ss_sm_05_allocations_sequential_warning_time_worked_and_auto_reduction(
         assert metrics["assigned_open"] == 2
         assert metrics["unassigned"] == 0
         assert metrics["overage"] == 0
+
+        afternoon_after = _get_event_detail(contributor_page, afternoon_id)
+        aft_alloc_after = next(a for a in afternoon_after["allocations"] if a["productId"] == caramel_id)
+        assert int(aft_alloc_after["allocatedQty"]) == 2
+        assert int(aft_alloc_after["remainingQty"]) == 2
+
+        # Verify Edit Slots renders Unit-timezone datetime-local inputs (YYYY-MM-DDTHH:MM) for both slots.
+        ss.goto_event(unit_id, uc_id, afternoon_id, tab="slots")
+        edit_form = ss.slot_editor_form()
+        expect(ss.slot_editor_rows(edit_form)).to_have_count(2, timeout=10_000)
+        start_input = edit_form.locator('input[name="slotStartAt"]').first
+        end_input = edit_form.locator('input[name="slotEndAt"]').first
+        expect(start_input).to_have_attribute("type", "datetime-local")
+        expect(end_input).to_have_attribute("type", "datetime-local")
+        assert start_input.input_value() == _fmt_local(afternoon_start)
+        assert end_input.input_value() == _fmt_local(afternoon_mid)
     finally:
         tracker.teardown()
 
@@ -1159,7 +1184,8 @@ def test_phase5_show_and_sell_wcag_aaa_accessibility(
         ss.admin_add_scout("AAA Shift", avery_pid)
         ss.confirm_work_minutes("AAA Shift", f"Avery-{run}", 60)
         ss.open_sales_tab()
-        ss.record_sale(items={butter_id: (1, 1)}, payment_method="Cash", buyer_name="AAA Buyer")
+        sale_resp = ss.record_sale(items={butter_id: (1, 1)}, payment_method="Cash", buyer_name="AAA Buyer")
+        sale_id = str(sale_resp.json()["sale"]["saleId"])
         for ow in _list_we_owe(contributor_page, uc_id):
             tracker.track_we_owe(str(ow["weOweId"]))
 
@@ -1185,12 +1211,48 @@ def test_phase5_show_and_sell_wcag_aaa_accessibility(
         ss.open_sales_tab()
         _audit("event shell: sales tab", contributor_page)
 
+        # Exercise inline Edit banner + WCAG AAA check + update sale row.
+        ss.open_edit_sale(sale_id)
+        _audit("event shell: sales tab (edit banner)", contributor_page)
+        ss.sales_desk().locator("#kw-sd-buyer-name").fill("AAA Buyer Updated")
+        with contributor_page.expect_response(
+            lambda r: r.request.method == "PUT" and "/sales/" in r.url and r.status != 401,
+            timeout=15_000,
+        ) as edit_resp:
+            ss.sales_desk().get_by_role("button", name="Update Sale", exact=True).click()
+        assert edit_resp.value.status == 200, edit_resp.value.text()
+        ss.wait_for_settled()
+        expect(ss.sale_row(sale_id)).to_contain_text("AAA Buyer Updated", timeout=10_000)
+
+        # Exercise inline Void confirm sibling form + WCAG AAA check + Enter-to-void.
+        void_box = ss.open_void_sale(sale_id)
+        _audit("event shell: sales tab (void confirm)", contributor_page)
+        void_reason = void_box.locator("#kw-sd-void-reason")
+        void_reason.fill("Void via Enter key")
+        with contributor_page.expect_response(
+            lambda r: r.request.method == "POST" and "/void" in r.url and r.status != 401,
+            timeout=15_000,
+        ) as void_resp:
+            void_reason.press("Enter")
+        assert void_resp.value.status == 200, void_resp.value.text()
+        ss.wait_for_settled()
+        expect(ss.sale_row(sale_id)).to_contain_text("VOIDED", timeout=10_000)
+
+        # Record a clean sale so we can finalize and audit the revealed reopen form.
+        ss.record_sale(items={butter_id: (1, 0)}, payment_method="Cash", buyer_name="AAA Final Sale")
+
         ss.open_print_tab()
         ss.wait_for_print_qr_ready()
         _audit("event shell: print tab", contributor_page)
 
         ss.open_finalization_tab()
         _audit("event shell: finalization tab", contributor_page)
+
+        ss.set_returns({butter_id: 1})
+        ss.set_cash_reconciliation(actual_cash="20.00")
+        ss.finalize_event()
+        expect(ss.reopen_form()).to_be_visible(timeout=15_000)
+        _audit("event shell: finalization tab (reopen form)", contributor_page)
 
         scout_ss = ShowSellPage(smoke_page)
         scout_ss.goto_opportunities(avery_cid)

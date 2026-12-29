@@ -1,6 +1,5 @@
 # cspell:ignore hx kw tablist tabpanel
 import re
-import time
 import urllib.parse
 from collections.abc import Callable
 
@@ -17,33 +16,6 @@ def _css_attr_value(value: str) -> str:
 class InventoryPage(BasePage):
     def __init__(self, page: Page) -> None:
         super().__init__(page)
-
-    def wait_for_settled(self, timeout: int = 15_000) -> None:
-        deadline = time.monotonic() + timeout / 1000
-        quiet_ms = 0
-        while time.monotonic() < deadline:
-            busy = self.page.evaluate(
-                """() => {
-                    const isVisible = (el) => {
-                        const style = window.getComputedStyle(el);
-                        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-                            return false;
-                        }
-                        const rect = el.getBoundingClientRect();
-                        return rect.width > 0 && rect.height > 0;
-                    };
-                    const spinners = Array.from(document.querySelectorAll('[role="progressbar"]')).filter(isVisible).length;
-                    const htmxBusy = document.querySelectorAll('.htmx-request, .htmx-settling').length;
-                    return spinners + htmxBusy;
-                }"""
-            )
-            if busy == 0:
-                quiet_ms += 100
-                if quiet_ms >= 200:
-                    return
-            else:
-                quiet_ms = 0
-            self.page.wait_for_timeout(100)
 
     def tablist(self) -> Locator:
         return self.page.locator('[role="tablist"][aria-label="Unit campaign tabs"]')

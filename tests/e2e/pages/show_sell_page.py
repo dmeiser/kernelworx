@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import pathlib
-import time
 import urllib.parse
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -21,33 +20,6 @@ class ShowSellPage(BasePage):
     def __init__(self, page: Page) -> None:
         super().__init__(page)
 
-    def wait_for_settled(self, timeout: int = 15_000) -> None:
-        deadline = time.monotonic() + timeout / 1000
-        quiet_ms = 0
-        while time.monotonic() < deadline:
-            busy = self.page.evaluate(
-                """() => {
-                    const isVisible = (el) => {
-                        const style = window.getComputedStyle(el);
-                        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-                            return false;
-                        }
-                        const rect = el.getBoundingClientRect();
-                        return rect.width > 0 && rect.height > 0;
-                    };
-                    const spinners = Array.from(document.querySelectorAll('[role="progressbar"]')).filter(isVisible).length;
-                    const htmxBusy = document.querySelectorAll('.htmx-request, .htmx-settling').length;
-                    return spinners + htmxBusy;
-                }"""
-            )
-            if busy == 0:
-                quiet_ms += 100
-                if quiet_ms >= 200:
-                    return
-            else:
-                quiet_ms = 0
-            self.page.wait_for_timeout(100)
-
     def _is_method_matching(self, response: Response, method: str, path_fragment: str) -> bool:
         # Skip transient 401 responses while htmxBridge refreshes the token and retries.
         return response.request.method == method and path_fragment in response.url and response.status != 401
@@ -60,10 +32,6 @@ class ShowSellPage(BasePage):
     def _event_path(self, unit_id: str, unit_campaign_id: str, event_id: str, tab: str = "slots") -> str:
         ev_enc = urllib.parse.quote(event_id, safe="")
         return self._uc_path(unit_id, unit_campaign_id, f"/show-sells/{ev_enc}/{tab}")
-
-    # ------------------------------------------------------------------
-    # Unit Campaign tabs: Show & Sells / We Owe
-    # ------------------------------------------------------------------
 
     def uc_tab_panel(self) -> Locator:
         return self.page.locator("#kw-uc-tab-panel")
@@ -92,12 +60,29 @@ class ShowSellPage(BasePage):
         expect(self.uc_tab_panel().locator("#kw-we-owe-heading")).to_be_visible(timeout=15_000)
         self.wait_for_settled()
 
-    # ------------------------------------------------------------------
-    # Show & Sell list + creation
-    # ------------------------------------------------------------------
-
     def create_form(self) -> Locator:
         return self.uc_tab_panel().get_by_test_id("ss-create-form")
+
+    def slots_editor(self, container: Locator) -> Locator:
+        return container.locator("[data-ss-slots-editor]")
+
+    def slot_editor_rows(self, container: Locator) -> Locator:
+        return self.slots_editor(container).locator("[data-ss-slots-list] [data-ss-slot-row]")
+
+    def add_slot_row(self, container: Locator) -> Locator:
+        editor = self.slots_editor(container)
+        rows = editor.locator("[data-ss-slots-list] [data-ss-slot-row]")
+        before = rows.count()
+        editor.locator("[data-ss-add-slot]").click()
+        expect(rows).to_have_count(before + 1, timeout=10_000)
+        return rows.nth(before)
+
+    def remove_slot_row(self, container: Locator, index: int) -> None:
+        editor = self.slots_editor(container)
+        rows = editor.locator("[data-ss-slots-list] [data-ss-slot-row]")
+        before = rows.count()
+        rows.nth(index).locator("[data-ss-remove-slot]").click()
+        expect(rows).to_have_count(before - 1, timeout=10_000)
 
     def event_row(self, event_id: str) -> Locator:
         return self.uc_tab_panel().get_by_test_id(f"ss-event-row-{event_id}")
@@ -112,6 +97,7 @@ class ShowSellPage(BasePage):
         slot_start_local: str,
         slot_end_local: str,
         slot_capacity: int = 2,
+        extra_slots: Sequence[Mapping[str, Any]] | None = None,
         address: str = "",
         split_method: str = "EQUAL",
         we_owe_enabled: bool = False,
@@ -139,10 +125,16 @@ class ShowSellPage(BasePage):
                     box.check()
                 else:
                     box.uncheck()
-        form.locator('input[name="slotLabel"]').fill(slot_label)
-        form.locator('input[name="slotStartAt"]').fill(slot_start_local)
-        form.locator('input[name="slotEndAt"]').fill(slot_end_local)
-        form.locator('input[name="slotCapacity"]').fill(str(slot_capacity))
+        form.locator('input[name="slotLabel"]').first.fill(slot_label)
+        form.locator('input[name="slotStartAt"]').first.fill(slot_start_local)
+        form.locator('input[name="slotEndAt"]').first.fill(slot_end_local)
+        form.locator('input[name="slotCapacity"]').first.fill(str(slot_capacity))
+        for extra in extra_slots or ():
+            row = self.add_slot_row(form)
+            row.locator('input[name="slotLabel"]').fill(str(extra["label"]))
+            row.locator('input[name="slotStartAt"]').fill(str(extra["startLocal"]))
+            row.locator('input[name="slotEndAt"]').fill(str(extra["endLocal"]))
+            row.locator('input[name="slotCapacity"]').fill(str(extra.get("capacity", 2)))
         with self.page.expect_response(
             lambda r: self._is_method_matching(r, "POST", "/api/ui/show-and-sells/unit-campaigns/"),
             timeout=15_000,
@@ -172,10 +164,6 @@ class ShowSellPage(BasePage):
         self.navigate(self._event_path(unit_id, unit_campaign_id, event_id, tab))
         expect(self.event_shell_header()).to_be_visible(timeout=15_000)
         self.wait_for_settled()
-
-    # ------------------------------------------------------------------
-    # 5-tab Event shell
-    # ------------------------------------------------------------------
 
     def event_shell_header(self) -> Locator:
         return self.page.locator("#kw-ss-shell-header")
@@ -207,10 +195,6 @@ class ShowSellPage(BasePage):
 
     def open_finalization_tab(self) -> None:
         self._click_event_tab("#kw-ss-tab-finalization", self.event_tab_panel().locator("kw-finalization-form"))
-
-    # ------------------------------------------------------------------
-    # Slots tab
-    # ------------------------------------------------------------------
 
     def slot_card(self, slot_id: str) -> Locator:
         return self.event_tab_panel().get_by_test_id(f"ss-slot-{slot_id}")
@@ -352,10 +336,6 @@ class ShowSellPage(BasePage):
         self.wait_for_settled()
         return resp_info.value
 
-    # ------------------------------------------------------------------
-    # Allocations tab
-    # ------------------------------------------------------------------
-
     def allocations_form(self) -> Locator:
         return self.event_tab_panel().get_by_test_id("ss-allocations-form")
 
@@ -401,10 +381,6 @@ class ShowSellPage(BasePage):
 
     def allocation_error(self) -> Locator:
         return self.event_tab_panel().locator('#kw-ss-alloc-error [role="alert"]')
-
-    # ------------------------------------------------------------------
-    # Sales Desk tab (<kw-sales-desk>)
-    # ------------------------------------------------------------------
 
     def sales_desk(self) -> Locator:
         return self.event_tab_panel().locator("kw-sales-desk")
@@ -471,31 +447,76 @@ class ShowSellPage(BasePage):
     def sale_rows(self) -> Locator:
         return self.event_tab_panel().locator('tbody tr[data-testid^="ss-sale-row-"]')
 
-    def void_sale(self, sale_id: str, *, reason: str = "", expect_status: int = 200) -> Response:
+    def open_edit_sale(self, sale_id: str) -> Locator:
+        row = self.sale_row(sale_id)
+        btn = row.locator("button[data-edit-sale]")
+        expect(btn).to_be_visible(timeout=15_000)
+        btn.click()
+        banner = self.sales_desk().locator("[data-edit-banner]")
+        expect(banner).to_be_visible(timeout=10_000)
+        expect(self.sales_desk().get_by_role("button", name="Update Sale", exact=True)).to_be_visible(timeout=10_000)
+        return banner
+
+    def edit_sale(
+        self,
+        sale_id: str,
+        *,
+        items: Mapping[str, tuple[int, int]] | None = None,
+        buyer_name: str | None = None,
+        expect_status: int = 200,
+    ) -> Response:
+        self.open_edit_sale(sale_id)
+        desk = self.sales_desk()
+        if items is not None:
+            self.set_sale_quantities(items)
+        if buyer_name is not None:
+            desk.locator("#kw-sd-buyer-name").fill(buyer_name)
+        with self.page.expect_response(
+            lambda r: self._is_method_matching(r, "PUT", f"/sales/{urllib.parse.quote(sale_id, safe='')}"),
+            timeout=15_000,
+        ) as resp_info:
+            desk.get_by_role("button", name="Update Sale", exact=True).click()
+        assert resp_info.value.status == expect_status, (
+            f"Expected {expect_status} updating sale, got {resp_info.value.status}: {resp_info.value.text()}"
+        )
+        self.wait_for_settled()
+        return resp_info.value
+
+    def open_void_sale(self, sale_id: str) -> Locator:
         row = self.sale_row(sale_id)
         btn = row.locator("button[data-void-sale]")
         expect(btn).to_be_visible(timeout=15_000)
         btn.click()
-        confirm_btn = self.sales_desk().locator("button[data-confirm-void-sale]")
-        expect(confirm_btn).to_be_visible(timeout=10_000)
+        confirm_box = self.sales_desk().locator("form[data-void-confirm-box]")
+        expect(confirm_box).to_be_visible(timeout=10_000)
+        return confirm_box
+
+    def void_sale(
+        self,
+        sale_id: str,
+        *,
+        reason: str = "",
+        submit_via_enter: bool = False,
+        expect_status: int = 200,
+    ) -> Response:
+        confirm_box = self.open_void_sale(sale_id)
+        reason_input = confirm_box.locator("#kw-sd-void-reason")
+        expect(reason_input).to_be_visible(timeout=10_000)
         if reason:
-            reason_input = self.sales_desk().locator("input[data-void-reason]")
-            expect(reason_input).to_be_visible(timeout=10_000)
             reason_input.fill(reason)
         with self.page.expect_response(
             lambda r: self._is_method_matching(r, "POST", "/void"),
             timeout=15_000,
         ) as resp_info:
-            confirm_btn.click()
+            if submit_via_enter:
+                reason_input.press("Enter")
+            else:
+                confirm_box.get_by_role("button", name="Confirm Void", exact=True).click()
         assert resp_info.value.status == expect_status, (
             f"Expected {expect_status} voiding sale, got {resp_info.value.status}: {resp_info.value.text()}"
         )
         self.wait_for_settled()
         return resp_info.value
-
-    # ------------------------------------------------------------------
-    # Print Sheets tab (<kw-print-sheets>)
-    # ------------------------------------------------------------------
 
     def print_sheets(self) -> Locator:
         return self.event_tab_panel().locator("kw-print-sheets")
@@ -520,10 +541,6 @@ class ShowSellPage(BasePage):
             assert referrer_policy == "no-referrer", f"Expected no-referrer policy, got {referrer_policy!r}"
             loaded = img.evaluate("el => el.complete && el.naturalWidth > 0")
             assert loaded, f"Embedded QR image {idx} failed to decode"
-
-    # ------------------------------------------------------------------
-    # Finalization tab (<kw-finalization-form>)
-    # ------------------------------------------------------------------
 
     def finalization_form(self) -> Locator:
         return self.event_tab_panel().locator("kw-finalization-form")
@@ -618,10 +635,6 @@ class ShowSellPage(BasePage):
         self.wait_for_settled()
         return resp_info.value
 
-    # ------------------------------------------------------------------
-    # We Owe tab
-    # ------------------------------------------------------------------
-
     def we_owe_row(self, we_owe_id: str) -> Locator:
         return self.uc_tab_panel().get_by_test_id(f"we-owe-row-{we_owe_id}")
 
@@ -709,10 +722,6 @@ class ShowSellPage(BasePage):
         )
         self.wait_for_settled()
         return resp_info.value
-
-    # ------------------------------------------------------------------
-    # Scout Opportunities page (/campaigns/:id/opportunities)
-    # ------------------------------------------------------------------
 
     def goto_opportunities(self, campaign_id: str) -> None:
         cid = urllib.parse.quote(campaign_id, safe="")

@@ -993,7 +993,39 @@ def test_capacity_one_and_cross_unit_overlap_signup_races(ctx: ShowAndSellLiveCo
         ru1, ru2 = fu1.result(), fu2.result()
 
     assert sorted([ru1.status, ru2.status]) == [201, 409], (ru1.raw, ru2.raw)
+    cross_loser = ru1 if ru1.status == 409 else ru2
+    assert cross_loser.body["errorCode"] == "CONFLICT", cross_loser.raw
+    assert cross_loser.body["error"]["details"]["subcode"] == "SCOUT_SCHEDULE_CONFLICT", cross_loser.raw
+    assert "conflictEventId" not in cross_loser.body["error"]["details"], cross_loser.raw
+
+    winner_event = ev_u1 if ru1.status == 201 else ev_u2
+    winner_owner = sc.inv.owner if ru1.status == 201 else unit2_owner
+    winner_uc_id = sc.inv.uc_id if ru1.status == 201 else uc2_id
+    winner_prod_id = sc.inv.product_id if ru1.status == 201 else str(cat2["products"][0]["productId"])
+    winner_start = u1_start if ru1.status == 201 else u2_start
     winner_end = u1_end if ru1.status == 201 else u2_end
+    ev_same_unit = ctx.create_event(
+        winner_owner,
+        winner_uc_id,
+        location_name="Same Unit Overlap",
+        start_at=winner_start,
+        end_at=winner_end,
+        product_ids=[winner_prod_id],
+        slots=[{"label": "SameUnit", "startAt": winner_start, "endAt": winner_end, "capacity": 2}],
+    )
+    same_unit_resp = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(str(ev_same_unit['showAndSellId']))}"
+        f"/slots/{_seg(str(ev_same_unit['slots'][0]['slotId']))}/signups",
+        token=sc.scout_b_parent.id_token,
+        body={"profileId": sc.scout_b_profile_id},
+    )
+    assert same_unit_resp.status == 409, same_unit_resp.raw
+    assert same_unit_resp.body["error"]["details"]["subcode"] == "SCOUT_SCHEDULE_CONFLICT", same_unit_resp.raw
+    assert same_unit_resp.body["error"]["details"]["conflictEventId"] == str(winner_event["showAndSellId"]), (
+        same_unit_resp.raw
+    )
+
     adj_end = (datetime.fromisoformat(winner_end.replace("Z", "+00:00")) + timedelta(hours=2)).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
@@ -1221,6 +1253,7 @@ def test_reopen_02_deferred_stock_and_auto_reduction(ctx: ShowAndSellLiveContext
         Key={"pk": sc.inv.uc_id, "sk": f"ALLOC#{sc.inv.product_id}#{a_id}"},
         ConsistentRead=True,
     )["Item"]
+    assert int(aft_alloc["allocatedQty"]) == 2
     assert int(aft_alloc["remainingQty"]) == 2
 
     bal_before_reopen = ctx.ledger_table().get_item(
@@ -1481,3 +1514,666 @@ def test_we_owe_lifecycle_cancel_rules_price_rejection_and_ui_xss(ctx: ShowAndSe
     )
     assert cancelled_ev.status == 200, cancelled_ev.raw
     assert cancelled_ev.body["event"]["status"] == "CANCELLED"
+
+
+def test_wave1_sec1_uniform_404_pre_lookup_and_removed_member_cancel(ctx: ShowAndSellLiveContext) -> None:
+    sc = ctx.setup_show_sell_scenario()
+    unit_b_owner = ctx.make_user()
+    unit_b = ctx.create_unit(unit_b_owner)
+    cat_b = ctx.create_catalog(unit_b_owner)
+    uc_b = ctx.create_unit_campaign(unit_b_owner, str(unit_b["unitId"]), str(cat_b["catalogId"]))
+    unit_b_parent = ctx.make_user()
+    prof_b = ctx.create_profile(unit_b_parent, seller_name="Unit B Scout")
+    pid_b = str(prof_b["profileId"])
+    ctx.track_profile_commits(pid_b)
+    mem_b = ctx.join_scout(unit_b_parent, str(uc_b["joinCode"]), pid_b)
+    cid_b = str(mem_b["campaignId"])
+
+    ev_a = ctx.create_event(
+        sc.inv.owner,
+        sc.inv.uc_id,
+        location_name="Unit A Booth",
+        start_at=_iso_offset(24),
+        end_at=_iso_offset(28),
+        product_ids=[sc.inv.product_id],
+    )
+    eid_a = str(ev_a["showAndSellId"])
+    slot_a = str(ev_a["slots"][0]["slotId"])
+    missing_slot = "slot-does-not-exist"
+
+    # Bad syntax is rejected 400 before DB lookup.
+    bad_signup = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(eid_a)}/slots/{_seg(slot_a)}/signups",
+        token=unit_b_parent.id_token,
+        body={"profileId": "bad#profile"},
+    )
+    assert bad_signup.status == 400, bad_signup.raw
+    assert bad_signup.body["errorCode"] == "INVALID_INPUT", bad_signup.raw
+
+    # Unrelated Unit B parent probing Unit A event gets uniform 404 on valid & nonexistent slot.
+    for probe_slot in (slot_a, missing_slot):
+        v1_signup = ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{_seg(eid_a)}/slots/{_seg(probe_slot)}/signups",
+            token=unit_b_parent.id_token,
+            body={"profileId": pid_b},
+        )
+        assert v1_signup.status == 404, v1_signup.raw
+        assert v1_signup.body["message"] == "Show & Sell event not found", v1_signup.raw
+
+        v1_cancel = ctx.request(
+            "DELETE",
+            f"/api/v1/show-and-sells/{_seg(eid_a)}/slots/{_seg(probe_slot)}/signups/{_seg(pid_b)}",
+            token=unit_b_parent.id_token,
+        )
+        assert v1_cancel.status == 404, v1_cancel.raw
+        assert v1_cancel.body["message"] == "Show & Sell event not found", v1_cancel.raw
+
+    # UI opportunities: unauthorized campaignId -> 404 "Campaign not found"; cross-Unit event -> 404 uniform message.
+    unauth_opps = _form_request(
+        ctx,
+        "GET",
+        f"/api/ui/show-and-sells/campaigns/{_seg(sc.inv.campaign_id)}/opportunities",
+        token=unit_b_parent.id_token,
+        htmx=False,
+    )
+    assert unauth_opps.status == 404, unauth_opps.raw
+    assert unauth_opps.body["message"] == "Campaign not found", unauth_opps.raw
+
+    for suffix in ("signup", "cancel"):
+        unauth_camp = _form_request(
+            ctx,
+            "POST",
+            f"/api/ui/show-and-sells/campaigns/{_seg(sc.inv.campaign_id)}"
+            f"/opportunities/{_seg(eid_a)}/slots/{_seg(slot_a)}/{suffix}",
+            token=unit_b_parent.id_token,
+            form={},
+            htmx=False,
+        )
+        assert unauth_camp.status == 404, unauth_camp.raw
+        assert unauth_camp.body["message"] == "Campaign not found", unauth_camp.raw
+
+        cross_uc_ev = _form_request(
+            ctx,
+            "POST",
+            f"/api/ui/show-and-sells/campaigns/{_seg(cid_b)}/opportunities/{_seg(eid_a)}/slots/{_seg(slot_a)}/{suffix}",
+            token=unit_b_parent.id_token,
+            form={},
+            htmx=False,
+        )
+        assert cross_uc_ev.status == 404, cross_uc_ev.raw
+        assert cross_uc_ev.body["message"] == "Show & Sell event not found", cross_uc_ev.raw
+
+    # REMOVED member calling cancel gets 403.
+    removed = ctx.request(
+        "DELETE",
+        f"/api/v1/units/{_seg(sc.inv.unit_id)}/campaigns/{_seg(sc.inv.uc_id)}/members/{_seg(sc.inv.profile_id)}",
+        token=sc.inv.owner.id_token,
+    )
+    assert removed.status == 200, removed.raw
+    removed_cancel = ctx.request(
+        "DELETE",
+        f"/api/v1/show-and-sells/{_seg(eid_a)}/slots/{_seg(slot_a)}/signups/{_seg(sc.inv.profile_id)}",
+        token=sc.inv.scout_parent.id_token,
+    )
+    assert removed_cancel.status == 403, removed_cancel.raw
+    assert removed_cancel.body["errorCode"] == "FORBIDDEN", removed_cancel.raw
+
+
+def test_wave1_sec3_func1_and_perf1_auto_reduce_finalize_and_compact_snapshot(ctx: ShowAndSellLiveContext) -> None:
+    sc = ctx.setup_show_sell_scenario()
+    ctx.receive_stock(sc.inv.owner, sc.inv.uc_id, sc.inv.product_id, 4)
+
+    morning = ctx.create_event(
+        sc.inv.owner,
+        sc.inv.uc_id,
+        location_name="Morning AutoReduce",
+        start_at=_iso_offset(-6),
+        end_at=_iso_offset(-3),
+        product_ids=[sc.inv.product_id],
+        split_method="EQUAL",
+    )
+    afternoon = ctx.create_event(
+        sc.inv.owner,
+        sc.inv.uc_id,
+        location_name="Afternoon AutoReduce",
+        start_at=_iso_offset(-2),
+        end_at=_iso_offset(2),
+        product_ids=[sc.inv.product_id],
+        split_method="EQUAL",
+    )
+    m_id, m_seg, m_slot = (
+        str(morning["showAndSellId"]),
+        _seg(str(morning["showAndSellId"])),
+        str(morning["slots"][0]["slotId"]),
+    )
+    a_id, a_seg, a_slot = (
+        str(afternoon["showAndSellId"]),
+        _seg(str(afternoon["showAndSellId"])),
+        str(afternoon["slots"][0]["slotId"]),
+    )
+
+    assert (
+        ctx.request(
+            "PUT",
+            f"/api/v1/show-and-sells/{m_seg}/allocations",
+            token=sc.inv.owner.id_token,
+            body={"expectedVersion": 1, "allocations": [{"productId": sc.inv.product_id, "allocatedQty": 3}]},
+        ).status
+        == 200
+    )
+    assert (
+        ctx.request(
+            "PUT",
+            f"/api/v1/show-and-sells/{a_seg}/allocations",
+            token=sc.inv.owner.id_token,
+            body={"expectedVersion": 1, "allocations": [{"productId": sc.inv.product_id, "allocatedQty": 3}]},
+        ).status
+        == 200
+    )
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{m_seg}/slots/{_seg(m_slot)}/signups",
+            token=sc.inv.owner.id_token,
+            body={"profileId": sc.inv.profile_id},
+        ).status
+        == 201
+    )
+    assert (
+        ctx.request(
+            "PUT",
+            f"/api/v1/show-and-sells/{m_seg}/slots/{_seg(m_slot)}/signups/{_seg(sc.inv.profile_id)}/work",
+            token=sc.inv.owner.id_token,
+            body={"actualMinutes": 60, "expectedVersion": 1},
+        ).status
+        == 200
+    )
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{m_seg}/sales",
+            token=sc.inv.owner.id_token,
+            body={
+                "expectedVersion": 3,
+                "saleAt": _iso_offset(-5),
+                "paymentMethod": "Cash",
+                "items": [{"productId": sc.inv.product_id, "immediateQty": 2, "weOweQty": 0}],
+            },
+        ).status
+        == 201
+    )
+
+    # SEC-3: reject '#', control char, and out-of-event product IDs in returnsByProductId.
+    for bad_returns in (
+        {"bad#key": 0},
+        {"bad\x00key": 0},
+        {"PRODUCT#out-of-event": 0},
+    ):
+        bad_fin = ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{m_seg}/finalize",
+            token=sc.inv.owner.id_token,
+            body={"expectedVersion": 4, "returnsByProductId": bad_returns, "actualCashCents": 4000},
+        )
+        assert bad_fin.status == 400, (bad_returns, bad_fin.raw)
+        assert bad_fin.body["errorCode"] == "INVALID_INPUT", bad_fin.raw
+
+    fin_m = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{m_seg}/finalize",
+        token=sc.inv.owner.id_token,
+        body={
+            "expectedVersion": 4,
+            "returnsByProductId": {sc.inv.product_id: 1},
+            "actualCashCents": 4000,
+        },
+    )
+    assert fin_m.status == 200, fin_m.raw
+    fin_m_id = str(fin_m.body["finalization"]["finalizationId"])
+
+    # PERF-1: FINAL#.saleSnapshots omits pk/sk/priorRevisions; credits & workSnapshots include campaignId.
+    fin_m_row = ctx.ledger_table().get_item(Key={"pk": sc.inv.uc_id, "sk": fin_m_id}, ConsistentRead=True)["Item"]
+    assert fin_m_row["saleSnapshots"], fin_m_row
+    for snap in fin_m_row["saleSnapshots"]:
+        assert "pk" not in snap and "sk" not in snap and "priorRevisions" not in snap, snap
+    assert fin_m_row["credits"] and all(c.get("campaignId") == sc.inv.campaign_id for c in fin_m_row["credits"]), (
+        fin_m_row["credits"]
+    )
+    assert fin_m_row["workSnapshots"] and all(
+        w.get("campaignId") == sc.inv.campaign_id for w in fin_m_row["workSnapshots"]
+    ), fin_m_row["workSnapshots"]
+
+    # FUNC-1: Afternoon auto-reduced allocatedQty 3 -> 2; sell 2, finalize with actualReturn=0 -> exact 0 variance.
+    aft_alloc = ctx.ledger_table().get_item(
+        Key={"pk": sc.inv.uc_id, "sk": f"ALLOC#{sc.inv.product_id}#{a_id}"},
+        ConsistentRead=True,
+    )["Item"]
+    assert int(aft_alloc["allocatedQty"]) == 2
+    assert int(aft_alloc["remainingQty"]) == 2
+
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{a_seg}/slots/{_seg(a_slot)}/signups",
+            token=sc.inv.owner.id_token,
+            body={"profileId": sc.inv.profile_id},
+        ).status
+        == 201
+    )
+    assert (
+        ctx.request(
+            "PUT",
+            f"/api/v1/show-and-sells/{a_seg}/slots/{_seg(a_slot)}/signups/{_seg(sc.inv.profile_id)}/work",
+            token=sc.inv.owner.id_token,
+            body={"actualMinutes": 60, "expectedVersion": 1},
+        ).status
+        == 200
+    )
+    sale_a = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{a_seg}/sales",
+        token=sc.inv.owner.id_token,
+        body={
+            "expectedVersion": 3,
+            "saleAt": _iso_offset(-1),
+            "paymentMethod": "Cash",
+            "items": [{"productId": sc.inv.product_id, "immediateQty": 2, "weOweQty": 0}],
+        },
+    )
+    assert sale_a.status == 201, sale_a.raw
+
+    fin_a = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{a_seg}/finalize",
+        token=sc.inv.owner.id_token,
+        body={
+            "expectedVersion": 4,
+            "returnsByProductId": {sc.inv.product_id: 0},
+            "actualCashCents": 4000,
+        },
+    )
+    assert fin_a.status == 200, fin_a.raw
+    assert fin_a.body["finalization"]["returnLines"][0]["varianceQty"] == 0, fin_a.raw
+    bal_end = ctx.ledger_table().get_item(
+        Key={"pk": sc.inv.uc_id, "sk": f"BAL#{sc.inv.product_id}"},
+        ConsistentRead=True,
+    )["Item"]
+    assert int(bal_end["kernelPhysicalQty"]) == 0
+    assert m_id != a_id
+
+
+def test_wave1_func2_reopened_we_owe_and_non_we_owe_allocation_cap(ctx: ShowAndSellLiveContext) -> None:
+    sc = ctx.setup_show_sell_scenario()
+    ctx.receive_stock(sc.inv.owner, sc.inv.uc_id, sc.inv.product_id, 4)
+
+    # Part A: weOweEnabled=True allows immediateSoldQty > allocatedQty while REOPENED and deducts BAL# on v2 finalize.
+    ev_ow = ctx.create_event(
+        sc.inv.owner,
+        sc.inv.uc_id,
+        location_name="Reopen WeOwe Cap",
+        start_at=_iso_offset(-6),
+        end_at=_iso_offset(-3),
+        product_ids=[sc.inv.product_id],
+        we_owe_enabled=True,
+    )
+    ow_seg, ow_slot = _seg(str(ev_ow["showAndSellId"])), str(ev_ow["slots"][0]["slotId"])
+    assert (
+        ctx.request(
+            "PUT",
+            f"/api/v1/show-and-sells/{ow_seg}/allocations",
+            token=sc.inv.owner.id_token,
+            body={"expectedVersion": 1, "allocations": [{"productId": sc.inv.product_id, "allocatedQty": 2}]},
+        ).status
+        == 200
+    )
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{ow_seg}/slots/{_seg(ow_slot)}/signups",
+            token=sc.inv.owner.id_token,
+            body={"profileId": sc.inv.profile_id},
+        ).status
+        == 201
+    )
+    assert (
+        ctx.request(
+            "PUT",
+            f"/api/v1/show-and-sells/{ow_seg}/slots/{_seg(ow_slot)}/signups/{_seg(sc.inv.profile_id)}/work",
+            token=sc.inv.owner.id_token,
+            body={"actualMinutes": 60, "expectedVersion": 1},
+        ).status
+        == 200
+    )
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{ow_seg}/sales",
+            token=sc.inv.owner.id_token,
+            body={
+                "expectedVersion": 3,
+                "saleAt": _iso_offset(-5),
+                "paymentMethod": "Cash",
+                "items": [{"productId": sc.inv.product_id, "immediateQty": 1, "weOweQty": 0}],
+            },
+        ).status
+        == 201
+    )
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{ow_seg}/finalize",
+            token=sc.inv.owner.id_token,
+            body={
+                "expectedVersion": 4,
+                "returnsByProductId": {sc.inv.product_id: 1},
+                "actualCashCents": 2000,
+            },
+        ).status
+        == 200
+    )
+    bal_after_v1 = int(
+        ctx.ledger_table().get_item(
+            Key={"pk": sc.inv.uc_id, "sk": f"BAL#{sc.inv.product_id}"},
+            ConsistentRead=True,
+        )["Item"]["kernelPhysicalQty"]
+    )
+    assert bal_after_v1 == 3
+
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{ow_seg}/reopen",
+            token=sc.inv.owner.id_token,
+            body={"expectedVersion": 5, "reason": "Add over-allocation immediate sale"},
+        ).status
+        == 200
+    )
+    over_sale_ow = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{ow_seg}/sales",
+        token=sc.inv.owner.id_token,
+        body={
+            "expectedVersion": 6,
+            "saleAt": _iso_offset(-4),
+            "paymentMethod": "Cash",
+            "items": [{"productId": sc.inv.product_id, "immediateQty": 3, "weOweQty": 0}],
+        },
+    )
+    assert over_sale_ow.status == 201, over_sale_ow.raw
+    bal_while_reopen = int(
+        ctx.ledger_table().get_item(
+            Key={"pk": sc.inv.uc_id, "sk": f"BAL#{sc.inv.product_id}"},
+            ConsistentRead=True,
+        )["Item"]["kernelPhysicalQty"]
+    )
+    assert bal_while_reopen == 3
+
+    fin_v2 = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{ow_seg}/finalize",
+        token=sc.inv.owner.id_token,
+        body={
+            "expectedVersion": 7,
+            "returnsByProductId": {sc.inv.product_id: 0},
+            "actualCashCents": 8000,
+        },
+    )
+    assert fin_v2.status == 200, fin_v2.raw
+    bal_after_v2 = int(
+        ctx.ledger_table().get_item(
+            Key={"pk": sc.inv.uc_id, "sk": f"BAL#{sc.inv.product_id}"},
+            ConsistentRead=True,
+        )["Item"]["kernelPhysicalQty"]
+    )
+    assert bal_after_v2 == 0
+
+    # Part B: weOweEnabled=False rejects REOPENED sale exceeding allocatedQty with 409.
+    bal_ver = int(
+        ctx.ledger_table().get_item(
+            Key={"pk": sc.inv.uc_id, "sk": f"BAL#{sc.inv.product_id}"},
+            ConsistentRead=True,
+        )["Item"]["version"]
+    )
+    ctx.receive_stock(sc.inv.owner, sc.inv.uc_id, sc.inv.product_id, 4, expected_version=bal_ver)
+    ev_no = ctx.create_event(
+        sc.inv.owner,
+        sc.inv.uc_id,
+        location_name="Reopen No-WeOwe Cap",
+        start_at=_iso_offset(-2),
+        end_at=_iso_offset(2),
+        product_ids=[sc.inv.product_id],
+        we_owe_enabled=False,
+    )
+    no_seg, no_slot = _seg(str(ev_no["showAndSellId"])), str(ev_no["slots"][0]["slotId"])
+    assert (
+        ctx.request(
+            "PUT",
+            f"/api/v1/show-and-sells/{no_seg}/allocations",
+            token=sc.inv.owner.id_token,
+            body={"expectedVersion": 1, "allocations": [{"productId": sc.inv.product_id, "allocatedQty": 2}]},
+        ).status
+        == 200
+    )
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{no_seg}/slots/{_seg(no_slot)}/signups",
+            token=sc.inv.owner.id_token,
+            body={"profileId": sc.inv.profile_id},
+        ).status
+        == 201
+    )
+    assert (
+        ctx.request(
+            "PUT",
+            f"/api/v1/show-and-sells/{no_seg}/slots/{_seg(no_slot)}/signups/{_seg(sc.inv.profile_id)}/work",
+            token=sc.inv.owner.id_token,
+            body={"actualMinutes": 60, "expectedVersion": 1},
+        ).status
+        == 200
+    )
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{no_seg}/sales",
+            token=sc.inv.owner.id_token,
+            body={
+                "expectedVersion": 3,
+                "saleAt": _iso_offset(-1),
+                "paymentMethod": "Cash",
+                "items": [{"productId": sc.inv.product_id, "immediateQty": 1, "weOweQty": 0}],
+            },
+        ).status
+        == 201
+    )
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{no_seg}/finalize",
+            token=sc.inv.owner.id_token,
+            body={
+                "expectedVersion": 4,
+                "returnsByProductId": {sc.inv.product_id: 1},
+                "actualCashCents": 2000,
+            },
+        ).status
+        == 200
+    )
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{no_seg}/reopen",
+            token=sc.inv.owner.id_token,
+            body={"expectedVersion": 5, "reason": "Check allocation cap"},
+        ).status
+        == 200
+    )
+    rejected_over = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{no_seg}/sales",
+        token=sc.inv.owner.id_token,
+        body={
+            "expectedVersion": 6,
+            "saleAt": _iso_offset(-1),
+            "paymentMethod": "Cash",
+            "items": [{"productId": sc.inv.product_id, "immediateQty": 2, "weOweQty": 0}],
+        },
+    )
+    assert rejected_over.status == 409, rejected_over.raw
+    assert rejected_over.body["errorCode"] == "CONFLICT", rejected_over.raw
+
+
+def test_wave1_prin1_stale_conflict_codes_and_cross_resource_idempotency(ctx: ShowAndSellLiveContext) -> None:
+    sc = ctx.setup_show_sell_scenario()
+    ctx.receive_stock(sc.inv.owner, sc.inv.uc_id, sc.inv.product_id, 6)
+    sale_at = _iso_offset(-1)
+    ev1 = ctx.create_event(
+        sc.inv.owner,
+        sc.inv.uc_id,
+        location_name="Prin1 Event A",
+        start_at=_iso_offset(-2),
+        end_at=_iso_offset(2),
+        product_ids=[sc.inv.product_id],
+        slots=[
+            {"label": "S1", "startAt": _iso_offset(-2), "endAt": _iso_offset(0), "capacity": 2},
+            {"label": "S2", "startAt": _iso_offset(0), "endAt": _iso_offset(2), "capacity": 2},
+        ],
+        we_owe_enabled=True,
+    )
+    ev2 = ctx.create_event(
+        sc.inv.owner,
+        sc.inv.uc_id,
+        location_name="Prin1 Event B",
+        start_at=_iso_offset(-2),
+        end_at=_iso_offset(2),
+        product_ids=[sc.inv.product_id],
+        we_owe_enabled=True,
+    )
+    e1_seg, e2_seg = _seg(str(ev1["showAndSellId"])), _seg(str(ev2["showAndSellId"]))
+    slot1, slot2 = str(ev1["slots"][0]["slotId"]), str(ev1["slots"][1]["slotId"])
+
+    shared_sale_key = ctx.track_ledger_idempotency(
+        sc.inv.owner.account_id,
+        "createSale",
+        sc.inv.uc_id,
+        f"shared-sale-{uuid.uuid4().hex}",
+    )
+    sale_body = {
+        "expectedVersion": 1,
+        "saleAt": sale_at,
+        "paymentMethod": "Cash",
+        "idempotencyKey": shared_sale_key,
+        "items": [{"productId": sc.inv.product_id, "immediateQty": 1, "weOweQty": 2}],
+    }
+    sale1 = ctx.request("POST", f"/api/v1/show-and-sells/{e1_seg}/sales", token=sc.inv.owner.id_token, body=sale_body)
+    assert sale1.status == 201, sale1.raw
+    sale_id = str(sale1.body["sale"]["saleId"])
+    wid1 = str(sale1.body["createdWeOwe"][0]["weOweId"])
+    ctx.track_we_owe(wid1)
+
+    # Reusing same idempotencyKey on a different event returns 400 IDEMPOTENCY_CONFLICT.
+    cross_ev_sale = ctx.request(
+        "POST", f"/api/v1/show-and-sells/{e2_seg}/sales", token=sc.inv.owner.id_token, body=sale_body
+    )
+    assert cross_ev_sale.status == 400, cross_ev_sale.raw
+    assert cross_ev_sale.body["errorCode"] == "INVALID_INPUT", cross_ev_sale.raw
+    assert cross_ev_sale.body["error"]["details"]["subcode"] == "IDEMPOTENCY_CONFLICT", cross_ev_sale.raw
+
+    # Create a second We Owe on Event B for cross-resource We Owe idempotency check.
+    sale2 = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{e2_seg}/sales",
+        token=sc.inv.owner.id_token,
+        body={
+            "expectedVersion": 1,
+            "saleAt": sale_at,
+            "paymentMethod": "Cash",
+            "items": [{"productId": sc.inv.product_id, "immediateQty": 0, "weOweQty": 2}],
+        },
+    )
+    assert sale2.status == 201, sale2.raw
+    wid2 = str(sale2.body["createdWeOwe"][0]["weOweId"])
+    ctx.track_we_owe(wid2)
+
+    # WE_OWE_VERSION_STALE on stale expectedVersion.
+    stale_ow = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{_seg(wid1)}/reserve",
+        token=sc.inv.owner.id_token,
+        body={"expectedVersion": 99, "quantity": 1},
+    )
+    assert stale_ow.status == 409, stale_ow.raw
+    assert stale_ow.body["error"]["details"]["subcode"] == "WE_OWE_VERSION_STALE", stale_ow.raw
+
+    # Reusing same idempotencyKey across two different We Owe obligations returns 400 IDEMPOTENCY_CONFLICT.
+    shared_ow_key = ctx.track_ledger_idempotency(
+        sc.inv.owner.account_id,
+        "reserveWeOwe",
+        sc.inv.uc_id,
+        f"shared-ow-{uuid.uuid4().hex}",
+    )
+    res1 = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{_seg(wid1)}/reserve",
+        token=sc.inv.owner.id_token,
+        body={"expectedVersion": 1, "quantity": 1, "idempotencyKey": shared_ow_key},
+    )
+    assert res1.status == 200, res1.raw
+    cross_ow = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{_seg(wid2)}/reserve",
+        token=sc.inv.owner.id_token,
+        body={"expectedVersion": 1, "quantity": 1, "idempotencyKey": shared_ow_key},
+    )
+    assert cross_ow.status == 400, cross_ow.raw
+    assert cross_ow.body["error"]["details"]["subcode"] == "IDEMPOTENCY_CONFLICT", cross_ow.raw
+
+    # Reusing same idempotencyKey across two different slots returns 400 IDEMPOTENCY_CONFLICT.
+    shared_slot_key = ctx.track_ledger_idempotency(
+        sc.inv.owner.account_id,
+        "createSlotSignup",
+        sc.inv.uc_id,
+        f"shared-slot-{uuid.uuid4().hex}",
+    )
+    su1 = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{e1_seg}/slots/{_seg(slot1)}/signups",
+        token=sc.inv.owner.id_token,
+        body={"profileId": sc.inv.profile_id, "idempotencyKey": shared_slot_key},
+    )
+    assert su1.status == 201, su1.raw
+    cross_slot = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{e1_seg}/slots/{_seg(slot2)}/signups",
+        token=sc.inv.owner.id_token,
+        body={"profileId": sc.inv.profile_id, "idempotencyKey": shared_slot_key},
+    )
+    assert cross_slot.status == 400, cross_slot.raw
+    assert cross_slot.body["error"]["details"]["subcode"] == "IDEMPOTENCY_CONFLICT", cross_slot.raw
+
+    # STALE_SALE_REVISION on PUT .../sales/{saleId} and POST .../sales/{saleId}/void.
+    stale_edit = ctx.request(
+        "PUT",
+        f"/api/v1/show-and-sells/{e1_seg}/sales/{_seg(sale_id)}",
+        token=sc.inv.owner.id_token,
+        body={
+            "expectedVersion": 3,
+            "expectedRevision": 99,
+            "saleAt": sale_at,
+            "paymentMethod": "Cash",
+            "items": [{"productId": sc.inv.product_id, "immediateQty": 1, "weOweQty": 2}],
+        },
+    )
+    assert stale_edit.status == 409, stale_edit.raw
+    assert stale_edit.body["error"]["details"]["subcode"] == "STALE_SALE_REVISION", stale_edit.raw
+
+    stale_void = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{e1_seg}/sales/{_seg(sale_id)}/void",
+        token=sc.inv.owner.id_token,
+        body={"expectedVersion": 3, "expectedRevision": 99, "reason": "Stale probe"},
+    )
+    assert stale_void.status == 409, stale_void.raw
+    assert stale_void.body["error"]["details"]["subcode"] == "STALE_SALE_REVISION", stale_void.raw
