@@ -214,25 +214,27 @@ def test_proof_accept_invite_modes_actionable_desktop(owner_page: Page) -> None:
     expect(code_input).to_be_visible(timeout=10_000)
     expect(code_input).to_be_editable()
     expect_actionable(owner_page, code_input, name="Unit invite code field")
-    expect_actionable(
-        owner_page,
-        owner_page.get_by_role("main").get_by_role("button", name="Accept Invite", exact=True),
-        name="Accept Invite (unit mode)",
-    )
+    # The submit button is disabled until a code exists (the tested
+    # isSubmitDisabled contract — an empty-code submit must never be one
+    # click away). The proof is the transition: pin the disabled state, type
+    # a code, then require the button actionable.
+    unit_submit = owner_page.get_by_role("main").get_by_role("button", name="Accept Invite", exact=True)
+    expect(unit_submit).to_be_disabled(timeout=5_000)
+    code_input.fill("ABCDEFGHIJKLMNP23")
+    expect_actionable(owner_page, unit_submit, name="Accept Invite (unit mode)")
     capture_evidence(owner_page, FLOW_ACCEPT_INVITE, "accept-invite-unit-mode-desktop")
 
     # The third mode (the reported missing option) renders the shared join
-    # workflow: join-code field + Look Up, both actionable.
+    # workflow: join-code field + Look Up, both actionable. Look Up follows
+    # the same contract — disabled until a code exists, then actionable.
     campaign_toggle.click()
     expect(owner_page.get_by_role("heading", name="Accept Unit Campaign Invite").first).to_be_visible(timeout=10_000)
-    expect_actionable(
-        owner_page, owner_page.get_by_label("Join Code").first, name="Join Code field (unit-campaign mode)"
-    )
-    expect_actionable(
-        owner_page,
-        owner_page.get_by_role("main").get_by_role("button", name="Look Up", exact=True).first,
-        name="Look Up (unit-campaign mode)",
-    )
+    join_code_input = owner_page.get_by_label("Join Code").first
+    expect_actionable(owner_page, join_code_input, name="Join Code field (unit-campaign mode)")
+    look_up = owner_page.get_by_role("main").get_by_role("button", name="Look Up", exact=True).first
+    expect(look_up).to_be_disabled(timeout=5_000)
+    join_code_input.fill("ABCDEFGH")
+    expect_actionable(owner_page, look_up, name="Look Up (unit-campaign mode)")
     capture_evidence(owner_page, FLOW_ACCEPT_INVITE, "accept-invite-unit-campaign-mode-desktop")
 
 
@@ -250,11 +252,13 @@ def test_proof_accept_invite_modes_actionable_mobile(owner_page: Page) -> None:
     expect_actionable(owner_page, campaign_toggle, name="Unit Campaign Invite toggle (mobile)")
     unit_toggle.click()
     expect(owner_page.get_by_role("heading", name="Accept Unit Admin Invite").first).to_be_visible(timeout=10_000)
-    expect_actionable(
-        owner_page,
-        owner_page.get_by_role("main").get_by_role("button", name="Accept Invite", exact=True),
-        name="Accept Invite (unit mode, mobile)",
-    )
+    # Same disabled→typed→actionable transition as the desktop proof: the
+    # submit button must be disabled for an empty code and actionable once a
+    # code exists.
+    unit_submit = owner_page.get_by_role("main").get_by_role("button", name="Accept Invite", exact=True)
+    expect(unit_submit).to_be_disabled(timeout=5_000)
+    owner_page.get_by_label("Invite Code").fill("ABCDEFGHIJKLMNP23")
+    expect_actionable(owner_page, unit_submit, name="Accept Invite (unit mode, mobile)")
     capture_evidence(owner_page, FLOW_ACCEPT_INVITE, "accept-invite-unit-mode-mobile")
 
     campaign_toggle.click()
@@ -350,6 +354,14 @@ def test_proof_unit_join_qr_present(owner_page: Page, _module_state: dict[str, o
     invite_button = main.get_by_role("button", name="Join Invite", exact=True).first
     expect_actionable(owner_page, invite_button, name="Join Invite action on the campaign row")
     capture_evidence(owner_page, FLOW_JOIN_QR, "campaign-row-join-invite-action")
+
+    # Scope pin: the Join Invite action must live INSIDE the campaign row the
+    # page object scopes to (the join-code line sits in a second stacked div
+    # under the row root, not in the header div), because
+    # open_join_invite_dialog clicks it through that row locator. A narrowed
+    # scope fails here with a count error instead of an opaque click timeout.
+    row_button = units.campaign_row(seeded.unit_campaign_name).get_by_role("button", name="Join Invite", exact=True)
+    expect(row_button).to_have_count(1)
 
     dialog = units.open_join_invite_dialog(seeded.unit_campaign_name)
     qr = units.join_invite_qr_image().first

@@ -351,6 +351,23 @@ describe('AcceptInvitePage', () => {
     expect(screen.getByRole('button', { name: 'Accept Invite' })).toBeEnabled();
   });
 
+  test('unit mode keeps the submit button disabled until a code is typed', async () => {
+    const user = userEvent.setup();
+    renderPage('/accept?mode=unit', []);
+
+    await screen.findByRole('heading', { name: 'Accept Unit Admin Invite' });
+    const submitButton = screen.getByRole('button', { name: 'Accept Invite' });
+    // The e2e proof contract: the button is disabled for an empty code (the
+    // isSubmitDisabled guard — an empty-code submit must never be one click
+    // away) and becomes actionable once a code exists. Pinning the transition
+    // here makes a future "always enabled" / "never enabled" regression fail
+    // at the unit level, not only in the browser.
+    expect(submitButton).toBeDisabled();
+
+    await user.type(getInviteCodeInput(), unitInviteCode);
+    expect(submitButton).toBeEnabled();
+  });
+
   test('pre-fills the invite code from ?code=', async () => {
     renderPage(`/accept?code=${profileInviteCode}`, []);
 

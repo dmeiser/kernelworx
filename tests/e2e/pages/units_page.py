@@ -540,17 +540,22 @@ class UnitsPage(BasePage):
         expect(listbox).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
 
     def campaign_row(self, campaign_name: str) -> Locator:
-        """Return the campaign header row containing *campaign_name*.
+        """Return the full campaign row containing *campaign_name*.
 
-        The row carries the name, the Active/Inactive chip, the catalog/seller
-        caption, and the row actions.  The campaign header is a ``subtitle1``
-        Typography (an ``h6``), so the match accepts ``h6`` or ``p``.
+        The row spans both stacked lines of a campaign — the header (name,
+        Active/Inactive chip, catalog/seller caption, Edit/Deactivate/Open
+        Campaign) and the join-code line (``Join code: ...``, Copy, Join
+        Invite) — plus any membership rows below them. Scoping to the header
+        div alone would hide the join-code line's actions (the Join Invite
+        click-timeout class). The campaign header is a ``subtitle1``
+        Typography (an ``h6``), so the match accepts ``h6`` or ``p``; the row
+        is the header's grandparent div (header Stack -> outer Stack).
 
         Args:
             campaign_name: Substring of the campaign name.
         """
         heading = self.page.locator("h6, p", has_text=campaign_name).first
-        return heading.locator("xpath=ancestor::div[1]")
+        return heading.locator("xpath=ancestor::div[2]")
 
     def has_campaign(self, campaign_name: str) -> bool:
         """Return ``True`` when a campaign row for *campaign_name* is visible.

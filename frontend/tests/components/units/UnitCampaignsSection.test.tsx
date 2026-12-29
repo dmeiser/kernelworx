@@ -302,6 +302,28 @@ describe('UnitCampaignsSection', () => {
     });
   });
 
+  test('the Join Invite action sits inside the campaign row the e2e locator scopes to', () => {
+    // The e2e campaign_row locator walks heading -> ancestor::div[2]
+    // (header Stack -> outer row Stack) and clicks Join Invite through that
+    // row: the join-code line (Copy / Join Invite) is a sibling of the header
+    // line under the row root. This pins that DOM contract at the unit level
+    // — a header-only scope (ancestor::div[1]) resolves to zero buttons and
+    // times out in the browser, which is exactly the join-QR proof failure
+    // class this test guards.
+    renderSection(makeUnit({ campaigns: [makeCampaign({ joinCode: 'JOIN123' })] }));
+
+    const heading = screen.getByRole('heading', { name: /Summer Campaign 2026/ });
+    const headerStack = heading.closest('div');
+    expect(headerStack).not.toBeNull();
+    const rowRoot = (headerStack as HTMLElement).parentElement;
+    expect(rowRoot?.tagName).toBe('DIV');
+
+    // The row root contains the Join Invite action...
+    expect(within(rowRoot as HTMLElement).getByRole('button', { name: /^join invite$/i })).toBeInTheDocument();
+    // ...while the header-only scope does not — the under-scope that broke it.
+    expect(within(headerStack as HTMLElement).queryByRole('button', { name: /^join invite$/i })).toBeNull();
+  });
+
   test('the join-invite presentation warns when the campaign is inactive', async () => {
     const user = userEvent.setup();
     renderSection(makeUnit({ campaigns: [makeCampaign({ isActive: false, joinCode: 'JOIN123' })] }));
