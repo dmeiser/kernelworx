@@ -790,7 +790,6 @@ jobs:
           # succeeded branch.
           E2E_SES_TEST_RECIPIENT: ${{ vars.E2E_SES_TEST_RECIPIENT }}
           TEST_OWNER_TOTP_SECRET: ${{ env.TEST_OWNER_TOTP_SECRET }}
-          RUN_ACCOUNT_DELETION: "1"
           # In CI, fail the job if pre/post cleanup cannot run successfully.
           E2E_FAIL_ON_CLEANUP_ERROR: "1"
           UNITS_TABLE_NAME: ${{ needs.deploy.outputs.units_table_name }}

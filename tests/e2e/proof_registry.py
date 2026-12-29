@@ -1072,7 +1072,11 @@ FLOWS: tuple[Flow, ...] = (
         ("/account/settings",),
         ("test_smoke_account_deletion.py::",),
         "proven",
-        "Client-side cascade per #521; throwaway user only.",
+        "Client-side cascade per #521; happy path deletes a per-run throwaway Cognito user "
+        "(admin_create_user + SUPPRESS, smoke+ sweep backstop, finally cleanup) — never a "
+        "shared TEST_* identity. Not gated: the first deployed proof shipped green with both "
+        "tests SKIP behind a RUN_ACCOUNT_DELETION opt-in, so this flow is also in the "
+        "summarizer's NEVER_SKIP_FLOWS — a SKIP/NO-RUN verdict now fails the strict gate.",
     ),
     # -- Settings / home ----------------------------------------------------------------------
     Flow(

@@ -23,9 +23,10 @@
 #   TEST_*_PASSWORD, TEST_USER_POOL_ID, ... — see tests/e2e/README.md).
 #
 # Exit status: pytest's own when pytest fails; otherwise the strict summary
-# gate's (2 when any mapped flow is FAIL or NO-RUN — a hidden failure). The
-# summary is always emitted (even on failure) so a red run still produces
-# per-flow evidence.
+# gate's (2 when any mapped flow is FAIL or NO-RUN, any testcase is Unmapped,
+# or a NEVER_SKIP_FLOWS flow — currently FLOW-ADMIN-06 — is SKIP; hidden
+# failures). The summary is always emitted (even on failure) so a red run
+# still produces per-flow evidence.
 
 set -uo pipefail
 
@@ -62,7 +63,8 @@ if [ "$status" -ne 0 ]; then
 fi
 if [ "$summary_status" -ne 0 ]; then
   echo "[frontend-proof] STRICT summary gate failed (exit $summary_status):" \
-    "FAIL/NO-RUN flows present — see $OUT/summary.md" >&2
+    "hidden-failure violations (FAIL/NO-RUN flows, unmapped tests, or a skipped" \
+    "NEVER_SKIP_FLOWS flow) — see $OUT/summary.md and the script's stderr above" >&2
   exit "$summary_status"
 fi
 exit 0

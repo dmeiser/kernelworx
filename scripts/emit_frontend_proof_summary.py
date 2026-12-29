@@ -18,13 +18,23 @@ Flow aggregation rules:
 
 Testcases that match no flow are listed under **Unmapped** so a new test can
 never silently escape the matrix.  The script exits 0 on a normal run; with
-``--strict`` it exits 2 when any mapped flow is FAIL or NO-RUN **or when any
-testcase is Unmapped** (a hidden failure — e.g. a mapped test deselected out
-of the run, a dead mapping, or a new smoke test that escaped the matrix),
-which is the gate ``scripts/run_frontend_proof.sh`` enforces in CI. The
-offline reverse-closure guard
-(``tests/unit/test_frontend_proof_registry.py::test_every_smoke_test_maps_to_a_flow``)
+``--strict`` it exits 2 when any mapped flow is FAIL or NO-RUN, **or when any
+testcase is Unmapped**, **or when a flow in :data:`NEVER_SKIP_FLOWS` is
+SKIP** (a hidden failure — e.g. a mapped test deselected out of the run, a
+dead mapping, a new smoke test that escaped the matrix, or an opt-in gate
+keeping a critical flow's evidence skipped), which is the gate
+``scripts/run_frontend_proof.sh`` enforces in CI. The offline reverse-closure
+guard (``tests/unit/test_frontend_proof_registry.py::test_every_smoke_test_maps_to_a_flow``)
 catches the same drift before a run.
+
+A plain SKIP does not fail the strict gate globally — some flows may have
+legitimately skip-prone tests in restricted environments — but a flow listed
+in ``NEVER_SKIP_FLOWS`` must produce PASS or FAIL evidence in every proof run.
+FLOW-ADMIN-06 (account deletion) earned its entry the hard way: the first
+deployed proof shipped green while both of its tests sat skipped behind a
+``RUN_ACCOUNT_DELETION`` opt-in gate, leaving the user's headline requirement
+unproven. Add a flow id here only when its tests are safe to run in every
+proof environment (throwaway identities, no shared-state mutation).
 
 Usage::
 
@@ -50,6 +60,11 @@ if str(_REPO_ROOT) not in sys.path:
 from tests.e2e.proof_registry import FLOWS  # noqa: E402
 
 _FLOW_STATUSES = ("PASS", "FAIL", "SKIP", "NO-RUN")
+
+#: Flows whose evidence is critical enough that a SKIP verdict must fail the
+#: strict gate (NO-RUN already fails globally). See the module docstring for
+#: the entry criteria and the incident that motivated the set.
+NEVER_SKIP_FLOWS: frozenset[str] = frozenset({"FLOW-ADMIN-06"})
 
 
 @dataclass
@@ -165,7 +180,7 @@ def main() -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="exit 2 when any mapped flow is FAIL or NO-RUN (hidden-failure gate)",
+        help="exit 2 on FAIL/NO-RUN flows, Unmapped testcases, or a SKIP for a NEVER_SKIP_FLOWS flow",
     )
     args = parser.parse_args()
 
@@ -209,12 +224,18 @@ def main() -> int:
 
     if args.strict:
         offenders = [row for row in rows if row["status"] in ("FAIL", "NO-RUN")]
-        if offenders or unmapped:
+        skipped_critical = [row for row in rows if row["status"] == "SKIP" and row["flow_id"] in NEVER_SKIP_FLOWS]
+        if offenders or skipped_critical or unmapped:
             parts = []
             if offenders:
                 parts.append(
                     f"{len(offenders)} flow(s) FAIL or NO-RUN: "
                     + ", ".join(f"{row['flow_id']}({row['status']})" for row in offenders)
+                )
+            if skipped_critical:
+                parts.append(
+                    f"{len(skipped_critical)} critical flow(s) SKIP (never acceptable — their tests must run): "
+                    + ", ".join(f"{row['flow_id']}(SKIP)" for row in skipped_critical)
                 )
             if unmapped:
                 shown = ", ".join(r.display for r in unmapped[:10])
