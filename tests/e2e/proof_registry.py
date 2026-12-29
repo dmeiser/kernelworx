@@ -19,12 +19,31 @@ Status vocabulary (same as the doc's legend):
   outcome in a real browser (depth noted per flow);
 * ``new``      — a test added by the proof lane (``tests/e2e/test_proof_*.py``);
   its live-run verification happens in the integrated environment;
+* ``optional`` — runs only when explicitly opted in (an environment gate such
+  as ``RUN_NATIVE_SIGNUP``); a SKIP in a default proof run is EXPECTED and
+  must never fail the strict gate, so such flows stay out of the summarizer's
+  ``NEVER_SKIP_FLOWS``;
 * ``blocked``  — cannot be proven end-to-end with the current harness (the
   reason is recorded in ``notes``); partial coverage is called out per flow.
 
-``tests`` entries are substrings of pytest node IDs (``file.py::test_name``);
-a flow is PASS when every matched testcase passed, FAIL when any failed,
-SKIP when all matched tests skipped, NO-RUN when nothing matched.
+``tests`` entries are node-id matchers with exactly three accepted forms
+(:func:`test_pattern_matches` is the single predicate, shared with the
+summarizer and the offline drift guard, so the two can never diverge):
+
+* ``file.py::test_name`` — the EXACT test function; a parameter suffix such
+  as ``[chromium]`` is stripped from the node id before comparison, so a
+  parametrized test matches its base name;
+* ``file.py::`` — module wildcard: every test in that module;
+* ``*`` — global wildcard: every test anywhere (:data:`GLOBAL_WILDCARD`).
+
+Substrings and prefixes are NOT matchers.  ``...::test_create_unit`` claims
+``test_create_unit`` only — never ``test_create_unit_invite``; the unanchored
+substring matching this replaced let one flow silently absorb its neighbors'
+results (the create_unit/create_order/catalog prefix class).  A flow is PASS
+when no matched testcase failed, SKIP when all matched tests skipped, NO-RUN
+when nothing matched.  A mix of passes and skips aggregates as PASS, so the
+strict summary gate fails a never-skip flow on ANY skipped testcase
+(tally-based), not just on an all-skipped SKIP verdict.
 """
 
 from __future__ import annotations
@@ -32,7 +51,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 #: Lifecycle status of a flow's proof.
-VALID_STATUSES: frozenset[str] = frozenset({"proven", "new", "blocked"})
+VALID_STATUSES: frozenset[str] = frozenset({"proven", "new", "optional", "blocked"})
+
+#: The global wildcard pattern: every testcase in the run matches.
+GLOBAL_WILDCARD: str = "*"
 
 
 @dataclass(frozen=True)
@@ -59,42 +81,103 @@ class Route:
 
 # ---------------------------------------------------------------------------
 # Route inventory — kept in lockstep with the router by the unit guard.
+#
+# ``covered_by`` is GENERATED DATA: the sorted, comma-separated ids of exactly
+# the flows whose ``routes`` tuple cites the path.  The registry guard asserts
+# that equality in BOTH directions, so a stale or bogus token (the old
+# FLOW-INVENTORY / FLOW-UNIT-CAMPAIGN / FLOW-SS / FLOW-ORDERS class) fails CI
+# instead of shipping a false coverage claim.  FLOW-PROOF-ROUTES appears only
+# on the 22 routes REACHABILITY_PROOF_ROUTES lists — the ones the
+# reachability file actually visits; every other route's claimants are the
+# flows with real business-depth evidence for it.
 # ---------------------------------------------------------------------------
 
 PUBLIC_ROUTES: tuple[Route, ...] = (
-    Route("/", "public", "FLOW-PUBLIC-01, FLOW-PROOF-ROUTES"),
-    Route("/login", "public", "FLOW-AUTH-01, FLOW-PROOF-ROUTES"),
-    Route("/signup", "public", "FLOW-AUTH-04, FLOW-PROOF-ROUTES"),
+    Route("/", "public", "FLOW-MOBILE, FLOW-PROOF-ROUTES, FLOW-PUBLIC-01, FLOW-PUBLIC-04"),
+    Route(
+        "/login",
+        "public",
+        "FLOW-AUTH-01, FLOW-AUTH-02, FLOW-AUTH-03, FLOW-AUTH-07, FLOW-MOBILE, FLOW-PROOF-ROUTES",
+    ),
+    Route("/signup", "public", "FLOW-AUTH-04, FLOW-AUTH-09, FLOW-PROOF-ROUTES"),
     Route("/forgot-password", "public", "FLOW-AUTH-05, FLOW-PROOF-ROUTES"),
-    Route("/privacy", "public", "FLOW-PUBLIC-02, FLOW-PROOF-ROUTES"),
-    Route("/story", "public", "FLOW-PUBLIC-03, FLOW-PROOF-ROUTES"),
-    Route("/o/:campaignId/:token", "api-key-token", "FLOW-PUBLIC-ORDERS, FLOW-PROOF-ROUTES"),
-    Route("/r/:campaignId/:orderSuffix/:receiptToken", "api-key-token", "FLOW-PUBLIC-ORDERS, FLOW-PROOF-ROUTES"),
+    Route("/privacy", "public", "FLOW-PROOF-ROUTES, FLOW-PUBLIC-02"),
+    Route("/story", "public", "FLOW-PROOF-ROUTES, FLOW-PUBLIC-03"),
+    # The public-order pair is proved live inside test_smoke_public_orders.py;
+    # the reachability file deliberately does not re-seed that world (and so
+    # claims neither route — see REACHABILITY_PROOF_ROUTES).
+    Route("/o/:campaignId/:token", "api-key-token", "FLOW-AUTH-08, FLOW-PUBLIC-ORDERS"),
+    Route("/r/:campaignId/:orderSuffix/:receiptToken", "api-key-token", "FLOW-PUBLIC-ORDERS"),
 )
 
 AUTHED_ROUTES: tuple[Route, ...] = (
-    Route("/home", "cognito", "FLOW-HOME, FLOW-PROOF-ROUTES"),
-    Route("/scouts", "cognito", "FLOW-PROFILES-01, FLOW-PROOF-ROUTES"),
-    Route("/scouts/:profileId/campaigns", "cognito", "FLOW-CAMPAIGNS-01, FLOW-PROOF-ROUTES"),
-    Route("/scouts/:profileId/manage", "cognito", "FLOW-SHARE-01, FLOW-INVITE-UI, FLOW-PROOF-ROUTES"),
-    Route("/scouts/:profileId/campaigns/:campaignId/*", "cognito", "FLOW-CAMPAIGNS-03, FLOW-PROOF-ROUTES"),
-    Route("/settings", "cognito", "FLOW-SETTINGS, FLOW-PROOF-ROUTES"),
-    Route("/account/settings", "cognito", "FLOW-USER-SETTINGS, FLOW-PROOF-ROUTES"),
-    Route("/catalogs", "cognito", "FLOW-CATALOGS-01, FLOW-PROOF-ROUTES"),
+    Route("/home", "cognito", "FLOW-AUTH-01, FLOW-HOME, FLOW-PROOF-ROUTES"),
+    Route(
+        "/scouts",
+        "cognito",
+        "FLOW-AUTH-08, FLOW-INVENTORY-02, FLOW-MOBILE, FLOW-PROFILES-01, FLOW-PROFILES-02, "
+        "FLOW-PROFILES-04, FLOW-PROOF-ROUTES, FLOW-SHARE-02",
+    ),
+    Route(
+        "/scouts/:profileId/campaigns",
+        "cognito",
+        "FLOW-CAMPAIGNS-01, FLOW-CAMPAIGNS-07, FLOW-PROOF-ROUTES, FLOW-SHARE-04, FLOW-SHARE-05",
+    ),
+    Route(
+        "/scouts/:profileId/manage",
+        "cognito",
+        "FLOW-INVITE-UI, FLOW-PROFILES-03, FLOW-PROFILES-05, FLOW-SHARE-01, FLOW-SHARE-03",
+    ),
+    Route("/scouts/:profileId/campaigns/:campaignId/*", "cognito", "FLOW-CAMPAIGN-TABS, FLOW-CAMPAIGNS-03"),
+    Route("/settings", "cognito", "FLOW-PROOF-ROUTES, FLOW-SETTINGS"),
+    Route(
+        "/account/settings",
+        "cognito",
+        "FLOW-ADMIN-06, FLOW-AUTH-06, FLOW-PROOF-ROUTES, FLOW-USER-SETTINGS",
+    ),
+    Route(
+        "/catalogs",
+        "cognito",
+        "FLOW-CATALOGS-01, FLOW-CATALOGS-02, FLOW-CATALOGS-03, FLOW-CATALOGS-04, FLOW-CATALOGS-05, "
+        "FLOW-CATALOGS-06, FLOW-CATALOGS-07, FLOW-CATALOGS-08, FLOW-PROOF-ROUTES",
+    ),
     Route("/catalogs/:catalogId/preview", "cognito", "FLOW-CATALOGS-09, FLOW-PROOF-ROUTES"),
-    Route("/campaign-reports", "cognito", "FLOW-REPORTS, FLOW-PROOF-ROUTES"),
+    Route("/campaign-reports", "cognito", "FLOW-PROOF-ROUTES, FLOW-REPORTS"),
     Route("/payment-methods", "cognito", "FLOW-PAYMENTS, FLOW-PROOF-ROUTES"),
-    Route("/units", "cognito", "FLOW-UNITS-01, FLOW-PROOF-ROUTES"),
-    Route("/units/:unitId", "cognito", "FLOW-UNITS-02, FLOW-INVENTORY, FLOW-CONTROLS"),
-    Route("/units/:unitId/campaigns/:unitCampaignId", "cognito", "FLOW-INVENTORY, FLOW-UNIT-CAMPAIGN, FLOW-CONTROLS"),
+    Route(
+        "/units",
+        "cognito",
+        "FLOW-PROOF-ROUTES, FLOW-UNITS-01, FLOW-UNITS-02, FLOW-UNITS-10, FLOW-UNITS-11",
+    ),
+    Route(
+        "/units/:unitId",
+        "cognito",
+        "FLOW-INVENTORY-01, FLOW-PROOF-SEED, FLOW-SS-01, FLOW-UNIT-PAYMENTS, FLOW-UNITS-02, FLOW-UNITS-03, "
+        "FLOW-UNITS-04, FLOW-UNITS-08, FLOW-UNITS-09, FLOW-UNITS-12, FLOW-UNITS-15",
+    ),
+    Route(
+        "/units/:unitId/campaigns/:unitCampaignId",
+        "cognito",
+        "FLOW-CONTROLS, FLOW-INVENTORY-04, FLOW-INVENTORY-05, FLOW-INVENTORY-06, FLOW-INVENTORY-07, "
+        "FLOW-INVENTORY-08, FLOW-INVENTORY-09, FLOW-INVENTORY-10, FLOW-INVENTORY-11, FLOW-INVENTORY-12, "
+        "FLOW-OVERLAP, FLOW-PROOF-SEED, FLOW-SS-10, FLOW-SS-12, FLOW-UNIT-STOCK",
+    ),
     Route(
         "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
         "cognito",
-        "FLOW-SS, FLOW-CONTROLS, FLOW-OVERLAP",
+        "FLOW-SS-03, FLOW-SS-04, FLOW-SS-05, FLOW-SS-06, FLOW-SS-07, FLOW-SS-08, FLOW-SS-09, FLOW-SS-11, FLOW-SS-13",
     ),
-    Route("/campaigns/:campaignId/opportunities", "cognito", "FLOW-SS-04, FLOW-SS-05"),
-    Route("/join", "cognito", "FLOW-UNITS-13, FLOW-UNITS-14, FLOW-CONTROLS"),
-    Route("/accept-invite", "cognito", "FLOW-SHARE-01, FLOW-UNITS-05, FLOW-CONTROLS"),
+    Route("/campaigns/:campaignId/opportunities", "cognito", "FLOW-SS-04"),
+    Route(
+        "/join",
+        "cognito",
+        "FLOW-INVENTORY-03, FLOW-PROOF-ROUTES, FLOW-SS-02, FLOW-UNITS-13, FLOW-UNITS-14",
+    ),
+    Route(
+        "/accept-invite",
+        "cognito",
+        "FLOW-PROOF-ROUTES, FLOW-SHARE-01, FLOW-UNITS-05, FLOW-UNITS-06, FLOW-UNITS-07, FLOW-UNITS-16",
+    ),
     Route("/create-campaign", "cognito", "FLOW-CAMPAIGNS-02, FLOW-PROOF-ROUTES"),
     Route("/admin", "cognito+admin", "FLOW-ADMIN, FLOW-PROOF-ROUTES"),
     Route("/admin/user-data/:accountId", "cognito+admin", "FLOW-ADMIN-05, FLOW-PROOF-ROUTES"),
@@ -103,18 +186,63 @@ AUTHED_ROUTES: tuple[Route, ...] = (
 #: Nested CampaignLayout routes (relative ``path=`` declarations under
 #: ``/scouts/:profileId/campaigns/:campaignId``), prefixed here for the matrix.
 NESTED_CAMPAIGN_ROUTES: tuple[Route, ...] = (
-    Route("/scouts/:profileId/campaigns/:campaignId/orders", "cognito", "FLOW-ORDERS, FLOW-CAMPAIGN-TABS"),
-    Route("/scouts/:profileId/campaigns/:campaignId/orders/new", "cognito", "FLOW-ORDERS-01"),
+    Route(
+        "/scouts/:profileId/campaigns/:campaignId/orders",
+        "cognito",
+        "FLOW-CAMPAIGN-TABS, FLOW-ORDERS-04, FLOW-ORDERS-06",
+    ),
+    Route(
+        "/scouts/:profileId/campaigns/:campaignId/orders/new",
+        "cognito",
+        "FLOW-ORDERS-01, FLOW-ORDERS-02, FLOW-ORDERS-03",
+    ),
     Route("/scouts/:profileId/campaigns/:campaignId/orders/:orderId/edit", "cognito", "FLOW-ORDERS-05"),
     Route("/scouts/:profileId/campaigns/:campaignId/summary", "cognito", "FLOW-CAMPAIGN-TABS"),
     Route("/scouts/:profileId/campaigns/:campaignId/reports", "cognito", "FLOW-CAMPAIGN-TABS, FLOW-REPORTS"),
-    Route("/scouts/:profileId/campaigns/:campaignId/settings", "cognito", "FLOW-CAMPAIGN-TABS"),
+    Route(
+        "/scouts/:profileId/campaigns/:campaignId/settings",
+        "cognito",
+        "FLOW-CAMPAIGNS-04, FLOW-CAMPAIGNS-05, FLOW-CAMPAIGNS-06, FLOW-CAMPAIGN-TABS",
+    ),
 )
 
 #: The catch-all ``*`` route redirects to ``/`` (App.tsx and AuthedRoutes.tsx).
 CATCH_ALL_ROUTE = Route("*", "public", "FLOW-PROOF-ROUTES")
 
 ALL_ROUTES: tuple[Route, ...] = PUBLIC_ROUTES + AUTHED_ROUTES + NESTED_CAMPAIGN_ROUTES + (CATCH_ALL_ROUTE,)
+
+#: The routes ``test_proof_route_reachability.py`` actually visits — the
+#: complete inventory of that file's navigation targets (22 entries, the
+#: catch-all included).  FLOW-PROOF-ROUTES claims ONLY these: a reachability
+#: claim for a route the file never visits would be a false proof.  The
+#: public-order /o/ and /r/ pair, the seeded unit-campaign surfaces, and the
+#: nested campaign tabs are deliberately left to their deep flows — the
+#: registry guard requires every real route except the catch-all to be claimed
+#: by at least one NON-reachability flow.
+REACHABILITY_PROOF_ROUTES: tuple[str, ...] = (
+    "/",
+    "/login",
+    "/signup",
+    "/forgot-password",
+    "/privacy",
+    "/story",
+    "*",
+    "/home",
+    "/scouts",
+    "/scouts/:profileId/campaigns",
+    "/settings",
+    "/account/settings",
+    "/catalogs",
+    "/catalogs/:catalogId/preview",
+    "/campaign-reports",
+    "/payment-methods",
+    "/units",
+    "/join",
+    "/accept-invite",
+    "/create-campaign",
+    "/admin",
+    "/admin/user-data/:accountId",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -152,16 +280,19 @@ FLOWS: tuple[Flow, ...] = (
     ),
     Flow(
         "FLOW-AUTH-04",
-        "Signup creates a confirmed throwaway user",
+        "Signup page renders and a confirmed smoke user signs in from it",
         "auth",
         ("/signup",),
         (
             "test_smoke_signup.py::test_signup_ui_renders",
             "test_smoke_signup.py::test_signup_completes_after_backend_confirmation",
-            "test_smoke_signup.py::test_signup_shows_verification_prompt",
         ),
         "proven",
-        "smoke+ users are purged by the conftest pre/post-suite cleanup.",
+        "Render+link proof: the signup form renders without submitting to Cognito, and the pre-provisioned "
+        "confirmed smoke user (TEST_SMOKE_*) signs in from the signup page's Sign In link. Native signup "
+        "SUBMISSION is a separate opt-in flow (FLOW-AUTH-09): keeping the RUN_NATIVE_SIGNUP-gated test out of "
+        "this row is what lets it PASS honestly — it used to ride here, and its default skip was invisible "
+        "inside a partial-skip PASS. smoke+ users are purged by the conftest pre/post-suite cleanup.",
     ),
     Flow(
         "FLOW-AUTH-05",
@@ -198,6 +329,19 @@ FLOWS: tuple[Flow, ...] = (
         ("test_smoke_auth_boundary.py::",),
         "proven",
         "6 tests incl. the parameterized public-API-key rejection matrix.",
+    ),
+    Flow(
+        "FLOW-AUTH-09",
+        "Native signup submission reaches the Cognito verification prompt (opt-in)",
+        "auth",
+        ("/signup",),
+        ("test_smoke_signup.py::test_signup_shows_verification_prompt",),
+        "optional",
+        "Opt-in by design: a native signup burns the account's 50-emails/day Cognito quota, so the test sits "
+        "behind RUN_NATIVE_SIGNUP=1 and pytest.skip()s when the variable is unset. A SKIP of this flow is "
+        "EXPECTED in a default proof run and never fails the strict gate (deliberately absent from "
+        "NEVER_SKIP_FLOWS — the quota-exhaustion skip the test itself reports carries the same verdict). "
+        "When opted in, a FAIL is real evidence; the throwaway user is admin-deleted in the test's finally.",
     ),
     # -- Scout profiles & sharing ------------------------------------------
     Flow(
@@ -299,7 +443,8 @@ FLOWS: tuple[Flow, ...] = (
         "sharing",
         ("/scouts/:profileId/manage",),
         (
-            "test_proof_controls_actionable.py::test_proof_share_invite_controls_actionable",
+            "test_proof_controls_actionable.py::test_proof_share_invite_controls_actionable_desktop",
+            "test_proof_controls_actionable.py::test_proof_share_invite_controls_actionable_mobile",
             "test_smoke_sharing.py::test_invite_permission_controls_and_readonly_invite",
         ),
         "new",
@@ -373,10 +518,18 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-CAMPAIGN-TABS",
         "Campaign tab surfaces (orders/summary/reports/settings)",
         "campaigns",
-        ("/scouts/:profileId/campaigns/:campaignId/*",),
+        (
+            "/scouts/:profileId/campaigns/:campaignId/*",
+            "/scouts/:profileId/campaigns/:campaignId/orders",
+            "/scouts/:profileId/campaigns/:campaignId/summary",
+            "/scouts/:profileId/campaigns/:campaignId/reports",
+            "/scouts/:profileId/campaigns/:campaignId/settings",
+        ),
         ("test_smoke_campaign_tabs.py::",),
         "proven",
-        "Tab surfaces render-level; orders depth lives in FLOW-ORDERS, reports depth in FLOW-REPORTS.",
+        "Tab surfaces render-level; orders depth lives in FLOW-ORDERS, reports depth in FLOW-REPORTS. The "
+        "nested tab routes are cited explicitly (not only via the wildcard parent) so every shipped route "
+        "has a non-reachability claimant — the registry guard's two-way covered_by equality depends on it.",
     ),
     # -- Orders --------------------------------------------------------------
     Flow(
@@ -814,9 +967,12 @@ FLOWS: tuple[Flow, ...] = (
         "Inventory row actions are visible/enabled/clickable (desktop + mobile)",
         "inventory",
         ("/units/:unitId/campaigns/:unitCampaignId",),
-        ("test_proof_controls_actionable.py::test_proof_inventory_actions_actionable",),
+        (
+            "test_proof_controls_actionable.py::test_proof_inventory_actions_actionable_desktop",
+            "test_proof_controls_actionable.py::test_proof_inventory_actions_actionable_mobile",
+        ),
         "new",
-        "Reported defect: overlapping inventory actions. Functional tests click the buttons but never proved they were unobscured/uncollided.",
+        "Reported defect: overlapping inventory actions. Functional tests click the buttons but never proved they were unobscured/uncollided. Regression guard: green proves the fix holds; red is regression evidence.",
     ),
     Flow(
         "FLOW-OVERLAP",
@@ -824,7 +980,8 @@ FLOWS: tuple[Flow, ...] = (
         "inventory",
         ("/units/:unitId/campaigns/:unitCampaignId",),
         (
-            "test_proof_layout_no_overlap.py::test_proof_inventory_row_actions_no_overlap",
+            "test_proof_layout_no_overlap.py::test_proof_inventory_row_actions_no_overlap_desktop",
+            "test_proof_layout_no_overlap.py::test_proof_inventory_row_actions_no_overlap_mobile",
             "test_smoke_ui_remediation.py::test_inventory_position_actions_never_overlap",
         ),
         "new",
@@ -968,12 +1125,18 @@ FLOWS: tuple[Flow, ...] = (
         "show-sell",
         ("/units/:unitId/campaigns/:unitCampaignId",),
         (
-            "test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap",
+            "test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap_desktop",
+            "test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap_mobile",
+            "test_proof_layout_no_overlap.py::test_proof_event_card_long_text_never_overlap",
             "test_smoke_ui_remediation.py::test_create_show_and_sell_date_labels_do_not_intersect",
             "test_smoke_ui_remediation.py::test_event_card_long_text_never_overlap",
         ),
         "new",
-        "Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile. Remediation (80a03669) shrank the create-dialog labels; the event-card surface was verified geometry-clean in a real browser at 1280x720 + 390x844 on the integrated tree (baseline b351f11d), and the remediation module now stress-tests it with a ~110-character location and a 5-day window.",
+        "Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile. The "
+        "measured pairs now include the card's location heading and its Edit action, not just the window line "
+        "and chips, and a long-text stress case (~110-character location, 5-day window) covers the surface "
+        "where the defect class is most likely to reappear. Remediation (80a03669) shrank the create-dialog "
+        "labels; the remediation module carries the sibling stress test.",
     ),
     Flow(
         "FLOW-SS-13",
@@ -981,11 +1144,17 @@ FLOWS: tuple[Flow, ...] = (
         "show-sell",
         ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
         (
-            "test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap",
+            "test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap_desktop",
+            "test_proof_layout_no_overlap.py::test_proof_event_header_window_no_overlap_mobile",
+            "test_proof_layout_no_overlap.py::test_proof_event_header_long_text_never_overlap",
             "test_smoke_ui_remediation.py::test_event_header_long_text_never_overlap",
         ),
         "new",
-        "Same defect class on the event page header, desktop + mobile. Verified geometry-clean in a real browser at 1280x720 + 390x844 on the integrated tree (baseline b351f11d); the header chip now renders STATUS_LABELS (chip-normalization follow-up, shared with the campaign-tab cards) and the remediation module stress-tests the header with a long location + 5-day window.",
+        "Same defect class on the event page header, desktop + mobile. The measured pairs include the header's "
+        "location title (the PageHeader h1); the header's action slot is the status chip + Printable Sheets "
+        "only — there is no Edit action on this surface (Edit lives on the event card). A long-text stress "
+        "case (long location + 5-day window) covers the surface where the defect class is most likely to "
+        "reappear; the remediation module carries the sibling stress test.",
     ),
     # -- Reports -------------------------------------------------------------------------
     Flow(
@@ -1121,10 +1290,15 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-PROOF-ROUTES",
         "Every route renders for its auth class (no error boundary, no silent bounce)",
         "proof",
-        tuple(sorted({route.path for route in ALL_ROUTES})),
+        REACHABILITY_PROOF_ROUTES,
         ("test_proof_route_reachability.py::",),
         "new",
-        "Per-route browser evidence: signature element + no ErrorBoundary + no /login bounce + always-on screenshot. Depth is reachability; business depth lives in the flow rows above.",
+        "Per-route browser evidence: signature element + no ErrorBoundary + no /login bounce + always-on "
+        "screenshot. The routes listed are EXACTLY the ones test_proof_route_reachability.py visits (the 22 "
+        "entries of REACHABILITY_PROOF_ROUTES, catch-all included) — a reachability claim for a route the "
+        "file never visits would be a false proof, so the public-order /o/ and /r/ pair, the seeded "
+        "unit-campaign surfaces, and the nested campaign tabs stay covered by their deep flows alone. "
+        "Depth is reachability; business depth lives in the flow rows above.",
     ),
     Flow(
         "FLOW-PROOF-SEED",
@@ -1139,6 +1313,85 @@ FLOWS: tuple[Flow, ...] = (
         "Infrastructure seeding step for the controls/overlap lanes; its evidence screenshot is the seeded world. Cleaned by the suite-wide TypeScript cleanup.",
     ),
 )
+
+
+# ---------------------------------------------------------------------------
+# Node-id matching — the single predicate shared by the summarizer, the
+# offline drift guard, and (indirectly) the doc-sync guard.
+# ---------------------------------------------------------------------------
+
+
+def _node_base_name(node_id: str) -> tuple[str, str] | None:
+    """Split a pytest node id into ``(module_path, base_test_name)``.
+
+    Parameter suffixes (``test_x[chromium]``) are stripped from the name.
+    Returns ``None`` when the id has no ``::`` boundary.
+    """
+    module, sep, name = node_id.partition("::")
+    if not sep:
+        return None
+    return module, name.split("[", 1)[0]
+
+
+def test_pattern_matches(pattern: str, node_id: str) -> bool:
+    """True when *pattern* claims *node_id* under the registry's exact semantics.
+
+    Accepted pattern forms (module docstring): ``file.py::test_name`` (exact
+    test function; the node id's parameter suffix is stripped), ``file.py::``
+    (module wildcard), and :data:`GLOBAL_WILDCARD`.
+
+    The pattern's module part is the FILE BASENAME (the registry's convention:
+    ``test_smoke_auth.py::test_login_success``), so it is compared against the
+    node id's module path at a PATH BOUNDARY (``node_module == module`` or
+    ``node_module.endswith("/" + module)``) — never as a substring, so
+    ``test_smoke_auth.py`` can never claim ``test_smoke_auth_boundary.py``.
+    The test-function part is compared exactly: ``test_create_unit`` claims
+    only ``test_create_unit``, never ``test_create_unit_invite``.
+
+    A malformed pattern never matches — :func:`validate_test_patterns` is the
+    loud gate that fails the run instead, so a typo can never hide as a
+    silent NO-RUN.
+    """
+    if pattern == GLOBAL_WILDCARD:
+        return True
+    module, sep, name = pattern.partition("::")
+    if not sep or not module.endswith(".py") or "[" in name:
+        return False
+    split = _node_base_name(node_id)
+    if split is None:
+        return False
+    node_module, base_name = split
+    if not (node_module == module or node_module.endswith(f"/{module}")):
+        return False
+    if not name:
+        return True  # module wildcard
+    return base_name == name
+
+
+def validate_test_patterns() -> list[str]:
+    """Return human-readable problems with the registry's test mappings.
+
+    An empty list means every mapping is a well-formed matcher.  The
+    summarizer runs this before mapping anything (a malformed pattern would
+    otherwise hide as a confusing NO-RUN flow), and the offline drift guard
+    asserts emptiness, so malformed entries fail loudly in CI before any run.
+    """
+    problems: list[str] = []
+    for flow in FLOWS:
+        for pattern in flow.tests:
+            if pattern == GLOBAL_WILDCARD:
+                continue
+            module, sep, name = pattern.partition("::")
+            if not sep:
+                problems.append(
+                    f"{flow.flow_id}: {pattern!r} has no '::' boundary — write "
+                    "'file.py::test_name' (exact), 'file.py::' (module wildcard), or '*'"
+                )
+            elif not module.endswith(".py"):
+                problems.append(f"{flow.flow_id}: {pattern!r} — the module part does not end in '.py'")
+            elif "[" in name or "]" in name:
+                problems.append(f"{flow.flow_id}: {pattern!r} carries a parameter suffix — match the base test name")
+    return problems
 
 
 def flow_by_id(flow_id: str) -> Flow | None:

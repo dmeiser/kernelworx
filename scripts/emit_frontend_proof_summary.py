@@ -9,32 +9,45 @@ every testcase onto the flows in :mod:`tests.e2e.proof_registry`, and writes:
   proof matrix cites);
 * ``<out>/summary.json`` — the same data for machine consumption.
 
-Flow aggregation rules:
+Flow aggregation rules (matching uses
+:func:`tests.e2e.proof_registry.test_pattern_matches` — exact ``file.py::test``
+node ids, ``file.py::`` module wildcards, and ``*`` only; substrings and
+prefixes never match, so one flow cannot absorb a neighbour's results):
 
 * ``FAIL``   — any matched testcase failed or errored;
 * ``SKIP``   — every matched testcase was skipped (and none failed);
-* ``PASS``   — at least one matched testcase passed and none failed;
+* ``PASS``   — no matched testcase failed (a partial skip still aggregates
+  PASS here — the strict gate catches that case per-flow, below);
 * ``NO-RUN`` — no testcase matched the flow's patterns (selection gap).
 
 Testcases that match no flow are listed under **Unmapped** so a new test can
 never silently escape the matrix.  The script exits 0 on a normal run; with
 ``--strict`` it exits 2 when any mapped flow is FAIL or NO-RUN, **or when any
-testcase is Unmapped**, **or when a flow in :data:`NEVER_SKIP_FLOWS` is
-SKIP** (a hidden failure — e.g. a mapped test deselected out of the run, a
-dead mapping, a new smoke test that escaped the matrix, or an opt-in gate
-keeping a critical flow's evidence skipped), which is the gate
-``scripts/run_frontend_proof.sh`` enforces in CI. The offline reverse-closure
-guard (``tests/unit/test_frontend_proof_registry.py::test_every_smoke_test_maps_to_a_flow``)
-catches the same drift before a run.
+testcase is Unmapped**, **or when a flow in :data:`NEVER_SKIP_FLOWS` has any
+skipped testcase** — the check is TALLY-based (``skipped > 0``), not
+verdict-based: a flow that passed one test and skipped another used to
+aggregate as PASS and slip through, hiding an unproven slice of a critical
+flow (a deselected test, an opt-in gate, a quota-exhausted skip).  That is
+the gate ``scripts/run_frontend_proof.sh`` enforces in CI.  The offline
+reverse-closure guard (``tests/unit/test_frontend_proof_registry.py``) catches
+the same mapping drift before a run.
 
-A plain SKIP does not fail the strict gate globally — some flows may have
-legitimately skip-prone tests in restricted environments — but a flow listed
-in ``NEVER_SKIP_FLOWS`` must produce PASS or FAIL evidence in every proof run.
-FLOW-ADMIN-06 (account deletion) earned its entry the hard way: the first
-deployed proof shipped green while both of its tests sat skipped behind a
-``RUN_ACCOUNT_DELETION`` opt-in gate, leaving the user's headline requirement
-unproven. Add a flow id here only when its tests are safe to run in every
-proof environment (throwaway identities, no shared-state mutation).
+A SKIP of a flow OUTSIDE :data:`NEVER_SKIP_FLOWS` does not fail the strict
+gate — some flows may have legitimately skip-prone tests in restricted
+environments (the opt-in FLOW-AUTH-09 native signup is the documented
+case).  A flow in :data:`NEVER_SKIP_FLOWS` must instead produce COMPLETE
+evidence — every mapped testcase accounted for, none skipped — in every
+proof run.  The set holds the seven reported-defect flows (CONTROLS,
+OVERLAP, SS-11/12/13, UNITS-14/15/16, INVITE-UI), the route-reachability
+proof, the #117 placeholder replacements (AUTH-05/06), and account deletion
+(ADMIN-06 — the first deployed proof shipped green while both of its tests
+sat skipped behind a ``RUN_ACCOUNT_DELETION`` opt-in gate).  Add a flow id
+here only when its tests are safe to run in every proof environment
+(throwaway identities, no shared-state mutation, no quota-burning opt-in).
+
+``--no-strict`` skips the gate entirely (the summary is still written) —
+``run_frontend_proof.sh`` passes it for narrowed ``FRONTEND_PROOF_SELECT``
+runs, where flows outside the selection are NO-RUN by construction.
 
 Usage::
 
@@ -57,14 +70,32 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from tests.e2e.proof_registry import FLOWS  # noqa: E402
+from tests.e2e.proof_registry import FLOWS, test_pattern_matches, validate_test_patterns  # noqa: E402
 
 _FLOW_STATUSES = ("PASS", "FAIL", "SKIP", "NO-RUN")
 
-#: Flows whose evidence is critical enough that a SKIP verdict must fail the
-#: strict gate (NO-RUN already fails globally). See the module docstring for
-#: the entry criteria and the incident that motivated the set.
-NEVER_SKIP_FLOWS: frozenset[str] = frozenset({"FLOW-ADMIN-06"})
+#: Flows whose evidence is critical enough that ANY skipped testcase must
+#: fail the strict gate (NO-RUN and FAIL already fail globally).  The check
+#: reads ``tally.skipped``, not the row verdict — see the module docstring.
+#: Entry criteria: tests with no opt-in gate + the headline matrix claim.  Skip-prone or
+#: opt-in flows (FLOW-AUTH-09) stay OUT by design.
+NEVER_SKIP_FLOWS: frozenset[str] = frozenset(
+    {
+        "FLOW-ADMIN-06",  # account deletion — the SKIP-passes-proof incident
+        "FLOW-CONTROLS",  # reported defect: overlapping inventory actions
+        "FLOW-OVERLAP",  # reported defect: inventory action overlap (geometry)
+        "FLOW-INVITE-UI",  # reported defect: broken Write/Generate Invite controls
+        "FLOW-SS-11",  # reported defect: no Add Slot on ACTIVE events
+        "FLOW-SS-12",  # reported defect: overlapping event-card datetime labels
+        "FLOW-SS-13",  # reported defect: overlapping event-header window
+        "FLOW-UNITS-14",  # reported defect: /join dead-end without a campaign
+        "FLOW-UNITS-15",  # reported defect: missing unit-join QR
+        "FLOW-UNITS-16",  # reported defect: no Unit Campaign option on Accept Invite
+        "FLOW-PROOF-ROUTES",  # the reachability proof must visit all 22 routes
+        "FLOW-AUTH-05",  # #117 placeholder replacement (request half)
+        "FLOW-AUTH-06",  # #117 placeholder replacement (password change)
+    }
+)
 
 
 @dataclass
@@ -110,13 +141,18 @@ def _parse_junit(junit_path: Path) -> list[TestResult]:
 
 
 def _map_results(results: list[TestResult]) -> tuple[dict[str, list[TestResult]], list[TestResult]]:
-    """Assign results to flows; return ``(per-flow results, unmapped results)``."""
+    """Assign results to flows; return ``(per-flow results, unmapped results)``.
+
+    A testcase may belong to several flows (FLOW-AUTH-01 and FLOW-AUTH-07
+    both map ``test_login_success``); matching itself is exact — see
+    :func:`tests.e2e.proof_registry.test_pattern_matches`.
+    """
     per_flow: dict[str, list[TestResult]] = {flow.flow_id: [] for flow in FLOWS}
     unmapped: list[TestResult] = []
     for result in results:
         matched = False
         for flow in FLOWS:
-            if any(pattern in result.node_id for pattern in flow.tests):
+            if any(test_pattern_matches(pattern, result.node_id) for pattern in flow.tests):
                 per_flow[flow.flow_id].append(result)
                 matched = True
         if not matched:
@@ -180,12 +216,27 @@ def main() -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="exit 2 on FAIL/NO-RUN flows, Unmapped testcases, or a SKIP for a NEVER_SKIP_FLOWS flow",
+        help="exit 2 on FAIL/NO-RUN flows, Unmapped testcases, or any skipped testcase in a NEVER_SKIP_FLOWS flow",
+    )
+    parser.add_argument(
+        "--no-strict",
+        action="store_true",
+        help="skip the strict gate entirely (narrowed FRONTEND_PROOF_SELECT runs); the summary is still written",
     )
     args = parser.parse_args()
+    if args.strict and args.no_strict:
+        parser.error("--strict and --no-strict are mutually exclusive")
 
     if not args.junit.is_file():
         print(f"[proof-summary] JUnit report not found: {args.junit}", file=sys.stderr)
+        return 1
+
+    # Fail loudly on a malformed registry mapping BEFORE mapping anything: a
+    # typo'd pattern would otherwise hide as a confusing NO-RUN flow.
+    pattern_problems = validate_test_patterns()
+    if pattern_problems:
+        for problem in pattern_problems:
+            print(f"[proof-summary] INVALID registry test mapping: {problem}", file=sys.stderr)
         return 1
 
     results = _parse_junit(args.junit)
@@ -224,7 +275,10 @@ def main() -> int:
 
     if args.strict:
         offenders = [row for row in rows if row["status"] in ("FAIL", "NO-RUN")]
-        skipped_critical = [row for row in rows if row["status"] == "SKIP" and row["flow_id"] in NEVER_SKIP_FLOWS]
+        # Tally-based, not verdict-based: a partial skip (one pass + one
+        # skip) aggregates as PASS and must still fail here — a never-skip
+        # flow owes a COMPLETE run, every testcase accounted for.
+        skipped_critical = [row for row in rows if row["flow_id"] in NEVER_SKIP_FLOWS and row["tally"]["skipped"] > 0]
         if offenders or skipped_critical or unmapped:
             parts = []
             if offenders:
@@ -234,8 +288,12 @@ def main() -> int:
                 )
             if skipped_critical:
                 parts.append(
-                    f"{len(skipped_critical)} critical flow(s) SKIP (never acceptable — their tests must run): "
-                    + ", ".join(f"{row['flow_id']}(SKIP)" for row in skipped_critical)
+                    f"{len(skipped_critical)} never-skip flow(s) skipped at least one testcase — their tests "
+                    "must ALL run (a partial skip hides an unproven slice): "
+                    + ", ".join(
+                        f"{row['flow_id']}({row['tally']['skipped']}/{row['tally']['total']} skipped)"
+                        for row in skipped_critical
+                    )
                 )
             if unmapped:
                 shown = ", ".join(r.display for r in unmapped[:10])

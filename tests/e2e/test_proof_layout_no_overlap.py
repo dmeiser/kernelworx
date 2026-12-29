@@ -19,16 +19,26 @@ Seeding follows the suite's ``_module_state`` convention (file order required):
 the first test seeds one unit-campaign world — catalog, unit, unit campaign,
 opening receipt (so positions render), and an ACTIVE Show & Sell event (so the
 event card and event-page header both exist). Suite-wide TypeScript cleanup
-removes everything afterwards.
+removes everything afterwards, including the long-text stress events the
+FLOW-SS-12/13 stress tests create.
 
 Status legend (mirrored in ``tests/e2e/proof_registry.py`` and
 ``docs/FRONTEND_HAPPY_PATH_PROOF.md``): regression guards for the reported
-overlaps. Green proves the geometry is clean; red on unfixed dev is the
-executable proof that the screenshot defects were real.
+overlaps — the remediation lanes (80a03669, 9671278f) have landed, so green
+proves the fixes hold and red is regression evidence, not a pending fix.
+
+The measured pairs cover every element that shares a surface with the window
+text: on the event card, the location heading and the Edit action join the
+window line, chips, and Open Event; on the event page header, the location
+title joins the window subtitle, status chip, and Printable Sheets (the
+header's action slot has no Edit — Edit lives on the card). The two stress
+tests re-measure the same extended pairs under a ~110-character location and
+a 5-day window, where the defect class is most likely to reappear.
 """
 
 from __future__ import annotations
 
+import datetime
 import re
 from uuid import uuid4
 
@@ -57,6 +67,36 @@ INVENTORY_ACTIONS = ("Record Receipt", "Adjust Stock", "Adjust On Order")
 
 #: The en dash the production window formatter uses between start and end.
 _WINDOW_DASH = "–"
+
+#: A ~110-character location for the stress cases (the backend caps location
+#: names at 120 characters, MAX_LOCATION_NAME_LEN — the 8-character run suffix
+#: must fit under it, exactly as the remediation lane's stress tests do).
+_LONG_LOCATION = "Community Center for the Arts, Sciences, and Historic Preservation Annual Fundraising Showcase"
+
+
+def _iso_utc(instant: datetime.datetime) -> str:
+    """Format *instant* as the ISO-8601 UTC string the create dialog expects."""
+    return instant.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _create_long_active_event(page: Page, ss: ShowAndSellPage, unit_id: str, unit_campaign_id: str) -> tuple[str, str]:
+    """Create a long-location ACTIVE event (window opened 2h ago, closes +5d).
+
+    The window opening in the past is the same clock-skew-proof trick the
+    seed world uses: neither client nor server validation requires a future
+    start, so the event is ACTIVE immediately and carries the Edit action.
+
+    Returns:
+        ``(event_id, location)`` — the id decoded from the event-page URL and
+        the location name the card renders under.
+    """
+    now = datetime.datetime.now(datetime.timezone.utc)
+    location = f"{_LONG_LOCATION} {uuid4().hex[:8]}"
+    ss.goto_campaign(unit_id, unit_campaign_id)
+    ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
+    ss.create_event(location, _iso_utc(now - datetime.timedelta(hours=2)), _iso_utc(now + datetime.timedelta(days=5)))
+    event_id = ss.open_event(location)
+    return event_id, location
 
 
 @pytest.fixture(scope="module")
@@ -129,21 +169,33 @@ def test_proof_inventory_row_actions_no_overlap_mobile(owner_page: Page, _module
 
 
 def _event_card_pairs(page: Page, seeded: SeededUnitCampaign, location: str) -> list[tuple[str, Locator]]:
-    """Return the event card's datetime line vs every chip and its Open action."""
+    """Return every element sharing the event card surface as named locators.
+
+    The pairs cover the location heading, the window line, every chip, and
+    the card's actions (Open Event + Edit) — the full set that stacks or
+    wraps around the datetime text, so a collision with any neighbour fails.
+    The heading locator mirrors the page object's card anchor (the location
+    name is the card's first line) so this module stays self-contained.
+    """
     ss = ShowAndSellPage(page)
     ss.goto_campaign(seeded.unit_id, seeded.unit_campaign_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
     card = ss.event_card(location)
     expect(card).to_be_visible(timeout=15_000)
 
+    heading = card.locator("h6, p").filter(has_text=re.compile(rf"^\s*{re.escape(location)}\s*$")).first
+    expect(heading).to_be_visible(timeout=10_000)
     window = card.locator("p").filter(has_text=_WINDOW_DASH).first
     expect(window).to_be_visible(timeout=10_000)
-    pairs: list[tuple[str, Locator]] = [("event window line", window)]
+    pairs: list[tuple[str, Locator]] = [("event card location heading", heading), ("event card window line", window)]
 
     chips = card.locator(".MuiChip-root")
     for index in range(chips.count()):
         pairs.append((f"event card chip #{index}", chips.nth(index)))
     pairs.append(("Open Event action", card.get_by_role("button", name="Open Event", exact=True)))
+    # isEditable excludes FINALIZED/CANCELLED only, so an ACTIVE event always
+    # carries the Edit action next to Open Event.
+    pairs.append(("Edit action", card.get_by_role("button", name="Edit", exact=True)))
     return pairs
 
 
@@ -166,22 +218,56 @@ def test_proof_event_card_datetime_no_overlap_mobile(owner_page: Page, _module_s
     capture_evidence(owner_page, FLOW_OVERLAP_EVENT, "event-card-no-overlap-mobile")
 
 
+@pytest.mark.smoke
+def test_proof_event_card_long_text_never_overlap(owner_page: Page, _module_state: dict[str, object]) -> None:
+    """A ~110-character location + 5-day window never overlap on the card.
+
+    The stress surface for the reported defect class: the card stacks its
+    lines and wraps its chip/action row, so long text must push the layout,
+    never interleave. Measures the same extended pairs (location heading,
+    window line, chips, Open Event, Edit) at desktop and at 390x844.
+    """
+    seeded = _require_seeded(_module_state)
+    ss = ShowAndSellPage(owner_page)
+    _event_id, location = _create_long_active_event(owner_page, ss, seeded.unit_id, seeded.unit_campaign_id)
+
+    # _event_card_pairs re-navigates to the campaign tab, where the card lives.
+    expect_no_pairwise_overlap(_event_card_pairs(owner_page, seeded, location))
+    capture_evidence(owner_page, FLOW_OVERLAP_EVENT, "event-card-long-text-no-overlap-desktop")
+    use_mobile_viewport(owner_page)
+    expect_no_pairwise_overlap(_event_card_pairs(owner_page, seeded, location))
+    capture_evidence(owner_page, FLOW_OVERLAP_EVENT, "event-card-long-text-no-overlap-mobile")
+
+
 # ---------------------------------------------------------------------------
 # Show & Sell event page header — window subtitle vs status/action (desktop + mobile)
 # ---------------------------------------------------------------------------
 
 
-def _event_header_pairs(page: Page, seeded: SeededUnitCampaign, event_id: str) -> list[tuple[str, Locator]]:
-    """Return the event header's window subtitle vs the status chip and action."""
+def _event_header_pairs(
+    page: Page, seeded: SeededUnitCampaign, event_id: str, location: str
+) -> list[tuple[str, Locator]]:
+    """Return every element sharing the event page header surface.
+
+    The pairs cover the location title (the PageHeader h1), the window
+    subtitle, the status chip, and the Printable Sheets action. The header's
+    action slot has no Edit button (Edit lives on the event card), so the
+    title is the header's only text neighbour of the location.
+    """
     ss = ShowAndSellPage(page)
     ss.goto_event(seeded.unit_id, seeded.unit_campaign_id, event_id)
 
+    title = page.get_by_role("heading", name=location, exact=True).first
+    expect(title).to_be_visible(timeout=15_000)
     # The header subtitle is the only text node pairing the window with the
     # unit timezone ("… – … · America/Denver"); the card's window line has no
     # timezone suffix, so this regex cannot match the wrong element.
     subtitle = page.get_by_text(re.compile(r"\d{1,2}:\d{2}.*" + _WINDOW_DASH + r".*·")).first
     expect(subtitle).to_be_visible(timeout=15_000)
-    pairs: list[tuple[str, Locator]] = [("event header window subtitle", subtitle)]
+    pairs: list[tuple[str, Locator]] = [
+        ("event header location title", title),
+        ("event header window subtitle", subtitle),
+    ]
     pairs.append(("event header status chip", page.get_by_text("Active", exact=True).first))
     pairs.append(("Printable Sheets action", page.get_by_role("button", name="Printable Sheets", exact=True)))
     return pairs
@@ -192,8 +278,9 @@ def test_proof_event_header_window_no_overlap_desktop(owner_page: Page, _module_
     """The event page header's datetime subtitle collides with nothing (desktop)."""
     seeded = _require_seeded(_module_state)
     event_id = str(_module_state["event_id"]) if _module_state.get("event_id") else ""
+    location = str(_module_state["location"])
     assert event_id, "Module not seeded: 'event_id' missing (file order broken?)"
-    expect_no_pairwise_overlap(_event_header_pairs(owner_page, seeded, event_id))
+    expect_no_pairwise_overlap(_event_header_pairs(owner_page, seeded, event_id, location))
     capture_evidence(owner_page, FLOW_OVERLAP_HEADER, "event-header-no-overlap-desktop")
 
 
@@ -202,7 +289,30 @@ def test_proof_event_header_window_no_overlap_mobile(owner_page: Page, _module_s
     """The same header geometry holds on a phone viewport (390x844)."""
     seeded = _require_seeded(_module_state)
     event_id = str(_module_state["event_id"]) if _module_state.get("event_id") else ""
+    location = str(_module_state["location"])
     assert event_id, "Module not seeded: 'event_id' missing (file order broken?)"
     use_mobile_viewport(owner_page)
-    expect_no_pairwise_overlap(_event_header_pairs(owner_page, seeded, event_id))
+    expect_no_pairwise_overlap(_event_header_pairs(owner_page, seeded, event_id, location))
     capture_evidence(owner_page, FLOW_OVERLAP_HEADER, "event-header-no-overlap-mobile")
+
+
+@pytest.mark.smoke
+def test_proof_event_header_long_text_never_overlap(owner_page: Page, _module_state: dict[str, object]) -> None:
+    """A ~110-character location + 5-day window never overlap on the header.
+
+    The header's PageHeader stacks the title/subtitle block and the action
+    (status chip + Printable Sheets) as wrapping flex items, so the long
+    location title, the long window subtitle, the chip, and the button stay
+    pairwise disjoint at both viewports. Self-contained: it creates its own
+    long event rather than depending on the card stress test's state.
+    """
+    seeded = _require_seeded(_module_state)
+    ss = ShowAndSellPage(owner_page)
+    event_id, location = _create_long_active_event(owner_page, ss, seeded.unit_id, seeded.unit_campaign_id)
+    # open_event left the page on the event header — the surface under test.
+
+    expect_no_pairwise_overlap(_event_header_pairs(owner_page, seeded, event_id, location))
+    capture_evidence(owner_page, FLOW_OVERLAP_HEADER, "event-header-long-text-no-overlap-desktop")
+    use_mobile_viewport(owner_page)
+    expect_no_pairwise_overlap(_event_header_pairs(owner_page, seeded, event_id, location))
+    capture_evidence(owner_page, FLOW_OVERLAP_HEADER, "event-header-long-text-no-overlap-mobile")

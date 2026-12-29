@@ -21,27 +21,18 @@ Show & Sell event) through :mod:`tests.e2e.utils.proof_seed`; later tests read
 it. Suite-wide TypeScript cleanup removes everything afterwards.
 
 Status legend (mirrored in ``tests/e2e/proof_registry.py`` and
-``docs/FRONTEND_HAPPY_PATH_PROOF.md``):
+``docs/FRONTEND_HAPPY_PATH_PROOF.md``): every test here is a REGRESSION
+GUARD.  The remediation lanes have landed on
+the integrated stack (80a03669 for the §4.3 slot gating and the
+inventory-action overlap fix, 9671278f for the join-QR dialog, the
+create-then-join path, and the Accept Invite unit-campaign mode, 592803ad for
+the share controls), so green proves the fixes hold and a red run is
+regression evidence — the executable proof that a reported defect came back,
+not a pending fix.
 
-* ``test_proof_inventory_actions_actionable_*`` — regression guard, expected
-  green once the inventory-action overlap fix lands; red until then is real
-  evidence of the reported defect.
-* ``test_proof_add_slot_actionable_on_active_event`` — EXPECTED RED on unfixed
-  dev: ``isScheduled`` gates *Add Slot* to ``SCHEDULED`` events only.
-* ``test_proof_unit_join_qr_present`` — EXPECTED RED on unfixed dev: the join
-  code renders as copy-text only. The integrated parent (9671278f) adds the
-  *Join Invite* dialog with an alt-identified QR; the test follows that UI.
-* ``test_proof_join_unit_campaign_without_seller_campaign`` — EXPECTED RED on
-  unfixed dev: ``/join`` dead-ends on *"This profile has no campaigns yet."*
-  The integrated parent (9671278f) implements a frontend-only create-then-join
-  path (inline *Create Campaign* on the locked unit catalog, then the existing
-  ``JOIN_UNIT_CAMPAIGN``; no backend contract change), and the test drives
-  exactly that flow with the zero-campaign actor.
-* ``test_proof_accept_invite_modes_actionable_*`` and
-  ``test_proof_share_invite_controls_actionable_*`` — proof of the controls
-  the screenshots reported as broken; green iff the controls work. The
-  accept-invite tests cover all three invite modes (the integrated parent
-  added the *Unit Campaign Invite* mode).
+The accept-invite tests cover all three invite modes (the integrated parent
+added the *Unit Campaign Invite* mode); the share-invite tests prove the
+Write/Generate Invite controls the screenshots reported as broken.
 """
 
 from __future__ import annotations
@@ -164,9 +155,11 @@ def test_proof_inventory_actions_actionable_mobile(owner_page: Page, _module_sta
 def test_proof_add_slot_actionable_on_active_event(owner_page: Page, _module_state: dict[str, object]) -> None:
     """*Add Slot* is visible and actionable while the event is ACTIVE.
 
-    EXPECTED RED until the fix lane lifts the ``isScheduled`` gate: the event
-    seeded here is provably ACTIVE (its header chip renders the raw status),
-    and a user mid-event must still be able to add slots.
+    Regression guard for the reported missing control: ``isScheduled`` used to
+    gate *Add Slot* to ``SCHEDULED`` events only; the §4.3 fix (80a03669,
+    backend ``require_not_locked`` + UI) lifted the gate. The event seeded here
+    is provably ACTIVE (its header chip renders the raw status), and a user
+    mid-event must still be able to add slots.
     """
     seeded = _require(_module_state, "seeded")
     ss = ShowAndSellPage(owner_page)
@@ -333,14 +326,14 @@ def test_proof_share_invite_controls_actionable_mobile(owner_page: Page, ensure_
 def test_proof_unit_join_qr_present(owner_page: Page, _module_state: dict[str, object]) -> None:
     """The unit campaign's join code has a scannable QR representation.
 
-    EXPECTED RED on unfixed dev (the Campaigns tab renders the join code as
-    copy-text plus a copy button only). On the integrated tree the fix
-    presents the QR behind the campaign row's *Join Invite* action, so the
-    test proves that control actionable, then that the dialog carries an
-    alt-identified PNG-data-URL QR next to the visible join code and the
-    canonical ``/join?code=...`` URL the QR encodes. (QR payload round trip:
-    proven in the frontend suite — a browser cannot decode a QR without extra
-    dependencies.)
+    Regression guard for the reported missing QR: the Campaigns tab used to
+    render the join code as copy-text plus a copy button only. The fix
+    (9671278f) presents the QR behind the campaign row's *Join Invite*
+    action, so the test proves that control actionable, then that the dialog
+    carries an alt-identified PNG-data-URL QR next to the visible join code
+    and the canonical ``/join?code=...`` URL the QR encodes. (QR payload round
+    trip: proven in the frontend suite — a browser cannot decode a QR without
+    extra dependencies.)
     """
     seeded = _require(_module_state, "seeded")
     units = UnitsPage(owner_page)
@@ -391,10 +384,10 @@ def test_proof_unit_join_qr_present(owner_page: Page, _module_state: dict[str, o
 def test_proof_join_unit_campaign_without_seller_campaign(owner_page: Page, _module_state: dict[str, object]) -> None:
     """A profile with zero campaigns can still join, via the create-then-join path.
 
-    EXPECTED RED on unfixed dev: ``/join`` dead-ends on *"This profile has no
-    campaigns yet."* with Join disabled. On the integrated tree (9671278f) the
-    fix is frontend-only — no backend contract change: the no-campaigns state
-    offers *Create Campaign* (name/year defaulted to the unit campaign, catalog
+    Regression guard for the reported dead end: ``/join`` used to dead-end on
+    *"This profile has no campaigns yet."* with Join disabled. The fix
+    (9671278f) is frontend-only — no backend contract change: the no-campaigns
+    state offers *Create Campaign* (name/year defaulted to the unit campaign, catalog
     locked to the unit campaign's), the standard ``CREATE_CAMPAIGN`` mutation
     runs, the created campaign is auto-selected, and ``JOIN_UNIT_CAMPAIGN``
     completes with its server-side invariants untouched. The user's scenario —
