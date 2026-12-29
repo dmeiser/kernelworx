@@ -783,7 +783,7 @@ function readClosestAttr(elt: Element, attr: string): string | null {
 function resolveErrorSlotSelector(elt: Element | null | undefined, status?: number): string | null {
   if (!elt) return null;
   const byStatus = status !== undefined ? readClosestAttr(elt, `hx-target-${status}`) : null;
-  return byStatus ?? readClosestAttr(elt, 'hx-target-422') ?? readClosestAttr(elt, 'hx-target-error');
+  return byStatus ?? readClosestAttr(elt, 'hx-target-error') ?? readClosestAttr(elt, 'hx-target-422');
 }
 
 function isSwappable404(detail: ExtendedBeforeSwapDetails, pathname: string): boolean {

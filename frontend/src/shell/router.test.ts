@@ -1224,7 +1224,7 @@ describe('shell/router', () => {
       '<button id="tab-slots" type="button" role="tab" data-kw-tab="slots" aria-controls="kw-ss-tab-panel" aria-selected="true" class="kw-tab kw-tab--active"></button>' +
       '<button id="tab-sales" type="button" role="tab" data-kw-tab="sales" aria-controls="kw-ss-tab-panel" aria-selected="false" class="kw-tab"></button>' +
       '</div>' +
-      '<div id="kw-ss-tab-panel" data-kw-ss-panel></div>' +
+      '<div id="kw-ss-tab-panel" data-kw-show-sell-panel></div>' +
       '</div>';
     document.getElementById('app')!.appendChild(frame);
     const shellRoot = main.querySelector('[data-kw-shell-key]')!;
@@ -1241,6 +1241,17 @@ describe('shell/router', () => {
     expect(main.querySelector('[data-kw-shell-key]')).toBe(shellRoot);
     expect(panel.getAttribute('aria-labelledby')).toBe('tab-sales');
     expect(shellRoot.querySelector('#tab-sales')?.getAttribute('aria-selected')).toBe('true');
+
+    // Also resolves the panel slot by [data-kw-show-sell-panel] when the id attribute is absent.
+    panel.removeAttribute('id');
+    ajaxSpy.mockClear();
+    await renderCurrentRoute('/units/UNIT%23u1/campaigns/UC%23uc2/show-sells/EVENT%23ev3/sales');
+    expect(ajaxSpy).toHaveBeenCalledTimes(1);
+    expect(ajaxSpy).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/show-and-sells/EVENT%23ev3/sales',
+      expect.objectContaining({ target: panel }),
+    );
 
     // Non-standard key format falls through cleanly to shell refetch.
     main.innerHTML = '<div data-kw-shell-key="custom"></div><div id="kw-ss-tab-panel"></div>';

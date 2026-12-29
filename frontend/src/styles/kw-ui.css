@@ -6166,6 +6166,18 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
   justify-content: center;
 }
 
+.kw-sales-desk__qr-wrap[hidden] {
+  display: none;
+}
+
+.kw-sales-desk__void-confirm {
+  padding: 12px 16px;
+  border: 1px solid #7a0029;
+  border-radius: var(--kw-radius-md);
+  background-color: #fdecea;
+  color: #7a0029;
+}
+
 .kw-sales-desk__qr {
   max-width: 220px;
   height: auto;
@@ -6350,25 +6362,25 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
 }
 
 @media print {
-  .kw-appbar,
-  .kw-drawer,
-  .kw-nav,
-  .kw-tabs,
-  .kw-tabs-scrollable,
-  .kw-breadcrumbs,
-  .kw-toast-region,
-  .kw-dev-footer,
-  .kw-no-print,
-  .kw-print-sheets__toolbar,
-  .kw-page-header__actions,
-  .kw-page-header__back {
+  body:has(.kw-print-sheets) .kw-appbar,
+  body:has(.kw-print-sheets) .kw-drawer,
+  body:has(.kw-print-sheets) .kw-nav,
+  body:has(.kw-print-sheets) .kw-tabs,
+  body:has(.kw-print-sheets) .kw-tabs-scrollable,
+  body:has(.kw-print-sheets) .kw-breadcrumbs,
+  body:has(.kw-print-sheets) .kw-toast-region,
+  body:has(.kw-print-sheets) .kw-dev-footer,
+  body:has(.kw-print-sheets) .kw-no-print,
+  body:has(.kw-print-sheets) .kw-print-sheets__toolbar,
+  body:has(.kw-print-sheets) .kw-page-header__actions,
+  body:has(.kw-print-sheets) .kw-page-header__back {
     display: none !important;
   }
 
-  body,
-  #app,
-  #kw-shell-frame,
-  #kw-main-content {
+  body:has(.kw-print-sheets),
+  body:has(.kw-print-sheets) #app,
+  body:has(.kw-print-sheets) #kw-shell-frame,
+  body:has(.kw-print-sheets) #kw-main-content {
     margin: 0 !important;
     padding: 0 !important;
     width: 100% !important;
@@ -6377,7 +6389,7 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
     box-shadow: none !important;
   }
 
-  .kw-print-sheets {
+  body:has(.kw-print-sheets) .kw-print-sheets {
     border: none;
     padding: 0;
   }

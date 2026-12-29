@@ -1,4 +1,4 @@
-/* cspell:ignore CALSCALE DTSTAMP PRODID TZID */
+/* cspell:ignore CALSCALE DTSTAMP PRODID TZID TZNAME TZOFFSETFROM TZOFFSETTO VTIMEZONE */
 export interface SignupIcsInput {
   showAndSellId: string;
   slotId: string;
@@ -17,6 +17,7 @@ export interface SignupIcsInput {
 const MAX_ICS_LINE_OCTETS = 75;
 const MAX_ICS_BYTES = 65536;
 const IANA_TZ_RE = /^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+)*$/;
+const SAFE_TZNAME_RE = /^[A-Za-z0-9+-]+$/;
 const UNSAFE_UID_PART_RE = /[^A-Za-z0-9._-]/g;
 const UNSAFE_EXPLICIT_UID_RE = /[^A-Za-z0-9._@-]/g;
 const encoder = new TextEncoder();
@@ -99,6 +100,7 @@ function createZoneFormatter(timezone: string): Intl.DateTimeFormat | null {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
+      timeZoneName: 'short',
       hourCycle: 'h23',
     });
   } catch {
@@ -106,12 +108,87 @@ function createZoneFormatter(timezone: string): Intl.DateTimeFormat | null {
   }
 }
 
-function formatZonedDateTime(date: Date, formatter: Intl.DateTimeFormat): string {
+function readDateParts(date: Date, formatter: Intl.DateTimeFormat): Record<string, string> {
   const parts: Record<string, string> = {};
   for (const part of formatter.formatToParts(date)) {
     parts[part.type] = part.value;
   }
+  return parts;
+}
+
+function formatZonedDateTime(date: Date, formatter: Intl.DateTimeFormat): string {
+  const parts = readDateParts(date, formatter);
   return `${parts.year}${parts.month}${parts.day}T${parts.hour}${parts.minute}${parts.second}`;
+}
+
+function getUtcOffsetMinutes(date: Date, formatter: Intl.DateTimeFormat): number {
+  const parts = readDateParts(date, formatter);
+  const zonedAsUtc = Date.UTC(
+    Number(parts.year),
+    Number(parts.month) - 1,
+    Number(parts.day),
+    Number(parts.hour),
+    Number(parts.minute),
+    Number(parts.second),
+  );
+  const roundedMs = Math.floor(date.getTime() / 1000) * 1000;
+  return Math.round((zonedAsUtc - roundedMs) / 60000);
+}
+
+function formatOffset(offsetMinutes: number): string {
+  const sign = offsetMinutes < 0 ? '-' : '+';
+  const abs = Math.abs(offsetMinutes);
+  return `${sign}${pad2(Math.floor(abs / 60))}${pad2(abs % 60)}`;
+}
+
+function isDaylightOffset(date: Date, offsetMinutes: number, formatter: Intl.DateTimeFormat): boolean {
+  const year = date.getUTCFullYear();
+  const janOffset = getUtcOffsetMinutes(new Date(Date.UTC(year, 0, 1, 12, 0, 0)), formatter);
+  const julOffset = getUtcOffsetMinutes(new Date(Date.UTC(year, 6, 1, 12, 0, 0)), formatter);
+  return offsetMinutes > Math.min(janOffset, julOffset);
+}
+
+function buildTimezoneSubComponent(
+  date: Date,
+  formatter: Intl.DateTimeFormat,
+  fromOffset: number,
+  toOffset: number,
+): string[] {
+  const kind = isDaylightOffset(date, toOffset, formatter) ? 'DAYLIGHT' : 'STANDARD';
+  const parts = readDateParts(date, formatter);
+  const lines = [
+    `BEGIN:${kind}`,
+    `DTSTART:${parts.year}${parts.month}${parts.day}T${parts.hour}${parts.minute}${parts.second}`,
+    `TZOFFSETFROM:${formatOffset(fromOffset)}`,
+    `TZOFFSETTO:${formatOffset(toOffset)}`,
+  ];
+  const tzName = parts.timeZoneName;
+  if (tzName && SAFE_TZNAME_RE.test(tzName)) {
+    lines.push(`TZNAME:${tzName}`);
+  }
+  lines.push(`END:${kind}`);
+  return lines;
+}
+
+function buildVTimezoneLines(
+  start: Date,
+  end: Date,
+  timezone: string,
+  formatter: Intl.DateTimeFormat | null,
+): string[] {
+  if (!formatter || timezone === 'UTC') return [];
+  const startOffset = getUtcOffsetMinutes(start, formatter);
+  const endOffset = getUtcOffsetMinutes(end, formatter);
+  const lines = [
+    'BEGIN:VTIMEZONE',
+    `TZID:${timezone}`,
+    ...buildTimezoneSubComponent(start, formatter, startOffset, startOffset),
+  ];
+  if (endOffset !== startOffset) {
+    lines.push(...buildTimezoneSubComponent(end, formatter, startOffset, endOffset));
+  }
+  lines.push('END:VTIMEZONE');
+  return lines;
 }
 
 function formatDateProperty(
@@ -170,6 +247,7 @@ export function buildSignupIcs(input: SignupIcsInput): string {
     'VERSION:2.0',
     'PRODID:-//KernelWorx//Show and Sell//EN',
     'CALSCALE:GREGORIAN',
+    ...buildVTimezoneLines(start, end, timezone, formatter),
     'BEGIN:VEVENT',
     `UID:${buildIcsUid(input)}`,
     `DTSTAMP:${formatUtcDateTime(dtstamp)}`,

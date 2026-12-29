@@ -27,7 +27,7 @@ const PANEL_SELECTORS_BY_ID: Record<string, string> = {
   'kw-campaign-tab-panel': '[data-kw-campaign-panel]',
   'kw-profile-campaigns-panel': '[data-kw-profile-campaigns-panel]',
   'kw-uc-tab-panel': '[data-kw-unit-campaign-panel]',
-  'kw-ss-tab-panel': '[data-kw-ss-panel]',
+  'kw-ss-tab-panel': '[data-kw-show-sell-panel]',
   'kw-user-data-tab-panel': '[data-kw-admin-user-panel]',
 };
 const MOUNTED_PANEL_SELECTOR = Object.entries(PANEL_SELECTORS_BY_ID)

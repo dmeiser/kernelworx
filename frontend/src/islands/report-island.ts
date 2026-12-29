@@ -344,6 +344,7 @@ export interface PrintSheetsConfig {
 }
 
 const ALLOWED_PRINT_QR_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const BASE64_CHUNK_SIZE = 8192;
 
 function normalizeQrMime(contentType: string | null): string {
   const base = (contentType ?? '').split(';')[0].trim().toLowerCase();
@@ -352,11 +353,11 @@ function normalizeQrMime(contentType: string | null): string {
 
 function bytesToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + BASE64_CHUNK_SIZE)));
   }
-  return btoa(binary);
+  return btoa(chunks.join(''));
 }
 
 async function fetchQrDataUrl(url: string, signal: AbortSignal): Promise<string | null> {
@@ -371,15 +372,29 @@ async function fetchQrDataUrl(url: string, signal: AbortSignal): Promise<string 
   }
 }
 
-function readPrintConfig(host: HTMLElement): PrintSheetsConfig | null {
-  const scriptEl = host.querySelector<HTMLScriptElement>('script[data-kw-print-config]');
-  const raw = scriptEl?.textContent ?? host.getAttribute('data-config');
-  if (!raw) return null;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isValidPrintConfig(value: unknown): value is PrintSheetsConfig {
+  if (!isPlainObject(value)) return false;
+  const hasStrings = typeof value.locationName === 'string' && typeof value.dateRange === 'string';
+  return hasStrings && Array.isArray(value.products) && Array.isArray(value.paymentMethods);
+}
+
+function parsePrintConfigJson(raw: string): PrintSheetsConfig | null {
   try {
-    return JSON.parse(raw) as PrintSheetsConfig;
+    const parsed: unknown = JSON.parse(raw);
+    return isValidPrintConfig(parsed) ? parsed : null;
   } catch {
     return null;
   }
+}
+
+function readPrintConfig(host: HTMLElement): PrintSheetsConfig | null {
+  const scriptEl = host.querySelector<HTMLScriptElement>('script[data-kw-print-config]');
+  const raw = scriptEl?.textContent ?? host.getAttribute('data-config');
+  return raw ? parsePrintConfigJson(raw) : null;
 }
 
 function buildPrintProductRow(product: PrintSheetProduct): HTMLTableRowElement {
@@ -495,11 +510,16 @@ export class KwIcsButton extends HTMLElement {
 
 export class KwPrintSheets extends HTMLElement {
   private abortController: AbortController | null = null;
+  private cachedConfig: PrintSheetsConfig | null = null;
+  private printBtn!: HTMLButtonElement;
   private qrSlots: Array<{ method: PrintSheetPaymentMethod; container: HTMLDivElement }> = [];
 
   connectedCallback(): void {
     this.abortController?.abort();
-    const config = readPrintConfig(this);
+    this.removeAttribute('data-qr-ready');
+    const parsed = readPrintConfig(this);
+    if (parsed) this.cachedConfig = parsed;
+    const config = this.cachedConfig;
     clearEl(this);
     this.qrSlots = [];
     if (!config) {
@@ -555,13 +575,13 @@ export class KwPrintSheets extends HTMLElement {
   }
 
   private renderSheet(config: PrintSheetsConfig): void {
-    const printBtn = el('button', {
+    this.printBtn = el('button', {
       className: 'kw-btn kw-btn--primary kw-no-print',
-      text: 'Print Sheets',
-      attrs: { type: 'button', 'data-print-sheets-btn': '' },
+      text: 'Preparing QR codes...',
+      attrs: { type: 'button', 'data-print-sheets-btn': '', disabled: true, 'aria-busy': 'true' },
     });
-    printBtn.addEventListener('click', () => window.print());
-    const toolbar = el('div', { className: 'kw-print-sheets__toolbar kw-no-print', children: [printBtn] });
+    this.printBtn.addEventListener('click', () => window.print());
+    const toolbar = el('div', { className: 'kw-print-sheets__toolbar kw-no-print', children: [this.printBtn] });
     const root = el('div', {
       className: 'kw-print-sheets kw-stack',
       children: [
@@ -605,6 +625,9 @@ export class KwPrintSheets extends HTMLElement {
     );
     if (controller.signal.aborted) return;
     this.abortController = null;
+    this.printBtn.disabled = false;
+    this.printBtn.setAttribute('aria-busy', 'false');
+    this.printBtn.textContent = 'Print Sheets';
     this.setAttribute('data-qr-ready', 'true');
     this.dispatchEvent(new CustomEvent('kw:print-qr-ready', { bubbles: true }));
   }

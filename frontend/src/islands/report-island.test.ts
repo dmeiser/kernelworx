@@ -323,11 +323,26 @@ describe('islands/report-island', () => {
     document.body.appendChild(invalid);
     expect(invalid.querySelector('[role="alert"]')?.textContent).toContain('Unable to load print sheet');
 
+    const malformed = document.createElement('kw-print-sheets');
+    malformed.setAttribute('data-config', JSON.stringify({ locationName: 'X' }));
+    document.body.appendChild(malformed);
+    expect(malformed.querySelector('[role="alert"]')?.textContent).toContain('Unable to load print sheet');
+
+    const arrayConfig = document.createElement('kw-print-sheets');
+    arrayConfig.setAttribute('data-config', JSON.stringify(['not', 'an', 'object']));
+    document.body.appendChild(arrayConfig);
+    expect(arrayConfig.querySelector('[role="alert"]')?.textContent).toContain('Unable to load print sheet');
+  });
+
+  it('embeds chunked QR bytes, gates print button until ready, preserves cached config on re-attach, and handles abort', async () => {
+
+    const largeQrBytes = new Uint8Array(10000);
+    largeQrBytes.set([137, 80, 78, 71], 0);
     const qrBytes = new Uint8Array([137, 80, 78, 71]).buffer;
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(
-        new Response(qrBytes, { status: 200, headers: { 'content-type': 'image/png; charset=binary' } }),
+        new Response(largeQrBytes.buffer, { status: 200, headers: { 'content-type': 'image/png; charset=binary' } }),
       )
       .mockResolvedValueOnce(
         new Response(qrBytes, { status: 200, headers: { 'content-type': 'application/octet-stream' } }),
@@ -363,8 +378,17 @@ describe('islands/report-island', () => {
     sheet.addEventListener('kw:print-qr-ready', readySpy);
     document.body.appendChild(sheet);
 
+    const initialPrintBtn = sheet.querySelector<HTMLButtonElement>('[data-print-sheets-btn]')!;
+    expect(initialPrintBtn.disabled).toBe(true);
+    expect(initialPrintBtn.getAttribute('aria-busy')).toBe('true');
+    expect(initialPrintBtn.textContent).toBe('Preparing QR codes...');
+
     await vi.waitFor(() => expect(sheet.getAttribute('data-qr-ready')).toBe('true'));
     expect(readySpy).toHaveBeenCalledTimes(1);
+    const readyPrintBtn = sheet.querySelector<HTMLButtonElement>('[data-print-sheets-btn]')!;
+    expect(readyPrintBtn.disabled).toBe(false);
+    expect(readyPrintBtn.getAttribute('aria-busy')).toBe('false');
+    expect(readyPrintBtn.textContent).toBe('Print Sheets');
     expect(sheet.textContent).toContain('Market Square');
     expect(sheet.textContent).toContain('100 Main St');
     expect(sheet.querySelector('[data-print-timestamp]')?.textContent).toContain('Generated');
@@ -380,8 +404,16 @@ describe('islands/report-island', () => {
     expect(sheet.textContent).toContain('No QR code');
 
     const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
-    sheet.querySelector<HTMLButtonElement>('[data-print-sheets-btn]')!.click();
+    readyPrintBtn.click();
     expect(printSpy).toHaveBeenCalledTimes(1);
+
+    // Re-attaching preserves cached config after clearEl removed the original <script>.
+    fetchSpy.mockResolvedValue(new Response(qrBytes, { status: 200, headers: { 'content-type': 'image/png' } }));
+    sheet.remove();
+    document.body.appendChild(sheet);
+    expect(sheet.hasAttribute('data-qr-ready')).toBe(false);
+    await vi.waitFor(() => expect(sheet.getAttribute('data-qr-ready')).toBe('true'));
+    expect(sheet.textContent).toContain('Market Square');
 
     const emptySheet = document.createElement('kw-print-sheets');
     emptySheet.setAttribute(

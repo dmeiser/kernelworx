@@ -1,4 +1,4 @@
-/* cspell:ignore CALSCALE DTSTAMP PRODID TZID */
+/* cspell:ignore CALSCALE DTSTAMP Kolkata PRODID TZID TZNAME TZOFFSETFROM TZOFFSETTO VTIMEZONE */
 import { describe, expect, it } from 'vitest';
 import { buildSignupIcs, type SignupIcsInput } from './buildSignupIcs';
 
@@ -37,6 +37,9 @@ describe('lib/buildSignupIcs', () => {
     expect(flatSummer).toContain('VERSION:2.0\r\n');
     expect(flatSummer).toContain('PRODID:-//KernelWorx//Show and Sell//EN\r\n');
     expect(flatSummer).toContain('CALSCALE:GREGORIAN\r\n');
+    expect(flatSummer).toContain(
+      'BEGIN:VTIMEZONE\r\nTZID:America/Denver\r\nBEGIN:DAYLIGHT\r\nDTSTART:20260715T090000\r\nTZOFFSETFROM:-0600\r\nTZOFFSETTO:-0600\r\nTZNAME:MDT\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n',
+    );
     expect(flatSummer).toContain('UID:EVENT_23ev-1.SLOT_231.PROFILE_23avery@kernelworx.app\r\n');
     expect(flatSummer).toContain('DTSTAMP:20260701T120000Z\r\n');
     expect(flatSummer).toContain('DTSTART;TZID=America/Denver:20260715T090000\r\n');
@@ -51,6 +54,9 @@ describe('lib/buildSignupIcs', () => {
         endAt: '2026-01-15T18:00:00Z',
         dtstamp: '2026-01-01T00:00:00Z',
       }),
+    );
+    expect(unfold(winter)).toContain(
+      'BEGIN:VTIMEZONE\r\nTZID:America/Denver\r\nBEGIN:STANDARD\r\nDTSTART:20260115T090000\r\nTZOFFSETFROM:-0700\r\nTZOFFSETTO:-0700\r\nTZNAME:MST\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n',
     );
     expect(unfold(winter)).toContain('DTSTART;TZID=America/Denver:20260115T090000\r\n');
     expect(unfold(winter)).toContain('DTEND;TZID=America/Denver:20260115T110000\r\n');
@@ -116,5 +122,32 @@ describe('lib/buildSignupIcs', () => {
     expect(unfold(ics)).toContain(`SUMMARY:${summary}\r\n`);
 
     expect(() => buildSignupIcs(baseInput({ description: 'A'.repeat(66000) }))).toThrow(/65536 byte limit/);
+  });
+
+  it('omits VTIMEZONE for UTC, emits dual blocks across DST transitions, and skips non-alphanumeric TZNAME', () => {
+    const utcIcs = buildSignupIcs(baseInput({ timezone: 'UTC' }));
+    expect(unfold(utcIcs)).not.toContain('BEGIN:VTIMEZONE');
+
+    const dstCross = buildSignupIcs(
+      baseInput({
+        startAt: '2026-03-08T08:00:00Z',
+        endAt: '2026-03-08T10:00:00Z',
+        timezone: 'America/Denver',
+      }),
+    );
+    const flatCross = unfold(dstCross);
+    expect(flatCross).toContain('BEGIN:STANDARD\r\nDTSTART:20260308T010000\r\nTZOFFSETFROM:-0700\r\nTZOFFSETTO:-0700\r\n');
+    expect(flatCross).toContain('BEGIN:DAYLIGHT\r\nDTSTART:20260308T040000\r\nTZOFFSETFROM:-0700\r\nTZOFFSETTO:-0600\r\n');
+
+    const kolkata = buildSignupIcs(
+      baseInput({
+        startAt: '2026-07-15T12:00:00Z',
+        endAt: '2026-07-15T14:00:00Z',
+        timezone: 'Asia/Kolkata',
+      }),
+    );
+    const flatKolkata = unfold(kolkata);
+    expect(flatKolkata).toContain('TZOFFSETFROM:+0530\r\nTZOFFSETTO:+0530\r\n');
+    expect(flatKolkata).not.toContain('TZNAME:');
   });
 });

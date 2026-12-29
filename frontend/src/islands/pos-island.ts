@@ -112,12 +112,42 @@ interface FinalizationApiResponse {
 }
 
 const OTHER_HELP_TEXT = 'For split payments, select Other and enter each payment method and amount.';
+const DEFAULT_VOID_REASON = 'Voided from Sales Desk';
+const INVALID_QTY_MSG = 'Enter whole numbers (0 or greater) for all product quantities.';
+const INVALID_FINALIZATION_INT_MSG = 'Enter whole numbers (0 or greater) for all return and rounding quantities.';
 const BUILTIN_PAYMENT_METHODS = ['Cash', 'Check', 'Other'] as const;
 const RECORDABLE_STATUSES = new Set(['ACTIVE', 'ENDED', 'REOPENED']);
-const DOLLAR_INPUT_RE = /^(-?)\$?(\d+)(?:\.(\d{1,2}))?$/;
+const DOLLAR_INPUT_RE = /^(-?)\$?(?:(\d{1,3}(?:,\d{3})+)|(\d+))(?:\.(\d{1,2}))?$/;
 const LOCAL_DATETIME_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
 const IANA_TZ_RE = /^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+)*$/;
 const NON_NEGATIVE_INT_RE = /^\d+$/;
+
+interface PendingVoidState {
+  url: string;
+  saleId: string;
+  expectedVersion: number;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isValidEditSaleDetail(value: unknown): value is EditSaleDetail {
+  if (!isPlainObject(value)) return false;
+  const hasStrings =
+    typeof value.saleId === 'string' && typeof value.saleAt === 'string' && typeof value.paymentMethod === 'string';
+  return hasStrings && Array.isArray(value.items);
+}
+
+function parseEditSalePayload(raw: string | undefined): EditSaleDetail | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isValidEditSaleDetail(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 function readJsonConfig<T>(host: HTMLElement, scriptSelector: string): T | null {
   const scriptEl = host.querySelector<HTMLScriptElement>(scriptSelector);
@@ -137,22 +167,33 @@ function applyDollarSign(magnitude: number, negative: boolean): number {
 function convertDollarMatch(match: RegExpExecArray, allowNegative: boolean): number | null {
   const negative = match[1] === '-';
   if (negative && !allowNegative) return null;
-  const whole = Number.parseInt(match[2], 10);
-  const frac = Number.parseInt((match[3] ?? '').padEnd(2, '0'), 10);
+  const whole = Number.parseInt((match[2] ?? match[3]).replace(/,/g, ''), 10);
+  const frac = Number.parseInt((match[4] ?? '').padEnd(2, '0'), 10);
   return applyDollarSign(whole * 100 + frac, negative);
 }
 
-export function parseDollarsToCents(raw: string, allowNegative: boolean): number | null {
+export function parseDollarsToCents(raw: string, allowNegative: boolean, allowBlankAsZero = false): number | null {
   const trimmed = raw.trim();
-  if (!trimmed) return 0;
+  if (!trimmed) return allowBlankAsZero ? 0 : null;
   const match = DOLLAR_INPUT_RE.exec(trimmed);
   return match ? convertDollarMatch(match, allowNegative) : null;
 }
 
-function parseNonNegativeInt(raw: string): number {
+export function parseNonNegativeInt(raw: string, allowBlankAsZero = false): number | null {
   const trimmed = raw.trim();
-  if (!NON_NEGATIVE_INT_RE.test(trimmed)) return 0;
+  if (trimmed === '') return allowBlankAsZero ? 0 : null;
+  if (!NON_NEGATIVE_INT_RE.test(trimmed)) return null;
   return Number.parseInt(trimmed, 10);
+}
+
+function parseIntMap(inputs: Map<string, HTMLInputElement>): Record<string, number> | null {
+  const out: Record<string, number> = {};
+  for (const [id, input] of inputs.entries()) {
+    const parsed = parseNonNegativeInt(input.value, false);
+    if (parsed === null) return null;
+    out[id] = parsed;
+  }
+  return out;
 }
 
 function createWallClockFormatter(timeZone: string): Intl.DateTimeFormat | null {
@@ -243,16 +284,55 @@ function clampSaleAtIso(startAt: string, endAt: string, nowMs = Date.now()): str
   return new Date(clamped).toISOString();
 }
 
-function refreshShowAndSellPanel(showAndSellId: string, tab: 'sales' | 'finalization'): void {
+async function refreshShowAndSellPanel(showAndSellId: string, tab: 'sales' | 'finalization'): Promise<boolean> {
   const panel = document.getElementById('kw-ss-tab-panel');
-  if (!panel) return;
+  if (!panel) return false;
   const url = `/api/ui/show-and-sells/${encodeURIComponent(showAndSellId)}/${tab}`;
-  void htmx.ajax('get', url, { target: panel, source: panel, swap: 'innerHTML' });
+  try {
+    await htmx.ajax('get', url, { target: panel, source: panel, swap: 'innerHTML' });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function renderAlert(slot: HTMLElement, severity: 'error' | 'warning' | 'info', message: string | null): void {
   clearEl(slot);
   if (message) slot.appendChild(createCallout(severity, message));
+}
+
+function renderAlertWithReload(
+  slot: HTMLElement,
+  severity: 'error' | 'warning' | 'info',
+  message: string,
+  showAndSellId: string,
+  tab: 'sales' | 'finalization',
+): void {
+  clearEl(slot);
+  const reloadBtn = el('button', {
+    className: 'kw-btn kw-btn--outlined kw-btn--sm',
+    text: 'Reload latest data',
+    attrs: { type: 'button', 'data-reload-panel': '' },
+  });
+  reloadBtn.addEventListener('click', () => {
+    void refreshShowAndSellPanel(showAndSellId, tab);
+  });
+  slot.appendChild(createCallout(severity, [el('span', { text: message }), reloadBtn]));
+}
+
+function renderApiError(
+  slot: HTMLElement,
+  res: Response,
+  bodyText: string,
+  showAndSellId: string,
+  tab: 'sales' | 'finalization',
+): void {
+  const message = readErrorResponseMessage(res, bodyText);
+  if (res.status === 409) {
+    renderAlertWithReload(slot, 'error', message, showAndSellId, tab);
+    return;
+  }
+  renderAlert(slot, 'error', message);
 }
 
 function computeEqualShares(poolCents: number, eligible: FinalizationEligibleScout[]): SplitPreviewResult {
@@ -345,22 +425,30 @@ function buildLabeledField(labelText: string, control: HTMLElement, id: string, 
 export class KwSalesDesk extends HTMLElement {
   private config: SalesDeskConfig | null = null;
   private lines = new Map<string, SalesLineState>();
+  private invalidQtyInputs = new Set<HTMLInputElement>();
   private paymentOptions: SalesDeskPaymentMethod[] = [];
   private qrVisible = false;
   private editingSaleId: string | null = null;
+  private pendingVoid: PendingVoidState | null = null;
   private initialSaleAtIso = '';
   private initialLocalValue = '';
   private submitting = false;
   private writeIntent = new WriteIntent();
+  private voidIntents = new Map<string, WriteIntent>();
 
   private errorSlot!: HTMLDivElement;
   private editBanner!: HTMLDivElement;
   private editLabel!: HTMLSpanElement;
+  private voidConfirmBox!: HTMLDivElement;
+  private voidConfirmLabel!: HTMLSpanElement;
+  private voidReasonInput!: HTMLInputElement;
+  private voidConfirmBtn!: HTMLButtonElement;
   private totalValueEl!: HTMLSpanElement;
   private paymentSelect!: HTMLSelectElement;
   private qrToggleBtn!: HTMLButtonElement;
   private qrWrap!: HTMLDivElement;
   private qrImg!: HTMLImageElement;
+  private qrErrorEl!: HTMLParagraphElement;
   private otherGroup!: HTMLDivElement;
   private otherInput!: HTMLInputElement;
   private buyerNameLabel!: HTMLLabelElement;
@@ -377,17 +465,28 @@ export class KwSalesDesk extends HTMLElement {
     this.applyEditSale(detail);
   };
 
-  private extractVoidUrl(btn: HTMLButtonElement | null | undefined, showAndSellId: string): string | null {
-    if (!btn || btn.dataset.showAndSellId !== showAndSellId) return null;
-    const url = btn.dataset.voidUrl;
+  private findEventButton(evt: Event, selector: string, showAndSellId: string): HTMLButtonElement | null {
+    const btn = evt.target instanceof Element ? evt.target.closest<HTMLButtonElement>(selector) : null;
+    return btn && btn.dataset.showAndSellId === showAndSellId ? btn : null;
+  }
+
+  private readonly onEditSaleClick = (evt: Event): void => {
+    if (!this.config) return;
+    const btn = this.findEventButton(evt, 'button[data-edit-sale]', this.config.showAndSellId);
+    const detail = btn ? parseEditSalePayload(btn.dataset.editSale) : null;
+    if (detail) this.applyEditSale(detail);
+  };
+
+  private extractVoidUrl(btn: HTMLButtonElement | null): string | null {
+    const url = btn?.dataset.voidUrl;
     return url && url.startsWith('/api/v1/show-and-sells/') ? url : null;
   }
 
   private readonly onVoidSaleClick = (evt: Event): void => {
     if (!this.config) return;
-    const btn = evt.target instanceof Element ? evt.target.closest<HTMLButtonElement>('button[data-void-sale]') : null;
-    const url = this.extractVoidUrl(btn, this.config.showAndSellId);
-    if (btn && url) void this.handleVoidSale(this.config, btn, url);
+    const btn = this.findEventButton(evt, 'button[data-void-sale]', this.config.showAndSellId);
+    const url = this.extractVoidUrl(btn);
+    if (btn && url) this.openVoidConfirm(this.config, btn, url);
   };
 
   connectedCallback(): void {
@@ -413,17 +512,20 @@ export class KwSalesDesk extends HTMLElement {
   private attachEditListeners(): void {
     this.addEventListener('kw:ss-edit-sale', this.onEditSale);
     document.addEventListener('kw:ss-edit-sale', this.onEditSale);
+    document.addEventListener('click', this.onEditSaleClick);
     document.addEventListener('click', this.onVoidSaleClick);
   }
 
   private detachEditListeners(): void {
     this.removeEventListener('kw:ss-edit-sale', this.onEditSale);
     document.removeEventListener('kw:ss-edit-sale', this.onEditSale);
+    document.removeEventListener('click', this.onEditSaleClick);
     document.removeEventListener('click', this.onVoidSaleClick);
   }
 
   private initState(config: SalesDeskConfig): void {
     this.lines.clear();
+    this.invalidQtyInputs.clear();
     this.qtyInputs = [];
     for (const product of config.products) {
       this.lines.set(product.productId, { immediateQty: 0, weOweQty: 0 });
@@ -431,10 +533,58 @@ export class KwSalesDesk extends HTMLElement {
     this.paymentOptions = buildPaymentOptionsList(config.paymentMethods);
     this.qrVisible = false;
     this.editingSaleId = null;
+    this.pendingVoid = null;
     this.submitting = false;
     this.writeIntent.reset();
+    this.voidIntents.clear();
     this.initialSaleAtIso = clampSaleAtIso(config.startAt, config.endAt);
     this.initialLocalValue = toLocalInputValue(this.initialSaleAtIso, config.timezone);
+  }
+
+  private buildVoidConfirmBox(): HTMLDivElement {
+    this.voidConfirmLabel = el('span', { className: 'kw-body2 kw-font-bold' });
+    this.voidReasonInput = el('input', {
+      className: 'kw-input',
+      attrs: {
+        id: 'kw-sd-void-reason',
+        name: 'voidReason',
+        type: 'text',
+        maxlength: '500',
+        value: DEFAULT_VOID_REASON,
+        'data-void-reason': '',
+      },
+    });
+    this.voidConfirmBtn = el('button', {
+      className: 'kw-btn kw-btn--danger kw-btn--sm',
+      text: 'Confirm Void',
+      attrs: { type: 'button', 'data-confirm-void-sale': '' },
+    });
+    const cancelBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined kw-btn--sm',
+      text: 'Cancel',
+      attrs: { type: 'button', 'data-cancel-void-sale': '' },
+    });
+    this.voidConfirmBtn.addEventListener('click', () => {
+      void this.handleVoidConfirm(this.config!);
+    });
+    cancelBtn.addEventListener('click', () => {
+      this.clearVoidConfirm();
+      renderAlert(this.errorSlot, 'error', null);
+    });
+    return el('div', {
+      className: 'kw-sales-desk__void-confirm kw-stack kw-stack--sm',
+      attrs: {
+        hidden: true,
+        role: 'region',
+        'aria-label': 'Confirm void sale',
+        'data-void-confirm-box': '',
+      },
+      children: [
+        this.voidConfirmLabel,
+        buildLabeledField('Void Reason', this.voidReasonInput, 'kw-sd-void-reason'),
+        el('div', { className: 'kw-sales-desk__actions', children: [cancelBtn, this.voidConfirmBtn] }),
+      ],
+    });
   }
 
   private buildEditBanner(): HTMLDivElement {
@@ -513,7 +663,20 @@ export class KwSalesDesk extends HTMLElement {
       attrs: { alt: 'Payment QR code' },
     });
     this.qrImg.referrerPolicy = 'no-referrer';
-    this.qrWrap = el('div', { className: 'kw-sales-desk__qr-wrap', attrs: { hidden: true }, children: [this.qrImg] });
+    this.qrErrorEl = el('p', {
+      className: 'kw-body2 kw-sales-desk__help',
+      text: 'QR code image expired or unavailable. Reload the tab to refresh.',
+      attrs: { hidden: true, 'data-qr-error': '', role: 'status' },
+    });
+    this.qrImg.addEventListener('error', () => {
+      this.qrImg.hidden = true;
+      this.qrErrorEl.hidden = false;
+    });
+    this.qrWrap = el('div', {
+      className: 'kw-sales-desk__qr-wrap',
+      attrs: { hidden: true },
+      children: [this.qrImg, this.qrErrorEl],
+    });
     this.otherInput = el('input', {
       className: 'kw-input',
       attrs: { id: 'kw-sd-other-details', name: 'otherDetails', type: 'text', maxlength: '250' },
@@ -581,6 +744,7 @@ export class KwSalesDesk extends HTMLElement {
     const canRecord = RECORDABLE_STATUSES.has(config.status);
     this.errorSlot = el('div', { attrs: { 'data-sales-desk-error': '' } });
     this.editBanner = this.buildEditBanner();
+    this.voidConfirmBox = this.buildVoidConfirmBox();
     this.totalValueEl = el('span', {
       className: 'kw-sales-desk__total',
       text: '$0.00',
@@ -597,6 +761,7 @@ export class KwSalesDesk extends HTMLElement {
     }
     formChildren.push(
       this.editBanner,
+      this.voidConfirmBox,
       this.errorSlot,
       this.buildProductsTable(config),
       el('div', {
@@ -634,14 +799,24 @@ export class KwSalesDesk extends HTMLElement {
     });
   }
 
+  private setLineQty(state: SalesLineState, kind: string | null, qty: number): void {
+    if (kind === 'we-owe') {
+      state.weOweQty = qty;
+      return;
+    }
+    state.immediateQty = qty;
+  }
+
   private handleQtyInput(input: HTMLInputElement, config: SalesDeskConfig): void {
     const productId = input.getAttribute('data-product-id')!;
     const state = this.lines.get(productId)!;
     const qty = parseNonNegativeInt(input.value);
-    if (input.getAttribute('data-qty-kind') === 'we-owe') {
-      state.weOweQty = qty;
+    if (qty === null) {
+      this.invalidQtyInputs.add(input);
+      this.setLineQty(state, input.getAttribute('data-qty-kind'), 0);
     } else {
-      state.immediateQty = qty;
+      this.invalidQtyInputs.delete(input);
+      this.setLineQty(state, input.getAttribute('data-qty-kind'), qty);
     }
     this.syncTotalsAndRequirements(config);
   }
@@ -656,7 +831,7 @@ export class KwSalesDesk extends HTMLElement {
       totalWeOwe += state.weOweQty;
       this.querySelector(`[data-line-subtotal="${product.productId}"]`)!.textContent = formatCents(lineTotal);
     }
-    this.totalValueEl.textContent = formatCents(grandTotal);
+    this.totalValueEl.textContent = this.invalidQtyInputs.size > 0 ? '$0.00' : formatCents(grandTotal);
     const needBuyer = totalWeOwe > 0;
     this.buyerNameInput.required = needBuyer;
     this.buyerNameLabel.textContent = needBuyer ? 'Buyer Name (required for We Owe)' : 'Buyer Name (optional)';
@@ -675,6 +850,8 @@ export class KwSalesDesk extends HTMLElement {
   private applyQrImage(safeUrl: string | null, option: SalesDeskPaymentMethod | undefined): void {
     const showImg = Boolean(safeUrl && this.qrVisible);
     this.qrWrap.hidden = !showImg;
+    this.qrImg.hidden = !showImg;
+    this.qrErrorEl.hidden = true;
     if (showImg && safeUrl) {
       this.qrImg.src = safeUrl;
       this.qrImg.alt = `${option!.displayName} QR code`;
@@ -698,6 +875,25 @@ export class KwSalesDesk extends HTMLElement {
     this.syncQrPreview();
   }
 
+  private removeTempPaymentOptions(): void {
+    for (const opt of Array.from(this.paymentSelect.querySelectorAll('option[data-temp-payment-option="true"]'))) {
+      opt.remove();
+    }
+  }
+
+  private ensurePaymentOption(paymentMethod: string): void {
+    this.removeTempPaymentOptions();
+    const exists = Array.from(this.paymentSelect.options).some((opt) => opt.value === paymentMethod);
+    if (!exists) {
+      this.paymentSelect.appendChild(
+        el('option', {
+          text: paymentMethod,
+          attrs: { value: paymentMethod, 'data-temp-payment-option': 'true' },
+        }),
+      );
+    }
+  }
+
   private applyEditSale(detail: EditSaleDetail): void {
     this.editingSaleId = detail.saleId;
     this.writeIntent.reset();
@@ -705,6 +901,7 @@ export class KwSalesDesk extends HTMLElement {
     this.editLabel.textContent = `Editing sale ${detail.saleId}`;
     this.submitBtn.textContent = 'Update Sale';
     this.loadEditLines(detail.items);
+    this.ensurePaymentOption(detail.paymentMethod);
     this.paymentSelect.value = detail.paymentMethod;
     this.otherInput.value = detail.otherDetails ?? '';
     this.buyerNameInput.value = detail.buyerName ?? '';
@@ -720,6 +917,7 @@ export class KwSalesDesk extends HTMLElement {
   }
 
   private clearLineStates(): void {
+    this.invalidQtyInputs.clear();
     for (const state of this.lines.values()) {
       state.immediateQty = 0;
       state.weOweQty = 0;
@@ -752,9 +950,11 @@ export class KwSalesDesk extends HTMLElement {
   private resetForm(config: SalesDeskConfig): void {
     this.editingSaleId = null;
     this.editBanner.hidden = true;
+    this.clearVoidConfirm();
     this.submitBtn.textContent = 'Record Sale';
     this.writeIntent.reset();
     this.loadEditLines([]);
+    this.removeTempPaymentOptions();
     this.paymentSelect.value = 'Cash';
     this.otherInput.value = '';
     this.buyerNameInput.value = '';
@@ -771,7 +971,9 @@ export class KwSalesDesk extends HTMLElement {
 
   private resolveSaleAtIso(config: SalesDeskConfig): string | null {
     const raw = this.saleAtInput.value.trim();
-    if (raw === this.initialLocalValue) return this.initialSaleAtIso;
+    if (raw === this.initialLocalValue) {
+      return this.editingSaleId !== null ? this.initialSaleAtIso : clampSaleAtIso(config.startAt, config.endAt);
+    }
     return localInputToIso(raw, config.timezone);
   }
 
@@ -802,6 +1004,7 @@ export class KwSalesDesk extends HTMLElement {
     items: Array<{ productId: string; immediateQty: number; weOweQty: number }>,
     saleAt: string | null,
   ): string | null {
+    if (this.invalidQtyInputs.size > 0) return INVALID_QTY_MSG;
     if (items.length === 0) return 'Enter at least one product quantity.';
     if (!saleAt) return 'Enter a valid sale date and time.';
     return this.validatePaymentAndBuyer(items);
@@ -843,47 +1046,118 @@ export class KwSalesDesk extends HTMLElement {
     return { url: `/api/v1/show-and-sells/${encoded}/sales`, method: 'POST' };
   }
 
-  private finishSaleSuccess(config: SalesDeskConfig, wasEdit: boolean): void {
+  private setSubmissionDisabled(config: SalesDeskConfig, keepDisabled = false): void {
+    this.submitBtn.disabled = keepDisabled || this.submitting || !RECORDABLE_STATUSES.has(config.status);
+    this.voidConfirmBtn.disabled = keepDisabled || this.submitting;
+  }
+
+  private voidIntentFor(url: string): WriteIntent {
+    let intent = this.voidIntents.get(url);
+    if (!intent) {
+      intent = new WriteIntent();
+      this.voidIntents.set(url, intent);
+    }
+    return intent;
+  }
+
+  private clearVoidConfirm(): void {
+    this.pendingVoid = null;
+    this.voidConfirmBox.hidden = true;
+    this.voidReasonInput.value = DEFAULT_VOID_REASON;
+  }
+
+  private openVoidConfirm(config: SalesDeskConfig, btn: HTMLButtonElement, url: string): void {
+    const saleId = btn.dataset.saleId?.trim() || 'selected sale';
+    const expectedVersion = Number(btn.dataset.expectedVersion ?? config.eventVersion);
+    this.pendingVoid = { url, saleId, expectedVersion };
+    this.voidConfirmLabel.textContent = `Confirm voiding sale ${saleId}`;
+    this.voidReasonInput.value = DEFAULT_VOID_REASON;
+    this.voidConfirmBox.hidden = false;
+    renderAlert(this.errorSlot, 'error', null);
+    this.voidReasonInput.focus();
+  }
+
+  private async finishSaleSuccess(config: SalesDeskConfig, wasEdit: boolean): Promise<boolean> {
     this.writeIntent.reset();
     this.resetForm(config);
     showToast(wasEdit ? 'Sale updated.' : 'Sale recorded.', 'success');
-    refreshShowAndSellPanel(config.showAndSellId, 'sales');
+    const refreshed = await refreshShowAndSellPanel(config.showAndSellId, 'sales');
+    if (!refreshed) {
+      renderAlertWithReload(
+        this.errorSlot,
+        'warning',
+        'Sale saved, but failed to refresh latest data.',
+        config.showAndSellId,
+        'sales',
+      );
+    }
     this.dispatchEvent(new CustomEvent('kw:ss-sales-updated', { bubbles: true }));
+    return refreshed;
   }
 
-  private async handleVoidSale(config: SalesDeskConfig, btn: HTMLButtonElement, url: string): Promise<void> {
-    if (btn.disabled) return;
-    const expectedVersion = Number(btn.dataset.expectedVersion ?? config.eventVersion);
-    const idempotencyKey = this.writeIntent.keyFor({ voidUrl: url, expectedVersion });
-    btn.disabled = true;
+  private async finishVoidSuccess(config: SalesDeskConfig, url: string): Promise<boolean> {
+    this.voidIntents.delete(url);
+    this.clearVoidConfirm();
+    showToast('Sale voided.', 'success');
+    const refreshed = await refreshShowAndSellPanel(config.showAndSellId, 'sales');
+    if (!refreshed) {
+      renderAlertWithReload(
+        this.errorSlot,
+        'warning',
+        'Sale voided, but failed to refresh latest data.',
+        config.showAndSellId,
+        'sales',
+      );
+    }
+    this.dispatchEvent(new CustomEvent('kw:ss-sales-updated', { bubbles: true }));
+    return refreshed;
+  }
+
+  private async executeVoidRequest(config: SalesDeskConfig, pending: PendingVoidState, reason: string): Promise<void> {
+    const idempotencyKey = this.voidIntentFor(pending.url).keyFor({
+      expectedVersion: pending.expectedVersion,
+      reason,
+    });
+    let keepDisabled = false;
+    this.submitting = true;
+    this.setSubmissionDisabled(config);
     renderAlert(this.errorSlot, 'error', null);
     try {
-      const res = await authenticatedFetch(url, {
+      const res = await authenticatedFetch(pending.url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ expectedVersion, reason: 'Voided from Sales Desk', idempotencyKey }),
+        body: JSON.stringify({ expectedVersion: pending.expectedVersion, reason, idempotencyKey }),
       });
       if (!res.ok) {
-        renderAlert(this.errorSlot, 'error', readErrorResponseMessage(res, await res.text()));
+        renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'sales');
         return;
       }
-      this.writeIntent.reset();
-      showToast('Sale voided.', 'success');
-      refreshShowAndSellPanel(config.showAndSellId, 'sales');
-      this.dispatchEvent(new CustomEvent('kw:ss-sales-updated', { bubbles: true }));
+      keepDisabled = await this.finishVoidSuccess(config, pending.url);
     } catch {
       renderAlert(this.errorSlot, 'error', 'Network error while voiding sale. Please try again.');
     } finally {
-      btn.disabled = false;
+      this.submitting = false;
+      this.setSubmissionDisabled(config, keepDisabled);
     }
+  }
+
+  private async handleVoidConfirm(config: SalesDeskConfig): Promise<void> {
+    if (this.submitting || !this.pendingVoid) return;
+    const reason = this.voidReasonInput.value.trim();
+    if (!reason) {
+      renderAlert(this.errorSlot, 'error', 'Enter a reason for voiding this sale.');
+      return;
+    }
+    await this.executeVoidRequest(config, this.pendingVoid, reason);
   }
 
   private async submitSaleRequest(config: SalesDeskConfig, payload: Record<string, unknown>): Promise<void> {
     const idempotencyKey = this.writeIntent.keyFor(payload);
     const { url, method } = this.resolveSubmitTarget(config.showAndSellId);
     const wasEdit = method === 'PUT';
+    let keepDisabled = false;
     this.submitting = true;
-    this.submitBtn.disabled = true;
+    this.setSubmissionDisabled(config);
     renderAlert(this.errorSlot, 'error', null);
     try {
       const res = await authenticatedFetch(url, {
@@ -892,15 +1166,15 @@ export class KwSalesDesk extends HTMLElement {
         body: JSON.stringify({ ...payload, idempotencyKey }),
       });
       if (!res.ok) {
-        renderAlert(this.errorSlot, 'error', readErrorResponseMessage(res, await res.text()));
+        renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'sales');
         return;
       }
-      this.finishSaleSuccess(config, wasEdit);
+      keepDisabled = await this.finishSaleSuccess(config, wasEdit);
     } catch {
       renderAlert(this.errorSlot, 'error', 'Network error while saving sale. Please try again.');
     } finally {
       this.submitting = false;
-      this.submitBtn.disabled = !RECORDABLE_STATUSES.has(config.status);
+      this.setSubmissionDisabled(config, keepDisabled);
     }
   }
 
@@ -992,6 +1266,23 @@ export class KwFinalizationForm extends HTMLElement {
     this.appendChild(form);
   }
 
+  private async finishReopenSuccess(config: FinalizationFormConfig): Promise<boolean> {
+    this.writeIntent.reset();
+    showToast('Event reopened.', 'success');
+    const refreshed = await refreshShowAndSellPanel(config.showAndSellId, 'finalization');
+    if (!refreshed) {
+      renderAlertWithReload(
+        this.errorSlot,
+        'warning',
+        'Event reopened, but failed to refresh latest data.',
+        config.showAndSellId,
+        'finalization',
+      );
+    }
+    this.dispatchEvent(new CustomEvent('kw:ss-finalization-updated', { bubbles: true }));
+    return refreshed;
+  }
+
   private async handleReopenSubmit(config: FinalizationFormConfig): Promise<void> {
     if (this.submitting) return;
     const reason = this.reopenReasonInput.value.trim();
@@ -1001,6 +1292,7 @@ export class KwFinalizationForm extends HTMLElement {
     }
     const payload = { expectedVersion: config.eventVersion, reason };
     const idempotencyKey = this.writeIntent.keyFor(payload);
+    let keepDisabled = false;
     this.submitting = true;
     this.reopenBtn.disabled = true;
     renderAlert(this.errorSlot, 'error', null);
@@ -1014,18 +1306,15 @@ export class KwFinalizationForm extends HTMLElement {
         },
       );
       if (!res.ok) {
-        renderAlert(this.errorSlot, 'error', readErrorResponseMessage(res, await res.text()));
+        renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'finalization');
         return;
       }
-      this.writeIntent.reset();
-      showToast('Event reopened.', 'success');
-      refreshShowAndSellPanel(config.showAndSellId, 'finalization');
-      this.dispatchEvent(new CustomEvent('kw:ss-finalization-updated', { bubbles: true }));
+      keepDisabled = await this.finishReopenSuccess(config);
     } catch {
       renderAlert(this.errorSlot, 'error', 'Network error while reopening event. Please try again.');
     } finally {
       this.submitting = false;
-      this.reopenBtn.disabled = false;
+      this.reopenBtn.disabled = keepDisabled;
     }
   }
 
@@ -1265,6 +1554,9 @@ export class KwFinalizationForm extends HTMLElement {
   private bindFinalizeEvents(form: HTMLFormElement, config: FinalizationFormConfig): void {
     this.manualAdjInput.addEventListener('input', () => this.syncFinalizeState(config));
     this.actualCashInput.addEventListener('input', () => this.syncFinalizeState(config));
+    for (const input of this.returnInputs.values()) {
+      input.addEventListener('input', () => this.syncFinalizeState(config));
+    }
     for (const input of this.roundingInputs.values()) {
       input.addEventListener('input', () => this.syncFinalizeState(config));
     }
@@ -1275,14 +1567,6 @@ export class KwFinalizationForm extends HTMLElement {
       evt.preventDefault();
       void this.handleFinalizeSubmit(config);
     });
-  }
-
-  private collectRoundingAssignments(): Record<string, number> {
-    const out: Record<string, number> = {};
-    for (const [profileId, input] of this.roundingInputs.entries()) {
-      out[profileId] = parseNonNegativeInt(input.value);
-    }
-    return out;
   }
 
   private computeRemainingUnassigned(assignments: Record<string, number>): number {
@@ -1297,7 +1581,7 @@ export class KwFinalizationForm extends HTMLElement {
   }
 
   private syncCashDisplay(config: FinalizationFormConfig): boolean {
-    const adjCents = parseDollarsToCents(this.manualAdjInput.value, true);
+    const adjCents = parseDollarsToCents(this.manualAdjInput.value, true, true);
     const actualCents = parseDollarsToCents(this.actualCashInput.value, false);
     if (adjCents === null || actualCents === null) {
       this.adjustedExpectedEl.textContent = 'Invalid';
@@ -1316,9 +1600,20 @@ export class KwFinalizationForm extends HTMLElement {
     return `Rounding exceeds pool by ${Math.abs(remaining)} cent(s).`;
   }
 
-  private syncFinalizeState(config: FinalizationFormConfig): void {
-    const cashValid = this.syncCashDisplay(config);
-    const assignments = this.collectRoundingAssignments();
+  private applyInvalidIntFinalizeState(): void {
+    this.unassignedEl.textContent = 'Unassigned cents: Invalid';
+    this.roundingHintEl.textContent = INVALID_FINALIZATION_INT_MSG;
+    this.roundingBarEl.classList.add('kw-rounding-bar--blocked');
+    this.roundingBarEl.classList.remove('kw-rounding-bar--ready');
+    this.finalizeBtn.disabled = true;
+    renderAlert(this.errorSlot, 'error', INVALID_FINALIZATION_INT_MSG);
+  }
+
+  private applyValidFinalizeState(
+    config: FinalizationFormConfig,
+    assignments: Record<string, number>,
+    cashValid: boolean,
+  ): void {
     const remaining = this.computeRemainingUnassigned(assignments);
     this.unassignedEl.textContent = `Unassigned cents: ${remaining}`;
     this.roundingHintEl.textContent = this.resolveRoundingHint(remaining);
@@ -1328,9 +1623,20 @@ export class KwFinalizationForm extends HTMLElement {
     this.finalizeBtn.disabled = this.submitting || !RECORDABLE_STATUSES.has(config.status) || blocked;
   }
 
+  private syncFinalizeState(config: FinalizationFormConfig): void {
+    const cashValid = this.syncCashDisplay(config);
+    const returns = parseIntMap(this.returnInputs);
+    const assignments = parseIntMap(this.roundingInputs);
+    if (returns === null || assignments === null) {
+      this.applyInvalidIntFinalizeState();
+      return;
+    }
+    this.applyValidFinalizeState(config, assignments, cashValid);
+  }
+
   private async applyRoundingDraftResponse(res: Response, config: FinalizationFormConfig): Promise<void> {
     if (!res.ok) {
-      renderAlert(this.errorSlot, 'error', readErrorResponseMessage(res, await res.text()));
+      renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'finalization');
       return;
     }
     const data = (await res.json()) as { eventVersion?: number };
@@ -1338,8 +1644,20 @@ export class KwFinalizationForm extends HTMLElement {
     showToast('Rounding draft saved.', 'success');
   }
 
+  private readValidatedDraftAssignments(): Record<string, number> | null {
+    const returns = parseIntMap(this.returnInputs);
+    const assignments = parseIntMap(this.roundingInputs);
+    if (returns === null || assignments === null) {
+      renderAlert(this.errorSlot, 'error', INVALID_FINALIZATION_INT_MSG);
+      return null;
+    }
+    return assignments;
+  }
+
   private async handleSaveRoundingDraft(config: FinalizationFormConfig): Promise<void> {
     if (this.submitting || !RECORDABLE_STATUSES.has(config.status)) return;
+    const roundingAssignments = this.readValidatedDraftAssignments();
+    if (!roundingAssignments) return;
     this.submitting = true;
     this.saveDraftBtn.disabled = true;
     renderAlert(this.errorSlot, 'error', null);
@@ -1351,7 +1669,7 @@ export class KwFinalizationForm extends HTMLElement {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             expectedVersion: config.eventVersion,
-            roundingAssignments: this.collectRoundingAssignments(),
+            roundingAssignments,
           }),
         },
       );
@@ -1362,14 +1680,6 @@ export class KwFinalizationForm extends HTMLElement {
       this.submitting = false;
       this.saveDraftBtn.disabled = !RECORDABLE_STATUSES.has(config.status);
     }
-  }
-
-  private collectReturns(): Record<string, number> {
-    const out: Record<string, number> = {};
-    for (const [productId, input] of this.returnInputs.entries()) {
-      out[productId] = parseNonNegativeInt(input.value);
-    }
-    return out;
   }
 
   private validateCashReasons(adjCents: number, discrepancyCents: number): string | null {
@@ -1398,13 +1708,14 @@ export class KwFinalizationForm extends HTMLElement {
 
   private buildFinalizePayload(
     config: FinalizationFormConfig,
+    returnsByProductId: Record<string, number>,
     adjCents: number,
     actualCents: number,
     assignments: Record<string, number>,
   ): Record<string, unknown> {
     return {
       expectedVersion: config.eventVersion,
-      returnsByProductId: this.collectReturns(),
+      returnsByProductId,
       manualCashAdjustmentCents: adjCents,
       manualCashAdjustmentReason: this.manualAdjReasonInput.value.trim(),
       actualCashCents: actualCents,
@@ -1413,8 +1724,39 @@ export class KwFinalizationForm extends HTMLElement {
     };
   }
 
+  private async finishFinalizeSuccess(
+    config: FinalizationFormConfig,
+    warnings: FinalizationApiWarning[] | undefined,
+  ): Promise<boolean> {
+    this.writeIntent.reset();
+    this.surfaceWarnings(warnings);
+    showToast('Event finalized.', 'success');
+    const refreshed = await refreshShowAndSellPanel(config.showAndSellId, 'finalization');
+    if (!refreshed) {
+      renderAlertWithReload(
+        this.errorSlot,
+        'warning',
+        'Event finalized, but failed to refresh latest data.',
+        config.showAndSellId,
+        'finalization',
+      );
+    }
+    this.dispatchEvent(new CustomEvent('kw:ss-finalization-updated', { bubbles: true }));
+    return refreshed;
+  }
+
+  private finishFinalizeUi(config: FinalizationFormConfig, keepDisabled: boolean): void {
+    if (keepDisabled) {
+      this.finalizeBtn.disabled = true;
+      this.saveDraftBtn.disabled = true;
+      return;
+    }
+    this.syncFinalizeState(config);
+  }
+
   private async submitFinalizeRequest(config: FinalizationFormConfig, payload: Record<string, unknown>): Promise<void> {
     const idempotencyKey = this.writeIntent.keyFor(payload);
+    let keepDisabled = false;
     this.submitting = true;
     this.finalizeBtn.disabled = true;
     renderAlert(this.errorSlot, 'error', null);
@@ -1428,49 +1770,53 @@ export class KwFinalizationForm extends HTMLElement {
         },
       );
       if (!res.ok) {
-        renderAlert(this.errorSlot, 'error', readErrorResponseMessage(res, await res.text()));
+        renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'finalization');
         return;
       }
       const data = (await res.json()) as FinalizationApiResponse;
-      this.writeIntent.reset();
-      this.surfaceWarnings(data.warnings);
-      showToast('Event finalized.', 'success');
-      refreshShowAndSellPanel(config.showAndSellId, 'finalization');
-      this.dispatchEvent(new CustomEvent('kw:ss-finalization-updated', { bubbles: true }));
+      keepDisabled = await this.finishFinalizeSuccess(config, data.warnings);
     } catch {
       renderAlert(this.errorSlot, 'error', 'Network error while finalizing event. Please try again.');
     } finally {
       this.submitting = false;
-      this.syncFinalizeState(config);
+      this.finishFinalizeUi(config, keepDisabled);
     }
   }
 
   private readReadyCashInputs(assignments: Record<string, number>): { adjCents: number; actualCents: number } | null {
-    const adjCents = parseDollarsToCents(this.manualAdjInput.value, true);
+    const adjCents = parseDollarsToCents(this.manualAdjInput.value, true, true);
     const actualCents = parseDollarsToCents(this.actualCashInput.value, false);
     if (adjCents === null || actualCents === null) return null;
     if (this.computeRemainingUnassigned(assignments) !== 0) return null;
     return { adjCents, actualCents };
   }
 
-  private async handleFinalizeSubmit(config: FinalizationFormConfig): Promise<void> {
-    if (this.submitting || !RECORDABLE_STATUSES.has(config.status)) return;
-    const assignments = this.collectRoundingAssignments();
+  private prepareFinalizePayload(config: FinalizationFormConfig): Record<string, unknown> | null {
+    const returns = parseIntMap(this.returnInputs);
+    const assignments = parseIntMap(this.roundingInputs);
+    if (returns === null || assignments === null) {
+      this.applyInvalidIntFinalizeState();
+      return null;
+    }
     const cash = this.readReadyCashInputs(assignments);
     if (!cash) {
       this.syncFinalizeState(config);
-      return;
+      return null;
     }
     const discrepancy = cash.actualCents - (config.calculatedExpectedCashCents + cash.adjCents);
     const reasonError = this.validateCashReasons(cash.adjCents, discrepancy);
     if (reasonError) {
       renderAlert(this.errorSlot, 'error', reasonError);
-      return;
+      return null;
     }
-    await this.submitFinalizeRequest(
-      config,
-      this.buildFinalizePayload(config, cash.adjCents, cash.actualCents, assignments),
-    );
+    return this.buildFinalizePayload(config, returns, cash.adjCents, cash.actualCents, assignments);
+  }
+
+  private async handleFinalizeSubmit(config: FinalizationFormConfig): Promise<void> {
+    if (this.submitting || !RECORDABLE_STATUSES.has(config.status)) return;
+    const payload = this.prepareFinalizePayload(config);
+    if (!payload) return;
+    await this.submitFinalizeRequest(config, payload);
   }
 }
 

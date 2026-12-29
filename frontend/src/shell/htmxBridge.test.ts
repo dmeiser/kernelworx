@@ -2243,4 +2243,54 @@ describe('shell/htmxBridge', () => {
     clearCachedToken();
     expect(isStaleAuthXhr(xhr)).toBe(true);
   });
+
+  it('prefers hx-target-error over hx-target-422 for network and non-422 errors while keeping hx-target-422 for 422', () => {
+    mountBridge();
+    document.body.innerHTML =
+      '<div id="slot-error"></div>' +
+      '<div id="slot-422"></div>' +
+      '<form hx-target-error="#slot-error" hx-target-422="#slot-422">' +
+      '<button id="dual-btn" type="submit">Submit</button>' +
+      '</form>';
+    const slotError = document.getElementById('slot-error')!;
+    const slot422 = document.getElementById('slot-422')!;
+    const dualBtn = document.getElementById('dual-btn')!;
+
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:sendError', {
+        detail: { elt: dualBtn, requestConfig: { elt: dualBtn } },
+      }),
+    );
+    expect(slotError.textContent).toContain('Network error');
+    expect(slot422.textContent).toBe('');
+
+    slotError.innerHTML = '';
+    const swap429: Record<string, unknown> = {
+      xhr: {
+        status: 429,
+        responseText: '<p>rate limited</p>',
+        getResponseHeader: (h: string) => (h === 'Content-Type' ? 'text/html' : null),
+      },
+      elt: dualBtn,
+      target: document.body,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swap429 }));
+    expect(swap429.target).toBe(slotError);
+
+    const swap422: Record<string, unknown> = {
+      xhr: {
+        status: 422,
+        responseText: '<p>invalid</p>',
+        getResponseHeader: (h: string) => (h === 'Content-Type' ? 'text/html' : null),
+      },
+      elt: dualBtn,
+      target: document.body,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: swap422 }));
+    expect(swap422.target).toBe(slot422);
+  });
 });
