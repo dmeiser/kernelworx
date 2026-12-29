@@ -1,203 +1,24 @@
-# cspell:ignore Broomfield chdir kw tfstate worktrees
-import functools
+# cspell:ignore Broomfield kw
 import json
 import os
-import subprocess
-import urllib.parse
 import uuid
-from pathlib import Path
 from typing import Any
 
-import boto3
 import pytest
 from boto3.dynamodb.conditions import Key
 from playwright.sync_api import Page, expect
 
+from tests.e2e.floci_helpers import (
+    assert_uc_tab_path_and_no_history_cache as _assert_uc_tab_path_and_no_history_cache,
+)
+from tests.e2e.floci_helpers import browser_api_fetch as _browser_api_fetch
+from tests.e2e.floci_helpers import ddb_table as _ddb_table
+from tests.e2e.floci_helpers import run_axe_aaa as _run_axe_aaa
+from tests.e2e.floci_helpers import seg as _seg
 from tests.e2e.pages.inventory_page import InventoryPage
 from tests.e2e.pages.units_page import UnitsPage
 
-_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-_AXE_TAGS = ["wcag2a", "wcag2aa", "wcag2aaa", "wcag21a", "wcag21aa", "wcag21aaa"]
 _BUTTER_PRICE_CENTS = 2000
-
-
-def _seg(value: str) -> str:
-    return urllib.parse.quote(value, safe="")
-
-
-def _browser_id_token(page: Page) -> str:
-    token = page.evaluate(
-        """() => {
-            const keys = Object.keys(window.localStorage);
-            const lastAuthKey = keys.find(k => k.endsWith('.LastAuthUser'));
-            if (!lastAuthKey) return '';
-            const prefix = lastAuthKey.slice(0, -'.LastAuthUser'.length);
-            const username = window.localStorage.getItem(lastAuthKey);
-            return window.localStorage.getItem(`${prefix}.${username}.idToken`) || '';
-        }"""
-    )
-    assert isinstance(token, str) and token, "Missing Cognito idToken in browser localStorage"
-    return token
-
-
-def _browser_api_fetch(
-    page: Page,
-    method: str,
-    path: str,
-    body: dict[str, Any] | None = None,
-) -> tuple[int, Any]:
-    token = _browser_id_token(page)
-    result = page.evaluate(
-        """async ({ method, path, body, token }) => {
-            const headers = {
-                Authorization: `Bearer ${token}`,
-                'X-Requested-With': 'fetch',
-            };
-            const init = { method, headers };
-            if (body !== null) {
-                headers['Content-Type'] = 'application/json';
-                init.body = JSON.stringify(body);
-            }
-            const res = await fetch(path, init);
-            const text = await res.text();
-            let parsed = text;
-            try {
-                parsed = JSON.parse(text);
-            } catch {
-                // Return raw text for non-JSON responses.
-            }
-            return { status: res.status, body: parsed };
-        }""",
-        {"method": method, "path": path, "body": body, "token": token},
-    )
-    return int(result["status"]), result["body"]
-
-
-def _is_loopback_endpoint(url: str) -> bool:
-    if not url:
-        return False
-    candidate = url if "://" in url else f"http://{url}"
-    return (urllib.parse.urlparse(candidate).hostname or "").lower() in _LOOPBACK_HOSTS
-
-
-def _extract_tofu_output_values(payload: Any) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        return {}
-    return {key: entry.get("value") for key, entry in payload.items() if isinstance(entry, dict) and "value" in entry}
-
-
-@functools.lru_cache(maxsize=1)
-def _floci_stack_outputs() -> dict[str, Any]:
-    floci_dir = _REPO_ROOT / "tofu" / "application" / "environments" / "floci"
-    try:
-        proc = subprocess.run(
-            ["tofu", f"-chdir={floci_dir}", "output", "-json"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=60,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return _extract_tofu_output_values(json.loads(proc.stdout))
-    except OSError, subprocess.TimeoutExpired, ValueError:
-        pass
-    candidates = [floci_dir / "terraform.tfstate"]
-    candidates.extend(_REPO_ROOT.parent.glob("*/tofu/application/environments/floci/terraform.tfstate"))
-    existing = sorted((p for p in candidates if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
-    for state_path in existing:
-        try:
-            raw = json.loads(state_path.read_text(encoding="utf-8"))
-            outputs = _extract_tofu_output_values(raw.get("outputs"))
-            if outputs:
-                return outputs
-        except OSError, ValueError:
-            continue
-    return {}
-
-
-def _resolve_table_name(logical_name: str, *, region: str, endpoint: str) -> str:
-    explicit = os.getenv(f"{logical_name.upper()}_TABLE_NAME", "").strip()
-    if explicit:
-        return explicit
-    dashed = logical_name.replace("_", "-")
-    for env_key, token in (("CATALOGS_TABLE_NAME", "-catalogs-"), ("UNITS_TABLE_NAME", "-units-")):
-        sibling = os.getenv(env_key, "").strip()
-        if token in sibling:
-            return sibling.replace(token, f"-{dashed}-", 1)
-    region_abbrev = "".join(part[0] for part in region.split("-") if part)
-    if _is_loopback_endpoint(endpoint):
-        outputs = _floci_stack_outputs()
-        table_names = outputs.get("table_names")
-        if isinstance(table_names, dict) and table_names.get(logical_name):
-            return str(table_names[logical_name])
-        output_key = f"{logical_name}_table_name"
-        if outputs.get(output_key):
-            return str(outputs[output_key])
-        return f"kernelworx-{dashed}-{region_abbrev}-floci"
-    base_url = os.getenv("E2E_BASE_URL", "https://dev.kernelworx.app")
-    host = (urllib.parse.urlparse(base_url).hostname or "").lower()
-    if host in ("kernelworx.app", "www.kernelworx.app"):
-        environment = "prod"
-    elif not host or host == "localhost" or host.endswith(".localhost"):
-        environment = "dev"
-    else:
-        environment = host.split(".")[0]
-    return f"kernelworx-{dashed}-{region_abbrev}-{environment}"
-
-
-def _ddb_table(logical_name: str) -> Any:
-    region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
-    endpoint = os.getenv("AWS_ENDPOINT_URL", "").strip()
-    table_name = _resolve_table_name(logical_name, region=region, endpoint=endpoint)
-    kwargs: dict[str, str] = {"region_name": region}
-    if _is_loopback_endpoint(endpoint):
-        kwargs.update(endpoint_url=endpoint, aws_access_key_id="test", aws_secret_access_key="test")
-    return boto3.resource("dynamodb", **kwargs).Table(table_name)
-
-
-def _assert_uc_tab_path_and_no_history_cache(page: Page, expected_path: str) -> None:
-    actual_path = page.evaluate("() => window.location.pathname")
-    assert actual_path == expected_path, f"Expected pathname {expected_path!r}, got {actual_path!r}"
-    history_cache = page.evaluate("() => window.sessionStorage.getItem('htmx-history-cache')")
-    assert history_cache in (None, ""), f"Unexpected htmx-history-cache content: {history_cache!r}"
-
-
-def _load_axe_source() -> str:
-    candidates = [_REPO_ROOT / "frontend" / "node_modules" / "axe-core" / "axe.min.js"]
-    candidates.extend(sorted(_REPO_ROOT.parent.glob("*/frontend/node_modules/axe-core/axe.min.js")))
-    for path in candidates:
-        if path.is_file():
-            return path.read_text(encoding="utf-8")
-    raise AssertionError("axe-core/axe.min.js not found in repo or sibling worktrees")
-
-
-def _run_axe_aaa(page: Page, selector: str | None = None) -> list[dict[str, Any]]:
-    axe_source = _load_axe_source()
-    # Evaluate directly instead of injecting a script tag because index.html enforces script-src 'self'.
-    page.evaluate(axe_source)
-    result = page.evaluate(
-        """async ({ tags, selector }) => {
-            const root = selector ? document.querySelector(selector) : document;
-            if (!root) {
-                throw new Error(`Axe target selector not found: ${selector}`);
-            }
-            const report = await window.axe.run(root, {
-                runOnly: { type: 'tag', values: tags },
-            });
-            return report.violations.map((v) => ({
-                id: v.id,
-                impact: v.impact,
-                help: v.help,
-                nodes: v.nodes.slice(0, 5).map((n) => ({
-                    target: n.target,
-                    failureSummary: n.failureSummary,
-                })),
-            }));
-        }""",
-        {"tags": _AXE_TAGS, "selector": selector},
-    )
-    return list(result)
 
 
 def _create_profile(page: Page, seller_name: str) -> dict[str, Any]:

@@ -237,13 +237,7 @@ class InventoryPage(BasePage):
         return self._read_testid_int(f"council-need-after-assignments-{product_id}")
 
     def position_row(self, product_id: str) -> Locator:
-        by_data = self.positions_section().locator(f"tbody tr[data-product-id={_css_attr_value(product_id)}]")
-        fallback = (
-            self.positions_section()
-            .locator("tbody tr")
-            .filter(has=self.page.get_by_test_id(f"kernel-physical-{product_id}"))
-        )
-        return by_data.or_(fallback).first
+        return self.positions_section().locator(f"tbody tr[data-product-id={_css_attr_value(product_id)}]")
 
     def get_position_metrics(self, product_id: str) -> dict[str, int]:
         row = self.position_row(product_id)
@@ -303,16 +297,14 @@ class InventoryPage(BasePage):
         product_id: str | None = None,
     ) -> dict[str, int]:
         article = self.order_article(order_id)
-        by_name = (
-            article.locator("table")
-            .first.locator("tbody tr")
-            .filter(has=self.page.get_by_role("cell", name=product_name, exact=True))
-        )
         if product_id is not None:
-            by_data = article.locator("table").first.locator(f"tbody tr[data-product-id={_css_attr_value(product_id)}]")
-            row = by_data.or_(by_name).first
+            row = article.locator("table").first.locator(f"tbody tr[data-product-id={_css_attr_value(product_id)}]")
         else:
-            row = by_name
+            row = (
+                article.locator("table")
+                .first.locator("tbody tr")
+                .filter(has=self.page.get_by_role("cell", name=product_name, exact=True))
+            )
         expect(row).to_be_visible(timeout=15_000)
         cells = [cell.strip() for cell in row.locator("td").all_inner_texts()]
         return {
@@ -350,24 +342,20 @@ class InventoryPage(BasePage):
 
     def find_fulfillment_id(self, order_id: str, *, source: str) -> str:
         article = self.order_article(order_id)
-        by_data = article.locator("tbody tr[data-fulfillment-id]")
-        history_rows = by_data if by_data.count() > 0 else article.locator("table").nth(1).locator("tbody tr")
+        history_rows = article.locator(
+            f"tbody tr[data-fulfillment-id][data-record-type='FULFILLMENT'][data-source={_css_attr_value(source)}]"
+        )
         count = history_rows.count()
         for idx in range(count):
             row = history_rows.nth(idx)
-            cells = [cell.strip() for cell in row.locator("td").all_inner_texts()]
-            btn = row.locator('button[data-testid^="reverse-btn-"]')
-            if len(cells) >= 3 and cells[1] == "FULFILLMENT" and cells[2] == source and btn.count() > 0:
+            if row.locator('button[data-testid^="reverse-btn-"]').count() > 0:
                 attr_id = row.get_attribute("data-fulfillment-id")
-                if attr_id:
-                    return attr_id
-                test_id = btn.first.get_attribute("data-testid") or ""
-                return test_id.removeprefix("reverse-btn-")
+                assert attr_id, f"Missing data-fulfillment-id attribute on row for {order_id}"
+                return attr_id
         raise AssertionError(f"No reversible FULFILLMENT row with source={source!r} found for {order_id}")
 
     def reverse_fulfillment(self, order_id: str, fulfillment_id: str) -> None:
-        by_row = self.fulfillment_row(order_id, fulfillment_id).get_by_test_id(f"reverse-btn-{fulfillment_id}")
-        btn = by_row.or_(self.page.get_by_test_id(f"reverse-btn-{fulfillment_id}")).first
+        btn = self.fulfillment_row(order_id, fulfillment_id).get_by_test_id(f"reverse-btn-{fulfillment_id}")
         expect(btn).to_be_visible(timeout=15_000)
         prev_version = self.order_fulfillment_version(order_id)
         with self.page.expect_response(lambda r: self._is_post_matching(r, "/reverse"), timeout=15_000) as resp_info:
