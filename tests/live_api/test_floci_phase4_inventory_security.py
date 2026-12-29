@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import unquote
 
 import pytest
 from boto3.dynamodb.conditions import Key
@@ -36,6 +37,9 @@ __all__ = ["admin_mfa", "clients", "ctx", "floci_stack"]
 
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _REVERSE_BTN_RE = re.compile(r'data-testid="reverse-btn-([^"]+)"')
+_NEXT_TOKEN_RE = re.compile(r"nextToken=([^&\"']+)")
+_ORDER_ERROR_ID_RE = re.compile(r'id="(kw-order-error-[^"]+)"')
+_EMPTY_FULFILLMENT_ERROR_RE = re.compile(r'<div id="kw-fulfillment-error" class="kw-error-slot">\s*</div>')
 _FORBIDDEN_PII_KEYS = frozenset(
     {
         "customerName",
@@ -1834,3 +1838,97 @@ def test_custody_validation_participant_redaction_and_ledger_schema(ctx: Invento
         assert "profileId" not in mov, mov
         if mov["movementType"] != "RECEIPT":
             assert mov.get("scoutProfileId") == scenario.profile_id, mov
+
+
+def test_ui_fulfillment_stale_409_and_pagination_append(ctx: InventoryLiveContext) -> None:
+    scenario = ctx.setup_inventory_scenario(seller_name="Pagination Scout")
+    uc_seg = _seg(scenario.uc_id)
+    v1_base = f"/api/v1/inventory/unit-campaigns/{uc_seg}"
+    ui_base = f"/api/ui/inventory/unit-campaigns/{uc_seg}"
+
+    receipt = ctx.request(
+        "POST",
+        f"{v1_base}/receipts",
+        token=scenario.owner.id_token,
+        body={"productId": scenario.product_id, "quantity": 5, "expectedVersion": 0},
+    )
+    assert receipt.status == 201, receipt.raw
+
+    order_1 = ctx.create_order(
+        scenario.scout_parent,
+        scenario.campaign_id,
+        [{"productId": scenario.product_id, "quantity": 2}],
+        orderDate="2026-10-10",
+    )
+    order_2 = ctx.create_order(
+        scenario.scout_parent,
+        scenario.campaign_id,
+        [{"productId": scenario.product_id, "quantity": 2}],
+        orderDate="2026-10-11",
+    )
+    order_1_id = str(order_1["orderId"])
+    order_2_id = str(order_2["orderId"])
+    order_2_line_id = str(order_2["lineItems"][0]["lineItemId"])
+
+    page_1 = _eventually(
+        lambda: _form_request(ctx, "GET", f"{ui_base}/fulfillment?limit=1", token=scenario.owner.id_token),
+        lambda r: r.status == 200 and order_2_id in r.raw and "nextToken=" in r.raw,
+    )
+    _assert_html_ok(page_1)
+    _assert_no_store(page_1)
+    token_match = _NEXT_TOKEN_RE.search(page_1.raw)
+    assert token_match is not None, page_1.raw[:800]
+    next_token = unquote(token_match.group(1))
+
+    page_2 = _form_request(
+        ctx,
+        "GET",
+        f"{ui_base}/fulfillment?limit=1&append=1&nextToken={_seg(next_token)}",
+        token=scenario.owner.id_token,
+    )
+    _assert_html_ok(page_2)
+    _assert_no_store(page_2)
+    assert order_1_id in page_2.raw
+    assert 'id="kw-orders-load-more" hx-swap-oob="outerHTML"' in page_2.raw
+    assert 'id="kw-fulfillment-error"' not in page_2.raw
+    page_1_error_ids = _ORDER_ERROR_ID_RE.findall(page_1.raw)
+    page_2_error_ids = _ORDER_ERROR_ID_RE.findall(page_2.raw)
+    assert len(page_1_error_ids) == 1 and len(page_2_error_ids) == 1
+    assert set(page_1_error_ids).isdisjoint(page_2_error_ids)
+
+    fulfilled = ctx.request(
+        "POST",
+        f"{v1_base}/orders/{_seg(order_2_id)}/fulfill",
+        token=scenario.owner.id_token,
+        body={
+            "lineItemId": order_2_line_id,
+            "source": "KERNEL_STOCK",
+            "quantity": 1,
+            "expectedFulfillmentVersion": 0,
+        },
+    )
+    assert fulfilled.status == 200, fulfilled.raw
+
+    stale = _form_request(
+        ctx,
+        "POST",
+        f"{ui_base}/orders/{_seg(order_2_id)}/fulfill",
+        token=scenario.owner.id_token,
+        form={
+            "lineItemId": order_2_line_id,
+            "source": "KERNEL_STOCK",
+            "quantity": "1",
+            "expectedFulfillmentVersion": "0",
+        },
+    )
+    assert stale.status == 409, stale.raw
+    _assert_no_store(stale)
+    assert stale.headers.get("hx-retarget") == "#kw-uc-tab-panel"
+    assert stale.headers.get("hx-reswap") == "innerHTML"
+    assert "kw-callout--warning" in stale.raw
+    assert "updated elsewhere" in stale.raw
+    assert "Version 1" in stale.raw
+    empty_err_match = _EMPTY_FULFILLMENT_ERROR_RE.search(stale.raw)
+    assert empty_err_match is not None, stale.raw[:800]
+    warning_pos = stale.raw.find("kw-callout--warning")
+    assert 0 <= warning_pos < empty_err_match.start(), stale.raw[:800]
