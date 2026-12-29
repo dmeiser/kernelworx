@@ -1004,7 +1004,9 @@ def test_active_event_slot_management(
     ss._await_write(delete_button.click, "DeleteShowAndSellSlot")
     ss.wait_for_loading()
     expect(ss.slot_card(slot_label)).to_have_count(0, timeout=_SETTLE_TIMEOUT_MS)
-    expect(ss.has_slots_empty()).to_be(True, timeout=_SETTLE_TIMEOUT_MS)
+    # The empty state is a Locator assertion: expect() rejects the bool
+    # has_slots_empty() helper outright (ValueError: Unsupported type).
+    expect(ss.slots_empty_state()).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
 
 @pytest.mark.smoke
