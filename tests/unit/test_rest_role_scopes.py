@@ -823,9 +823,62 @@ def test_rest_campaigns_orders_stays_within_campaign_role(
     status, _ = _invoke(rest_campaigns_orders.lambda_handler, _event("DELETE", f"/api/v1/campaigns/{encoded_cid}"))
     assert status == 200
 
+    with recorder.paused():
+        ddb.Table(TABLE_NAMES["campaigns"]).put_item(
+            Item={
+                "profileId": "PROFILE#p1",
+                "campaignId": "CAMPAIGN#c-joined",
+                "campaignName": "Joined Fall",
+                "campaignYear": 2026,
+                "catalogId": "CATALOG#cat1",
+                "unitId": "UNIT#u-scope",
+                "unitCampaignId": "UC#uc-scope",
+                "isActive": True,
+                "totalOrders": 0,
+                "totalRevenueCents": 0,
+            }
+        )
+        ddb.Table(TABLE_NAMES["units"]).put_item(
+            Item={
+                "pk": "CAMPAIGN_JOIN#CAMPAIGN#c-joined",
+                "sk": "GUARD",
+                "unitId": "UNIT#u-scope",
+                "activeUnitCampaignId": "UC#uc-scope",
+            }
+        )
+        ddb.Table(TABLE_NAMES["unit_campaign_ledger"]).put_item(
+            Item={
+                "pk": "UC#uc-scope",
+                "sk": "CUSTODY#PROFILE#p1#prod1",
+                "profileId": "PROFILE#p1",
+                "campaignId": "CAMPAIGN#c-joined",
+                "productId": "prod1",
+                "withScoutQty": 3,
+                "version": 1,
+            }
+        )
+    status, custody_order = _invoke(
+        rest_campaigns_orders.lambda_handler,
+        _event(
+            "POST",
+            "/api/v1/campaigns/CAMPAIGN%23c-joined/orders",
+            body={
+                "customerName": "Custody Buyer",
+                "paymentMethod": "Cash",
+                "orderDate": "2026-10-03T00:00:00Z",
+                "fulfillmentMode": "CONSUME_SCOUT_CUSTODY",
+                "lineItems": [{"productId": "prod1", "quantity": 2}],
+            },
+        ),
+    )
+    assert status == 201
+    assert custody_order["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
+    assert custody_order["lineItems"][0]["fulfilledQuantity"] == 2
+
     assert ("TransactWriteItems", TABLE_NAMES["campaigns"]) in recorder.dynamodb_calls
     assert ("TransactWriteItems", TABLE_NAMES["profiles"]) in recorder.dynamodb_calls
     assert ("TransactWriteItems", TABLE_NAMES["orders"]) in recorder.dynamodb_calls
+    assert ("TransactWriteItems", TABLE_NAMES["unit_campaign_ledger"]) in recorder.dynamodb_calls
     assert ("BatchWriteItem", TABLE_NAMES["orders"]) in recorder.dynamodb_calls
     assert_within_role_scope("lambda_campaign_execution", recorder)
 
@@ -1111,6 +1164,16 @@ def test_unit_ops_role_scope(
     )
     assert status == 201
     status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/{enc_uid}/campaigns/{enc_uc_id}"))
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_units.lambda_handler,
+        _event(
+            "GET",
+            f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell",
+            query={"tab": "inventory"},
+            headers={"hx-request": "true"},
+        ),
+    )
     assert status == 200
     status, _ = _invoke(rest_units.lambda_handler, _event("GET", "/api/v1/units/memberships"))
     assert status == 200

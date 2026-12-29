@@ -24,6 +24,7 @@ PHASE1_MODULES = (
     "rest_public_orders",
     "rest_admin",
     "rest_units",
+    "rest_inventory",
 )
 
 IAM_DOC = load_hcl(TF_APP / "modules" / "iam" / "main.tf")
@@ -77,9 +78,9 @@ def _table_accessor_env_vars() -> set[str]:
     raise AssertionError("TableAccessor class not found in src/utils/dynamodb.py")
 
 
-def test_manifest_has_unique_162_routes() -> None:
+def test_manifest_has_unique_183_routes() -> None:
     keys = [entry.contract_key for entry in REST_SECURITY_MANIFEST]
-    assert len(keys) == 162
+    assert len(keys) == 183
     assert len(set(keys)) == len(keys)
     assert {entry.module_name for entry in REST_SECURITY_MANIFEST} == set(PHASE1_MODULES)
 
