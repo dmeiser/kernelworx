@@ -805,15 +805,15 @@ FLOWS: tuple[Flow, ...] = (
     ),
     Flow(
         "FLOW-UNITS-14",
-        "Join unit campaign WITHOUT an existing seller campaign (create-then-join)",
+        "Join unit campaign WITHOUT an existing seller campaign (one-click provision-or-select)",
         "units",
         ("/join",),
         (
             "test_proof_controls_actionable.py::test_proof_join_unit_campaign_without_seller_campaign",
-            "test_smoke_unit_campaign_join.py::test_scout_without_campaign_creates_campaign_and_joins",
+            "test_smoke_unit_campaign_join.py::test_scout_without_campaign_joins_with_one_click",
         ),
         "new",
-        "Reported defect: /join dead-ends on 'This profile has no campaigns yet.' Fixed in integrated parent 9671278f, frontend-only: inline Create Campaign on the locked unit catalog + auto-select, then the existing JOIN_UNIT_CAMPAIGN (no backend change). Test drives create-then-join with a zero-campaign actor; Join stays disabled until a campaign exists. Lane-2 smoke adds the functional counterpart.",
+        "Reported defect: /join dead-ended on 'This profile has no campaigns yet.' Product correction: the seller campaign is no longer a client decision — the join page shows the unit campaign, one Scout-profile pick, and a single Join Campaign action; joinUnitCampaign provisions or selects the profile's seller campaign server-side (deterministic, idempotent, inside the membership transaction). Tests drive the one-click path with zero-campaign actors; the page carries no campaign picker or create-campaign prompt. Lane-2 smoke adds the functional counterpart.",
     ),
     Flow(
         "FLOW-UNITS-15",

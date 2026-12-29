@@ -136,7 +136,8 @@ class DashboardPage(BasePage):
         """Create a seller profile through the dashboard's *Create Scout* dialog.
 
         The new profile has no campaigns, which makes it the deterministic
-        actor for join flows that must exercise the create-then-join path.
+        zero-campaign actor for join flows that must exercise the one-click
+        provision-or-select path.
 
         Args:
             name: Scout (seller profile) name to create.

@@ -394,11 +394,12 @@ def test_join_unit_campaign_membership_and_removal(
     campaign_page.create_campaign_first_catalog(campaign_name, profile_id)
 
     # Join through the join code (the page auto-looks-up the prefilled code).
+    # The seller campaign is not a client decision anymore — the server
+    # provisions or selects the profile's joinable campaign inside the join.
     units = UnitsPage(owner_page)
     units.goto_join(join_code)
     expect(units.page.get_by_text("Status: Active").first).to_be_visible(timeout=15_000)
     units.select_profile(seller_name)
-    units.select_campaign(campaign_name)
     units.join_campaign()
     alert = owner_page.get_by_role("alert").first
     expect(alert).to_be_visible(timeout=15_000)

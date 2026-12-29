@@ -92,7 +92,7 @@ Global Secondary Indexes:
 | campaignYear | Integer | Sales year |
 | startDate | DateTime | Optional start date |
 | endDate | DateTime | Optional end date |
-| catalogId | String | GSI - Which catalog used |
+| catalogId | String | GSI - Which catalog used; a campaign provisioned by `joinUnitCampaign` (one-click join) inherits the unit campaign's catalog |
 | unitType | String | Scout unit type |
 | unitNumber | Integer | Scout unit number |
 | city | String | Unit location |

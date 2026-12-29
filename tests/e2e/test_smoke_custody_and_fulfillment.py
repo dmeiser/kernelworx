@@ -212,24 +212,23 @@ def _create_seller_campaign(
     return campaign_id
 
 
-def _join_with_code(units: UnitsPage, owner_page: Page, join_code: str, seller_name: str, campaign_name: str) -> None:
-    """Join *seller_name*'s *campaign_name* through a unit campaign's join code.
+def _join_with_code(units: UnitsPage, owner_page: Page, join_code: str, seller_name: str) -> None:
+    """Join *seller_name* through a unit campaign's join code (one click).
 
     Navigates to the join page (auto-looks-up the prefilled code), selects the
-    seller profile and the seller campaign, and clicks *Join Campaign*; asserts
-    the success alert.
+    seller profile, and clicks *Join Campaign*; asserts the success alert.  The
+    seller campaign is not a client decision anymore — the server provisions or
+    selects the profile's seller campaign inside the join.
 
     Args:
         units: The UnitsPage wrapping the owner's browser page.
         owner_page: Authenticated Playwright page for the owner.
         join_code: The unit campaign's join code.
         seller_name: The seller profile to join with.
-        campaign_name: The seller's campaign to bring along.
     """
     units.goto_join(join_code)
     expect(units.page.get_by_text("Status: Active").first).to_be_visible(timeout=15_000)
     units.select_profile(seller_name)
-    units.select_campaign(campaign_name)
     units.join_campaign()
     alert = owner_page.get_by_role("alert").first
     expect(alert).to_be_visible(timeout=15_000)
@@ -354,14 +353,12 @@ def test_scouts_join_unit_campaigns(owner_page: Page, _module_state: dict[str, s
         owner_page,
         _require(_module_state, "door_join_code"),
         _require(_module_state, "avery_name"),
-        _require(_module_state, "avery_campaign_name"),
     )
     _join_with_code(
         units,
         owner_page,
         _require(_module_state, "council_join_code"),
         _require(_module_state, "seller_name"),
-        _require(_module_state, "seller_campaign_name"),
     )
 
 

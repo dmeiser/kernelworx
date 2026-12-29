@@ -9,11 +9,12 @@
  * unit campaign's join QR code) land straight on the campaign details.
  *
  * The workflow itself shows what the caller would be joining (unit, campaign,
- * catalog, active status), lets them link one of their accessible Scout
- * profiles — owned, or shared with WRITE access — and one of that profile's
- * campaigns, offers to create the required seller campaign when the profile
- * has none on the unit campaign's catalog, and carries an idempotency key on
- * every join so a retried request replays the original join.
+ * catalog, active status), lets them pick one of their accessible Scout
+ * profiles — owned, or shared with WRITE access — and activates one Join
+ * Campaign action. The server provisions or selects the profile's seller
+ * campaign deterministically, so the page never shows a seller-campaign
+ * picker or a create-campaign flow, and every join carries an idempotency key
+ * so a retried request replays the original join.
  */
 
 import React from 'react';
@@ -28,7 +29,10 @@ export const JoinUnitCampaignPage: React.FC = () => {
 
   return (
     <Container maxWidth="sm" sx={{ py: 3 }}>
-      <PageHeader title="Join a Unit Campaign" subtitle="Enter the join code your unit administrator shared" />
+      <PageHeader
+        title="Join a Unit Campaign"
+        subtitle="Enter the join code your unit administrator shared, pick your Scout profile, and join"
+      />
       <UnitCampaignJoinFlow initialCode={urlCode} />
     </Container>
   );

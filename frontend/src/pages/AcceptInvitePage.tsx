@@ -15,9 +15,10 @@
  * - Unit Campaign Invite (`?mode=unit-campaign`): joins a unit campaign with
  *   its join code by rendering the shared join workflow
  *   (`UnitCampaignJoinFlow` — the same component `/join` uses, so there is
- *   exactly one join implementation). The workflow looks the campaign up, links
- *   an accessible Scout profile and campaign (offering to create the required
- *   seller campaign when the profile has none), and joins idempotently.
+ *   exactly one join implementation). The workflow looks the campaign up, lets
+ *   the caller pick an accessible Scout profile, and joins idempotently — the
+ *   server provisions or selects the profile's seller campaign, so no
+ *   campaign setup is ever shown.
  *
  * An optional `?code=...` parameter pre-fills the invite/join code field for
  * every mode, so invite-style links (including a scanned join QR) land straight

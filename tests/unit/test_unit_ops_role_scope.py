@@ -1,10 +1,13 @@
 """Behavioral scope check for the unit-ops execution role (Show & Sell slice 2).
 
 The unit-operations Lambda runs under the scoped per-domain role in
-``tofu/application/modules/iam/main.tf``: full CRUD on ``units`` (the only
+``tofu/application/modules/iam/main.tf``: full CRUD on ``units`` (the primary
 writable DynamoDB table), keyed GetItem/UpdateItem on
-``public_order_throttles``, read-only joins for the authorization reads
-(accounts, catalogs, campaigns, profiles, shares) and the ledger's
+``public_order_throttles``, PutItem/UpdateItem on ``campaigns`` and
+``profiles`` (the one-click join's provision-or-select writes: the campaign
+row a join provisions and the profile's latestCampaignId stamp, #331),
+read-only joins for the authorization reads (accounts, catalogs, campaigns,
+profiles, shares) and the ledger's
 active-signup guard query (unit_campaign_ledger), and S3 scoped to
 ``payment-qr-codes/units/*``. No Scan anywhere in the unit-ops policy.
 
@@ -78,6 +81,10 @@ UNIT_OPS_WRITE_ACTIONS = {
 }
 THROTTLE_ACTIONS = {"GetItem", "UpdateItem"}
 READ_ONLY_ACTIONS = {"GetItem", "Query", "BatchGetItem"}
+# The one-click join's provision-or-select writes: the campaigns row a join
+# provisions and the profile's latestCampaignId stamp (#331). Put/Update only.
+PROVISION_WRITE_ACTIONS = {"PutItem", "UpdateItem"}
+PROVISION_WRITE_TABLES = {CAMPAIGNS_TABLE, PROFILES_TABLE}
 READ_ONLY_TABLES = {ACCOUNTS_TABLE, CATALOGS_TABLE, CAMPAIGNS_TABLE, PROFILES_TABLE, SHARES_TABLE, LEDGER_TABLE}
 ALLOWED_S3_OPERATIONS = {"PutObject", "GetObject", "DeleteObject"}
 ALLOWED_S3_PREFIX = "payment-qr-codes/units/"
@@ -158,6 +165,9 @@ def assert_within_unit_ops_role_scope(recorder: ApiCallRecorder, *, expect_dynam
             assert op in UNIT_OPS_WRITE_ACTIONS, f"unexpected units action: {op}"
         elif table == THROTTLES_TABLE:
             assert op in THROTTLE_ACTIONS, f"throttle table write action beyond Get/Update: {op}"
+        elif table in PROVISION_WRITE_TABLES:
+            allowed = READ_ONLY_ACTIONS | PROVISION_WRITE_ACTIONS
+            assert op in allowed, f"action beyond the join provisioning grants: {op} on {table}"
         elif table in READ_ONLY_TABLES:
             assert op in READ_ONLY_ACTIONS, f"write action on a read-only joined table: {op} on {table}"
         else:
@@ -387,7 +397,7 @@ class TestPaymentConfirm:
 
 
 class TestJoinAndRemove:
-    """join/remove: authorization reads stay read-only; writes ride the units table."""
+    """join/remove: authorization reads stay read-only; the explicit join's writes ride the units table, and the one-click join's provisioning writes ride the campaigns/profiles Put/Update grants."""
 
     def test_join(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
         _seed_uc_row_and_pointer()
@@ -407,6 +417,26 @@ class TestJoinAndRemove:
         assert ("GetItem", PROFILES_TABLE) in api_calls.dynamodb_calls
         assert ("GetItem", CAMPAIGNS_TABLE) in api_calls.dynamodb_calls
         assert ("PutItem", UNITS_TABLE) in api_calls.dynamodb_calls
+
+    def test_join_auto_provision(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        # The one-click join (no campaignId) on a zero-campaign profile: the
+        # provisioned campaign row and the latestCampaignId stamp are the only
+        # campaigns/profiles writes, and both stay inside the Put/Update grant.
+        _seed_uc_row_and_pointer()
+        tables.profiles.put_item(
+            Item={"ownerAccountId": DB_CALLER, "profileId": PROFILE_ID, "sellerName": "Sam Seller"}
+        )
+        api_calls.attach()
+        view = _dispatch("joinUnitCampaign", {"profileId": "p1", "joinCode": JOIN_CODE, "idempotencyKey": "scope-1"})
+        assert view["status"] == "ACTIVE"
+        assert_within_unit_ops_role_scope(api_calls)
+        assert ("PutItem", CAMPAIGNS_TABLE) in api_calls.dynamodb_calls
+        assert ("UpdateItem", PROFILES_TABLE) in api_calls.dynamodb_calls
+        assert ("PutItem", UNITS_TABLE) in api_calls.dynamodb_calls
+        # No delete/condition-check escalation on the provisioned tables.
+        for op, table in api_calls.dynamodb_calls:
+            if table in (CAMPAIGNS_TABLE, PROFILES_TABLE):
+                assert op in PROVISION_WRITE_ACTIONS | {"GetItem", "Query", "BatchGetItem"}, f"{op} on {table}"
 
     def test_remove(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
         _seed_unit()
@@ -444,6 +474,7 @@ class TestTofuRoleScopeTieIn:
     def test_table_key_scopes(self) -> None:
         normalized = " ".join(IAM_MAIN_TF.read_text().split())
         assert 'unit_ops_write_table_keys = ["units"]' in normalized
+        assert 'unit_ops_provision_table_keys = ["campaigns", "profiles"]' in normalized
         assert (
             'unit_ops_read_table_keys = ["accounts", "catalogs", "campaigns", "profiles", "shares", "unit_campaign_ledger"]'
             in normalized

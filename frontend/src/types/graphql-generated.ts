@@ -918,8 +918,8 @@ export type GqlIssueStockToScoutInput = {
 
 /** Input for joinUnitCampaign. Joins a unit campaign with its join code, linking one of the caller's profiles. */
 export type GqlJoinUnitCampaignInput = {
-  /** The ID of the seller's campaign to link. */
-  campaignId: Scalars['ID']['input'];
+  /** The seller campaign to link. Omit it for the one-click join flow: the server then deterministically provisions or selects the profile's campaign (its oldest active campaign on the unit campaign's catalog whose membership guard is free, else a fresh campaign named after the unit campaign's), so joiners never manage seller-campaign setup. A supplied id keeps the explicit checks. */
+  campaignId?: InputMaybe<Scalars['ID']['input']>;
   /** A client-chosen key that makes the join idempotent across retries. */
   idempotencyKey: Scalars['String']['input'];
   /** The unit campaign's join code. */
@@ -1044,7 +1044,7 @@ export type GqlMutation = {
   fulfillWeOwe: GqlWeOweMutationResult;
   /** Move stock from the kernel stock into a scout's custody. Returns the updated custody balance. */
   issueStockToScout: GqlScoutCustodyBalance;
-  /** Join a unit campaign with its join code, linking one of the caller's profiles. Returns the created membership. */
+  /** Join a unit campaign with its join code, linking one of the caller's profiles. Without a campaignId the server provisions or selects the profile's seller campaign deterministically. Returns the created membership. */
   joinUnitCampaign: GqlUnitCampaignMembership;
   /** Place a public order on a campaign whose share token is in the request. Returns the buyer's receipt. A never-enabled campaign, a disabled campaign, and a bad token all return NOT_FOUND so probing cannot distinguish them; a campaign at its order cap returns PUBLIC_ORDER_LIMIT_EXCEEDED. */
   publicCreateOrder: GqlPublicOrderReceipt;

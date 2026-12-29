@@ -375,25 +375,27 @@ def _create_seller_campaign(
     return urllib.parse.unquote(match.group(2))
 
 
-def _join_with_code(units: UnitsPage, owner_page: Page, join_code: str, seller_name: str, campaign_name: str) -> None:
-    """Join *seller_name*'s *campaign_name* through a unit campaign's join code.
+def _join_with_code(units: UnitsPage, owner_page: Page, join_code: str, seller_name: str) -> None:
+    """Join *seller_name* through a unit campaign's join code (one click).
 
-    Navigates to the join page (auto-looks-up the prefilled code), selects
-    the seller profile and the seller campaign, and clicks *Join Campaign*;
-    asserts the success alert.  The membership is what makes the scout an
-    ACTIVE roster member and ties the seller campaign to the unit campaign.
+    Navigates to the join page (auto-looks-up the prefilled code), selects the
+    seller profile, and clicks *Join Campaign*; asserts the success alert.
+    The seller campaign is not a client decision anymore — the server
+    provisions or selects the profile's seller campaign inside the join — so
+    the seeded campaign is picked up automatically when it is the profile's
+    joinable campaign on the unit campaign's catalog.  The membership is what
+    makes the scout an ACTIVE roster member and ties the seller campaign to
+    the unit campaign.
 
     Args:
         units: The UnitsPage wrapping the owner's browser page.
         owner_page: Authenticated Playwright page for the owner.
         join_code: The unit campaign's join code.
         seller_name: The seller profile to join with.
-        campaign_name: The seller's campaign to bring along.
     """
     units.goto_join(join_code)
     expect(units.page.get_by_text("Status: Active").first).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
     units.select_profile(seller_name)
-    units.select_campaign(campaign_name)
     units.join_campaign()
     alert = owner_page.get_by_role("alert").first
     expect(alert).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
@@ -814,7 +816,7 @@ def _create_scout_stack(
     cleaner.track_scout_profile(profile_id)
     cleaner.track_scout_campaign(campaign_id)
     units = UnitsPage(owner_page)
-    _join_with_code(units, owner_page, join_code, scout_name, campaign_name)
+    _join_with_code(units, owner_page, join_code, scout_name)
     return {
         "name": scout_name,
         "profile_id": profile_id,
