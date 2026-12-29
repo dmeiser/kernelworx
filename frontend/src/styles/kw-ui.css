@@ -6178,6 +6178,10 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
   color: #7a0029;
 }
 
+.kw-sales-desk__void-confirm .kw-label {
+  color: #7a0029;
+}
+
 .kw-sales-desk__qr {
   max-width: 220px;
   height: auto;

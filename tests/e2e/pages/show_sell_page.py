@@ -273,7 +273,7 @@ class ShowSellPage(BasePage):
         expect(card).to_be_visible(timeout=15_000)
         inp = card.get_by_label(f"Actual minutes for {seller_name}", exact=True)
         expect(inp).to_be_visible(timeout=15_000)
-        form = card.locator("form").filter(has=inp)
+        form = card.locator("form").filter(has=self.page.get_by_label(f"Actual minutes for {seller_name}", exact=True))
         inp.fill(str(minutes))
         with self.page.expect_response(
             lambda r: self._is_method_matching(r, "POST", "/work"),

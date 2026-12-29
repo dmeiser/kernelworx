@@ -1132,6 +1132,7 @@ export class KwSalesDesk extends HTMLElement {
         renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'sales');
         return;
       }
+      await res.text();
       keepDisabled = await this.finishVoidSuccess(config, pending.url);
     } catch {
       renderAlert(this.errorSlot, 'error', 'Network error while voiding sale. Please try again.');
@@ -1169,6 +1170,7 @@ export class KwSalesDesk extends HTMLElement {
         renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'sales');
         return;
       }
+      await res.text();
       keepDisabled = await this.finishSaleSuccess(config, wasEdit);
     } catch {
       renderAlert(this.errorSlot, 'error', 'Network error while saving sale. Please try again.');
@@ -1309,6 +1311,7 @@ export class KwFinalizationForm extends HTMLElement {
         renderApiError(this.errorSlot, res, await res.text(), config.showAndSellId, 'finalization');
         return;
       }
+      await res.text();
       keepDisabled = await this.finishReopenSuccess(config);
     } catch {
       renderAlert(this.errorSlot, 'error', 'Network error while reopening event. Please try again.');

@@ -805,14 +805,14 @@ def test_ss_sm_08_whole_event_pool_payment_snapshot_and_rounding_block(
             tracker,
             uc_id,
             location_name=f"Rounding Booth {run}",
-            start_utc=base - timedelta(hours=2),
-            end_utc=base + timedelta(hours=2),
+            start_utc=base - timedelta(hours=8),
+            end_utc=base - timedelta(hours=4),
             product_ids=[butter_id],
             slots=[
                 {
                     "label": "Rounding Shift",
-                    "startAt": _fmt_iso(base - timedelta(hours=2)),
-                    "endAt": _fmt_iso(base + timedelta(hours=2)),
+                    "startAt": _fmt_iso(base - timedelta(hours=8)),
+                    "endAt": _fmt_iso(base - timedelta(hours=4)),
                     "capacity": 3,
                 }
             ],
