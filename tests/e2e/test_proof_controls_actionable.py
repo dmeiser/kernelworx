@@ -172,12 +172,17 @@ def test_proof_add_slot_actionable_on_active_event(owner_page: Page, _module_sta
     add_slot = owner_page.get_by_role("button", name="Add Slot", exact=True)
     expect_actionable(owner_page, add_slot, name="Add Slot (ACTIVE event)")
 
-    # The dialog it opens is itself usable: title renders and closes cleanly.
+    # The dialog it opens is itself usable: title renders, the single-day
+    # model's time-only fields are present and actionable, and there is no
+    # Label field anymore (slot identity is the start–end window text).
     add_slot.click()
     dialog = owner_page.get_by_role("dialog")
     expect(dialog).to_be_visible(timeout=10_000)
     expect(dialog).to_contain_text("Add Slot", timeout=10_000)
-    expect_actionable(owner_page, dialog.get_by_label("Label"), name="Add Slot dialog: Label field")
+    expect(dialog.get_by_label("Label", exact=True)).to_have_count(0)
+    expect_actionable(owner_page, dialog.get_by_label("Start", exact=True), name="Add Slot dialog: Start field")
+    expect_actionable(owner_page, dialog.get_by_label("End", exact=True), name="Add Slot dialog: End field")
+    expect_actionable(owner_page, dialog.get_by_label("Capacity", exact=True), name="Add Slot dialog: Capacity field")
     capture_evidence(owner_page, FLOW_SS_ADD_SLOT, "add-slot-active-event")
 
 

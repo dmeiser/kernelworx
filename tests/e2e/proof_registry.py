@@ -1114,11 +1114,12 @@ FLOWS: tuple[Flow, ...] = (
         (
             "test_proof_controls_actionable.py::test_proof_add_slot_actionable_on_active_event",
             "test_smoke_ui_remediation.py::test_active_event_slot_management",
+            "test_smoke_ui_remediation.py::test_unlabelled_slot_identity_survives_reload",
             "test_smoke_ui_remediation.py::test_cancelled_event_is_locked",
             "test_smoke_ui_remediation.py::test_finalized_event_is_locked",
         ),
         "new",
-        "Reported defect: no Add Slot on ACTIVE events (isScheduled gates the button to SCHEDULED). Test creates a now-ACTIVE event (minute-precision start) — no waiting. Remediation lane (80a03669) landed the §4.3 fix (backend require_not_locked + UI); its smoke module adds the full ACTIVE lifecycle plus the CANCELLED/FINALIZED lock matrix.",
+        "Reported defect: no Add Slot on ACTIVE events (isScheduled gates the button to SCHEDULED). Test creates a now-ACTIVE event (minute-precision start) — no waiting. Remediation lane (80a03669) landed the §4.3 fix (backend require_not_locked + UI); its smoke module adds the full ACTIVE lifecycle plus the CANCELLED/FINALIZED lock matrix, and an unlabelled-slot identity check that survives a full page reload (the single-day model's time-only slot inputs and window-text identity).",
     ),
     Flow(
         "FLOW-SS-12",
@@ -1135,7 +1136,7 @@ FLOWS: tuple[Flow, ...] = (
         "new",
         "Bounding-box proof of the reported overlapping Show & Sell datetime labels, desktop + mobile. The "
         "measured pairs now include the card's location heading and its Edit action, not just the window line "
-        "and chips, and a long-text stress case (~110-character location, 5-day window) covers the surface "
+        "and chips, and a long-text stress case (~110-character location, all-day single-day window) covers the surface "
         "where the defect class is most likely to reappear. Remediation (80a03669) shrank the create-dialog "
         "labels; the remediation module carries the sibling stress test.",
     ),
@@ -1154,7 +1155,7 @@ FLOWS: tuple[Flow, ...] = (
         "Same defect class on the event page header, desktop + mobile. The measured pairs include the header's "
         "location title (the PageHeader h1); the header's action slot is the status chip + Printable Sheets "
         "only — there is no Edit action on this surface (Edit lives on the event card). A long-text stress "
-        "case (long location + 5-day window) covers the surface where the defect class is most likely to "
+        "case (long location + all-day single-day window) covers the surface where the defect class is most likely to "
         "reappear; the remediation module carries the sibling stress test.",
     ),
     Flow(

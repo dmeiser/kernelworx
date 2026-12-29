@@ -16,7 +16,6 @@ without the test having to wait out a future start time.
 
 from __future__ import annotations
 
-import datetime
 import re
 import urllib.parse
 import uuid
@@ -28,6 +27,7 @@ from tests.e2e.pages.catalogs_page import CatalogsPage
 from tests.e2e.pages.show_and_sell_page import ShowAndSellPage
 from tests.e2e.pages.unit_campaign_page import UnitCampaignPage
 from tests.e2e.pages.units_page import UnitsPage
+from tests.e2e.utils.unit_time import DEFAULT_UNIT_TIMEZONE, single_day_active_window
 
 #: Product every seeded catalog carries (name is the UI-facing identity).
 SEED_PRODUCT: str = "Proof Popcorn"
@@ -126,6 +126,13 @@ def seed_unit_and_campaign(page: Page, suffix: str, catalog_name: str) -> Seeded
     assert len(new_codes) == 1, f"Expected exactly one new join code; got {sorted(new_codes)}"
     join_code = new_codes.pop()
 
+    # Pin the unit's timezone so the proof world is deterministic in any
+    # browser timezone: the event page's window renderings, the slot dialogs'
+    # wall-clock inputs, and the calendar export's start/end timestamps all carry it.
+    units.switch_to_tab(UnitsPage.TAB_SETTINGS)
+    page.get_by_label("Timezone").fill(DEFAULT_UNIT_TIMEZONE)
+    units.save_settings()
+
     return SeededUnitCampaign(
         suffix=suffix,
         catalog_name=catalog_name,
@@ -162,9 +169,12 @@ def seed_active_event(page: Page, seeded: SeededUnitCampaign, suffix: str = "") 
     ``derive_effective_status`` maps ``[start, end)`` to ACTIVE, and neither
     the dialog's client validation nor the server's ``validate_event_window``
     requires the start to be in the future — only ``start < end``.  The window
-    therefore opens 5 minutes in the PAST (clock-skew-proof: the server's
-    ``now`` is guaranteed inside ``[start, end)``) and closes 3 hours ahead,
-    so the event is ACTIVE immediately with no waiting.
+    therefore comes from :func:`~tests.e2e.utils.unit_time.single_day_active_window`:
+    it opens 5 minutes in the PAST (clock-skew-proof: the server's ``now`` is
+    guaranteed inside ``[start, end)``) and closes either 3 hours ahead or at
+    the unit timezone's 23:59, whichever comes first — so the event is ACTIVE
+    immediately with no waiting AND the window stays on one calendar date, the
+    shape the single-day create dialog can express.
 
     Args:
         page: An authenticated owner page.
@@ -175,19 +185,14 @@ def seed_active_event(page: Page, seeded: SeededUnitCampaign, suffix: str = "") 
         ``(event_id, location_name)`` — the identifier decoded from the event
         page URL plus the location name the event card renders under.
     """
-    now = datetime.datetime.now(datetime.timezone.utc)
+    start_at, end_at = single_day_active_window(DEFAULT_UNIT_TIMEZONE)
     location = f"Proof Active Event {suffix or seeded.suffix}"
     ss = ShowAndSellPage(page)
     ss.goto_campaign(seeded.unit_id, seeded.unit_campaign_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
-    ss.create_event(location, _iso(now - datetime.timedelta(minutes=5)), _iso(now + datetime.timedelta(hours=3)))
+    ss.create_event(location, start_at, end_at)
     event_id = ss.open_event(location)
     # The event page's header chip carries the friendly effective-status label
     # (Active), which is the state every ACTIVE-event assertion below depends on.
     expect(page.get_by_text("Active", exact=True).first).to_be_visible(timeout=10_000)
     return event_id, location
-
-
-def _iso(moment: datetime.datetime) -> str:
-    """Render an aware datetime as a canonical UTC ISO instant."""
-    return moment.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")

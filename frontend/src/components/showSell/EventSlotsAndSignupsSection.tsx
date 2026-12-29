@@ -2,26 +2,39 @@
  * EventSlotsAndSignupsSection - the slots and scout signups for one Show &
  * Sell event (Show & Sell, slice 3C).
  *
- * Lists each slot in `event.slots`: its label (fallback "Shift"), the start–end
- * window formatted in the unit's timezone, a `${activeCount} / ${capacity}`
- * chip, and the slot's ACTIVE signups (`sellerName ?? profileId`, a
- * "Confirmed: N min" chip when `actualMinutes > 0`, and a "Cancel Signup"
- * button while the event is not FINALIZED/CANCELLED, invoking
- * CANCEL_SHOW_AND_SELL_SIGNUP with `expectedVersion: signup.version`).
+ * Lists each slot in `event.slots`: its readable identity — the start–end
+ * window formatted in the unit's timezone by the shared `zoneTime` helper
+ * (a same-day window collapses its date; a legacy multi-day window keeps
+ * both endpoints' dates) — a `${activeCount} / ${capacity}` chip, and the
+ * slot's ACTIVE signups (`sellerName ?? profileId`, a "Confirmed: N min"
+ * chip when `actualMinutes > 0`, and a "Cancel Signup" button while the
+ * event is not FINALIZED/CANCELLED, invoking CANCEL_SHOW_AND_SELL_SIGNUP
+ * with `expectedVersion: signup.version`).
  *
- * While the event is not FINALIZED/CANCELLED the header offers "Add Slot" and
- * every slot offers "Edit Slot" (both UPSERT_SHOW_AND_SELL_SLOT, the edit
- * carrying `slotId` + `expectedSlotVersion: slot.version`), "Delete Slot"
- * (disabled while `activeCount > 0`; DELETE_SHOW_AND_SELL_SLOT), and "Sign Up
- * Scout" (disabled when the slot is full or the roster is empty; the dialog
- * picks a roster scout and invokes SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT).  Per
- * SHOW_AND_SELL_REBUILD_PLAN §4.3, slots and signups are operational edits
- * locked only on FINALIZED or CANCELLED — an ACTIVE (or ENDED/REOPENED) event
- * keeps the full slot surface. Every
- * mutation carries a fresh createIdempotencyKey() and the event's
- * `expectedVersion` so a retried request replays the original write and stale
- * writers are refused; successful writes call `onChanged()` and validation or
- * mutation errors surface in a dismissible `<Alert severity="error">`.
+ * While the event is not FINALIZED/CANCELLED the header offers "Add Slot"
+ * and every slot offers "Edit Slot" (both UPSERT_SHOW_AND_SELL_SLOT, the
+ * edit carrying `slotId` + `expectedSlotVersion: slot.version`), "Delete
+ * Slot" (disabled while `activeCount > 0`; DELETE_SHOW_AND_SELL_SLOT), and
+ * "Sign Up Scout" (disabled when the slot is full or the roster is empty;
+ * the dialog picks a roster scout and invokes
+ * SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT).  Per SHOW_AND_SELL_REBUILD_PLAN
+ * §4.3, slots and signups are operational edits locked only on FINALIZED
+ * or CANCELLED — an ACTIVE (or ENDED/REOPENED) event keeps the full slot
+ * surface. Every mutation carries a fresh createIdempotencyKey() and the
+ * event's `expectedVersion` so a retried request replays the original
+ * write and stale writers are refused; successful writes call
+ * `onChanged()` and validation or mutation errors surface in a dismissible
+ * `<Alert severity="error">`.
+ *
+ * The slot dialogs ask only for start, end, and capacity — there is
+ * deliberately no Label field: the single-day product model gives every
+ * slot its readable identity from its window, and a stored legacy label
+ * (if any) rides through an edit untouched so it is never silently
+ * erased. Start/end are time-only inputs on the event's date, converted
+ * to ISO UTC instants in the UNIT's timezone by `zoneTime` (never the
+ * browser's); a legacy slot whose stored window falls off the event date
+ * keeps full datetime-local inputs so editing it cannot move it onto the
+ * event date.
  */
 
 import React, { useRef, useState } from 'react';
@@ -47,6 +60,12 @@ import {
   CANCEL_SHOW_AND_SELL_SIGNUP,
 } from '../../lib/showAndSellGraphql';
 import { createIdempotencyKey } from '../../lib/idempotency';
+import {
+  formatDateInTimezone,
+  formatWindowInTimezone,
+  instantFromWallClock,
+  wallClockInTimezone,
+} from '../../lib/zoneTime';
 import type {
   GqlShowAndSellFieldsFragment,
   GqlShowAndSellSignupFieldsFragment,
@@ -84,21 +103,6 @@ export interface EventSlotsAndSignupsSectionProps {
 const isEventLocked = (event: GqlShowAndSellFieldsFragment): boolean =>
   event.effectiveStatus === 'FINALIZED' || event.effectiveStatus === 'CANCELLED';
 
-/** Formats an ISO instant in the unit's timezone for display. */
-const formatInTimezone = (iso: string, timeZone: string): string =>
-  new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(new Date(iso));
-
-/** The slot's start–end window formatted in the unit's timezone. */
-const slotWindowText = (slot: SlotRow, unitTimezone: string): string =>
-  `${formatInTimezone(slot.startAt, unitTimezone)} – ${formatInTimezone(slot.endAt, unitTimezone)}`;
-
 /** The name shown for a signup: the seller name when known, else the profile id. */
 const signupDisplayName = (signup: SignupRow): string => signup.sellerName ?? signup.profileId;
 
@@ -132,31 +136,6 @@ const availableRosterFor = (
   return roster.filter((scout) => !taken.has(scout.profileId));
 };
 
-/** Converts an ISO instant to a datetime-local input value (local time). */
-const toDateTimeLocal = (iso: string): string => {
-  const date = new Date(iso);
-  const pad = (value: number): string => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-};
-
-/** Trims text input; null when empty (the API treats blank as absent). */
-const toNullableText = (value: string): string | null => {
-  const trimmed = value.trim();
-  return trimmed === '' ? null : trimmed;
-};
-
-/** Parses a datetime-local value into an ISO UTC instant; null when unparseable. */
-const parseInstant = (raw: string): string | null => {
-  const trimmed = raw.trim();
-  if (trimmed === '') {
-    return null;
-  }
-  const parsed = new Date(trimmed);
-  /* v8 ignore start -- A datetime-local input only ever holds a valid date-time or ""; the NaN guard is unreachable from the UI */
-  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
-  /* v8 ignore stop */
-};
-
 /** Parses the capacity input: a whole number from 1 to 100, else null. */
 const parseCapacity = (raw: string): number | null => {
   const trimmed = raw.trim();
@@ -170,7 +149,13 @@ const parseCapacity = (raw: string): number | null => {
   return value;
 };
 
-/** The fields a slot dialog submits; the parent adds ids, versions, and the key. */
+/**
+ * The fields a slot dialog submits; the parent adds ids, versions, and the key.
+ *
+ * ``label`` is never collected from the UI: the dialog carries a stored
+ * label through untouched when editing (the backend overwrites the stored
+ * value with whatever the mutation sends), and new slots submit ``null``.
+ */
 interface SlotSubmission {
   label: string | null;
   startAt: string;
@@ -178,8 +163,8 @@ interface SlotSubmission {
   capacity: number;
 }
 
-/** The validated slot submission, or the rejection reason. */
-type SlotValidation = { ok: true; submission: SlotSubmission } | { ok: false; error: string };
+/** The validated slot window + capacity, or the rejection reason. */
+type SlotValidation = { ok: true; submission: Omit<SlotSubmission, 'label'> } | { ok: false; error: string };
 
 /** True when the slot window falls outside [eventStartAt, eventEndAt]. */
 const isOutsideEventWindow = (
@@ -190,18 +175,45 @@ const isOutsideEventWindow = (
 ): boolean =>
   Date.parse(startAt) < Date.parse(eventStartAt) || Date.parse(endAt) > Date.parse(eventEndAt);
 
-/** Validates that start and end parse, start < end, and the window stays inside the event. */
+/**
+ * The slot dialog's two input modes: ``time-only`` inputs on the event's
+ * date (the single-day product model) or full ``datetime-local`` inputs for
+ * a legacy slot whose stored window falls off the event's date.
+ */
+type SlotDialogMode = 'time-only' | 'legacy';
+
+/** True when the slot's stored window falls entirely on the event's date. */
+const slotFitsEventDate = (slot: SlotRow, eventDate: string, unitTimezone: string): boolean =>
+  wallClockInTimezone(slot.startAt, unitTimezone).date === eventDate &&
+  wallClockInTimezone(slot.endAt, unitTimezone).date === eventDate;
+
+/** Resolves one dialog start/end input to its ISO UTC instant in the unit's zone. */
+const resolveDialogInstant = (
+  raw: string,
+  mode: SlotDialogMode,
+  eventDate: string,
+  unitTimezone: string,
+): string | null => {
+  if (mode === 'legacy') {
+    const separator = raw.indexOf('T');
+    if (separator < 0) {
+      return null;
+    }
+    return instantFromWallClock(raw.slice(0, separator), raw.slice(separator + 1), unitTimezone);
+  }
+  return instantFromWallClock(eventDate, raw, unitTimezone);
+};
+
+/** Validates that start and end resolve, start < end, and the window stays inside the event. */
 const validateSlotWindow = (
-  startRaw: string,
-  endRaw: string,
+  startAt: string | null,
+  endAt: string | null,
   eventStartAt: string,
   eventEndAt: string,
 ): { ok: true; startAt: string; endAt: string } | { ok: false; error: string } => {
-  const startAt = parseInstant(startRaw);
   if (startAt === null) {
     return { ok: false, error: 'Enter a valid start time.' };
   }
-  const endAt = parseInstant(endRaw);
   if (endAt === null) {
     return { ok: false, error: 'Enter a valid end time.' };
   }
@@ -216,14 +228,21 @@ const validateSlotWindow = (
 
 /** Validates the slot form: a valid window inside the event and a capacity from 1 to 100. */
 const validateSlotForm = (
-  label: string,
   startRaw: string,
   endRaw: string,
   capacityRaw: string,
+  mode: SlotDialogMode,
+  eventDate: string,
   eventStartAt: string,
   eventEndAt: string,
+  unitTimezone: string,
 ): SlotValidation => {
-  const window = validateSlotWindow(startRaw, endRaw, eventStartAt, eventEndAt);
+  const window = validateSlotWindow(
+    resolveDialogInstant(startRaw, mode, eventDate, unitTimezone),
+    resolveDialogInstant(endRaw, mode, eventDate, unitTimezone),
+    eventStartAt,
+    eventEndAt,
+  );
   if (!window.ok) {
     return { ok: false, error: window.error };
   }
@@ -231,51 +250,92 @@ const validateSlotForm = (
   if (capacity === null) {
     return { ok: false, error: 'Capacity must be a whole number from 1 to 100.' };
   }
-  return {
-    ok: true,
-    submission: { label: toNullableText(label), startAt: window.startAt, endAt: window.endAt, capacity },
-  };
+  return { ok: true, submission: { startAt: window.startAt, endAt: window.endAt, capacity } };
 };
 
 /** The scout the selection names, or null when no roster entry matches. */
 const findRosterScout = (roster: RosterScout[], profileId: string): RosterScout | null =>
   roster.find((scout) => scout.profileId === profileId) ?? null;
 
-/** The prefilled slot-dialog inputs: blanks when creating, the slot's values when editing. */
-const slotDialogInitials = (slot: SlotRow | null): { label: string; startRaw: string; endRaw: string; capacityRaw: string } => {
+/**
+ * The slot dialog's prefilled inputs: blanks when creating, the slot's values
+ * when editing. Time-only mode prefills ``HH:MM``; the legacy mode keeps full
+ * ``YYYY-MM-DDTHH:MM`` datetime-local values so editing an off-event-date
+ * slot never silently moves it onto the event date.
+ */
+const slotDialogInitials = (
+  slot: SlotRow | null,
+  legacyMode: boolean,
+  unitTimezone: string,
+): { startRaw: string; endRaw: string; capacityRaw: string } => {
   if (slot === null) {
-    return { label: '', startRaw: '', endRaw: '', capacityRaw: '' };
+    return { startRaw: '', endRaw: '', capacityRaw: '' };
   }
+  const startWall = wallClockInTimezone(slot.startAt, unitTimezone);
+  const endWall = wallClockInTimezone(slot.endAt, unitTimezone);
   return {
-    label: slot.label ?? '',
-    startRaw: toDateTimeLocal(slot.startAt),
-    endRaw: toDateTimeLocal(slot.endAt),
+    startRaw: legacyMode ? `${startWall.date}T${startWall.time}` : startWall.time,
+    endRaw: legacyMode ? `${endWall.date}T${endWall.time}` : endWall.time,
     capacityRaw: String(slot.capacity),
   };
 };
+
+/** The dialog's resolved mode, event date, and prefilled inputs. */
+const slotDialogSetup = (
+  slot: SlotRow | null,
+  eventStartAt: string,
+  unitTimezone: string,
+): { mode: SlotDialogMode; eventDate: string; legacyMode: boolean; initials: { startRaw: string; endRaw: string; capacityRaw: string } } => {
+  const eventDate = wallClockInTimezone(eventStartAt, unitTimezone).date;
+  const legacyMode = slot !== null && !slotFitsEventDate(slot, eventDate, unitTimezone);
+  return { mode: legacyMode ? 'legacy' : 'time-only', eventDate, legacyMode, initials: slotDialogInitials(slot, legacyMode, unitTimezone) };
+};
+
+/** The submission a slot dialog saves: the validated window plus the carried label. */
+const slotSubmissionFor = (
+  slot: SlotRow | null,
+  validated: { startAt: string; endAt: string; capacity: number },
+): SlotSubmission => ({ ...validated, label: slot?.label ?? null });
+
+/** The idempotency fingerprint for a slot dialog submission. */
+const slotFingerprintFor = (slot: SlotRow | null, submission: SlotSubmission): Record<string, unknown> => ({
+  slotId: slot?.slotId ?? null,
+  startAt: submission.startAt,
+  endAt: submission.endAt,
+  capacity: submission.capacity,
+});
 
 interface SlotDialogProps {
   title: string;
   slot: SlotRow | null;
   eventStartAt: string;
   eventEndAt: string;
+  unitTimezone: string;
   isLoading: boolean;
   onClose: () => void;
   onSubmit: (slot: SlotRow | null, submission: SlotSubmission, idempotencyKey: string) => Promise<void>;
 }
 
-/** The slot dialog: optional label, start/end window, and capacity (1-100). */
+/**
+ * The slot dialog: start/end inputs, capacity, and the inherited event date.
+ *
+ * There is deliberately no Label field: the slot's readable identity is its
+ * start–end window (the card renders it), so a name would be redundant work.
+ * Start/end are time-only inputs on the event's date, converted to ISO UTC
+ * instants in the unit's timezone; a legacy slot whose stored window falls
+ * off the event date keeps full datetime-local inputs.
+ */
 const SlotDialog: React.FC<SlotDialogProps> = ({
   title,
   slot,
   eventStartAt,
   eventEndAt,
+  unitTimezone,
   isLoading,
   onClose,
   onSubmit,
 }) => {
-  const initials = slotDialogInitials(slot);
-  const [label, setLabel] = useState(initials.label);
+  const { mode, eventDate, legacyMode, initials } = slotDialogSetup(slot, eventStartAt, unitTimezone);
   const [startRaw, setStartRaw] = useState(initials.startRaw);
   const [endRaw, setEndRaw] = useState(initials.endRaw);
   const [capacityRaw, setCapacityRaw] = useState(initials.capacityRaw);
@@ -289,23 +349,33 @@ const SlotDialog: React.FC<SlotDialogProps> = ({
   };
 
   const handleSubmit = async (): Promise<void> => {
-    const validated = validateSlotForm(label, startRaw, endRaw, capacityRaw, eventStartAt, eventEndAt);
+    const validated = validateSlotForm(
+      startRaw,
+      endRaw,
+      capacityRaw,
+      mode,
+      eventDate,
+      eventStartAt,
+      eventEndAt,
+      unitTimezone,
+    );
     if (!validated.ok) {
       setFormError(validated.error);
       return;
     }
     setFormError(null);
-    const idempotencyKey = resolveDialogKey(idempotencyRef, {
-      slotId: slot?.slotId ?? null,
-      ...validated.submission,
-    });
+    // The stored label rides through untouched on edit; new slots carry none.
+    const submission = slotSubmissionFor(slot, validated.submission);
+    const idempotencyKey = resolveDialogKey(idempotencyRef, slotFingerprintFor(slot, submission));
     try {
-      await onSubmit(slot, validated.submission, idempotencyKey);
+      await onSubmit(slot, submission, idempotencyKey);
       onClose();
     } catch (caught) {
       setFormError(caughtMessage(caught, 'Failed to save slot.'));
     }
   };
+
+  const inputType = legacyMode ? 'datetime-local' : 'time';
 
   return (
     <Dialog open onClose={handleClose} fullWidth>
@@ -317,10 +387,9 @@ const SlotDialog: React.FC<SlotDialogProps> = ({
               {formError}
             </Alert>
           )}
-          <TextField label="Label" value={label} onChange={(event) => setLabel(event.target.value)} disabled={isLoading} />
           <TextField
             label="Start"
-            type="datetime-local"
+            type={inputType}
             value={startRaw}
             onChange={(event) => setStartRaw(event.target.value)}
             disabled={isLoading}
@@ -329,7 +398,7 @@ const SlotDialog: React.FC<SlotDialogProps> = ({
           />
           <TextField
             label="End"
-            type="datetime-local"
+            type={inputType}
             value={endRaw}
             onChange={(event) => setEndRaw(event.target.value)}
             disabled={isLoading}
@@ -344,6 +413,11 @@ const SlotDialog: React.FC<SlotDialogProps> = ({
             disabled={isLoading}
             required
           />
+          <Typography variant="body2" color="text.secondary">
+            {legacyMode
+              ? 'This slot keeps full date-and-time inputs: its stored window does not fall on the event date.'
+              : `Slots run on ${formatDateInTimezone(eventStartAt, unitTimezone)} in ${unitTimezone}.`}
+          </Typography>
         </Stack>
       </DialogContent>
       <DialogActions>
@@ -508,7 +582,7 @@ interface SlotCardProps {
   onSignup: (slot: SlotRow) => void;
 }
 
-/** One slot card: label, window, capacity chip, its ACTIVE signups, and the actions. */
+/** One slot card: the time-derived window identity, capacity chip, its ACTIVE signups, and the actions. */
 const SlotCard: React.FC<SlotCardProps> = ({
   slot,
   slotSignups,
@@ -522,15 +596,12 @@ const SlotCard: React.FC<SlotCardProps> = ({
   onSignup,
 }) => (
   <Stack spacing={1} sx={{ py: 1, borderBottom: 1, borderColor: 'divider' }}>
-    <Stack direction="row" spacing={1} alignItems="center">
+    <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
       <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-        {slot.label ?? 'Shift'}
+        {formatWindowInTimezone(slot.startAt, slot.endAt, unitTimezone)}
       </Typography>
       <Chip label={`${slot.activeCount} / ${slot.capacity}`} size="small" variant="outlined" />
     </Stack>
-    <Typography variant="body2" color="text.secondary">
-      {slotWindowText(slot, unitTimezone)}
-    </Typography>
     <SlotSignups signups={slotSignups} canCancel={canCancel} onCancelSignup={onCancelSignup} />
     <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
       <SlotActions slot={slot} editable={editable} canSignup={canSignup} onEdit={onEdit} onDelete={onDelete} onSignup={onSignup} />
@@ -601,6 +672,7 @@ interface SlotDialogsProps {
   signupSlot: SlotRow | null;
   eventStartAt: string;
   eventEndAt: string;
+  unitTimezone: string;
   signups: SignupRow[];
   roster: RosterScout[];
   savingSlot: boolean;
@@ -619,6 +691,7 @@ const SlotDialogs: React.FC<SlotDialogsProps> = ({
   signupSlot,
   eventStartAt,
   eventEndAt,
+  unitTimezone,
   signups,
   roster,
   savingSlot,
@@ -636,6 +709,7 @@ const SlotDialogs: React.FC<SlotDialogsProps> = ({
         slot={null}
         eventStartAt={eventStartAt}
         eventEndAt={eventEndAt}
+        unitTimezone={unitTimezone}
         isLoading={savingSlot}
         onClose={onCloseAdd}
         onSubmit={onSubmitSlot}
@@ -647,6 +721,7 @@ const SlotDialogs: React.FC<SlotDialogsProps> = ({
         slot={editSlot}
         eventStartAt={eventStartAt}
         eventEndAt={eventEndAt}
+        unitTimezone={unitTimezone}
         isLoading={savingSlot}
         onClose={onCloseEdit}
         onSubmit={onSubmitSlot}
@@ -819,6 +894,7 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
         signupSlot={signupSlot}
         eventStartAt={event.startAt}
         eventEndAt={event.endAt}
+        unitTimezone={unitTimezone}
         signups={signups}
         roster={roster}
         savingSlot={savingSlot}

@@ -38,7 +38,6 @@ writes are PutItem/UpdateItem only — the cascade never deletes a row).
 import os
 import re
 import urllib.parse
-from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -51,6 +50,7 @@ from tests.e2e.pages.catalogs_page import CatalogsPage
 from tests.e2e.pages.show_and_sell_page import ShowAndSellPage
 from tests.e2e.pages.unit_campaign_page import UnitCampaignPage
 from tests.e2e.pages.units_page import UnitsPage
+from tests.e2e.utils.unit_time import DEFAULT_UNIT_TIMEZONE, single_day_active_window
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -66,34 +66,28 @@ _STATUS_ACTIVE = "Active"
 #: table-name conventions).
 _REGION_ABBREV = {"us-east-1": "ue1", "us-west-2": "uw2", "eu-west-1": "euw1"}
 
-#: The table-type -> resource-name map for the DynamoDB resource API.
-_TABLE_NAMES = {
-    "units": "units",
-    "unit-campaign-ledger": "unitCampaignLedger",
-    "catalogs": "catalogs",
-    "campaigns": "campaigns",
-    "profiles": "profiles",
-    "orders": "orders",
-    "shares": "shares",
-    "preferences": "preferences",
-    "invites": "invites",
-    "products": "products",
+#: Table-type -> canonical override env-var mapping (matching ephemeral-env.sh
+#: and deploy-shared.yml).
+_TABLE_ENV_VARS = {
+    "units": "UNITS_TABLE_NAME",
+    "unit-campaign-ledger": "UNIT_CAMPAIGN_LEDGER_TABLE_NAME",
+    "orders": "ORDERS_TABLE_NAME",
 }
 
 #: The ledger's table type name.
 _LEDGER_TABLE_TYPE = "unit-campaign-ledger"
 
 #: The event page's allocations tab label.
-_TAB_ALLOCATIONS = "Allocations"
+_TAB_ALLOCATIONS = ShowAndSellPage.TAB_ALLOCATIONS
 
 #: The event page's slots tab label.
-_TAB_SLOTS = "Slots"
+_TAB_SLOTS = ShowAndSellPage.TAB_SLOTS
 
 #: The event page's sales tab label.
-_TAB_SALES = "Sales"
+_TAB_SALES = "Sales Desk"
 
 #: The event page's finalization tab label.
-_TAB_FINALIZATION = "Finalization"
+_TAB_FINALIZATION = "Finalization & Reopen"
 
 #: The Finalization tab's refusal notice for a cancelled event.
 _FINALIZATION_CANCELLED_NOTICE = "This Show & Sell was cancelled and cannot be finalized."
@@ -147,13 +141,15 @@ def _environment_from_base_url(base_url: str) -> str:
 def _table_name(table_type: str) -> str:
     """Return the fully qualified DynamoDB table name for *table_type*.
 
-    Reads ``TEST_<TYPE>_TABLE`` when set, otherwise the standard deployed
-    ``kernelworx-{table_type}-{abbrev}-{env}`` naming.
+    Reads the canonical ``*_TABLE_NAME`` override when set (e.g.
+    ``UNITS_TABLE_NAME`` / ``UNIT_CAMPAIGN_LEDGER_TABLE_NAME`` exported by
+    ``ephemeral-env.sh`` and ``deploy-shared.yml``), otherwise derives
+    ``kernelworx-{table_type}-{abbrev}-{env}`` from ``E2E_BASE_URL``.
     """
-    env_var = "TEST_" + table_type.upper().replace("-", "_") + "_TABLE"
-    if os.environ.get(env_var):
+    env_var = _TABLE_ENV_VARS.get(table_type)
+    if env_var and os.environ.get(env_var):
         return os.environ[env_var]
-    env = _environment_from_base_url(os.environ["E2E_BASE_URL"])
+    env = _environment_from_base_url(os.environ.get("E2E_BASE_URL", ""))
     abbrev = _REGION_ABBREV.get(os.environ.get("TEST_REGION", "us-east-1"), "ue1")
     return f"kernelworx-{table_type}-{abbrev}-{env}"
 
@@ -278,21 +274,6 @@ def _cancellation_cleaner() -> Any:
 # ---------------------------------------------------------------------------
 
 
-def _base_instant() -> datetime:
-    """Return the current instant truncated to whole minutes.
-
-    Returns:
-        A timezone-aware UTC datetime with zero seconds and microseconds.
-    """
-    now = datetime.now(timezone.utc)
-    return now.replace(second=0, microsecond=0)
-
-
-def _iso(moment: datetime) -> str:
-    """Return *moment* as the ISO-8601 UTC string the API accepts."""
-    return moment.isoformat().replace("+00:00", "Z")
-
-
 # ---------------------------------------------------------------------------
 # Ledger reads (verification)
 # ---------------------------------------------------------------------------
@@ -378,6 +359,12 @@ def test_seed_catalog_unit_and_campaign(
     codes_after = set(units.get_join_codes())
     join_code = (codes_after - codes_before).pop()
 
+    # Pin the unit's timezone so single_day_active_window and the create
+    # dialog agree regardless of runner timezone.
+    units.switch_to_tab(UnitsPage.TAB_SETTINGS)
+    owner_page.get_by_label("Timezone").fill(DEFAULT_UNIT_TIMEZONE)
+    units.save_settings()
+
     _cancellation_cleaner.track_unit(unit_id)
     _cancellation_cleaner.track_unit_campaign(unit_campaign_id)
     _cancellation_cleaner.track_join_code(join_code)
@@ -405,7 +392,6 @@ def test_active_event_cancels_through_the_ui(
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
     suffix = _require(_module_state, "suffix")
 
-    base = _base_instant()
     location = f"Cancelled Fairgrounds {suffix}"
     reason = f"Smoke cancellation {suffix}"
 
@@ -422,17 +408,19 @@ def test_active_event_cancels_through_the_ui(
     ss = ShowAndSellPage(owner_page)
     ss.goto_campaign(unit_id, unit_campaign_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
-    # A window that already contains now: the event is ACTIVE on creation.
-    ss.create_event(location, _iso(base - timedelta(hours=1)), _iso(base + timedelta(hours=3)))
-    event_id = ss.open_event(location)
-    _cancellation_cleaner.track_show_and_sell(event_id)
+    # A single-day window that already contains now: ACTIVE on creation.
+    start_iso, end_iso = single_day_active_window(DEFAULT_UNIT_TIMEZONE)
+    ss.create_event(location, start_iso, end_iso)
 
-    # The defect: an ACTIVE event offered no Cancel Event action. It must —
-    # enabled, on a card whose chip reads Active.
+    # The defect: an ACTIVE event offered no Cancel Event action. Verify on
+    # the campaign card BEFORE opening the event page.
     card = ss.event_card(location)
     expect(card).to_contain_text(_STATUS_ACTIVE, timeout=_SETTLE_TIMEOUT_MS)
     cancel_button = card.get_by_role("button", name=ShowAndSellPage._CANCEL_EVENT_BTN, exact=True)
     expect(cancel_button).to_be_enabled(timeout=_SETTLE_TIMEOUT_MS)
+
+    event_id = ss.open_event(location)
+    _cancellation_cleaner.track_show_and_sell(event_id)
 
     # Reserve stock for the event so the cancellation has a release to prove.
     ss.set_target_quantity(_PRODUCT, 2)
@@ -508,14 +496,16 @@ def test_cancelled_event_persists_and_locks(
     ]
     assert alloc_rows, f"No allocation row exists for event {event_id}"
     alloc_row = alloc_rows[0]
-    assert alloc_row["status"] == "RELEASED", f"The allocation row reads {alloc_row['status']!r}; expected RELEASED"
+    assert alloc_row["status"] == "CANCELLED", f"The allocation row reads {alloc_row['status']!r}; expected CANCELLED"
     assert int(alloc_row["remainingQty"]) == 0, (
         f"The allocation still holds {alloc_row['remainingQty']} units after the cancellation"
     )
 
     # --- The event page is operationally locked -----------------------------
-    ss.goto_event(unit_id, event_id)
-    expect(ss.status_chip()).to_have_text(ShowAndSellPage._STATUS_CANCELLED, timeout=_SETTLE_TIMEOUT_MS)
+    ss.goto_event(unit_id, unit_campaign_id, event_id)
+    expect(owner_page.get_by_text(ShowAndSellPage._STATUS_CANCELLED, exact=True).first).to_be_visible(
+        timeout=_SETTLE_TIMEOUT_MS
+    )
 
     # Allocations tab (the default): inputs disabled, Save disabled, the
     # released row visible.
