@@ -846,6 +846,26 @@ def test_rest_campaigns_orders_stays_within_campaign_role(
                 "activeUnitCampaignId": "UC#uc-scope",
             }
         )
+        ddb.Table(TABLE_NAMES["units"]).put_item(
+            Item={
+                "pk": "UC#uc-scope",
+                "sk": "METADATA",
+                "unitCampaignId": "UC#uc-scope",
+                "unitId": "UNIT#u-scope",
+                "isActive": True,
+            }
+        )
+        ddb.Table(TABLE_NAMES["units"]).put_item(
+            Item={
+                "pk": "UC#uc-scope",
+                "sk": "MEMBER#PROFILE#p1",
+                "unitCampaignId": "UC#uc-scope",
+                "unitId": "UNIT#u-scope",
+                "profileId": "PROFILE#p1",
+                "campaignId": "CAMPAIGN#c-joined",
+                "status": "ACTIVE",
+            }
+        )
         ddb.Table(TABLE_NAMES["unit_campaign_ledger"]).put_item(
             Item={
                 "pk": "UC#uc-scope",
@@ -880,6 +900,12 @@ def test_rest_campaigns_orders_stays_within_campaign_role(
     assert ("TransactWriteItems", TABLE_NAMES["orders"]) in recorder.dynamodb_calls
     assert ("TransactWriteItems", TABLE_NAMES["unit_campaign_ledger"]) in recorder.dynamodb_calls
     assert ("BatchWriteItem", TABLE_NAMES["orders"]) in recorder.dynamodb_calls
+    ledger_deletes = [
+        (action, resource)
+        for action, resource in recorder.dynamodb_checks
+        if resource.startswith(_table_arn(TABLE_NAMES["unit_campaign_ledger"])) and action == "dynamodb:DeleteItem"
+    ]
+    assert ledger_deletes == []
     assert_within_role_scope("lambda_campaign_execution", recorder)
 
 
@@ -928,7 +954,26 @@ def test_rest_public_orders_stays_within_public_orders_role(
             "activeUnitCampaignId": "UC#uc1",
         }
     )
-    ddb.Table(TABLE_NAMES["units"]).put_item(Item={"pk": "UC#uc1", "sk": "METADATA", "unitId": "UNIT#u1"})
+    ddb.Table(TABLE_NAMES["units"]).put_item(
+        Item={
+            "pk": "UC#uc1",
+            "sk": "METADATA",
+            "unitCampaignId": "UC#uc1",
+            "unitId": "UNIT#u1",
+            "isActive": True,
+        }
+    )
+    ddb.Table(TABLE_NAMES["units"]).put_item(
+        Item={
+            "pk": "UC#uc1",
+            "sk": "MEMBER#PROFILE#p1",
+            "unitCampaignId": "UC#uc1",
+            "unitId": "UNIT#u1",
+            "profileId": "PROFILE#p1",
+            "campaignId": "CAMPAIGN#c1",
+            "status": "ACTIVE",
+        }
+    )
     recorder.attach()
 
     status, offer = _invoke(

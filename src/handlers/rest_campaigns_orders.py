@@ -31,7 +31,7 @@ if TYPE_CHECKING:  # pragma: no cover
     )
     from src.utils.order_keys import build_order_id
     from src.utils.pagination import query_all_items
-    from src.utils.unit_auth import has_active_campaign_join_guard, resolve_active_unit_origin
+    from src.utils.unit_auth import has_active_campaign_join_guard, resolve_active_unit_origin_status
     from src.utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
 else:  # pragma: no cover
     try:
@@ -52,7 +52,7 @@ else:  # pragma: no cover
         )
         from utils.order_keys import build_order_id
         from utils.pagination import query_all_items
-        from utils.unit_auth import has_active_campaign_join_guard, resolve_active_unit_origin
+        from utils.unit_auth import has_active_campaign_join_guard, resolve_active_unit_origin_status
         from utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
     except ModuleNotFoundError:
         from ..domain.money import compute_line_subtotal_cents, parse_stored_cents
@@ -72,7 +72,7 @@ else:  # pragma: no cover
         )
         from ..utils.order_keys import build_order_id
         from ..utils.pagination import query_all_items
-        from ..utils.unit_auth import has_active_campaign_join_guard, resolve_active_unit_origin
+        from ..utils.unit_auth import has_active_campaign_join_guard, resolve_active_unit_origin_status
         from ..utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
 
 from .campaign_operations import _verify_campaign_deleted, _verify_order_keys_deleted, delete_order_keys
@@ -81,7 +81,10 @@ from .ui_campaigns_orders import register_ui_routes
 PUBLIC_ORDER_ACK_VERSION = 1
 MAX_ALLOWED_PAYMENT_METHODS = 25
 MAX_PAYMENT_METHOD_NAME_LENGTH = 100
+MAX_ORDER_LINE_ITEMS = 50
+MAX_CUSTODY_ORDER_PRODUCTS = 24
 NO_STORE = "no-store"
+_STRIPPED_FULFILLMENT_FIELDS = frozenset({"actorLabel", "actorAccountId"})
 
 FORBIDDEN_PRICE_FIELDS = frozenset(
     {
@@ -293,9 +296,18 @@ def _campaign_totals_view(campaign: Mapping[str, Any]) -> dict[str, Any]:
     return view
 
 
+def _sanitize_fulfillment(entry: Any) -> Any:
+    if not isinstance(entry, Mapping):
+        return entry
+    return {k: v for k, v in entry.items() if k not in _STRIPPED_FULFILLMENT_FIELDS}
+
+
 def _order_view(order: Mapping[str, Any]) -> dict[str, Any]:
     view = dict(order)
     view.pop("receiptToken", None)
+    fulfillments = view.get("fulfillments")
+    if isinstance(fulfillments, list):
+        view["fulfillments"] = [_sanitize_fulfillment(entry) for entry in fulfillments]
     return view
 
 
@@ -560,6 +572,8 @@ def _check_no_price_fields(obj: Any) -> None:
 def _line_items_list(value: Any) -> list[Any]:
     if not isinstance(value, list) or not value:
         raise AppError(ErrorCode.INVALID_INPUT, "Order must have at least one line item")
+    if len(value) > MAX_ORDER_LINE_ITEMS:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Order cannot exceed {MAX_ORDER_LINE_ITEMS} line items")
     return value
 
 
@@ -1260,26 +1274,45 @@ def list_campaign_orders(req: HttpRequest) -> HttpResponse:
     return _list_campaign_orders_impl(req, campaign)
 
 
-def _actor_label(req: HttpRequest, caller_id: str) -> str:
-    raw_email = req.claims.get("email")
-    if isinstance(raw_email, str) and raw_email.strip():
-        return raw_email.strip()
-    return caller_id
+def _load_profile_for_label(caller_id: str, db_pid: str) -> dict[str, Any] | None:
+    direct = _consistent_profile(caller_id, db_pid)
+    if direct is not None:
+        return direct
+    items = tables.profiles.query(
+        IndexName="profileId-index",
+        KeyConditionExpression="profileId = :pid",
+        ExpressionAttributeValues={":pid": db_pid},
+        Limit=1,
+    ).get("Items")
+    if not items:
+        return None
+    owner_id = items[0].get("ownerAccountId")
+    return _consistent_profile(str(owner_id) if owner_id else None, db_pid)
 
 
-def _load_scout_custody(
-    uc_id: str, db_pid: str, lines: Sequence[Mapping[str, Any]]
-) -> tuple[dict[str, int], dict[str, int]]:
+def _scout_actor_label(caller_id: str, db_pid: str) -> str:
+    profile = _load_profile_for_label(caller_id, db_pid)
+    raw_name = profile.get("sellerName") if profile is not None else None
+    if isinstance(raw_name, str) and raw_name.strip():
+        return raw_name.strip()
+    return "Scout"
+
+
+def _load_scout_custody(uc_id: str, db_pid: str) -> tuple[dict[str, int], dict[str, int]]:
+    prefix = f"CUSTODY#{db_pid}#"
+    items = query_all_items(
+        tables.unit_campaign_ledger,
+        {
+            "KeyConditionExpression": Key("pk").eq(uc_id) & Key("sk").begins_with(prefix),
+            "ConsistentRead": True,
+        },
+    )
     custody_by_product: dict[str, int] = {}
     versions_by_product: dict[str, int] = {}
-    for product_id in dict.fromkeys(str(line["productId"]) for line in lines):
-        item = tables.unit_campaign_ledger.get_item(
-            Key={"pk": uc_id, "sk": f"CUSTODY#{db_pid}#{product_id}"},
-            ConsistentRead=True,
-        ).get("Item")
-        if isinstance(item, Mapping):
-            custody_by_product[product_id] = max(0, _int_or_zero(item.get("withScoutQty")))
-            versions_by_product[product_id] = _int_or_zero(item.get("version"))
+    for item in items:
+        product_id = str(item.get("productId") or str(item.get("sk", "")).removeprefix(prefix))
+        custody_by_product[product_id] = max(0, _int_or_zero(item.get("withScoutQty")))
+        versions_by_product[product_id] = _int_or_zero(item.get("version"))
     return custody_by_product, versions_by_product
 
 
@@ -1320,7 +1353,10 @@ def _attach_custody_ledger_writes(
                 "movementType": "SCOUT_CUSTODY_ORDER_FULFILLMENT",
                 "orderId": order_id,
                 "lineItemId": entry["lineItemId"],
-                "profileId": db_pid,
+                "fulfillmentId": entry["fulfillmentId"],
+                "source": "SCOUT_CUSTODY",
+                # Keep profileId off MOV# rows so profileId-sk-index stays scoped to CUSTODY# items.
+                "scoutProfileId": db_pid,
                 "productId": entry["productId"],
                 "quantityDelta": -int(entry["quantity"]),
                 "actorAccountId": caller_id,
@@ -1332,28 +1368,44 @@ def _attach_custody_ledger_writes(
         )
 
 
+def _validate_custody_product_limit(lines: Sequence[Mapping[str, Any]]) -> None:
+    distinct_products = {str(line["productId"]) for line in lines}
+    if len(distinct_products) > MAX_CUSTODY_ORDER_PRODUCTS:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"Scout custody orders cannot exceed {MAX_CUSTODY_ORDER_PRODUCTS} distinct products",
+        )
+
+
+def _require_custody_unit_campaign_id(unit_origin: Mapping[str, Any], origin_error: str | None) -> str:
+    uc_id = unit_origin.get("unitCampaignId")
+    if uc_id:
+        return str(uc_id)
+    subcode = origin_error or "NOT_JOINED_TO_UNIT_CAMPAIGN"
+    message = (
+        "Unit Campaign is inactive"
+        if subcode == "UNIT_CAMPAIGN_INACTIVE"
+        else "Scout custody fulfillment requires an active Unit Campaign membership"
+    )
+    raise AppError(ErrorCode.CONFLICT, message, details={"subcode": subcode})
+
+
 def _apply_custody_consumption(
     uow: TransactUnitOfWork,
     *,
-    req: HttpRequest,
     caller_id: str,
     db_pid: str,
     order_id: str,
     lines: Sequence[Mapping[str, Any]],
     order_item: dict[str, Any],
     unit_origin: Mapping[str, Any],
+    origin_error: str | None,
     now: str,
 ) -> bool:
-    uc_id = unit_origin.get("unitCampaignId")
-    if not uc_id:
-        raise AppError(
-            ErrorCode.CONFLICT,
-            "Scout custody fulfillment requires an active Unit Campaign membership",
-            details={"subcode": "NOT_JOINED_TO_UNIT_CAMPAIGN"},
-        )
-    uc_id_str = str(uc_id)
-    custody_by_product, custody_versions = _load_scout_custody(uc_id_str, db_pid, lines)
-    actor_label = _actor_label(req, caller_id)
+    _validate_custody_product_limit(lines)
+    uc_id_str = _require_custody_unit_campaign_id(unit_origin, origin_error)
+    custody_by_product, custody_versions = _load_scout_custody(uc_id_str, db_pid)
+    actor_label = _scout_actor_label(caller_id, db_pid)
     plan = plan_scout_custody_consumption(
         lines,
         custody_by_product,
@@ -1395,7 +1447,7 @@ def create_order(req: HttpRequest) -> HttpResponse:
     db_pid = str(campaign["profileId"])
     order_id = cast(str, build_order_id(db_cid, str(uuid.uuid4())))
     now = _now_iso()
-    unit_origin = resolve_active_unit_origin(db_cid, campaign)
+    unit_origin, origin_error = resolve_active_unit_origin_status(db_cid, campaign)
     order_item: dict[str, Any] = {
         "orderId": order_id,
         "profileId": db_pid,
@@ -1415,13 +1467,13 @@ def create_order(req: HttpRequest) -> HttpResponse:
     if fulfillment_mode == "CONSUME_SCOUT_CUSTODY":
         has_custody_writes = _apply_custody_consumption(
             uow,
-            req=req,
             caller_id=caller_id,
             db_pid=db_pid,
             order_id=order_id,
             lines=lines,
             order_item=order_item,
             unit_origin=unit_origin,
+            origin_error=origin_error,
             now=now,
         )
     uow.put(tables.orders.table_name, order_item, condition_expression="attribute_not_exists(orderId)")
@@ -1484,6 +1536,29 @@ def update_campaign(req: HttpRequest) -> HttpResponse:
     return _update_campaign_impl(req, caller_id, campaign)
 
 
+def _custody_item_matches_campaign(item: Mapping[str, Any], db_cid: str, uc_pk: str | None) -> bool:
+    item_cid = item.get("campaignId")
+    if not item_cid or item_cid == db_cid:
+        return True
+    return bool(uc_pk and item.get("pk") == uc_pk)
+
+
+def _confirm_positive_custody(item: Mapping[str, Any]) -> bool:
+    fresh = tables.unit_campaign_ledger.get_item(
+        Key={"pk": item["pk"], "sk": item["sk"]},
+        ConsistentRead=True,
+    ).get("Item")
+    return isinstance(fresh, Mapping) and _int_or_zero(fresh.get("withScoutQty")) > 0
+
+
+def _is_confirmed_campaign_custody(item: Mapping[str, Any], db_cid: str, uc_pk: str | None) -> bool:
+    if int(item.get("withScoutQty", 0)) <= 0:
+        return False
+    if not _custody_item_matches_campaign(item, db_cid, uc_pk):
+        return False
+    return _confirm_positive_custody(item)
+
+
 def _campaign_has_custody(campaign: Mapping[str, Any], db_cid: str) -> bool:
     ledger_items = query_all_items(
         tables.unit_campaign_ledger,
@@ -1494,12 +1569,7 @@ def _campaign_has_custody(campaign: Mapping[str, Any], db_cid: str) -> bool:
         },
     )
     uc_pk = ensure_unit_campaign_id(str(campaign["unitCampaignId"])) if campaign.get("unitCampaignId") else None
-    for item in ledger_items:
-        if int(item.get("withScoutQty", 0)) <= 0:
-            continue
-        if item.get("campaignId") == db_cid or not item.get("campaignId") or (uc_pk and item.get("pk") == uc_pk):
-            return True
-    return False
+    return any(_is_confirmed_campaign_custody(item, db_cid, uc_pk) for item in ledger_items)
 
 
 def _delete_campaign_impl(campaign: Mapping[str, Any]) -> HttpResponse:

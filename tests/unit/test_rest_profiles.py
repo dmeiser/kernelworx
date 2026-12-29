@@ -656,6 +656,7 @@ def test_delete_profile_guards_and_cascade(dynamodb_table: Any, s3_bucket: Any) 
     _ledger().put_item(Item={"pk": "UC#1", "sk": "CUSTODY#p1#1", "profileId": "PROFILE#p1", "withScoutQty": 2})
     blocked_custody = lambda_handler(_apigw_event("DELETE", "/api/v1/profiles/PROFILE#p1"), None)
     assert blocked_custody["statusCode"] == 409
+    assert json.loads(blocked_custody["body"])["error"]["details"]["subcode"] == "SCOUT_CUSTODY_NONZERO"
     _ledger().delete_item(Key={"pk": "UC#1", "sk": "CUSTODY#p1#1"})
 
     _campaigns().put_item(Item={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1"})
@@ -970,57 +971,85 @@ def test_list_my_profiles_cursor_with_no_missing_shares(dynamodb_table: Any) -> 
     assert json.loads(resp["body"]) == []
 
 
-def test_latest_campaign_prefers_newer_active_and_bounds_gsi_query(dynamodb_table: Any) -> None:
+def test_latest_campaign_deduplicates_pinned_and_bounds_gsi_fallback(dynamodb_table: Any) -> None:
     from src.handlers import rest_profiles
 
-    pid = "PROFILE#p-newer"
+    pid_a = "PROFILE#p-pinned-a"
+    pid_b = "PROFILE#p-pinned-b"
+    pid_missing = "PROFILE#p-missing"
+    for pid, cid in ((pid_a, "CAMPAIGN#c-a"), (pid_b, "CAMPAIGN#c-b")):
+        _profiles().put_item(
+            Item={
+                "ownerAccountId": "ACCOUNT#owner-1",
+                "profileId": pid,
+                "sellerName": "Sam",
+                "latestCampaignId": cid,
+            }
+        )
+        _campaigns().put_item(
+            Item={
+                "profileId": pid,
+                "campaignId": cid,
+                "campaignName": "Pinned Active",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "isActive": True,
+            }
+        )
     _profiles().put_item(
         Item={
             "ownerAccountId": "ACCOUNT#owner-1",
-            "profileId": pid,
-            "sellerName": "Sam",
-            "latestCampaignId": "CAMPAIGN#c-pinned-old",
+            "profileId": pid_missing,
+            "sellerName": "No Pin",
+            "latestCampaignId": "CAMPAIGN#c-inactive",
         }
     )
     _campaigns().put_item(
         Item={
-            "profileId": pid,
-            "campaignId": "CAMPAIGN#c-pinned-old",
-            "campaignName": "Pinned Old",
-            "createdAt": "2026-01-01T00:00:00Z",
-            "isActive": True,
+            "profileId": pid_missing,
+            "campaignId": "CAMPAIGN#c-inactive",
+            "createdAt": "2026-05-01T00:00:00Z",
+            "isActive": False,
         }
     )
     _campaigns().put_item(
         Item={
-            "profileId": pid,
-            "campaignId": "CAMPAIGN#c-newer-active",
-            "campaignName": "Newer Active",
-            "createdAt": "2026-06-01T00:00:00Z",
+            "profileId": pid_missing,
+            "campaignId": "CAMPAIGN#c-fallback-active",
+            "createdAt": "2026-03-01T00:00:00Z",
             "isActive": True,
         }
     )
-    resp = lambda_handler(_apigw_event("GET", f"/api/v1/profiles/{pid}"), None)
-    assert resp["statusCode"] == 200
-    assert json.loads(resp["body"])["latestCampaign"]["campaignId"] == "CAMPAIGN#c-newer-active"
+    assert rest_profiles._load_latest_campaigns([{}]) == {}
 
-    # Newer pinned active campaign survives when GSI query returns an older item (GSI lag).
-    pinned = {"campaignId": "CAMPAIGN#new", "createdAt": "2026-09-01T00:00:00Z"}
-    older = {"campaignId": "CAMPAIGN#old", "createdAt": "2026-01-01T00:00:00Z"}
-    assert rest_profiles._pick_newer_campaign(pinned, older) == pinned
-    assert rest_profiles._pick_newer_campaign({"campaignId": "CAMPAIGN#no-ts"}, older) == older
+    fallback_profile_ids: list[str] = []
+    orig_query = rest_profiles._query_newest_active_campaign
+
+    def _spy_fallback(profile_id: str) -> dict[str, Any] | None:
+        fallback_profile_ids.append(profile_id)
+        return orig_query(profile_id)
+
+    with patch.object(rest_profiles, "_query_newest_active_campaign", side_effect=_spy_fallback):
+        resp_pinned = lambda_handler(_apigw_event("GET", "/api/v1/profiles"), None)
+    assert resp_pinned["statusCode"] == 200
+    by_pid = {p["profileId"]: p["latestCampaign"]["campaignId"] for p in json.loads(resp_pinned["body"])["profiles"]}
+    assert by_pid == {
+        pid_a: "CAMPAIGN#c-a",
+        pid_b: "CAMPAIGN#c-b",
+        pid_missing: "CAMPAIGN#c-fallback-active",
+    }
+    assert fallback_profile_ids == [pid_missing]
 
     # _query_newest_active_campaign bounds page size to Limit=5, filters inactive, and stops on first match.
     calls: list[dict[str, Any]] = []
 
     def _recording_iter(table: Any, kwargs: dict[str, Any]) -> Any:
         calls.append(kwargs)
-        yield {"profileId": pid, "campaignId": "CAMPAIGN#first", "isActive": True}
+        yield {"profileId": pid_a, "campaignId": "CAMPAIGN#first", "isActive": True}
         raise AssertionError("must stop iterating after first active match")
 
     with patch.object(rest_profiles, "query_all_items_iter", side_effect=_recording_iter):
-        match = rest_profiles._query_newest_active_campaign(pid)
-    assert match == {"profileId": pid, "campaignId": "CAMPAIGN#first", "isActive": True}
+        match = rest_profiles._query_newest_active_campaign(pid_a)
+    assert match == {"profileId": pid_a, "campaignId": "CAMPAIGN#first", "isActive": True}
     assert calls[0]["Limit"] == 5
     assert calls[0]["ScanIndexForward"] is False
     assert "FilterExpression" in calls[0]
@@ -1046,3 +1075,6 @@ def test_latest_campaign_prefers_newer_active_and_bounds_gsi_query(dynamodb_tabl
     )
     found = rest_profiles._query_newest_active_campaign(pid2)
     assert found is not None and found["campaignId"] == "CAMPAIGN#older-ok"
+
+    _campaigns().delete_item(Key={"profileId": pid_missing, "campaignId": "CAMPAIGN#c-fallback-active"})
+    assert rest_profiles._load_latest_campaigns([{"profileId": pid_missing}]) == {}

@@ -100,6 +100,16 @@ def _check_profile_unit_membership(db_profile_id: str) -> None:
             raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with active Unit Campaign membership")
 
 
+def _has_confirmed_custody(item: Mapping[str, Any]) -> bool:
+    if int(item.get("withScoutQty", 0)) <= 0:
+        return False
+    fresh = tables.unit_campaign_ledger.get_item(
+        Key={"pk": item["pk"], "sk": item["sk"]},
+        ConsistentRead=True,
+    ).get("Item")
+    return isinstance(fresh, Mapping) and int(fresh.get("withScoutQty", 0)) > 0
+
+
 def _check_profile_custody(db_profile_id: str) -> None:
     ledger_items = query_all_items(
         tables.unit_campaign_ledger,
@@ -108,8 +118,12 @@ def _check_profile_custody(db_profile_id: str) -> None:
             "KeyConditionExpression": Key("profileId").eq(db_profile_id) & Key("sk").begins_with("CUSTODY#"),
         },
     )
-    if any(int(item.get("withScoutQty", 0)) > 0 for item in ledger_items):
-        raise AppError(ErrorCode.CONFLICT, "Cannot delete profile with Scout custody inventory balance")
+    if any(_has_confirmed_custody(item) for item in ledger_items):
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Cannot delete profile with Scout custody inventory balance",
+            details={"subcode": "SCOUT_CUSTODY_NONZERO"},
+        )
 
 
 def _check_profile_orders(db_profile_id: str, campaigns: list[Dict[str, Any]] | None) -> None:

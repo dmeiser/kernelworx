@@ -144,8 +144,34 @@ def test_list_caller_unit_grants_dedup_filters_pagination_and_sort(ddb: Any, mon
     assert batch_calls[0]["kwargs"] == {"consistent_read": True}
 
 
+def _seed_active_uc_and_member(
+    ddb: Any,
+    uc_id: str,
+    profile_id: str,
+    campaign_id: str,
+    *,
+    unit_id: str | None = None,
+    is_active: bool = True,
+    status: str = "ACTIVE",
+) -> None:
+    meta: dict[str, Any] = {"pk": uc_id, "sk": "METADATA", "isActive": is_active}
+    if unit_id is not None:
+        meta["unitId"] = unit_id
+    ddb.Table(UNITS_TABLE).put_item(Item=meta)
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={
+            "pk": uc_id,
+            "sk": f"MEMBER#{profile_id}",
+            "profileId": profile_id,
+            "campaignId": campaign_id,
+            "status": status,
+        }
+    )
+
+
 def test_resolve_active_unit_origin(ddb: Any) -> None:
     assert unit_auth.resolve_active_unit_origin("CAMPAIGN#none", {}) == {}
+    assert unit_auth.resolve_active_unit_origin_status("CAMPAIGN#none", {}) == ({}, "NOT_JOINED_TO_UNIT_CAMPAIGN")
 
     ddb.Table(UNITS_TABLE).put_item(
         Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#empty", "sk": "GUARD", "activeUnitCampaignId": ""}
@@ -158,8 +184,10 @@ def test_resolve_active_unit_origin(ddb: Any) -> None:
             "sk": "GUARD",
             "activeUnitCampaignId": "uc-1",
             "unitId": "UNIT#guard",
+            "profileId": "PROFILE#p1",
         }
     )
+    _seed_active_uc_and_member(ddb, "UC#uc-1", "PROFILE#p1", "CAMPAIGN#g1")
     assert unit_auth.resolve_active_unit_origin("CAMPAIGN#g1", {}) == {
         "unitId": "UNIT#guard",
         "unitCampaignId": "UC#uc-1",
@@ -168,8 +196,8 @@ def test_resolve_active_unit_origin(ddb: Any) -> None:
     ddb.Table(UNITS_TABLE).put_item(
         Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#g2", "sk": "GUARD", "activeUnitCampaignId": "uc-2"}
     )
-    ddb.Table(UNITS_TABLE).put_item(Item={"pk": "UC#uc-2", "sk": "METADATA", "unitId": "UNIT#meta"})
-    assert unit_auth.resolve_active_unit_origin("CAMPAIGN#g2", {}) == {
+    _seed_active_uc_and_member(ddb, "UC#uc-2", "PROFILE#p2", "CAMPAIGN#g2", unit_id="UNIT#meta")
+    assert unit_auth.resolve_active_unit_origin("CAMPAIGN#g2", {"profileId": "p2"}) == {
         "unitId": "UNIT#meta",
         "unitCampaignId": "UC#uc-2",
     }
@@ -177,19 +205,111 @@ def test_resolve_active_unit_origin(ddb: Any) -> None:
     ddb.Table(UNITS_TABLE).put_item(
         Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#g3", "sk": "GUARD", "activeUnitCampaignId": "UC#uc-3"}
     )
-    ddb.Table(UNITS_TABLE).put_item(Item={"pk": "UC#uc-3", "sk": "METADATA"})
-    assert unit_auth.resolve_active_unit_origin("CAMPAIGN#g3", {"unitId": "camp-unit"}) == {
+    _seed_active_uc_and_member(ddb, "UC#uc-3", "PROFILE#p3", "CAMPAIGN#g3")
+    assert unit_auth.resolve_active_unit_origin("CAMPAIGN#g3", {"profileId": "PROFILE#p3", "unitId": "camp-unit"}) == {
         "unitId": "UNIT#camp-unit",
         "unitCampaignId": "UC#uc-3",
     }
 
     ddb.Table(UNITS_TABLE).put_item(
-        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#g4", "sk": "GUARD", "activeUnitCampaignId": "uc-4"}
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#g4",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "uc-4",
+            "profileId": "p4",
+        }
     )
+    _seed_active_uc_and_member(ddb, "UC#uc-4", "PROFILE#p4", "CAMPAIGN#g4")
     assert unit_auth.resolve_active_unit_origin("CAMPAIGN#g4", {}) == {
         "unitId": None,
         "unitCampaignId": "UC#uc-4",
     }
+
+
+def test_resolve_active_unit_origin_status_guards_and_consistent_reads(
+    ddb: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#no-meta", "sk": "GUARD", "activeUnitCampaignId": "UC#missing"}
+    )
+    assert unit_auth.resolve_active_unit_origin_status("CAMPAIGN#no-meta", {"profileId": "PROFILE#p1"}) == (
+        {},
+        "NOT_JOINED_TO_UNIT_CAMPAIGN",
+    )
+
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#inactive", "sk": "GUARD", "activeUnitCampaignId": "UC#off"}
+    )
+    _seed_active_uc_and_member(ddb, "UC#off", "PROFILE#p1", "CAMPAIGN#inactive", unit_id="UNIT#u1", is_active=False)
+    assert unit_auth.resolve_active_unit_origin_status("CAMPAIGN#inactive", {"profileId": "PROFILE#p1"}) == (
+        {},
+        "UNIT_CAMPAIGN_INACTIVE",
+    )
+    assert unit_auth.resolve_active_unit_origin("CAMPAIGN#inactive", {"profileId": "PROFILE#p1"}) == {}
+
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#no-pid", "sk": "GUARD", "activeUnitCampaignId": "UC#ok"}
+    )
+    ddb.Table(UNITS_TABLE).put_item(Item={"pk": "UC#ok", "sk": "METADATA", "isActive": True, "unitId": "UNIT#u1"})
+    assert unit_auth.resolve_active_unit_origin_status("CAMPAIGN#no-pid", {}) == ({}, "NOT_JOINED_TO_UNIT_CAMPAIGN")
+
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#no-mem", "sk": "GUARD", "activeUnitCampaignId": "UC#ok"}
+    )
+    assert unit_auth.resolve_active_unit_origin_status("CAMPAIGN#no-mem", {"profileId": "PROFILE#ghost"}) == (
+        {},
+        "NOT_JOINED_TO_UNIT_CAMPAIGN",
+    )
+
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#removed",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#rem",
+            "profileId": "PROFILE#p1",
+        }
+    )
+    _seed_active_uc_and_member(ddb, "UC#rem", "PROFILE#p1", "CAMPAIGN#removed", status="REMOVED")
+    assert unit_auth.resolve_active_unit_origin_status("CAMPAIGN#removed", {}) == ({}, "NOT_JOINED_TO_UNIT_CAMPAIGN")
+    assert unit_auth.resolve_active_unit_origin("CAMPAIGN#removed", {}) == {}
+
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#mismatch",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#mis",
+            "profileId": "PROFILE#p1",
+        }
+    )
+    _seed_active_uc_and_member(ddb, "UC#mis", "PROFILE#p1", "CAMPAIGN#other", status="ACTIVE")
+    assert unit_auth.resolve_active_unit_origin_status("CAMPAIGN#mismatch", {}) == ({}, "NOT_JOINED_TO_UNIT_CAMPAIGN")
+
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#reads",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#reads",
+            "profileId": "PROFILE#p1",
+        }
+    )
+    _seed_active_uc_and_member(ddb, "UC#reads", "PROFILE#p1", "CAMPAIGN#reads", unit_id="UNIT#u-reads")
+    seen_calls: list[dict[str, Any]] = []
+    orig_get_item = tables.units.get_item
+
+    def _recording_get_item(**kwargs: Any) -> Any:
+        seen_calls.append(kwargs)
+        return orig_get_item(**kwargs)
+
+    monkeypatch.setattr(tables.units, "get_item", _recording_get_item)
+    assert unit_auth.resolve_active_unit_origin_status("CAMPAIGN#reads", {}) == (
+        {"unitId": "UNIT#u-reads", "unitCampaignId": "UC#reads"},
+        None,
+    )
+    assert seen_calls == [
+        {"Key": {"pk": "CAMPAIGN_JOIN#CAMPAIGN#reads", "sk": "GUARD"}, "ConsistentRead": True},
+        {"Key": {"pk": "UC#reads", "sk": "METADATA"}, "ConsistentRead": True},
+        {"Key": {"pk": "UC#reads", "sk": "MEMBER#PROFILE#p1"}, "ConsistentRead": True},
+    ]
 
 
 def test_has_active_campaign_join_guard_consistent_read(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1164,12 +1164,23 @@ def test_order_editor_custody_toggle_and_form_submission(ddb: Any) -> None:
     _seed_campaign(ddb, campaign_id="CAMPAIGN#joined")
     _seed_order(ddb, campaign_id="CAMPAIGN#joined", order_id="ORDER#joined#o1")
 
-    ddb.Table("kernelworx-units-ue1-dev").put_item(
+    units_table = ddb.Table("kernelworx-units-ue1-dev")
+    units_table.put_item(
         Item={
             "pk": "CAMPAIGN_JOIN#CAMPAIGN#joined",
             "sk": "GUARD",
             "activeUnitCampaignId": "UC#ui-1",
             "unitId": "UNIT#u1",
+        }
+    )
+    units_table.put_item(Item={"pk": "UC#ui-1", "sk": "METADATA", "unitId": "UNIT#u1", "isActive": True})
+    units_table.put_item(
+        Item={
+            "pk": "UC#ui-1",
+            "sk": "MEMBER#PROFILE#p1",
+            "profileId": "PROFILE#p1",
+            "campaignId": "CAMPAIGN#joined",
+            "status": "ACTIVE",
         }
     )
 
@@ -1282,3 +1293,79 @@ def test_order_editor_custody_toggle_and_form_submission(ddb: Any) -> None:
         Key={"campaignId": "CAMPAIGN#joined", "orderId": "ORDER#joined#o1"}
     )["Item"]
     assert "fulfillmentMode" not in edited
+
+
+def test_order_editor_hides_custody_card_when_uc_inactive_or_member_removed(ddb: Any) -> None:
+    _seed_account(ddb)
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#inactive-uc")
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#removed-mem")
+    units_table = ddb.Table("kernelworx-units-ue1-dev")
+    ledger_table = ddb.Table("kernelworx-unit-campaign-ledger-ue1-dev")
+
+    units_table.put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#inactive-uc",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#ui-off",
+            "unitId": "UNIT#u1",
+        }
+    )
+    units_table.put_item(Item={"pk": "UC#ui-off", "sk": "METADATA", "unitId": "UNIT#u1", "isActive": False})
+    units_table.put_item(
+        Item={
+            "pk": "UC#ui-off",
+            "sk": "MEMBER#PROFILE#p1",
+            "profileId": "PROFILE#p1",
+            "campaignId": "CAMPAIGN#inactive-uc",
+            "status": "ACTIVE",
+        }
+    )
+    ledger_table.put_item(
+        Item={
+            "pk": "UC#ui-off",
+            "sk": "CUSTODY#PROFILE#p1#PRODUCT#p1",
+            "productId": "PRODUCT#p1",
+            "withScoutQty": 4,
+            "version": 1,
+        }
+    )
+
+    s_off, html_off, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23inactive-uc/orders/new")
+    assert s_off == 200
+    assert 'data-testid="consume-scout-custody-toggle"' not in html_off
+    assert "Consume Scout Custody" not in html_off
+
+    units_table.put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#removed-mem",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#ui-rem",
+            "unitId": "UNIT#u1",
+        }
+    )
+    units_table.put_item(Item={"pk": "UC#ui-rem", "sk": "METADATA", "unitId": "UNIT#u1", "isActive": True})
+    units_table.put_item(
+        Item={
+            "pk": "UC#ui-rem",
+            "sk": "MEMBER#PROFILE#p1",
+            "profileId": "PROFILE#p1",
+            "campaignId": "CAMPAIGN#removed-mem",
+            "status": "REMOVED",
+        }
+    )
+    ledger_table.put_item(
+        Item={
+            "pk": "UC#ui-rem",
+            "sk": "CUSTODY#PROFILE#p1#PRODUCT#p1",
+            "productId": "PRODUCT#p1",
+            "withScoutQty": 4,
+            "version": 1,
+        }
+    )
+
+    s_rem, html_rem, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23removed-mem/orders/new")
+    assert s_rem == 200
+    assert 'data-testid="consume-scout-custody-toggle"' not in html_rem
+    assert "Consume Scout Custody" not in html_rem

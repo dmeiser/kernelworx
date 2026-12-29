@@ -10,6 +10,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.errors import AppError, ErrorCode
     from src.utils.ids import (
         ensure_account_id,
+        ensure_profile_id,
         ensure_unit_campaign_id,
         ensure_unit_id,
         strip_prefix,
@@ -22,6 +23,7 @@ else:  # pragma: no cover
         from utils.errors import AppError, ErrorCode
         from utils.ids import (
             ensure_account_id,
+            ensure_profile_id,
             ensure_unit_campaign_id,
             ensure_unit_id,
             strip_prefix,
@@ -33,6 +35,7 @@ else:  # pragma: no cover
         from .errors import AppError, ErrorCode
         from .ids import (
             ensure_account_id,
+            ensure_profile_id,
             ensure_unit_campaign_id,
             ensure_unit_id,
             strip_prefix,
@@ -137,19 +140,13 @@ def list_caller_unit_grants(caller_account_id: str) -> list[tuple[dict[str, Any]
     return verified
 
 
-def _unit_id_from_metadata(uc_id: str) -> str | None:
-    item = tables.units.get_item(Key={"pk": uc_id, "sk": "METADATA"}, ConsistentRead=True).get("Item")
-    if not item or not item.get("unitId"):
-        return None
-    return str(item["unitId"])
+def _get_unit_item(pk: str, sk: str) -> dict[str, Any] | None:
+    item = tables.units.get_item(Key={"pk": pk, "sk": sk}, ConsistentRead=True).get("Item")
+    return dict(item) if isinstance(item, Mapping) else None
 
 
 def _get_campaign_join_guard(db_campaign_id: str) -> dict[str, Any] | None:
-    item = tables.units.get_item(
-        Key={"pk": f"CAMPAIGN_JOIN#{db_campaign_id}", "sk": "GUARD"},
-        ConsistentRead=True,
-    ).get("Item")
-    return dict(item) if isinstance(item, Mapping) else None
+    return _get_unit_item(f"CAMPAIGN_JOIN#{db_campaign_id}", "GUARD")
 
 
 def has_active_campaign_join_guard(db_campaign_id: str) -> bool:
@@ -157,11 +154,61 @@ def has_active_campaign_join_guard(db_campaign_id: str) -> bool:
     return bool(guard and guard.get("activeUnitCampaignId"))
 
 
-def resolve_active_unit_origin(db_campaign_id: str, campaign: Mapping[str, Any]) -> dict[str, Any]:
+def _guard_with_uc_id(db_campaign_id: str) -> tuple[dict[str, Any], str] | None:
     guard = _get_campaign_join_guard(db_campaign_id)
     if not guard or not guard.get("activeUnitCampaignId"):
-        return {}
+        return None
     uc_id = cast(str, ensure_unit_campaign_id(str(guard["activeUnitCampaignId"])))
-    raw_unit_id = guard.get("unitId") or _unit_id_from_metadata(uc_id) or campaign.get("unitId")
-    unit_id = ensure_unit_id(str(raw_unit_id)) if raw_unit_id else None
-    return {"unitId": unit_id, "unitCampaignId": uc_id}
+    return guard, uc_id
+
+
+def _load_active_unit_campaign(uc_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    metadata = _get_unit_item(uc_id, "METADATA")
+    if metadata is None:
+        return None, "NOT_JOINED_TO_UNIT_CAMPAIGN"
+    if metadata.get("isActive", True) is False:
+        return None, "UNIT_CAMPAIGN_INACTIVE"
+    return metadata, None
+
+
+def _resolve_guard_profile_id(guard: Mapping[str, Any], campaign: Mapping[str, Any]) -> str | None:
+    return ensure_profile_id(str(guard.get("profileId") or campaign.get("profileId") or ""))
+
+
+def _has_active_membership(uc_id: str, profile_id: str | None, db_campaign_id: str) -> bool:
+    if not profile_id:
+        return False
+    member = _get_unit_item(uc_id, f"MEMBER#{profile_id}")
+    if member is None:
+        return False
+    return member.get("status") == "ACTIVE" and member.get("campaignId") == db_campaign_id
+
+
+def _resolve_origin_unit_id(
+    guard: Mapping[str, Any],
+    metadata: Mapping[str, Any],
+    campaign: Mapping[str, Any],
+) -> str | None:
+    raw_unit_id = guard.get("unitId") or metadata.get("unitId") or campaign.get("unitId")
+    return ensure_unit_id(str(raw_unit_id)) if raw_unit_id else None
+
+
+def resolve_active_unit_origin_status(
+    db_campaign_id: str,
+    campaign: Mapping[str, Any],
+) -> tuple[dict[str, Any], str | None]:
+    guard_pair = _guard_with_uc_id(db_campaign_id)
+    if guard_pair is None:
+        return {}, "NOT_JOINED_TO_UNIT_CAMPAIGN"
+    guard, uc_id = guard_pair
+    metadata, error = _load_active_unit_campaign(uc_id)
+    if metadata is None:
+        return {}, error
+    profile_id = _resolve_guard_profile_id(guard, campaign)
+    if not _has_active_membership(uc_id, profile_id, db_campaign_id):
+        return {}, "NOT_JOINED_TO_UNIT_CAMPAIGN"
+    return {"unitId": _resolve_origin_unit_id(guard, metadata, campaign), "unitCampaignId": uc_id}, None
+
+
+def resolve_active_unit_origin(db_campaign_id: str, campaign: Mapping[str, Any]) -> dict[str, Any]:
+    return resolve_active_unit_origin_status(db_campaign_id, campaign)[0]

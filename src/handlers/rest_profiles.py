@@ -268,27 +268,18 @@ def _query_newest_active_campaign(profile_id: str) -> dict[str, Any] | None:
     return None
 
 
-def _campaign_created_at(campaign: Mapping[str, Any]) -> str:
-    raw = campaign.get("createdAt")
-    return str(raw) if raw is not None else ""
-
-
-def _pick_newer_campaign(pinned: dict[str, Any] | None, newest: dict[str, Any] | None) -> dict[str, Any] | None:
-    if newest is None:
-        return pinned
-    if pinned is None:
-        return newest
-    if _campaign_created_at(newest) > _campaign_created_at(pinned):
-        return newest
-    return pinned
+def _profile_ids(profiles: list[dict[str, Any]]) -> list[str]:
+    return list(dict.fromkeys(str(p["profileId"]) for p in profiles if p.get("profileId")))
 
 
 def _load_latest_campaigns(profiles: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     loaded = _batch_load_pinned_campaigns(profiles)
-    for pid in dict.fromkeys(str(p["profileId"]) for p in profiles if p.get("profileId")):
-        chosen = _pick_newer_campaign(loaded.get(pid), _query_newest_active_campaign(pid))
-        if chosen is not None:
-            loaded[pid] = chosen
+    for pid in _profile_ids(profiles):
+        if pid in loaded:
+            continue
+        newest = _query_newest_active_campaign(pid)
+        if newest is not None:
+            loaded[pid] = newest
     return loaded
 
 

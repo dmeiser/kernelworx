@@ -804,6 +804,31 @@ def _valid_order_body(**overrides: Any) -> dict[str, Any]:
     return body
 
 
+def _seed_unit_membership(
+    ddb: Any,
+    uc_id: str,
+    campaign_id: str,
+    *,
+    profile_id: str = "PROFILE#p1",
+    meta_unit_id: str | None = None,
+    is_active: bool = True,
+    status: str = "ACTIVE",
+) -> None:
+    meta: dict[str, Any] = {"pk": uc_id, "sk": "METADATA", "isActive": is_active}
+    if meta_unit_id is not None:
+        meta["unitId"] = meta_unit_id
+    ddb.Table(UNITS_TABLE).put_item(Item=meta)
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={
+            "pk": uc_id,
+            "sk": f"MEMBER#{profile_id}",
+            "profileId": profile_id,
+            "campaignId": campaign_id,
+            "status": status,
+        }
+    )
+
+
 def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
     _seed_collaborators(ddb, OWNER_ACCOUNT, "PROFILE#p1")
     _seed_catalog(ddb, "CATALOG#cat-1")
@@ -843,6 +868,7 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
             "unitId": "UNIT#from-guard",
         }
     )
+    _seed_unit_membership(ddb, "UC#uc-1", "CAMPAIGN#u1")
     u1_order = _call("POST", "/api/v1/campaigns/CAMPAIGN#u1/orders", _valid_order_body(customerPhone="1-800-555-1234"))[
         1
     ]
@@ -853,7 +879,7 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
     ddb.Table(UNITS_TABLE).put_item(
         Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u2", "sk": "GUARD", "activeUnitCampaignId": "uc-2"}
     )
-    ddb.Table(UNITS_TABLE).put_item(Item={"pk": "UC#uc-2", "sk": "METADATA", "unitId": "UNIT#from-meta"})
+    _seed_unit_membership(ddb, "UC#uc-2", "CAMPAIGN#u2", meta_unit_id="UNIT#from-meta")
     u2_order = _call(
         "POST",
         "/api/v1/campaigns/CAMPAIGN#u2/orders",
@@ -866,6 +892,7 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
     ddb.Table(UNITS_TABLE).put_item(
         Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u3", "sk": "GUARD", "activeUnitCampaignId": "uc-3"}
     )
+    _seed_unit_membership(ddb, "UC#uc-3", "CAMPAIGN#u3")
     u3_order = _call("POST", "/api/v1/campaigns/CAMPAIGN#u3/orders", _valid_order_body(customerPhone="   "))[1]
     assert u3_order["unitId"] == "UNIT#from-camp" and u3_order["unitCampaignId"] == "UC#uc-3"
 
@@ -873,7 +900,7 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
     ddb.Table(UNITS_TABLE).put_item(
         Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u5", "sk": "GUARD", "activeUnitCampaignId": "UC#uc-5"}
     )
-    ddb.Table(UNITS_TABLE).put_item(Item={"pk": "UC#uc-5", "sk": "METADATA", "note": "no unitId"})
+    _seed_unit_membership(ddb, "UC#uc-5", "CAMPAIGN#u5")
     u5_order = _call("POST", "/api/v1/campaigns/CAMPAIGN#u5/orders", _valid_order_body())[1]
     assert u5_order["unitCampaignId"] == "UC#uc-5" and u5_order["unitId"] == "UNIT#from-camp-bare"
 
@@ -881,6 +908,7 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
     ddb.Table(UNITS_TABLE).put_item(
         Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u6", "sk": "GUARD", "activeUnitCampaignId": "uc-6"}
     )
+    _seed_unit_membership(ddb, "UC#uc-6", "CAMPAIGN#u6")
     u6_order = _call("POST", "/api/v1/campaigns/CAMPAIGN#u6/orders", _valid_order_body())[1]
     assert u6_order["unitCampaignId"] == "UC#uc-6" and u6_order["unitId"] is None
 
@@ -888,6 +916,22 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
     ddb.Table(UNITS_TABLE).put_item(Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u4", "sk": "GUARD", "activeUnitCampaignId": ""})
     u4_order = _call("POST", "/api/v1/campaigns/CAMPAIGN#u4/orders", _valid_order_body())[1]
     assert "unitCampaignId" not in u4_order
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#u-inactive")
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u-inactive", "sk": "GUARD", "activeUnitCampaignId": "UC#inactive"}
+    )
+    _seed_unit_membership(ddb, "UC#inactive", "CAMPAIGN#u-inactive", meta_unit_id="UNIT#off", is_active=False)
+    inactive_code, inactive_order = _call("POST", "/api/v1/campaigns/CAMPAIGN#u-inactive/orders", _valid_order_body())
+    assert inactive_code == 201 and "unitCampaignId" not in inactive_order and "unitId" not in inactive_order
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#u-removed")
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u-removed", "sk": "GUARD", "activeUnitCampaignId": "UC#removed"}
+    )
+    _seed_unit_membership(ddb, "UC#removed", "CAMPAIGN#u-removed", meta_unit_id="UNIT#rem", status="REMOVED")
+    removed_code, removed_order = _call("POST", "/api/v1/campaigns/CAMPAIGN#u-removed/orders", _valid_order_body())
+    assert removed_code == 201 and "unitCampaignId" not in removed_order and "unitId" not in removed_order
 
     for extra_field in sorted(mod.FORBIDDEN_PRICE_FIELDS):
         assert _call("POST", orders_url, _valid_order_body(**{extra_field: 1}))[0] == 400
@@ -1688,6 +1732,65 @@ def test_delete_campaign_custody_checks_and_delete_verification(ddb: Any, monkey
     ok_del, ok_body = _call("DELETE", "/api/v1/campaigns/CAMPAIGN#cust-ok")
     assert ok_del == 200 and ok_body == {"deleted": True}
 
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#cust-stale")
+    seen_ledger_gets: list[dict[str, Any]] = []
+    orig_ledger_get = mod.tables.unit_campaign_ledger.get_item
+
+    def _stale_zero_get(**kwargs: Any) -> dict[str, Any]:
+        seen_ledger_gets.append(dict(kwargs))
+        return {"Item": {**kwargs["Key"], "withScoutQty": 0}}
+
+    with (
+        pytest.MonkeyPatch.context() as mp,
+    ):
+        mp.setattr(
+            mod,
+            "query_all_items",
+            lambda table, kwargs: (
+                [
+                    {
+                        "pk": "UC#stale",
+                        "sk": "CUSTODY#PROFILE#p1#PRODUCT#p1",
+                        "profileId": "PROFILE#p1",
+                        "campaignId": "CAMPAIGN#cust-stale",
+                        "withScoutQty": 3,
+                    }
+                ]
+                if table is mod.tables.unit_campaign_ledger
+                else []
+            ),
+        )
+        mp.setattr(mod.tables.unit_campaign_ledger, "get_item", _stale_zero_get)
+        stale_code, stale_body = _call("DELETE", "/api/v1/campaigns/CAMPAIGN#cust-stale")
+    assert stale_code == 200 and stale_body == {"deleted": True}
+    assert seen_ledger_gets == [
+        {"Key": {"pk": "UC#stale", "sk": "CUSTODY#PROFILE#p1#PRODUCT#p1"}, "ConsistentRead": True}
+    ]
+
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#cust-gone")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            mod,
+            "query_all_items",
+            lambda table, kwargs: (
+                [
+                    {
+                        "pk": "UC#gone",
+                        "sk": "CUSTODY#PROFILE#p1#PRODUCT#p2",
+                        "profileId": "PROFILE#p1",
+                        "campaignId": "CAMPAIGN#cust-gone",
+                        "withScoutQty": 2,
+                    }
+                ]
+                if table is mod.tables.unit_campaign_ledger
+                else []
+            ),
+        )
+        mp.setattr(mod.tables.unit_campaign_ledger, "get_item", lambda **_kwargs: {})
+        gone_code, gone_body = _call("DELETE", "/api/v1/campaigns/CAMPAIGN#cust-gone")
+    assert gone_code == 200 and gone_body == {"deleted": True}
+    assert orig_ledger_get is not None
+
     _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#del-spies")
     _seed_order_row(ddb, "CAMPAIGN#del-spies", "ORDER#del-spies#1")
     order_verify_calls: list[Any] = []
@@ -2081,8 +2184,12 @@ def _seed_joined_campaign_with_custody(
     campaign_id: str,
     uc_id: str,
     custody: dict[str, tuple[int, int]] | None = None,
+    *,
+    catalog_id: str = "CATALOG#cat-1",
+    is_active: bool = True,
+    member_status: str = "ACTIVE",
 ) -> None:
-    _seed_campaign(ddb, "PROFILE#p1", campaign_id)
+    _seed_campaign(ddb, "PROFILE#p1", campaign_id, catalog_id=catalog_id)
     ddb.Table(UNITS_TABLE).put_item(
         Item={
             "pk": f"CAMPAIGN_JOIN#{campaign_id}",
@@ -2090,6 +2197,14 @@ def _seed_joined_campaign_with_custody(
             "activeUnitCampaignId": uc_id,
             "unitId": "UNIT#u1",
         }
+    )
+    _seed_unit_membership(
+        ddb,
+        uc_id,
+        campaign_id,
+        meta_unit_id="UNIT#u1",
+        is_active=is_active,
+        status=member_status,
     )
     ledger = ddb.Table(LEDGER_TABLE)
     for product_id, (qty, version) in (custody or {}).items():
@@ -2115,7 +2230,8 @@ def _list_ledger_movements(ddb: Any, uc_id: str) -> list[dict[str, Any]]:
 
 
 def test_create_order_consume_scout_custody_full_partial_zero_and_duplicates(ddb: Any) -> None:
-    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1", sellerName="  Ada Scout  ")
+    _seed_share(ddb, "PROFILE#p1", WRITER_ACCOUNT, OWNER_ACCOUNT, ["WRITE"])
     _seed_catalog(ddb, "CATALOG#cat-1")
     ledger = ddb.Table(LEDGER_TABLE)
 
@@ -2132,7 +2248,7 @@ def test_create_order_consume_scout_custody_full_partial_zero_and_duplicates(ddb
                 {"productId": "PRODUCT#p2", "quantity": 1},
             ],
         ),
-        email="  scout@example.com  ",
+        email="  parent@example.com  ",
     )
     assert code == 201
     assert order["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
@@ -2142,7 +2258,14 @@ def test_create_order_consume_scout_custody_full_partial_zero_and_duplicates(ddb
     assert [li["fulfilledQuantity"] for li in order["lineItems"]] == [2, 1]
     assert len(order["fulfillments"]) == 2
     assert all(f["source"] == "SCOUT_CUSTODY" for f in order["fulfillments"])
-    assert all(f["actorLabel"] == "scout@example.com" for f in order["fulfillments"])
+    assert all("actorLabel" not in f and "actorAccountId" not in f for f in order["fulfillments"])
+
+    stored_full = ddb.Table(ORDERS_TABLE).get_item(
+        Key={"campaignId": "CAMPAIGN#cust-full", "orderId": order["orderId"]}
+    )["Item"]
+    assert all(f["actorLabel"] == "Ada Scout" for f in stored_full["fulfillments"])
+    assert all(f["actorAccountId"] == OWNER_ACCOUNT for f in stored_full["fulfillments"])
+
     p1_custody = ledger.get_item(Key={"pk": "UC#full", "sk": "CUSTODY#PROFILE#p1#PRODUCT#p1"})["Item"]
     p2_custody = ledger.get_item(Key={"pk": "UC#full", "sk": "CUSTODY#PROFILE#p1#PRODUCT#p2"})["Item"]
     assert int(p1_custody["withScoutQty"]) == 3 and int(p1_custody["version"]) == 3
@@ -2150,18 +2273,28 @@ def test_create_order_consume_scout_custody_full_partial_zero_and_duplicates(ddb
     movements = _list_ledger_movements(ddb, "UC#full")
     assert len(movements) == 2
     movements_by_id = {m["movementId"]: m for m in movements}
-    for rec in order["fulfillments"]:
+    for rec in stored_full["fulfillments"]:
         mov = movements_by_id[rec["movementId"]]
         assert mov["movementType"] == "SCOUT_CUSTODY_ORDER_FULFILLMENT"
         assert mov["orderId"] == order["orderId"]
         assert mov["lineItemId"] == rec["lineItemId"]
-        assert mov["profileId"] == "PROFILE#p1"
+        assert mov["fulfillmentId"] == rec["fulfillmentId"]
+        assert mov["source"] == "SCOUT_CUSTODY"
+        assert "profileId" not in mov
+        assert mov["scoutProfileId"] == "PROFILE#p1"
         assert mov["productId"] == rec["productId"]
         assert int(mov["quantityDelta"]) == -int(rec["quantity"])
         assert mov["actorAccountId"] == OWNER_ACCOUNT
-        assert mov["actorLabel"] == "scout@example.com"
+        assert mov["actorLabel"] == "Ada Scout"
         assert mov["reason"] == rec["reason"]
         assert mov["sk"] == f"MOV#{order['createdAt']}#{rec['movementId']}"
+
+    gsi_rows = ledger.query(
+        IndexName="profileId-sk-index",
+        KeyConditionExpression="profileId = :pid",
+        ExpressionAttributeValues={":pid": "PROFILE#p1"},
+    )["Items"]
+    assert all(not str(row["sk"]).startswith("MOV#") for row in gsi_rows)
 
     _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#cust-part", "UC#part", {"PRODUCT#p1": (2, 4)})
     p_code, p_order = _call_with_claims(
@@ -2175,19 +2308,34 @@ def test_create_order_consume_scout_custody_full_partial_zero_and_duplicates(ddb
                 {"productId": "PRODUCT#p2", "quantity": 2},
             ],
         ),
-        email="   ",
+        sub=WRITER_SUB,
+        email="collab@example.com",
     )
     assert p_code == 201
     assert p_order["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
     assert p_order["fulfillmentVersion"] == 1
     assert [li["fulfilledQuantity"] for li in p_order["lineItems"]] == [1, 1, 0]
     assert len(p_order["fulfillments"]) == 2
-    assert all(f["actorLabel"] == OWNER_ACCOUNT for f in p_order["fulfillments"])
+    assert all("actorLabel" not in f and "actorAccountId" not in f for f in p_order["fulfillments"])
+    stored_part = ddb.Table(ORDERS_TABLE).get_item(
+        Key={"campaignId": "CAMPAIGN#cust-part", "orderId": p_order["orderId"]}
+    )["Item"]
+    assert all(f["actorLabel"] == "Ada Scout" for f in stored_part["fulfillments"])
+    assert all(f["actorAccountId"] == WRITER_ACCOUNT for f in stored_part["fulfillments"])
     p1_part = ledger.get_item(Key={"pk": "UC#part", "sk": "CUSTODY#PROFILE#p1#PRODUCT#p1"})["Item"]
     assert int(p1_part["withScoutQty"]) == 0 and int(p1_part["version"]) == 5
     part_movements = _list_ledger_movements(ddb, "UC#part")
     assert len(part_movements) == 2
     assert sorted(int(m["quantityDelta"]) for m in part_movements) == [-1, -1]
+    assert all(m["actorLabel"] == "Ada Scout" and "profileId" not in m for m in part_movements)
+
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#blank-name", sellerName="   ")
+    assert mod._scout_actor_label(OWNER_ACCOUNT, "PROFILE#blank-name") == "Scout"
+    assert mod._scout_actor_label(WRITER_ACCOUNT, "PROFILE#missing") == "Scout"
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(mod.tables.profiles, "query", lambda **_kwargs: {"Items": [{"profileId": "PROFILE#no-owner"}]})
+        assert mod._scout_actor_label(WRITER_ACCOUNT, "PROFILE#no-owner") == "Scout"
 
     _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#cust-zero", "UC#zero", {"PRODUCT#p1": (0, 1)})
     z_code, z_order = _call_with_claims(
@@ -2220,6 +2368,132 @@ def test_create_order_consume_scout_custody_full_partial_zero_and_duplicates(ddb
     assert len(_list_ledger_movements(ddb, "UC#full")) == 2
 
 
+def test_order_view_strips_actor_fields_without_mutation(ddb: Any) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#pii")
+    fulfillments = [
+        {
+            "fulfillmentId": "f-1",
+            "recordType": "FULFILLMENT",
+            "quantity": 1,
+            "actorAccountId": "ACCOUNT#admin-1",
+            "actorLabel": "admin@example.com",
+        },
+        {
+            "fulfillmentId": "r-1",
+            "recordType": "REVERSAL",
+            "quantity": 1,
+            "actorAccountId": "ACCOUNT#admin-1",
+            "actorLabel": "admin@example.com",
+        },
+        "legacy-entry",
+    ]
+    _seed_order_row(ddb, "CAMPAIGN#pii", "ORDER#pii#1", fulfillments=fulfillments)
+
+    raw_order = {"orderId": "ORDER#raw#1", "receiptToken": "tok", "fulfillments": fulfillments}
+    sanitized = mod._order_view(raw_order)
+    assert "receiptToken" not in sanitized
+    assert sanitized["fulfillments"] == [
+        {"fulfillmentId": "f-1", "recordType": "FULFILLMENT", "quantity": 1},
+        {"fulfillmentId": "r-1", "recordType": "REVERSAL", "quantity": 1},
+        "legacy-entry",
+    ]
+    assert raw_order["fulfillments"][0]["actorLabel"] == "admin@example.com"
+    assert raw_order["fulfillments"][0]["actorAccountId"] == "ACCOUNT#admin-1"
+
+    for status_code, payload in (
+        _call("GET", "/api/v1/campaigns/orders/ORDER#pii#1"),
+        _call("PATCH", "/api/v1/campaigns/orders/ORDER#pii#1", {"notes": "Checked"}),
+    ):
+        assert status_code == 200
+        assert "actorLabel" not in json.dumps(payload)
+        assert "ACCOUNT#admin-1" not in json.dumps(payload)
+
+    list_code, listed = _call("GET", "/api/v1/campaigns/CAMPAIGN#pii/orders")
+    assert list_code == 200
+    assert "actorLabel" not in json.dumps(listed)
+    assert "ACCOUNT#admin-1" not in json.dumps(listed)
+
+
+def test_order_line_item_and_custody_product_limits_and_single_query(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1", sellerName="Sam Scout")
+    products = [{"productId": f"PRODUCT#p{i}", "productName": f"Item {i}", "priceCents": 100} for i in range(25)]
+    _seed_catalog(ddb, "CATALOG#cat-many", products=products)
+    _seed_joined_campaign_with_custody(
+        ddb,
+        "CAMPAIGN#limits",
+        "UC#limits",
+        {f"PRODUCT#p{i}": (2, 1) for i in range(24)},
+        catalog_id="CATALOG#cat-many",
+    )
+    ddb.Table(LEDGER_TABLE).put_item(
+        Item={
+            "pk": "UC#limits",
+            "sk": "CUSTODY#PROFILE#p1#PRODUCT#p23",
+            "unitCampaignId": "UC#limits",
+            "profileId": "PROFILE#p1",
+            "withScoutQty": 2,
+            "version": 1,
+        }
+    )
+
+    too_many_lines = [{"productId": "PRODUCT#p0", "quantity": 1} for _ in range(51)]
+    code_51, body_51 = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#limits/orders",
+        _valid_order_body(lineItems=too_many_lines),
+    )
+    assert code_51 == 400 and body_51["errorCode"] == "INVALID_INPUT"
+    assert body_51["message"] == "Order cannot exceed 50 line items"
+
+    _seed_order_row(ddb, "CAMPAIGN#limits", "ORDER#limits#edit")
+    patch_51, patch_body_51 = _call(
+        "PATCH",
+        "/api/v1/campaigns/orders/ORDER#limits#edit",
+        {"lineItems": too_many_lines},
+    )
+    assert patch_51 == 400 and patch_body_51["errorCode"] == "INVALID_INPUT"
+    assert patch_body_51["message"] == "Order cannot exceed 50 line items"
+
+    twenty_five_products = [{"productId": f"PRODUCT#p{i}", "quantity": 1} for i in range(25)]
+    custody_25_code, custody_25_body = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#limits/orders",
+        _valid_order_body(fulfillmentMode="CONSUME_SCOUT_CUSTODY", lineItems=twenty_five_products),
+    )
+    assert custody_25_code == 400 and custody_25_body["errorCode"] == "INVALID_INPUT"
+    assert custody_25_body["message"] == "Scout custody orders cannot exceed 24 distinct products"
+
+    std_25_code, _ = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#limits/orders",
+        _valid_order_body(fulfillmentMode="STANDARD", lineItems=twenty_five_products),
+    )
+    assert std_25_code == 201
+
+    ledger_calls: list[tuple[str, Any]] = []
+    orig = botocore.client.BaseClient._make_api_call
+
+    def _recording(self: Any, operation_name: str, api_params: dict[str, Any]) -> Any:
+        if isinstance(api_params, dict) and api_params.get("TableName") == LEDGER_TABLE:
+            ledger_calls.append((operation_name, api_params.get("ConsistentRead")))
+        return orig(self, operation_name, api_params)
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", _recording)
+    twenty_four_distinct_25_lines = [{"productId": f"PRODUCT#p{i}", "quantity": 1} for i in range(24)] + [
+        {"productId": "PRODUCT#p0", "quantity": 1}
+    ]
+    ok_24_code, ok_24_order = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#limits/orders",
+        _valid_order_body(fulfillmentMode="CONSUME_SCOUT_CUSTODY", lineItems=twenty_four_distinct_25_lines),
+    )
+    assert ok_24_code == 201
+    assert sum(int(li["fulfilledQuantity"]) for li in ok_24_order["lineItems"]) == 25
+    assert ledger_calls == [("Query", True)]
+
+
 def test_create_order_consume_scout_custody_errors_conflict_and_iam_scope(
     ddb: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -2245,6 +2519,29 @@ def test_create_order_consume_scout_custody_errors_conflict_and_iam_scope(
     assert unjoined_code == 409
     assert unjoined_body["errorCode"] == "CONFLICT"
     assert unjoined_body["error"]["details"]["subcode"] == "NOT_JOINED_TO_UNIT_CAMPAIGN"
+    assert unjoined_body["message"] == "Scout custody fulfillment requires an active Unit Campaign membership"
+
+    _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#uc-off", "UC#off", {"PRODUCT#p1": (3, 1)}, is_active=False)
+    off_code, off_body = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#uc-off/orders",
+        _valid_order_body(fulfillmentMode="CONSUME_SCOUT_CUSTODY"),
+    )
+    assert off_code == 409
+    assert off_body["error"]["details"]["subcode"] == "UNIT_CAMPAIGN_INACTIVE"
+    assert off_body["message"] == "Unit Campaign is inactive"
+
+    _seed_joined_campaign_with_custody(
+        ddb, "CAMPAIGN#mem-rem", "UC#rem", {"PRODUCT#p1": (3, 1)}, member_status="REMOVED"
+    )
+    rem_code, rem_body = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#mem-rem/orders",
+        _valid_order_body(fulfillmentMode="CONSUME_SCOUT_CUSTODY"),
+    )
+    assert rem_code == 409
+    assert rem_body["error"]["details"]["subcode"] == "NOT_JOINED_TO_UNIT_CAMPAIGN"
+    assert rem_body["message"] == "Scout custody fulfillment requires an active Unit Campaign membership"
 
     _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#cust-race", "UC#race", {"PRODUCT#p1": (3, 1)})
     orig_commit = mod.TransactUnitOfWork.commit

@@ -862,7 +862,16 @@ class TestPublicRestIamScope:
             }
         )
         _table("kernelworx-units-ue1-dev").put_item(
-            Item={"pk": "UC#uc-pub-1", "sk": "METADATA", "unitId": "UNIT#pub-unit"}
+            Item={"pk": "UC#uc-pub-1", "sk": "METADATA", "unitId": "UNIT#pub-unit", "isActive": True}
+        )
+        _table("kernelworx-units-ue1-dev").put_item(
+            Item={
+                "pk": "UC#uc-pub-1",
+                "sk": "MEMBER#PROFILE#p1",
+                "profileId": "PROFILE#p1",
+                "campaignId": "CAMPAIGN#c1",
+                "status": "ACTIVE",
+            }
         )
         recorder = ApiCallRecorder(monkeypatch)
         recorder.attach()
@@ -955,6 +964,48 @@ def test_public_order_without_unit_guard_has_no_origin_stamp() -> None:
     order_id = json.loads(resp["body"])["orderId"]
     stored = _table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": order_id})["Item"]
     assert "unitCampaignId" not in stored and "unitId" not in stored
+
+
+def test_public_order_unstamped_for_inactive_uc_or_removed_member() -> None:
+    _seed_campaign()
+    units = _table("kernelworx-units-ue1-dev")
+    units.put_item(Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#c1", "sk": "GUARD", "activeUnitCampaignId": "UC#uc-inactive"})
+    units.put_item(Item={"pk": "UC#uc-inactive", "sk": "METADATA", "unitId": "UNIT#u1", "isActive": False})
+    units.put_item(
+        Item={
+            "pk": "UC#uc-inactive",
+            "sk": "MEMBER#PROFILE#p1",
+            "profileId": "PROFILE#p1",
+            "campaignId": "CAMPAIGN#c1",
+            "status": "ACTIVE",
+        }
+    )
+    inactive_resp = _call_create()
+    assert inactive_resp["statusCode"] == 201
+    inactive_order_id = json.loads(inactive_resp["body"])["orderId"]
+    inactive_stored = _table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": inactive_order_id})[
+        "Item"
+    ]
+    assert "unitCampaignId" not in inactive_stored and "unitId" not in inactive_stored
+
+    units.put_item(Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#c1", "sk": "GUARD", "activeUnitCampaignId": "UC#uc-removed"})
+    units.put_item(Item={"pk": "UC#uc-removed", "sk": "METADATA", "unitId": "UNIT#u1", "isActive": True})
+    units.put_item(
+        Item={
+            "pk": "UC#uc-removed",
+            "sk": "MEMBER#PROFILE#p1",
+            "profileId": "PROFILE#p1",
+            "campaignId": "CAMPAIGN#c1",
+            "status": "REMOVED",
+        }
+    )
+    removed_resp = _call_create()
+    assert removed_resp["statusCode"] == 201
+    removed_order_id = json.loads(removed_resp["body"])["orderId"]
+    removed_stored = _table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": removed_order_id})[
+        "Item"
+    ]
+    assert "unitCampaignId" not in removed_stored and "unitId" not in removed_stored
 
 
 def test_rest_public_orders_does_not_import_rest_campaigns_orders() -> None:
