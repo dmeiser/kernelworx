@@ -16,7 +16,7 @@
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
@@ -51,7 +51,7 @@ import {
   isSubmitDisabled,
   getSubmitButtonText,
 } from '../src/pages/AcceptInvitePage';
-import { REDEEM_PROFILE_INVITE, LIST_MY_PROFILES, LIST_MY_SHARES, LIST_CAMPAIGNS_BY_PROFILE } from '../src/lib/graphql';
+import { REDEEM_PROFILE_INVITE, LIST_MY_PROFILES, LIST_MY_SHARES, LIST_CAMPAIGNS_BY_PROFILE, CREATE_CAMPAIGN } from '../src/lib/graphql';
 import { REDEEM_UNIT_INVITE, UNIT_CAMPAIGN_JOIN_INFO, JOIN_UNIT_CAMPAIGN } from '../src/lib/unitGraphql';
 
 const TIMESTAMP = '2026-01-01T00:00:00Z';
@@ -567,6 +567,119 @@ describe('AcceptInvitePage', () => {
     // The exact-variable mock match proves the join carried the looked-up code,
     // both selections, and the idempotency key.
     expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
+  });
+
+  test('offers the create-campaign path in Unit Campaign Invite mode and completes the join', async () => {
+    // Regression guard for the reported dead end inside the Accept Invite
+    // page: a profile with no campaign on the unit campaign's catalog (the
+    // zero-campaign case) must get the same obvious create path /join offers,
+    // and the created campaign must unlock the join immediately.
+    const createdCampaign = {
+      ...sellerCampaign,
+      campaignId: 'CAMPAIGN#new1',
+      campaignName: 'Fall 2026',
+    };
+    const emptyCampaignsMock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      result: {
+        data: {
+          listCampaignsByProfile: { __typename: 'CampaignConnection', campaigns: [], nextToken: null },
+        },
+      },
+    };
+    // The refetch after creation must return the new campaign (second use of
+    // the same request consumes the next matching mock, in order).
+    const campaignsWithNewMock: MockedResponse = {
+      request: { query: LIST_CAMPAIGNS_BY_PROFILE, variables: { profileId: 'PROFILE#p1' } },
+      result: {
+        data: {
+          listCampaignsByProfile: {
+            __typename: 'CampaignConnection',
+            campaigns: [createdCampaign],
+            nextToken: null,
+          },
+        },
+      },
+    };
+    const createCampaignMock: MockedResponse = {
+      request: {
+        query: CREATE_CAMPAIGN,
+        variables: {
+          input: {
+            profileId: 'PROFILE#p1',
+            campaignName: 'Fall 2026',
+            campaignYear: 2026,
+            catalogId: 'CATALOG#cat1',
+          },
+        },
+      },
+      result: { data: { createCampaign: createdCampaign } },
+    };
+    const joinNewMock: MockedResponse = {
+      request: {
+        query: JOIN_UNIT_CAMPAIGN,
+        variables: {
+          input: {
+            joinCode: 'JOIN123',
+            profileId: 'PROFILE#p1',
+            campaignId: 'CAMPAIGN#new1',
+            idempotencyKey: 'unit-test-idempotency-key',
+          },
+        },
+      },
+      result: {
+        data: {
+          joinUnitCampaign: {
+            __typename: 'UnitCampaignMembership',
+            unitCampaignId: 'UNITCAMPAIGN#uc1',
+            unitId: 'UNIT#u1',
+            profileId: 'PROFILE#p1',
+            campaignId: 'CAMPAIGN#new1',
+            sellerName: 'Scout Alpha',
+            campaignName: 'Fall 2026',
+            status: 'ACTIVE',
+            joinedByAccountId: 'acct-1',
+            joinedAt: TIMESTAMP,
+            version: 1,
+          },
+        },
+      },
+    };
+
+    renderPage('/accept?mode=unit-campaign&code=JOIN123', [
+      joinProfilesMock,
+      joinSharesMock,
+      joinInfoMock,
+      emptyCampaignsMock,
+      createCampaignMock,
+      campaignsWithNewMock,
+      joinNewMock,
+    ]);
+
+    await screen.findByText('Springfield Pack');
+    await pickWorkflowOption(/Scout Profile/i, /Scout Alpha \(Owner\)/i);
+
+    expect(await screen.findByText(/This profile has no campaigns yet/i)).toBeInTheDocument();
+    const promptButton = screen.getByRole('button', { name: /Create Campaign/i });
+    expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled();
+
+    await userEvent.click(promptButton);
+    const dialog = await screen.findByRole('dialog');
+    // Defaults come from the unit campaign; the catalog is locked to it.
+    const nameInput = (await within(dialog).findByLabelText(/Campaign Name/i)) as HTMLInputElement;
+    expect(nameInput.value).toBe('Fall 2026');
+    expect(within(dialog).getByText(/Catalog \(locked to the unit campaign\)/i)).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create Campaign' }));
+
+    // The dialog closes, the new campaign is selected automatically, and the
+    // join unlocks — the exact variables prove catalog + profile + name landed.
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const joinButton = await screen.findByRole('button', { name: /Join Campaign/i });
+    await waitFor(() => expect(joinButton).toBeEnabled());
+    await userEvent.click(joinButton);
+
+    expect(await screen.findByText(/Successfully joined Fall 2026!/i)).toBeInTheDocument();
   });
 
   test('switches to the Unit Campaign Invite mode from the toggle and shows the join workflow', async () => {
