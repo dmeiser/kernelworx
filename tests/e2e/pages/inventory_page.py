@@ -309,7 +309,7 @@ class InventoryPage(BasePage):
             .filter(has=self.page.get_by_role("cell", name=product_name, exact=True))
         )
         if product_id is not None:
-            by_data = article.locator(f"tbody tr[data-product-id={_css_attr_value(product_id)}]")
+            by_data = article.locator("table").first.locator(f"tbody tr[data-product-id={_css_attr_value(product_id)}]")
             row = by_data.or_(by_name).first
         else:
             row = by_name

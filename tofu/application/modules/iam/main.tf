@@ -322,6 +322,9 @@ data "aws_iam_policy_document" "lambda_campaign_dynamodb" {
     resources = local.campaign_write_table_arns
   }
 
+  # Omit standalone DeleteItem/BatchWriteItem on the ledger; TransactWriteItems
+  # stays required for atomic CONSUME_SCOUT_CUSTODY commits (IAM cannot restrict
+  # individual Put/Update/Delete operations inside a DynamoDB transaction).
   statement {
     effect = "Allow"
     actions = [

@@ -719,9 +719,10 @@ export async function awaitPendingTargetRetry(target: Element): Promise<void> {
 }
 
 type ExtendedBeforeRequestDetails = {
+  elt?: Element | null;
   target?: Element | null;
   xhr?: XMLHttpRequest;
-  requestConfig?: { path?: unknown };
+  requestConfig?: { path?: unknown; elt?: Element | null };
   pathInfo?: { requestPath?: unknown; finalRequestPath?: unknown };
 };
 
@@ -837,10 +838,16 @@ function recordRequestAuthEpoch(detail: ExtendedBeforeRequestDetails | undefined
   trackActiveAuthXhr(xhr);
 }
 
+function clearSourceErrorSlot(detail: ExtendedBeforeRequestDetails): void {
+  const slot = findSourceInlineErrorTarget(resolveSourceElement(detail));
+  if (slot) clearEl(slot);
+}
+
 function handleBeforeRequest(evt: Event): void {
   const detail = (evt as CustomEvent<ExtendedBeforeRequestDetails | undefined>).detail;
   const xhr = detail?.xhr;
   if (!xhr) return;
+  clearSourceErrorSlot(detail);
   recordRequestRenderSeq(detail, xhr);
   recordRequestAuthEpoch(detail, xhr);
 }

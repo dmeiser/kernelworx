@@ -2099,6 +2099,19 @@ describe('shell/htmxBridge', () => {
     expect(document.getElementById('existing-row')).not.toBeNull();
     expect(movErr.querySelector('[role="alert"]')?.textContent).toContain('Movements down');
 
+    // Retrying Load More clears the prior hx-target-error alert before the request starts.
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', {
+        detail: {
+          xhr: new XMLHttpRequest(),
+          elt: movBtn,
+          target: tbody,
+          requestConfig: { path: '/api/ui/inventory/unit-campaigns/uc1/movements?append=1', elt: movBtn },
+        },
+      }),
+    );
+    expect(movErr.textContent).toBe('');
+
     const ordersList = document.getElementById('kw-orders-list')!;
     const ordBtn = document.getElementById('load-more-ord')!;
     const ordErr = document.getElementById('kw-fulfillment-error')!;
@@ -2124,8 +2137,30 @@ describe('shell/htmxBridge', () => {
     expect(document.getElementById('existing-order')).not.toBeNull();
     expect(ordErr.querySelector('[role="alert"]')?.textContent).toContain('Orders missing');
 
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', {
+        detail: {
+          xhr: new XMLHttpRequest(),
+          elt: ordBtn,
+          target: ordersList,
+          requestConfig: { path: '/api/ui/inventory/unit-campaigns/uc1/fulfillment?append=1', elt: ordBtn },
+        },
+      }),
+    );
+    expect(ordErr.textContent).toBe('');
+
     const missingBtn = document.createElement('button');
     missingBtn.setAttribute('hx-target-error', '#does-not-exist');
+    document.body.dispatchEvent(
+      new CustomEvent('htmx:beforeRequest', {
+        detail: {
+          xhr: new XMLHttpRequest(),
+          elt: missingBtn,
+          target: tbody,
+          requestConfig: { path: '/api/ui/inventory/unit-campaigns/uc1/movements?append=1', elt: missingBtn },
+        },
+      }),
+    );
     const fallbackTarget = document.createElement('div');
     renderInlineError(fallbackTarget, 500, JSON.stringify({ message: 'Fallback' }), '/units', missingBtn);
     expect(fallbackTarget.querySelector('[role="alert"]')?.textContent).toContain('Fallback');

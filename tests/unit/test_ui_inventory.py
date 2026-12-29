@@ -647,12 +647,14 @@ def test_ui_round2_auth_before_parse_replay_overlay_and_template_attrs() -> None
     f_soup = BeautifulSoup(fulfilled["body"], "html.parser")
     article = f_soup.select_one("article")
     assert article is not None
-    assert article.select_one("#kw-order-error-1") is not None
+    expected_order_err_id = f"kw-order-error-{ORDER_1.replace('#', '-')}"
+    assert article.select_one(f"#{expected_order_err_id}") is not None
+    assert article.select_one(f'table tbody tr[data-product-id="{BUTTER}"]') is not None
     fulfill_form = article.select_one(f'form[data-testid="fulfill-form-{ORDER_1}-line-1"]')
     assert fulfill_form is not None
-    assert fulfill_form["hx-target-404"] == "#kw-order-error-1"
-    assert fulfill_form["hx-target-409"] == "#kw-order-error-1"
-    assert fulfill_form["hx-target-422"] == "#kw-order-error-1"
+    assert fulfill_form["hx-target-404"] == f"#{expected_order_err_id}"
+    assert fulfill_form["hx-target-409"] == f"#{expected_order_err_id}"
+    assert fulfill_form["hx-target-422"] == f"#{expected_order_err_id}"
     assert fulfill_form.select_one('input[name="expectedFulfillmentVersion"]')["value"] == "1"
     assert "Version 1" in article.get_text()
     hist_row = article.select_one("tr[data-fulfillment-id]")
@@ -661,9 +663,9 @@ def test_ui_round2_auth_before_parse_replay_overlay_and_template_attrs() -> None
     assert hist_row["data-record-type"] == "FULFILLMENT"
     rev_form = hist_row.select_one("form")
     assert rev_form is not None
-    assert rev_form["hx-target-404"] == "#kw-order-error-1"
-    assert rev_form["hx-target-409"] == "#kw-order-error-1"
-    assert rev_form["hx-target-422"] == "#kw-order-error-1"
+    assert rev_form["hx-target-404"] == f"#{expected_order_err_id}"
+    assert rev_form["hx-target-409"] == f"#{expected_order_err_id}"
+    assert rev_form["hx-target-422"] == f"#{expected_order_err_id}"
     f_btn = f_soup.select_one("#kw-orders-load-more button")
     assert f_btn is not None
     assert f_btn["hx-target-404"] == "#kw-fulfillment-error"
@@ -683,3 +685,34 @@ def test_ui_round2_auth_before_parse_replay_overlay_and_template_attrs() -> None
     assert reversed_resp["statusCode"] == 200
     assert ORDER_1 in reversed_resp["body"]
     assert "Version 2" in reversed_resp["body"]
+
+    # OCR: append_mode uses orderId-based error IDs instead of loop.index to prevent page-2 collisions.
+    page2_resp = rest_inventory.json_response(
+        {
+            "orders": [
+                {
+                    "orderId": "ORDER#camp-1#page2",
+                    "campaignId": CAMP_1,
+                    "profileId": SCOUT_1,
+                    "sellerName": "Avery",
+                    "orderDate": "2026-10-02",
+                    "status": "CONFIRMED",
+                    "fulfillmentVersion": 0,
+                    "totalAmountCents": 2000,
+                    "fulfillments": [],
+                    "lineItems": [],
+                }
+            ],
+            "nextToken": None,
+        }
+    )
+    with patch.object(rest_inventory, "list_unit_orders", return_value=page2_resp):
+        append_resp = _ui_call(
+            "GET",
+            f"/api/ui/inventory/unit-campaigns/{ENC_UC}/fulfillment",
+            query={"append": "1", "nextToken": "tok-1"},
+        )
+    assert append_resp["statusCode"] == 200
+    a_soup = BeautifulSoup(append_resp["body"], "html.parser")
+    assert a_soup.select_one("#kw-order-error-ORDER-camp-1-page2") is not None
+    assert a_soup.select_one("#kw-order-error-1") is None

@@ -2,7 +2,7 @@
 {% from 'partials/macros.html' import callout, chip %}
 {% macro order_cards(orders, uc_encoded, format_date, new_idempotency_key) %}
 {% for order in orders %}
-{% set order_error_id = 'kw-order-error-' ~ loop.index %}
+{% set order_error_id = 'kw-order-error-' ~ (order.orderId | replace('#', '-')) %}
 <article class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-order-heading-{{ order.orderId }}">
   <div class="kw-unit-table-meta">
     <div>
@@ -29,7 +29,7 @@
       </thead>
       <tbody>
         {% for line in order.lineItems %}
-        <tr>
+        <tr data-product-id="{{ line.productId }}">
           <td>{{ line.productName or line.productId }}</td>
           <td class="kw-text-right kw-mono">{{ line.quantity }}</td>
           <td class="kw-text-right kw-mono">{{ line.fulfilledQuantity }}</td>
@@ -181,11 +181,10 @@
 {{ orders_load_more(uc_encoded, next_token, oob=True) }}
 {% else %}
 <div class="kw-stack kw-stack--lg" data-kw-unit-campaign-panel>
-  <div id="kw-fulfillment-error" class="kw-error-slot">
-    {% if warning_banner %}
-    {{ callout(warning_banner, severity='warning') }}
-    {% endif %}
-  </div>
+  {% if warning_banner %}
+  {{ callout(warning_banner, severity='warning') }}
+  {% endif %}
+  <div id="kw-fulfillment-error" class="kw-error-slot"></div>
 
   <section class="kw-paper kw-paper--padded" aria-labelledby="kw-fulfillment-heading">
     <div class="kw-unit-table-meta kw-mb-2">
