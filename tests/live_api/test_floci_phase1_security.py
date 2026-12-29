@@ -1908,10 +1908,20 @@ def test_public_order_stamps_active_unit_origin(ctx: LiveContext) -> None:
     unit_id = f"UNIT#{uuid.uuid4()}"
     uc_id = f"UC#{uuid.uuid4()}"
     join_pk = f"CAMPAIGN_JOIN#{cid}"
-    ctx.table("units").put_item(Item={"pk": join_pk, "sk": "GUARD", "activeUnitCampaignId": uc_id})
-    ctx.table("units").put_item(Item={"pk": uc_id, "sk": "METADATA", "unitId": unit_id})
+    member_sk = f"MEMBER#{profile['profileId']}"
+    ctx.table("units").put_item(
+        Item={
+            "pk": join_pk,
+            "sk": "GUARD",
+            "activeUnitCampaignId": uc_id,
+            "profileId": profile["profileId"],
+        }
+    )
+    ctx.table("units").put_item(Item={"pk": uc_id, "sk": "METADATA", "unitId": unit_id, "isActive": True})
+    ctx.table("units").put_item(Item={"pk": uc_id, "sk": member_sk, "status": "ACTIVE", "campaignId": cid})
     ctx.unit_keys.add((join_pk, "GUARD"))
     ctx.unit_keys.add((uc_id, "METADATA"))
+    ctx.unit_keys.add((uc_id, member_sk))
 
     created = ctx.request(
         "POST",
