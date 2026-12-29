@@ -720,6 +720,14 @@ jobs:
             scripts/provision-user-totp.sh \
             "$TEST_USER_POOL_ID" "$CLIENT_ID" "$TEST_OWNER_EMAIL")
 
+          # This repository is PUBLIC: announce the freshly provisioned secret
+          # with ::add-mask:: BEFORE it rides $GITHUB_ENV into every later
+          # step's environment, so the runner redacts it from all subsequent
+          # log output (job logs, env-dump debug steps). Guard:
+          # tests/unit/test_workflow_credential_exposure.py.
+          if [ -n "$TOTP_SECRET" ]; then
+            printf '::add-mask::%s\n' "$TOTP_SECRET"
+          fi
           echo "TEST_OWNER_TOTP_SECRET=$TOTP_SECRET" >> "$GITHUB_ENV"
 
       # The live HTTPS security-contract suite proves the DEPLOYED AppSync

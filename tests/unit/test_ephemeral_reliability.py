@@ -1123,7 +1123,9 @@ class TestWorkflowDispatchSurface:
         """Parse a shell script and return the args of the first matching command."""
         for line in script.splitlines():
             segment = line.split("|", 1)[0].strip()
-            if not segment:
+            # Comments are not commands: shlex would choke on prose (e.g. an
+            # apostrophe) and no command can live inside one.
+            if not segment or segment.startswith("#"):
                 continue
             parts = shlex.split(segment)
             if len(parts) >= 2 and parts[0].endswith(basename) and parts[1] == subcommand:
