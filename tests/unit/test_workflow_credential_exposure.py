@@ -60,6 +60,11 @@ FAKE_SECRET_VALUES = {
     "TEST_OWNER_TOTP_SECRET": "JBSWY3DPEHPK3PXP",
     "TEST_CONTRIBUTOR_PASSWORD": "FakeContribPw!2026bb",
     "TEST_READONLY_PASSWORD": "FakeReadonlyPw!2026cc",
+    # The smoke user's password rides the same export contract as the role
+    # passwords (scripts/create-ephemeral-test-users.sh exports it), so the
+    # *PASSWORD* mask must announce it too — a unique vector keeps the
+    # masked-values assertion from passing on a sibling's value.
+    "TEST_SMOKE_PASSWORD": "FakeSmokePw!2026dd",
 }
 FAKE_PLAIN_VALUES = {
     "TEST_APPSYNC_ENDPOINT": "https://fake123.appsync-api.us-east-1.amazonaws.com/graphql",
@@ -129,6 +134,7 @@ class TestEphemeralExportMasking:
         echo "export TEST_OWNER_TOTP_SECRET=__TEST_OWNER_TOTP_SECRET__"
         echo "export TEST_CONTRIBUTOR_PASSWORD=__TEST_CONTRIBUTOR_PASSWORD__"
         echo "export TEST_READONLY_PASSWORD=__TEST_READONLY_PASSWORD__"
+        echo "export TEST_SMOKE_PASSWORD=__TEST_SMOKE_PASSWORD__"
         echo "export VITE_APPSYNC_API_KEY=__VITE_APPSYNC_API_KEY__"
         echo "export ACCOUNTS_TABLE_NAME=__ACCOUNTS_TABLE_NAME__"
         echo "export E2E_BASE_URL=__E2E_BASE_URL__"
