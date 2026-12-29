@@ -204,18 +204,26 @@ def _check_cross_unit_overlap(pid: str, slot: Mapping[str, Any], *, unit_id: str
             raise AppError(ErrorCode.CONFLICT, "Scout already has an overlapping signup", details=details)
 
 
+def _require_member_write(level: str, uc_pk: str, pid: str) -> dict[str, Any]:
+    member = common.get_unit_item(uc_pk, f"MEMBER#{pid}")
+    if member is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Show & Sell event not found")
+    if level == "READ":
+        raise AppError(ErrorCode.FORBIDDEN, "WRITE access to this profile is required")
+    if member.get("status") != "ACTIVE":
+        raise AppError(ErrorCode.FORBIDDEN, "Scout must be an ACTIVE member of this Unit Campaign")
+    return member
+
+
 def _auth_signup_actor(
     caller_id: str, unit_id: str, uc_pk: str, pid: str, *, participant_only: bool
 ) -> tuple[bool, dict[str, Any] | None]:
     if not participant_only and common.is_unit_admin(caller_id, unit_id):
         return True, None
-    _require_profile_write(caller_id, pid, not_found_message="Show & Sell event not found")
-    member = common.get_unit_item(uc_pk, f"MEMBER#{pid}")
-    if member is None:
+    level = common.check_profile_access_level(caller_id, pid)
+    if level == "NONE":
         raise AppError(ErrorCode.NOT_FOUND, "Show & Sell event not found")
-    if member.get("status") != "ACTIVE":
-        raise AppError(ErrorCode.FORBIDDEN, "Scout must be an ACTIVE member of this Unit Campaign")
-    return False, member
+    return False, _require_member_write(level, uc_pk, pid)
 
 
 def _enforce_admin_signup_member(uc_pk: str, pid: str) -> dict[str, Any]:
@@ -681,6 +689,7 @@ def _apply_one_alloc(
     bal_item: Mapping[str, Any] | None,
     guard_item: Mapping[str, Any] | None,
     others: Sequence[inv_d.AllocationWindow],
+    seeded_sold: Mapping[str, int],
     now: str,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     bal, eid = ledger.balance_from_item(pid, bal_item), str(event["showAndSellId"])
@@ -688,7 +697,7 @@ def _apply_one_alloc(
     if _is_noop_alloc(event, existing, qty):
         assert existing is not None
         return common.format_allocation(existing, product_name=product_name, sellable_kernel_qty=sellable), None
-    sold = ledger.as_int(existing.get("soldQty")) if existing else 0
+    sold = ledger.as_int(existing.get("soldQty")) if existing else seeded_sold.get(pid, 0)
     _check_alloc_floor(qty, sold, pid)
     warning = _check_alloc_win(pid, product_name, event, sellable, others, qty - sold)
     ver = (ledger.as_int(existing.get("version"), 1) + 1) if existing else 1
@@ -757,6 +766,27 @@ def _prefetch_balances_and_guards(
     return balances, guards
 
 
+def _active_sold_by_product(uc_pk: str, event_id: str) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    for sale in ledger.query_ledger_prefix(uc_pk, f"SALE#{event_id}#"):
+        if sale.get("status", "ACTIVE") != "ACTIVE":
+            continue
+        for ln in common.as_list(sale, "lineItems"):
+            pid = str(ln["productId"])
+            totals[pid] = totals.get(pid, 0) + ledger.as_int(ln.get("immediateQty"))
+    return totals
+
+
+def _seeded_sold_for_entries(
+    op: common.EventOp, entries: Sequence[tuple[str, int]], by_pid: Mapping[str, Mapping[str, Any]]
+) -> dict[str, int]:
+    if op.eff_status not in {"ACTIVE", "ENDED"}:
+        return {}
+    if not any(pid not in by_pid for pid, _ in entries):
+        return {}
+    return _active_sold_by_product(op.uc_pk, op.event_id)
+
+
 def _apply_alloc_entries(
     uow: TransactUnitOfWork,
     op: common.EventOp,
@@ -767,6 +797,7 @@ def _apply_alloc_entries(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     others = _other_open_windows(all_allocs, op.event_id)
     by_pid = _existing_allocs_by_pid(all_allocs, op.event_id)
+    seeded_sold = _seeded_sold_for_entries(op, entries, by_pid)
     balances, guards = _prefetch_balances_and_guards(op.uc_pk, [pid for pid, _ in entries])
     warnings: list[dict[str, Any]] = []
     out: list[dict[str, Any]] = []
@@ -782,6 +813,7 @@ def _apply_alloc_entries(
             balances.get(pid),
             guards.get(pid),
             others,
+            seeded_sold,
             now,
         )
         out.append(alloc_out)

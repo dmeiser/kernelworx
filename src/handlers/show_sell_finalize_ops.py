@@ -37,6 +37,7 @@ else:  # pragma: no cover
 
 logger = get_logger(__name__)
 MAX_ROUNDING_DRAFT_ENTRIES = 200
+MAX_CENTS_MAGNITUDE = 10**12
 
 
 def _require_non_neg_int(val: Any, message: str) -> int:
@@ -45,10 +46,16 @@ def _require_non_neg_int(val: Any, message: str) -> int:
     return val
 
 
-def _parse_int_map(raw: Any, label: str) -> dict[str, int]:
-    if not isinstance(raw, Mapping):
-        raise AppError(ErrorCode.INVALID_INPUT, f"{label} must be an object")
-    return {str(k): _require_non_neg_int(v, f"{label} values must be non-negative integers") for k, v in raw.items()}
+def _require_bounded_non_neg_cents(val: Any, label: str) -> int:
+    amt = _require_non_neg_int(val, f"{label} values must be non-negative integers")
+    if amt > MAX_CENTS_MAGNITUDE:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} exceeds maximum allowed magnitude")
+    return amt
+
+
+def _validate_optional_cents_bound(raw: Any, label: str) -> None:
+    if isinstance(raw, int) and not isinstance(raw, bool) and abs(raw) > MAX_CENTS_MAGNITUDE:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} exceeds maximum allowed magnitude")
 
 
 def _parse_rounding_map(raw: Any, label: str) -> dict[str, int]:
@@ -59,7 +66,9 @@ def _parse_rounding_map(raw: Any, label: str) -> dict[str, int]:
     out: dict[str, int] = {}
     for k, v in raw.items():
         pid = common.normalize_profile_id(k)
-        out[pid] = _require_non_neg_int(v, f"{label} values must be non-negative integers")
+        if pid in out:
+            raise AppError(ErrorCode.INVALID_INPUT, f"Duplicate profileId in {label}: {pid}")
+        out[pid] = _require_bounded_non_neg_cents(v, label)
     return out
 
 
@@ -112,12 +121,13 @@ def _parse_return_entry(entry: Any, allowed_product_ids: Collection[str], seen: 
 
 
 def _parse_returns_mapping(raw: Mapping[Any, Any], allowed_product_ids: Collection[str]) -> dict[str, int]:
-    return {
-        _validate_return_product_id(k, allowed_product_ids): _require_non_neg_int(
-            v, "returnsByProductId values must be non-negative integers"
-        )
-        for k, v in raw.items()
-    }
+    out: dict[str, int] = {}
+    for k, v in raw.items():
+        pid = _validate_return_product_id(k, allowed_product_ids)
+        if pid in out:
+            raise AppError(ErrorCode.INVALID_INPUT, f"Duplicate return line for productId: {pid}")
+        out[pid] = _require_non_neg_int(v, "returnsByProductId values must be non-negative integers")
+    return out
 
 
 def _parse_returns_map(raw: Any, *, allowed_product_ids: Collection[str]) -> dict[str, int]:
@@ -137,11 +147,16 @@ def _prune_rounding_draft(saved: Mapping[str, Any], eligible_ids: set[str]) -> d
 
 
 def _resolve_rounding(
-    body: Mapping[str, Any], event: Mapping[str, Any], eligible_ids: set[str]
+    body: Mapping[str, Any], event: Mapping[str, Any], eligible_ids: set[str], unassigned_cents: int
 ) -> dict[str, int] | None:
     if body.get("roundingAssignments") is not None:
-        return _parse_int_map(body["roundingAssignments"], "roundingAssignments")
-    return _prune_rounding_draft(common.as_dict(event, "roundingDraftByProfileId"), eligible_ids)
+        return _parse_rounding_map(body["roundingAssignments"], "roundingAssignments")
+    if unassigned_cents <= 0:
+        return None
+    pruned = _prune_rounding_draft(common.as_dict(event, "roundingDraftByProfileId"), eligible_ids)
+    if pruned is None or sum(pruned.values()) != unassigned_cents:
+        return None
+    return pruned
 
 
 def _desired_ow_lines(
@@ -163,6 +178,33 @@ def _is_voided_closed_ow(ow: Mapping[str, Any]) -> bool:
     return ow.get("status") == "CLOSED" and ledger.as_int(ow.get("fulfilledQty")) == 0
 
 
+def _nonempty_str(val: Any) -> str | None:
+    return str(val) if val else None
+
+
+def _ow_buyer_unchanged(
+    ow: Mapping[str, Any], buyer_name: str, buyer_phone: str | None, buyer_email: str | None
+) -> bool:
+    old_name = str(ow.get("buyerName", ""))
+    return (old_name, _nonempty_str(ow.get("buyerPhone")), _nonempty_str(ow.get("buyerEmail"))) == (
+        buyer_name or old_name,
+        _nonempty_str(buyer_phone),
+        _nonempty_str(buyer_email),
+    )
+
+
+def _is_noop_ow_reconcile(
+    ow: Mapping[str, Any], new_qty: int, buyer_name: str, buyer_phone: str | None, buyer_email: str | None
+) -> bool:
+    is_closed = ledger.as_int(ow.get("remainingQty")) == 0 and ledger.as_int(ow.get("reservedQty")) == 0
+    expected_status = "CLOSED" if is_closed else "OPEN"
+    return (
+        ledger.as_int(ow.get("originalQty")) == new_qty
+        and str(ow.get("status", "OPEN")) == expected_status
+        and _ow_buyer_unchanged(ow, buyer_name, buyer_phone, buyer_email)
+    )
+
+
 def _reconcile_one_ow_entry(
     uow: TransactUnitOfWork,
     uc_pk: str,
@@ -178,19 +220,35 @@ def _reconcile_one_ow_entry(
         if _is_voided_closed_ow(ow):
             return 0
         return sales_ops.reconcile_we_owe_line(
-            uow, uc_pk, eid, key[0], ow, 0, buyer_name="", req=req, reason=f"Re-finalize {eid}", now=now
+            uow,
+            uc_pk,
+            eid,
+            key[0],
+            ow,
+            0,
+            buyer_name="",
+            req=req,
+            reason=f"Re-finalize {eid}",
+            now=now,
+            preserve_original=True,
         )
     sale, ln = match
+    new_qty = ledger.as_int(ln.get("weOweQty"))
+    buyer_name = str(sale.get("buyerName") or "")
+    buyer_phone = _opt_str(sale, "buyerPhone")
+    buyer_email = _opt_str(sale, "buyerEmail")
+    if _is_noop_ow_reconcile(ow, new_qty, buyer_name, buyer_phone, buyer_email):
+        return 0
     return sales_ops.reconcile_we_owe_line(
         uow,
         uc_pk,
         eid,
         key[0],
         ow,
-        ledger.as_int(ln.get("weOweQty")),
-        buyer_name=str(sale.get("buyerName") or ""),
-        buyer_phone=_opt_str(sale, "buyerPhone"),
-        buyer_email=_opt_str(sale, "buyerEmail"),
+        new_qty,
+        buyer_name=buyer_name,
+        buyer_phone=buyer_phone,
+        buyer_email=buyer_email,
         sync_buyer_contact=True,
         req=req,
         reason=f"Re-finalize {eid}",
@@ -643,23 +701,26 @@ def _compute_finalize_inputs(
     sales = _active_event_sales(op.uc_pk, op.event_id)
     prior = _prior_suspended(op)
     work, mins, camps = _collect_work(ledger.query_ledger_prefix(op.uc_pk, f"SIGNUP#{op.event_id}#"))
+    raw_adj = op.body.get("manualCashAdjustmentCents", op.body.get("manualAdjustmentCents", 0))
+    raw_actual = op.body.get("actualCashCents")
+    _validate_optional_cents_bound(raw_adj, "manualCashAdjustmentCents")
+    _validate_optional_cents_bound(raw_actual, "actualCashCents")
     cash = ss.compute_cash_reconciliation(
         sales,
-        op.body.get("manualCashAdjustmentCents", op.body.get("manualAdjustmentCents", 0)),
+        raw_adj,
         op.body.get("manualCashAdjustmentReason", op.body.get("adjustmentReason")),
-        op.body.get("actualCashCents"),
+        raw_actual,
         op.body.get("cashDiscrepancyReason", op.body.get("discrepancyExplanation")),
     )
     allowed_product_ids = _allowed_finalize_product_ids(op, ev_allocs, prior)
     returns_map = _parse_returns_map(op.body.get("returnsByProductId"), allowed_product_ids=allowed_product_ids)
-    rounding = _resolve_rounding(op.body, op.event, {pid for pid, m in mins.items() if m > 0})
-    split = ss.compute_event_split_preview(
-        ss.compute_whole_event_pool_cents(sales),
-        str(op.event.get("splitMethod", "EQUAL")),
-        mins,
-        rounding,
-        require_resolved=True,
+    pool_cents = ss.compute_whole_event_pool_cents(sales)
+    split_method = str(op.event.get("splitMethod", "EQUAL"))
+    base_split = ss.compute_event_split_preview(pool_cents, split_method, mins)
+    rounding = _resolve_rounding(
+        op.body, op.event, {pid for pid, m in mins.items() if m > 0}, base_split.unassigned_cents
     )
+    split = ss.compute_event_split_preview(pool_cents, split_method, mins, rounding, require_resolved=True)
     alloc_map = {str(r["productId"]): ledger.as_int(r.get("allocatedQty")) for r in ev_allocs}
     deltas = ss.compute_finalization_stock_deltas(
         alloc_map, _sum_imm_sold(sales), returns_map, prior.get("returnLines") if prior else None
@@ -672,14 +733,17 @@ def _load_replay_finalization(uc_pk: str, fin_id: str) -> dict[str, Any]:
     return common.format_finalization(fin_item) if fin_item is not None else {}
 
 
-def _hydrate_finalize_replay(op: common.EventOp) -> dict[str, Any]:
-    replay = op.replay if op.replay is not None else {}
+def _hydrate_finalize_replay_payload(op: common.EventOp, replay: Mapping[str, Any]) -> dict[str, Any]:
     ev_item = ledger.get_ledger_item(op.uc_pk, op.event_id) or op.event
     return {
         "finalization": _load_replay_finalization(op.uc_pk, str(replay.get("finalizationId") or "")),
         "event": common.format_event(ev_item),
         "warnings": list(replay.get("warnings") or []),
     }
+
+
+def _hydrate_finalize_replay(op: common.EventOp) -> dict[str, Any]:
+    return _hydrate_finalize_replay_payload(op, op.replay if op.replay is not None else {})
 
 
 def _next_final_ver(uc_pk: str, event_id: str) -> int:
@@ -746,7 +810,7 @@ def finalize_show_and_sell(req: HttpRequest) -> HttpResponse:
         "eventVersion": updated["version"],
         "warnings": warnings,
     }
-    common.commit_tx(
+    committed = common.commit_tx(
         uow,
         req,
         "finalizeShowAndSell",
@@ -756,6 +820,8 @@ def finalize_show_and_sell(req: HttpRequest) -> HttpResponse:
         resource_scope=op.event_id,
         idem_pair=op.idem_pair,
     )
+    if committed.get("finalizationId") != fid:
+        return json_response(_hydrate_finalize_replay_payload(op, committed))
     logger.info(
         "SS_EVENT_FINALIZED",
         actor_sub=req.caller_sub,
@@ -829,6 +895,15 @@ def _load_approved_finalization(uc_pk: str, event: Mapping[str, Any]) -> tuple[s
     return approved_id, approved
 
 
+def _hydrate_reopen_replay(op: common.EventOp, replay: Mapping[str, Any]) -> dict[str, Any]:
+    ev_item = ledger.get_ledger_item(op.uc_pk, op.event_id) or op.event
+    fin_id = str(replay.get("suspendedFinalizationId") or "")
+    return {
+        "event": common.format_event(ev_item),
+        "suspendedFinalization": _load_replay_finalization(op.uc_pk, fin_id),
+    }
+
+
 def reopen_show_and_sell(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     op = common.begin_event_op(
@@ -840,7 +915,7 @@ def reopen_show_and_sell(req: HttpRequest) -> HttpResponse:
         idempotent=True,
     )
     if op.replay is not None:
-        return json_response(op.replay)
+        return json_response(_hydrate_reopen_replay(op, op.replay))
     reason = inv_d.validate_reason(op.body.get("reason"), required=True)
     approved_id, approved = _load_approved_finalization(op.uc_pk, op.event)
     now, uow = common.now_iso(), TransactUnitOfWork()
@@ -878,16 +953,19 @@ def reopen_show_and_sell(req: HttpRequest) -> HttpResponse:
         "suspendedAt": now,
         "suspensionReason": reason,
     }
-    result = common.commit_tx(
+    compact_replay = {"suspendedFinalizationId": approved_id, "eventVersion": next_ver}
+    committed = common.commit_tx(
         uow,
         req,
         "reopenShowAndSell",
         op.uc_pk,
         op.body,
-        {"event": common.format_event(updated), "suspendedFinalization": common.format_finalization(suspended)},
+        compact_replay,
         resource_scope=op.event_id,
         idem_pair=op.idem_pair,
     )
+    if committed.get("suspendedFinalizationId") != approved_id:
+        return json_response(_hydrate_reopen_replay(op, committed))
     logger.info(
         "SS_EVENT_REOPENED",
         actor_sub=req.caller_sub,
@@ -895,4 +973,6 @@ def reopen_show_and_sell(req: HttpRequest) -> HttpResponse:
         showAndSellId=op.event_id,
         suspendedFinalizationId=approved_id,
     )
-    return json_response(result)
+    return json_response(
+        {"event": common.format_event(updated), "suspendedFinalization": common.format_finalization(suspended)}
+    )

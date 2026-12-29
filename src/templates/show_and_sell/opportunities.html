@@ -10,9 +10,9 @@
   <div id="kw-opp-error" class="kw-error-slot"></div>
 
   {% if not joined %}
-  {{ empty_state('Not joined to a unit campaign', 'Join a unit campaign with an invite code to view and sign up for Show & Sell shifts.') }}
+  {{ empty_state('Not joined to a Unit Campaign', 'Join a Unit Campaign with an invite code to view and sign up for Show & Sell shifts.') }}
   {% elif not events %}
-  {{ empty_state('No upcoming shifts', 'There are currently no open or signed-up Show & Sell shifts for your unit campaign.') }}
+  {{ empty_state('No upcoming shifts', 'There are currently no open or signed-up Show & Sell shifts for your Unit Campaign.') }}
   {% else %}
   <div class="kw-ss-grid">
     {% for ev in events %}

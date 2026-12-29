@@ -795,7 +795,11 @@ def test_unit_list_inactive_uc_and_create_validation_errors() -> None:
     assert ui_show_and_sell._to_utc_iso("2027-07-04T10:00:30", "America/Denver", "startAt") == "2027-07-04T16:00:30Z"
     assert ui_show_and_sell._to_utc_iso("2027-07-04T10:00Z", "America/Denver", "startAt") == "2027-07-04T10:00:00Z"
     assert ui_show_and_sell._to_utc_iso("2027-07-04T10:00-06:00", "America/Denver", "startAt") == "2027-07-04T16:00:00Z"
-    assert ui_show_and_sell._to_utc_iso("not-a-date", "America/Denver", "startAt") == "not-a-date"
+    # ARCH-3: date-only strings without "T" and nonexistent DST spring-forward times raise INVALID_INPUT.
+    for bad_ts in ("not-a-date", "2027-07-04", "2026-03-08T02:30"):
+        with pytest.raises(AppError) as bad_ts_exc:
+            ui_show_and_sell._to_utc_iso(bad_ts, "America/New_York", "startAt")
+        assert bad_ts_exc.value.error_code == ErrorCode.INVALID_INPUT
     assert ui_show_and_sell._to_local_input("2027-07-04T16:00:00Z", "America/Denver") == "2027-07-04T10:00"
     assert ui_show_and_sell._to_local_input("2027-07-04T16:00:00", "America/Denver") == "2027-07-04T10:00"
     assert ui_show_and_sell._to_local_input("not-a-date", "America/Denver") == ""
@@ -1249,20 +1253,7 @@ def test_allocations_warning_sales_print_work_and_finalization() -> None:
     assert "Reduced later booth by 1" in hist_row_text
     assert "CODE_ONLY_WARNING" in hist_row_text
 
-    # Reopen
-    st, _ = _api("POST", f"/api/v1/show-and-sells/{enc_ev1}/reopen", body={"expectedVersion": 8, "reason": "Recount"})
-    assert st == 200
-    fin_re = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/finalization")
-    assert fin_re["statusCode"] == 200
-    assert "SUSPENDED" in fin_re["body"]
-    assert "Recount" in fin_re["body"]
-    soup_f3 = BeautifulSoup(fin_re["body"], "html.parser")
-    assert soup_f3.find("script") is None
-    fin_cfg3 = json.loads(soup_f3.select_one("kw-finalization-form")["data-config"])
-    assert fin_cfg3["isReopen"] is True
-    assert "approvedFinalizationVersion" not in fin_cfg3
-
-    # Also test We Owe reserve / release / fulfill / cancel UI flows on the created We Owe row
+    # Test We Owe reserve / release / fulfill UI flows while FINALIZED (before reopen blocks We Owe mutations).
     ow_list = _ui("GET", f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}/we-owe")
     assert ow_list["statusCode"] == 200
     assert "Jordan Buyer" in ow_list["body"]
@@ -1305,6 +1296,27 @@ def test_allocations_warning_sales_print_work_and_finalization() -> None:
         form={"expectedVersion": "3", "quantity": "1", "source": "EXTERNAL_COUNCIL", "reason": "Council pickup"},
     )
     assert r3["statusCode"] == 200 and "We Owe fulfilled" in r3["body"]
+
+    # Reopen
+    st, _ = _api("POST", f"/api/v1/show-and-sells/{enc_ev1}/reopen", body={"expectedVersion": 8, "reason": "Recount"})
+    assert st == 200
+    fin_re = _ui("GET", f"/api/ui/show-and-sells/{enc_ev1}/finalization")
+    assert fin_re["statusCode"] == 200
+    assert "SUSPENDED" in fin_re["body"]
+    assert "Recount" in fin_re["body"]
+    soup_f3 = BeautifulSoup(fin_re["body"], "html.parser")
+    assert soup_f3.find("script") is None
+    fin_cfg3 = json.loads(soup_f3.select_one("kw-finalization-form")["data-config"])
+    assert fin_cfg3["isReopen"] is True
+    assert "approvedFinalizationVersion" not in fin_cfg3
+
+    # FUNC-2: We Owe mutations are blocked with 409 EVENT_REOPENED while event is REOPENED.
+    reopen_ow_resp = _ui(
+        "POST",
+        f"/api/ui/show-and-sells/we-owe/{wid}/reserve",
+        form={"expectedVersion": "4", "quantity": "1"},
+    )
+    assert reopen_ow_resp["statusCode"] == 409 and "reopened" in reopen_ow_resp["body"].lower()
 
     # Cancel a second We Owe obligation created from a second sale
     st, s3 = _api(
@@ -1358,7 +1370,7 @@ def test_opportunities_owner_read_unjoined_and_no_pii_leak() -> None:
     # Unjoined campaign -> friendly empty state
     unjoined = _ui("GET", f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_2}/opportunities", sub=ADMIN_SUB)
     assert unjoined["statusCode"] == 200
-    assert "Not joined to a unit campaign" in unjoined["body"]
+    assert "Not joined to a Unit Campaign" in unjoined["body"]
 
     # Owner views opportunities and joins
     view = _ui("GET", f"/api/ui/show-and-sells/campaigns/{ENC_CAMP_1}/opportunities", sub=PARENT_SUB)
@@ -1498,3 +1510,27 @@ def test_slots_and_opportunities_render_without_optional_address() -> None:
         new_idempotency_key=lambda: "idem-2",
     )
     assert 'data-address=""' in opp_html
+
+
+def test_p5_r3_arch2_reopened_remaining_and_perf2_inactive_pm() -> None:
+    # PERF-2: inactive custom payment methods excluded from sales desk options.
+    options = ui_show_and_sell._custom_payment_options(
+        [
+            {"displayName": "Cash", "isBuiltIn": True, "isActive": True},
+            {"displayName": "Venmo", "isBuiltIn": False, "isActive": True, "qrCodeUrl": "https://x/q.png"},
+            {"displayName": "Old PayPal", "isBuiltIn": False, "isActive": False, "qrCodeUrl": None},
+        ]
+    )
+    assert options == [{"displayName": "Venmo", "qrCodeUrl": "https://x/q.png", "isActive": True}]
+
+    # ARCH-2: on REOPENED events, effective remaining = max(0, allocatedQty - activeSoldImmediateQty).
+    sales = [
+        {"status": "ACTIVE", "lineItems": [{"productId": PROD_1, "immediateQty": 3}]},
+        {"status": "VOIDED", "lineItems": [{"productId": PROD_1, "immediateQty": 5}]},
+    ]
+    allocs = [{"productId": PROD_1, "allocatedQty": 4, "soldQty": 1, "remainingQty": 3, "sellableKernelQty": 10}]
+    products = [{"productId": PROD_1, "productName": "Caramel", "priceCents": 2000}]
+    desk = ui_show_and_sell._sales_desk_products(products, allocs, is_reopened=True, sales=sales)
+    assert desk[0]["remainingQty"] == 1
+    rows = ui_show_and_sell._build_alloc_rows(UC_PK, products, allocs, is_reopened=True, sales=sales)
+    assert rows[0]["soldQty"] == 3 and rows[0]["remainingQty"] == 1

@@ -326,9 +326,19 @@ def _check_op_preconditions(
     disallow_msg: str,
     disallow_subcode: str,
 ) -> None:
+    ledger.assert_version_matches(ledger.as_int(event.get("version"), 1), exp_ver, EVENT_VERSION_MISMATCH_MSG)
     if allowed is not None:
         require_status_in(eff, allowed, disallow_msg, disallow_subcode)
-    ledger.assert_version_matches(ledger.as_int(event.get("version"), 1), exp_ver, EVENT_VERSION_MISMATCH_MSG)
+
+
+def check_op_preconditions(
+    op: EventOp,
+    *,
+    allowed: frozenset[str] | None = None,
+    disallow_msg: str = "",
+    disallow_subcode: str = "",
+) -> None:
+    _check_op_preconditions(op.event, op.eff_status, op.expected_version, allowed, disallow_msg, disallow_subcode)
 
 
 def begin_sale_op(
@@ -347,7 +357,7 @@ def begin_sale_op(
     idem_pair = check_idempotency(req, op, uc_pk, body, resource_scope=f"{event_id}#{sale_id}")
     replay = idem_pair[1].replay if idem_pair[1] is not None else None
     eff = effective_status(event)
-    if replay is None:
+    if replay is None and body.get("expectedRevision") is None:
         _check_op_preconditions(event, eff, exp_ver, allowed, disallow_msg, disallow_subcode)
     return EventOp(meta, uc, event, uc_pk, event_id, body, exp_ver, eff, idem_pair, replay), sale_id
 

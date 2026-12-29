@@ -12,6 +12,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.domain import show_and_sell as ss
     from src.storage import unit_ledger as ledger
     from src.storage.uow import TransactUnitOfWork, expected_version_condition
+    from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, json_response
     from src.utils.logging import get_logger
@@ -21,6 +22,7 @@ else:  # pragma: no cover
         from domain import show_and_sell as ss
         from storage import unit_ledger as ledger
         from storage.uow import TransactUnitOfWork, expected_version_condition
+        from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, json_response
         from utils.logging import get_logger
@@ -29,6 +31,7 @@ else:  # pragma: no cover
         from ..domain import show_and_sell as ss
         from ..storage import unit_ledger as ledger
         from ..storage.uow import TransactUnitOfWork, expected_version_condition
+        from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, json_response
         from ..utils.logging import get_logger
@@ -170,21 +173,78 @@ def _log_we_owe_cancel(req: HttpRequest, action: str, uc_pk: str, wid: str, eid:
         )
 
 
+def _reopened_event_error() -> AppError:
+    return AppError(
+        ErrorCode.CONFLICT,
+        "We Owe obligations cannot be modified while the event is reopened",
+        details={"subcode": "EVENT_REOPENED"},
+    )
+
+
+def _require_we_owe_event_not_reopened(uc_pk: str, event_id: str) -> None:
+    event = ledger.get_ledger_item(uc_pk, event_id)
+    if event is None or event.get("status") == "REOPENED":
+        raise _reopened_event_error()
+
+
+def _is_we_owe_stale_conflict(exc: AppError) -> bool:
+    return exc.error_code == ErrorCode.CONFLICT and exc.details.get("subcode") == "WE_OWE_VERSION_STALE"
+
+
+def _commit_we_owe_tx(
+    uow: TransactUnitOfWork,
+    req: HttpRequest,
+    op_name: str,
+    uc_pk: str,
+    event_id: str,
+    body: Mapping[str, Any],
+    payload: dict[str, Any],
+    wid: str,
+    idem_pair: tuple[str | None, Any],
+) -> dict[str, Any]:
+    try:
+        return common.commit_tx(
+            uow,
+            req,
+            op_name,
+            uc_pk,
+            body,
+            payload,
+            resource_scope=wid,
+            idem_pair=idem_pair,
+            conflict_subcode="WE_OWE_VERSION_STALE",
+            conflict_msg=common.WE_OWE_VERSION_MISMATCH_MSG,
+        )
+    except AppError as exc:
+        if _is_we_owe_stale_conflict(exc):
+            _require_we_owe_event_not_reopened(uc_pk, event_id)
+        raise
+
+
 def _run_we_owe_transition(req: HttpRequest, action: str) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     _, uc, ow = common.load_we_owe_for_admin(caller_id, req.path_params["weOweId"])
     uc_pk, wid, pid = str(uc["unitCampaignId"]), str(ow["weOweId"]), str(ow["productId"])
+    event_id = str(ow["showAndSellId"])
     body, op_name = common.require_dict_body(req.json_body), f"{action.lower()}WeOwe"
     exp_ver = inv_d.validate_expected_version(body.get("expectedVersion"))
     idem_pair = common.check_idempotency(req, op_name, uc_pk, body, resource_scope=wid)
     if idem_pair[1] is not None and idem_pair[1].replay is not None:
         return json_response(idem_pair[1].replay)
+    _require_we_owe_event_not_reopened(uc_pk, event_id)
     _assert_we_owe_version(ow, exp_ver)
     qty = body["quantity"] if "quantity" in body else body.get("qty")
     reason = inv_d.validate_reason(body.get("reason"), required=False)
     bal = ledger.balance_from_item(pid, ledger.get_ledger_item(uc_pk, ledger.balance_sk(pid)))
     plan = _plan_action(action, ow, qty, bal.kernel_physical_qty - bal.sold_in_possession_qty, body.get("source"))
     now, uow = common.now_iso(), TransactUnitOfWork()
+    uow.condition_check(
+        tables.unit_campaign_ledger.table_name,
+        {"pk": uc_pk, "sk": event_id},
+        "#st <> :reopened",
+        expression_attribute_names={"#st": "status"},
+        expression_attribute_values={":reopened": "REOPENED"},
+    )
     updated_ow = _append_transition(uow, uc_pk, ow, plan, reason, caller_id, now)
     bal_item = _apply_we_owe_bal(uow, uc_pk, bal, plan, now)
     mov_type, mov_delta = _mov_meta(plan)
@@ -197,7 +257,7 @@ def _run_we_owe_transition(req: HttpRequest, action: str) -> HttpResponse:
         req,
         reason,
         now,
-        event_id=str(ow["showAndSellId"]),
+        event_id=event_id,
         sale_id=str(ow["saleId"]),
         we_owe_id=wid,
     )
@@ -206,19 +266,8 @@ def _run_we_owe_transition(req: HttpRequest, action: str) -> HttpResponse:
         "balance": bal_item,
         "movement": common.format_ss_movement(mov),
     }
-    result = common.commit_tx(
-        uow,
-        req,
-        op_name,
-        uc_pk,
-        body,
-        payload,
-        resource_scope=wid,
-        idem_pair=idem_pair,
-        conflict_subcode="WE_OWE_VERSION_STALE",
-        conflict_msg=common.WE_OWE_VERSION_MISMATCH_MSG,
-    )
-    _log_we_owe_cancel(req, action, uc_pk, wid, str(ow["showAndSellId"]), plan.qty)
+    result = _commit_we_owe_tx(uow, req, op_name, uc_pk, event_id, body, payload, wid, idem_pair)
+    _log_we_owe_cancel(req, action, uc_pk, wid, event_id, plan.qty)
     return json_response(result)
 
 
@@ -835,6 +884,17 @@ def _commit_sale_tx(
         raise
 
 
+def _check_deferred_sale_op(
+    op: common.EventOp,
+    *,
+    allowed: frozenset[str] | None = None,
+    disallow_msg: str = "",
+    disallow_subcode: str = "",
+) -> None:
+    if op.body.get("expectedRevision") is not None:
+        common.check_op_preconditions(op, allowed=allowed, disallow_msg=disallow_msg, disallow_subcode=disallow_subcode)
+
+
 def update_sale(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     op, sale_id = common.begin_sale_op(req, "updateSale")
@@ -845,6 +905,7 @@ def update_sale(req: HttpRequest) -> HttpResponse:
         str(existing.get("status", "ACTIVE")), frozenset({"ACTIVE"}), "Voided sales cannot be edited", "SALE_VOIDED"
     )
     expected_rev = _validate_expected_revision(op.body, existing)
+    _check_deferred_sale_op(op)
     allocs, existing_ow = _load_event_allocs(op.uc_pk, op.event_id), _load_sale_we_owe(op.uc_pk, sale_id)
     priced, now, uow = (
         _price_sale_for_event(op, allocs, existing=existing, existing_ow=existing_ow),
@@ -965,6 +1026,12 @@ def void_sale(req: HttpRequest) -> HttpResponse:
         return json_response(op.replay)
     _, existing, existing_ow = _load_voidable_sale(op.uc_pk, op.event_id, sale_id)
     expected_rev = _validate_expected_revision(op.body, existing)
+    _check_deferred_sale_op(
+        op,
+        allowed=ss.SALE_ALLOWED_STATUSES,
+        disallow_msg="Sales cannot be voided in the current event status",
+        disallow_subcode="EVENT_STATUS_DISALLOWS_SALE",
+    )
     reason, now, uow = (
         inv_d.validate_reason(op.body.get("reason"), required=False),
         common.now_iso(),

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -268,7 +269,7 @@ def _active_member_ids(members: Sequence[Mapping[str, Any]]) -> list[str]:
 def _detail_roster_and_signups(
     uc_pk: str, eid: str, active: frozenset[str]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
-    if not _needs_section(active, "slots", "finalization", "print"):
+    if not _needs_section(active, "slots", "finalization"):
         return [], [], {}
     members = common.load_uc_members(uc_pk)
     signups = ledger.query_ledger_prefix(uc_pk, f"SIGNUP#{eid}#")
@@ -308,10 +309,16 @@ def _load_prefix_if(uc_pk: str, prefix: str, wanted: bool) -> list[dict[str, Any
     return ledger.query_ledger_prefix(uc_pk, prefix) if wanted else []
 
 
+def _wants_sales(active: frozenset[str], event: Mapping[str, Any]) -> bool:
+    return _needs_section(active, "sales", "finalization") or (
+        "allocations" in active and event.get("status") == "REOPENED"
+    )
+
+
 def _load_detail_sections(
     uc_pk: str, eid: str, event: Mapping[str, Any], active: frozenset[str], prods: Mapping[str, Mapping[str, Any]]
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], set[str]]:
-    want_sales = _needs_section(active, "sales", "finalization", "print")
+    want_sales = _wants_sales(active, event)
     want_finals = _needs_section(active, "finalization", "allocations", "print")
     sales = _load_prefix_if(uc_pk, f"SALE#{eid}#", want_sales)
     finals = _load_prefix_if(uc_pk, f"FINAL#{eid}#", want_finals)
@@ -321,10 +328,10 @@ def _load_detail_sections(
         event,
         prods,
         want_allocs=_needs_section(active, "allocations", "sales", "finalization", "print"),
-        sales=sales if want_sales else None,
-        finals=finals if want_finals else None,
+        sales=sales if want_sales else (),
+        finals=finals if want_finals else (),
     )
-    we_owe = _event_we_owe(uc_pk, eid) if _needs_section(active, "weOwe", "sales", "finalization", "print") else []
+    we_owe = _event_we_owe(uc_pk, eid) if "weOwe" in active else []
     return sales, finals, allocs, we_owe, historical_ids
 
 
@@ -527,18 +534,22 @@ def _append_one_signup_cancel(
         )
 
 
-def _advance_chunk(
-    current: TransactUnitOfWork, overflow: list[TransactUnitOfWork], needed: int, limit: int
-) -> tuple[TransactUnitOfWork, int]:
-    if current.item_count + needed > limit:
-        nxt = TransactUnitOfWork()
-        overflow.append(nxt)
-        return nxt, MAX_TRANSACT_ITEMS
-    return current, limit
+def _next_pre_batch(pre_batches: list[TransactUnitOfWork], needed: int) -> TransactUnitOfWork:
+    if not pre_batches or pre_batches[-1].item_count + needed > MAX_TRANSACT_ITEMS:
+        pre_batches.append(TransactUnitOfWork())
+    return pre_batches[-1]
+
+
+def _pick_target_uow(
+    final_uow: TransactUnitOfWork, pre_batches: list[TransactUnitOfWork], needed: int, final_limit: int
+) -> TransactUnitOfWork:
+    if final_uow.item_count + needed <= final_limit:
+        return final_uow
+    return _next_pre_batch(pre_batches, needed)
 
 
 def _cancel_signup_chunks(
-    primary_uow: TransactUnitOfWork,
+    final_uow: TransactUnitOfWork,
     uc_pk: str,
     eid: str,
     slots_by_id: Mapping[str, Mapping[str, Any]],
@@ -547,13 +558,13 @@ def _cancel_signup_chunks(
     reserve_for_idem: int,
 ) -> tuple[int, list[TransactUnitOfWork]]:
     rows = [s for s in ledger.query_ledger_prefix(uc_pk, f"SIGNUP#{eid}#") if s.get("status") == "ACTIVE"]
-    overflow: list[TransactUnitOfWork] = []
-    current, limit = primary_uow, MAX_TRANSACT_ITEMS - reserve_for_idem
+    pre_batches: list[TransactUnitOfWork] = []
+    final_limit = MAX_TRANSACT_ITEMS - reserve_for_idem
     for s in rows:
         needed = 2 if str(s["slotId"]) in slots_by_id else 1
-        current, limit = _advance_chunk(current, overflow, needed, limit)
-        _append_one_signup_cancel(current, uc_pk, eid, s, slots_by_id, now)
-    return len(rows), overflow
+        target = _pick_target_uow(final_uow, pre_batches, needed, final_limit)
+        _append_one_signup_cancel(target, uc_pk, eid, s, slots_by_id, now)
+    return len(rows), pre_batches
 
 
 def _commit_overflow(overflow: Sequence[TransactUnitOfWork]) -> None:
@@ -570,12 +581,12 @@ def cancel_show_and_sell(req: HttpRequest) -> HttpResponse:
     if idem_pair[1] is not None and idem_pair[1].replay is not None:
         return json_response(idem_pair[1].replay)
     now_dt = common.now_utc()
-    reason = ss.validate_event_cancel(str(event["status"]), str(event["startAt"]), now_dt, body.get("reason"))
     ledger.assert_version_matches(ledger.as_int(event.get("version"), 1), exp_ver, common.EVENT_VERSION_MISMATCH_MSG)
+    reason = ss.validate_event_cancel(str(event["status"]), str(event["startAt"]), now_dt, body.get("reason"))
     now, raw_slots = now_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), common.as_list(event, "slots")
-    zeroed, uow = [{**dict(s), "activeCount": 0} for s in raw_slots], TransactUnitOfWork()
+    zeroed, final_uow = [{**dict(s), "activeCount": 0} for s in raw_slots], TransactUnitOfWork()
     next_ver = common.append_event_version_bump(
-        uow,
+        final_uow,
         uc_pk,
         eid,
         exp_ver,
@@ -585,9 +596,14 @@ def cancel_show_and_sell(req: HttpRequest) -> HttpResponse:
         extra_names={"#st": "status"},
         extra_values={":c": "CANCELLED", ":r": reason, ":s": zeroed},
     )
-    released = _cancel_allocs(uow, uc_pk, eid, reason, req, now)
-    cancelled, overflow = _cancel_signup_chunks(
-        uow, uc_pk, eid, {str(s["slotId"]): s for s in raw_slots}, now, reserve_for_idem=int(idem_pair[0] is not None)
+    released = _cancel_allocs(final_uow, uc_pk, eid, reason, req, now)
+    cancelled, pre_batches = _cancel_signup_chunks(
+        final_uow,
+        uc_pk,
+        eid,
+        {str(s["slotId"]): s for s in raw_slots},
+        now,
+        reserve_for_idem=int(idem_pair[0] is not None),
     )
     updated = {
         **event,
@@ -602,10 +618,10 @@ def cancel_show_and_sell(req: HttpRequest) -> HttpResponse:
         "releasedAllocations": released,
         "cancelledSignups": cancelled,
     }
+    _commit_overflow(pre_batches)
     result = common.commit_tx(
-        uow, req, "cancelShowAndSell", uc_pk, body, payload, resource_scope=eid, idem_pair=idem_pair
+        final_uow, req, "cancelShowAndSell", uc_pk, body, payload, resource_scope=eid, idem_pair=idem_pair
     )
-    _commit_overflow(overflow)
     logger.info(
         "SS_EVENT_CANCELLED",
         actor_sub=req.caller_sub,
@@ -647,38 +663,107 @@ def _check_overlaps(pid: str, eid: str, commits: Sequence[Mapping[str, Any]], sl
         _assert_no_overlap(sp, [(o.start_at, o.end_at) for o in slots[idx + 1 :]], pid)
 
 
-def _shift_commit(
-    uow: TransactUnitOfWork, pid: str, event: Mapping[str, Any], old: Mapping[str, Any], sp: ss.SlotSpec, now: str
+@dataclass(frozen=True)
+class _SlotShiftOp:
+    spec: ss.SlotSpec
+    stale_sks: tuple[str, ...]
+    same_start_sk: str | None
+    needs_end_update: bool
+    needs_put: bool
+
+    @property
+    def op_count(self) -> int:
+        return len(self.stale_sks) + int(self.needs_end_update) + int(self.needs_put)
+
+
+@dataclass(frozen=True)
+class _ScoutShiftPlan:
+    profile_id: str
+    guard_item: Mapping[str, Any] | None
+    slot_ops: tuple[_SlotShiftOp, ...]
+
+    @property
+    def op_count(self) -> int:
+        return 1 + sum(op.op_count for op in self.slot_ops)
+
+
+def _active_commits_for_slot(commits: Sequence[Mapping[str, Any]], eid: str, sid: str) -> list[Mapping[str, Any]]:
+    return [
+        c
+        for c in commits
+        if c.get("status") == "ACTIVE" and c.get("showAndSellId") == eid and str(c.get("slotId")) == sid
+    ]
+
+
+def _same_start_commit(active: Sequence[Mapping[str, Any]], target_sk: str) -> Mapping[str, Any] | None:
+    return next((c for c in active if str(c["sk"]) == target_sk), None)
+
+
+def _needs_slot_shift(stale_sks: tuple[str, ...], needs_end_update: bool, needs_put: bool) -> bool:
+    return bool(stale_sks) or needs_end_update or needs_put
+
+
+def _make_slot_shift_op(
+    sp: ss.SlotSpec, stale_sks: tuple[str, ...], same: Mapping[str, Any] | None, target_sk: str
+) -> _SlotShiftOp | None:
+    needs_end_update = same is not None and str(same.get("endAt")) != sp.end_at
+    needs_put = same is None
+    if not _needs_slot_shift(stale_sks, needs_end_update, needs_put):
+        return None
+    return _SlotShiftOp(
+        spec=sp,
+        stale_sks=stale_sks,
+        same_start_sk=target_sk if same is not None else None,
+        needs_end_update=needs_end_update,
+        needs_put=needs_put,
+    )
+
+
+def _plan_slot_shift(commits: Sequence[Mapping[str, Any]], eid: str, sp: ss.SlotSpec) -> _SlotShiftOp | None:
+    target_sk = ledger.scout_commit_sk(sp.start_at, eid, sp.slot_id)
+    active = _active_commits_for_slot(commits, eid, sp.slot_id)
+    stale_sks = tuple(str(c["sk"]) for c in active if str(c["sk"]) != target_sk)
+    return _make_slot_shift_op(sp, stale_sks, _same_start_commit(active, target_sk), target_sk)
+
+
+def _apply_slot_shift_op(
+    uow: TransactUnitOfWork, cpk: str, pid: str, event: Mapping[str, Any], op: _SlotShiftOp, now: str
 ) -> None:
-    cpk, eid = ledger.scout_commit_pk(pid), str(event["showAndSellId"])
-    old_sk = ledger.scout_commit_sk(str(old["startAt"]), eid, sp.slot_id)
-    if str(old["startAt"]) == sp.start_at:
-        common.ledger_update(uow, cpk, old_sk, "SET endAt = :e, updatedAt = :n", vals={":e": sp.end_at, ":n": now})
-        return
-    common.ledger_update(
-        uow,
-        cpk,
-        old_sk,
-        "SET #st = :can, updatedAt = :n",
-        names={"#st": "status"},
-        vals={":can": "CANCELLED", ":n": now},
-    )
-    item = {
-        "pk": cpk,
-        "sk": ledger.scout_commit_sk(sp.start_at, eid, sp.slot_id),
-        "scoutProfileId": pid,
-        "unitId": str(event["unitId"]),
-        "unitCampaignId": str(event["unitCampaignId"]),
-        "showAndSellId": eid,
-        "slotId": sp.slot_id,
-        "startAt": sp.start_at,
-        "endAt": sp.end_at,
-        "status": "ACTIVE",
-        "updatedAt": now,
-    }
-    common.ledger_put(
-        uow, item, cond="attribute_not_exists(pk) OR #st = :can", names={"#st": "status"}, vals={":can": "CANCELLED"}
-    )
+    eid = str(event["showAndSellId"])
+    for stale_sk in op.stale_sks:
+        common.ledger_update(
+            uow,
+            cpk,
+            stale_sk,
+            "SET #st = :can, updatedAt = :n",
+            names={"#st": "status"},
+            vals={":can": "CANCELLED", ":n": now},
+        )
+    if op.needs_end_update and op.same_start_sk is not None:
+        common.ledger_update(
+            uow, cpk, op.same_start_sk, "SET endAt = :e, updatedAt = :n", vals={":e": op.spec.end_at, ":n": now}
+        )
+    if op.needs_put:
+        item = {
+            "pk": cpk,
+            "sk": ledger.scout_commit_sk(op.spec.start_at, eid, op.spec.slot_id),
+            "scoutProfileId": pid,
+            "unitId": str(event["unitId"]),
+            "unitCampaignId": str(event["unitCampaignId"]),
+            "showAndSellId": eid,
+            "slotId": op.spec.slot_id,
+            "startAt": op.spec.start_at,
+            "endAt": op.spec.end_at,
+            "status": "ACTIVE",
+            "updatedAt": now,
+        }
+        common.ledger_put(
+            uow,
+            item,
+            cond="attribute_not_exists(pk) OR #st = :can",
+            names={"#st": "status"},
+            vals={":can": "CANCELLED"},
+        )
 
 
 def _active_slots_by_profile(uc_pk: str, eid: str) -> dict[str, list[str]]:
@@ -689,12 +774,6 @@ def _active_slots_by_profile(uc_pk: str, eid: str) -> dict[str, list[str]]:
     return by_pid
 
 
-def _shift_ops_needed(
-    shifted: Sequence[str], old_slots: Mapping[str, Mapping[str, Any]], new_slots: Mapping[str, ss.SlotSpec]
-) -> int:
-    return 1 + sum(1 if str(old_slots[sid]["startAt"]) == new_slots[sid].start_at else 2 for sid in shifted)
-
-
 def _scout_shift_entries(uc_pk: str, event_id: str, changed: set[str]) -> list[tuple[str, list[str], list[str]]]:
     entries: list[tuple[str, list[str], list[str]]] = []
     for pid, held in sorted(_active_slots_by_profile(uc_pk, event_id).items()):
@@ -703,44 +782,54 @@ def _scout_shift_entries(uc_pk: str, event_id: str, changed: set[str]) -> list[t
     return entries
 
 
-def _apply_shifts_chunked(
-    primary_uow: TransactUnitOfWork,
-    uc_pk: str,
-    event: Mapping[str, Any],
-    old_slots: Mapping[str, Mapping[str, Any]],
-    new_slots: Mapping[str, ss.SlotSpec],
-    changed: set[str],
-    now: str,
-) -> list[TransactUnitOfWork]:
-    if not changed:
-        return []
-    overflow: list[TransactUnitOfWork] = []
-    current, limit = primary_uow, MAX_TRANSACT_ITEMS - 1
-    for pid, held, shifted in _scout_shift_entries(uc_pk, str(event["showAndSellId"]), changed):
-        current, limit = _advance_chunk(current, overflow, _shift_ops_needed(shifted, old_slots, new_slots), limit)
-        _shift_one_scout(current, pid, held, shifted, event, old_slots, new_slots, now)
-    return overflow
-
-
-def _shift_one_scout(
-    uow: TransactUnitOfWork,
+def _build_scout_shift_plan(
     pid: str,
     held: Sequence[str],
     shifted: Sequence[str],
-    event: Mapping[str, Any],
-    old_slots: Mapping[str, Mapping[str, Any]],
+    eid: str,
     new_slots: Mapping[str, ss.SlotSpec],
-    now: str,
-) -> None:
+) -> _ScoutShiftPlan | None:
     cpk = ledger.scout_commit_pk(pid)
     commits = query_all_items(
         tables.unit_campaign_ledger,
         {"KeyConditionExpression": Key("pk").eq(cpk) & Key("sk").begins_with("COMMIT#"), "ConsistentRead": True},
     )
-    _check_overlaps(pid, str(event["showAndSellId"]), commits, [new_slots[sid] for sid in held])
-    common.append_scout_guard_bump(uow, pid, ledger.get_ledger_item(cpk, "GUARD"), now)
-    for sid in shifted:
-        _shift_commit(uow, pid, event, old_slots[sid], new_slots[sid], now)
+    _check_overlaps(pid, eid, commits, [new_slots[sid] for sid in held])
+    slot_ops = tuple(op for sid in shifted if (op := _plan_slot_shift(commits, eid, new_slots[sid])) is not None)
+    if not slot_ops:
+        return None
+    return _ScoutShiftPlan(profile_id=pid, guard_item=ledger.get_ledger_item(cpk, "GUARD"), slot_ops=slot_ops)
+
+
+def _apply_scout_shift_plan(uow: TransactUnitOfWork, plan: _ScoutShiftPlan, event: Mapping[str, Any], now: str) -> None:
+    cpk = ledger.scout_commit_pk(plan.profile_id)
+    common.append_scout_guard_bump(uow, plan.profile_id, plan.guard_item, now)
+    for op in plan.slot_ops:
+        _apply_slot_shift_op(uow, cpk, plan.profile_id, event, op, now)
+
+
+def _plan_and_check_all_shifts(
+    uc_pk: str, eid: str, new_slots: Mapping[str, ss.SlotSpec], changed: set[str]
+) -> list[_ScoutShiftPlan]:
+    if not changed:
+        return []
+    plans: list[_ScoutShiftPlan] = []
+    for pid, held, shifted in _scout_shift_entries(uc_pk, eid, changed):
+        plan = _build_scout_shift_plan(pid, held, shifted, eid, new_slots)
+        if plan is not None:
+            plans.append(plan)
+    return plans
+
+
+def _pack_shift_plans(
+    final_uow: TransactUnitOfWork, plans: Sequence[_ScoutShiftPlan], event: Mapping[str, Any], now: str
+) -> list[TransactUnitOfWork]:
+    pre_batches: list[TransactUnitOfWork] = []
+    final_limit = MAX_TRANSACT_ITEMS - 1
+    for plan in plans:
+        target = _pick_target_uow(final_uow, pre_batches, plan.op_count, final_limit)
+        _apply_scout_shift_plan(target, plan, event, now)
+    return pre_batches
 
 
 def update_show_and_sell_slots(req: HttpRequest) -> HttpResponse:
@@ -757,11 +846,13 @@ def update_show_and_sell_slots(req: HttpRequest) -> HttpResponse:
         op.body.get("slots"), str(op.event["startAt"]), str(op.event["endAt"]), existing_slots=raw_slots
     )
     old_slots, new_slots = {str(s["slotId"]): s for s in raw_slots}, {sp.slot_id: sp for sp in validated}
-    changed, now, uow = _changed_slot_ids(old_slots, new_slots), common.now_iso(), TransactUnitOfWork()
-    overflow = _apply_shifts_chunked(uow, op.uc_pk, op.event, old_slots, new_slots, changed, now)
+    changed = _changed_slot_ids(old_slots, new_slots)
+    plans = _plan_and_check_all_shifts(op.uc_pk, op.event_id, new_slots, changed)
+    now, final_uow = common.now_iso(), TransactUnitOfWork()
+    pre_batches = _pack_shift_plans(final_uow, plans, op.event, now)
     slot_dicts = [sp.to_dict() for sp in validated]
     next_ver = common.append_event_version_bump(
-        uow,
+        final_uow,
         op.uc_pk,
         op.event_id,
         op.expected_version,
@@ -770,8 +861,8 @@ def update_show_and_sell_slots(req: HttpRequest) -> HttpResponse:
         extra_clauses=("slots = :slots",),
         extra_values={":slots": slot_dicts},
     )
-    common.commit_tx(uow, req, "updateShowAndSellSlots", op.uc_pk, op.body, {}, resource_scope=op.event_id)
-    _commit_overflow(overflow)
+    _commit_overflow(pre_batches)
+    common.commit_tx(final_uow, req, "updateShowAndSellSlots", op.uc_pk, op.body, {}, resource_scope=op.event_id)
     return json_response(
         {"event": common.format_event({**op.event, "slots": slot_dicts, "version": next_ver, "updatedAt": now})}
     )

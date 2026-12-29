@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -88,7 +87,6 @@ _SS_TABS = frozenset({"slots", "allocations", "sales", "print", "finalization"})
 _STALE_SUB_CODES = frozenset({"VERSION_MISMATCH", "WE_OWE_VERSION_STALE"})
 _STALE_EVENT_WARNING = "This Show & Sell event was updated elsewhere. The view has been refreshed — please try again."
 _STALE_WE_OWE_WARNING = "This We Owe obligation was updated elsewhere. The view has been refreshed — please try again."
-_LOCAL_DATETIME_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$")
 _STATUS_CHIP_MAP: dict[str, str] = {
     "SCHEDULED": "scheduled",
     "ACTIVE": "active",
@@ -140,22 +138,32 @@ def _stale_headers(panel_id: str) -> dict[str, str]:
     return {"HX-Retarget": f"#{panel_id}", "HX-Reswap": "innerHTML"}
 
 
-def _invalid_datetime_fallback(text: str, label: str) -> str:
-    if _LOCAL_DATETIME_RE.fullmatch(text):
-        raise AppError(ErrorCode.INVALID_INPUT, f"{label} is not a valid date/time")
+def _localize_naive_wall_clock(parsed: datetime, tz_name: str, label: str) -> str:
+    tz = _zone(tz_name)
+    utc_dt = parsed.replace(tzinfo=tz).astimezone(UTC)
+    if utc_dt.astimezone(tz).replace(tzinfo=None) != parsed:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} does not exist in timezone {tz_name}")
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _require_iso_datetime_text(raw: Any, label: str) -> str:
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} is required")
+    if "T" not in text:
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} must include a time")
     return text
 
 
 def _to_utc_iso(raw: Any, tz_name: str, label: str) -> str:
-    text = raw.strip() if isinstance(raw, str) else ""
-    if not text:
-        raise AppError(ErrorCode.INVALID_INPUT, f"{label} is required")
+    text = _require_iso_datetime_text(raw, label)
     try:
         parsed = datetime.fromisoformat(text)
     except ValueError:
-        return _invalid_datetime_fallback(text, label)
-    localized = parsed.replace(tzinfo=_zone(tz_name)) if parsed.tzinfo is None else parsed
-    return localized.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} is not a valid date/time") from None
+    if parsed.tzinfo is not None:
+        return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _localize_naive_wall_clock(parsed, tz_name, label)
 
 
 def _to_local_input(iso_utc: str, tz_name: str) -> str:
@@ -817,23 +825,38 @@ def _ui_confirm_work(req: HttpRequest) -> HttpResponse:
     )
 
 
+def _alloc_row_qty(alloc: Mapping[str, Any], pid: str, sold_by_pid: Mapping[str, int] | None) -> tuple[int, int, int]:
+    allocated = int(alloc.get("allocatedQty", 0))
+    if sold_by_pid is None:
+        return allocated, int(alloc.get("soldQty", 0)), int(alloc.get("remainingQty", 0))
+    sold = sold_by_pid.get(pid, 0)
+    return allocated, sold, max(0, allocated - sold)
+
+
 def _build_alloc_rows(
-    uc_pk: str, products: Sequence[Mapping[str, Any]], existing_allocs: Sequence[Mapping[str, Any]]
+    uc_pk: str,
+    products: Sequence[Mapping[str, Any]],
+    existing_allocs: Sequence[Mapping[str, Any]],
+    *,
+    is_reopened: bool = False,
+    sales: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     by_pid = {str(a["productId"]): a for a in existing_allocs}
     sellable = common.sellable_by_product(uc_pk)
+    sold_by_pid = _sold_immediate_by_product(sales) if is_reopened else None
     rows: list[dict[str, Any]] = []
     for prod in products:
         pid = str(prod["productId"])
         alloc = by_pid.get(pid, {})
+        allocated, sold, remaining = _alloc_row_qty(alloc, pid, sold_by_pid)
         rows.append(
             {
                 "productId": pid,
                 "productName": str(prod.get("productName") or pid),
                 "sellableKernelQty": int(alloc.get("sellableKernelQty", sellable.get(pid, 0))),
-                "allocatedQty": int(alloc.get("allocatedQty", 0)),
-                "soldQty": int(alloc.get("soldQty", 0)),
-                "remainingQty": int(alloc.get("remainingQty", 0)),
+                "allocatedQty": allocated,
+                "soldQty": sold,
+                "remainingQty": remaining,
             }
         )
     return rows
@@ -848,7 +871,13 @@ def _render_allocations(
     extra_headers: Mapping[str, str] | None = None,
 ) -> HttpResponse:
     unit_ctx, uc_ctx, ev_ctx, detail = _load_event_detail(req, sections=frozenset({"allocations"}))
-    rows = _build_alloc_rows(uc_ctx["unitCampaignId"], detail["products"], detail["allocations"])
+    rows = _build_alloc_rows(
+        uc_ctx["unitCampaignId"],
+        detail["products"],
+        detail["allocations"],
+        is_reopened=ev_ctx["status"] == "REOPENED",
+        sales=detail["sales"],
+    )
     return render_ui(
         "show_and_sell/allocations.html",
         status_code=status_code,
@@ -900,14 +929,33 @@ def _custom_payment_options(payment_methods: Sequence[Mapping[str, Any]]) -> lis
     return [
         {"displayName": str(pm["displayName"]), "qrCodeUrl": pm.get("qrCodeUrl"), "isActive": pm.get("isActive", True)}
         for pm in payment_methods
-        if not pm.get("isBuiltIn")
+        if not pm.get("isBuiltIn") and pm.get("isActive", True) is not False
     ]
 
 
+def _effective_alloc_remaining(
+    allocations: Sequence[Mapping[str, Any]],
+    *,
+    is_reopened: bool,
+    sales: Sequence[Mapping[str, Any]],
+) -> dict[str, int]:
+    if not is_reopened:
+        return {str(a["productId"]): int(a["remainingQty"]) for a in allocations}
+    sold_by_pid = _sold_immediate_by_product(sales)
+    return {
+        str(a["productId"]): max(0, int(a.get("allocatedQty", 0)) - sold_by_pid.get(str(a["productId"]), 0))
+        for a in allocations
+    }
+
+
 def _sales_desk_products(
-    products: Sequence[Mapping[str, Any]], allocations: Sequence[Mapping[str, Any]]
+    products: Sequence[Mapping[str, Any]],
+    allocations: Sequence[Mapping[str, Any]],
+    *,
+    is_reopened: bool = False,
+    sales: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    alloc_by_pid = {str(a["productId"]): int(a["remainingQty"]) for a in allocations}
+    alloc_by_pid = _effective_alloc_remaining(allocations, is_reopened=is_reopened, sales=sales)
     out: list[dict[str, Any]] = []
     for prod in products:
         pid = str(prod["productId"])
@@ -973,7 +1021,12 @@ def _ui_event_sales(req: HttpRequest) -> HttpResponse:
         "timezone": tz_name,
         "weOweEnabled": bool(ev_ctx["weOweEnabled"]),
         "eventVersion": int(ev_ctx["version"]),
-        "products": _sales_desk_products(detail["products"], detail["allocations"]),
+        "products": _sales_desk_products(
+            detail["products"],
+            detail["allocations"],
+            is_reopened=ev_ctx["status"] == "REOPENED",
+            sales=detail["sales"],
+        ),
         "paymentMethods": _custom_payment_options(detail["paymentMethods"]),
     }
     sales = [_decorate_sale_row(s, tz_name) for s in detail["sales"]]

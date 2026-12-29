@@ -1636,6 +1636,39 @@ def test_wave1_sec1_uniform_404_pre_lookup_and_removed_member_cancel(ctx: ShowAn
     assert removed_cancel.status == 403, removed_cancel.raw
     assert removed_cancel.body["errorCode"] == "FORBIDDEN", removed_cancel.raw
 
+    # P5-R3 SEC-1: READ share on non-member profile returns uniform 404 (matching nonexistent event),
+    # whereas READ share on an actual member profile returns 403.
+    read_non_member = ctx.make_user()
+    ctx.share_profile(unit_b_parent, pid_b, read_non_member, ["READ"])
+    missing_event = "EVENT#00000000-0000-0000-0000-000000000000"
+    for probe_eid in (eid_a, missing_event):
+        non_mem_signup = ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{_seg(probe_eid)}/slots/{_seg(slot_a)}/signups",
+            token=read_non_member.id_token,
+            body={"profileId": pid_b},
+        )
+        assert non_mem_signup.status == 404, non_mem_signup.raw
+        assert non_mem_signup.body["message"] == "Show & Sell event not found", non_mem_signup.raw
+        non_mem_cancel = ctx.request(
+            "DELETE",
+            f"/api/v1/show-and-sells/{_seg(probe_eid)}/slots/{_seg(slot_a)}/signups/{_seg(pid_b)}",
+            token=read_non_member.id_token,
+        )
+        assert non_mem_cancel.status == 404, non_mem_cancel.raw
+        assert non_mem_cancel.body["message"] == "Show & Sell event not found", non_mem_cancel.raw
+
+    read_member = ctx.make_user()
+    ctx.share_profile(sc.inv.scout_parent, sc.inv.profile_id, read_member, ["READ"])
+    mem_signup = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(eid_a)}/slots/{_seg(slot_a)}/signups",
+        token=read_member.id_token,
+        body={"profileId": sc.inv.profile_id},
+    )
+    assert mem_signup.status == 403, mem_signup.raw
+    assert mem_signup.body["errorCode"] == "FORBIDDEN", mem_signup.raw
+
 
 def test_wave1_sec3_func1_and_perf1_auto_reduce_finalize_and_compact_snapshot(ctx: ShowAndSellLiveContext) -> None:
     sc = ctx.setup_show_sell_scenario()
@@ -2039,6 +2072,83 @@ def test_wave1_func2_reopened_we_owe_and_non_we_owe_allocation_cap(ctx: ShowAndS
     )
     assert rejected_over.status == 409, rejected_over.raw
     assert rejected_over.body["errorCode"] == "CONFLICT", rejected_over.raw
+
+    # P5-R3 FUNC-2: All 4 We Owe actions fail 409 EVENT_REOPENED while the parent event is REOPENED.
+    ev_ow_guard = ctx.create_event(
+        sc.inv.owner,
+        sc.inv.uc_id,
+        location_name="Reopen WeOwe Guard",
+        start_at=_iso_offset(-6),
+        end_at=_iso_offset(-3),
+        product_ids=[sc.inv.product_id],
+        we_owe_enabled=True,
+    )
+    g_seg, g_slot = _seg(str(ev_ow_guard["showAndSellId"])), str(ev_ow_guard["slots"][0]["slotId"])
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{g_seg}/slots/{_seg(g_slot)}/signups",
+            token=sc.inv.owner.id_token,
+            body={"profileId": sc.inv.profile_id},
+        ).status
+        == 201
+    )
+    assert (
+        ctx.request(
+            "PUT",
+            f"/api/v1/show-and-sells/{g_seg}/slots/{_seg(g_slot)}/signups/{_seg(sc.inv.profile_id)}/work",
+            token=sc.inv.owner.id_token,
+            body={"actualMinutes": 60, "expectedVersion": 1},
+        ).status
+        == 200
+    )
+    g_sale = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{g_seg}/sales",
+        token=sc.inv.owner.id_token,
+        body={
+            "expectedVersion": 2,
+            "saleAt": _iso_offset(-5),
+            "paymentMethod": "Cash",
+            "buyerName": "Reopen Guard Buyer",
+            "items": [{"productId": sc.inv.product_id, "immediateQty": 0, "weOweQty": 1}],
+        },
+    )
+    assert g_sale.status == 201, g_sale.raw
+    g_wid = str(g_sale.body["createdWeOwe"][0]["weOweId"])
+    ctx.track_we_owe(g_wid)
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{g_seg}/finalize",
+            token=sc.inv.owner.id_token,
+            body={"expectedVersion": 3, "actualCashCents": 2000},
+        ).status
+        == 200
+    )
+    assert (
+        ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/{g_seg}/reopen",
+            token=sc.inv.owner.id_token,
+            body={"expectedVersion": 4, "reason": "Verify We Owe lock"},
+        ).status
+        == 200
+    )
+    for action, extra in (
+        ("reserve", {}),
+        ("release", {}),
+        ("fulfill", {"source": "EXTERNAL_COUNCIL"}),
+        ("cancel", {"reason": "Attempt while reopened"}),
+    ):
+        blocked = ctx.request(
+            "POST",
+            f"/api/v1/show-and-sells/we-owe/{_seg(g_wid)}/{action}",
+            token=sc.inv.owner.id_token,
+            body={"expectedVersion": 1, "quantity": 1, **extra},
+        )
+        assert blocked.status == 409, f"{action}: {blocked.raw}"
+        assert blocked.body["error"]["details"]["subcode"] == "EVENT_REOPENED", blocked.raw
 
 
 def test_wave1_prin1_stale_conflict_codes_and_cross_resource_idempotency(ctx: ShowAndSellLiveContext) -> None:
