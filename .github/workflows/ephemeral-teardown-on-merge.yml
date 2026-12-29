@@ -17,6 +17,16 @@ permissions:
   contents: read
   id-token: write
 
+# Serialize with the SAME PR's ephemeral-test runs: a `closed` event can fire
+# while that PR's last `up`/E2E run is still executing, and a `down` racing an
+# active up/E2E against one stack is exactly the leak/destroy corruption the
+# per-PR queue prevents. Same per-PR group as ephemeral-test.yml, but never
+# cancel: a queued teardown must not kill a running proof run, and a running
+# teardown must not be cancelled either — it simply waits its turn.
+concurrency:
+  group: ephemeral-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
 jobs:
   teardown:
     name: Tear down ephemeral environment for PR #${{ github.event.pull_request.number }}
@@ -39,6 +49,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # Explicit BASE branch: this job also runs for closed-UNMERGED PRs,
+          # and a pull_request event's default checkout is the PR's merge ref
+          # (the HEAD side's code). Teardown must execute the trusted base
+          # side's scripts/ephemeral-env.sh — the PR being torn down must not
+          # be able to substitute its own version of the script that touches
+          # its stack.
+          ref: ${{ github.event.pull_request.base.ref }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

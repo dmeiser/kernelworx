@@ -32,10 +32,13 @@ against mocked ``scripts/`` entry points:
 * the proof artifact excludes ``trace.zip`` and ``*.har`` RECURSIVELY while
   keeping the summary/JUnit/log/screenshot evidence;
 * ``ephemeral-teardown-on-merge.yml`` triggers for PRs against main AND dev,
-  covers closed-unmerged same-repo PRs (not only ``merged == true``), and
-  keeps the ``ephemeral-env.sh down`` invocation (whose missing-state safety
-  lives in the script: recover-latest-version, else empty state, tolerated
-  missing object).
+  covers closed-unmerged same-repo PRs (not only ``merged == true``), keeps
+  the ``ephemeral-env.sh down`` invocation (whose missing-state safety lives
+  in the script: recover-latest-version, else empty state, tolerated missing
+  object), checks out the TRUSTED BASE branch code (never the PR's own merge
+  ref — a PR must not be able to substitute its teardown tooling), and joins
+  the same per-PR concurrency queue as ``ephemeral-test.yml`` without
+  cancelling a running up/E2E run.
 """
 
 from __future__ import annotations
@@ -331,6 +334,64 @@ class TestTeardownTriggerParity:
         step = _find_step(workflow, name="Tear down ephemeral environment")
         assert step["run"].strip() == 'scripts/ephemeral-env.sh down "pr-${PR_NUMBER}"'
         assert step.get("env", {}).get("PR_NUMBER") == "${{ github.event.pull_request.number }}"
+
+
+class TestTeardownCheckoutAndConcurrency:
+    """Post-PR1259 hardening: trusted code + no up/down race for the teardown."""
+
+    def test_checkout_pins_the_trusted_base_ref(self) -> None:
+        """Checkout must run the PR's BASE branch code, not the merge ref.
+
+        The job now also fires for closed-UNMERGED PRs, and a pull_request
+        event's default checkout is the PR's merge ref — the HEAD side's code.
+        Teardown executes ``scripts/ephemeral-env.sh`` against the PR's stack,
+        so it must run the trusted base side's script: the PR being torn down
+        must not be able to substitute its own version of the teardown
+        tooling (or of anything else the job executes).
+        """
+        workflow = _load_workflow("ephemeral-teardown-on-merge.yml")
+        checkout = _find_step(workflow, name="Checkout repository")
+        assert checkout.get("uses", "").startswith("actions/checkout"), f"not a checkout step: {checkout!r}"
+        ref = (checkout.get("with") or {}).get("ref")
+        assert ref == "${{ github.event.pull_request.base.ref }}", (
+            f"checkout must pin the trusted base ref, got: {ref!r}"
+        )
+
+    def test_concurrency_shares_the_ephemeral_test_per_pr_queue_without_cancelling(self) -> None:
+        """A ``closed`` event can fire while the PR's last up/E2E run is still
+        executing; the teardown must WAIT for that run, never race or cancel it.
+        """
+        teardown = _load_workflow("ephemeral-teardown-on-merge.yml")
+        concurrency = teardown.get("concurrency") or {}
+        group = concurrency.get("group")
+        assert group == "ephemeral-${{ github.event.pull_request.number }}", (
+            f"teardown must join the per-PR ephemeral queue (no run-id fallback: "
+            f"the job only fires on PR events), got: {group!r}"
+        )
+        assert concurrency.get("cancel-in-progress") is False, (
+            "a queued teardown must never cancel a running proof run — and must "
+            "not be cancelled itself; it waits its turn"
+        )
+        # Cross-file parity: ephemeral-test.yml must key its group on the SAME
+        # per-PR number, or the two workflows never serialize at all.
+        ephemeral_test = _load_workflow("ephemeral-test.yml")
+        test_group = (ephemeral_test.get("concurrency") or {}).get("group", "")
+        shared_queue_key = "ephemeral-${{ github.event.pull_request.number"
+        assert test_group.startswith(shared_queue_key), (
+            f"ephemeral-test.yml must share the teardown's per-PR queue key, got: {test_group!r}"
+        )
+
+    @pytest.mark.parametrize(
+        "filename",
+        ["ephemeral-teardown-on-merge.yml", "ephemeral-test.yml"],
+    )
+    def test_named_workflows_end_with_a_newline(self, filename: str) -> None:
+        """Hygiene: a missing EOF newline is a diff wart and a YAML-parse edge
+        in some tools (the teardown workflow shipped without one until the
+        post-PR1259 lane)."""
+        content = (WORKFLOWS / filename).read_bytes()
+        assert content.endswith(b"\n"), f"{filename} must end with a newline"
+        assert not content.endswith(b"\n\n"), f"{filename} must not end with a blank line"
 
 
 # ---------------------------------------------------------------------------

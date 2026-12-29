@@ -1955,7 +1955,7 @@ export type GqlQuery = {
   publicGetOrderReceipt: GqlPublicOrderReceiptLookup;
   /** The scout's full reporting dataset for one seller campaign: the campaign, its unit-campaign linkage, custody scopes, Show & Sell opportunities, commitments, approved credits, and pending allocations. */
   scoutCampaignDataset: GqlScoutCampaignDataset;
-  /** The Show & Sell events the caller's campaign can participate in, as participant-safe opportunities. Signups are open only while an event is scheduled; once its window opens the event accepts sales only. By default only events that are scheduled or active; includePast also returns events whose window has closed. */
+  /** The Show & Sell events the caller's own seller campaign can participate in, as participant-safe opportunities, ordered by start time. Self-service: the caller must hold READ access to the campaign's profile, and events come from the unit campaign linked to it (empty list when there is no link). By default only events whose effective status is SCHEDULED (window not yet open) or ACTIVE (window open) are returned — the set of future slots; within them a scout can still self-service sign up for a slot whose start is ahead of now. includePast additionally returns events whose window has closed. CANCELLED events are never returned. */
   scoutCampaignOpportunities: Array<GqlShowAndSellOpportunity>;
   /** The unit admin's full dataset for one Show & Sell event: the event, its allocations, signups, sales, we-owe obligations, finalization preview, and finalization history. Pass finalizationVersion to select one finalization. */
   showAndSellDataset: GqlShowAndSellDataset;
