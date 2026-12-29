@@ -329,7 +329,7 @@ describe('EventSalesSection', () => {
       sales: [makeSale()],
     });
 
-    expect(await screen.findByText('Sales are locked because this Show & Sell is FINALIZED.')).toBeInTheDocument();
+    expect(await screen.findByText('Sales are locked because this Show & Sell is Finalized.')).toBeInTheDocument();
     expect(recordButton()).toBeDisabled();
     expect(screen.getByText('Ada Buyer')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Correct$/ })).not.toBeInTheDocument();
@@ -342,7 +342,7 @@ describe('EventSalesSection', () => {
       sales: [makeSale()],
     });
 
-    expect(await screen.findByText('Sales are locked because this Show & Sell is CANCELLED.')).toBeInTheDocument();
+    expect(await screen.findByText('Sales are locked because this Show & Sell is Cancelled.')).toBeInTheDocument();
     expect(recordButton()).toBeDisabled();
   });
 

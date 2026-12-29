@@ -5,8 +5,11 @@
  * (optionally including events whose window has closed via
  * "Include past Show & Sells"), renders each event's slots with capacity, and
  * lets the scout sign up, cancel a signup, or download an .ics calendar file
- * per slot. Sign-ups and cancellations only open for SCHEDULED events; every
- * mutation carries an idempotency key and refetches the opportunity list.
+ * per slot. Sign-ups and cancellations only open inside the backend's
+ * self-service window — a SCHEDULED or ACTIVE event whose slot has not
+ * started yet (the two gates share one predicate, so nobody is trapped past
+ * the start); every mutation carries an idempotency key and refetches the
+ * opportunity list.
  */
 
 import React, { useState } from 'react';
@@ -31,6 +34,7 @@ import { ErrorAlert } from '../components/ErrorAlert';
 import { EmptyState } from '../components/EmptyState';
 import { PageHeader } from '../components/PageHeader';
 import { GET_CAMPAIGN } from '../lib/graphql';
+import { STATUS_LABELS } from '../lib/showAndSellStatus';
 import {
   SCOUT_CAMPAIGN_OPPORTUNITIES,
   SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
@@ -45,6 +49,7 @@ import type {
   GqlParticipantSignup,
   GqlShowAndSellOpportunity,
   GqlShowAndSellSlot,
+  GqlShowAndSellStatus,
 } from '../types';
 
 const NO_OPPORTUNITIES_MESSAGE = 'No Show & Sell opportunities available right now.';
@@ -82,9 +87,39 @@ function isSlotFull(slot: GqlShowAndSellSlot): boolean {
   return slot.activeCount >= slot.capacity;
 }
 
-/** Sign-ups open only for scheduled events with room left, and never mid-mutation. */
-function canSignUp(opportunity: GqlShowAndSellOpportunity, slot: GqlShowAndSellSlot, busy: boolean): boolean {
-  return opportunity.effectiveStatus === 'SCHEDULED' && slot.activeCount < slot.capacity && !busy;
+/** The effective statuses that admit a scout's own signup/cancel writes. */
+function isSelfServiceStatus(status: GqlShowAndSellStatus): boolean {
+  return status === 'SCHEDULED' || status === 'ACTIVE';
+}
+
+/** True when the slot's start is still ahead of the given epoch millis. */
+function isSlotUpcoming(slot: GqlShowAndSellSlot, nowMs: number): boolean {
+  return new Date(slot.startAt).getTime() > nowMs;
+}
+
+/** The current epoch millis for the render-time self-service gate. */
+function gateNowMs(): number {
+  return Date.now();
+}
+
+/**
+ * The backend's self-service window: the event is SCHEDULED or ACTIVE and
+ * the slot has not started yet. Sign-up and cancel share this one predicate,
+ * mirroring the handler's single gate, so a scout who could sign up can
+ * always cancel while the slot is still ahead.
+ */
+function canSelfServe(opportunity: GqlShowAndSellOpportunity, slot: GqlShowAndSellSlot, nowMs: number): boolean {
+  return isSelfServiceStatus(opportunity.effectiveStatus) && isSlotUpcoming(slot, nowMs);
+}
+
+/** Sign-ups open for an upcoming slot with room left, and never mid-mutation. */
+function canSignUp(
+  opportunity: GqlShowAndSellOpportunity,
+  slot: GqlShowAndSellSlot,
+  busy: boolean,
+  nowMs: number,
+): boolean {
+  return canSelfServe(opportunity, slot, nowMs) && !isSlotFull(slot) && !busy;
 }
 
 function campaignsBackPath(campaign: GqlCampaign): string {
@@ -252,7 +287,7 @@ const OpportunitySummary: React.FC<{ opportunity: GqlShowAndSellOpportunity }> =
     <Typography color="text.secondary">
       {formatTimeRange(opportunity.startAt, opportunity.endAt, opportunity.unitTimezone)}
     </Typography>
-    <Chip label={opportunity.effectiveStatus} size="small" />
+    <Chip label={STATUS_LABELS[opportunity.effectiveStatus]} size="small" />
   </Stack>
 );
 
@@ -297,9 +332,10 @@ interface SlotRowProps {
 }
 
 const SlotRow: React.FC<SlotRowProps> = ({ slot, opportunity, busy, onSignUp, onCancel }) => {
+  const nowMs = gateNowMs();
   const signup = findActiveSignup(opportunity, slot.slotId);
-  const signUpEnabled = canSignUp(opportunity, slot, busy);
-  const showCancel = opportunity.effectiveStatus === 'SCHEDULED';
+  const signUpEnabled = canSignUp(opportunity, slot, busy, nowMs);
+  const showCancel = canSelfServe(opportunity, slot, nowMs);
   return (
     <Stack spacing={1}>
       <SlotTimeRow slot={slot} timeZone={opportunity.unitTimezone} />

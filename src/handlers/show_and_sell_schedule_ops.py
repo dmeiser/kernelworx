@@ -1,9 +1,16 @@
 """Show & Sell schedule mutations: slot upsert/delete, scout signup/cancel, work confirmation.
 
 operations -> schedule_ops -> store is the one-way chain; writes commit with their idempotency marker.
+
+Scout self-service writes (signup/cancel) obey the role x state x slot-time
+contract in ``_require_self_service_window``: a unit admin operates on any
+unlocked event, while a scout's own writes need a SCHEDULED or ACTIVE event
+and a slot whose start is still ahead -- the matching windows keep a scout
+from signing up into a past slot and from being trapped past one.
 """
 
 import uuid
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple, cast
 
 # Handle both Lambda (absolute) and unit test (relative) imports.
@@ -34,6 +41,10 @@ _ACTIVE_STATUS = "ACTIVE"
 _CANCELLED_STATUS = "CANCELLED"
 _MEMBER_SK_SEP = "#MEMBER#"
 _UNIT_PK_PREFIX = "UNIT#"
+
+# The effective statuses that admit a scout's own signup/cancel writes. A unit
+# admin is not bound by this set: ``require_not_locked`` alone gates the admin.
+_SELF_SERVICE_STATUSES = frozenset({ss_rules.STATUS_SCHEDULED, ss_rules.STATUS_ACTIVE})
 
 
 def _admin_bundle(arguments: Dict[str, Any], caller_id: str) -> Row:
@@ -99,6 +110,40 @@ def _require_no_commit_conflict(db_profile_id: str, start_at: str, end_at: str, 
         raise AppError(ErrorCode.CONFLICT, f"Scout {db_profile_id} already has a commitment overlapping this window")
 
 
+def _slot_under_way(slot: OptRow, now: str) -> bool:
+    """True when the slot's start instant is at or before ``now`` (both canonical UTC).
+
+    A slot the event no longer carries (``None``) has no start to judge and is
+    never under way: the caller's status gate still applies to it.
+    """
+    if slot is None:
+        return False
+    return datetime.fromisoformat(str(slot.get("startAt", ""))) <= datetime.fromisoformat(now)
+
+
+def _require_self_service_window(effective_status: str, slot: OptRow, now: str, action: str, *, is_admin: bool) -> None:
+    """The role x state x slot-time gate for scout self-service writes (signup/cancel).
+
+    A unit admin operates on any event that is not FINALIZED/CANCELLED -- the
+    caller has already run ``require_not_locked`` -- so the admin path returns
+    immediately. A non-admin scout may ``action`` only while the event is
+    SCHEDULED or ACTIVE and the slot's start is still ahead of ``now``: an
+    ENDED or REOPENED event, or a slot already under way, refuses the write.
+    Signup and cancel share this one gate, so a scout who could sign up can
+    always cancel while the slot is still ahead, and nobody is trapped past
+    the start without an admin able to release them.
+    """
+    if is_admin:
+        return
+    if effective_status not in _SELF_SERVICE_STATUSES:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            f"Scouts can only {action} on a SCHEDULED or ACTIVE Show & Sell event, not {effective_status}",
+        )
+    if _slot_under_way(slot, now):
+        raise AppError(ErrorCode.CONFLICT, f"Scouts can only {action} for a slot that has not started yet")
+
+
 def _guard_versions(signups: Rows) -> Dict[str, int]:
     """The scout guard version of every signup row, keyed by profile id."""
     return {str(s["profileId"]): store._guard_version(str(s["profileId"])) for s in signups}
@@ -107,12 +152,28 @@ def _guard_versions(signups: Rows) -> Dict[str, int]:
 def _revalidate_edit_window(
     bundle: Row, event_id: str, old: OptRow, new_start: str, new_end: str
 ) -> Tuple[Rows, Dict[str, int]]:
-    """Re-check a moved slot's ACTIVE signups; guard versions are read before the scans."""
+    """Re-check a moved slot's ACTIVE signups; guard versions are read before the scans.
+
+    The new window must also stay at least as wide as every ACTIVE signup's
+    confirmed work (``actualMinutes``): the finalization credit math and the
+    work-confirmation validation both assume ``actualMinutes`` never exceeds
+    the slot's whole-minute duration, so shrinking below a confirmed signup's
+    minutes is a CONFLICT refused before anything is queued.
+    """
     if old is None or (new_start == str(old.get("startAt")) and new_end == str(old.get("endAt"))):
         return [], {}
     slot_id = str(old.get("slotId", ""))
     signups = _active_signups(bundle["pk"], f"{store._SIGNUP_PREFIX}{event_id}#{slot_id}#")
     guards = _guard_versions(signups)
+    new_minutes = ss_rules.slot_duration_minutes(new_start, new_end)
+    for signup_row in signups:
+        confirmed = store._int_of(signup_row.get("actualMinutes"))
+        if confirmed > new_minutes:
+            raise AppError(
+                ErrorCode.CONFLICT,
+                f"Slot window cannot drop below {confirmed} confirmed work minutes: "
+                f"the new window spans {new_minutes} minutes",
+            )
     for signup_row in signups:
         _require_no_commit_conflict(str(signup_row["profileId"]), new_start, new_end, event_id, slot_id)
     return signups, guards
@@ -140,7 +201,7 @@ def upsert_show_and_sell_slot(arguments: Dict[str, Any], caller_id: str) -> Any:
         return dict(replay)
     event, now = bundle["event"], store._now_canonical()
     # §4.3: slots are an operational edit — locked only on FINALIZED/CANCELLED.
-    ss_rules.require_not_locked(store._effective_status(event, now), "upsert slots")
+    ss_rules.require_not_locked(store._effective_status(event, now), "upsert slots on")
     slots = list(event.get("slots") or [])
     slot_id = payment._clean_text(arguments, "slotId") if arguments.get("slotId") is not None else None
     write, old = _resolve_slot_edit(event, slots, arguments, slot_id), _slot_by_id(slots, slot_id)
@@ -170,7 +231,7 @@ def delete_show_and_sell_slot(arguments: Dict[str, Any], caller_id: str) -> Any:
         return dict(replay)
     event, now = bundle["event"], store._now_canonical()
     # §4.3: slots are an operational edit — locked only on FINALIZED/CANCELLED.
-    ss_rules.require_not_locked(store._effective_status(event, now), "delete slots")
+    ss_rules.require_not_locked(store._effective_status(event, now), "delete slots from")
     slot_id, slots = payment._clean_text(arguments, "slotId"), list(event.get("slots") or [])
     ss_rules.validate_slot_delete(slots, slot_id)
     expected_version = store._require_non_neg_int(arguments.get("expectedVersion"), "expectedVersion")
@@ -249,17 +310,21 @@ def signup_scout_for_show_and_sell_slot(arguments: Dict[str, Any], caller_id: st
     db_profile_id = ensure_profile_id(payment._clean_text(arguments, "profileId"))
     db_campaign_id = ensure_campaign_id(payment._clean_text(arguments, "campaignId"))
     assert db_profile_id is not None and db_campaign_id is not None  # pragma: no cover
-    store._authorize_unit_or_profile_write(bundle["unitId"], db_profile_id, caller_id)
+    is_admin = store._authorize_unit_or_profile_write(bundle["unitId"], db_profile_id, caller_id)
     if (replay := store._check_replay(arguments, caller_id, "signupScoutForShowAndSellSlot")) is not None:
         return dict(replay)
     event, now = bundle["event"], store._now_canonical()
+    effective = store._effective_status(event, now)
     # §4.3: signups are an operational edit — locked only on FINALIZED/CANCELLED.
-    ss_rules.require_not_locked(store._effective_status(event, now), "sign up")
+    ss_rules.require_not_locked(effective, "sign up for")
     slot_id, event_id = payment._clean_text(arguments, "slotId"), str(event.get("showAndSellId", ""))
     _require_membership(bundle, db_profile_id, db_campaign_id)
     slot = _slot_by_id(event.get("slots"), slot_id)
     if slot is None or store._int_of(slot.get("activeCount")) >= store._int_of(slot.get("capacity")):
         raise AppError(ErrorCode.CONFLICT, "The slot does not exist or is already full")
+    # The role x state x slot-time contract: the admin runs any unlocked event;
+    # the scout's own signup needs SCHEDULED/ACTIVE and a slot still ahead.
+    _require_self_service_window(effective, slot, now, "sign up", is_admin=is_admin)
     prev_version = _require_signup_free(bundle, event_id, slot_id, db_profile_id)
     # The guard version is read BEFORE the conflict scan: a concurrent commitment
     # write between the two fails the transaction's CAS instead of ordering behind it.
@@ -309,10 +374,15 @@ def cancel_show_and_sell_signup(arguments: Dict[str, Any], caller_id: str) -> An
         return dict(replay)
     event, now = bundle["event"], store._now_canonical()
     effective = store._effective_status(event, now)
-    ss_rules.require_not_locked(effective, "cancel a signup")
-    if not is_admin:
-        ss_rules.require_scheduled(effective, "cancel a signup")
+    ss_rules.require_not_locked(effective, "cancel a signup for")
     slot_id, event_id = payment._clean_text(arguments, "slotId"), str(event.get("showAndSellId", ""))
+    # The self-cancel window mirrors signup exactly (same gate, same inputs):
+    # SCHEDULED/ACTIVE and a slot still ahead. A slot the event no longer
+    # carries has no start to judge, so an orphaned signup stays cancellable
+    # by its scout rather than trapping it behind an admin.
+    _require_self_service_window(
+        effective, _slot_by_id(list(event.get("slots") or []), slot_id), now, "cancel a signup", is_admin=is_admin
+    )
     expected_version = store._require_non_neg_int(arguments.get("expectedVersion"), "expectedVersion")
     signup = _require_active_signup(bundle, event_id, slot_id, db_profile_id, expected_version)
     guard_version, event_version = store._guard_version(db_profile_id), store._int_of(event.get("version"))
