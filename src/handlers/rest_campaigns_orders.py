@@ -5,7 +5,7 @@ import json
 import re
 import secrets
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
@@ -15,6 +15,7 @@ from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import compute_line_subtotal_cents, parse_stored_cents
+    from src.domain.orders import CustodyConsumptionPlan, plan_scout_custody_consumption, validate_fulfillment_mode
     from src.storage.uow import TransactUnitOfWork
     from src.utils.auth import _is_profile_owner, _is_share_valid, normalize_permissions
     from src.utils.dynamodb import tables
@@ -30,11 +31,12 @@ if TYPE_CHECKING:  # pragma: no cover
     )
     from src.utils.order_keys import build_order_id
     from src.utils.pagination import query_all_items
-    from src.utils.unit_auth import resolve_active_unit_origin
+    from src.utils.unit_auth import has_active_campaign_join_guard, resolve_active_unit_origin
     from src.utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
 else:  # pragma: no cover
     try:
         from domain.money import compute_line_subtotal_cents, parse_stored_cents
+        from domain.orders import CustodyConsumptionPlan, plan_scout_custody_consumption, validate_fulfillment_mode
         from storage.uow import TransactUnitOfWork
         from utils.auth import _is_profile_owner, _is_share_valid, normalize_permissions
         from utils.dynamodb import tables
@@ -50,10 +52,11 @@ else:  # pragma: no cover
         )
         from utils.order_keys import build_order_id
         from utils.pagination import query_all_items
-        from utils.unit_auth import resolve_active_unit_origin
+        from utils.unit_auth import has_active_campaign_join_guard, resolve_active_unit_origin
         from utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
     except ModuleNotFoundError:
         from ..domain.money import compute_line_subtotal_cents, parse_stored_cents
+        from ..domain.orders import CustodyConsumptionPlan, plan_scout_custody_consumption, validate_fulfillment_mode
         from ..storage.uow import TransactUnitOfWork
         from ..utils.auth import _is_profile_owner, _is_share_valid, normalize_permissions
         from ..utils.dynamodb import tables
@@ -69,7 +72,7 @@ else:  # pragma: no cover
         )
         from ..utils.order_keys import build_order_id
         from ..utils.pagination import query_all_items
-        from ..utils.unit_auth import resolve_active_unit_origin
+        from ..utils.unit_auth import has_active_campaign_join_guard, resolve_active_unit_origin
         from ..utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
 
 from .campaign_operations import _verify_campaign_deleted, _verify_order_keys_deleted, delete_order_keys
@@ -897,11 +900,7 @@ def _campaign_core_patch(body: Mapping[str, Any], caller_id: str, campaign: Mapp
 
 
 def _guard_catalog_change_not_joined(campaign: Mapping[str, Any]) -> None:
-    guard = tables.units.get_item(
-        Key={"pk": f"CAMPAIGN_JOIN#{campaign['campaignId']}", "sk": "GUARD"},
-        ConsistentRead=True,
-    ).get("Item")
-    if guard and guard.get("activeUnitCampaignId"):
+    if has_active_campaign_join_guard(str(campaign["campaignId"])):
         raise AppError(ErrorCode.CONFLICT, "Cannot change catalogId while campaign is joined to a Unit Campaign")
 
 
@@ -1261,12 +1260,133 @@ def list_campaign_orders(req: HttpRequest) -> HttpResponse:
     return _list_campaign_orders_impl(req, campaign)
 
 
+def _actor_label(req: HttpRequest, caller_id: str) -> str:
+    raw_email = req.claims.get("email")
+    if isinstance(raw_email, str) and raw_email.strip():
+        return raw_email.strip()
+    return caller_id
+
+
+def _load_scout_custody(
+    uc_id: str, db_pid: str, lines: Sequence[Mapping[str, Any]]
+) -> tuple[dict[str, int], dict[str, int]]:
+    custody_by_product: dict[str, int] = {}
+    versions_by_product: dict[str, int] = {}
+    for product_id in dict.fromkeys(str(line["productId"]) for line in lines):
+        item = tables.unit_campaign_ledger.get_item(
+            Key={"pk": uc_id, "sk": f"CUSTODY#{db_pid}#{product_id}"},
+            ConsistentRead=True,
+        ).get("Item")
+        if isinstance(item, Mapping):
+            custody_by_product[product_id] = max(0, _int_or_zero(item.get("withScoutQty")))
+            versions_by_product[product_id] = _int_or_zero(item.get("version"))
+    return custody_by_product, versions_by_product
+
+
+def _attach_custody_ledger_writes(
+    uow: TransactUnitOfWork,
+    *,
+    uc_id: str,
+    db_pid: str,
+    order_id: str,
+    caller_id: str,
+    actor_label: str,
+    now: str,
+    plan: CustodyConsumptionPlan,
+    custody_versions: Mapping[str, int],
+) -> None:
+    ledger_table = tables.unit_campaign_ledger.table_name
+    for product_id, qty_consumed in plan.custody_decrements.items():
+        uow.update(
+            ledger_table,
+            {"pk": uc_id, "sk": f"CUSTODY#{db_pid}#{product_id}"},
+            "SET withScoutQty = withScoutQty - :qty, version = version + :one, updatedAt = :now",
+            condition_expression="version = :expected_ver AND withScoutQty >= :qty",
+            expression_attribute_values={
+                ":qty": qty_consumed,
+                ":one": 1,
+                ":now": now,
+                ":expected_ver": custody_versions[product_id],
+            },
+        )
+    for entry in plan.new_fulfillments:
+        uow.put(
+            ledger_table,
+            {
+                "pk": uc_id,
+                "sk": f"MOV#{now}#{entry['movementId']}",
+                "unitCampaignId": uc_id,
+                "movementId": entry["movementId"],
+                "movementType": "SCOUT_CUSTODY_ORDER_FULFILLMENT",
+                "orderId": order_id,
+                "lineItemId": entry["lineItemId"],
+                "profileId": db_pid,
+                "productId": entry["productId"],
+                "quantityDelta": -int(entry["quantity"]),
+                "actorAccountId": caller_id,
+                "actorLabel": actor_label,
+                "reason": entry["reason"],
+                "occurredAt": now,
+            },
+            condition_expression="attribute_not_exists(pk)",
+        )
+
+
+def _apply_custody_consumption(
+    uow: TransactUnitOfWork,
+    *,
+    req: HttpRequest,
+    caller_id: str,
+    db_pid: str,
+    order_id: str,
+    lines: Sequence[Mapping[str, Any]],
+    order_item: dict[str, Any],
+    unit_origin: Mapping[str, Any],
+    now: str,
+) -> bool:
+    uc_id = unit_origin.get("unitCampaignId")
+    if not uc_id:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Scout custody fulfillment requires an active Unit Campaign membership",
+            details={"subcode": "NOT_JOINED_TO_UNIT_CAMPAIGN"},
+        )
+    uc_id_str = str(uc_id)
+    custody_by_product, custody_versions = _load_scout_custody(uc_id_str, db_pid, lines)
+    actor_label = _actor_label(req, caller_id)
+    plan = plan_scout_custody_consumption(
+        lines,
+        custody_by_product,
+        actor_account_id=caller_id,
+        actor_label=actor_label,
+        created_at=now,
+        id_factory=lambda: str(uuid.uuid4()),
+    )
+    order_item["lineItems"] = plan.updated_lines
+    order_item["fulfillments"] = plan.new_fulfillments
+    order_item["fulfillmentVersion"] = plan.fulfillment_version
+    order_item["fulfillmentMode"] = "CONSUME_SCOUT_CUSTODY"
+    _attach_custody_ledger_writes(
+        uow,
+        uc_id=uc_id_str,
+        db_pid=db_pid,
+        order_id=order_id,
+        caller_id=caller_id,
+        actor_label=actor_label,
+        now=now,
+        plan=plan,
+        custody_versions=custody_versions,
+    )
+    return bool(plan.custody_decrements)
+
+
 @router.route("POST", "/api/v1/campaigns/{campaignId}/orders")
 def create_order(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
     campaign = _load_campaign_for_write(caller_id, req.path_params["campaignId"])
     body = _body(req)
     _check_no_price_fields(body)
+    fulfillment_mode = validate_fulfillment_mode(body.get("fulfillmentMode"))
     order_date, canonical_utc = _normalize_order_date(body.get("orderDate"))
     customer_fields = _create_customer_fields(body, order_date)
     products_map = _catalog_products_map(campaign)
@@ -1275,7 +1395,8 @@ def create_order(req: HttpRequest) -> HttpResponse:
     db_pid = str(campaign["profileId"])
     order_id = cast(str, build_order_id(db_cid, str(uuid.uuid4())))
     now = _now_iso()
-    order_item = {
+    unit_origin = resolve_active_unit_origin(db_cid, campaign)
+    order_item: dict[str, Any] = {
         "orderId": order_id,
         "profileId": db_pid,
         "campaignId": db_cid,
@@ -1287,9 +1408,22 @@ def create_order(req: HttpRequest) -> HttpResponse:
         "createdAt": now,
         "updatedAt": now,
         **customer_fields,
-        **resolve_active_unit_origin(db_cid, campaign),
+        **unit_origin,
     }
     uow = TransactUnitOfWork()
+    has_custody_writes = False
+    if fulfillment_mode == "CONSUME_SCOUT_CUSTODY":
+        has_custody_writes = _apply_custody_consumption(
+            uow,
+            req=req,
+            caller_id=caller_id,
+            db_pid=db_pid,
+            order_id=order_id,
+            lines=lines,
+            order_item=order_item,
+            unit_origin=unit_origin,
+            now=now,
+        )
     uow.put(tables.orders.table_name, order_item, condition_expression="attribute_not_exists(orderId)")
     uow.update(
         tables.campaigns.table_name,
@@ -1298,7 +1432,13 @@ def create_order(req: HttpRequest) -> HttpResponse:
         condition_expression="attribute_exists(campaignId)",
         expression_attribute_values={":one": 1, ":rev": total_cents},
     )
-    uow.commit()
+    if has_custody_writes:
+        uow.commit(
+            conflict_subcode="CUSTODY_CHANGED",
+            conflict_message="Scout custody balance changed concurrently — please retry",
+        )
+    else:
+        uow.commit()
     return json_response(_order_view(order_item), status_code=201)
 
 
@@ -1364,11 +1504,7 @@ def _campaign_has_custody(campaign: Mapping[str, Any], db_cid: str) -> bool:
 
 def _delete_campaign_impl(campaign: Mapping[str, Any]) -> HttpResponse:
     db_cid = str(campaign["campaignId"])
-    guard = tables.units.get_item(
-        Key={"pk": f"CAMPAIGN_JOIN#{db_cid}", "sk": "GUARD"},
-        ConsistentRead=True,
-    ).get("Item")
-    if guard and guard.get("activeUnitCampaignId"):
+    if has_active_campaign_join_guard(db_cid):
         raise AppError(ErrorCode.CONFLICT, "Cannot delete campaign joined to a Unit Campaign")
     if _campaign_has_custody(campaign, db_cid):
         raise AppError(ErrorCode.CONFLICT, "Cannot delete campaign with Scout custody inventory balance")

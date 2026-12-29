@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -93,6 +93,7 @@ _UNIT_PATCH_COPY_KEYS: tuple[str, ...] = (
     "splitDefault",
     "councilNeedBasis",
 )
+_UNIT_CAMPAIGN_TABS: tuple[str, ...] = ("overview", "inventory", "fulfillment")
 _BOOL_STRINGS: dict[str, bool] = {"true": True, "false": False}
 
 
@@ -155,6 +156,15 @@ def _is_version_mismatch(exc: AppError) -> bool:
 
 def _version_mismatch_headers() -> dict[str, str]:
     return {"HX-Retarget": "#kw-main-content", "HX-Reswap": "innerHTML"}
+
+
+def _uc_version_mismatch_headers() -> dict[str, str]:
+    return {"HX-Retarget": "#kw-uc-tab-panel", "HX-Reswap": "innerHTML"}
+
+
+def _active_uc_tab(raw: str | None) -> str:
+    candidate = (raw or "").strip().lower()
+    return candidate if candidate in _UNIT_CAMPAIGN_TABS else "overview"
 
 
 def _normalize_state_input(raw_state: Any) -> Any:
@@ -373,12 +383,17 @@ def _detail_html(
     )
 
 
+def _active_custom_payment_methods(payment_methods: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [pm for pm in payment_methods if not pm.get("isBuiltIn") and pm.get("isActive")]
+
+
 def _campaign_detail_html(
     req: HttpRequest,
     *,
     campaign_error: str | None = None,
     status_code: int = 200,
     extra_headers: Mapping[str, str] | None = None,
+    include_oob_header: bool = False,
 ) -> HttpResponse:
     from . import rest_units as ops
 
@@ -393,9 +408,23 @@ def _campaign_detail_html(
         unit=campaign["unit"],
         members=campaign["members"],
         builtin_payment_methods=[pm for pm in payment_methods if pm.get("isBuiltIn")],
-        active_custom_payment_methods=[pm for pm in payment_methods if not pm.get("isBuiltIn") and pm.get("isActive")],
+        active_custom_payment_methods=_active_custom_payment_methods(payment_methods),
         campaign_error=campaign_error,
         format_date=_format_short_date,
+        include_oob_header=include_oob_header,
+    )
+
+
+def _campaign_shell_html(req: HttpRequest) -> HttpResponse:
+    from . import rest_units as ops
+
+    campaign = parse_json_response(ops.get_unit_campaign(_child_request(req)))
+    return render_ui(
+        "units/campaign_shell.html",
+        cache_control=_NO_STORE,
+        campaign=campaign,
+        unit=campaign["unit"],
+        active_tab=_active_uc_tab(req.query_params.get("tab")),
     )
 
 
@@ -707,6 +736,16 @@ def register_ui_routes(router: Router) -> None:
 
     @router.route(
         "GET",
+        "/api/ui/units/{unitId}/campaigns/{unitCampaignId}/shell",
+        auth="cognito",
+        require_mfa=False,
+        cache_control=_NO_STORE,
+    )
+    def ui_get_unit_campaign_shell(req: HttpRequest) -> HttpResponse:
+        return _campaign_shell_html(req)
+
+    @router.route(
+        "GET",
         "/api/ui/units/{unitId}/campaigns/{unitCampaignId}",
         auth="cognito",
         require_mfa=False,
@@ -731,10 +770,11 @@ def register_ui_routes(router: Router) -> None:
                     req,
                     campaign_error="This Unit Campaign was updated elsewhere. The view has been refreshed — please try again.",
                     status_code=409,
-                    extra_headers=_version_mismatch_headers(),
+                    extra_headers=_uc_version_mismatch_headers(),
+                    include_oob_header=True,
                 )
             raise
-        return _with_toast(_campaign_detail_html(req), "Unit Campaign updated")
+        return _with_toast(_campaign_detail_html(req, include_oob_header=True), "Unit Campaign updated")
 
     @router.route(
         "DELETE",

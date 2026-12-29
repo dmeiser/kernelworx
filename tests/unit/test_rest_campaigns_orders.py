@@ -2047,3 +2047,256 @@ def test_campaign_date_unit_and_shared_immutability_validation(ddb: Any) -> None
         code, body = _call("PATCH", shared_url, {field: val})
         assert code == 400 and body["errorCode"] == "INVALID_INPUT"
     assert _call("PATCH", shared_url, {"campaignName": "Still Editable"})[0] == 200
+
+
+LEDGER_TABLE = "kernelworx-unit-campaign-ledger-ue1-dev"
+
+
+def _call_with_claims(
+    method: str,
+    path: str,
+    body: Any = None,
+    *,
+    sub: str = OWNER_SUB,
+    email: Any = None,
+) -> tuple[int, Any]:
+    claims: dict[str, Any] = {"sub": sub, "token_use": "id", "mfa": True}
+    if email is not None:
+        claims["email"] = email
+    event = {
+        "httpMethod": method,
+        "path": path,
+        "headers": {"content-type": "application/json", "x-requested-with": "fetch"},
+        "queryStringParameters": {},
+        "requestContext": {"authorizer": {"claims": claims}, "requestId": "req-custody"},
+        "body": json.dumps(body) if body is not None else "",
+    }
+    resp = mod.lambda_handler(event, None)
+    text = resp.get("body", "")
+    return resp["statusCode"], (json.loads(text) if text else None)
+
+
+def _seed_joined_campaign_with_custody(
+    ddb: Any,
+    campaign_id: str,
+    uc_id: str,
+    custody: dict[str, tuple[int, int]] | None = None,
+) -> None:
+    _seed_campaign(ddb, "PROFILE#p1", campaign_id)
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={
+            "pk": f"CAMPAIGN_JOIN#{campaign_id}",
+            "sk": "GUARD",
+            "activeUnitCampaignId": uc_id,
+            "unitId": "UNIT#u1",
+        }
+    )
+    ledger = ddb.Table(LEDGER_TABLE)
+    for product_id, (qty, version) in (custody or {}).items():
+        ledger.put_item(
+            Item={
+                "pk": uc_id,
+                "sk": f"CUSTODY#PROFILE#p1#{product_id}",
+                "unitCampaignId": uc_id,
+                "profileId": "PROFILE#p1",
+                "productId": product_id,
+                "withScoutQty": qty,
+                "version": version,
+            }
+        )
+
+
+def _list_ledger_movements(ddb: Any, uc_id: str) -> list[dict[str, Any]]:
+    resp = ddb.Table(LEDGER_TABLE).query(
+        KeyConditionExpression="pk = :pk AND begins_with(sk, :prefix)",
+        ExpressionAttributeValues={":pk": uc_id, ":prefix": "MOV#"},
+    )
+    return list(resp.get("Items") or [])
+
+
+def test_create_order_consume_scout_custody_full_partial_zero_and_duplicates(ddb: Any) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    ledger = ddb.Table(LEDGER_TABLE)
+
+    _seed_joined_campaign_with_custody(
+        ddb, "CAMPAIGN#cust-full", "UC#full", {"PRODUCT#p1": (5, 2), "PRODUCT#p2": (3, 1)}
+    )
+    code, order = _call_with_claims(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#cust-full/orders",
+        _valid_order_body(
+            fulfillmentMode="CONSUME_SCOUT_CUSTODY",
+            lineItems=[
+                {"productId": "PRODUCT#p1", "quantity": 2},
+                {"productId": "PRODUCT#p2", "quantity": 1},
+            ],
+        ),
+        email="  scout@example.com  ",
+    )
+    assert code == 201
+    assert order["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
+    assert order["fulfillmentVersion"] == 1
+    assert order["unitCampaignId"] == "UC#full"
+    assert order["unitId"] == "UNIT#u1"
+    assert [li["fulfilledQuantity"] for li in order["lineItems"]] == [2, 1]
+    assert len(order["fulfillments"]) == 2
+    assert all(f["source"] == "SCOUT_CUSTODY" for f in order["fulfillments"])
+    assert all(f["actorLabel"] == "scout@example.com" for f in order["fulfillments"])
+    p1_custody = ledger.get_item(Key={"pk": "UC#full", "sk": "CUSTODY#PROFILE#p1#PRODUCT#p1"})["Item"]
+    p2_custody = ledger.get_item(Key={"pk": "UC#full", "sk": "CUSTODY#PROFILE#p1#PRODUCT#p2"})["Item"]
+    assert int(p1_custody["withScoutQty"]) == 3 and int(p1_custody["version"]) == 3
+    assert int(p2_custody["withScoutQty"]) == 2 and int(p2_custody["version"]) == 2
+    movements = _list_ledger_movements(ddb, "UC#full")
+    assert len(movements) == 2
+    movements_by_id = {m["movementId"]: m for m in movements}
+    for rec in order["fulfillments"]:
+        mov = movements_by_id[rec["movementId"]]
+        assert mov["movementType"] == "SCOUT_CUSTODY_ORDER_FULFILLMENT"
+        assert mov["orderId"] == order["orderId"]
+        assert mov["lineItemId"] == rec["lineItemId"]
+        assert mov["profileId"] == "PROFILE#p1"
+        assert mov["productId"] == rec["productId"]
+        assert int(mov["quantityDelta"]) == -int(rec["quantity"])
+        assert mov["actorAccountId"] == OWNER_ACCOUNT
+        assert mov["actorLabel"] == "scout@example.com"
+        assert mov["reason"] == rec["reason"]
+        assert mov["sk"] == f"MOV#{order['createdAt']}#{rec['movementId']}"
+
+    _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#cust-part", "UC#part", {"PRODUCT#p1": (2, 4)})
+    p_code, p_order = _call_with_claims(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#cust-part/orders",
+        _valid_order_body(
+            fulfillmentMode="CONSUME_SCOUT_CUSTODY",
+            lineItems=[
+                {"productId": "PRODUCT#p1", "quantity": 1},
+                {"productId": "PRODUCT#p1", "quantity": 3},
+                {"productId": "PRODUCT#p2", "quantity": 2},
+            ],
+        ),
+        email="   ",
+    )
+    assert p_code == 201
+    assert p_order["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
+    assert p_order["fulfillmentVersion"] == 1
+    assert [li["fulfilledQuantity"] for li in p_order["lineItems"]] == [1, 1, 0]
+    assert len(p_order["fulfillments"]) == 2
+    assert all(f["actorLabel"] == OWNER_ACCOUNT for f in p_order["fulfillments"])
+    p1_part = ledger.get_item(Key={"pk": "UC#part", "sk": "CUSTODY#PROFILE#p1#PRODUCT#p1"})["Item"]
+    assert int(p1_part["withScoutQty"]) == 0 and int(p1_part["version"]) == 5
+    part_movements = _list_ledger_movements(ddb, "UC#part")
+    assert len(part_movements) == 2
+    assert sorted(int(m["quantityDelta"]) for m in part_movements) == [-1, -1]
+
+    _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#cust-zero", "UC#zero", {"PRODUCT#p1": (0, 1)})
+    z_code, z_order = _call_with_claims(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#cust-zero/orders",
+        _valid_order_body(
+            fulfillmentMode="CONSUME_SCOUT_CUSTODY",
+            lineItems=[
+                {"productId": "PRODUCT#p1", "quantity": 2},
+                {"productId": "PRODUCT#p2", "quantity": 1},
+            ],
+        ),
+        email=None,
+    )
+    assert z_code == 201
+    assert z_order["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
+    assert z_order["fulfillmentVersion"] == 0
+    assert z_order["fulfillments"] == []
+    assert [li["fulfilledQuantity"] for li in z_order["lineItems"]] == [0, 0]
+    assert _list_ledger_movements(ddb, "UC#zero") == []
+
+    std_code, std_order = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#cust-full/orders",
+        _valid_order_body(fulfillmentMode="STANDARD", lineItems=[{"productId": "PRODUCT#p1", "quantity": 1}]),
+    )
+    assert std_code == 201
+    assert "fulfillmentMode" not in std_order
+    assert std_order["lineItems"][0]["fulfilledQuantity"] == 0
+    assert len(_list_ledger_movements(ddb, "UC#full")) == 2
+
+
+def test_create_order_consume_scout_custody_errors_conflict_and_iam_scope(
+    ddb: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.unit.test_rest_role_scopes import DynamoDbAndS3CallRecorder, assert_within_role_scope
+
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#unjoined")
+
+    bad_mode_code, _ = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#unjoined/orders",
+        _valid_order_body(fulfillmentMode="INVALID_MODE"),
+    )
+    assert bad_mode_code == 400
+
+    unjoined_code, unjoined_body = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#unjoined/orders",
+        _valid_order_body(fulfillmentMode="CONSUME_SCOUT_CUSTODY"),
+    )
+    assert unjoined_code == 409
+    assert unjoined_body["errorCode"] == "CONFLICT"
+    assert unjoined_body["error"]["details"]["subcode"] == "NOT_JOINED_TO_UNIT_CAMPAIGN"
+
+    _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#cust-race", "UC#race", {"PRODUCT#p1": (3, 1)})
+    orig_commit = mod.TransactUnitOfWork.commit
+
+    def _bump_custody_then_commit(self: Any, **kwargs: Any) -> Any:
+        ddb.Table(LEDGER_TABLE).update_item(
+            Key={"pk": "UC#race", "sk": "CUSTODY#PROFILE#p1#PRODUCT#p1"},
+            UpdateExpression="SET version = :v, withScoutQty = :q",
+            ExpressionAttributeValues={":v": 2, ":q": 1},
+        )
+        return orig_commit(self, **kwargs)
+
+    monkeypatch.setattr(mod.TransactUnitOfWork, "commit", _bump_custody_then_commit)
+    race_code, race_body = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#cust-race/orders",
+        _valid_order_body(
+            fulfillmentMode="CONSUME_SCOUT_CUSTODY",
+            lineItems=[{"productId": "PRODUCT#p1", "quantity": 2}],
+        ),
+    )
+    assert race_code == 409
+    assert race_body["errorCode"] == "CONFLICT"
+    assert race_body["error"]["details"]["subcode"] == "CUSTODY_CHANGED"
+    assert _list_ledger_movements(ddb, "UC#race") == []
+    assert int(_get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#cust-race")["totalOrders"]) == 0
+    race_orders = ddb.Table(ORDERS_TABLE).query(
+        KeyConditionExpression="campaignId = :c",
+        ExpressionAttributeValues={":c": "CAMPAIGN#cust-race"},
+    )["Items"]
+    assert race_orders == []
+    monkeypatch.setattr(mod.TransactUnitOfWork, "commit", orig_commit)
+
+    _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#cust-scope", "UC#scope", {"PRODUCT#p1": (4, 0)})
+    recorder = DynamoDbAndS3CallRecorder(monkeypatch)
+    recorder.attach()
+    scope_code, _ = _call_with_claims(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#cust-scope/orders",
+        _valid_order_body(
+            fulfillmentMode="CONSUME_SCOUT_CUSTODY",
+            lineItems=[{"productId": "PRODUCT#p1", "quantity": 2}],
+        ),
+        email="owner@example.com",
+    )
+    assert scope_code == 201
+    assert_within_role_scope("lambda_campaign_execution", recorder)
+    unit_writes = [
+        (action, resource)
+        for action, resource in recorder.dynamodb_checks
+        if resource.endswith(f"/{UNITS_TABLE}") and action not in {"dynamodb:GetItem", "dynamodb:Query"}
+    ]
+    assert unit_writes == []
+    account_calls = [table for _, table in recorder.dynamodb_calls if table == "kernelworx-accounts-ue1-dev"]
+    assert account_calls == []

@@ -45,6 +45,7 @@ _EXPECTED_UI_ROUTES = [
     ("POST", "/api/ui/units/{unitId}/payment-methods/{paymentMethodId}"),
     ("DELETE", "/api/ui/units/{unitId}/payment-methods/{paymentMethodId}/qr"),
     ("POST", "/api/ui/units/{unitId}/campaigns"),
+    ("GET", "/api/ui/units/{unitId}/campaigns/{unitCampaignId}/shell"),
     ("GET", "/api/ui/units/{unitId}/campaigns/{unitCampaignId}"),
     ("POST", "/api/ui/units/{unitId}/campaigns/{unitCampaignId}"),
     ("DELETE", "/api/ui/units/{unitId}/campaigns/{unitCampaignId}/members/{profileId}"),
@@ -237,7 +238,7 @@ def test_ui_routes_static_precedence_and_security_headers() -> None:
 
 def test_templates_security_and_accept_invite_attribute() -> None:
     templates = sorted(UNITS_TEMPLATES_DIR.glob("*.html"))
-    assert len(templates) == 8
+    assert len(templates) == 9
     for path in templates:
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"\|\s*safe\b", text, re.IGNORECASE), path
@@ -722,6 +723,10 @@ def test_unit_campaigns_join_roster_and_iam_scope(monkeypatch: pytest.MonkeyPatc
     uc_detail = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}")
     assert uc_detail["statusCode"] == 200
     uc_soup = BeautifulSoup(uc_detail["body"], "html.parser")
+    assert uc_soup.select_one("nav.kw-breadcrumbs") is None
+    assert uc_soup.select_one(".kw-page-header-card") is None
+    assert uc_soup.select_one("[hx-target='#kw-main-content']") is None
+    assert len(uc_soup.select("[hx-target='#kw-uc-tab-panel']")) >= 3
     code_el = uc_soup.select_one("[data-testid='unit-campaign-join-code']")
     assert code_el is not None and code_el.get_text(strip=True) == join_code
     assert uc_soup.select_one(f"button[data-copy-value='{join_code}']") is not None
@@ -753,6 +758,12 @@ def test_unit_campaigns_join_roster_and_iam_scope(monkeypatch: pytest.MonkeyPatc
     assert "Unit Campaign updated" in uc_updated["body"]
     assert "Fall Sale Revised" in uc_updated["body"]
     assert "Reactivate Campaign" in uc_updated["body"]
+    upd_soup = BeautifulSoup(uc_updated["body"], "html.parser")
+    oob_header = upd_soup.select_one("#kw-uc-shell-header")
+    assert oob_header is not None
+    assert oob_header.get("hx-swap-oob") == "outerHTML"
+    assert "Fall Sale Revised (2027)" in oob_header.get_text()
+    assert "Inactive" in oob_header.get_text()
 
     stale_uc = _ui_call(
         "POST",
@@ -760,9 +771,12 @@ def test_unit_campaigns_join_roster_and_iam_scope(monkeypatch: pytest.MonkeyPatc
         form={"expectedVersion": "99", "campaignName": "Stale"},
     )
     assert stale_uc["statusCode"] == 409
-    assert stale_uc["headers"]["HX-Retarget"] == "#kw-main-content"
+    assert stale_uc["headers"]["HX-Retarget"] == "#kw-uc-tab-panel"
     assert stale_uc["headers"]["HX-Reswap"] == "innerHTML"
     assert "This Unit Campaign was updated elsewhere" in stale_uc["body"]
+    stale_soup = BeautifulSoup(stale_uc["body"], "html.parser")
+    stale_oob = stale_soup.select_one("#kw-uc-shell-header")
+    assert stale_oob is not None and stale_oob.get("hx-swap-oob") == "outerHTML"
 
     with patch.object(rest_units, "update_unit_campaign", side_effect=AppError(ErrorCode.CONFLICT, "other uc")):
         other_uc_conflict = _ui_call(
@@ -1033,3 +1047,81 @@ def test_join_preview_template_blocks_missing_and_mismatched_campaigns() -> None
     assert 'data-membership-status="REMOVED_ELSEWHERE"' in mixed_elsewhere_html
     assert "(Original campaign joined to another Unit Campaign — cannot rejoin)" in mixed_elsewhere_html
     assert 'data-membership-campaign-id="CAMPAIGN#taken"' not in mixed_elsewhere_html
+
+
+def test_unit_campaign_shell_tabs_clamping_and_auth() -> None:
+    _seed_catalog("CATALOG#cat-shell", name="Shell Popcorn")
+    unit = _seed_unit(unit_number=88, city="Boulder", display_name="Pack 88 Boulder")
+    enc_uid = _enc(unit["unitId"])
+    status, uc = _v1_call(
+        "POST",
+        f"/api/v1/units/{enc_uid}/campaigns",
+        body={"campaignName": "Fall Shell", "campaignYear": 2026, "catalogId": "CATALOG#cat-shell"},
+    )
+    assert status == 201
+    enc_uc_id = _enc(uc["unitCampaignId"])
+
+    assert _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell", sub=OTHER_SUB)["statusCode"] == 404
+
+    for query, expected_active in (
+        ({}, "Overview"),
+        ({"tab": "overview"}, "Overview"),
+        ({"tab": "inventory"}, "Inventory & Custody"),
+        ({"tab": "fulfillment"}, "Order Fulfillment"),
+        ({"tab": "bogus"}, "Overview"),
+    ):
+        resp = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell", query=query)
+        assert resp["statusCode"] == 200
+        assert resp["headers"]["Cache-Control"] == "no-store"
+        soup = BeautifulSoup(resp["body"], "html.parser")
+        assert soup.select_one("nav.kw-breadcrumbs") is not None
+        header = soup.select_one("#kw-uc-shell-header")
+        assert header is not None and header.get("hx-swap-oob") is None
+        assert "Fall Shell (2026)" in header.get_text()
+        assert "Active" in header.get_text()
+        tablist = soup.select_one("div[role='tablist'][aria-label='Unit campaign tabs'].kw-tabs")
+        assert tablist is not None
+        tabs = tablist.select("button[role='tab']")
+        assert len(tabs) == 3
+        expected_urls = [
+            (
+                f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}",
+                f"/units/{enc_uid}/campaigns/{enc_uc_id}",
+                "Overview",
+            ),
+            (
+                f"/api/ui/inventory/unit-campaigns/{enc_uc_id}/panel",
+                f"/units/{enc_uid}/campaigns/{enc_uc_id}/inventory",
+                "Inventory & Custody",
+            ),
+            (
+                f"/api/ui/inventory/unit-campaigns/{enc_uc_id}/fulfillment",
+                f"/units/{enc_uid}/campaigns/{enc_uc_id}/fulfillment",
+                "Order Fulfillment",
+            ),
+        ]
+        for tab_el, (hx_get, push_url, label) in zip(tabs, expected_urls, strict=True):
+            assert tab_el.get_text(strip=True) == label
+            assert tab_el["hx-get"] == hx_get
+            assert tab_el["hx-target"] == "#kw-uc-tab-panel"
+            assert tab_el["hx-swap"] == "innerHTML"
+            assert tab_el["hx-push-url"] == push_url
+            is_selected = label == expected_active
+            assert tab_el["aria-selected"] == ("true" if is_selected else "false")
+            classes = tab_el.get("class") or []
+            assert ("kw-tab--active" in classes) is is_selected
+        panel = soup.select_one("#kw-uc-tab-panel")
+        assert panel is not None
+        assert panel["role"] == "tabpanel"
+        assert panel.has_attr("data-kw-unit-campaign-panel")
+
+    status, _ = _v1_call(
+        "PATCH",
+        f"/api/v1/units/{enc_uid}/campaigns/{enc_uc_id}",
+        body={"expectedVersion": 1, "isActive": False},
+    )
+    assert status == 200
+    inactive_resp = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell")
+    assert inactive_resp["statusCode"] == 200
+    inactive_header = BeautifulSoup(inactive_resp["body"], "html.parser").select_one("#kw-uc-shell-header")
+    assert inactive_header is not None and "Inactive" in inactive_header.get_text()

@@ -1154,3 +1154,131 @@ def test_ui_campaign_json_patch_guards_and_fresh_managed_catalogs(ddb: Any) -> N
     assert s_create == 200 and "Fresh Managed" in html_create
     s_opts, html_opts, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23json-no-unit/catalog-options")
     assert s_opts == 200 and "Fresh Managed" in html_opts
+
+
+def test_order_editor_custody_toggle_and_form_submission(ddb: Any) -> None:
+    _seed_account(ddb)
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#unjoined")
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#joined")
+    _seed_order(ddb, campaign_id="CAMPAIGN#joined", order_id="ORDER#joined#o1")
+
+    ddb.Table("kernelworx-units-ue1-dev").put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#joined",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#ui-1",
+            "unitId": "UNIT#u1",
+        }
+    )
+
+    s_unjoined, html_unjoined, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23unjoined/orders/new")
+    assert s_unjoined == 200
+    assert 'data-testid="consume-scout-custody-toggle"' not in html_unjoined
+    assert "Consume Scout Custody" not in html_unjoined
+
+    s_edit, html_edit, _ = _call_ui("GET", "/api/ui/campaigns/orders/ORDER%23joined%23o1/edit")
+    assert s_edit == 200
+    assert 'data-testid="consume-scout-custody-toggle"' not in html_edit
+    assert "Consume Scout Custody" not in html_edit
+
+    s_empty, html_empty, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23joined/orders/new")
+    assert s_empty == 200
+    assert 'data-testid="consume-scout-custody-toggle"' in html_empty
+    assert "Consume Scout Custody" in html_empty
+    assert "No stock currently in Scout custody" in html_empty
+
+    ledger = ddb.Table("kernelworx-unit-campaign-ledger-ue1-dev")
+    ledger.put_item(
+        Item={
+            "pk": "UC#ui-1",
+            "sk": "CUSTODY#PROFILE#p1#PRODUCT#p1",
+            "productId": "PRODUCT#p1",
+            "withScoutQty": 4,
+            "version": 1,
+        }
+    )
+    ledger.put_item(
+        Item={
+            "pk": "UC#ui-1",
+            "sk": "CUSTODY#PROFILE#p1#PRODUCT#p2",
+            "productId": "PRODUCT#p2",
+            "withScoutQty": 0,
+            "version": 1,
+        }
+    )
+    ledger.put_item(
+        Item={
+            "pk": "UC#ui-1",
+            "sk": "CUSTODY#PROFILE#p1#PRODUCT#mystery",
+            "withScoutQty": 2,
+            "version": 1,
+        }
+    )
+
+    s_bal, html_bal, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23joined/orders/new")
+    assert s_bal == 200
+    assert 'data-testid="consume-scout-custody-toggle"' in html_bal
+    assert "Popcorn: 4" in html_bal
+    assert "PRODUCT#mystery: 2" in html_bal
+    assert "Caramel:" not in html_bal
+    assert "No stock currently in Scout custody" not in html_bal
+    assert html_bal.index("Popcorn: 4") < html_bal.index("PRODUCT#mystery: 2")
+
+    s_post_cb, _, h_post_cb = _call_ui(
+        "POST",
+        "/api/ui/campaigns/CAMPAIGN%23joined/orders",
+        form=[
+            ("customerName", "Custody Buyer"),
+            ("paymentMethod", "Cash"),
+            ("productId", "PRODUCT#p1"),
+            ("quantity", "3"),
+            ("consumeScoutCustody", "true"),
+        ],
+    )
+    assert s_post_cb == 200
+    assert json.loads(h_post_cb["HX-Trigger"])["kw:navigate"]["toast"] == "Order created."
+
+    orders = ddb.Table("kernelworx-orders-v2-ue1-dev").query(
+        KeyConditionExpression="campaignId = :c",
+        ExpressionAttributeValues={":c": "CAMPAIGN#joined"},
+    )["Items"]
+    cb_order = next(o for o in orders if o["customerName"] == "Custody Buyer")
+    assert cb_order["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
+    assert int(cb_order["lineItems"][0]["fulfilledQuantity"]) == 3
+
+    s_post_mode, _, _ = _call_ui(
+        "POST",
+        "/api/ui/campaigns/CAMPAIGN%23joined/orders",
+        form=[
+            ("customerName", "Mode Buyer"),
+            ("paymentMethod", "Cash"),
+            ("productId", "PRODUCT#p1"),
+            ("quantity", "2"),
+            ("fulfillmentMode", "CONSUME_SCOUT_CUSTODY"),
+        ],
+    )
+    assert s_post_mode == 200
+    orders_after = ddb.Table("kernelworx-orders-v2-ue1-dev").query(
+        KeyConditionExpression="campaignId = :c",
+        ExpressionAttributeValues={":c": "CAMPAIGN#joined"},
+    )["Items"]
+    mode_order = next(o for o in orders_after if o["customerName"] == "Mode Buyer")
+    assert mode_order["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
+    assert int(mode_order["lineItems"][0]["fulfilledQuantity"]) == 1
+
+    s_patch, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/orders/ORDER%23joined%23o1",
+        form=[
+            ("customerName", "Grace Edited"),
+            ("paymentMethod", "Cash"),
+            ("consumeScoutCustody", "true"),
+        ],
+    )
+    assert s_patch == 200
+    edited = ddb.Table("kernelworx-orders-v2-ue1-dev").get_item(
+        Key={"campaignId": "CAMPAIGN#joined", "orderId": "ORDER#joined#o1"}
+    )["Item"]
+    assert "fulfillmentMode" not in edited

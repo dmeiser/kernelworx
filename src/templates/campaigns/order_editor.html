@@ -242,6 +242,38 @@
     </div>
 
     <input type="hidden" name="orderDate" value="{{ order_date }}">
+    {%- if not is_editing and custody_available %}
+
+    <div class="kw-paper">
+      <div class="kw-card-content kw-card-content--padded kw-stack">
+        <label class="kw-check-label" for="kw-consume-scout-custody">
+          <input
+            id="kw-consume-scout-custody"
+            type="checkbox"
+            name="consumeScoutCustody"
+            value="true"
+            data-testid="consume-scout-custody-toggle"
+          >
+          <span>Consume Scout Custody</span>
+        </label>
+        <p class="kw-body2 kw-text-muted">
+          Fulfill this order from stock currently in Scout custody. Partial shortages are accepted and any remaining quantity stays unfulfilled.
+        </p>
+        {% if custody_balances %}
+        <div class="kw-stack kw-stack--sm">
+          <span class="kw-caption kw-text-muted">Current Scout custody balances</span>
+          <div class="kw-row kw-row--sm">
+            {% for item in custody_balances %}
+            <span class="kw-chip kw-chip--default"><span class="kw-chip__label">{{ item.productName }}: {{ item.withScoutQty }}</span></span>
+            {% endfor %}
+          </div>
+        </div>
+        {% else %}
+        <p class="kw-caption kw-text-muted">No stock currently in Scout custody</p>
+        {% endif %}
+      </div>
+    </div>
+    {%- endif %}
 
     <div class="kw-row kw-row--md kw-row--right">
       <button

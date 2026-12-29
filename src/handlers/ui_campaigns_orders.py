@@ -7,6 +7,8 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse
 
+from boto3.dynamodb.conditions import Key
+
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import parse_stored_cents
     from src.domain.units import UNIT_TYPES
@@ -28,6 +30,7 @@ if TYPE_CHECKING:  # pragma: no cover
         render_ui,
         toast_oob_html,
     )
+    from src.utils.unit_auth import resolve_active_unit_origin
 else:  # pragma: no cover
     try:
         from domain.money import parse_stored_cents
@@ -50,6 +53,7 @@ else:  # pragma: no cover
             render_ui,
             toast_oob_html,
         )
+        from utils.unit_auth import resolve_active_unit_origin
     except ModuleNotFoundError:
         from ..domain.money import parse_stored_cents
         from ..domain.units import UNIT_TYPES
@@ -71,11 +75,13 @@ else:  # pragma: no cover
             render_ui,
             toast_oob_html,
         )
+        from ..utils.unit_auth import resolve_active_unit_origin
 
 NO_STORE = "no-store"
 PUBLIC_ORDER_CAP = 500
 _LOOPBACK_HOST_RE = re.compile(r"^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$", re.IGNORECASE)
 _ADDRESS_FIELDS = ("street", "city", "state", "zipCode")
+_ADDRESS_FIELDS_SET = frozenset(_ADDRESS_FIELDS)
 _UNIT_TYPES: tuple[dict[str, str], ...] = (
     {"value": "", "label": "None"},
     *({"value": t, "label": t} for t in UNIT_TYPES),
@@ -415,6 +421,44 @@ def _augment_existing_editor_options(
     return ([*products, *extra_products] if extra_products else products), methods, _editor_states(order)
 
 
+def _custody_product_id(item: Mapping[str, Any], prefix: str) -> str:
+    raw = item.get("productId")
+    return str(raw) if raw else str(item.get("sk", "")).removeprefix(prefix)
+
+
+def _custody_balance_entry(
+    item: Mapping[str, Any],
+    prefix: str,
+    products_map: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    qty = int(item.get("withScoutQty", 0))
+    if qty <= 0:
+        return None
+    product_id = _custody_product_id(item, prefix)
+    product_name = str(products_map.get(product_id, {}).get("productName") or product_id)
+    return {"productId": product_id, "productName": product_name, "withScoutQty": qty}
+
+
+def _load_custody_context(
+    campaign: Mapping[str, Any],
+    products_map: Mapping[str, Mapping[str, Any]],
+) -> tuple[bool, list[dict[str, Any]]]:
+    uc_id = resolve_active_unit_origin(str(campaign["campaignId"]), campaign).get("unitCampaignId")
+    if not uc_id:
+        return False, []
+    prefix = f"CUSTODY#{campaign['profileId']}#"
+    rows = query_all_items(
+        tables.unit_campaign_ledger,
+        {
+            "KeyConditionExpression": Key("pk").eq(str(uc_id)) & Key("sk").begins_with(prefix),
+            "ConsistentRead": True,
+        },
+    )
+    balances = [entry for row in rows if (entry := _custody_balance_entry(row, prefix, products_map)) is not None]
+    balances.sort(key=lambda b: (str(b["productName"]).casefold(), str(b["productId"])))
+    return True, balances
+
+
 def _load_editor_context(
     campaign: Mapping[str, Any],
     order: Mapping[str, Any] | None,
@@ -427,8 +471,12 @@ def _load_editor_context(
     products = sorted(products_map.values(), key=lambda p: int(p.get("sortOrder") or 0))
     methods = _available_payment_methods(owner_key)
     us_states: tuple[str, ...] = US_STATES
+    custody_available = False
+    custody_balances: list[dict[str, Any]] = []
     if order is not None:
         products, methods, us_states = _augment_existing_editor_options(order, products, products_map, methods)
+    else:
+        custody_available, custody_balances = _load_custody_context(campaign, products_map)
     return {
         "campaign_id": str(campaign["campaignId"]),
         "profile_id": profile_id,
@@ -436,6 +484,8 @@ def _load_editor_context(
         "products": products,
         "payment_methods": methods,
         "us_states": us_states,
+        "custody_available": custody_available,
+        "custody_balances": custody_balances,
         **_editor_order_fields(order, methods[0]),
     }
 
@@ -547,16 +597,29 @@ def _optional_form_text(form: Mapping[str, list[str]], key: str) -> str | None:
     return _form_first(form, key) or None
 
 
-def _attach_optional_order_fields(form: Mapping[str, list[str]], payload: dict[str, Any], include_date: bool) -> None:
-    if "productId" in form:
-        payload["lineItems"] = _parse_form_line_items(form)
+def _attach_order_address(form: Mapping[str, list[str]], payload: dict[str, Any], *, allow_clear: bool) -> None:
     address = _parse_optional_address(form)
     if address is not None:
         payload["customerAddress"] = address
-    elif not include_date and any(field in form for field in _ADDRESS_FIELDS):
+    elif allow_clear and _ADDRESS_FIELDS_SET.intersection(form.keys()):
         payload["customerAddress"] = None
+
+
+def _attach_create_order_fields(form: Mapping[str, list[str]], payload: dict[str, Any]) -> None:
+    payload["orderDate"] = _form_first(form, "orderDate") or _today_iso_date()
+    if (
+        parse_checkbox(form.get("consumeScoutCustody"))
+        or _form_first(form, "fulfillmentMode") == "CONSUME_SCOUT_CUSTODY"
+    ):
+        payload["fulfillmentMode"] = "CONSUME_SCOUT_CUSTODY"
+
+
+def _attach_optional_order_fields(form: Mapping[str, list[str]], payload: dict[str, Any], include_date: bool) -> None:
+    if "productId" in form:
+        payload["lineItems"] = _parse_form_line_items(form)
+    _attach_order_address(form, payload, allow_clear=not include_date)
     if include_date:
-        payload["orderDate"] = _form_first(form, "orderDate") or _today_iso_date()
+        _attach_create_order_fields(form, payload)
 
 
 def _parse_order_payload(req: HttpRequest, *, include_date: bool) -> dict[str, Any]:

@@ -1,24 +1,7 @@
-{# cspell:ignore crossorigin endcall hx kw referrerpolicy urlencode #}
-{% from 'partials/macros.html' import breadcrumbs, chip, page_header %}
-<div class="kw-stack kw-stack--lg kw-unit-page">
-  {{ breadcrumbs([
-    {'label': 'Units', 'href': '/units'},
-    {'label': unit.displayName, 'href': '/units/' ~ (unit.unitId | urlencode)},
-    {'label': campaign.campaignName ~ ' ' ~ campaign.campaignYear}
-  ]) }}
-
-  {% call page_header(
-    campaign.campaignName ~ ' (' ~ campaign.campaignYear ~ ')',
-    subtitle='Catalog: ' ~ campaign.catalogName,
-    back_href='/units/' ~ (unit.unitId | urlencode),
-    back_aria_label='Back to ' ~ unit.displayName
-  ) %}
-    {% if campaign.isActive %}
-    {{ chip('Active', variant='success') }}
-    {% else %}
-    {{ chip('Inactive', variant='filled-default') }}
-    {% endif %}
-  {% endcall %}
+{# cspell:ignore crossorigin hx kw oob referrerpolicy urlencode #}
+{% from 'partials/macros.html' import chip %}
+{% from 'units/campaign_shell.html' import uc_shell_header %}
+<div class="kw-stack kw-stack--lg">
 
   <section class="kw-paper kw-paper--padded" aria-labelledby="kw-uc-settings-heading">
     <h2 id="kw-uc-settings-heading" class="kw-h6 kw-gutter-bottom">Join Code &amp; Campaign Settings</h2>
@@ -42,7 +25,7 @@
       </div>
       <form
         hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}"
-        hx-target="#kw-main-content"
+        hx-target="#kw-uc-tab-panel"
         hx-swap="innerHTML"
         hx-target-404="#kw-uc-error"
         hx-target-409="#kw-uc-error"
@@ -59,7 +42,7 @@
     <form
       class="kw-unit-inline-form"
       hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}"
-      hx-target="#kw-main-content"
+      hx-target="#kw-uc-tab-panel"
       hx-swap="innerHTML"
       hx-target-404="#kw-uc-error"
       hx-target-409="#kw-uc-error"
@@ -130,7 +113,7 @@
                 type="button"
                 class="kw-btn kw-btn--outlined-danger kw-btn--sm"
                 hx-delete="/api/ui/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/members/{{ member.profileId | urlencode }}"
-                hx-target="#kw-main-content"
+                hx-target="#kw-uc-tab-panel"
                 hx-swap="innerHTML"
                 hx-target-404="#kw-uc-error"
                 hx-target-409="#kw-uc-error"
@@ -197,3 +180,6 @@
     {% endif %}
   </section>
 </div>
+{% if include_oob_header is defined and include_oob_header %}
+{{ uc_shell_header(unit, campaign, oob=True) }}
+{% endif %}
