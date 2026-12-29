@@ -16,7 +16,7 @@ from tests.e2e.pages.units_page import UnitsPage
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _QR_FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "payment_qr.png"
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-_AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag2aaa"]
+_AXE_TAGS = ["wcag2a", "wcag2aa", "wcag2aaa", "wcag21a", "wcag21aa", "wcag21aaa"]
 
 
 def _seg(value: str) -> str:
@@ -152,6 +152,17 @@ def _create_profile(page: Page, seller_name: str) -> dict[str, Any]:
     status, body = _browser_api_fetch(page, "POST", "/api/v1/profiles", {"sellerName": seller_name})
     assert status == 201, f"Profile creation failed ({status}): {body}"
     return dict(body)
+
+
+def _assert_unit_campaign_shell_loaded(page: Page) -> None:
+    expect(page.locator("#kw-uc-shell-header")).to_be_visible(timeout=15_000)
+    tablist = page.locator('[role="tablist"][aria-label="Unit campaign tabs"]')
+    expect(tablist).to_be_visible(timeout=15_000)
+    expect(tablist.get_by_role("tab", name="Overview", exact=True)).to_have_attribute("aria-selected", "true")
+    panel = page.locator("#kw-uc-tab-panel")
+    expect(panel).to_be_visible(timeout=15_000)
+    expect(panel.locator('[data-testid="unit-campaign-join-code"]')).to_be_visible(timeout=15_000)
+    UnitsPage(page).wait_for_settled()
 
 
 def _assert_shared_payment_methods(page: Page, section: Locator) -> None:
@@ -291,6 +302,7 @@ def test_ss_sm_02_unit_campaign_join_roster_and_removal(
     casey.join_scout(join_code, profile_id=str(devon["profileId"]))
 
     alex.goto_unit_campaign(unit_id, uc_id)
+    _assert_unit_campaign_shell_loaded(contributor_page)
     for scout in (avery, blake, charlie, devon):
         row = alex.roster_row(str(scout["sellerName"]))
         expect(row).to_be_visible(timeout=15_000)
@@ -386,13 +398,49 @@ def test_ss_sm_03_shared_unit_payment_methods_and_qr(
     spring_uc_id = alex.create_unit_campaign("Spring 2027", 2027)
     for uc_id in (fall_uc_id, spring_uc_id):
         alex.goto_unit_campaign(unit_id, uc_id)
+        _assert_unit_campaign_shell_loaded(contributor_page)
         _assert_shared_payment_methods(contributor_page, alex.campaign_payment_methods_section())
+
+    uc_post_suffix = f"/api/ui/units/{_seg(unit_id)}/campaigns/{_seg(spring_uc_id)}"
+    panel = contributor_page.locator("#kw-uc-tab-panel")
+    header = contributor_page.locator("#kw-uc-shell-header")
+    panel.locator("#kw-uc-edit-name").fill("Spring 2027 Renamed")
+    with contributor_page.expect_response(
+        lambda r: r.request.method == "POST" and uc_post_suffix in r.url and r.status != 401,
+        timeout=15_000,
+    ) as rename_resp:
+        panel.get_by_role("button", name="Save Campaign", exact=True).click()
+    assert rename_resp.value.status == 200
+    expect(header.get_by_role("heading", name="Spring 2027 Renamed (2027)", exact=True)).to_be_visible(timeout=15_000)
+    expect(panel.locator('[data-testid="unit-campaign-join-code"]')).to_be_visible(timeout=15_000)
+    alex.wait_for_settled()
+
+    with contributor_page.expect_response(
+        lambda r: r.request.method == "POST" and uc_post_suffix in r.url and r.status != 401,
+        timeout=15_000,
+    ) as deactivate_resp:
+        panel.get_by_role("button", name="Deactivate Campaign", exact=True).click()
+    assert deactivate_resp.value.status == 200
+    expect(header.get_by_text("Inactive", exact=True)).to_be_visible(timeout=15_000)
+    expect(panel.get_by_role("button", name="Reactivate Campaign", exact=True)).to_be_visible(timeout=15_000)
+    alex.wait_for_settled()
+
+    with contributor_page.expect_response(
+        lambda r: r.request.method == "POST" and uc_post_suffix in r.url and r.status != 401,
+        timeout=15_000,
+    ) as reactivate_resp:
+        panel.get_by_role("button", name="Reactivate Campaign", exact=True).click()
+    assert reactivate_resp.value.status == 200
+    expect(header.get_by_text("Active", exact=True)).to_be_visible(timeout=15_000)
+    expect(panel.get_by_role("button", name="Deactivate Campaign", exact=True)).to_be_visible(timeout=15_000)
+    alex.wait_for_settled()
 
 
 @pytest.mark.smoke
 def test_units_wcag_aaa_accessibility(
     contributor_page: Page,
     smoke_page: Page,
+    owner_page: Page,
     ensure_managed_catalog: None,
 ) -> None:
     run = uuid.uuid4().hex[:6]
@@ -417,6 +465,12 @@ def test_units_wcag_aaa_accessibility(
         if violations:
             failures[label] = violations
 
+    owner = UnitsPage(owner_page)
+    owner.goto_units()
+    expect(owner_page.get_by_text("No Units Yet", exact=True)).to_be_visible(timeout=15_000)
+    expect(owner.unit_cards()).to_have_count(0)
+    _audit("/units (empty state)", owner_page)
+
     alex.goto_units()
     _audit("/units", contributor_page)
 
@@ -430,7 +484,18 @@ def test_units_wcag_aaa_accessibility(
     alex.goto_unit(unit_id)
     _audit(f"/units/{unit_id}", contributor_page)
 
+    alex.payment_method_row("Venmo").get_by_role("button", name="Upload QR", exact=True).click()
+    qr_dialog = contributor_page.locator('dialog[id^="kw-unit-qr-dialog-"][open]')
+    expect(qr_dialog).to_be_visible(timeout=10_000)
+    expect(qr_dialog.get_by_role("heading", name="Upload QR Code for Venmo", exact=True)).to_be_visible(timeout=10_000)
+    alex.wait_for_settled()
+    _audit(f"/units/{unit_id} (QR upload modal)", contributor_page)
+    qr_dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(qr_dialog).to_be_hidden(timeout=10_000)
+    alex.wait_for_settled()
+
     alex.goto_unit_campaign(unit_id, uc_id)
+    _assert_unit_campaign_shell_loaded(contributor_page)
     expect(alex.roster_row(scout_name)).to_be_visible(timeout=15_000)
     _audit(f"/units/{unit_id}/campaigns/{uc_id}", contributor_page)
 
