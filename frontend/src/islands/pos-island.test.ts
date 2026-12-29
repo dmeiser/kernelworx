@@ -985,4 +985,309 @@ describe('islands/pos-island', () => {
     await Promise.resolve();
     assertNoToast();
   });
+
+  it('covers config shape guards, revision parsing, stale text/json/catch/panel-swap branches, and edit/void handoff', async () => {
+    const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    const clearAuth = async (el: HTMLElement): Promise<void> => {
+      document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+      await flush();
+      el.remove();
+    };
+
+    for (const bad of ['[]', '{"showAndSellId":"e1","status":"ACTIVE"}', 'null']) {
+      const badDesk = document.createElement('kw-sales-desk');
+      badDesk.setAttribute('data-config', bad);
+      document.body.appendChild(badDesk);
+      expect(badDesk.textContent).toContain('Unable to load sales desk configuration.');
+      badDesk.remove();
+
+      const badFin = document.createElement('kw-finalization-form');
+      badFin.setAttribute('data-config', bad);
+      document.body.appendChild(badFin);
+      expect(badFin.textContent).toContain('Unable to load finalization configuration.');
+      badFin.remove();
+    }
+
+    const shell = document.createElement('div');
+    shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#1');
+    const panel = document.createElement('div');
+    panel.id = 'kw-ss-tab-panel';
+    shell.appendChild(panel);
+    document.body.appendChild(shell);
+
+    const makeEditAndVoidButtons = (expectedRevision: string) => {
+      const editBtn = document.createElement('button');
+      editBtn.setAttribute('data-show-and-sell-id', 'EVENT#ev-1');
+      editBtn.setAttribute(
+        'data-edit-sale',
+        JSON.stringify({
+          saleId: 'SALE#rev0',
+          saleAt: '2026-10-10T16:30:00Z',
+          paymentMethod: 'Cash',
+          revision: 0,
+          items: [{ productId: 'p-butter', immediateQty: 1, weOweQty: 0 }],
+        }),
+      );
+      const voidBtn = document.createElement('button');
+      voidBtn.setAttribute('data-void-sale', '');
+      voidBtn.setAttribute('data-show-and-sell-id', 'EVENT#ev-1');
+      voidBtn.setAttribute('data-sale-id', 'SALE#rev0');
+      voidBtn.setAttribute('data-expected-revision', expectedRevision);
+      voidBtn.setAttribute('data-void-url', '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%23rev0/void');
+      return { editBtn, voidBtn };
+    };
+
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+
+    const desk = mountSalesDesk(salesConfig(), panel);
+    const btns1 = makeEditAndVoidButtons('0');
+    panel.append(btns1.editBtn, btns1.voidBtn);
+    btns1.editBtn.click();
+    expect(desk.querySelector<HTMLElement>('[data-edit-banner]')!.hidden).toBe(false);
+    btns1.voidBtn.click();
+    expect(desk.querySelector<HTMLElement>('[data-edit-banner]')!.hidden).toBe(true);
+    expect(desk.querySelector<HTMLElement>('form[data-void-confirm-box]')!.hidden).toBe(false);
+    expect(desk.querySelector<HTMLElement>('form[data-void-confirm-box]')!.textContent).toContain('SALE#rev0');
+
+    let resolveVoidText!: (v: string) => void;
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: () => new Promise<string>((r) => (resolveVoidText = r)),
+    } as unknown as Response);
+    desk
+      .querySelector<HTMLFormElement>('form[data-void-confirm-box]')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(typeof resolveVoidText).toBe('function'));
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    resolveVoidText('{"ok":true}');
+    await flush();
+    desk.remove();
+
+    const deskVoidRej = mountSalesDesk(salesConfig(), panel);
+    btns1.voidBtn.setAttribute('data-expected-revision', 'abc');
+    btns1.voidBtn.click();
+    let rejectVoid!: (e: Error) => void;
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>((_res, rej) => (rejectVoid = rej)));
+    deskVoidRej
+      .querySelector<HTMLFormElement>('form[data-void-confirm-box]')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(typeof rejectVoid).toBe('function'));
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    rejectVoid(new Error('aborted'));
+    await flush();
+    deskVoidRej.remove();
+    btns1.editBtn.remove();
+    btns1.voidBtn.remove();
+
+    const deskSwap = mountSalesDesk(salesConfig(), panel);
+    setInput(
+      deskSwap.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
+      '1',
+    );
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 201 }));
+    vi.mocked(htmx.ajax).mockImplementationOnce(async () => {
+      shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#2');
+    });
+    deskSwap
+      .querySelector('form.kw-sales-desk')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(htmx.ajax).toHaveBeenCalled());
+    await flush();
+    deskSwap.remove();
+
+    shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#1');
+    const deskReload = mountSalesDesk(salesConfig(), panel);
+    setInput(
+      deskReload.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
+      '1',
+    );
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 201 }));
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('swap failed'));
+    deskReload
+      .querySelector('form.kw-sales-desk')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(deskReload.querySelector('[data-reload-panel]')).not.toBeNull());
+    vi.mocked(htmx.ajax).mockResolvedValueOnce(undefined);
+    deskReload.querySelector<HTMLButtonElement>('[data-reload-panel]')!.click();
+    await flush();
+    deskReload.remove();
+
+    const deskSaleStale = mountSalesDesk(salesConfig(), panel);
+    setInput(
+      deskSaleStale.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
+      '1',
+    );
+    let resolveSaleText!: (v: string) => void;
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      status: 201,
+      text: () => new Promise<string>((r) => (resolveSaleText = r)),
+    } as unknown as Response);
+    deskSaleStale
+      .querySelector('form.kw-sales-desk')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(typeof resolveSaleText).toBe('function'));
+    await clearAuth(deskSaleStale);
+    resolveSaleText('{}');
+    await flush();
+
+    const deskSaleRej = mountSalesDesk(salesConfig(), panel);
+    setInput(
+      deskSaleRej.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
+      '1',
+    );
+    let rejectSale!: (e: Error) => void;
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>((_res, rej) => (rejectSale = rej)));
+    deskSaleRej
+      .querySelector('form.kw-sales-desk')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(typeof rejectSale).toBe('function'));
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    rejectSale(new Error('aborted'));
+    await flush();
+    deskSaleRej.remove();
+
+    const finDraftErr = mountFinalization(finalizationConfig(), panel);
+    setInput(finDraftErr.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+    const draftBtn1 = finDraftErr.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!;
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'Conflict draft' }), { status: 409 }));
+    draftBtn1.click();
+    await vi.waitFor(() => expect(finDraftErr.querySelector('[data-reload-panel]')).not.toBeNull());
+    vi.mocked(htmx.ajax).mockResolvedValueOnce(undefined);
+    finDraftErr.querySelector<HTMLButtonElement>('[data-reload-panel]')!.click();
+    await flush();
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+    draftBtn1.click();
+    await vi.waitFor(() => expect(document.getElementById('kw-toast-region')!.textContent).toContain('Rounding draft'));
+    finDraftErr.remove();
+
+    const finDraftStaleText = mountFinalization(finalizationConfig(), panel);
+    setInput(finDraftStaleText.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+    let resolveDraftErrText!: (v: string) => void;
+    fetchSpy.mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      text: () => new Promise<string>((r) => (resolveDraftErrText = r)),
+    } as unknown as Response);
+    finDraftStaleText.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.click();
+    await vi.waitFor(() => expect(typeof resolveDraftErrText).toBe('function'));
+    await clearAuth(finDraftStaleText);
+    resolveDraftErrText('{}');
+    await flush();
+
+    const finDraftStaleJson = mountFinalization(finalizationConfig(), panel);
+    setInput(finDraftStaleJson.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+    let resolveDraftJson!: (v: unknown) => void;
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => new Promise((r) => (resolveDraftJson = r)),
+    } as unknown as Response);
+    finDraftStaleJson.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.click();
+    await vi.waitFor(() => expect(typeof resolveDraftJson).toBe('function'));
+    await clearAuth(finDraftStaleJson);
+    resolveDraftJson({ eventVersion: 9 });
+    await flush();
+
+    const finDraftRej = mountFinalization(finalizationConfig(), panel);
+    setInput(finDraftRej.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+    let rejectDraft!: (e: Error) => void;
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>((_res, rej) => (rejectDraft = rej)));
+    finDraftRej.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.click();
+    await vi.waitFor(() => expect(typeof rejectDraft).toBe('function'));
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    rejectDraft(new Error('aborted'));
+    await flush();
+    finDraftRej.remove();
+
+    const mountReadyFin = (): KwFinalizationForm => {
+      const f = mountFinalization(finalizationConfig(), panel);
+      setInput(f.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+      setInput(f.querySelector<HTMLInputElement>('input[name="actualCashCounted"]')!, '25.00');
+      return f;
+    };
+
+    const finErrText = mountReadyFin();
+    let resolveFinErrText!: (v: string) => void;
+    fetchSpy.mockResolvedValueOnce({
+      ok: false,
+      status: 409,
+      text: () => new Promise<string>((r) => (resolveFinErrText = r)),
+    } as unknown as Response);
+    finErrText.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(typeof resolveFinErrText).toBe('function'));
+    await clearAuth(finErrText);
+    resolveFinErrText('{}');
+    await flush();
+
+    const finStaleJson = mountReadyFin();
+    let resolveFinJson!: (v: unknown) => void;
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => new Promise((r) => (resolveFinJson = r)),
+    } as unknown as Response);
+    finStaleJson.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(typeof resolveFinJson).toBe('function'));
+    await clearAuth(finStaleJson);
+    resolveFinJson({ warnings: [] });
+    await flush();
+
+    const finRej = mountReadyFin();
+    let rejectFin!: (e: Error) => void;
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>((_res, rej) => (rejectFin = rej)));
+    finRej.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(typeof rejectFin).toBe('function'));
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    rejectFin(new Error('aborted'));
+    await flush();
+    finRej.remove();
+
+    const reopenReload = mountFinalization(
+      finalizationConfig({ status: 'FINALIZED', approvedFinalizationVersion: undefined }),
+      panel,
+    );
+    setInput(reopenReload.querySelector<HTMLTextAreaElement>('#kw-reopen-reason')!, 'Fix cash count');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'Stale reopen' }), { status: 409 }));
+    reopenReload.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(reopenReload.querySelector('[data-reload-panel]')).not.toBeNull());
+    vi.mocked(htmx.ajax).mockResolvedValueOnce(undefined);
+    reopenReload.querySelector<HTMLButtonElement>('[data-reload-panel]')!.click();
+    await flush();
+    reopenReload.remove();
+
+    const reopenStaleText = mountFinalization(
+      finalizationConfig({ status: 'FINALIZED', approvedFinalizationVersion: undefined }),
+      panel,
+    );
+    setInput(reopenStaleText.querySelector<HTMLTextAreaElement>('#kw-reopen-reason')!, 'Fix cash count');
+    let resolveReopenText!: (v: string) => void;
+    fetchSpy.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: () => new Promise<string>((r) => (resolveReopenText = r)),
+    } as unknown as Response);
+    reopenStaleText.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(typeof resolveReopenText).toBe('function'));
+    await clearAuth(reopenStaleText);
+    resolveReopenText('{}');
+    await flush();
+
+    const reopenRej = mountFinalization(
+      finalizationConfig({ status: 'FINALIZED', approvedFinalizationVersion: undefined }),
+      panel,
+    );
+    setInput(reopenRej.querySelector<HTMLTextAreaElement>('#kw-reopen-reason')!, 'Fix cash count');
+    let rejectReopen!: (e: Error) => void;
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>((_res, rej) => (rejectReopen = rej)));
+    reopenRej.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(typeof rejectReopen).toBe('function'));
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    rejectReopen(new Error('aborted'));
+    await flush();
+    reopenRej.remove();
+
+    shell.remove();
+  });
 });

@@ -1784,5 +1784,44 @@ describe('shell/formInteractions', () => {
     rows = Array.from(document.querySelectorAll('[data-ss-slot-row]'));
     expect(rows).toHaveLength(1);
     expect(rows[0].querySelector<HTMLButtonElement>('[data-ss-remove-slot]')!.disabled).toBe(true);
+
+    // Force-clicking remove while at minSlots or on a signup-locked row does nothing.
+    rows[0].querySelector<HTMLButtonElement>('[data-ss-remove-slot]')!.disabled = false;
+    rows[0].querySelector<HTMLButtonElement>('[data-ss-remove-slot]')!.click();
+    expect(document.querySelectorAll('[data-ss-slot-row]')).toHaveLength(1);
+
+    // Edge cases: fallback bounds, missing list/template/buttons, unmatched label[for].
+    document.body.innerHTML = `
+      <div data-ss-slots-editor data-min-slots="bad" data-max-slots="-1">
+        <button type="button" data-ss-add-slot>Add</button>
+      </div>
+      <div data-ss-slots-editor>
+        <div data-ss-slots-list>
+          <div data-ss-slot-row>
+            <label for="unmatched">Orphan</label>
+            <input id="slot-x" name="slotLabel" value="A">
+          </div>
+        </div>
+        <button type="button" data-ss-add-slot>Add without template</button>
+        <button type="button" data-ss-remove-slot>Remove outside row</button>
+      </div>
+      <div data-ss-slots-editor data-min-slots="1">
+        <div data-ss-slots-list>
+          <div data-ss-slot-row>
+            <input id="only-1" name="slotLabel" value="Only">
+            <button type="button" data-ss-remove-slot>Remove only</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: document.body } }));
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-ss-add-slot]'))) {
+      btn.click();
+    }
+    for (const btn of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-ss-remove-slot]'))) {
+      btn.disabled = false;
+      btn.click();
+    }
+    expect(document.querySelectorAll('[data-ss-slot-row]')).toHaveLength(2);
   });
 });
