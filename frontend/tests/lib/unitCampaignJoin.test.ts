@@ -19,6 +19,7 @@ import {
   buildJoinInviteUrl,
   buildJoinSuccessMessage,
   canJoinWithProfile,
+  campaignCreationOffer,
   defaultCreateCampaignName,
   defaultCreateCampaignYear,
   describeCampaignLine,
@@ -36,13 +37,13 @@ import {
   isJoinSelectionReady,
   isLookupDisabled,
   isSelectionReady,
+  mergeCreatedCampaigns,
   mergeProfiles,
   needsCampaignCreation,
   noMatchingCatalogMessage,
   normalizeCatalogId,
   resolveLookupOutcome,
   selectedCampaignMatchesCatalog,
-  shouldOfferCampaignCreation,
   trimCode,
   validateCreateCampaignForm,
   type JoinInfo,
@@ -305,17 +306,40 @@ describe('unitCampaignJoin create-campaign path', () => {
     expect(needsCampaignCreation([otherCatalogCampaign, profileCampaign], baseJoinInfo)).toBe(false);
   });
 
-  test('shouldOfferCampaignCreation needs a selected profile plus an active unit campaign', () => {
-    // No profile selected: never offered (creating a campaign needs a profile to own it).
-    expect(shouldOfferCampaignCreation(false, baseJoinInfo)).toBe(false);
-    expect(shouldOfferCampaignCreation(false, null)).toBe(false);
-    // Profile selected but no lookup yet, or an inactive unit campaign: not offered.
-    expect(shouldOfferCampaignCreation(true, null)).toBe(false);
-    expect(shouldOfferCampaignCreation(true, { ...baseJoinInfo, isActive: false })).toBe(false);
-    // Profile selected + active campaign: offered. This is independent of whether a
-    // matching campaign already exists — that one may be bound to another unit
-    // campaign and refuse the join, so Create must stay available as the way out.
-    expect(shouldOfferCampaignCreation(true, baseJoinInfo)).toBe(true);
+  test('campaignCreationOffer picks the primary prompt only when creation is genuinely needed', () => {
+    const otherCatalogCampaign = { ...profileCampaign, catalogId: 'CATALOG#cat-other' };
+    // No profile selected, no lookup yet, or an inactive unit campaign: never offered.
+    expect(campaignCreationOffer(false, [], baseJoinInfo)).toBe('none');
+    expect(campaignCreationOffer(true, [], null)).toBe('none');
+    expect(campaignCreationOffer(true, [], { ...baseJoinInfo, isActive: false })).toBe('none');
+    // Profile selected + active campaign: primary when the profile has no
+    // campaign at all, or none on the unit campaign's catalog.
+    expect(campaignCreationOffer(true, [], baseJoinInfo)).toBe('primary');
+    expect(campaignCreationOffer(true, [otherCatalogCampaign], baseJoinInfo)).toBe('primary');
+    // Secondary when matching campaigns already exist: the create-after-bound
+    // option survives as the outlined action below the select, because such a
+    // campaign may already be bound to another unit campaign and refuse the join.
+    expect(campaignCreationOffer(true, [profileCampaign], baseJoinInfo)).toBe('secondary');
+    expect(campaignCreationOffer(true, [otherCatalogCampaign, profileCampaign], baseJoinInfo)).toBe('secondary');
+  });
+
+  test('mergeCreatedCampaigns unions created campaigns in without duplicates or revivals', () => {
+    const createdCampaign = { ...profileCampaign, campaignId: 'CAMPAIGN#new1' };
+    const secondCreated = { ...profileCampaign, campaignId: 'CAMPAIGN#new2', campaignName: 'Second Campaign' };
+    // The fetch already projected the created campaign: nothing appended (no duplicate row).
+    expect(mergeCreatedCampaigns([createdCampaign, profileCampaign], [createdCampaign])).toEqual([
+      createdCampaign,
+      profileCampaign,
+    ]);
+    // The fetch lags the write: the created campaign is appended exactly once.
+    expect(mergeCreatedCampaigns([profileCampaign], [createdCampaign])).toEqual([profileCampaign, createdCampaign]);
+    // Partial overlap: only the missing created campaign is appended.
+    expect(mergeCreatedCampaigns([createdCampaign], [createdCampaign, secondCreated])).toEqual([
+      createdCampaign,
+      secondCreated,
+    ]);
+    // No created campaigns: the fetched list passes through untouched — nothing stale is revived.
+    expect(mergeCreatedCampaigns([profileCampaign], [])).toEqual([profileCampaign]);
   });
 
   test('create dialog defaults name and year to the unit campaign', () => {
