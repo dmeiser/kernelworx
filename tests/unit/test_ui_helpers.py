@@ -262,3 +262,97 @@ def test_ui_helpers_does_not_import_boto3() -> None:
     source = Path(ui_helpers.__file__).read_text(encoding="utf-8")
     assert "boto3" not in source
     assert "botocore" not in source
+
+
+def test_child_request_and_with_toast() -> None:
+    base = HttpRequest(
+        method="POST",
+        path="/api/ui/test",
+        raw_path="/api/ui/test",
+        path_params={"unitCampaignId": "UC#1"},
+        query_params={"old": "1"},
+        headers={"hx-request": "true"},
+        body_raw="a=1",
+        json_body={"a": 1},
+        claims={},
+        caller_sub="u1",
+        caller_account_id="ACCOUNT#u1",
+        is_admin=False,
+        has_mfa=True,
+        is_htmx=True,
+        request_id="req-1",
+    )
+    default_child = ui_helpers.child_request(base)
+    assert default_child.path_params == {"unitCampaignId": "UC#1"}
+    assert default_child.query_params == {}
+    assert default_child.json_body is None
+    assert default_child.body_raw == ""
+
+    custom_child = ui_helpers.child_request(
+        base,
+        path_params={"eventId": "EVENT#1"},
+        query_params={"limit": "10"},
+        body={"qty": 2},
+    )
+    assert custom_child.path_params == {"eventId": "EVENT#1"}
+    assert custom_child.query_params == {"limit": "10"}
+    assert custom_child.json_body == {"qty": 2}
+    assert custom_child.body_raw == ""
+
+    resp = ui_helpers.with_toast(ui_helpers.html_response("<div>ok</div>"), "Saved!", severity="warning")
+    assert resp.body.startswith("<div>ok</div>")
+    assert "kw-callout--warning" in resp.body
+    assert "Saved!" in resp.body
+
+    default_resp = ui_helpers.with_toast(ui_helpers.html_response("<div>ok</div>"), "Done")
+    assert "kw-callout--success" in default_resp.body
+
+
+def test_parse_int_field_and_parse_bool_field() -> None:
+    from src.utils.errors import AppError, ErrorCode
+
+    assert ui_helpers.parse_int_field({"qty": 5}, "qty", "Quantity") == 5
+    assert ui_helpers.parse_int_field({"qty": "  12  "}, "qty", "Quantity", minimum=1, maximum=20) == 12
+    assert ui_helpers.parse_int_field({"qty": ["7", "9"]}, "qty", "Quantity") == 7
+    assert ui_helpers.parse_int_field({}, "qty", "Quantity", default=0, minimum=0, maximum=10) == 0
+    assert ui_helpers.parse_int_field({"qty": "   "}, "qty", "Quantity", default=3) == 3
+    assert ui_helpers.parse_int_field({"qty": []}, "qty", "Quantity", default=4) == 4
+
+    for values, kwargs in (
+        ({"qty": True}, {}),
+        ({"qty": 1.5}, {}),
+        ({"qty": "abc"}, {}),
+        ({"qty": "   "}, {}),
+        ({}, {}),
+        ({"qty": 0}, {"minimum": 1}),
+        ({"qty": 11}, {"maximum": 10}),
+        ({}, {"default": -1, "minimum": 0}),
+    ):
+        with pytest.raises(AppError) as exc:
+            ui_helpers.parse_int_field(values, "qty", "Quantity", **kwargs)
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    assert ui_helpers.parse_bool_field({"flag": "on"}, "flag") is True
+    assert ui_helpers.parse_bool_field({"flag": ["false", "true"]}, "flag") is True
+    assert ui_helpers.parse_bool_field({}, "flag") is False
+
+
+def test_format_unit_local_datetime() -> None:
+    assert ui_helpers.format_unit_local_datetime(None, "America/Denver") == ""
+    assert ui_helpers.format_unit_local_datetime("   ", "America/Denver") == ""
+    assert ui_helpers.format_unit_local_datetime("not-a-timestamp", "America/Denver") == ""
+
+    assert ui_helpers.format_unit_local_datetime("2026-10-10T15:00:00Z", "America/Denver") == (
+        "Oct 10, 2026, 9:00 AM MDT"
+    )
+    assert ui_helpers.format_unit_local_datetime("2026-10-10T18:30:00Z", "America/Denver") == (
+        "Oct 10, 2026, 12:30 PM MDT"
+    )
+    assert ui_helpers.format_unit_local_datetime("2026-01-15T07:05:00Z", "America/Denver") == (
+        "Jan 15, 2026, 12:05 AM MST"
+    )
+    assert ui_helpers.format_unit_local_datetime("2026-10-10T15:00:00", None) == "Oct 10, 2026, 3:00 PM UTC"
+    assert ui_helpers.format_unit_local_datetime("2026-10-10T15:00:00Z", "   ") == "Oct 10, 2026, 3:00 PM UTC"
+    assert ui_helpers.format_unit_local_datetime("2026-10-10T15:00:00Z", "Invalid/Timezone") == (
+        "Oct 10, 2026, 3:00 PM UTC"
+    )

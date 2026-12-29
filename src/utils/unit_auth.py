@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import base64
+import binascii
+import json
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from boto3.dynamodb.conditions import Key
@@ -9,10 +12,12 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.dynamodb import batch_get_chunked, tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.ids import (
+        MAX_SAFE_ID_LENGTH,
         ensure_account_id,
         ensure_profile_id,
         ensure_unit_campaign_id,
         ensure_unit_id,
+        has_control_chars,
         strip_prefix,
         unit_grant_sk,
     )
@@ -22,10 +27,12 @@ else:  # pragma: no cover
         from utils.dynamodb import batch_get_chunked, tables
         from utils.errors import AppError, ErrorCode
         from utils.ids import (
+            MAX_SAFE_ID_LENGTH,
             ensure_account_id,
             ensure_profile_id,
             ensure_unit_campaign_id,
             ensure_unit_id,
+            has_control_chars,
             strip_prefix,
             unit_grant_sk,
         )
@@ -34,16 +41,20 @@ else:  # pragma: no cover
         from .dynamodb import batch_get_chunked, tables
         from .errors import AppError, ErrorCode
         from .ids import (
+            MAX_SAFE_ID_LENGTH,
             ensure_account_id,
             ensure_profile_id,
             ensure_unit_campaign_id,
             ensure_unit_id,
+            has_control_chars,
             strip_prefix,
             unit_grant_sk,
         )
         from .pagination import query_all_items
 
 UNIT_ADMIN_ROLE = "UNIT_ADMIN"
+_PROFILE_ID_GSI = "profileId-index"
+_MAX_CURSOR_TOKEN_LENGTH = MAX_SAFE_ID_LENGTH * 16
 
 
 def _normalize_non_empty_unit_pk(unit_id: Any) -> str | None:
@@ -162,26 +173,95 @@ def _guard_with_uc_id(db_campaign_id: str) -> tuple[dict[str, Any], str] | None:
     return guard, uc_id
 
 
-def _load_active_unit_campaign(uc_id: str) -> tuple[dict[str, Any] | None, str | None]:
-    metadata = _get_unit_item(uc_id, "METADATA")
-    if metadata is None:
-        return None, "NOT_JOINED_TO_UNIT_CAMPAIGN"
+def _normalize_non_empty_uc_pk(unit_campaign_id: Any) -> str | None:
+    if not isinstance(unit_campaign_id, str):
+        return None
+    uc_pk = ensure_unit_campaign_id(unit_campaign_id.strip())
+    if not uc_pk or not strip_prefix(uc_pk):
+        return None
+    return uc_pk
+
+
+def _load_uc_unit_id(uc_pk: str) -> tuple[dict[str, Any], str]:
+    unit_campaign = _get_unit_item(uc_pk, "METADATA")
+    unit_id = unit_campaign.get("unitId") if unit_campaign is not None else None
+    if unit_campaign is None or not unit_id:
+        raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found")
+    return unit_campaign, str(unit_id)
+
+
+def verify_unit_campaign_admin(caller_id: str, unit_campaign_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    uc_pk = _normalize_non_empty_uc_pk(unit_campaign_id)
+    if uc_pk is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found")
+    unit_campaign, unit_id = _load_uc_unit_id(uc_pk)
+    try:
+        unit_meta, _ = verify_unit_admin(caller_id, unit_id)
+    except AppError as exc:
+        if exc.error_code == ErrorCode.NOT_FOUND:
+            raise AppError(ErrorCode.NOT_FOUND, "Unit Campaign not found") from None
+        raise
+    return unit_meta, unit_campaign
+
+
+def _load_origin_pair_batch(uc_id: str, member_sk: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    metadata: dict[str, Any] | None = None
+    member: dict[str, Any] | None = None
+
+    def _on_item(item: dict[str, Any]) -> None:
+        nonlocal metadata, member
+        if item.get("sk") == "METADATA":
+            metadata = dict(item)
+        else:
+            member = dict(item)
+
+    batch_get_chunked(
+        tables.units.table_name,
+        [{"pk": uc_id, "sk": "METADATA"}, {"pk": uc_id, "sk": member_sk}],
+        _on_item,
+        consistent_read=True,
+    )
+    return metadata, member
+
+
+def _load_origin_pair_get(uc_id: str, member_sk: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    member = _get_unit_item(uc_id, member_sk)
+    if member is None:
+        return None, None
+    return _get_unit_item(uc_id, "METADATA"), member
+
+
+def _fetch_origin_pair(
+    uc_id: str,
+    member_sk: str,
+    *,
+    use_batch_get: bool,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if use_batch_get:
+        return _load_origin_pair_batch(uc_id, member_sk)
+    return _load_origin_pair_get(uc_id, member_sk)
+
+
+def _is_active_member_for_campaign(member: Mapping[str, Any] | None, db_campaign_id: str) -> bool:
+    if member is None:
+        return False
+    return bool(member.get("status") == "ACTIVE" and member.get("campaignId") == db_campaign_id)
+
+
+def _evaluate_origin_pair(
+    metadata: Mapping[str, Any] | None,
+    member: Mapping[str, Any] | None,
+    db_campaign_id: str,
+) -> str | None:
+    if not _is_active_member_for_campaign(member, db_campaign_id) or metadata is None:
+        return "NOT_JOINED_TO_UNIT_CAMPAIGN"
     if metadata.get("isActive", True) is False:
-        return None, "UNIT_CAMPAIGN_INACTIVE"
-    return metadata, None
+        return "UNIT_CAMPAIGN_INACTIVE"
+    return None
 
 
 def _resolve_guard_profile_id(guard: Mapping[str, Any], campaign: Mapping[str, Any]) -> str | None:
     return ensure_profile_id(str(guard.get("profileId") or campaign.get("profileId") or ""))
-
-
-def _has_active_membership(uc_id: str, profile_id: str | None, db_campaign_id: str) -> bool:
-    if not profile_id:
-        return False
-    member = _get_unit_item(uc_id, f"MEMBER#{profile_id}")
-    if member is None:
-        return False
-    return member.get("status") == "ACTIVE" and member.get("campaignId") == db_campaign_id
 
 
 def _resolve_origin_unit_id(
@@ -193,22 +273,138 @@ def _resolve_origin_unit_id(
     return ensure_unit_id(str(raw_unit_id)) if raw_unit_id else None
 
 
+def _origin_result(
+    guard: Mapping[str, Any],
+    metadata: Mapping[str, Any] | None,
+    campaign: Mapping[str, Any],
+    uc_id: str,
+    error: str | None,
+) -> tuple[dict[str, Any], str | None]:
+    if error is not None or metadata is None:
+        return {}, error
+    return {"unitId": _resolve_origin_unit_id(guard, metadata, campaign), "unitCampaignId": uc_id}, None
+
+
 def resolve_active_unit_origin_status(
     db_campaign_id: str,
     campaign: Mapping[str, Any],
+    *,
+    use_batch_get: bool = True,
 ) -> tuple[dict[str, Any], str | None]:
     guard_pair = _guard_with_uc_id(db_campaign_id)
     if guard_pair is None:
         return {}, "NOT_JOINED_TO_UNIT_CAMPAIGN"
     guard, uc_id = guard_pair
-    metadata, error = _load_active_unit_campaign(uc_id)
-    if metadata is None:
-        return {}, error
     profile_id = _resolve_guard_profile_id(guard, campaign)
-    if not _has_active_membership(uc_id, profile_id, db_campaign_id):
+    if not profile_id:
         return {}, "NOT_JOINED_TO_UNIT_CAMPAIGN"
-    return {"unitId": _resolve_origin_unit_id(guard, metadata, campaign), "unitCampaignId": uc_id}, None
+    metadata, member = _fetch_origin_pair(uc_id, f"MEMBER#{profile_id}", use_batch_get=use_batch_get)
+    error = _evaluate_origin_pair(metadata, member, db_campaign_id)
+    return _origin_result(guard, metadata, campaign, uc_id, error)
 
 
 def resolve_active_unit_origin(db_campaign_id: str, campaign: Mapping[str, Any]) -> dict[str, Any]:
-    return resolve_active_unit_origin_status(db_campaign_id, campaign)[0]
+    return resolve_active_unit_origin_status(db_campaign_id, campaign, use_batch_get=False)[0]
+
+
+def _non_empty_profile_ids(raw_ids: Collection[str]) -> set[str]:
+    return {str(pid) for pid in raw_ids if pid}
+
+
+def _target_profile_ids(members: Sequence[Mapping[str, Any]], profile_ids: Collection[str] | None) -> set[str]:
+    if profile_ids is not None:
+        return _non_empty_profile_ids(profile_ids)
+    return {str(member["profileId"]) for member in members if member.get("profileId")}
+
+
+def _profile_batch_keys(
+    members: Sequence[Mapping[str, Any]],
+    target_ids: set[str],
+) -> tuple[list[dict[str, str]], set[str]]:
+    keys: list[dict[str, str]] = []
+    checked_ids: set[str] = set()
+    for member in members:
+        pid = str(member.get("profileId", ""))
+        owner_id = str(member.get("profileOwnerAccountId", ""))
+        if pid in target_ids and owner_id and pid not in checked_ids:
+            checked_ids.add(pid)
+            keys.append({"ownerAccountId": owner_id, "profileId": pid})
+    return keys, checked_ids
+
+
+def _query_profile_seller_name(profile_id: str) -> str:
+    items = (
+        tables.profiles.query(
+            IndexName=_PROFILE_ID_GSI,
+            KeyConditionExpression=Key("profileId").eq(profile_id),
+            Limit=1,
+        ).get("Items")
+        or []
+    )
+    return str(items[0]["sellerName"]) if items and items[0].get("sellerName") else ""
+
+
+def hydrate_live_seller_names(
+    members: Sequence[Mapping[str, Any]],
+    *,
+    profile_ids: Collection[str] | None = None,
+) -> dict[str, str]:
+    target_ids = _target_profile_ids(members, profile_ids)
+    if not target_ids:
+        return {}
+    keys, checked_via_batch = _profile_batch_keys(members, target_ids)
+    hydrated: dict[str, str] = {}
+
+    def _on_profile(item: dict[str, Any]) -> None:
+        if item.get("profileId") and item.get("sellerName"):
+            hydrated[str(item["profileId"])] = str(item["sellerName"])
+
+    if keys:
+        batch_get_chunked(tables.profiles.table_name, keys, _on_profile, consistent_read=True)
+    for pid in sorted(target_ids - checked_via_batch):
+        name = _query_profile_seller_name(pid)
+        if name:
+            hydrated[pid] = name
+    return hydrated
+
+
+def encode_cursor(key: Mapping[str, Any] | None) -> str | None:
+    if not key:
+        return None
+    return base64.urlsafe_b64encode(json.dumps(dict(key)).encode("utf-8")).decode("ascii")
+
+
+def _parse_cursor_json(token: str) -> Any:
+    if len(token) > _MAX_CURSOR_TOKEN_LENGTH:
+        raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken")
+    try:
+        return json.loads(base64.urlsafe_b64decode(token.encode("utf-8")).decode("utf-8"))
+    except ValueError, binascii.Error, UnicodeDecodeError:
+        raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken") from None
+
+
+def _is_valid_cursor_value(value: Any, max_value_length: int) -> bool:
+    return isinstance(value, str) and 1 <= len(value) <= max_value_length and not has_control_chars(value)
+
+
+def _validate_cursor_mapping(decoded: Any, wanted: set[str], max_value_length: int) -> dict[str, str]:
+    if not isinstance(decoded, dict) or set(decoded.keys()) != wanted:
+        raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken")
+    result: dict[str, str] = {}
+    for key in wanted:
+        value = decoded[key]
+        if not _is_valid_cursor_value(value, max_value_length):
+            raise AppError(ErrorCode.INVALID_INPUT, "Invalid nextToken")
+        result[key] = str(value)
+    return result
+
+
+def decode_cursor_dict(
+    token: str | None,
+    expected_keys: Collection[str],
+    *,
+    max_value_length: int = MAX_SAFE_ID_LENGTH,
+) -> dict[str, str] | None:
+    if not token:
+        return None
+    return _validate_cursor_mapping(_parse_cursor_json(token), set(expected_keys), max_value_length)

@@ -260,6 +260,7 @@ def test_resolve_active_unit_origin_status_guards_and_consistent_reads(
         {},
         "NOT_JOINED_TO_UNIT_CAMPAIGN",
     )
+    assert unit_auth.resolve_active_unit_origin("CAMPAIGN#no-mem", {"profileId": "PROFILE#ghost"}) == {}
 
     ddb.Table(UNITS_TABLE).put_item(
         Item={
@@ -294,22 +295,200 @@ def test_resolve_active_unit_origin_status_guards_and_consistent_reads(
     )
     _seed_active_uc_and_member(ddb, "UC#reads", "PROFILE#p1", "CAMPAIGN#reads", unit_id="UNIT#u-reads")
     seen_calls: list[dict[str, Any]] = []
+    batch_calls: list[dict[str, Any]] = []
     orig_get_item = tables.units.get_item
+    orig_batch_get = unit_auth.batch_get_chunked
 
     def _recording_get_item(**kwargs: Any) -> Any:
         seen_calls.append(kwargs)
         return orig_get_item(**kwargs)
 
+    def _recording_batch_get(table_name: str, keys: list[dict[str, Any]], on_item: Any, **kwargs: Any) -> None:
+        batch_calls.append({"table_name": table_name, "keys": keys, "kwargs": kwargs})
+        orig_batch_get(table_name, keys, on_item, **kwargs)
+
     monkeypatch.setattr(tables.units, "get_item", _recording_get_item)
+    monkeypatch.setattr(unit_auth, "batch_get_chunked", _recording_batch_get)
     assert unit_auth.resolve_active_unit_origin_status("CAMPAIGN#reads", {}) == (
         {"unitId": "UNIT#u-reads", "unitCampaignId": "UC#reads"},
         None,
     )
     assert seen_calls == [
         {"Key": {"pk": "CAMPAIGN_JOIN#CAMPAIGN#reads", "sk": "GUARD"}, "ConsistentRead": True},
-        {"Key": {"pk": "UC#reads", "sk": "METADATA"}, "ConsistentRead": True},
-        {"Key": {"pk": "UC#reads", "sk": "MEMBER#PROFILE#p1"}, "ConsistentRead": True},
     ]
+    assert batch_calls == [
+        {
+            "table_name": UNITS_TABLE,
+            "keys": [
+                {"pk": "UC#reads", "sk": "METADATA"},
+                {"pk": "UC#reads", "sk": "MEMBER#PROFILE#p1"},
+            ],
+            "kwargs": {"consistent_read": True},
+        }
+    ]
+
+    # Removed member in an inactive Unit Campaign reports NOT_JOINED_TO_UNIT_CAMPAIGN (membership checked first).
+    ddb.Table(UNITS_TABLE).put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#rem-off",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#rem-off",
+            "profileId": "PROFILE#p1",
+        }
+    )
+    _seed_active_uc_and_member(ddb, "UC#rem-off", "PROFILE#p1", "CAMPAIGN#rem-off", is_active=False, status="REMOVED")
+    assert unit_auth.resolve_active_unit_origin_status("CAMPAIGN#rem-off", {}) == (
+        {},
+        "NOT_JOINED_TO_UNIT_CAMPAIGN",
+    )
+
+    # resolve_active_unit_origin uses get_item only so callers without BatchGetItem stay least-privilege.
+    seen_calls.clear()
+    batch_calls.clear()
+    assert unit_auth.resolve_active_unit_origin("CAMPAIGN#reads", {}) == {
+        "unitId": "UNIT#u-reads",
+        "unitCampaignId": "UC#reads",
+    }
+    assert batch_calls == []
+    assert seen_calls == [
+        {"Key": {"pk": "CAMPAIGN_JOIN#CAMPAIGN#reads", "sk": "GUARD"}, "ConsistentRead": True},
+        {"Key": {"pk": "UC#reads", "sk": "MEMBER#PROFILE#p1"}, "ConsistentRead": True},
+        {"Key": {"pk": "UC#reads", "sk": "METADATA"}, "ConsistentRead": True},
+    ]
+
+
+def test_verify_unit_campaign_admin_unified_not_found(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_unit(ddb, "UNIT#u1", "Pack 1")
+    _seed_grant(ddb, "UNIT#u1", "ACCOUNT#alice")
+    ddb.Table(UNITS_TABLE).put_item(Item={"pk": "UC#uc1", "sk": "METADATA", "unitId": "UNIT#u1", "isActive": True})
+    ddb.Table(UNITS_TABLE).put_item(Item={"pk": "UC#no-unit", "sk": "METADATA", "isActive": True})
+
+    meta, uc = unit_auth.verify_unit_campaign_admin("alice", "uc1")
+    assert meta["unitId"] == "UNIT#u1"
+    assert uc["pk"] == "UC#uc1"
+
+    for caller, uc_id in (
+        ("bob", "UC#uc1"),
+        ("alice", "UC#missing"),
+        ("alice", "UC#no-unit"),
+        ("alice", ""),
+        ("alice", "UC#"),
+        ("alice", None),
+    ):
+        with pytest.raises(AppError) as exc:
+            unit_auth.verify_unit_campaign_admin(caller, uc_id)  # type: ignore[arg-type]
+        assert exc.value.error_code == ErrorCode.NOT_FOUND
+        assert exc.value.message == "Unit Campaign not found"
+
+    def _raise_busy(_caller: str, _uid: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        raise AppError(ErrorCode.RESOURCE_BUSY, "busy")
+
+    monkeypatch.setattr(unit_auth, "verify_unit_admin", _raise_busy)
+    with pytest.raises(AppError) as busy_exc:
+        unit_auth.verify_unit_campaign_admin("alice", "UC#uc1")
+    assert busy_exc.value.error_code == ErrorCode.RESOURCE_BUSY
+
+
+def test_hydrate_live_seller_names_scoping_and_no_fallback_for_deleted(
+    ddb: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    profiles_table = ddb.Table("kernelworx-profiles-v2-ue1-dev")
+    profiles_table.put_item(
+        Item={"ownerAccountId": "ACCOUNT#o1", "profileId": "PROFILE#live", "sellerName": "Avery Live"}
+    )
+    profiles_table.put_item(
+        Item={"ownerAccountId": "ACCOUNT#o2", "profileId": "PROFILE#extra", "sellerName": "Blake Extra"}
+    )
+    profiles_table.put_item(Item={"ownerAccountId": "ACCOUNT#o3", "profileId": "PROFILE#nameless"})
+
+    query_calls: list[dict[str, Any]] = []
+    batch_calls: list[list[dict[str, Any]]] = []
+    orig_query = tables.profiles.query
+    orig_batch_get = unit_auth.batch_get_chunked
+
+    def _recording_query(**kwargs: Any) -> Any:
+        query_calls.append(kwargs)
+        return orig_query(**kwargs)
+
+    def _recording_batch(table_name: str, keys: list[dict[str, Any]], on_item: Any, **kwargs: Any) -> None:
+        batch_calls.append(keys)
+        orig_batch_get(table_name, keys, on_item, **kwargs)
+
+    monkeypatch.setattr(tables.profiles, "query", _recording_query)
+    monkeypatch.setattr(unit_auth, "batch_get_chunked", _recording_batch)
+
+    assert unit_auth.hydrate_live_seller_names([]) == {}
+    assert unit_auth.hydrate_live_seller_names([{"profileId": "PROFILE#live"}], profile_ids=[]) == {}
+    assert batch_calls == []
+    assert query_calls == []
+
+    members = [
+        {"profileId": "PROFILE#live", "profileOwnerAccountId": "ACCOUNT#o1"},
+        {"profileId": "PROFILE#live", "profileOwnerAccountId": "ACCOUNT#o1"},
+        {"profileId": "PROFILE#deleted", "profileOwnerAccountId": "ACCOUNT#o9"},
+        {"profileId": "PROFILE#nameless", "profileOwnerAccountId": "ACCOUNT#o3"},
+        {"profileId": "PROFILE#extra"},
+        {"profileId": ""},
+    ]
+    # Explicit profile_ids skips PROFILE#extra completely; deleted/nameless with ownerAccountId skip GSI fallback.
+    scoped = unit_auth.hydrate_live_seller_names(
+        members,
+        profile_ids=("PROFILE#live", "PROFILE#deleted", "PROFILE#nameless", ""),
+    )
+    assert scoped == {"PROFILE#live": "Avery Live"}
+    assert len(batch_calls) == 1
+    assert len(batch_calls[0]) == 3
+    assert query_calls == []
+
+    # Without profile_ids filter, PROFILE#extra lacks profileOwnerAccountId so it falls back to profileId-index.
+    all_names = unit_auth.hydrate_live_seller_names(members)
+    assert all_names == {"PROFILE#live": "Avery Live", "PROFILE#extra": "Blake Extra"}
+    assert len(query_calls) == 1
+
+    # Missing profile queried via GSI returns empty string and is omitted from result.
+    query_calls.clear()
+    batch_calls.clear()
+    assert unit_auth.hydrate_live_seller_names([], profile_ids=("PROFILE#ghost",)) == {}
+    assert batch_calls == []
+    assert len(query_calls) == 1
+
+
+def test_cursor_encode_decode_helpers() -> None:
+    import base64
+    import json
+
+    assert unit_auth.encode_cursor(None) is None
+    assert unit_auth.encode_cursor({}) is None
+    assert unit_auth.decode_cursor_dict(None, {"pk", "sk"}) is None
+    assert unit_auth.decode_cursor_dict("", {"pk", "sk"}) is None
+
+    token = unit_auth.encode_cursor({"pk": "UC#1", "sk": "MOV#2026-10-01#m1"})
+    assert token is not None
+    assert unit_auth.decode_cursor_dict(token, {"pk", "sk"}) == {"pk": "UC#1", "sk": "MOV#2026-10-01#m1"}
+
+    def _b64(raw: Any) -> str:
+        return base64.urlsafe_b64encode(json.dumps(raw).encode("utf-8")).decode("ascii")
+
+    bad_tokens = (
+        "x" * (unit_auth._MAX_CURSOR_TOKEN_LENGTH + 1),
+        "!!!not-base64!!!",
+        _b64(["not", "dict"]),
+        _b64({"pk": "UC#1"}),
+        _b64({"pk": "UC#1", "sk": "MOV#1", "extra": "x"}),
+        _b64({"pk": "UC#1", "sk": ""}),
+        _b64({"pk": 123, "sk": "MOV#1"}),
+        _b64({"pk": "UC#1", "sk": "MOV#\x00bad"}),
+        _b64({"pk": "UC#1", "sk": "a" * (unit_auth.MAX_SAFE_ID_LENGTH + 1)}),
+    )
+    for bad in bad_tokens:
+        with pytest.raises(AppError) as exc:
+            unit_auth.decode_cursor_dict(bad, {"pk", "sk"})
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+        assert exc.value.message == "Invalid nextToken"
+
+    with pytest.raises(AppError) as short_exc:
+        unit_auth.decode_cursor_dict(_b64({"pk": "1234", "sk": "5"}), {"pk", "sk"}, max_value_length=3)
+    assert short_exc.value.error_code == ErrorCode.INVALID_INPUT
 
 
 def test_has_active_campaign_join_guard_consistent_read(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:

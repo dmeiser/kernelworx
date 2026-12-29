@@ -354,6 +354,7 @@ class TestIdempotencyGuard:
         with pytest.raises(AppError) as exc:
             guard.check(actor_id="a", op="op", scope="s", payload={"x": 2})
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
+        assert exc.value.details == {"subcode": "IDEMPOTENCY_CONFLICT"}
 
     def test_lazy_default_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake_client = MagicMock()
@@ -458,6 +459,7 @@ class TestIdempotencyGuard:
                 result_payload={"unitId": "UNIT#LOSE"},
             )
         assert mismatch.value.error_code == ErrorCode.INVALID_INPUT
+        assert mismatch.value.details == {"subcode": "IDEMPOTENCY_CONFLICT"}
 
         client.get_item.side_effect = [{}, {}]
         with pytest.raises(AppError) as conflict:
@@ -475,7 +477,7 @@ class TestIdempotencyGuard:
         assert conflict.value.message == "Custom idempotent conflict"
         assert conflict.value.details == {"subcode": "REAL_CONFLICT"}
 
-        client.get_item.side_effect = [{}]
+        client.get_item.side_effect = [{}, {}]
         client.transact_write_items.side_effect = _client_error("ThrottlingException")
         with pytest.raises(AppError) as busy:
             guard.commit_idempotent(
@@ -487,3 +489,88 @@ class TestIdempotencyGuard:
                 result_payload={"unitId": "UNIT#LOSE"},
             )
         assert busy.value.error_code == ErrorCode.RESOURCE_BUSY
+
+        # Losing concurrent retry that sees TransactionConflict returns the winner payload.
+        client.transact_write_items.side_effect = _client_error(
+            "TransactionCanceledException", [{"Code": "TransactionConflict"}]
+        )
+        client.get_item.side_effect = [
+            {},
+            {
+                "Item": {
+                    "pk": {"S": "IDEM#a#op#s"},
+                    "sk": {"S": "IDEM"},
+                    "expiresAtEpoch": {"N": "2000"},
+                    "requestFingerprint": {"S": fp},
+                    "resultPayload": {"M": {"unitId": {"S": "UNIT#BUSY_WIN"}}},
+                }
+            },
+        ]
+        busy_won = guard.commit_idempotent(
+            TransactUnitOfWork(client=client),
+            actor_id="a",
+            op="op",
+            scope="s",
+            payload=payload,
+            result_payload={"unitId": "UNIT#LOSE"},
+        )
+        assert busy_won == {"unitId": "UNIT#BUSY_WIN"}
+
+        # Losing concurrent retry with mismatched fingerprint surfaces IDEMPOTENCY_CONFLICT.
+        client.get_item.side_effect = [
+            {},
+            {
+                "Item": {
+                    "pk": {"S": "IDEM#a#op#s"},
+                    "sk": {"S": "IDEM"},
+                    "expiresAtEpoch": {"N": "2000"},
+                    "requestFingerprint": {"S": request_fingerprint({"name": "Different"})},
+                    "resultPayload": {"M": {}},
+                }
+            },
+        ]
+        with pytest.raises(AppError) as busy_mismatch:
+            guard.commit_idempotent(
+                TransactUnitOfWork(client=client),
+                actor_id="a",
+                op="op",
+                scope="s",
+                payload=payload,
+                result_payload={"unitId": "UNIT#LOSE"},
+            )
+        assert busy_mismatch.value.error_code == ErrorCode.INVALID_INPUT
+        assert busy_mismatch.value.details == {"subcode": "IDEMPOTENCY_CONFLICT"}
+
+        # Non-conflict / non-busy error skips re-check and raises immediately.
+        client.get_item.reset_mock()
+        client.get_item.side_effect = [{}]
+        client.transact_write_items.side_effect = _client_error("InternalServerError")
+        with pytest.raises(AppError) as db_err:
+            guard.commit_idempotent(
+                TransactUnitOfWork(client=client),
+                actor_id="a",
+                op="op",
+                scope="s",
+                payload=payload,
+                result_payload={"unitId": "UNIT#LOSE"},
+            )
+        assert db_err.value.error_code == ErrorCode.DATABASE_ERROR
+        assert client.get_item.call_count == 1
+
+    def test_commit_idempotent_checked_fingerprint_skips_duplicate_get(self) -> None:
+        payload = {"name": "Pack 1"}
+        fp = request_fingerprint(payload)
+        client = MagicMock()
+        guard = IdempotencyGuard("units", client=client, clock=lambda: 1000.0)
+        committed = guard.commit_idempotent(
+            TransactUnitOfWork(client=client),
+            actor_id="a",
+            op="op",
+            scope="s",
+            payload=payload,
+            result_payload={"unitId": "UNIT#FAST"},
+            checked_fingerprint=fp,
+        )
+        assert committed == {"unitId": "UNIT#FAST"}
+        client.get_item.assert_not_called()
+        client.transact_write_items.assert_called_once()

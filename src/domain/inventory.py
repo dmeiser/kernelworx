@@ -272,20 +272,31 @@ def _clipped_peak_on_window(
     return _compute_concurrent_peak(events)
 
 
-def plan_allocation_auto_reduction(
-    sellable_kernel_qty: int,
-    open_allocations: Sequence[AllocationWindow],
+def _overall_peak(positive: Sequence[tuple[datetime, datetime, AllocationWindow]]) -> int:
+    events: list[tuple[datetime, int, int]] = []
+    for start_dt, end_dt, window in positive:
+        events.append((start_dt, 1, window.remaining_qty))
+        events.append((end_dt, 0, -window.remaining_qty))
+    return _compute_concurrent_peak(events)
+
+
+def _prune_expired_accepted(
+    accepted: Sequence[tuple[datetime, datetime, int]],
+    w_start: datetime,
+) -> list[tuple[datetime, datetime, int]]:
+    return [entry for entry in accepted if entry[1] > w_start]
+
+
+def _reduce_sorted_allocations(
+    available: int,
+    positive: Sequence[tuple[datetime, datetime, AllocationWindow]],
 ) -> tuple[AutoReductionStep, ...]:
-    _assert_single_product_allocations(open_allocations)
-    positive = _validate_positive_allocations(open_allocations)
-    positive.sort(key=lambda item: (item[0], item[1], item[2].show_and_sell_id))
-    available = max(0, sellable_kernel_qty)
     accepted: list[tuple[datetime, datetime, int]] = []
     steps: list[AutoReductionStep] = []
     for w_start, w_end, window in positive:
+        accepted = _prune_expired_accepted(accepted, w_start)
         peak_on_w = _clipped_peak_on_window(accepted, w_start, w_end)
-        allowed = max(0, available - peak_on_w)
-        kept = min(window.remaining_qty, allowed)
+        kept = min(window.remaining_qty, max(0, available - peak_on_w))
         if kept < window.remaining_qty:
             steps.append(
                 AutoReductionStep(
@@ -299,6 +310,19 @@ def plan_allocation_auto_reduction(
         if kept > 0:
             accepted.append((w_start, w_end, kept))
     return tuple(steps)
+
+
+def plan_allocation_auto_reduction(
+    sellable_kernel_qty: int,
+    open_allocations: Sequence[AllocationWindow],
+) -> tuple[AutoReductionStep, ...]:
+    _assert_single_product_allocations(open_allocations)
+    positive = _validate_positive_allocations(open_allocations)
+    available = max(0, sellable_kernel_qty)
+    if _overall_peak(positive) <= available:
+        return ()
+    positive.sort(key=lambda item: (item[0], item[1], item[2].show_and_sell_id))
+    return _reduce_sorted_allocations(available, positive)
 
 
 def validate_positive_qty(raw: Any, label: str = "quantity", max_value: int = MAX_MOVEMENT_QTY) -> int:

@@ -7,6 +7,19 @@ across all Lambda handlers and utilities.
 
 from typing import Optional, Union
 
+MAX_SAFE_ID_LENGTH = 128
+_FORBIDDEN_ID_CHARS: frozenset[str] = frozenset({"#", "/", "\\"})
+
+
+def has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
+def is_safe_id_part(value: str) -> bool:
+    if not (1 <= len(value) <= MAX_SAFE_ID_LENGTH) or value != value.strip():
+        return False
+    return not has_control_chars(value) and _FORBIDDEN_ID_CHARS.isdisjoint(value)
+
 
 def ensure_prefix(prefix: str, id_value: Optional[str]) -> Optional[str]:
     """
@@ -107,6 +120,18 @@ def ensure_we_owe_id(id_value: Optional[str]) -> Optional[str]:
 
 def ensure_product_id(id_value: Optional[str]) -> Optional[str]:
     return ensure_prefix("PRODUCT", id_value)
+
+
+def ensure_sale_id(id_value: Optional[str]) -> Optional[str]:
+    return ensure_prefix("SALE", id_value)
+
+
+def ensure_slot_id(id_value: Optional[str]) -> Optional[str]:
+    return ensure_prefix("SLOT", id_value)
+
+
+def ensure_finalization_id(id_value: Optional[str]) -> Optional[str]:
+    return ensure_prefix("FINAL", id_value)
 
 
 def build_unit_campaign_key(

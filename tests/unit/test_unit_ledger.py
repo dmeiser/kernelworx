@@ -39,6 +39,40 @@ def test_scalar_and_key_helpers() -> None:
     assert ledger.balance_sk(BUTTER) == f"BAL#{BUTTER}"
     assert ledger.custody_sk(SCOUT_1, BUTTER) == f"CUSTODY#{SCOUT_1}#{BUTTER}"
     assert ledger.movement_sk("2026-10-01T00:00:00Z", "m1") == "MOV#2026-10-01T00:00:00Z#m1"
+    assert ledger.alloc_sk(BUTTER, "ss-1") == f"ALLOC#{BUTTER}#EVENT#ss-1"
+    assert ledger.alloc_sk("butter", "EVENT#ss-1") == f"ALLOC#{BUTTER}#EVENT#ss-1"
+    assert ledger.event_sk("ss-1") == "EVENT#ss-1"
+    assert ledger.event_sk("EVENT#ss-1") == "EVENT#ss-1"
+    assert ledger.event_lookup_pk("ss-1") == "EVENT_LOOKUP#EVENT#ss-1"
+    assert ledger.signup_sk("ss-1", "slot-1", SCOUT_1) == f"SIGNUP#EVENT#ss-1#SLOT#slot-1#{SCOUT_1}"
+    assert ledger.scout_commit_pk("scout-1") == f"SCOUT_COMMIT#{SCOUT_1}"
+    assert ledger.scout_commit_sk("2026-10-10T09:00:00Z", "ss-1", "slot-1") == (
+        "COMMIT#2026-10-10T09:00:00Z#EVENT#ss-1#SLOT#slot-1"
+    )
+    assert ledger.sale_sk("ss-1", "sale-1") == "SALE#EVENT#ss-1#SALE#sale-1"
+    assert ledger.we_owe_sk("w1") == "WE_OWE#w1"
+    assert ledger.we_owe_sk("WE_OWE#w1") == "WE_OWE#w1"
+    assert ledger.we_owe_lookup_pk("w1") == "WE_OWE_LOOKUP#WE_OWE#w1"
+    assert ledger.finalization_sk("ss-1", 1) == "FINAL#EVENT#ss-1#000001"
+    assert ledger.finalization_sk("EVENT#ss-1", 42) == "FINAL#EVENT#ss-1#000042"
+    assert ledger.credit_summary_sk("camp-1") == f"CREDIT_SUMMARY#{CAMP_1}"
+
+    for bad_builder in (
+        lambda: ledger.event_sk(""),
+        lambda: ledger.event_sk("EVENT#"),
+        lambda: ledger.event_sk("EVENT#EVENT#ss-1"),
+        lambda: ledger.event_sk("a/b"),
+        lambda: ledger.event_sk(123),  # type: ignore[arg-type]
+        lambda: ledger.scout_commit_sk("bad#ts", "ss-1", "slot-1"),
+        lambda: ledger.scout_commit_sk(123, "ss-1", "slot-1"),  # type: ignore[arg-type]
+        lambda: ledger.finalization_sk("ss-1", 0),
+        lambda: ledger.finalization_sk("ss-1", -1),
+        lambda: ledger.finalization_sk("ss-1", True),
+        lambda: ledger.finalization_sk("ss-1", "1"),  # type: ignore[arg-type]
+    ):
+        with pytest.raises(AppError) as bad_exc:
+            bad_builder()
+        assert bad_exc.value.error_code == ErrorCode.INVALID_INPUT
 
 
 def test_read_prefix_and_parse_product_id_helpers() -> None:
@@ -69,6 +103,11 @@ def test_read_prefix_and_parse_product_id_helpers() -> None:
     assert ledger.parse_product_id_from_sk(f"ALLOC#{BUTTER}#ss-1", "ALLOC#") == BUTTER
     assert ledger.parse_product_id_from_sk(f"ALLOC#{BUTTER}#EVENT#ss-1", "ALLOC#") == BUTTER
     assert ledger.parse_product_id_from_sk("ALLOC#plain#ss-1", "ALLOC#") == "plain"
+    assert ledger.parse_product_id_from_sk("ALLOC#EVENT#ss-1", "ALLOC#") == ""
+    assert ledger.parse_product_id_from_sk(f"ALLOC#{BUTTER}#EVENT#", "ALLOC#") == ""
+    assert ledger.parse_product_id_from_sk("ALLOC#PRODUCT##EVENT#ss-1", "ALLOC#") == ""
+    assert ledger.parse_product_id_from_sk(f"ALLOC#{BUTTER}", "ALLOC#") == ""
+    assert ledger.parse_product_id_from_sk("ALLOC#plain#EVENT#", "ALLOC#") == ""
     assert ledger.parse_product_id_from_sk("ALLOC#no-hash", "ALLOC#") == ""
     assert ledger.parse_product_id_from_sk(f"ALLOC#{BUTTER}#", "ALLOC#") == ""
     assert ledger.parse_product_id_from_sk("ALLOC##ss-1", "ALLOC#") == ""
@@ -247,6 +286,84 @@ def test_assertions_uow_idempotency_and_custody_key_mismatch() -> None:
             "version": 1,
         }
     )
+    assert ledger.load_custody_for_return is ledger.load_custody_for_debit
+
     with pytest.raises(AppError) as mismatch_exc:
-        ledger.load_custody_for_return(UC_PK, "PROFILE#bad", BUTTER, 1)
+        ledger.load_custody_for_debit(UC_PK, "PROFILE#bad", BUTTER, 1)
     assert mismatch_exc.value.details["subcode"] == "CUSTODY_MISMATCH"
+
+
+def test_prepare_idempotency_check_avoids_duplicate_get(monkeypatch: pytest.MonkeyPatch) -> None:
+    get_calls: list[dict[str, Any]] = []
+    orig_get = tables.unit_campaign_ledger.get_item
+
+    def _recording_get(**kwargs: Any) -> Any:
+        get_calls.append(kwargs)
+        return orig_get(**kwargs)
+
+    # Record client-level get_item calls since IdempotencyGuard uses the low-level client.
+    client = ledger.IdempotencyGuard(tables.unit_campaign_ledger.table_name)._client()
+    orig_client_get = client.get_item
+
+    def _recording_client_get(**kwargs: Any) -> Any:
+        get_calls.append(kwargs)
+        return orig_client_get(**kwargs)
+
+    monkeypatch.setattr(client, "get_item", _recording_client_get)
+    assert ledger.prepare_idempotency_check("ACCOUNT#a", "op", UC_PK, None, {}) is None
+    checked = ledger.prepare_idempotency_check("ACCOUNT#a", "op", UC_PK, "fast-1", {"x": 2})
+    assert checked is not None
+    assert checked.replay is None
+    assert len(get_calls) == 1
+
+    uow = TransactUnitOfWork()
+    ledger.append_balance_put(uow, UC_PK, BUTTER, kernel_physical_qty=1, council_on_order_qty=0, now="2026-10-01Z")
+    res = ledger.commit_uow(
+        uow,
+        actor_id="ACCOUNT#a",
+        operation="op",
+        unit_campaign_pk=UC_PK,
+        idempotency_key="fast-1",
+        payload={"x": 2},
+        result_payload={"ok": True},
+        idempotency_check=checked,
+    )
+    assert res == {"ok": True}
+    assert len(get_calls) == 1
+
+
+def test_confirm_positive_custody_for_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert ledger.confirm_positive_custody_for_profile("") is False
+    assert ledger.confirm_positive_custody_for_profile("PROFILE#") is False
+    assert ledger.confirm_positive_custody_for_profile(SCOUT_1) is False
+
+    # Stale GSI row reporting positive qty while base table is 0 -> False.
+    stale_row = {"pk": UC_PK, "sk": ledger.custody_sk(SCOUT_1, BUTTER), "profileId": SCOUT_1, "withScoutQty": 3}
+    zero_row = {
+        "pk": UC_PK,
+        "sk": ledger.custody_sk(SCOUT_1, "PRODUCT#zero"),
+        "profileId": SCOUT_1,
+        "withScoutQty": 0,
+    }
+    _ddb_ledger().put_item(Item={**stale_row, "withScoutQty": 0})
+    monkeypatch.setattr(ledger, "query_all_items", lambda _t, _kw: [zero_row, stale_row])
+    assert ledger.confirm_positive_custody_for_profile(SCOUT_1) is False
+
+    # Missing base-table row -> False.
+    _ddb_ledger().delete_item(Key={"pk": UC_PK, "sk": stale_row["sk"]})
+    assert ledger.confirm_positive_custody_for_profile(SCOUT_1) is False
+
+    # Legacy positive row without campaignId fails closed (blocks deletion) even when scoped by campaign_id.
+    _ddb_ledger().put_item(Item=stale_row)
+    assert ledger.confirm_positive_custody_for_profile("scout-1") is True
+    assert ledger.confirm_positive_custody_for_profile(SCOUT_1, campaign_id=CAMP_1) is True
+
+    # Live positive row with matching campaignId -> True; mismatched campaignId respects unit_campaign_id pk match.
+    scoped_row = {**stale_row, "campaignId": CAMP_1}
+    _ddb_ledger().put_item(Item=scoped_row)
+    monkeypatch.setattr(ledger, "query_all_items", lambda _t, _kw: [scoped_row])
+    assert ledger.confirm_positive_custody_for_profile(SCOUT_1, campaign_id="camp-1") is True
+    assert ledger.confirm_positive_custody_for_profile(SCOUT_1, campaign_id="camp-other") is False
+    assert (
+        ledger.confirm_positive_custody_for_profile(SCOUT_1, campaign_id="camp-other", unit_campaign_id=UC_PK) is True
+    )

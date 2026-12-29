@@ -31,6 +31,7 @@ _REASON_THROTTLING_CODES = frozenset(
         "ProvisionedThroughputExceeded",
     }
 )
+_RECHECK_ERROR_CODES = frozenset({ErrorCode.CONFLICT, ErrorCode.RESOURCE_BUSY})
 
 _serializer = TypeSerializer()
 _deserializer = TypeDeserializer()
@@ -261,7 +262,11 @@ class IdempotencyGuard:
         if int(item.get("expiresAtEpoch", 0)) <= int(self._clock()):
             return fingerprint, None
         if item.get("requestFingerprint") != fingerprint:
-            raise AppError(ErrorCode.INVALID_INPUT, "Idempotency key reused with different request payload")
+            raise AppError(
+                ErrorCode.INVALID_INPUT,
+                "Idempotency key reused with different request payload",
+                details={"subcode": "IDEMPOTENCY_CONFLICT"},
+            )
         result_payload: dict[str, Any] = copy.deepcopy(item.get("resultPayload", {}))
         return fingerprint, result_payload
 
@@ -315,7 +320,7 @@ class IdempotencyGuard:
         )
         return None
 
-    def commit_idempotent(
+    def _commit_or_recheck(
         self,
         uow: TransactUnitOfWork,
         *,
@@ -327,23 +332,57 @@ class IdempotencyGuard:
         conflict_subcode: str | None = None,
         conflict_message: str | None = None,
     ) -> dict[str, Any]:
-        replay = self.check_or_prepare(
-            uow,
-            actor_id=actor_id,
-            op=op,
-            scope=scope,
-            payload=payload,
-            result_payload=result_payload,
-        )
-        if replay is not None:
-            return copy.deepcopy(replay)
         try:
             uow.commit(conflict_subcode=conflict_subcode, conflict_message=conflict_message)
         except AppError as exc:
-            if exc.error_code != ErrorCode.CONFLICT:
+            if exc.error_code not in _RECHECK_ERROR_CODES:
                 raise
             _, saved = self.check(actor_id=actor_id, op=op, scope=scope, payload=payload)
             if saved is not None:
                 return copy.deepcopy(saved)
             raise
         return copy.deepcopy(result_payload)
+
+    def commit_idempotent(
+        self,
+        uow: TransactUnitOfWork,
+        *,
+        actor_id: str,
+        op: str,
+        scope: str,
+        payload: Any,
+        result_payload: dict[str, Any],
+        conflict_subcode: str | None = None,
+        conflict_message: str | None = None,
+        checked_fingerprint: str | None = None,
+    ) -> dict[str, Any]:
+        if checked_fingerprint is not None:
+            self.attach_put(
+                uow,
+                actor_id=actor_id,
+                op=op,
+                scope=scope,
+                fingerprint=checked_fingerprint,
+                result_payload=result_payload,
+            )
+        else:
+            replay = self.check_or_prepare(
+                uow,
+                actor_id=actor_id,
+                op=op,
+                scope=scope,
+                payload=payload,
+                result_payload=result_payload,
+            )
+            if replay is not None:
+                return copy.deepcopy(replay)
+        return self._commit_or_recheck(
+            uow,
+            actor_id=actor_id,
+            op=op,
+            scope=scope,
+            payload=payload,
+            result_payload=result_payload,
+            conflict_subcode=conflict_subcode,
+            conflict_message=conflict_message,
+        )

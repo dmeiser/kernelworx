@@ -204,15 +204,34 @@ def test_evaluate_allocation_windows_ss_sm_05_and_boundaries() -> None:
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
 
-def test_plan_allocation_auto_reduction() -> None:
+def test_plan_allocation_auto_reduction(monkeypatch: pytest.MonkeyPatch) -> None:
     w_zero = inv.AllocationWindow("EVENT#0", "PRODUCT#c", "2026-10-10T08:00:00Z", "2026-10-10T09:00:00Z", 0)
     w_early = inv.AllocationWindow("EVENT#1", "PRODUCT#c", "2026-10-10T10:00:00Z", "2026-10-10T12:00:00Z", 2)
     w_adj = inv.AllocationWindow("EVENT#2", "PRODUCT#c", "2026-10-10T12:00:00Z", "2026-10-10T14:00:00Z", 3)
     w_later = inv.AllocationWindow("EVENT#3", "PRODUCT#c", "2026-10-10T15:00:00Z", "2026-10-10T17:00:00Z", 4)
 
-    # Empty input and sequential/adjacent windows summing above stock require zero reductions.
+    # Empty input and sequential/adjacent windows summing above stock short-circuit in O(n log n).
+    orig_reduce = inv._reduce_sorted_allocations
+    monkeypatch.setattr(
+        inv,
+        "_reduce_sorted_allocations",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("should short-circuit when peak <= available")),
+    )
     assert inv.plan_allocation_auto_reduction(5, []) == ()
     assert inv.plan_allocation_auto_reduction(4, [w_zero, w_early, w_adj, w_later]) == ()
+    monkeypatch.setattr(inv, "_reduce_sorted_allocations", orig_reduce)
+
+    # Expired accepted intervals (a_end <= w_start) are pruned before clipping later overlapping windows.
+    from datetime import UTC, datetime
+
+    pruned = inv._prune_expired_accepted(
+        [
+            (datetime(2026, 10, 10, 8, 0, tzinfo=UTC), datetime(2026, 10, 10, 10, 0, tzinfo=UTC), 2),
+            (datetime(2026, 10, 10, 9, 0, tzinfo=UTC), datetime(2026, 10, 10, 11, 0, tzinfo=UTC), 1),
+        ],
+        datetime(2026, 10, 10, 10, 0, tzinfo=UTC),
+    )
+    assert pruned == [(datetime(2026, 10, 10, 9, 0, tzinfo=UTC), datetime(2026, 10, 10, 11, 0, tzinfo=UTC), 1)]
 
     # Single window exceeding stock is clamped directly.
     assert inv.plan_allocation_auto_reduction(2, [w_adj]) == (inv.AutoReductionStep("EVENT#2", "PRODUCT#c", 3, 2, 1),)
@@ -234,8 +253,6 @@ def test_plan_allocation_auto_reduction() -> None:
     )
 
     # Mid-interval sub-window overlap raises peak inside [w_start, w_end) beyond the value at w_start.
-    from datetime import UTC, datetime
-
     sub_peak = inv._clipped_peak_on_window(
         [
             (datetime(2026, 10, 10, 10, 0, tzinfo=UTC), datetime(2026, 10, 10, 11, 0, tzinfo=UTC), 1),

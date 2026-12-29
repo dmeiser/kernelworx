@@ -1,18 +1,24 @@
 """Tests for src/utils/ids.py - ID normalization utilities."""
 
 from src.utils.ids import (
+    MAX_SAFE_ID_LENGTH,
     build_unit_campaign_key,
     ensure_account_id,
     ensure_campaign_id,
     ensure_catalog_id,
+    ensure_finalization_id,
     ensure_order_id,
     ensure_prefix,
     ensure_product_id,
     ensure_profile_id,
+    ensure_sale_id,
     ensure_show_and_sell_id,
+    ensure_slot_id,
     ensure_unit_campaign_id,
     ensure_unit_id,
     ensure_we_owe_id,
+    has_control_chars,
+    is_safe_id_part,
     strip_prefix,
     unit_grant_sk,
 )
@@ -214,6 +220,9 @@ class TestAdditionalEntityPrefixHelpers:
             (ensure_show_and_sell_id, "EVENT"),
             (ensure_we_owe_id, "WE_OWE"),
             (ensure_product_id, "PRODUCT"),
+            (ensure_sale_id, "SALE"),
+            (ensure_slot_id, "SLOT"),
+            (ensure_finalization_id, "FINAL"),
         ]
         for helper, prefix in cases:
             assert helper("abc-123") == f"{prefix}#abc-123"
@@ -229,3 +238,25 @@ class TestAdditionalEntityPrefixHelpers:
         assert unit_grant_sk("GRANT#") is None
         assert unit_grant_sk(None) is None
         assert unit_grant_sk("") is None
+
+    def test_safe_id_part_and_control_char_helpers(self) -> None:
+        assert MAX_SAFE_ID_LENGTH == 128
+        assert has_control_chars("abc\x00-def") is True
+        assert has_control_chars("abc\x1f-def") is True
+        assert has_control_chars("abc\x7f-def") is True
+        assert has_control_chars("abc-123_XYZ.9") is False
+        assert has_control_chars("caf\u00e9") is False
+
+        assert is_safe_id_part("a") is True
+        assert is_safe_id_part("x" * MAX_SAFE_ID_LENGTH) is True
+        assert is_safe_id_part("slot-1_ok.2") is True
+        assert is_safe_id_part("") is False
+        assert is_safe_id_part("   ") is False
+        assert is_safe_id_part(" lead") is False
+        assert is_safe_id_part("trail ") is False
+        assert is_safe_id_part("x" * (MAX_SAFE_ID_LENGTH + 1)) is False
+        assert is_safe_id_part("a#b") is False
+        assert is_safe_id_part("a/b") is False
+        assert is_safe_id_part("a\\b") is False
+        assert is_safe_id_part("a\nb") is False
+        assert is_safe_id_part("a\x7fb") is False

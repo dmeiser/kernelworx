@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -11,6 +12,7 @@ from boto3.dynamodb.conditions import Key
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain import inventory as inv_d
     from src.storage.uow import IdempotencyGuard, TransactUnitOfWork, expected_version_condition
+    from src.utils import ids
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.pagination import query_all_items
@@ -18,11 +20,13 @@ else:  # pragma: no cover
     try:
         from domain import inventory as inv_d
         from storage.uow import IdempotencyGuard, TransactUnitOfWork, expected_version_condition
+        from utils import ids
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.pagination import query_all_items
     except ModuleNotFoundError:
         from ..domain import inventory as inv_d
+        from ..utils import ids
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.pagination import query_all_items
@@ -50,6 +54,15 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def _require_prefixed_id(normalizer: Callable[[str | None], str | None], raw: str, label: str) -> str:
+    if not isinstance(raw, str):
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} is invalid")
+    normalized = normalizer(raw.strip())
+    if not normalized or not ids.is_safe_id_part(ids.strip_prefix(normalized)):
+        raise AppError(ErrorCode.INVALID_INPUT, f"{label} is invalid")
+    return normalized
+
+
 def balance_sk(product_id: str) -> str:
     return f"BAL#{product_id}"
 
@@ -60,6 +73,66 @@ def custody_sk(profile_id: str, product_id: str) -> str:
 
 def movement_sk(occurred_at: str, movement_id: str) -> str:
     return f"MOV#{occurred_at}#{movement_id}"
+
+
+def alloc_sk(product_id: str, show_and_sell_id: str) -> str:
+    norm_product = _require_prefixed_id(ids.ensure_product_id, product_id, "productId")
+    norm_event = _require_prefixed_id(ids.ensure_show_and_sell_id, show_and_sell_id, "showAndSellId")
+    return f"ALLOC#{norm_product}#{norm_event}"
+
+
+def event_sk(show_and_sell_id: str) -> str:
+    return _require_prefixed_id(ids.ensure_show_and_sell_id, show_and_sell_id, "showAndSellId")
+
+
+def event_lookup_pk(show_and_sell_id: str) -> str:
+    return f"EVENT_LOOKUP#{event_sk(show_and_sell_id)}"
+
+
+def signup_sk(show_and_sell_id: str, slot_id: str, profile_id: str) -> str:
+    norm_event = _require_prefixed_id(ids.ensure_show_and_sell_id, show_and_sell_id, "showAndSellId")
+    norm_slot = _require_prefixed_id(ids.ensure_slot_id, slot_id, "slotId")
+    norm_profile = _require_prefixed_id(ids.ensure_profile_id, profile_id, "profileId")
+    return f"SIGNUP#{norm_event}#{norm_slot}#{norm_profile}"
+
+
+def scout_commit_pk(profile_id: str) -> str:
+    norm_profile = _require_prefixed_id(ids.ensure_profile_id, profile_id, "profileId")
+    return f"SCOUT_COMMIT#{norm_profile}"
+
+
+def scout_commit_sk(start_at: str, show_and_sell_id: str, slot_id: str) -> str:
+    if not isinstance(start_at, str) or not ids.is_safe_id_part(start_at.strip()):
+        raise AppError(ErrorCode.INVALID_INPUT, "startAt is invalid")
+    norm_event = _require_prefixed_id(ids.ensure_show_and_sell_id, show_and_sell_id, "showAndSellId")
+    norm_slot = _require_prefixed_id(ids.ensure_slot_id, slot_id, "slotId")
+    return f"COMMIT#{start_at.strip()}#{norm_event}#{norm_slot}"
+
+
+def sale_sk(show_and_sell_id: str, sale_id: str) -> str:
+    norm_event = _require_prefixed_id(ids.ensure_show_and_sell_id, show_and_sell_id, "showAndSellId")
+    norm_sale = _require_prefixed_id(ids.ensure_sale_id, sale_id, "saleId")
+    return f"SALE#{norm_event}#{norm_sale}"
+
+
+def we_owe_sk(we_owe_id: str) -> str:
+    return _require_prefixed_id(ids.ensure_we_owe_id, we_owe_id, "weOweId")
+
+
+def we_owe_lookup_pk(we_owe_id: str) -> str:
+    return f"WE_OWE_LOOKUP#{we_owe_sk(we_owe_id)}"
+
+
+def finalization_sk(show_and_sell_id: str, version_number: int) -> str:
+    norm_event = _require_prefixed_id(ids.ensure_show_and_sell_id, show_and_sell_id, "showAndSellId")
+    if isinstance(version_number, bool) or not isinstance(version_number, int) or version_number < 1:
+        raise AppError(ErrorCode.INVALID_INPUT, "versionNumber must be a positive integer")
+    return f"FINAL#{norm_event}#{version_number:06d}"
+
+
+def credit_summary_sk(campaign_id: str) -> str:
+    norm_campaign = _require_prefixed_id(ids.ensure_campaign_id, campaign_id, "campaignId")
+    return f"CREDIT_SUMMARY#{norm_campaign}"
 
 
 def get_ledger_item(unit_campaign_pk: str, sk: str) -> dict[str, Any] | None:
@@ -96,12 +169,29 @@ def query_ledger_prefix(unit_campaign_pk: str, prefix: str) -> list[dict[str, An
     )
 
 
+def _has_valid_alloc_tail(tail: str) -> bool:
+    if not tail:
+        return False
+    if tail.startswith("EVENT#"):
+        return bool(tail[len("EVENT#") :])
+    return True
+
+
+def _split_alloc_segment(segment: str) -> tuple[str, str]:
+    pid, _, tail = segment.partition("#")
+    if not pid or not _has_valid_alloc_tail(tail):
+        return "", ""
+    return pid, tail
+
+
 def _parse_alloc_product_id(body: str) -> str:
-    sep = "#EVENT#" if "#EVENT#" in body else "#"
-    if sep not in body:
+    if body.startswith("PRODUCT#"):
+        pid, _ = _split_alloc_segment(body[len("PRODUCT#") :])
+        return f"PRODUCT#{pid}" if pid else ""
+    if body.startswith("EVENT#"):
         return ""
-    head, tail = body.rsplit(sep, 1)
-    return head if tail else ""
+    pid, _ = _split_alloc_segment(body)
+    return pid
 
 
 def parse_product_id_from_sk(sk: str, prefix: str) -> str:
@@ -121,7 +211,9 @@ def _row_product_id(row: Mapping[str, Any], sk: str) -> str:
         return str(explicit)
     if sk.startswith("BAL#"):
         return parse_product_id_from_sk(sk, "BAL#")
-    return parse_product_id_from_sk(sk, "ALLOC#")
+    if sk.startswith("ALLOC#"):
+        return parse_product_id_from_sk(sk, "ALLOC#")
+    return ""
 
 
 def _record_open_ledger_row(
@@ -254,6 +346,32 @@ def format_movement(item: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
+@dataclass(frozen=True)
+class IdempotencyCheck:
+    guard: IdempotencyGuard
+    fingerprint: str
+    replay: dict[str, Any] | None
+
+
+def prepare_idempotency_check(
+    actor_id: str,
+    operation: str,
+    unit_campaign_pk: str,
+    idempotency_key: str | None,
+    payload: Any,
+) -> IdempotencyCheck | None:
+    if idempotency_key is None:
+        return None
+    guard = IdempotencyGuard(tables.unit_campaign_ledger.table_name)
+    fingerprint, replay = guard.check(
+        actor_id=actor_id,
+        op=operation,
+        scope=f"{unit_campaign_pk}#{idempotency_key}",
+        payload=payload,
+    )
+    return IdempotencyCheck(guard=guard, fingerprint=fingerprint, replay=replay)
+
+
 def check_idempotency_replay(
     actor_id: str,
     operation: str,
@@ -261,16 +379,8 @@ def check_idempotency_replay(
     idempotency_key: str | None,
     payload: Any,
 ) -> dict[str, Any] | None:
-    if idempotency_key is None:
-        return None
-    guard = IdempotencyGuard(tables.unit_campaign_ledger.table_name)
-    _, replay = guard.check(
-        actor_id=actor_id,
-        op=operation,
-        scope=f"{unit_campaign_pk}#{idempotency_key}",
-        payload=payload,
-    )
-    return replay
+    checked = prepare_idempotency_check(actor_id, operation, unit_campaign_pk, idempotency_key, payload)
+    return checked.replay if checked is not None else None
 
 
 def commit_uow(
@@ -284,9 +394,15 @@ def commit_uow(
     result_payload: dict[str, Any],
     conflict_subcode: str = "VERSION_MISMATCH",
     conflict_message: str = VERSION_MISMATCH_MSG,
+    idempotency_check: IdempotencyCheck | None = None,
 ) -> dict[str, Any]:
     if idempotency_key is not None:
-        guard = IdempotencyGuard(tables.unit_campaign_ledger.table_name)
+        guard = (
+            idempotency_check.guard
+            if idempotency_check is not None
+            else IdempotencyGuard(tables.unit_campaign_ledger.table_name)
+        )
+        checked_fp = idempotency_check.fingerprint if idempotency_check is not None else None
         return guard.commit_idempotent(
             uow,
             actor_id=actor_id,
@@ -296,6 +412,7 @@ def commit_uow(
             result_payload=result_payload,
             conflict_subcode=conflict_subcode,
             conflict_message=conflict_message,
+            checked_fingerprint=checked_fp,
         )
     uow.commit(conflict_subcode=conflict_subcode, conflict_message=conflict_message)
     return result_payload
@@ -316,7 +433,69 @@ def assert_sellable_available(balance: inv_d.ProductBalance, required_qty: int) 
         )
 
 
-def load_custody_for_return(unit_campaign_pk: str, profile_id: str, product_id: str, quantity: int) -> dict[str, Any]:
+def _normalize_optional_id(normalizer: Callable[[str | None], str | None], value: str | None) -> str | None:
+    if not value:
+        return None
+    normalized = normalizer(value.strip())
+    return normalized if normalized and ids.strip_prefix(normalized) else None
+
+
+def _custody_matches_scope(
+    item: Mapping[str, Any],
+    db_campaign_id: str | None,
+    uc_pk: str | None,
+) -> bool:
+    if db_campaign_id is None:
+        return True
+    raw_cid = item.get("campaignId")
+    if not raw_cid or ids.ensure_campaign_id(str(raw_cid)) == db_campaign_id:
+        return True
+    return bool(uc_pk and item.get("pk") == uc_pk)
+
+
+def _is_positive_scoped_custody(
+    item: Mapping[str, Any] | None,
+    db_campaign_id: str | None,
+    uc_pk: str | None,
+) -> bool:
+    if item is None or as_int(item.get("withScoutQty")) <= 0:
+        return False
+    return _custody_matches_scope(item, db_campaign_id, uc_pk)
+
+
+def _is_confirmed_positive_custody(
+    row: Mapping[str, Any],
+    db_campaign_id: str | None,
+    uc_pk: str | None,
+) -> bool:
+    if not _is_positive_scoped_custody(row, db_campaign_id, uc_pk):
+        return False
+    fresh = get_ledger_item(str(row["pk"]), str(row["sk"]))
+    return _is_positive_scoped_custody(fresh, db_campaign_id, uc_pk)
+
+
+def confirm_positive_custody_for_profile(
+    profile_id: str,
+    *,
+    campaign_id: str | None = None,
+    unit_campaign_id: str | None = None,
+) -> bool:
+    db_profile_id = _normalize_optional_id(ids.ensure_profile_id, profile_id)
+    if db_profile_id is None:
+        return False
+    db_campaign_id = _normalize_optional_id(ids.ensure_campaign_id, campaign_id)
+    uc_pk = _normalize_optional_id(ids.ensure_unit_campaign_id, unit_campaign_id)
+    rows = query_all_items(
+        tables.unit_campaign_ledger,
+        {
+            "IndexName": "profileId-sk-index",
+            "KeyConditionExpression": Key("profileId").eq(db_profile_id) & Key("sk").begins_with("CUSTODY#"),
+        },
+    )
+    return any(_is_confirmed_positive_custody(row, db_campaign_id, uc_pk) for row in rows)
+
+
+def load_custody_for_debit(unit_campaign_pk: str, profile_id: str, product_id: str, quantity: int) -> dict[str, Any]:
     custody = get_ledger_item(unit_campaign_pk, custody_sk(profile_id, product_id))
     if custody is None:
         raise AppError(
@@ -337,6 +516,9 @@ def load_custody_for_return(unit_campaign_pk: str, profile_id: str, product_id: 
             details={"subcode": "INSUFFICIENT_CUSTODY_STOCK"},
         )
     return custody
+
+
+load_custody_for_return = load_custody_for_debit
 
 
 def append_balance_put(

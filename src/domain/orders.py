@@ -191,12 +191,6 @@ def plan_scout_custody_consumption(
     created_at: str,
     id_factory: Callable[[], str],
 ) -> CustodyConsumptionPlan:
-    """Plan door-to-door Scout custody consumption across order lines.
-
-    ``id_factory`` is a zero-argument callable returning a unique string id. It
-    is called twice per line with ``consume > 0``: first for ``fulfillmentId``,
-    then for ``movementId``.
-    """
     remaining = _init_remaining_custody(custody_by_product)
     custody_decrements: dict[str, int] = {}
     results = [
