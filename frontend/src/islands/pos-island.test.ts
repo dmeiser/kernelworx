@@ -517,4 +517,64 @@ describe('islands/pos-island', () => {
     await vi.waitFor(() => expect(reopenEvt).toHaveBeenCalledTimes(1));
     expect(document.getElementById('kw-toast-region')!.textContent).toContain('Event reopened.');
   });
+
+  it('voids active sales via data-void-sale buttons and guards mismatches/errors', async () => {
+    const desk = mountSalesDesk(salesConfig());
+    const makeBtn = (attrs: Record<string, string>) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.setAttribute('data-void-sale', '');
+      for (const [k, v] of Object.entries(attrs)) btn.setAttribute(k, v);
+      document.body.appendChild(btn);
+      return btn;
+    };
+
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const unrelated = document.createElement('span');
+    document.body.appendChild(unrelated);
+    unrelated.click();
+    document.dispatchEvent(new Event('click'));
+
+    const wrongEventBtn = makeBtn({
+      'data-show-and-sell-id': 'EVENT#other',
+      'data-void-url': '/api/v1/show-and-sells/EVENT%23other/sales/SALE%231/void',
+    });
+    wrongEventBtn.click();
+
+    const missingUrlBtn = makeBtn({ 'data-show-and-sell-id': 'EVENT#ev-1' });
+    missingUrlBtn.click();
+
+    const badUrlBtn = makeBtn({
+      'data-show-and-sell-id': 'EVENT#ev-1',
+      'data-void-url': 'https://evil.example/void',
+    });
+    badUrlBtn.click();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const voidBtn = makeBtn({
+      'data-show-and-sell-id': 'EVENT#ev-1',
+      'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%231/void',
+    });
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'Fulfilled We Owe' }), { status: 409 }));
+    voidBtn.click();
+    voidBtn.click();
+    await vi.waitFor(() =>
+      expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Fulfilled We Owe'),
+    );
+
+    voidBtn.setAttribute('data-expected-version', '5');
+    fetchSpy.mockRejectedValueOnce(new Error('offline'));
+    voidBtn.click();
+    await vi.waitFor(() =>
+      expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Network error'),
+    );
+
+    const updatedEvt = vi.fn();
+    desk.addEventListener('kw:ss-sales-updated', updatedEvt);
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    voidBtn.click();
+    await vi.waitFor(() => expect(updatedEvt).toHaveBeenCalledTimes(1));
+    expect(document.getElementById('kw-toast-region')!.textContent).toContain('Sale voided.');
+    desk.remove();
+  });
 });

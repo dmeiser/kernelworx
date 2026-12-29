@@ -377,6 +377,19 @@ export class KwSalesDesk extends HTMLElement {
     this.applyEditSale(detail);
   };
 
+  private extractVoidUrl(btn: HTMLButtonElement | null | undefined, showAndSellId: string): string | null {
+    if (!btn || btn.dataset.showAndSellId !== showAndSellId) return null;
+    const url = btn.dataset.voidUrl;
+    return url && url.startsWith('/api/v1/show-and-sells/') ? url : null;
+  }
+
+  private readonly onVoidSaleClick = (evt: Event): void => {
+    if (!this.config) return;
+    const btn = evt.target instanceof Element ? evt.target.closest<HTMLButtonElement>('button[data-void-sale]') : null;
+    const url = this.extractVoidUrl(btn, this.config.showAndSellId);
+    if (btn && url) void this.handleVoidSale(this.config, btn, url);
+  };
+
   connectedCallback(): void {
     this.config = readJsonConfig<SalesDeskConfig>(this, 'script[data-kw-sales-desk-config]');
     this.detachEditListeners();
@@ -400,11 +413,13 @@ export class KwSalesDesk extends HTMLElement {
   private attachEditListeners(): void {
     this.addEventListener('kw:ss-edit-sale', this.onEditSale);
     document.addEventListener('kw:ss-edit-sale', this.onEditSale);
+    document.addEventListener('click', this.onVoidSaleClick);
   }
 
   private detachEditListeners(): void {
     this.removeEventListener('kw:ss-edit-sale', this.onEditSale);
     document.removeEventListener('kw:ss-edit-sale', this.onEditSale);
+    document.removeEventListener('click', this.onVoidSaleClick);
   }
 
   private initState(config: SalesDeskConfig): void {
@@ -834,6 +849,33 @@ export class KwSalesDesk extends HTMLElement {
     showToast(wasEdit ? 'Sale updated.' : 'Sale recorded.', 'success');
     refreshShowAndSellPanel(config.showAndSellId, 'sales');
     this.dispatchEvent(new CustomEvent('kw:ss-sales-updated', { bubbles: true }));
+  }
+
+  private async handleVoidSale(config: SalesDeskConfig, btn: HTMLButtonElement, url: string): Promise<void> {
+    if (btn.disabled) return;
+    const expectedVersion = Number(btn.dataset.expectedVersion ?? config.eventVersion);
+    const idempotencyKey = this.writeIntent.keyFor({ voidUrl: url, expectedVersion });
+    btn.disabled = true;
+    renderAlert(this.errorSlot, 'error', null);
+    try {
+      const res = await authenticatedFetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedVersion, reason: 'Voided from Sales Desk', idempotencyKey }),
+      });
+      if (!res.ok) {
+        renderAlert(this.errorSlot, 'error', readErrorResponseMessage(res, await res.text()));
+        return;
+      }
+      this.writeIntent.reset();
+      showToast('Sale voided.', 'success');
+      refreshShowAndSellPanel(config.showAndSellId, 'sales');
+      this.dispatchEvent(new CustomEvent('kw:ss-sales-updated', { bubbles: true }));
+    } catch {
+      renderAlert(this.errorSlot, 'error', 'Network error while voiding sale. Please try again.');
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   private async submitSaleRequest(config: SalesDeskConfig, payload: Record<string, unknown>): Promise<void> {

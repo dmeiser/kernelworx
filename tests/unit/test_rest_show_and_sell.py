@@ -371,16 +371,20 @@ def _walk_keys(obj: Any) -> set[str]:
 
 
 def test_route_table_contract_and_order() -> None:
-    specs = rest_show_and_sell.router.list_routes()
-    assert [(s.method, s.pattern) for s in specs] == _EXPECTED_ROUTES
-    for spec in specs:
+    all_specs = rest_show_and_sell.router.list_routes()
+    assert len(all_specs) == 45
+    v1_specs = [s for s in all_specs if s.pattern.startswith("/api/v1/")]
+    ui_specs = [s for s in all_specs if s.pattern.startswith("/api/ui/")]
+    assert len(ui_specs) == 23
+    assert [(s.method, s.pattern) for s in v1_specs] == _EXPECTED_ROUTES
+    for spec in all_specs:
         assert spec.auth == "cognito"
         assert spec.require_mfa is False
         assert spec.cache_control == "no-store"
     # Static prefixes must appear before /{showAndSellId}.
-    dynamic_idx = next(i for i, s in enumerate(specs) if s.pattern == "/api/v1/show-and-sells/{showAndSellId}")
+    dynamic_idx = next(i for i, s in enumerate(v1_specs) if s.pattern == "/api/v1/show-and-sells/{showAndSellId}")
     for i in range(dynamic_idx):
-        assert not specs[i].pattern.startswith("/api/v1/show-and-sells/{showAndSellId}")
+        assert not v1_specs[i].pattern.startswith("/api/v1/show-and-sells/{showAndSellId}")
 
 
 def test_auth_authz_matrix_and_participant_redaction(monkeypatch: pytest.MonkeyPatch) -> None:
