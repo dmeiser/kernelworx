@@ -1,0 +1,303 @@
+{# cspell:ignore hx kw urlencode #}
+{% from 'partials/macros.html' import callout, chip %}
+<div class="kw-stack kw-stack--lg" data-kw-unit-campaign-panel>
+  <div id="kw-inventory-error" class="kw-error-slot">
+    {% if warning_banner %}
+    {{ callout(warning_banner, severity='warning') }}
+    {% endif %}
+  </div>
+
+  {% if not unit_campaign.isActive %}
+  {{ callout('This Unit Campaign is inactive. Stock receipts, adjustments, Council on Order updates, and Scout custody returns remain available, while new custody issues are blocked.', severity='info') }}
+  {% endif %}
+
+  <section class="kw-paper kw-paper--padded" aria-labelledby="kw-inventory-positions-heading">
+    <div class="kw-unit-table-meta kw-mb-2">
+      <h2 id="kw-inventory-positions-heading" class="kw-h6">Inventory Positions &amp; Council Needs</h2>
+      {{ chip('Primary basis: ' ~ ('After Assignments' if council_need_basis == 'AFTER_ASSIGNMENTS' else 'Physical Stock'), variant='primary') }}
+    </div>
+    {% if products %}
+    <div class="kw-table-wrap kw-table-wrap--borderless">
+      <table class="kw-table kw-table--compact">
+        <thead class="kw-table-head-muted">
+          <tr>
+            <th scope="col">Product</th>
+            <th scope="col" class="kw-text-right">Physical</th>
+            <th scope="col" class="kw-text-right">Sold in Possession</th>
+            <th scope="col" class="kw-text-right">Sellable</th>
+            <th scope="col" class="kw-text-right">Assigned Open</th>
+            <th scope="col" class="kw-text-right">Unassigned</th>
+            <th scope="col" class="kw-text-right">Overage</th>
+            <th scope="col" class="kw-text-right">With Scout</th>
+            <th scope="col" class="kw-text-right">Total Owned Undelivered</th>
+            <th scope="col" class="kw-text-right">Council On Order</th>
+            <th scope="col" class="kw-text-right">Unfulfilled Orders</th>
+            <th scope="col" class="kw-text-right">Open We Owe</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in products %}
+          <tr>
+            <td>{{ p.productName }}</td>
+            <td class="kw-text-right kw-mono" data-testid="kernel-physical-{{ p.productId }}">{{ p.kernelPhysicalQty }}</td>
+            <td class="kw-text-right kw-mono">{{ p.soldInPossessionQty }}</td>
+            <td class="kw-text-right kw-mono">{{ p.sellableKernelQty }}</td>
+            <td class="kw-text-right kw-mono">{{ p.assignedOpenQty }}</td>
+            <td class="kw-text-right kw-mono">{{ p.unassignedKernelQty }}</td>
+            <td class="kw-text-right kw-mono">{{ p.assignmentOverageQty }}</td>
+            <td class="kw-text-right kw-mono" data-testid="with-scout-{{ p.productId }}">{{ p.withScoutQty }}</td>
+            <td class="kw-text-right kw-mono" data-testid="total-owned-{{ p.productId }}">{{ p.totalUnitOwnedUndeliveredQty }}</td>
+            <td class="kw-text-right kw-mono" data-testid="council-on-order-{{ p.productId }}">{{ p.councilOnOrderQty }}</td>
+            <td class="kw-text-right kw-mono">{{ p.unfulfilledIndividualOrderQty }}</td>
+            <td class="kw-text-right kw-mono">{{ p.openWeOweRemainingQty }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">No catalog products found for this Unit Campaign.</p>
+    {% endif %}
+  </section>
+
+  {% for p in products %}
+  <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-product-heading-{{ p.productId }}">
+    <div class="kw-unit-table-meta">
+      <h3 id="kw-product-heading-{{ p.productId }}" class="kw-h6">{{ p.productName }}</h3>
+      <span class="kw-caption kw-text-muted">Version {{ p.version }}</span>
+    </div>
+
+    <div class="kw-unit-needs-grid">
+      <div class="kw-unit-need-card{% if council_need_basis == 'PHYSICAL_STOCK' %} kw-unit-need-card--primary{% endif %}">
+        <div class="kw-unit-table-meta">
+          <span class="kw-unit-need-card__label">Physical stock Council Need</span>
+          {% if council_need_basis == 'PHYSICAL_STOCK' %}
+          {{ chip('Primary basis', variant='primary') }}
+          {% endif %}
+        </div>
+        <div class="kw-unit-need-card__value kw-mono" data-testid="council-need-physical-{{ p.productId }}">{{ p.physicalStockCouncilNeed }}</div>
+      </div>
+      <div class="kw-unit-need-card{% if council_need_basis == 'AFTER_ASSIGNMENTS' %} kw-unit-need-card--primary{% endif %}">
+        <div class="kw-unit-table-meta">
+          <span class="kw-unit-need-card__label">After assignments Council Need</span>
+          {% if council_need_basis == 'AFTER_ASSIGNMENTS' %}
+          {{ chip('Primary basis', variant='primary') }}
+          {% endif %}
+        </div>
+        <div class="kw-unit-need-card__value kw-mono" data-testid="council-need-after-assignments-{{ p.productId }}">{{ p.afterAssignmentsCouncilNeed }}</div>
+      </div>
+    </div>
+
+    <div class="kw-stack">
+      <form
+        class="kw-unit-form-grid"
+        data-rotate-idempotency-on-edit
+        hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/receipts"
+        hx-target="#kw-uc-tab-panel"
+        hx-swap="innerHTML"
+        hx-target-404="#kw-inventory-error"
+        hx-target-409="#kw-inventory-error"
+        hx-target-422="#kw-inventory-error"
+      >
+        <input type="hidden" name="productId" value="{{ p.productId }}">
+        <input type="hidden" name="expectedVersion" value="{{ p.version }}">
+        <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-receipt-qty-{{ p.productId }}">Receipt Quantity</label>
+          <div class="kw-input-box">
+            <input id="kw-receipt-qty-{{ p.productId }}" class="kw-input" type="number" name="quantity" min="1" step="1" required>
+          </div>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-receipt-reason-{{ p.productId }}">Reason (optional)</label>
+          <div class="kw-input-box">
+            <input id="kw-receipt-reason-{{ p.productId }}" class="kw-input" type="text" name="reason" maxlength="500">
+          </div>
+        </div>
+        <button type="submit" class="kw-btn kw-btn--primary kw-btn--sm">Record Receipt</button>
+      </form>
+
+      <form
+        class="kw-unit-form-grid"
+        data-rotate-idempotency-on-edit
+        hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/adjustments"
+        hx-target="#kw-uc-tab-panel"
+        hx-swap="innerHTML"
+        hx-target-404="#kw-inventory-error"
+        hx-target-409="#kw-inventory-error"
+        hx-target-422="#kw-inventory-error"
+      >
+        <input type="hidden" name="productId" value="{{ p.productId }}">
+        <input type="hidden" name="expectedVersion" value="{{ p.version }}">
+        <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-adjust-delta-{{ p.productId }}">Adjustment Delta</label>
+          <div class="kw-input-box">
+            <input id="kw-adjust-delta-{{ p.productId }}" class="kw-input" type="number" name="quantityDelta" step="1" required>
+          </div>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-adjust-reason-{{ p.productId }}">Adjustment Reason</label>
+          <div class="kw-input-box">
+            <input id="kw-adjust-reason-{{ p.productId }}" class="kw-input" type="text" name="reason" maxlength="500" required>
+          </div>
+        </div>
+        <button type="submit" class="kw-btn kw-btn--outlined kw-btn--sm">Record Adjustment</button>
+      </form>
+
+      <form
+        class="kw-unit-form-grid"
+        data-rotate-idempotency-on-edit
+        hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/council-on-order"
+        hx-target="#kw-uc-tab-panel"
+        hx-swap="innerHTML"
+        hx-target-404="#kw-inventory-error"
+        hx-target-409="#kw-inventory-error"
+        hx-target-422="#kw-inventory-error"
+      >
+        <input type="hidden" name="productId" value="{{ p.productId }}">
+        <input type="hidden" name="expectedVersion" value="{{ p.version }}">
+        <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-council-qty-{{ p.productId }}">Council On Order</label>
+          <div class="kw-input-box">
+            <input id="kw-council-qty-{{ p.productId }}" class="kw-input" type="number" name="councilOnOrderQty" min="0" step="1" value="{{ p.councilOnOrderQty }}" required>
+          </div>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-council-reason-{{ p.productId }}">Reason (optional)</label>
+          <div class="kw-input-box">
+            <input id="kw-council-reason-{{ p.productId }}" class="kw-input" type="text" name="reason" maxlength="500">
+          </div>
+        </div>
+        <button type="submit" class="kw-btn kw-btn--outlined kw-btn--sm">Update On Order</button>
+      </form>
+
+      {% if unit_campaign.isActive and active_members %}
+      <form
+        class="kw-unit-form-grid"
+        data-rotate-idempotency-on-edit
+        hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/custody/issue"
+        hx-target="#kw-uc-tab-panel"
+        hx-swap="innerHTML"
+        hx-target-404="#kw-inventory-error"
+        hx-target-409="#kw-inventory-error"
+        hx-target-422="#kw-inventory-error"
+      >
+        <input type="hidden" name="productId" value="{{ p.productId }}">
+        <input type="hidden" name="expectedBalanceVersion" value="{{ p.version }}">
+        <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-issue-scout-{{ p.productId }}">Scout</label>
+          <div class="kw-input-box">
+            <select id="kw-issue-scout-{{ p.productId }}" class="kw-select" name="profileId" required>
+              {% for member in active_members %}
+              <option value="{{ member.profileId }}">{{ member.sellerName }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-issue-qty-{{ p.productId }}">Issue Quantity</label>
+          <div class="kw-input-box">
+            <input id="kw-issue-qty-{{ p.productId }}" class="kw-input" type="number" name="quantity" min="1" step="1" required>
+          </div>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-issue-reason-{{ p.productId }}">Reason (optional)</label>
+          <div class="kw-input-box">
+            <input id="kw-issue-reason-{{ p.productId }}" class="kw-input" type="text" name="reason" maxlength="500">
+          </div>
+        </div>
+        <button type="submit" class="kw-btn kw-btn--primary kw-btn--sm">Issue Custody</button>
+      </form>
+      {% endif %}
+    </div>
+  </section>
+  {% endfor %}
+
+  <section class="kw-paper kw-paper--padded" aria-labelledby="kw-custody-heading">
+    <h2 id="kw-custody-heading" class="kw-h6 kw-gutter-bottom">Scout Custody</h2>
+    {% if custody_balances %}
+    <div class="kw-table-wrap kw-table-wrap--borderless">
+      <table class="kw-table kw-table--compact">
+        <thead class="kw-table-head-muted">
+          <tr>
+            <th scope="col">Scout</th>
+            <th scope="col">Status</th>
+            <th scope="col">Product</th>
+            <th scope="col" class="kw-text-right">With Scout</th>
+            <th scope="col" class="kw-text-right">Return</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in custody_balances %}
+          <tr>
+            <td>{{ c.sellerName }}</td>
+            <td>
+              {% if c.memberStatus == 'ACTIVE' %}
+              {{ chip('ACTIVE', variant='success') }}
+              {% else %}
+              {{ chip('REMOVED', variant='filled-default') }}
+              {% endif %}
+            </td>
+            <td>{{ c.productName }}</td>
+            <td class="kw-text-right kw-mono">{{ c.withScoutQty }}</td>
+            <td class="kw-text-right">
+              <form
+                class="kw-unit-form-grid"
+                data-rotate-idempotency-on-edit
+                hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/custody/return"
+                hx-target="#kw-uc-tab-panel"
+                hx-swap="innerHTML"
+                hx-target-404="#kw-inventory-error"
+                hx-target-409="#kw-inventory-error"
+                hx-target-422="#kw-inventory-error"
+              >
+                <input type="hidden" name="profileId" value="{{ c.profileId }}">
+                <input type="hidden" name="productId" value="{{ c.productId }}">
+                <input type="hidden" name="expectedBalanceVersion" value="{{ product_versions.get(c.productId, 0) }}">
+                <input type="hidden" name="expectedCustodyVersion" value="{{ c.version }}">
+                <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+                <div class="kw-field">
+                  <label class="kw-label" for="kw-return-qty-{{ c.profileId }}-{{ c.productId }}">Return Quantity</label>
+                  <div class="kw-input-box">
+                    <input
+                      id="kw-return-qty-{{ c.profileId }}-{{ c.productId }}"
+                      class="kw-input"
+                      type="number"
+                      name="quantity"
+                      min="1"
+                      max="{{ c.withScoutQty }}"
+                      step="1"
+                      value="1"
+                      required
+                    >
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  class="kw-btn kw-btn--outlined kw-btn--sm"
+                  data-testid="custody-return-btn-{{ c.profileId }}-{{ c.productId }}"
+                >
+                  Return
+                </button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">No Scouts currently hold Kernel stock in custody.</p>
+    {% endif %}
+  </section>
+
+  <section class="kw-paper kw-paper--padded" aria-labelledby="kw-movements-heading">
+    <h2 id="kw-movements-heading" class="kw-h6 kw-gutter-bottom">Inventory Movements</h2>
+    <div id="kw-inventory-movements">
+      {% include 'inventory/_movements.html' %}
+    </div>
+  </section>
+</div>

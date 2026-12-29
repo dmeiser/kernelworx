@@ -319,6 +319,13 @@ module "apigateway" {
       lambda_invoke_arn    = module.lambda.function_invoke_arns["unit-operations"]
       lambda_function_name = module.lambda.function_names["unit-operations"]
     }
+    v1_inventory = {
+      tier                 = "v1"
+      prefix               = "inventory"
+      lambda_key           = "inventory-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["inventory-operations"]
+      lambda_function_name = module.lambda.function_names["inventory-operations"]
+    }
     v1_admin = {
       tier                 = "v1"
       prefix               = "admin"
@@ -375,6 +382,13 @@ module "apigateway" {
       lambda_key           = "unit-operations"
       lambda_invoke_arn    = module.lambda.function_invoke_arns["unit-operations"]
       lambda_function_name = module.lambda.function_names["unit-operations"]
+    }
+    ui_inventory = {
+      tier                 = "ui"
+      prefix               = "inventory"
+      lambda_key           = "inventory-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["inventory-operations"]
+      lambda_function_name = module.lambda.function_names["inventory-operations"]
     }
     ui_admin = {
       tier                 = "ui"

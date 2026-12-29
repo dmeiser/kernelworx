@@ -20,6 +20,7 @@ from src.handlers import (
     rest_account,
     rest_campaigns_orders,
     rest_catalogs,
+    rest_inventory,
     rest_payments,
     rest_profiles,
     rest_public_orders,
@@ -1148,3 +1149,372 @@ def test_unit_ops_role_scope(
     ]
     assert profile_writes == []
     assert_within_role_scope("lambda_unit_ops_execution", recorder, allowed_s3_prefixes=("payment-qr-codes/units/",))
+
+
+def _ui_form_event(
+    method: str,
+    path: str,
+    *,
+    form: dict[str, str] | None = None,
+    query: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    from urllib.parse import urlencode
+
+    headers = {
+        "content-type": "application/x-www-form-urlencoded",
+        "hx-request": "true",
+        "x-requested-with": "fetch",
+    }
+    return {
+        "httpMethod": method,
+        "path": path,
+        "headers": headers,
+        "queryStringParameters": query or {},
+        "body": urlencode(form or {}),
+        "requestContext": {
+            "requestId": "req-scope-ui",
+            "authorizer": {"claims": {"sub": OWNER_SUB, "email": "owner@example.com", "token_use": "id", "mfa": False}},
+        },
+    }
+
+
+def test_inventory_ops_role_scope(
+    aws_env: tuple[Any, Any],
+    recorder: DynamoDbAndS3CallRecorder,
+) -> None:
+    ddb, _ = aws_env
+    unit_pk = "UNIT#inv-u1"
+    uc_pk = "UC#inv-uc1"
+    enc_uc = "UC%23inv-uc1"
+    order_id = "ORDER#c-inv1#o1"
+    enc_oid = "ORDER%23c-inv1%23o1"
+
+    ddb.Table(TABLE_NAMES["units"]).put_item(
+        Item={
+            "pk": unit_pk,
+            "sk": "METADATA",
+            "unitId": unit_pk,
+            "displayName": "Pack 99",
+            "councilNeedBasis": "PHYSICAL_STOCK",
+        }
+    )
+    ddb.Table(TABLE_NAMES["units"]).put_item(
+        Item={
+            "pk": unit_pk,
+            "sk": f"GRANT#{OWNER_ACCOUNT}",
+            "unitId": unit_pk,
+            "accountId": OWNER_ACCOUNT,
+            "role": "UNIT_ADMIN",
+        }
+    )
+    ddb.Table(TABLE_NAMES["units"]).put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": "METADATA",
+            "unitCampaignId": uc_pk,
+            "unitId": unit_pk,
+            "campaignName": "Fall 2026",
+            "campaignYear": 2026,
+            "catalogId": "CATALOG#cat-inv1",
+            "isActive": True,
+            "version": 1,
+        }
+    )
+    ddb.Table(TABLE_NAMES["units"]).put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": "MEMBER#PROFILE#s1",
+            "unitCampaignId": uc_pk,
+            "unitId": unit_pk,
+            "profileId": "PROFILE#s1",
+            "campaignId": "CAMPAIGN#c-inv1",
+            "sellerName": "Avery Scout",
+            "status": "ACTIVE",
+            "joinedAt": "2026-09-01T00:00:00Z",
+            "version": 1,
+        }
+    )
+    ddb.Table(TABLE_NAMES["catalogs"]).put_item(
+        Item={
+            "catalogId": "CATALOG#cat-inv1",
+            "catalogName": "Popcorn",
+            "products": [{"productId": "PROD#butter", "productName": "Butter", "priceCents": 1000, "sortOrder": 0}],
+        }
+    )
+    ddb.Table(TABLE_NAMES["unit_campaign_ledger"]).put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": "ALLOC#PROD#butter#EVENT#e1",
+            "productId": "PROD#butter",
+            "status": "OPEN",
+            "remainingQty": 2,
+        }
+    )
+    ddb.Table(TABLE_NAMES["unit_campaign_ledger"]).put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": "WE_OWE#w1",
+            "productId": "PROD#butter",
+            "status": "OPEN",
+            "remainingQty": 3,
+            "reservedQty": 1,
+        }
+    )
+    ddb.Table(TABLE_NAMES["orders"]).put_item(
+        Item={
+            "campaignId": "CAMPAIGN#c-inv1",
+            "orderId": order_id,
+            "profileId": "PROFILE#s1",
+            "unitId": unit_pk,
+            "unitCampaignId": uc_pk,
+            "orderSortKey": f"2026-10-01T00:00:00.000000Z#{order_id}",
+            "orderDate": "2026-10-01",
+            "status": "CONFIRMED",
+            "customerName": "Secret Buyer",
+            "customerPhone": "3035550101",
+            "customerEmail": "secret@example.com",
+            "customerAddress": {"street": "123 Secret Ln"},
+            "notes": "Gate code 9999",
+            "receiptToken": "secret-tok",
+            "fulfillmentVersion": 0,
+            "fulfillments": [],
+            "totalAmountCents": 6000,
+            "lineItems": [
+                {
+                    "lineItemId": "line-1",
+                    "productId": "PROD#butter",
+                    "productName": "Butter",
+                    "quantity": 6,
+                    "fulfilledQuantity": 0,
+                }
+            ],
+        }
+    )
+    recorder.attach()
+
+    status, _ = _invoke(
+        rest_inventory.lambda_handler,
+        _event("GET", f"/api/v1/inventory/unit-campaigns/{enc_uc}"),
+    )
+    assert status == 200
+    status, _ = _invoke(
+        rest_inventory.lambda_handler,
+        _event(
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{enc_uc}/receipts",
+            body={"productId": "PROD#butter", "quantity": 10, "expectedVersion": 0},
+        ),
+    )
+    assert status == 201
+    status, _ = _invoke(
+        rest_inventory.lambda_handler,
+        _event(
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{enc_uc}/adjustments",
+            body={"productId": "PROD#butter", "quantityDelta": 2, "reason": "Found tin", "expectedVersion": 1},
+        ),
+    )
+    assert status == 201
+    status, _ = _invoke(
+        rest_inventory.lambda_handler,
+        _event(
+            "PATCH",
+            f"/api/v1/inventory/unit-campaigns/{enc_uc}/council-on-order",
+            body={"productId": "PROD#butter", "councilOnOrderQty": 3, "expectedVersion": 2},
+        ),
+    )
+    assert status == 200
+    status, _ = _invoke(
+        rest_inventory.lambda_handler,
+        _event(
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{enc_uc}/custody/issue",
+            body={
+                "profileId": "PROFILE#s1",
+                "productId": "PROD#butter",
+                "quantity": 4,
+                "expectedBalanceVersion": 3,
+                "expectedCustodyVersion": 0,
+            },
+        ),
+    )
+    assert status == 201
+    status, _ = _invoke(
+        rest_inventory.lambda_handler,
+        _event(
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{enc_uc}/custody/return",
+            body={
+                "profileId": "PROFILE#s1",
+                "productId": "PROD#butter",
+                "quantity": 1,
+                "expectedBalanceVersion": 4,
+                "expectedCustodyVersion": 1,
+            },
+        ),
+    )
+    assert status == 201
+    status, _ = _invoke(
+        rest_inventory.lambda_handler,
+        _event("GET", f"/api/v1/inventory/unit-campaigns/{enc_uc}/movements"),
+    )
+    assert status == 200
+    status, orders_resp = _invoke(
+        rest_inventory.lambda_handler,
+        _event("GET", f"/api/v1/inventory/unit-campaigns/{enc_uc}/unit-orders"),
+    )
+    assert status == 200
+    assert "Secret Buyer" not in json.dumps(orders_resp)
+
+    fv = 0
+    for source in ("KERNEL_STOCK", "SCOUT_CUSTODY", "EXTERNAL_COUNCIL"):
+        status, fulfilled = _invoke(
+            rest_inventory.lambda_handler,
+            _event(
+                "POST",
+                f"/api/v1/inventory/unit-campaigns/{enc_uc}/orders/{enc_oid}/fulfill",
+                body={
+                    "lineItemId": "line-1",
+                    "source": source,
+                    "quantity": 1,
+                    "expectedFulfillmentVersion": fv,
+                },
+            ),
+        )
+        assert status == 200
+        fv = fulfilled["order"]["fulfillmentVersion"]
+        fid = fulfilled["fulfillment"]["fulfillmentId"]
+        status, reversed_resp = _invoke(
+            rest_inventory.lambda_handler,
+            _event(
+                "POST",
+                f"/api/v1/inventory/unit-campaigns/{enc_uc}/orders/{enc_oid}/fulfillments/{fid}/reverse",
+                body={"expectedFulfillmentVersion": fv},
+            ),
+        )
+        assert status == 200
+        fv = reversed_resp["order"]["fulfillmentVersion"]
+
+    status, _ = _invoke_html(
+        rest_inventory.lambda_handler,
+        _ui_form_event("GET", f"/api/ui/inventory/unit-campaigns/{enc_uc}/panel"),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_inventory.lambda_handler,
+        _ui_form_event(
+            "POST",
+            f"/api/ui/inventory/unit-campaigns/{enc_uc}/receipts",
+            form={"productId": "PROD#butter", "quantity": "2", "expectedVersion": "7"},
+        ),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_inventory.lambda_handler,
+        _ui_form_event(
+            "POST",
+            f"/api/ui/inventory/unit-campaigns/{enc_uc}/adjustments",
+            form={"productId": "PROD#butter", "quantityDelta": "-1", "reason": "Sample", "expectedVersion": "8"},
+        ),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_inventory.lambda_handler,
+        _ui_form_event(
+            "POST",
+            f"/api/ui/inventory/unit-campaigns/{enc_uc}/council-on-order",
+            form={"productId": "PROD#butter", "councilOnOrderQty": "4", "expectedVersion": "9"},
+        ),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_inventory.lambda_handler,
+        _ui_form_event(
+            "POST",
+            f"/api/ui/inventory/unit-campaigns/{enc_uc}/custody/issue",
+            form={
+                "profileId": "PROFILE#s1",
+                "productId": "PROD#butter",
+                "quantity": "1",
+                "expectedBalanceVersion": "10",
+            },
+        ),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_inventory.lambda_handler,
+        _ui_form_event(
+            "POST",
+            f"/api/ui/inventory/unit-campaigns/{enc_uc}/custody/return",
+            form={
+                "profileId": "PROFILE#s1",
+                "productId": "PROD#butter",
+                "quantity": "1",
+                "expectedBalanceVersion": "11",
+                "expectedCustodyVersion": "5",
+            },
+        ),
+    )
+    assert status == 200
+    status, _ = _invoke_html(
+        rest_inventory.lambda_handler,
+        _ui_form_event("GET", f"/api/ui/inventory/unit-campaigns/{enc_uc}/movements"),
+    )
+    assert status == 200
+    status, html_fulfill = _invoke_html(
+        rest_inventory.lambda_handler,
+        _ui_form_event("GET", f"/api/ui/inventory/unit-campaigns/{enc_uc}/fulfillment"),
+    )
+    assert status == 200
+    assert "Secret Buyer" not in html_fulfill
+    status, _ = _invoke_html(
+        rest_inventory.lambda_handler,
+        _ui_form_event(
+            "POST",
+            f"/api/ui/inventory/unit-campaigns/{enc_uc}/orders/{enc_oid}/fulfill",
+            form={
+                "lineItemId": "line-1",
+                "source": "KERNEL_STOCK",
+                "quantity": "1",
+                "expectedFulfillmentVersion": str(fv),
+            },
+        ),
+    )
+    assert status == 200
+    with recorder.paused():
+        refreshed = (
+            ddb.Table(TABLE_NAMES["orders"])
+            .get_item(Key={"campaignId": "CAMPAIGN#c-inv1", "orderId": order_id})
+            .get("Item", {})
+        )
+    latest_fid = refreshed["fulfillments"][-1]["fulfillmentId"]
+    next_fv = refreshed["fulfillmentVersion"]
+    status, _ = _invoke_html(
+        rest_inventory.lambda_handler,
+        _ui_form_event(
+            "POST",
+            f"/api/ui/inventory/unit-campaigns/{enc_uc}/orders/{enc_oid}/fulfillments/{latest_fid}/reverse",
+            form={"expectedFulfillmentVersion": str(next_fv)},
+        ),
+    )
+    assert status == 200
+
+    assert ("TransactWriteItems", TABLE_NAMES["unit_campaign_ledger"]) in recorder.dynamodb_calls
+    assert ("TransactWriteItems", TABLE_NAMES["orders"]) in recorder.dynamodb_calls
+    assert all(table != TABLE_NAMES["accounts"] for _, table in recorder.dynamodb_calls)
+    unit_writes = [
+        (action, resource)
+        for action, resource in recorder.dynamodb_checks
+        if resource.startswith(_table_arn(TABLE_NAMES["units"]))
+        and action
+        in {
+            "dynamodb:PutItem",
+            "dynamodb:UpdateItem",
+            "dynamodb:DeleteItem",
+            "dynamodb:ConditionCheckItem",
+            "dynamodb:TransactWriteItems",
+        }
+    ]
+    assert unit_writes == []
+    assert all(action != "dynamodb:Scan" for action, _ in recorder.dynamodb_checks)
+    assert_within_role_scope("lambda_inventory_ops_execution", recorder)

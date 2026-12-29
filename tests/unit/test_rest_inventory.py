@@ -1,0 +1,1074 @@
+# cspell:ignore collab
+from __future__ import annotations
+
+import base64
+import json
+from decimal import Decimal
+from typing import Any
+from urllib.parse import quote
+
+import boto3
+import pytest
+
+from src.handlers import rest_inventory
+from src.utils.errors import AppError, ErrorCode
+
+OWNER_SUB = "owner-inv-1"
+OTHER_SUB = "other-inv-2"
+UNIT_PK = "UNIT#u-inv-1"
+UC_PK = "UC#uc-inv-1"
+CATALOG_ID = "CATALOG#cat-inv-1"
+BUTTER = "PROD#butter"
+CARAMEL = "PROD#caramel"
+SCOUT_1 = "PROFILE#scout-1"
+SCOUT_2 = "PROFILE#scout-2"
+CAMP_1 = "CAMPAIGN#camp-1"
+CAMP_2 = "CAMPAIGN#camp-2"
+ORDER_1 = "ORDER#camp-1#o1"
+ORDER_2 = "ORDER#camp-1#o2"
+ENC_UC = quote(UC_PK, safe="")
+ENC_O1 = quote(ORDER_1, safe="")
+ENC_O2 = quote(ORDER_2, safe="")
+
+_EXPECTED_V1_ROUTES = [
+    ("GET", "/api/v1/inventory/unit-campaigns/{unitCampaignId}"),
+    ("POST", "/api/v1/inventory/unit-campaigns/{unitCampaignId}/receipts"),
+    ("POST", "/api/v1/inventory/unit-campaigns/{unitCampaignId}/adjustments"),
+    ("PATCH", "/api/v1/inventory/unit-campaigns/{unitCampaignId}/council-on-order"),
+    ("POST", "/api/v1/inventory/unit-campaigns/{unitCampaignId}/custody/issue"),
+    ("POST", "/api/v1/inventory/unit-campaigns/{unitCampaignId}/custody/return"),
+    ("GET", "/api/v1/inventory/unit-campaigns/{unitCampaignId}/movements"),
+    ("GET", "/api/v1/inventory/unit-campaigns/{unitCampaignId}/unit-orders"),
+    ("POST", "/api/v1/inventory/unit-campaigns/{unitCampaignId}/orders/{orderId}/fulfill"),
+    (
+        "POST",
+        "/api/v1/inventory/unit-campaigns/{unitCampaignId}/orders/{orderId}/fulfillments/{fulfillmentId}/reverse",
+    ),
+]
+
+
+@pytest.fixture(autouse=True)
+def _aws(dynamodb_table: Any) -> None:
+    pass
+
+
+def _table(name: str) -> Any:
+    return boto3.resource("dynamodb", region_name="us-east-1").Table(name)
+
+
+def _units() -> Any:
+    return _table("kernelworx-units-ue1-dev")
+
+
+def _catalogs() -> Any:
+    return _table("kernelworx-catalogs-ue1-dev")
+
+
+def _ledger() -> Any:
+    return _table("kernelworx-unit-campaign-ledger-ue1-dev")
+
+
+def _orders() -> Any:
+    return _table("kernelworx-orders-v2-ue1-dev")
+
+
+def _call(
+    method: str,
+    path: str,
+    *,
+    sub: str = OWNER_SUB,
+    email: str | None = "admin@example.com",
+    groups: list[str] | None = None,
+    body: Any = None,
+    query: dict[str, str] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    claims: dict[str, Any] = {"sub": sub, "token_use": "id", "mfa": False}
+    if email is not None:
+        claims["email"] = email
+    if groups is not None:
+        claims["cognito:groups"] = groups
+    event = {
+        "httpMethod": method,
+        "path": path,
+        "queryStringParameters": query or {},
+        "headers": {"content-type": "application/json", "x-requested-with": "fetch"},
+        "body": json.dumps(body) if body is not None else "",
+        "requestContext": {"requestId": "req-inv", "authorizer": {"claims": claims}},
+    }
+    resp = rest_inventory.lambda_handler(event, None)
+    return resp["statusCode"], json.loads(resp["body"])
+
+
+def _seed_base(*, is_active: bool = True, basis: str = "PHYSICAL_STOCK", include_catalog: bool = True) -> None:
+    _units().put_item(
+        Item={
+            "pk": UNIT_PK,
+            "sk": "METADATA",
+            "unitId": UNIT_PK,
+            "displayName": "Pack 42 Denver",
+            "councilNeedBasis": basis,
+        }
+    )
+    _units().put_item(
+        Item={
+            "pk": UNIT_PK,
+            "sk": f"GRANT#ACCOUNT#{OWNER_SUB}",
+            "unitId": UNIT_PK,
+            "accountId": f"ACCOUNT#{OWNER_SUB}",
+            "role": "UNIT_ADMIN",
+        }
+    )
+    _units().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": "METADATA",
+            "unitCampaignId": UC_PK,
+            "unitId": UNIT_PK,
+            "campaignName": "Fall 2026",
+            "campaignYear": 2026,
+            "catalogId": CATALOG_ID,
+            "isActive": is_active,
+            "version": 1,
+        }
+    )
+    _units().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"MEMBER#{SCOUT_1}",
+            "unitCampaignId": UC_PK,
+            "unitId": UNIT_PK,
+            "profileId": SCOUT_1,
+            "campaignId": CAMP_1,
+            "sellerName": "Avery Scout",
+            "status": "ACTIVE",
+            "joinedAt": "2026-09-01T00:00:00Z",
+            "version": 1,
+        }
+    )
+    _units().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"MEMBER#{SCOUT_2}",
+            "unitCampaignId": UC_PK,
+            "unitId": UNIT_PK,
+            "profileId": SCOUT_2,
+            "campaignId": CAMP_2,
+            "sellerName": "Blake Scout",
+            "status": "REMOVED",
+            "joinedAt": "2026-09-02T00:00:00Z",
+            "version": 2,
+        }
+    )
+    if include_catalog:
+        _catalogs().put_item(
+            Item={
+                "catalogId": CATALOG_ID,
+                "catalogName": "Fall Popcorn",
+                "products": [
+                    {"productId": BUTTER, "productName": "Butter", "priceCents": 2000, "sortOrder": 0},
+                    {"productId": CARAMEL, "productName": "Caramel", "priceCents": 1500, "sortOrder": 1},
+                    "invalid-entry",
+                ],
+            }
+        )
+
+
+def _seed_order(
+    order_id: str = ORDER_1,
+    *,
+    campaign_id: str = CAMP_1,
+    profile_id: str = SCOUT_1,
+    uc_pk: str | None = UC_PK,
+    sort_ts: str = "2026-10-01T00:00:00.000000Z",
+    lines: list[dict[str, Any]] | None = None,
+    fulfillments: list[dict[str, Any]] | None = None,
+    fv: int = 0,
+    seller_name: str = "",
+) -> None:
+    item: dict[str, Any] = {
+        "campaignId": campaign_id,
+        "orderId": order_id,
+        "profileId": profile_id,
+        "unitId": UNIT_PK,
+        "orderSortKey": f"{sort_ts}#{order_id}",
+        "orderDate": sort_ts[:10],
+        "status": "CONFIRMED",
+        "customerName": "Hidden Buyer",
+        "customerPhone": "3035550199",
+        "customerEmail": "hidden@example.com",
+        "customerAddress": {"street": "42 Private Rd"},
+        "notes": "Door code 1234",
+        "receiptToken": "secret-token",
+        "fulfillmentVersion": fv,
+        "fulfillments": fulfillments if fulfillments is not None else [],
+        "totalAmountCents": 20000,
+        "lineItems": lines
+        if lines is not None
+        else [
+            {
+                "lineItemId": "line-1",
+                "productId": BUTTER,
+                "productName": "Butter",
+                "quantity": 10,
+                "fulfilledQuantity": 0,
+            }
+        ],
+    }
+    if uc_pk is not None:
+        item["unitCampaignId"] = uc_pk
+    if seller_name:
+        item["sellerName"] = seller_name
+    _orders().put_item(Item=item)
+
+
+def _encode_token(payload: dict[str, Any]) -> str:
+    return base64.urlsafe_b64encode(json.dumps(payload).encode("utf-8")).decode("ascii")
+
+
+def test_routes_registered_with_auth_and_no_store() -> None:
+    routes = [r for r in rest_inventory.router.list_routes() if r.pattern.startswith("/api/v1/inventory")]
+    assert [(r.method, r.pattern) for r in routes] == _EXPECTED_V1_ROUTES
+    for spec in routes:
+        assert spec.auth == "cognito"
+        assert spec.require_mfa is False
+        assert spec.cache_control == "no-store"
+
+
+def test_helper_edge_cases() -> None:
+    assert rest_inventory._as_int(True, 7) == 7
+    assert rest_inventory._as_int(5) == 5
+    assert rest_inventory._as_int(Decimal("9")) == 9
+    assert rest_inventory._as_int(Decimal("9.5"), 3) == 3
+    assert rest_inventory._as_int("bad", 4) == 4
+    assert rest_inventory._member_seller_name(UC_PK, "") == ""
+    assert rest_inventory._format_movement(
+        {
+            "movementId": "m1",
+            "unitCampaignId": UC_PK,
+            "movementType": "RECEIPT",
+            "productId": BUTTER,
+            "quantityDelta": 2,
+            "actorAccountId": "ACCOUNT#a",
+            "actorLabel": "a@example.com",
+            "reason": "",
+            "occurredAt": "2026-10-01T00:00:00Z",
+        }
+    ) == {
+        "movementId": "m1",
+        "unitCampaignId": UC_PK,
+        "movementType": "RECEIPT",
+        "productId": BUTTER,
+        "quantityDelta": 2,
+        "actorAccountId": "ACCOUNT#a",
+        "actorLabel": "a@example.com",
+        "reason": "",
+        "occurredAt": "2026-10-01T00:00:00Z",
+    }
+    movement = rest_inventory._build_movement_item(
+        unit_campaign_pk=UC_PK,
+        movement_type="COUNCIL_ON_ORDER_UPDATED",
+        product_id=BUTTER,
+        quantity_delta=3,
+        actor_account_id="ACCOUNT#a",
+        actor_label="a@example.com",
+        reason="Order placed",
+        occurred_at="2026-10-01T00:00:00Z",
+        movement_id="fixed-mov-id",
+        new_council_on_order_qty=3,
+    )
+    assert movement["movementId"] == "fixed-mov-id"
+    assert rest_inventory._format_movement(movement)["newCouncilOnOrderQty"] == 3
+    with pytest.raises(AppError) as exc_info:
+        rest_inventory._require_profile_id("PROFILE#")
+    assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+    with pytest.raises(AppError) as exc_info:
+        rest_inventory._require_non_blank_str("   ", "productId")
+    assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+    assert rest_inventory._optional_expected_version(None, "expectedBalanceVersion") is None
+    assert rest_inventory._optional_expected_version(2, "expectedBalanceVersion") == 2
+
+
+def test_authz_and_actor_label_rules() -> None:
+    _seed_base()
+    status, _ = _call("GET", "/api/v1/inventory/unit-campaigns/UC%23")
+    assert status == 404
+    status, _ = _call("GET", "/api/v1/inventory/unit-campaigns/UC%23missing")
+    assert status == 404
+    _units().put_item(Item={"pk": "UC#no-unit", "sk": "METADATA", "unitCampaignId": "UC#no-unit"})
+    status, _ = _call("GET", "/api/v1/inventory/unit-campaigns/UC%23no-unit")
+    assert status == 404
+    status, _ = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}", sub=OTHER_SUB)
+    assert status == 404
+    status, _ = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}", sub=OTHER_SUB, groups=["Admins"])
+    assert status == 404
+
+    status, data = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts",
+        email="   ",
+        body={"productId": BUTTER, "quantity": 1},
+    )
+    assert status == 201
+    assert data["movement"]["actorLabel"] == f"ACCOUNT#{OWNER_SUB}"
+
+    _units().delete_item(Key={"pk": UNIT_PK, "sk": f"GRANT#ACCOUNT#{OWNER_SUB}"})
+    status, _ = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}")
+    assert status == 404
+
+
+def test_inventory_get_ss_sm_10_and_extras() -> None:
+    _seed_base(basis="AFTER_ASSIGNMENTS")
+    _seed_order(ORDER_1)
+    _seed_order(
+        ORDER_2,
+        lines=[
+            {"lineItemId": "l2", "productId": "", "quantity": 5, "fulfilledQuantity": 0},
+            {"lineItemId": "l3", "productId": BUTTER, "quantity": 2, "fulfilledQuantity": 2},
+        ],
+    )
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"BAL#{BUTTER}",
+            "productId": BUTTER,
+            "kernelPhysicalQty": 6,
+            "soldInPossessionQty": 0,
+            "councilOnOrderQty": 3,
+            "version": 2,
+        }
+    )
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"CUSTODY#{SCOUT_1}#{BUTTER}",
+            "profileId": SCOUT_1,
+            "campaignId": CAMP_1,
+            "productId": BUTTER,
+            "withScoutQty": 2,
+            "version": 1,
+        }
+    )
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"CUSTODY#{SCOUT_2}#{CARAMEL}",
+            "profileId": SCOUT_2,
+            "campaignId": CAMP_2,
+            "productId": CARAMEL,
+            "withScoutQty": 0,
+            "version": 1,
+        }
+    )
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": "CUSTODY#PROFILE#ghost#PROD#extra",
+            "profileId": "PROFILE#ghost",
+            "campaignId": "CAMPAIGN#ghost",
+            "productId": "PROD#extra",
+            "withScoutQty": 1,
+            "version": 1,
+        }
+    )
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"ALLOC#{BUTTER}#EVENT#open",
+            "productId": BUTTER,
+            "status": "OPEN",
+            "remainingQty": 4,
+        }
+    )
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"ALLOC#{BUTTER}#EVENT#released",
+            "productId": BUTTER,
+            "status": "RELEASED",
+            "remainingQty": 99,
+        }
+    )
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": "WE_OWE#open",
+            "productId": BUTTER,
+            "status": "OPEN",
+            "remainingQty": 3,
+            "reservedQty": 3,
+        }
+    )
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": "WE_OWE#closed",
+            "productId": BUTTER,
+            "status": "CLOSED",
+            "remainingQty": 10,
+            "reservedQty": 0,
+        }
+    )
+    _ledger().put_item(Item={"pk": UC_PK, "sk": "OTHER#open", "productId": BUTTER, "status": "OPEN"})
+    _ledger().put_item(Item={"pk": UC_PK, "sk": "MOV#2026-10-01#m0", "movementId": "m0"})
+    _units().put_item(Item={"pk": UC_PK, "sk": "MEMBER#"})
+
+    status, data = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}")
+    assert status == 200
+    assert data["councilNeedBasis"] == "AFTER_ASSIGNMENTS"
+    by_pid = {p["productId"]: p for p in data["products"]}
+    butter = by_pid[BUTTER]
+    assert butter["kernelPhysicalQty"] == 6
+    assert butter["withScoutQty"] == 2
+    assert butter["totalUnitOwnedUndeliveredQty"] == 8
+    assert butter["assignedOpenQty"] == 4
+    assert butter["unassignedKernelQty"] == 2
+    assert butter["councilOnOrderQty"] == 3
+    assert butter["physicalStockCouncilNeed"] == 4
+    assert butter["afterAssignmentsCouncilNeed"] == 8
+    assert "PROD#extra" in by_pid
+    assert len(data["custodyBalances"]) == 2
+    ghost_row = next(c for c in data["custodyBalances"] if c["profileId"] == "PROFILE#ghost")
+    assert ghost_row["memberStatus"] == "REMOVED"
+
+    # Fulfill 1 KERNEL_STOCK -> demand=9, sellable=5, unassigned=1 -> needs stay 4 and 8.
+    status, f1 = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        body={"lineItemId": "line-1", "source": "KERNEL_STOCK", "quantity": 1, "expectedFulfillmentVersion": 0},
+    )
+    assert status == 200
+    status, after_kernel = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}")
+    b2 = next(p for p in after_kernel["products"] if p["productId"] == BUTTER)
+    assert b2["physicalStockCouncilNeed"] == 4
+    assert b2["afterAssignmentsCouncilNeed"] == 8
+
+    # Fulfill 1 EXTERNAL_COUNCIL -> demand=8 -> needs become 3 and 7, councilOnOrder stays 3.
+    status, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        body={
+            "lineItemId": "line-1",
+            "source": "EXTERNAL_COUNCIL",
+            "quantity": 1,
+            "expectedFulfillmentVersion": f1["order"]["fulfillmentVersion"],
+        },
+    )
+    assert status == 200
+    status, after_ext = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}")
+    b3 = next(p for p in after_ext["products"] if p["productId"] == BUTTER)
+    assert b3["physicalStockCouncilNeed"] == 3
+    assert b3["afterAssignmentsCouncilNeed"] == 7
+    assert b3["councilOnOrderQty"] == 3
+
+
+def test_get_inventory_missing_catalog_returns_404() -> None:
+    _seed_base(include_catalog=False)
+    status, _ = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}")
+    assert status == 404
+
+
+def test_receipts_adjustments_council_on_order_and_idempotency() -> None:
+    _seed_base(is_active=False)
+
+    status, _ = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts", body="not-a-dict")
+    assert status == 400
+    status, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts",
+        body={"productId": "PROD#unknown", "quantity": 1},
+    )
+    assert status == 400
+
+    receipt_body = {
+        "productId": BUTTER,
+        "quantity": 5,
+        "reason": "Opening delivery",
+        "expectedVersion": 0,
+        "idempotencyKey": "rcpt-1",
+    }
+    status, r1 = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts", body=receipt_body)
+    assert status == 201
+    assert r1["balance"]["kernelPhysicalQty"] == 5
+    assert r1["balance"]["version"] == 1
+    assert r1["movement"]["actorLabel"] == "admin@example.com"
+
+    # Idempotent replay succeeds even after balance version moved to 1.
+    status, r1_replay = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts", body=receipt_body)
+    assert status == 201
+    assert r1_replay == r1
+
+    # Payload mismatch with same idempotencyKey fails with 400.
+    status, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts",
+        body={**receipt_body, "quantity": 6},
+    )
+    assert status == 400
+
+    # Stale version conflict.
+    status, conflict = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts",
+        body={"productId": BUTTER, "quantity": 1, "expectedVersion": 0},
+    )
+    assert status == 409
+    assert conflict["error"]["details"]["subcode"] == "VERSION_MISMATCH"
+
+    # Second receipt uses update branch.
+    status, r2 = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts",
+        body={"productId": BUTTER, "quantity": 3, "expectedVersion": 1},
+    )
+    assert status == 201
+    assert r2["balance"]["kernelPhysicalQty"] == 8
+    assert r2["balance"]["version"] == 2
+
+    # Adjustment requires non-blank reason.
+    status, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/adjustments",
+        body={"productId": BUTTER, "quantityDelta": -1, "reason": "   ", "expectedVersion": 2},
+    )
+    assert status == 400
+
+    # Adjustment exceeding sellable stock fails.
+    status, short = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/adjustments",
+        body={"productId": BUTTER, "quantityDelta": -9, "reason": "Write-off", "expectedVersion": 2},
+    )
+    assert status == 409
+    assert short["error"]["details"]["subcode"] == "INSUFFICIENT_SELLABLE_STOCK"
+
+    # Positive adjustment on new product (expectedVersion=0 Put branch) + replay.
+    adj_new = {
+        "productId": CARAMEL,
+        "quantityDelta": 4,
+        "reason": "Volunteer donation",
+        "expectedVersion": 0,
+        "idempotencyKey": "adj-new-1",
+    }
+    status, a_new = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/adjustments", body=adj_new)
+    assert status == 201
+    assert a_new["balance"]["kernelPhysicalQty"] == 4
+    status, a_new_replay = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/adjustments", body=adj_new)
+    assert status == 201
+    assert a_new_replay == a_new
+
+    # Negative adjustment on existing product (Update branch).
+    status, a_neg = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/adjustments",
+        body={"productId": BUTTER, "quantityDelta": -2, "reason": "Volunteer gift", "expectedVersion": 2},
+    )
+    assert status == 201
+    assert a_neg["balance"]["kernelPhysicalQty"] == 6
+    assert a_neg["balance"]["version"] == 3
+
+    # Council on order update (existing Update branch + idempotency replay).
+    coo_body = {
+        "productId": BUTTER,
+        "councilOnOrderQty": 10,
+        "reason": "Council PO",
+        "expectedVersion": 3,
+        "idempotencyKey": "coo-1",
+    }
+    status, coo = _call("PATCH", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/council-on-order", body=coo_body)
+    assert status == 200
+    assert coo["balance"]["councilOnOrderQty"] == 10
+    assert coo["movement"]["quantityDelta"] == 10
+    assert coo["movement"]["newCouncilOnOrderQty"] == 10
+    status, coo_replay = _call("PATCH", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/council-on-order", body=coo_body)
+    assert status == 200
+    assert coo_replay == coo
+
+    # Council on order Put branch for brand new balance row.
+    _catalogs().update_item(
+        Key={"catalogId": CATALOG_ID},
+        UpdateExpression="SET products = list_append(products, :extra)",
+        ExpressionAttributeValues={
+            ":extra": [{"productId": "PROD#kettle", "productName": "Kettle", "priceCents": 1800}]
+        },
+    )
+    status, coo_new = _call(
+        "PATCH",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/council-on-order",
+        body={"productId": "PROD#kettle", "councilOnOrderQty": 7, "expectedVersion": 0},
+    )
+    assert status == 200
+    assert coo_new["balance"]["councilOnOrderQty"] == 7
+    assert coo_new["balance"]["kernelPhysicalQty"] == 0
+    assert coo_new["balance"]["version"] == 1
+
+
+def test_custody_issue_and_return_rules() -> None:
+    _seed_base(is_active=True)
+    status, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts",
+        body={"productId": BUTTER, "quantity": 6, "expectedVersion": 0},
+    )
+    assert status == 201
+
+    # Missing member -> 404.
+    status, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+        body={"profileId": "PROFILE#nobody", "productId": BUTTER, "quantity": 1, "expectedBalanceVersion": 1},
+    )
+    assert status == 404
+
+    # Removed Scout cannot receive new custody.
+    status, removed_err = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+        body={"profileId": SCOUT_2, "productId": BUTTER, "quantity": 1, "expectedBalanceVersion": 1},
+    )
+    assert status == 409
+    assert removed_err["error"]["details"]["subcode"] == "SCOUT_NOT_ACTIVE"
+
+    # First issue creates CUSTODY# (Put branch) + idempotency replay.
+    issue_body = {
+        "profileId": SCOUT_1,
+        "productId": BUTTER,
+        "quantity": 3,
+        "expectedBalanceVersion": 1,
+        "expectedCustodyVersion": 0,
+        "idempotencyKey": "issue-1",
+    }
+    status, i1 = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue", body=issue_body)
+    assert status == 201
+    assert i1["balance"]["kernelPhysicalQty"] == 3
+    assert i1["custody"]["withScoutQty"] == 3
+    status, i1_replay = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue", body=issue_body)
+    assert status == 201
+    assert i1_replay == i1
+
+    # Second issue updates existing CUSTODY# (Update branch).
+    status, i2 = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+        body={
+            "profileId": SCOUT_1,
+            "productId": BUTTER,
+            "quantity": 2,
+            "expectedBalanceVersion": 2,
+            "expectedCustodyVersion": 1,
+        },
+    )
+    assert status == 201
+    assert i2["balance"]["kernelPhysicalQty"] == 1
+    assert i2["custody"]["withScoutQty"] == 5
+
+    # Insufficient sellable stock.
+    status, short = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+        body={
+            "profileId": SCOUT_1,
+            "productId": BUTTER,
+            "quantity": 2,
+            "expectedBalanceVersion": 3,
+            "expectedCustodyVersion": 2,
+        },
+    )
+    assert status == 409
+    assert short["error"]["details"]["subcode"] == "INSUFFICIENT_SELLABLE_STOCK"
+
+    # Return more than held fails.
+    status, custody_short = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return",
+        body={
+            "profileId": SCOUT_1,
+            "productId": BUTTER,
+            "quantity": 9,
+            "expectedBalanceVersion": 3,
+            "expectedCustodyVersion": 2,
+        },
+    )
+    assert status == 409
+    assert custody_short["error"]["details"]["subcode"] == "INSUFFICIENT_CUSTODY_STOCK"
+
+    # Deactivate UC: issue blocked, return still allowed.
+    _units().update_item(
+        Key={"pk": UC_PK, "sk": "METADATA"},
+        UpdateExpression="SET isActive = :false",
+        ExpressionAttributeValues={":false": False},
+    )
+    status, inactive = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+        body={
+            "profileId": SCOUT_1,
+            "productId": BUTTER,
+            "quantity": 1,
+            "expectedBalanceVersion": 3,
+            "expectedCustodyVersion": 2,
+        },
+    )
+    assert status == 409
+    assert inactive["error"]["details"]["subcode"] == "UNIT_CAMPAIGN_INACTIVE"
+
+    return_body = {
+        "profileId": SCOUT_1,
+        "productId": BUTTER,
+        "quantity": 2,
+        "expectedBalanceVersion": 3,
+        "expectedCustodyVersion": 2,
+        "idempotencyKey": "ret-1",
+    }
+    status, ret = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return", body=return_body)
+    assert status == 201
+    assert ret["balance"]["kernelPhysicalQty"] == 3
+    assert ret["custody"]["withScoutQty"] == 3
+    status, ret_replay = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return", body=return_body)
+    assert status == 201
+    assert ret_replay == ret
+
+    # Return for REMOVED Scout when BAL# row does not exist yet (Put branch).
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"CUSTODY#{SCOUT_2}#{CARAMEL}",
+            "profileId": SCOUT_2,
+            "campaignId": CAMP_2,
+            "productId": CARAMEL,
+            "withScoutQty": 2,
+            "version": 1,
+        }
+    )
+    status, ret_removed = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return",
+        body={
+            "profileId": SCOUT_2,
+            "productId": CARAMEL,
+            "quantity": 1,
+            "expectedBalanceVersion": 0,
+            "expectedCustodyVersion": 1,
+        },
+    )
+    assert status == 201
+    assert ret_removed["balance"]["kernelPhysicalQty"] == 1
+    assert ret_removed["balance"]["version"] == 1
+    assert ret_removed["custody"]["withScoutQty"] == 1
+
+
+def test_movements_and_unit_orders_pagination_and_redaction() -> None:
+    _seed_base()
+    _seed_order(ORDER_1, sort_ts="2026-10-01T00:00:00.000000Z")
+    _seed_order(ORDER_2, sort_ts="2026-10-02T00:00:00.000000Z", seller_name="Stored Name")
+    _units().put_item(Item={"pk": UC_PK, "sk": "MEMBER#no-profile"})
+    for idx in range(3):
+        _call(
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts",
+            body={"productId": BUTTER, "quantity": 1, "expectedVersion": idx},
+        )
+
+    # Limit validation.
+    for bad_limit in ("abc", "0", "101"):
+        status, _ = _call(
+            "GET",
+            f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+            query={"limit": bad_limit},
+        )
+        assert status == 400
+
+    # Tampered tokens rejected.
+    for bad_token in (
+        "not-base64!!!",
+        _encode_token(["not-a-dict"]),
+        _encode_token({"pk": "UC#other", "sk": "MOV#1"}),
+        _encode_token({"pk": UC_PK, "sk": "BAL#1"}),
+        _encode_token({"pk": UC_PK, "sk": ""}),
+    ):
+        status, _ = _call(
+            "GET",
+            f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+            query={"nextToken": bad_token},
+        )
+        assert status == 400
+
+    status, p1 = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements", query={"limit": "2"})
+    assert status == 200
+    assert len(p1["movements"]) == 2
+    assert p1["nextToken"]
+    status, p2 = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+        query={"limit": "2", "nextToken": p1["nextToken"]},
+    )
+    assert status == 200
+    assert len(p2["movements"]) == 1
+    assert p2["nextToken"] is None
+
+    # Unit orders pagination + strict PII redaction + cursor pinning.
+    bad_order_token = _encode_token(
+        {"unitCampaignId": "UC#other", "orderSortKey": "s", "campaignId": CAMP_1, "orderId": ORDER_1}
+    )
+    status, _ = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/unit-orders",
+        query={"nextToken": bad_order_token},
+    )
+    assert status == 400
+
+    status, o1 = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/unit-orders", query={"limit": "1"})
+    assert status == 200
+    assert len(o1["orders"]) == 1
+    assert o1["orders"][0]["orderId"] == ORDER_2
+    assert o1["orders"][0]["sellerName"] == "Stored Name"
+    assert o1["nextToken"]
+    status, o2 = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/unit-orders",
+        query={"limit": "1", "nextToken": o1["nextToken"]},
+    )
+    assert status == 200
+    assert len(o2["orders"]) == 1
+    assert o2["orders"][0]["orderId"] == ORDER_1
+    assert o2["orders"][0]["sellerName"] == "Avery Scout"
+    assert o2["nextToken"] is None
+
+    combined = json.dumps([*o1["orders"], *o2["orders"]])
+    for pii_field in ("customerName", "customerPhone", "customerEmail", "customerAddress", "notes", "receiptToken"):
+        assert pii_field not in combined
+
+
+def test_fulfill_and_reverse_all_sources_and_errors() -> None:
+    _seed_base()
+    _seed_order(ORDER_1)
+    _seed_order(ORDER_2, uc_pk="UC#other")
+
+    # Bad order ID / missing order / cross-UC order -> 404.
+    for bad_oid in ("ORDER%23", "ORDER%23missing", ENC_O2):
+        status, _ = _call(
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{bad_oid}/fulfill",
+            body={"lineItemId": "line-1", "source": "EXTERNAL_COUNCIL", "quantity": 1, "expectedFulfillmentVersion": 0},
+        )
+        assert status == 404
+
+    # Stale GSI hit where base row disappeared -> 404.
+    _orders().put_item(
+        Item={
+            "campaignId": CAMP_1,
+            "orderId": "ORDER#camp-1#ghost",
+            "unitCampaignId": UC_PK,
+            "orderSortKey": "2026-10-03T00:00:00.000000Z#ORDER#camp-1#ghost",
+        }
+    )
+    from unittest.mock import patch
+
+    from src.utils.dynamodb import clear_all_overrides, override_table
+
+    real_orders = _orders()
+    orig_get_item = real_orders.get_item
+
+    def _missing_base(**kwargs: Any) -> dict[str, Any]:
+        if kwargs.get("Key", {}).get("orderId") == "ORDER#camp-1#ghost":
+            return {}
+        return orig_get_item(**kwargs)
+
+    override_table("orders", real_orders)
+    try:
+        with patch.object(real_orders, "get_item", side_effect=_missing_base):
+            status, _ = _call(
+                "POST",
+                f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23camp-1%23ghost/fulfill",
+                body={
+                    "lineItemId": "line-1",
+                    "source": "EXTERNAL_COUNCIL",
+                    "quantity": 1,
+                    "expectedFulfillmentVersion": 0,
+                },
+            )
+    finally:
+        clear_all_overrides()
+    assert status == 404
+
+    # Fulfill KERNEL_STOCK without stock fails.
+    status, err = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        body={"lineItemId": "line-1", "source": "KERNEL_STOCK", "quantity": 1, "expectedFulfillmentVersion": 0},
+    )
+    assert status == 409
+    assert err["error"]["details"]["subcode"] == "INSUFFICIENT_SELLABLE_STOCK"
+
+    # Fulfill SCOUT_CUSTODY without custody fails.
+    status, err = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        body={"lineItemId": "line-1", "source": "SCOUT_CUSTODY", "quantity": 1, "expectedFulfillmentVersion": 0},
+    )
+    assert status == 409
+    assert err["error"]["details"]["subcode"] == "INSUFFICIENT_CUSTODY_STOCK"
+
+    # Seed balance & custody, test explicit version mismatch.
+    _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/receipts",
+        body={"productId": BUTTER, "quantity": 5, "expectedVersion": 0},
+    )
+    _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+        body={"profileId": SCOUT_1, "productId": BUTTER, "quantity": 2, "expectedBalanceVersion": 1},
+    )
+    status, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        body={
+            "lineItemId": "line-1",
+            "source": "KERNEL_STOCK",
+            "quantity": 1,
+            "expectedFulfillmentVersion": 0,
+            "expectedBalanceVersion": 99,
+        },
+    )
+    assert status == 409
+
+    # Fulfill KERNEL_STOCK + idempotency replay.
+    k_body = {
+        "lineItemId": "line-1",
+        "source": "KERNEL_STOCK",
+        "quantity": 1,
+        "expectedFulfillmentVersion": 0,
+        "expectedBalanceVersion": 2,
+        "idempotencyKey": "ful-k1",
+    }
+    status, fk = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill", body=k_body)
+    assert status == 200
+    assert fk["order"]["fulfillmentVersion"] == 1
+    status, fk_replay = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill", body=k_body)
+    assert status == 200
+    assert fk_replay == fk
+
+    # Fulfill SCOUT_CUSTODY (Update path).
+    status, fs = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        body={
+            "lineItemId": "line-1",
+            "source": "SCOUT_CUSTODY",
+            "quantity": 1,
+            "expectedFulfillmentVersion": 1,
+            "expectedCustodyVersion": 1,
+        },
+    )
+    assert status == 200
+    assert fs["order"]["fulfillmentVersion"] == 2
+
+    # Fulfill EXTERNAL_COUNCIL.
+    status, fe = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        body={"lineItemId": "line-1", "source": "EXTERNAL_COUNCIL", "quantity": 1, "expectedFulfillmentVersion": 2},
+    )
+    assert status == 200
+    assert fe["order"]["fulfillmentVersion"] == 3
+
+    # Reverse KERNEL_STOCK (Update branch) + idempotency replay + ALREADY_REVERSED + INVALID_REVERSAL_TARGET.
+    rev_k_body = {"expectedFulfillmentVersion": 3, "expectedBalanceVersion": 3, "idempotencyKey": "rev-k1"}
+    status, rk = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fk['fulfillment']['fulfillmentId']}/reverse",
+        body=rev_k_body,
+    )
+    assert status == 200
+    assert rk["order"]["fulfillmentVersion"] == 4
+    status, rk_replay = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fk['fulfillment']['fulfillmentId']}/reverse",
+        body=rev_k_body,
+    )
+    assert status == 200
+    assert rk_replay == rk
+
+    status, already = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fk['fulfillment']['fulfillmentId']}/reverse",
+        body={"expectedFulfillmentVersion": 4},
+    )
+    assert status == 409
+    assert already["error"]["details"]["subcode"] == "ALREADY_REVERSED"
+
+    status, bad_target = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{rk['reversal']['fulfillmentId']}/reverse",
+        body={"expectedFulfillmentVersion": 4},
+    )
+    assert status == 409
+    assert bad_target["error"]["details"]["subcode"] == "INVALID_REVERSAL_TARGET"
+
+    # Reverse SCOUT_CUSTODY (Update branch) and EXTERNAL_COUNCIL (no stock write).
+    status, rs = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fs['fulfillment']['fulfillmentId']}/reverse",
+        body={"expectedFulfillmentVersion": 4, "expectedCustodyVersion": 2},
+    )
+    assert status == 200
+    status, re = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fe['fulfillment']['fulfillmentId']}/reverse",
+        body={"expectedFulfillmentVersion": rs["order"]["fulfillmentVersion"]},
+    )
+    assert status == 200
+    assert re["order"]["fulfillmentVersion"] == 6
+
+    # Reverse Put branches when BAL# or CUSTODY# row was deleted prior to reversal.
+    _ledger().delete_item(Key={"pk": UC_PK, "sk": f"BAL#{BUTTER}"})
+    _ledger().delete_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_1}#{BUTTER}"})
+    _seed_order(
+        "ORDER#camp-1#orphan",
+        fv=2,
+        lines=[{"lineItemId": "l1", "productId": BUTTER, "quantity": 2, "fulfilledQuantity": 2}],
+        fulfillments=[
+            {
+                "fulfillmentId": "f-k",
+                "recordType": "FULFILLMENT",
+                "lineItemId": "l1",
+                "productId": BUTTER,
+                "quantity": 1,
+                "source": "KERNEL_STOCK",
+                "movementId": "m-k",
+                "actorAccountId": f"ACCOUNT#{OWNER_SUB}",
+                "actorLabel": "admin@example.com",
+                "createdAt": "2026-10-01T00:00:00Z",
+                "reason": "",
+            },
+            {
+                "fulfillmentId": "f-c",
+                "recordType": "FULFILLMENT",
+                "lineItemId": "l1",
+                "productId": BUTTER,
+                "quantity": 1,
+                "source": "SCOUT_CUSTODY",
+                "movementId": "m-c",
+                "actorAccountId": f"ACCOUNT#{OWNER_SUB}",
+                "actorLabel": "admin@example.com",
+                "createdAt": "2026-10-01T00:00:00Z",
+                "reason": "",
+            },
+        ],
+    )
+    status, rk_put = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23camp-1%23orphan/fulfillments/f-k/reverse",
+        body={"expectedFulfillmentVersion": 2},
+    )
+    assert status == 200
+    assert rk_put["order"]["fulfillmentVersion"] == 3
+    status, rc_put = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23camp-1%23orphan/fulfillments/f-c/reverse",
+        body={"expectedFulfillmentVersion": 3},
+    )
+    assert status == 200
+    assert rc_put["order"]["fulfillmentVersion"] == 4
+    assert _ledger().get_item(Key={"pk": UC_PK, "sk": f"BAL#{BUTTER}"})["Item"]["kernelPhysicalQty"] == 1
+    assert _ledger().get_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_1}#{BUTTER}"})["Item"]["withScoutQty"] == 1

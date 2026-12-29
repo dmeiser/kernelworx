@@ -371,11 +371,13 @@ class TestPhase1TableAndRoleConsolidation:
                 ("catalogs", "catalogs"),
                 ("campaigns", "campaigns"),
                 ("units", "units"),
+                ("inventory", "inventory"),
                 ("admin", "admin"),
             ):
                 assert routes[f"{tier}_{label}"]["prefix"] == prefix
                 assert routes[f"{tier}_{label}"].get("sub_path") is None
             assert routes[f"{tier}_units"]["lambda_key"] == "unit-operations"
+            assert routes[f"{tier}_inventory"]["lambda_key"] == "inventory-operations"
 
         assert all(r.get("sub_path") != "me" for r in routes.values())
         tuples = [(r["tier"], r["prefix"], r.get("sub_path")) for r in routes.values()]
