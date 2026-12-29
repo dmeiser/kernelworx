@@ -23,7 +23,7 @@ import userEvent from '@testing-library/user-event';
 import { GraphQLError } from 'graphql';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
-import { InMemoryCache } from '@apollo/client';
+import { ApolloClient, InMemoryCache } from '@apollo/client';
 import { MemoryRouter, Routes, Route, Link } from 'react-router-dom';
 
 // Fixed idempotency key so the join mutation mock can match variables exactly.
@@ -181,9 +181,16 @@ const joinSuccessMock: MockedResponse = {
   result: joinSuccessResult,
 };
 
+// Match production apolloClient's errorPolicy ('all'), under which Apollo v4's
+// useLazyQuery resolves `{ data, error }` instead of rejecting on errors.
+const PROD_DEFAULT_OPTIONS = {
+  watchQuery: { errorPolicy: 'all' },
+  query: { errorPolicy: 'all' },
+} as unknown as ApolloClient.DefaultOptions;
+
 const renderPage = (initialEntry: string, mocks: MockedResponse[], cache?: InMemoryCache) =>
   render(
-    <MockedProvider mocks={mocks} cache={cache}>
+    <MockedProvider mocks={mocks} cache={cache} defaultOptions={PROD_DEFAULT_OPTIONS}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
           <Route path="/join" element={<JoinUnitCampaignPage />} />
@@ -280,7 +287,7 @@ describe('JoinUnitCampaignPage', () => {
     expect(joinButton).toBeDisabled();
   });
 
-  test('surfaces a lookup error through the error alert', async () => {
+  test('surfaces a lookup transport error under production errorPolicy: all (never as not-found)', async () => {
     const errorMock: MockedResponse = {
       request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'FAILED1' } },
       error: new Error('Lookup service unavailable'),
@@ -288,6 +295,36 @@ describe('JoinUnitCampaignPage', () => {
     renderPage('/join?code=FAILED1', [profilesMock, emptySharesMock, errorMock]);
 
     expect(await screen.findByText(/Lookup service unavailable/i)).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't find a unit campaign/i)).not.toBeInTheDocument();
+  });
+
+  test('surfaces a lookup GraphQL error under production errorPolicy: all (never as not-found)', async () => {
+    const gqlErrorMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'FAILED2' } },
+      result: { errors: [new GraphQLError('Upstream rate limited')] },
+    };
+    renderPage('/join?code=FAILED2', [profilesMock, emptySharesMock, gqlErrorMock]);
+
+    expect(await screen.findByText(/Upstream rate limited/i)).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't find a unit campaign/i)).not.toBeInTheDocument();
+  });
+
+  test('surfaces a rejected lookup promise under errorPolicy: none (catch defense-in-depth)', async () => {
+    const errorMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'REJECT1' } },
+      error: new Error('Rejected lookup error'),
+    };
+    render(
+      <MockedProvider mocks={[profilesMock, emptySharesMock, errorMock]}>
+        <MemoryRouter initialEntries={['/join?code=REJECT1']}>
+          <Routes>
+            <Route path="/join" element={<JoinUnitCampaignPage />} />
+          </Routes>
+        </MemoryRouter>
+      </MockedProvider>,
+    );
+
+    expect(await screen.findByText(/Rejected lookup error/i)).toBeInTheDocument();
   });
 
   test('the join-code lookup re-fetches from the network on a repeat Look Up (network-only)', async () => {
@@ -328,10 +365,12 @@ describe('JoinUnitCampaignPage', () => {
     renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, slowJoinInfoMock]);
 
     // The auto-lookup is in flight. Edit the code before it resolves:
-    // handleCodeChange bumps the request id, so the in-flight lookup is stale.
+    // handleCodeChange bumps the request id and immediately unlocks Look Up so
+    // the user is never stuck waiting for the stale request to settle.
     const codeInput = (await screen.findByLabelText(/Join Code/i)) as HTMLInputElement;
     await user.clear(codeInput);
     await user.type(codeInput, 'JOIN999');
+    expect(screen.getByRole('button', { name: /^Look Up$/i })).toBeEnabled();
 
     // Wait past the slow lookup's delay. Its completion must be discarded as
     // stale, so Springfield Pack never appears — the reset alone is not enough,

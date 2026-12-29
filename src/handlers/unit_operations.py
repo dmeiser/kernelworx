@@ -71,7 +71,9 @@ def _membership_view(row: Dict[str, Any]) -> Dict[str, Any]:
     profile_id, campaign_id = str(row.get("profileId", "")), str(row.get("campaignId", ""))
     rows = _query_index(tables.profiles, "profileId-index", "profileId = :profileId", {":profileId": profile_id})
     seller = _optional_text(rows[0] if rows else None, "sellerName")
-    campaign_item = tables.campaigns.get_item(Key={"profileId": profile_id, "campaignId": campaign_id}).get("Item")
+    campaign_item = tables.campaigns.get_item(
+        Key={"profileId": profile_id, "campaignId": campaign_id}, ConsistentRead=True
+    ).get("Item")
     return {**_row_view(row), "sellerName": seller, "campaignName": _optional_text(campaign_item, "campaignName")}
 
 

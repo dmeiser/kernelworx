@@ -249,12 +249,16 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
     return joinIdempotencyKeyRef.current;
   };
 
-  const [lookupJoinInfo, { loading: lookupLoading }] =
-    useLazyQuery<GqlUnitCampaignJoinInfoQuery>(UNIT_CAMPAIGN_JOIN_INFO, {
-      // Always hit the network: a join code may have been revoked, or the
-      // campaign activated/deactivated, since a prior lookup was cached.
-      fetchPolicy: 'network-only',
-    });
+  // Active lookup loading state: tracked locally instead of binding to
+  // useLazyQuery's raw `loading` flag so editing/resetting the code unlocks
+  // Look Up immediately even while a superseded request is still settling.
+  const [lookupLoading, setLookupLoading] = useState(false);
+
+  const [lookupJoinInfo] = useLazyQuery<GqlUnitCampaignJoinInfoQuery>(UNIT_CAMPAIGN_JOIN_INFO, {
+    // Always hit the network: a join code may have been revoked, or the
+    // campaign activated/deactivated, since a prior lookup was cached.
+    fetchPolicy: 'network-only',
+  });
 
   // Clears the join outcome (success/error/done) so a stale result from a prior
   // selection can never linger across a code, lookup, or profile change.
@@ -305,25 +309,29 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
       // A lookup that completes after a newer one started — or after the code
       // was edited — is stale and must not overwrite the page.
       const requestId = ++lookupRequestIdRef.current;
+      setLookupLoading(true);
       setJoinInfo(null);
       setVerifiedCode('');
       setLookupMessage('');
       clearJoinOutcome();
       rotateJoinIdempotencyKey();
-      // Apollo v4 rejects the execute promise on a query error, so both the
-      // found and the not-found/error paths are applied here instead of in an
-      // effect that cannot tell which request a result belongs to.
+      // Under production apolloClient (`errorPolicy: 'all'`), lookupJoinInfo
+      // resolves `{ data, error }` rather than rejecting on GraphQL/network
+      // errors, so `result.error` must be forwarded here; `.catch(...)` stays
+      // as defense-in-depth for `errorPolicy: 'none'` or unexpected throws.
       void lookupJoinInfo({ variables: { joinCode: normalized } })
         .then((result) => {
           if (requestId !== lookupRequestIdRef.current) {
             return;
           }
-          applyLookupOutcome(result.data, undefined);
+          setLookupLoading(false);
+          applyLookupOutcome(result.data, result.error);
         })
         .catch((err: unknown) => {
           if (requestId !== lookupRequestIdRef.current) {
             return;
           }
+          setLookupLoading(false);
           applyLookupOutcome(undefined, err);
         });
     },
@@ -331,8 +339,10 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   );
 
   const resetLookupState = useCallback(() => {
-    // Invalidate any in-flight lookup: its completion is now stale.
+    // Invalidate any in-flight lookup: its completion is now stale and Look Up
+    // must be usable immediately for the next code.
     lookupRequestIdRef.current += 1;
+    setLookupLoading(false);
     setJoinInfo(null);
     setVerifiedCode('');
     setLookupMessage('');
@@ -373,14 +383,9 @@ export const UnitCampaignJoinFlow: React.FC<UnitCampaignJoinFlowProps> = ({ init
   }, [loadProfiles]);
 
   const handleCodeChange = (nextCode: string) => {
-    // Editing the code invalidates any in-flight lookup for the old code.
-    lookupRequestIdRef.current += 1;
+    // Editing the code invalidates any in-flight lookup and immediately unlocks Look Up.
     setJoinCode(nextCode);
-    setJoinInfo(null);
-    setVerifiedCode('');
-    setLookupMessage('');
-    clearJoinOutcome();
-    rotateJoinIdempotencyKey();
+    resetLookupState();
   };
 
   const handleProfileChange = (profileId: string) => {
