@@ -3428,11 +3428,13 @@ class TestAdminDeleteUserOrders:
 
         with (
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
+            patch("src.storage.unit_ledger.tables") as mock_ledger_tables,
             patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
         ):
             mock_tables.units.query.return_value = {"Items": []}
             mock_tables.units.get_item.return_value = {}
             mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
+            mock_ledger_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.orders.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": db_account_id}]
@@ -3688,11 +3690,13 @@ class TestAdminDeleteUserCampaigns:
 
         with (
             patch("src.handlers.deletion_cascade.tables") as mock_tables,
+            patch("src.storage.unit_ledger.tables") as mock_ledger_tables,
             patch("src.handlers.campaign_operations.tables") as mock_campaign_tables,
         ):
             mock_tables.units.query.return_value = {"Items": []}
             mock_tables.units.get_item.return_value = {}
             mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
+            mock_ledger_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.orders.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
                 "Items": [{"profileId": "profile-1", "ownerAccountId": "ACCOUNT#target-user-123"}]
@@ -3804,9 +3808,13 @@ class TestAdminDeleteUserShares:
             "arguments": {"accountId": "target-user-123"},
         }
 
-        with patch("src.handlers.deletion_cascade.tables") as mock_tables:
+        with (
+            patch("src.handlers.deletion_cascade.tables") as mock_tables,
+            patch("src.storage.unit_ledger.tables") as mock_ledger_tables,
+        ):
             mock_tables.units.query.return_value = {"Items": []}
             mock_tables.unit_campaign_ledger.query.return_value = {"Items": []}
+            mock_ledger_tables.unit_campaign_ledger.query.return_value = {"Items": []}
             mock_tables.campaigns.query.return_value = {"Items": []}
             mock_tables.orders.query.return_value = {"Items": []}
             mock_tables.profiles.query.return_value = {
