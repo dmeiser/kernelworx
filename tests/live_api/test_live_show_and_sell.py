@@ -2138,7 +2138,7 @@ class TestEventLifecycle:
             },
         )
         _expect_error(refused, "CONFLICT")
-        assert _schedule(stack.owner, event_id)["event"]["status"] == "ENDED"
+        assert _schedule(stack.owner, event_id)["event"]["effectiveStatus"] == "ENDED"
         # Voiding the sale settles it (status VOIDED), which releases the guard.
         voided = expect_data(
             stack.owner.execute(
