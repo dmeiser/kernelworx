@@ -715,7 +715,12 @@ def _upsert_slot(
 
 
 def _slot_of(view: dict[str, Any], slot_id: str) -> dict[str, Any]:
-    """One stored slot by id from a schedule view, or an assertion failure."""
+    """One stored slot by id from a view that carries slots, or an assertion failure.
+
+    Slots ride the EVENT (``unitCampaignShowAndSells``), not the schedule
+    view — read them through ``_event_slots``; pointing this at a schedule
+    response raises KeyError (live run 52480258552).
+    """
     for slot in view["slots"]:
         if slot["slotId"] == slot_id:
             return slot
@@ -730,8 +735,8 @@ def _slot_by_label(view: dict[str, Any], label: str) -> dict[str, Any]:
     raise AssertionError(f"slot {label} missing from {view['slots']!r}")
 
 
-def slot_duration(client: LiveGraphQLClient, show_and_sell_id: str, slot_id: str) -> int:
-    """The whole-minute duration of one stored slot, read through the admin surface.
+def _event_slots(client: LiveGraphQLClient, show_and_sell_id: str) -> dict[str, Any]:
+    """One event's entry — with its slots — from the admin event list.
 
     Slots ride the event (``unitCampaignShowAndSells``), not the schedule
     view; the schedule's event carries the unit campaign id to re-read it.
@@ -742,7 +747,12 @@ def slot_duration(client: LiveGraphQLClient, show_and_sell_id: str, slot_id: str
         client.execute(_UNIT_CAMPAIGN_SHOW_AND_SELLS, {"unitCampaignId": unit_campaign_id}),
         "unitCampaignShowAndSells",
     )
-    event = [entry for entry in listed if entry["showAndSellId"] == show_and_sell_id][0]
+    return [entry for entry in listed if entry["showAndSellId"] == show_and_sell_id][0]
+
+
+def slot_duration(client: LiveGraphQLClient, show_and_sell_id: str, slot_id: str) -> int:
+    """The whole-minute duration of one stored slot, read through the admin surface."""
+    event = _event_slots(client, show_and_sell_id)
     slot = _slot_of(event, slot_id)
     # The backend can return canonical microsecond ISO strings (....000000Z),
     # which strptime's whole-second format rejects; fromisoformat accepts both.
@@ -1633,7 +1643,8 @@ class TestParticipantProjection:
         )
         # Half two: the upcoming slot on the same ACTIVE event cancels —
         # CANCELLED comes back in the participant-safe projection at version 2,
-        # and the schedule view persists it (the slot count drops 1 -> 0) while
+        # and the admin views persist it (the signup flips to CANCELLED in the
+        # schedule view; the slot's count drops 1 -> 0 in the event view) while
         # the started slot's signup and count stand.
         cancelled = expect_data(
             stack.contributor.execute(
@@ -1657,8 +1668,11 @@ class TestParticipantProjection:
         by_slot = {entry["slotId"]: entry for entry in view["signups"] if entry["profileId"] == stack.scout_profile_id}
         assert by_slot[upcoming_slot]["status"] == "CANCELLED", "the successful cancel did not persist"
         assert by_slot[started_slot]["status"] == "ACTIVE", "the successful cancel touched the started slot's signup"
-        assert _slot_of(view, upcoming_slot)["activeCount"] == 0, "the cancelled signup did not free its seat"
-        assert _slot_of(view, started_slot)["activeCount"] == 1, "the refused cancel changed the started slot's count"
+        event_view = _event_slots(stack.owner, event_id)
+        assert _slot_of(event_view, upcoming_slot)["activeCount"] == 0, "the cancelled signup did not free its seat"
+        assert _slot_of(event_view, started_slot)["activeCount"] == 1, (
+            "the refused cancel changed the started slot's count"
+        )
 
 
 # ============================================================================
