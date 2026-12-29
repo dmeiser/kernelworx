@@ -16,6 +16,7 @@ from botocore.exceptions import ClientError
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import compute_line_subtotal_cents, parse_stored_cents
     from src.domain.orders import CustodyConsumptionPlan, plan_scout_custody_consumption, validate_fulfillment_mode
+    from src.storage.unit_ledger import build_movement_item
     from src.storage.uow import TransactUnitOfWork
     from src.utils.auth import _is_profile_owner, _is_share_valid, normalize_permissions
     from src.utils.dynamodb import tables
@@ -37,6 +38,7 @@ else:  # pragma: no cover
     try:
         from domain.money import compute_line_subtotal_cents, parse_stored_cents
         from domain.orders import CustodyConsumptionPlan, plan_scout_custody_consumption, validate_fulfillment_mode
+        from storage.unit_ledger import build_movement_item
         from storage.uow import TransactUnitOfWork
         from utils.auth import _is_profile_owner, _is_share_valid, normalize_permissions
         from utils.dynamodb import tables
@@ -57,6 +59,7 @@ else:  # pragma: no cover
     except ModuleNotFoundError:
         from ..domain.money import compute_line_subtotal_cents, parse_stored_cents
         from ..domain.orders import CustodyConsumptionPlan, plan_scout_custody_consumption, validate_fulfillment_mode
+        from ..storage.unit_ledger import build_movement_item
         from ..storage.uow import TransactUnitOfWork
         from ..utils.auth import _is_profile_owner, _is_share_valid, normalize_permissions
         from ..utils.dynamodb import tables
@@ -1345,25 +1348,22 @@ def _attach_custody_ledger_writes(
     for entry in plan.new_fulfillments:
         uow.put(
             ledger_table,
-            {
-                "pk": uc_id,
-                "sk": f"MOV#{now}#{entry['movementId']}",
-                "unitCampaignId": uc_id,
-                "movementId": entry["movementId"],
-                "movementType": "SCOUT_CUSTODY_ORDER_FULFILLMENT",
-                "orderId": order_id,
-                "lineItemId": entry["lineItemId"],
-                "fulfillmentId": entry["fulfillmentId"],
-                "source": "SCOUT_CUSTODY",
-                # Keep profileId off MOV# rows so profileId-sk-index stays scoped to CUSTODY# items.
-                "scoutProfileId": db_pid,
-                "productId": entry["productId"],
-                "quantityDelta": -int(entry["quantity"]),
-                "actorAccountId": caller_id,
-                "actorLabel": actor_label,
-                "reason": entry["reason"],
-                "occurredAt": now,
-            },
+            build_movement_item(
+                unit_campaign_pk=uc_id,
+                movement_type="SCOUT_CUSTODY_ORDER_FULFILLMENT",
+                product_id=str(entry["productId"]),
+                quantity_delta=-int(entry["quantity"]),
+                actor_account_id=caller_id,
+                actor_label=actor_label,
+                reason=str(entry["reason"]),
+                occurred_at=now,
+                movement_id=str(entry["movementId"]),
+                profile_id=db_pid,
+                order_id=order_id,
+                line_item_id=str(entry["lineItemId"]),
+                fulfillment_id=str(entry["fulfillmentId"]),
+                source="SCOUT_CUSTODY",
+            ),
             condition_expression="attribute_not_exists(pk)",
         )
 
