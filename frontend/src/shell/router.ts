@@ -549,12 +549,11 @@ async function loadPanelIntoSlot(
 }
 
 function readTabKeyAttr(tab: Element): string | null {
-  return tab.getAttribute('data-kw-tab') ?? tab.getAttribute('data-uc-tab');
+  return tab.getAttribute('data-kw-tab');
 }
 
 function queryMountedTabs(shellRoot: Element): NodeListOf<Element> {
-  const generic = shellRoot.querySelectorAll('[role="tab"][data-kw-tab]');
-  return generic.length > 0 ? generic : shellRoot.querySelectorAll('[role="tab"][data-uc-tab]');
+  return shellRoot.querySelectorAll('[role="tab"][data-kw-tab]');
 }
 
 function setPanelLabelledBy(panel: HTMLElement | null, activeTabEl: Element | null): void {

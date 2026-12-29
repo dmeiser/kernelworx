@@ -6373,7 +6373,7 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
     [data-kw-unit-campaign-panel],
     [data-testid='ss-opportunities-page']
   )
-  :is(.kw-input, .kw-select, .kw-textarea) {
+  :is(.kw-input, .kw-select, .kw-textarea):not(.kw-input-box *) {
   border: 1px solid #595959;
   border-radius: var(--kw-radius-md);
   background-color: #ffffff;
@@ -6389,7 +6389,18 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
     [data-kw-unit-campaign-panel],
     [data-testid='ss-opportunities-page']
   )
-  :is(.kw-input, .kw-select, .kw-textarea):focus-visible {
+  .kw-select:not(.kw-input-box *) {
+  padding: 6px 32px 6px 12px;
+}
+
+:is(
+    .kw-sales-desk,
+    .kw-finalization,
+    [data-kw-show-sell-panel],
+    [data-kw-unit-campaign-panel],
+    [data-testid='ss-opportunities-page']
+  )
+  :is(.kw-input, .kw-select, .kw-textarea):not(.kw-input-box *):focus-visible {
   outline: 3px solid #003865;
   outline-offset: 2px;
   border-color: #003865;
@@ -6402,7 +6413,7 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
     [data-kw-unit-campaign-panel],
     [data-testid='ss-opportunities-page']
   )
-  .kw-textarea {
+  .kw-textarea:not(.kw-input-box *) {
   min-height: 72px;
   resize: vertical;
 }

@@ -1110,9 +1110,9 @@ describe('shell/router', () => {
     main.innerHTML =
       '<div data-kw-shell-key="UNIT#1|UC#2">' +
       '<div role="tablist">' +
-      '<button type="button" role="tab" data-uc-tab="overview" aria-selected="true" class="kw-tab kw-tab--active"></button>' +
-      '<button type="button" role="tab" data-uc-tab="inventory" aria-selected="false" class="kw-tab"></button>' +
-      '<button type="button" role="tab" data-uc-tab="fulfillment" aria-selected="false" class="kw-tab"></button>' +
+      '<button type="button" role="tab" data-kw-tab="overview" aria-selected="true" class="kw-tab kw-tab--active"></button>' +
+      '<button type="button" role="tab" data-kw-tab="inventory" aria-selected="false" class="kw-tab"></button>' +
+      '<button type="button" role="tab" data-kw-tab="fulfillment" aria-selected="false" class="kw-tab"></button>' +
       '</div>' +
       '<div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div>' +
       '</div>';
@@ -1128,9 +1128,9 @@ describe('shell/router', () => {
       '/api/ui/inventory/unit-campaigns/UC%232/panel',
       expect.objectContaining({ target: panel, swap: 'innerHTML' }),
     );
-    const invTab = shellRoot.querySelector('[data-uc-tab="inventory"]')!;
-    const overviewTab = shellRoot.querySelector('[data-uc-tab="overview"]')!;
-    const fulfillTab = shellRoot.querySelector('[data-uc-tab="fulfillment"]')!;
+    const invTab = shellRoot.querySelector('[data-kw-tab="inventory"]')!;
+    const overviewTab = shellRoot.querySelector('[data-kw-tab="overview"]')!;
+    const fulfillTab = shellRoot.querySelector('[data-kw-tab="fulfillment"]')!;
     expect(main.querySelector('[data-kw-shell-key]')).toBe(shellRoot);
     expect(invTab.getAttribute('aria-selected')).toBe('true');
     expect(invTab.classList.contains('kw-tab--active')).toBe(true);
@@ -1158,8 +1158,8 @@ describe('shell/router', () => {
     const main = frame.querySelector('main')!;
     main.innerHTML =
       '<div data-kw-shell-key="UNIT#1|UC#2">' +
-      '<button type="button" role="tab" data-uc-tab="inventory"></button>' +
-      '<button type="button" role="tab" data-uc-tab="fulfillment"></button>' +
+      '<button type="button" role="tab" data-kw-tab="inventory"></button>' +
+      '<button type="button" role="tab" data-kw-tab="fulfillment"></button>' +
       '<div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div>' +
       '</div>';
     document.getElementById('app')!.appendChild(frame);
@@ -1201,6 +1201,16 @@ describe('shell/router', () => {
       '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=inventory',
       expect.objectContaining({ target: main }),
     );
+
+    // Retired data-uc-tab attribute is ignored when syncing mounted tabs.
+    main.innerHTML =
+      '<div data-kw-shell-key="UNIT#1|UC#2">' +
+      '<button type="button" role="tab" data-uc-tab="inventory" aria-selected="false"></button>' +
+      '<div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div>' +
+      '</div>';
+    ajaxSpy.mockClear();
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
+    expect(main.querySelector('[data-uc-tab="inventory"]')!.getAttribute('aria-selected')).toBe('false');
 
     main.innerHTML = '<div data-kw-shell-key="UNIT#1|UC#2"></div>';
     ajaxSpy.mockClear();

@@ -358,6 +358,56 @@ function dispatchUpdateEvent(host: HTMLElement, panel: HTMLElement | null, event
   target?.dispatchEvent(new CustomEvent(eventName, { bubbles: true }));
 }
 
+function createAuthClearSwapAbort(requestCtrl: AbortController | null): { signal: AbortSignal; cleanup: () => void } {
+  const ctrl = new AbortController();
+  const onAuthCleared = (): void => {
+    ctrl.abort();
+    requestCtrl?.abort();
+  };
+  document.addEventListener('kw:auth-cleared', onAuthCleared, { once: true });
+  return {
+    signal: ctrl.signal,
+    cleanup: () => document.removeEventListener('kw:auth-cleared', onAuthCleared),
+  };
+}
+
+async function runPanelRefreshAfterWrite(
+  host: HTMLElement,
+  errorSlot: HTMLElement,
+  showAndSellId: string,
+  tab: 'sales' | 'finalization',
+  startEpoch: number,
+  warningText: string,
+  requestCtrl: AbortController | null,
+  onReload: () => void,
+): Promise<boolean> {
+  const panel = host.closest<HTMLElement>('#kw-ss-tab-panel');
+  const swapAbort = createAuthClearSwapAbort(requestCtrl);
+  let result: RefreshResult;
+  try {
+    result = await refreshShowAndSellPanel(host, showAndSellId, tab, startEpoch, swapAbort.signal);
+  } finally {
+    swapAbort.cleanup();
+  }
+  if (result === 'stale' || isSignalStale(swapAbort.signal, startEpoch)) return false;
+  maybeRenderRefreshWarning(result, host, errorSlot, warningText, onReload);
+  const eventName = tab === 'sales' ? 'kw:ss-sales-updated' : 'kw:ss-finalization-updated';
+  dispatchUpdateEvent(host, panel, eventName);
+  return result === 'ok';
+}
+
+function applyEventVersionFromBody(config: { eventVersion: number }, bodyText: string): void {
+  if (!bodyText) return;
+  try {
+    const parsed: unknown = JSON.parse(bodyText);
+    if (isPlainObject(parsed) && isFiniteNumber(parsed.eventVersion)) {
+      config.eventVersion = parsed.eventVersion;
+    }
+  } catch {
+    // Non-JSON success bodies leave eventVersion unchanged.
+  }
+}
+
 function renderAlert(slot: HTMLElement, severity: 'error' | 'warning' | 'info', message: string | null): void {
   clearEl(slot);
   if (message) slot.appendChild(createCallout(severity, message));
@@ -506,9 +556,11 @@ export class KwSalesDesk extends HTMLElement {
   private errorSlot!: HTMLDivElement;
   private editBanner!: HTMLDivElement;
   private editLabel!: HTMLSpanElement;
+  private cancelEditBtn!: HTMLButtonElement;
   private voidConfirmBox!: HTMLFormElement;
   private voidConfirmLabel!: HTMLSpanElement;
   private voidReasonInput!: HTMLInputElement;
+  private voidCancelBtn!: HTMLButtonElement;
   private voidConfirmBtn!: HTMLButtonElement;
   private totalValueEl!: HTMLSpanElement;
   private paymentSelect!: HTMLSelectElement;
@@ -659,12 +711,12 @@ export class KwSalesDesk extends HTMLElement {
       text: 'Confirm Void',
       attrs: { type: 'submit', 'data-confirm-void-sale': '' },
     });
-    const cancelBtn = el('button', {
+    this.voidCancelBtn = el('button', {
       className: 'kw-btn kw-btn--outlined kw-btn--sm',
       text: 'Cancel',
       attrs: { type: 'button', 'data-cancel-void-sale': '' },
     });
-    cancelBtn.addEventListener('click', () => {
+    this.voidCancelBtn.addEventListener('click', () => {
       this.clearVoidConfirm();
       renderAlert(this.errorSlot, 'error', null);
     });
@@ -680,7 +732,7 @@ export class KwSalesDesk extends HTMLElement {
       children: [
         this.voidConfirmLabel,
         buildLabeledField('Void Reason', this.voidReasonInput, 'kw-sd-void-reason'),
-        el('div', { className: 'kw-sales-desk__actions', children: [cancelBtn, this.voidConfirmBtn] }),
+        el('div', { className: 'kw-sales-desk__actions', children: [this.voidCancelBtn, this.voidConfirmBtn] }),
       ],
     });
     form.addEventListener('submit', (evt) => {
@@ -692,16 +744,16 @@ export class KwSalesDesk extends HTMLElement {
 
   private buildEditBanner(): HTMLDivElement {
     this.editLabel = el('span', { className: 'kw-body2 kw-font-bold' });
-    const cancelBtn = el('button', {
+    this.cancelEditBtn = el('button', {
       className: 'kw-btn kw-btn--outlined kw-btn--sm',
       text: 'Cancel Edit',
       attrs: { type: 'button', 'data-cancel-edit-sale': '' },
     });
-    cancelBtn.addEventListener('click', () => this.resetForm(this.config!));
+    this.cancelEditBtn.addEventListener('click', () => this.resetForm(this.config!));
     return el('div', {
       className: 'kw-callout kw-callout--info kw-row kw-row--between',
       attrs: { hidden: true, 'data-edit-banner': '' },
-      children: [this.editLabel, cancelBtn],
+      children: [this.editLabel, this.cancelEditBtn],
     });
   }
 
@@ -1159,8 +1211,11 @@ export class KwSalesDesk extends HTMLElement {
   }
 
   private setSubmissionDisabled(config: SalesDeskConfig, keepDisabled = false): void {
-    this.submitBtn.disabled = keepDisabled || this.submitting || !RECORDABLE_STATUSES.has(config.status);
-    this.voidConfirmBtn.disabled = keepDisabled || this.submitting;
+    const busy = keepDisabled || this.submitting;
+    this.submitBtn.disabled = busy || !RECORDABLE_STATUSES.has(config.status);
+    this.cancelEditBtn.disabled = busy;
+    this.voidConfirmBtn.disabled = busy;
+    this.voidCancelBtn.disabled = busy;
   }
 
   private voidIntentFor(url: string): WriteIntent {
@@ -1203,14 +1258,20 @@ export class KwSalesDesk extends HTMLElement {
     startEpoch: number,
     warningText: string,
   ): Promise<boolean> {
-    const panel = this.closest<HTMLElement>('#kw-ss-tab-panel');
-    const result = await refreshShowAndSellPanel(this, config.showAndSellId, 'sales', startEpoch, signal);
-    if (result === 'stale' || isSignalStale(signal, startEpoch)) return false;
-    maybeRenderRefreshWarning(result, this, this.errorSlot, warningText, () => {
-      this.triggerReloadPanel(config.showAndSellId);
-    });
-    dispatchUpdateEvent(this, panel, 'kw:ss-sales-updated');
-    return result === 'ok';
+    const requestCtrl = this.abortCtrl?.signal === signal ? this.abortCtrl : null;
+    if (requestCtrl) this.abortCtrl = null;
+    return runPanelRefreshAfterWrite(
+      this,
+      this.errorSlot,
+      config.showAndSellId,
+      'sales',
+      startEpoch,
+      warningText,
+      requestCtrl,
+      () => {
+        this.triggerReloadPanel(config.showAndSellId);
+      },
+    );
   }
 
   private async finishSaleSuccess(
@@ -1276,6 +1337,7 @@ export class KwSalesDesk extends HTMLElement {
       renderApiError(this.errorSlot, res, bodyText, () => this.triggerReloadPanel(config.showAndSellId));
       return false;
     }
+    applyEventVersionFromBody(config, bodyText);
     return this.finishVoidSuccess(config, pending.url, signal, startEpoch);
   }
 
@@ -1327,6 +1389,7 @@ export class KwSalesDesk extends HTMLElement {
       renderApiError(this.errorSlot, res, bodyText, () => this.triggerReloadPanel(config.showAndSellId));
       return false;
     }
+    applyEventVersionFromBody(config, bodyText);
     return this.finishSaleSuccess(config, method === 'PUT', signal, startEpoch);
   }
 
@@ -1475,14 +1538,20 @@ export class KwFinalizationForm extends HTMLElement {
     startEpoch: number,
     warningText: string,
   ): Promise<boolean> {
-    const panel = this.closest<HTMLElement>('#kw-ss-tab-panel');
-    const result = await refreshShowAndSellPanel(this, config.showAndSellId, 'finalization', startEpoch, signal);
-    if (result === 'stale' || isSignalStale(signal, startEpoch)) return false;
-    maybeRenderRefreshWarning(result, this, this.errorSlot, warningText, () => {
-      this.triggerReloadPanel(config.showAndSellId);
-    });
-    dispatchUpdateEvent(this, panel, 'kw:ss-finalization-updated');
-    return result === 'ok';
+    const requestCtrl = this.abortCtrl?.signal === signal ? this.abortCtrl : null;
+    if (requestCtrl) this.abortCtrl = null;
+    return runPanelRefreshAfterWrite(
+      this,
+      this.errorSlot,
+      config.showAndSellId,
+      'finalization',
+      startEpoch,
+      warningText,
+      requestCtrl,
+      () => {
+        this.triggerReloadPanel(config.showAndSellId);
+      },
+    );
   }
 
   private async finishReopenSuccess(
@@ -1880,6 +1949,7 @@ export class KwFinalizationForm extends HTMLElement {
   }
 
   private syncFinalizeState(config: FinalizationFormConfig): void {
+    this.saveDraftBtn.disabled = this.submitting || !RECORDABLE_STATUSES.has(config.status);
     const cashValid = this.syncCashDisplay(config);
     const returns = parseIntMap(this.returnInputs);
     const assignments = parseIntMap(this.roundingInputs);
@@ -1941,7 +2011,7 @@ export class KwFinalizationForm extends HTMLElement {
   private finishRoundingDraftState(config: FinalizationFormConfig, signal: AbortSignal, startEpoch: number): void {
     this.clearActiveAbort(signal);
     if (!isRequestStale(this, signal, startEpoch)) {
-      this.saveDraftBtn.disabled = !RECORDABLE_STATUSES.has(config.status);
+      this.syncFinalizeState(config);
     }
   }
 
@@ -1952,6 +2022,7 @@ export class KwFinalizationForm extends HTMLElement {
     const { signal, startEpoch } = this.beginRequest();
     this.submitting = true;
     this.saveDraftBtn.disabled = true;
+    this.finalizeBtn.disabled = true;
     renderAlert(this.errorSlot, 'error', null);
     try {
       await this.sendRoundingDraftFetch(config, roundingAssignments, signal, startEpoch);
@@ -2078,6 +2149,7 @@ export class KwFinalizationForm extends HTMLElement {
     let keepDisabled = false;
     this.submitting = true;
     this.finalizeBtn.disabled = true;
+    this.saveDraftBtn.disabled = true;
     renderAlert(this.errorSlot, 'error', null);
     try {
       keepDisabled = await this.sendFinalizeFetch(config, payload, signal, startEpoch);

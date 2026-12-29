@@ -6,6 +6,7 @@ vi.mock('htmx.org', () => ({
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import htmx from 'htmx.org';
 import * as bridge from '../shell/htmxBridge';
+import * as router from '../shell/router';
 import {
   computeSplitPreview,
   type EditSaleDetail,
@@ -1288,6 +1289,266 @@ describe('islands/pos-island', () => {
     await flush();
     reopenRej.remove();
 
+    shell.remove();
+  });
+
+  it('keeps kw:ss-sales-updated and kw:ss-finalization-updated firing across real innerHTML swap disconnects', async () => {
+    const shell = document.createElement('div');
+    shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#1');
+    const panel = document.createElement('div');
+    panel.id = 'kw-ss-tab-panel';
+    shell.appendChild(panel);
+    document.body.appendChild(shell);
+
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const salesUpdated = vi.fn();
+    const finUpdated = vi.fn();
+    panel.addEventListener('kw:ss-sales-updated', salesUpdated);
+    panel.addEventListener('kw:ss-finalization-updated', finUpdated);
+
+    const desk = mountSalesDesk(salesConfig(), panel);
+    setInput(
+      desk.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
+      '1',
+    );
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ eventVersion: 4 }), { status: 201 }));
+    vi.mocked(htmx.ajax).mockImplementationOnce(async () => {
+      // Simulate real HTMX innerHTML swap disconnecting the old element mid-swap.
+      panel.innerHTML = '<div data-new-sales-view></div>';
+    });
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(salesUpdated).toHaveBeenCalledTimes(1));
+    expect(panel.querySelector('[data-new-sales-view]')).not.toBeNull();
+
+    panel.innerHTML = '';
+    const fin = mountFinalization(finalizationConfig(), panel);
+    setInput(fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ warnings: [] }), { status: 200 }));
+    vi.mocked(htmx.ajax).mockImplementationOnce(async () => {
+      panel.innerHTML = '<div data-new-fin-view></div>';
+    });
+    fin.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(finUpdated).toHaveBeenCalledTimes(1));
+    expect(panel.querySelector('[data-new-fin-view]')).not.toBeNull();
+
+    // authCleared during an in-flight swap still suppresses the update event.
+    panel.innerHTML = '';
+    salesUpdated.mockClear();
+    const deskCleared = mountSalesDesk(salesConfig(), panel);
+    setInput(
+      deskCleared.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
+      '1',
+    );
+    let resolveClearedSwap!: () => void;
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ eventVersion: 5 }), { status: 201 }));
+    vi.mocked(htmx.ajax).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveClearedSwap = resolve;
+        }),
+    );
+    deskCleared
+      .querySelector('form.kw-sales-desk')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(typeof resolveClearedSwap).toBe('function'));
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    resolveClearedSwap();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(salesUpdated).not.toHaveBeenCalled();
+
+    shell.remove();
+  });
+
+  it('suppresses panel refresh update event on authEpoch or renderSeq mismatch', async () => {
+    const shell = document.createElement('div');
+    shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#1');
+    const panel = document.createElement('div');
+    panel.id = 'kw-ss-tab-panel';
+    shell.appendChild(panel);
+    document.body.appendChild(shell);
+
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const salesUpdated = vi.fn();
+    panel.addEventListener('kw:ss-sales-updated', salesUpdated);
+
+    // authEpoch mismatch during swap
+    let epoch = 10;
+    const epochSpy = vi.spyOn(bridge, 'getAuthEpoch').mockImplementation(() => epoch);
+    const deskEpoch = mountSalesDesk(salesConfig(), panel);
+    setInput(
+      deskEpoch.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
+      '1',
+    );
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ eventVersion: 4 }), { status: 201 }));
+    vi.mocked(htmx.ajax).mockImplementationOnce(async () => {
+      epoch = 11;
+    });
+    deskEpoch
+      .querySelector('form.kw-sales-desk')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(htmx.ajax).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(salesUpdated).not.toHaveBeenCalled();
+    deskEpoch.remove();
+    epochSpy.mockRestore();
+
+    // renderSeq mismatch during swap
+    let seq = 20;
+    const seqSpy = vi.spyOn(router, 'getCurrentRenderSeq').mockImplementation(() => seq);
+    const deskSeq = mountSalesDesk(salesConfig(), panel);
+    setInput(
+      deskSeq.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!,
+      '1',
+    );
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ eventVersion: 5 }), { status: 201 }));
+    vi.mocked(htmx.ajax).mockImplementationOnce(async () => {
+      seq = 21;
+    });
+    deskSeq
+      .querySelector('form.kw-sales-desk')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(htmx.ajax).toHaveBeenCalledTimes(2));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(salesUpdated).not.toHaveBeenCalled();
+    deskSeq.remove();
+    seqSpy.mockRestore();
+
+    shell.remove();
+  });
+
+  it('disables competing action buttons in flight and re-syncs finalization buttons after draft save', async () => {
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+
+    // KwSalesDesk: cancelEditBtn and voidCancelBtn disabled while submitting
+    const desk = mountSalesDesk(salesConfig());
+    desk.dispatchEvent(
+      new CustomEvent('kw:ss-edit-sale', {
+        detail: {
+          saleId: 'SALE#edit-lock',
+          saleAt: '2026-07-15T16:00:00Z',
+          paymentMethod: 'Cash',
+          items: [{ productId: 'p-butter', immediateQty: 1, weOweQty: 0 }],
+        },
+      }),
+    );
+    const cancelEditBtn = desk.querySelector<HTMLButtonElement>('[data-cancel-edit-sale]')!;
+    const voidCancelBtn = desk.querySelector<HTMLButtonElement>('[data-cancel-void-sale]')!;
+    expect(cancelEditBtn.disabled).toBe(false);
+    expect(voidCancelBtn.disabled).toBe(false);
+    let resolveSale!: (res: Response) => void;
+    fetchSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSale = resolve;
+        }),
+    );
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(cancelEditBtn.disabled).toBe(true);
+    expect(voidCancelBtn.disabled).toBe(true);
+    resolveSale(new Response(JSON.stringify({ message: 'Server error' }), { status: 500 }));
+    await vi.waitFor(() => expect(cancelEditBtn.disabled).toBe(false));
+    expect(voidCancelBtn.disabled).toBe(false);
+    desk.remove();
+
+    // KwFinalizationForm: both buttons disabled during draft save and finalize; re-syncs finalizeBtn after input change mid-draft-save
+    const fin = mountFinalization(finalizationConfig());
+    const saveDraftBtn = fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!;
+    const finalizeBtn = fin.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const blakeInput = fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!;
+    expect(saveDraftBtn.disabled).toBe(false);
+    expect(finalizeBtn.disabled).toBe(true);
+
+    let resolveDraft!: (res: Response) => void;
+    fetchSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDraft = resolve;
+        }),
+    );
+    saveDraftBtn.click();
+    expect(saveDraftBtn.disabled).toBe(true);
+    expect(finalizeBtn.disabled).toBe(true);
+
+    // Input changes to a valid ready state mid-draft-save.
+    setInput(blakeInput, '1');
+    expect(saveDraftBtn.disabled).toBe(true);
+    expect(finalizeBtn.disabled).toBe(true);
+
+    resolveDraft(new Response(JSON.stringify({ eventVersion: 6 }), { status: 200 }));
+    await vi.waitFor(() => expect(saveDraftBtn.disabled).toBe(false));
+    expect(finalizeBtn.disabled).toBe(false);
+
+    // Both buttons disabled during finalize submit and re-enabled on failure.
+    let resolveFin!: (res: Response) => void;
+    fetchSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFin = resolve;
+        }),
+    );
+    fin.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    expect(saveDraftBtn.disabled).toBe(true);
+    expect(finalizeBtn.disabled).toBe(true);
+    resolveFin(new Response(JSON.stringify({ message: 'Conflict' }), { status: 409 }));
+    await vi.waitFor(() => expect(finalizeBtn.disabled).toBe(false));
+    expect(saveDraftBtn.disabled).toBe(false);
+    fin.remove();
+  });
+
+  it('updates config.eventVersion from 200/201 sale and void responses so retries after refresh failure send the new version', async () => {
+    const shell = document.createElement('div');
+    shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#1');
+    const panel = document.createElement('div');
+    panel.id = 'kw-ss-tab-panel';
+    shell.appendChild(panel);
+    document.body.appendChild(shell);
+
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const desk = mountSalesDesk(salesConfig({ eventVersion: 3 }), panel);
+    const butterInput = desk.querySelector<HTMLInputElement>(
+      'input[data-product-id="p-butter"][data-qty-kind="immediate"]',
+    )!;
+    setInput(butterInput, '1');
+
+    // Sale returns 201 with eventVersion: 4, panel swap fails -> retry uses expectedVersion: 4
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ eventVersion: 4 }), { status: 201 }));
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('swap failed'));
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(desk.querySelector('[data-reload-panel]')).not.toBeNull());
+
+    // Void returns 200 with eventVersion: 5, panel swap fails -> next sale uses expectedVersion: 5
+    const voidBtn = createVoidTriggerButton({
+      'data-show-and-sell-id': 'EVENT#ev-1',
+      'data-sale-id': 'SALE#v5',
+      'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%23v5/void',
+    });
+    voidBtn.click();
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ eventVersion: 5 }), { status: 200 }));
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('swap failed'));
+    desk
+      .querySelector<HTMLFormElement>('form[data-void-confirm-box]')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain('Sale voided'));
+    expect(JSON.parse(String(fetchSpy.mock.calls[1][1]!.body)).expectedVersion).toBe(4);
+
+    // Next sale returns non-JSON bodyText; expectedVersion must be 5 and eventVersion stays 5.
+    setInput(butterInput, '1');
+    fetchSpy.mockResolvedValueOnce(new Response('not-json', { status: 201 }));
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('swap failed'));
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(3));
+    expect(JSON.parse(String(fetchSpy.mock.calls[2][1]!.body)).expectedVersion).toBe(5);
+    await vi.waitFor(() => expect(desk.querySelector('[data-reload-panel]')).not.toBeNull());
+
+    // Empty bodyText on 200 leaves eventVersion at 5.
+    setInput(butterInput, '1');
+    fetchSpy.mockResolvedValueOnce(new Response('', { status: 200 }));
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('swap failed'));
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(4));
+    expect(JSON.parse(String(fetchSpy.mock.calls[3][1]!.body)).expectedVersion).toBe(5);
+
+    voidBtn.remove();
     shell.remove();
   });
 });

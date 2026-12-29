@@ -374,6 +374,7 @@ function handleAddSlot(btn: Element): void {
   }
   ctx.list.appendChild(template.content.cloneNode(true));
   syncSlotEditor(ctx.editor);
+  rotateFormIdempotencyKeyOnce(ctx.editor);
 }
 
 function handleRemoveSlot(btn: Element): void {
@@ -384,6 +385,7 @@ function handleRemoveSlot(btn: Element): void {
   if (ctx.list.querySelectorAll('[data-ss-slot-row]').length <= minSlots) return;
   row.remove();
   syncSlotEditor(ctx.editor);
+  rotateFormIdempotencyKeyOnce(ctx.editor);
 }
 
 function recalcPublicOrderTotal(form: Element): void {

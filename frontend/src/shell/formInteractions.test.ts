@@ -1824,4 +1824,68 @@ describe('shell/formInteractions', () => {
     }
     expect(document.querySelectorAll('[data-ss-slot-row]')).toHaveLength(2);
   });
+
+  it('rotates form idempotency key on slot add and remove when allowed', () => {
+    document.body.innerHTML = `
+      <form data-rotate-idempotency-on-edit>
+        <input type="hidden" name="idempotencyKey" value="seed-slot-key">
+        <div data-ss-slots-editor data-min-slots="1" data-max-slots="2">
+          <div data-ss-slots-list>
+            <div data-ss-slot-row>
+              <input id="slot-label-1" name="slotLabel" value="Morning">
+              <button type="button" data-ss-remove-slot>Remove</button>
+            </div>
+          </div>
+          <button type="button" data-ss-add-slot>Add Slot</button>
+          <template data-ss-slot-template>
+            <div data-ss-slot-row>
+              <input id="slot-label-template" name="slotLabel" value="">
+              <button type="button" data-ss-remove-slot>Remove</button>
+            </div>
+          </template>
+        </div>
+      </form>
+    `;
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { detail: { target: document.body } }));
+
+    const form = document.querySelector<HTMLFormElement>('form[data-rotate-idempotency-on-edit]')!;
+    const keyInput = form.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!;
+    const addBtn = form.querySelector<HTMLButtonElement>('[data-ss-add-slot]')!;
+
+    // Removing at minSlots is blocked and does not rotate.
+    const onlyRemove = form.querySelector<HTMLButtonElement>('[data-ss-remove-slot]')!;
+    onlyRemove.disabled = false;
+    onlyRemove.click();
+    expect(keyInput.value).toBe('seed-slot-key');
+    expect(form.dataset.idemRotated).toBeUndefined();
+
+    // Adding a slot rotates the idempotency key once.
+    addBtn.click();
+    const afterAddKey = keyInput.value;
+    expect(afterAddKey).not.toBe('seed-slot-key');
+    expect(form.dataset.idemRotated).toBe('1');
+
+    // Removing while already rotated keeps the rotated key until reset/submit.
+    const removeBtns = Array.from(form.querySelectorAll<HTMLButtonElement>('[data-ss-remove-slot]'));
+    removeBtns[1].click();
+    expect(keyInput.value).toBe(afterAddKey);
+
+    // Re-add after reset rotates again; blocked add at maxSlots does not rotate.
+    form.dispatchEvent(new Event('reset', { bubbles: true }));
+    expect(form.dataset.idemRotated).toBeUndefined();
+    addBtn.click();
+    const afterReAddKey = keyInput.value;
+    expect(afterReAddKey).not.toBe(afterAddKey);
+
+    form.dispatchEvent(new Event('reset', { bubbles: true }));
+    addBtn.disabled = false;
+    addBtn.click();
+    expect(keyInput.value).toBe(afterReAddKey);
+
+    // Removing a slot after reset rotates the idempotency key.
+    const addedRemove = form.querySelectorAll<HTMLButtonElement>('[data-ss-remove-slot]')[1];
+    addedRemove.click();
+    expect(keyInput.value).not.toBe(afterReAddKey);
+    expect(form.dataset.idemRotated).toBe('1');
+  });
 });
