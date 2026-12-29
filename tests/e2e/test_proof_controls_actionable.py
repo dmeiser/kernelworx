@@ -220,7 +220,7 @@ def test_proof_accept_invite_modes_actionable_desktop(owner_page: Page) -> None:
     # a code, then require the button actionable.
     unit_submit = owner_page.get_by_role("main").get_by_role("button", name="Accept Invite", exact=True)
     expect(unit_submit).to_be_disabled(timeout=5_000)
-    code_input.fill("ABCDEFGHIJKLMNP23")
+    code_input.fill("ABCDEFGH23456789")
     expect_actionable(owner_page, unit_submit, name="Accept Invite (unit mode)")
     capture_evidence(owner_page, FLOW_ACCEPT_INVITE, "accept-invite-unit-mode-desktop")
 
@@ -257,7 +257,7 @@ def test_proof_accept_invite_modes_actionable_mobile(owner_page: Page) -> None:
     # code exists.
     unit_submit = owner_page.get_by_role("main").get_by_role("button", name="Accept Invite", exact=True)
     expect(unit_submit).to_be_disabled(timeout=5_000)
-    owner_page.get_by_label("Invite Code").fill("ABCDEFGHIJKLMNP23")
+    owner_page.get_by_label("Invite Code").fill("ABCDEFGH23456789")
     expect_actionable(owner_page, unit_submit, name="Accept Invite (unit mode, mobile)")
     capture_evidence(owner_page, FLOW_ACCEPT_INVITE, "accept-invite-unit-mode-mobile")
 
