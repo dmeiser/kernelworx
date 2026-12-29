@@ -1061,8 +1061,8 @@ def test_pre_start_cancellation_and_no_reschedule(
     window_before = card.locator("p").first.inner_text()
     dialog = ss.open_edit_dialog(location_name)
     expect(dialog.get_by_label("Location Name")).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-    expect(dialog.get_by_label("Start", exact=True)).to_have_count(0)
-    expect(dialog.get_by_label("End", exact=True)).to_have_count(0)
+    expect(dialog.get_by_label("Start")).to_have_count(0)
+    expect(dialog.get_by_label("End")).to_have_count(0)
 
     dialog.get_by_label("Location Name").fill(renamed_name)
     dialog.get_by_role("button", name="Save Changes", exact=True).click()

@@ -179,10 +179,10 @@ def test_proof_add_slot_actionable_on_active_event(owner_page: Page, _module_sta
     dialog = owner_page.get_by_role("dialog")
     expect(dialog).to_be_visible(timeout=10_000)
     expect(dialog).to_contain_text("Add Slot", timeout=10_000)
-    expect(dialog.get_by_label("Label", exact=True)).to_have_count(0)
-    expect_actionable(owner_page, dialog.get_by_label("Start", exact=True), name="Add Slot dialog: Start field")
-    expect_actionable(owner_page, dialog.get_by_label("End", exact=True), name="Add Slot dialog: End field")
-    expect_actionable(owner_page, dialog.get_by_label("Capacity", exact=True), name="Add Slot dialog: Capacity field")
+    expect(dialog.get_by_label("Label")).to_have_count(0)
+    expect_actionable(owner_page, dialog.get_by_label("Start"), name="Add Slot dialog: Start field")
+    expect_actionable(owner_page, dialog.get_by_label("End"), name="Add Slot dialog: End field")
+    expect_actionable(owner_page, dialog.get_by_label("Capacity"), name="Add Slot dialog: Capacity field")
     capture_evidence(owner_page, FLOW_SS_ADD_SLOT, "add-slot-active-event")
 
 

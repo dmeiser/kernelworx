@@ -15,7 +15,7 @@ deployed stack, using only the owner persona:
   visible, enabled *Cancel Event* action — the action the defect hid;
 * cancelling it through the dialog flips the card's chip to *Cancelled*, removes
   both the *Edit* and *Cancel Event* actions, and releases the event's stock
-  allocation (the row settles to "0 remaining" / RELEASED);
+  allocation (the row settles to "0 remaining" / CANCELLED);
 * after a full page reload the event still reads *Cancelled* — the state is
   persisted, not a client-side artifact — and the ledger row behind it says
   ``status = CANCELLED`` with the recorded reason;
@@ -458,7 +458,7 @@ def test_cancelled_event_persists_and_locks(
     Three layers, in order: the campaign tab after a full page reload still
     reads *Cancelled* with no actions (the state is persisted, not a
     client-side artifact); the ledger row says ``status = CANCELLED`` with the
-    recorded reason and the allocation row has settled to RELEASED / 0
+    recorded reason and the allocation row has settled to CANCELLED / 0
     remaining; and the event page is operationally locked — allocation inputs
     and *Save Allocations* disabled, no *Add Slot* on the Slots tab, the Sales
     tab explaining the lock, and the Finalization tab refusing.
