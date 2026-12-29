@@ -30,8 +30,8 @@ both a wide and a narrow viewport, and the shrunk labels must clear the
 input boxes entirely. The FLOW-SS-12/13 surfaces (event card, event detail
 header) were verified geometry-clean in a real browser at desktop and phone
 viewports; the two tests at the end of this module stretch them with a long
-location and a 5-day window so the verification stands as a regression
-guard. The locked-event action matrix is additionally pinned
+location and the all-day single-day window so the verification stands as a
+regression guard. The locked-event action matrix is additionally pinned
 by the component tests
 (``frontend/tests/components/showSell/EventSlotsAndSignupsSection.test.tsx``)
 and the backend refusals by ``tests/unit/test_show_and_sell_schedule_ops.py``.
@@ -40,10 +40,11 @@ Seeding, teardown, and persona mapping mirror the schedule/ICS suite: the
 owner account drives every persona (Alex -> ``owner_page``), everything
 created is run-scoped and torn down by the module's zero-Scan cleaner
 (Query/DeleteItem on the units and unit-campaign-ledger tables, scout orders
-swept from the orders table), and the event windows are whole-hour offsets
-from a per-test base instant truncated to a whole minute so the dialogs'
-minute-precision ``datetime-local`` inputs submit exactly the requested
-instants regardless of the browser's timezone.
+swept from the orders table), and the event windows are anchored to whole
+hours in the unit's timezone — a per-test base of tomorrow 06:00, or the
+single-day ACTIVE/all-day helpers — so the dialogs' minute-precision Date and
+time inputs submit exactly the requested instants regardless of the browser's
+timezone.
 """
 
 # cspell:ignore DTSTART DTEND unshrunk disjointness
@@ -52,7 +53,7 @@ import os
 import re
 import urllib.parse
 from collections.abc import Generator
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -70,6 +71,13 @@ from tests.e2e.pages.unit_campaign_page import UnitCampaignPage
 from tests.e2e.pages.units_page import UnitsPage
 from tests.e2e.utils.mobile import use_mobile_viewport
 from tests.e2e.utils.ui_geometry import expect_no_pairwise_overlap
+from tests.e2e.utils.unit_time import (
+    day_wall_instant,
+    local_date,
+    local_time,
+    longest_single_day_window,
+    single_day_active_window,
+)
 
 _PRODUCT: str = "Caramel"
 _PRODUCT_PRICE: float = 15.0
@@ -211,14 +219,18 @@ def _table_name(env_var: str, table_type: str) -> str:
 def _base_instant() -> datetime:
     """The shared instant every event/slot window in this test offsets from.
 
-    Truncated to a whole minute so the dialogs' minute-precision
-    ``datetime-local`` inputs submit exactly the requested whole-minute
-    instants — the domain rejects sub-minute and non-whole-minute windows.
+    Anchored to tomorrow 06:00 in the unit's timezone rather than "now": the
+    single-day create dialog can only express windows that fall on one
+    calendar date, and a now-relative offset could straddle midnight in the
+    unit's zone (or land in its past) depending on when the suite runs.
+    Anchoring keeps every derived window (offsets +5h..+7h here) on tomorrow
+    in the unit's zone — SCHEDULED, whole-minute, and deterministic in any
+    browser timezone.
 
     Returns:
-        The current UTC instant, seconds and microseconds zeroed.
+        The anchored UTC instant, seconds and microseconds zeroed.
     """
-    return datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    return datetime.fromisoformat(day_wall_instant(_UNIT_TIMEZONE, 1, "06:00").replace("Z", "+00:00"))
 
 
 def _iso(moment: datetime) -> str:
@@ -787,7 +799,7 @@ def _assert_boxes_disjoint(boxes: list[tuple[str, dict[str, float]]]) -> None:
 
 
 def _assert_label_clear_of_input(page: Page, dialog: Locator, label_text: str) -> None:
-    """Assert the label above a ``datetime-local`` input clears its box.
+    """Assert the label above a date/time input clears its box.
 
     The deployed bug rendered the label on top of the input's placeholder
     text. With ``InputLabelProps.shrink`` the label floats above the input,
@@ -796,7 +808,7 @@ def _assert_label_clear_of_input(page: Page, dialog: Locator, label_text: str) -
     Args:
         page: The page hosting the dialog (the ``label[for=...]`` lookup).
         dialog: The open dialog.
-        label_text: The input's label text (``Start`` / ``End``).
+        label_text: The input's label text (``Date`` / ``Start`` / ``End``).
     """
     input_field = dialog.get_by_label(label_text)
     input_id = input_field.get_attribute("id")
@@ -880,7 +892,7 @@ def test_create_show_and_sell_date_labels_do_not_intersect(
     owner_page: Page,
     _module_state: dict[str, str],
 ) -> None:
-    """The create dialog's Start/End labels clear their datetime-local inputs.
+    """The create dialog's Date/Start/End labels clear their date and time inputs.
 
     The deployed bug rendered the labels on top of the inputs' placeholder
     text. With ``InputLabelProps.shrink`` the labels float above the inputs,
@@ -895,14 +907,19 @@ def test_create_show_and_sell_date_labels_do_not_intersect(
 
     ss.get_by_role_button(ShowAndSellPage._CREATE_BTN).click()
     dialog = ss.wait_for_dialog(ShowAndSellPage._CREATE_DIALOG_TITLE)
+    _assert_label_clear_of_input(owner_page, dialog, "Date")
     _assert_label_clear_of_input(owner_page, dialog, "Start")
     _assert_label_clear_of_input(owner_page, dialog, "End")
 
     # Typing a value must not move the labels back over the inputs.
     base = _base_instant()
+    start_at = _iso(base + timedelta(hours=2))
+    end_at = _iso(base + timedelta(hours=5))
     dialog.get_by_label(ShowAndSellPage._LOCATION_LABEL).fill(f"Label Check {uuid4().hex[:6]}")
-    dialog.get_by_label(ShowAndSellPage._START_LABEL).fill(ss._to_local_input(_iso(base + timedelta(hours=2))))
-    dialog.get_by_label(ShowAndSellPage._END_LABEL).fill(ss._to_local_input(_iso(base + timedelta(hours=5))))
+    dialog.get_by_label(ShowAndSellPage._DATE_LABEL).fill(local_date(start_at, _UNIT_TIMEZONE))
+    dialog.get_by_label(ShowAndSellPage._START_LABEL).fill(local_time(start_at, _UNIT_TIMEZONE))
+    dialog.get_by_label(ShowAndSellPage._END_LABEL).fill(local_time(end_at, _UNIT_TIMEZONE))
+    _assert_label_clear_of_input(owner_page, dialog, "Date")
     _assert_label_clear_of_input(owner_page, dialog, "Start")
     _assert_label_clear_of_input(owner_page, dialog, "End")
 
@@ -928,15 +945,16 @@ def test_active_event_slot_management(
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
     scout_name = _require(_module_state, "scout_name")
     suffix = _require(_module_state, "suffix")
-    base = _base_instant()
     location = f"Active Event {suffix}"
 
     ss = ShowAndSellPage(owner_page)
     ss.goto_campaign(unit_id, unit_campaign_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
 
-    # A window that already contains now: the event is ACTIVE on creation.
-    ss.create_event(location, _iso(base - timedelta(hours=1)), _iso(base + timedelta(hours=3)))
+    # A single-day window that already contains now: the event is ACTIVE on
+    # creation, and the single-date dialog can express it at any hour.
+    event_start, event_end = single_day_active_window(_UNIT_TIMEZONE)
+    ss.create_event(location, event_start, event_end)
     event_id = ss.open_event(location)
     _show_sell_cleaner.track_show_and_sell(event_id)
 
@@ -949,27 +967,31 @@ def test_active_event_slot_management(
     add_button = ss.get_by_role_button(ShowAndSellPage._ADD_SLOT_BTN)
     expect(add_button).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
-    # Create the slot; the dialog's datetime labels must clear their inputs.
+    # Create the slot; the dialog's time labels must clear their inputs.
+    # The dialog collects no label: time-only Start/End inherit the event's
+    # date, and the card's identity is its window text.
     add_button.click()
     dialog = ss.wait_for_dialog(ShowAndSellPage._ADD_SLOT_DIALOG_TITLE)
     _assert_label_clear_of_input(owner_page, dialog, "Start")
     _assert_label_clear_of_input(owner_page, dialog, "End")
-    slot_label = f"Active Shift {suffix}"
-    slot_start = _iso(base + timedelta(hours=1))
-    slot_end = _iso(base + timedelta(hours=2))
-    dialog.get_by_label(ShowAndSellPage._SLOT_LABEL_FIELD).fill(slot_label)
-    dialog.get_by_label(ShowAndSellPage._START_LABEL).fill(ss._to_local_input(slot_start))
-    dialog.get_by_label(ShowAndSellPage._END_LABEL).fill(ss._to_local_input(slot_end))
+    expect(dialog.get_by_label("Label", exact=True)).to_have_count(0)
+    slot_start_dt = datetime.fromisoformat(event_start.replace("Z", "+00:00"))
+    slot_end_dt = min(slot_start_dt + timedelta(hours=1), datetime.fromisoformat(event_end.replace("Z", "+00:00")))
+    slot_start = _iso(slot_start_dt)
+    slot_end = _iso(slot_end_dt)
+    slot_identity = ss.slot_window_text(slot_start, slot_end)
+    dialog.get_by_label(ShowAndSellPage._START_LABEL).fill(local_time(slot_start, _UNIT_TIMEZONE))
+    dialog.get_by_label(ShowAndSellPage._END_LABEL).fill(local_time(slot_end, _UNIT_TIMEZONE))
     dialog.get_by_label(ShowAndSellPage._CAPACITY_LABEL).fill("2")
     submit = dialog.get_by_role("button", name=ShowAndSellPage._SAVE_SLOT_BTN, exact=True)
     ss._await_write(submit.click, "UpsertShowAndSellSlot")
     expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
     ss.wait_for_loading()
-    card = ss.slot_card(slot_label)
+    card = ss.slot_card(slot_identity)
     expect(card).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
     expect(card).to_contain_text("0 / 2", timeout=_SETTLE_TIMEOUT_MS)
 
-    # Edit the slot: capacity 2 -> 3 (same window, same label).
+    # Edit the slot: capacity 2 -> 3 (same window).
     card.get_by_role("button", name=ShowAndSellPage._EDIT_SLOT_BTN, exact=True).click()
     edit_dialog = ss.wait_for_dialog(ShowAndSellPage._EDIT_SLOT_DIALOG_TITLE)
     edit_dialog.get_by_label(ShowAndSellPage._CAPACITY_LABEL).fill("3")
@@ -977,10 +999,10 @@ def test_active_event_slot_management(
     ss._await_write(edit_submit.click, "UpsertShowAndSellSlot")
     expect(edit_dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
     ss.wait_for_loading()
-    expect(ss.slot_card(slot_label)).to_contain_text("0 / 3", timeout=_SETTLE_TIMEOUT_MS)
+    expect(ss.slot_card(slot_identity)).to_contain_text("0 / 3", timeout=_SETTLE_TIMEOUT_MS)
 
     # Sign the scout up, then cancel the signup — both §4.3 operational edits.
-    card = ss.slot_card(slot_label)
+    card = ss.slot_card(slot_identity)
     card.get_by_role("button", name=ShowAndSellPage._SIGNUP_SCOUT_BTN, exact=True).click()
     signup_dialog = ss.wait_for_dialog(ShowAndSellPage._SIGNUP_DIALOG_TITLE)
     ss._pick_select_option(ShowAndSellPage._SCOUT_LABEL, scout_name)
@@ -988,25 +1010,105 @@ def test_active_event_slot_management(
     ss._await_write(signup_submit.click, "SignupScoutForShowAndSellSlot")
     expect(signup_dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
     ss.wait_for_loading()
-    expect(ss.slot_card(slot_label)).to_contain_text("1 / 3", timeout=_SETTLE_TIMEOUT_MS)
+    expect(ss.slot_card(slot_identity)).to_contain_text("1 / 3", timeout=_SETTLE_TIMEOUT_MS)
 
     signup_row = (
-        ss.slot_card(slot_label).locator("p").filter(has_text=scout_name).first.locator("xpath=ancestor::div[1]")
+        ss.slot_card(slot_identity).locator("p").filter(has_text=scout_name).first.locator("xpath=ancestor::div[1]")
     )
     cancel_button = signup_row.get_by_role("button", name=ShowAndSellPage._CANCEL_SIGNUP_BTN, exact=True)
     expect(cancel_button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
     ss._await_write(cancel_button.click, "CancelShowAndSellSignup")
     ss.wait_for_loading()
-    expect(ss.slot_card(slot_label)).to_contain_text("0 / 3", timeout=_SETTLE_TIMEOUT_MS)
+    expect(ss.slot_card(slot_identity)).to_contain_text("0 / 3", timeout=_SETTLE_TIMEOUT_MS)
 
     # Delete the slot (activeCount is back to 0, so the guard allows it).
-    delete_button = ss.slot_card(slot_label).get_by_role("button", name=ShowAndSellPage._DELETE_SLOT_BTN, exact=True)
+    delete_button = ss.slot_card(slot_identity).get_by_role("button", name=ShowAndSellPage._DELETE_SLOT_BTN, exact=True)
     ss._await_write(delete_button.click, "DeleteShowAndSellSlot")
     ss.wait_for_loading()
-    expect(ss.slot_card(slot_label)).to_have_count(0, timeout=_SETTLE_TIMEOUT_MS)
+    expect(ss.slot_card(slot_identity)).to_have_count(0, timeout=_SETTLE_TIMEOUT_MS)
     # The empty state is a Locator assertion: expect() rejects the bool
     # has_slots_empty() helper outright (ValueError: Unsupported type).
     expect(ss.slots_empty_state()).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+
+
+@pytest.mark.smoke
+def test_unlabelled_slot_identity_survives_reload(
+    owner_page: Page,
+    _module_state: dict[str, str],
+    _show_sell_cleaner: "_ShowAndSellResourceCleaner",
+) -> None:
+    """An unlabelled slot's identity is its window text — and it survives a reload.
+
+    The dialogs collect no label: a slot card's header is its start–end
+    window rendered in the unit's timezone, and the edit dialog's time-only
+    inputs inherit the event's date.  This test creates such a slot on an
+    ACTIVE event, edits its capacity through the dialog, reloads the whole
+    page, and asserts the window identity still keys the card — the
+    persisted start/end round-trip through ISO UTC in the unit's timezone —
+    and that the reopened edit dialog re-derives its time-only values from
+    the persisted window with no label anywhere in the dialog.
+    """
+    unit_id = _require(_module_state, "unit_id")
+    unit_campaign_id = _require(_module_state, "unit_campaign_id")
+    suffix = _require(_module_state, "suffix")
+    location = f"Reload Identity {suffix}"
+
+    event_start, event_end = single_day_active_window(_UNIT_TIMEZONE)
+    slot_start_dt = datetime.fromisoformat(event_start.replace("Z", "+00:00"))
+    slot_end_dt = min(slot_start_dt + timedelta(hours=1), datetime.fromisoformat(event_end.replace("Z", "+00:00")))
+    slot_start = _iso(slot_start_dt)
+    slot_end = _iso(slot_end_dt)
+
+    ss = ShowAndSellPage(owner_page)
+    ss.goto_campaign(unit_id, unit_campaign_id)
+    ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
+    ss.create_event(location, event_start, event_end)
+    event_id = ss.open_event(location)
+    _show_sell_cleaner.track_show_and_sell(event_id)
+
+    ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
+    add_button = ss.get_by_role_button(ShowAndSellPage._ADD_SLOT_BTN)
+    add_button.click()
+    dialog = ss.wait_for_dialog(ShowAndSellPage._ADD_SLOT_DIALOG_TITLE)
+    expect(dialog.get_by_label("Label", exact=True)).to_have_count(0)
+    dialog.get_by_label(ShowAndSellPage._START_LABEL).fill(local_time(slot_start, _UNIT_TIMEZONE))
+    dialog.get_by_label(ShowAndSellPage._END_LABEL).fill(local_time(slot_end, _UNIT_TIMEZONE))
+    dialog.get_by_label(ShowAndSellPage._CAPACITY_LABEL).fill("2")
+    dialog.get_by_role("button", name=ShowAndSellPage._SAVE_SLOT_BTN, exact=True).click()
+    expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+    ss.wait_for_loading()
+
+    slot_identity = ss.slot_window_text(slot_start, slot_end)
+    card = ss.slot_card(slot_identity)
+    expect(card).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+    expect(card).to_contain_text("0 / 2", timeout=_SETTLE_TIMEOUT_MS)
+
+    # Edit through the time-only dialog: same window, capacity 2 -> 3.
+    card.get_by_role("button", name=ShowAndSellPage._EDIT_SLOT_BTN, exact=True).click()
+    edit_dialog = ss.wait_for_dialog(ShowAndSellPage._EDIT_SLOT_DIALOG_TITLE)
+    expect(edit_dialog.get_by_label("Label", exact=True)).to_have_count(0)
+    edit_dialog.get_by_label(ShowAndSellPage._CAPACITY_LABEL).fill("3")
+    edit_dialog.get_by_role("button", name=ShowAndSellPage._SAVE_SLOT_BTN, exact=True).click()
+    expect(edit_dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+    ss.wait_for_loading()
+    expect(ss.slot_card(slot_identity)).to_contain_text("0 / 3", timeout=_SETTLE_TIMEOUT_MS)
+
+    # A full page reload: the identity is derived from the persisted start/end,
+    # not a stored label — the window text must key the card from scratch, and
+    # the reopened edit dialog must re-derive its time-only values from the
+    # persisted window on the event's date.
+    owner_page.reload()
+    ss.wait_for_loading()
+    ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
+    expect(ss.slot_card(slot_identity)).to_contain_text("0 / 3", timeout=_SETTLE_TIMEOUT_MS)
+    ss.slot_card(slot_identity).get_by_role("button", name=ShowAndSellPage._EDIT_SLOT_BTN, exact=True).click()
+    reopened = ss.wait_for_dialog(ShowAndSellPage._EDIT_SLOT_DIALOG_TITLE)
+    expect(reopened.get_by_label("Label", exact=True)).to_have_count(0)
+    expect(reopened.get_by_label(ShowAndSellPage._START_LABEL)).to_have_value(local_time(slot_start, _UNIT_TIMEZONE))
+    expect(reopened.get_by_label(ShowAndSellPage._END_LABEL)).to_have_value(local_time(slot_end, _UNIT_TIMEZONE))
+    expect(reopened.get_by_label(ShowAndSellPage._CAPACITY_LABEL)).to_have_value("3")
+    reopened.get_by_role("button", name="Cancel", exact=True).click()
+    expect(reopened).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
 
 
 @pytest.mark.smoke
@@ -1033,13 +1135,17 @@ def test_cancelled_event_is_locked(
     ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
 
     # A future window: SCHEDULED, so the slot add is legal on any backend.
-    ss.create_event(location, _iso(base + timedelta(hours=5)), _iso(base + timedelta(hours=7)))
+    event_start = _iso(base + timedelta(hours=5))
+    event_end = _iso(base + timedelta(hours=7))
+    ss.create_event(location, event_start, event_end)
     event_id = ss.open_event(location)
     _show_sell_cleaner.track_show_and_sell(event_id)
 
     ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
-    slot_label = f"Cancelled Shift {suffix}"
-    ss.add_slot(slot_label, _iso(base + timedelta(hours=5)), _iso(base + timedelta(hours=6)), 2)
+    slot_start = _iso(base + timedelta(hours=5))
+    slot_end = _iso(base + timedelta(hours=6))
+    ss.add_slot(slot_start, slot_end, 2, event_start)
+    slot_identity = ss.slot_window_text(slot_start, slot_end)
 
     # Cancel the event from the campaign tab.
     ss.goto_campaign(unit_id, unit_campaign_id)
@@ -1051,7 +1157,7 @@ def test_cancelled_event_is_locked(
     ss.goto_event(unit_id, unit_campaign_id, event_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
     expect(ss.get_by_role_button(ShowAndSellPage._ADD_SLOT_BTN)).to_have_count(0, timeout=_SETTLE_TIMEOUT_MS)
-    card = ss.slot_card(slot_label)
+    card = ss.slot_card(slot_identity)
     expect(card).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
     for button_name in (
         ShowAndSellPage._EDIT_SLOT_BTN,
@@ -1079,14 +1185,20 @@ def test_finalized_event_is_locked(
     unit_id = _require(_module_state, "unit_id")
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
     suffix = _require(_module_state, "suffix")
-    base = _base_instant()
     location = f"Finalized Lock {suffix}"
 
     sales = ShowAndSellSalesPage(owner_page)
     sales.goto_campaign(unit_id, unit_campaign_id)
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_SHOW_SELLS)
     # A past window: the event is ENDED, the only state finalization accepts.
-    event_id = sales.create_event(location, _iso(base - timedelta(hours=3)), _iso(base - timedelta(hours=2)))
+    # Anchored to yesterday in the unit's timezone — a now-relative offset
+    # could land in today or cross midnight, and the single-day dialog wants
+    # whole calendar days.
+    event_id = sales.create_event(
+        location,
+        day_wall_instant(_UNIT_TIMEZONE, -1, "08:00"),
+        day_wall_instant(_UNIT_TIMEZONE, -1, "09:00"),
+    )
     _show_sell_cleaner.track_show_and_sell(event_id)
 
     sales.switch_to_tab(ShowAndSellSalesPage.TAB_FINALIZATION)
@@ -1106,9 +1218,9 @@ def test_finalized_event_is_locked(
 # colliding with chips/actions) is most likely to surface under long text,
 # so these tests stretch both surfaces — a 94-character location (the
 # backend caps location names at 120 characters, MAX_LOCATION_NAME_LEN, and
-# the 8-character run suffix must fit under it) and a 5-day window — before
-# measuring the same pairs the proof suite measures, at desktop and at the
-# 390x844 phone viewport.
+# the 8-character run suffix must fit under it) and the all-day single-day
+# window — before measuring the same pairs the proof suite measures, at
+# desktop and at the 390x844 phone viewport.
 _LONG_LOCATION = "Community Center for the Arts, Sciences, and Historic Preservation Annual Fundraising Showcase"
 _WINDOW_DASH = "–"
 
@@ -1141,7 +1253,7 @@ def test_event_card_long_text_never_overlap(
     _module_state: dict[str, str],
     _show_sell_cleaner: "_ShowAndSellResourceCleaner",
 ) -> None:
-    """A long location + 5-day window never overlap on the event card (FLOW-SS-12).
+    """A long location + all-day single-day window never overlap on the event card (FLOW-SS-12).
 
     The card stacks its lines in a vertical ``Stack`` and wraps its
     chip/action row (``flexWrap: 'wrap'``), so long text must push layout,
@@ -1151,15 +1263,16 @@ def test_event_card_long_text_never_overlap(
     unit_id = _require(_module_state, "unit_id")
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
     suffix = _require(_module_state, "suffix")
-    base = _base_instant()
     location = f"{_LONG_LOCATION} {suffix}"
 
     ss = ShowAndSellPage(owner_page)
     ss.goto_campaign(unit_id, unit_campaign_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
-    # An ACTIVE event (the window opened 2 hours ago) with a 5-day window:
-    # the longest text the card can render.
-    ss.create_event(location, _iso(base - timedelta(hours=2)), _iso(base + timedelta(days=5)))
+    # An ACTIVE event carrying the all-day single-day window: the longest
+    # window text the single-day model can render (today 00:00–23:59 in the
+    # unit's timezone, which contains now at every hour but the last).
+    start_at, end_at = longest_single_day_window(_UNIT_TIMEZONE)
+    ss.create_event(location, start_at, end_at)
     event_id = ss.open_event(location)
     _show_sell_cleaner.track_show_and_sell(event_id)
     _module_state["long_event_id"] = event_id
@@ -1181,7 +1294,7 @@ def test_event_header_long_text_never_overlap(
     owner_page: Page,
     _module_state: dict[str, str],
 ) -> None:
-    """A long location + 5-day window never overlap on the event header (FLOW-SS-13).
+    """A long location + all-day single-day window never overlap on the event header (FLOW-SS-13).
 
     The header's ``PageHeader`` stacks the title/subtitle block and the
     action (status chip + *Printable Sheets*) as wrapping flex items, so the

@@ -84,6 +84,7 @@ from tests.e2e.pages.show_and_sell_page import ShowAndSellPage
 from tests.e2e.pages.show_and_sell_sales_page import ShowAndSellSalesPage
 from tests.e2e.pages.unit_campaign_page import UnitCampaignPage
 from tests.e2e.pages.units_page import UnitsPage
+from tests.e2e.utils.unit_time import day_wall_instant
 
 # Register the module's `e2e` marker with the active pytest config at import
 # time (collection), before the decorators below evaluate.  The e2e suite's
@@ -238,17 +239,28 @@ def _table_name(env_var: str, table_type: str) -> str:
     return f"kernelworx-{table_type}-{_region_abbrev(region)}-{environment}"
 
 
+#: The unit's IANA timezone — seeded on the unit's Settings tab so the
+#: create dialog's wall-clock inputs and the schedule renderings resolve
+#: against it (the page objects default to the same zone).
+_UNIT_TIMEZONE: str = "America/New_York"
+
+
 def _base_instant() -> datetime:
     """The shared instant every event/slot window in this test offsets from.
 
-    Truncated to a whole minute so the dialogs' minute-precision
-    ``datetime-local`` inputs submit exactly the requested whole-minute
-    instants.
+    Anchored to yesterday 23:00 in the unit's timezone rather than "now":
+    every event in this module is a past-window (ENDED) story, and the
+    single-day create dialog can only express windows that fall on one
+    calendar date — a now-relative offset of −15h..−1h could straddle
+    midnight in the unit's zone depending on when the suite runs.  Anchoring
+    to yesterday's last whole hour keeps every derived window (−15h..−1h
+    below) on yesterday in the unit's zone — ENDED, whole-minute, and
+    deterministic in any browser timezone.
 
     Returns:
-        The current UTC instant, seconds and microseconds zeroed.
+        The anchored UTC instant, seconds and microseconds zeroed.
     """
-    return datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    return datetime.fromisoformat(day_wall_instant(_UNIT_TIMEZONE, -1, "23:00").replace("Z", "+00:00"))
 
 
 def _iso(moment: datetime) -> str:
@@ -912,6 +924,13 @@ def test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction(
     match = re.search(r"/units/([^/]+)", owner_page.url)
     assert match, f"Expected a /units/{{unitId}} URL after View; got: {owner_page.url}"
     unit_id = match.group(1)
+
+    # Pin the unit's timezone: the create dialog's wall-clock inputs and the
+    # schedule renderings resolve against it (the page objects default to the
+    # same zone), so the anchored windows below land exactly as requested.
+    units.switch_to_tab(UnitsPage.TAB_SETTINGS)
+    owner_page.get_by_label("Timezone").fill(_UNIT_TIMEZONE)
+    units.save_settings()
 
     campaign_name = f"Sales Season 2026 {suffix}"
     campaign_page = UnitCampaignPage(owner_page)

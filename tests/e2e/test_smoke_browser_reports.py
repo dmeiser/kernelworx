@@ -73,6 +73,7 @@ from tests.e2e.pages.show_and_sell_page import ShowAndSellPage
 from tests.e2e.pages.show_and_sell_sales_page import ShowAndSellSalesPage
 from tests.e2e.pages.unit_campaign_page import UnitCampaignPage
 from tests.e2e.pages.units_page import UnitsPage
+from tests.e2e.utils.unit_time import day_wall_instant
 
 # Register the module's `e2e` marker with the active pytest config at import
 # time (collection), before the decorators below evaluate.  The e2e suite's
@@ -240,17 +241,28 @@ def _table_name(env_var: str, table_type: str) -> str:
     return f"kernelworx-{table_type}-{_region_abbrev(region)}-{environment}"
 
 
-def _base_instant() -> datetime:
-    """The shared instant every event/slot window in this test offsets from.
+#: The unit's IANA timezone — seeded on each unit's Settings tab so the
+#: create dialog's wall-clock inputs and the schedule renderings resolve
+#: against it (the page objects default to the same zone).
+_UNIT_TIMEZONE: str = "America/New_York"
 
-    Truncated to a whole minute so the dialogs' minute-precision
-    ``datetime-local`` inputs submit exactly the requested whole-minute
-    instants.
+
+def _base_instant() -> datetime:
+    """The shared instant every past event window in this test offsets from.
+
+    Anchored to yesterday 23:00 in the unit's timezone rather than "now":
+    the single-day create dialog can only express windows that fall on one
+    calendar date, and a now-relative offset of −13h..−9h could straddle
+    midnight in the unit's zone depending on when the suite runs.  Anchoring
+    keeps every derived past window on yesterday in the unit's zone —
+    ENDED, whole-minute, and deterministic in any browser timezone.  (The one
+    future-window test anchors to tomorrow 10:00 directly — a now-relative
+    +24h..+27h offset crosses midnight.)
 
     Returns:
-        The current UTC instant, seconds and microseconds zeroed.
+        The anchored UTC instant, seconds and microseconds zeroed.
     """
-    return datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    return datetime.fromisoformat(day_wall_instant(_UNIT_TIMEZONE, -1, "23:00").replace("Z", "+00:00"))
 
 
 def _iso(moment: datetime) -> str:
@@ -995,6 +1007,14 @@ def test_ss_sm_10_inventory_list_council_needs_and_exports(owner_page: Page, tmp
         assert match, f"Expected a /units/{{unitId}} URL after View; got: {owner_page.url}"
         unit_id = match.group(1)
 
+        # Pin the unit's timezone: the create dialog's wall-clock inputs and
+        # the schedule renderings resolve against it (the page objects default
+        # to the same zone), so the anchored windows below land exactly as
+        # requested.
+        units.switch_to_tab(UnitsPage.TAB_SETTINGS)
+        owner_page.get_by_label("Timezone").fill(_UNIT_TIMEZONE)
+        units.save_settings()
+
         campaign_name = f"Reports Season 2026 {suffix}"
         campaign = UnitCampaignPage(owner_page)
         units.goto_unit(unit_id)
@@ -1040,13 +1060,16 @@ def test_ss_sm_10_inventory_list_council_needs_and_exports(owner_page: Page, tmp
         campaign.adjust_on_order("Butter", 3)
         campaign.record_receipt("Caramel", 2)
 
-        # The future event assigns 4 of the 6 sellable Butter boxes.
+        # The future event assigns 4 of the 6 sellable Butter boxes.  Its
+        # window anchors to tomorrow 10:00–13:00 in the unit's timezone —
+        # SCHEDULED and single-day (a now-relative +24h..+27h offset would
+        # cross midnight).
         sales.goto_campaign(unit_id, unit_campaign_id)
         sales.switch_to_tab(ShowAndSellSalesPage.TAB_SHOW_SELLS)
         future_id = sales.create_event(
             f"Council Future Booth {suffix}",
-            _iso(base + timedelta(hours=24)),
-            _iso(base + timedelta(hours=27)),
+            day_wall_instant(_UNIT_TIMEZONE, 1, "10:00"),
+            day_wall_instant(_UNIT_TIMEZONE, 1, "13:00"),
             split_method="EQUAL",
             we_owe_enabled=False,
         )
@@ -1262,6 +1285,14 @@ def test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization(
         match = re.search(r"/units/([^/]+)", owner_page.url)
         assert match, f"Expected a /units/{{unitId}} URL after View; got: {owner_page.url}"
         unit_id = match.group(1)
+
+        # Pin the unit's timezone: the create dialog's wall-clock inputs and
+        # the schedule renderings resolve against it (the page objects default
+        # to the same zone), so the anchored windows below land exactly as
+        # requested.
+        units.switch_to_tab(UnitsPage.TAB_SETTINGS)
+        owner_page.get_by_label("Timezone").fill(_UNIT_TIMEZONE)
+        units.save_settings()
 
         campaign_name = f"Reports Seller Season 2026 {suffix}"
         campaign = UnitCampaignPage(owner_page)

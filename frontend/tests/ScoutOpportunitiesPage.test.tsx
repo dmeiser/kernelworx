@@ -312,9 +312,11 @@ describe('ScoutOpportunitiesPage', () => {
     expect(screen.getAllByText('Signed Up')).toHaveLength(3);
     expect(screen.getByText('Confirmed: 45 min')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /download calendar/i })).toHaveLength(3);
-    // All six slots share the 09:00–11:00Z window (03:00–05:00 in Denver time).
-    expect(screen.getAllByText('Jun 1, 03:00 – Jun 1, 05:00')).toHaveLength(6);
-    expect(screen.getAllByText('Jun 1, 03:00 – Jun 1, 06:00')).toHaveLength(3);
+    // All six slots share the 09:00–11:00Z window (03:00–05:00 in Denver time);
+    // the shared window formatter collapses the same-day date and uses 12-hour time.
+    expect(screen.getAllByText('Jun 1, 2099, 3:00 AM – 5:00 AM')).toHaveLength(6);
+    // The three event summaries carry the 09:00–12:00Z window (03:00–06:00 Denver).
+    expect(screen.getAllByText('Jun 1, 2099, 3:00 AM – 6:00 AM')).toHaveLength(3);
 
     // Sign Up buttons in DOM order: afternoon (full), evening (open), park-a (ended).
     const signUpButtons = screen.getAllByRole('button', { name: /^sign up$/i });

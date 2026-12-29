@@ -43,6 +43,7 @@ import { EventSalesSection } from '../components/showSell/EventSalesSection';
 import { EventFinalizationSection } from '../components/showSell/EventFinalizationSection';
 import { PrintableSheetsDialog } from '../components/showSell/PrintableSheetsDialog';
 import { STATUS_LABELS } from '../lib/showAndSellStatus';
+import { formatWindowInTimezone } from '../lib/zoneTime';
 import type {
   GqlUnitFieldsFragment,
   GqlUnitCampaign,
@@ -76,24 +77,9 @@ const getUnitDisplayName = (unit: GqlUnitFieldsFragment): string =>
 /** The campaign's display title: name and year. */
 const getCampaignTitle = (campaign: GqlUnitCampaign): string => `${campaign.campaignName} ${campaign.campaignYear}`;
 
-/** Formats one instant in the unit's timezone for display. */
-const formatInTimezone = (iso: string, timeZone: string): string =>
-  new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(new Date(iso));
-
-/** The event's start-end window formatted in the unit's timezone. */
-const formatEventWindow = (event: EventRow, unitTimezone: string): string =>
-  `${formatInTimezone(event.startAt, unitTimezone)} – ${formatInTimezone(event.endAt, unitTimezone)}`;
-
 /** The header subtitle: the event window, the unit timezone, and the address when set. */
 const getHeaderSubtitle = (event: EventRow, unitTimezone: string): string => {
-  const windowAndZone = `${formatEventWindow(event, unitTimezone)} · ${unitTimezone}`;
+  const windowAndZone = `${formatWindowInTimezone(event.startAt, event.endAt, unitTimezone)} · ${unitTimezone}`;
   return event.address ? `${windowAndZone} · ${event.address}` : windowAndZone;
 };
 

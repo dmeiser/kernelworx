@@ -34,6 +34,13 @@ from collections.abc import Callable, Mapping
 
 from playwright.sync_api import Locator, Page, expect
 
+from tests.e2e.utils.unit_time import (
+    DEFAULT_UNIT_TIMEZONE,
+    local_date,
+    local_time,
+    require_single_day,
+)
+
 from .base_page import BasePage
 
 _ROW_TIMEOUT_MS: int = 10_000
@@ -86,6 +93,7 @@ class ShowAndSellSalesPage(BasePage):
     _EDIT_SUBMIT_BTN: str = "Save Changes"
     _OPEN_EVENT_BTN: str = "Open Event"
     _LOCATION_LABEL: str = "Location Name"
+    _DATE_LABEL: str = "Date"
     _START_LABEL: str = "Start"
     _END_LABEL: str = "End"
     _SPLIT_LABEL: str = "Split Method"
@@ -155,12 +163,17 @@ class ShowAndSellSalesPage(BasePage):
     _EMPTY_CREDITS: str = "No approved Show & Sell credits yet."
     _TOTAL_CREDIT_PREFIX: str = "Total approved Show & Sell credit:"
 
-    def __init__(self, page: Page) -> None:
-        """Store the Playwright Page instance.
+    def __init__(self, page: Page, unit_timezone: str = DEFAULT_UNIT_TIMEZONE) -> None:
+        """Store the Playwright Page instance and the unit's timezone.
 
         Args:
             page: Active Playwright :class:`~playwright.sync_api.Page`.
+            unit_timezone: The IANA timezone the unit's Show & Sell surfaces
+                render in and the create dialog's wall-clock inputs resolve
+                against (every e2e unit is seeded with
+                :data:`~tests.e2e.utils.unit_time.DEFAULT_UNIT_TIMEZONE`).
         """
+        self.unit_timezone = unit_timezone
         super().__init__(page)
 
     # ------------------------------------------------------------------
@@ -226,31 +239,41 @@ class ShowAndSellSalesPage(BasePage):
     ) -> str:
         """Create an event and return its decoded ``showAndSellId``.
 
-        Fills the *Create Show & Sell* dialog (location, the window's
-        ``datetime-local`` inputs, the optional *Split Method* select, and
-        the *We Owe Enabled* switch), submits it, then opens the new event
-        card so the caller lands on the schedule page with the event id.
+        Fills the *Create Show & Sell* dialog (location, the single *Date*
+        input plus *Start*/*End* time inputs, the optional *Split Method*
+        select, and the *We Owe Enabled* switch), submits it, then opens the
+        new event card so the caller lands on the schedule page with the
+        event id.
 
-        The start/end instants are ISO UTC strings; the inputs receive their
-        browser-local wall-clock rendering, so the submitted window is
-        exactly the requested instants regardless of the browser's timezone.
+        The start/end instants are ISO UTC strings; the dialog is single-day,
+        so each instant's wall-clock rendering in the UNIT's timezone (never
+        the browser's) is filled in and the submitted window is exactly the
+        requested instants.
 
         Args:
             location_name: The event's location name (required).
             start_at: ISO UTC instant for the window start.
             end_at: ISO UTC instant for the window end (must run forward).
+                Both must fall on the same calendar date in the unit's
+                timezone — the dialog cannot express a multi-day window.
             split_method: ``"EQUAL"`` or ``"TIME_WORKED"``; ``None`` keeps
                 the dialog's default.
             we_owe_enabled: Whether to flip the *We Owe Enabled* switch on.
 
         Returns:
             The decoded event identifier from the schedule-page URL.
+
+        Raises:
+            ValueError: When the window crosses a calendar date in the unit's
+                timezone.
         """
+        require_single_day(start_at, end_at, self.unit_timezone)
         self.get_by_role_button(self._CREATE_BTN).click()
         dialog = self.wait_for_dialog(self._CREATE_DIALOG_TITLE)
         dialog.get_by_label(self._LOCATION_LABEL).fill(location_name)
-        dialog.get_by_label(self._START_LABEL).fill(self._to_local_input(start_at))
-        dialog.get_by_label(self._END_LABEL).fill(self._to_local_input(end_at))
+        dialog.get_by_label(self._DATE_LABEL).fill(local_date(start_at, self.unit_timezone))
+        dialog.get_by_label(self._START_LABEL).fill(local_time(start_at, self.unit_timezone))
+        dialog.get_by_label(self._END_LABEL).fill(local_time(end_at, self.unit_timezone))
         if split_method is not None:
             self._select_option(dialog, self._SPLIT_LABEL, self._SPLIT_METHOD_LABELS[split_method])
         self._set_we_owe_switch(dialog, we_owe_enabled)
@@ -347,25 +370,6 @@ class ShowAndSellSalesPage(BasePage):
         expect(switch).to_be_visible(timeout=_DIALOG_TIMEOUT_MS)
         if switch.is_checked() != enabled:
             switch.click()
-
-    def _to_local_input(self, iso: str) -> str:
-        """Render a UTC ISO instant as a browser-local ``datetime-local`` value.
-
-        Args:
-            iso: ISO UTC instant (e.g. ``2026-09-12T08:00:00Z``).
-
-        Returns:
-            The ``YYYY-MM-DDTHH:MM`` local wall-clock string.
-        """
-        return self.page.evaluate(
-            """(iso) => {
-                const date = new Date(iso);
-                const pad = (value) => String(value).padStart(2, '0');
-                return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
-                    `T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-            }""",
-            iso,
-        )
 
     def _decode_event_id(self, url: str) -> str:
         """Decode the ``showAndSellId`` segment of a schedule-page URL.

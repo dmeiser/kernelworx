@@ -16,9 +16,13 @@
  *   offered only while the event is SCHEDULED, with a required reason.
  *
  * The header's "Create Show & Sell" button opens the CREATE_SHOW_AND_SELL
- * dialog: location name, optional address, start/end datetime-local inputs
- * converted to ISO UTC (validated to open before they close), a split-method
- * select defaulting to the unit's splitDefault, and a we-owe switch.
+ * dialog: location name, optional address, ONE event date plus start/end
+ * time-of-day inputs (the single-day product model — the date is never
+ * entered twice), converted to ISO UTC instants in the UNIT's IANA timezone
+ * by the shared `zoneTime` helper (validated to open before they close; a
+ * wall time that does not exist in the unit's timezone is refused), a
+ * split-method select defaulting to the unit's splitDefault, and a we-owe
+ * switch.
  *
  * Every mutation carries a fresh createIdempotencyKey() so a retried request
  * replays the original write. Mutation errors surface in a dismissible alert
@@ -53,6 +57,7 @@ import {
 } from '../../lib/showAndSellGraphql';
 import { STATUS_LABELS } from '../../lib/showAndSellStatus';
 import { createIdempotencyKey } from '../../lib/idempotency';
+import { formatWindowInTimezone, instantFromWallClock } from '../../lib/zoneTime';
 import { LoadingState } from '../LoadingState';
 import { ErrorAlert } from '../ErrorAlert';
 import type {
@@ -70,17 +75,6 @@ const SPLIT_METHOD_OPTIONS: Array<{ value: GqlSplitMethod; label: string }> = [
   { value: 'EQUAL', label: 'Equal Split' },
   { value: 'TIME_WORKED', label: 'Split by Actual Time Worked' },
 ];
-
-/** Formats an ISO instant in the unit's timezone for display. */
-const formatInTimezone = (iso: string, timeZone: string): string =>
-  new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(new Date(iso));
 
 /** True when an event's effective status still allows edits. */
 const isEditable = (status: GqlShowAndSellStatus): boolean =>
@@ -102,37 +96,6 @@ const toNullableText = (value: string): string | null => {
 const queriedEvents = (data: GqlUnitCampaignShowAndSellsQuery | undefined): EventRow[] =>
   data?.unitCampaignShowAndSells ?? [];
 
-/** Parses a datetime-local value into an ISO UTC instant; null when unparseable. */
-const parseWindowInstant = (raw: string): string | null => {
-  const trimmed = raw.trim();
-  if (trimmed === '') {
-    return null;
-  }
-  const parsed = new Date(trimmed);
-  /* v8 ignore start -- A datetime-local input only ever holds a valid date-time or ""; the NaN guard is unreachable from the UI */
-  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
-  /* v8 ignore stop */
-};
-
-/** The validated event window, or the rejection reason. */
-type WindowValidation = { ok: true; startAt: string; endAt: string } | { ok: false; error: string };
-
-/** Validates the event window: both inputs parse and the start opens before the end. */
-const validateEventWindow = (startRaw: string, endRaw: string): WindowValidation => {
-  const startAt = parseWindowInstant(startRaw);
-  if (startAt === null) {
-    return { ok: false, error: 'Enter a valid start time.' };
-  }
-  const endAt = parseWindowInstant(endRaw);
-  if (endAt === null) {
-    return { ok: false, error: 'Enter a valid end time.' };
-  }
-  if (new Date(startAt).getTime() >= new Date(endAt).getTime()) {
-    return { ok: false, error: 'The start time must be before the end time.' };
-  }
-  return { ok: true, startAt, endAt };
-};
-
 /** The fields a create/edit dialog submits; the parent adds ids, versions, and the key. */
 interface CreateSubmission {
   locationName: string;
@@ -153,20 +116,52 @@ interface EditSubmission {
 /** The validated create submission, or the rejection reason. */
 type CreateValidation = { ok: true; submission: CreateSubmission } | { ok: false; error: string };
 
-/** Validates the create form: location name required, and a valid event window. */
+/**
+ * The single-day window: one event date plus a start/end time-of-day pair
+ * resolved to ISO UTC instants in the unit's timezone. A DST spring-forward
+ * gap (a wall time that never occurs in the zone) resolves to null and is
+ * refused with the same "valid time" message; the browser's own timezone
+ * never enters the conversion.
+ */
+const resolveEventWindow = (
+  dateRaw: string,
+  startRaw: string,
+  endRaw: string,
+  unitTimezone: string,
+): { ok: true; startAt: string; endAt: string } | { ok: false; error: string } => {
+  if (dateRaw.trim() === '') {
+    return { ok: false, error: 'Enter a valid event date.' };
+  }
+  const startAt = instantFromWallClock(dateRaw, startRaw, unitTimezone);
+  if (startAt === null) {
+    return { ok: false, error: 'Enter a valid start time.' };
+  }
+  const endAt = instantFromWallClock(dateRaw, endRaw, unitTimezone);
+  if (endAt === null) {
+    return { ok: false, error: 'Enter a valid end time.' };
+  }
+  if (new Date(startAt).getTime() >= new Date(endAt).getTime()) {
+    return { ok: false, error: 'The start time must be before the end time.' };
+  }
+  return { ok: true, startAt, endAt };
+};
+
+/** Validates the create form: location name required, then the single-day window. */
 const validateCreateForm = (
   locationName: string,
   address: string,
+  dateRaw: string,
   startRaw: string,
   endRaw: string,
   splitMethod: GqlSplitMethod,
   weOweEnabled: boolean,
+  unitTimezone: string,
 ): CreateValidation => {
   const trimmedLocation = locationName.trim();
   if (trimmedLocation === '') {
     return { ok: false, error: 'A location name is required.' };
   }
-  const window = validateEventWindow(startRaw, endRaw);
+  const window = resolveEventWindow(dateRaw, startRaw, endRaw, unitTimezone);
   if (!window.ok) {
     return { ok: false, error: window.error };
   }
@@ -255,7 +250,7 @@ const ShowAndSellEventCard: React.FC<EventCardProps> = ({ event, unitTimezone, o
       </Typography>
     )}
     <Typography variant="body2" color="text.secondary">
-      {`${formatInTimezone(event.startAt, unitTimezone)} – ${formatInTimezone(event.endAt, unitTimezone)}`}
+      {formatWindowInTimezone(event.startAt, event.endAt, unitTimezone)}
     </Typography>
     <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
       <Chip label={STATUS_LABELS[event.effectiveStatus]} size="small" />
@@ -321,20 +316,28 @@ const resolveDialogKey = (
 
 interface CreateShowAndSellDialogProps {
   defaultSplitMethod: GqlSplitMethod;
+  unitTimezone: string;
   isLoading: boolean;
   onClose: () => void;
   onSubmit: (submission: CreateSubmission, idempotencyKey: string) => Promise<void>;
 }
 
-/** The create dialog: location, address, start/end window, split method, and we-owe flag. */
+/**
+ * The create dialog: location, address, ONE event date plus start/end
+ * times, split method, and we-owe flag. The date is entered once and every
+ * time resolves against it in the unit's timezone — the single-day product
+ * model — so the dialog never asks for a second date.
+ */
 const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
   defaultSplitMethod,
+  unitTimezone,
   isLoading,
   onClose,
   onSubmit,
 }) => {
   const [locationName, setLocationName] = useState('');
   const [address, setAddress] = useState('');
+  const [dateRaw, setDateRaw] = useState('');
   const [startRaw, setStartRaw] = useState('');
   const [endRaw, setEndRaw] = useState('');
   const [splitMethod, setSplitMethod] = useState<GqlSplitMethod>(defaultSplitMethod);
@@ -349,7 +352,16 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
   };
 
   const handleSubmit = async () => {
-    const validated = validateCreateForm(locationName, address, startRaw, endRaw, splitMethod, weOweEnabled);
+    const validated = validateCreateForm(
+      locationName,
+      address,
+      dateRaw,
+      startRaw,
+      endRaw,
+      splitMethod,
+      weOweEnabled,
+      unitTimezone,
+    );
     if (!validated.ok) {
       setFormError(validated.error);
       return;
@@ -388,8 +400,17 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
             disabled={isLoading}
           />
           <TextField
+            label="Date"
+            type="date"
+            value={dateRaw}
+            onChange={(event) => setDateRaw(event.target.value)}
+            disabled={isLoading}
+            required
+            InputLabelProps={{ shrink: true }}
+          />
+          <TextField
             label="Start"
-            type="datetime-local"
+            type="time"
             value={startRaw}
             onChange={(event) => setStartRaw(event.target.value)}
             disabled={isLoading}
@@ -398,13 +419,16 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
           />
           <TextField
             label="End"
-            type="datetime-local"
+            type="time"
             value={endRaw}
             onChange={(event) => setEndRaw(event.target.value)}
             disabled={isLoading}
             required
             InputLabelProps={{ shrink: true }}
           />
+          <Typography variant="body2" color="text.secondary">
+            {`Show & Sells run on a single day. Times are in the unit's timezone (${unitTimezone}).`}
+          </Typography>
           <TextField
             select
             label="Split Method"
@@ -627,6 +651,7 @@ interface ShowAndSellDialogsProps {
   updating: boolean;
   cancelling: boolean;
   defaultSplitMethod: GqlSplitMethod;
+  unitTimezone: string;
   onCloseCreate: () => void;
   onCloseEdit: () => void;
   onCloseCancel: () => void;
@@ -644,6 +669,7 @@ const ShowAndSellDialogs: React.FC<ShowAndSellDialogsProps> = ({
   updating,
   cancelling,
   defaultSplitMethod,
+  unitTimezone,
   onCloseCreate,
   onCloseEdit,
   onCloseCancel,
@@ -655,6 +681,7 @@ const ShowAndSellDialogs: React.FC<ShowAndSellDialogsProps> = ({
     {createOpen && (
       <CreateShowAndSellDialog
         defaultSplitMethod={defaultSplitMethod}
+        unitTimezone={unitTimezone}
         isLoading={creating}
         onClose={onCloseCreate}
         onSubmit={onSubmitCreate}
@@ -802,6 +829,7 @@ export const ShowAndSellsSection: React.FC<ShowAndSellsSectionProps> = ({
         updating={updating}
         cancelling={cancelling}
         defaultSplitMethod={defaultSplitMethod}
+        unitTimezone={unitTimezone}
         onCloseCreate={() => setCreateOpen(false)}
         onCloseEdit={() => setEditTarget(null)}
         onCloseCancel={() => setCancelTarget(null)}

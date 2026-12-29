@@ -33,11 +33,11 @@ by campaignId, and no Scan anywhere.  Cleanup failures warn, or hard-fail
 under ``E2E_FAIL_ON_CLEANUP_ERROR`` — the same contract as conftest's
 global cleanup.
 
-The event windows are whole-hour offsets from one per-test base instant
-truncated to a whole minute, so the create/slot dialogs' minute-precision
-``datetime-local`` inputs submit exactly the requested instants regardless
-of the browser's timezone, and the calendar's wall-clock assertions compute
-the same instants through ``zoneinfo``.
+The event windows are anchored to whole hours in the unit's timezone (one
+per-test base of tomorrow 06:00), so the create/slot dialogs' minute-precision
+Date and time inputs submit exactly the requested instants regardless of the
+browser's timezone, and the calendar's wall-clock assertions compute the same
+instants through ``zoneinfo``.
 """
 
 # cspell:ignore VCALENDAR VEVENT DTSTART DTEND DTSTAMP PRODID CALSCALE YYYYMMDDTHHMMSS
@@ -46,7 +46,7 @@ import os
 import re
 import urllib.parse
 from collections.abc import Generator
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -62,6 +62,7 @@ from tests.e2e.pages.order_page import OrderPage
 from tests.e2e.pages.show_and_sell_page import ShowAndSellPage
 from tests.e2e.pages.unit_campaign_page import UnitCampaignPage
 from tests.e2e.pages.units_page import UnitsPage
+from tests.e2e.utils.unit_time import day_wall_instant
 
 _PRODUCT: str = "Caramel"
 _PRODUCT_PRICE: float = 15.0
@@ -203,14 +204,18 @@ def _table_name(env_var: str, table_type: str) -> str:
 def _base_instant() -> datetime:
     """The shared instant every event/slot window in this test offsets from.
 
-    Truncated to a whole minute so the dialogs' minute-precision
-    ``datetime-local`` inputs submit exactly the requested whole-minute
-    instants — the domain rejects sub-minute and non-whole-minute windows.
+    Anchored to tomorrow 06:00 in the unit's timezone rather than "now": the
+    single-day create dialog can only express windows that fall on one
+    calendar date, and a now-relative offset could straddle midnight in the
+    unit's zone depending on when the suite runs.  Anchoring keeps every
+    derived window (the +1h..+6h offsets below) on tomorrow in the unit's
+    zone — SCHEDULED, whole-minute, and deterministic in any browser
+    timezone.
 
     Returns:
-        The current UTC instant, seconds and microseconds zeroed.
+        The anchored UTC instant, seconds and microseconds zeroed.
     """
-    return datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    return datetime.fromisoformat(day_wall_instant(_UNIT_TIMEZONE, 1, "06:00").replace("Z", "+00:00"))
 
 
 def _iso(moment: datetime) -> str:
@@ -888,18 +893,21 @@ def test_slots_capacity_and_signup_ics(
 ) -> None:
     """SS-SM-06: variable slot windows with capacities and the calendar export.
 
-    One event carries two adjacent half-open slots — Morning Shift
-    (``[base+1h, base+3h)``, capacity 2) and Afternoon Shift
-    (``[base+3h, base+5h)``, capacity 1).  The unit admin signs the roster
-    scout up for Morning Shift (the card's count chip reads ``1 / 2``); the
-    scout's opportunities page shows the slot ``Signed Up`` and its *Download
-    Calendar (.ics)* button yields a VCALENDAR document whose DTSTART/DTEND
-    carry the unit's ``America/New_York`` wall clock (computed here through
-    ``zoneinfo`` so the assertion holds in any browser timezone).  The scout
-    then fills Afternoon Shift from the same page (``1 / 1`` + ``Full``),
-    cancels it (``0 / 1`` + the *Sign Up* button returns), and the *Include
-    past Show & Sells* toggle refetches the list without losing the
-    scheduled event.
+    One event carries two adjacent half-open slots — the morning window
+    (``[base+1h, base+3h)``, capacity 2) and the afternoon window
+    (``[base+3h, base+5h)``, capacity 1).  The dialogs collect no label: each
+    slot card and each opportunity row is keyed by its window text.  The unit
+    admin signs the roster scout up for the morning slot (the card's count
+    chip reads ``1 / 2``); the scout's opportunities page shows the slot
+    ``Signed Up`` and its *Download Calendar (.ics)* button yields a
+    VCALENDAR document whose DTSTART/DTEND carry the unit's
+    ``America/New_York`` wall clock (computed here through ``zoneinfo`` so
+    the assertion holds in any browser timezone) and whose SUMMARY carries
+    the location with no slot parenthetical and whose DESCRIPTION carries no
+    Slot line — an unlabelled slot renders neither.  The scout then fills the
+    afternoon slot from the same page (``1 / 1`` + ``Full``), cancels it
+    (``0 / 1`` + the *Sign Up* button returns), and the *Include past Show &
+    Sells* toggle refetches the list without losing the scheduled event.
     """
     unit_id = _require(_module_state, "unit_id")
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
@@ -911,23 +919,32 @@ def test_slots_capacity_and_signup_ics(
     base = _base_instant()
 
     location_name = f"Community Library {suffix}"
+    event_start = _iso(base + timedelta(hours=1))
+    event_end = _iso(base + timedelta(hours=5))
     ss = ShowAndSellPage(owner_page)
     ss.goto_campaign(unit_id, unit_campaign_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
-    ss.create_event(location_name, _iso(base + timedelta(hours=1)), _iso(base + timedelta(hours=5)))
+    ss.create_event(location_name, event_start, event_end)
     event_id = ss.open_event(location_name)
     _show_sell_cleaner.track_show_and_sell(event_id)
 
     # Two adjacent half-open slots with different capacities: no slot-vs-slot
-    # overlap exists, and the windows tile the event window exactly.
+    # overlap exists, and the windows tile the event window exactly.  Neither
+    # slot carries a label — the card/row identity is its window text.
     ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
-    ss.add_slot("Morning Shift", _iso(base + timedelta(hours=1)), _iso(base + timedelta(hours=3)), 2)
-    ss.add_slot("Afternoon Shift", _iso(base + timedelta(hours=3)), _iso(base + timedelta(hours=5)), 1)
-    expect(ss.slot_card("Morning Shift")).to_contain_text("0 / 2", timeout=_SETTLE_TIMEOUT_MS)
-    expect(ss.slot_card("Afternoon Shift")).to_contain_text("0 / 1", timeout=_SETTLE_TIMEOUT_MS)
+    morning_start = _iso(base + timedelta(hours=1))
+    morning_end = _iso(base + timedelta(hours=3))
+    afternoon_start = _iso(base + timedelta(hours=3))
+    afternoon_end = _iso(base + timedelta(hours=5))
+    morning_identity = ss.slot_window_text(morning_start, morning_end)
+    afternoon_identity = ss.slot_window_text(afternoon_start, afternoon_end)
+    ss.add_slot(morning_start, morning_end, 2, event_start)
+    ss.add_slot(afternoon_start, afternoon_end, 1, event_start)
+    expect(ss.slot_card(morning_identity)).to_contain_text("0 / 2", timeout=_SETTLE_TIMEOUT_MS)
+    expect(ss.slot_card(afternoon_identity)).to_contain_text("0 / 1", timeout=_SETTLE_TIMEOUT_MS)
 
-    ss.signup_scout("Morning Shift", scout_name)
-    expect(ss.slot_card("Morning Shift")).to_contain_text("1 / 2", timeout=_SETTLE_TIMEOUT_MS)
+    ss.signup_scout(morning_identity, scout_name)
+    expect(ss.slot_card(morning_identity)).to_contain_text("1 / 2", timeout=_SETTLE_TIMEOUT_MS)
 
     # The scout's opportunities page: the admin-made signup shows as Signed
     # Up, and the calendar file carries the unit's timezone wall clock.
@@ -935,10 +952,10 @@ def test_slots_capacity_and_signup_ics(
     assert ss.has_page_title(ShowAndSellPage._PAGE_TITLE)
     card = ss.opportunity_card(location_name)
     expect(card).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
-    morning_row = ss.opportunity_slot_row(location_name, "Morning Shift")
+    morning_row = ss.opportunity_slot_row(location_name, morning_identity)
     expect(morning_row).to_contain_text(ShowAndSellPage._SIGNED_UP_CHIP, timeout=_SETTLE_TIMEOUT_MS)
 
-    filename, ics_text = ss.download_signup_ics(location_name, "Morning Shift")
+    filename, ics_text = ss.download_signup_ics(location_name, morning_identity)
     assert re.fullmatch(r"show-and-sell-[a-z0-9-]+-\d{4}-\d{2}-\d{2}\.ics", filename), (
         f"Unexpected calendar filename {filename!r}"
     )
@@ -951,19 +968,21 @@ def test_slots_capacity_and_signup_ics(
     assert "BEGIN:VEVENT" in lines
     assert any(re.fullmatch(r"UID:show-and-sell-.+@kernelworx\.org", line) for line in lines)
     assert any(re.fullmatch(r"DTSTAMP:\d{8}T\d{6}Z", line) for line in lines)
-    assert f"DTSTART;TZID={_UNIT_TIMEZONE}:{_wall_clock(_iso(base + timedelta(hours=1)), _UNIT_TIMEZONE)}" in lines
-    assert f"DTEND;TZID={_UNIT_TIMEZONE}:{_wall_clock(_iso(base + timedelta(hours=3)), _UNIT_TIMEZONE)}" in lines
-    assert f"SUMMARY:Show & Sell: {location_name} (Morning Shift)" in lines
+    assert f"DTSTART;TZID={_UNIT_TIMEZONE}:{_wall_clock(morning_start, _UNIT_TIMEZONE)}" in lines
+    assert f"DTEND;TZID={_UNIT_TIMEZONE}:{_wall_clock(morning_end, _UNIT_TIMEZONE)}" in lines
+    # An unlabelled slot adds no parenthetical to the SUMMARY and no Slot
+    # line to the DESCRIPTION — the location stands alone.
+    assert f"SUMMARY:Show & Sell: {location_name}" in lines
     assert f"LOCATION:{location_name}" in lines
     description = next(line for line in lines if line.startswith("DESCRIPTION:"))
     assert f"Unit: {unit_display_name}" in description
     assert f"\\nCampaign: {unit_campaign_name}" in description
-    assert "\\nSlot: Morning Shift" in description
+    assert "Slot:" not in description
 
-    # The scout fills Afternoon Shift (capacity 1) from the same page: the
+    # The scout fills the afternoon slot (capacity 1) from the same page: the
     # row reads 1 / 1 and carries the Full chip; cancelling it releases the
     # seat and the Sign Up button returns.
-    afternoon_row = ss.opportunity_slot_row(location_name, "Afternoon Shift")
+    afternoon_row = ss.opportunity_slot_row(location_name, afternoon_identity)
     signup_button = afternoon_row.get_by_role("button", name="Sign Up", exact=True)
     expect(signup_button).to_be_enabled(timeout=_SETTLE_TIMEOUT_MS)
     signup_button.click()
@@ -971,7 +990,7 @@ def test_slots_capacity_and_signup_ics(
     expect(afternoon_row).to_contain_text("1 / 1", timeout=_SETTLE_TIMEOUT_MS)
     expect(afternoon_row).to_contain_text(ShowAndSellPage._FULL_CHIP, timeout=_SETTLE_TIMEOUT_MS)
 
-    ss.cancel_signup_on_opportunities(location_name, "Afternoon Shift")
+    ss.cancel_signup_on_opportunities(location_name, afternoon_identity)
     expect(afternoon_row).to_contain_text("0 / 1", timeout=_SETTLE_TIMEOUT_MS)
     expect(afternoon_row.get_by_role("button", name="Sign Up", exact=True)).to_be_enabled(timeout=_SETTLE_TIMEOUT_MS)
 
@@ -1004,9 +1023,9 @@ def test_pre_start_cancellation_and_no_reschedule(
 
     The slot's window sits at ``[base+3h, base+4h)`` — inside this event's
     window and clear of the earlier tests' lingering scout commitments (the
-    SS-SM-06 signup whose slot window ends at ``base+3h`` of its own,
-    earlier base), so the signup's commitment-conflict check passes in any
-    test ordering.
+    SS-SM-06 signup's slot window ends at ``base+3h`` — adjacent half-open
+    windows do not overlap), so the signup's commitment-conflict check passes
+    in any test ordering.
     """
     unit_id = _require(_module_state, "unit_id")
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
@@ -1016,18 +1035,22 @@ def test_pre_start_cancellation_and_no_reschedule(
 
     location_name = f"Community Center {suffix}"
     renamed_name = f"Community Center Updated {suffix}"
-    slot_label = "Setup Crew"
+    event_start = _iso(base + timedelta(hours=2))
+    event_end = _iso(base + timedelta(hours=5))
     ss = ShowAndSellPage(owner_page)
     ss.goto_campaign(unit_id, unit_campaign_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
-    ss.create_event(location_name, _iso(base + timedelta(hours=2)), _iso(base + timedelta(hours=5)))
+    ss.create_event(location_name, event_start, event_end)
     event_id = ss.open_event(location_name)
     _show_sell_cleaner.track_show_and_sell(event_id)
 
     ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
-    ss.add_slot(slot_label, _iso(base + timedelta(hours=3)), _iso(base + timedelta(hours=4)), 2)
-    ss.signup_scout(slot_label, scout_name)
-    expect(ss.slot_card(slot_label)).to_contain_text("1 / 2", timeout=_SETTLE_TIMEOUT_MS)
+    slot_start = _iso(base + timedelta(hours=3))
+    slot_end = _iso(base + timedelta(hours=4))
+    ss.add_slot(slot_start, slot_end, 2, event_start)
+    slot_identity = ss.slot_window_text(slot_start, slot_end)
+    ss.signup_scout(slot_identity, scout_name)
+    expect(ss.slot_card(slot_identity)).to_contain_text("1 / 2", timeout=_SETTLE_TIMEOUT_MS)
 
     ss.goto_campaign(unit_id, unit_campaign_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
@@ -1062,4 +1085,4 @@ def test_pre_start_cancellation_and_no_reschedule(
 
     ss.goto_event(unit_id, unit_campaign_id, event_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
-    expect(ss.slot_card(slot_label)).to_contain_text(ShowAndSellPage._NO_SIGNUPS, timeout=_SETTLE_TIMEOUT_MS)
+    expect(ss.slot_card(slot_identity)).to_contain_text(ShowAndSellPage._NO_SIGNUPS, timeout=_SETTLE_TIMEOUT_MS)

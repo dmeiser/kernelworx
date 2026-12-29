@@ -1,18 +1,23 @@
 /**
  * Tests for EventSlotsAndSignupsSection (Show & Sell, slice 3C).
  *
- * Covers the slot list (label with the "Shift" fallback, the timezone-formatted
- * window, the capacity chip, the ACTIVE signups with seller-name display, the
- * "Confirmed: N min" chip, and Cancel Signup gated by the event status), the
- * empty state, the §4.3 slot management actions — offered on every unlocked
- * status (SCHEDULED, ACTIVE, ENDED, REOPENED) and gone on FINALIZED/CANCELLED
- * (Add Slot, Edit Slot, Delete Slot with its activeCount>0 disable, Sign Up
- * Scout with its full-slot/empty-roster disable) — the shrunk datetime-local
- * labels in the slot dialog, the add/edit slot dialogs (window and
- * capacity validation, prefill from the slot, and the upsert inputs with
- * expectedEventVersion / expectedSlotVersion), the signup dialog (selection
- * validation and the signup inputs), and the dismissible mutation-error alerts
- * for every mutation path.
+ * Covers the slot list (the time-derived window identity in the unit's
+ * timezone — never a label and never a generic "Shift" — the capacity chip,
+ * the ACTIVE signups with seller-name display, the "Confirmed: N min" chip,
+ * and Cancel Signup gated by the event status), the empty state, the §4.3
+ * slot management actions — offered on every unlocked status (SCHEDULED,
+ * ACTIVE, ENDED, REOPENED) and gone on FINALIZED/CANCELLED (Add Slot, Edit
+ * Slot, Delete Slot with its activeCount>0 disable, Sign Up Scout with its
+ * full-slot/empty-roster disable) — the add/edit slot dialogs: the shrunk
+ * time-input labels, the absence of any Label field, time-only start/end
+ * inheriting the event date, the unit-timezone conversion to ISO UTC
+ * instants (including the DST spring-forward-gap refusal), the legacy
+ * datetime-local mode for slots whose stored window falls off the event
+ * date, the stored label riding through an edit untouched, the prefill from
+ * the slot, and the upsert inputs with expectedEventVersion /
+ * expectedSlotVersion — the signup dialog (selection validation and the
+ * signup inputs), and the dismissible mutation-error alerts for every
+ * mutation path.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -21,6 +26,7 @@ import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
 import { EventSlotsAndSignupsSection } from '../../../src/components/showSell/EventSlotsAndSignupsSection';
+import { wallClockInTimezone } from '../../../src/lib/zoneTime';
 import {
   UPSERT_SHOW_AND_SELL_SLOT,
   DELETE_SHOW_AND_SELL_SLOT,
@@ -243,12 +249,20 @@ function renderSection(mocks: MockedResponse[], overrides: Partial<EventSlotsAnd
   return { ...utils, onChanged };
 }
 
-/** Converts an ISO instant to a datetime-local input value (mirrors the component's helper). */
-const toDateTimeLocal = (iso: string): string => {
-  const date = new Date(iso);
-  const pad = (value: number): string => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+/** The unit timezone every fixture renders in (January = CST, UTC-6). */
+const UNIT_TZ = 'America/Chicago';
+
+/**
+ * The datetime-local value the legacy slot dialog prefills for an ISO
+ * instant: the unit's wall clock, never the test runner's timezone.
+ */
+const legacyPrefill = (iso: string): string => {
+  const wall = wallClockInTimezone(iso, UNIT_TZ);
+  return `${wall.date}T${wall.time}`;
 };
+
+/** The time-only value a slot dialog prefills for an ISO instant (unit wall clock). */
+const timePrefill = (iso: string): string => wallClockInTimezone(iso, UNIT_TZ).time;
 
 /** Fills a slot dialog's start/end/capacity fields with the given raw values. */
 const fillSlotForm = (
@@ -264,13 +278,13 @@ const fillSlotForm = (
 };
 
 /**
- * Asserts a dialog's datetime-local field renders its label shrunk: the shrunk
+ * Asserts a dialog's start/end field renders its label shrunk: the shrunk
  * label sits above the input instead of on top of the native placeholder text
  * (the deployed-dialog overlap this lane fixed). Returns the field's input.
  */
-const expectShrunkDateTimeLabel = (dialog: HTMLElement, label: RegExp): HTMLElement => {
+const expectShrunkInput = (dialog: HTMLElement, label: RegExp, type: string): HTMLElement => {
   const input = within(dialog).getByLabelText(label);
-  expect(input).toHaveAttribute('type', 'datetime-local');
+  expect(input).toHaveAttribute('type', type);
   const formControl = input.closest('.MuiFormControl-root');
   expect(formControl).not.toBeNull();
   expect(formControl?.querySelector('label')).toHaveClass('MuiInputLabel-shrink');
@@ -295,23 +309,22 @@ describe('EventSlotsAndSignupsSection', () => {
     capturedCancelInput = undefined;
   });
 
-  test('lists slots with labels, windows, capacity chips, and ACTIVE signups', () => {
+  test('lists slots with time-derived windows, capacity chips, and ACTIVE signups', () => {
     renderSection([]);
 
     expect(screen.getByRole('heading', { name: 'Show & Sell Slots & Signups' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Add Slot$/ })).toBeInTheDocument();
 
-    // The labelled slot and the two "Shift" fallbacks.
-    expect(screen.getByText('Morning')).toBeInTheDocument();
-    expect(screen.getAllByText('Shift')).toHaveLength(2);
+    // Every slot's identity is its start–end window in the unit's timezone
+    // (America/Chicago, January = CST); the stored legacy label is never shown.
+    expect(screen.getAllByText('Jan 15, 2026, 9:00 AM – 11:30 AM')).toHaveLength(3);
+    expect(screen.queryByText('Morning')).not.toBeInTheDocument();
+    expect(screen.queryByText('Shift')).not.toBeInTheDocument();
 
     // Capacity chips.
     expect(screen.getByText('1 / 2')).toBeInTheDocument();
     expect(screen.getByText('1 / 1')).toBeInTheDocument();
     expect(screen.getByText('0 / 4')).toBeInTheDocument();
-
-    // The window formatted in the unit's timezone (America/Chicago, January = CST).
-    expect(screen.getAllByText('Jan 15, 2026, 9:00 AM – Jan 15, 2026, 11:30 AM')).toHaveLength(3);
 
     // ACTIVE signups: Alice on slot-1, Bob (profile id shown, confirmed minutes) on slot-2.
     expect(screen.getByText('Alice')).toBeInTheDocument();
@@ -378,8 +391,8 @@ describe('EventSlotsAndSignupsSection', () => {
       event: makeEvent({ status: lockedStatus, effectiveStatus: lockedStatus }),
     });
 
-    // Slots still render, but every management action is gone.
-    expect(screen.getByText('Morning')).toBeInTheDocument();
+    // Slots still render with their time-derived identity, but every management action is gone.
+    expect(screen.getAllByText('Jan 15, 2026, 9:00 AM – 11:30 AM')).toHaveLength(3);
     expect(screen.queryByRole('button', { name: /^Add Slot$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Edit Slot$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Delete Slot$/ })).not.toBeInTheDocument();
@@ -401,14 +414,14 @@ describe('EventSlotsAndSignupsSection', () => {
     await user.click(screen.getByRole('button', { name: /^Add Slot$/ }));
     const dialog = await screen.findByRole('dialog');
 
-    // The datetime-local labels render shrunk, clear of the native placeholder.
-    expectShrunkDateTimeLabel(dialog, /^Start/);
-    expectShrunkDateTimeLabel(dialog, /^End/);
+    // The time inputs render their labels shrunk, clear of the native placeholder,
+    // and the dialog collects no Label field at all.
+    expectShrunkInput(dialog, /^Start/, 'time');
+    expectShrunkInput(dialog, /^End/, 'time');
+    expect(within(dialog).queryByLabelText(/^Label$/)).toBeNull();
+    expect(screen.getByText(`Slots run on Jan 15, 2026 in ${UNIT_TZ}.`)).toBeInTheDocument();
 
-    const slotStartLocal = toDateTimeLocal('2026-01-15T18:00:00.000Z');
-    const slotEndLocal = toDateTimeLocal('2026-01-15T20:00:00.000Z');
-    const beforeStartLocal = toDateTimeLocal('2026-01-15T14:00:00.000Z');
-
+    // The event runs Jan 15 in the unit's timezone (15:00Z–23:00Z = 9:00 AM–5:00 PM CST).
     // Every validation branch, each error dismissed before the next attempt.
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
@@ -416,22 +429,22 @@ describe('EventSlotsAndSignupsSection', () => {
     });
     await dismissDialogAlert(user, dialog);
 
-    fillSlotForm(dialog, slotStartLocal, '', '');
+    fillSlotForm(dialog, '12:00', '', '');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
       expect(screen.getByText('Enter a valid end time.')).toBeInTheDocument();
     });
     await dismissDialogAlert(user, dialog);
 
-    fillSlotForm(dialog, slotEndLocal, slotStartLocal, '');
+    fillSlotForm(dialog, '14:00', '12:00', '');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
       expect(screen.getByText('The start time must be before the end time.')).toBeInTheDocument();
     });
     await dismissDialogAlert(user, dialog);
 
-    // Outside the event's [startAt, endAt] window.
-    fillSlotForm(dialog, beforeStartLocal, slotEndLocal, '3');
+    // Outside the event's [startAt, endAt] window: 08:00 CST is 14:00Z, before the 15:00Z event start.
+    fillSlotForm(dialog, '08:00', '14:00', '3');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
       expect(screen.getByText('The slot window must be within the Show & Sell start and end times.')).toBeInTheDocument();
@@ -439,7 +452,7 @@ describe('EventSlotsAndSignupsSection', () => {
     await dismissDialogAlert(user, dialog);
 
     // A decimal capacity is not a whole number.
-    fillSlotForm(dialog, slotStartLocal, slotEndLocal, '1.5');
+    fillSlotForm(dialog, '12:00', '14:00', '1.5');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
       expect(screen.getByText('Capacity must be a whole number from 1 to 100.')).toBeInTheDocument();
@@ -447,7 +460,7 @@ describe('EventSlotsAndSignupsSection', () => {
     await dismissDialogAlert(user, dialog);
 
     // Above the 100 cap.
-    fillSlotForm(dialog, slotStartLocal, slotEndLocal, '101');
+    fillSlotForm(dialog, '12:00', '14:00', '101');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
       expect(screen.getAllByText(/Capacity must be a whole number from 1 to 100/).length).toBeGreaterThanOrEqual(1);
@@ -455,15 +468,16 @@ describe('EventSlotsAndSignupsSection', () => {
     await dismissDialogAlert(user, dialog);
 
     // Below 1.
-    fillSlotForm(dialog, slotStartLocal, slotEndLocal, '0');
+    fillSlotForm(dialog, '12:00', '14:00', '0');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
     await waitFor(() => {
       expect(screen.getByText(/Capacity must be a whole number from 1 to 100/)).toBeInTheDocument();
     });
     await dismissDialogAlert(user, dialog);
 
-    // A valid form with no label: the optional label submits as null.
-    fillSlotForm(dialog, slotStartLocal, slotEndLocal, '3');
+    // A valid form: the times convert through the unit's timezone to ISO UTC
+    // instants, and the submission carries no label.
+    fillSlotForm(dialog, '12:00', '14:00', '3');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
 
     await waitFor(() => {
@@ -487,7 +501,40 @@ describe('EventSlotsAndSignupsSection', () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
-  test('the edit slot dialog prefills from the slot and saves with slot ids and versions', async () => {
+  test('the add slot dialog refuses a wall time that does not exist in the unit zone (DST gap)', async () => {
+    const user = userEvent.setup();
+    // US DST starts 2026-03-08: local clocks jump 02:00 -> 03:00 in America/Chicago,
+    // so 02:30 never occurs and the conversion must refuse it.
+    renderSection([upsertMock()], {
+      event: makeEvent({
+        startAt: '2026-03-08T15:00:00.000Z',
+        endAt: '2026-03-08T23:00:00.000Z',
+      }),
+    });
+
+    await user.click(screen.getByRole('button', { name: /^Add Slot$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    fillSlotForm(dialog, '02:30', '12:00', '2');
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+    await waitFor(() => {
+      expect(screen.getByText('Enter a valid start time.')).toBeInTheDocument();
+    });
+    await dismissDialogAlert(user, dialog);
+
+    // The next valid time on the same date saves normally (11:30 CDT = 16:30Z).
+    fillSlotForm(dialog, '11:30', '12:00', '2');
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+    await waitFor(() => {
+      expect(capturedUpsertInput).toMatchObject({
+        startAt: '2026-03-08T16:30:00.000Z',
+        endAt: '2026-03-08T17:00:00.000Z',
+        label: null,
+      });
+    });
+  });
+
+  test('the edit slot dialog has no label field, prefills unit-zone times, and saves with ids, versions, and the carried label', async () => {
     const user = userEvent.setup();
     const { onChanged } = renderSection([upsertMock()]);
 
@@ -495,9 +542,10 @@ describe('EventSlotsAndSignupsSection', () => {
     const dialog = await screen.findByRole('dialog');
 
     expect(screen.getByRole('heading', { name: 'Edit Slot' })).toBeInTheDocument();
-    expect(within(dialog).getByLabelText(/^Label$/)).toHaveValue('Morning');
-    expect(within(dialog).getByLabelText(/^Start/)).toHaveValue(toDateTimeLocal('2026-01-15T15:00:00.000Z'));
-    expect(within(dialog).getByLabelText(/^End/)).toHaveValue(toDateTimeLocal('2026-01-15T17:30:00.000Z'));
+    // No Label field exists, and the times prefill from the unit's wall clock.
+    expect(within(dialog).queryByLabelText(/^Label$/)).toBeNull();
+    expect(within(dialog).getByLabelText(/^Start/)).toHaveValue(timePrefill('2026-01-15T15:00:00.000Z'));
+    expect(within(dialog).getByLabelText(/^End/)).toHaveValue(timePrefill('2026-01-15T17:30:00.000Z'));
     expect(within(dialog).getByLabelText(/^Capacity/)).toHaveValue(2);
 
     fireEvent.change(within(dialog).getByLabelText(/^Capacity/), { target: { value: '3' } });
@@ -507,6 +555,7 @@ describe('EventSlotsAndSignupsSection', () => {
       expect(capturedUpsertInput).toBeDefined();
       expect(onChanged).toHaveBeenCalledTimes(1);
     });
+    // The stored legacy label rides through the edit untouched.
     expect(capturedUpsertInput).toMatchObject({
       label: 'Morning',
       startAt: '2026-01-15T15:00:00.000Z',
@@ -520,20 +569,73 @@ describe('EventSlotsAndSignupsSection', () => {
     });
   });
 
-  test('the edit dialog prefills a blank label for an unlabelled slot and Cancel writes nothing', async () => {
+  test('a legacy slot off the event date keeps datetime-local inputs and saves its full window', async () => {
+    const user = userEvent.setup();
+    // A legacy multi-day event (Jan 15 11:00 PM – Jan 16 6:00 AM Chicago) whose
+    // stored slot falls entirely on the day AFTER the event's date: the dialog
+    // must keep full datetime-local inputs instead of forcing the event date.
+    const { onChanged } = renderSection([upsertMock()], {
+      event: makeEvent({
+        startAt: '2026-01-16T05:00:00.000Z',
+        endAt: '2026-01-16T12:00:00.000Z',
+        slots: [
+          makeSlot({
+            slotId: 'slot-legacy',
+            label: 'Legacy Shift',
+            startAt: '2026-01-16T06:00:00.000Z',
+            endAt: '2026-01-16T08:00:00.000Z',
+            capacity: 2,
+            activeCount: 0,
+            version: 21,
+          }),
+        ],
+      }),
+    });
+
+    await user.click(screen.getByRole('button', { name: /^Edit Slot$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    // The stored window falls on Jan 16, not the event's Jan 15: full
+    // datetime-local inputs prefilled from the unit's wall clock, never the
+    // event date, and the dialog explains itself.
+    expectShrunkInput(dialog, /^Start/, 'datetime-local');
+    expectShrunkInput(dialog, /^End/, 'datetime-local');
+    expect(within(dialog).getByLabelText(/^Start/)).toHaveValue(legacyPrefill('2026-01-16T06:00:00.000Z'));
+    expect(within(dialog).getByLabelText(/^End/)).toHaveValue(legacyPrefill('2026-01-16T08:00:00.000Z'));
+    expect(screen.getByText('This slot keeps full date-and-time inputs: its stored window does not fall on the event date.')).toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByLabelText(/^Capacity/), { target: { value: '4' } });
+    await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
+
+    await waitFor(() => {
+      expect(capturedUpsertInput).toBeDefined();
+      expect(onChanged).toHaveBeenCalledTimes(1);
+    });
+    // The full stored window round-trips through the unit's timezone, label included.
+    expect(capturedUpsertInput).toMatchObject({
+      label: 'Legacy Shift',
+      startAt: '2026-01-16T06:00:00.000Z',
+      endAt: '2026-01-16T08:00:00.000Z',
+      capacity: 4,
+      slotId: 'slot-legacy',
+      expectedSlotVersion: 21,
+    });
+  });
+
+  test('the edit dialog prefills times for an unlabelled slot, offers no label field, and Cancel writes nothing', async () => {
     const user = userEvent.setup();
     renderSection([]);
 
     await user.click(screen.getAllByRole('button', { name: /^Edit Slot$/ })[1]);
     const dialog = await screen.findByRole('dialog');
 
-    // slot-2 has no label: the input prefills blank.
-    expect(within(dialog).getByLabelText(/^Label$/)).toHaveValue('');
+    // slot-2 has no label: there is no label field to prefill at all.
+    expect(within(dialog).queryByLabelText(/^Label$/)).toBeNull();
+    expect(within(dialog).getByLabelText(/^Start/)).toHaveValue(timePrefill('2026-01-15T15:00:00.000Z'));
     expect(within(dialog).getByLabelText(/^Capacity/)).toHaveValue(1);
 
-    // Typing a label updates the form state...
-    await user.type(within(dialog).getByLabelText(/^Label$/), 'Evening');
-    expect(within(dialog).getByLabelText(/^Label$/)).toHaveValue('Evening');
+    // Editing the capacity updates the form state...
+    await user.type(within(dialog).getByLabelText(/^Capacity/), '2');
 
     // ...but Cancel still writes nothing.
     await user.click(within(dialog).getByRole('button', { name: /^Cancel$/ }));
@@ -641,12 +743,7 @@ describe('EventSlotsAndSignupsSection', () => {
 
     await user.click(screen.getByRole('button', { name: /^Add Slot$/ }));
     const dialog = await screen.findByRole('dialog');
-    fillSlotForm(
-      dialog,
-      toDateTimeLocal('2026-01-15T18:00:00.000Z'),
-      toDateTimeLocal('2026-01-15T20:00:00.000Z'),
-      '3',
-    );
+    fillSlotForm(dialog, '12:00', '14:00', '3');
     await user.click(within(dialog).getByRole('button', { name: /^Save Slot$/ }));
 
     await waitFor(() => {
