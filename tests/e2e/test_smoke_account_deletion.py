@@ -12,7 +12,7 @@ Safety model — identical to the password-change lane
 (``test_smoke_pass_change.py``, FLOW-AUTH-06):
 
 * the happy path deletes a per-run THROWAWAY Cognito user it creates itself
-  (``admin_create_user`` + ``MessageActions=["SUPPRESS"]`` — no welcome email,
+  (``admin_create_user`` + ``MessageAction="SUPPRESS"`` — no welcome email,
   no daily-quota burn — then a permanent known password), so the shared
   TEST_OWNER/CONTRIBUTOR/READONLY identities are never mutated and a
   mid-test failure cannot lock anyone out;
@@ -74,7 +74,14 @@ def _create_throwaway_user(cognito, pool_id: str, email: str, password: str) -> 
         Username=email,
         UserAttributes=[{"Name": "email", "Value": email}],
         TemporaryPassword=password,
-        MessageActions=["SUPPRESS"],
+        # Singular + string: Cognito's AdminCreateUser parameter is
+        # ``MessageAction`` (scripts/create-ephemeral-test-users.sh passes
+        # ``--message-action SUPPRESS``). The plural list form was rejected
+        # by botocore's client-side param validation on the first live
+        # ephemeral run (PR #1259, run 52427338150) before any network I/O;
+        # tests/unit/test_smoke_pass_change_provisioning.py now guards it
+        # for both throwaway-user helpers.
+        MessageAction="SUPPRESS",
     )
     cognito.admin_set_user_password(UserPoolId=pool_id, Username=email, Password=password, Permanent=True)
 

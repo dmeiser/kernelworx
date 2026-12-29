@@ -1,6 +1,17 @@
 # cspell:ignore elts
-"""Offline regression guard: FLOW-AUTH-06's provisioning calls must match the
-real Cognito service model.
+"""Offline regression guard: the throwaway-user provisioning helpers must
+match the real Cognito service model.
+
+Both throwaway-user helpers that share one provisioning sequence are under
+guard:
+
+* ``tests/e2e/test_smoke_pass_change.py`` (FLOW-AUTH-06) — the original
+  victim of the plural-param bug;
+* ``tests/e2e/test_smoke_account_deletion.py`` (FLOW-ADMIN-06) — its helper
+  was written by copying the pre-fix pass_change helper, so it carried the
+  SAME ``MessageActions`` bug into the account-deletion proof (commit
+  67baf779, fixed in the follow-up). One guard, both sources, so neither
+  helper can regress the parameter names the live client validates.
 
 The first live ephemeral proof run (PR #1259, run 52427338150, artifact
 ``frontend-proof-evidence`` 18107672761) failed at step 0 of
@@ -38,22 +49,45 @@ import ast
 from pathlib import Path
 
 import boto3
+import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_SOURCE = _REPO_ROOT / "tests" / "e2e" / "test_smoke_pass_change.py"
 
-# The provisioning sequence, mirroring scripts/create-ephemeral-test-users.sh:
+#: The throwaway-user helpers under guard, keyed by short id (the
+#: parametrize ids). Both run the same provisioning sequence (create with a
+#: suppressed message action + permanent password, delete in finally), so a
+#: new throwaway-user e2e module must be added here to have its admin_*
+#: calls validated offline.
+_SOURCES: dict[str, Path] = {
+    "account_deletion": _REPO_ROOT / "tests" / "e2e" / "test_smoke_account_deletion.py",
+    "pass_change": _REPO_ROOT / "tests" / "e2e" / "test_smoke_pass_change.py",
+}
+
+# The expected admin_* call sequence per source, in source-line order.
+# The provisioning prefix mirrors scripts/create-ephemeral-test-users.sh:
 # create with a suppressed message action + temporary password, set it
-# permanent, delete in the finally block.
-_EXPECTED_SEQUENCE = ["admin_create_user", "admin_set_user_password", "admin_delete_user"]
+# permanent, delete in the finally block. The account-deletion module adds
+# the verification read (admin_get_user after the UI flow deleted the user)
+# and its definition order puts admin_delete_user (defined in the helper
+# block) before the happy path's admin_get_user. A new admin_* call in
+# either helper must be added here explicitly — silent drift fails the guard.
+_EXPECTED_SEQUENCES: dict[str, list[str]] = {
+    "pass_change": ["admin_create_user", "admin_set_user_password", "admin_delete_user"],
+    "account_deletion": [
+        "admin_create_user",
+        "admin_set_user_password",
+        "admin_delete_user",
+        "admin_get_user",
+    ],
+}
 
 
-def _admin_calls() -> list[tuple[str, int, dict[str, ast.expr]]]:
-    """Every ``<client>.admin_*(...)`` call in the test source, in source order.
+def _admin_calls(source: Path) -> list[tuple[str, int, dict[str, ast.expr]]]:
+    """Every ``<client>.admin_*(...)`` call in *source*, in source order.
 
     Returns ``(operation, lineno, keyword->value-node)`` tuples.
     """
-    tree = ast.parse(_SOURCE.read_text(encoding="utf-8"))
+    tree = ast.parse(source.read_text(encoding="utf-8"))
     calls: list[tuple[str, int, dict[str, ast.expr]]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr.startswith("admin_"):
@@ -73,8 +107,8 @@ def _client():
     )
 
 
-def _call_named(operation: str) -> dict[str, ast.expr]:
-    matches = [(lineno, kwargs) for op, lineno, kwargs in _admin_calls() if op == operation]
+def _call_named(source: Path, operation: str) -> dict[str, ast.expr]:
+    matches = [(lineno, kwargs) for op, lineno, kwargs in _admin_calls(source) if op == operation]
     assert len(matches) == 1, f"expected exactly one {operation} call, got {len(matches)}"
     return matches[0][1]
 
@@ -83,19 +117,21 @@ def _is_literal(node: ast.expr, value: object) -> bool:
     return isinstance(node, ast.Constant) and node.value == value
 
 
-def test_admin_calls_match_the_cognito_service_model() -> None:
+@pytest.mark.parametrize("source_id", sorted(_SOURCES))
+def test_admin_calls_match_the_cognito_service_model(source_id: str) -> None:
     """Every parameter the helper sends exists in the real Admin* input shapes.
 
     This is the guard that would have caught run 52427338150's
-    ``Unknown parameter in input: "MessageActions"`` offline.
+    ``Unknown parameter in input: "MessageActions"`` offline — for BOTH
+    throwaway-user helpers.
     """
     client = _client()
     model = client.meta.service_model
     # The service model keys operations by API name (``AdminCreateUser``);
     # this mapping is exactly what the client itself uses to resolve a method.
     api_names = client.meta.method_to_api_mapping
-    calls = _admin_calls()
-    assert [op for op, _, _ in calls] == _EXPECTED_SEQUENCE, (
+    calls = _admin_calls(_SOURCES[source_id])
+    assert [op for op, _, _ in calls] == _EXPECTED_SEQUENCES[source_id], (
         f"provisioning sequence drifted: {[op for op, _, _ in calls]}"
     )
     for operation, lineno, keywords in calls:
@@ -108,14 +144,15 @@ def test_admin_calls_match_the_cognito_service_model() -> None:
         )
 
 
-def test_create_user_suppresses_messages_with_the_singular_param() -> None:
+@pytest.mark.parametrize("source_id", sorted(_SOURCES))
+def test_create_user_suppresses_messages_with_the_singular_param(source_id: str) -> None:
     """``MessageAction="SUPPRESS"`` scalar; no plural form, no delivery media.
 
     The SUPPRESS contract is "no message at all": a delivery-mediums list
     alongside it would either be rejected or quietly re-enable messaging, and
     the daily-email-quota guarantee in the test's docstring depends on it.
     """
-    create = _call_named("admin_create_user")
+    create = _call_named(_SOURCES[source_id], "admin_create_user")
     assert "MessageActions" not in create, "the plural list form is what killed run 52427338150"
     assert _is_literal(create.get("MessageAction"), "SUPPRESS"), (
         'MessageAction must be the scalar string "SUPPRESS" '
@@ -124,7 +161,8 @@ def test_create_user_suppresses_messages_with_the_singular_param() -> None:
     assert "DesiredDeliveryMediums" not in create
 
 
-def test_password_is_provisioned_permanently_and_consistently() -> None:
+@pytest.mark.parametrize("source_id", sorted(_SOURCES))
+def test_password_is_provisioned_permanently_and_consistently(source_id: str) -> None:
     """The temporary and permanent passwords are the SAME value, set permanent.
 
     A mismatch (or a non-permanent set) would leave the user in
@@ -132,8 +170,9 @@ def test_password_is_provisioned_permanently_and_consistently() -> None:
     initial password — would fail with a new-password challenge instead of
     reaching /home.
     """
-    create = _call_named("admin_create_user")
-    set_password = _call_named("admin_set_user_password")
+    source = _SOURCES[source_id]
+    create = _call_named(source, "admin_create_user")
+    set_password = _call_named(source, "admin_set_user_password")
     assert _is_literal(set_password.get("Permanent"), True), "admin_set_user_password must set Permanent=True"
     temp = create.get("TemporaryPassword")
     final = set_password.get("Password")
@@ -147,9 +186,10 @@ def test_password_is_provisioned_permanently_and_consistently() -> None:
     )
 
 
-def test_user_attributes_carry_the_email_identity() -> None:
+@pytest.mark.parametrize("source_id", sorted(_SOURCES))
+def test_user_attributes_carry_the_email_identity(source_id: str) -> None:
     """The email attribute is the caller-supplied identity (login username)."""
-    create = _call_named("admin_create_user")
+    create = _call_named(_SOURCES[source_id], "admin_create_user")
     attrs = create.get("UserAttributes")
     assert isinstance(attrs, ast.List) and len(attrs.elts) == 1, (
         "UserAttributes must be exactly one attribute (the email)"
