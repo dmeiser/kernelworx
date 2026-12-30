@@ -12,6 +12,23 @@
     }
   ],
   "dictionaries": ["kernelworx-words"],
+  "words": [
+    "eids",
+    "eventbridge",
+    "hexdigest",
+    "icalendar",
+    "nocal",
+    "noloc",
+    "pkey",
+    "presigning",
+    "putobject",
+    "PYEOF",
+    "Remy",
+    "restapi",
+    "skey",
+    "subtab",
+    "subtabs"
+  ],
   "flagWords": ["Kernelworx"],
   "_comment": "Kernelworx (mixed case) is deprecated and flagged; kernelworx (lowercase) is the AWS resource-name token; KernelWorx (PascalCase) is the brand name",
   "ignorePaths": [

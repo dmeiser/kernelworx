@@ -27,6 +27,7 @@ import {
   countVisibleBusyIndicators,
   createLoadingRequestTracker,
   createNetworkActivityTracker,
+  installDisableAnimations,
   verifyDistBuildConfig,
   waitForSettled,
 } from '../visual/harness.mjs';
@@ -1563,6 +1564,70 @@ describe('createLoadingRequestTracker and waitForSettled', () => {
     } finally {
       (globalThis as { window?: unknown }).window = prevWindow;
       (globalThis as { document?: unknown }).document = prevDocument;
+    }
+  });
+});
+
+describe('installDisableAnimations', () => {
+  it('serves animations-off CSS via a same-origin stylesheet link instead of an inline style tag', async () => {
+    let routePattern: string | undefined;
+    let routeHandler: ((route: { fulfill: (opts: unknown) => unknown }) => unknown) | undefined;
+    let initScript: (() => void) | undefined;
+
+    const page = {
+      route: async (
+        pattern: string,
+        handler: (route: { fulfill: (opts: unknown) => unknown }) => unknown,
+      ) => {
+        routePattern = pattern;
+        routeHandler = handler;
+      },
+      addInitScript: async (fn: () => void) => {
+        initScript = fn;
+      },
+    };
+
+    await installDisableAnimations(page);
+
+    expect(routePattern).toBe('**/__kw_disable_animations.css');
+    let fulfilled: Record<string, unknown> | undefined;
+    await routeHandler!({
+      fulfill: async (opts: Record<string, unknown>) => {
+        fulfilled = opts;
+      },
+    });
+    expect(fulfilled?.status).toBe(200);
+    expect(fulfilled?.contentType).toBe('text/css; charset=utf-8');
+    expect(String(fulfilled?.body)).toContain('animation-duration: 0s !important');
+
+    const prevDocument = globalThis.document;
+    const appended: Array<Record<string, unknown>> = [];
+    const listeners: Record<string, () => void> = {};
+    const fakeDocument = {
+      head: { appendChild: (el: Record<string, unknown>) => appended.push(el) },
+      documentElement: null,
+      getElementById: (id: string) => appended.find((el) => el.id === id) ?? null,
+      createElement: () => ({}) as Record<string, unknown>,
+      addEventListener: (event: string, cb: () => void) => {
+        listeners[event] = cb;
+      },
+    };
+    (globalThis as { document?: unknown }).document = fakeDocument;
+    try {
+      initScript!();
+      listeners.DOMContentLoaded();
+      expect(appended).toHaveLength(1);
+      expect(appended[0]).toMatchObject({
+        id: '__kw_disable_animations__',
+        rel: 'stylesheet',
+        href: '/__kw_disable_animations.css',
+      });
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        (globalThis as { document?: unknown }).document = prevDocument;
+      }
     }
   });
 });

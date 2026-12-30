@@ -493,7 +493,10 @@ def test_index_html_carries_the_only_site_csp():
     assert "ws:" not in connect_src
     assert "wss:" not in connect_src
 
+    assert "'unsafe-inline'" not in csp
+
     directives = {part.strip() for part in csp.split(";") if part.strip()}
+    assert "style-src 'self'" in directives
     assert "base-uri 'self'" in directives
     assert "form-action 'self'" in directives
     assert "object-src 'none'" in directives

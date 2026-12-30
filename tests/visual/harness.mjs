@@ -593,20 +593,28 @@ export async function waitForSettled(
   );
 }
 
-async function installDisableAnimations(page) {
-  await page.addInitScript((css) => {
+export async function installDisableAnimations(page) {
+  await page.route('**/__kw_disable_animations.css', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'text/css; charset=utf-8',
+      body: DISABLE_ANIMATIONS_CSS,
+    }),
+  );
+  await page.addInitScript(() => {
     const inject = () => {
       if (document.getElementById('__kw_disable_animations__')) return;
-      const style = document.createElement('style');
-      style.id = '__kw_disable_animations__';
-      style.textContent = css;
-      (document.head || document.documentElement).appendChild(style);
+      const link = document.createElement('link');
+      link.id = '__kw_disable_animations__';
+      link.rel = 'stylesheet';
+      link.href = '/__kw_disable_animations.css';
+      (document.head || document.documentElement).appendChild(link);
     };
     if (document.head || document.documentElement) {
       inject();
     }
     document.addEventListener('DOMContentLoaded', inject, { once: true });
-  }, DISABLE_ANIMATIONS_CSS);
+  });
 }
 
 export function getDomMaskSelectorsForRoute(diffManifest, routePath, viewportLabel = null) {
