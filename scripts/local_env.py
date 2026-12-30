@@ -51,6 +51,26 @@ HEALTH_PATH = "/_floci/health"
 HEALTH_TIMEOUT_SECONDS = 60.0
 HEALTH_POLL_SECONDS = 1.0
 
+_FLOCI_CONTAINER_ENV = {
+    "FLOCI_DOCKER_HOST_OVERRIDE": "127.0.0.1",
+    "FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK": "host",
+    "FLOCI_SERVICES_LAMBDA_HONOUR_ARCHITECTURES": "false",
+    "FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS": "true",
+}
+
+_ROUTE_LAMBDA_KEYS = {
+    "/api/v1/account": "account-operations",
+    "/api/v1/admin": "admin-operations",
+    "/api/v1/profiles": "profile-sharing-operations",
+    "/api/v1/catalogs": "catalog-operations",
+    "/api/v1/campaigns": "campaign-order-operations",
+    "/api/v1/payments": "payment-operations",
+    "/api/v1/units": "unit-operations",
+    "/api/v1/inventory": "inventory-operations",
+    "/api/v1/show-and-sells": "show-and-sell-operations",
+    "/api/v1/datasets": "dataset-operations",
+}
+
 DEFAULT_PORT = 4173
 LOCAL_TIMEZONE = "America/Denver"
 LOCAL_PASSWORD = "LocalDev!Popcorn2026"
@@ -131,8 +151,12 @@ def floci_is_healthy() -> bool:
     return _probe_http_status(f"{FLOCI_ENDPOINT}{HEALTH_PATH}", timeout=2.0) == 200
 
 
+def _find_container_runtime() -> str | None:
+    return os.environ.get("CONTAINER_RUNTIME") or shutil.which("podman") or shutil.which("docker")
+
+
 def _container_runtime() -> str:
-    runtime = os.environ.get("CONTAINER_RUNTIME") or shutil.which("podman") or shutil.which("docker")
+    runtime = _find_container_runtime()
     if not runtime:
         raise RuntimeError(
             "Floci is not running and neither podman nor docker was found. "
@@ -149,9 +173,48 @@ def _docker_socket_mount() -> str:
     return "/var/run/docker.sock:/var/run/docker.sock"
 
 
+def _warn_if_reused_floci_misconfigured() -> None:
+    runtime = _find_container_runtime()
+    if not runtime:
+        return
+    try:
+        inspect = subprocess.run(
+            [runtime, "container", "inspect", CONTAINER_NAME],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        if inspect.returncode != 0:
+            return
+        data = json.loads(inspect.stdout)
+    except OSError, subprocess.TimeoutExpired, ValueError:
+        return
+    if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+        return
+
+    info = data[0]
+    host_config = info.get("HostConfig")
+    network_mode = host_config.get("NetworkMode") if isinstance(host_config, dict) else None
+    config = info.get("Config")
+    raw_env = config.get("Env") if isinstance(config, dict) else None
+    env_entries = {entry for entry in raw_env if isinstance(entry, str)} if isinstance(raw_env, list) else set()
+
+    problems: list[str] = []
+    if network_mode != "host":
+        problems.append(f"NetworkMode={network_mode!r} (expected 'host')")
+    for key, value in _FLOCI_CONTAINER_ENV.items():
+        if f"{key}={value}" not in env_entries:
+            problems.append(f"missing env {key}={value}")
+    if problems:
+        print(f"Warning: reused Floci container configuration issue: {', '.join(problems)}")
+        print(f"Fix: {Path(runtime).name} rm -f floci && make local")
+
+
 def ensure_floci_running() -> None:
     if floci_is_healthy():
         print(f"Reusing running Floci at {FLOCI_ENDPOINT}")
+        _warn_if_reused_floci_misconfigured()
         return
 
     runtime = _container_runtime()
@@ -168,12 +231,7 @@ def ensure_floci_running() -> None:
         if Path(runtime).name == "podman":
             run_cmd.extend(["--security-opt", "label=disable"])
         run_cmd.extend(["-v", _docker_socket_mount()])
-        for key, value in (
-            ("FLOCI_DOCKER_HOST_OVERRIDE", "127.0.0.1"),
-            ("FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK", "host"),
-            ("FLOCI_SERVICES_LAMBDA_HONOUR_ARCHITECTURES", "false"),
-            ("FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS", "true"),
-        ):
+        for key, value in _FLOCI_CONTAINER_ENV.items():
             run_cmd.extend(["-e", f"{key}={value}"])
         run_cmd.append(FLOCI_IMAGE)
         _run_checked(run_cmd)
@@ -184,6 +242,46 @@ def ensure_floci_running() -> None:
             return
         time.sleep(HEALTH_POLL_SECONDS)
     raise RuntimeError(f"Floci did not become healthy at {FLOCI_ENDPOINT}{HEALTH_PATH} within 60 seconds")
+
+
+def _lambda_layer_current(repo_root: Path) -> bool:
+    layer_dir = repo_root / ".build" / "lambda-layer"
+    python_dir = layer_dir / "python"
+    req_file = layer_dir / "requirements.txt"
+    if not (python_dir.is_dir() and req_file.is_file()):
+        return False
+    try:
+        if not any(p.name.endswith(".dist-info") for p in python_dir.iterdir()):
+            return False
+        if not (python_dir / "jinja2").is_dir():
+            return False
+        expected = req_file.read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+    try:
+        proc = subprocess.run(
+            ["uv", "export", "--no-dev", "--format", "requirements.txt", "--no-hashes"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return False
+    if proc.returncode != 0:
+        return False
+    return expected == proc.stdout
+
+
+def ensure_lambda_layer(*, skip_apply: bool = False) -> None:
+    if _lambda_layer_current(REPO_ROOT):
+        return
+    print("Building Lambda dependency layer (scripts/build-lambda-layer.sh)...")
+    _run_checked(["bash", str(REPO_ROOT / "scripts" / "build-lambda-layer.sh")], cwd=REPO_ROOT)
+    if skip_apply:
+        print("Note: Lambda layer was rebuilt; re-run `make local` without SKIP_APPLY=1 to deploy it to Floci.")
 
 
 def load_tofu_stack(skip_apply: bool = False) -> dict[str, Any]:
@@ -1232,6 +1330,52 @@ def serve_frontend(port: int, rest_api_id: str) -> int:
     return 0
 
 
+def _diagnose_502(path: str) -> str:
+    matches = [prefix for prefix in _ROUTE_LAMBDA_KEYS if path == prefix or path.startswith(f"{prefix}/")]
+    lambda_key = _ROUTE_LAMBDA_KEYS[max(matches, key=len)] if matches else None
+
+    if lambda_key is not None:
+        try:
+            logs = boto3.client("logs", **_boto3_kwargs(FLOCI_ENDPOINT))
+            log_group = f"/aws/lambda/kernelworx-{lambda_key}-ue1-floci"
+            streams_resp = logs.describe_log_streams(
+                logGroupName=log_group, orderBy="LastEventTime", descending=True, limit=1
+            )
+            streams = streams_resp.get("logStreams") or []
+            stream_name = streams[0].get("logStreamName") if streams and isinstance(streams[0], dict) else None
+            if stream_name:
+                events_resp = logs.get_log_events(
+                    logGroupName=log_group, logStreamName=stream_name, startFromHead=False, limit=25
+                )
+                messages = [
+                    str(event["message"]).strip()
+                    for event in (events_resp.get("events") or [])
+                    if isinstance(event, dict) and str(event.get("message") or "").strip()
+                ]
+                if messages:
+                    return "\n".join(messages[-25:])
+        except Exception:
+            pass
+
+    runtime = _find_container_runtime()
+    if runtime:
+        try:
+            proc = subprocess.run(
+                [runtime, "logs", "--tail", "25", CONTAINER_NAME],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+            lines = [line for line in combined.splitlines() if line.strip()]
+            if lines:
+                return "\n".join(lines[-25:])
+        except Exception:
+            pass
+    return ""
+
+
 def _parse_port(raw: str) -> int:
     try:
         port = int(raw)
@@ -1257,6 +1401,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         ensure_floci_running()
+        ensure_lambda_layer(skip_apply=args.skip_apply)
         stack = load_tofu_stack(skip_apply=args.skip_apply)
         build_frontend(args.port, stack)
         summary = seed_demo_data(stack, args.port, reset=args.reset)
@@ -1264,6 +1409,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.no_serve:
             return 0
         return serve_frontend(args.port, str(stack["rest_api_id"]))
+    except LocalApiError as exc:
+        print(f"Local bring-up failed: {exc}", file=sys.stderr)
+        if exc.status == 502:
+            try:
+                diagnostics = _diagnose_502(exc.path)
+            except Exception:
+                diagnostics = ""
+            if diagnostics:
+                print(diagnostics, file=sys.stderr)
+        return 1
     except Exception as exc:
         print(f"Local bring-up failed: {exc}", file=sys.stderr)
         return 1

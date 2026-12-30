@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import signal
 import stat
 import subprocess
@@ -132,6 +133,7 @@ def test_cli_parser_rejects_invalid_ports(value: str) -> None:
 def test_main_runs_pipeline_and_serves(monkeypatch: pytest.MonkeyPatch, stack: dict[str, Any]) -> None:
     calls: list[Any] = []
     monkeypatch.setattr(le, "ensure_floci_running", lambda: calls.append("floci"))
+    monkeypatch.setattr(le, "ensure_lambda_layer", lambda skip_apply=False: calls.append(("layer", skip_apply)))
     monkeypatch.setattr(le, "load_tofu_stack", lambda skip_apply=False: calls.append(("tofu", skip_apply)) or stack)
     monkeypatch.setattr(le, "build_frontend", lambda port, s: calls.append(("build", port)))
     monkeypatch.setattr(
@@ -145,6 +147,7 @@ def test_main_runs_pipeline_and_serves(monkeypatch: pytest.MonkeyPatch, stack: d
     assert le.main(["--port", "4180", "--reset", "--skip-apply"]) == 0
     assert calls == [
         "floci",
+        ("layer", True),
         ("tofu", True),
         ("build", 4180),
         ("seed", 4180, True),
@@ -157,6 +160,7 @@ def test_main_no_serve_and_failure_paths(
     monkeypatch: pytest.MonkeyPatch, stack: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(le, "ensure_floci_running", lambda: None)
+    monkeypatch.setattr(le, "ensure_lambda_layer", lambda skip_apply=False: None)
     monkeypatch.setattr(le, "load_tofu_stack", lambda skip_apply=False: stack)
     monkeypatch.setattr(le, "build_frontend", lambda port, s: None)
     monkeypatch.setattr(le, "seed_demo_data", lambda s, port, reset=False: {"admin_totp_secret": "SECRET"})
@@ -203,10 +207,19 @@ def test_health_probe_uses_timeout_2_and_accepts_only_200(monkeypatch: pytest.Mo
 
 def test_ensure_floci_reuses_healthy_without_runtime_calls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(le, "floci_is_healthy", lambda: True)
+    monkeypatch.setattr(le, "_find_container_runtime", lambda: None)
     run = MagicMock()
     monkeypatch.setattr(subprocess, "run", run)
     le.ensure_floci_running()
     run.assert_not_called()
+
+
+def test_ensure_floci_reused_healthy_invokes_config_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(le, "floci_is_healthy", lambda: True)
+    warn = MagicMock()
+    monkeypatch.setattr(le, "_warn_if_reused_floci_misconfigured", warn)
+    le.ensure_floci_running()
+    warn.assert_called_once_with()
 
 
 def test_ensure_floci_starts_existing_container(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1268,3 +1281,436 @@ def test_print_banner_shows_urls_logins_totp_secret_and_live_code(capsys: pytest
     assert secret in out
     assert le._totp_code(secret) in out
     assert "RESET=1 make local" in out
+
+
+# ---------------------------------------------------------------------------
+# Lambda layer freshness and auto-build
+# ---------------------------------------------------------------------------
+
+
+def _populate_layer(repo_root: Path, req_text: str = "jinja2==3.1.4\n") -> tuple[Path, Path]:
+    layer_dir = repo_root / ".build" / "lambda-layer"
+    python_dir = layer_dir / "python"
+    python_dir.mkdir(parents=True)
+    (python_dir / "jinja2").mkdir()
+    (python_dir / "jinja2-3.1.4.dist-info").mkdir()
+    req_file = layer_dir / "requirements.txt"
+    req_file.write_text(req_text, encoding="utf-8")
+    return python_dir, req_file
+
+
+def test_lambda_layer_current_true_when_matching(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    req_text = "jinja2==3.1.4\nmarkupsafe==3.0.2\n"
+    _populate_layer(tmp_path, req_text)
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append((cmd, kwargs))
+        return _cp(cmd, 0, stdout=req_text)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert le._lambda_layer_current(tmp_path) is True
+    assert calls == [
+        (
+            ["uv", "export", "--no-dev", "--format", "requirements.txt", "--no-hashes"],
+            {"cwd": tmp_path, "capture_output": True, "text": True, "check": False, "timeout": 60},
+        )
+    ]
+
+
+def test_lambda_layer_current_false_when_python_dir_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _populate_layer(tmp_path)
+    shutil.rmtree(tmp_path / ".build" / "lambda-layer" / "python")
+    run = MagicMock()
+    monkeypatch.setattr(subprocess, "run", run)
+    assert le._lambda_layer_current(tmp_path) is False
+    run.assert_not_called()
+
+
+def test_lambda_layer_current_false_when_requirements_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _, req_file = _populate_layer(tmp_path)
+    req_file.unlink()
+    run = MagicMock()
+    monkeypatch.setattr(subprocess, "run", run)
+    assert le._lambda_layer_current(tmp_path) is False
+    run.assert_not_called()
+
+
+def test_lambda_layer_current_false_when_placeholder_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    python_dir, _ = _populate_layer(tmp_path)
+    for child in python_dir.iterdir():
+        if child.is_dir():
+            shutil.rmtree(child)
+    (python_dir / ".placeholder").touch()
+    monkeypatch.setattr(subprocess, "run", MagicMock())
+    assert le._lambda_layer_current(tmp_path) is False
+
+
+def test_lambda_layer_current_false_when_jinja2_missing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    python_dir, _ = _populate_layer(tmp_path)
+    (python_dir / "jinja2").rmdir()
+    assert le._lambda_layer_current(tmp_path) is False
+
+
+def test_lambda_layer_current_false_when_requirements_differ(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _populate_layer(tmp_path, "jinja2==3.1.4\n")
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: _cp(cmd, 0, stdout="jinja2==3.1.5\n"))
+    assert le._lambda_layer_current(tmp_path) is False
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    ["nonzero", "os_error", "timeout"],
+)
+def test_lambda_layer_current_false_when_uv_export_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str
+) -> None:
+    _populate_layer(tmp_path)
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if outcome == "nonzero":
+            return _cp(cmd, 1, stderr="export failed")
+        if outcome == "os_error":
+            raise OSError("uv missing")
+        raise subprocess.TimeoutExpired(cmd, 60)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert le._lambda_layer_current(tmp_path) is False
+
+
+def test_lambda_layer_current_handles_oserror_on_filesystem(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _, req_file = _populate_layer(tmp_path)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: _cp(cmd, 0, stdout=req_file.read_text()))
+
+    original_iterdir = Path.iterdir
+
+    def failing_iterdir(self: Path) -> Any:
+        if self.name == "python":
+            raise OSError("unreadable dir")
+        return original_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", failing_iterdir)
+    assert le._lambda_layer_current(tmp_path) is False
+
+    monkeypatch.undo()
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: _cp(cmd, 0, stdout=req_file.read_text()))
+    original_read_text = Path.read_text
+
+    def failing_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == req_file:
+            raise OSError("unreadable file")
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", failing_read_text)
+    assert le._lambda_layer_current(tmp_path) is False
+
+
+def test_ensure_lambda_layer_skips_when_current(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(le, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(le, "_lambda_layer_current", lambda root: True)
+    checked = MagicMock()
+    monkeypatch.setattr(le, "_run_checked", checked)
+    le.ensure_lambda_layer(skip_apply=True)
+    checked.assert_not_called()
+    assert capsys.readouterr().out == ""
+
+
+def test_ensure_lambda_layer_builds_when_stale(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(le, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(le, "_lambda_layer_current", lambda root: False)
+    checked = MagicMock(return_value=_cp(["bash"]))
+    monkeypatch.setattr(le, "_run_checked", checked)
+
+    le.ensure_lambda_layer(skip_apply=False)
+    checked.assert_called_once_with(["bash", str(tmp_path / "scripts" / "build-lambda-layer.sh")], cwd=tmp_path)
+    out = capsys.readouterr().out
+    assert "Building Lambda dependency layer (scripts/build-lambda-layer.sh)..." in out
+    assert "SKIP_APPLY=1" not in out
+
+    checked.reset_mock()
+    le.ensure_lambda_layer(skip_apply=True)
+    checked.assert_called_once_with(["bash", str(tmp_path / "scripts" / "build-lambda-layer.sh")], cwd=tmp_path)
+    assert "SKIP_APPLY=1" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Reused Floci container configuration warning
+# ---------------------------------------------------------------------------
+
+
+def _inspect_json(network_mode: str = "host", env: list[str] | None = None) -> str:
+    if env is None:
+        env = [f"{k}={v}" for k, v in le._FLOCI_CONTAINER_ENV.items()]
+    return json.dumps([{"HostConfig": {"NetworkMode": network_mode}, "Config": {"Env": env}}])
+
+
+def test_warn_if_reused_floci_silent_when_config_matches(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CONTAINER_RUNTIME", "/usr/bin/podman")
+    run = MagicMock(return_value=_cp(["podman"], 0, stdout=_inspect_json()))
+    monkeypatch.setattr(subprocess, "run", run)
+    le._warn_if_reused_floci_misconfigured()
+    assert capsys.readouterr().out == ""
+    assert run.call_args[0][0] == ["/usr/bin/podman", "container", "inspect", "floci"]
+    assert run.call_args[1]["timeout"] == 10
+
+
+@pytest.mark.parametrize(
+    ("network_mode", "drop_env", "expected_fragment"),
+    [
+        ("bridge", None, "NetworkMode"),
+        ("host", "FLOCI_DOCKER_HOST_OVERRIDE", "FLOCI_DOCKER_HOST_OVERRIDE"),
+        ("host", "FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK", "FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK"),
+        ("host", "FLOCI_SERVICES_LAMBDA_HONOUR_ARCHITECTURES", "FLOCI_SERVICES_LAMBDA_HONOUR_ARCHITECTURES"),
+        ("host", "FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS", "FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS"),
+    ],
+)
+def test_warn_if_reused_floci_warns_with_fix_command(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    network_mode: str,
+    drop_env: str | None,
+    expected_fragment: str,
+) -> None:
+    monkeypatch.setenv("CONTAINER_RUNTIME", "/usr/bin/docker")
+    env = [f"{k}={v}" for k, v in le._FLOCI_CONTAINER_ENV.items() if k != drop_env]
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kw: _cp(cmd, 0, stdout=_inspect_json(network_mode=network_mode, env=env)),
+    )
+    le._warn_if_reused_floci_misconfigured()
+    out = capsys.readouterr().out
+    assert "Warning:" in out
+    assert expected_fragment in out
+    assert "docker rm -f floci && make local" in out
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "no_runtime",
+        "nonzero",
+        "invalid_json",
+        "not_list",
+        "empty_list",
+        "os_error",
+        "timeout",
+    ],
+)
+def test_warn_if_reused_floci_silent_on_lookup_failures(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], result: str
+) -> None:
+    if result == "no_runtime":
+        monkeypatch.delenv("CONTAINER_RUNTIME", raising=False)
+        monkeypatch.setattr(le.shutil, "which", lambda name: None)
+    else:
+        monkeypatch.setenv("CONTAINER_RUNTIME", "/usr/bin/docker")
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if result == "nonzero":
+            return _cp(cmd, 1, stderr="no such container")
+        if result == "invalid_json":
+            return _cp(cmd, 0, stdout="{not json")
+        if result == "not_list":
+            return _cp(cmd, 0, stdout="{}")
+        if result == "empty_list":
+            return _cp(cmd, 0, stdout="[]")
+        if result == "os_error":
+            raise OSError("exec failed")
+        if result == "timeout":
+            raise subprocess.TimeoutExpired(cmd, 10)
+        raise AssertionError(f"unexpected subprocess call: {cmd}")
+
+    run = MagicMock(side_effect=fake_run)
+    monkeypatch.setattr(subprocess, "run", run)
+    le._warn_if_reused_floci_misconfigured()
+    assert capsys.readouterr().out == ""
+    if result == "no_runtime":
+        run.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# HTTP 502 diagnostics
+# ---------------------------------------------------------------------------
+
+
+def test_route_lambda_keys_cover_expected_prefixes() -> None:
+    assert le._ROUTE_LAMBDA_KEYS == {
+        "/api/v1/account": "account-operations",
+        "/api/v1/admin": "admin-operations",
+        "/api/v1/profiles": "profile-sharing-operations",
+        "/api/v1/catalogs": "catalog-operations",
+        "/api/v1/campaigns": "campaign-order-operations",
+        "/api/v1/payments": "payment-operations",
+        "/api/v1/units": "unit-operations",
+        "/api/v1/inventory": "inventory-operations",
+        "/api/v1/show-and-sells": "show-and-sell-operations",
+        "/api/v1/datasets": "dataset-operations",
+    }
+
+
+@pytest.mark.parametrize(
+    ("path", "lambda_key"),
+    [
+        ("/api/v1/account/me", "account-operations"),
+        ("/api/v1/admin", "admin-operations"),
+        ("/api/v1/profiles/p1/invites", "profile-sharing-operations"),
+        ("/api/v1/catalogs", "catalog-operations"),
+        ("/api/v1/campaigns/c1/orders", "campaign-order-operations"),
+        ("/api/v1/payments/methods", "payment-operations"),
+        ("/api/v1/units/u1", "unit-operations"),
+        ("/api/v1/inventory/unit-campaigns/uc1", "inventory-operations"),
+        ("/api/v1/show-and-sells/ss1", "show-and-sell-operations"),
+        ("/api/v1/datasets/d1", "dataset-operations"),
+    ],
+)
+def test_diagnose_502_returns_cloudwatch_messages(monkeypatch: pytest.MonkeyPatch, path: str, lambda_key: str) -> None:
+    logs = MagicMock()
+    logs.describe_log_streams.return_value = {"logStreams": [{"logStreamName": "stream-1"}]}
+    logs.get_log_events.return_value = {
+        "events": [
+            {"message": "line 1"},
+            {"message": ""},
+            {"message": "   "},
+            {"message": "ImportError: No module named jinja2"},
+        ]
+    }
+    client_factory = MagicMock(return_value=logs)
+    monkeypatch.setattr(le.boto3, "client", client_factory)
+    container_run = MagicMock()
+    monkeypatch.setattr(subprocess, "run", container_run)
+
+    result = le._diagnose_502(path)
+    assert result == "line 1\nImportError: No module named jinja2"
+    client_factory.assert_called_once_with("logs", **le._boto3_kwargs(le.FLOCI_ENDPOINT))
+    log_group = f"/aws/lambda/kernelworx-{lambda_key}-ue1-floci"
+    logs.describe_log_streams.assert_called_once_with(
+        logGroupName=log_group, orderBy="LastEventTime", descending=True, limit=1
+    )
+    logs.get_log_events.assert_called_once_with(
+        logGroupName=log_group, logStreamName="stream-1", startFromHead=False, limit=25
+    )
+    container_run.assert_not_called()
+
+
+def test_diagnose_502_limits_to_last_25_messages(monkeypatch: pytest.MonkeyPatch) -> None:
+    logs = MagicMock()
+    logs.describe_log_streams.return_value = {"logStreams": [{"logStreamName": "stream-1"}]}
+    logs.get_log_events.return_value = {"events": [{"message": f"msg-{i}"} for i in range(30)]}
+    monkeypatch.setattr(le.boto3, "client", lambda *a, **kw: logs)
+    result = le._diagnose_502("/api/v1/account")
+    assert result.splitlines() == [f"msg-{i}" for i in range(5, 30)]
+
+
+@pytest.mark.parametrize("scenario", ["no_streams", "no_events", "cw_raises", "unknown_route"])
+def test_diagnose_502_falls_back_to_container_logs(monkeypatch: pytest.MonkeyPatch, scenario: str) -> None:
+    logs = MagicMock()
+    if scenario == "no_streams":
+        logs.describe_log_streams.return_value = {"logStreams": []}
+    elif scenario == "no_events":
+        logs.describe_log_streams.return_value = {"logStreams": [{"logStreamName": "s"}]}
+        logs.get_log_events.return_value = {"events": [{"message": ""}]}
+    elif scenario == "cw_raises":
+        logs.describe_log_streams.side_effect = RuntimeError("logs unavailable")
+
+    client_factory = MagicMock(return_value=logs)
+    monkeypatch.setattr(le.boto3, "client", client_factory)
+    monkeypatch.setattr(le, "_find_container_runtime", lambda: "/usr/bin/podman")
+    seen: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(cmd)
+        return _cp(cmd, 0, stdout="lambda stdout error\n\n", stderr="lambda stderr error\n")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    path = "/api/v1/unmatched" if scenario == "unknown_route" else "/api/v1/account/me"
+    result = le._diagnose_502(path)
+    assert result.splitlines() == ["lambda stdout error", "lambda stderr error"]
+    assert seen == [["/usr/bin/podman", "logs", "--tail", "25", "floci"]]
+    if scenario == "unknown_route":
+        client_factory.assert_not_called()
+
+
+def test_diagnose_502_never_crashes_when_all_sources_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(le.boto3, "client", MagicMock(side_effect=RuntimeError("no cw")))
+    monkeypatch.setattr(le, "_find_container_runtime", lambda: "/usr/bin/docker")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        MagicMock(side_effect=subprocess.TimeoutExpired(["docker", "logs"], 10)),
+    )
+    assert le._diagnose_502("/api/v1/account/me") == ""
+
+    monkeypatch.setattr(le, "_find_container_runtime", lambda: None)
+    monkeypatch.setattr(subprocess, "run", MagicMock(side_effect=OSError("no runtime")))
+    assert le._diagnose_502("/api/v1/account/me") == ""
+
+
+def test_main_502_prints_diagnostics_and_returns_1(
+    monkeypatch: pytest.MonkeyPatch, stack: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(le, "ensure_floci_running", lambda: None)
+    monkeypatch.setattr(le, "ensure_lambda_layer", lambda skip_apply=False: None)
+    monkeypatch.setattr(le, "load_tofu_stack", lambda skip_apply=False: stack)
+    monkeypatch.setattr(le, "build_frontend", lambda port, s: None)
+
+    def fail_seed(s: dict[str, Any], port: int, reset: bool = False) -> dict[str, str]:
+        raise le.LocalApiError("GET", "/api/v1/account/me", 502, {"message": "Bad Gateway"}, "Bad Gateway")
+
+    monkeypatch.setattr(le, "seed_demo_data", fail_seed)
+    diagnose = MagicMock(return_value="Traceback: missing jinja2")
+    monkeypatch.setattr(le, "_diagnose_502", diagnose)
+
+    assert le.main(["--no-serve"]) == 1
+    diagnose.assert_called_once_with("/api/v1/account/me")
+    err = capsys.readouterr().err
+    assert "Local bring-up failed: GET /api/v1/account/me failed with HTTP 502" in err
+    assert "Traceback: missing jinja2" in err
+
+
+def test_main_non_502_local_api_error_skips_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, stack: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(le, "ensure_floci_running", lambda: None)
+    monkeypatch.setattr(le, "ensure_lambda_layer", lambda skip_apply=False: None)
+    monkeypatch.setattr(le, "load_tofu_stack", lambda skip_apply=False: stack)
+    monkeypatch.setattr(le, "build_frontend", lambda port, s: None)
+
+    def fail_seed(s: dict[str, Any], port: int, reset: bool = False) -> dict[str, str]:
+        raise le.LocalApiError("POST", "/api/v1/orders", 409, {}, "conflict")
+
+    monkeypatch.setattr(le, "seed_demo_data", fail_seed)
+    diagnose = MagicMock(return_value="should not print")
+    monkeypatch.setattr(le, "_diagnose_502", diagnose)
+
+    assert le.main(["--no-serve"]) == 1
+    diagnose.assert_not_called()
+    err = capsys.readouterr().err
+    assert "HTTP 409" in err
+    assert "should not print" not in err
+
+
+def test_main_502_survives_diagnostic_failure(
+    monkeypatch: pytest.MonkeyPatch, stack: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(le, "ensure_floci_running", lambda: None)
+    monkeypatch.setattr(le, "ensure_lambda_layer", lambda skip_apply=False: None)
+    monkeypatch.setattr(le, "load_tofu_stack", lambda skip_apply=False: stack)
+    monkeypatch.setattr(le, "build_frontend", lambda port, s: None)
+    monkeypatch.setattr(
+        le,
+        "seed_demo_data",
+        lambda *a, **kw: (_ for _ in ()).throw(le.LocalApiError("GET", "/api/v1/account/me", 502, {}, "bad")),
+    )
+    monkeypatch.setattr(le, "_diagnose_502", MagicMock(side_effect=RuntimeError("diag exploded")))
+
+    assert le.main(["--no-serve"]) == 1
+    err = capsys.readouterr().err
+    assert "HTTP 502" in err
+    assert "diag exploded" not in err
