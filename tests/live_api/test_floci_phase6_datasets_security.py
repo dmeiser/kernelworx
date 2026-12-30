@@ -167,7 +167,7 @@ class DatasetLiveContext(ShowAndSellLiveContext):
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "expectedVersion": self.event_version(owner, event_id),
-            "returnsByProductId": returns,
+            "returnLines": returns,
             "actualCashCents": actual_cash_cents,
             "discrepancyExplanation": "Phase 6 dataset test cash count note",
         }
@@ -571,7 +571,7 @@ def test_datasets_scout_campaign_dataset_access_and_redaction(ctx: DatasetLiveCo
         inv.owner,
         inv.uc_id,
         eid,
-        [{"productId": inv.product_id, "actualReturnQty": 1}],
+        [{"productId": inv.product_id, "actualReturnQty": 1, "varianceReason": "Missing booth boxes"}],
         actual_cash_cents=1500,
     )
     own_order = ctx.create_order(

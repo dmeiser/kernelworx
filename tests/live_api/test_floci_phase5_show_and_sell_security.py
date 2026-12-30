@@ -613,7 +613,10 @@ def test_show_and_sell_auth_csrf_tenancy_read_collab_and_redaction(
         ):
             denied = _send_tiered(ctx, tier, method, path, token=actor_token, payload=payload)
             assert denied.status == 404, f"{label} {method} {path} -> {denied.status}: {denied.raw}"
-            assert denied.body["errorCode"] == "NOT_FOUND", denied.raw
+            if tier == "ui" and path.endswith("/shell"):
+                assert denied.headers.get("x-kw-swap-404") == "1" and "Not Found" in denied.raw, denied.raw
+            else:
+                assert denied.body["errorCode"] == "NOT_FOUND", denied.raw
 
     # READ collaborator denied 403 on participant opportunities and signup/cancel (REST v1 + HTMX UI).
     for tier, method, path, payload in participant_routes:
@@ -1609,9 +1612,11 @@ def test_we_owe_lifecycle_cancel_rules_price_rejection_and_ui_xss(ctx: ShowAndSe
         _assert_html_ok(html_resp)
         _assert_no_store(html_resp)
         assert XSS_PAYLOAD not in html_resp.raw, f"Unescaped XSS payload on {path}"
-        if path.endswith(
-            ("/unit-campaigns/" + uc_seg, "/we-owe", "/opportunities", "/shell", "/slots", "/sales", "/print")
-        ):
+        if path.endswith("/print"):
+            assert "\\u003cscript\\u003ealert(1)\\u003c/script\\u003e" in html_resp.raw, (
+                f"Expected JSON-escaped XSS payload on {path}"
+            )
+        elif path.endswith(("/unit-campaigns/" + uc_seg, "/we-owe", "/opportunities", "/shell", "/slots", "/sales")):
             assert XSS_ESCAPED in html_resp.raw, f"Expected escaped XSS payload on {path}"
 
     # Cancel future event cleanly before startAt.
@@ -2587,13 +2592,14 @@ def test_phase9_zero_slot_slots_bulk_reschedule_and_work(ctx: ShowAndSellLiveCon
     owner_token = sc.inv.owner.id_token
     uc_id = sc.inv.uc_id
 
-    # Single-day create with 0 slots and 0 initial products.
+    # Single-day create with 0 slots and 0 initial products (minute-aligned like UI create).
+    base_future = datetime.now(UTC).replace(second=0, microsecond=0)
     ev0 = ctx.create_event(
         sc.inv.owner,
         uc_id,
         location_name="Phase 9 Zero Slot",
-        start_at=_iso_offset(24),
-        end_at=_iso_offset(28),
+        start_at=(base_future + timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        end_at=(base_future + timedelta(hours=28)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         product_ids=[],
         slots=[],
     )
