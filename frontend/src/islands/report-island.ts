@@ -1,4 +1,4 @@
-import { buildSignupIcs } from '../lib/buildSignupIcs';
+import { buildSignupsIcs, type SignupIcsInput } from '../lib/buildSignupIcs';
 import {
   buildInventoryAndCouncilReport,
   buildScoutCampaignReport,
@@ -10,14 +10,17 @@ import {
 import {
   downloadAsCSV,
   downloadAsXLSX,
+  downloadBlob,
   downloadTableAsCSV,
   downloadTablesAsCSV,
-  downloadTableAsXLSX,
+  downloadTablesAsXLSX,
   formatCents,
   formatPhone,
+  withExtension,
 } from '../lib/reportExport';
 import { isSafeQrImageUrl } from '../lib/urlSafety';
 import type {
+  CalendarDataEntry,
   CalendarDataResponse,
   ReportAddress,
   ReportCell,
@@ -29,7 +32,7 @@ import type {
   UnitCampaignOrderLine,
 } from '../types/reports';
 import { clearEl, createCallout, createIcon, createSpinner, el } from '../shell/dom';
-import { authenticatedFetch } from '../shell/htmxBridge';
+import { authenticatedFetch, getAuthEpoch } from '../shell/htmxBridge';
 import { showToast } from '../shell/toast';
 
 type NormalizedReportOrder = ReportOrder & { totalAmountCents: number };
@@ -39,12 +42,7 @@ type OrdersPayload = { orders?: RawReportOrder[]; nextToken?: string | null } | 
 type ViewerMode = 'campaign' | 'unit-campaign' | 'show-and-sell';
 type UnitReportTab = 'Show & Sells' | 'Sellers' | 'Inventory & Council Needs' | 'We Owe';
 
-const UNIT_REPORT_TABS: UnitReportTab[] = [
-  'Show & Sells',
-  'Sellers',
-  'Inventory & Council Needs',
-  'We Owe',
-];
+const UNIT_REPORT_TABS: UnitReportTab[] = ['Show & Sells', 'Sellers', 'Inventory & Council Needs', 'We Owe'];
 
 const DESKTOP_BREAKPOINT = 900;
 const MAX_FETCH_ATTEMPTS = 3;
@@ -56,6 +54,12 @@ function isAbortError(err: unknown): boolean {
 
 function shouldApplyLoadError(signal: AbortSignal, err: unknown): boolean {
   return !signal.aborted && !isAbortError(err);
+}
+
+function advanceNextToken(nextToken: string | undefined, seenTokens: Set<string>): string | undefined {
+  if (!nextToken || seenTokens.has(nextToken)) return undefined;
+  seenTokens.add(nextToken);
+  return nextToken;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -95,7 +99,12 @@ function cellText(cell: ReportCell): string {
   return cell == null ? '' : String(cell);
 }
 
-function renderCells(table: ReportTableModel, cells: ReportCell[], tag: 'td' | 'th', boldIdx: number): HTMLTableCellElement[] {
+function renderCells(
+  table: ReportTableModel,
+  cells: ReportCell[],
+  tag: 'td' | 'th',
+  boldIdx: number,
+): HTMLTableCellElement[] {
   return cells.map((cell, idx) => {
     const baseClass = alignClass(table, idx);
     const boldClass = idx === boldIdx ? 'kw-font-bold' : '';
@@ -132,10 +141,7 @@ export function buildReportTableElement(table: ReportTableModel, boldHeader = ''
 function tableSection(table: ReportTableModel, boldHeader = ''): HTMLElement {
   return el('section', {
     className: 'kw-report-table-section kw-stack',
-    children: [
-      el('h6', { className: 'kw-h6', text: table.title }),
-      buildReportTableElement(table, boldHeader),
-    ],
+    children: [el('h6', { className: 'kw-h6', text: table.title }), buildReportTableElement(table, boldHeader)],
   });
 }
 
@@ -349,43 +355,27 @@ function buildErrorWithRetry(message: string, onRetry: () => void): HTMLDivEleme
   });
 }
 
-function downloadIcsBlob(ics: string, fileName: string): void {
-  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  try {
-    const link = el('a', { attrs: { href: url, download: fileName, hidden: true } });
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
-function safeIcsPart(raw: string): string {
-  return raw.replace(/[^A-Za-z0-9._-]/g, '-') || 'shift';
+function entryToSignupIcsInput(entry: CalendarDataEntry, data: CalendarDataResponse): SignupIcsInput {
+  const fallbackTz = textOr(data.timezone, 'UTC');
+  return {
+    uid: entry.uid,
+    showAndSellId: entry.showAndSellId,
+    slotId: textOr(entry.slotId, 'shift'),
+    profileId: data.profileId,
+    summary: textOr(entry.summary, 'Show & Sell Shift'),
+    locationName: entry.locationName,
+    address: entry.address,
+    startAt: entry.startAt,
+    endAt: entry.endAt,
+    timezone: textOr(entry.timezone, fallbackTz),
+  };
 }
 
 function downloadCalendarEntries(data: CalendarDataResponse): number {
   const entries = arrOrEmpty(data.entries);
-  const fallbackTz = textOr(data.timezone, 'UTC');
-  for (const entry of entries) {
-    downloadIcsBlob(
-      buildSignupIcs({
-        uid: entry.uid,
-        showAndSellId: entry.showAndSellId,
-        slotId: textOr(entry.slotId, 'shift'),
-        profileId: data.profileId,
-        summary: textOr(entry.summary, 'Show & Sell Shift'),
-        locationName: entry.locationName,
-        address: entry.address,
-        startAt: entry.startAt,
-        endAt: entry.endAt,
-        timezone: textOr(entry.timezone, fallbackTz),
-      }),
-      `show-and-sell-${safeIcsPart(textOr(entry.slotId, entry.showAndSellId))}.ics`,
-    );
-  }
+  if (entries.length === 0) return 0;
+  const ics = buildSignupsIcs(entries.map((entry) => entryToSignupIcsInput(entry, data)));
+  downloadBlob(new Blob([ics], { type: 'text/calendar;charset=utf-8' }), withExtension('show-and-sell-shifts', '.ics'));
   return entries.length;
 }
 
@@ -410,10 +400,13 @@ export class KwReportViewer extends HTMLElement {
   private showAndSellId = '';
   private canCalendar = false;
   private orders: NormalizedReportOrder[] = [];
+  private ordersError = false;
   private loading = true;
   private tableExpanded = false;
-  private abortController: AbortController | null = null;
+  private abortCtrl: AbortController | null = null;
   private scoutAbort: AbortController | null = null;
+  private icsAbort: AbortController | null = null;
+  private exportAbort: AbortController | null = null;
 
   private scoutDataset: ScoutCampaignDataset | null = null;
   private scoutError = false;
@@ -421,11 +414,29 @@ export class KwReportViewer extends HTMLElement {
   private ucDataset: UnitCampaignDataset | null = null;
   private orderLines: UnitCampaignOrderLine[] = [];
   private ssDataset: ShowAndSellDataset | null = null;
+  private availableVersions: ShowAndSellDataset['availableFinalizationVersions'] = [];
   private selectedVersion = '';
   private datasetError = false;
   private activeTab: UnitReportTab = 'Show & Sells';
 
+  private readonly handleAuthCleared = (): void => {
+    this.abortAllControllers();
+    this.orders = [];
+    this.ordersError = false;
+    this.ucDataset = null;
+    this.orderLines = [];
+    this.ssDataset = null;
+    this.scoutDataset = null;
+    this.datasetError = false;
+    this.scoutError = false;
+    this.availableVersions = [];
+    this.selectedVersion = '';
+    this.loading = false;
+    clearEl(this);
+  };
+
   connectedCallback(): void {
+    document.addEventListener('kw:auth-cleared', this.handleAuthCleared);
     this.campaignId = this.getAttribute('data-campaign-id') ?? '';
     this.unitCampaignId = (this.getAttribute('data-unit-campaign-id') ?? '').trim();
     this.mode = parseViewerMode(this.getAttribute('data-mode'));
@@ -433,6 +444,9 @@ export class KwReportViewer extends HTMLElement {
     this.canCalendar = this.getAttribute('data-can-calendar') === 'true';
     this.tableExpanded = window.innerWidth >= DESKTOP_BREAKPOINT;
     this.orders = [];
+    this.ordersError = false;
+    this.orderLines = [];
+    this.availableVersions = [];
     this.loading = true;
     this.datasetError = false;
     this.ucDataset = null;
@@ -446,9 +460,18 @@ export class KwReportViewer extends HTMLElement {
   }
 
   disconnectedCallback(): void {
-    this.abortController?.abort();
-    this.abortController = null;
-    this.scoutAbort?.abort();
+    document.removeEventListener('kw:auth-cleared', this.handleAuthCleared);
+    this.abortAllControllers();
+  }
+
+  private abortAllControllers(): void {
+    for (const controller of [this.abortCtrl, this.scoutAbort, this.icsAbort, this.exportAbort]) {
+      controller?.abort();
+    }
+    this.abortCtrl = null;
+    this.scoutAbort = null;
+    this.icsAbort = null;
+    this.exportAbort = null;
   }
 
   private startLoad(): void {
@@ -465,13 +488,32 @@ export class KwReportViewer extends HTMLElement {
   }
 
   private beginSignal(): AbortSignal {
-    this.abortController?.abort();
+    this.abortCtrl?.abort();
     const controller = new AbortController();
-    this.abortController = controller;
+    this.abortCtrl = controller;
     return controller.signal;
   }
 
+  private beginExportSignal(): AbortSignal {
+    this.exportAbort?.abort();
+    const controller = new AbortController();
+    this.exportAbort = controller;
+    return controller.signal;
+  }
 
+  private isRunActive(signal: AbortSignal, startEpoch: number): boolean {
+    return !signal.aborted && this.isConnected && getAuthEpoch() === startEpoch;
+  }
+
+  private isMainRunCurrent(signal: AbortSignal, startEpoch: number): boolean {
+    return this.abortCtrl?.signal === signal && this.isRunActive(signal, startEpoch);
+  }
+
+  private finishMainLoad(): void {
+    this.abortCtrl = null;
+    this.loading = false;
+    this.render();
+  }
 
   private async fetchOrdersPage(
     signal: AbortSignal,
@@ -479,75 +521,89 @@ export class KwReportViewer extends HTMLElement {
   ): Promise<{ orders: NormalizedReportOrder[]; nextToken?: string | null }> {
     const qs = new URLSearchParams({ limit: '100' });
     if (nextToken) qs.set('nextToken', nextToken);
-    const res = await authenticatedFetch(`/api/v1/campaigns/${encodeURIComponent(this.campaignId)}/orders?${qs}`, {
-      signal,
-    });
-    if (!res.ok) throw new Error(`Failed to load orders (${res.status})`);
-    return buildOrdersSummaryPayload((await res.json()) as OrdersPayload);
+    const url = `/api/v1/campaigns/${encodeURIComponent(this.campaignId)}/orders?${qs}`;
+    const raw = await fetchJsonWithRetry(url, signal);
+    return buildOrdersSummaryPayload(raw as OrdersPayload);
   }
 
   private async collectAllOrders(signal: AbortSignal): Promise<NormalizedReportOrder[]> {
     const collected: NormalizedReportOrder[] = [];
+    const seenTokens = new Set<string>();
     let nextToken: string | undefined;
     do {
       const page = await this.fetchOrdersPage(signal, nextToken);
       collected.push(...page.orders);
-      nextToken = page.nextToken ?? undefined;
+      nextToken = advanceNextToken(page.nextToken ?? undefined, seenTokens);
     } while (nextToken && !signal.aborted);
     return collected;
   }
 
-  private handleLoadFailure(err: unknown, signal: AbortSignal): void {
-    if (signal.aborted || isAbortError(err)) return;
+  private handleOrdersFailure(err: unknown, signal: AbortSignal, startEpoch: number): void {
+    if (!this.isMainRunCurrent(signal, startEpoch) || !shouldApplyLoadError(signal, err)) return;
     this.orders = [];
+    this.ordersError = true;
     showToast('An internal error occurred. Please try again.', 'error');
-  }
-
-  private finishLoad(signal: AbortSignal): void {
-    if (this.abortController?.signal !== signal) return;
-    this.abortController = null;
-    this.loading = false;
-    this.render();
+    this.finishMainLoad();
   }
 
   private async loadOrders(): Promise<void> {
     const signal = this.beginSignal();
+    const startEpoch = getAuthEpoch();
     this.loading = true;
+    this.ordersError = false;
     this.render();
     try {
       const collected = await this.collectAllOrders(signal);
-      if (!signal.aborted) this.orders = collected;
+      if (!this.isMainRunCurrent(signal, startEpoch)) return;
+      this.orders = collected;
+      this.finishMainLoad();
     } catch (err: unknown) {
-      this.handleLoadFailure(err, signal);
-    } finally {
-      this.finishLoad(signal);
+      this.handleOrdersFailure(err, signal, startEpoch);
     }
   }
 
+  private isScoutRunCurrent(controller: AbortController, startEpoch: number): boolean {
+    return this.scoutAbort === controller && this.isRunActive(controller.signal, startEpoch);
+  }
+
   private async loadScoutDataset(): Promise<void> {
+    this.scoutAbort?.abort();
     const controller = new AbortController();
-    const signal = controller.signal;
+    const startEpoch = getAuthEpoch();
     this.scoutAbort = controller;
     this.scoutError = false;
     this.render();
     try {
-      const url = `/api/v1/datasets/scout-campaigns/${encodeURIComponent(this.campaignId)}/dataset`;
-      const res = await authenticatedFetch(url, { signal: controller.signal });
-      if (!res.ok) throw new Error(`Failed to load scout dataset (${res.status})`);
-      const data = (await res.json()) as ScoutCampaignDataset;
-      if (signal.aborted) return;
+      const url = `/api/v1/datasets/scout-campaigns/${encodeURIComponent(this.campaignId)}/dataset?includeOrders=false`;
+      const data = (await fetchJsonWithRetry(url, controller.signal)) as ScoutCampaignDataset;
+      if (!this.isScoutRunCurrent(controller, startEpoch)) return;
       this.scoutDataset = data;
-        this.render();
-    } catch (err: unknown) {
-      if (!shouldApplyLoadError(signal, err)) return;
-      this.scoutDataset = null;
-        this.scoutError = true;
+      this.scoutAbort = null;
       this.render();
+    } catch (err: unknown) {
+      this.handleScoutFailure(err, controller, startEpoch);
     }
+  }
+
+  private handleScoutFailure(err: unknown, controller: AbortController, startEpoch: number): void {
+    if (!this.isScoutRunCurrent(controller, startEpoch) || !shouldApplyLoadError(controller.signal, err)) return;
+    this.scoutDataset = null;
+    this.scoutError = true;
+    this.scoutAbort = null;
+    this.render();
+  }
+
+  private handleUnitCampaignFailure(err: unknown, signal: AbortSignal, startEpoch: number): void {
+    if (!this.isMainRunCurrent(signal, startEpoch) || !shouldApplyLoadError(signal, err)) return;
+    this.ucDataset = null;
+    this.orderLines = [];
+    this.datasetError = true;
+    this.finishMainLoad();
   }
 
   private async loadUnitCampaign(): Promise<void> {
     const signal = this.beginSignal();
+    const startEpoch = getAuthEpoch();
     this.loading = true;
     this.datasetError = false;
     this.render();
@@ -557,23 +613,18 @@ export class KwReportViewer extends HTMLElement {
         fetchJsonWithRetry(`${base}/dataset`, signal),
         this.collectOrderLines(`${base}/order-lines`, signal),
       ]);
-      if (signal.aborted) return;
+      if (!this.isMainRunCurrent(signal, startEpoch)) return;
       this.ucDataset = datasetRaw as UnitCampaignDataset;
       this.orderLines = lines;
-      this.loading = false;
-      this.render();
+      this.finishMainLoad();
     } catch (err: unknown) {
-      if (!shouldApplyLoadError(signal, err)) return;
-      this.ucDataset = null;
-      this.orderLines = [];
-      this.loading = false;
-      this.datasetError = true;
-      this.render();
+      this.handleUnitCampaignFailure(err, signal, startEpoch);
     }
   }
 
   private async collectOrderLines(baseUrl: string, signal: AbortSignal): Promise<UnitCampaignOrderLine[]> {
     const collected: UnitCampaignOrderLine[] = [];
+    const seenTokens = new Set<string>();
     let nextToken: string | undefined;
     do {
       const qs = new URLSearchParams({ limit: '100' });
@@ -581,13 +632,29 @@ export class KwReportViewer extends HTMLElement {
       const raw = await fetchJsonWithRetry(`${baseUrl}?${qs}`, signal);
       const page = parseOrderLinesPage(raw);
       collected.push(...page.items);
-      nextToken = page.nextToken;
-    } while (nextToken);
+      nextToken = advanceNextToken(page.nextToken, seenTokens);
+    } while (nextToken && !signal.aborted);
     return collected;
+  }
+
+  private applyShowAndSellData(raw: unknown): void {
+    const data = raw as ShowAndSellDataset;
+    this.ssDataset = data;
+    if (!this.selectedVersion) {
+      this.availableVersions = arrOrEmpty(data.availableFinalizationVersions);
+    }
+  }
+
+  private handleShowAndSellFailure(err: unknown, signal: AbortSignal, startEpoch: number): void {
+    if (!this.isMainRunCurrent(signal, startEpoch) || !shouldApplyLoadError(signal, err)) return;
+    this.ssDataset = null;
+    this.datasetError = true;
+    this.finishMainLoad();
   }
 
   private async loadShowAndSell(): Promise<void> {
     const signal = this.beginSignal();
+    const startEpoch = getAuthEpoch();
     this.loading = true;
     this.datasetError = false;
     this.render();
@@ -595,24 +662,26 @@ export class KwReportViewer extends HTMLElement {
       if (!this.showAndSellId) throw new Error('Missing Show & Sell id');
       const url = buildShowAndSellDatasetUrl(this.showAndSellId, this.selectedVersion);
       const raw = await fetchJsonWithRetry(url, signal);
-      if (signal.aborted) return;
-      this.ssDataset = raw as ShowAndSellDataset;
-      this.loading = false;
-      this.render();
+      if (!this.isMainRunCurrent(signal, startEpoch)) return;
+      this.applyShowAndSellData(raw);
+      this.finishMainLoad();
     } catch (err: unknown) {
-      if (!shouldApplyLoadError(signal, err)) return;
-      this.ssDataset = null;
-      this.loading = false;
-      this.datasetError = true;
-      this.render();
+      this.handleShowAndSellFailure(err, signal, startEpoch);
     }
   }
 
+  private handleExportFailure(err: unknown, signal: AbortSignal, startEpoch: number): void {
+    if (!this.isRunActive(signal, startEpoch) || isAbortError(err)) return;
+    showToast('Failed to download Excel file. Please try again.', 'error');
+  }
+
   private async handleDownloadXLSX(): Promise<void> {
+    const signal = this.beginExportSignal();
+    const startEpoch = getAuthEpoch();
     try {
       await downloadAsXLSX(this.orders, this.campaignId);
-    } catch {
-      showToast('Failed to download Excel file. Please try again.', 'error');
+    } catch (err: unknown) {
+      this.handleExportFailure(err, signal, startEpoch);
     }
   }
 
@@ -629,7 +698,7 @@ export class KwReportViewer extends HTMLElement {
       children: [createIcon('Download', 'kw-icon--sm'), 'XLSX'],
     });
     csvBtn.addEventListener('click', () => {
-      downloadAsCSV(this.orders, this.campaignId);
+      if (this.isConnected) downloadAsCSV(this.orders, this.campaignId);
     });
     xlsxBtn.addEventListener('click', () => {
       void this.handleDownloadXLSX();
@@ -640,6 +709,9 @@ export class KwReportViewer extends HTMLElement {
   private buildTableContent(): HTMLElement {
     if (this.loading) {
       return el('div', { className: 'kw-reports-loading', children: [createSpinner()] });
+    }
+    if (this.ordersError) {
+      return buildErrorWithRetry('Unable to load orders for this campaign.', () => void this.loadOrders());
     }
     if (this.orders.length === 0) {
       return el('p', { className: 'kw-body2 kw-text-muted', text: 'No orders found for this campaign.' });
@@ -689,9 +761,7 @@ export class KwReportViewer extends HTMLElement {
       return el('section', { className: 'kw-scout-report-section', children: [createSpinner()] });
     }
     const report = buildScoutCampaignReport(this.scoutDataset);
-    const sectionChildren: Node[] = [
-      el('h5', { className: 'kw-h5', text: 'Show & Sell, Custody & Shifts' }),
-    ];
+    const sectionChildren: Node[] = [el('h5', { className: 'kw-h5', text: 'Show & Sell, Custody & Shifts' })];
     if (this.canCalendar) {
       const icsBtn = el('button', {
         className: 'kw-btn kw-btn--outlined kw-btn--sm kw-no-print',
@@ -707,31 +777,54 @@ export class KwReportViewer extends HTMLElement {
     return el('section', { className: 'kw-scout-report-section kw-stack', children: sectionChildren });
   }
 
+  private isIcsRunCurrent(controller: AbortController, startEpoch: number): boolean {
+    return this.icsAbort === controller && this.isRunActive(controller.signal, startEpoch);
+  }
+
+  private handleIcsFailure(err: unknown, controller: AbortController, startEpoch: number): void {
+    if (!this.isIcsRunCurrent(controller, startEpoch) || !shouldApplyLoadError(controller.signal, err)) return;
+    showToast('Failed to generate calendar invite.', 'error');
+  }
+
+  private async fetchCalendarData(signal: AbortSignal): Promise<CalendarDataResponse> {
+    const url = `/api/v1/datasets/scout-campaigns/${encodeURIComponent(this.campaignId)}/calendar-data`;
+    const res = await authenticatedFetch(url, { signal });
+    if (!res.ok) throw new Error(`Calendar data failed (${res.status})`);
+    return (await res.json()) as CalendarDataResponse;
+  }
+
+  private finishIcsDownload(controller: AbortController): void {
+    if (this.icsAbort === controller) this.icsAbort = null;
+  }
+
   private async handleDownloadShiftsIcs(): Promise<void> {
+    this.icsAbort?.abort();
+    const controller = new AbortController();
+    const startEpoch = getAuthEpoch();
+    this.icsAbort = controller;
     try {
-      const url = `/api/v1/datasets/scout-campaigns/${encodeURIComponent(this.campaignId)}/calendar-data`;
-      const res = await authenticatedFetch(url);
-      if (!res.ok) throw new Error(`Calendar data failed (${res.status})`);
-      const data = (await res.json()) as CalendarDataResponse;
+      const data = await this.fetchCalendarData(controller.signal);
+      if (!this.isIcsRunCurrent(controller, startEpoch)) return;
       const count = downloadCalendarEntries(data);
       if (count === 0) showToast('No shifts available for calendar download.', 'info');
-    } catch {
-      showToast('Failed to generate calendar invite.', 'error');
+    } catch (err: unknown) {
+      this.handleIcsFailure(err, controller, startEpoch);
+    } finally {
+      this.finishIcsDownload(controller);
     }
   }
 
   private async handleModelXlsx(tables: ReportTableModel[], fileName: string): Promise<void> {
+    const signal = this.beginExportSignal();
+    const startEpoch = getAuthEpoch();
     try {
-      await downloadTableAsXLSX(tables, fileName);
-    } catch {
-      showToast('Failed to download Excel file. Please try again.', 'error');
+      await downloadTablesAsXLSX(tables, fileName);
+    } catch (err: unknown) {
+      this.handleExportFailure(err, signal, startEpoch);
     }
   }
 
-  private buildModelToolbar(
-    onCsv: () => void,
-    onXlsx: () => Promise<void>,
-  ): HTMLDivElement {
+  private buildModelToolbar(onCsv: () => void, onXlsx: () => Promise<void>): HTMLDivElement {
     const csvBtn = el('button', {
       className: 'kw-btn kw-btn--outlined kw-btn--sm',
       text: 'CSV',
@@ -827,7 +920,9 @@ export class KwReportViewer extends HTMLElement {
     const liveOption = el('option', { text: 'Live / Current', attrs: { value: '' } });
     liveOption.selected = this.selectedVersion === '';
     select.appendChild(liveOption);
-    for (const item of arrOrEmpty(ds.availableFinalizationVersions)) {
+    const versions =
+      this.availableVersions.length > 0 ? this.availableVersions : arrOrEmpty(ds.availableFinalizationVersions);
+    for (const item of versions) {
       const info = versionOptionInfo(item);
       const option = el('option', { text: info.label, attrs: { value: info.value } });
       option.selected = this.selectedVersion === info.value;
@@ -870,10 +965,11 @@ export class KwReportViewer extends HTMLElement {
     });
     const toolbar = this.buildModelToolbar(
       () => downloadTablesAsCSV(report.tables, `show-and-sell-${this.ssDataset!.event.showAndSellId}`),
-      () =>
-        this.handleModelXlsx(report.tables, `show-and-sell-${this.ssDataset!.event.showAndSellId}`),
+      () => this.handleModelXlsx(report.tables, `show-and-sell-${this.ssDataset!.event.showAndSellId}`),
     );
-    wrapper.appendChild(el('div', { className: 'kw-report-controls kw-no-print', children: [this.buildSnapshotSelect(), toolbar] }));
+    wrapper.appendChild(
+      el('div', { className: 'kw-report-controls kw-no-print', children: [this.buildSnapshotSelect(), toolbar] }),
+    );
     wrapper.appendChild(summaryGrid);
     for (const table of report.tables) wrapper.appendChild(tableSection(table));
     this.appendChild(wrapper);
@@ -1126,20 +1222,12 @@ export class KwIcsButton extends HTMLElement {
 
   private triggerBlobDownload(ics: string): void {
     const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    try {
-      const link = el('a', { attrs: { href: url, download: this.buildFileName(), hidden: true } });
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-    } finally {
-      URL.revokeObjectURL(url);
-    }
+    downloadBlob(blob, withExtension(this.buildFileName(), '.ics'));
   }
 
   private downloadIcs(): void {
     try {
-      this.triggerBlobDownload(buildSignupIcs(this.buildIcsInput()));
+      this.triggerBlobDownload(buildSignupsIcs([this.buildIcsInput()]));
     } catch {
       showToast('Failed to generate calendar invite.', 'error');
     }
@@ -1152,7 +1240,17 @@ export class KwPrintSheets extends HTMLElement {
   private printBtn!: HTMLButtonElement;
   private qrSlots: Array<{ method: PrintSheetPaymentMethod; container: HTMLDivElement }> = [];
 
+  private readonly handleAuthCleared = (): void => {
+    this.abortController?.abort();
+    this.abortController = null;
+    this.cachedConfig = null;
+    this.qrSlots = [];
+    this.removeAttribute('data-qr-ready');
+    clearEl(this);
+  };
+
   connectedCallback(): void {
+    document.addEventListener('kw:auth-cleared', this.handleAuthCleared);
     this.abortController?.abort();
     this.removeAttribute('data-qr-ready');
     const parsed = readPrintConfig(this);
@@ -1169,6 +1267,7 @@ export class KwPrintSheets extends HTMLElement {
   }
 
   disconnectedCallback(): void {
+    document.removeEventListener('kw:auth-cleared', this.handleAuthCleared);
     this.abortController?.abort();
     this.abortController = null;
   }
@@ -1232,17 +1331,24 @@ export class KwPrintSheets extends HTMLElement {
     this.appendChild(root);
   }
 
+  private isQrSignalActive(signal: AbortSignal, startEpoch: number): boolean {
+    return !signal.aborted && this.isConnected && getAuthEpoch() === startEpoch;
+  }
+
   private async populateQrSlot(
     method: PrintSheetPaymentMethod,
     container: HTMLDivElement,
     signal: AbortSignal,
+    startEpoch: number,
   ): Promise<void> {
     if (!method.qrCodeUrl) {
-      container.appendChild(el('p', { className: 'kw-body2 kw-text-muted', text: 'No QR code' }));
+      if (this.isQrSignalActive(signal, startEpoch)) {
+        container.appendChild(el('p', { className: 'kw-body2 kw-text-muted', text: 'No QR code' }));
+      }
       return;
     }
     const dataUrl = await fetchQrDataUrl(method.qrCodeUrl, signal);
-    if (signal.aborted) return;
+    if (!this.isQrSignalActive(signal, startEpoch)) return;
     if (!dataUrl) {
       container.appendChild(el('p', { className: 'kw-body2 kw-text-muted', text: 'QR unavailable offline' }));
       return;
@@ -1257,11 +1363,14 @@ export class KwPrintSheets extends HTMLElement {
 
   private async embedQrCodes(): Promise<void> {
     const controller = new AbortController();
+    const startEpoch = getAuthEpoch();
     this.abortController = controller;
     await Promise.all(
-      this.qrSlots.map(({ method, container }) => this.populateQrSlot(method, container, controller.signal)),
+      this.qrSlots.map(({ method, container }) =>
+        this.populateQrSlot(method, container, controller.signal, startEpoch),
+      ),
     );
-    if (controller.signal.aborted) return;
+    if (this.abortController !== controller || !this.isQrSignalActive(controller.signal, startEpoch)) return;
     this.abortController = null;
     this.printBtn.disabled = false;
     this.printBtn.setAttribute('aria-busy', 'false');

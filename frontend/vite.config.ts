@@ -1,48 +1,52 @@
 /// <reference types="vitest" />
-import { defineConfig } from 'vitest/config'
-import fs from 'fs'
-import { execSync } from 'child_process'
+import { defineConfig } from 'vitest/config';
+import fs from 'fs';
+import { execSync } from 'child_process';
 
 const readGitOutput = (cmd: string): string => {
   try {
-    return execSync(cmd).toString().trim()
+    return execSync(cmd).toString().trim();
   } catch {
-    return 'unknown'
+    return 'unknown';
   }
-}
+};
 
 const getBuildInfo = () => ({
   gitCommit: process.env.VITE_GIT_COMMIT || readGitOutput('git rev-parse --short HEAD'),
   gitBranch: process.env.VITE_GIT_BRANCH || readGitOutput('git rev-parse --abbrev-ref HEAD'),
-})
+});
 
-const buildInfo = getBuildInfo()
+const buildInfo = getBuildInfo();
 
-// eslint-disable-next-line complexity -- Config branching for optional local certs
+const firstExistingPath = (paths: string[]): string | null => paths.find((p) => fs.existsSync(p)) ?? null;
+
 const resolveHttpsConfig = () => {
-  const localKeyPath = '.cert/key-local.pem'
-  const localCertPath = '.cert/cert-local.pem'
-  const fallbackKeyPath = '.cert/key.pem'
-  const fallbackCertPath = '.cert/cert.pem'
-
-  const keyPath = fs.existsSync(localKeyPath)
-    ? localKeyPath
-    : (fs.existsSync(fallbackKeyPath) ? fallbackKeyPath : null)
-  const certPath = fs.existsSync(localCertPath)
-    ? localCertPath
-    : (fs.existsSync(fallbackCertPath) ? fallbackCertPath : null)
+  const keyPath = firstExistingPath(['.cert/key-local.pem', '.cert/key.pem']);
+  const certPath = firstExistingPath(['.cert/cert-local.pem', '.cert/cert.pem']);
 
   if (!keyPath || !certPath) {
-    return undefined
+    return undefined;
   }
 
   return {
     key: fs.readFileSync(keyPath),
     cert: fs.readFileSync(certPath),
-  }
-}
+  };
+};
 
-const httpsConfig = resolveHttpsConfig()
+export const normalizeApiProxyTarget = (raw = process.env.VITE_API_ENDPOINT): string => {
+  if (!raw) return 'http://localhost:8000';
+  if (!/^https?:\/\//.test(raw)) return raw;
+  return raw.replace(/\/api\/?$/, '');
+};
+
+const httpsConfig = resolveHttpsConfig();
+const apiProxy = {
+  '/api': {
+    target: normalizeApiProxyTarget(),
+    changeOrigin: true,
+  },
+};
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -57,36 +61,28 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     https: httpsConfig,
+    proxy: apiProxy,
     hmr: {
       host: 'local.dev.appworx.app',
       protocol: 'wss',
       port: 5173,
     },
   },
+  preview: {
+    proxy: apiProxy,
+  },
   test: {
     globals: true,
     environment: 'jsdom',
     setupFiles: './tests/setup.ts',
     exclude: ['**/node_modules/**', '**/dist/**', '**/tests/e2e/**'],
-    // Ensure tests timeout rather than hang
     testTimeout: 20000,
     hookTimeout: 20000,
     teardownTimeout: 20000,
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html'],
-      exclude: [
-        'node_modules/',
-        'tests/',
-        '**/*.d.ts',
-        '**/*.config.*',
-        '**/mockData',
-        'dist/',
-      ],
-      // Coverage thresholds for the HTMX shell and islands suite. Local runs
-      // may report slightly higher numbers because v8 ignore comments are
-      // handled more leniently; CI uses a stricter v8 build. Do not lower these
-      // thresholds without explicit approval.
+      exclude: ['node_modules/', 'tests/', '**/*.d.ts', '**/*.config.*', '**/mockData', 'dist/'],
       thresholds: {
         lines: 99,
         functions: 97,
@@ -95,4 +91,4 @@ export default defineConfig({
       },
     },
   },
-})
+});

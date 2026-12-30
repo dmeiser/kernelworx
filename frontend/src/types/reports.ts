@@ -1,9 +1,3 @@
-/**
- * Domain types for the KernelWorx browser-reporting datasets and report models.
- * Money amounts are integer cents (`*Cents`); display strings are formatted once
- * in the pure report builders so screen, CSV, XLSX, and print reconcile exactly.
- */
-
 export type CouncilNeedBasis = 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS';
 
 export interface ReportAddress {
@@ -366,7 +360,7 @@ export interface ScoutCampaignDataset {
   products: ReportProduct[];
   orders: ReportOrder[];
   custody: ReportCustody[];
-  creditSummary: ReportCreditSummary;
+  creditSummary: ReportCreditSummary | null | undefined;
   mySignups: ReportSignup[];
 }
 

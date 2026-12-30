@@ -1,9 +1,3 @@
-/**
- * Pure TypeScript report builders. Each builder returns ReportTableModel (or a
- * small bundle of them) from domain datasets so screen tables, CSV, XLSX, and
- * window.print() all render identical cells and integer-cent totals.
- */
-
 import { formatCents, formatPhone } from './reportExport';
 import type {
   ReportBalance,
@@ -19,6 +13,7 @@ import type {
   ReportProduct,
   ReportReturnLine,
   ReportSale,
+  ReportSignup,
   ReportSaleLine,
   ReportSummaryMetric,
   ReportTableModel,
@@ -86,10 +81,7 @@ function productQtyInOrder(order: ReportOrder, product: string): number {
   return sum(order.lineItems.filter((item) => item.productName === product).map((item) => item.quantity));
 }
 
-export function buildIndividualCampaignOrderReport(
-  orders: ReportOrder[],
-  campaignId: string,
-): ReportTableModel {
+export function buildIndividualCampaignOrderReport(orders: ReportOrder[], campaignId: string): ReportTableModel {
   const allProducts = Array.from(
     new Set(orders.flatMap((order) => order.lineItems.map((item) => item.productName))),
   ).sort();
@@ -119,10 +111,7 @@ function memberNameMap(members: ReportMember[]): Map<string, string> {
   return new Map(members.map((member) => [member.profileId, member.sellerName]));
 }
 
-function creditSellerLabel(
-  credit: ReportFinalizationCredit,
-  names: Map<string, string>,
-): string {
+function creditSellerLabel(credit: ReportFinalizationCredit, names: Map<string, string>): string {
   return txt(credit.sellerName, txt(names.get(credit.profileId), credit.profileId));
 }
 
@@ -195,10 +184,17 @@ function paymentLabel(sale: ReportSale): string {
   return details ? `${base} (${details})` : base;
 }
 
+function saleItemSummary(item: ReportSaleLine): string {
+  const name = txt(item.productNameSnapshot, txt(item.productName, item.productId));
+  const immediateQty = n(item.immediateQty);
+  const weOweQty = n(item.weOweQty);
+  if (immediateQty > 0 && weOweQty > 0) return `${immediateQty}x + ${weOweQty} We Owe ${name}`;
+  if (weOweQty > 0) return `${weOweQty}x (We Owe) ${name}`;
+  return `${immediateQty}x ${name}`;
+}
+
 function saleItemsSummary(items: ReportSaleLine[]): string {
-  return items
-    .map((item) => `${item.immediateQty}x ${txt(item.productNameSnapshot, txt(item.productName, item.productId))}`)
-    .join(', ');
+  return items.map(saleItemSummary).join(', ');
 }
 
 function buildActiveSalesTable(sales: ReportSale[], fileName: string): ReportTableModel {
@@ -238,29 +234,91 @@ function snapshotCredits(fin: ReportFinalization): ReportFinalizationCredit[] {
   return arrOf(fin.credits);
 }
 
-function liveCredits(dataset: ShowAndSellDataset, fin: ReportFinalization | undefined): ReportFinalizationCredit[] {
-  const finCredits = fin ? arrOf(fin.credits) : [];
-  if (finCredits.length > 0) return finCredits;
-  return arrOf(dataset.signups)
-    .filter((signup) => signup.status === 'ACTIVE')
-    .map((signup) => ({
-      profileId: txt(signup.profileId, ''),
+function mergeActiveSignupCredit(map: Map<string, ReportFinalizationCredit>, signup: ReportSignup): void {
+  const profileId = txt(signup.profileId, '');
+  const prev = map.get(profileId);
+  if (!prev) {
+    map.set(profileId, {
+      profileId,
       sellerName: signup.sellerName,
-      actualMinutes: signup.actualMinutes,
+      actualMinutes: n(signup.actualMinutes),
       amountCents: 0,
-    }));
+    });
+    return;
+  }
+  prev.actualMinutes += n(signup.actualMinutes);
 }
 
-function liveReturnLines(dataset: ShowAndSellDataset): ReportReturnLine[] {
-  return arrOf(dataset.allocations)
-    .filter((alloc) => alloc.showAndSellId === dataset.event.showAndSellId)
-    .map((alloc) => ({
-      productId: alloc.productId,
-      productName: alloc.productName,
-      allocatedQty: alloc.allocatedQty,
-      immediateSoldQty: n(alloc.soldQty),
-      actualReturnQty: alloc.remainingQty,
-    }));
+function liveCredits(dataset: ShowAndSellDataset): ReportFinalizationCredit[] {
+  const byProfile = new Map<string, ReportFinalizationCredit>();
+  for (const signup of arrOf(dataset.signups)) {
+    if (signup.status !== 'ACTIVE') continue;
+    mergeActiveSignupCredit(byProfile, signup);
+  }
+  return Array.from(byProfile.values());
+}
+
+function isCashSale(sale: ReportSale): boolean {
+  const methodCode = sale.paymentMethodSnapshot?.methodCode;
+  if (methodCode !== undefined) return methodCode === 'builtin:cash';
+  return sale.paymentMethodSnapshot?.displayName === 'Cash' || sale.paymentMethod === 'Cash';
+}
+
+function expectedLiveCashCents(activeSales: ReportSale[]): number {
+  return sum(activeSales.filter(isCashSale).map((sale) => sale.totalCents));
+}
+
+function sumImmediateSoldByProduct(sales: ReportSale[]): Map<string, number> {
+  const totals = new Map<string, number>();
+  for (const sale of sales) {
+    for (const line of sale.lineItems) {
+      addToMap(totals, line.productId, n(line.immediateQty));
+    }
+  }
+  return totals;
+}
+
+function collectEventAllocatedQty(dataset: ShowAndSellDataset): Map<string, number> {
+  const totals = new Map<string, number>();
+  for (const alloc of arrOf(dataset.allocations)) {
+    if (alloc.showAndSellId !== dataset.event.showAndSellId) continue;
+    addToMap(totals, alloc.productId, alloc.allocatedQty);
+  }
+  return totals;
+}
+
+function mapNumber(map: Map<string, number>, key: string, fallback: number): number {
+  return map.get(key) ?? fallback;
+}
+
+function liveReturnLines(
+  dataset: ShowAndSellDataset,
+  activeSales: ReportSale[],
+  suspendedFin: ReportFinalization | undefined,
+): ReportReturnLine[] {
+  const allocatedByProduct = collectEventAllocatedQty(dataset);
+  const priorLines = arrOf(suspendedFin?.returnLines);
+  const priorAllocated = new Map(priorLines.map((line) => [line.productId, line.allocatedQty]));
+  const priorActual = new Map(priorLines.map((line) => [line.productId, line.actualReturnQty]));
+  const soldByProduct = sumImmediateSoldByProduct(activeSales);
+  const productNames = productNameMap(arrOf(dataset.products));
+  const priorNames = new Map(
+    priorLines.filter((line) => line.productName).map((line) => [line.productId, line.productName as string]),
+  );
+  const productIds = Array.from(new Set([...allocatedByProduct.keys(), ...priorLines.map((line) => line.productId)]));
+  return productIds.map((productId) => {
+    const allocatedQty = mapNumber(allocatedByProduct, productId, mapNumber(priorAllocated, productId, 0));
+    const immediateSoldQty = mapNumber(soldByProduct, productId, 0);
+    const fallbackActual = Math.max(0, allocatedQty - immediateSoldQty);
+    const fallbackName = txt(productNames.get(productId), productId);
+    return {
+      productId,
+      productName: txt(priorNames.get(productId), fallbackName),
+      allocatedQty,
+      immediateSoldQty,
+      actualReturnQty: mapNumber(priorActual, productId, fallbackActual),
+    };
+  });
 }
 
 function buildShowAndSellSummary(
@@ -301,6 +359,10 @@ function buildSnapshotShowAndSell(
   };
 }
 
+function usesApprovedFinalization(dataset: ShowAndSellDataset, fin: ReportFinalization | undefined): boolean {
+  return dataset.event.status === 'FINALIZED' && fin?.status === 'APPROVED';
+}
+
 function buildLiveShowAndSell(dataset: ShowAndSellDataset): {
   summary: ReportSummaryMetric[];
   tables: ReportTableModel[];
@@ -308,14 +370,29 @@ function buildLiveShowAndSell(dataset: ShowAndSellDataset): {
   const activeSales = arrOf(dataset.sales).filter(isActiveSale);
   const fileName = `show-and-sell-${dataset.event.showAndSellId}`;
   const fin = arrOf(dataset.finalizations)[0];
-  const pool = fin ? fin.wholePoolCents : sum(activeSales.map((sale) => sale.totalCents));
-  const cash = cashFields(fin ? fin.cash : undefined, pool);
-  const snapReturns = fin ? arrOf(fin.returnLines) : [];
-  const returns = snapReturns.length > 0 ? snapReturns : liveReturnLines(dataset);
+  if (usesApprovedFinalization(dataset, fin) && fin) {
+    return {
+      summary: buildShowAndSellSummary(
+        dataset,
+        `${dataset.event.status} / v${n(dataset.event.version)}`,
+        fin.wholePoolCents,
+        cashFields(fin.cash, fin.wholePoolCents),
+      ),
+      tables: [
+        buildCreditsTable(arrOf(fin.credits), dataset.members, fileName),
+        buildReturnLinesTable(arrOf(fin.returnLines), fileName),
+        buildActiveSalesTable(activeSales, fileName),
+      ],
+    };
+  }
+
+  const pool = sum(activeSales.map((sale) => sale.totalCents));
+  const cash = cashFields(undefined, expectedLiveCashCents(activeSales));
+  const returns = liveReturnLines(dataset, activeSales, fin?.status === 'SUSPENDED' ? fin : undefined);
   return {
     summary: buildShowAndSellSummary(dataset, `${dataset.event.status} / v${n(dataset.event.version)}`, pool, cash),
     tables: [
-      buildCreditsTable(liveCredits(dataset, fin), dataset.members, fileName),
+      buildCreditsTable(liveCredits(dataset), dataset.members, fileName),
       buildReturnLinesTable(returns, fileName),
       buildActiveSalesTable(activeSales, fileName),
     ],
@@ -340,13 +417,18 @@ function doorTotalsFor(map: Map<string, SellerTotals>, profileId: string): Selle
   return map.get(profileId) ?? EMPTY_SELLER_TOTALS;
 }
 
+function orderTotalForSeller(order: UnitCampaignOrderLine): number {
+  if (typeof order.totalAmountCents === 'number') return order.totalAmountCents;
+  return sum(order.lineItems.map(lineItemCents));
+}
+
 function collectDoorTotals(orderLines: UnitCampaignOrderLine[]): Map<string, SellerTotals> {
   const map = new Map<string, SellerTotals>();
   for (const order of orderLines) {
     const prev = doorTotalsFor(map, order.profileId);
     map.set(order.profileId, {
       qty: prev.qty + sum(order.lineItems.map((item) => item.quantity)),
-      cents: prev.cents + sum(order.lineItems.map(lineItemCents)),
+      cents: prev.cents + orderTotalForSeller(order),
       orders: prev.orders + 1,
     });
   }
@@ -370,18 +452,20 @@ function collectCreditTotals(summaries: UnitCampaignDataset['creditSummaries']):
 function sellerRoster(
   members: ReportMember[],
   doorTotals: Map<string, SellerTotals>,
+  custodyTotals: Map<string, number>,
+  creditTotals: Map<string, number>,
   ordersByProfile: Map<string, string>,
 ): ReportMember[] {
   const seen = new Set(members.map((member) => member.profileId));
   const extra: ReportMember[] = [];
-  for (const profileId of doorTotals.keys()) {
+  const allIds = new Set([...doorTotals.keys(), ...custodyTotals.keys(), ...creditTotals.keys()]);
+  for (const profileId of allIds) {
     if (seen.has(profileId)) continue;
+    seen.add(profileId);
     extra.push({ profileId, sellerName: txt(ordersByProfile.get(profileId), profileId), status: 'ACTIVE' });
   }
   const rank = (member: ReportMember): number => (member.status === 'ACTIVE' ? 0 : 1);
-  return [...members, ...extra].sort(
-    (a, b) => rank(a) - rank(b) || a.sellerName.localeCompare(b.sellerName),
-  );
+  return [...members, ...extra].sort((a, b) => rank(a) - rank(b) || a.sellerName.localeCompare(b.sellerName));
 }
 
 export function buildSellerReport(
@@ -392,7 +476,7 @@ export function buildSellerReport(
   const custodyTotals = collectCustodyTotals(ucDataset.custody);
   const creditTotals = collectCreditTotals(ucDataset.creditSummaries);
   const namesFromOrders = new Map(orderLines.map((order) => [order.profileId, order.sellerName]));
-  const roster = sellerRoster(ucDataset.members, doorTotals, namesFromOrders);
+  const roster = sellerRoster(ucDataset.members, doorTotals, custodyTotals, creditTotals, namesFromOrders);
 
   const rows = roster.map((member) => {
     const door = doorTotalsFor(doorTotals, member.profileId);
@@ -424,12 +508,12 @@ export function buildSellerReport(
       'Door-to-Door Qty',
       'Door-to-Door Sales',
       'With Scouts',
-      'Approved S&S Credits',
+      'Approved Show & Sell Credits',
       'Grand Total',
     ],
     rows,
     footer: [
-      'Total (Door-to-Door + Approved S&S Credits)',
+      'Total (Door-to-Door + Approved Show & Sell Credits)',
       '',
       doorQtySum,
       formatCents(doorCentsSum),
@@ -607,7 +691,7 @@ export function buildInventoryAndCouncilReport(
 
 function weOweTotalCents(owe: ReportWeOwe): number {
   if (typeof owe.totalValueCents === 'number') return owe.totalValueCents;
-  return owe.originalQty * n(owe.unitPriceCentsSnapshot);
+  return Math.max(0, owe.originalQty - owe.cancelledQty) * n(owe.unitPriceCentsSnapshot);
 }
 
 function uncoveredWeOweQty(owe: ReportWeOwe): number {
@@ -694,10 +778,20 @@ export function buildWeOweReport(ucDataset: UnitCampaignDataset): ReportTableMod
 
 type CreditTableRow = { label: string; minutes: number; amountCents: number };
 
-function scoutCreditRows(cs: ReportCreditSummary): CreditTableRow[] {
+function signupLocationMap(mySignups: ReportSignup[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const signup of mySignups) {
+    if (signup.locationName) map.set(signup.showAndSellId, signup.locationName);
+  }
+  return map;
+}
+
+function scoutCreditRows(cs: ReportCreditSummary | null | undefined, mySignups: ReportSignup[]): CreditTableRow[] {
+  if (!cs) return [];
   if (cs.byShowAndSellId) {
+    const locations = signupLocationMap(mySignups);
     return Object.entries(cs.byShowAndSellId).map(([eventId, entry]) => ({
-      label: txt(entry.locationName, eventId),
+      label: txt(entry.locationName, txt(locations.get(eventId), eventId)),
       minutes: n(entry.actualMinutes),
       amountCents: entry.amountCents,
     }));
@@ -722,10 +816,7 @@ export function buildScoutCampaignReport(scoutDataset: ScoutCampaignDataset): {
   custodyTable: ReportTableModel;
   shiftsTable: ReportTableModel;
 } {
-  const baseOrders = buildIndividualCampaignOrderReport(
-    scoutDataset.orders,
-    scoutDataset.campaign.campaignId,
-  );
+  const baseOrders = buildIndividualCampaignOrderReport(scoutDataset.orders, scoutDataset.campaign.campaignId);
   const ordersTable: ReportTableModel = {
     ...baseOrders,
     id: 'scout-orders',
@@ -734,7 +825,7 @@ export function buildScoutCampaignReport(scoutDataset: ScoutCampaignDataset): {
     sheetName: 'My Orders',
   };
 
-  const creditRows = scoutCreditRows(scoutDataset.creditSummary);
+  const creditRows = scoutCreditRows(scoutDataset.creditSummary, scoutDataset.mySignups);
   const creditsTable: ReportTableModel = {
     id: 'scout-credits',
     title: 'Show & Sell Credits',

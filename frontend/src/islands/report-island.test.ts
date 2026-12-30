@@ -41,7 +41,7 @@ describe('islands/report-island', () => {
     vi.spyOn(reportExport, 'downloadAsXLSX').mockResolvedValue(undefined);
     vi.spyOn(reportExport, 'downloadTableAsCSV').mockImplementation(() => {});
     vi.spyOn(reportExport, 'downloadTablesAsCSV').mockImplementation(() => {});
-    vi.spyOn(reportExport, 'downloadTableAsXLSX').mockResolvedValue(undefined);
+    vi.spyOn(reportExport, 'downloadTablesAsXLSX').mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -208,8 +208,9 @@ describe('islands/report-island', () => {
     await vi.waitFor(() =>
       expect(existingRegion.textContent).toContain('An internal error occurred. Please try again.'),
     );
-    expect(httpErr.textContent).toContain('No orders found for this campaign.');
-    expect(httpErr.querySelector('[data-testid="reports-retry"]')).toBeNull();
+    expect(httpErr.textContent).not.toContain('No orders found for this campaign.');
+    expect(httpErr.textContent).toContain('Unable to load orders for this campaign.');
+    expect(httpErr.querySelector('[data-testid="reports-retry"]')).not.toBeNull();
 
     existingRegion.innerHTML = '';
     vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce('offline');
@@ -219,6 +220,7 @@ describe('islands/report-island', () => {
     await vi.waitFor(() =>
       expect(existingRegion.textContent).toContain('An internal error occurred. Please try again.'),
     );
+    await vi.waitFor(() => expect(netErr.querySelector('[data-testid="reports-retry"]')).not.toBeNull());
 
     // Disconnecting cancels in-flight AbortController without emitting an error toast.
     existingRegion.innerHTML = '';
@@ -335,7 +337,6 @@ describe('islands/report-island', () => {
     );
   });
 
-
   it('buildReportTableElement renders accessible table regions, alignment, bold columns, footer, and fallback cells', () => {
     const full: ReportTableModel = {
       id: 't',
@@ -343,7 +344,10 @@ describe('islands/report-island', () => {
       fileName: 'accessible',
       headers: ['Name', 'Mid', 'Amount'],
       align: ['left', 'center', 'right'],
-      rows: [['A', null, 12], ['B', undefined, 0]],
+      rows: [
+        ['A', null, 12],
+        ['B', undefined, 0],
+      ],
       footer: ['Total', undefined, 12],
     };
     const wrap = buildReportTableElement(full, 'Amount');
@@ -373,7 +377,9 @@ describe('islands/report-island', () => {
 
   it('keeps default campaign DOM unchanged even with whitespace unit-campaign-id and handles explicit campaign mode', async () => {
     Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
-    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValue(new Response(JSON.stringify([]), { status: 200 }));
+    const fetchSpy = vi
+      .spyOn(bridge, 'authenticatedFetch')
+      .mockResolvedValue(new Response(JSON.stringify([]), { status: 200 }));
     const node = document.createElement('kw-report-viewer');
     node.setAttribute('data-mode', 'campaign');
     node.setAttribute('data-campaign-id', 'camp-plain');
@@ -402,7 +408,14 @@ describe('islands/report-island', () => {
       custody: [{ profileId: 'me', productId: 'p1', productName: 'Caramel', withScoutQty: 3 }],
       creditSummary: { approvedAmountCents: 5000, byShowAndSellId: { EV1: { amountCents: 5000, actualMinutes: 60 } } },
       mySignups: [
-        { showAndSellId: 'EV1', status: 'ACTIVE', actualMinutes: 60, locationName: 'Market', startAt: '2026-07-15T15:00:00Z', endAt: '2026-07-15T16:00:00Z' },
+        {
+          showAndSellId: 'EV1',
+          status: 'ACTIVE',
+          actualMinutes: 60,
+          locationName: 'Market',
+          startAt: '2026-07-15T15:00:00Z',
+          endAt: '2026-07-15T16:00:00Z',
+        },
       ],
     };
 
@@ -454,12 +467,29 @@ describe('islands/report-island', () => {
     const icsBtn = node.querySelector<HTMLButtonElement>('[data-shifts-ics]')!;
     expect(icsBtn.textContent).toContain('Download Shifts (.ics)');
     icsBtn.click();
-    await vi.waitFor(() => expect(downloads).toHaveLength(2));
-    expect(downloads[0]).toBe('show-and-sell-slot-1.ics');
-    expect(downloads[1]).toBe('show-and-sell-shift.ics');
-    expect(createObjectURL).toHaveBeenCalledTimes(2);
-    expect(revokeObjectURL).toHaveBeenCalledTimes(2);
-    expect(fetchSpy).toHaveBeenCalledWith('/api/v1/datasets/scout-campaigns/camp-uc/calendar-data');
+    await vi.waitFor(() => expect(downloads).toHaveLength(1));
+    expect(downloads[0]).toBe('show-and-sell-shifts.ics');
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1);
+    const icsBlob = (createObjectURL.mock.calls as unknown as Array<[Blob]>)[0]![0];
+    const icsText = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(icsBlob);
+    });
+    const flatIcs = icsText.replace(/\r\n /g, '');
+    expect(flatIcs.match(/BEGIN:VEVENT/g)).toHaveLength(2);
+    expect(flatIcs).toContain('SUMMARY:Morning Booth');
+    expect(flatIcs).toContain('Show & Sell Shift');
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/v1/datasets/scout-campaigns/camp-uc/calendar-data',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/v1/datasets/scout-campaigns/camp-uc/dataset?includeOrders=false',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
   });
 
   it('scout section handles empty ICS entries, calendar failures, bad dates, dataset error and retry, and disconnect aborts', async () => {
@@ -479,7 +509,7 @@ describe('islands/report-island', () => {
     vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
       const u = String(url);
       if (u.includes('/orders?')) return new Response(JSON.stringify([]), { status: 200 });
-      if (u.endsWith('/dataset')) {
+      if (u.includes('/dataset?')) {
         datasetAttempts += 1;
         return datasetAttempts === 1
           ? new Response(null, { status: 500 })
@@ -500,7 +530,9 @@ describe('islands/report-island', () => {
 
     node.querySelector<HTMLButtonElement>('[data-shifts-ics]')!.click();
     await vi.waitFor(() =>
-      expect(document.getElementById('kw-toast-region')!.textContent).toContain('No shifts available for calendar download.'),
+      expect(document.getElementById('kw-toast-region')!.textContent).toContain(
+        'No shifts available for calendar download.',
+      ),
     );
 
     vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
@@ -536,7 +568,7 @@ describe('islands/report-island', () => {
 
     vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
       const u = String(url);
-      if (u.endsWith('/dataset')) throw Object.assign(new Error('abort'), { name: 'AbortError' });
+      if (u.includes('/dataset?')) throw Object.assign(new Error('abort'), { name: 'AbortError' });
       return new Response(JSON.stringify([]), { status: 200 });
     });
     const abortScout = document.createElement('kw-report-viewer');
@@ -645,12 +677,12 @@ describe('islands/report-island', () => {
         { productName: 'Butter Popcorn', priceCents: 2000 },
       ],
       paymentMethods: [
-        { displayName: 'Venmo', qrCodeUrl: 'https://example.com/venmo.png' },
-        { displayName: 'JpegPay', qrCodeUrl: 'https://example.com/pay.jpg' },
-        { displayName: 'WebpPay', qrCodeUrl: 'https://example.com/pay.webp' },
-        { displayName: 'BadMagic', qrCodeUrl: 'https://example.com/bad.png' },
-        { displayName: 'Missing404', qrCodeUrl: 'https://example.com/missing.png' },
-        { displayName: 'Offline', qrCodeUrl: 'https://example.com/offline.png' },
+        { displayName: 'Venmo', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/venmo.png' },
+        { displayName: 'JpegPay', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/pay.jpg' },
+        { displayName: 'WebpPay', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/pay.webp' },
+        { displayName: 'BadMagic', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/bad.png' },
+        { displayName: 'Missing404', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/missing.png' },
+        { displayName: 'Offline', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/offline.png' },
         { displayName: 'Unsafe', qrCodeUrl: 'javascript:alert(1)' },
         { displayName: 'Zelle' },
       ],
@@ -732,7 +764,7 @@ describe('islands/report-island', () => {
         locationName: 'Abort Event',
         dateRange: 'July 17, 2026',
         products: [],
-        paymentMethods: [{ displayName: 'Venmo', qrCodeUrl: 'https://example.com/slow.png' }],
+        paymentMethods: [{ displayName: 'Venmo', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/slow.png' }],
       }),
     );
     document.body.appendChild(detached);
@@ -772,9 +804,9 @@ describe('islands/report-island', () => {
         dateRange: 'July 18, 2026',
         products: [],
         paymentMethods: [
-          { displayName: 'HeaderBig', qrCodeUrl: 'https://example.com/header-big.png' },
-          { displayName: 'BodyBig', qrCodeUrl: 'https://example.com/body-big.png' },
-          { displayName: 'Slow', qrCodeUrl: 'https://example.com/slow.png' },
+          { displayName: 'HeaderBig', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/header-big.png' },
+          { displayName: 'BodyBig', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/body-big.png' },
+          { displayName: 'Slow', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/slow.png' },
         ],
       }),
     );
@@ -790,16 +822,37 @@ describe('islands/report-island', () => {
 
 function makeViewerUcDataset(basis = 'PHYSICAL_STOCK'): UnitCampaignDataset {
   return {
-    unit: { unitId: 'U1', displayName: 'Denver Pack', councilNeedBasis: basis as 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS' },
+    unit: {
+      unitId: 'U1',
+      displayName: 'Denver Pack',
+      councilNeedBasis: basis as 'PHYSICAL_STOCK' | 'AFTER_ASSIGNMENTS',
+    },
     unitCampaign: { unitCampaignId: 'UC#1', campaignName: 'Fall 2026' },
     products: [{ productId: 'p1', productName: 'Caramel Corn', priceCents: 2000 }],
     members: [{ profileId: 'pr-1', sellerName: 'Avery', status: 'ACTIVE' }],
     balances: [{ productId: 'p1', kernelPhysicalQty: 20, soldInPossessionQty: 2, councilOnOrderQty: 5 }],
     custody: [{ profileId: 'pr-1', productId: 'p1', withScoutQty: 3 }],
-    events: [{ showAndSellId: 'EV1', locationName: 'Market', startAt: '2026-07-15T15:00:00Z', endAt: '2026-07-15T19:00:00Z', status: 'ENDED' }],
+    events: [
+      {
+        showAndSellId: 'EV1',
+        locationName: 'Market',
+        startAt: '2026-07-15T15:00:00Z',
+        endAt: '2026-07-15T19:00:00Z',
+        status: 'ENDED',
+      },
+    ],
     allocations: [],
     signups: [],
-    sales: [{ saleId: 's1', showAndSellId: 'EV1', saleAt: '2026-07-15T16:00:00Z', status: 'ACTIVE', lineItems: [], totalCents: 5000 }],
+    sales: [
+      {
+        saleId: 's1',
+        showAndSellId: 'EV1',
+        saleAt: '2026-07-15T16:00:00Z',
+        status: 'ACTIVE',
+        lineItems: [],
+        totalCents: 5000,
+      },
+    ],
     weOwe: [],
     finalizations: [],
     creditSummaries: [],
@@ -818,7 +871,9 @@ function makeViewerOrderLine(id: string, lineItems?: ReportOrderLineItem[]) {
     status: 'CONFIRMED',
     paymentMethod: 'Cash',
     totalAmountCents: 2000,
-    lineItems: lineItems ?? [{ productId: 'p1', productName: 'Caramel Corn', quantity: 1, subtotalCents: 2000, fulfilledQuantity: 0 }],
+    lineItems: lineItems ?? [
+      { productId: 'p1', productName: 'Caramel Corn', quantity: 1, subtotalCents: 2000, fulfilledQuantity: 0 },
+    ],
     fulfillments: [],
   };
 }
@@ -833,7 +888,7 @@ describe('report-island extended modes', () => {
     Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
     vi.spyOn(reportExport, 'downloadTableAsCSV').mockImplementation(() => {});
     vi.spyOn(reportExport, 'downloadTablesAsCSV').mockImplementation(() => {});
-    vi.spyOn(reportExport, 'downloadTableAsXLSX').mockResolvedValue(undefined);
+    vi.spyOn(reportExport, 'downloadTablesAsXLSX').mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -899,7 +954,8 @@ describe('report-island extended modes', () => {
     nodeAfter.setAttribute('data-mode', 'unit-campaign');
     nodeAfter.setAttribute('data-unit-campaign-id', 'UC#after');
     vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
-      if (String(url).endsWith('/dataset')) return new Response(JSON.stringify(makeViewerUcDataset('AFTER_ASSIGNMENTS')), { status: 200 });
+      if (String(url).endsWith('/dataset'))
+        return new Response(JSON.stringify(makeViewerUcDataset('AFTER_ASSIGNMENTS')), { status: 200 });
       return new Response(JSON.stringify({ items: [makeViewerOrderLine('o9')] }), { status: 200 });
     });
     document.body.appendChild(nodeAfter);
@@ -910,17 +966,15 @@ describe('report-island extended modes', () => {
 
     // Export buttons on active model
     buttonByText(nodeAfter, 'CSV').click();
-    expect(reportExport.downloadTableAsCSV).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'inventory-council' }),
-    );
+    expect(reportExport.downloadTableAsCSV).toHaveBeenCalledWith(expect.objectContaining({ id: 'inventory-council' }));
     buttonByText(nodeAfter, 'XLSX').click();
-    await vi.waitFor(() => expect(reportExport.downloadTableAsXLSX).toHaveBeenCalledTimes(1));
-    expect(reportExport.downloadTableAsXLSX).toHaveBeenCalledWith(
+    await vi.waitFor(() => expect(reportExport.downloadTablesAsXLSX).toHaveBeenCalledTimes(1));
+    expect(reportExport.downloadTablesAsXLSX).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({ id: 'inventory-council' })]),
       expect.stringContaining('inventory'),
     );
 
-    vi.mocked(reportExport.downloadTableAsXLSX).mockRejectedValueOnce(new Error('xlsx fail'));
+    vi.mocked(reportExport.downloadTablesAsXLSX).mockRejectedValueOnce(new Error('xlsx fail'));
     buttonByText(nodeAfter, 'XLSX').click();
     await vi.waitFor(() =>
       expect(document.getElementById('kw-toast-region')!.textContent).toContain('Failed to download Excel file.'),
@@ -1009,10 +1063,9 @@ describe('report-island extended modes', () => {
       orderPageCalls += 1;
       if (u.includes('nextToken=')) return new Response(null, { status: 500 });
       if (!succeedAfterRetry) {
-        return new Response(
-          JSON.stringify({ items: [makeViewerOrderLine('partial-1')], nextToken: 'page-2' }),
-          { status: 200 },
-        );
+        return new Response(JSON.stringify({ items: [makeViewerOrderLine('partial-1')], nextToken: 'page-2' }), {
+          status: 200,
+        });
       }
       return new Response(JSON.stringify({ items: [makeViewerOrderLine('good-1')], nextToken: null }), { status: 200 });
     });
@@ -1068,7 +1121,9 @@ describe('report-island extended modes', () => {
     failNode.setAttribute('data-mode', 'unit-campaign');
     failNode.setAttribute('data-unit-campaign-id', 'UC#503fail');
     document.body.appendChild(failNode);
-    await vi.waitFor(() => expect(failNode.querySelector('[data-testid="reports-retry"]')).not.toBeNull(), { timeout: 5000 });
+    await vi.waitFor(() => expect(failNode.querySelector('[data-testid="reports-retry"]')).not.toBeNull(), {
+      timeout: 5000,
+    });
     expect(always503Calls).toBe(3);
     expect(failNode.querySelectorAll('.kw-table')).toHaveLength(0);
     expect(failNode.querySelectorAll('[data-report-export]')).toHaveLength(0);
@@ -1170,12 +1225,31 @@ describe('report-island extended modes', () => {
       mode,
       unit: { unitId: 'U1', displayName: 'Pack 149', councilNeedBasis: 'PHYSICAL_STOCK' },
       unitCampaign: { unitCampaignId: 'UC#1', campaignName: 'Fall' },
-      event: { showAndSellId: 'EV#1', locationName: 'Market Booth', startAt: '2026-07-15T15:00:00Z', endAt: '2026-07-15T19:00:00Z', status: 'ENDED', version: 7 },
+      event: {
+        showAndSellId: 'EV#1',
+        locationName: 'Market Booth',
+        startAt: '2026-07-15T15:00:00Z',
+        endAt: '2026-07-15T19:00:00Z',
+        status: 'ENDED',
+        version: 7,
+      },
       products: [{ productId: 'p1', productName: 'Caramel', priceCents: 2000 }],
       members: [{ profileId: 'pr-1', sellerName: 'Morgan', status: 'ACTIVE' }],
       allocations: [],
-      signups: [{ showAndSellId: 'EV#1', profileId: 'pr-1', status: 'ACTIVE', actualMinutes: 60, sellerName: 'Morgan' }],
-      sales: [{ saleId: 's1', showAndSellId: 'EV#1', saleAt: '2026-07-15T16:00:00Z', status: 'ACTIVE', lineItems: [{ productId: 'p1', productNameSnapshot: 'Caramel', immediateQty: 2 }], totalCents: 4000, paymentMethodSnapshot: { displayName: 'Cash' } }],
+      signups: [
+        { showAndSellId: 'EV#1', profileId: 'pr-1', status: 'ACTIVE', actualMinutes: 60, sellerName: 'Morgan' },
+      ],
+      sales: [
+        {
+          saleId: 's1',
+          showAndSellId: 'EV#1',
+          saleAt: '2026-07-15T16:00:00Z',
+          status: 'ACTIVE',
+          lineItems: [{ productId: 'p1', productNameSnapshot: 'Caramel', immediateQty: 2 }],
+          totalCents: 4000,
+          paymentMethodSnapshot: { displayName: 'Cash' },
+        },
+      ],
       finalizations: [],
       selectedFinalization:
         mode === 'snapshot'
@@ -1183,7 +1257,13 @@ describe('report-island extended modes', () => {
               versionNumber: 2,
               status: 'APPROVED',
               wholePoolCents: 4000,
-              cash: { calculatedExpectedCashCents: 4000, manualAdjustmentCents: 0, adjustedExpectedCashCents: 4000, actualCashCents: 4000, discrepancyCents: 0 },
+              cash: {
+                calculatedExpectedCashCents: 4000,
+                manualAdjustmentCents: 0,
+                adjustedExpectedCashCents: 4000,
+                actualCashCents: 4000,
+                discrepancyCents: 0,
+              },
               credits: [{ profileId: 'pr-1', amountCents: 4000, actualMinutes: 60 }],
               returnLines: [],
               saleSnapshots: [],
@@ -1243,7 +1323,7 @@ describe('report-island extended modes', () => {
     expect(reportExport.downloadTablesAsCSV).toHaveBeenCalledWith(expect.any(Array), 'show-and-sell-EV#1');
 
     buttonByText(node, 'XLSX').click();
-    await vi.waitFor(() => expect(reportExport.downloadTableAsXLSX).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(reportExport.downloadTablesAsXLSX).toHaveBeenCalledTimes(1));
 
     const printSpy = vi.spyOn(window, 'print').mockImplementation(() => {});
     buttonByText(node, 'Print').click();
@@ -1281,7 +1361,9 @@ describe('report-island extended modes', () => {
     await vi.waitFor(() => expect(errNode.querySelectorAll('.kw-table')).toHaveLength(3));
 
     // AbortError rejection while current
-    vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce(Object.assign(new Error('abort'), { name: 'AbortError' }));
+    vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValueOnce(
+      Object.assign(new Error('abort'), { name: 'AbortError' }),
+    );
     const abortNode = document.createElement('kw-report-viewer');
     abortNode.setAttribute('data-mode', 'show-and-sell');
     abortNode.setAttribute('data-show-and-sell-id', 'EV-AB');
@@ -1354,7 +1436,9 @@ describe('report-island remaining branch coverage', () => {
     await vi.waitFor(() => expect(node2.querySelector('[data-shifts-ics]')).not.toBeNull());
     node2.querySelector<HTMLButtonElement>('[data-shifts-ics]')!.click();
     await vi.waitFor(() =>
-      expect(document.getElementById('kw-toast-region')!.textContent).toContain('No shifts available for calendar download.'),
+      expect(document.getElementById('kw-toast-region')!.textContent).toContain(
+        'No shifts available for calendar download.',
+      ),
     );
     expect(clickSpy).not.toHaveBeenCalledWith();
 
@@ -1366,4 +1450,639 @@ describe('report-island remaining branch coverage', () => {
     ics.querySelector<HTMLButtonElement>('button')!.click();
     expect(URL.createObjectURL).toHaveBeenCalled();
   });
+});
+
+describe('report-island round 2 hardening', () => {
+  const origInnerWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    document.body.innerHTML = '';
+    registerReportIslands();
+    Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true });
+    vi.spyOn(reportExport, 'downloadAsCSV').mockImplementation(() => {});
+    vi.spyOn(reportExport, 'downloadAsXLSX').mockResolvedValue(undefined);
+    vi.spyOn(reportExport, 'downloadTableAsCSV').mockImplementation(() => {});
+    vi.spyOn(reportExport, 'downloadTablesAsCSV').mockImplementation(() => {});
+    vi.spyOn(reportExport, 'downloadTablesAsXLSX').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    if (origInnerWidth) Object.defineProperty(window, 'innerWidth', origInnerWidth);
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function readBlobText(blob: Blob): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+  }
+
+  function sampleScoutPayload(creditSummary: unknown) {
+    return {
+      campaign: { campaignId: 'camp-1', campaignName: 'Fall' },
+      products: [{ productId: 'p1', productName: 'Caramel', priceCents: 1000 }],
+      orders: [],
+      custody: [{ profileId: 'me', productId: 'p1', productName: 'Caramel', withScoutQty: 3 }],
+      creditSummary,
+      mySignups: [
+        {
+          showAndSellId: 'EV1',
+          slotId: 'slot-1',
+          status: 'ACTIVE',
+          actualMinutes: 45,
+          locationName: 'Park Tent',
+          startAt: '2026-07-15T15:00:00Z',
+          endAt: '2026-07-15T15:45:00Z',
+        },
+      ],
+    };
+  }
+
+  it('renders custody, shifts, and Download Shifts ICS when creditSummary is null and retries scout 503', async () => {
+    const createObjectURL = vi.fn(() => 'blob:null-cs-ics');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL }));
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    let scoutAttempts = 0;
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.includes('/orders?')) return new Response('[]', { status: 200 });
+      if (u.includes('/dataset?')) {
+        scoutAttempts += 1;
+        if (scoutAttempts === 1) return new Response('busy', { status: 503 });
+        return new Response(JSON.stringify(sampleScoutPayload(null)), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          campaignId: 'camp-1',
+          profileId: 'me',
+          timezone: 'UTC',
+          entries: [
+            {
+              showAndSellId: 'EV1',
+              slotId: 'slot-1',
+              summary: 'Morning Shift',
+              startAt: '2026-07-15T15:00:00Z',
+              endAt: '2026-07-15T16:00:00Z',
+              timezone: 'UTC',
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-campaign-id', 'camp-1');
+    node.setAttribute('data-unit-campaign-id', 'UC1');
+    node.setAttribute('data-can-calendar', 'true');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() => expect(node.querySelectorAll('.kw-scout-report-section .kw-table')).toHaveLength(3));
+    expect(scoutAttempts).toBe(2);
+    expect(node.textContent).toContain('Caramel');
+    expect(node.textContent).toContain('Park Tent');
+    const icsBtn = node.querySelector<HTMLButtonElement>('[data-shifts-ics]')!;
+    expect(icsBtn.textContent).toContain('Download Shifts (.ics)');
+
+    icsBtn.click();
+    await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+    const icsText = await readBlobText((createObjectURL.mock.calls as unknown as Array<[Blob]>)[0]![0]);
+    expect(icsText.match(/BEGIN:VEVENT/g)).toHaveLength(1);
+    expect(icsText).toContain('SUMMARY:Morning Shift');
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls.some((call) => String(call[0]).includes('includeOrders=false'))).toBe(true);
+  });
+
+  it('aborts superseded scout requests and ignores stale epoch or late scout resolutions', async () => {
+    let epoch = 10;
+    vi.spyOn(bridge, 'getAuthEpoch').mockImplementation(() => epoch);
+    const pending: Array<{ url: string; resolve: (r: Response) => void; signal?: AbortSignal }> = [];
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation((url, init) => {
+      const u = String(url);
+      if (u.includes('/orders?')) return Promise.resolve(new Response('[]', { status: 200 }));
+      return new Promise<Response>((resolve) => {
+        pending.push({ url: u, resolve, signal: init?.signal ?? undefined });
+      });
+    });
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-campaign-id', 'camp-epoch');
+    node.setAttribute('data-unit-campaign-id', 'UC-epoch');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    const firstSignal = pending[0]!.signal!;
+    const reload = (node as unknown as { loadScoutDataset(): Promise<void> }).loadScoutDataset();
+    const supersedeReload = (node as unknown as { loadScoutDataset(): Promise<void> }).loadScoutDataset();
+    expect(firstSignal.aborted).toBe(true);
+    expect(pending).toHaveLength(3);
+
+    epoch = 11;
+    pending[1]!.resolve(new Response(JSON.stringify(sampleScoutPayload(null)), { status: 200 }));
+    pending[2]!.resolve(
+      new Response(
+        JSON.stringify(
+          sampleScoutPayload({
+            approvedAmountCents: 100,
+            byShowAndSellId: { E9: { amountCents: 100, locationName: 'Epoch Booth' } },
+          }),
+        ),
+        { status: 200 },
+      ),
+    );
+    await Promise.all([reload, supersedeReload]);
+    expect(node.textContent).not.toContain('Epoch Booth');
+
+    pending[0]!.resolve(
+      new Response(
+        JSON.stringify(
+          sampleScoutPayload({
+            approvedAmountCents: 100,
+            byShowAndSellId: { E8: { amountCents: 100, locationName: 'Aborted Booth' } },
+          }),
+        ),
+        { status: 200 },
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    expect(node.textContent).not.toContain('Aborted Booth');
+    expect(node.textContent).not.toContain('Epoch Booth');
+  });
+
+  it('stops repeated order nextToken and order-line cursor cycles after each token is seen once', async () => {
+    let orderCalls = 0;
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.includes('/orders?')) {
+        orderCalls += 1;
+        return new Response(
+          JSON.stringify({
+            orders: [{ customerName: `Buyer ${orderCalls}`, lineItems: [], totalAmountCents: 100 }],
+            nextToken: 'loop-token',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('[]', { status: 200 });
+    });
+    const orderNode = document.createElement('kw-report-viewer');
+    orderNode.setAttribute('data-campaign-id', 'camp-loop');
+    document.body.appendChild(orderNode);
+    await vi.waitFor(() => expect(orderNode.textContent).toContain('Buyer 2'));
+    expect(orderCalls).toBe(2);
+    expect(orderNode.textContent).toContain('Buyer 1');
+    orderNode.remove();
+
+    let lineCalls = 0;
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      const u = String(url);
+      if (u.endsWith('/dataset')) {
+        return new Response(
+          JSON.stringify({
+            unit: { unitId: 'U1', displayName: 'Pack', councilNeedBasis: 'PHYSICAL_STOCK' },
+            unitCampaign: { unitCampaignId: 'UC1' },
+            products: [],
+            members: [],
+            balances: [],
+            custody: [],
+            events: [],
+            allocations: [],
+            signups: [],
+            sales: [],
+            weOwe: [],
+            finalizations: [],
+            creditSummaries: [],
+            movements: [],
+          }),
+          { status: 200 },
+        );
+      }
+      lineCalls += 1;
+      return new Response(JSON.stringify({ items: [makeViewerOrderLine(`l${lineCalls}`)], nextToken: 'same-cursor' }), {
+        status: 200,
+      });
+    });
+    const ucNode = document.createElement('kw-report-viewer');
+    ucNode.setAttribute('data-mode', 'unit-campaign');
+    ucNode.setAttribute('data-unit-campaign-id', 'UC-loop');
+    document.body.appendChild(ucNode);
+    await vi.waitFor(() => expect(ucNode.querySelector('.kw-table')).not.toBeNull());
+    expect(lineCalls).toBe(2);
+  });
+
+  it('retries 503 on orders, renders inline error + Retry on persistent failure, and recovers on Retry', async () => {
+    let failOrders = true;
+    let orderCalls = 0;
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async () => {
+      orderCalls += 1;
+      if (failOrders) return new Response('busy', { status: 503 });
+      return new Response(
+        JSON.stringify({ orders: [{ customerName: 'Recovered Buyer', lineItems: [], totalAmountCents: 500 }] }),
+        { status: 200 },
+      );
+    });
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-campaign-id', 'camp-503-orders');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() => expect(node.textContent).toContain('Unable to load orders for this campaign.'), {
+      timeout: 5000,
+    });
+    expect(orderCalls).toBe(3);
+    expect(node.textContent).not.toContain('No orders found for this campaign.');
+
+    failOrders = false;
+    buttonByText(node, 'Retry').click();
+    await vi.waitFor(() => expect(node.textContent).toContain('Recovered Buyer'));
+    expect(node.textContent).not.toContain('Unable to load orders for this campaign.');
+  });
+
+  it('keeps fresh live availableFinalizationVersions and live per-version statuses on cached snapshots', async () => {
+    const liveDs = {
+      mode: 'live',
+      unit: { unitId: 'U1', displayName: 'Pack', councilNeedBasis: 'PHYSICAL_STOCK' },
+      unitCampaign: { unitCampaignId: 'UC1', campaignName: 'Fall' },
+      event: {
+        showAndSellId: 'EV1',
+        locationName: 'Booth',
+        startAt: '2026-07-15T15:00:00Z',
+        endAt: '2026-07-15T19:00:00Z',
+        status: 'REOPENED',
+        version: 8,
+      },
+      products: [],
+      members: [],
+      sales: [],
+      signups: [],
+      allocations: [],
+      finalizations: [],
+      availableFinalizationVersions: [
+        { versionNumber: 2, status: 'SUSPENDED' },
+        { versionNumber: 1, status: 'APPROVED' },
+      ],
+    };
+    const snapshotDs = {
+      mode: 'snapshot',
+      finalizationVersion: 2,
+      unit: liveDs.unit,
+      unitCampaign: liveDs.unitCampaign,
+      event: { ...liveDs.event, status: 'FINALIZED' },
+      products: [],
+      members: [],
+      selectedFinalization: {
+        versionNumber: 2,
+        status: 'APPROVED',
+        wholePoolCents: 0,
+        credits: [],
+        returnLines: [],
+        saleSnapshots: [],
+      },
+      availableFinalizationVersions: [{ versionNumber: 2, status: 'APPROVED' }],
+    };
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(
+      async (url) =>
+        new Response(JSON.stringify(String(url).includes('finalizationVersion=2') ? snapshotDs : liveDs), {
+          status: 200,
+        }),
+    );
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-mode', 'show-and-sell');
+    node.setAttribute('data-show-and-sell-id', 'EV1');
+    document.body.appendChild(node);
+
+    await vi.waitFor(() => expect(node.querySelectorAll('.kw-table')).toHaveLength(3));
+    const select1 = node.querySelector<HTMLSelectElement>('[data-snapshot-select]')!;
+    expect(Array.from(select1.options).map((o) => o.textContent)).toEqual([
+      'Live / Current',
+      'v2 (SUSPENDED)',
+      'v1 (APPROVED)',
+    ]);
+
+    select1.value = '2';
+    select1.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => expect(node.querySelector<HTMLSelectElement>('[data-snapshot-select]')!.value).toBe('2'));
+    const select2 = node.querySelector<HTMLSelectElement>('[data-snapshot-select]')!;
+    expect(Array.from(select2.options).map((o) => o.textContent)).toEqual([
+      'Live / Current',
+      'v2 (SUSPENDED)',
+      'v1 (APPROVED)',
+    ]);
+  });
+
+  it('falls back to dataset versions when live list is empty and covers CSV click after disconnect', async () => {
+    const emptyLive = {
+      mode: 'live',
+      unit: { unitId: 'U1', displayName: 'Pack', councilNeedBasis: 'PHYSICAL_STOCK' },
+      unitCampaign: { unitCampaignId: 'UC1' },
+      event: { showAndSellId: 'EV2', locationName: 'Booth', startAt: 's', endAt: 'e', status: 'ACTIVE' },
+      products: [],
+      members: [],
+      sales: [{ saleId: 's1', saleAt: 't', status: 'ACTIVE', lineItems: [], totalCents: 1000 }],
+      signups: [],
+      allocations: [],
+      finalizations: [],
+      availableFinalizationVersions: [],
+    };
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation(async (url) => {
+      if (String(url).includes('/campaigns/')) {
+        return new Response(JSON.stringify([{ customerName: 'Csv Order', lineItems: [], totalAmountCents: 100 }]), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify(emptyLive), { status: 200 });
+    });
+
+    const ssNode = document.createElement('kw-report-viewer');
+    ssNode.setAttribute('data-mode', 'show-and-sell');
+    ssNode.setAttribute('data-show-and-sell-id', 'EV2');
+    document.body.appendChild(ssNode);
+    await vi.waitFor(() => expect(ssNode.querySelectorAll('.kw-table')).toHaveLength(3));
+    expect(ssNode.querySelectorAll('[data-snapshot-select] option')).toHaveLength(1);
+
+    const orderNode = document.createElement('kw-report-viewer');
+    orderNode.setAttribute('data-campaign-id', 'camp-csv-detach');
+    document.body.appendChild(orderNode);
+    await vi.waitFor(() => expect(orderNode.textContent).toContain('Csv Order'));
+    const csvBtn = buttonByText(orderNode, 'CSV');
+    orderNode.remove();
+    csvBtn.click();
+    expect(reportExport.downloadAsCSV).not.toHaveBeenCalled();
+  });
+
+  it('kw:auth-cleared on KwReportViewer aborts all controllers, wipes cached state, and suppresses late writes', async () => {
+    const signals: AbortSignal[] = [];
+    const pendingResolvers: Array<(r: Response) => void> = [];
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation((_url, init) => {
+      if (init?.signal) signals.push(init.signal);
+      return new Promise<Response>((resolve) => pendingResolvers.push(resolve));
+    });
+    const icsErrorSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-campaign-id', 'camp-auth-clear');
+    node.setAttribute('data-unit-campaign-id', 'UC-auth-clear');
+    document.body.appendChild(node);
+    await vi.waitFor(() => expect(pendingResolvers.length).toBeGreaterThanOrEqual(2));
+
+    Object.assign(node, {
+      orders: [{ customerName: 'Secret Buyer', lineItems: [] }],
+      orderLines: [{ orderId: 'secret-line' }],
+      availableVersions: [{ versionNumber: 9, status: 'APPROVED' }],
+    });
+    const viewer = node as unknown as {
+      handleDownloadShiftsIcs(): Promise<void>;
+      handleModelXlsx(tables: ReportTableModel[], fileName: string): Promise<void>;
+      abortCtrl: AbortController | null;
+      scoutAbort: AbortController | null;
+      icsAbort: AbortController | null;
+      exportAbort: AbortController | null;
+    };
+    const icsPromise = viewer.handleDownloadShiftsIcs();
+    await vi.waitFor(() => expect(signals.length).toBeGreaterThanOrEqual(3));
+    expect(viewer.abortCtrl).not.toBeNull();
+    expect(viewer.scoutAbort).not.toBeNull();
+    expect(viewer.icsAbort).not.toBeNull();
+
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+
+    expect(viewer.abortCtrl).toBeNull();
+    expect(viewer.scoutAbort).toBeNull();
+    expect(viewer.icsAbort).toBeNull();
+    expect(viewer.exportAbort).toBeNull();
+    expect(node.innerHTML).toBe('');
+    expect(signals.every((s) => s.aborted)).toBe(true);
+    expect(Object.assign(node, {}) && (node as unknown as Record<string, unknown>).orders).toEqual([]);
+    expect((node as unknown as Record<string, unknown>).orderLines).toEqual([]);
+    expect((node as unknown as Record<string, unknown>).availableVersions).toEqual([]);
+
+    for (const resolve of pendingResolvers) {
+      resolve(new Response(JSON.stringify(sampleScoutPayload(null)), { status: 200 }));
+    }
+    await Promise.all([icsPromise]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(node.innerHTML).toBe('');
+    expect(readToastText()).not.toContain('Failed to generate calendar invite');
+
+    node.remove();
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    expect(icsErrorSpy).not.toHaveBeenCalled();
+  });
+
+  it('resets orderLines, orders, ordersError, and availableVersions on connectedCallback', async () => {
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValue(new Response('[]', { status: 200 }));
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-campaign-id', 'camp-reset');
+    Object.assign(node, {
+      orderLines: [{ orderId: 'stale' }],
+      orders: [{ customerName: 'Stale', lineItems: [] }],
+      ordersError: true,
+      availableVersions: [7],
+    });
+    document.body.appendChild(node);
+    await vi.waitFor(() => expect(node.textContent).toContain('No orders found for this campaign.'));
+    const internal = node as unknown as Record<string, unknown>;
+    expect(internal.orderLines).toEqual([]);
+    expect(internal.orders).toEqual([]);
+    expect(internal.ordersError).toBe(false);
+    expect(internal.availableVersions).toEqual([]);
+  });
+
+  it('guards export toasts on epoch change and AbortError, ICS failures after disconnect, and epoch-stale order loads', async () => {
+    let epoch = 20;
+    const epochSpy = vi.spyOn(bridge, 'getAuthEpoch').mockImplementation(() => epoch);
+    const rejectDownload = vi.fn();
+    vi.mocked(reportExport.downloadAsXLSX).mockImplementationOnce(
+      () => new Promise((_, rej) => rejectDownload.mockImplementation(rej)),
+    );
+    vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValue(
+      new Response(JSON.stringify([{ customerName: 'A', lineItems: [], totalAmountCents: 1 }]), { status: 200 }),
+    );
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-campaign-id', 'camp-export-guard');
+    document.body.appendChild(node);
+    await vi.waitFor(() => {
+      buttonByText(node, 'XLSX');
+    });
+
+    buttonByText(node, 'XLSX').click();
+    epoch = 21;
+    rejectDownload(new Error('late export error'));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(readToastText()).not.toContain('Failed to download Excel file');
+
+    vi.mocked(reportExport.downloadAsXLSX).mockRejectedValueOnce(
+      Object.assign(new Error('abort'), { name: 'AbortError' }),
+    );
+    buttonByText(node, 'XLSX').click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(readToastText()).not.toContain('Failed to download Excel file');
+
+    vi.mocked(reportExport.downloadTablesAsXLSX).mockRejectedValueOnce(new Error('model boom'));
+    const ucTables: ReportTableModel[] = [];
+    const handleModel = (
+      node as unknown as { handleModelXlsx(t: ReportTableModel[], f: string): Promise<void> }
+    ).handleModelXlsx(ucTables, 'f');
+    epoch = 22;
+    await handleModel;
+    expect(readToastText()).not.toContain('Failed to download Excel file');
+    epochSpy.mockRestore();
+
+    const deferredOrders = createDeferred<Response>();
+    let resolveCalendar!: (r: Response) => void;
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes('/orders?')) return deferredOrders.promise;
+      return new Promise<Response>((res) => (resolveCalendar = res));
+    });
+    const calNode = document.createElement('kw-report-viewer');
+    calNode.setAttribute('data-campaign-id', 'camp-cal-disc');
+    document.body.appendChild(calNode);
+    const calViewer = calNode as unknown as { handleDownloadShiftsIcs(): Promise<void> };
+    const calPromise = calViewer.handleDownloadShiftsIcs();
+    calNode.remove();
+    resolveCalendar(new Response('bad', { status: 502 }));
+    deferredOrders.resolve(
+      new Response(JSON.stringify([{ customerName: 'Late Order', lineItems: [], totalAmountCents: 1 }]), {
+        status: 200,
+      }),
+    );
+    await calPromise;
+    await new Promise((r) => setTimeout(r, 10));
+    expect(calNode.textContent).not.toContain('Late Order');
+    expect(readToastText()).not.toContain('Failed to generate calendar invite');
+
+    vi.spyOn(bridge, 'authenticatedFetch').mockRejectedValue(Object.assign(new Error('abort'), { name: 'AbortError' }));
+    const abortCalNode = document.createElement('kw-report-viewer');
+    abortCalNode.setAttribute('data-campaign-id', 'camp-cal-abort');
+    document.body.appendChild(abortCalNode);
+    const abortCalViewer = abortCalNode as unknown as { handleDownloadShiftsIcs(): Promise<void> };
+    await abortCalViewer.handleDownloadShiftsIcs();
+    expect(readToastText()).not.toContain('Failed to generate calendar invite');
+  });
+
+  it('handles overlapping ICS downloads so superseded downloads do not null newer controllers', async () => {
+    let icsCall = 0;
+    const signals: AbortSignal[] = [];
+    vi.spyOn(bridge, 'authenticatedFetch').mockImplementation((url, init) => {
+      if (String(url).includes('/orders?')) {
+        return Promise.resolve(new Response('[]', { status: 200 }));
+      }
+      icsCall += 1;
+      const thisCall = icsCall;
+      if (init?.signal) signals.push(init.signal);
+      if (thisCall === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(Object.assign(new Error('abort'), { name: 'AbortError' })),
+          );
+        });
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            profileId: 'me',
+            timezone: 'UTC',
+            entries: [{ showAndSellId: 'e2', startAt: '2026-07-15T15:00:00Z', endAt: '2026-07-15T16:00:00Z' }],
+          }),
+          { status: 200 },
+        ),
+      );
+    });
+    vi.stubGlobal(
+      'URL',
+      Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:overlap'), revokeObjectURL: vi.fn() }),
+    );
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    const node = document.createElement('kw-report-viewer');
+    node.setAttribute('data-campaign-id', 'camp-overlap-ics');
+    document.body.appendChild(node);
+    const viewer = node as unknown as { handleDownloadShiftsIcs(): Promise<void>; icsAbort: AbortController | null };
+
+    const p1 = viewer.handleDownloadShiftsIcs();
+    const p2 = viewer.handleDownloadShiftsIcs();
+    await Promise.all([p1, p2]);
+    expect(signals[0]!.aborted).toBe(true);
+    expect(viewer.icsAbort).toBeNull();
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+  });
+
+  it('kw:auth-cleared on KwPrintSheets aborts QR fetches, clears DOM, and wipes cachedConfig', async () => {
+    let qrSignal: AbortSignal | undefined;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      qrSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () =>
+          reject(Object.assign(new Error('abort'), { name: 'AbortError' })),
+        );
+      });
+    });
+    const config = {
+      locationName: 'Sensitive Booth',
+      dateRange: 'July 15',
+      products: [],
+      paymentMethods: [{ displayName: 'Venmo', qrCodeUrl: 'https://bucket.s3.us-east-1.amazonaws.com/qr.png' }],
+    };
+    const sheet = document.createElement('kw-print-sheets');
+    sheet.setAttribute('data-config', JSON.stringify(config));
+    document.body.appendChild(sheet);
+    await vi.waitFor(() => expect(qrSignal).toBeDefined());
+
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    expect(qrSignal!.aborted).toBe(true);
+    expect(sheet.innerHTML).toBe('');
+    expect(sheet.hasAttribute('data-qr-ready')).toBe(false);
+
+    sheet.remove();
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), { status: 200 }),
+    );
+    const sheet2 = document.createElement('kw-print-sheets');
+    sheet2.setAttribute('data-config', JSON.stringify({ ...config, paymentMethods: [{ displayName: 'Cash' }] }));
+    document.body.appendChild(sheet2);
+    await vi.waitFor(() => expect(sheet2.getAttribute('data-qr-ready')).toBe('true'));
+
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    expect(sheet2.innerHTML).toBe('');
+    sheet2.removeAttribute('data-config');
+    sheet2.remove();
+    document.body.appendChild(sheet2);
+    expect(sheet2.textContent).toContain('Unable to load print sheet configuration.');
+    expect(sheet2.textContent).not.toContain('Sensitive Booth');
+  });
+
+  it('covers disconnected populateQrSlot early guard for methods without QR urls', async () => {
+    const sheet = document.createElement('kw-print-sheets');
+    const slot = document.createElement('div');
+    const caller = sheet as unknown as {
+      populateQrSlot(
+        method: { displayName: string },
+        container: HTMLDivElement,
+        signal: AbortSignal,
+        startEpoch: number,
+      ): Promise<void>;
+    };
+    await caller.populateQrSlot({ displayName: 'Cash' }, slot, new AbortController().signal, getAuthEpochValue());
+    expect(slot.innerHTML).toBe('');
+  });
+
+  function getAuthEpochValue(): number {
+    return bridge.getAuthEpoch();
+  }
+
+  function readToastText(): string {
+    return document.getElementById('kw-toast-region')?.textContent ?? '';
+  }
 });

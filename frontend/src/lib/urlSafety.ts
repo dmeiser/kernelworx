@@ -60,7 +60,7 @@ export function isSafePresignedUploadUrl(rawUrl: unknown): boolean {
 export function isSafeQrImageUrl(rawUrl: unknown): boolean {
   const url = parseCredentialFreeUrl(rawUrl);
   if (!url) return false;
-  if (url.protocol === 'https:') return url.hostname.length > 0;
+  if (url.protocol === 'https:') return isAwsSubdomain(url.hostname);
   return isAllowedHttpLoopbackUrl(url);
 }
 

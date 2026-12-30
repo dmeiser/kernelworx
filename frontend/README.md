@@ -1,10 +1,11 @@
 # KernelWorx Frontend
 
-React 19 + TypeScript single-page app for KernelWorx, built with Vite. It talks to the
-KernelWorx AppSync GraphQL API (`/graphql`) using Apollo Client and authenticates users
-with Amazon Cognito via AWS Amplify v6. The UI is MUI 7 (Emotion) on top of a custom
-theme using the Atkinson Hyperlegible and Bricolage Grotesque brand fonts
-(`docs/branding/`).
+HTMX 2 + TypeScript Web Component islands for KernelWorx, bundled with Vite. Pages are
+static HTML shells and HTMX fragments served by Python 3.14 Lambdas behind **Amazon
+API Gateway REST v1** (`/api/ui/*`, `/api/v1/*`, `/api/public/*`), with Amazon Cognito
+handling authentication via Amplify Auth (`aws-amplify/auth` only — no AppSync, no
+React/Apollo/MUI). Styling uses the shared Semantic `--brand-*` design system in
+`src/styles/kw-ui.css` with the Atkinson Hyperlegible and Bricolage Grotesque brand fonts.
 
 ## Prerequisites
 
@@ -22,100 +23,58 @@ npm ci
 
 | Path | Contents |
 | --- | --- |
-| `src/App.tsx` | Router and provider wiring. Every route is lazy-loaded via `lazyRoute()` (React.lazy + a per-route `ErrorBoundary`). Public routes render bare; everything else goes through `ProtectedAppRoute`, which nests `ProtectedRoute` (auth, optional `requireAdmin`) → `AppLayout` → `ErrorBoundary`. Campaign tabs live under the `/scouts/:profileId/campaigns/:campaignId/*` wildcard rendered by `CampaignLayout`. |
-| `src/pages/` | One file per route page (27 pages, flat, plus `CampaignLayout.tsx`). |
-| `src/components/` | Shared UI components (flat), plus `components/settings/` for the settings feature. |
-| `src/contexts/AuthContext.tsx` | `AuthProvider`/`useAuth`: Amplify session handling, OAuth redirect restore, and the admin flag from the Cognito `cognito:groups` claim. |
-| `src/hooks/` | Form and feature hooks (campaign form state machine, order form, MFA, passkeys, snackbar, ...), with an `index.ts` barrel for the user-settings hooks. |
-| `src/lib/` | Infrastructure and utilities: the Apollo client (`apollo.ts`), Amplify/Cognito configuration (`amplify.ts`, `cognitoDomain.ts`), the GraphQL operations (`graphql.ts`), the MUI theme (`theme.ts`), and assorted helpers (dates, ids, report export, error handling, ...). |
-| `src/constants/` | Shared enums/constants (campaign, unit types). |
-| `src/types/` | `auth.ts` (hand-maintained types), `graphql-generated.ts` (generated — see below), re-exported from `index.ts`. |
+| `src/islands/` | TypeScript custom elements (`<kw-auth-form>`, `<kw-report-viewer>`, `<kw-print-sheets>`, `<kw-ics-button>`, `<kw-sales-desk>`, media/admin islands). Each island aborts its requests and wipes sensitive state on disconnect and on the document `kw:auth-cleared` event. |
+| `src/shell/` | HTMX bridge (`htmxBridge.ts`: request headers, bearer tokens, 401 token refresh, auth epoch, history/navigation helpers), client router, DOM builders, toast/callout helpers, and form interactions. |
+| `src/lib/` | Framework-free helpers: Amplify/Cognito configuration (`amplify.ts`, `cognitoDomain.ts`), MFA/passkeys, redirect validation, URL safety, report builders and CSV/XLSX export, and RFC 5545 `.ics` generation. |
+| `src/types/reports.ts` | Domain and view-model types for browser reporting datasets, integer-cent money (`*Cents`), and `ReportTableModel` tables. |
+| `src/constants/` | Shared domain constants. |
+| `src/styles/` | Semantic `kw-*` stylesheets. |
 
-State management is Apollo's normalized cache plus React context; there is no Redux or
-similar store. The provider nesting in `App.tsx` is:
-`ThemeProvider` → `ApolloProvider` → `BrowserRouter` → `AuthProvider`.
-
-### GraphQL client
-
-`src/lib/apollo.ts` builds the Apollo Client:
-
-- **Endpoint**: `import.meta.env.VITE_APPSYNC_ENDPOINT ?? '/graphql'` — the deployed
-  app is same-origin through CloudFront, so dev/prod builds leave the variable unset;
-  local `vite dev` and ephemeral environments set an absolute AppSync URL (see below).
-- **Link chain**: error link → auth link → HTTP link. The auth link pulls the Cognito
-  ID token from Amplify (`fetchAuthSession`) and sets the `Authorization` header. The
-  error link maps `extensions.errorCode` to user-facing messages and dispatches the
-  `graphql-error` window event the toast UI listens to.
-- **Cache**: `InMemoryCache` type policies replace-merge the paginated
-  `listMyProfiles`, `listMyShares`, `listCampaignsByProfile`, and `listOrdersByCampaign`
-  queries; default fetch policies are `cache-and-network` (watch queries) and
-  `cache-first` (one-shot queries).
-
-### Generated types (codegen)
-
-GraphQL operations are written inline in `src/lib/graphql.ts` (and co-located in
-components) as `gql` tags. TypeScript types for the schema and for every operation are
-generated with GraphQL Code Generator:
-
-```bash
-npm run codegen
-```
-
-- **Schema source**: `../tofu/application/schema/schema.graphql` (the AppSync schema
-  in this repo — no introspection against a live API needed).
-- **Output**: `src/types/graphql-generated.ts`, which is **checked in**. Regenerate it
-  whenever the schema or the operations change, and commit the result.
-- **Convention**: generated types carry a `Gql` prefix (`GqlCampaign`,
-  `GqlListMyProfilesQuery`, ...) so they never collide with the hand-maintained types in
-  `auth.ts`. Import them from `types` (barrel) or `types/graphql-generated`.
-- Config lives in `codegen.ts`; the output is auto-formatted with Prettier after
-  generation.
+Authentication uses Amazon Cognito User Pools. Access to sensitive data is enforced by
+API Gateway's `COGNITO_USER_POOLS` authorizer and per-resource authorization inside
+each Lambda handler; the frontend never relies on hidden UI alone.
 
 ## Configuration
 
 All configuration is `VITE_*` environment variables (Vite exposes only these to the
-browser). See `.env.example` for the full list:
+browser). See `.env.example` for local defaults:
 
 | Variable | Purpose |
 | --- | --- |
-| `VITE_APPSYNC_ENDPOINT` | Direct AppSync URL (`...appsync-api.us-east-1.amazonaws.com/graphql`). Required for `vite dev`; unset for dev/prod builds (same-origin `/graphql`). |
-| `VITE_APPSYNC_API_KEY` | AppSync API key for the API-key public order pages (`/o/...`, `/r/...`); read from `tofu output appsync_api_key`. Transport credential, not a secret — the share/receipt token in the page URL is the authorization. Must be baked into dev/prod builds. |
-| `VITE_APPSYNC_REGION` | AppSync region, e.g. `us-east-1`. |
-| `VITE_COGNITO_USER_POOL_ID` / `VITE_COGNITO_USER_POOL_CLIENT_ID` | Cognito user pool and app client. |
-| `VITE_COGNITO_DOMAIN` | Cognito custom domain (e.g. `login.dev.kernelworx.app`). Required for `vite dev`; unset for same-origin builds. |
+| `VITE_API_ENDPOINT` | REST API Gateway stage invoke URL (`tofu output api_url`, e.g. `https://<id>.execute-api.us-east-1.amazonaws.com/v1`). Used locally by Vite's `/api` dev/preview proxy (trailing `/api` is normalized away when the value is an `http(s)://` URL). Unset in deployed builds: the app calls same-origin `/api/*` through CloudFront. |
+| `VITE_COGNITO_USER_POOL_ID` / `VITE_COGNITO_USER_POOL_CLIENT_ID` | Cognito user pool and `KernelWorx-Web` app client. Required. |
+| `VITE_COGNITO_DOMAIN` | Cognito custom domain (e.g. `login.dev.kernelworx.app`). Set for local OAuth; unset in dev/prod builds where auth paths are same-origin. |
 | `VITE_OAUTH_REDIRECT_SIGNIN` / `VITE_OAUTH_REDIRECT_SIGNOUT` | OAuth callback URLs (e.g. `http://localhost:5173/`). |
 
-## Running locally
+### Local development and the `/api` proxy
 
-```bash
-npm run dev
-```
+`vite dev` (port 5173, `strictPort`) and `vite preview` proxy `/api/*` to
+`VITE_API_ENDPOINT` with `changeOrigin: true` so browser calls to same-origin
+`/api/v1/...` and `/api/ui/...` reach API Gateway (or Floci/local REST endpoints)
+without CORS friction. Set `VITE_API_ENDPOINT` in `.env` or `.env.local` to the
+API Gateway stage invoke URL (`tofu output api_url`, e.g. `...amazonaws.com/v1`);
+Vite appends `/api/v1/...` to that target.
 
-Vite serves on port 5173 (`strictPort`). With no certificates present it serves plain
-HTTP on all interfaces; if you need HTTPS (Cognito requires an HTTPS callback origin),
-follow `LOCAL_DEV.md` — it covers the `local.dev.appworx.app` hosts entry, the
-self-signed certs in `.cert/`, and `setup-local-dev.sh`, which generates both and
-writes a ready-made `.env.local`.
+With no certificates present Vite serves plain HTTP on all interfaces; for HTTPS
+OAuth flows see `LOCAL_DEV.md` (`local.dev.appworx.app` hosts entry and `.cert/`).
 
-To hit a real backend, fill in a copy of `.env.example` (as `.env` or `.env.local`)
-with outputs from the deployed dev stack (`tofu output` — see `deploy.sh` for the exact
-variable names, and `../docs/GETTING_STARTED.md` for the backend bring-up).
-
-## Building
+## Building and deployment
 
 ```bash
 npm run build     # tsc -b && vite build → dist/
-npm run preview   # serve the production build locally
+npm run preview   # serve the production build locally (with /api proxy)
 ```
 
-`deploy.sh` wraps the build for the dev environment: it generates `.env.production`
-with the same-origin variables, builds, syncs `dist/` to the S3 bucket, and creates a
-CloudFront invalidation. CI builds the frontend the same way (`.github/workflows/deploy-shared.yml`).
+`deploy.sh` fetches stack outputs with OpenTofu/AWS CLI, writes a same-origin
+`.env.production`, builds `dist/`, syncs non-asset files with `no-cache, no-store`
+and `dist/assets/` with `public, max-age=31536000, immutable` (keeping prior hashed
+chunks for in-flight sessions; it does not pass `--delete`), and creates a CloudFront
+invalidation.
 
 ## Testing
 
-Unit and component tests use Vitest + jsdom + Testing Library, all under `tests/`
-(with `tests/hooks/` and `tests/lib/` subdirectories and a global `tests/setup.ts`):
+Unit and island tests use Vitest + jsdom and live beside source modules as
+`*.test.ts` plus shell tests under `tests/` (with a global `tests/setup.ts`):
 
 ```bash
 npm test                    # node run-tests.js → vitest run (CI uses: npm run test -- --coverage)
@@ -124,38 +83,24 @@ npm run test:watch          # watch mode
 npm run test:ui             # Vitest UI
 ```
 
-`npm test` goes through `run-tests.js`, a wrapper that adds kill switches for the
-known "Vitest + jsdom never exits" hang (5 minutes without output, 10 minutes total).
-Coverage thresholds are enforced in `vite.config.ts` (lines 99 / functions 97 /
-branches 96 / statements 97) — do not lower them without approval.
+Always run Vitest from this directory (`cd frontend && npx vitest run ...`), not via
+`npx --prefix frontend vitest`. Coverage thresholds are enforced in `vite.config.ts`
+(lines 99 / functions 97 / branches 96 / statements 97) — do not lower them.
 
-End-to-end smoke tests are Python pytest + Playwright and live outside this directory
-in `../tests/e2e/` (run against `https://dev.kernelworx.app` or an ephemeral stack);
-see `../tests/e2e/README.md` and `TESTING.md`.
+End-to-end smoke and visual tests live outside this directory (`../tests/e2e/`,
+`../tests/live_api/`).
 
 ## Lint, typecheck, format, spellcheck
 
 ```bash
-npm run lint              # ESLint (complexity <= 5, max-depth <= 3) + the complexity-disable ratchet
+npm run lint              # ESLint (complexity <= 5, max-depth <= 3) + complexity-disable ratchet (baseline 0)
 npm run typecheck         # tsc -b --noEmit && tsc -p tsconfig.test.json --noEmit
-npm run format            # Prettier over src/**/*.{ts,tsx}
+npx prettier --write src/islands/report-island.ts  # or format touched TS files
 npm run spellcheck        # cspell against the root cspell.json
 ```
 
-Because `complexity` can be switched off per function with an
-`eslint-disable` directive, `npm run lint` also runs
-`scripts/check-complexity-disables.mjs`, which fails if the total number of
-`complexity` disables exceeds the committed baseline in
-`scripts/complexity-disables.baseline` (a shrink-only work queue, issue #532).
-After removing directives, ratchet the baseline down with
-`node scripts/check-complexity-disables.mjs --update`; raising the baseline is
-refused and must be a deliberate, reviewed edit to the file.
-
-TypeScript is split across three configs: `tsconfig.app.json` (application code,
-strict), `tsconfig.node.json` (Vite config), and `tsconfig.test.json` (adds the
-`tests/` tree and Vitest globals).
-
-CI runs the spellcheck from the repo root, then `npm run lint`, `npm run typecheck`,
-the generated-types sync gate (`npm run codegen` followed by `git diff --exit-code` on
-`src/types/graphql-generated.ts`), and `npm run test -- --coverage` on every PR
-(`.github/workflows/ci.yml`, `frontend` job).
+`scripts/check-complexity-disables.mjs` enforces zero `eslint-disable` directives for
+`complexity` (baseline `0` in `scripts/complexity-disables.baseline`). Keep functions
+at cyclomatic complexity <= 5 by extracting small helpers rather than disabling the
+rule. TypeScript is split across `tsconfig.app.json`, `tsconfig.node.json`, and
+`tsconfig.test.json`.

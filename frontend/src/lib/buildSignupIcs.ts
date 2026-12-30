@@ -1,5 +1,6 @@
 /* cspell:ignore CALSCALE DTSTAMP PRODID TZID TZNAME TZOFFSETFROM TZOFFSETTO VTIMEZONE */
 import { createZoneFormatter, formatZonedDateTime, getUtcOffsetMinutes, pad2, readDateParts } from './timezone';
+import { downloadBlob, withExtension } from './reportExport';
 
 export interface SignupIcsInput {
   showAndSellId: string;
@@ -145,13 +146,7 @@ function buildTimezoneSubComponent(
   return lines;
 }
 
-function buildVTimezoneLines(
-  start: Date,
-  end: Date,
-  timezone: string,
-  formatter: Intl.DateTimeFormat | null,
-): string[] {
-  if (!formatter || timezone === 'UTC') return [];
+function buildVTimezoneLines(start: Date, end: Date, timezone: string, formatter: Intl.DateTimeFormat): string[] {
   const startOffset = getUtcOffsetMinutes(start, formatter);
   const endOffset = getUtcOffsetMinutes(end, formatter);
   const lines = [
@@ -214,7 +209,16 @@ function appendOptionalFields(lines: string[], input: SignupIcsInput): void {
   if (description) lines.push(`DESCRIPTION:${escapeIcsText(description)}`);
 }
 
-export function buildSignupIcs(input: SignupIcsInput): string {
+type ParsedSignupIcsInput = {
+  input: SignupIcsInput;
+  start: Date;
+  end: Date;
+  dtstamp: Date;
+  timezone: string;
+  formatter: Intl.DateTimeFormat | null;
+};
+
+function parseSignupIcsInput(input: SignupIcsInput): ParsedSignupIcsInput {
   const start = parseIcsDate(input.startAt, 'startAt');
   const end = parseIcsDate(input.endAt, 'endAt');
   if (end.getTime() < start.getTime()) {
@@ -222,13 +226,12 @@ export function buildSignupIcs(input: SignupIcsInput): string {
   }
   const dtstamp = parseIcsDate(input.dtstamp ?? new Date(), 'dtstamp');
   const timezone = input.timezone.trim();
-  const formatter = createZoneFormatter(timezone);
+  return { input, start, end, dtstamp, timezone, formatter: createZoneFormatter(timezone) };
+}
+
+function buildVEventLines(parsed: ParsedSignupIcsInput): string[] {
+  const { input, start, end, dtstamp, timezone, formatter } = parsed;
   const lines = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//KernelWorx//Show & Sell//EN',
-    'CALSCALE:GREGORIAN',
-    ...buildVTimezoneLines(start, end, timezone, formatter),
     'BEGIN:VEVENT',
     `UID:${buildIcsUid(input)}`,
     `DTSTAMP:${formatUtcDateTime(dtstamp)}`,
@@ -237,10 +240,67 @@ export function buildSignupIcs(input: SignupIcsInput): string {
     `SUMMARY:${escapeIcsText(input.summary)}`,
   ];
   appendOptionalFields(lines, input);
-  lines.push('END:VEVENT', 'END:VCALENDAR');
+  lines.push('END:VEVENT');
+  return lines;
+}
+
+function mergeTimezoneRange(
+  prev: { start: Date; end: Date } | undefined,
+  item: ParsedSignupIcsInput,
+): { start: Date; end: Date } {
+  if (!prev) return { start: item.start, end: item.end };
+  return {
+    start: item.start.getTime() < prev.start.getTime() ? item.start : prev.start,
+    end: item.end.getTime() > prev.end.getTime() ? item.end : prev.end,
+  };
+}
+
+function collectTimezoneRanges(
+  parsed: ParsedSignupIcsInput[],
+): Map<string, { start: Date; end: Date; formatter: Intl.DateTimeFormat }> {
+  const ranges = new Map<string, { start: Date; end: Date; formatter: Intl.DateTimeFormat }>();
+  for (const item of parsed) {
+    const formatter = item.formatter;
+    if (!formatter || item.timezone === 'UTC') continue;
+    ranges.set(item.timezone, {
+      ...mergeTimezoneRange(ranges.get(item.timezone), item),
+      formatter,
+    });
+  }
+  return ranges;
+}
+
+function buildCalendarTimezoneLines(parsed: ParsedSignupIcsInput[]): string[] {
+  const lines: string[] = [];
+  for (const [timezone, range] of collectTimezoneRanges(parsed)) {
+    lines.push(...buildVTimezoneLines(range.start, range.end, timezone, range.formatter));
+  }
+  return lines;
+}
+
+export function buildSignupsIcs(inputs: SignupIcsInput[]): string {
+  const parsed = inputs.map(parseSignupIcsInput);
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//KernelWorx//Show & Sell//EN',
+    'CALSCALE:GREGORIAN',
+    ...buildCalendarTimezoneLines(parsed),
+    ...parsed.flatMap(buildVEventLines),
+    'END:VCALENDAR',
+  ];
   const content = `${lines.map(foldIcsLine).join('\r\n')}\r\n`;
   if (encoder.encode(content).byteLength > MAX_ICS_BYTES) {
     throw new Error(`Calendar invite exceeds ${MAX_ICS_BYTES} byte limit.`);
   }
   return content;
+}
+
+export function buildSignupIcs(input: SignupIcsInput): string {
+  return buildSignupsIcs([input]);
+}
+
+export function downloadSignupsIcs(inputs: SignupIcsInput[], fileName: string): void {
+  const ics = buildSignupsIcs(inputs);
+  downloadBlob(new Blob([ics], { type: 'text/calendar;charset=utf-8' }), withExtension(fileName, '.ics'));
 }

@@ -119,10 +119,11 @@ describe('urlSafety', () => {
   });
 
   describe('isSafeQrImageUrl', () => {
-    it('allows https URLs with a host and http loopback URLs', () => {
+    it('allows https AWS subdomains and http loopback URLs on loopback pages', () => {
       for (const url of [
-        'https://cdn.example.com/qr.png',
+        'https://s3.amazonaws.com/qr.png',
         'https://bucket.s3.us-east-1.amazonaws.com/qr.png',
+        'https://BUCKET.S3.US-EAST-1.AMAZONAWS.COM/QR.PNG',
         'http://localhost:4566/bucket/qr.png',
         'http://127.0.0.1:4566/qr.png',
         'http://[::1]:4566/qr.png',
@@ -131,14 +132,21 @@ describe('urlSafety', () => {
       }
     });
 
-    it('rejects non-loopback http, credentials, disallowed schemes, control chars, and invalid values', () => {
+    it('rejects non-AWS https hosts, bare amazonaws.com, http AWS, credentials, schemes, and invalid values', () => {
       for (const url of [
+        'https://cdn.example.com/qr.png',
+        'https://amazonaws.com/qr.png',
+        'https://.amazonaws.com/qr.png',
+        'https://a..b.amazonaws.com/qr.png',
+        'https://evilamazonaws.com/qr.png',
+        'https://bucket.amazonaws.com.evil.test/qr.png',
+        'http://bucket.s3.us-east-1.amazonaws.com/qr.png',
         'http://evil.example/qr.png',
-        'https://user:pass@cdn.example.com/qr.png',
+        'https://user:pass@bucket.s3.amazonaws.com/qr.png',
         'javascript:alert(1)',
         'data:image/png;base64,AAA',
         'blob:https://example.com/1',
-        'https://cdn.example.com/a\x00b',
+        'https://bucket.s3.amazonaws.com/a\x00b',
         '',
         '   ',
         undefined,
@@ -151,7 +159,7 @@ describe('urlSafety', () => {
     it('rejects http loopback URLs when page origin is not loopback', () => {
       vi.stubGlobal('location', { ...window.location, hostname: 'app.kernelworx.app' });
       expect(isSafeQrImageUrl('http://localhost:4566/bucket/qr.png')).toBe(false);
-      expect(isSafeQrImageUrl('https://cdn.example.com/qr.png')).toBe(true);
+      expect(isSafeQrImageUrl('https://bucket.s3.amazonaws.com/qr.png')).toBe(true);
     });
   });
 

@@ -1,6 +1,6 @@
 /* cspell:ignore CALSCALE DTSTAMP Kolkata PRODID TZID TZNAME TZOFFSETFROM TZOFFSETTO VTIMEZONE */
-import { describe, expect, it } from 'vitest';
-import { buildSignupIcs, type SignupIcsInput } from './buildSignupIcs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildSignupsIcs, buildSignupIcs, downloadSignupsIcs, type SignupIcsInput } from './buildSignupIcs';
 
 const encoder = new TextEncoder();
 
@@ -173,5 +173,101 @@ describe('lib/buildSignupIcs', () => {
     const flatKolkata = unfold(kolkata);
     expect(flatKolkata).toContain('TZOFFSETFROM:+0530\r\nTZOFFSETTO:+0530\r\n');
     expect(flatKolkata).not.toContain('TZNAME:');
+  });
+
+  it('builds one VCALENDAR with a shared VTIMEZONE and multiple VEVENTs across timezones', () => {
+    const multi = buildSignupsIcs([
+      baseInput({ uid: 'shift-1@kernelworx.app', summary: 'Morning Shift' }),
+      baseInput({
+        uid: 'shift-2@kernelworx.app',
+        summary: 'Afternoon Shift',
+        startAt: '2026-07-16T15:00:00Z',
+        endAt: '2026-07-16T16:30:00Z',
+      }),
+      baseInput({
+        uid: 'shift-3@kernelworx.app',
+        timezone: 'UTC',
+        startAt: '2026-07-17T15:00:00Z',
+        endAt: '2026-07-17T16:00:00Z',
+      }),
+      baseInput({
+        uid: 'shift-4@kernelworx.app',
+        timezone: 'America/New_York',
+        startAt: '2026-07-18T13:00:00Z',
+        endAt: '2026-07-18T14:00:00Z',
+      }),
+    ]);
+    const flat = unfold(multi);
+    expect(flat.match(/BEGIN:VCALENDAR/g)).toHaveLength(1);
+    expect(flat.match(/END:VCALENDAR/g)).toHaveLength(1);
+    expect(flat.match(/BEGIN:VEVENT/g)).toHaveLength(4);
+    expect(flat.match(/END:VEVENT/g)).toHaveLength(4);
+    expect(flat.match(/BEGIN:VTIMEZONE/g)).toHaveLength(2);
+    expect(flat).toContain('TZID:America/Denver');
+    expect(flat).toContain('TZID:America/New_York');
+    expect(flat).toContain('SUMMARY:Morning Shift');
+    expect(flat).toContain('SUMMARY:Afternoon Shift');
+    expect(flat).toContain('DTSTART;TZID=UTC:20260717T150000');
+  });
+
+  it('merges overlapping timezone ranges for multi-day events and validates every input before emitting', () => {
+    const merged = buildSignupsIcs([
+      baseInput({
+        showAndSellId: 'ev-b',
+        slotId: 's1',
+        startAt: '2026-03-08T08:00:00Z',
+        endAt: '2026-03-08T09:00:00Z',
+        uid: null,
+      }),
+      baseInput({
+        showAndSellId: 'ev-a',
+        slotId: 's2',
+        startAt: '2026-03-07T16:00:00Z',
+        endAt: '2026-03-08T11:00:00Z',
+        uid: '',
+      }),
+    ]);
+    const flat = unfold(merged);
+    expect(flat).toContain('TZID:America/Denver');
+    expect(flat).toContain('UID:ev-a.s2.PROFILE_23avery@kernelworx.app');
+    expect(buildSignupsIcs([])).toContain('BEGIN:VCALENDAR\r\n');
+
+    expect(() =>
+      buildSignupsIcs([baseInput(), baseInput({ startAt: '2026-07-15T18:00:00Z', endAt: '2026-07-15T17:00:00Z' })]),
+    ).toThrow(/endAt must not be before startAt/);
+    expect(() =>
+      buildSignupsIcs([
+        baseInput({ summary: 'A'.repeat(33000) }),
+        baseInput({ uid: 'second-uid', summary: 'B'.repeat(33000) }),
+      ]),
+    ).toThrow(/65536 byte limit/);
+  });
+
+  describe('downloadSignupsIcs', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    });
+
+    it('downloads a single multi-VEVENT blob with .ics extension handling', async () => {
+      const createObjectURL = vi.fn(() => 'blob:multi-ics');
+      const revokeObjectURL = vi.fn();
+      vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL }));
+      const names: string[] = [];
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        names.push(this.getAttribute('download') ?? '');
+      });
+      const blobSpy = vi.spyOn(globalThis, 'Blob');
+
+      downloadSignupsIcs([baseInput({ uid: 'one' }), baseInput({ uid: 'two', showAndSellId: 'ev2' })], 'my-shifts');
+      downloadSignupsIcs([baseInput()], 'already.ics');
+
+      expect(names).toEqual(['my-shifts.ics', 'already.ics']);
+      expect(createObjectURL).toHaveBeenCalledTimes(2);
+      expect(revokeObjectURL).toHaveBeenCalledTimes(2);
+      const firstParts = blobSpy.mock.calls[0]?.[0] as BlobPart[];
+      const text = firstParts.map((part) => String(part)).join('');
+      expect(unfold(text).match(/BEGIN:VEVENT/g)).toHaveLength(2);
+    });
   });
 });

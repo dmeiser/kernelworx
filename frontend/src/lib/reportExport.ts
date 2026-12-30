@@ -1,7 +1,3 @@
-/**
- * Report export utilities for generating CSV/XLSX files from order data
- */
-
 import type { ReportAddress, ReportCell, ReportOrder, ReportTableModel } from '../types/reports';
 
 export type { ReportOrder } from '../types/reports';
@@ -18,17 +14,11 @@ function splitCurrencyParts(cents: number): { sign: string; whole: string; frac:
   };
 }
 
-/**
- * Formats integer cents as a fixed two-decimal string without floating-point division.
- */
 export function formatCentsDecimal(cents: number): string {
   const { sign, whole, frac } = splitCurrencyParts(cents);
   return `${sign}${whole}.${frac}`;
 }
 
-/**
- * Formats integer cents as a USD currency string without floating-point division.
- */
 export function formatCents(cents: number): string {
   const { sign, whole, frac } = splitCurrencyParts(cents);
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -37,18 +27,14 @@ export function formatCents(cents: number): string {
 
 export function formatPhone(phone?: string | null): string {
   if (!phone) return '';
-  // Remove all non-digit characters
   const digits = phone.replace(/\D/g, '');
-  // Format as (XXX) XXX-XXXX for 10 digits (US format)
   if (digits.length === 10) {
     return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
   }
-  // Format as (XXX) XXX-XXXX for 11 digits (with 1 country code, just use last 10)
   if (digits.length === 11) {
     const last10 = digits.slice(-10);
     return `(${last10.slice(0, 3)}) ${last10.slice(3, 6)}-${last10.slice(6)}`;
   }
-  // Return original if can't format standardly
   return phone;
 }
 
@@ -62,16 +48,16 @@ function getUniqueProducts(orders: ReportOrder[]): string[] {
   return Array.from(new Set(orders.flatMap((order) => order.lineItems.map((item) => item.productName)))).sort();
 }
 
-// Characters that spreadsheet applications interpret as formula triggers.
 const FORMULA_TRIGGER_RE = /^[=+\-@\t\r\n]/;
+const CANONICAL_NEGATIVE_CURRENCY_RE = /^-\$[0-9,]+\.[0-9]{2}$/;
 
 function isFormulaTrigger(text: string): boolean {
   const normalized = text.normalize('NFKC');
+  if (CANONICAL_NEGATIVE_CURRENCY_RE.test(normalized)) return false;
   return FORMULA_TRIGGER_RE.test(normalized) || FORMULA_TRIGGER_RE.test(normalized.trimStart());
 }
 
 export function sanitizeReportValue(value: string | number): string | number {
-  // Force text treatment for cells that would otherwise be interpreted as formulas.
   if (typeof value === 'string' && isFormulaTrigger(value)) {
     return `'${value}`;
   }
@@ -117,12 +103,10 @@ function prepareReportData(orders: ReportOrder[], numericTotals = false) {
 }
 
 function escapeCsvCell(value: string | number): string {
-  const str = String(value);
-  // Escape embedded double-quotes by doubling them, then wrap the whole cell in quotes.
-  return `"${str.replace(/"/g, '""')}"`;
+  return `"${String(value).replace(/"/g, '""')}"`;
 }
 
-function downloadBlob(blob: Blob, fileName: string): void {
+export function downloadBlob(blob: Blob, fileName: string): void {
   const link = document.createElement('a');
   const url = URL.createObjectURL(blob);
 
@@ -136,8 +120,16 @@ function downloadBlob(blob: Blob, fileName: string): void {
   URL.revokeObjectURL(url);
 }
 
-function withExtension(fileName: string, ext: string): string {
-  return fileName.toLowerCase().endsWith(ext) ? fileName : `${fileName}${ext}`;
+export function withExtension(fileName: string, ext: string): string {
+  return fileName.toLowerCase().endsWith(ext.toLowerCase()) ? fileName : `${fileName}${ext}`;
+}
+
+function autoSizeColumns(rows: Array<Array<string | number>>): Array<{ wch: number }> {
+  const colCount = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  return Array.from({ length: colCount }, (_, idx) => {
+    const maxLength = rows.reduce((max, row) => Math.max(max, String(row[idx] ?? '').length), 0);
+    return { wch: Math.min(maxLength + 2, 50) };
+  });
 }
 
 export function downloadAsCSV(orders: ReportOrder[], campaignId: string): void {
@@ -149,31 +141,16 @@ export function downloadAsCSV(orders: ReportOrder[], campaignId: string): void {
 export async function downloadAsXLSX(orders: ReportOrder[], campaignId: string): Promise<void> {
   const { rows } = prepareReportData(orders, true);
 
-  // Dynamically import xlsx only when XLSX export is requested so it is not
-  // pulled into the main application bundle.
+  // Dynamically import xlsx only when requested so it stays out of the initial bundle.
   const XLSX = await import('xlsx');
 
-  // Create workbook
   const ws = XLSX.utils.aoa_to_sheet(rows);
+  // The community xlsx build does not persist cell styles, so header styling is omitted.
+  ws['!cols'] = autoSizeColumns(rows);
 
-  // Note: the community build of xlsx does not persist cell styles, so header styling is omitted.
-
-  // Auto-size columns
-  const colWidths = rows[0].map((_value: string | number, idx: number) => {
-    let maxLength = String(rows[0][idx] || '').length;
-    for (let i = 1; i < rows.length; i++) {
-      const cellValue = String(rows[i][idx] || '');
-      maxLength = Math.max(maxLength, cellValue.length);
-    }
-    return { wch: Math.min(maxLength + 2, 50) };
-  });
-  ws['!cols'] = colWidths;
-
-  // Create workbook and add sheet
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Orders');
 
-  // Download
   XLSX.writeFile(wb, `campaign-${campaignId}.xlsx`);
 }
 
@@ -206,21 +183,40 @@ export function downloadTablesAsCSV(tables: ReportTableModel[], fileName: string
   downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), withExtension(fileName, '.csv'));
 }
 
-function safeSheetName(raw: string): string {
-  const cleaned = Array.from(raw)
+function cleanSheetBase(raw: string): string {
+  const stripped = Array.from(raw)
     .filter((ch) => !'\\/?*[]:'.includes(ch))
     .join('')
-    .trim()
-    .slice(0, 31);
-  return cleaned || 'Sheet';
+    .replace(/^[\s']+|[\s']+$/g, '')
+    .slice(0, 31)
+    .replace(/[\s']+$/g, '');
+  return stripped || 'Sheet';
 }
 
-export async function downloadTableAsXLSX(tables: ReportTableModel[], fileName: string): Promise<void> {
+function uniqueSheetName(raw: string, usedLowerNames: Set<string>): string {
+  const base = cleanSheetBase(raw);
+  let candidate = base;
+  let suffix = 2;
+  while (usedLowerNames.has(candidate.toLowerCase())) {
+    const tag = ` (${suffix})`;
+    candidate = `${base.slice(0, 31 - tag.length)}${tag}`;
+    suffix += 1;
+  }
+  usedLowerNames.add(candidate.toLowerCase());
+  return candidate;
+}
+
+export async function downloadTablesAsXLSX(tables: ReportTableModel[], fileName: string): Promise<void> {
+  // Dynamically import xlsx only when requested so it stays out of the initial bundle.
   const XLSX = await import('xlsx');
   const wb = XLSX.utils.book_new();
+  const usedLowerNames = new Set<string>();
   tables.forEach((table) => {
-    const ws = XLSX.utils.aoa_to_sheet(tableToRows(table));
-    XLSX.utils.book_append_sheet(wb, ws, safeSheetName(table.sheetName ?? table.title));
+    const rows = tableToRows(table);
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = autoSizeColumns(rows);
+    const sheetName = uniqueSheetName(table.sheetName ?? table.title, usedLowerNames);
+    XLSX.utils.book_append_sheet(wb, ws, sheetName);
   });
   XLSX.writeFile(wb, withExtension(fileName, '.xlsx'));
 }
