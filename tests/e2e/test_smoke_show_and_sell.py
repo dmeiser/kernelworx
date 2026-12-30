@@ -1,7 +1,9 @@
-# cspell:ignore Arvada kw Littleton referrerpolicy
+# cspell:ignore Arvada kw Littleton Loveland referrerpolicy
 from __future__ import annotations
 
 import json
+import re
+import urllib.parse
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,12 +26,29 @@ _CHOCOLATE_PRICE_CENTS = 2500
 _QR_FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "payment_qr.png"
 
 
-def _utc_base() -> datetime:
-    return datetime.now(UTC).replace(second=0, microsecond=0)
+def _denver_at(days_from_today: int, hour: int, minute: int = 0) -> datetime:
+    target = (datetime.now(_DENVER) + timedelta(days=days_from_today)).date()
+    local_dt = datetime(target.year, target.month, target.day, hour, minute, tzinfo=_DENVER)
+    return local_dt.astimezone(UTC)
+
+
+def _denver_full_day_bounds() -> tuple[datetime, datetime]:
+    today = datetime.now(_DENVER).date()
+    start_local = datetime(today.year, today.month, today.day, 0, 0, 0, tzinfo=_DENVER)
+    end_local = datetime(today.year, today.month, today.day, 23, 59, 59, tzinfo=_DENVER)
+    return start_local.astimezone(UTC), end_local.astimezone(UTC)
 
 
 def _fmt_local(dt_utc: datetime) -> str:
     return dt_utc.astimezone(_DENVER).strftime("%Y-%m-%dT%H:%M")
+
+
+def _date_local(dt_utc: datetime) -> str:
+    return dt_utc.astimezone(_DENVER).strftime("%Y-%m-%d")
+
+
+def _time_local(dt_utc: datetime) -> str:
+    return dt_utc.astimezone(_DENVER).strftime("%H:%M")
 
 
 def _fmt_iso(dt_utc: datetime) -> str:
@@ -130,6 +149,18 @@ def _join_scout(
 def _get_event_detail(page: Page, event_id: str) -> dict[str, Any]:
     status, body = browser_api_fetch(page, "GET", f"/api/v1/show-and-sells/{seg(event_id)}")
     assert status == 200, f"Event fetch failed ({status}): {body}"
+    return dict(body)
+
+
+def _patch_event_api(page: Page, event_id: str, updates: dict[str, Any]) -> dict[str, Any]:
+    detail = _get_event_detail(page, event_id)
+    status, body = browser_api_fetch(
+        page,
+        "PATCH",
+        f"/api/v1/show-and-sells/{seg(event_id)}",
+        {"expectedVersion": int(detail["event"]["version"]), **updates},
+    )
+    assert status == 200, f"Event patch failed ({status}): {body}"
     return dict(body)
 
 
@@ -235,7 +266,6 @@ def test_ss_sm_05_allocations_sequential_warning_time_worked_and_auto_reduction(
     tracker = CleanupTracker()
     try:
         run = uuid.uuid4().hex[:6]
-        base = _utc_base()
         catalog_id, products = _create_catalog(contributor_page, tracker, run)
         caramel_id = products["Caramel"]
         unit_id = _create_denver_unit(contributor_page, tracker, f"Arvada-{run}")
@@ -251,77 +281,54 @@ def test_ss_sm_05_allocations_sequential_warning_time_worked_and_auto_reduction(
         _seed_stock(inv, unit_id, uc_id, {caramel_id: 4})
         assert inv.kernel_physical_qty(caramel_id) == 4
 
+        morning_start, morning_end = _denver_at(-1, 9), _denver_at(-1, 12)
+        afternoon_start, afternoon_end = _denver_at(-1, 14), _denver_at(-1, 17)
+        overlap_start, overlap_end = _denver_at(-1, 10), _denver_at(-1, 11)
+
         ss = ShowSellPage(contributor_page)
         ss.goto_show_sells(unit_id, uc_id)
-        morning_start, morning_end = base - timedelta(hours=4), base - timedelta(hours=1)
         morning_id = tracker.track_event(
             ss.create_event(
                 location_name=f"Morning Booth {run}",
                 start_local=_fmt_local(morning_start),
                 end_local=_fmt_local(morning_end),
-                slot_label="Morning Shift",
-                slot_start_local=_fmt_local(morning_start),
-                slot_end_local=_fmt_local(morning_end),
-                slot_capacity=4,
                 split_method="TIME_WORKED",
-                product_ids=[caramel_id],
             )
         )
-        afternoon_start, afternoon_end = base + timedelta(hours=1), base + timedelta(hours=4)
-        afternoon_mid = base + timedelta(hours=2, minutes=30)
+        expect(ss.event_card(morning_id)).to_contain_text("0 slots")
         afternoon_id = tracker.track_event(
             ss.create_event(
                 location_name=f"Afternoon Booth {run}",
                 start_local=_fmt_local(afternoon_start),
                 end_local=_fmt_local(afternoon_end),
-                slot_label="Afternoon Shift",
-                slot_start_local=_fmt_local(afternoon_start),
-                slot_end_local=_fmt_local(afternoon_mid),
-                slot_capacity=4,
-                extra_slots=[
-                    {
-                        "label": "Afternoon Shift 2",
-                        "startLocal": _fmt_local(afternoon_mid),
-                        "endLocal": _fmt_local(afternoon_end),
-                        "capacity": 2,
-                    }
-                ],
                 split_method="TIME_WORKED",
-                product_ids=[caramel_id],
             )
         )
-        overlap_start, overlap_end = base - timedelta(hours=3), base - timedelta(hours=2)
         overlap_id = tracker.track_event(
             ss.create_event(
                 location_name=f"Overlap Booth {run}",
                 start_local=_fmt_local(overlap_start),
                 end_local=_fmt_local(overlap_end),
-                slot_label="Overlap Shift",
-                slot_start_local=_fmt_local(overlap_start),
-                slot_end_local=_fmt_local(overlap_end),
-                slot_capacity=2,
-                product_ids=[caramel_id],
             )
         )
 
-        # Assign 3 Caramel to Morning -> physical=4, assigned=3.
+        # Target remaining 3 on Morning -> allocated 3, remaining 3 (physical stays 4, assigned open 3).
         ss.open_event_by_id(morning_id)
-        ss.open_allocations_tab()
         ss.set_allocations({caramel_id: 3})
         inv.goto_inventory(unit_id, uc_id)
         assert inv.get_position_metrics(caramel_id)["kernel_physical"] == 4
         assert inv.get_position_metrics(caramel_id)["assigned_open"] == 3
 
-        # Assign 3 Caramel to Afternoon -> SEQUENTIAL_OVER_ASSIGNMENT (available=4, assigned=6, overage=2).
+        # Non-overlapping Afternoon target remaining 3 -> sequential total 6 > available 4, overage by 2.
         ss.goto_event(unit_id, uc_id, afternoon_id, tab="allocations")
         ss.set_allocations({caramel_id: 3})
         warn = ss.allocation_warning("SEQUENTIAL_OVER_ASSIGNMENT")
         expect(warn).to_be_visible(timeout=10_000)
-        expect(warn).to_contain_text("available 4")
         expect(warn).to_contain_text("assigned 6")
-        expect(warn).to_contain_text("overage 2")
+        expect(warn).to_contain_text("available 4")
+        expect(warn).to_contain_text("by 2")
 
-        # Assign 3 Caramel to Overlap -> 409 CONFLICT.
+        # Overlapping Overlap window target remaining 3 -> concurrent peak 6 > sellable 4 -> 409 CONFLICT.
         ss.goto_event(unit_id, uc_id, overlap_id, tab="allocations")
         ss.set_allocations({caramel_id: 3}, expect_status=409)
         expect(ss.allocation_error()).to_be_visible(timeout=10_000)
@@ -334,21 +341,26 @@ def test_ss_sm_05_allocations_sequential_warning_time_worked_and_auto_reduction(
 
         morning_detail = _get_event_detail(contributor_page, morning_id)
         morning_alloc = next(a for a in morning_detail["allocations"] if a["productId"] == caramel_id)
-        assert morning_alloc["remainingQty"] == 1
+        assert int(morning_alloc["remainingQty"]) == 1
         afternoon_detail = _get_event_detail(contributor_page, afternoon_id)
         afternoon_alloc = next(a for a in afternoon_detail["allocations"] if a["productId"] == caramel_id)
-        assert afternoon_alloc["remainingQty"] == 3
+        assert int(afternoon_alloc["remainingQty"]) == 3
 
-        # Work confirmation: Avery 180m, Blake/Charlie/Devon 60m each (360m total).
+        # Slot creation via time-only dialog, then admin signups + Work Confirmation batch save.
         ss.goto_event(unit_id, uc_id, morning_id, tab="slots")
-        for pid, name, mins in (
-            (avery_pid, names[0], 180),
-            (blake_pid, names[1], 60),
-            (charlie_pid, names[2], 60),
-            (devon_pid, names[3], 60),
-        ):
-            ss.admin_add_scout("Morning Shift", pid)
-            ss.confirm_work_minutes("Morning Shift", name, mins)
+        morning_slot_id = ss.add_slot("09:00", "12:00", capacity=4)
+        for pid in (avery_pid, blake_pid, charlie_pid, devon_pid):
+            ss.admin_add_scout(morning_slot_id, pid)
+        ss.open_work_tab()
+        ss.confirm_batch_work_minutes(
+            {
+                (avery_pid, morning_slot_id): 180,
+                (blake_pid, morning_slot_id): 60,
+                (charlie_pid, morning_slot_id): 60,
+                (devon_pid, morning_slot_id): 60,
+            },
+            expected_total=360,
+        )
 
         # TIME_WORKED preview: $60.00 -> Avery $30.00, others $10.00 each.
         ss.open_finalization_tab()
@@ -356,14 +368,16 @@ def test_ss_sm_05_allocations_sequential_warning_time_worked_and_auto_reduction(
         assert ss.scout_final_share_text(blake_pid) == "$10.00"
         assert ss.scout_final_share_text(charlie_pid) == "$10.00"
         assert ss.scout_final_share_text(devon_pid) == "$10.00"
+        expect(ss.summary_tiles()).to_have_count(5)
 
-        # Finalize Morning (return=1, cash=$60.00) -> Afternoon auto-reduces 3 -> 2.
+        # Finalize Morning (expected return 1, actual return 1 -> variance 0; cash=$60.00).
         ss.set_returns({caramel_id: 1})
         ss.set_cash_reconciliation(actual_cash="60.00")
         fin_resp = ss.finalize_event()
         fin_data = fin_resp.json()
         assert any(w.get("code") == "AUTOMATIC_ALLOCATION_REDUCTION" for w in fin_data.get("warnings", []))
         expect(ss.fin_history_row(1)).to_contain_text("APPROVED")
+        expect(ss.approved_snapshot_card()).to_be_visible(timeout=15_000)
 
         inv.goto_inventory(unit_id, uc_id)
         metrics = inv.get_position_metrics(caramel_id)
@@ -372,21 +386,29 @@ def test_ss_sm_05_allocations_sequential_warning_time_worked_and_auto_reduction(
         assert metrics["unassigned"] == 0
         assert metrics["overage"] == 0
 
+        # Auto-reduction decrements remainingQty (3 -> 2) while preserving allocatedQty.
         afternoon_after = _get_event_detail(contributor_page, afternoon_id)
         aft_alloc_after = next(a for a in afternoon_after["allocations"] if a["productId"] == caramel_id)
-        assert int(aft_alloc_after["allocatedQty"]) == 2
+        assert int(aft_alloc_after["allocatedQty"]) == 3
         assert int(aft_alloc_after["remainingQty"]) == 2
 
-        # Verify Edit Slots renders Unit-timezone datetime-local inputs (YYYY-MM-DDTHH:MM) for both slots.
+        # Phase 9 time-only single-slot dialog renders type="time" inputs on event date.
         ss.goto_event(unit_id, uc_id, afternoon_id, tab="slots")
-        edit_form = ss.slot_editor_form()
-        expect(ss.slot_editor_rows(edit_form)).to_have_count(2, timeout=10_000)
-        start_input = edit_form.locator('input[name="slotStartAt"]').first
-        end_input = edit_form.locator('input[name="slotEndAt"]').first
-        expect(start_input).to_have_attribute("type", "datetime-local")
-        expect(end_input).to_have_attribute("type", "datetime-local")
-        assert start_input.input_value() == _fmt_local(afternoon_start)
-        assert end_input.input_value() == _fmt_local(afternoon_mid)
+        ss.add_slot("14:00", "15:30", capacity=4)
+        ss.add_slot("15:30", "17:00", capacity=2)
+        expect(ss.slot_cards()).to_have_count(2)
+        slot_form = ss.slot_dialog_form()
+        ss.slot_cards().first.get_by_role("button", name="Edit Slot", exact=True).click()
+        expect(ss.slot_dialog()).to_be_visible(timeout=10_000)
+        start_input = slot_form.locator('input[name="startTime"]')
+        end_input = slot_form.locator('input[name="endTime"]')
+        expect(start_input).to_have_attribute("type", "time")
+        expect(end_input).to_have_attribute("type", "time")
+        assert start_input.input_value() == "14:00"
+        assert end_input.input_value() == "15:30"
+        expect(slot_form.locator('input[name="label"]')).to_have_count(0)
+        slot_form.get_by_role("button", name="Cancel", exact=True).click()
+        expect(ss.slot_dialog()).to_be_hidden(timeout=10_000)
     finally:
         tracker.teardown()
 
@@ -415,12 +437,9 @@ def test_ss_sm_06_slots_capacity_adjacent_ics_and_work_confirmation(
         emery_pid = _create_profile(smoke_page, tracker, f"Emery-{run}")
         riley_pid = _create_profile(readonly_page, tracker, f"Riley-{run}")
 
-        # Future event 09:00-12:30 (America/Denver), no address.
-        tomorrow_start = (
-            (_utc_base() + timedelta(days=1)).astimezone(_DENVER).replace(hour=9, minute=0, second=0, microsecond=0)
-        )
-        future_start = tomorrow_start.astimezone(UTC)
-        future_end = future_start + timedelta(minutes=210)
+        # Future event tomorrow 09:00-12:30 (America/Denver), deterministic single-day window.
+        future_start = _denver_at(1, 9, 0)
+        future_end = _denver_at(1, 12, 30)
         future_event = _create_event_api(
             contributor_page,
             tracker,
@@ -519,7 +538,7 @@ def test_ss_sm_06_slots_capacity_adjacent_ics_and_work_confirmation(
         assert riley_status in (403, 404)
 
         # Work minutes require ACTIVE/ENDED/REOPENED: verify SCHEDULED rejects work edit with 409,
-        # then confirm Avery's 75m + 115m = 190m on an already-started ACTIVE window.
+        # then confirm Avery's 75m + 115m = 190m via the batch Work Confirmation tab on a past ENDED window.
         sched_work_status, _ = browser_api_fetch(
             contributor_page,
             "PUT",
@@ -528,41 +547,46 @@ def test_ss_sm_06_slots_capacity_adjacent_ics_and_work_confirmation(
         )
         assert sched_work_status == 409
 
-        base = _utc_base()
-        active_start = base - timedelta(hours=2)
-        active_end = base + timedelta(minutes=90)
-        active_event = _create_event_api(
+        past_start = _denver_at(-1, 9, 0)
+        past_end = _denver_at(-1, 13, 0)
+        past_event = _create_event_api(
             contributor_page,
             tracker,
             uc_id,
-            location_name=f"Active Work Booth {run}",
-            start_utc=active_start,
-            end_utc=active_end,
+            location_name=f"Past Work Booth {run}",
+            start_utc=past_start,
+            end_utc=past_end,
             product_ids=[butter_id],
             slots=[
                 {
                     "label": "First Sales",
-                    "startAt": _fmt_iso(active_start),
-                    "endAt": _fmt_iso(active_start + timedelta(minutes=90)),
+                    "startAt": _fmt_iso(past_start),
+                    "endAt": _fmt_iso(past_start + timedelta(minutes=90)),
                     "capacity": 1,
                 },
                 {
                     "label": "Midday",
-                    "startAt": _fmt_iso(active_start + timedelta(minutes=90)),
-                    "endAt": _fmt_iso(active_end),
+                    "startAt": _fmt_iso(past_start + timedelta(minutes=90)),
+                    "endAt": _fmt_iso(past_end),
                     "capacity": 1,
                 },
             ],
         )
-        active_id = str(active_event["showAndSellId"])
-        admin_ss = ShowSellPage(contributor_page)
-        admin_ss.goto_event(unit_id, uc_id, active_id, tab="slots")
-        admin_ss.admin_add_scout("First Sales", avery_pid)
-        admin_ss.admin_add_scout("Midday", avery_pid)
-        admin_ss.confirm_work_minutes("First Sales", avery_name, 75)
-        admin_ss.confirm_work_minutes("Midday", avery_name, 115)
+        past_id = str(past_event["showAndSellId"])
+        past_first_slot = str(_slot_by_label(past_event, "First Sales")["slotId"])
+        past_mid_slot = str(_slot_by_label(past_event, "Midday")["slotId"])
 
-        detail = _get_event_detail(contributor_page, active_id)
+        admin_ss = ShowSellPage(contributor_page)
+        admin_ss.goto_event(unit_id, uc_id, past_id, tab="slots")
+        admin_ss.admin_add_scout(past_first_slot, avery_pid)
+        admin_ss.admin_add_scout(past_mid_slot, avery_pid)
+        admin_ss.open_work_tab()
+        admin_ss.confirm_batch_work_minutes(
+            {(avery_pid, past_first_slot): 75, (avery_pid, past_mid_slot): 115},
+            expected_total=190,
+        )
+
+        detail = _get_event_detail(contributor_page, past_id)
         avery_minutes = sum(
             int(s["actualMinutes"])
             for s in detail["signups"]
@@ -581,7 +605,6 @@ def test_ss_sm_07_we_owe_offline_print_sheets_cash_discrepancy_and_fulfillment(
     tracker = CleanupTracker()
     try:
         run = uuid.uuid4().hex[:6]
-        base = _utc_base()
         catalog_id, products = _create_catalog(contributor_page, tracker, run)
         choc_id = products["Chocolate"]
         butter_id = products["Butter"]
@@ -602,19 +625,20 @@ def test_ss_sm_07_we_owe_offline_print_sheets_cash_discrepancy_and_fulfillment(
         inv = InventoryPage(contributor_page)
         _seed_stock(inv, unit_id, uc_id, {choc_id: 3, butter_id: 1})
 
+        ev_start, ev_end = _denver_at(-1, 9), _denver_at(-1, 12)
         event = _create_event_api(
             contributor_page,
             tracker,
             uc_id,
             location_name=f"We Owe Booth {run}",
-            start_utc=base - timedelta(hours=2),
-            end_utc=base + timedelta(hours=2),
+            start_utc=ev_start,
+            end_utc=ev_end,
             product_ids=[choc_id, butter_id],
             slots=[
                 {
                     "label": "Main Shift",
-                    "startAt": _fmt_iso(base - timedelta(hours=2)),
-                    "endAt": _fmt_iso(base + timedelta(hours=2)),
+                    "startAt": _fmt_iso(ev_start),
+                    "endAt": _fmt_iso(ev_end),
                     "capacity": 2,
                 }
             ],
@@ -622,29 +646,50 @@ def test_ss_sm_07_we_owe_offline_print_sheets_cash_discrepancy_and_fulfillment(
             we_owe_enabled=False,
         )
         event_id = str(event["showAndSellId"])
+        slot_id = str(event["slots"][0]["slotId"])
 
         ss = ShowSellPage(contributor_page)
         ss.goto_event(unit_id, uc_id, event_id, tab="allocations")
         ss.set_allocations({choc_id: 2, butter_id: 1})
 
-        # With weOweEnabled=false, We Owe inputs are hidden and 3 Choc sale is rejected.
+        # With weOweEnabled=false, We Owe inputs are hidden and 3 Choc immediate sale is rejected client & server side.
         ss.open_sales_tab()
         expect(ss.we_owe_qty_inputs()).to_have_count(0)
-        ss.record_sale(items={choc_id: (3, 0)}, payment_method="Cash", expect_status=409)
-        expect(ss.sales_desk_error()).to_be_visible(timeout=10_000)
+        ss.set_sale_quantities({choc_id: (3, 0)})
+        ss.sales_desk().get_by_role("button", name="Record Sale", exact=True).click()
+        expect(ss.sales_desk_error()).to_contain_text("exceeds remaining allocation (2)", timeout=10_000)
+        expect(ss.sale_rows()).to_have_count(0)
+        api_sale_status, _ = browser_api_fetch(
+            contributor_page,
+            "POST",
+            f"/api/v1/show-and-sells/{seg(event_id)}/sales",
+            {
+                "expectedVersion": int(_get_event_detail(contributor_page, event_id)["event"]["version"]),
+                "paymentMethod": "Cash",
+                "items": [{"productId": choc_id, "immediateQty": 3, "weOweQty": 0}],
+            },
+        )
+        assert api_sale_status == 409
 
-        # Enable weOweEnabled=true via settings form and verify offline print sheets on 0-sale event.
-        ss.open_slots_tab()
-        ss.update_settings(we_owe_enabled=True)
-        ss.open_print_tab()
+        # Enable weOweEnabled via PATCH and verify offline print sheets modal on 0-sale event.
+        _patch_event_api(contributor_page, event_id, {"weOweEnabled": True})
+        ss.goto_event(unit_id, uc_id, event_id, tab="sales")
+        expect(ss.we_owe_qty_inputs()).to_have_count(1)
+        ss.open_print_sheets_modal()
         ss.assert_offline_print_qr_images(min_count=1)
-        expect(ss.print_sheets()).to_contain_text("Chocolate")
-        expect(ss.print_sheets()).to_contain_text("$25.00")
-        expect(ss.print_sheets()).to_contain_text("Butter")
-        expect(ss.print_sheets()).to_contain_text("$20.00")
+        sales_panel = ss.print_sheets().locator("#kw-print-panel-sales")
+        expect(sales_panel).to_contain_text("Chocolate")
+        expect(sales_panel).to_contain_text("$25.00")
+        expect(sales_panel).to_contain_text("Butter")
+        expect(sales_panel).to_contain_text("$20.00")
+        expect(sales_panel.locator("[data-print-sales-total]")).to_have_text("Total: $0.00")
+        ss.switch_print_tab("payment")
+        pay_panel = ss.print_sheets().locator("#kw-print-panel-payment")
+        expect(pay_panel).to_contain_text(f"Venmo {run}")
+        expect(pay_panel.locator("[data-print-timestamp]")).to_contain_text("Generated ")
+        ss.close_print_sheets_modal()
 
         # Sale 1: 1 Choc immediate ($25.00, Cash).
-        ss.open_sales_tab()
         ss.record_sale(items={choc_id: (1, 0)}, payment_method="Cash")
         # Sale 2: Quinn (name only), 1 immediate + 2 We Owe Choc ($75.00, Other).
         ss.record_sale(
@@ -671,8 +716,10 @@ def test_ss_sm_07_we_owe_offline_print_sheets_cash_discrepancy_and_fulfillment(
         we_owe_id = tracker.track_we_owe(str(obligations[0]["weOweId"]))
         ss.goto_we_owe(unit_id, uc_id)
         ss.reserve_we_owe(we_owe_id, 1)
-        assert ss.we_owe_metrics(we_owe_id)["reserved"] == 1
-        assert ss.we_owe_metrics(we_owe_id)["uncovered"] == 1
+        expect(ss.we_owe_row(we_owe_id).locator("td").nth(6)).to_have_text("1")
+        metrics = ss.we_owe_metrics(we_owe_id)
+        assert metrics == {"original": 2, "remaining": 2, "reserved": 1, "total_value": "$50.00"}
+        assert int(_list_we_owe(contributor_page, uc_id)[0]["uncoveredQty"]) == 1
 
         inv.goto_inventory(unit_id, uc_id)
         choc_metrics = inv.get_position_metrics(choc_id)
@@ -682,10 +729,10 @@ def test_ss_sm_07_we_owe_offline_print_sheets_cash_discrepancy_and_fulfillment(
 
         # Confirm work minutes for Avery & Blake (60m each) -> EQUAL pool $120.00 -> $60.00 each.
         ss.goto_event(unit_id, uc_id, event_id, tab="slots")
-        ss.admin_add_scout("Main Shift", avery_pid)
-        ss.admin_add_scout("Main Shift", blake_pid)
-        ss.confirm_work_minutes("Main Shift", avery_name, 60)
-        ss.confirm_work_minutes("Main Shift", blake_name, 60)
+        ss.admin_add_scout(slot_id, avery_pid)
+        ss.admin_add_scout(slot_id, blake_pid)
+        ss.open_work_tab()
+        ss.confirm_batch_work_minutes({(avery_pid, slot_id): 60, (blake_pid, slot_id): 60}, expected_total=120)
 
         ss.open_finalization_tab()
         assert ss.scout_final_share_text(avery_pid) == "$60.00"
@@ -705,18 +752,18 @@ def test_ss_sm_07_we_owe_offline_print_sheets_cash_discrepancy_and_fulfillment(
         expect(ss.fin_history_row(1)).to_contain_text("APPROVED")
         expect(ss.fin_history_row(1)).to_contain_text("$60.00")
 
-        # We Owe fulfill select options are KERNEL_STOCK and EXTERNAL_COUNCIL (distinct from manual order source).
+        # Phase 9 We Owe fulfillment sources: RESERVED_KERNEL and COUNCIL_DIRECT.
         ss.goto_we_owe(unit_id, uc_id)
-        ss.fulfill_we_owe(we_owe_id, source="KERNEL_STOCK", quantity=1)
-        assert ss.we_owe_metrics(we_owe_id)["remaining"] == 1
+        ss.fulfill_we_owe(we_owe_id, source="RESERVED_KERNEL", quantity=1)
+        expect(ss.we_owe_row(we_owe_id).locator("td").nth(5)).to_have_text("1")
         inv.goto_inventory(unit_id, uc_id)
         choc_after_kernel = inv.get_position_metrics(choc_id)
         assert choc_after_kernel["kernel_physical"] == 0
         assert choc_after_kernel["sold_in_possession"] == 0
 
         ss.goto_we_owe(unit_id, uc_id)
-        ss.fulfill_we_owe(we_owe_id, source="EXTERNAL_COUNCIL", quantity=1)
-        expect(ss.we_owe_row(we_owe_id)).to_contain_text("CLOSED")
+        ss.fulfill_we_owe(we_owe_id, source="COUNCIL_DIRECT", quantity=1)
+        expect(ss.we_owe_status_chip(we_owe_id)).to_have_text("Closed · Fulfilled")
     finally:
         tracker.teardown()
 
@@ -729,7 +776,6 @@ def test_ss_sm_08_whole_event_pool_payment_snapshot_and_rounding_block(
     tracker = CleanupTracker()
     try:
         run = uuid.uuid4().hex[:6]
-        base = _utc_base()
         catalog_id, products = _create_catalog(contributor_page, tracker, run)
         caramel_id = products["Caramel"]
         butter_id = products["Butter"]
@@ -757,39 +803,40 @@ def test_ss_sm_08_whole_event_pool_payment_snapshot_and_rounding_block(
         inv = InventoryPage(contributor_page)
         _seed_stock(inv, unit_id, uc_id, {caramel_id: 10, butter_id: 10})
 
+        start_a, end_a = _denver_at(-1, 9), _denver_at(-1, 13)
         event_a = _create_event_api(
             contributor_page,
             tracker,
             uc_id,
             location_name=f"Pool Snapshot Booth {run}",
-            start_utc=base - timedelta(hours=3),
-            end_utc=base + timedelta(hours=1),
+            start_utc=start_a,
+            end_utc=end_a,
             product_ids=[caramel_id, butter_id],
             slots=[
                 {
                     "label": "Morning",
-                    "startAt": _fmt_iso(base - timedelta(hours=3)),
-                    "endAt": _fmt_iso(base - timedelta(hours=1)),
+                    "startAt": _fmt_iso(start_a),
+                    "endAt": _fmt_iso(start_a + timedelta(hours=2)),
                     "capacity": 2,
                 },
                 {
                     "label": "Afternoon",
-                    "startAt": _fmt_iso(base - timedelta(hours=1)),
-                    "endAt": _fmt_iso(base + timedelta(hours=1)),
+                    "startAt": _fmt_iso(start_a + timedelta(hours=2)),
+                    "endAt": _fmt_iso(end_a),
                     "capacity": 2,
                 },
             ],
             split_method="EQUAL",
         )
         event_a_id = str(event_a["showAndSellId"])
+        morning_slot_a = str(_slot_by_label(event_a, "Morning")["slotId"])
+        afternoon_slot_a = str(_slot_by_label(event_a, "Afternoon")["slotId"])
         ss = ShowSellPage(contributor_page)
         ss.goto_event(unit_id, uc_id, event_a_id, tab="allocations")
         ss.set_allocations({caramel_id: 10, butter_id: 5})
 
         ss.open_sales_tab()
-        # Morning: 10 Caramel Cash = $300.00.
         ss.record_sale(items={caramel_id: (10, 0)}, payment_method="Cash")
-        # Afternoon: 5 Butter custom Venmo = $100.00.
         aft_sale_resp = ss.record_sale(items={butter_id: (5, 0)}, payment_method=orig_pm_name)
         aft_sale_id = str(aft_sale_resp.json()["sale"]["saleId"])
 
@@ -807,43 +854,53 @@ def test_ss_sm_08_whole_event_pool_payment_snapshot_and_rounding_block(
         expect(ss.sale_row(aft_sale_id)).not_to_contain_text(renamed_pm_name)
 
         ss.open_slots_tab()
-        ss.admin_add_scout("Morning", profile_ids[0])
-        ss.admin_add_scout("Morning", profile_ids[1])
-        ss.admin_add_scout("Afternoon", profile_ids[2])
-        ss.admin_add_scout("Afternoon", profile_ids[3])
-        ss.confirm_work_minutes("Morning", names[0], 60)
-        ss.confirm_work_minutes("Morning", names[1], 60)
-        ss.confirm_work_minutes("Afternoon", names[2], 60)
-        ss.confirm_work_minutes("Afternoon", names[3], 60)
+        ss.admin_add_scout(morning_slot_a, profile_ids[0])
+        ss.admin_add_scout(morning_slot_a, profile_ids[1])
+        ss.admin_add_scout(afternoon_slot_a, profile_ids[2])
+        ss.admin_add_scout(afternoon_slot_a, profile_ids[3])
+        ss.open_work_tab()
+        ss.confirm_batch_work_minutes(
+            {
+                (profile_ids[0], morning_slot_a): 60,
+                (profile_ids[1], morning_slot_a): 60,
+                (profile_ids[2], afternoon_slot_a): 60,
+                (profile_ids[3], afternoon_slot_a): 60,
+            },
+            expected_total=240,
+        )
 
         ss.open_finalization_tab()
         for pid in profile_ids:
             assert ss.scout_final_share_text(pid) == "$100.00"
+        # Pool divides evenly into cents -> Rounding Cents column is hidden.
+        expect(ss.finalization_form().locator("th").filter(has_text="Rounding Cents")).to_be_hidden()
         ss.set_returns({caramel_id: 0, butter_id: 0})
         ss.set_cash_reconciliation(actual_cash="300.00")
         ss.finalize_event()
         expect(ss.fin_history_row(1)).to_contain_text("APPROVED")
 
         # Part B: $100 EQUAL across 3 Scouts -> $33.33 each + 1 cent unassigned blocks finalize.
+        start_b, end_b = _denver_at(-1, 14), _denver_at(-1, 17)
         event_b = _create_event_api(
             contributor_page,
             tracker,
             uc_id,
             location_name=f"Rounding Booth {run}",
-            start_utc=base - timedelta(hours=8),
-            end_utc=base - timedelta(hours=4),
+            start_utc=start_b,
+            end_utc=end_b,
             product_ids=[butter_id],
             slots=[
                 {
                     "label": "Rounding Shift",
-                    "startAt": _fmt_iso(base - timedelta(hours=8)),
-                    "endAt": _fmt_iso(base - timedelta(hours=4)),
+                    "startAt": _fmt_iso(start_b),
+                    "endAt": _fmt_iso(end_b),
                     "capacity": 3,
                 }
             ],
             split_method="EQUAL",
         )
         event_b_id = str(event_b["showAndSellId"])
+        rounding_slot = str(event_b["slots"][0]["slotId"])
         ss.goto_event(unit_id, uc_id, event_b_id, tab="allocations")
         ss.set_allocations({butter_id: 5})
         ss.open_sales_tab()
@@ -851,12 +908,17 @@ def test_ss_sm_08_whole_event_pool_payment_snapshot_and_rounding_block(
 
         ss.open_slots_tab()
         for idx in range(3):
-            ss.admin_add_scout("Rounding Shift", profile_ids[idx])
-            ss.confirm_work_minutes("Rounding Shift", names[idx], 60)
+            ss.admin_add_scout(rounding_slot, profile_ids[idx])
+        ss.open_work_tab()
+        ss.confirm_batch_work_minutes(
+            {(profile_ids[idx], rounding_slot): 60 for idx in range(3)},
+            expected_total=180,
+        )
 
         ss.open_finalization_tab()
         assert "1" in ss.unassigned_cents_text()
         expect(ss.finalize_button()).to_be_disabled()
+        expect(ss.finalization_form().locator("th").filter(has_text="Rounding Cents")).to_be_visible()
         ss.set_rounding_cents({profile_ids[1]: 1})
         expect(ss.finalize_button()).to_be_enabled()
         assert ss.scout_final_share_text(profile_ids[0]) == "$33.33"
@@ -878,7 +940,6 @@ def test_ss_sm_09_reopen_02_deferred_stock_and_superseded_history(
     tracker = CleanupTracker()
     try:
         run = uuid.uuid4().hex[:6]
-        base = _utc_base()
         catalog_id, products = _create_catalog(contributor_page, tracker, run)
         butter_id = products["Butter"]
         unit_id = _create_denver_unit(contributor_page, tracker, f"Westminster-{run}")
@@ -891,25 +952,27 @@ def test_ss_sm_09_reopen_02_deferred_stock_and_superseded_history(
         inv = InventoryPage(contributor_page)
         _seed_stock(inv, unit_id, uc_id, {butter_id: 5})
 
+        start_at, end_at = _denver_at(-1, 9), _denver_at(-1, 12)
         event = _create_event_api(
             contributor_page,
             tracker,
             uc_id,
             location_name=f"Reopen Booth {run}",
-            start_utc=base - timedelta(hours=2),
-            end_utc=base + timedelta(hours=2),
+            start_utc=start_at,
+            end_utc=end_at,
             product_ids=[butter_id],
             slots=[
                 {
                     "label": "Reopen Shift",
-                    "startAt": _fmt_iso(base - timedelta(hours=2)),
-                    "endAt": _fmt_iso(base + timedelta(hours=2)),
+                    "startAt": _fmt_iso(start_at),
+                    "endAt": _fmt_iso(end_at),
                     "capacity": 3,
                 }
             ],
             split_method="EQUAL",
         )
         event_id = str(event["showAndSellId"])
+        shift_slot = str(event["slots"][0]["slotId"])
         ss = ShowSellPage(contributor_page)
         ss.goto_event(unit_id, uc_id, event_id, tab="allocations")
         ss.set_allocations({butter_id: 5})
@@ -917,9 +980,10 @@ def test_ss_sm_09_reopen_02_deferred_stock_and_superseded_history(
         ss.record_sale(items={butter_id: (5, 0)}, payment_method="Cash")
 
         ss.open_slots_tab()
-        for (pid, _), name in zip(joined, names, strict=True):
-            ss.admin_add_scout("Reopen Shift", pid)
-            ss.confirm_work_minutes("Reopen Shift", name, 60)
+        for pid, _cid in joined:
+            ss.admin_add_scout(shift_slot, pid)
+        ss.open_work_tab()
+        ss.confirm_batch_work_minutes({(pid, shift_slot): 60 for pid, _ in joined}, expected_total=180)
 
         ss.open_finalization_tab()
         ss.set_returns({butter_id: 0})
@@ -927,6 +991,7 @@ def test_ss_sm_09_reopen_02_deferred_stock_and_superseded_history(
         ss.set_rounding_cents({blake_pid: 1})
         ss.finalize_event()
         expect(ss.fin_history_row(1)).to_contain_text("APPROVED")
+        expect(ss.approved_snapshot_card()).to_contain_text("Approved Snapshot")
         assert _credit_summary_by_campaign(uc_id, blake_cid)["approvedAmountCents"] == 3334  # type: ignore[index]
 
         bal_before_reopen = _balance_snapshot(uc_id)
@@ -959,7 +1024,6 @@ def test_ss_sm_11_cancel_future_event_no_reschedule_and_dirty_campaign_deactivat
     tracker = CleanupTracker()
     try:
         run = uuid.uuid4().hex[:6]
-        base = _utc_base()
         catalog_id, products = _create_catalog(contributor_page, tracker, run)
         butter_id = products["Butter"]
         unit_id = _create_denver_unit(contributor_page, tracker, f"Centennial-{run}")
@@ -969,99 +1033,91 @@ def test_ss_sm_11_cancel_future_event_no_reschedule_and_dirty_campaign_deactivat
         inv = InventoryPage(contributor_page)
         _seed_stock(inv, unit_id, uc_id, {butter_id: 3})
 
-        # Future event: allocate 1 Butter + Avery signup, then cancel before startAt.
+        # Future event: allocate 1 Butter + Avery signup, then cancel before startAt with optional reason.
+        future_start, future_end = _denver_at(1, 9), _denver_at(1, 12)
         future_event = _create_event_api(
             contributor_page,
             tracker,
             uc_id,
             location_name=f"Rainout Booth {run}",
-            start_utc=base + timedelta(days=1),
-            end_utc=base + timedelta(days=1, hours=3),
+            start_utc=future_start,
+            end_utc=future_end,
             product_ids=[butter_id],
             slots=[
                 {
                     "label": "Morning Shift",
-                    "startAt": _fmt_iso(base + timedelta(days=1)),
-                    "endAt": _fmt_iso(base + timedelta(days=1, hours=3)),
+                    "startAt": _fmt_iso(future_start),
+                    "endAt": _fmt_iso(future_end),
                     "capacity": 2,
                 }
             ],
             we_owe_enabled=True,
         )
         future_id = str(future_event["showAndSellId"])
+        future_slot_id = str(future_event["slots"][0]["slotId"])
         ss = ShowSellPage(contributor_page)
         ss.goto_event(unit_id, uc_id, future_id, tab="allocations")
         ss.set_allocations({butter_id: 1})
         ss.open_slots_tab()
-        ss.admin_add_scout("Morning Shift", avery_pid)
+        ss.admin_add_scout(future_slot_id, avery_pid)
 
-        # Verify zero reschedule control exists in UI and API rejects startAt/endAt patch.
+        # Phase 9 reschedule is unlocked via Edit dialog / paired PATCH; unpaired startAt-only PATCH still fails 400.
+        expect(ss.page.get_by_test_id("ss-edit-event-btn")).to_be_visible()
         expect(ss.event_tab_panel().get_by_role("button", name="Reschedule")).to_have_count(0)
-        expect(ss.settings_form().locator('input[name="startAt"], input[name="endAt"]')).to_have_count(0)
         patch_status, _ = browser_api_fetch(
             contributor_page,
             "PATCH",
             f"/api/v1/show-and-sells/{seg(future_id)}",
             {
                 "expectedVersion": _get_event_detail(contributor_page, future_id)["event"]["version"],
-                "startAt": _fmt_iso(base + timedelta(days=2)),
+                "startAt": _fmt_iso(_denver_at(2, 9)),
             },
         )
         assert patch_status == 400
 
-        ss.cancel_event("Weather cancellation")
-        assert ss.event_status_text() == "CANCELLED"
+        ss.cancel_event("Weather cancellation", from_event_settings=True)
+        expect(ss.event_status_chip()).to_have_text("Cancelled")
         cancelled_detail = _get_event_detail(contributor_page, future_id)
         assert all(s["status"] == "CANCELLED" for s in cancelled_detail["signups"])
         assert all(a["remainingQty"] == 0 for a in cancelled_detail["allocations"])
 
-        # Replacement event copies nothing.
         ss.goto_show_sells(unit_id, uc_id)
+        expect(ss.event_card(future_id)).to_contain_text("Reason: Weather cancellation")
+        expect(ss.event_card(future_id).locator("button[data-open-ss-cancel-dialog]")).to_have_count(0)
+
+        # Replacement event via Phase 9 UI create copies nothing (0 slots, 0 products, 0 allocations).
+        repl_start, repl_end = _denver_at(2, 9), _denver_at(2, 12)
         replacement_id = tracker.track_event(
             ss.create_event(
                 location_name=f"Replacement Booth {run}",
-                start_local=_fmt_local(base + timedelta(days=2)),
-                end_local=_fmt_local(base + timedelta(days=2, hours=3)),
-                slot_label="New Shift",
-                slot_start_local=_fmt_local(base + timedelta(days=2)),
-                slot_end_local=_fmt_local(base + timedelta(days=2, hours=3)),
-                slot_capacity=2,
-                product_ids=[butter_id],
+                start_local=_fmt_local(repl_start),
+                end_local=_fmt_local(repl_end),
             )
         )
         repl_detail = _get_event_detail(contributor_page, replacement_id)
         assert repl_detail["allocations"] == []
         assert repl_detail["signups"] == []
+        assert repl_detail["event"]["slots"] == []
         assert repl_detail["event"]["weOweEnabled"] is False
+        expect(ss.event_card(replacement_id)).to_contain_text("0 slots")
 
-        # Cancel after startAt hidden in UI and rejected 409 via API.
+        # Phase 9 unlocked cancel works even after startAt (ACTIVE effective window, SCHEDULED stored status).
+        day_start, day_end = _denver_full_day_bounds()
         started_event = _create_event_api(
             contributor_page,
             tracker,
             uc_id,
             location_name=f"Started Booth {run}",
-            start_utc=base - timedelta(hours=1),
-            end_utc=base + timedelta(hours=2),
+            start_utc=day_start,
+            end_utc=day_end,
             product_ids=[butter_id],
-            slots=[
-                {
-                    "label": "Live Shift",
-                    "startAt": _fmt_iso(base - timedelta(hours=1)),
-                    "endAt": _fmt_iso(base + timedelta(hours=2)),
-                    "capacity": 2,
-                }
-            ],
+            slots=[],
         )
         started_id = str(started_event["showAndSellId"])
         ss.goto_event(unit_id, uc_id, started_id, tab="slots")
-        expect(ss.cancel_form()).to_have_count(0)
-        cancel_status, _ = browser_api_fetch(
-            contributor_page,
-            "POST",
-            f"/api/v1/show-and-sells/{seg(started_id)}/cancel",
-            {"expectedVersion": int(started_event["version"]), "reason": "Too late"},
-        )
-        assert cancel_status == 409
+        expect(ss.page.get_by_test_id("ss-cancel-event-btn")).to_be_visible()
+        ss.cancel_event("Started window cancel allowed", from_event_settings=True)
+        expect(ss.event_status_chip()).to_have_text("Cancelled")
 
         # Dirty Campaign deactivation preserves all balances; -1 gift adjustment sets kernel=1 with zero financial effects.
         dirty_uc_id, dirty_join_code = _create_unit_campaign(
@@ -1080,17 +1136,10 @@ def test_ss_sm_11_cancel_future_event_no_reschedule_and_dirty_campaign_deactivat
             tracker,
             dirty_uc_id,
             location_name=f"Dirty We Owe {run}",
-            start_utc=base - timedelta(hours=2),
-            end_utc=base + timedelta(hours=2),
+            start_utc=_denver_at(-1, 9),
+            end_utc=_denver_at(-1, 12),
             product_ids=[butter_id],
-            slots=[
-                {
-                    "label": "Dirty Shift",
-                    "startAt": _fmt_iso(base - timedelta(hours=2)),
-                    "endAt": _fmt_iso(base + timedelta(hours=2)),
-                    "capacity": 1,
-                }
-            ],
+            slots=[],
             we_owe_enabled=True,
         )
         dirty_ev_id = str(dirty_ev["showAndSellId"])
@@ -1144,6 +1193,721 @@ def test_ss_sm_11_cancel_future_event_no_reschedule_and_dirty_campaign_deactivat
 
 
 @pytest.mark.smoke
+def test_phase9_single_day_create_bulk_slots_reschedule_cancel_and_urls(
+    contributor_page: Page,
+) -> None:
+    tracker = CleanupTracker()
+    try:
+        run = uuid.uuid4().hex[:6]
+        catalog_id, _products = _create_catalog(contributor_page, tracker, run)
+        unit_id = _create_denver_unit(contributor_page, tracker, f"Boulder-{run}")
+        uc_id, _join_code = _create_unit_campaign(contributor_page, tracker, unit_id, catalog_id, f"P9 Create {run}")
+        u_bare, uc_bare = unit_id.split("#")[-1], uc_id.split("#")[-1]
+
+        ss = ShowSellPage(contributor_page)
+        ss.goto_show_sells(unit_id, uc_id)
+        trigger = ss.uc_tab_panel().get_by_test_id("open-ss-create-dialog")
+        expect(trigger).to_have_attribute("data-open-ss-create-dialog", "kw-ss-create-dialog")
+        expect(trigger).to_have_attribute("data-post-url", f"/api/ui/show-and-sells/unit-campaigns/{uc_bare}")
+        expect(trigger).to_have_text("Create Show & Sell")
+
+        # Create dialog contract: single-day date/time inputs, default unchecked We Owe, hidden idempotencyKey.
+        create_form = ss.open_create_dialog()
+        expect(create_form.locator('input[name="date"]')).to_have_attribute("type", "date")
+        expect(create_form.locator('input[name="startTime"]')).to_have_attribute("type", "time")
+        expect(create_form.locator('input[name="endTime"]')).to_have_attribute("type", "time")
+        expect(create_form.locator('select[name="splitMethod"]')).to_be_visible()
+        expect(create_form.locator('input[name="weOweEnabled"]')).not_to_be_checked()
+        assert create_form.locator('input[name="idempotencyKey"]').input_value().strip() != ""
+        expect(create_form.locator('input[name="productIds"]')).to_have_count(0)
+        create_form.get_by_role("button", name="Cancel", exact=True).click()
+        expect(ss.create_dialog()).to_be_hidden(timeout=10_000)
+
+        start_dt, end_dt = _denver_at(1, 9), _denver_at(1, 12)
+        event_id = ss.create_event(
+            location_name=f"Create Dialog Booth {run}",
+            start_local=_fmt_local(start_dt),
+            end_local=_fmt_local(end_dt),
+            split_method="EQUAL",
+            we_owe_enabled=True,
+        )
+        tracker.track_event(event_id)
+        ev_bare = event_id.split("#")[-1]
+        card = ss.event_card(event_id)
+        expect(card).to_contain_text("0 slots")
+        expect(card.locator(".kw-status-chip")).to_have_text("Scheduled")
+        expect(card).to_contain_text("We Owe Enabled")
+        expect(ss.page.locator("#kw-uc-tab-we-owe")).to_be_visible(timeout=10_000)
+
+        # Open Event navigates to clean /allocations default URL with 6 tabs and no legacy Print tab.
+        ss.open_event_by_id(event_id)
+        split_url = urllib.parse.urlsplit(contributor_page.url)
+        assert split_url.path == f"/units/{u_bare}/campaigns/{uc_bare}/show-sells/{ev_bare}/allocations"
+        assert split_url.query == ""
+        tabs = contributor_page.locator('[role="tablist"][aria-label="Show & Sell tabs"] [role="tab"]')
+        expect(tabs).to_have_count(6)
+        assert tabs.all_inner_texts() == [
+            "Allocations",
+            "Slots & Signups",
+            "Work Confirmation",
+            "Sales Desk",
+            "Finalization & Reopen",
+            "Event Report",
+        ]
+        expect(contributor_page.locator("#kw-ss-tab-print")).to_have_count(0)
+        expect(contributor_page.locator("#kw-ss-tab-allocations")).to_have_attribute("aria-selected", "true")
+
+        # Event bare root without /allocations still defaults to allocations tab.
+        ss.navigate(f"/units/{u_bare}/campaigns/{uc_bare}/show-sells/{ev_bare}")
+        expect(ss.page.locator("#kw-ss-tab-allocations")).to_have_attribute("aria-selected", "true", timeout=15_000)
+        expect(ss.page.locator("#kw-ss-alloc-heading")).to_be_visible(timeout=15_000)
+
+        # Legacy /print URL canonicalizes to /sales and auto-opens the Printable Sheets modal.
+        ss.navigate(f"/units/{u_bare}/campaigns/{uc_bare}/show-sells/{ev_bare}/print")
+        expect(contributor_page).to_have_url(re.compile(r".*/sales$"), timeout=15_000)
+        expect(ss.print_sheets_dialog()).to_be_visible(timeout=15_000)
+        expect(ss.print_sheets()).to_be_visible(timeout=15_000)
+        expect(contributor_page.locator("#kw-ss-tab-sales")).to_have_attribute("aria-selected", "true")
+        ss.close_print_sheets_modal()
+
+        # Mismatched unitId and unitCampaignId render "Show & Sell Not Found".
+        for wrong_unit, wrong_uc in ((uuid.uuid4().hex, uc_bare), (u_bare, uuid.uuid4().hex)):
+            ss.navigate(f"/units/{wrong_unit}/campaigns/{wrong_uc}/show-sells/{ev_bare}/allocations")
+            expect(contributor_page.locator(".kw-unit-not-found")).to_contain_text(
+                "Show & Sell Not Found", timeout=15_000
+            )
+            expect(contributor_page.get_by_role("link", name="Back to Show & Sells", exact=True)).to_be_visible(
+                timeout=10_000
+            )
+
+        # Atomic Bulk Slot Generator: SKIP vs SHORT_FINAL live preview and single version bump on create.
+        ss.goto_event(unit_id, uc_id, event_id, tab="slots")
+        expect(ss.slot_cards()).to_have_count(0)
+        bulk_form = ss.open_generate_slots_dialog()
+        presets = bulk_form.locator("#kw-bulk-duration option").evaluate_all("els => els.map(el => el.value)")
+        assert presets == ["30", "60", "90", "120", "180", "custom"]
+        ss.fill_bulk_slot_generator(
+            start_time="09:00",
+            end_time="10:50",
+            duration_preset="30",
+            capacity=2,
+            remainder_mode="SKIP",
+        )
+        preview = bulk_form.get_by_test_id("ss-bulk-slot-preview")
+        expect(preview.locator("li")).to_have_count(3, timeout=10_000)
+        expect(preview).to_contain_text("3 new slot(s), 3 total")
+
+        ss.fill_bulk_slot_generator(remainder_mode="SHORT_FINAL")
+        expect(preview.locator("li")).to_have_count(4, timeout=10_000)
+        expect(preview.locator("li").last).to_have_text("10:30 AM – 10:50 AM (cap 2)")
+        expect(preview).to_contain_text("4 new slot(s), 4 total")
+
+        ver_before = int(_get_event_detail(contributor_page, event_id)["event"]["version"])
+        ss.generate_bulk_slots()
+        expect(ss.slot_cards()).to_have_count(4, timeout=10_000)
+        after_bulk_detail = _get_event_detail(contributor_page, event_id)
+        assert int(after_bulk_detail["event"]["version"]) == ver_before + 1
+        assert len(after_bulk_detail["event"]["slots"]) == 4
+        expect(ss.slot_cards().first.locator("h3")).to_have_text("9:00 AM – 9:30 AM")
+
+        # Identical existing windows are skipped in preview and disable submit.
+        bulk_form_after = ss.open_generate_slots_dialog()
+        ss.fill_bulk_slot_generator(
+            start_time="09:00",
+            end_time="10:50",
+            duration_preset="30",
+            capacity=2,
+            remainder_mode="SHORT_FINAL",
+        )
+        preview_after = bulk_form_after.get_by_test_id("ss-bulk-slot-preview")
+        expect(preview_after.locator("li")).to_have_count(0, timeout=10_000)
+        expect(bulk_form_after.get_by_role("button", name="Generate Slots", exact=True)).to_be_disabled()
+        bulk_form_after.get_by_role("button", name="Cancel", exact=True).click()
+        expect(ss.generate_slots_dialog()).to_be_hidden(timeout=10_000)
+
+        # Unlocked time-only single-slot add / edit / delete.
+        added_slot_id = ss.add_slot("11:00", "11:45", capacity=3)
+        expect(ss.slot_card(added_slot_id).locator("h3")).to_have_text("11:00 AM – 11:45 AM")
+        expect(ss.slot_card(added_slot_id)).to_contain_text("0 / 3")
+        ss.edit_slot(added_slot_id, end_time="11:30", capacity=5)
+        expect(ss.slot_card(added_slot_id).locator("h3")).to_have_text("11:00 AM – 11:30 AM")
+        expect(ss.slot_card(added_slot_id)).to_contain_text("0 / 5")
+        ss.delete_slot(added_slot_id)
+        expect(ss.slot_cards()).to_have_count(4)
+
+        # Atomic cross-day reschedule via unit list card Edit dialog shifts slot dates by date_shift.
+        ss.goto_show_sells(unit_id, uc_id)
+        new_date = _date_local(_denver_at(2, 0))
+        ss.edit_event(
+            event_id=event_id,
+            location_name=f"Rescheduled Booth {run}",
+            date=new_date,
+            start_time="08:30",
+            end_time="11:30",
+            split_method="TIME_WORKED",
+        )
+        ss.goto_show_sells(unit_id, uc_id)
+        moved_card = ss.event_card(event_id)
+        expect(moved_card.locator("h3")).to_have_text(f"Rescheduled Booth {run}")
+        res_detail = _get_event_detail(contributor_page, event_id)
+        assert str(res_detail["event"]["startAt"]) == _fmt_iso(_denver_at(2, 8, 30))
+        assert str(res_detail["event"]["endAt"]) == _fmt_iso(_denver_at(2, 11, 30))
+        assert len(res_detail["event"]["slots"]) == 4
+        for slot in res_detail["event"]["slots"]:
+            slot_start_utc = datetime.fromisoformat(str(slot["startAt"]).replace("Z", "+00:00"))
+            assert slot_start_utc.astimezone(_DENVER).date().isoformat() == new_date
+
+        # Edit dialog Cancel close button discards unsaved field edits.
+        edit_form = ss.open_edit_event_dialog(event_id=event_id)
+        edit_form.locator('input[name="locationName"]').fill("Should Not Persist")
+        edit_form.get_by_role("button", name="Cancel", exact=True).click()
+        expect(ss.edit_event_dialog()).to_be_hidden(timeout=10_000)
+        expect(moved_card.locator("h3")).to_have_text(f"Rescheduled Booth {run}")
+
+        # Cancel dialog Keep Event closes without cancelling; blank reason omits Reason paragraph on card.
+        cancel_form = ss.open_cancel_event_dialog(event_id=event_id)
+        expect(ss.cancel_event_dialog().locator("strong[data-ss-cancel-title]")).to_have_text(
+            f"Rescheduled Booth {run}"
+        )
+        expect(cancel_form.locator('textarea[name="reason"]')).to_have_value("")
+        cancel_form.get_by_role("button", name="Keep Event", exact=True).click()
+        expect(ss.cancel_event_dialog()).to_be_hidden(timeout=10_000)
+        expect(moved_card.locator(".kw-status-chip")).to_have_text("Scheduled")
+
+        ss.cancel_event("", event_id=event_id)
+        ss.goto_show_sells(unit_id, uc_id)
+        cancelled_card = ss.event_card(event_id)
+        expect(cancelled_card.locator(".kw-status-chip")).to_have_text("Cancelled")
+        expect(cancelled_card).not_to_contain_text("Reason:")
+        final_detail = _get_event_detail(contributor_page, event_id)
+        assert str(final_detail["event"]["status"]) == "CANCELLED"
+        assert not final_detail["event"].get("cancellationReason")
+    finally:
+        tracker.teardown()
+
+
+@pytest.mark.smoke
+def test_phase9_work_confirmation_and_persistent_alloc_warning(
+    contributor_page: Page,
+    smoke_page: Page,
+) -> None:
+    tracker = CleanupTracker()
+    try:
+        run = uuid.uuid4().hex[:6]
+        catalog_id, products = _create_catalog(contributor_page, tracker, run)
+        caramel_id = products["Caramel"]
+        unit_id = _create_denver_unit(contributor_page, tracker, f"Golden-{run}")
+        uc_id, join_code = _create_unit_campaign(contributor_page, tracker, unit_id, catalog_id, f"P9 Work {run}")
+
+        avery_pid, _ = _join_scout(contributor_page, smoke_page, tracker, unit_id, uc_id, join_code, f"Avery-{run}")
+        blake_pid, _ = _join_scout(contributor_page, smoke_page, tracker, unit_id, uc_id, join_code, f"Blake-{run}")
+
+        inv = InventoryPage(contributor_page)
+        _seed_stock(inv, unit_id, uc_id, {caramel_id: 6})
+
+        # SCHEDULED work gate shows callout and disables batch inputs + submit.
+        sched_event = _create_event_api(
+            contributor_page,
+            tracker,
+            uc_id,
+            location_name=f"Scheduled Work Gate {run}",
+            start_utc=_denver_at(1, 9),
+            end_utc=_denver_at(1, 12),
+            product_ids=[caramel_id],
+            slots=[
+                {
+                    "label": "Gate Shift",
+                    "startAt": _fmt_iso(_denver_at(1, 9)),
+                    "endAt": _fmt_iso(_denver_at(1, 10, 30)),
+                    "capacity": 4,
+                }
+            ],
+        )
+        sched_id = str(sched_event["showAndSellId"])
+        sched_slot_id = str(sched_event["slots"][0]["slotId"])
+
+        ss = ShowSellPage(contributor_page)
+        ss.goto_event(unit_id, uc_id, sched_id, tab="slots")
+        ss.admin_add_scout(sched_slot_id, avery_pid)
+        ss.admin_add_scout(sched_slot_id, blake_pid)
+        ss.open_work_tab()
+        expect(ss.event_tab_panel()).to_contain_text("Work confirmation opens once the Show & Sell starts.")
+        expect(ss.work_minutes_input(avery_pid, sched_slot_id)).to_be_disabled()
+        expect(ss.work_form().get_by_role("button", name="Save Work Confirmation", exact=True)).to_be_disabled()
+
+        # ENDED past event allows batch work confirmation with max cap and live total before save.
+        past_event = _create_event_api(
+            contributor_page,
+            tracker,
+            uc_id,
+            location_name=f"Past Work Batch {run}",
+            start_utc=_denver_at(-1, 9),
+            end_utc=_denver_at(-1, 12),
+            product_ids=[caramel_id],
+            slots=[
+                {
+                    "label": "Batch Shift",
+                    "startAt": _fmt_iso(_denver_at(-1, 9)),
+                    "endAt": _fmt_iso(_denver_at(-1, 10, 30)),
+                    "capacity": 4,
+                }
+            ],
+        )
+        past_id = str(past_event["showAndSellId"])
+        past_slot_id = str(past_event["slots"][0]["slotId"])
+        for pid in (avery_pid, blake_pid):
+            status, body = browser_api_fetch(
+                contributor_page,
+                "POST",
+                f"/api/v1/show-and-sells/{seg(past_id)}/slots/{seg(past_slot_id)}/signups",
+                {"profileId": pid},
+            )
+            assert status == 201, body
+
+        ss.goto_event(unit_id, uc_id, past_id, tab="work")
+        expect(ss.work_form()).to_be_visible(timeout=15_000)
+        avery_inp = ss.work_minutes_input(avery_pid, past_slot_id)
+        blake_inp = ss.work_minutes_input(blake_pid, past_slot_id)
+        expect(avery_inp).to_have_attribute("max", "90")
+        expect(blake_inp).to_have_attribute("max", "90")
+        expect(avery_inp).to_be_enabled()
+
+        avery_inp.fill("45")
+        blake_inp.fill("30")
+        expect(ss.work_total_minutes()).to_have_text("Total Confirmed Minutes: 75")
+        ss.confirm_batch_work_minutes(
+            {(avery_pid, past_slot_id): 45, (blake_pid, past_slot_id): 30},
+            expected_total=75,
+        )
+        expect(ss.work_total_minutes()).to_have_text("Total Confirmed Minutes: 75", timeout=15_000)
+
+        saved_detail = _get_event_detail(contributor_page, past_id)
+        by_pair = {
+            (str(s["profileId"]), str(s["slotId"])): int(s["actualMinutes"])
+            for s in saved_detail["signups"]
+            if s["status"] == "ACTIVE"
+        }
+        assert by_pair[(avery_pid, past_slot_id)] == 45
+        assert by_pair[(blake_pid, past_slot_id)] == 30
+
+        ss.confirm_batch_work_minutes({(blake_pid, past_slot_id): 40}, expected_total=85)
+        expect(ss.work_total_minutes()).to_have_text("Total Confirmed Minutes: 85", timeout=15_000)
+
+        # Allocations: target remainingQty across full catalog + persistent SEQUENTIAL_OVER_ASSIGNMENT on reload.
+        ss.open_allocations_tab()
+        expect(ss.allocation_row(products["Butter"])).to_be_visible()
+        ss.set_allocations({caramel_id: 5})
+        expect(ss.page.get_by_test_id("alloc-warning-SEQUENTIAL_OVER_ASSIGNMENT")).to_have_count(0)
+
+        # Drop kernel physical below this event's remainingQty -> assignmentOverageQty > 0 on GET renders.
+        inv.goto_inventory(unit_id, uc_id)
+        inv.record_adjustment(caramel_id, -4, "Physical count correction")
+        ss.goto_event(unit_id, uc_id, past_id, tab="allocations")
+        warn = ss.allocation_warning("SEQUENTIAL_OVER_ASSIGNMENT")
+        expect(warn).to_be_visible(timeout=10_000)
+        expect(warn).to_contain_text("assigned 5")
+        expect(warn).to_contain_text("available 2")
+
+        contributor_page.reload()
+        expect(ss.allocations_form()).to_be_visible(timeout=15_000)
+        expect(ss.allocation_warning("SEQUENTIAL_OVER_ASSIGNMENT")).to_be_visible(timeout=10_000)
+        expect(ss.allocation_warning("SEQUENTIAL_OVER_ASSIGNMENT")).to_have_attribute("role", "alert")
+
+        # Keyboard-accessible <details> Over-assignment help toggles open/closed with Enter key.
+        details = ss.over_assignment_help()
+        summary = details.locator("summary")
+        expect(summary).to_have_text("Over-assignment help")
+        help_body = details.locator("p")
+        expect(help_body).to_be_hidden()
+        summary.focus()
+        contributor_page.keyboard.press("Enter")
+        expect(help_body).to_be_visible(timeout=10_000)
+        contributor_page.keyboard.press("Enter")
+        expect(help_body).to_be_hidden(timeout=10_000)
+    finally:
+        tracker.teardown()
+
+
+@pytest.mark.smoke
+def test_phase9_sales_desk_caps_corrections_and_print_modal(
+    contributor_page: Page,
+) -> None:
+    tracker = CleanupTracker()
+    try:
+        run = uuid.uuid4().hex[:6]
+        catalog_id, products = _create_catalog(contributor_page, tracker, run)
+        caramel_id = products["Caramel"]
+        unit_id = _create_denver_unit(contributor_page, tracker, f"Lakewood-{run}")
+        uc_id, _join_code = _create_unit_campaign(contributor_page, tracker, unit_id, catalog_id, f"P9 POS {run}")
+
+        units_ui = UnitsPage(contributor_page)
+        units_ui.goto_unit(unit_id)
+        units_ui.add_payment_method(f"Venmo {run}")
+        units_ui.upload_payment_method_qr(f"Venmo {run}", _QR_FIXTURE_PATH)
+
+        inv = InventoryPage(contributor_page)
+        _seed_stock(inv, unit_id, uc_id, {caramel_id: 4})
+
+        ev = _create_event_api(
+            contributor_page,
+            tracker,
+            uc_id,
+            location_name=f"POS Cap Booth {run}",
+            start_utc=_denver_at(-1, 9),
+            end_utc=_denver_at(-1, 12),
+            product_ids=[caramel_id],
+            slots=[],
+            we_owe_enabled=True,
+        )
+        event_id = str(ev["showAndSellId"])
+        ss = ShowSellPage(contributor_page)
+        ss.goto_event(unit_id, uc_id, event_id, tab="allocations")
+        ss.set_allocations({caramel_id: 2})
+        ss.open_sales_tab()
+
+        # Immediate allocation cap enforced in UI even with weOweEnabled=True.
+        expect(ss.we_owe_qty_inputs()).to_have_count(1)
+        expect(ss.sales_desk().locator("[data-allocation-cap-hint]")).to_contain_text(
+            "Immediate quantities cannot exceed remaining allocation"
+        )
+        ss.set_sale_quantities({caramel_id: (3, 0)})
+        ss.sales_desk().get_by_role("button", name="Record Sale", exact=True).click()
+        expect(ss.sales_desk_error()).to_contain_text("exceeds remaining allocation (2)", timeout=10_000)
+        expect(ss.sale_rows()).to_have_count(0)
+
+        # Walk-up buyer fallback on unnamed immediate sale.
+        sale_a_resp = ss.record_sale(items={caramel_id: (1, 0)}, payment_method="Cash")
+        sale_a_id = str(sale_a_resp.json()["sale"]["saleId"])
+        expect(ss.sale_row(sale_a_id)).to_contain_text("Walk-up")
+
+        # Sale edit requires non-blank Correction Reason and bumps to Rev 2 chip.
+        sale_b_resp = ss.record_sale(items={caramel_id: (1, 0)}, payment_method="Cash", buyer_name="Original Buyer")
+        sale_b_id = str(sale_b_resp.json()["sale"]["saleId"])
+        ss.open_edit_sale(sale_b_id)
+        corr_inp = ss.sales_desk().get_by_test_id("ss-sale-correction-reason")
+        expect(corr_inp).to_be_visible()
+        expect(corr_inp).to_have_value("")
+        ss.sales_desk().get_by_role("button", name="Update Sale", exact=True).click()
+        expect(ss.sales_desk_error()).to_contain_text("Enter a correction reason to update this sale.")
+        expect(ss.sales_desk().locator("[data-edit-banner]")).to_be_visible()
+
+        ss.edit_sale(
+            sale_b_id,
+            buyer_name="Edited Buyer",
+            correction_reason="Corrected buyer name at booth",
+        )
+        expect(ss.sale_row(sale_b_id)).to_contain_text("Edited Buyer", timeout=15_000)
+        expect(ss.sale_row(sale_b_id).locator(".kw-chip__label")).to_have_text("Rev 2")
+        expect(ss.sale_row(sale_b_id)).to_contain_text("ACTIVE")
+
+        # Void requires non-blank reason (default empty); blank submit shows error without voiding.
+        void_box = ss.open_void_sale(sale_b_id)
+        expect(void_box.locator("#kw-sd-void-reason")).to_have_value("")
+        void_box.get_by_role("button", name="Confirm Void", exact=True).click()
+        expect(ss.sales_desk_error()).to_contain_text("Enter a reason for voiding this sale.")
+        expect(ss.sale_row(sale_b_id)).not_to_contain_text("VOIDED")
+
+        ss.void_sale(sale_b_id, reason="Duplicate booth sale entry")
+        expect(ss.sale_row(sale_b_id)).to_contain_text("VOIDED", timeout=15_000)
+
+        # 2-tab Printable Sheets modal opened from Sales Desk button then event shell header button.
+        for from_sales in (True, False):
+            ss.open_print_sheets_modal(from_sales=from_sales)
+            dialog = ss.print_sheets_dialog()
+            expect(dialog).to_have_class(re.compile(r".*kw-dialog--wide.*"))
+            expect(ss.print_sheets().locator("#kw-print-tab-sales")).to_have_text("Sales Sheet")
+            expect(ss.print_sheets().locator("#kw-print-tab-payment")).to_have_text("Payment Help Sheet")
+            ss.switch_print_tab("sales")
+            sales_panel = ss.print_sheets().locator("#kw-print-panel-sales")
+            expect(sales_panel).to_contain_text("Active Recorded Sales")
+            expect(sales_panel).to_contain_text("Walk-up")
+            expect(sales_panel).not_to_contain_text("Edited Buyer")
+            expect(sales_panel.locator("[data-print-sales-total]")).to_have_text("Total: $30.00")
+
+            ss.switch_print_tab("payment")
+            expect(ss.print_sheets().locator("#kw-print-tab-payment")).to_have_attribute("aria-selected", "true")
+            pay_panel = ss.print_sheets().locator("#kw-print-panel-payment")
+            for method in ("Cash", "Check", "Other", f"Venmo {run}"):
+                expect(pay_panel.locator(".kw-print-qr-card", has_text=method).first).to_be_visible()
+            ss.assert_offline_print_qr_images(min_count=1)
+            expect(ss.print_qr_images()).to_have_count(1)
+            timestamp_text = pay_panel.locator("[data-print-timestamp]").inner_text().strip()
+            assert timestamp_text.startswith("Generated ")
+            assert re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", timestamp_text), timestamp_text
+            ss.close_print_sheets_modal()
+    finally:
+        tracker.teardown()
+
+
+@pytest.mark.smoke
+def test_phase9_we_owe_filter_sources_and_fulfillment_history(
+    contributor_page: Page,
+) -> None:
+    tracker = CleanupTracker()
+    try:
+        run = uuid.uuid4().hex[:6]
+        catalog_id, products = _create_catalog(contributor_page, tracker, run)
+        choc_id = products["Chocolate"]
+        unit_id = _create_denver_unit(contributor_page, tracker, f"Loveland-{run}")
+        uc_id, _join_code = _create_unit_campaign(contributor_page, tracker, unit_id, catalog_id, f"P9 WeOwe {run}")
+
+        inv = InventoryPage(contributor_page)
+        _seed_stock(inv, unit_id, uc_id, {choc_id: 6})
+
+        ev = _create_event_api(
+            contributor_page,
+            tracker,
+            uc_id,
+            location_name=f"We Owe Filter Booth {run}",
+            start_utc=_denver_at(-1, 9),
+            end_utc=_denver_at(-1, 12),
+            product_ids=[choc_id],
+            slots=[],
+            we_owe_enabled=True,
+        )
+        event_id = str(ev["showAndSellId"])
+        ss = ShowSellPage(contributor_page)
+        ss.goto_event(unit_id, uc_id, event_id, tab="allocations")
+        ss.set_allocations({choc_id: 4})
+        ss.open_sales_tab()
+        ss.record_sale(
+            items={choc_id: (1, 2)},
+            payment_method="Cash",
+            buyer_name=f"Buyer One {run}",
+        )
+        ss.record_sale(
+            items={choc_id: (0, 1)},
+            payment_method="Cash",
+            buyer_name=f"Buyer Two {run}",
+        )
+
+        obligations = _list_we_owe(contributor_page, uc_id)
+        assert len(obligations) == 2
+        ow_by_buyer = {str(o["buyerName"]): str(o["weOweId"]) for o in obligations}
+        wo1 = tracker.track_we_owe(ow_by_buyer[f"Buyer One {run}"])
+        wo2 = tracker.track_we_owe(ow_by_buyer[f"Buyer Two {run}"])
+        wid1_enc = urllib.parse.quote(wo1, safe="/")
+
+        ss.goto_we_owe(unit_id, uc_id)
+        headers = ss.uc_tab_panel().locator("table thead th").all_inner_texts()
+        assert [h.strip() for h in headers] == [
+            "Buyer",
+            "Event",
+            "Product",
+            "Status",
+            "Original",
+            "Remaining",
+            "Reserved",
+            "Total Value",
+            "Actions & History",
+        ]
+        expect(ss.we_owe_row(wo1)).to_contain_text(f"We Owe Filter Booth {run}")
+        assert ss.we_owe_metrics(wo1)["total_value"] == "$50.00"
+
+        # Status filter All / Open / Closed round-trips through GET we-owe.
+        ss.filter_we_owe("CLOSED")
+        expect(ss.page.locator('tr[data-testid^="we-owe-row-"]')).to_have_count(0)
+        ss.filter_we_owe("OPEN")
+        expect(ss.we_owe_row(wo1)).to_be_visible()
+        expect(ss.we_owe_row(wo2)).to_be_visible()
+        ss.filter_we_owe("ALL")
+        expect(ss.we_owe_row(wo1)).to_be_visible()
+
+        # Reserve and Release update Reserved column and preserve hidden filterStatus.
+        ss.filter_we_owe("OPEN")
+        ss.reserve_we_owe(wo1, 1)
+        expect(ss.we_owe_row(wo1).locator("td").nth(6)).to_have_text("1")
+        ss.release_we_owe(wo1, 1)
+        expect(ss.we_owe_row(wo1).locator("td").nth(6)).to_have_text("0")
+        ss.reserve_we_owe(wo1, 1)
+        expect(ss.we_owe_row(wo1).locator("td").nth(6)).to_have_text("1")
+
+        # RESERVED_KERNEL fulfill with note -> history entry, stays OPEN under OPEN filter.
+        ss.fulfill_we_owe(wo1, source="RESERVED_KERNEL", quantity=1, note="Delivered from reserved stock")
+        expect(ss.we_owe_row(wo1).locator("td").nth(5)).to_have_text("1")
+        expect(ss.we_owe_history(wo1)).to_contain_text("Reserved Kernel")
+        expect(ss.we_owe_history(wo1)).to_contain_text("Delivered from reserved stock")
+        expect(ss.we_owe_filter_form().locator('select[name="status"]')).to_have_value("OPEN")
+
+        # COUNCIL_DIRECT fulfill closes second obligation -> disappears under OPEN filter, appears under CLOSED.
+        ss.fulfill_we_owe(wo2, source="COUNCIL_DIRECT", quantity=1, note="Council direct fulfillment")
+        expect(ss.we_owe_row(wo2)).to_have_count(0, timeout=10_000)
+
+        ss.filter_we_owe("CLOSED")
+        expect(ss.we_owe_row(wo1)).to_have_count(0)
+        expect(ss.we_owe_row(wo2)).to_be_visible()
+        expect(ss.we_owe_status_chip(wo2)).to_have_text("Closed · Fulfilled")
+        expect(ss.we_owe_history(wo2)).to_contain_text("Council Direct")
+        expect(ss.we_owe_history(wo2)).to_contain_text("Council direct fulfillment")
+
+        # Zero Cancel buttons anywhere on We Owe rows/forms.
+        ss.filter_we_owe("ALL")
+        expect(contributor_page.locator(f'[data-testid="we-owe-reserve-{wid1_enc}"]')).to_be_visible()
+        expect(contributor_page.locator('form[data-testid^="we-owe-cancel-"]')).to_have_count(0)
+        expect(ss.we_owe_row(wo1).get_by_role("button", name="Cancel", exact=True)).to_have_count(0)
+        expect(ss.we_owe_row(wo2).get_by_role("button", name="Cancel", exact=True)).to_have_count(0)
+    finally:
+        tracker.teardown()
+
+
+@pytest.mark.smoke
+def test_phase9_finalization_gates_variance_snapshot_and_reopen_modal(
+    contributor_page: Page,
+    smoke_page: Page,
+) -> None:
+    tracker = CleanupTracker()
+    try:
+        run = uuid.uuid4().hex[:6]
+        catalog_id, products = _create_catalog(contributor_page, tracker, run)
+        butter_id = products["Butter"]
+        unit_id = _create_denver_unit(contributor_page, tracker, f"Castle Rock-{run}")
+        uc_id, join_code = _create_unit_campaign(contributor_page, tracker, unit_id, catalog_id, f"P9 Fin {run}")
+        avery_pid, _ = _join_scout(contributor_page, smoke_page, tracker, unit_id, uc_id, join_code, f"Avery-{run}")
+
+        inv = InventoryPage(contributor_page)
+        _seed_stock(inv, unit_id, uc_id, {butter_id: 5})
+
+        tile_labels = [
+            "Whole-Event Pool",
+            "Split Method",
+            "Confirmed Minutes",
+            "Calculated Expected Cash",
+            "Open We Owe",
+        ]
+
+        # SCHEDULED gate shows info callout + 5 summary tiles and blocks finalize with 409.
+        sched_ev = _create_event_api(
+            contributor_page,
+            tracker,
+            uc_id,
+            location_name=f"Scheduled Fin Gate {run}",
+            start_utc=_denver_at(1, 9),
+            end_utc=_denver_at(1, 12),
+            product_ids=[butter_id],
+            slots=[],
+        )
+        sched_id = str(sched_ev["showAndSellId"])
+        ss = ShowSellPage(contributor_page)
+        ss.goto_event(unit_id, uc_id, sched_id, tab="finalization")
+        expect(ss.finalization_form()).to_contain_text("Finalization opens once the Show & Sell ends.")
+        expect(ss.summary_tiles()).to_have_count(5)
+        for label in tile_labels:
+            expect(ss.finalization_form().locator(f'[data-fin-tile="{label}"]')).to_be_visible()
+        expect(ss.finalize_button()).to_have_count(0)
+        fin_status, _ = browser_api_fetch(
+            contributor_page,
+            "POST",
+            f"/api/v1/show-and-sells/{seg(sched_id)}/finalize",
+            {"expectedVersion": int(sched_ev["version"]), "actualCashCents": 0},
+        )
+        assert fin_status == 409
+
+        # ACTIVE gate (deterministic full-day Denver window) also shows the info callout.
+        day_start, day_end = _denver_full_day_bounds()
+        active_ev = _create_event_api(
+            contributor_page,
+            tracker,
+            uc_id,
+            location_name=f"Active Fin Gate {run}",
+            start_utc=day_start,
+            end_utc=day_end,
+            product_ids=[butter_id],
+            slots=[],
+        )
+        active_id = str(active_ev["showAndSellId"])
+        ss.goto_event(unit_id, uc_id, active_id, tab="finalization")
+        expect(ss.finalization_form()).to_contain_text("Finalization opens once the Show & Sell ends.")
+        expect(ss.summary_tiles()).to_have_count(5)
+
+        # ENDED event: return variance reason required on variance != 0 and persisted in snapshot returnLines.
+        ev_start, ev_end = _denver_at(-1, 9), _denver_at(-1, 12)
+        ended_ev = _create_event_api(
+            contributor_page,
+            tracker,
+            uc_id,
+            location_name=f"Variance Booth {run}",
+            start_utc=ev_start,
+            end_utc=ev_end,
+            product_ids=[butter_id],
+            slots=[
+                {
+                    "label": "Variance Shift",
+                    "startAt": _fmt_iso(ev_start),
+                    "endAt": _fmt_iso(_denver_at(-1, 11)),
+                    "capacity": 2,
+                }
+            ],
+        )
+        ended_id = str(ended_ev["showAndSellId"])
+        ended_slot_id = str(ended_ev["slots"][0]["slotId"])
+
+        ss.goto_event(unit_id, uc_id, ended_id, tab="allocations")
+        ss.set_allocations({butter_id: 3})
+        ss.open_sales_tab()
+        ss.record_sale(items={butter_id: (1, 0)}, payment_method="Cash")
+
+        status_su, body_su = browser_api_fetch(
+            contributor_page,
+            "POST",
+            f"/api/v1/show-and-sells/{seg(ended_id)}/slots/{seg(ended_slot_id)}/signups",
+            {"profileId": avery_pid},
+        )
+        assert status_su == 201, body_su
+
+        ss.open_work_tab()
+        ss.confirm_batch_work_minutes({(avery_pid, ended_slot_id): 60}, expected_total=60)
+        ss.open_finalization_tab()
+        expect(ss.summary_tiles()).to_have_count(5)
+        for label in tile_labels:
+            expect(ss.finalization_form().locator(f'[data-fin-tile="{label}"]')).to_be_visible()
+        # Pool $20.00 to single scout -> unassignedCents == 0 -> Rounding Cents hidden.
+        expect(ss.finalization_form().locator("th").filter(has_text="Rounding Cents")).to_be_hidden()
+
+        # Expected return = 3 allocated - 1 sold = 2; actual return 1 -> variance -1.
+        ss.set_returns({butter_id: 1})
+        fin_form = ss.finalization_form()
+        expect(fin_form.locator(f'[data-variance-for="{butter_id}"]')).to_have_text("-1")
+        variance_inp = ss.variance_reason_input(butter_id)
+        expect(variance_inp).to_be_visible()
+        assert variance_inp.evaluate("el => el.required") is True
+
+        ss.finalize_button().click()
+        expect(ss.finalization_error()).to_contain_text("Enter a variance reason for Butter", timeout=10_000)
+
+        ss.set_variance_reason(butter_id, "One box crushed at booth")
+        ss.set_cash_reconciliation(actual_cash="20.00")
+        ss.finalize_event()
+        expect(ss.approved_snapshot_card()).to_be_visible(timeout=15_000)
+        expect(ss.approved_snapshot_card()).to_contain_text("Approved Snapshot")
+        expect(ss.approved_snapshot_card()).to_contain_text("One box crushed at booth")
+        expect(ss.fin_history_row(1)).to_contain_text("APPROVED")
+
+        snap_detail = _get_event_detail(contributor_page, ended_id)
+        return_lines = snap_detail["finalizations"][0]["returnLines"]
+        assert any(
+            rl["productId"] == butter_id and rl.get("varianceReason") == "One box crushed at booth"
+            for rl in return_lines
+        )
+
+        # Approved Snapshot card + #kw-reopen-dialog modal reopen.
+        ss.open_reopen_dialog()
+        expect(contributor_page.locator("#kw-reopen-reason")).to_be_visible()
+        ss.reopen_event("Review return variance record")
+        expect(ss.fin_history_row(1)).to_contain_text("SUSPENDED")
+        expect(ss.approved_snapshot_card()).to_have_count(0)
+        expect(ss.finalize_button()).to_be_visible(timeout=15_000)
+
+        ss.set_returns({butter_id: 1})
+        ss.set_variance_reason(butter_id, "One box crushed at booth (confirmed)")
+        ss.set_cash_reconciliation(actual_cash="20.00")
+        ss.finalize_event()
+        expect(ss.fin_history_row(2)).to_contain_text("APPROVED")
+        expect(ss.fin_history_row(1)).to_contain_text("SUPERSEDED")
+    finally:
+        tracker.teardown()
+
+
+@pytest.mark.smoke
 def test_phase5_show_and_sell_wcag_aaa_accessibility(
     contributor_page: Page,
     smoke_page: Page,
@@ -1151,7 +1915,6 @@ def test_phase5_show_and_sell_wcag_aaa_accessibility(
     tracker = CleanupTracker()
     try:
         run = uuid.uuid4().hex[:6]
-        base = _utc_base()
         catalog_id, products = _create_catalog(contributor_page, tracker, run)
         butter_id = products["Butter"]
         unit_id = _create_denver_unit(contributor_page, tracker, f"Parker-{run}")
@@ -1163,31 +1926,34 @@ def test_phase5_show_and_sell_wcag_aaa_accessibility(
         inv = InventoryPage(contributor_page)
         _seed_stock(inv, unit_id, uc_id, {butter_id: 5})
 
+        ev_start, ev_end = _denver_at(-1, 9), _denver_at(-1, 12)
         event = _create_event_api(
             contributor_page,
             tracker,
             uc_id,
             location_name=f"Accessibility Booth {run}",
-            start_utc=base - timedelta(hours=1),
-            end_utc=base + timedelta(hours=3),
+            start_utc=ev_start,
+            end_utc=ev_end,
             product_ids=[butter_id],
             slots=[
                 {
                     "label": "AAA Shift",
-                    "startAt": _fmt_iso(base - timedelta(hours=1)),
-                    "endAt": _fmt_iso(base + timedelta(hours=3)),
+                    "startAt": _fmt_iso(ev_start),
+                    "endAt": _fmt_iso(ev_end),
                     "capacity": 2,
                 }
             ],
             we_owe_enabled=True,
         )
         event_id = str(event["showAndSellId"])
+        slot_id = str(event["slots"][0]["slotId"])
         ss = ShowSellPage(contributor_page)
         ss.goto_event(unit_id, uc_id, event_id, tab="allocations")
         ss.set_allocations({butter_id: 2})
         ss.open_slots_tab()
-        ss.admin_add_scout("AAA Shift", avery_pid)
-        ss.confirm_work_minutes("AAA Shift", f"Avery-{run}", 60)
+        ss.admin_add_scout(slot_id, avery_pid)
+        ss.open_work_tab()
+        ss.confirm_batch_work_minutes({(avery_pid, slot_id): 60}, expected_total=60)
         ss.open_sales_tab()
         sale_resp = ss.record_sale(items={butter_id: (1, 1)}, payment_method="Cash", buyer_name="AAA Buyer")
         sale_id = str(sale_resp.json()["sale"]["saleId"])
@@ -1196,13 +1962,28 @@ def test_phase5_show_and_sell_wcag_aaa_accessibility(
 
         failures: dict[str, list[dict[str, Any]]] = {}
 
-        def _audit(label: str, target_page: Page) -> None:
-            violations = run_axe_aaa(target_page)
+        def _audit(label: str, target_page: Page, selector: str | None = None) -> None:
+            violations = run_axe_aaa(target_page, selector)
             if violations:
                 failures[label] = violations
 
         ss.goto_show_sells(unit_id, uc_id)
         _audit("unit campaign: show & sells tab", contributor_page)
+
+        ss.open_create_dialog()
+        _audit("unit campaign: create dialog", contributor_page, "#kw-ss-create-dialog")
+        ss.create_form().get_by_role("button", name="Cancel", exact=True).click()
+        expect(ss.create_dialog()).to_be_hidden(timeout=10_000)
+
+        ss.open_edit_event_dialog(event_id=event_id)
+        _audit("unit campaign: edit dialog", contributor_page, "#kw-ss-edit-dialog")
+        ss.edit_event_form().get_by_role("button", name="Cancel", exact=True).click()
+        expect(ss.edit_event_dialog()).to_be_hidden(timeout=10_000)
+
+        ss.open_cancel_event_dialog(event_id=event_id)
+        _audit("unit campaign: cancel dialog", contributor_page, "#kw-ss-cancel-dialog")
+        ss.cancel_form().get_by_role("button", name="Keep Event", exact=True).click()
+        expect(ss.cancel_event_dialog()).to_be_hidden(timeout=10_000)
 
         ss.open_we_owe_tab()
         _audit("unit campaign: we owe tab", contributor_page)
@@ -1210,52 +1991,54 @@ def test_phase5_show_and_sell_wcag_aaa_accessibility(
         ss.goto_event(unit_id, uc_id, event_id, tab="slots")
         _audit("event shell: slots tab", contributor_page)
 
+        ss.slot_dialog_form()
+        ss.page.get_by_test_id("ss-add-slot-btn").click()
+        expect(ss.slot_dialog()).to_be_visible(timeout=10_000)
+        _audit("event shell: slot dialog", contributor_page, "#kw-ss-slot-dialog")
+        ss.slot_dialog_form().get_by_role("button", name="Cancel", exact=True).click()
+        expect(ss.slot_dialog()).to_be_hidden(timeout=10_000)
+
+        ss.open_generate_slots_dialog()
+        _audit("event shell: bulk generate slots dialog", contributor_page, "#kw-generate-slots-dialog")
+        ss.generate_slots_form().get_by_role("button", name="Cancel", exact=True).click()
+        expect(ss.generate_slots_dialog()).to_be_hidden(timeout=10_000)
+
         ss.open_allocations_tab()
         _audit("event shell: allocations tab", contributor_page)
+
+        ss.open_work_tab()
+        _audit("event shell: work confirmation tab", contributor_page)
 
         ss.open_sales_tab()
         _audit("event shell: sales tab", contributor_page)
 
-        # Exercise inline Edit banner + WCAG AAA check + update sale row.
         ss.open_edit_sale(sale_id)
-        _audit("event shell: sales tab (edit banner)", contributor_page)
-        ss.sales_desk().locator("#kw-sd-buyer-name").fill("AAA Buyer Updated")
-        with contributor_page.expect_response(
-            lambda r: r.request.method == "PUT" and "/sales/" in r.url and r.status != 401,
-            timeout=15_000,
-        ) as edit_resp:
-            ss.sales_desk().get_by_role("button", name="Update Sale", exact=True).click()
-        assert edit_resp.value.status == 200, edit_resp.value.text()
-        assert edit_resp.value.json()["sale"]["buyerName"] == "AAA Buyer Updated"
-        assert edit_resp.value.json()["sale"]["revision"] == 2
-        ss.wait_for_settled()
-        updated_payload_raw = ss.sale_row(sale_id).locator("button[data-edit-sale]").get_attribute("data-edit-sale")
-        assert updated_payload_raw is not None
-        updated_payload = json.loads(updated_payload_raw)
-        assert updated_payload["buyerName"] == "AAA Buyer Updated"
-        assert updated_payload["revision"] == 2
-        expect(ss.sale_row(sale_id)).not_to_contain_text("AAA Buyer Updated")
+        _audit("event shell: sales tab (edit banner + correction reason)", contributor_page)
+        ss.edit_sale(sale_id, buyer_name="AAA Buyer Updated", correction_reason="AAA correction reason")
+        expect(ss.sale_row(sale_id)).to_contain_text("AAA Buyer Updated", timeout=15_000)
+        expect(ss.sale_row(sale_id).locator(".kw-chip__label")).to_have_text("Rev 2")
 
-        # Exercise inline Void confirm sibling form + WCAG AAA check + Enter-to-void.
         void_box = ss.open_void_sale(sale_id)
         _audit("event shell: sales tab (void confirm)", contributor_page)
-        void_reason = void_box.locator("#kw-sd-void-reason")
-        void_reason.fill("Void via Enter key")
+        void_box.locator("#kw-sd-void-reason").fill("Void via Enter key")
         with contributor_page.expect_response(
             lambda r: r.request.method == "POST" and "/void" in r.url and r.status != 401,
             timeout=15_000,
         ) as void_resp:
-            void_reason.press("Enter")
+            void_box.locator("#kw-sd-void-reason").press("Enter")
         assert void_resp.value.status == 200, void_resp.value.text()
+        expect(ss.sale_row(sale_id)).to_contain_text("VOIDED", timeout=15_000)
         ss.wait_for_settled()
-        expect(ss.sale_row(sale_id)).to_contain_text("VOIDED", timeout=10_000)
 
-        # Record a clean sale so we can finalize and audit the revealed reopen form.
+        # Record a clean sale so we can finalize and audit the Approved Snapshot + reopen dialog.
         ss.record_sale(items={butter_id: (1, 0)}, payment_method="Cash", buyer_name="AAA Final Sale")
 
-        ss.open_print_tab()
+        ss.open_print_sheets_modal()
         ss.wait_for_print_qr_ready()
-        _audit("event shell: print tab", contributor_page)
+        _audit("event shell: print sheets modal (sales tab)", contributor_page, "#kw-print-sheets-dialog")
+        ss.switch_print_tab("payment")
+        _audit("event shell: print sheets modal (payment tab)", contributor_page, "#kw-print-sheets-dialog")
+        ss.close_print_sheets_modal()
 
         ss.open_finalization_tab()
         _audit("event shell: finalization tab", contributor_page)
@@ -1263,8 +2046,12 @@ def test_phase5_show_and_sell_wcag_aaa_accessibility(
         ss.set_returns({butter_id: 1})
         ss.set_cash_reconciliation(actual_cash="20.00")
         ss.finalize_event()
-        expect(ss.reopen_form()).to_be_visible(timeout=15_000)
-        _audit("event shell: finalization tab (reopen form)", contributor_page)
+        expect(ss.approved_snapshot_card()).to_be_visible(timeout=15_000)
+        _audit("event shell: finalization tab (approved snapshot)", contributor_page)
+        ss.open_reopen_dialog()
+        _audit("event shell: reopen dialog", contributor_page, "#kw-reopen-dialog")
+        contributor_page.locator("#kw-reopen-dialog button[data-close-reopen-dialog]").click()
+        expect(contributor_page.locator("#kw-reopen-dialog")).to_be_hidden(timeout=10_000)
 
         scout_ss = ShowSellPage(smoke_page)
         scout_ss.goto_opportunities(avery_cid)

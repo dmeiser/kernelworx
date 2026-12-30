@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
@@ -438,9 +439,13 @@ def _seed_report_scenario(
     )
 
     # Show & Sell event with immediate + We Owe sales, signups/work, v1 -> reopen -> v2.
-    base = datetime.now(UTC).replace(second=0, microsecond=0)
-    start_iso = _iso(base - timedelta(hours=4))
-    end_iso = _iso(base - timedelta(hours=1))
+    denver_tz = ZoneInfo("America/Denver")
+    yesterday = (datetime.now(denver_tz) - timedelta(days=1)).date()
+    window_start = datetime(yesterday.year, yesterday.month, yesterday.day, 9, 0, tzinfo=denver_tz).astimezone(UTC)
+    window_end = datetime(yesterday.year, yesterday.month, yesterday.day, 12, 0, tzinfo=denver_tz).astimezone(UTC)
+    base = window_end
+    start_iso = _iso(window_start)
+    end_iso = _iso(window_end)
     location = f"Phase 6 Booth {run}"
     ev = _post_ok(
         admin_page,

@@ -1211,24 +1211,37 @@ def test_phase8_scout_credits_and_conditional_we_owe_oob(
 
         inv.goto_uc_tab(unit_id, uc_id, "show-sells")
         expect(inv.we_owe_tab()).to_have_count(0)
-        base = datetime.now(UTC).replace(second=0, microsecond=0)
-        ev_start = base - timedelta(hours=3)
-        ev_end = base - timedelta(hours=1)
+        yesterday = (datetime.now(_DENVER) - timedelta(days=1)).date()
+        ev_start_local = datetime(yesterday.year, yesterday.month, yesterday.day, 9, 0, tzinfo=_DENVER)
+        ev_end_local = datetime(yesterday.year, yesterday.month, yesterday.day, 12, 0, tzinfo=_DENVER)
+        ev_start = ev_start_local.astimezone(UTC)
         location_name = f"Phase8 Credit Booth {run}"
         ss = ShowSellPage(contributor_page)
         event_id = ss.create_event(
             location_name=location_name,
-            start_local=_local_input(ev_start),
-            end_local=_local_input(ev_end),
-            slot_label="Credit Shift",
-            slot_start_local=_local_input(ev_start),
-            slot_end_local=_local_input(ev_end),
-            slot_capacity=2,
+            start_local=ev_start_local.strftime("%Y-%m-%dT%H:%M"),
+            end_local=ev_end_local.strftime("%Y-%m-%dT%H:%M"),
             split_method="EQUAL",
             we_owe_enabled=True,
-            product_ids=[butter_id],
         )
         tracker.track_event(event_id)
+
+        ev_new_status, ev_new_detail = _browser_api_fetch(
+            contributor_page, "GET", f"/api/v1/show-and-sells/{_seg(event_id)}"
+        )
+        assert ev_new_status == 200, ev_new_detail
+        _api_post(
+            contributor_page,
+            f"/api/v1/show-and-sells/{_seg(event_id)}/slots",
+            {
+                "startTime": "09:00",
+                "endTime": "12:00",
+                "capacity": 2,
+                "label": "Credit Shift",
+                "eventDate": yesterday.isoformat(),
+                "expectedVersion": int(ev_new_detail["event"]["version"]),
+            },
+        )
 
         expect(inv.we_owe_tab()).to_be_visible(timeout=10_000)
         expect(inv.we_owe_tab()).to_contain_text("We Owe")
