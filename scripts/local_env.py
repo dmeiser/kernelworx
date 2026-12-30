@@ -237,8 +237,50 @@ def load_tofu_stack(skip_apply: bool = False) -> dict[str, Any]:
     }
 
 
+def _frontend_deps_current(frontend_dir: Path) -> bool:
+    node_modules = frontend_dir / "node_modules"
+    hidden_lock_path = node_modules / ".package-lock.json"
+    package_json_path = frontend_dir / "package.json"
+    package_lock_path = frontend_dir / "package-lock.json"
+    if not (
+        node_modules.is_dir()
+        and hidden_lock_path.is_file()
+        and package_json_path.is_file()
+        and package_lock_path.is_file()
+    ):
+        return False
+
+    try:
+        package_json = json.loads(package_json_path.read_text(encoding="utf-8"))
+        package_lock = json.loads(package_lock_path.read_text(encoding="utf-8"))
+        hidden_lock = json.loads(hidden_lock_path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return False
+    if not (isinstance(package_json, dict) and isinstance(package_lock, dict) and isinstance(hidden_lock, dict)):
+        return False
+
+    for section in ("dependencies", "devDependencies"):
+        deps = package_json.get(section)
+        if isinstance(deps, dict):
+            for name in deps:
+                if not (node_modules / name).is_dir():
+                    return False
+
+    lock_packages = package_lock.get("packages")
+    installed_packages = hidden_lock.get("packages")
+    if not (isinstance(lock_packages, dict) and isinstance(installed_packages, dict)):
+        return False
+    for pkg_key, meta in lock_packages.items():
+        if pkg_key == "" or not isinstance(meta, dict) or meta.get("optional"):
+            continue
+        installed_meta = installed_packages.get(pkg_key)
+        if not isinstance(installed_meta, dict) or installed_meta.get("version") != meta.get("version"):
+            return False
+    return True
+
+
 def build_frontend(port: int, stack: dict[str, Any]) -> None:
-    if not (REPO_ROOT / "frontend" / "node_modules").is_dir():
+    if not _frontend_deps_current(REPO_ROOT / "frontend"):
         print("Installing frontend dependencies (npm ci)...")
         _run_checked(["npm", "--prefix", "frontend", "ci"], cwd=REPO_ROOT)
     print("Building frontend for the local Floci environment...")

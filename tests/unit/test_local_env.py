@@ -440,13 +440,95 @@ def test_build_frontend_runs_npm_ci_when_missing_and_sets_vite_env(
     assert "127.0.0.1" not in build_env["VITE_API_ENDPOINT"]
 
 
-def test_build_frontend_skips_npm_ci_when_node_modules_exist(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    (tmp_path / "frontend" / "node_modules").mkdir(parents=True)
+def _populate_current_frontend_deps(tmp_path: Path) -> Path:
+    frontend_dir = tmp_path / "frontend"
+    node_modules = frontend_dir / "node_modules"
+    (node_modules / "htmx.org").mkdir(parents=True)
+    (node_modules / "jsqr").mkdir()
+
+    package_json = {
+        "dependencies": {"htmx.org": "^2.0.4"},
+        "devDependencies": {"jsqr": "^1.4.0"},
+    }
+    installed_entries = {
+        "node_modules/htmx.org": {"version": "2.0.4"},
+        "node_modules/jsqr": {"version": "1.4.0"},
+    }
+    package_lock = {
+        "lockfileVersion": 3,
+        "packages": {
+            "": {},
+            **installed_entries,
+            "node_modules/platform-optional-addon": {"version": "1.0.0", "optional": True},
+        },
+    }
+    hidden_lock = {"lockfileVersion": 3, "packages": {"": {}, **installed_entries}}
+
+    (frontend_dir / "package.json").write_text(json.dumps(package_json), encoding="utf-8")
+    (frontend_dir / "package-lock.json").write_text(json.dumps(package_lock), encoding="utf-8")
+    (node_modules / ".package-lock.json").write_text(json.dumps(hidden_lock), encoding="utf-8")
+    return node_modules
+
+
+def _run_build_frontend(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
     monkeypatch.setattr(le, "REPO_ROOT", tmp_path)
     calls: list[list[str]] = []
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: calls.append(cmd) or _cp(cmd, 0))
     le.build_frontend(4173, {"cognito_user_pool_id": "p", "cognito_client_id": "c"})
+    return calls
+
+
+def test_build_frontend_skips_npm_ci_when_node_modules_exist(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _populate_current_frontend_deps(tmp_path)
+    calls = _run_build_frontend(monkeypatch, tmp_path)
     assert calls == [["npm", "--prefix", "frontend", "run", "build"]]
+
+
+def test_build_frontend_runs_npm_ci_when_hidden_lockfile_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    node_modules = _populate_current_frontend_deps(tmp_path)
+    (node_modules / ".package-lock.json").unlink()
+    assert _run_build_frontend(monkeypatch, tmp_path) == [
+        ["npm", "--prefix", "frontend", "ci"],
+        ["npm", "--prefix", "frontend", "run", "build"],
+    ]
+
+
+def test_build_frontend_runs_npm_ci_when_direct_dependency_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    node_modules = _populate_current_frontend_deps(tmp_path)
+    (node_modules / "htmx.org").rmdir()
+    assert _run_build_frontend(monkeypatch, tmp_path) == [
+        ["npm", "--prefix", "frontend", "ci"],
+        ["npm", "--prefix", "frontend", "run", "build"],
+    ]
+
+
+def test_build_frontend_runs_npm_ci_when_installed_version_differs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    node_modules = _populate_current_frontend_deps(tmp_path)
+    hidden_lock_path = node_modules / ".package-lock.json"
+    hidden_lock = json.loads(hidden_lock_path.read_text(encoding="utf-8"))
+    hidden_lock["packages"]["node_modules/htmx.org"]["version"] = "1.9.0"
+    hidden_lock_path.write_text(json.dumps(hidden_lock), encoding="utf-8")
+    assert _run_build_frontend(monkeypatch, tmp_path) == [
+        ["npm", "--prefix", "frontend", "ci"],
+        ["npm", "--prefix", "frontend", "run", "build"],
+    ]
+
+
+def test_build_frontend_runs_npm_ci_when_hidden_lockfile_corrupt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    node_modules = _populate_current_frontend_deps(tmp_path)
+    (node_modules / ".package-lock.json").write_text("{not-json", encoding="utf-8")
+    assert _run_build_frontend(monkeypatch, tmp_path) == [
+        ["npm", "--prefix", "frontend", "ci"],
+        ["npm", "--prefix", "frontend", "run", "build"],
+    ]
 
 
 # ---------------------------------------------------------------------------
