@@ -966,7 +966,6 @@ def _positive_alloc_pids(alloc_by_pid: Mapping[str, Mapping[str, Any]]) -> set[s
 
 
 def _detail_products(
-    event: Mapping[str, Any],
     prods: Mapping[str, Mapping[str, Any]],
     alloc_rows: Sequence[Mapping[str, Any]],
     sales: Sequence[Mapping[str, Any]],
@@ -1144,7 +1143,7 @@ def load_event_detail(
     )
     we_owe_rows = _query_prefix_for_event(uc_pk, "WE_OWE#", eid)
     ow_count, ow_cents = _detail_we_owe_stats(we_owe_rows)
-    products = _detail_products(event, prods, ev_alloc_rows, all_sales, sellable)
+    products = _detail_products(prods, ev_alloc_rows, all_sales, sellable)
     tz = str(meta.get("timezone", "UTC"))
     eff = effective_status(event)
     friendly = ui_helpers.format_friendly_status(eff)

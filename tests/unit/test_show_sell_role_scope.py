@@ -545,17 +545,48 @@ def test_ui_routes_stay_within_lambda_show_sell_ops_execution(
 
     # 1. GET unit list
     assert _ui_invoke("GET", f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}") == 200
-    # 2. POST create event (main + cancel target)
+    # 2. POST create event (main + cancel target — Phase 9 single-day 0-slot UI create)
     assert (
         _ui_invoke(
             "POST",
             f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}",
             body={
                 "locationName": "UI Scope Main",
-                "startAt": "2026-10-10T15:00:00Z",
-                "endAt": "2026-10-10T18:00:00Z",
+                "date": "2026-10-10",
+                "startTime": "09:00",
+                "endTime": "12:00",
+                "splitMethod": "EQUAL",
                 "weOweEnabled": True,
-                "productIds": [CARAMEL, CHOC],
+            },
+        )
+        == 200
+    )
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}",
+            body={
+                "locationName": "UI Scope Cancel",
+                "date": "2026-10-11",
+                "startTime": "09:00",
+                "endTime": "12:00",
+                "splitMethod": "EQUAL",
+            },
+        )
+        == 200
+    )
+    listed = _invoke("GET", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC}")[1]["events"]
+    eid1 = next(e["showAndSellId"] for e in listed if e["locationName"] == "UI Scope Main")
+    eid2 = next(e["showAndSellId"] for e in listed if e["locationName"] == "UI Scope Cancel")
+    enc_e1, enc_e2 = quote(eid1, safe=""), quote(eid2, safe="")
+
+    # Seed initial slots via UI /slots (since Phase 9 UI create starts with 0 slots)
+    assert (
+        _ui_invoke(
+            "POST",
+            f"/api/ui/show-and-sells/{enc_e1}/slots",
+            body={
+                "expectedVersion": 1,
                 "slots": [
                     {
                         "slotId": "SLOT#ui1",
@@ -572,12 +603,9 @@ def test_ui_routes_stay_within_lambda_show_sell_ops_execution(
     assert (
         _ui_invoke(
             "POST",
-            f"/api/ui/show-and-sells/unit-campaigns/{ENC_UC}",
+            f"/api/ui/show-and-sells/{enc_e2}/slots",
             body={
-                "locationName": "UI Scope Cancel",
-                "startAt": "2026-10-11T15:00:00Z",
-                "endAt": "2026-10-11T18:00:00Z",
-                "productIds": [CARAMEL],
+                "expectedVersion": 1,
                 "slots": [
                     {
                         "slotId": "SLOT#uic1",
@@ -591,10 +619,6 @@ def test_ui_routes_stay_within_lambda_show_sell_ops_execution(
         )
         == 200
     )
-    listed = _invoke("GET", f"/api/v1/show-and-sells/unit-campaigns/{ENC_UC}")[1]["events"]
-    eid1 = next(e["showAndSellId"] for e in listed if e["locationName"] == "UI Scope Main")
-    eid2 = next(e["showAndSellId"] for e in listed if e["locationName"] == "UI Scope Cancel")
-    enc_e1, enc_e2 = quote(eid1, safe=""), quote(eid2, safe="")
 
     # 3-5. Opportunities list, signup, cancel (participant)
     assert _ui_invoke("GET", f"/api/ui/show-and-sells/campaigns/{ENC_CAMP}/opportunities", sub=PARENT_SUB) == 200
@@ -623,7 +647,7 @@ def test_ui_routes_stay_within_lambda_show_sell_ops_execution(
             "POST",
             f"/api/ui/show-and-sells/{enc_e1}/settings",
             body={
-                "expectedVersion": 3,
+                "expectedVersion": 4,
                 "locationName": "UI Scope Main Updated",
                 "splitMethod": "EQUAL",
                 "weOweEnabled": True,
@@ -636,7 +660,7 @@ def test_ui_routes_stay_within_lambda_show_sell_ops_execution(
             "POST",
             f"/api/ui/show-and-sells/{enc_e1}/slots",
             body={
-                "expectedVersion": 4,
+                "expectedVersion": 5,
                 "slots": [
                     {
                         "slotId": "SLOT#ui1",
@@ -668,7 +692,7 @@ def test_ui_routes_stay_within_lambda_show_sell_ops_execution(
     )
     assert _ui_invoke("POST", f"/api/ui/show-and-sells/{enc_e2}/slots/SLOT%23uic1/signups/{ENC_P1}/cancel") == 200
     assert (
-        _ui_invoke("POST", f"/api/ui/show-and-sells/{enc_e2}/cancel", body={"expectedVersion": 3, "reason": "Rain"})
+        _ui_invoke("POST", f"/api/ui/show-and-sells/{enc_e2}/cancel", body={"expectedVersion": 4, "reason": "Rain"})
         == 200
     )
     # 13-14. Allocations GET & POST
@@ -678,7 +702,7 @@ def test_ui_routes_stay_within_lambda_show_sell_ops_execution(
             "POST",
             f"/api/ui/show-and-sells/{enc_e1}/allocations",
             body={
-                "expectedVersion": 6,
+                "expectedVersion": 7,
                 "allocations": [{"productId": CARAMEL, "allocatedQty": 2}, {"productId": CHOC, "allocatedQty": 2}],
             },
         )
@@ -699,7 +723,7 @@ def test_ui_routes_stay_within_lambda_show_sell_ops_execution(
         "POST",
         f"/api/v1/show-and-sells/{enc_e1}/sales",
         body={
-            "expectedVersion": 7,
+            "expectedVersion": 8,
             "saleAt": "2026-10-10T16:00:00Z",
             "paymentMethod": "Venmo Pack",
             "items": [{"productId": CHOC, "immediateQty": 1, "weOweQty": 2}],
