@@ -1989,6 +1989,27 @@ describe('shell/htmxBridge', () => {
     document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: html404NoOptIn }));
     expect(html404NoOptIn.shouldSwap).toBe(false);
 
+    const html404OptInHeader: Record<string, unknown> = {
+      xhr: {
+        status: 404,
+        responseText: '<div class="kw-unit-not-found">Unit Not Found</div>',
+        getResponseHeader: (h: string) => {
+          if (h === 'Content-Type') return 'text/html; charset=utf-8';
+          if (h === 'X-KW-Swap-404') return '1';
+          if (h === 'HX-Retarget') return '#kw-main-content';
+          return null;
+        },
+      },
+      elt: document.createElement('div'),
+      target: main,
+      shouldSwap: false,
+      isError: true,
+    };
+    document.body.dispatchEvent(new CustomEvent('htmx:beforeSwap', { detail: html404OptInHeader }));
+    expect(html404OptInHeader.shouldSwap).toBe(true);
+    expect(html404OptInHeader.isError).toBe(false);
+    expect(html404OptInHeader.target).toBe(main);
+
     document.body.dispatchEvent(
       new CustomEvent('htmx:responseError', {
         detail: {

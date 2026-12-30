@@ -650,6 +650,9 @@ def test_unit_detail_shell_tabs_settings_and_not_found() -> None:
     bad_tab = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/unknown")
     assert bad_tab["statusCode"] == 404
     assert bad_tab["headers"]["Content-Type"].startswith("text/html")
+    assert bad_tab["headers"]["X-KW-Swap-404"] == "1"
+    assert bad_tab["headers"]["HX-Retarget"] == "#kw-main-content"
+    assert bad_tab["headers"]["HX-Reswap"] == "innerHTML"
     bsoup = BeautifulSoup(bad_tab["body"], "html.parser")
     assert bsoup.select_one(".kw-unit-not-found") is not None
     assert "Unit Not Found" in bsoup.get_text()
@@ -659,6 +662,9 @@ def test_unit_detail_shell_tabs_settings_and_not_found() -> None:
     for path in (f"/api/ui/units/{enc_uid}/shell", f"/api/ui/units/{enc_uid}/tab/settings", f"/api/ui/units/{enc_uid}"):
         missing = _ui_call("GET", path, sub=OTHER_SUB)
         assert missing["statusCode"] == 404
+        assert missing["headers"]["X-KW-Swap-404"] == "1"
+        assert missing["headers"]["HX-Retarget"] == "#kw-main-content"
+        assert missing["headers"]["HX-Reswap"] == "innerHTML"
         assert BeautifulSoup(missing["body"], "html.parser").select_one(".kw-unit-not-found") is not None
         with patch.object(rest_units, "get_unit", side_effect=AppError(ErrorCode.FORBIDDEN, "forbidden")):
             denied = _ui_call("GET", path)

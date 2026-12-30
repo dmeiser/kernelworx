@@ -1063,7 +1063,7 @@ def test_season_closeout_removed_scout_return_and_consume_scout_custody(ctx: Inv
 
     removed_member = ctx.request(
         "DELETE",
-        f"/api/v1/units/{uid_seg}/campaigns/{uc_seg}/members/{_seg(removed_pid)}",
+        f"/api/v1/units/{uid_seg}/campaigns/{uc_seg}/members/{_seg(removed_pid)}?expectedVersion=1",
         token=scenario.owner.id_token,
     )
     assert removed_member.status == 200, removed_member.raw

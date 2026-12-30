@@ -222,9 +222,8 @@ def test_ss_sm_01_units_invites_duplicates_and_admin_guards(
 
     owner = UnitsPage(owner_page)
     owner.goto_unit(pack_3149_id, expect_loaded=False)
-    owner_alert = owner_page.locator("#kw-main-content [role='alert']")
-    expect(owner_alert).to_be_visible(timeout=15_000)
-    assert re.search(r"404|not found", owner_alert.inner_text(), re.I)
+    expect(owner_page.get_by_role("heading", name="Unit Not Found", exact=True)).to_be_visible(timeout=15_000)
+    expect(owner_page.get_by_role("button", name="Back to Units", exact=True)).to_be_visible(timeout=10_000)
     expect(owner_page.locator("#kw-unit-detail-root")).to_have_count(0)
     expect(owner_page.get_by_text("Unit Settings", exact=True)).to_have_count(0)
     _assert_clean_url(owner_page)
@@ -286,9 +285,9 @@ def test_units_legacy_url_normalization_and_404_page(contributor_page: Page) -> 
 
     missing_id = str(uuid.uuid4())
     alex.goto_unit(missing_id, expect_loaded=False)
-    missing_alert = contributor_page.locator('#kw-main-content [role="alert"]')
-    expect(missing_alert).to_be_visible(timeout=15_000)
-    assert "404" in missing_alert.inner_text()
+    expect(contributor_page.get_by_role("heading", name="Unit Not Found", exact=True)).to_be_visible(timeout=15_000)
+    back_btn = contributor_page.get_by_role("button", name="Back to Units", exact=True)
+    expect(back_btn).to_be_visible(timeout=10_000)
     _assert_clean_url(contributor_page, f"/units/{missing_id}/settings")
 
     status, body = _browser_api_fetch(
@@ -298,13 +297,6 @@ def test_units_legacy_url_normalization_and_404_page(contributor_page: Page) -> 
     )
     assert status == 404, f"Expected API 404 for missing unit shell, got {status}"
     assert isinstance(body, str) and "Unit Not Found" in body and "Back to Units" in body
-    contributor_page.evaluate(
-        "(html) => { document.getElementById('kw-main-content').innerHTML = html; }",
-        body,
-    )
-    expect(contributor_page.get_by_role("heading", name="Unit Not Found", exact=True)).to_be_visible(timeout=10_000)
-    back_btn = contributor_page.get_by_role("button", name="Back to Units", exact=True)
-    expect(back_btn).to_be_visible()
     back_btn.click()
     alex.wait_for_settled()
     expect(alex.page.locator("#kw-units-page")).to_be_visible(timeout=15_000)

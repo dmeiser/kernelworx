@@ -786,10 +786,18 @@ function resolveErrorSlotSelector(elt: Element | null | undefined, status?: numb
   return byStatus ?? readClosestAttr(elt, 'hx-target-error') ?? readClosestAttr(elt, 'hx-target-422');
 }
 
-function isSwappable404(detail: ExtendedBeforeSwapDetails, pathname: string): boolean {
-  if (detail.xhr.status !== 404) return false;
+function hasSwap404Header(xhr: Pick<XMLHttpRequest, 'getResponseHeader'>): boolean {
+  return xhr.getResponseHeader?.('X-KW-Swap-404') === '1';
+}
+
+function hasExplicit404OptIn(detail: ExtendedBeforeSwapDetails, pathname: string): boolean {
   const source = resolveSourceElement(detail);
   return isPublicBuyerPath(pathname) || Boolean(source && readClosestAttr(source, 'hx-target-404'));
+}
+
+function isSwappable404(detail: ExtendedBeforeSwapDetails, pathname: string): boolean {
+  if (detail.xhr.status !== 404) return false;
+  return hasSwap404Header(detail.xhr) || hasExplicit404OptIn(detail, pathname);
 }
 
 function isSwappablePublic503(detail: ExtendedBeforeSwapDetails, pathname: string): boolean {

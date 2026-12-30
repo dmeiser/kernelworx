@@ -490,7 +490,16 @@ def _detail_shell_html(
 
 
 def _unit_not_found_html() -> HttpResponse:
-    return render_ui("units/not_found.html", status_code=404, cache_control=_NO_STORE)
+    return render_ui(
+        "units/not_found.html",
+        status_code=404,
+        cache_control=_NO_STORE,
+        headers={
+            "X-KW-Swap-404": "1",
+            "HX-Retarget": "#kw-main-content",
+            "HX-Reswap": "innerHTML",
+        },
+    )
 
 
 def _is_unit_detail_context(req: HttpRequest, data: Mapping[str, Any]) -> bool:
