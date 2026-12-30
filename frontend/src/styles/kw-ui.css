@@ -6183,6 +6183,11 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
   color: #7a0029;
 }
 
+.kw-sales-desk [hidden],
+.kw-finalization [hidden] {
+  display: none;
+}
+
 .kw-sales-desk__qr {
   max-width: 220px;
   height: auto;
@@ -6378,6 +6383,7 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
   border-radius: var(--kw-radius-md);
   background-color: #ffffff;
   color: #1a1a1a;
+  height: auto;
   min-height: 36px;
   padding: 6px 12px;
 }
@@ -6391,6 +6397,14 @@ body:has(.kw-unit-page) .kw-toast > .kw-icon-btn {
   )
   .kw-select:not(.kw-input-box > *) {
   padding: 6px 32px 6px 12px;
+}
+
+:is([data-kw-show-sell-panel], [data-kw-unit-campaign-panel], [data-testid='ss-opportunities-page'])
+  .kw-row
+  > .kw-select:not(.kw-input-box > *) {
+  width: auto;
+  flex: 0 1 220px;
+  max-width: 100%;
 }
 
 :is(

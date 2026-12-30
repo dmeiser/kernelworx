@@ -627,7 +627,8 @@ describe('islands/pos-island', () => {
     const finalizeBtn = fin.querySelector<HTMLButtonElement>('button[type="submit"]')!;
 
     expect(fin.querySelector('[data-unassigned-cents]')!.textContent).toBe('Unassigned cents: 1');
-    expect(finalizeBtn.disabled).toBe(false);
+    expect(finalizeBtn.disabled).toBe(true);
+    expect(fin.textContent).toContain('Assign 1 remaining cent(s) before finalizing.');
     expect(fin.querySelector('[data-fin-tile="Whole-Event Pool"]')!.textContent).toContain('$100.00');
     expect(fin.querySelector('[data-fin-tile="Split Method"]')!.textContent).toContain('EQUAL');
     expect(fin.querySelector('[data-fin-tile="Calculated Expected Cash"]')!.textContent).toContain('$25.00');
@@ -1534,7 +1535,7 @@ describe('islands/pos-island', () => {
     const finalizeBtn = fin.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     const blakeInput = fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!;
     expect(saveDraftBtn.disabled).toBe(false);
-    expect(finalizeBtn.disabled).toBe(false);
+    expect(finalizeBtn.disabled).toBe(true);
     setInput(blakeInput, '2');
     expect(finalizeBtn.disabled).toBe(true);
     setInput(blakeInput, '0');
@@ -1986,6 +1987,71 @@ describe('islands/pos-island phase 9 wave 1 parity', () => {
     const body = JSON.parse(String(fetchSpy.mock.calls[0][1]!.body));
     expect(body.items).toContainEqual({ productId: 'p-a', immediateQty: 1, weOweQty: 4 });
     expect(body).not.toHaveProperty('saleAt');
+    desk.remove();
+  });
+
+  it('accepts bare-UUID data-void-url and credits prior immediateQty when editing at 0 remaining allocation', () => {
+    const desk = mountSalesDesk(
+      salesConfig({
+        products: [{ productId: 'p-a', productName: 'A Kernel', priceCents: 1000, remainingAllocation: 0 }],
+      }),
+    );
+    const bareVoidBtn = createVoidTriggerButton({
+      'data-show-and-sell-id': 'EVENT#ev-1',
+      'data-sale-id': 'SALE#bare-1',
+      'data-void-url': '/api/v1/show-and-sells/ev-1/sales/bare-1/void',
+    });
+    bareVoidBtn.click();
+    expect(desk.querySelector<HTMLFormElement>('form[data-void-confirm-box]')!.hidden).toBe(false);
+    desk.querySelector<HTMLButtonElement>('[data-cancel-void-sale]')!.click();
+    bareVoidBtn.remove();
+
+    document.dispatchEvent(
+      new CustomEvent('kw:ss-edit-sale', {
+        detail: {
+          showAndSellId: 'EVENT#ev-1',
+          saleId: 'SALE#edit-cap',
+          revision: 1,
+          saleAt: '2026-10-10T16:00:00Z',
+          paymentMethod: 'Cash',
+          buyerName: 'Orig',
+          items: [{ productId: 'p-a', immediateQty: 1, weOweQty: 0 }],
+        },
+      }),
+    );
+    const editSubmit = () =>
+      desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    editSubmit();
+    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain(
+      'Enter a correction reason to update this sale.',
+    );
+    setInput(desk.querySelector<HTMLInputElement>('input[data-product-id="p-a"][data-qty-kind="immediate"]')!, '2');
+    editSubmit();
+    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain(
+      'A Kernel immediate quantity (2) exceeds remaining allocation (1)',
+    );
+    document.dispatchEvent(
+      new CustomEvent('kw:ss-edit-sale', {
+        detail: {
+          showAndSellId: 'EVENT#ev-1',
+          saleId: 'SALE#edit-cap',
+          revision: 1,
+          saleAt: '2026-10-10T16:00:00Z',
+          paymentMethod: 'Cash',
+          buyerName: 'Orig',
+          items: [
+            { productId: 'p-a', immediateQty: 1, weOweQty: 0 },
+            { productId: 'p-a', immediateQty: 1, weOweQty: 0 },
+          ],
+        },
+      }),
+    );
+    setInput(desk.querySelector<HTMLInputElement>('input[data-product-id="p-a"][data-qty-kind="immediate"]')!, '3');
+    editSubmit();
+    expect(desk.querySelector('[data-sales-desk-error]')!.textContent).toContain(
+      'A Kernel immediate quantity (3) exceeds remaining allocation (2)',
+    );
+    desk.remove();
   });
 
   it('renders 5 finalization summary tiles with overrides and Open We Owe variants', () => {

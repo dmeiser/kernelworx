@@ -674,7 +674,7 @@ def test_ss_sm_07_we_owe_offline_print_sheets_cash_discrepancy_and_fulfillment(
         # Enable weOweEnabled via PATCH and verify offline print sheets modal on 0-sale event.
         _patch_event_api(contributor_page, event_id, {"weOweEnabled": True})
         ss.goto_event(unit_id, uc_id, event_id, tab="sales")
-        expect(ss.we_owe_qty_inputs()).to_have_count(1)
+        expect(ss.we_owe_qty_inputs()).to_have_count(3)
         ss.open_print_sheets_modal()
         ss.assert_offline_print_qr_images(min_count=1)
         sales_panel = ss.print_sheets().locator("#kw-print-panel-sales")
@@ -1566,7 +1566,7 @@ def test_phase9_sales_desk_caps_corrections_and_print_modal(
         ss.open_sales_tab()
 
         # Immediate allocation cap enforced in UI even with weOweEnabled=True.
-        expect(ss.we_owe_qty_inputs()).to_have_count(1)
+        expect(ss.we_owe_qty_inputs()).to_have_count(3)
         expect(ss.sales_desk().locator("[data-allocation-cap-hint]")).to_contain_text(
             "Immediate quantities cannot exceed remaining allocation"
         )

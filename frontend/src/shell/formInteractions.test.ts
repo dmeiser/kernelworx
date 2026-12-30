@@ -2543,7 +2543,7 @@ describe('shell/formInteractions', () => {
 
   it('wires SS cancel dialog title, version, hx-post, reason/error reset, and idempotency', () => {
     document.body.innerHTML =
-      '<dialog id="kw-ss-cancel-dialog"><form hx-post="/api/ui/old">' +
+      '<dialog id="kw-ss-cancel-dialog"><h2 id="kw-ss-cancel-title">Cancel Show &amp; Sell Event</h2><form hx-post="/api/ui/old">' +
       '<span data-ss-cancel-title></span><input name="expectedVersion" value="1">' +
       '<textarea name="reason">stale reason</textarea>' +
       '<input name="idempotencyKey" value="old-key"><div data-dialog-error><span>bad</span></div>' +
@@ -2558,6 +2558,7 @@ describe('shell/formInteractions', () => {
     openAndTrack(dialog);
     document.getElementById('x1')!.click();
     expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('#kw-ss-cancel-title')!.textContent).toBe('Cancel Show & Sell Event');
     expect(dialog.querySelector('[data-ss-cancel-title]')!.textContent).toBe('Spring Booth');
     expect(dialog.querySelector<HTMLInputElement>('input[name="expectedVersion"]')!.value).toBe('6');
     expect(dialog.querySelector<HTMLTextAreaElement>('textarea[name="reason"]')!.value).toBe('');
@@ -2566,6 +2567,7 @@ describe('shell/formInteractions', () => {
     expect(dialog.querySelector('form')!.getAttribute('hx-post')).toBe('/api/ui/show-and-sells/e1/cancel');
 
     document.getElementById('x2')!.click();
+    expect(dialog.querySelector('#kw-ss-cancel-title')!.textContent).toBe('Cancel Show & Sell Event');
     expect(dialog.querySelector('[data-ss-cancel-title]')!.textContent).toBe('Fallback Title');
     expect(dialog.querySelector('form')!.getAttribute('hx-post')).toBe('/api/ui/show-and-sells/e1/cancel');
     document.getElementById('x3')!.click();

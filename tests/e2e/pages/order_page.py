@@ -657,7 +657,7 @@ class OrderPage(BasePage):
 
     def close_payment_qr_preview(self) -> None:
         dialog = self.payment_qr_dialog()
-        dialog.get_by_role("button", name="Close", exact=True).click()
+        dialog.locator('button.kw-dialog__close[data-dialog-close="kw-order-payment-qr-dialog"]').click()
         expect(dialog).to_be_hidden(timeout=10_000)
 
     def payment_qr_image_matches_option_url(self, method_name: str) -> str:

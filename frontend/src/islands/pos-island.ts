@@ -550,25 +550,73 @@ export function computeSplitPreview(
     : computeTimeWorkedShares(poolCents, eligible);
 }
 
+function stripEntityPrefix(value: string): string {
+  const idx = value.lastIndexOf('#');
+  return idx >= 0 ? value.slice(idx + 1) : value;
+}
+
+function idVariants(value: string): string[] {
+  const bare = stripEntityPrefix(value);
+  return bare === value ? [value] : [value, bare];
+}
+
+function matchingVoidUrl(showAndSellId: string, saleId: string, candidate: string): string | null {
+  for (const ev of idVariants(showAndSellId)) {
+    for (const sid of idVariants(saleId)) {
+      const expected = `/api/v1/show-and-sells/${encodeURIComponent(ev)}/sales/${encodeURIComponent(sid)}/void`;
+      if (expected === candidate) return expected;
+    }
+  }
+  return null;
+}
+
+function readDatasetText(value: string | undefined): string {
+  return (value ?? '').trim();
+}
+
+function resolveVoidUrl(showAndSellId: string, dataset: DOMStringMap): string | null {
+  const saleId = readDatasetText(dataset.saleId);
+  const candidate = readDatasetText(dataset.voidUrl);
+  return saleId && candidate ? matchingVoidUrl(showAndSellId, saleId, candidate) : null;
+}
+
 function resolveRemainingAllocation(product: SalesDeskProduct): number | undefined {
   const raw = product.remainingAllocation ?? product.remainingQty;
   return isFiniteNumber(raw) ? Math.max(0, raw) : undefined;
 }
 
-function exceedsAllocationCap(product: SalesDeskProduct, immediateQty: number): boolean {
-  const cap = resolveRemainingAllocation(product);
-  return cap !== undefined && immediateQty > cap;
+function extraCapFor(extraCapByProduct: Map<string, number> | undefined, productId: string): number {
+  return extraCapByProduct?.get(productId) ?? 0;
 }
 
-function findImmediateCapError(products: SalesDeskProduct[], lines: Map<string, SalesLineState>): string | null {
+function resolveEffectiveCap(
+  product: SalesDeskProduct,
+  extraCapByProduct?: Map<string, number>,
+): number | undefined {
+  const cap = resolveRemainingAllocation(product);
+  return cap === undefined ? undefined : cap + extraCapFor(extraCapByProduct, product.productId);
+}
+
+function findImmediateCapError(
+  products: SalesDeskProduct[],
+  lines: Map<string, SalesLineState>,
+  extraCapByProduct?: Map<string, number>,
+): string | null {
   for (const product of products) {
     const immediateQty = lines.get(product.productId)!.immediateQty;
-    if (!exceedsAllocationCap(product, immediateQty)) continue;
-    const state = lines.get(product.productId)!;
-    const cap = resolveRemainingAllocation(product)!;
-    return `${product.productName} immediate quantity (${state.immediateQty}) exceeds remaining allocation (${cap}). ${IMMEDIATE_CAP_HINT}`;
+    const cap = resolveEffectiveCap(product, extraCapByProduct);
+    if (cap !== undefined && immediateQty > cap) {
+      return `${product.productName} immediate quantity (${immediateQty}) exceeds remaining allocation (${cap}). ${IMMEDIATE_CAP_HINT}`;
+    }
   }
   return null;
+}
+
+function recordOriginalImmediate(target: Map<string, number>, items: EditSaleDetail['items']): void {
+  target.clear();
+  for (const item of items) {
+    target.set(item.productId, (target.get(item.productId) ?? 0) + item.immediateQty);
+  }
 }
 
 function formatZonedTimestamp(iso: string, timezone?: string): string {
@@ -773,6 +821,7 @@ export class KwSalesDesk extends HTMLElement {
   private qrVisible = false;
   private editingSaleId: string | null = null;
   private editingSaleRevision: number | undefined = undefined;
+  private editingOriginalImmediate = new Map<string, number>();
   private pendingVoid: PendingVoidState | null = null;
   private initialLocalValue = '';
   private submitting = false;
@@ -828,15 +877,8 @@ export class KwSalesDesk extends HTMLElement {
     if (detail) this.applyEditSale(detail);
   };
 
-  private buildExpectedVoidUrl(saleId: string): string | null {
-    if (!this.config || !saleId) return null;
-    return `/api/v1/show-and-sells/${encodeURIComponent(this.config.showAndSellId)}/sales/${encodeURIComponent(saleId)}/void`;
-  }
-
   private extractVoidUrl(btn: HTMLButtonElement | null): string | null {
-    if (!btn) return null;
-    const expected = this.buildExpectedVoidUrl((btn.dataset.saleId || '').trim());
-    return expected === btn.dataset.voidUrl ? expected : null;
+    return this.config && btn ? resolveVoidUrl(this.config.showAndSellId, btn.dataset) : null;
   }
 
   private readonly onVoidSaleClick = (evt: Event): void => {
@@ -913,6 +955,7 @@ export class KwSalesDesk extends HTMLElement {
     this.qrVisible = false;
     this.editingSaleId = null;
     this.editingSaleRevision = undefined;
+    this.editingOriginalImmediate.clear();
     this.pendingVoid = null;
     this.submitting = false;
     this.writeIntent.reset();
@@ -1317,6 +1360,7 @@ export class KwSalesDesk extends HTMLElement {
     this.clearVoidConfirm();
     this.editingSaleId = detail.saleId;
     this.editingSaleRevision = parsePositiveInt(detail.revision);
+    recordOriginalImmediate(this.editingOriginalImmediate, detail.items);
     this.writeIntent.reset();
     this.editBanner.hidden = false;
     this.editLabel.textContent = `Editing sale ${detail.saleId}`;
@@ -1372,6 +1416,7 @@ export class KwSalesDesk extends HTMLElement {
   private resetForm(config: SalesDeskConfig): void {
     this.editingSaleId = null;
     this.editingSaleRevision = undefined;
+    this.editingOriginalImmediate.clear();
     this.editBanner.hidden = true;
     this.clearVoidConfirm();
     this.submitBtn.textContent = 'Record Sale';
@@ -1444,7 +1489,7 @@ export class KwSalesDesk extends HTMLElement {
   ): string | null {
     const errors = [
       this.validateBasePayload(items, saleAt),
-      findImmediateCapError(config.products, this.lines),
+      findImmediateCapError(config.products, this.lines, this.editingOriginalImmediate),
       this.validateCorrectionReason(),
       this.validatePaymentAndBuyer(items),
     ];
@@ -2358,7 +2403,7 @@ export class KwFinalizationForm extends HTMLElement {
     if (remaining === 0) return 'All cents assigned. Ready to finalize.';
     if (remaining < 0) return `Rounding exceeds pool by ${Math.abs(remaining)} cent(s).`;
     if (this.splitPreview.eligible.length === 0) return NO_ELIGIBLE_SCOUTS_MSG;
-    return `${remaining} cent(s) available for rounding (sum may be less than unassigned).`;
+    return `Assign ${remaining} remaining cent(s) before finalizing.`;
   }
 
   private syncVarianceRow(product: FinalizationReturnProduct): void {
@@ -2402,9 +2447,9 @@ export class KwFinalizationForm extends HTMLElement {
     const remaining = this.computeRemainingUnassigned(assignments);
     this.unassignedEl.textContent = `Unassigned cents: ${remaining}`;
     this.roundingHintEl.textContent = this.resolveRoundingHint(remaining);
-    const blocked = remaining < 0 || !cashValid;
-    this.roundingBarEl.classList.toggle('kw-rounding-bar--blocked', remaining < 0);
-    this.roundingBarEl.classList.toggle('kw-rounding-bar--ready', remaining >= 0);
+    const blocked = remaining !== 0 || !cashValid;
+    this.roundingBarEl.classList.toggle('kw-rounding-bar--blocked', remaining !== 0);
+    this.roundingBarEl.classList.toggle('kw-rounding-bar--ready', remaining === 0);
     this.finalizeBtn.disabled = this.isFinalizeBusyOrLocked(config) || blocked;
   }
 

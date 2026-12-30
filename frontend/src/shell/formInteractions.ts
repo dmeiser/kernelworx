@@ -744,7 +744,7 @@ function openSsEditDialog(btn: Element): void {
 function openSsCancelDialog(btn: Element): void {
   const dialog = resolveTriggerDialog(btn, 'data-open-ss-cancel-dialog', 'kw-ss-cancel-dialog');
   if (!dialog) return;
-  setSlotText(dialog, '[data-ss-cancel-title], [data-event-title], #kw-ss-cancel-title', readFirstAttr(btn, ['data-event-title', 'data-title']));
+  setSlotText(dialog, '[data-ss-cancel-title], [data-event-title]', readFirstAttr(btn, ['data-event-title', 'data-title']));
   setInputValue(
     dialog,
     'input[name="expectedVersion"]',

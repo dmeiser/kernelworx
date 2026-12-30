@@ -527,7 +527,7 @@ def _seed_report_scenario(
 
     returns = [
         {"productId": caramel_id, "actualReturnQty": 5},
-        {"productId": butter_id, "actualReturnQty": 5},
+        {"productId": butter_id, "actualReturnQty": 5, "varianceReason": "Extra Butter box returned"},
     ]
     actual_cash_cents = 6000
     fin1 = _post_ok(
@@ -535,7 +535,7 @@ def _seed_report_scenario(
         f"{ev_base}/finalize",
         {
             "expectedVersion": _api_event_version(admin_page, eid),
-            "returnsByProductId": returns,
+            "returnLines": returns,
             "actualCashCents": actual_cash_cents,
             "discrepancyExplanation": "Phase 6 E2E cash count",
             "roundingAssignments": {pid1: unassigned},
@@ -560,7 +560,7 @@ def _seed_report_scenario(
         f"{ev_base}/finalize",
         {
             "expectedVersion": _api_event_version(admin_page, eid),
-            "returnsByProductId": returns,
+            "returnLines": returns,
             "actualCashCents": actual_cash_cents,
             "discrepancyExplanation": "Phase 6 E2E cash count",
             "roundingAssignments": {pid2: unassigned},
