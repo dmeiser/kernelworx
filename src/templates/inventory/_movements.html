@@ -1,24 +1,24 @@
-{# cspell:ignore beforeend endmacro hx kw urlencode #}
-{% macro movement_rows(movements, product_names, movement_labels, format_date) %}
+{# cspell:ignore beforeend endmacro hx kw #}
+{% macro movement_rows(movements, product_names, movement_labels) %}
 {% for m in movements %}
-<tr>
-  <td>{{ format_date(m.occurredAt) or m.occurredAt }}</td>
-  <td>{{ movement_labels.get(m.movementType, m.movementType) }}</td>
+<tr data-movement-id="{{ m.movementId }}">
+  <td>{{ m.occurredAtDisplay }}</td>
   <td>{{ product_names.get(m.productId, m.productId) }}</td>
-  <td class="kw-text-right kw-mono">{{ '+' ~ m.quantityDelta if m.quantityDelta > 0 else m.quantityDelta }}</td>
+  <td>{{ movement_labels.get(m.movementType, m.movementType) }}</td>
+  <td class="kw-text-right kw-mono {{ m.deltaClass }}">{{ m.deltaText }}</td>
   <td>{{ m.actorLabel }}</td>
   <td>{{ m.reason or '—' }}</td>
 </tr>
 {% endfor %}
 {% endmacro %}
-{% macro movements_load_more(uc_encoded, next_token, oob=False) %}
+{% macro movements_load_more(next_token, load_more_url, oob=False) %}
 <div id="kw-movements-load-more"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
   {% if next_token %}
   <div class="kw-row kw-row--right kw-mt-2">
     <button
       type="button"
       class="kw-btn kw-btn--outlined kw-btn--sm"
-      hx-get="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/movements?nextToken={{ next_token | urlencode }}&amp;append=1"
+      hx-get="{{ load_more_url }}"
       hx-target="#kw-movements-tbody"
       hx-swap="beforeend"
       hx-target-404="#kw-inventory-error"
@@ -33,27 +33,31 @@
 </div>
 {% endmacro %}
 {% if append_mode %}
-{{ movement_rows(movements, product_names, movement_labels, format_date) }}
-{{ movements_load_more(uc_encoded, next_token, oob=True) }}
-{% elif movements %}
-<div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Inventory movements table">
-  <table class="kw-table kw-table--compact">
-    <thead class="kw-table-head-muted">
-      <tr>
-        <th scope="col">Date</th>
-        <th scope="col">Movement</th>
-        <th scope="col">Product</th>
-        <th scope="col" class="kw-text-right">Delta</th>
-        <th scope="col">Actor</th>
-        <th scope="col">Reason</th>
-      </tr>
-    </thead>
-    <tbody id="kw-movements-tbody">
-      {{ movement_rows(movements, product_names, movement_labels, format_date) }}
-    </tbody>
-  </table>
-</div>
-{{ movements_load_more(uc_encoded, next_token) }}
+{{ movement_rows(movements, product_names, movement_labels) }}
+{{ movements_load_more(next_token, load_more_url, oob=True) }}
 {% else %}
-<p class="kw-body2 kw-text-muted">No inventory movements recorded yet.</p>
+<div id="kw-movements-table-wrap">
+  {% if movements %}
+  <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Inventory movements table">
+    <table class="kw-table kw-table--compact">
+      <thead class="kw-table-head-muted">
+        <tr>
+          <th scope="col">Timestamp</th>
+          <th scope="col">Product</th>
+          <th scope="col">Movement Type</th>
+          <th scope="col" class="kw-text-right">Deltas</th>
+          <th scope="col">Actor</th>
+          <th scope="col">Note</th>
+        </tr>
+      </thead>
+      <tbody id="kw-movements-tbody">
+        {{ movement_rows(movements, product_names, movement_labels) }}
+      </tbody>
+    </table>
+  </div>
+  {{ movements_load_more(next_token, load_more_url) }}
+  {% else %}
+  <p class="kw-body2 kw-text-muted">No inventory movements recorded yet.</p>
+  {% endif %}
+</div>
 {% endif %}

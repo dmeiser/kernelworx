@@ -50,9 +50,11 @@ _ORDER_ID_GSI = "orderId-index"
 _ORDER_VERSION_MISMATCH_MSG = "Order fulfillment was modified concurrently — please refresh and try again"
 _MOVEMENT_TYPES_BY_SOURCE = {
     "KERNEL_STOCK": "ORDER_FULFILLMENT_KERNEL_STOCK",
+    "COUNCIL_DIRECT": "ORDER_FULFILLMENT_COUNCIL_DIRECT",
     "SCOUT_CUSTODY": "ORDER_FULFILLMENT_SCOUT_CUSTODY",
     "EXTERNAL_COUNCIL": "ORDER_FULFILLMENT_EXTERNAL_COUNCIL",
 }
+_ORDER_CURSOR_KEYS = ("unitCampaignId", "orderSortKey", "campaignId", "orderId")
 
 
 def _require_dict_body(raw: Any) -> dict[str, Any]:
@@ -161,25 +163,50 @@ def _decode_order_cursor(token: str | None, unit_campaign_pk: str) -> dict[str, 
     return decoded
 
 
-def _query_order_key(raw_order_id: str) -> dict[str, Any]:
-    order_id = ids.ensure_order_id(raw_order_id.strip())
-    if not order_id or not ids.strip_prefix(order_id):
+def _query_order_key_by_suffix(unit_campaign_pk: str, suffix: str) -> dict[str, Any]:
+    if not ids.is_safe_id_part(suffix):
         raise AppError(ErrorCode.NOT_FOUND, "Order not found")
-    items = (
-        tables.orders.query(
-            IndexName=_ORDER_ID_GSI,
-            KeyConditionExpression=Key("orderId").eq(order_id),
-            Limit=1,
-        ).get("Items")
-        or []
+    rows = query_all_items(
+        tables.orders,
+        {
+            "IndexName": _UNIT_ORDERS_GSI,
+            "KeyConditionExpression": Key("unitCampaignId").eq(unit_campaign_pk),
+            "ProjectionExpression": "campaignId, orderId",
+        },
     )
+    for row in rows:
+        order_id = str(row.get("orderId", ""))
+        if order_id and order_id.rpartition("#")[2] == suffix:
+            return {"campaignId": str(row["campaignId"]), "orderId": order_id}
+    raise AppError(ErrorCode.NOT_FOUND, "Order not found")
+
+
+def _exact_order_key(order_id: str) -> dict[str, Any] | None:
+    response = tables.orders.query(
+        IndexName=_ORDER_ID_GSI,
+        KeyConditionExpression=Key("orderId").eq(order_id),
+        Limit=1,
+    )
+    items = response.get("Items")
     if not items:
-        raise AppError(ErrorCode.NOT_FOUND, "Order not found")
+        return None
     return {"campaignId": items[0]["campaignId"], "orderId": items[0]["orderId"]}
 
 
+def _query_order_key(raw_order_id: str, unit_campaign_pk: str | None = None) -> dict[str, Any]:
+    order_id = ids.ensure_order_id(raw_order_id.strip())
+    if not order_id or not ids.strip_prefix(order_id):
+        raise AppError(ErrorCode.NOT_FOUND, "Order not found")
+    key = _exact_order_key(order_id)
+    if key is not None:
+        return key
+    if unit_campaign_pk is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Order not found")
+    return _query_order_key_by_suffix(unit_campaign_pk, raw_order_id.strip())
+
+
 def _load_unit_order(unit_campaign_pk: str, raw_order_id: str) -> dict[str, Any]:
-    key = _query_order_key(raw_order_id)
+    key = _query_order_key(raw_order_id, unit_campaign_pk)
     row = tables.orders.get_item(Key=key, ConsistentRead=True).get("Item")
     if not isinstance(row, Mapping) or row.get("unitCampaignId") != unit_campaign_pk:
         raise AppError(ErrorCode.NOT_FOUND, "Order not found")
@@ -275,7 +302,7 @@ def load_redacted_unit_order(unit_campaign_pk: str, raw_order_id: str) -> dict[s
 def _query_unit_orders_page(
     unit_campaign_pk: str,
     limit: int,
-    start_key: dict[str, str] | None,
+    start_key: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     query_kwargs: dict[str, Any] = {
         "IndexName": _UNIT_ORDERS_GSI,
@@ -286,6 +313,56 @@ def _query_unit_orders_page(
     if start_key is not None:
         query_kwargs["ExclusiveStartKey"] = start_key
     return dict(tables.orders.query(**query_kwargs))
+
+
+def _require_campaign_filter(raw: str | None) -> str | None:
+    if raw is None or not raw.strip():
+        return None
+    cid = ids.ensure_campaign_id(raw.strip())
+    if not cid or not ids.is_safe_id_part(ids.strip_prefix(cid)):
+        raise AppError(ErrorCode.INVALID_INPUT, "campaignId is invalid")
+    return cid
+
+
+def _append_matching_unit_orders(
+    page_items: Sequence[Mapping[str, Any]],
+    campaign_id: str | None,
+    rows: list[Mapping[str, Any]],
+) -> None:
+    for row in page_items:
+        if campaign_id is None or str(row.get("campaignId", "")) == campaign_id:
+            rows.append(row)
+
+
+def _next_order_page_cursor(response: Mapping[str, Any]) -> dict[str, Any] | None:
+    lek = response.get("LastEvaluatedKey")
+    if not lek:
+        return None
+    return dict(lek)
+
+
+def _last_order_cursor_key(rows: Sequence[Mapping[str, Any]], has_more: bool) -> dict[str, str] | None:
+    if not has_more:
+        return None
+    return {key: str(rows[-1].get(key, "")) for key in _ORDER_CURSOR_KEYS}
+
+
+def _collect_unit_order_rows(
+    unit_campaign_pk: str,
+    limit: int,
+    start_key: Mapping[str, Any] | None,
+    campaign_id: str | None,
+) -> tuple[list[Mapping[str, Any]], dict[str, str] | None]:
+    rows: list[Mapping[str, Any]] = []
+    cursor: Mapping[str, Any] | None = start_key
+    while len(rows) < limit:
+        response = _query_unit_orders_page(unit_campaign_pk, max(1, limit - len(rows)), cursor)
+        page_items = response.get("Items") or []
+        _append_matching_unit_orders(page_items, campaign_id, rows)
+        cursor = _next_order_page_cursor(response)
+        if cursor is None:
+            break
+    return rows[:limit], _last_order_cursor_key(rows, cursor is not None)
 
 
 def _project_orders_page(unit_campaign_pk: str, rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -304,10 +381,10 @@ def list_unit_orders(
     _, unit_campaign = _resolve_uc_admin(req, verified_uc)
     unit_campaign_pk = str(unit_campaign["unitCampaignId"])
     limit = _parse_limit(req)
+    campaign_id = _require_campaign_filter(req.query_params.get("campaignId"))
     start_key = _decode_order_cursor(req.query_params.get("nextToken"), unit_campaign_pk)
-    response = _query_unit_orders_page(unit_campaign_pk, limit, start_key)
-    rows = response.get("Items") or []
-    next_token = unit_auth.encode_cursor(response.get("LastEvaluatedKey"))
+    rows, last_key = _collect_unit_order_rows(unit_campaign_pk, limit, start_key, campaign_id)
+    next_token = unit_auth.encode_cursor(last_key)
     if not rows:
         return json_response({"orders": [], "nextToken": next_token})
     return json_response({"orders": _project_orders_page(unit_campaign_pk, rows), "nextToken": next_token})
@@ -327,29 +404,10 @@ def _deduct_kernel_stock(
     )
     expected_version = balance.version if explicit_balance_version is None else explicit_balance_version
     ledger.assert_version_matches(balance.version, expected_version)
-    ledger.assert_sellable_available(balance, quantity)
+    assigned_open_qty, open_alloc_rows = ledger.load_open_allocations_for_product(unit_campaign_pk, product_id)
+    ledger.assert_unassigned_available(balance, assigned_open_qty, quantity)
     ledger.append_balance_delta_update(uow, unit_campaign_pk, balance, quantity_delta=-quantity, now=now)
-    return -quantity
-
-
-def _deduct_custody_stock(
-    uow: TransactUnitOfWork,
-    unit_campaign_pk: str,
-    profile_id: str,
-    product_id: str,
-    quantity: int,
-    *,
-    explicit_custody_version: int | None,
-    now: str,
-) -> int:
-    custody = _load_and_verify_custody_for_debit(
-        unit_campaign_pk,
-        profile_id,
-        product_id,
-        quantity,
-        explicit_custody_version=explicit_custody_version,
-    )
-    ledger.append_custody_delta_update(uow, unit_campaign_pk, custody, quantity_delta=-quantity, now=now)
+    ledger.append_open_alloc_condition_checks(uow, unit_campaign_pk, open_alloc_rows)
     return -quantity
 
 
@@ -363,26 +421,16 @@ def _apply_fulfillment_stock_delta(
     explicit_custody_version: int | None,
     now: str,
 ) -> int:
-    if plan.source == "KERNEL_STOCK":
-        return _deduct_kernel_stock(
-            uow,
-            unit_campaign_pk,
-            plan.product_id,
-            plan.quantity,
-            explicit_balance_version=explicit_balance_version,
-            now=now,
-        )
-    if plan.source == "SCOUT_CUSTODY":
-        return _deduct_custody_stock(
-            uow,
-            unit_campaign_pk,
-            str(order.get("profileId", "")),
-            plan.product_id,
-            plan.quantity,
-            explicit_custody_version=explicit_custody_version,
-            now=now,
-        )
-    return 0
+    if plan.source != "KERNEL_STOCK":
+        return 0
+    return _deduct_kernel_stock(
+        uow,
+        unit_campaign_pk,
+        plan.product_id,
+        plan.quantity,
+        explicit_balance_version=explicit_balance_version,
+        now=now,
+    )
 
 
 def fulfill_unit_order(
@@ -396,7 +444,7 @@ def fulfill_unit_order(
     order = _load_unit_order(unit_campaign_pk, req.path_params["orderId"])
     body = _require_dict_body(req.json_body)
     line_item_id = _require_non_blank_str(body.get("lineItemId"), "lineItemId")
-    source = inv_d.validate_fulfillment_source(body.get("source"))
+    source = inv_d.validate_manual_fulfillment_source(body.get("source"))
     quantity = inv_d.validate_positive_qty(body.get("quantity"), label="quantity")
     expected_fv = inv_d.validate_expected_version(
         body.get("expectedFulfillmentVersion"), label="expectedFulfillmentVersion"
@@ -608,7 +656,7 @@ def reverse_unit_order_fulfillment(
     )
     explicit_balance_version = _optional_expected_version(body.get("expectedBalanceVersion"), "expectedBalanceVersion")
     explicit_custody_version = _optional_expected_version(body.get("expectedCustodyVersion"), "expectedCustodyVersion")
-    reason = inv_d.validate_reason(body.get("reason"), required=False)
+    reason = inv_d.validate_reason(body.get("reason"), required=True)
     idempotency_key = inv_d.validate_optional_idempotency_key(body.get("idempotencyKey"))
     idem_payload = {
         "orderId": str(order["orderId"]),
@@ -672,6 +720,10 @@ def reverse_unit_order_fulfillment(
         line_item_id=str(plan.reversal_record["lineItemId"]),
         fulfillment_id=reversal_id,
         source=plan.stock_restore_source,
+        physical_delta=movement_delta if plan.stock_restore_source == "KERNEL_STOCK" else 0,
+        sold_in_possession_delta=0,
+        council_on_order_delta=0,
+        custody_delta=movement_delta if plan.stock_restore_source == "SCOUT_CUSTODY" else 0,
     )
     uow.put(tables.unit_campaign_ledger.table_name, movement_item)
     updated_order = {

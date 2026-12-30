@@ -1,0 +1,50 @@
+{# cspell:ignore hx kw #}
+<div class="kw-stack kw-stack--lg" data-kw-unit-campaign-panel>
+  <div id="kw-inventory-error" class="kw-error-slot"></div>
+  <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-movements-heading">
+    <h2 id="kw-movements-heading" class="kw-h6">Movement History</h2>
+    <div class="kw-unit-form-grid kw-mb-2">
+      <div class="kw-field">
+        <label class="kw-label" for="kw-movements-product-filter">Product</label>
+        <div class="kw-input-box">
+          <select
+            id="kw-movements-product-filter"
+            class="kw-select"
+            name="productId"
+            hx-get="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/movements?partial=table"
+            hx-target="#kw-movements-table-wrap"
+            hx-swap="outerHTML"
+            hx-include="#kw-movements-product-filter, #kw-movements-type-filter"
+            hx-trigger="change"
+          >
+            <option value="">All Products</option>
+            {% for pid, pname in product_names.items() %}
+            <option value="{{ pid }}"{% if pid == active_product_id %} selected{% endif %}>{{ pname }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-movements-type-filter">Movement Type</label>
+        <div class="kw-input-box">
+          <select
+            id="kw-movements-type-filter"
+            class="kw-select"
+            name="movementType"
+            hx-get="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/movements?partial=table"
+            hx-target="#kw-movements-table-wrap"
+            hx-swap="outerHTML"
+            hx-include="#kw-movements-product-filter, #kw-movements-type-filter"
+            hx-trigger="change"
+          >
+            <option value="">All Movement Types</option>
+            {% for movement_type in movement_labels | sort %}
+            <option value="{{ movement_type }}"{% if movement_type == active_movement_type %} selected{% endif %}>{{ movement_labels[movement_type] }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+    </div>
+    {% include 'inventory/_movements.html' %}
+  </section>
+</div>

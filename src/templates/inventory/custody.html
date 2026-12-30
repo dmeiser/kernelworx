@@ -1,0 +1,162 @@
+{# cspell:ignore hx kw #}
+{% from 'partials/macros.html' import chip %}
+<div class="kw-stack kw-stack--lg" data-kw-unit-campaign-panel>
+  <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-custody-heading">
+    <div class="kw-unit-table-meta">
+      <div>
+        <h2 id="kw-custody-heading" class="kw-h6">Scout Custody</h2>
+        <p class="kw-caption kw-text-muted">Stock held by Scouts for door-to-door fulfillment.</p>
+      </div>
+      <button type="button" class="kw-btn kw-btn--primary" data-open-custody-issue-dialog>
+        {{ icon('AddBox', class_name='kw-icon kw-icon--sm') }}
+        <span>Issue Stock to Scout</span>
+      </button>
+    </div>
+
+    {% if removed_holders %}
+    <div class="kw-alert-amber" role="status">
+      <strong>Removed Scouts still hold stock:</strong>
+      {% for scout in removed_holders %}
+      <a href="#kw-custody-scout-{{ scout.profileId | url_id }}">{{ scout.sellerName }}</a>{% if not loop.last %}, {% endif %}
+      {% endfor %}
+      — please arrange a return of their custody balances.
+    </div>
+    {% endif %}
+
+    {% if custody_groups %}
+    <div class="kw-stack kw-stack--lg">
+      {% for scout in custody_groups %}
+      <article class="kw-custody-scout-card kw-stack" id="kw-custody-scout-{{ scout.profileId | url_id }}">
+        <div class="kw-unit-table-meta">
+          <h3 class="kw-h6">{{ scout.sellerName }} · {{ scout.totalQty }} in custody</h3>
+          {% if scout.memberStatus == 'REMOVED' %}
+          {{ chip('REMOVED', variant='filled-default') }}
+          {% endif %}
+        </div>
+
+        <div id="kw-custody-return-error-{{ scout.profileId | url_id }}" class="kw-error-slot" data-custody-return-error></div>
+        <form
+          class="kw-stack"
+          data-rotate-idempotency-on-edit
+          hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/custody/return"
+          hx-target="#kw-uc-tab-panel"
+          hx-swap="innerHTML"
+          hx-target-409="#kw-custody-return-error-{{ scout.profileId | url_id }}"
+          hx-target-422="#kw-custody-return-error-{{ scout.profileId | url_id }}"
+          hx-target-error="#kw-custody-return-error-{{ scout.profileId | url_id }}"
+          hx-disabled-elt="find button[type='submit']"
+        >
+          <input type="hidden" name="profileId" value="{{ scout.profileId }}">
+          <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+          <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Custody items for {{ scout.sellerName }}">
+            <table class="kw-table kw-table--compact">
+              <thead class="kw-table-head-muted">
+                <tr>
+                  <th scope="col">Product</th>
+                  <th scope="col" class="kw-text-right">With Scout</th>
+                  <th scope="col" class="kw-text-right">Return Quantity</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for item in scout.custodyItems %}
+                <tr data-product-id="{{ item.productId }}">
+                  <td>
+                    {{ item.productName }}
+                    <input type="hidden" name="productId" value="{{ item.productId }}">
+                    <input type="hidden" name="expectedBalanceVersion" value="{{ item.expectedBalanceVersion }}">
+                    <input type="hidden" name="expectedCustodyVersion" value="{{ item.version }}">
+                  </td>
+                  <td class="kw-text-right kw-mono">{{ item.withScoutQty }}</td>
+                  <td class="kw-text-right">
+                    <label class="kw-sr-only" for="kw-return-qty-{{ scout.profileId | url_id }}-{{ item.productId | url_id }}">Return quantity for {{ item.productName }}</label>
+                    <input
+                      id="kw-return-qty-{{ scout.profileId | url_id }}-{{ item.productId | url_id }}"
+                      class="kw-input"
+                      type="number"
+                      name="quantity"
+                      min="1"
+                      max="{{ item.withScoutQty }}"
+                      step="1"
+                    >
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <div class="kw-field">
+            <label class="kw-label" for="kw-return-reason-{{ scout.profileId | url_id }}">Reason (optional)</label>
+            <div class="kw-input-box">
+              <textarea id="kw-return-reason-{{ scout.profileId | url_id }}" class="kw-textarea" name="reason" rows="2" maxlength="500"></textarea>
+            </div>
+          </div>
+          <div class="kw-row kw-row--right">
+            <button type="submit" class="kw-btn kw-btn--primary kw-btn--sm" data-testid="custody-return-btn-{{ scout.profileId | url_id }}">Return to Unit stock</button>
+          </div>
+        </form>
+      </article>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">No Scouts currently hold Kernel stock in custody.</p>
+    {% endif %}
+  </section>
+
+  <dialog id="kw-issue-custody-dialog" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-issue-custody-title">
+    <div class="kw-dialog__header">
+      <h2 id="kw-issue-custody-title" class="kw-dialog-title">Issue Stock to Scout</h2>
+      <button type="button" class="kw-dialog__close" aria-label="Close" data-dialog-close="kw-issue-custody-dialog">{{ icon('Close', class_name='kw-icon') }}</button>
+    </div>
+    <form
+      class="kw-dialog__body kw-stack"
+      hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/custody/issue"
+      hx-target="#kw-uc-tab-panel"
+      hx-swap="innerHTML"
+      hx-target-404="#kw-custody-issue-error"
+      hx-target-409="#kw-custody-issue-error"
+      hx-target-422="#kw-custody-issue-error"
+      hx-target-error="#kw-custody-issue-error"
+      hx-disabled-elt="find button[type='submit']"
+    >
+      <div id="kw-custody-issue-error" data-dialog-error></div>
+      <input type="hidden" name="expectedBalanceVersion" value="">
+      <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+      <div class="kw-field">
+        <label class="kw-label" for="kw-issue-custody-scout">Scout</label>
+        <div class="kw-input-box">
+          <select id="kw-issue-custody-scout" class="kw-select" name="profileId" required>
+            {% for member in active_members %}
+            <option value="{{ member.profileId }}">{{ member.sellerName }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-issue-custody-product">Product</label>
+        <div class="kw-input-box">
+          <select id="kw-issue-custody-product" class="kw-select" name="productId" required>
+            {% for p in products %}
+            <option value="{{ p.productId }}" data-version="{{ p.version }}">{{ p.productName }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-issue-custody-quantity">Quantity</label>
+        <div class="kw-input-box">
+          <input id="kw-issue-custody-quantity" class="kw-input" type="number" name="quantity" min="1" step="1" required>
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-issue-custody-reason">Reason (optional)</label>
+        <div class="kw-input-box">
+          <textarea id="kw-issue-custody-reason" class="kw-textarea" name="reason" rows="3" maxlength="500"></textarea>
+        </div>
+      </div>
+      <div class="kw-dialog-actions">
+        <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-issue-custody-dialog">Cancel</button>
+        <button type="submit" class="kw-btn kw-btn--primary">Issue Stock</button>
+      </div>
+    </form>
+  </dialog>
+</div>

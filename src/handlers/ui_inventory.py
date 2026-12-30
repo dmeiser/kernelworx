@@ -3,18 +3,20 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 if TYPE_CHECKING:  # pragma: no cover
+    from src.domain import inventory as inv_d
     from src.utils import ids, unit_auth
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router
     from src.utils.ui_helpers import (
         child_request,
         format_iso_date,
+        format_iso_datetime_in_tz,
         parse_int_field,
         parse_json_response,
         parse_request_data,
@@ -23,12 +25,14 @@ if TYPE_CHECKING:  # pragma: no cover
     )
 else:  # pragma: no cover
     try:
+        from domain import inventory as inv_d
         from utils import ids, unit_auth
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router
         from utils.ui_helpers import (
             child_request,
             format_iso_date,
+            format_iso_datetime_in_tz,
             parse_int_field,
             parse_json_response,
             parse_request_data,
@@ -36,12 +40,14 @@ else:  # pragma: no cover
             with_toast,
         )
     except ModuleNotFoundError:
+        from ..domain import inventory as inv_d
         from ..utils import ids, unit_auth
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router
         from ..utils.ui_helpers import (
             child_request,
             format_iso_date,
+            format_iso_datetime_in_tz,
             parse_int_field,
             parse_json_response,
             parse_request_data,
@@ -52,18 +58,17 @@ else:  # pragma: no cover
 _NO_STORE = "no-store"
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DEFAULT_MOVEMENTS_LIMIT = 25
-_VERSION_MISMATCH_HEADERS: dict[str, str] = {"HX-Retarget": "#kw-uc-tab-panel", "HX-Reswap": "innerHTML"}
-_STALE_INVENTORY_WARNING = "Inventory was updated elsewhere. The view has been refreshed — please try again."
-_STALE_FULFILLMENT_WARNING = "Order fulfillment was updated elsewhere. The view has been refreshed — please try again."
 _MOVEMENT_LABELS: dict[str, str] = {
     "RECEIPT": "Receipt",
     "ADJUSTMENT": "Adjustment",
     "COUNCIL_ON_ORDER_UPDATED": "Council On Order",
+    "COUNCIL_ON_ORDER_ADJUSTMENT": "Council On Order Adjustment",
     "CUSTODY_ISSUE": "Custody Issued",
     "CUSTODY_RETURN": "Custody Returned",
     "SCOUT_CUSTODY_ORDER_FULFILLMENT": "Scout Custody Sale",
     "ORDER_FULFILLMENT_KERNEL_STOCK": "Order Fulfilled (Kernel Stock)",
     "ORDER_FULFILLMENT_SCOUT_CUSTODY": "Order Fulfilled (Scout Custody)",
+    "ORDER_FULFILLMENT_COUNCIL_DIRECT": "Order Fulfilled (Council Direct)",
     "ORDER_FULFILLMENT_EXTERNAL_COUNCIL": "Order Fulfilled (External Council)",
     "ORDER_FULFILLMENT_REVERSAL": "Fulfillment Reversed",
     "EVENT_ALLOCATION_RELEASE": "Event Allocation Released",
@@ -78,6 +83,13 @@ _MOVEMENT_LABELS: dict[str, str] = {
     "WE_OWE_EXTERNAL_FULFILLMENT": "We Owe Fulfilled (External Council)",
     "WE_OWE_CANCEL": "We Owe Cancelled",
 }
+_SOURCE_LABELS: dict[str, str] = {
+    "KERNEL_STOCK": "Kernel Stock",
+    "COUNCIL_DIRECT": "Council Direct",
+    "EXTERNAL_COUNCIL": "Council Direct",
+    "SCOUT_CUSTODY": "Scout Custody",
+}
+_MOVEMENT_FORWARD_PARAMS = ("productId", "movementType", "profileId", "startAt", "endAt")
 
 VerifiedUc = tuple[dict[str, Any], dict[str, Any]]
 
@@ -124,10 +136,6 @@ def _copy_optional_text(payload: dict[str, Any], data: Mapping[str, Any], key: s
     raw = data.get(key)
     if isinstance(raw, str) and raw.strip():
         payload[key] = raw.strip()
-
-
-def _is_version_mismatch(exc: AppError) -> bool:
-    return exc.error_code == ErrorCode.CONFLICT and exc.details.get("subcode") == "VERSION_MISMATCH"
 
 
 def _new_idempotency_key() -> str:
@@ -183,6 +191,27 @@ def _fulfillment_product_names(
     return by_line, by_product
 
 
+def _resolve_fulfillment_product_name(
+    line_id: str,
+    product_id: str,
+    by_line: Mapping[str, str],
+    by_product: Mapping[str, str],
+    catalog_names: Mapping[str, str],
+) -> str:
+    name = by_line.get(line_id)
+    if not name:
+        name = by_product.get(product_id)
+    if not name:
+        name = _lookup_catalog_name(product_id, catalog_names)
+    return name
+
+
+def _fulfillment_history_labels(is_reversal: bool, qty: int) -> tuple[str, str]:
+    label = "Reversal" if is_reversal else "Fulfillment"
+    signed = f"-{qty}" if is_reversal else str(qty)
+    return label, signed
+
+
 def _decorate_single_fulfillment(
     entry: Mapping[str, Any],
     by_line: Mapping[str, str],
@@ -192,9 +221,13 @@ def _decorate_single_fulfillment(
     item = dict(entry)
     line_id = str(item.get("lineItemId") or "")
     product_id = str(item.get("productId") or "")
-    item["productName"] = (
-        by_line.get(line_id) or by_product.get(product_id) or _lookup_catalog_name(product_id, catalog_names)
-    )
+    item["productName"] = _resolve_fulfillment_product_name(line_id, product_id, by_line, by_product, catalog_names)
+    source = str(item.get("source", ""))
+    qty = int(item.get("quantity") or 0)
+    record_label, signed_qty = _fulfillment_history_labels(item.get("recordType") == "REVERSAL", qty)
+    item["sourceLabel"] = _SOURCE_LABELS.get(source, source)
+    item["recordTypeLabel"] = record_label
+    item["signedQuantity"] = signed_qty
     return item
 
 
@@ -208,6 +241,7 @@ def _decorate_order(order: Mapping[str, Any], catalog_names: Mapping[str, str]) 
     status_label, status_variant = _fulfillment_progress_status(line_items)
     return {
         **dict(order),
+        "sellerDisplay": str(order.get("sellerName") or "Scout"),
         "lineItems": line_items,
         "fulfillments": fulfillments,
         "reversedFulfillmentIds": _reversed_fulfillment_ids(order),
@@ -317,7 +351,7 @@ def _adjustment_payload(data: Mapping[str, Any]) -> dict[str, Any]:
 def _council_on_order_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "productId": data.get("productId"),
-        "councilOnOrderQty": parse_int_field(data, "councilOnOrderQty", "councilOnOrderQty"),
+        "quantityDelta": parse_int_field(data, "quantityDelta", "quantityDelta"),
         "expectedVersion": parse_int_field(data, "expectedVersion", "expectedVersion", default=0),
     }
     _copy_optional_text(payload, data, "reason")
@@ -338,17 +372,78 @@ def _custody_issue_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _blank_value(raw: Any) -> bool:
+    return raw is None or (isinstance(raw, str) and not raw.strip())
+
+
+def _as_list(raw: Any) -> list[Any]:
+    if isinstance(raw, list):
+        return raw
+    return [raw] if raw is not None else []
+
+
+def _at_index(values: Sequence[Any], index: int) -> Any:
+    return values[index] if index < len(values) else None
+
+
+def _optional_int_value(raw: Any) -> int | None:
+    if _blank_value(raw):
+        return None
+    return parse_int_field({"value": raw}, "value", "quantity")
+
+
+def _attach_return_versions(item: dict[str, Any], bal_raw: Any, custody_version_raw: Any) -> None:
+    bal_ver = _optional_int_value(bal_raw)
+    if bal_ver is not None:
+        item["expectedBalanceVersion"] = bal_ver
+    custody_ver = _optional_int_value(custody_version_raw)
+    if custody_ver is not None:
+        item["expectedCustodyVersion"] = custody_ver
+
+
+def _custody_return_item(
+    product_id: Any,
+    qty_raw: Any,
+    bal_raw: Any,
+    custody_version_raw: Any,
+) -> dict[str, Any] | None:
+    if _blank_value(qty_raw):
+        return None
+    qty = parse_int_field({"quantity": qty_raw}, "quantity", "quantity")
+    if qty == 0:
+        return None
+    item: dict[str, Any] = {"productId": product_id, "quantity": qty}
+    _attach_return_versions(item, bal_raw, custody_version_raw)
+    return item
+
+
 def _custody_return_payload(data: Mapping[str, Any]) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "profileId": data.get("profileId"),
-        "productId": data.get("productId"),
-        "quantity": parse_int_field(data, "quantity", "quantity"),
-        "expectedBalanceVersion": parse_int_field(data, "expectedBalanceVersion", "expectedBalanceVersion", default=0),
-    }
-    _copy_optional_int(payload, data, "expectedCustodyVersion")
+    product_ids = _as_list(data.get("productId"))
+    quantities = _as_list(data.get("quantity"))
+    bal_versions = _as_list(data.get("expectedBalanceVersion"))
+    custody_vers = _as_list(data.get("expectedCustodyVersion"))
+    items: list[dict[str, Any]] = []
+    for index, product_id in enumerate(product_ids):
+        parsed = _custody_return_item(
+            product_id,
+            _at_index(quantities, index),
+            _at_index(bal_versions, index),
+            _at_index(custody_vers, index),
+        )
+        if parsed is not None:
+            items.append(parsed)
+    if not items:
+        raise AppError(ErrorCode.INVALID_INPUT, "Enter at least one return quantity")
+    payload: dict[str, Any] = {"profileId": data.get("profileId"), "items": items}
     _copy_optional_text(payload, data, "reason")
     _copy_optional_text(payload, data, "idempotencyKey")
     return payload
+
+
+def _custody_return_request_body(req: HttpRequest) -> dict[str, Any]:
+    if isinstance(req.json_body, dict):
+        return dict(req.json_body)
+    return _custody_return_payload(parse_request_data(req))
 
 
 def _fulfill_payload(data: Mapping[str, Any]) -> dict[str, Any]:
@@ -372,73 +467,204 @@ def _reverse_payload(data: Mapping[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def _panel_html(
-    req: HttpRequest,
-    *,
-    verified_uc: VerifiedUc,
-    warning_banner: str | None = None,
-    status_code: int = 200,
-    extra_headers: Mapping[str, str] | None = None,
-) -> HttpResponse:
+def _uc_path_id(unit_campaign_id: Any) -> str:
+    return quote(ids.strip_prefix(str(unit_campaign_id)), safe="")
+
+
+def _decorate_stock_product(product: Mapping[str, Any], after_basis: bool) -> dict[str, Any]:
+    physical_need = int(product["physicalStockCouncilNeed"])
+    assignment_need = int(product["afterAssignmentsCouncilNeed"])
+    return {
+        **dict(product),
+        "primaryNeed": assignment_need if after_basis else physical_need,
+        "secondaryNeed": physical_need if after_basis else assignment_need,
+    }
+
+
+def _stock_html(req: HttpRequest, *, verified_uc: VerifiedUc) -> HttpResponse:
     from . import rest_inventory as ops
 
     inventory = parse_json_response(ops.get_unit_campaign_inventory(child_request(req), verified_uc=verified_uc))
-    movements_data = parse_json_response(
-        ops.list_movements(
-            child_request(req, query_params={"limit": str(_DEFAULT_MOVEMENTS_LIMIT)}),
-            verified_uc=verified_uc,
-        )
-    )
-    products = inventory["products"]
-    members = inventory["members"]
+    basis = str(inventory["councilNeedBasis"])
+    after_basis = basis == "AFTER_ASSIGNMENTS"
     unit_campaign = inventory["unitCampaign"]
     return render_ui(
-        "inventory/panel.html",
-        status_code=status_code,
-        headers=extra_headers,
+        "inventory/stock.html",
         cache_control=_NO_STORE,
         unit=inventory["unit"],
         unit_campaign=unit_campaign,
-        uc_encoded=quote(str(unit_campaign["unitCampaignId"]), safe=""),
-        council_need_basis=str(inventory["councilNeedBasis"]),
-        products=products,
-        product_names={str(p["productId"]): str(p["productName"]) for p in products},
-        product_versions={str(p["productId"]): int(p["version"]) for p in products},
-        custody_balances=inventory["custodyBalances"],
-        members=members,
-        active_members=[member for member in members if member.get("status") == "ACTIVE"],
-        movements=movements_data["movements"],
-        next_token=movements_data["nextToken"],
-        append_mode=False,
-        movement_labels=_MOVEMENT_LABELS,
-        warning_banner=warning_banner,
-        format_date=_format_short_date,
+        uc_encoded=_uc_path_id(unit_campaign["unitCampaignId"]),
+        council_need_basis=basis,
+        primary_label="After Assignments" if after_basis else "Physical Stock",
+        secondary_label="Physical Stock" if after_basis else "After Assignments",
+        products=[_decorate_stock_product(p, after_basis) for p in inventory["products"]],
         new_idempotency_key=_new_idempotency_key,
     )
 
 
-def _movements_html(req: HttpRequest, *, verified_uc: VerifiedUc) -> HttpResponse:
+def _ensure_custody_card(cards_by_pid: dict[str, dict[str, Any]], row: Mapping[str, Any]) -> dict[str, Any]:
+    pid = str(row["profileId"])
+    card = cards_by_pid.get(pid)
+    if card is not None:
+        return card
+    created: dict[str, Any] = {
+        "profileId": pid,
+        "sellerName": str(row["sellerName"]),
+        "memberStatus": str(row.get("memberStatus", "REMOVED")),
+        "totalQty": 0,
+        "custodyItems": [],
+    }
+    cards_by_pid[pid] = created
+    return created
+
+
+def _custody_group_sort_key(card: Mapping[str, Any]) -> tuple[int, str]:
+    rank = 0 if card["memberStatus"] == "ACTIVE" else 1
+    return rank, str(card["sellerName"]).casefold()
+
+
+def _build_custody_groups(
+    custody_balances: Sequence[Mapping[str, Any]],
+    product_versions: Mapping[str, int],
+) -> list[dict[str, Any]]:
+    cards_by_pid: dict[str, dict[str, Any]] = {}
+    for row in custody_balances:
+        card = _ensure_custody_card(cards_by_pid, row)
+        card["totalQty"] += int(row["withScoutQty"])
+        item = dict(row)
+        item["expectedBalanceVersion"] = product_versions.get(str(row["productId"]), 0)
+        card["custodyItems"].append(item)
+    cards = list(cards_by_pid.values())
+    cards.sort(key=_custody_group_sort_key)
+    return cards
+
+
+def _is_removed_custody_holder(card: Mapping[str, Any]) -> bool:
+    return str(card["memberStatus"]) == "REMOVED" and int(card["totalQty"]) > 0
+
+
+def _removed_custody_holders(groups: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return [dict(g) for g in groups if _is_removed_custody_holder(g)]
+
+
+def _in_catalog_products(products: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return [p for p in products if p["inCatalog"]]
+
+
+def _custody_html(req: HttpRequest, *, verified_uc: VerifiedUc) -> HttpResponse:
+    from . import rest_inventory as ops
+
+    inventory = parse_json_response(ops.get_unit_campaign_inventory(child_request(req), verified_uc=verified_uc))
+    products = inventory["products"]
+    product_versions = {str(p["productId"]): int(p["version"]) for p in products}
+    groups = _build_custody_groups(inventory["custodyBalances"], product_versions)
+    removed_holders = _removed_custody_holders(groups)
+    in_catalog_products = _in_catalog_products(products)
+    unit_campaign = inventory["unitCampaign"]
+    return render_ui(
+        "inventory/custody.html",
+        cache_control=_NO_STORE,
+        unit=inventory["unit"],
+        unit_campaign=unit_campaign,
+        uc_encoded=_uc_path_id(unit_campaign["unitCampaignId"]),
+        products=in_catalog_products,
+        custody_groups=groups,
+        removed_holders=removed_holders,
+        active_members=[m for m in inventory["members"] if m.get("status") == "ACTIVE"],
+        new_idempotency_key=_new_idempotency_key,
+    )
+
+
+def _movement_delta_class(quantity_delta: int) -> str:
+    if quantity_delta > 0:
+        return "kw-movement-delta--pos"
+    if quantity_delta < 0:
+        return "kw-movement-delta--neg"
+    return "kw-movement-delta--zero"
+
+
+def _movement_display_timestamp(occurred_raw: str, unit_tz: str) -> str:
+    formatted = format_iso_datetime_in_tz(occurred_raw, unit_tz)
+    if not formatted:
+        return occurred_raw
+    return formatted
+
+
+def _decorate_movement(movement: Mapping[str, Any], unit_tz: str) -> dict[str, Any]:
+    occurred_raw = str(movement.get("occurredAt", ""))
+    qty_delta = int(movement["quantityDelta"])
+    return {
+        **dict(movement),
+        "occurredAtDisplay": _movement_display_timestamp(occurred_raw, unit_tz),
+        "deltaText": inv_d.format_movement_deltas(
+            int(movement["physicalDelta"]),
+            int(movement["soldInPossessionDelta"]),
+            int(movement["councilOnOrderDelta"]),
+            int(movement["custodyDelta"]),
+        ),
+        "deltaClass": _movement_delta_class(qty_delta),
+    }
+
+
+def _non_blank_params(params: Mapping[str, str], keys: Sequence[str]) -> dict[str, str]:
+    picked: dict[str, str] = {}
+    for key in keys:
+        value = params.get(key)
+        if value:
+            picked[key] = value
+    return picked
+
+
+def _movement_query_params(params: Mapping[str, str]) -> dict[str, str]:
+    query = _non_blank_params(params, _MOVEMENT_FORWARD_PARAMS)
+    limit = params.get("limit")
+    query["limit"] = limit if limit else str(_DEFAULT_MOVEMENTS_LIMIT)
+    return query
+
+
+def _movements_load_more_url(uc_encoded: str, query: Mapping[str, str], next_token: Any) -> str:
+    if not next_token:
+        return ""
+    load_params = dict(query)
+    load_params["append"] = "1"
+    load_params["nextToken"] = str(next_token)
+    return f"/api/ui/inventory/unit-campaigns/{uc_encoded}/movements?{urlencode(load_params)}"
+
+
+def _movements_template_context(req: HttpRequest, verified_uc: VerifiedUc) -> dict[str, Any]:
     from . import rest_inventory as ops
 
     _, unit_campaign = verified_uc
-    query: dict[str, str] = {"limit": req.query_params.get("limit", str(_DEFAULT_MOVEMENTS_LIMIT))}
-    if req.query_params.get("nextToken"):
-        query["nextToken"] = req.query_params["nextToken"]
+    query = _movement_query_params(req.query_params)
+    next_token_param = req.query_params.get("nextToken")
+    if next_token_param:
+        query["nextToken"] = next_token_param
     movements_data = parse_json_response(
         ops.list_movements(child_request(req, query_params=query), verified_uc=verified_uc)
     )
-    product_names = _product_name_map_from_uc(unit_campaign)
-    return render_ui(
-        "inventory/_movements.html",
-        cache_control=_NO_STORE,
-        uc_encoded=quote(str(ids.ensure_unit_campaign_id(req.path_params["unitCampaignId"])), safe=""),
-        movements=movements_data["movements"],
-        next_token=movements_data["nextToken"],
-        append_mode=req.query_params.get("append") == "1",
-        product_names=product_names,
-        movement_labels=_MOVEMENT_LABELS,
-        format_date=_format_short_date,
-    )
+    uc_encoded = _uc_path_id(ids.ensure_unit_campaign_id(req.path_params["unitCampaignId"]))
+    unit_tz = str(verified_uc[0].get("timezone", "America/Denver"))
+    next_token = movements_data["nextToken"]
+    return {
+        "cache_control": _NO_STORE,
+        "uc_encoded": uc_encoded,
+        "movements": [_decorate_movement(m, unit_tz) for m in movements_data["movements"]],
+        "next_token": next_token,
+        "append_mode": req.query_params.get("append") == "1",
+        "product_names": _product_name_map_from_uc(unit_campaign),
+        "movement_labels": _MOVEMENT_LABELS,
+        "load_more_url": _movements_load_more_url(uc_encoded, query, next_token),
+        "active_product_id": req.query_params.get("productId", ""),
+        "active_movement_type": req.query_params.get("movementType", ""),
+    }
+
+
+def _movements_table_html(req: HttpRequest, *, verified_uc: VerifiedUc) -> HttpResponse:
+    return render_ui("inventory/_movements.html", **_movements_template_context(req, verified_uc))
+
+
+def _movements_tab_html(req: HttpRequest, *, verified_uc: VerifiedUc) -> HttpResponse:
+    return render_ui("inventory/movements.html", **_movements_template_context(req, verified_uc))
 
 
 def _fulfillment_html(
@@ -446,9 +672,6 @@ def _fulfillment_html(
     *,
     verified_uc: VerifiedUc,
     override_order: Mapping[str, Any] | None = None,
-    warning_banner: str | None = None,
-    status_code: int = 200,
-    extra_headers: Mapping[str, str] | None = None,
     full_panel: bool = False,
 ) -> HttpResponse:
     from . import rest_inventory as ops
@@ -465,88 +688,58 @@ def _fulfillment_html(
     unit_campaign_id = str(unit_campaign["unitCampaignId"])
     return render_ui(
         "inventory/fulfillment.html",
-        status_code=status_code,
-        headers=extra_headers,
         cache_control=_NO_STORE,
         unit_campaign_id=unit_campaign_id,
-        uc_encoded=quote(unit_campaign_id, safe=""),
+        uc_encoded=_uc_path_id(unit_campaign_id),
         orders=_decorate_orders(merged_orders, product_names=product_names),
         next_token=next_token,
         append_mode=append_mode,
-        movement_labels=_MOVEMENT_LABELS,
-        warning_banner=warning_banner,
-        format_date=_format_short_date,
         new_idempotency_key=_new_idempotency_key,
+        format_date=_format_short_date,
     )
 
 
-def _run_panel_mutation(
-    req: HttpRequest,
-    verified_uc: VerifiedUc,
-    action: Any,
-    toast_message: str,
-) -> HttpResponse:
-    try:
-        action()
-    except AppError as exc:
-        if _is_version_mismatch(exc):
-            return _panel_html(
-                req,
-                verified_uc=verified_uc,
-                warning_banner=_STALE_INVENTORY_WARNING,
-                status_code=409,
-                extra_headers=_VERSION_MISMATCH_HEADERS,
-            )
-        raise
-    return with_toast(_panel_html(req, verified_uc=verified_uc), toast_message)
-
-
-def _run_fulfillment_mutation(
-    req: HttpRequest,
-    verified_uc: VerifiedUc,
-    action: Any,
-    toast_message: str,
-) -> HttpResponse:
-    from . import inventory_fulfillment_ops as fulfill_ops
-
-    _, unit_campaign = verified_uc
-    try:
-        mutated = parse_json_response(action())
-    except AppError as exc:
-        if _is_version_mismatch(exc):
-            fresh_order = fulfill_ops.load_redacted_unit_order(
-                str(unit_campaign["unitCampaignId"]), req.path_params["orderId"]
-            )
-            return _fulfillment_html(
-                req,
-                verified_uc=verified_uc,
-                override_order=fresh_order,
-                warning_banner=_STALE_FULFILLMENT_WARNING,
-                status_code=409,
-                extra_headers=_VERSION_MISMATCH_HEADERS,
-                full_panel=True,
-            )
-        raise
-    return with_toast(
-        _fulfillment_html(req, verified_uc=verified_uc, override_order=mutated.get("order"), full_panel=True),
-        toast_message,
+def _validation_alert_response(exc: AppError) -> HttpResponse:
+    status = 409 if exc.error_code == ErrorCode.CONFLICT else 422
+    return render_ui(
+        "partials/validation_alert.html",
+        message=exc.message,
+        status_code=status,
+        cache_control=_NO_STORE,
     )
 
 
-def _ui_panel(req: HttpRequest) -> HttpResponse:
-    verified = _verify_ui_admin(req)
-    return _panel_html(req, verified_uc=verified)
+def _run_inline_mutation(
+    action: Callable[[], HttpResponse],
+    render_success: Callable[[dict[str, Any]], HttpResponse],
+    toast_message: str,
+) -> HttpResponse:
+    try:
+        result = parse_json_response(action())
+    except AppError as exc:
+        if exc.error_code in {ErrorCode.CONFLICT, ErrorCode.INVALID_INPUT}:
+            return _validation_alert_response(exc)
+        raise
+    return with_toast(render_success(result), toast_message)
+
+
+def _ui_stock(req: HttpRequest) -> HttpResponse:
+    return _stock_html(req, verified_uc=_verify_ui_admin(req))
+
+
+def _ui_custody(req: HttpRequest) -> HttpResponse:
+    return _custody_html(req, verified_uc=_verify_ui_admin(req))
 
 
 def _ui_receipt(req: HttpRequest) -> HttpResponse:
     from . import rest_inventory as ops
 
     verified = _verify_ui_admin(req)
-    data = parse_request_data(req)
-    return _run_panel_mutation(
-        req,
-        verified,
-        lambda: ops.record_receipt(child_request(req, body=_receipt_payload(data)), verified_uc=verified),
+    return _run_inline_mutation(
+        lambda: ops.record_receipt(
+            child_request(req, body=_receipt_payload(parse_request_data(req))), verified_uc=verified
+        ),
+        lambda _result: _stock_html(req, verified_uc=verified),
         "Receipt recorded",
     )
 
@@ -555,11 +748,11 @@ def _ui_adjustment(req: HttpRequest) -> HttpResponse:
     from . import rest_inventory as ops
 
     verified = _verify_ui_admin(req)
-    data = parse_request_data(req)
-    return _run_panel_mutation(
-        req,
-        verified,
-        lambda: ops.record_adjustment(child_request(req, body=_adjustment_payload(data)), verified_uc=verified),
+    return _run_inline_mutation(
+        lambda: ops.record_adjustment(
+            child_request(req, body=_adjustment_payload(parse_request_data(req))), verified_uc=verified
+        ),
+        lambda _result: _stock_html(req, verified_uc=verified),
         "Inventory adjustment recorded",
     )
 
@@ -568,13 +761,11 @@ def _ui_council_on_order(req: HttpRequest) -> HttpResponse:
     from . import rest_inventory as ops
 
     verified = _verify_ui_admin(req)
-    data = parse_request_data(req)
-    return _run_panel_mutation(
-        req,
-        verified,
+    return _run_inline_mutation(
         lambda: ops.update_council_on_order(
-            child_request(req, body=_council_on_order_payload(data)), verified_uc=verified
+            child_request(req, body=_council_on_order_payload(parse_request_data(req))), verified_uc=verified
         ),
+        lambda _result: _stock_html(req, verified_uc=verified),
         "Council on order updated",
     )
 
@@ -583,11 +774,11 @@ def _ui_custody_issue(req: HttpRequest) -> HttpResponse:
     from . import rest_inventory as ops
 
     verified = _verify_ui_admin(req)
-    data = parse_request_data(req)
-    return _run_panel_mutation(
-        req,
-        verified,
-        lambda: ops.issue_custody(child_request(req, body=_custody_issue_payload(data)), verified_uc=verified),
+    return _run_inline_mutation(
+        lambda: ops.issue_custody(
+            child_request(req, body=_custody_issue_payload(parse_request_data(req))), verified_uc=verified
+        ),
+        lambda _result: _custody_html(req, verified_uc=verified),
         "Scout custody issued",
     )
 
@@ -596,34 +787,35 @@ def _ui_custody_return(req: HttpRequest) -> HttpResponse:
     from . import rest_inventory as ops
 
     verified = _verify_ui_admin(req)
-    data = parse_request_data(req)
-    return _run_panel_mutation(
-        req,
-        verified,
-        lambda: ops.return_custody(child_request(req, body=_custody_return_payload(data)), verified_uc=verified),
+    return _run_inline_mutation(
+        lambda: ops.return_custody(child_request(req, body=_custody_return_request_body(req)), verified_uc=verified),
+        lambda _result: _custody_html(req, verified_uc=verified),
         "Scout custody returned",
     )
 
 
 def _ui_movements(req: HttpRequest) -> HttpResponse:
     verified = _verify_ui_admin(req)
-    return _movements_html(req, verified_uc=verified)
+    if req.query_params.get("partial") == "table" or req.query_params.get("append") == "1":
+        return _movements_table_html(req, verified_uc=verified)
+    return _movements_tab_html(req, verified_uc=verified)
 
 
 def _ui_fulfillment(req: HttpRequest) -> HttpResponse:
-    verified = _verify_ui_admin(req)
-    return _fulfillment_html(req, verified_uc=verified)
+    return _fulfillment_html(req, verified_uc=_verify_ui_admin(req))
 
 
 def _ui_fulfill_order(req: HttpRequest) -> HttpResponse:
     from . import rest_inventory as ops
 
     verified = _verify_ui_admin(req)
-    data = parse_request_data(req)
-    return _run_fulfillment_mutation(
-        req,
-        verified,
-        lambda: ops.fulfill_unit_order(child_request(req, body=_fulfill_payload(data)), verified_uc=verified),
+    return _run_inline_mutation(
+        lambda: ops.fulfill_unit_order(
+            child_request(req, body=_fulfill_payload(parse_request_data(req))), verified_uc=verified
+        ),
+        lambda result: _fulfillment_html(
+            req, verified_uc=verified, override_order=result.get("order"), full_panel=True
+        ),
         "Order line fulfilled",
     )
 
@@ -632,19 +824,20 @@ def _ui_reverse_fulfillment(req: HttpRequest) -> HttpResponse:
     from . import rest_inventory as ops
 
     verified = _verify_ui_admin(req)
-    data = parse_request_data(req)
-    return _run_fulfillment_mutation(
-        req,
-        verified,
+    return _run_inline_mutation(
         lambda: ops.reverse_unit_order_fulfillment(
-            child_request(req, body=_reverse_payload(data)), verified_uc=verified
+            child_request(req, body=_reverse_payload(parse_request_data(req))), verified_uc=verified
+        ),
+        lambda result: _fulfillment_html(
+            req, verified_uc=verified, override_order=result.get("order"), full_panel=True
         ),
         "Fulfillment reversed",
     )
 
 
 _UI_ROUTE_TABLE = (
-    ("GET", "/api/ui/inventory/unit-campaigns/{unitCampaignId}/panel", _ui_panel),
+    ("GET", "/api/ui/inventory/unit-campaigns/{unitCampaignId}/stock", _ui_stock),
+    ("GET", "/api/ui/inventory/unit-campaigns/{unitCampaignId}/custody", _ui_custody),
     ("POST", "/api/ui/inventory/unit-campaigns/{unitCampaignId}/receipts", _ui_receipt),
     ("POST", "/api/ui/inventory/unit-campaigns/{unitCampaignId}/adjustments", _ui_adjustment),
     ("POST", "/api/ui/inventory/unit-campaigns/{unitCampaignId}/council-on-order", _ui_council_on_order),

@@ -1,35 +1,45 @@
-# cspell:ignore reswap retarget
+# cspell:ignore beforeend doseq reswap retarget
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlencode
+from unittest.mock import patch
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import boto3
 import pytest
 from bs4 import BeautifulSoup
 
+from src.domain import inventory as inv_d
 from src.handlers import rest_inventory, ui_inventory
 from src.utils.errors import AppError, ErrorCode
 
 OWNER_SUB = "owner-ui-inv-1"
 UNIT_PK = "UNIT#u-ui-inv-1"
 UC_PK = "UC#uc-ui-inv-1"
+UC_BARE = "uc-ui-inv-1"
 CATALOG_ID = "CATALOG#cat-ui-inv-1"
 BUTTER = "PROD#butter"
+CARAMEL = "PROD#caramel"
 SCOUT_1 = "PROFILE#scout-1"
 SCOUT_2 = "PROFILE#scout-2"
+SCOUT_1_BARE = "scout-1"
+SCOUT_2_BARE = "scout-2"
 CAMP_1 = "CAMPAIGN#camp-1"
 CAMP_2 = "CAMPAIGN#camp-2"
 ORDER_1 = "ORDER#camp-1#ui-o1"
+ORDER_1_BARE = "ui-o1"
+BASE_UI = f"/api/ui/inventory/unit-campaigns/{quote(UC_BARE, safe='')}"
 ENC_UC = quote(UC_PK, safe="")
 ENC_O1 = quote(ORDER_1, safe="")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INVENTORY_TEMPLATES_DIR = REPO_ROOT / "src" / "templates" / "inventory"
 
 _EXPECTED_UI_ROUTES = [
-    ("GET", "/api/ui/inventory/unit-campaigns/{unitCampaignId}/panel"),
+    ("GET", "/api/ui/inventory/unit-campaigns/{unitCampaignId}/stock"),
+    ("GET", "/api/ui/inventory/unit-campaigns/{unitCampaignId}/custody"),
     ("POST", "/api/ui/inventory/unit-campaigns/{unitCampaignId}/receipts"),
     ("POST", "/api/ui/inventory/unit-campaigns/{unitCampaignId}/adjustments"),
     ("POST", "/api/ui/inventory/unit-campaigns/{unitCampaignId}/council-on-order"),
@@ -74,37 +84,49 @@ def _ui_call(
     method: str,
     path: str,
     *,
-    form: dict[str, str] | None = None,
+    form: dict[str, Any] | None = None,
+    json_body: Any = None,
     query: dict[str, str] | None = None,
+    sub: str = OWNER_SUB,
+    content_type: str | None = None,
 ) -> dict[str, Any]:
+    if json_body is not None:
+        body = json.dumps(json_body)
+        ct = content_type or "application/json"
+    else:
+        body = urlencode(form or {}, doseq=True)
+        ct = content_type or "application/x-www-form-urlencoded"
     event = {
         "httpMethod": method,
         "path": path,
         "queryStringParameters": query or {},
-        "headers": {
-            "content-type": "application/x-www-form-urlencoded",
-            "hx-request": "true",
-            "x-requested-with": "fetch",
-        },
-        "body": urlencode(form or {}),
+        "headers": {"content-type": ct, "hx-request": "true", "x-requested-with": "fetch"},
+        "body": body,
         "requestContext": {
             "requestId": "req-ui-inv",
-            "authorizer": {"claims": {"sub": OWNER_SUB, "email": "admin@example.com", "token_use": "id", "mfa": False}},
+            "authorizer": {"claims": {"sub": sub, "email": "admin@example.com", "token_use": "id", "mfa": False}},
         },
     }
     return rest_inventory.lambda_handler(event, None)
 
 
-def _seed_base(*, is_active: bool = True, basis: str = "PHYSICAL_STOCK", include_products: bool = True) -> None:
-    _units().put_item(
-        Item={
-            "pk": UNIT_PK,
-            "sk": "METADATA",
-            "unitId": UNIT_PK,
-            "displayName": "Pack 42 Denver",
-            "councilNeedBasis": basis,
-        }
-    )
+def _seed_base(
+    *,
+    is_active: bool = True,
+    basis: str = "PHYSICAL_STOCK",
+    include_products: bool = True,
+    timezone: str | None = None,
+) -> None:
+    unit_meta: dict[str, Any] = {
+        "pk": UNIT_PK,
+        "sk": "METADATA",
+        "unitId": UNIT_PK,
+        "displayName": "Pack 42 Denver",
+        "councilNeedBasis": basis,
+    }
+    if timezone is not None:
+        unit_meta["timezone"] = timezone
+    _units().put_item(Item=unit_meta)
     _units().put_item(
         Item={
             "pk": UNIT_PK,
@@ -155,29 +177,39 @@ def _seed_base(*, is_active: bool = True, basis: str = "PHYSICAL_STOCK", include
             "version": 2,
         }
     )
+    products: list[Any] = [
+        {"productId": BUTTER, "productName": "Butter", "priceCents": 2000, "sortOrder": 0},
+        {"productId": CARAMEL, "productName": "Caramel", "priceCents": 1500, "sortOrder": 1},
+    ]
     _catalogs().put_item(
         Item={
             "catalogId": CATALOG_ID,
             "catalogName": "Fall Popcorn",
-            "products": (
-                [{"productId": BUTTER, "productName": "Butter", "priceCents": 2000, "sortOrder": 0}]
-                if include_products
-                else []
-            ),
+            "products": products if include_products else [],
         }
     )
 
 
-def _seed_order(*, order_id: str = ORDER_1, fulfilled: int = 0) -> None:
+def _seed_order(
+    *,
+    order_id: str = ORDER_1,
+    campaign_id: str = CAMP_1,
+    sort_ts: str = "2026-10-01T00:00:00.000000Z",
+    fulfilled: int = 0,
+    line_qty: int = 3,
+    fulfillments: list[dict[str, Any]] | None = None,
+    fv: int = 0,
+    profile_id: str = SCOUT_1,
+) -> None:
     _orders().put_item(
         Item={
-            "campaignId": CAMP_1,
+            "campaignId": campaign_id,
             "orderId": order_id,
-            "profileId": SCOUT_1,
+            "profileId": profile_id,
             "unitId": UNIT_PK,
             "unitCampaignId": UC_PK,
-            "orderSortKey": f"2026-10-01T00:00:00.000000Z#{order_id}",
-            "orderDate": "2026-10-01",
+            "orderSortKey": f"{sort_ts}#{order_id}",
+            "orderDate": sort_ts[:10],
             "status": "CONFIRMED",
             "customerName": "Confidential Buyer",
             "customerPhone": "3035550111",
@@ -185,20 +217,81 @@ def _seed_order(*, order_id: str = ORDER_1, fulfilled: int = 0) -> None:
             "customerAddress": {"street": "1 Private Way"},
             "notes": "Private note",
             "receiptToken": "private-receipt-token",
-            "fulfillmentVersion": 0,
-            "fulfillments": [],
+            "fulfillmentVersion": fv,
+            "fulfillments": fulfillments if fulfillments is not None else [],
             "totalAmountCents": 6000,
             "lineItems": [
                 {
                     "lineItemId": "line-1",
                     "productId": BUTTER,
                     "productName": "Butter",
-                    "quantity": 3,
+                    "quantity": line_qty,
                     "fulfilledQuantity": fulfilled,
                 }
             ],
         }
     )
+
+
+def _seed_custody(profile_id: str, product_id: str, qty: int, version: int = 1) -> None:
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"CUSTODY#{profile_id}#{product_id}",
+            "profileId": profile_id,
+            "campaignId": CAMP_1,
+            "productId": product_id,
+            "withScoutQty": qty,
+            "version": version,
+        }
+    )
+
+
+def _seed_bal(product_id: str, qty: int, version: int = 1, council_qty: int = 0) -> None:
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"BAL#{product_id}",
+            "productId": product_id,
+            "kernelPhysicalQty": qty,
+            "soldInPossessionQty": 0,
+            "councilOnOrderQty": council_qty,
+            "version": version,
+        }
+    )
+
+
+def _seed_mov(
+    movement_id: str,
+    occurred_at: str,
+    *,
+    movement_type: str = "RECEIPT",
+    product_id: str = BUTTER,
+    quantity_delta: int = 5,
+    reason: str = "",
+    profile_id: str | None = None,
+) -> None:
+    row: dict[str, Any] = {
+        "pk": UC_PK,
+        "sk": f"MOV#{occurred_at}#{movement_id}",
+        "movementId": movement_id,
+        "unitCampaignId": UC_PK,
+        "movementType": movement_type,
+        "productId": product_id,
+        "quantityDelta": quantity_delta,
+        "occurredAt": occurred_at,
+        "actorAccountId": f"ACCOUNT#{OWNER_SUB}",
+        "actorLabel": "admin@example.com",
+        "reason": reason,
+    }
+    if profile_id is not None:
+        row["scoutProfileId"] = profile_id
+    _ledger().put_item(Item=row)
+
+
+def _assert_clean_urls_and_hygiene(html: str) -> None:
+    for bad in ("UC%23", "ORDER%23", "PROFILE%23", "style="):
+        assert bad not in html, f"Found {bad} in rendered HTML"
 
 
 def test_ui_routes_registered_with_auth_and_no_store() -> None:
@@ -212,7 +305,13 @@ def test_ui_routes_registered_with_auth_and_no_store() -> None:
 
 def test_templates_hygiene_and_safety() -> None:
     templates = sorted(INVENTORY_TEMPLATES_DIR.glob("*.html"))
-    assert [path.name for path in templates] == ["_movements.html", "fulfillment.html", "panel.html"]
+    assert [path.name for path in templates] == [
+        "_movements.html",
+        "custody.html",
+        "fulfillment.html",
+        "movements.html",
+        "stock.html",
+    ]
     for path in templates:
         text = path.read_text(encoding="utf-8")
         assert "| safe" not in text
@@ -228,25 +327,18 @@ def test_ui_helper_edge_cases() -> None:
     ui_inventory._copy_optional_int(payload, {"expectedCustodyVersion": "   "}, "expectedCustodyVersion")
     assert payload == {}
     ui_inventory._copy_optional_int(payload, {"expectedCustodyVersion": "3"}, "expectedCustodyVersion")
-    assert payload == {"expectedCustodyVersion": 3}
-    assert "expectedCustodyVersion" not in ui_inventory._custody_issue_payload(
-        {"profileId": SCOUT_1, "productId": BUTTER, "quantity": "1", "expectedBalanceVersion": "0"}
-    )
-    assert "expectedCustodyVersion" not in ui_inventory._custody_return_payload(
-        {"profileId": SCOUT_1, "productId": BUTTER, "quantity": "1", "expectedBalanceVersion": "0"}
-    )
-    assert (
-        ui_inventory._custody_return_payload(
-            {
-                "profileId": SCOUT_1,
-                "productId": BUTTER,
-                "quantity": "1",
-                "expectedBalanceVersion": "0",
-                "expectedCustodyVersion": "2",
-            }
-        )["expectedCustodyVersion"]
-        == 2
-    )
+    ui_inventory._copy_optional_int(payload, {"expectedCustodyVersion": 5}, "expectedCustodyVersion")
+    assert payload == {"expectedCustodyVersion": 5}
+
+    ui_inventory._copy_optional_text(payload, {"reason": None}, "reason")
+    ui_inventory._copy_optional_text(payload, {"reason": 123}, "reason")
+    ui_inventory._copy_optional_text(payload, {"reason": "  "}, "reason")
+    assert "reason" not in payload
+    ui_inventory._copy_optional_text(payload, {"reason": "  note  "}, "reason")
+    assert payload["reason"] == "note"
+
+    assert ui_inventory._format_short_date(None) == ""
+    assert ui_inventory._format_short_date("2026-10-01") == "Oct 1, 2026"
     assert ui_inventory._order_error_id("ORDER#a-b") != ui_inventory._order_error_id("ORDER-a#b")
     assert re.fullmatch(r"kw-order-error-[0-9a-f]+", ui_inventory._order_error_id("ORDER#camp-1#o/1"))
     assert ui_inventory._fulfillment_progress_status([{"quantity": 3, "fulfilledQuantity": 0}]) == (
@@ -261,6 +353,61 @@ def test_ui_helper_edge_cases() -> None:
         "Fulfilled",
         "success",
     )
+
+    # _reversal_target_id / _reversed_fulfillment_ids branches.
+    assert ui_inventory._reversal_target_id("not-mapping") is None
+    assert ui_inventory._reversal_target_id({"recordType": "FULFILLMENT"}) is None
+    assert ui_inventory._reversal_target_id({"recordType": "REVERSAL", "reversalOfFulfillmentId": "f1"}) == "f1"
+    assert ui_inventory._reversal_target_id({"recordType": "REVERSAL", "reversalOfFulfillmentId": ""}) is None
+    assert ui_inventory._reversed_fulfillment_ids(
+        {"fulfillments": [{"recordType": "REVERSAL", "reversalOfFulfillmentId": "f1"}, {"recordType": "REVERSAL"}]}
+    ) == {"f1"}
+
+    # Fulfillment decoration fallbacks and label variants.
+    assert ui_inventory._resolve_fulfillment_product_name("l1", "p1", {"l1": "Line"}, {}, {"p1": "Cat"}) == "Line"
+    assert ui_inventory._resolve_fulfillment_product_name("l2", "p1", {}, {"p1": "ByProd"}, {"p1": "Cat"}) == "ByProd"
+    assert ui_inventory._resolve_fulfillment_product_name("l2", "p1", {}, {}, {"p1": "Cat"}) == "Cat"
+    assert ui_inventory._resolve_fulfillment_product_name("l2", "p2", {}, {}, {}) == "p2"
+    deco = ui_inventory._decorate_single_fulfillment(
+        {"recordType": "REVERSAL", "source": "SCOUT_CUSTODY", "quantity": 4, "productId": "p9"},
+        {},
+        {},
+        {"p9": "Prod Nine"},
+    )
+    assert deco["sourceLabel"] == "Scout Custody"
+    assert deco["recordTypeLabel"] == "Reversal"
+    assert deco["signedQuantity"] == "-4"
+    assert deco["productName"] == "Prod Nine"
+    deco_unknown = ui_inventory._decorate_single_fulfillment(
+        {"recordType": "FULFILLMENT", "source": "CUSTOM_SRC", "quantity": None, "productId": "p9"},
+        {},
+        {},
+        {},
+    )
+    assert deco_unknown["sourceLabel"] == "CUSTOM_SRC"
+    assert deco_unknown["recordTypeLabel"] == "Fulfillment"
+    assert deco_unknown["signedQuantity"] == "0"
+
+    lines_deco = ui_inventory._decorate_line_items(
+        {
+            "lineItems": [
+                {"lineItemId": "l1", "productId": "p1"},
+                {"lineItemId": "l2", "productId": "p2", "productName": "Given"},
+            ]
+        },
+        {"p1": "Fallback"},
+    )
+    assert lines_deco[0]["productName"] == "Fallback" and lines_deco[1]["productName"] == "Given"
+    assert ui_inventory._fulfillment_product_names(lines_deco)[0]["l1"] == "Fallback"
+    assert (
+        ui_inventory._fulfillment_product_names([{"lineItemId": "l", "productId": "px", "productName": ""}])[0]["l"]
+        == "px"
+    )
+    bare_order = ui_inventory._decorate_order({"orderId": "ORDER#c#1"}, {})
+    assert bare_order["sellerDisplay"] == "Scout"
+    assert bare_order["fulfillmentStatus"] == "Unfulfilled"
+
+    # Overlay / ordering helpers.
     assert ui_inventory._overlay_order([{"orderId": ORDER_1}], None) == [{"orderId": ORDER_1}]
     assert ui_inventory._overlay_order([{"orderId": ORDER_1}], {}) == [{"orderId": ORDER_1}]
     assert ui_inventory._overlay_order([{"orderId": ORDER_1}], {"orderId": "ORDER#camp-1#ui-o2"}) == [
@@ -270,7 +417,6 @@ def test_ui_helper_edge_cases() -> None:
     assert ui_inventory._overlay_order(
         [{"orderId": ORDER_1, "fulfillmentVersion": 0}], {"orderId": ORDER_1, "fulfillmentVersion": 1}
     ) == [{"orderId": ORDER_1, "fulfillmentVersion": 1}]
-    # Multi-page guard: do not prepend an older order when next_token is present.
     page_tail = {"orderId": "ORDER#c#2", "orderDate": "2026-10-05"}
     older = {"orderId": "ORDER#c#1", "orderDate": "2026-10-01"}
     newer = {"orderId": "ORDER#c#3", "orderDate": "2026-10-09"}
@@ -278,9 +424,10 @@ def test_ui_helper_edge_cases() -> None:
     assert ui_inventory._overlay_order([page_tail], older, next_token=None) == [older, page_tail]
     assert ui_inventory._overlay_order([page_tail], newer, next_token="tok") == [newer, page_tail]
     assert ui_inventory._overlay_order([], older, next_token="tok") == [older]
+    assert ui_inventory._is_older_than_page_tail([], older, "tok") is False
+    assert ui_inventory._is_older_than_page_tail([page_tail], older, None) is False
 
-
-def test_order_sort_tuple_normalizes_sort_key_and_dates() -> None:
+    # Sort tuple variants.
     assert ui_inventory._order_sort_tuple(
         {"orderSortKey": "2026-10-02T01:00:00.000000Z#ORDER#1", "orderDate": "2026-10-01", "orderId": "ORDER#1"}
     ) == ("2026-10-02T01:00:00.000000Z#ORDER#1", "ORDER#1")
@@ -289,220 +436,549 @@ def test_order_sort_tuple_normalizes_sort_key_and_dates() -> None:
         "ORDER#2",
     )
     offset_tuple = ui_inventory._order_sort_tuple({"orderDate": "2026-10-01T08:00:00-06:00", "orderId": "ORDER#3"})
-    utc_earlier = ui_inventory._order_sort_tuple({"orderDate": "2026-10-01T12:00:00Z", "orderId": "ORDER#4"})
     assert offset_tuple == ("2026-10-01T14:00:00.000000Z", "ORDER#3")
-    assert utc_earlier == ("2026-10-01T12:00:00.000000Z", "ORDER#4")
-    assert offset_tuple > utc_earlier
     assert ui_inventory._order_sort_tuple({"orderDate": "not-a-date", "orderId": "ORDER#5"}) == (
         "not-a-date",
         "ORDER#5",
     )
 
+    # Batch form parser branches.
+    assert ui_inventory._blank_value(None) is True
+    assert ui_inventory._blank_value("  ") is True
+    assert ui_inventory._blank_value(5) is False
+    assert ui_inventory._blank_value("2") is False
+    assert ui_inventory._as_list(["a"]) == ["a"]
+    assert ui_inventory._as_list("a") == ["a"]
+    assert ui_inventory._as_list(None) == []
+    assert ui_inventory._at_index([1], 0) == 1
+    assert ui_inventory._at_index([1], 1) is None
 
-def test_ui_panel_empty_inactive_and_both_need_bases() -> None:
-    _seed_base(is_active=False, basis="AFTER_ASSIGNMENTS", include_products=False)
-    resp = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/panel")
-    assert resp["statusCode"] == 200
-    body = resp["body"]
-    assert "data-kw-unit-campaign-panel" in body
-    assert "This Unit Campaign is inactive" in body
-    assert "No catalog products found" in body
-
-    _catalogs().update_item(
-        Key={"catalogId": CATALOG_ID},
-        UpdateExpression="SET products = :p",
-        ExpressionAttributeValues={
-            ":p": [{"productId": BUTTER, "productName": "Butter", "priceCents": 2000, "sortOrder": 0}]
-        },
+    batch = ui_inventory._custody_return_payload(
+        {
+            "profileId": SCOUT_1,
+            "productId": [BUTTER, CARAMEL, "PROD#skip-blank", "PROD#skip-zero", "PROD#partial"],
+            "quantity": ["2", "0", "", None, "1"],
+            "expectedBalanceVersion": ["4", "", "", "", "7"],
+            "expectedCustodyVersion": ["3", "", "", "", ""],
+        }
     )
-    resp = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/panel")
-    assert resp["statusCode"] == 200
-    soup = BeautifulSoup(resp["body"], "html.parser")
-    oob_header = soup.select_one("#kw-uc-shell-header")
-    assert oob_header is not None and oob_header.get("hx-swap-oob") == "outerHTML"
-    for form in soup.select("form"):
-        assert form.get("hx-disabled-elt") == "find button[type='submit']"
-    assert soup.select_one(f'[data-testid="council-need-physical-{BUTTER}"]') is not None
-    assert soup.select_one(f'[data-testid="council-need-after-assignments-{BUTTER}"]') is not None
-    assert soup.select_one(f'[data-testid="kernel-physical-{BUTTER}"]') is not None
-    assert soup.select_one(f'[data-testid="with-scout-{BUTTER}"]') is not None
-    assert soup.select_one(f'[data-testid="total-owned-{BUTTER}"]') is not None
-    assert soup.select_one(f'[data-testid="council-on-order-{BUTTER}"]') is not None
-    after_card = soup.select_one(f'[data-testid="council-need-after-assignments-{BUTTER}"]').parent
-    assert "kw-unit-need-card--primary" in after_card.get("class", [])
+    assert batch["items"] == [
+        {"productId": BUTTER, "quantity": 2, "expectedBalanceVersion": 4, "expectedCustodyVersion": 3},
+        {"productId": "PROD#partial", "quantity": 1, "expectedBalanceVersion": 7},
+    ]
+    # No expected versions at all.
+    batch_no_ver = ui_inventory._custody_return_payload({"profileId": SCOUT_1, "productId": BUTTER, "quantity": "1"})
+    assert batch_no_ver == {
+        "profileId": SCOUT_1,
+        "items": [{"productId": BUTTER, "quantity": 1}],
+    }
+    # Partial version fields on item.
+    batch_mixed = ui_inventory._custody_return_payload(
+        {"profileId": SCOUT_1, "productId": BUTTER, "quantity": "1", "expectedCustodyVersion": "2"}
+    )
+    assert batch_mixed["items"] == [{"productId": BUTTER, "quantity": 1, "expectedCustodyVersion": 2}]
+
+    with pytest.raises(AppError) as exc_info:
+        ui_inventory._custody_return_payload({"profileId": SCOUT_1, "productId": BUTTER, "quantity": "0"})
+    assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+
+    # _product_name_map_from_uc with blank productName fallback.
+    with patch.object(
+        rest_inventory,
+        "_load_catalog",
+        return_value={"products": [{"productId": "P1", "productName": ""}, {"productId": "P2", "productName": "Two"}]},
+    ):
+        names = ui_inventory._product_name_map_from_uc({"catalogId": CATALOG_ID})
+    assert names == {"P1": "P1", "P2": "Two"}
+
+    # Removed custody holder predicate combos.
+    holders = ui_inventory._removed_custody_holders(
+        [
+            {"memberStatus": "REMOVED", "totalQty": 3, "profileId": "r1"},
+            {"memberStatus": "ACTIVE", "totalQty": 3, "profileId": "a1"},
+            {"memberStatus": "REMOVED", "totalQty": 0, "profileId": "r0"},
+        ]
+    )
+    assert [h["profileId"] for h in holders] == ["r1"]
+
+    # Movement delta classes and timestamp fallback.
+    assert ui_inventory._movement_delta_class(3) == "kw-movement-delta--pos"
+    assert ui_inventory._movement_delta_class(-3) == "kw-movement-delta--neg"
+    assert ui_inventory._movement_delta_class(0) == "kw-movement-delta--zero"
+    dm = ui_inventory._decorate_movement(
+        {
+            "quantityDelta": 0,
+            "physicalDelta": 0,
+            "soldInPossessionDelta": 0,
+            "councilOnOrderDelta": 0,
+            "custodyDelta": 0,
+        },
+        "UTC",
+    )
+    assert dm["occurredAtDisplay"] == ""
+    assert dm["deltaText"] == "No stock changes"
+    dm_bad_ts = ui_inventory._decorate_movement(
+        {
+            "occurredAt": "bad-timestamp",
+            "quantityDelta": -1,
+            "physicalDelta": -1,
+            "soldInPossessionDelta": 0,
+            "councilOnOrderDelta": 0,
+            "custodyDelta": 0,
+        },
+        "UTC",
+    )
+    assert dm_bad_ts["occurredAtDisplay"] == "bad-timestamp"
+    assert dm_bad_ts["deltaClass"] == "kw-movement-delta--neg"
 
 
-def test_ui_panel_mutations_xss_escaping_and_conflicts() -> None:
-    _seed_base(basis="PHYSICAL_STOCK")
+def test_stock_tab_compact_expanded_modals_and_council_bases() -> None:
+    _seed_base(basis="AFTER_ASSIGNMENTS", is_active=False)
+    _seed_bal(BUTTER, 10, version=2, council_qty=6)
+    _seed_custody("PROFILE#ghost", "PRODUCT#removed", 2, version=1)
+    _seed_custody(SCOUT_2, BUTTER, 1, version=1)
     _ledger().put_item(
         Item={
             "pk": UC_PK,
-            "sk": f"CUSTODY#{SCOUT_2}#{BUTTER}",
-            "profileId": SCOUT_2,
-            "campaignId": CAMP_2,
+            "sk": f"ALLOC#{BUTTER}#EVENT#e1",
             "productId": BUTTER,
-            "withScoutQty": 1,
+            "status": "OPEN",
+            "remainingQty": 4,
             "version": 1,
         }
     )
 
-    resp = _ui_call(
-        "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/receipts",
-        form={"productId": BUTTER, "quantity": "10", "expectedVersion": "0", "reason": "<b>Initial</b>"},
-    )
+    resp = _ui_call("GET", f"{BASE_UI}/stock")
     assert resp["statusCode"] == 200
     body = resp["body"]
-    assert "<script>alert(1)</script>" not in body
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
-    assert "&lt;b&gt;Initial&lt;/b&gt;" in body
-    assert "Receipt recorded" in body
-    assert "data-rotate-idempotency-on-edit" in body
-    assert 'data-testid="custody-return-btn-PROFILE#scout-2-PROD#butter"' in body
+    _assert_clean_urls_and_hygiene(body)
+    assert "This Unit Campaign is inactive" in body
 
-    # VERSION_MISMATCH returns 409 with refreshed panel, OOB warning outside #kw-inventory-error, and headers.
-    stale = _ui_call(
+    soup = BeautifulSoup(body, "html.parser")
+    section = soup.select_one('section[x-data="kwStockTable"]')
+    assert section is not None
+    assert soup.select_one(".kw-stock-toolbar") is not None
+    switch = soup.select_one('input[x-model="expanded"]')
+    assert switch is not None and switch.get("role") == "switch"
+    assert "Show all columns" in soup.get_text()
+    table = soup.select_one("table.kw-stock-table")
+    assert table is not None
+    assert table.get("x-bind:class") == "{ 'kw-stock-table--expanded': expanded }"
+
+    compact_headers = [th.get_text(strip=True) for th in table.select("th.kw-stock-col-compact")]
+    assert compact_headers == ["Product", "On Hand", "Available", "Assigned", "With Scouts", "Council Need", "Actions"]
+    detail_headers = [th.get_text(strip=True) for th in table.select("th.kw-stock-col-detail")]
+    assert detail_headers == [
+        "Product",
+        "Kernel Physical",
+        "Sold in Possession",
+        "Sellable",
+        "Assigned",
+        "Unassigned",
+        "Assignment Overage",
+        "With Scout",
+        "Total Unit-Owned",
+        "Council On Order",
+        "Unfulfilled Demand",
+        "Council Need (After Assignments)",
+        "Council Need (Physical Stock)",
+        "Actions",
+    ]
+    for th in table.select("th.kw-stock-col-sticky"):
+        assert "kw-stock-col-sticky" in th.get("class", [])
+
+    butter_row = table.select_one(f'tr[data-product-id="{BUTTER}"]')
+    assert butter_row is not None
+    assert "After Assignments:" in butter_row.select_one(".kw-stock-need-cell").get_text()
+    # Available = unassignedKernelQty = 6.
+    assert butter_row.select("td.kw-stock-col-compact")[2].get_text(strip=True) == "6"
+
+    receipt_btn = butter_row.select_one('button[aria-label="Record Receipt"]')
+    adjust_btn = butter_row.select_one('button[aria-label="Adjust Stock"]')
+    order_btn = butter_row.select_one('button[aria-label="Adjust On Order"]')
+    assert receipt_btn["data-open-stock-dialog"] == "kw-stock-receipt-dialog"
+    assert adjust_btn["data-open-stock-dialog"] == "kw-stock-adjust-dialog"
+    assert order_btn["data-open-stock-dialog"] == "kw-stock-on-order-dialog"
+    assert order_btn["data-current-on-order"] == "6"
+    for btn in (receipt_btn, adjust_btn, order_btn):
+        assert btn["data-product-id"] == BUTTER
+        assert btn["data-version"] == "2"
+        assert btn["data-product-name"] == "Butter"
+        assert btn.select_one("svg") is not None
+
+    removed_row = table.select_one('tr[data-product-id="PRODUCT#removed"]')
+    assert removed_row is not None
+    assert "Removed from catalog" in removed_row.get_text()
+    assert removed_row.select_one("button[data-open-stock-dialog]") is None
+
+    for did, err_id, post_suffix in (
+        ("kw-stock-receipt-dialog", "kw-stock-dialog-error-receipt", "/receipts"),
+        ("kw-stock-adjust-dialog", "kw-stock-dialog-error-adjust", "/adjustments"),
+        ("kw-stock-on-order-dialog", "kw-stock-dialog-error-on-order", "/council-on-order"),
+    ):
+        dlg = soup.select_one(f"dialog#{did}.kw-dialog")
+        assert dlg is not None
+        form = dlg.select_one("form")
+        assert form["hx-post"] == f"/api/ui/inventory/unit-campaigns/{UC_BARE}{post_suffix}"
+        assert form["hx-target"] == "#kw-uc-tab-panel"
+        assert form["hx-swap"] == "innerHTML"
+        for attr in ("hx-target-409", "hx-target-422", "hx-target-error"):
+            assert form[attr] == f"#{err_id}"
+        err_div = dlg.select_one(f"div#{err_id}[data-dialog-error]")
+        assert err_div is not None
+        for hidden in ("productId", "expectedVersion", "idempotencyKey"):
+            inp = dlg.select_one(f'input[type="hidden"][name="{hidden}"]')
+            assert inp is not None
+        assert dlg.select_one("[data-stock-dialog-product]") is not None
+    assert soup.select_one('#kw-stock-adjust-dialog textarea[name="reason"]').has_attr("required")
+    assert not soup.select_one('#kw-stock-receipt-dialog textarea[name="reason"]').has_attr("required")
+    assert not soup.select_one('#kw-stock-on-order-dialog textarea[name="reason"]').has_attr("required")
+    assert soup.select_one("#kw-stock-on-order-dialog [data-stock-dialog-current]") is not None
+    assert soup.select_one('#kw-stock-receipt-dialog input[name="quantity"]')["min"] == "1"
+    assert soup.select_one('#kw-stock-adjust-dialog input[name="quantityDelta"]') is not None
+
+    # Physical stock basis swaps primary/secondary labels.
+    _units().update_item(
+        Key={"pk": UNIT_PK, "sk": "METADATA"},
+        UpdateExpression="SET councilNeedBasis = :b",
+        ExpressionAttributeValues={":b": "PHYSICAL_STOCK"},
+    )
+    resp_phys = _ui_call("GET", f"{BASE_UI}/stock")
+    soup_phys = BeautifulSoup(resp_phys["body"], "html.parser")
+    detail_phys = [th.get_text(strip=True) for th in soup_phys.select("th.kw-stock-col-detail")]
+    assert "Council Need (Physical Stock)" in detail_phys and "Council Need (After Assignments)" in detail_phys
+
+    # Empty catalog products state.
+    _catalogs().update_item(
+        Key={"catalogId": CATALOG_ID},
+        UpdateExpression="SET products = :p",
+        ExpressionAttributeValues={":p": []},
+    )
+    _ledger().delete_item(Key={"pk": UC_PK, "sk": "CUSTODY#PROFILE#ghost#PRODUCT#removed"})
+    _ledger().delete_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_2}#{BUTTER}"})
+    _ledger().delete_item(Key={"pk": UC_PK, "sk": f"BAL#{BUTTER}"})
+    _ledger().delete_item(Key={"pk": UC_PK, "sk": f"ALLOC#{BUTTER}#EVENT#e1"})
+    resp_empty = _ui_call("GET", f"{BASE_UI}/stock")
+    assert resp_empty["statusCode"] == 200
+    assert "No catalog products found" in resp_empty["body"]
+
+    # Legacy panel route retired.
+    legacy = _ui_call("GET", f"{BASE_UI}/panel")
+    assert legacy["statusCode"] in (404, 405)
+
+
+def test_stock_modal_mutations_success_inline_errors_and_ooc() -> None:
+    _seed_base(basis="PHYSICAL_STOCK")
+    # Receipt 201-equivalent UI 200.
+    rcpt = _ui_call(
         "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/receipts",
+        f"{BASE_UI}/receipts",
+        form={"productId": BUTTER, "quantity": "10", "expectedVersion": "0", "reason": "Opening"},
+    )
+    assert rcpt["statusCode"] == 200
+    assert "Receipt recorded" in rcpt["body"]
+    assert "HX-Retarget" not in rcpt["headers"]
+    assert "data-kw-unit-campaign-panel" in rcpt["body"]
+
+    # VERSION_MISMATCH inside modal -> 409 validation_alert (no retarget), input preserved via modal staying open.
+    stale_rcpt = _ui_call(
+        "POST",
+        f"{BASE_UI}/receipts",
         form={"productId": BUTTER, "quantity": "1", "expectedVersion": "0"},
     )
-    assert stale["statusCode"] == 409
-    assert stale["headers"]["HX-Retarget"] == "#kw-uc-tab-panel"
-    assert stale["headers"]["HX-Reswap"] == "innerHTML"
-    assert "updated elsewhere" in stale["body"]
-    stale_soup = BeautifulSoup(stale["body"], "html.parser")
-    inv_err = stale_soup.select_one("#kw-inventory-error")
-    assert inv_err is not None and inv_err.get_text(strip=True) == ""
-    assert stale_soup.select_one(".kw-callout--warning") is not None
+    assert stale_rcpt["statusCode"] == 409
+    assert "HX-Retarget" not in stale_rcpt["headers"]
+    assert "kw-callout--error" in stale_rcpt["body"]
+    assert "kw-stock-table" not in stale_rcpt["body"]
 
-    # Non-version 409 (e.g., INSUFFICIENT_SELLABLE_STOCK) returns validation alert.
-    short = _ui_call(
+    # Non-version CONFLICT (adjustment exceeding sellable) -> 409 inline alert.
+    short_adj = _ui_call(
         "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/adjustments",
-        form={"productId": BUTTER, "quantityDelta": "-99", "reason": "Too big", "expectedVersion": "1"},
+        f"{BASE_UI}/adjustments",
+        form={"productId": BUTTER, "quantityDelta": "-99", "reason": "Too much", "expectedVersion": "1"},
     )
-    assert short["statusCode"] == 409
-    assert "Insufficient sellable Kernel stock" in short["body"]
+    assert short_adj["statusCode"] == 409
+    assert "Insufficient sellable Kernel stock" in short_adj["body"]
 
-    # 422 validation alert on blank adjustment reason.
-    bad = _ui_call(
+    # INVALID_INPUT blank adjustment reason -> 422 inline alert.
+    blank_reason = _ui_call(
         "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/adjustments",
+        f"{BASE_UI}/adjustments",
         form={"productId": BUTTER, "quantityDelta": "-1", "reason": "  ", "expectedVersion": "1"},
     )
-    assert bad["statusCode"] == 422
+    assert blank_reason["statusCode"] == 422
+    assert "kw-callout--error" in blank_reason["body"]
 
-    # Valid adjustment & council-on-order.
+    # Non-integer quantityDelta parse error inside payload lambda -> 422 inline alert.
+    bad_int = _ui_call(
+        "POST",
+        f"{BASE_UI}/adjustments",
+        form={"productId": BUTTER, "quantityDelta": "abc", "reason": "r", "expectedVersion": "1"},
+    )
+    assert bad_int["statusCode"] == 422
+
+    # Valid adjustment and signed council-on-order delta (positive & negative, 409 below zero, 422 zero delta).
     adj = _ui_call(
         "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/adjustments",
+        f"{BASE_UI}/adjustments",
         form={"productId": BUTTER, "quantityDelta": "-2", "reason": "Gift", "expectedVersion": "1"},
     )
-    assert adj["statusCode"] == 200
+    assert adj["statusCode"] == 200 and "Inventory adjustment recorded" in adj["body"]
+
     coo = _ui_call(
         "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/council-on-order",
-        form={"productId": BUTTER, "councilOnOrderQty": "5", "expectedVersion": "2"},
+        f"{BASE_UI}/council-on-order",
+        form={"productId": BUTTER, "quantityDelta": "5", "expectedVersion": "2"},
     )
-    assert coo["statusCode"] == 200
+    assert coo["statusCode"] == 200 and "Council on order updated" in coo["body"]
+    coo_dec = _ui_call(
+        "POST",
+        f"{BASE_UI}/council-on-order",
+        form={"productId": BUTTER, "quantityDelta": "-2", "expectedVersion": "3"},
+    )
+    assert coo_dec["statusCode"] == 200
+    coo_below = _ui_call(
+        "POST",
+        f"{BASE_UI}/council-on-order",
+        form={"productId": BUTTER, "quantityDelta": "-10", "expectedVersion": "4"},
+    )
+    assert coo_below["statusCode"] == 409
+    coo_zero = _ui_call(
+        "POST",
+        f"{BASE_UI}/council-on-order",
+        form={"productId": BUTTER, "quantityDelta": "0", "expectedVersion": "4"},
+    )
+    assert coo_zero["statusCode"] == 422
 
-    # Issue custody twice without explicit expectedCustodyVersion (auto-resolves server version).
-    issue1 = _ui_call(
-        "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/custody/issue",
-        form={"profileId": SCOUT_1, "productId": BUTTER, "quantity": "2", "expectedBalanceVersion": "3"},
+    # Non-handled AppError (unknown product -> INVALID_INPUT is handled; NOT_FOUND re-raises -> 404).
+    missing_catalog = patch.object(
+        rest_inventory, "_load_catalog", side_effect=AppError(ErrorCode.NOT_FOUND, "Catalog gone")
     )
-    assert issue1["statusCode"] == 200
-    issue2 = _ui_call(
-        "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/custody/issue",
-        form={"profileId": SCOUT_1, "productId": BUTTER, "quantity": "1", "expectedBalanceVersion": "4"},
+    with missing_catalog:
+        nf = _ui_call(
+            "POST",
+            f"{BASE_UI}/receipts",
+            form={"productId": BUTTER, "quantity": "1", "expectedVersion": "1"},
+        )
+    assert nf["statusCode"] == 404
+
+
+def test_custody_tab_issue_dialog_grouping_banner_and_batch_returns() -> None:
+    _seed_base(is_active=False)
+    _seed_bal(BUTTER, 10, version=2)
+    _seed_bal(CARAMEL, 5, version=1)
+    _seed_custody(SCOUT_1, BUTTER, 3, version=2)
+    _seed_custody(SCOUT_1, CARAMEL, 2, version=1)
+    _seed_custody(SCOUT_2, BUTTER, 4, version=3)
+    _seed_custody(SCOUT_2, "PRODUCT#removed", 1, version=1)
+
+    page = _ui_call("GET", f"{BASE_UI}/custody")
+    assert page["statusCode"] == 200
+    body = page["body"]
+    _assert_clean_urls_and_hygiene(body)
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
+    soup = BeautifulSoup(body, "html.parser")
+
+    issue_trigger = soup.select_one("button[data-open-custody-issue-dialog]")
+    assert issue_trigger is not None and "Issue Stock to Scout" in issue_trigger.get_text()
+
+    dlg = soup.select_one("dialog#kw-issue-custody-dialog.kw-dialog")
+    assert dlg is not None
+    form = dlg.select_one("form")
+    for attr in ("hx-target-422", "hx-target-409", "hx-target-error"):
+        target = form[attr].lstrip("#")
+        assert dlg.select_one(f'[id="{target}"][data-dialog-error]') is not None
+    scout_opts = [o["value"] for o in dlg.select('select[name="profileId"] option')]
+    assert SCOUT_1 in scout_opts and SCOUT_2 not in scout_opts
+    prod_opts = dlg.select('select[name="productId"] option[data-version]')
+    assert {o["value"] for o in prod_opts} == {BUTTER, CARAMEL}
+    assert all(o["data-version"] for o in prod_opts)
+    assert dlg.select_one('input[type="hidden"][name="expectedBalanceVersion"]') is not None
+    assert dlg.select_one('input[type="hidden"][name="idempotencyKey"]') is not None
+    assert dlg.select_one('input[name="quantity"]')["min"] == "1"
+    assert not dlg.select_one('textarea[name="reason"]').has_attr("required")
+
+    # Amber banner with anchor to removed scout card.
+    banner = soup.select_one(".kw-alert-amber")
+    assert banner is not None
+    anchor = banner.select_one("a")
+    assert anchor["href"] == f"#kw-custody-scout-{SCOUT_2_BARE}"
+
+    cards = soup.select("article.kw-custody-scout-card")
+    assert len(cards) == 2
+    first_heading = cards[0].select_one("h3").get_text(strip=True)
+    assert first_heading.endswith("· 5 in custody")
+    removed_card = soup.select_one(f"#kw-custody-scout-{SCOUT_2_BARE}")
+    assert removed_card is not None
+    assert "REMOVED" in removed_card.get_text()
+    assert "Blake Scout · 5 in custody" in removed_card.get_text()
+
+    return_form = removed_card.select_one("form")
+    assert return_form["hx-post"] == f"/api/ui/inventory/unit-campaigns/{UC_BARE}/custody/return"
+    assert return_form.select_one('input[type="hidden"][name="profileId"]')["value"] == SCOUT_2
+    for attr in ("hx-target-422", "hx-target-409", "hx-target-error"):
+        err_sel = return_form[attr].lstrip("#")
+        assert removed_card.select_one(f"#{err_sel}") is not None
+    qty_inputs = return_form.select('input[name="quantity"]')
+    assert len(qty_inputs) == 2
+    for qi in qty_inputs:
+        assert qi["min"] == "1" and not qi.has_attr("required")
+        assert not qi.get("value")
+    assert return_form.select_one('input[name="productId"]') is not None
+    assert return_form.select_one('input[name="expectedBalanceVersion"]') is not None
+    assert return_form.select_one('input[name="expectedCustodyVersion"]') is not None
+    assert return_form.select_one('textarea[name="reason"]') is not None
+    assert "Return to Unit stock" in return_form.select_one('button[type="submit"]').get_text()
+
+    # Atomic multi-product form return from SCOUT_1 card (BUTTER qty 2, CARAMEL blank skipped).
+    form_multi = [
+        ("profileId", SCOUT_1),
+        ("productId", BUTTER),
+        ("quantity", "2"),
+        ("expectedBalanceVersion", "2"),
+        ("expectedCustodyVersion", "2"),
+        ("productId", CARAMEL),
+        ("quantity", ""),
+        ("expectedBalanceVersion", "1"),
+        ("expectedCustodyVersion", "1"),
+        ("reason", "Scout returned butter"),
+    ]
+    resp_ret = _ui_form_pairs(f"{BASE_UI}/custody/return", form_multi)
+    assert resp_ret["statusCode"] == 200
+    assert "Scout custody returned" in resp_ret["body"]
+    assert _ledger().get_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_1}#{BUTTER}"})["Item"]["withScoutQty"] == 1
+    assert _ledger().get_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_1}#{CARAMEL}"})["Item"]["withScoutQty"] == 2
+
+    # All blank/zero quantities on batch form -> 422 validation alert with exact message.
+    blank_resp = _ui_form_pairs(
+        f"{BASE_UI}/custody/return", [("profileId", SCOUT_2), ("productId", BUTTER), ("quantity", "")]
     )
-    assert issue2["statusCode"] == 200
-    # Issue with explicit custody version also works.
-    issue3 = _ui_call(
+    assert blank_resp["statusCode"] == 422
+    assert "Enter at least one return quantity" in blank_resp["body"]
+
+    # Single-product JSON form and batch JSON forwarded cleanly; stale version -> 409 inline; insufficient -> 409.
+    butter_ver = int(_ledger().get_item(Key={"pk": UC_PK, "sk": f"BAL#{BUTTER}"})["Item"]["version"])
+    single_json = _ui_call(
         "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/custody/issue",
-        form={
-            "profileId": SCOUT_1,
-            "productId": BUTTER,
-            "quantity": "1",
-            "expectedBalanceVersion": "5",
-            "expectedCustodyVersion": "2",
+        f"{BASE_UI}/custody/return",
+        json_body={"profileId": SCOUT_2, "productId": BUTTER, "quantity": 1, "expectedBalanceVersion": butter_ver},
+    )
+    assert single_json["statusCode"] == 200
+    batch_json = _ui_call(
+        "POST",
+        f"{BASE_UI}/custody/return",
+        json_body={
+            "profileId": SCOUT_2,
+            "items": [{"productId": "PRODUCT#removed", "quantity": 1}],
         },
     )
-    assert issue3["statusCode"] == 200
+    assert batch_json["statusCode"] == 200
 
-    # Custody return.
-    ret = _ui_call(
+    # Custody issue modal success + 422 inline + 409 inline.
+    issue_ok = _ui_call(
         "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/custody/return",
-        form={
-            "profileId": SCOUT_1,
-            "productId": BUTTER,
-            "quantity": "1",
-            "expectedBalanceVersion": "6",
-            "expectedCustodyVersion": "3",
-        },
+        f"{BASE_UI}/custody/issue",
+        form={"profileId": SCOUT_1, "productId": CARAMEL, "quantity": "1", "expectedBalanceVersion": "1"},
     )
-    assert ret["statusCode"] == 200
-    assert "Scout custody returned" in ret["body"]
+    assert issue_ok["statusCode"] == 200
+    assert "Scout custody issued" in issue_ok["body"]
+    assert "kw-custody-scout-card" in issue_ok["body"]
 
-    # Movements pagination partial.
-    m1 = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/movements", query={"limit": "2"})
-    assert m1["statusCode"] == 200
-    assert "Load More" in m1["body"]
-    soup = BeautifulSoup(m1["body"], "html.parser")
-    hx_get = soup.select_one("button[hx-get]")["hx-get"]
-    next_token = re.search(r"nextToken=([^&]+)", hx_get).group(1)
-    from urllib.parse import unquote
-
-    m2 = _ui_call(
-        "GET",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/movements",
-        query={"limit": "2", "nextToken": unquote(next_token), "append": "1"},
+    issue_bad_scout = _ui_call(
+        "POST",
+        f"{BASE_UI}/custody/issue",
+        form={"profileId": SCOUT_2, "productId": CARAMEL, "quantity": "1", "expectedBalanceVersion": "2"},
     )
-    assert m2["statusCode"] == 200
-    assert 'id="kw-movements-load-more"' in m2["body"]
-    assert "hx-swap-oob=" in m2["body"]
-    assert "<table" not in m2["body"]
+    assert issue_bad_scout["statusCode"] == 409
+    assert "Cannot issue custody to a removed Scout" in issue_bad_scout["body"]
 
-    # Fulfillment append mode returns article cards + OOB load-more wrapper.
-    _seed_order(order_id="ORDER#camp-1#o-1")
-    _seed_order(order_id="ORDER#camp-1#o-2")
-    f1 = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/fulfillment", query={"limit": "1"})
-    assert f1["statusCode"] == 200
-    assert "Load More Orders" in f1["body"]
-    f_soup = BeautifulSoup(f1["body"], "html.parser")
-    f_token = re.search(r"nextToken=([^&]+)", f_soup.select_one("button[hx-get]")["hx-get"]).group(1)
-    f2 = _ui_call(
-        "GET",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/fulfillment",
-        query={"limit": "1", "nextToken": unquote(f_token), "append": "1"},
+    issue_bad_int = _ui_call(
+        "POST",
+        f"{BASE_UI}/custody/issue",
+        form={"profileId": SCOUT_1, "productId": CARAMEL, "quantity": "abc", "expectedBalanceVersion": "2"},
     )
-    assert f2["statusCode"] == 200
-    assert 'id="kw-orders-load-more"' in f2["body"]
-    assert "hx-swap-oob=" in f2["body"]
-    assert "data-kw-unit-campaign-panel" not in f2["body"]
+    assert issue_bad_int["statusCode"] == 422
+
+    # After removing all REMOVED scout custody, amber banner disappears.
+    _ledger().delete_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_2}#{BUTTER}"})
+    _ledger().delete_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_2}#PRODUCT#removed"})
+    page_clean = _ui_call("GET", f"{BASE_UI}/custody")
+    assert BeautifulSoup(page_clean["body"], "html.parser").select_one(".kw-alert-amber") is None
+
+    # Custody empty state.
+    _ledger().delete_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_1}#{BUTTER}"})
+    _ledger().delete_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_1}#{CARAMEL}"})
+    page_empty = _ui_call("GET", f"{BASE_UI}/custody")
+    assert "No Scouts currently hold" in page_empty["body"]
 
 
-def test_ui_fulfillment_redaction_actions_and_conflicts() -> None:
+def test_fulfillment_tab_redaction_modals_clean_urls_and_actions() -> None:
     _seed_base()
-    # Empty state.
-    empty = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/fulfillment")
+    empty = _ui_call("GET", f"{BASE_UI}/fulfillment")
     assert empty["statusCode"] == 200
     assert "No individual Scout orders" in empty["body"]
+    assert BeautifulSoup(empty["body"], "html.parser").select_one("#kw-fulfill-line-dialog") is not None
 
-    _seed_order()
-    # Seed enough stock.
-    _ui_call(
-        "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/receipts",
-        form={"productId": BUTTER, "quantity": "5", "expectedVersion": "0"},
-    )
-
-    page = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/fulfillment")
+    fulfillments = [
+        {
+            "fulfillmentId": "ful-ks-1",
+            "recordType": "FULFILLMENT",
+            "lineItemId": "line-1",
+            "productId": BUTTER,
+            "quantity": 1,
+            "source": "KERNEL_STOCK",
+            "movementId": "m-ks-1",
+            "actorAccountId": f"ACCOUNT#{OWNER_SUB}",
+            "actorLabel": "admin@example.com",
+            "createdAt": "2026-10-01T00:30:00Z",
+            "reason": "",
+        },
+        {
+            "fulfillmentId": "ful-sc-1",
+            "recordType": "FULFILLMENT",
+            "lineItemId": "line-1",
+            "productId": BUTTER,
+            "quantity": 1,
+            "source": "SCOUT_CUSTODY",
+            "movementId": "m-sc-1",
+            "actorAccountId": f"ACCOUNT#{OWNER_SUB}",
+            "actorLabel": "admin@example.com",
+            "createdAt": "2026-10-01T01:00:00Z",
+            "reason": "",
+        },
+        {
+            "fulfillmentId": "ful-cd-1",
+            "recordType": "FULFILLMENT",
+            "lineItemId": "line-1",
+            "productId": BUTTER,
+            "quantity": 1,
+            "source": "COUNCIL_DIRECT",
+            "movementId": "m-cd-1",
+            "actorAccountId": f"ACCOUNT#{OWNER_SUB}",
+            "actorLabel": "admin@example.com",
+            "createdAt": "2026-10-01T02:00:00Z",
+            "reason": "",
+        },
+        {
+            "fulfillmentId": "rev-sc-1",
+            "recordType": "REVERSAL",
+            "reversalOfFulfillmentId": "ful-sc-1",
+            "lineItemId": "line-1",
+            "productId": BUTTER,
+            "quantity": 1,
+            "source": "SCOUT_CUSTODY",
+            "movementId": "m-rev-1",
+            "actorAccountId": f"ACCOUNT#{OWNER_SUB}",
+            "actorLabel": "admin@example.com",
+            "createdAt": "2026-10-01T03:00:00Z",
+            "reason": "Undone",
+        },
+    ]
+    _seed_order(fv=3, fulfilled=2, fulfillments=fulfillments)
+    page = _ui_call("GET", f"{BASE_UI}/fulfillment")
     assert page["statusCode"] == 200
+    body = page["body"]
+    _assert_clean_urls_and_hygiene(body)
     for pii in (
         "Confidential Buyer",
         "3035550111",
@@ -510,122 +986,301 @@ def test_ui_fulfillment_redaction_actions_and_conflicts() -> None:
         "1 Private Way",
         "Private note",
         "private-receipt-token",
+        "totalAmountCents",
     ):
-        assert pii not in page["body"]
-    assert f'data-testid="fulfill-form-{ORDER_1}-line-1"' in page["body"]
+        assert pii not in body
 
-    # Fulfill partial quantity first so status chip derives from line progress, not order.status.
-    partial = _ui_call(
+    soup = BeautifulSoup(body, "html.parser")
+    heading = soup.select_one("h3").get_text(strip=True)
+    assert heading.startswith("Avery ") and "Ordered Oct 1, 2026" in heading and ORDER_1 not in heading
+
+    hist_text = soup.get_text()
+    assert "Kernel Stock" in hist_text
+    assert "Council Direct" in hist_text and "Scout Custody" in hist_text
+    assert "Reversal" in hist_text and "-1" in hist_text
+    assert soup.select_one('tr[data-fulfillment-id="ful-sc-1"]') is not None
+    # Already-reversed fulfillment shows Reversed chip instead of Reverse button.
+    rev_row = soup.select_one('tr[data-fulfillment-id="ful-sc-1"]')
+    assert rev_row.select_one("button[data-open-reverse-dialog]") is None
+    assert "Reversed" in rev_row.get_text()
+
+    reverse_btns = soup.select("button[data-open-reverse-dialog]")
+    assert reverse_btns and all("data-summary" in b.attrs and "data-expected-version" in b.attrs for b in reverse_btns)
+
+    # Dialog contracts.
+    f_dlg = soup.select_one("dialog#kw-fulfill-line-dialog.kw-dialog")
+    f_form = f_dlg.select_one("form")
+    for attr in ("hx-target-409", "hx-target-422", "hx-target-error"):
+        err_target = f_dlg.select_one(f_form[attr])
+        assert err_target is not None and err_target.has_attr("data-dialog-error")
+    src_sel = f_dlg.select('select[name="source"] option')
+    assert [o["value"] for o in src_sel] == ["", "KERNEL_STOCK", "COUNCIL_DIRECT"]
+    assert [o.get_text() for o in src_sel] == ["", "Kernel Stock", "Council Direct"]
+    assert f_dlg.select_one("[data-fulfill-dialog-summary]") is not None
+    for name in ("lineItemId", "expectedFulfillmentVersion", "idempotencyKey"):
+        assert f_dlg.select_one(f'input[type="hidden"][name="{name}"]') is not None
+
+    r_dlg = soup.select_one("dialog#kw-reverse-fulfillment-dialog.kw-dialog")
+    r_form = r_dlg.select_one("form")
+    for attr in ("hx-target-409", "hx-target-422", "hx-target-error"):
+        err_target = r_dlg.select_one(r_form[attr])
+        assert err_target is not None and err_target.has_attr("data-dialog-error")
+    assert r_dlg.select_one('textarea[name="reason"]').has_attr("required")
+    assert r_dlg.select_one("[data-reverse-dialog-summary]") is not None
+    assert r_dlg.select_one('input[type="hidden"][name="expectedFulfillmentVersion"]') is not None
+    assert r_dlg.select_one('input[type="hidden"][name="idempotencyKey"]') is not None
+
+    # Fulfill via clean data-post-url (bare order suffix from url_id) -> 200 with overlay order on stale GSI.
+    _seed_bal(BUTTER, 5, version=1)
+    ful_btn = soup.select_one("button[data-open-fulfill-dialog]")
+    assert ful_btn is not None
+    assert ful_btn["data-line-item-id"] == "line-1"
+    assert ful_btn["data-expected-version"] == "3"
+    assert ful_btn["data-remaining"] == "1"
+    assert ful_btn["data-summary"]
+    assert "%23" not in ful_btn["data-post-url"]
+    assert ful_btn["data-post-url"] == f"/api/ui/inventory/unit-campaigns/{UC_BARE}/orders/{ORDER_1_BARE}/fulfill"
+    post_ful = _ui_call(
         "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        ful_btn["data-post-url"],
         form={
-            "lineItemId": "line-1",
-            "source": "KERNEL_STOCK",
-            "quantity": "1",
-            "expectedFulfillmentVersion": "0",
+            "lineItemId": ful_btn["data-line-item-id"],
+            "source": "COUNCIL_DIRECT",
+            "quantity": ful_btn["data-remaining"],
+            "expectedFulfillmentVersion": ful_btn["data-expected-version"],
         },
     )
-    assert partial["statusCode"] == 200
-    partial_soup = BeautifulSoup(partial["body"], "html.parser")
-    assert "Partially Fulfilled" in partial_soup.select_one("article").get_text()
-    for form in partial_soup.select("form"):
-        assert form.get("hx-disabled-elt") == "find button[type='submit']"
+    assert post_ful["statusCode"] == 200
+    assert "Order line fulfilled" in post_ful["body"]
+    _assert_clean_urls_and_hygiene(post_ful["body"])
 
-    # Fulfill remaining quantity so card and line show Fulfilled chip.
-    fulfilled = _ui_call(
+    # Stale fulfillment version -> 409 inline validation alert (modal stays open).
+    stale_ful = _ui_call(
         "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
-        form={
-            "lineItemId": "line-1",
-            "source": "KERNEL_STOCK",
-            "quantity": "2",
-            "expectedFulfillmentVersion": "1",
-        },
+        ful_btn["data-post-url"],
+        form={"lineItemId": "line-1", "source": "KERNEL_STOCK", "quantity": "1", "expectedFulfillmentVersion": "3"},
     )
-    assert fulfilled["statusCode"] == 200
-    assert "Order line fulfilled" in fulfilled["body"]
-    soup = BeautifulSoup(fulfilled["body"], "html.parser")
-    assert "Fulfilled" in soup.select_one("article").get_text()
-    reverse_btn = soup.select_one('button[data-testid^="reverse-btn-"]')
-    assert reverse_btn is not None
-    fid = reverse_btn["data-testid"].removeprefix("reverse-btn-")
+    assert stale_ful["statusCode"] == 409
+    assert "kw-callout--error" in stale_ful["body"] and "kw-callout--warning" not in stale_ful["body"]
 
-    # Stale fulfillment version triggers 409 refresh, keeps #kw-fulfillment-error empty, and reloads fresh order.
-    stale_list = rest_inventory.json_response({"orders": [], "nextToken": "tok-1"})
-    from unittest.mock import patch
-
-    with patch.object(rest_inventory, "list_unit_orders", return_value=stale_list):
-        stale = _ui_call(
-            "POST",
-            f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fid}/reverse",
-            form={"expectedFulfillmentVersion": "0"},
-            query={"append": "1", "nextToken": "tok-1"},
-        )
-    assert stale["statusCode"] == 409
-    assert stale["headers"]["HX-Retarget"] == "#kw-uc-tab-panel"
-    assert stale["headers"]["HX-Reswap"] == "innerHTML"
-    assert "updated elsewhere" in stale["body"]
-    assert "data-kw-unit-campaign-panel" in stale["body"]
-    assert "Version 2" in stale["body"]
-    stale_soup = BeautifulSoup(stale["body"], "html.parser")
-    fulfill_err = stale_soup.select_one("#kw-fulfillment-error")
-    assert fulfill_err is not None and fulfill_err.get_text(strip=True) == ""
-    assert stale_soup.select_one(".kw-callout--warning") is not None
-
-    # Valid reverse.
-    reversed_resp = _ui_call(
+    # Invalid manual source SCOUT_CUSTODY -> 422 inline.
+    bad_source = _ui_call(
         "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fid}/reverse",
-        form={"expectedFulfillmentVersion": "2"},
+        ful_btn["data-post-url"],
+        form={"lineItemId": "line-1", "source": "SCOUT_CUSTODY", "quantity": "1", "expectedFulfillmentVersion": "4"},
     )
-    assert reversed_resp["statusCode"] == 200
-    assert "Fulfillment reversed" in reversed_resp["body"]
-    assert "Reversed" in reversed_resp["body"]
+    assert bad_source["statusCode"] == 422
 
-    # Non-version 409 (ALREADY_REVERSED) re-raises as validation alert.
-    already = _ui_call(
+    # Missing order -> 404 (NOT_FOUND re-raised through router).
+    nf_ful = _ui_call(
         "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fid}/reverse",
-        form={"expectedFulfillmentVersion": "3"},
-    )
-    assert already["statusCode"] == 409
-    assert "already been reversed" in already["body"]
-
-    # Verify ErrorCode.NOT_FOUND path raises properly.
-    missing = _ui_call(
-        "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23missing/fulfill",
+        f"/api/ui/inventory/unit-campaigns/{UC_BARE}/orders/ORDER%23camp-1%23missing/fulfill",
         form={"lineItemId": "line-1", "source": "KERNEL_STOCK", "quantity": "1", "expectedFulfillmentVersion": "0"},
     )
-    assert missing["statusCode"] == 404
-    assert ui_inventory._is_version_mismatch(AppError(ErrorCode.CONFLICT, "x", details={"subcode": "OTHER"})) is False
+    assert nf_ful["statusCode"] == 404
+
+    # Reverse via clean Reverse button data-post-url: blank reason -> 422, valid -> 200, already reversed -> 409.
+    post_soup = BeautifulSoup(post_ful["body"], "html.parser")
+    rev_buttons = post_soup.select("button[data-open-reverse-dialog]")
+    assert rev_buttons
+    rev_btn = rev_buttons[-1]
+    rev_url = rev_btn["data-post-url"]
+    assert "%23" not in rev_url
+    blank_rev = _ui_call(
+        "POST", rev_url, form={"expectedFulfillmentVersion": rev_btn["data-expected-version"], "reason": "  "}
+    )
+    assert blank_rev["statusCode"] == 422
+    ok_rev = _ui_call(
+        "POST",
+        rev_url,
+        form={"expectedFulfillmentVersion": rev_btn["data-expected-version"], "reason": "Buyer cancelled"},
+    )
+    assert ok_rev["statusCode"] == 200
+    assert "Fulfillment reversed" in ok_rev["body"] and "Reversed" in ok_rev["body"]
+    dup_rev = _ui_call(
+        "POST",
+        rev_url,
+        form={"expectedFulfillmentVersion": str(int(rev_btn["data-expected-version"]) + 1), "reason": "Again"},
+    )
+    assert dup_rev["statusCode"] == 409 and "already been reversed" in dup_rev["body"]
+
+    # PERF-2: override_order prepends fresh mutated order when GSI list is empty.
+    fresh_fv = _orders().get_item(Key={"campaignId": CAMP_1, "orderId": ORDER_1})["Item"]["fulfillmentVersion"]
+    with patch.object(
+        rest_inventory, "list_unit_orders", return_value=rest_inventory.json_response({"orders": [], "nextToken": None})
+    ):
+        overlay_ful = _ui_call(
+            "POST",
+            ful_btn["data-post-url"],
+            form={
+                "lineItemId": "line-1",
+                "source": "KERNEL_STOCK",
+                "quantity": "1",
+                "expectedFulfillmentVersion": str(fresh_fv),
+            },
+        )
+    assert overlay_ful["statusCode"] == 200
+    assert "Butter" in overlay_ful["body"]
 
 
-def test_ui_round2_auth_before_parse_replay_overlay_and_template_attrs() -> None:
-    from unittest.mock import patch
+def _ui_form_pairs(path: str, pairs: list[tuple[str, str]], sub: str = OWNER_SUB) -> dict[str, Any]:
+    event = {
+        "httpMethod": "POST",
+        "path": path,
+        "queryStringParameters": {},
+        "headers": {
+            "content-type": "application/x-www-form-urlencoded",
+            "hx-request": "true",
+            "x-requested-with": "fetch",
+        },
+        "body": urlencode(pairs),
+        "requestContext": {
+            "requestId": "req-pairs",
+            "authorizer": {"claims": {"sub": sub, "email": "admin@example.com", "token_use": "id", "mfa": False}},
+        },
+    }
+    return rest_inventory.lambda_handler(event, None)
 
-    _seed_base(basis="PHYSICAL_STOCK")
+
+def test_fulfillment_load_more_pagination() -> None:
+    _seed_base()
+    _seed_order(order_id="ORDER#camp-1#ui-o1", sort_ts="2026-10-01T00:00:00.000000Z")
+    _seed_order(order_id="ORDER#camp-1#ui-o2", sort_ts="2026-10-02T00:00:00.000000Z")
+
+    f1 = _ui_call("GET", f"{BASE_UI}/fulfillment", query={"limit": "1"})
+    assert f1["statusCode"] == 200
+    soup = BeautifulSoup(f1["body"], "html.parser")
+    load_btn = soup.select_one("#kw-orders-load-more button")
+    assert load_btn is not None and "Load More" in load_btn.get_text()
+    assert load_btn["hx-target"] == "#kw-orders-list" and load_btn["hx-swap"] == "beforeend"
+    for attr in ("hx-target-404", "hx-target-422", "hx-target-error"):
+        assert load_btn[attr] == "#kw-fulfillment-error"
+    assert load_btn["hx-disabled-elt"] == "this"
+
+    f2 = _ui_call(
+        "GET", f"{BASE_UI}/fulfillment", query={"limit": "1", "nextToken": f1_token(f1["body"]), "append": "1"}
+    )
+    assert f2["statusCode"] == 200
+    assert "kw-orders-load-more" in f2["body"] and "hx-swap-oob=" in f2["body"]
+    assert "<article" in f2["body"] and "data-kw-unit-campaign-panel" not in f2["body"]
+    # Page 2 is ui-o1 (descending orderSortKey) and error IDs use orderId hex, not loop index.
+    assert ui_inventory._order_error_id("ORDER#camp-1#ui-o1") in f2["body"]
+
+
+def f1_token(html: str) -> str:
+    soup = BeautifulSoup(html, "html.parser")
+    hx_get = soup.select_one("#kw-orders-load-more button")["hx-get"]
+    parsed = parse_qs(urlparse(hx_get).query)
+    return parsed["nextToken"][0]
+
+
+def test_movements_tab_filters_partials_deltas_and_load_more() -> None:
+    _seed_base(timezone="America/Denver")
+    for idx in range(5):
+        _seed_mov(
+            f"mv-{idx}",
+            f"2026-10-01T1{idx}:00:00.000000Z",
+            movement_type="RECEIPT" if idx % 2 == 0 else "CUSTODY_ISSUE",
+            product_id=BUTTER if idx < 4 else CARAMEL,
+            quantity_delta=5 if idx % 2 == 0 else -2,
+            reason="Restock <b>note</b>" if idx == 4 else "",
+            profile_id=SCOUT_1 if idx % 2 else None,
+        )
+    # Seed zero-delta movement for --zero class.
+    _seed_mov(
+        "mv-zero", "2026-10-01T16:00:00.000000Z", movement_type="ORDER_FULFILLMENT_COUNCIL_DIRECT", quantity_delta=0
+    )
+
+    # Initial tab renders movements.html with both filter selects + table wrap.
+    tab = _ui_call("GET", f"{BASE_UI}/movements")
+    assert tab["statusCode"] == 200
+    _assert_clean_urls_and_hygiene(tab["body"])
+    soup = BeautifulSoup(tab["body"], "html.parser")
+    assert soup.select_one("select[name='productId']") is not None
+    type_sel = soup.select_one("select[name='movementType']")
+    assert type_sel is not None
+    assert len(type_sel.select("option")) == len(inv_d.MOVEMENT_TYPES) + 1
+    prod_sel = soup.select_one("select[name='productId']")
+    for sel in (prod_sel, type_sel):
+        assert sel["hx-get"] == f"/api/ui/inventory/unit-campaigns/{UC_BARE}/movements?partial=table"
+        assert sel["hx-target"] == "#kw-movements-table-wrap"
+        assert sel["hx-swap"] in ("outerHTML", "innerHTML")
+        for sid in ("kw-movements-product-filter", "kw-movements-type-filter"):
+            assert sid in sel["hx-include"]
+    assert soup.select_one("#kw-movements-table-wrap") is not None
+    assert soup.select_one("#kw-inventory-error") is not None
+    assert "kw-movement-delta--pos" in tab["body"] and "kw-movement-delta--neg" in tab["body"]
+    assert "kw-movement-delta--zero" in tab["body"]
+    assert inv_d.format_movement_deltas(-2, 0, 0, 2) in tab["body"]
+    assert "&lt;b&gt;note&lt;/b&gt;" in tab["body"] and "<b>note</b>" not in tab["body"]
+    assert "Oct 1, 2026" in tab["body"] and ("MDT" in tab["body"] or "MST" in tab["body"])
+
+    # Partial table with active filters returns ONLY #kw-movements-table-wrap, preserving filters in Load More URL.
+    part = _ui_call(
+        "GET",
+        f"{BASE_UI}/movements",
+        query={"partial": "table", "limit": "1", "productId": BUTTER, "movementType": "RECEIPT"},
+    )
+    assert part["statusCode"] == 200
+    part_soup = BeautifulSoup(part["body"], "html.parser")
+    assert part_soup.select_one("select") is None
+    wrap = part_soup.select_one("#kw-movements-table-wrap")
+    assert wrap is not None
+    lm_btn = part_soup.select_one("#kw-movements-load-more button")
+    assert lm_btn is not None
+    lm_qs = parse_qs(urlparse(lm_btn["hx-get"]).query)
+    assert lm_qs["productId"] == [BUTTER] and lm_qs["movementType"] == ["RECEIPT"] and lm_qs["append"] == ["1"]
+
+    # Append=1 fragment has <tr> rows and OOB load-more without table or wrap.
+    app = _ui_call(
+        "GET",
+        f"{BASE_UI}/movements",
+        query={
+            "append": "1",
+            "limit": "1",
+            "nextToken": lm_qs["nextToken"][0],
+            "productId": BUTTER,
+            "movementType": "RECEIPT",
+        },
+    )
+    assert app["statusCode"] == 200
+    assert "<tr" in app["body"] and "<table" not in app["body"]
+    assert "kw-movements-load-more" in app["body"] and 'hx-swap-oob="outerHTML"' in app["body"]
+
+    # No movements -> empty state on table fragment; bad filter -> 400/422 propagated.
+    empty = _ui_call("GET", f"{BASE_UI}/movements", query={"partial": "table", "movementType": "WE_OWE_CANCEL"})
+    assert "No inventory movements recorded yet" in empty["body"]
+    bad_filter = _ui_call("GET", f"{BASE_UI}/movements", query={"partial": "table", "movementType": "NOPE"})
+    assert bad_filter["statusCode"] in (400, 422)
+
+
+def test_movement_labels_and_template_hx_targets() -> None:
+    assert set(ui_inventory._MOVEMENT_LABELS.keys()) == inv_d.MOVEMENT_TYPES
+    _seed_base()
+    for path in ("/stock", "/custody", "/fulfillment", "/movements"):
+        resp = _ui_call("GET", f"{BASE_UI}{path}")
+        assert resp["statusCode"] == 200
+        for form in BeautifulSoup(resp["body"], "html.parser").select("form"):
+            assert form.get("hx-target-error"), (path, form)
+
+
+def test_ui_auth_before_parse_and_perf_single_verification() -> None:
+    _seed_base()
     _seed_order()
-
-    # SEC-2: unauthorized malformed POST returns 404, never 422.
     for path in (
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/receipts",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/adjustments",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/council-on-order",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/custody/issue",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/custody/return",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/f1/reverse",
+        f"{BASE_UI}/receipts",
+        f"{BASE_UI}/adjustments",
+        f"{BASE_UI}/council-on-order",
+        f"{BASE_UI}/custody/issue",
+        f"{BASE_UI}/custody/return",
+        f"{BASE_UI}/orders/{ENC_O1}/fulfill",
+        f"{BASE_UI}/orders/{ENC_O1}/fulfillments/f1/reverse",
     ):
         event = {
             "httpMethod": "POST",
             "path": path,
             "queryStringParameters": {},
-            "headers": {
-                "content-type": "application/x-www-form-urlencoded",
-                "hx-request": "true",
-                "x-requested-with": "fetch",
-            },
+            "headers": {"content-type": "application/x-www-form-urlencoded", "hx-request": "true"},
             "body": urlencode({"quantity": "not-an-int", "expectedFulfillmentVersion": "bad"}),
             "requestContext": {
                 "requestId": "req-unauth",
@@ -637,7 +1292,9 @@ def test_ui_round2_auth_before_parse_replay_overlay_and_template_attrs() -> None
         resp = rest_inventory.lambda_handler(event, None)
         assert resp["statusCode"] == 404, path
 
-    # PERF-4: single UI mutation performs exactly one admin-verification pass.
+    for path in (f"{BASE_UI}/stock", f"{BASE_UI}/custody", f"{BASE_UI}/movements", f"{BASE_UI}/fulfillment"):
+        assert _ui_call("GET", path, sub="intruder-sub")["statusCode"] == 404
+
     with patch.object(
         ui_inventory.unit_auth,
         "verify_unit_campaign_admin",
@@ -645,15 +1302,14 @@ def test_ui_round2_auth_before_parse_replay_overlay_and_template_attrs() -> None
     ) as mock_verify:
         receipt_resp = _ui_call(
             "POST",
-            f"/api/ui/inventory/unit-campaigns/{ENC_UC}/receipts",
+            f"{BASE_UI}/receipts",
             form={"productId": BUTTER, "quantity": "10", "expectedVersion": "0"},
         )
     assert receipt_resp["statusCode"] == 200
     assert mock_verify.call_count == 1
-    panel_soup = BeautifulSoup(receipt_resp["body"], "html.parser")
-    assert panel_soup.select_one(f'tr[data-product-id="{BUTTER}"]') is not None
+    assert BeautifulSoup(receipt_resp["body"], "html.parser").select_one(f'tr[data-product-id="{BUTTER}"]') is not None
 
-    # SEC-2: duplicate UI custody/issue without expectedCustodyVersion replays cleanly without double-deducting.
+    # Custody issue duplicate idempotency replay through UI returns refreshed custody.html cleanly.
     issue_form = {
         "profileId": SCOUT_1,
         "productId": BUTTER,
@@ -661,190 +1317,7 @@ def test_ui_round2_auth_before_parse_replay_overlay_and_template_attrs() -> None
         "expectedBalanceVersion": "1",
         "idempotencyKey": "ui-issue-replay-1",
     }
-    first_issue = _ui_call("POST", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/custody/issue", form=issue_form)
-    dup_issue = _ui_call("POST", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/custody/issue", form=issue_form)
-    assert first_issue["statusCode"] == 200
-    assert dup_issue["statusCode"] == 200
-    bal = _ledger().get_item(Key={"pk": UC_PK, "sk": f"BAL#{BUTTER}"})["Item"]
-    custody = _ledger().get_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_1}#{BUTTER}"})["Item"]
-    assert bal["kernelPhysicalQty"] == 8
-    assert custody["withScoutQty"] == 2
-
-    # FUNC-4: Load More buttons on _movements.html and fulfillment.html include error targets + hx-disabled-elt.
-    m_page = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/movements", query={"limit": "1"})
-    assert m_page["statusCode"] == 200
-    m_btn = BeautifulSoup(m_page["body"], "html.parser").select_one("#kw-movements-load-more button")
-    assert m_btn is not None
-    assert m_btn["hx-target-404"] == "#kw-inventory-error"
-    assert m_btn["hx-target-422"] == "#kw-inventory-error"
-    assert m_btn["hx-target-error"] == "#kw-inventory-error"
-    assert m_btn["hx-disabled-elt"] == "this"
-
-    # FUNC-6: missing line productName falls back to catalog product name on fulfillment view.
-    _orders().update_item(
-        Key={"campaignId": CAMP_1, "orderId": ORDER_1},
-        UpdateExpression="SET lineItems = :lines",
-        ExpressionAttributeValues={
-            ":lines": [{"lineItemId": "line-1", "productId": BUTTER, "quantity": 3, "fulfilledQuantity": 0}]
-        },
-    )
-    f_page = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/fulfillment")
-    assert f_page["statusCode"] == 200
-    assert "Butter" in f_page["body"]
-
-    # PERF-2: stale GSI read after fulfill still renders mutated order (remainingQuantity=2, version=1).
-    stale_list_resp = rest_inventory.json_response(
-        {
-            "orders": [
-                {
-                    "orderId": ORDER_1,
-                    "campaignId": CAMP_1,
-                    "profileId": SCOUT_1,
-                    "sellerName": "Avery",
-                    "orderDate": "2026-10-01",
-                    "status": "CONFIRMED",
-                    "fulfillmentVersion": 0,
-                    "totalAmountCents": 6000,
-                    "fulfillments": [],
-                    "lineItems": [
-                        {
-                            "lineItemId": "line-1",
-                            "productId": BUTTER,
-                            "productName": "",
-                            "quantity": 3,
-                            "fulfilledQuantity": 0,
-                            "remainingQuantity": 3,
-                        }
-                    ],
-                }
-            ],
-            "nextToken": "tok-1",
-        }
-    )
-    with patch.object(rest_inventory, "list_unit_orders", return_value=stale_list_resp):
-        fulfilled = _ui_call(
-            "POST",
-            f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
-            form={
-                "lineItemId": "line-1",
-                "source": "KERNEL_STOCK",
-                "quantity": "1",
-                "expectedFulfillmentVersion": "0",
-            },
-        )
-    assert fulfilled["statusCode"] == 200
-    f_soup = BeautifulSoup(fulfilled["body"], "html.parser")
-    article = f_soup.select_one("article")
-    assert article is not None
-    expected_order_err_id = ui_inventory._order_error_id(ORDER_1)
-    assert article.select_one(f"#{expected_order_err_id}") is not None
-    assert article.select_one(f'table tbody tr[data-product-id="{BUTTER}"]') is not None
-    fulfill_form = article.select_one(f'form[data-testid="fulfill-form-{ORDER_1}-line-1"]')
-    assert fulfill_form is not None
-    assert fulfill_form["hx-target-404"] == f"#{expected_order_err_id}"
-    assert fulfill_form["hx-target-409"] == f"#{expected_order_err_id}"
-    assert fulfill_form["hx-target-422"] == f"#{expected_order_err_id}"
-    assert fulfill_form.select_one('input[name="expectedFulfillmentVersion"]')["value"] == "1"
-    assert "Version 1" in article.get_text()
-    hist_row = article.select_one("tr[data-fulfillment-id]")
-    assert hist_row is not None
-    assert hist_row["data-source"] == "KERNEL_STOCK"
-    assert hist_row["data-record-type"] == "FULFILLMENT"
-    rev_form = hist_row.select_one("form")
-    assert rev_form is not None
-    assert rev_form["hx-target-404"] == f"#{expected_order_err_id}"
-    assert rev_form["hx-target-409"] == f"#{expected_order_err_id}"
-    assert rev_form["hx-target-422"] == f"#{expected_order_err_id}"
-    f_btn = f_soup.select_one("#kw-orders-load-more button")
-    assert f_btn is not None
-    assert f_btn["hx-target-404"] == "#kw-fulfillment-error"
-    assert f_btn["hx-target-422"] == "#kw-fulfillment-error"
-    assert f_btn["hx-target-error"] == "#kw-fulfillment-error"
-    assert f_btn["hx-disabled-elt"] == "this"
-
-    # PERF-2: empty GSI lag response still renders mutated order via override_order prepend.
-    empty_list_resp = rest_inventory.json_response({"orders": [], "nextToken": None})
-    fid = hist_row["data-fulfillment-id"]
-    with patch.object(rest_inventory, "list_unit_orders", return_value=empty_list_resp):
-        reversed_resp = _ui_call(
-            "POST",
-            f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fid}/reverse",
-            form={"expectedFulfillmentVersion": "1"},
-        )
-    assert reversed_resp["statusCode"] == 200
-    assert ORDER_1 in reversed_resp["body"]
-    assert "Version 2" in reversed_resp["body"]
-
-    # OCR: append_mode uses orderId-based error IDs instead of loop.index to prevent page-2 collisions.
-    page2_resp = rest_inventory.json_response(
-        {
-            "orders": [
-                {
-                    "orderId": "ORDER#camp-1#page2",
-                    "campaignId": CAMP_1,
-                    "profileId": SCOUT_1,
-                    "sellerName": "Avery",
-                    "orderDate": "2026-10-02",
-                    "status": "CONFIRMED",
-                    "fulfillmentVersion": 0,
-                    "totalAmountCents": 2000,
-                    "fulfillments": [],
-                    "lineItems": [],
-                }
-            ],
-            "nextToken": None,
-        }
-    )
-    with patch.object(rest_inventory, "list_unit_orders", return_value=page2_resp):
-        append_resp = _ui_call(
-            "GET",
-            f"/api/ui/inventory/unit-campaigns/{ENC_UC}/fulfillment",
-            query={"append": "1", "nextToken": "tok-1"},
-        )
-    assert append_resp["statusCode"] == 200
-    a_soup = BeautifulSoup(append_resp["body"], "html.parser")
-    assert a_soup.select_one(f"#{ui_inventory._order_error_id('ORDER#camp-1#page2')}") is not None
-    assert a_soup.select_one("#kw-order-error-1") is None
-
-
-def test_movement_labels_cover_all_domain_types_and_hx_target_error() -> None:
-    from src.domain import inventory as inv_d
-
-    assert set(ui_inventory._MOVEMENT_LABELS.keys()) == inv_d.MOVEMENT_TYPES
-    _seed_base(basis="PHYSICAL_STOCK")
-    _seed_order()
-    _ledger().put_item(
-        Item={
-            "pk": UC_PK,
-            "sk": f"CUSTODY#{SCOUT_2}#{BUTTER}",
-            "profileId": SCOUT_2,
-            "campaignId": CAMP_2,
-            "productId": BUTTER,
-            "withScoutQty": 1,
-            "version": 1,
-        }
-    )
-    panel = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/panel")
-    assert panel["statusCode"] == 200
-    for form in BeautifulSoup(panel["body"], "html.parser").select("form"):
-        assert form.get("hx-target-error"), form
-
-    _ui_call(
-        "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/receipts",
-        form={"productId": BUTTER, "quantity": "3", "expectedVersion": "0"},
-    )
-    _ui_call(
-        "POST",
-        f"/api/ui/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
-        form={
-            "lineItemId": "line-1",
-            "source": "KERNEL_STOCK",
-            "quantity": "1",
-            "expectedFulfillmentVersion": "0",
-        },
-    )
-    fulfill = _ui_call("GET", f"/api/ui/inventory/unit-campaigns/{ENC_UC}/fulfillment")
-    assert fulfill["statusCode"] == 200
-    for form in BeautifulSoup(fulfill["body"], "html.parser").select("form"):
-        assert form.get("hx-target-error"), form
+    first_issue = _ui_call("POST", f"{BASE_UI}/custody/issue", form=issue_form)
+    dup_issue = _ui_call("POST", f"{BASE_UI}/custody/issue", form=issue_form)
+    assert first_issue["statusCode"] == 200 and dup_issue["statusCode"] == 200
+    assert _ledger().get_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_1}#{BUTTER}"})["Item"]["withScoutQty"] == 2

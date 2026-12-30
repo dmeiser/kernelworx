@@ -268,6 +268,10 @@ def test_helper_edge_cases() -> None:
         "actorLabel": "a@example.com",
         "reason": "",
         "occurredAt": "2026-10-01T00:00:00Z",
+        "physicalDelta": 2,
+        "soldInPossessionDelta": 0,
+        "councilOnOrderDelta": 0,
+        "custodyDelta": 0,
     }
     movement = unit_ledger.build_movement_item(
         unit_campaign_pk=UC_PK,
@@ -409,6 +413,7 @@ def test_inventory_get_ss_sm_10_and_extras() -> None:
             "productId": BUTTER,
             "status": "OPEN",
             "remainingQty": 4,
+            "version": 1,
         }
     )
     _ledger().put_item(
@@ -598,10 +603,10 @@ def test_receipts_adjustments_council_on_order_and_idempotency() -> None:
     assert a_neg["balance"]["kernelPhysicalQty"] == 6
     assert a_neg["balance"]["version"] == 3
 
-    # Council on order update (existing Update branch + idempotency replay).
+    # Council on order signed delta update (existing Update branch + idempotency replay).
     coo_body = {
         "productId": BUTTER,
-        "councilOnOrderQty": 10,
+        "quantityDelta": 10,
         "reason": "Council PO",
         "expectedVersion": 3,
         "idempotencyKey": "coo-1",
@@ -610,10 +615,44 @@ def test_receipts_adjustments_council_on_order_and_idempotency() -> None:
     assert status == 200
     assert coo["balance"]["councilOnOrderQty"] == 10
     assert coo["movement"]["quantityDelta"] == 10
+    assert coo["movement"]["councilOnOrderDelta"] == 10
+    assert coo["movement"]["physicalDelta"] == 0
+    assert coo["movement"]["movementType"] == "COUNCIL_ON_ORDER_ADJUSTMENT"
     assert coo["movement"]["newCouncilOnOrderQty"] == 10
     status, coo_replay = _call("PATCH", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/council-on-order", body=coo_body)
     assert status == 200
     assert coo_replay == coo
+
+    # Negative signed delta reduces councilOnOrderQty.
+    status, coo_neg = _call(
+        "PATCH",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/council-on-order",
+        body={"productId": BUTTER, "quantityDelta": -4, "expectedVersion": 4},
+    )
+    assert status == 200
+    assert coo_neg["balance"]["councilOnOrderQty"] == 6
+    assert coo_neg["movement"]["councilOnOrderDelta"] == -4
+    assert coo_neg["movement"]["newCouncilOnOrderQty"] == 6
+
+    # Zero delta or legacy field rejected with 400 INVALID_INPUT.
+    for bad_body in (
+        {"productId": BUTTER, "quantityDelta": 0, "expectedVersion": 5},
+        {"productId": BUTTER, "councilOnOrderQty": 5, "expectedVersion": 5},
+        {"productId": BUTTER, "quantityDelta": "3", "expectedVersion": 5},
+    ):
+        st_bad_coo, bad_coo = _call(
+            "PATCH", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/council-on-order", body=bad_body
+        )
+        assert st_bad_coo == 400 and bad_coo["errorCode"] == ErrorCode.INVALID_INPUT
+
+    # Negative result rejected with 409 CONFLICT INSUFFICIENT_COUNCIL_ON_ORDER.
+    st_below, below = _call(
+        "PATCH",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/council-on-order",
+        body={"productId": BUTTER, "quantityDelta": -7, "expectedVersion": 5},
+    )
+    assert st_below == 409
+    assert below["error"]["details"]["subcode"] == "INSUFFICIENT_COUNCIL_ON_ORDER"
 
     # Council on order Put branch for brand new balance row.
     _catalogs().update_item(
@@ -626,12 +665,21 @@ def test_receipts_adjustments_council_on_order_and_idempotency() -> None:
     status, coo_new = _call(
         "PATCH",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/council-on-order",
-        body={"productId": "PROD#kettle", "councilOnOrderQty": 7, "expectedVersion": 0},
+        body={"productId": "PROD#kettle", "quantityDelta": 7, "expectedVersion": 0},
     )
     assert status == 200
     assert coo_new["balance"]["councilOnOrderQty"] == 7
     assert coo_new["balance"]["kernelPhysicalQty"] == 0
     assert coo_new["balance"]["version"] == 1
+
+    # Brand new balance with negative delta cannot go below zero (expectedVersion=0).
+    st_new_neg, new_neg = _call(
+        "PATCH",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/council-on-order",
+        body={"productId": CARAMEL, "quantityDelta": -1, "expectedVersion": 1},
+    )
+    assert st_new_neg == 409
+    assert new_neg["error"]["details"]["subcode"] == "INSUFFICIENT_COUNCIL_ON_ORDER"
 
 
 def test_custody_issue_and_return_rules() -> None:
@@ -723,13 +771,13 @@ def test_custody_issue_and_return_rules() -> None:
     assert status == 409
     assert custody_short["error"]["details"]["subcode"] == "INSUFFICIENT_CUSTODY_STOCK"
 
-    # Deactivate UC: issue blocked, return still allowed.
+    # Deactivate UC: issue still allowed for ACTIVE members (removed Scouts still blocked), return still allowed.
     _units().update_item(
         Key={"pk": UC_PK, "sk": "METADATA"},
         UpdateExpression="SET isActive = :false",
         ExpressionAttributeValues={":false": False},
     )
-    status, inactive = _call(
+    status, inactive_issue = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
         body={
@@ -740,21 +788,33 @@ def test_custody_issue_and_return_rules() -> None:
             "expectedCustodyVersion": 2,
         },
     )
-    assert status == 409
-    assert inactive["error"]["details"]["subcode"] == "UNIT_CAMPAIGN_INACTIVE"
+    assert status == 201
+    assert inactive_issue["balance"]["kernelPhysicalQty"] == 0
+    assert inactive_issue["custody"]["withScoutQty"] == 6
+
+    st_removed_inactive, removed_inactive = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+        body={"profileId": SCOUT_2, "productId": BUTTER, "quantity": 1, "expectedBalanceVersion": 4},
+    )
+    assert st_removed_inactive == 409
+    assert removed_inactive["error"]["details"]["subcode"] == "SCOUT_NOT_ACTIVE"
 
     return_body = {
         "profileId": SCOUT_1,
         "productId": BUTTER,
         "quantity": 2,
-        "expectedBalanceVersion": 3,
-        "expectedCustodyVersion": 2,
+        "expectedBalanceVersion": 4,
+        "expectedCustodyVersion": 3,
         "idempotencyKey": "ret-1",
     }
     status, ret = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return", body=return_body)
     assert status == 201
-    assert ret["balance"]["kernelPhysicalQty"] == 3
-    assert ret["custody"]["withScoutQty"] == 3
+    assert ret["balance"]["kernelPhysicalQty"] == 2
+    assert ret["custody"]["withScoutQty"] == 4
+    assert ret["balances"] == [ret["balance"]]
+    assert ret["custodies"] == [ret["custody"]]
+    assert ret["movements"] == [ret["movement"]]
     status, ret_replay = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return", body=return_body)
     assert status == 201
     assert ret_replay == ret
@@ -933,14 +993,13 @@ def test_fulfill_and_reverse_all_sources_and_errors() -> None:
     assert status == 409
     assert err["error"]["details"]["subcode"] == "INSUFFICIENT_SELLABLE_STOCK"
 
-    # Fulfill SCOUT_CUSTODY without custody fails.
+    # Manual SCOUT_CUSTODY fulfillment is rejected with 400 INVALID_INPUT.
     status, err = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
         body={"lineItemId": "line-1", "source": "SCOUT_CUSTODY", "quantity": 1, "expectedFulfillmentVersion": 0},
     )
-    assert status == 409
-    assert err["error"]["details"]["subcode"] == "INSUFFICIENT_CUSTODY_STOCK"
+    assert status == 400 and err["errorCode"] == ErrorCode.INVALID_INPUT
 
     # Seed balance & custody, test explicit version mismatch.
     _call(
@@ -978,26 +1037,27 @@ def test_fulfill_and_reverse_all_sources_and_errors() -> None:
     status, fk = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill", body=k_body)
     assert status == 200
     assert fk["order"]["fulfillmentVersion"] == 1
+    assert "totalAmountCents" not in fk["order"] and "status" not in fk["order"]
     status, fk_replay = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill", body=k_body)
     assert status == 200
     assert fk_replay == fk
 
-    # Fulfill SCOUT_CUSTODY (Update path).
+    # Fulfill COUNCIL_DIRECT (no stock deduction, no stock version check needed).
     status, fs = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
         body={
             "lineItemId": "line-1",
-            "source": "SCOUT_CUSTODY",
+            "source": "COUNCIL_DIRECT",
             "quantity": 1,
             "expectedFulfillmentVersion": 1,
-            "expectedCustodyVersion": 1,
         },
     )
     assert status == 200
     assert fs["order"]["fulfillmentVersion"] == 2
+    assert fs["fulfillment"]["source"] == "COUNCIL_DIRECT"
 
-    # Fulfill EXTERNAL_COUNCIL.
+    # Fulfill EXTERNAL_COUNCIL normalizes to COUNCIL_DIRECT.
     status, fe = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
@@ -1005,9 +1065,32 @@ def test_fulfill_and_reverse_all_sources_and_errors() -> None:
     )
     assert status == 200
     assert fe["order"]["fulfillmentVersion"] == 3
+    assert fe["fulfillment"]["source"] == "COUNCIL_DIRECT"
+    direct_movements = [
+        m for m in _ledger().scan()["Items"] if m.get("movementType") == "ORDER_FULFILLMENT_COUNCIL_DIRECT"
+    ]
+    assert len(direct_movements) == 2
+    assert all(
+        m["physicalDelta"] == 0 and m["councilOnOrderDelta"] == 0 and m["custodyDelta"] == 0 for m in direct_movements
+    )
+
+    # Reason is required on reversal (missing, blank, non-string all 400 INVALID_INPUT).
+    rev_url = f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fs['fulfillment']['fulfillmentId']}/reverse"
+    for bad_rev_body in (
+        {"expectedFulfillmentVersion": 3},
+        {"expectedFulfillmentVersion": 3, "reason": "  "},
+        {"expectedFulfillmentVersion": 3, "reason": 5},
+    ):
+        st_bad_rev, bad_rev = _call("POST", rev_url, body=bad_rev_body)
+        assert st_bad_rev == 400 and bad_rev["errorCode"] == ErrorCode.INVALID_INPUT
 
     # Reverse KERNEL_STOCK (Update branch) + idempotency replay + ALREADY_REVERSED + INVALID_REVERSAL_TARGET.
-    rev_k_body = {"expectedFulfillmentVersion": 3, "expectedBalanceVersion": 3, "idempotencyKey": "rev-k1"}
+    rev_k_body = {
+        "expectedFulfillmentVersion": 3,
+        "expectedBalanceVersion": 3,
+        "reason": "Customer request",
+        "idempotencyKey": "rev-k1",
+    }
     status, rk = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fk['fulfillment']['fulfillmentId']}/reverse",
@@ -1026,7 +1109,7 @@ def test_fulfill_and_reverse_all_sources_and_errors() -> None:
     status, already = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fk['fulfillment']['fulfillmentId']}/reverse",
-        body={"expectedFulfillmentVersion": 4},
+        body={"expectedFulfillmentVersion": 4, "reason": "Again"},
     )
     assert status == 409
     assert already["error"]["details"]["subcode"] == "ALREADY_REVERSED"
@@ -1034,25 +1117,62 @@ def test_fulfill_and_reverse_all_sources_and_errors() -> None:
     status, bad_target = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{rk['reversal']['fulfillmentId']}/reverse",
-        body={"expectedFulfillmentVersion": 4},
+        body={"expectedFulfillmentVersion": 4, "reason": "Wrong target"},
     )
     assert status == 409
     assert bad_target["error"]["details"]["subcode"] == "INVALID_REVERSAL_TARGET"
 
-    # Reverse SCOUT_CUSTODY (Update branch) and EXTERNAL_COUNCIL (no stock write).
+    # Reverse COUNCIL_DIRECT / EXTERNAL_COUNCIL (no stock write).
     status, rs = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fs['fulfillment']['fulfillmentId']}/reverse",
-        body={"expectedFulfillmentVersion": 4, "expectedCustodyVersion": 2},
+        body={"expectedFulfillmentVersion": 4, "reason": "Council correction"},
     )
     assert status == 200
     status, re = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fe['fulfillment']['fulfillmentId']}/reverse",
-        body={"expectedFulfillmentVersion": rs["order"]["fulfillmentVersion"]},
+        body={"expectedFulfillmentVersion": rs["order"]["fulfillmentVersion"], "reason": "Council correction 2"},
     )
     assert status == 200
     assert re["order"]["fulfillmentVersion"] == 6
+
+    # Reverse pre-existing SCOUT_CUSTODY fulfillment (consumed at order creation) restores custody bucket.
+    _seed_order(
+        "ORDER#camp-1#custody-pre",
+        lines=[{"lineItemId": "l1", "productId": BUTTER, "quantity": 2, "fulfilledQuantity": 1}],
+        fulfillments=[
+            {
+                "fulfillmentId": "f-sc-pre",
+                "recordType": "FULFILLMENT",
+                "lineItemId": "l1",
+                "productId": BUTTER,
+                "quantity": 1,
+                "source": "SCOUT_CUSTODY",
+                "movementId": "m-sc-pre",
+                "actorAccountId": f"ACCOUNT#{OWNER_SUB}",
+                "actorLabel": "admin@example.com",
+                "createdAt": "2026-10-01T00:00:00Z",
+                "reason": "",
+            }
+        ],
+        fv=1,
+    )
+    custody_before = _ledger().get_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_1}#{BUTTER}"})["Item"]["withScoutQty"]
+    st_rsc, rsc = _call(
+        "POST",
+        "/api/v1/inventory/unit-campaigns/UC%23uc-inv-1/orders/ORDER%23camp-1%23custody-pre/fulfillments/f-sc-pre/reverse",
+        body={"expectedFulfillmentVersion": 1, "reason": "Return custody"},
+    )
+    assert st_rsc == 200
+    custody_after_row = _ledger().get_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_1}#{BUTTER}"})["Item"]
+    assert custody_after_row["withScoutQty"] == custody_before + 1
+    sc_rev_mov = _ledger().get_item(
+        Key={"pk": UC_PK, "sk": f"MOV#{rsc['reversal']['createdAt']}#{rsc['reversal']['movementId']}"}
+    )["Item"]
+    assert sc_rev_mov["physicalDelta"] == 0
+    assert sc_rev_mov["custodyDelta"] == 1
+    assert sc_rev_mov["reason"] == "Return custody"
 
     # Reverse Put branches when BAL# or CUSTODY# row was deleted prior to reversal.
     _ledger().delete_item(Key={"pk": UC_PK, "sk": f"BAL#{BUTTER}"})
@@ -1093,14 +1213,18 @@ def test_fulfill_and_reverse_all_sources_and_errors() -> None:
     status, rk_put = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23camp-1%23orphan/fulfillments/f-k/reverse",
-        body={"expectedFulfillmentVersion": 2},
+        body={"expectedFulfillmentVersion": 2, "reason": "Restore stock"},
     )
     assert status == 200
     assert rk_put["order"]["fulfillmentVersion"] == 3
+    rk_put_mov = _ledger().get_item(
+        Key={"pk": UC_PK, "sk": f"MOV#{rk_put['reversal']['createdAt']}#{rk_put['reversal']['movementId']}"}
+    )["Item"]
+    assert rk_put_mov["physicalDelta"] == 1 and rk_put_mov["custodyDelta"] == 0
     status, rc_put = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23camp-1%23orphan/fulfillments/f-c/reverse",
-        body={"expectedFulfillmentVersion": 3},
+        body={"expectedFulfillmentVersion": 3, "reason": "Restore custody"},
     )
     assert status == 200
     assert rc_put["order"]["fulfillmentVersion"] == 4
@@ -1156,13 +1280,13 @@ def test_idempotency_fingerprint_scopes_order_and_fulfillment_ids() -> None:
     status, _ = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23camp-1%23o1/fulfillments/{fid1}/reverse",
-        body={"expectedFulfillmentVersion": 1, "idempotencyKey": "shared-rev-key"},
+        body={"expectedFulfillmentVersion": 1, "reason": "Undo", "idempotencyKey": "shared-rev-key"},
     )
     assert status == 200
     status, rev_mismatch = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/ORDER%23camp-1%23o2/fulfillments/{fid2}/reverse",
-        body={"expectedFulfillmentVersion": 1, "idempotencyKey": "shared-rev-key"},
+        body={"expectedFulfillmentVersion": 1, "reason": "Undo", "idempotencyKey": "shared-rev-key"},
     )
     assert status == 400
     assert "Idempotency key reused" in rev_mismatch["error"]["message"]
@@ -1405,7 +1529,7 @@ def test_round2_security_audit_perf_sparse_gsi_and_live_names(capsys: pytest.Cap
     status, r1 = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fid1}/reverse",
-        body={"fulfillmentId": fid1, "expectedFulfillmentVersion": 1, "idempotencyKey": "prin1-rev"},
+        body={"fulfillmentId": fid1, "expectedFulfillmentVersion": 1, "reason": "Undo", "idempotencyKey": "prin1-rev"},
     )
     assert status == 200
     assert r1["order"]["sellerName"] == "Renamed Avery"
@@ -1420,7 +1544,7 @@ def test_round2_security_audit_perf_sparse_gsi_and_live_names(capsys: pytest.Cap
     status, mismatch_rev = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O2}/fulfillments/{fid2}/reverse",
-        body={"fulfillmentId": fid1, "expectedFulfillmentVersion": 1, "idempotencyKey": "prin1-rev"},
+        body={"fulfillmentId": fid1, "expectedFulfillmentVersion": 1, "reason": "Undo", "idempotencyKey": "prin1-rev"},
     )
     assert status == 400
     assert "Idempotency key reused" in mismatch_rev["error"]["message"]
@@ -1559,7 +1683,7 @@ def test_phase4_polish_security_versions_perf_and_line_condition(
     assert st_miss_zero == 409
     assert body_miss_zero["error"]["details"]["subcode"] == "INSUFFICIENT_CUSTODY_STOCK"
 
-    st_fulfill_miss_ver, body_fulfill_miss_ver = _call(
+    st_fulfill_bad_source, body_fulfill_bad_source = _call(
         "POST",
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
         body={
@@ -1570,8 +1694,8 @@ def test_phase4_polish_security_versions_perf_and_line_condition(
             "expectedCustodyVersion": 3,
         },
     )
-    assert st_fulfill_miss_ver == 409
-    assert body_fulfill_miss_ver["error"]["details"]["subcode"] == "VERSION_MISMATCH"
+    assert st_fulfill_bad_source == 400
+    assert body_fulfill_bad_source["errorCode"] == ErrorCode.INVALID_INPUT
 
     # CUSTODY_MISMATCH passes through untouched.
     _ledger().put_item(
@@ -1630,10 +1754,9 @@ def test_phase4_polish_security_versions_perf_and_line_condition(
         f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
         body={
             "lineItemId": "line-1",
-            "source": "SCOUT_CUSTODY",
+            "source": "COUNCIL_DIRECT",
             "quantity": 5,
-            "expectedFulfillmentVersion": 0,
-            "expectedCustodyVersion": 9,
+            "expectedFulfillmentVersion": 99,
         },
     )
     assert st_ful_stale_custody == 409
@@ -1723,7 +1846,7 @@ def test_phase4_polish_security_versions_perf_and_line_condition(
         st_loss_rev, _ = _call(
             "POST",
             f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fid}/reverse",
-            body={"expectedFulfillmentVersion": 1, "idempotencyKey": "rev-race"},
+            body={"expectedFulfillmentVersion": 1, "reason": "Race undo", "idempotencyKey": "rev-race"},
         )
     assert st_loss_rev == 200
     assert "ORDER_FULFILLMENT_REVERSED" not in capsys.readouterr().out
@@ -1750,7 +1873,7 @@ def test_phase4_polish_security_versions_perf_and_line_condition(
         st_race_r, body_race_r = _call(
             "POST",
             f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfillments/{fid}/reverse",
-            body={"expectedFulfillmentVersion": 1},
+            body={"expectedFulfillmentVersion": 1, "reason": "Concurrent line edit"},
         )
     assert st_race_r == 409
     assert body_race_r["error"]["details"]["subcode"] == "VERSION_MISMATCH"
@@ -1770,3 +1893,466 @@ def test_phase4_polish_security_versions_perf_and_line_condition(
     ):
         inventory_fulfillment_ops.load_redacted_unit_order(UC_PK, ORDER_1)
     assert busy_exc.value.error_code == ErrorCode.RESOURCE_BUSY
+
+
+def _seed_custody_row(profile_id: str, product_id: str, qty: int, version: int = 1) -> None:
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"CUSTODY#{profile_id}#{product_id}",
+            "profileId": profile_id,
+            "campaignId": CAMP_1,
+            "productId": product_id,
+            "withScoutQty": qty,
+            "version": version,
+        }
+    )
+
+
+def _seed_bal_row(product_id: str, qty: int, version: int = 1, council_qty: int = 0) -> None:
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"BAL#{product_id}",
+            "productId": product_id,
+            "kernelPhysicalQty": qty,
+            "soldInPossessionQty": 0,
+            "councilOnOrderQty": council_qty,
+            "version": version,
+        }
+    )
+
+
+def _seed_alloc_row(product_id: str, event_id: str, qty: int, status: str = "OPEN", version: int = 1) -> None:
+    _ledger().put_item(
+        Item={
+            "pk": UC_PK,
+            "sk": f"ALLOC#{product_id}#{event_id}",
+            "productId": product_id,
+            "status": status,
+            "remainingQty": qty,
+            "version": version,
+        }
+    )
+
+
+def _seed_mov_row(
+    movement_id: str,
+    occurred_at: str,
+    *,
+    movement_type: str = "RECEIPT",
+    product_id: str = BUTTER,
+    quantity_delta: int = 1,
+    profile_id: str | None = None,
+) -> None:
+    item: dict[str, Any] = {
+        "pk": UC_PK,
+        "sk": f"MOV#{occurred_at}#{movement_id}",
+        "movementId": movement_id,
+        "unitCampaignId": UC_PK,
+        "movementType": movement_type,
+        "productId": product_id,
+        "quantityDelta": quantity_delta,
+        "occurredAt": occurred_at,
+        "actorAccountId": f"ACCOUNT#{OWNER_SUB}",
+        "actorLabel": "admin@example.com",
+        "reason": "",
+    }
+    if profile_id is not None:
+        item["scoutProfileId"] = profile_id
+    _ledger().put_item(Item=item)
+
+
+def test_inventory_timezone_and_council_labels() -> None:
+    _seed_base()
+    _units().update_item(
+        Key={"pk": UNIT_PK, "sk": "METADATA"},
+        UpdateExpression="SET #tz = :tz",
+        ExpressionAttributeNames={"#tz": "timezone"},
+        ExpressionAttributeValues={":tz": "America/New_York"},
+    )
+    status, data = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}")
+    assert status == 200
+    assert data["unit"]["timezone"] == "America/New_York"
+
+
+def test_issue_custody_unassigned_kernel_guard_and_alloc_conditions() -> None:
+    from unittest.mock import patch
+
+    _seed_base()
+    _seed_bal_row(BUTTER, 10, version=1)
+    _seed_alloc_row(BUTTER, "EVENT#e1", 8)
+    _seed_alloc_row(BUTTER, "EVENT#released", 99, status="RELEASED")
+
+    st_short, short = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+        body={"profileId": SCOUT_1, "productId": BUTTER, "quantity": 3, "expectedBalanceVersion": 1},
+    )
+    assert st_short == 409
+    assert short["error"]["details"]["subcode"] == "INSUFFICIENT_UNASSIGNED_STOCK"
+
+    with patch.object(
+        rest_inventory.ledger,
+        "append_open_alloc_condition_checks",
+        wraps=rest_inventory.ledger.append_open_alloc_condition_checks,
+    ) as mock_alloc_checks:
+        st_ok, ok = _call(
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/issue",
+            body={"profileId": SCOUT_1, "productId": BUTTER, "quantity": 2, "expectedBalanceVersion": 1},
+        )
+    assert st_ok == 201
+    assert ok["balance"]["kernelPhysicalQty"] == 8
+    mock_alloc_checks.assert_called_once()
+    assert len(mock_alloc_checks.call_args.args[2]) == 1
+
+
+def test_fulfill_kernel_stock_unassigned_guard() -> None:
+    from unittest.mock import patch
+
+    _seed_base()
+    _seed_order(ORDER_1)
+    _seed_bal_row(BUTTER, 10, version=1)
+    _seed_alloc_row(BUTTER, "EVENT#e1", 8)
+
+    st_short, short = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+        body={"lineItemId": "line-1", "source": "KERNEL_STOCK", "quantity": 3, "expectedFulfillmentVersion": 0},
+    )
+    assert st_short == 409
+    assert short["error"]["details"]["subcode"] == "INSUFFICIENT_UNASSIGNED_STOCK"
+
+    with patch.object(
+        inventory_fulfillment_ops.ledger,
+        "append_open_alloc_condition_checks",
+        wraps=inventory_fulfillment_ops.ledger.append_open_alloc_condition_checks,
+    ) as mock_checks:
+        st_ok, ok = _call(
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/{ENC_O1}/fulfill",
+            body={"lineItemId": "line-1", "source": "KERNEL_STOCK", "quantity": 2, "expectedFulfillmentVersion": 0},
+        )
+    assert st_ok == 200
+    assert mock_checks.call_count == 1
+    bal = _ledger().get_item(Key={"pk": UC_PK, "sk": f"BAL#{BUTTER}"})["Item"]
+    assert bal["kernelPhysicalQty"] == 8
+
+
+def test_custody_return_batch_atomicity_validation_and_replay() -> None:
+    _seed_base()
+    _seed_bal_row(BUTTER, 5, version=2)
+    _seed_bal_row(CARAMEL, 4, version=3)
+    _seed_custody_row(SCOUT_1, BUTTER, 5, version=1)
+    _seed_custody_row(SCOUT_1, CARAMEL, 4, version=1)
+
+    batch_body = {
+        "profileId": SCOUT_1,
+        "items": [
+            {"productId": BUTTER, "quantity": 2, "expectedBalanceVersion": 2, "expectedCustodyVersion": 1},
+            {"productId": CARAMEL, "quantity": 1, "expectedBalanceVersion": 3},
+        ],
+        "reason": "Batch return",
+        "idempotencyKey": "batch-ret-1",
+    }
+    st, res = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return", body=batch_body)
+    assert st == 201
+    assert set(res) == {"balances", "custodies", "movements"}
+    assert len(res["balances"]) == 2 and len(res["custodies"]) == 2 and len(res["movements"]) == 2
+    assert res["balances"][0]["kernelPhysicalQty"] == 7
+    assert res["custodies"][0]["withScoutQty"] == 3
+    assert res["custodies"][1]["withScoutQty"] == 3
+
+    st_rep, rep = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return", body=batch_body)
+    assert st_rep == 201 and rep == res
+    bal_butter = _ledger().get_item(Key={"pk": UC_PK, "sk": f"BAL#{BUTTER}"})["Item"]
+    assert bal_butter["kernelPhysicalQty"] == 7
+
+    # One UOW transaction with 3 writes per item -> verify 2 balances, 2 custodies, 2 new movements persisted.
+    c_bal = _ledger().get_item(Key={"pk": UC_PK, "sk": f"BAL#{CARAMEL}"})["Item"]
+    assert c_bal["kernelPhysicalQty"] == 5
+
+    # Invalid batches -> 400 INVALID_INPUT.
+    invalid_bodies = [
+        {"profileId": SCOUT_1, "items": []},
+        {"profileId": SCOUT_1, "items": [{"productId": BUTTER, "quantity": 1}] * 30},
+        {"profileId": SCOUT_1, "items": "not-a-list"},
+        {"profileId": SCOUT_1, "items": [{"productId": BUTTER, "quantity": 1}, "bad-entry"]},
+        {
+            "profileId": SCOUT_1,
+            "items": [{"productId": BUTTER, "quantity": 1}, {"productId": BUTTER, "quantity": 1}],
+        },
+        {"profileId": SCOUT_1, "items": [{"productId": BUTTER, "quantity": 0}]},
+        {"profileId": SCOUT_1, "items": [{"productId": BUTTER, "quantity": -1}]},
+        {"profileId": SCOUT_1, "items": [{"productId": BUTTER, "quantity": True}]},
+        {"profileId": SCOUT_1, "items": [{"productId": BUTTER, "quantity": 1, "expectedBalanceVersion": -1}]},
+        {"profileId": SCOUT_1, "items": [{"productId": BUTTER, "quantity": 1, "expectedCustodyVersion": -1}]},
+    ]
+    for bad in invalid_bodies:
+        st_bad, body_bad = _call("POST", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return", body=bad)
+        assert st_bad == 400 and body_bad["errorCode"] == ErrorCode.INVALID_INPUT, bad
+
+    # Non-member batch -> 404.
+    st_nm, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return",
+        body={"profileId": "PROFILE#nobody", "items": [{"productId": BUTTER, "quantity": 1}]},
+    )
+    assert st_nm == 404
+
+    # Second item version mismatch aborts the whole batch with zero partial writes.
+    _seed_custody_row(SCOUT_2, BUTTER, 4, version=1)
+    _seed_custody_row(SCOUT_2, CARAMEL, 4, version=1)
+    st_atom, atom = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return",
+        body={
+            "profileId": SCOUT_2,
+            "items": [
+                {"productId": BUTTER, "quantity": 2, "expectedBalanceVersion": 5, "expectedCustodyVersion": 1},
+                {"productId": CARAMEL, "quantity": 1, "expectedBalanceVersion": 4, "expectedCustodyVersion": 99},
+            ],
+        },
+    )
+    assert st_atom == 409
+    assert atom["error"]["details"]["subcode"] == "VERSION_MISMATCH"
+    assert _ledger().get_item(Key={"pk": UC_PK, "sk": f"CUSTODY#{SCOUT_2}#{BUTTER}"})["Item"]["withScoutQty"] == 4
+    assert _ledger().get_item(Key={"pk": UC_PK, "sk": f"BAL#{BUTTER}"})["Item"]["kernelPhysicalQty"] == 7
+
+    # Batch Put branch for BAL# when balance row absent and expectedBalanceVersion omitted (defaults to 0).
+    _seed_custody_row(SCOUT_2, "PRODUCT#brand-new", 3, version=1)
+    st_put, put_res = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/custody/return",
+        body={"profileId": SCOUT_2, "items": [{"productId": "PRODUCT#brand-new", "quantity": 3}]},
+    )
+    assert st_put == 201
+    assert put_res["balances"][0]["kernelPhysicalQty"] == 3
+
+
+def test_movements_filters_time_windows_and_lossless_pagination() -> None:
+    _seed_base()
+    # 12 movements across 12 hours; ADJUSTMENT on CARAMEL at odd hours 1,3,5,7,9,11; RECEIPT on BUTTER at even hours.
+    for hour in range(12):
+        ts = f"2026-10-01T{hour:02d}:00:00.000000Z"
+        if hour % 2 == 0:
+            _seed_mov_row(f"m{hour}", ts, movement_type="RECEIPT", product_id=BUTTER, quantity_delta=hour + 1)
+        else:
+            _seed_mov_row(
+                f"m{hour}",
+                ts,
+                movement_type="ADJUSTMENT",
+                product_id=CARAMEL,
+                quantity_delta=hour + 1,
+                profile_id=SCOUT_1 if hour < 6 else None,
+            )
+    _seed_mov_row(
+        "council-direct",
+        "2026-10-01T12:00:00.000000Z",
+        movement_type="ORDER_FULFILLMENT_COUNCIL_DIRECT",
+        quantity_delta=0,
+    )
+
+    # Blank filter params ignored.
+    st_blank, blank_data = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+        query={"productId": "  ", "movementType": "", "profileId": " ", "startAt": "  ", "endAt": "", "limit": "100"},
+    )
+    assert st_blank == 200 and len(blank_data["movements"]) == 13
+
+    # Product and type filters + lossless pagination stopping mid-DynamoDB-page.
+    page1_st, page1 = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+        query={"movementType": "ADJUSTMENT", "limit": "2"},
+    )
+    assert page1_st == 200 and len(page1["movements"]) == 2
+    assert all(m["movementType"] == "ADJUSTMENT" for m in page1["movements"])
+    decoded_last_sk = json.loads(base64.urlsafe_b64decode(page1["nextToken"].encode("ascii")).decode("utf-8"))["sk"]
+    assert decoded_last_sk.endswith(page1["movements"][-1]["movementId"])
+
+    seen = list(page1["movements"])
+    token = page1["nextToken"]
+    for _ in range(10):
+        st_next, next_page = _call(
+            "GET",
+            f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+            query={"movementType": "ADJUSTMENT", "limit": "2", "nextToken": token},
+        )
+        assert st_next == 200
+        seen.extend(next_page["movements"])
+        token = next_page["nextToken"]
+        if not token:
+            break
+    assert token is None
+    assert len(seen) == 6
+    assert len({m["movementId"] for m in seen}) == 6
+
+    # productId + profileId filters.
+    st_p, prof_data = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+        query={"profileId": SCOUT_1.replace("PROFILE#", ""), "limit": "50"},
+    )
+    assert st_p == 200 and len(prof_data["movements"]) == 3
+    assert all(m.get("profileId") == SCOUT_1 for m in prof_data["movements"])
+    st_prod, prod_data = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+        query={"productId": CARAMEL, "movementType": "RECEIPT"},
+    )
+    assert st_prod == 200 and prod_data["movements"] == []
+    st_zero, zero_data = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+        query={"movementType": "ORDER_FULFILLMENT_COUNCIL_DIRECT"},
+    )
+    assert st_zero == 200 and zero_data["movements"][0]["quantityDelta"] == 0
+
+    # Time range filters: startAt only, endAt only, both, offset tz, naive ISO.
+    st_s, only_start = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+        query={"startAt": "2026-10-01T10:00:00Z", "limit": "100"},
+    )
+    assert st_s == 200 and len(only_start["movements"]) == 3
+    st_e, only_end = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+        query={"endAt": "2026-10-01T01:00:00Z", "limit": "100"},
+    )
+    assert st_e == 200 and {m["movementId"] for m in only_end["movements"]} == {"m1", "m0"}
+    st_b, both = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+        query={"startAt": "2026-10-01T02:00:00Z", "endAt": "2026-10-01T04:00:00Z", "limit": "100"},
+    )
+    assert st_b == 200 and {m["movementId"] for m in both["movements"]} == {"m4", "m3", "m2"}
+    st_off, offset_data = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+        query={"startAt": "2026-10-01T06:00:00+04:00", "endAt": "2026-10-01T03:00:00", "limit": "100"},
+    )
+    assert st_off == 200 and {m["movementId"] for m in offset_data["movements"]} == {"m2", "m3"}
+
+    # 366-day exact span accepted, >366 rejected, endAt < startAt rejected, invalid ISO rejected.
+    st_366, _ = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements",
+        query={"startAt": "2025-10-01T00:00:00Z", "endAt": "2026-10-02T00:00:00Z"},
+    )
+    assert st_366 == 200
+    for bad_q in (
+        {"startAt": "not-a-date"},
+        {"endAt": "2026-13-40T99:00:00Z"},
+        {"startAt": "2026-10-02T00:00:00Z", "endAt": "2026-10-01T00:00:00Z"},
+        {"startAt": "2025-01-01T00:00:00Z", "endAt": "2026-01-03T00:00:00Z"},
+        {"productId": "PROD#a#b"},
+        {"movementType": "BOGUS_TYPE"},
+        {"profileId": "PROFILE#a#b"},
+    ):
+        st_bad, _ = _call("GET", f"/api/v1/inventory/unit-campaigns/{ENC_UC}/movements", query=bad_q)
+        assert st_bad == 400, bad_q
+
+
+def test_unit_orders_campaign_filter_pagination_and_bare_order_urls() -> None:
+    _seed_base()
+    camp_3 = "CAMPAIGN#camp-3"
+    for idx, cid in enumerate((CAMP_1, camp_3, CAMP_1, camp_3, CAMP_1, camp_3)):
+        oid = f"ORDER#{cid.split('#')[1]}#order-{idx}"
+        _seed_order(oid, campaign_id=cid, sort_ts=f"2026-10-0{idx + 1}T00:00:00.000000Z")
+
+    # Bare campaignId normalized, limit 2 -> exact cursor on last returned matching order mid-GSI-page.
+    st1, p1 = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/unit-orders",
+        query={"campaignId": "camp-3", "limit": "2"},
+    )
+    assert st1 == 200 and len(p1["orders"]) == 2
+    assert all(o["campaignId"] == camp_3 for o in p1["orders"])
+    decoded = json.loads(base64.urlsafe_b64decode(p1["nextToken"].encode("ascii")).decode("utf-8"))
+    assert decoded["orderId"] == p1["orders"][-1]["orderId"]
+
+    st2, p2 = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/unit-orders",
+        query={"campaignId": camp_3, "limit": "2", "nextToken": p1["nextToken"]},
+    )
+    assert st2 == 200 and len(p2["orders"]) == 1
+    assert p2["nextToken"] is None
+    all_camp3 = [o["orderId"] for o in [*p1["orders"], *p2["orders"]]]
+    assert len(set(all_camp3)) == 3
+
+    # Blank campaignId ignored.
+    st_blank, blank_orders = _call(
+        "GET",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/unit-orders",
+        query={"campaignId": "   "},
+    )
+    assert st_blank == 200 and len(blank_orders["orders"]) == 6
+
+    for bad_cid in ("CAMPAIGN#", "CAMPAIGN#a#b"):
+        st_bad, _ = _call(
+            "GET",
+            f"/api/v1/inventory/unit-campaigns/{ENC_UC}/unit-orders",
+            query={"campaignId": bad_cid},
+        )
+        assert st_bad == 400, bad_cid
+
+    # Bare order suffix URL (clean url_id) resolves to order; legacy 2-part id suffix also works.
+    suffix_order = _orders().scan()["Items"][0]
+    bare_suffix = str(suffix_order["orderId"]).rpartition("#")[2]
+    uc_bare = UC_PK.split("#", 1)[1]
+    st_suf, suf_res = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{uc_bare}/orders/{bare_suffix}/fulfill",
+        body={"lineItemId": "line-1", "source": "COUNCIL_DIRECT", "quantity": 1, "expectedFulfillmentVersion": 0},
+    )
+    assert st_suf == 200
+    assert suf_res["order"]["orderId"] == suffix_order["orderId"]
+
+    _seed_order("ORDER#legacy-only")
+    st_leg, _ = _call(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{ENC_UC}/orders/legacy-only/fulfill",
+        body={"lineItemId": "line-1", "source": "COUNCIL_DIRECT", "quantity": 1, "expectedFulfillmentVersion": 0},
+    )
+    assert st_leg == 200
+
+    # Suffix lookup negative branches.
+    for args in (("no-such-suffix", UC_PK), ("bad#suffix", UC_PK), ("no-such-suffix", None)):
+        with pytest.raises(AppError) as exc_info:
+            inventory_fulfillment_ops._query_order_key(*args)
+        assert exc_info.value.error_code == ErrorCode.NOT_FOUND
+
+
+def test_reversal_with_zero_expected_version_condition_branch() -> None:
+    _seed_base()
+    _seed_order(
+        "ORDER#camp-1#zero-fv",
+        fv=0,
+        lines=[{"lineItemId": "l1", "productId": BUTTER, "quantity": 1, "fulfilledQuantity": 1}],
+        fulfillments=[
+            {
+                "fulfillmentId": "f-zero",
+                "recordType": "FULFILLMENT",
+                "lineItemId": "l1",
+                "productId": BUTTER,
+                "quantity": 1,
+                "source": "COUNCIL_DIRECT",
+                "movementId": "m-zero",
+                "actorAccountId": f"ACCOUNT#{OWNER_SUB}",
+                "actorLabel": "admin@example.com",
+                "createdAt": "2026-10-01T00:00:00Z",
+                "reason": "",
+            }
+        ],
+    )
+    st, res = _call(
+        "POST",
+        "/api/v1/inventory/unit-campaigns/UC%23uc-inv-1/orders/ORDER%23camp-1%23zero-fv/fulfillments/f-zero/reverse",
+        body={"expectedFulfillmentVersion": 0, "reason": "Zero version reversal"},
+    )
+    assert st == 200 and res["order"]["fulfillmentVersion"] == 1

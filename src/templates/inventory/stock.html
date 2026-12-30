@@ -1,0 +1,250 @@
+{# cspell:ignore endmacro hx kw reswap retarget #}
+{% from 'partials/macros.html' import callout, chip %}
+{% macro stock_action_buttons(p) %}
+<div class="kw-row kw-row--sm">
+  <button
+    type="button"
+    class="kw-icon-btn kw-icon-btn--sm"
+    aria-label="Record Receipt"
+    data-open-stock-dialog="kw-stock-receipt-dialog"
+    data-product-id="{{ p.productId }}"
+    data-version="{{ p.version }}"
+    data-product-name="{{ p.productName }}"
+  >{{ icon('AddBox', class_name='kw-icon kw-icon--sm') }}</button>
+  <button
+    type="button"
+    class="kw-icon-btn kw-icon-btn--sm"
+    aria-label="Adjust Stock"
+    data-open-stock-dialog="kw-stock-adjust-dialog"
+    data-product-id="{{ p.productId }}"
+    data-version="{{ p.version }}"
+    data-product-name="{{ p.productName }}"
+  >{{ icon('Tune', class_name='kw-icon kw-icon--sm') }}</button>
+  <button
+    type="button"
+    class="kw-icon-btn kw-icon-btn--sm"
+    aria-label="Adjust On Order"
+    data-open-stock-dialog="kw-stock-on-order-dialog"
+    data-product-id="{{ p.productId }}"
+    data-version="{{ p.version }}"
+    data-product-name="{{ p.productName }}"
+    data-current-on-order="{{ p.councilOnOrderQty }}"
+  >{{ icon('LocalShipping', class_name='kw-icon kw-icon--sm') }}</button>
+</div>
+{% endmacro %}
+<div class="kw-stack kw-stack--lg" data-kw-unit-campaign-panel>
+  {% if not unit_campaign.isActive %}
+  {{ callout('This Unit Campaign is inactive. Stock receipts, adjustments, and Council on order updates remain available.', severity='info') }}
+  {% endif %}
+
+  <section class="kw-paper kw-paper--padded" aria-labelledby="kw-stock-heading" x-data="kwStockTable">
+    <div class="kw-stock-toolbar kw-mb-2">
+      <div class="kw-row kw-row--sm">
+        <h2 id="kw-stock-heading" class="kw-h6">Stock &amp; Council Needs</h2>
+        {{ chip('Primary basis: ' ~ primary_label, variant='primary') }}
+      </div>
+      <label class="kw-label kw-stock-toolbar-toggle" for="kw-stock-show-all">
+        <input id="kw-stock-show-all" type="checkbox" role="switch" x-model="expanded">
+        <span>Show all columns</span>
+      </label>
+    </div>
+
+    {% if products %}
+    <div class="kw-stock-table-wrap kw-table-wrap" tabindex="0" role="region" aria-label="Stock positions table">
+      <table class="kw-table kw-table--compact kw-stock-table" x-bind:class="{ 'kw-stock-table--expanded': expanded }">
+        <thead class="kw-table-head-muted">
+          <tr>
+            <th scope="col" class="kw-stock-col-compact kw-stock-col-sticky">Product</th>
+            <th scope="col" class="kw-stock-col-compact kw-text-right">On Hand</th>
+            <th scope="col" class="kw-stock-col-compact kw-text-right">Available</th>
+            <th scope="col" class="kw-stock-col-compact kw-text-right">Assigned</th>
+            <th scope="col" class="kw-stock-col-compact kw-text-right">With Scouts</th>
+            <th scope="col" class="kw-stock-col-compact kw-stock-need-cell">Council Need</th>
+            <th scope="col" class="kw-stock-col-compact kw-stock-actions-cell">Actions</th>
+            <th scope="col" class="kw-stock-col-detail kw-stock-col-sticky">Product</th>
+            <th scope="col" class="kw-stock-col-detail kw-text-right">Kernel Physical</th>
+            <th scope="col" class="kw-stock-col-detail kw-text-right">Sold in Possession</th>
+            <th scope="col" class="kw-stock-col-detail kw-text-right">Sellable</th>
+            <th scope="col" class="kw-stock-col-detail kw-text-right">Assigned</th>
+            <th scope="col" class="kw-stock-col-detail kw-text-right">Unassigned</th>
+            <th scope="col" class="kw-stock-col-detail kw-text-right">Assignment Overage</th>
+            <th scope="col" class="kw-stock-col-detail kw-text-right">With Scout</th>
+            <th scope="col" class="kw-stock-col-detail kw-text-right">Total Unit-Owned</th>
+            <th scope="col" class="kw-stock-col-detail kw-text-right">Council On Order</th>
+            <th scope="col" class="kw-stock-col-detail kw-text-right">Unfulfilled Demand</th>
+            <th scope="col" class="kw-stock-col-detail kw-stock-need-cell">Council Need ({{ primary_label }})</th>
+            <th scope="col" class="kw-stock-col-detail kw-stock-need-cell">Council Need ({{ secondary_label }})</th>
+            <th scope="col" class="kw-stock-col-detail kw-stock-actions-cell">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in products %}
+          <tr data-product-id="{{ p.productId }}">
+            <td class="kw-stock-col-compact kw-stock-col-sticky">{{ p.productName }}</td>
+            <td class="kw-stock-col-compact kw-text-right kw-mono" data-testid="on-hand-{{ p.productId | url_id }}">{{ p.kernelPhysicalQty }}</td>
+            <td class="kw-stock-col-compact kw-text-right kw-mono">{{ p.unassignedKernelQty }}</td>
+            <td class="kw-stock-col-compact kw-text-right kw-mono">{{ p.assignedOpenQty }}</td>
+            <td class="kw-stock-col-compact kw-text-right kw-mono">{{ p.withScoutQty }}</td>
+            <td class="kw-stock-col-compact kw-stock-need-cell" data-testid="compact-council-need-{{ p.productId | url_id }}">{{ primary_label }}: {{ p.primaryNeed }}</td>
+            <td class="kw-stock-col-compact kw-stock-actions-cell">
+              {% if p.inCatalog %}
+              {{ stock_action_buttons(p) }}
+              {% else %}
+              {{ chip('Removed from catalog', variant='filled-default') }}
+              {% endif %}
+            </td>
+
+            <td class="kw-stock-col-detail kw-stock-col-sticky">{{ p.productName }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono" data-testid="kernel-physical-{{ p.productId | url_id }}">{{ p.kernelPhysicalQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.soldInPossessionQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.sellableKernelQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.assignedOpenQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.unassignedKernelQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.assignmentOverageQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.withScoutQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.totalUnitOwnedUndeliveredQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono" data-testid="council-on-order-{{ p.productId | url_id }}">{{ p.councilOnOrderQty }}</td>
+            <td class="kw-stock-col-detail kw-text-right kw-mono">{{ p.unfulfilledIndividualOrderQty }}</td>
+            <td class="kw-stock-col-detail kw-stock-need-cell">{{ p.primaryNeed }}</td>
+            <td class="kw-stock-col-detail kw-stock-need-cell">{{ p.secondaryNeed }}</td>
+            <td class="kw-stock-col-detail kw-stock-actions-cell">
+              {% if p.inCatalog %}
+              {{ stock_action_buttons(p) }}
+              {% else %}
+              {{ chip('Removed from catalog', variant='filled-default') }}
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">No catalog products found for this Unit Campaign.</p>
+    {% endif %}
+  </section>
+
+  <dialog id="kw-stock-receipt-dialog" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-stock-receipt-title">
+    <div class="kw-dialog__header">
+      <h2 id="kw-stock-receipt-title" class="kw-dialog-title">Record Receipt</h2>
+      <button type="button" class="kw-dialog__close" aria-label="Close" data-dialog-close="kw-stock-receipt-dialog">{{ icon('Close', class_name='kw-icon') }}</button>
+    </div>
+    <form
+      class="kw-dialog__body kw-stack"
+      data-rotate-idempotency-on-edit
+      hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/receipts"
+      hx-target="#kw-uc-tab-panel"
+      hx-swap="innerHTML"
+      hx-target-404="#kw-stock-dialog-error-receipt"
+      hx-target-409="#kw-stock-dialog-error-receipt"
+      hx-target-422="#kw-stock-dialog-error-receipt"
+      hx-target-error="#kw-stock-dialog-error-receipt"
+      hx-disabled-elt="find button[type='submit']"
+    >
+      <p class="kw-body2" data-stock-dialog-product></p>
+      <div id="kw-stock-dialog-error-receipt" data-dialog-error></div>
+      <input type="hidden" name="productId" value="">
+      <input type="hidden" name="expectedVersion" value="0">
+      <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+      <div class="kw-field">
+        <label class="kw-label" for="kw-stock-receipt-quantity">Quantity</label>
+        <div class="kw-input-box">
+          <input id="kw-stock-receipt-quantity" class="kw-input" type="number" name="quantity" min="1" step="1" required>
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-stock-receipt-reason">Reason (optional)</label>
+        <div class="kw-input-box">
+          <textarea id="kw-stock-receipt-reason" class="kw-textarea" name="reason" rows="3" maxlength="500"></textarea>
+        </div>
+      </div>
+      <div class="kw-dialog-actions">
+        <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-stock-receipt-dialog">Cancel</button>
+        <button type="submit" class="kw-btn kw-btn--primary">Record Receipt</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="kw-stock-adjust-dialog" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-stock-adjust-title">
+    <div class="kw-dialog__header">
+      <h2 id="kw-stock-adjust-title" class="kw-dialog-title">Adjust Stock</h2>
+      <button type="button" class="kw-dialog__close" aria-label="Close" data-dialog-close="kw-stock-adjust-dialog">{{ icon('Close', class_name='kw-icon') }}</button>
+    </div>
+    <form
+      class="kw-dialog__body kw-stack"
+      data-rotate-idempotency-on-edit
+      hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/adjustments"
+      hx-target="#kw-uc-tab-panel"
+      hx-swap="innerHTML"
+      hx-target-404="#kw-stock-dialog-error-adjust"
+      hx-target-409="#kw-stock-dialog-error-adjust"
+      hx-target-422="#kw-stock-dialog-error-adjust"
+      hx-target-error="#kw-stock-dialog-error-adjust"
+      hx-disabled-elt="find button[type='submit']"
+    >
+      <p class="kw-body2" data-stock-dialog-product></p>
+      <div id="kw-stock-dialog-error-adjust" data-dialog-error></div>
+      <input type="hidden" name="productId" value="">
+      <input type="hidden" name="expectedVersion" value="0">
+      <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+      <div class="kw-field">
+        <label class="kw-label" for="kw-stock-adjust-delta">Delta</label>
+        <div class="kw-input-box">
+          <input id="kw-stock-adjust-delta" class="kw-input" type="number" name="quantityDelta" step="1" required>
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-stock-adjust-reason">Reason</label>
+        <div class="kw-input-box">
+          <textarea id="kw-stock-adjust-reason" class="kw-textarea" name="reason" rows="3" maxlength="500" required></textarea>
+        </div>
+      </div>
+      <div class="kw-dialog-actions">
+        <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-stock-adjust-dialog">Cancel</button>
+        <button type="submit" class="kw-btn kw-btn--primary">Adjust Stock</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="kw-stock-on-order-dialog" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-stock-on-order-title">
+    <div class="kw-dialog__header">
+      <h2 id="kw-stock-on-order-title" class="kw-dialog-title">Adjust On Order</h2>
+      <button type="button" class="kw-dialog__close" aria-label="Close" data-dialog-close="kw-stock-on-order-dialog">{{ icon('Close', class_name='kw-icon') }}</button>
+    </div>
+    <form
+      class="kw-dialog__body kw-stack"
+      data-rotate-idempotency-on-edit
+      hx-post="/api/ui/inventory/unit-campaigns/{{ uc_encoded }}/council-on-order"
+      hx-target="#kw-uc-tab-panel"
+      hx-swap="innerHTML"
+      hx-target-404="#kw-stock-dialog-error-on-order"
+      hx-target-409="#kw-stock-dialog-error-on-order"
+      hx-target-422="#kw-stock-dialog-error-on-order"
+      hx-target-error="#kw-stock-dialog-error-on-order"
+      hx-disabled-elt="find button[type='submit']"
+    >
+      <p class="kw-body2" data-stock-dialog-product></p>
+      <p class="kw-caption kw-text-muted">Current on order: <span data-stock-dialog-current></span></p>
+      <div id="kw-stock-dialog-error-on-order" data-dialog-error></div>
+      <input type="hidden" name="productId" value="">
+      <input type="hidden" name="expectedVersion" value="0">
+      <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+      <div class="kw-field">
+        <label class="kw-label" for="kw-stock-on-order-delta">Delta</label>
+        <div class="kw-input-box">
+          <input id="kw-stock-on-order-delta" class="kw-input" type="number" name="quantityDelta" step="1" required>
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-stock-on-order-reason">Reason (optional)</label>
+        <div class="kw-input-box">
+          <textarea id="kw-stock-on-order-reason" class="kw-textarea" name="reason" rows="3" maxlength="500"></textarea>
+        </div>
+      </div>
+      <div class="kw-dialog-actions">
+        <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-stock-on-order-dialog">Cancel</button>
+        <button type="submit" class="kw-btn kw-btn--primary">Save On Order Change</button>
+      </div>
+    </form>
+  </dialog>
+</div>

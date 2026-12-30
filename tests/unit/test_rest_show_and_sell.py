@@ -3545,3 +3545,75 @@ def test_p6_1a_prin1_arch1_prin3_dry1_polish(monkeypatch: pytest.MonkeyPatch) ->
         common.now_iso(),
     )
     assert uow_clear.item_count >= 1
+
+
+def test_we_owe_reserve_unassigned_guard_and_bucket_deltas() -> None:
+    _seed_base()
+    _seed_stock(UC_1, CHOC, 10)
+    st_ev, ev = _create_event(we_owe=True, products=[CHOC])
+    assert st_ev == 201
+    enc_e = quote(ev["event"]["showAndSellId"], safe="")
+    st_sale, sale = _call(
+        "POST",
+        f"/api/v1/show-and-sells/{enc_e}/sales",
+        body={
+            "expectedVersion": 1,
+            "saleAt": "2026-10-10T16:00:00Z",
+            "paymentMethod": "Cash",
+            "buyerName": "Guard Buyer",
+            "items": [{"productId": CHOC, "immediateQty": 0, "weOweQty": 4}],
+        },
+    )
+    assert st_sale == 201, sale
+    wid = sale["createdWeOwe"][0]["weOweId"]
+    enc_w = quote(wid, safe="")
+
+    # Another open event allocation reserves 9 of the 10 sellable units, leaving 1 unassigned.
+    _ledger().put_item(
+        Item={
+            "pk": UC_1,
+            "sk": f"ALLOC#{CHOC}#EVENT#other-alloc",
+            "productId": CHOC,
+            "status": "OPEN",
+            "remainingQty": 9,
+            "version": 1,
+        }
+    )
+
+    # Non-positive or non-integer quantities fail 400 cleanly BEFORE the allocation stock guard.
+    for bad_qty in (0, -2, "abc", True):
+        st_bad, body_bad = _call(
+            "POST",
+            f"/api/v1/show-and-sells/we-owe/{enc_w}/reserve",
+            body={"expectedVersion": 1, "quantity": bad_qty},
+        )
+        assert st_bad == 400 and body_bad["errorCode"] == ErrorCode.INVALID_INPUT, bad_qty
+
+    # Reserving 2 exceeds unassigned (1) even though sellable (10) and uncovered We Owe (4) suffice.
+    st_short, short = _call(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{enc_w}/reserve",
+        body={"expectedVersion": 1, "quantity": 2},
+    )
+    assert st_short == 409
+    assert short["error"]["details"]["subcode"] == "INSUFFICIENT_UNASSIGNED_STOCK"
+
+    # Reserving 1 within unassigned succeeds and writes explicit 4-bucket deltas on MOV#.
+    st_ok, ok = _call(
+        "POST",
+        f"/api/v1/show-and-sells/we-owe/{enc_w}/reserve",
+        body={"expectedVersion": 1, "quantity": 1, "idempotencyKey": "reserve-unassigned-ok"},
+    )
+    assert st_ok == 200
+    assert ok["movement"]["movementType"] == "WE_OWE_RESERVE"
+    assert ok["movement"]["physicalDelta"] == 0
+    assert ok["movement"]["soldInPossessionDelta"] == 1
+    assert ok["movement"]["councilOnOrderDelta"] == 0
+    assert ok["movement"]["custodyDelta"] == 0
+
+    mov_rows = _ledger().query(KeyConditionExpression=Key("pk").eq(UC_1) & Key("sk").begins_with("MOV#"))["Items"]
+    reserve_mov = next(m for m in mov_rows if m.get("movementType") == "WE_OWE_RESERVE")
+    assert reserve_mov["physicalDelta"] == 0
+    assert reserve_mov["soldInPossessionDelta"] == 1
+    assert reserve_mov["councilOnOrderDelta"] == 0
+    assert reserve_mov["custodyDelta"] == 0

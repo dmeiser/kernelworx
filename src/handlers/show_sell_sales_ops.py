@@ -223,6 +223,20 @@ def _commit_we_owe_tx(
         raise
 
 
+def _guard_we_owe_reserve_unassigned(
+    uow: TransactUnitOfWork,
+    uc_pk: str,
+    product_id: str,
+    bal: inv_d.ProductBalance,
+    plan: ss.WeOweTransitionPlan,
+) -> None:
+    if plan.action != "RESERVE":
+        return
+    assigned_open_qty, open_alloc_rows = ledger.load_open_allocations_for_product(uc_pk, product_id)
+    ledger.assert_unassigned_available(bal, assigned_open_qty, plan.qty)
+    ledger.append_open_alloc_condition_checks(uow, uc_pk, open_alloc_rows)
+
+
 def _run_we_owe_transition(req: HttpRequest, action: str) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     _, uc, ow = common.load_we_owe_for_admin(caller_id, req.path_params["weOweId"])
@@ -247,22 +261,28 @@ def _run_we_owe_transition(req: HttpRequest, action: str) -> HttpResponse:
         expression_attribute_names={"#st": "status"},
         expression_attribute_values={":reopened": "REOPENED"},
     )
+    _guard_we_owe_reserve_unassigned(uow, uc_pk, pid, bal, plan)
     updated_ow = _append_transition(uow, uc_pk, ow, plan, reason, caller_id, now)
     bal_item = _apply_we_owe_bal(uow, uc_pk, bal, plan, now)
     mov_type, mov_delta = _mov_meta(plan)
-    mov = common.put_ss_movement(
-        uow,
-        uc_pk,
-        mov_type,
-        pid,
-        mov_delta,
-        req,
-        reason,
-        now,
-        event_id=event_id,
+    mov = ledger.build_movement_item(
+        unit_campaign_pk=uc_pk,
+        movement_type=mov_type,
+        product_id=pid,
+        quantity_delta=mov_delta,
+        actor_account_id=caller_id,
+        actor_label=common.actor_label(req),
+        reason=reason,
+        occurred_at=now,
+        physical_delta=plan.kernel_physical_delta,
+        sold_in_possession_delta=plan.sold_in_possession_delta,
+        council_on_order_delta=0,
+        custody_delta=0,
+        show_and_sell_id=event_id,
         sale_id=str(ow["saleId"]),
         we_owe_id=wid,
     )
+    common.ledger_put(uow, mov)
     payload = {
         "obligation": common.format_we_owe(updated_ow),
         "balance": bal_item,
