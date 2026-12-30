@@ -35,17 +35,30 @@ that was used during creation — rather than guessing the ``first`` campaign
 in the UI, which may be wrong if orphaned campaigns exist.
 """
 
+import os
 import re
 import time
 import urllib.parse
+from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
+import boto3
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.e2e.floci_helpers import (
+    CleanupTracker,
+    boto3_endpoint_kwargs,
+    browser_api_fetch,
+    resolve_exports_bucket,
+    run_axe_aaa,
+    seg,
+)
 from tests.e2e.pages.campaign_page import CampaignPage
 from tests.e2e.pages.catalogs_page import CatalogsPage
 from tests.e2e.pages.dashboard_page import DashboardPage
+from tests.e2e.pages.inventory_page import InventoryPage
 from tests.e2e.pages.order_page import OrderPage
 from tests.e2e.pages.payment_page import PaymentPage
 from tests.e2e.utils.money import assert_currency, parse_currency
@@ -420,8 +433,7 @@ def test_edit_order(owner_page: Page, ensure_owner_profile: str, ensure_owner_ca
         "'Edit Target Customer' must appear before attempting to edit it"
     )
 
-    row = owner_page.get_by_role("row").filter(has_text="Edit Target Customer")
-    row.get_by_role("button").first.click()
+    order_page.click_edit_order("Edit Target Customer")
     owner_page.wait_for_url("**/orders/**/edit", timeout=10_000)
 
     heading = owner_page.get_by_role("heading", name="Edit Order")
@@ -454,12 +466,8 @@ def test_delete_order(owner_page: Page, ensure_owner_profile: str, ensure_owner_
         "'Delete Target Customer' must appear before attempting to delete it"
     )
 
-    row = owner_page.get_by_role("row").filter(has_text="Delete Target Customer")
-    row.get_by_role("button").nth(1).click()
-
-    dialog = owner_page.get_by_role("dialog")
-    expect(dialog).to_be_visible(timeout=5_000)
-    dialog.get_by_role("button", name="Delete", exact=True).click()
+    dialog = order_page.open_delete_order_dialog("Delete Target Customer")
+    order_page.confirm_delete_order_dialog(dialog, expect_status=200)
     expect(dialog).to_be_hidden(timeout=15_000)
 
     cell = owner_page.get_by_role("cell", name="Delete Target Customer")
@@ -467,3 +475,266 @@ def test_delete_order(owner_page: Page, ensure_owner_profile: str, ensure_owner_
     assert not order_page.has_order("Delete Target Customer"), (
         "'Delete Target Customer' must not appear in the orders table after deletion"
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 8 order editor workflows
+# ---------------------------------------------------------------------------
+
+_QR_FIXTURE_PATH = Path(__file__).resolve().parent / "fixtures" / "payment_qr.png"
+
+
+def _post_json(
+    page: Page,
+    path: str,
+    body: dict[str, Any],
+    expected: tuple[int, ...] = (200, 201),
+) -> dict[str, Any]:
+    status, payload = browser_api_fetch(page, "POST", path, body)
+    assert status in expected, f"POST {path} failed ({status}): {payload}"
+    assert isinstance(payload, dict), payload
+    return payload
+
+
+def _seed_unit_and_joined_scout(
+    page: Page,
+    tracker: CleanupTracker,
+    run: str,
+    products: list[tuple[str, int]],
+) -> dict[str, Any]:
+    cat = _post_json(
+        page,
+        "/api/v1/catalogs",
+        {
+            "catalogName": f"Phase8 Order Catalog {run}",
+            "products": [
+                {"productName": name, "priceCents": cents, "sortOrder": idx + 1}
+                for idx, (name, cents) in enumerate(products)
+            ],
+        },
+    )
+    catalog_id = tracker.track_catalog(str(cat["catalogId"]))
+    by_name = {str(p["productName"]): str(p["productId"]) for p in cat["products"]}
+
+    unit_num = (int(run[:6], 16) % 800_000) + 100_000
+    unit = _post_json(
+        page,
+        "/api/v1/units",
+        {
+            "unitType": "Pack",
+            "unitNumber": unit_num,
+            "city": f"OrderCity{run}",
+            "state": "CO",
+            "timezone": "America/Denver",
+        },
+    )
+    unit_id = tracker.track_unit(str(unit["unitId"]))
+
+    uc = _post_json(
+        page,
+        f"/api/v1/units/{seg(unit_id)}/campaigns",
+        {"campaignName": f"Phase8 Order UC {run}", "campaignYear": 2026, "catalogId": catalog_id},
+    )
+    uc_id = tracker.track_unit_campaign(str(uc["unitCampaignId"]))
+
+    prof = _post_json(page, "/api/v1/profiles", {"sellerName": f"Order Scout {run}"})
+    owner_acct = str(prof["ownerAccountId"]) if prof.get("ownerAccountId") else None
+    profile_id = tracker.track_profile(str(prof["profileId"]), owner_acct)
+    joined = _post_json(
+        page,
+        "/api/v1/units/join",
+        {"joinCode": str(uc["joinCode"]), "profileId": profile_id},
+    )
+    return {
+        "catalog_id": catalog_id,
+        "unit_id": unit_id,
+        "uc_id": uc_id,
+        "profile_id": profile_id,
+        "scout_cid": str(joined["campaignId"]),
+        "product_ids": by_name,
+    }
+
+
+def _upload_profile_qr_method(page: Page, method_name: str) -> None:
+    assert _QR_FIXTURE_PATH.is_file(), f"Missing QR fixture: {_QR_FIXTURE_PATH}"
+    enc_name = urllib.parse.quote(method_name, safe="")
+    create_status, create_body = browser_api_fetch(page, "POST", "/api/ui/payments/methods", {"name": method_name})
+    assert create_status == 200, f"Payment method create failed ({create_status}): {create_body}"
+
+    pre = _post_json(page, f"/api/v1/payments/methods/{enc_name}/qr-upload", {})
+    s3_key = str(pre["s3Key"])
+    bucket = os.environ.get("EXPORTS_BUCKET", "").strip() or resolve_exports_bucket()
+    assert bucket, "Could not resolve exports bucket for QR fixture upload"
+    region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
+    s3 = boto3.client("s3", region_name=region, **boto3_endpoint_kwargs())
+    s3.put_object(Bucket=bucket, Key=s3_key, Body=_QR_FIXTURE_PATH.read_bytes(), ContentType="image/png")
+
+    confirmed = _post_json(page, f"/api/v1/payments/methods/{enc_name}/qr-confirm", {"s3Key": s3_key})
+    assert str(confirmed.get("qrCodeUrl") or "").startswith(("http://", "https://")), confirmed
+
+
+@pytest.mark.smoke
+def test_phase8_order_editor_custody_default_partial_address_and_qr_preview(owner_page: Page) -> None:
+    tracker = CleanupTracker()
+    try:
+        run = uuid4().hex[:6]
+        seed = _seed_unit_and_joined_scout(owner_page, tracker, run, [("Butter", 2000)])
+        butter_id = seed["product_ids"]["Butter"]
+        uc_id, profile_id, scout_cid = seed["uc_id"], seed["profile_id"], seed["scout_cid"]
+
+        rec = _post_json(
+            owner_page,
+            f"/api/v1/inventory/unit-campaigns/{seg(uc_id)}/receipts",
+            {"productId": butter_id, "quantity": 5, "expectedVersion": 0},
+        )
+        issue_status, issue_body = browser_api_fetch(
+            owner_page,
+            "POST",
+            f"/api/v1/inventory/unit-campaigns/{seg(uc_id)}/custody/issue",
+            {
+                "profileId": profile_id,
+                "productId": butter_id,
+                "quantity": 2,
+                "expectedBalanceVersion": int(rec["balance"]["version"]),
+                "expectedCustodyVersion": 0,
+            },
+        )
+        assert issue_status == 201, f"Custody issue failed ({issue_status}): {issue_body}"
+
+        pm_name = f"VenmoQR{run}"
+        _upload_profile_qr_method(owner_page, pm_name)
+
+        order_page = OrderPage(owner_page)
+        order_page.goto_new_order(profile_id, scout_cid)
+
+        toggle = order_page.custody_toggle()
+        expect(toggle).to_be_checked(timeout=10_000)
+        expect(order_page.custody_toggle_label()).to_have_text("Consume With Scout custody stock")
+        expect(order_page.custody_card()).to_contain_text("Butter: 2")
+
+        violations = run_axe_aaa(
+            owner_page,
+            selector='#kw-order-editor-page .kw-paper:has([data-testid="consume-scout-custody-toggle"])',
+        )
+        assert not violations, f"Axe AAA violations on custody editor card: {violations}"
+
+        qr_dialog = order_page.open_payment_qr_preview(pm_name)
+        order_page.payment_qr_image_matches_option_url(pm_name)
+        order_page.wait_for_payment_qr_image_loaded()
+        qr_violations = run_axe_aaa(owner_page, selector="#kw-order-payment-qr-dialog")
+        assert not qr_violations, f"Axe AAA violations on order QR preview dialog: {qr_violations}"
+        expect(qr_dialog).to_be_visible()
+        order_page.close_payment_qr_preview()
+
+        order_page.create_partial_address_order(
+            customer_name="Partial Street Buyer",
+            product_id=butter_id,
+            quantity=1,
+            address={"street": "77 Custody Way"},
+            payment_method=pm_name,
+            consume_scout_custody=True,
+        )
+
+        status, orders_body = browser_api_fetch(owner_page, "GET", f"/api/v1/campaigns/{seg(scout_cid)}/orders")
+        assert status == 200, orders_body
+        created = next(o for o in orders_body["orders"] if o["customerName"] == "Partial Street Buyer")
+        assert created.get("customerAddress") == {"street": "77 Custody Way"}, created.get("customerAddress")
+        assert int(created["lineItems"][0]["fulfilledQuantity"]) == 1
+
+        inv_status, inv_body = browser_api_fetch(owner_page, "GET", f"/api/v1/inventory/unit-campaigns/{seg(uc_id)}")
+        assert inv_status == 200, inv_body
+        butter_custody = next(row for row in inv_body["custodyBalances"] if str(row["productId"]) == butter_id)
+        assert int(butter_custody["withScoutQty"]) == 1
+    finally:
+        tracker.teardown()
+
+
+@pytest.mark.smoke
+def test_phase8_order_editor_locked_lines_and_delete_blocked(owner_page: Page) -> None:
+    tracker = CleanupTracker()
+    try:
+        run = uuid4().hex[:6]
+        seed = _seed_unit_and_joined_scout(
+            owner_page,
+            tracker,
+            run,
+            [("Caramel", 3000), ("Butter", 2000)],
+        )
+        caramel_id = seed["product_ids"]["Caramel"]
+        butter_id = seed["product_ids"]["Butter"]
+        unit_id, uc_id, profile_id, scout_cid = (
+            seed["unit_id"],
+            seed["uc_id"],
+            seed["profile_id"],
+            seed["scout_cid"],
+        )
+
+        for pid in (caramel_id, butter_id):
+            _post_json(
+                owner_page,
+                f"/api/v1/inventory/unit-campaigns/{seg(uc_id)}/receipts",
+                {"productId": pid, "quantity": 20, "expectedVersion": 0},
+            )
+
+        customer_name = f"Locked Buyer {run}"
+        created = _post_json(
+            owner_page,
+            f"/api/v1/campaigns/{seg(scout_cid)}/orders",
+            {
+                "customerName": customer_name,
+                "orderDate": "2026-10-15",
+                "paymentMethod": "Cash",
+                "lineItems": [
+                    {"productId": caramel_id, "quantity": 3},
+                    {"productId": butter_id, "quantity": 2},
+                ],
+            },
+        )
+        order_id = str(created["orderId"])
+        line_by_product = {str(line["productId"]): str(line["lineItemId"]) for line in created["lineItems"]}
+        caramel_lid = line_by_product[caramel_id]
+        butter_lid = line_by_product[butter_id]
+
+        inv = InventoryPage(owner_page)
+        inv.goto_uc_tab(unit_id, uc_id, "orders")
+        inv.fulfill_order_line(order_id, caramel_lid, source="KERNEL_STOCK", quantity=2)
+
+        order_page = OrderPage(owner_page)
+        order_page.goto_edit_order(profile_id, scout_cid, order_id)
+
+        expect(order_page.locked_line_rows()).to_have_count(1)
+        caramel_row = order_page.line_row_by_id(caramel_lid)
+        expect(caramel_row).to_have_attribute("data-locked-line", "true")
+        expect(order_page.line_product_select(caramel_lid)).to_be_disabled()
+        companion = order_page.line_hidden_product_input(caramel_lid)
+        expect(companion).to_have_count(1)
+        expect(companion).to_be_attached()
+        expect(companion).to_have_value(caramel_id)
+        expect(order_page.line_quantity_input(caramel_lid)).to_have_value("3")
+        expect(order_page.line_quantity_input(caramel_lid)).to_have_attribute("min", "2")
+        expect(order_page.line_locked_caption(caramel_lid)).to_contain_text("2 fulfilled")
+        expect(order_page.line_remove_button(caramel_lid)).to_be_disabled()
+
+        butter_row = order_page.line_row_by_id(butter_lid)
+        expect(butter_row).to_have_count(1)
+        assert butter_row.get_attribute("data-locked-line") is None
+        expect(order_page.line_product_select(butter_lid)).to_be_enabled()
+        expect(order_page.line_hidden_product_input(butter_lid)).to_have_count(0)
+        expect(order_page.line_remove_button(butter_lid)).to_be_enabled()
+
+        del_status, del_body = browser_api_fetch(
+            owner_page,
+            "DELETE",
+            f"/api/v1/campaigns/orders/{seg(order_id)}",
+        )
+        assert del_status == 409, f"Expected 409 blocking delete of fulfilled order, got {del_status}: {del_body}"
+        assert "Cannot delete order" in str(del_body)
+
+        order_page.goto(profile_id, scout_cid)
+        dialog = order_page.open_delete_order_dialog(customer_name)
+        order_page.confirm_delete_order_dialog(dialog, expect_status=409)
+        dialog.get_by_role("button", name="Cancel", exact=True).click()
+        expect(dialog).to_be_hidden(timeout=10_000)
+        assert order_page.has_order(customer_name), "Order with fulfillments must survive blocked deletion"
+    finally:
+        tracker.teardown()

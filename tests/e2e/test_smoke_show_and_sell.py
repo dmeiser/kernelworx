@@ -705,7 +705,7 @@ def test_ss_sm_07_we_owe_offline_print_sheets_cash_discrepancy_and_fulfillment(
         expect(ss.fin_history_row(1)).to_contain_text("APPROVED")
         expect(ss.fin_history_row(1)).to_contain_text("$60.00")
 
-        # Fulfill 1 We Owe KERNEL_STOCK, then 1 EXTERNAL_COUNCIL -> CLOSED.
+        # We Owe fulfill select options are KERNEL_STOCK and EXTERNAL_COUNCIL (distinct from manual order source).
         ss.goto_we_owe(unit_id, uc_id)
         ss.fulfill_we_owe(we_owe_id, source="KERNEL_STOCK", quantity=1)
         assert ss.we_owe_metrics(we_owe_id)["remaining"] == 1
@@ -1073,7 +1073,7 @@ def test_ss_sm_11_cancel_future_event_no_reschedule_and_dirty_campaign_deactivat
         inv.goto_inventory(unit_id, dirty_uc_id)
         inv.record_receipt(butter_id, 3)
         inv.issue_custody(butter_id, dirty_scout_pid, 1)
-        inv.update_council_on_order(butter_id, 2)
+        inv.adjust_council_on_order(butter_id, 2)
 
         dirty_ev = _create_event_api(
             contributor_page,
@@ -1110,19 +1110,24 @@ def test_ss_sm_11_cancel_future_event_no_reschedule_and_dirty_campaign_deactivat
         before_deactivate = inv.get_position_metrics(butter_id)
         assert before_deactivate["kernel_physical"] == 2
         assert before_deactivate["with_scout"] == 1
-        assert before_deactivate["open_we_owe"] == 1
         assert before_deactivate["council_on_order"] == 2
+        assert len(_list_we_owe(contributor_page, dirty_uc_id)) == 1
 
-        inv.open_overview_tab()
-        contributor_page.get_by_role("button", name="Deactivate Campaign", exact=True).click()
+        units = UnitsPage(contributor_page)
+        units.goto_unit(unit_id, tab="campaigns")
+        dirty_card = units.unit_campaign_card(f"Dirty Campaign {run}", 2026).first
+        expect(dirty_card).to_be_visible(timeout=15_000)
+        dirty_card.get_by_role("button", name="Deactivate", exact=True).click()
+        expect(dirty_card.get_by_text("Inactive", exact=True)).to_be_visible(timeout=15_000)
+        units.wait_for_settled()
+
+        inv.goto_stock(unit_id, dirty_uc_id)
         expect(contributor_page.locator("#kw-uc-shell-header")).to_contain_text("Inactive", timeout=15_000)
-
-        inv.open_inventory_tab()
         after_deactivate = inv.get_position_metrics(butter_id)
         assert after_deactivate["kernel_physical"] == 2
         assert after_deactivate["with_scout"] == 1
-        assert after_deactivate["open_we_owe"] == 1
         assert after_deactivate["council_on_order"] == 2
+        assert len(_list_we_owe(contributor_page, dirty_uc_id)) == 1
 
         finals_before = sum(1 for r in _ledger_items(dirty_uc_id) if str(r["sk"]).startswith("FINAL#"))
         credits_before = sum(1 for r in _ledger_items(dirty_uc_id) if str(r["sk"]).startswith("CREDIT_SUMMARY#"))

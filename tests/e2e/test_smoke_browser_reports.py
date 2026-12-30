@@ -5,6 +5,7 @@ import csv
 import io
 import os
 import re
+import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
@@ -396,7 +397,7 @@ def _seed_report_scenario(
     coo = _patch_ok(
         admin_page,
         f"/api/v1/inventory/unit-campaigns/{seg(uc_id)}/council-on-order",
-        {"productId": caramel_id, "councilOnOrderQty": 8, "expectedVersion": caramel_ver},
+        {"productId": caramel_id, "quantityDelta": 8, "expectedVersion": caramel_ver},
     )
     caramel_ver = int(coo["balance"]["version"])
     status_cust, cust_body = browser_api_fetch(
@@ -600,6 +601,27 @@ def _summary_metric_value(viewer: Locator, label: str) -> str:
     raise AssertionError(f"Summary metric {label!r} not found")
 
 
+def _mount_html_fragment(page: Page, fragment_html: str) -> None:
+    page.evaluate(
+        """(html) => {
+            const tpl = document.createElement('template');
+            tpl.innerHTML = html;
+            for (const oob of Array.from(tpl.content.querySelectorAll('[hx-swap-oob]'))) {
+                const existing = oob.id ? document.getElementById(oob.id) : null;
+                if (existing) {
+                    existing.replaceWith(oob);
+                } else {
+                    oob.remove();
+                }
+            }
+            const main = document.getElementById('kw-main-content');
+            if (!main) throw new Error('Missing #kw-main-content container');
+            main.replaceChildren(tpl.content);
+        }""",
+        fragment_html,
+    )
+
+
 @pytest.mark.smoke
 def test_unit_campaign_reports_reconcile_and_aaa(
     owner_page: Page,
@@ -614,10 +636,29 @@ def test_unit_campaign_reports_reconcile_and_aaa(
         sc = _seed_report_scenario(owner_page, contributor_page, tracker)
         scout_guards.assert_strict_csp_and_clean()
 
+        bare_u = sc.unit_id.split("#")[-1]
+        bare_uc = sc.uc_id.split("#")[-1]
+        canonical_reports_path = f"/campaign-reports/unit/{bare_u}/{bare_uc}"
         owner_page.goto(
-            f"{_base_url()}/units/{seg(sc.unit_id.split('#')[-1])}/campaigns/{seg(sc.uc_id.split('#')[-1])}/reports",
+            f"{_base_url()}/units/{bare_u}/campaigns/{bare_uc}/reports",
             wait_until="domcontentloaded",
         )
+        owner_page.wait_for_url(
+            lambda u: urllib.parse.urlsplit(u).path == canonical_reports_path,
+            timeout=15_000,
+        )
+        expect(owner_page.locator("#kw-campaign-reports-stub")).to_be_visible(timeout=15_000)
+        parts = urllib.parse.urlsplit(owner_page.url)
+        assert parts.query == "" and parts.fragment == ""
+        assert "%23" not in owner_page.url.lower() and "UNIT#" not in owner_page.url and "UC#" not in owner_page.url
+
+        status, fragment = browser_api_fetch(
+            owner_page,
+            "GET",
+            f"/api/ui/datasets/unit-campaigns/{seg(sc.uc_id)}/reports",
+        )
+        assert status == 200 and isinstance(fragment, str) and "kw-report-viewer" in fragment
+        _mount_html_fragment(owner_page, fragment)
         _wait_viewer_table(viewer)
 
         subtab_buttons = viewer.locator(".kw-report-subtab")

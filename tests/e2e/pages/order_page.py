@@ -1,4 +1,4 @@
-"""Order page object — order list and manual order creation for a campaign."""
+"""Order page object — SSR order list and order editor for a Scout campaign."""
 
 import re
 import time
@@ -7,24 +7,23 @@ import urllib.parse
 from playwright.sync_api import Locator, Page, expect
 
 from .base_page import BasePage
+from .units_page import assert_clean_page_url
+
+
+def _bare_last(value: str) -> str:
+    return str(value).split("#")[-1]
 
 
 class OrderPage(BasePage):
-    """Page object for ``/scouts/{profileId}/campaigns/{campaignId}/orders``.
-
-    Shows a table of orders and exposes a *New Order* button that navigates
-    to :class:`OrderEditorPage`.  Order creation is performed in the editor
-    and then the browser returns to this list.
+    """Page object for ``/scouts/{profileId}/campaigns/{campaignId}/orders`` and its editor.
 
     Selector notes:
 
-    * Customer names appear in ``<TableCell>`` elements in the orders table.
-      Table rows are targeted via ``get_by_role("row").filter(has_text=...)``.
-    * Form fields use accessible labels via ``get_by_label(...)``.
-    * The *New Order* button uses visible text (MUI Button).
-    * The ``OrderEditorPage`` heading is ``<Typography variant="h4">`` with
-      the text ``"Create Order"``; :meth:`create_order` navigates there,
-      fills the form, and submits.
+    * Customer names appear in ``<td>`` cells in the orders table.
+    * Order action buttons carry ``aria-label="Edit order for ..."`` and
+      ``aria-label="Delete order for ..."``; deletes confirm in a native ``<dialog>``.
+    * Order editor rows are ``tr[data-line-item-row]``; locked fulfilled rows carry
+      ``data-locked-line="true"`` and a hidden companion ``productId`` input.
     """
 
     _ORDERS_SUFFIX: str = "/orders"
@@ -67,11 +66,16 @@ class OrderPage(BasePage):
             profile_id: Raw profile identifier string.
             campaign_id: Raw campaign identifier string.
         """
-        enc_profile = urllib.parse.quote(profile_id, safe="")
-        enc_campaign = urllib.parse.quote(campaign_id, safe="")
+        enc_profile = urllib.parse.quote(_bare_last(profile_id), safe="")
+        enc_campaign = urllib.parse.quote(_bare_last(campaign_id), safe="")
         path = f"{self._CAMPAIGNS_ROOT}/{enc_profile}/campaigns/{enc_campaign}{self._ORDERS_SUFFIX}"
         self.navigate(path)
+        expect(self.page.locator("#kw-orders-page")).to_be_visible(timeout=15_000)
         self.wait_for_loading()
+        assert_clean_page_url(self.page, path)
+
+    def assert_clean_url(self, expected_path: str | None = None) -> None:
+        assert_clean_page_url(self.page, expected_path)
 
     # ------------------------------------------------------------------
     # Locator factories
@@ -176,7 +180,6 @@ class OrderPage(BasePage):
         self._customer_name_input().fill(customer_name)
         if phone is not None:
             self._customer_phone_input().fill(phone)
-        self._add_product_button().click()
         product_row = self.page.locator("tr[data-line-item-row]").first
         self._pick_product(product_row)
         product_row.locator('input[name="quantity"]').fill(str(qty))
@@ -197,7 +200,6 @@ class OrderPage(BasePage):
         self.wait_for_loading()
         self._customer_name_input().fill(customer_name)
         self._customer_phone_input().fill(phone)
-        self._add_product_button().click()
         product_row = self.page.locator("tr[data-line-item-row]").first
         self._pick_product(product_row)
         product_row.locator('input[name="quantity"]').fill(str(qty))
@@ -257,15 +259,16 @@ class OrderPage(BasePage):
             self._fill_row(index, str(item["product_name"]), str(item["quantity"]))
 
     def _ensure_row_exists(self, index: int) -> None:
-        """Click *Add Product* if the row at *index* does not yet exist.
+        """Click *Add Product* until line-item row *index* exists.
 
         Args:
             index: Zero-based row index.
         """
-        rows = self.page.get_by_role("row").all()
-        # rows[0] is the <thead> row; body rows start at rows[1]
-        if index >= len(rows) - 1:
+        rows = self.page.locator("tr[data-line-item-row]")
+        while rows.count() <= index:
+            before = rows.count()
             self._add_product_button().click()
+            expect(rows).to_have_count(before + 1, timeout=10_000)
 
     def _fill_row(self, index: int, product_name: str, quantity: str) -> None:
         """Select a product and set the quantity for line-item row *index*.
@@ -307,8 +310,8 @@ class OrderPage(BasePage):
             index: Zero-based row index in the line items.
             quantity: New quantity as a string.
         """
-        row = self.page.get_by_role("row").nth(index + 1)  # +1 to skip thead
-        row.locator('input[type="number"]').fill(quantity)
+        row = self.page.locator("tr[data-line-item-row]").nth(index)
+        row.locator('input[name="quantity"]').fill(quantity)
 
     def click_edit_order(self, customer_name: str) -> None:
         """Click the edit action on the row containing *customer_name*.
@@ -321,8 +324,9 @@ class OrderPage(BasePage):
         """
         row = self.page.get_by_role("row").filter(has_text=customer_name).first
         expect(row).to_be_visible(timeout=10_000)
-        row.get_by_role("button").first.click()
+        row.get_by_role("button", name=f"Edit order for {customer_name}", exact=True).click()
         self.page.wait_for_url("**/orders/**/edit", timeout=10_000)
+        expect(self.page.locator("#kw-order-editor-page")).to_be_visible(timeout=15_000)
         self.wait_for_loading()
 
     def _fill_address(self, address: dict[str, str]) -> None:
@@ -469,7 +473,7 @@ class OrderPage(BasePage):
         Returns:
             Raw price text (e.g. ``"$12.50"``), or ``""`` if the row is missing.
         """
-        row = self.page.get_by_role("row").nth(index + 1)  # +1 to skip thead
+        row = self.page.locator("tr[data-line-item-row]").nth(index)
         price_cell = row.get_by_role("cell").nth(2)
         try:
             expect(price_cell).not_to_have_text("—", timeout=5_000)
@@ -486,7 +490,7 @@ class OrderPage(BasePage):
         Returns:
             Raw subtotal text (e.g. ``"$25.00"``), or ``""`` if the row is missing.
         """
-        row = self.page.get_by_role("row").nth(index + 1)  # +1 to skip thead
+        row = self.page.locator("tr[data-line-item-row]").nth(index)
         subtotal_cell = row.get_by_role("cell").nth(3)
         return subtotal_cell.inner_text()
 
@@ -550,3 +554,184 @@ class OrderPage(BasePage):
             self.page.wait_for_timeout(200)
 
         return ""
+
+    # ------------------------------------------------------------------
+    # Phase 8 order editor: custody toggle, locked lines, QR preview
+    # ------------------------------------------------------------------
+
+    def editor(self) -> Locator:
+        return self.page.locator("#kw-order-editor-page")
+
+    def goto_new_order(self, profile_id: str, campaign_id: str) -> None:
+        pid = urllib.parse.quote(_bare_last(profile_id), safe="")
+        cid = urllib.parse.quote(_bare_last(campaign_id), safe="")
+        path = f"/scouts/{pid}/campaigns/{cid}/orders/new"
+        self.navigate(path)
+        expect(self.editor()).to_be_visible(timeout=15_000)
+        expect(self.editor().get_by_role("heading", name="Create Order", exact=True)).to_be_visible(timeout=10_000)
+        self.wait_for_loading()
+        assert_clean_page_url(self.page, path)
+
+    def goto_edit_order(self, profile_id: str, campaign_id: str, order_id: str) -> None:
+        pid = urllib.parse.quote(_bare_last(profile_id), safe="")
+        cid = urllib.parse.quote(_bare_last(campaign_id), safe="")
+        oid = urllib.parse.quote(_bare_last(order_id), safe="")
+        path = f"/scouts/{pid}/campaigns/{cid}/orders/{oid}/edit"
+        self.navigate(path)
+        expect(self.editor()).to_be_visible(timeout=15_000)
+        expect(self.editor().get_by_role("heading", name="Edit Order", exact=True)).to_be_visible(timeout=10_000)
+        self.wait_for_loading()
+        assert_clean_page_url(self.page, path)
+
+    def line_item_rows(self) -> Locator:
+        return self.editor().locator("tr[data-line-item-row]")
+
+    def locked_line_rows(self) -> Locator:
+        return self.editor().locator('tr[data-locked-line="true"]')
+
+    def line_row_by_id(self, line_item_id: str) -> Locator:
+        lid = _bare_last(line_item_id)
+        return self.line_item_rows().filter(
+            has=self.page.locator(f'input[type="hidden"][name="lineItemId"][value="{lid}"]')
+        )
+
+    def line_product_select(self, line_item_id: str) -> Locator:
+        return self.line_row_by_id(line_item_id).locator('select[name="productId"]')
+
+    def line_hidden_product_input(self, line_item_id: str) -> Locator:
+        return self.line_row_by_id(line_item_id).locator('input[type="hidden"][name="productId"]')
+
+    def line_quantity_input(self, line_item_id: str) -> Locator:
+        return self.line_row_by_id(line_item_id).locator('input[name="quantity"]')
+
+    def line_remove_button(self, line_item_id: str) -> Locator:
+        return self.line_row_by_id(line_item_id).locator("button[data-remove-line-item]")
+
+    def line_locked_caption(self, line_item_id: str) -> Locator:
+        return self.line_row_by_id(line_item_id).locator(".kw-line-locked-caption")
+
+    def custody_toggle(self) -> Locator:
+        return self.page.locator("#kw-consume-scout-custody")
+
+    def custody_toggle_label(self) -> Locator:
+        return self.editor().locator('label[for="kw-consume-scout-custody"]')
+
+    def custody_card(self) -> Locator:
+        return self.editor().locator(".kw-paper:has(#kw-consume-scout-custody)")
+
+    def set_consume_scout_custody(self, enabled: bool) -> None:
+        toggle = self.custody_toggle()
+        expect(toggle).to_be_visible(timeout=10_000)
+        if enabled:
+            toggle.check()
+        else:
+            toggle.uncheck()
+
+    def payment_qr_button(self) -> Locator:
+        return self.page.locator("#kw-order-payment-qr-btn")
+
+    def payment_qr_dialog(self) -> Locator:
+        return self.page.locator("#kw-order-payment-qr-dialog")
+
+    def payment_qr_title(self) -> Locator:
+        return self.page.locator("#kw-order-payment-qr-title")
+
+    def payment_qr_image(self) -> Locator:
+        return self.page.locator("#kw-order-payment-qr-img")
+
+    def select_payment_method_for_qr(self, method_name: str) -> None:
+        select = self.page.locator("#kw-order-payment-method")
+        expect(select).to_be_visible(timeout=10_000)
+        select.select_option(value=method_name)
+        expect(select).to_have_value(method_name)
+        expect(self.payment_qr_button()).to_be_visible(timeout=10_000)
+        assert self.payment_qr_button().get_attribute("aria-label") == "View QR code"
+
+    def open_payment_qr_preview(self, method_name: str) -> Locator:
+        self.select_payment_method_for_qr(method_name)
+        self.payment_qr_button().click()
+        dialog = self.payment_qr_dialog()
+        expect(dialog).to_be_visible(timeout=10_000)
+        expect(self.payment_qr_title()).to_have_text(f"{method_name} QR Code", timeout=10_000)
+        return dialog
+
+    def close_payment_qr_preview(self) -> None:
+        dialog = self.payment_qr_dialog()
+        dialog.get_by_role("button", name="Close", exact=True).click()
+        expect(dialog).to_be_hidden(timeout=10_000)
+
+    def payment_qr_image_matches_option_url(self, method_name: str) -> str:
+        expected = (
+            self.page.locator(f'#kw-order-payment-method option[value="{method_name}"]').get_attribute("data-qr-url")
+            or ""
+        )
+        assert expected, f"Payment method option {method_name!r} has no data-qr-url"
+        src = self.payment_qr_image().get_attribute("src") or ""
+        assert src == expected and src.startswith(("http://", "https://")), f"Unexpected QR image src {src!r}"
+        assert self.payment_qr_image().get_attribute("alt") == f"{method_name} QR Code"
+        return src
+
+    def wait_for_payment_qr_image_loaded(self, timeout: int = 15_000) -> None:
+        img = self.payment_qr_image()
+        expect(img).to_be_visible(timeout=timeout)
+        deadline = time.monotonic() + timeout / 1000.0
+        while time.monotonic() < deadline:
+            if bool(img.evaluate("el => el.complete && el.naturalWidth > 0")):
+                return
+            self.page.wait_for_timeout(100)
+        raise AssertionError("Order payment QR preview image did not finish loading")
+
+    def create_partial_address_order(
+        self,
+        *,
+        customer_name: str,
+        product_id: str,
+        quantity: int,
+        address: dict[str, str],
+        payment_method: str | None = None,
+        consume_scout_custody: bool | None = None,
+    ) -> str:
+        self._customer_name_input().fill(customer_name)
+        self._fill_address(address)
+        row = self.line_item_rows().first
+        row.locator('select[name="productId"]').select_option(value=product_id)
+        row.locator('input[name="quantity"]').fill(str(quantity))
+        if payment_method is not None:
+            self._select_payment_method(payment_method)
+        if consume_scout_custody is not None:
+            self.set_consume_scout_custody(consume_scout_custody)
+        self._create_order_button().click()
+        self.page.wait_for_url(
+            lambda u: urllib.parse.urlsplit(u).path.endswith("/orders") and urllib.parse.urlsplit(u).query == "",
+            timeout=15_000,
+        )
+        expect(self.page.locator("#kw-orders-page")).to_be_visible(timeout=15_000)
+        self.wait_for_loading()
+        assert_clean_page_url(self.page)
+        return self.page.url
+
+    def open_delete_order_dialog(self, customer_name: str) -> Locator:
+        row = (
+            self.page.get_by_role("row").filter(has=self.page.get_by_role("cell", name=customer_name, exact=True)).first
+        )
+        expect(row).to_be_visible(timeout=10_000)
+        row.get_by_role("button", name=f"Delete order for {customer_name}", exact=True).click()
+        dialog = self.page.locator('dialog[id^="kw-order-delete-"][open]')
+        expect(dialog).to_be_visible(timeout=10_000)
+        return dialog
+
+    def confirm_delete_order_dialog(self, dialog: Locator, *, expect_status: int = 200) -> None:
+        with self.page.expect_response(
+            lambda r: r.request.method == "DELETE" and "/api/ui/campaigns/orders/" in r.url and r.status != 401,
+            timeout=15_000,
+        ) as resp_info:
+            dialog.get_by_role("button", name="Delete", exact=True).click()
+        assert resp_info.value.status == expect_status, (
+            f"Expected {expect_status} deleting order, got {resp_info.value.status}: {resp_info.value.text()}"
+        )
+        if expect_status == 200:
+            expect(dialog).to_be_hidden(timeout=15_000)
+            self.wait_for_loading()
+        else:
+            expect(dialog).to_be_visible(timeout=10_000)
+            expect(dialog.get_by_role("alert").first).to_be_visible(timeout=10_000)

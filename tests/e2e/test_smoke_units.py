@@ -64,12 +64,15 @@ def _create_profile(page: Page, seller_name: str) -> dict[str, Any]:
 
 def _assert_unit_campaign_shell_loaded(page: Page) -> None:
     expect(page.locator("#kw-uc-shell-header")).to_be_visible(timeout=15_000)
-    tablist = page.locator('[role="tablist"][aria-label="Unit campaign tabs"]')
+    tablist = page.locator("#kw-uc-tablist")
     expect(tablist).to_be_visible(timeout=15_000)
-    expect(tablist.get_by_role("tab", name="Overview", exact=True)).to_have_attribute("aria-selected", "true")
+    for tab_key in ("stock", "show-sells", "custody", "orders", "credits", "movements"):
+        expect(page.locator(f"#kw-uc-tab-{tab_key}")).to_be_visible(timeout=10_000)
+    expect(page.locator("#kw-uc-tab-stock")).to_have_attribute("aria-selected", "true")
+    expect(page.locator('[data-testid="open-unit-campaign-reports-button"]')).to_be_visible(timeout=10_000)
     panel = page.locator("#kw-uc-tab-panel")
     expect(panel).to_be_visible(timeout=15_000)
-    expect(panel.locator('[data-testid="unit-campaign-join-code"]').first).to_be_visible(timeout=15_000)
+    expect(panel.locator("#kw-stock-heading")).to_be_visible(timeout=15_000)
     UnitsPage(page).wait_for_settled()
 
 
@@ -378,12 +381,17 @@ def test_ss_sm_02_unit_campaign_join_roster_and_removal(
 
     alex.goto_unit_campaign(unit_id, uc_id)
     _assert_unit_campaign_shell_loaded(contributor_page)
+    expect(alex.page.locator("#kw-uc-tab-we-owe")).to_have_count(0)
+    reports_nav = alex.page.locator('[data-testid="open-unit-campaign-reports-button"]').get_attribute("data-nav")
+    assert reports_nav == f"/campaign-reports/unit/{unit_id}/{uc_id}"
     _assert_clean_url(contributor_page, f"/units/{unit_id}/campaigns/{uc_id}")
+
+    alex.goto_unit(unit_id, tab="campaigns")
     for scout in (avery, blake, charlie, devon):
-        row = alex.roster_row(str(scout["sellerName"]))
+        row = alex.campaign_roster_row("Fall 2026", 2026, str(scout["sellerName"]))
         expect(row).to_be_visible(timeout=15_000)
         expect(row.get_by_text("ACTIVE", exact=True)).to_be_visible(timeout=10_000)
-    expect(alex.roster_row(str(emery["sellerName"]))).to_have_count(0)
+    expect(alex.campaign_roster_row("Fall 2026", 2026, str(emery["sellerName"]))).to_have_count(0)
 
     emery_uc_status, _ = _browser_api_fetch(
         owner_page,
@@ -415,7 +423,7 @@ def test_ss_sm_02_unit_campaign_join_roster_and_removal(
     ledger.put_item(Item=signup_row)
     ledger.put_item(Item=custody_row)
 
-    alex.remove_from_roster(str(blake["sellerName"]))
+    alex.remove_from_campaign_roster("Fall 2026", 2026, str(blake["sellerName"]))
 
     guard_after_remove = units.get_item(
         Key={"pk": f"CAMPAIGN_JOIN#{blake_campaign_id}", "sk": "GUARD"},
@@ -617,45 +625,62 @@ def test_ss_sm_03_shared_unit_payment_methods_and_qr(
     for uc_id in (fall_uc_id, spring_uc_id):
         alex.goto_unit_campaign(unit_id, uc_id)
         _assert_unit_campaign_shell_loaded(contributor_page)
-        _assert_shared_payment_methods(contributor_page, alex.campaign_payment_methods_section())
+        _assert_clean_url(contributor_page, f"/units/{unit_id}/campaigns/{uc_id}")
+
+    alex.goto_unit(unit_id, tab="payments")
+    _assert_shared_payment_methods(contributor_page, alex.payment_methods_section())
+
+    alex.goto_unit(unit_id, tab="campaigns")
+    spring_card = alex.unit_campaign_card("Spring 2027", 2027).first
+    expect(spring_card).to_be_visible(timeout=15_000)
+    bare_spring_uc = _bare_id(spring_uc_id)
+    spring_card.get_by_role("button", name="Edit", exact=True).click()
+    edit_dialog = contributor_page.locator(f"#kw-uc-edit-dialog-{bare_spring_uc}")
+    expect(edit_dialog).to_be_visible(timeout=10_000)
+    edit_dialog.get_by_label("Campaign Name", exact=True).fill("Spring 2027 Renamed")
 
     uc_post_suffix = f"/api/ui/units/{_seg(unit_id)}/campaigns/{_seg(spring_uc_id)}"
-    panel = contributor_page.locator("#kw-uc-tab-panel")
-    header = contributor_page.locator("#kw-uc-shell-header")
-    panel.locator("#kw-uc-edit-name").fill("Spring 2027 Renamed")
     with contributor_page.expect_response(
         lambda r: r.request.method == "POST" and uc_post_suffix in r.url and r.status != 401,
         timeout=15_000,
     ) as rename_resp:
-        panel.get_by_role("button", name="Save Campaign", exact=True).click()
+        edit_dialog.get_by_role("button", name="Save Campaign", exact=True).click()
     assert rename_resp.value.status == 200
-    expect(header.get_by_role("heading", name="Spring 2027 Renamed (2027)", exact=True)).to_be_visible(timeout=15_000)
-    expect(header.locator('.kw-breadcrumbs__current[aria-current="page"]')).to_contain_text(
-        "Spring 2027 Renamed",
-        timeout=15_000,
-    )
-    expect(panel.locator('[data-testid="unit-campaign-join-code"]').first).to_be_visible(timeout=15_000)
+    expect(edit_dialog).to_be_hidden(timeout=15_000)
+    renamed_card = alex.unit_campaign_card("Spring 2027 Renamed", 2027).first
+    expect(renamed_card).to_be_visible(timeout=15_000)
     alex.wait_for_settled()
 
     with contributor_page.expect_response(
         lambda r: r.request.method == "POST" and uc_post_suffix in r.url and r.status != 401,
         timeout=15_000,
     ) as deactivate_resp:
-        panel.get_by_role("button", name="Deactivate Campaign", exact=True).click()
+        renamed_card.get_by_role("button", name="Deactivate", exact=True).click()
     assert deactivate_resp.value.status == 200
-    expect(header.get_by_text("Inactive", exact=True)).to_be_visible(timeout=15_000)
-    expect(panel.get_by_role("button", name="Reactivate Campaign", exact=True)).to_be_visible(timeout=15_000)
+    expect(renamed_card.get_by_text("Inactive", exact=True)).to_be_visible(timeout=15_000)
+    expect(renamed_card.get_by_role("button", name="Activate", exact=True)).to_be_visible(timeout=15_000)
     alex.wait_for_settled()
 
+    alex.goto_unit_campaign(unit_id, spring_uc_id)
+    header = contributor_page.locator("#kw-uc-shell-header")
+    expect(header.get_by_text("Inactive", exact=True)).to_be_visible(timeout=15_000)
+    _assert_clean_url(contributor_page, f"/units/{unit_id}/campaigns/{spring_uc_id}")
+
+    alex.goto_unit(unit_id, tab="campaigns")
     with contributor_page.expect_response(
         lambda r: r.request.method == "POST" and uc_post_suffix in r.url and r.status != 401,
         timeout=15_000,
     ) as reactivate_resp:
-        panel.get_by_role("button", name="Reactivate Campaign", exact=True).click()
+        alex.unit_campaign_card("Spring 2027 Renamed", 2027).first.get_by_role(
+            "button", name="Activate", exact=True
+        ).click()
     assert reactivate_resp.value.status == 200
-    expect(header.get_by_text("Active", exact=True)).to_be_visible(timeout=15_000)
-    expect(panel.get_by_role("button", name="Deactivate Campaign", exact=True)).to_be_visible(timeout=15_000)
+    expect(renamed_card.get_by_text("Active", exact=True)).to_be_visible(timeout=15_000)
+    expect(renamed_card.get_by_role("button", name="Deactivate", exact=True)).to_be_visible(timeout=15_000)
     alex.wait_for_settled()
+
+    alex.goto_unit_campaign(unit_id, spring_uc_id)
+    expect(header.get_by_text("Active", exact=True)).to_be_visible(timeout=15_000)
 
 
 @pytest.mark.smoke
@@ -736,8 +761,21 @@ def test_units_wcag_aaa_accessibility(
 
     alex.goto_unit_campaign(unit_id, uc_id)
     _assert_unit_campaign_shell_loaded(contributor_page)
-    expect(alex.roster_row(scout_name)).to_be_visible(timeout=15_000)
-    _audit(f"/units/{unit_id}/campaigns/{uc_id}", contributor_page)
+    expect(alex.page.locator("#kw-uc-tab-we-owe")).to_have_count(0)
+    _audit(f"/units/{unit_id}/campaigns/{uc_id} (stock tab)", contributor_page)
+
+    uc_invite_dialog = alex.open_uc_shell_join_invite_dialog()
+    _audit(
+        f"/units/{unit_id}/campaigns/{uc_id} (shell join invite modal)",
+        contributor_page,
+        selector=f"#{uc_invite_dialog.get_attribute('id')}",
+    )
+    uc_invite_dialog.get_by_role("button", name="Close", exact=True).first.click()
+    expect(uc_invite_dialog).to_be_hidden(timeout=10_000)
+    alex.wait_for_settled()
+
+    alex.goto_unit(unit_id, tab="campaigns")
+    expect(alex.campaign_roster_row("Fall 2026", 2026, scout_name)).to_be_visible(timeout=15_000)
 
     alex.goto_join()
     alex.lookup_join_code(join_code)

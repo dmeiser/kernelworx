@@ -28,7 +28,27 @@ ACCEPT_INVITE_MODE_LABELS: dict[str, str] = {
     "unit-campaign": "Unit Campaign Invite",
 }
 
-_INTERNAL_ID_PREFIXES = ("UNIT#", "UC#", "EVENT#", "CAMPAIGN#", "PROFILE#", "CATALOG#", "ACCOUNT#")
+UC_CAMPAIGN_TABS: dict[str, str] = {
+    "stock": "Stock",
+    "show-sells": "Show & Sells",
+    "custody": "Scout Custody",
+    "orders": "Order Fulfillment",
+    "credits": "Scout Credits",
+    "movements": "Movement History",
+    "we-owe": "We Owe",
+}
+
+_UC_PANEL_MARKERS: dict[str, str] = {
+    "stock": "#kw-stock-heading",
+    "show-sells": "#kw-ss-events-heading",
+    "custody": "#kw-custody-heading",
+    "orders": "#kw-fulfillment-heading",
+    "credits": '[data-testid="scout-credits-panel"]',
+    "movements": "#kw-movements-heading",
+    "we-owe": "#kw-we-owe-heading",
+}
+
+_INTERNAL_ID_PREFIXES = ("UNIT#", "UC#", "EVENT#", "CAMPAIGN#", "ORDER#", "PROFILE#", "CATALOG#", "ACCOUNT#", "WE_OWE#")
 
 
 def _bare_id(value: str) -> str:
@@ -120,15 +140,43 @@ class UnitsPage(BasePage):
     def goto_unit_tab(self, unit_id: str, tab: str) -> None:
         self.goto_unit(unit_id, tab=tab)
 
-    def goto_unit_campaign(self, unit_id: str, unit_campaign_id: str, *, tab: str | None = None) -> None:
-        path = f"/units/{_seg(unit_id)}/campaigns/{_seg(unit_campaign_id)}"
-        if tab:
-            path = f"{path}/{tab}"
-        self.navigate(path)
+    def uc_tab(self, tab_key: str) -> Locator:
+        return self.page.locator(f"#kw-uc-tab-{tab_key}")
+
+    def uc_tab_panel(self) -> Locator:
+        return self.page.locator("#kw-uc-tab-panel")
+
+    def _uc_base_path(self, unit_id: str, unit_campaign_id: str) -> str:
+        return f"/units/{_seg(unit_id)}/campaigns/{_seg(unit_campaign_id)}"
+
+    def wait_for_uc_tab_loaded(self, tab_key: str) -> None:
+        assert tab_key in UC_CAMPAIGN_TABS, f"Unknown UC campaign tab: {tab_key!r}"
         expect(self.page.locator("#kw-uc-shell-header")).to_be_visible(timeout=15_000)
-        expect(self.page.locator('[data-testid="unit-campaign-join-code"]').first).to_be_visible(timeout=15_000)
+        expect(self.page.locator("#kw-uc-tablist")).to_be_visible(timeout=15_000)
+        expect(self.uc_tab(tab_key)).to_have_attribute("aria-selected", "true", timeout=15_000)
+        expect(self.uc_tab_panel().locator(_UC_PANEL_MARKERS[tab_key]).first).to_be_visible(timeout=15_000)
         self.wait_for_settled()
-        self.assert_clean_url()
+
+    def goto_unit_campaign(self, unit_id: str, unit_campaign_id: str, *, tab: str | None = None) -> None:
+        assert tab is None or tab in UC_CAMPAIGN_TABS, f"Unknown UC campaign tab: {tab!r}"
+        base = self._uc_base_path(unit_id, unit_campaign_id)
+        path = f"{base}/{tab}" if tab else base
+        active = tab or "stock"
+        self.navigate(path)
+        self.wait_for_uc_tab_loaded(active)
+        self.assert_clean_url(path)
+
+    def open_uc_tab(self, tab_key: str) -> None:
+        assert tab_key in UC_CAMPAIGN_TABS, f"Unknown UC campaign tab: {tab_key!r}"
+        tab_loc = self.uc_tab(tab_key)
+        expect(tab_loc).to_be_visible(timeout=15_000)
+        expected_path = tab_loc.get_attribute("data-nav") or ""
+        assert expected_path, f"UC tab {tab_key!r} missing data-nav path"
+        tab_loc.click()
+        expect(tab_loc).to_have_attribute("aria-selected", "true", timeout=10_000)
+        self.page.wait_for_url(lambda url: urllib.parse.urlsplit(url).path == expected_path, timeout=15_000)
+        self.wait_for_uc_tab_loaded(tab_key)
+        self.assert_clean_url(expected_path)
 
     def goto_join(self, code: str = "") -> None:
         cleaned = code.strip()
@@ -432,13 +480,19 @@ class UnitsPage(BasePage):
         card = self.unit_campaign_card(campaign_name, campaign_year)
         expect(card.first).to_be_visible(timeout=15_000)
         card.first.get_by_role("button", name="Open Campaign", exact=True).click()
-        expect(self.page.locator("#kw-uc-shell-header")).to_be_visible(timeout=15_000)
-        expect(self.page.locator('[data-testid="unit-campaign-join-code"]').first).to_be_visible(timeout=15_000)
-        self.wait_for_settled()
+        self.wait_for_uc_tab_loaded("stock")
         self.assert_clean_url()
         match = re.search(r"/units/([^/?#]+)/campaigns/([^/?#]+)$", urllib.parse.urlsplit(self.page.url).path)
         assert match, f"Expected /units/.../campaigns/{{id}} URL, got: {self.page.url}"
         return urllib.parse.unquote(match.group(2))
+
+    def open_uc_shell_join_invite_dialog(self) -> Locator:
+        button = self.page.locator('#kw-uc-shell-header button[data-dialog-open^="kw-join-invite-dialog-"]')
+        expect(button).to_be_visible(timeout=15_000)
+        button.click()
+        dialog = self.page.locator('dialog[id^="kw-join-invite-dialog-"][open]')
+        expect(dialog).to_be_visible(timeout=10_000)
+        return dialog
 
     def open_join_invite_dialog(self, campaign_name: str, campaign_year: int) -> Locator:
         if not self.campaigns_section().is_visible():
@@ -452,8 +506,17 @@ class UnitsPage(BasePage):
 
     def get_join_code(self) -> str:
         code_el = self.page.locator('[data-testid="unit-campaign-join-code"]').first
-        expect(code_el).to_be_visible(timeout=15_000)
-        return code_el.inner_text().strip()
+        if code_el.is_visible():
+            return code_el.inner_text().strip()
+        dialog = self.open_uc_shell_join_invite_dialog()
+        join_path = dialog.locator("kw-join-qr").get_attribute("data-join-path") or ""
+        assert join_path.startswith("/join/") and len(join_path) > len("/join/"), (
+            f"Expected /join/<code> data-join-path in UC shell invite dialog, got {join_path!r}"
+        )
+        dialog.get_by_role("button", name="Close", exact=True).first.click()
+        expect(dialog).to_be_hidden(timeout=10_000)
+        self.wait_for_settled()
+        return join_path.removeprefix("/join/").strip()
 
     def roster_section(self) -> Locator:
         return self.page.locator('section[aria-labelledby="kw-uc-roster-heading"]')
