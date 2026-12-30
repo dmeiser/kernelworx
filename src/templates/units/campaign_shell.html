@@ -1,4 +1,4 @@
-{# cspell:ignore endcall endmacro hx kw labelledby oob tablist tabpanel urlencode #}
+{# cspell:ignore endcall endmacro hx kw labelledby oob tablist tabpanel #}
 {% from 'partials/macros.html' import breadcrumbs, chip, page_header %}
 {% macro uc_shell_header(unit, campaign, oob=False) -%}
 <div id="kw-uc-shell-header" class="kw-stack kw-stack--lg"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
@@ -9,86 +9,76 @@
   ]) }}
 
   {% call page_header(
-    campaign.campaignName ~ ' (' ~ campaign.campaignYear ~ ')',
-    subtitle='Catalog: ' ~ campaign.catalogName,
-    back_href='/units/' ~ (unit.unitId | url_id),
-    back_aria_label='Back to ' ~ unit.displayName
+    campaign.campaignName ~ ' ' ~ campaign.campaignYear,
+    subtitle=unit.displayName,
+    back_href='/units/' ~ (unit.unitId | url_id) ~ '/campaigns',
+    back_label='Back',
+    back_aria_label='Back to unit'
   ) %}
-    {% if campaign.isActive %}
+    {{ chip('Physical Stock' if unit.get('councilNeedBasis') == 'PHYSICAL_STOCK' else 'After Assignments', variant='default') }}
+    <button
+      type="button"
+      class="kw-btn kw-btn--outlined kw-btn--sm"
+      data-dialog-open="kw-join-invite-dialog-{{ campaign.unitCampaignId | url_id }}"
+    >
+      {{ icon('QrCode2', class_name='kw-icon kw-icon--sm') }}
+      <span>Join Invite</span>
+    </button>
+    <button
+      type="button"
+      class="kw-btn kw-btn--outlined kw-btn--sm"
+      data-testid="open-unit-campaign-reports-button"
+      data-nav="/campaign-reports/unit/{{ unit.unitId | url_id }}/{{ campaign.unitCampaignId | url_id }}"
+    >
+      <span>Open Reports</span>
+    </button>
+  {% endcall %}
+
+  <div class="kw-row kw-row--sm">
+    {% if campaign.get('isActive', True) %}
     {{ chip('Active', variant='success') }}
     {% else %}
     {{ chip('Inactive', variant='filled-default') }}
     {% endif %}
-  {% endcall %}
+    {% if campaign.get('catalogName') %}
+    <span class="kw-body2 kw-text-muted">Catalog: {{ campaign.catalogName }}</span>
+    {% endif %}
+  </div>
+</div>
+{%- endmacro %}
+{% macro uc_tablist(unit, campaign, active_tab, show_we_owe=False, oob=False) -%}
+{% set uc_tabs = [
+  ('stock', 'Stock', 'Inventory'),
+  ('show-sells', 'Show & Sells', 'Event'),
+  ('custody', 'Scout Custody', 'People'),
+  ('orders', 'Order Fulfillment', 'Assignment'),
+  ('credits', 'Scout Credits', 'Star'),
+  ('movements', 'Movement History', 'History')
+] %}
+{% if show_we_owe %}{% set uc_tabs = uc_tabs + [('we-owe', 'We Owe', 'ReceiptLong')] %}{% endif %}
+<div id="kw-uc-tablist" role="tablist" aria-label="Unit campaign tabs" class="kw-tabs kw-tabs-scrollable"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+  {% for tab_key, tab_label, tab_icon in uc_tabs %}
+  <button
+    type="button"
+    role="tab"
+    id="kw-uc-tab-{{ tab_key }}"
+    aria-selected="{{ 'true' if active_tab == tab_key else 'false' }}"
+    aria-controls="kw-uc-tab-panel"
+    class="kw-tab{{ ' kw-tab--active' if active_tab == tab_key else '' }}"
+    data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}/{{ tab_key }}"
+    data-kw-tab="{{ tab_key }}"
+  >{{ icon(tab_icon, class_name='kw-icon kw-icon--sm') }}<span>{{ tab_label }}</span></button>
+  {% endfor %}
 </div>
 {%- endmacro %}
 {% if active_tab is defined %}
 <div class="kw-stack kw-stack--lg kw-unit-page" data-kw-shell-key="{{ unit.unitId }}|{{ campaign.unitCampaignId }}">
   {{ uc_shell_header(unit, campaign) }}
 
-  <div role="tablist" aria-label="Unit campaign tabs" class="kw-tabs">
-    <button
-      type="button"
-      role="tab"
-      id="kw-uc-tab-overview"
-      aria-selected="{{ 'true' if active_tab == 'overview' else 'false' }}"
-      aria-controls="kw-uc-tab-panel"
-      class="kw-tab{{ ' kw-tab--active' if active_tab == 'overview' else '' }}"
-      data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}"
-      data-kw-tab="overview"
-    >Overview</button>
-    <button
-      type="button"
-      role="tab"
-      id="kw-uc-tab-inventory"
-      aria-selected="{{ 'true' if active_tab == 'inventory' else 'false' }}"
-      aria-controls="kw-uc-tab-panel"
-      class="kw-tab{{ ' kw-tab--active' if active_tab == 'inventory' else '' }}"
-      data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}/inventory"
-      data-kw-tab="inventory"
-    >Inventory &amp; Custody</button>
-    <button
-      type="button"
-      role="tab"
-      id="kw-uc-tab-fulfillment"
-      aria-selected="{{ 'true' if active_tab == 'fulfillment' else 'false' }}"
-      aria-controls="kw-uc-tab-panel"
-      class="kw-tab{{ ' kw-tab--active' if active_tab == 'fulfillment' else '' }}"
-      data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}/fulfillment"
-      data-kw-tab="fulfillment"
-    >Order Fulfillment</button>
-    <button
-      type="button"
-      role="tab"
-      id="kw-uc-tab-show-sells"
-      aria-selected="{{ 'true' if active_tab == 'show-sells' else 'false' }}"
-      aria-controls="kw-uc-tab-panel"
-      class="kw-tab{{ ' kw-tab--active' if active_tab == 'show-sells' else '' }}"
-      data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}/show-sells"
-      data-kw-tab="show-sells"
-    >Show &amp; Sells</button>
-    <button
-      type="button"
-      role="tab"
-      id="kw-uc-tab-we-owe"
-      aria-selected="{{ 'true' if active_tab == 'we-owe' else 'false' }}"
-      aria-controls="kw-uc-tab-panel"
-      class="kw-tab{{ ' kw-tab--active' if active_tab == 'we-owe' else '' }}"
-      data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}/we-owe"
-      data-kw-tab="we-owe"
-    >We Owe</button>
-    <button
-      type="button"
-      role="tab"
-      id="kw-uc-tab-reports"
-      aria-selected="{{ 'true' if active_tab == 'reports' else 'false' }}"
-      aria-controls="kw-uc-tab-panel"
-      class="kw-tab{{ ' kw-tab--active' if active_tab == 'reports' else '' }}"
-      data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}/reports"
-      data-kw-tab="reports"
-    >Reports</button>
-  </div>
+  {{ uc_tablist(unit, campaign, active_tab, show_we_owe=show_we_owe | default(False)) }}
 
   <div id="kw-uc-tab-panel" role="tabpanel" aria-labelledby="kw-uc-tab-{{ active_tab }}" data-kw-unit-campaign-panel></div>
+
+  {% with uc = campaign %}{% include 'units/_join_invite_dialog.html' %}{% endwith %}
 </div>
 {% endif %}

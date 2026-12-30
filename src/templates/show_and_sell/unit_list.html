@@ -1,7 +1,10 @@
 {# cspell:ignore datetime hx kw oob testid urlencode #}
 {% from 'partials/macros.html' import callout, empty_state %}
-{% from 'units/campaign_shell.html' import uc_shell_header %}
+{% from 'units/campaign_shell.html' import uc_shell_header, uc_tablist %}
 {{ uc_shell_header(unit, campaign, oob=True) }}
+{% if oob_show_we_owe | default(False) %}
+{{ uc_tablist(unit, campaign, 'show-sells', show_we_owe=True, oob=True) }}
+{% endif %}
 <div class="kw-stack kw-stack--lg" data-kw-unit-campaign-panel>
   {% if error_message %}
   {{ callout(error_message, severity='error') }}

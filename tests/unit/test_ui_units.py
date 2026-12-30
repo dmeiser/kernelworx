@@ -64,6 +64,7 @@ _EXPECTED_UI_ROUTES = [
     ("DELETE", "/api/ui/units/{unitId}/payment-methods/{paymentMethodId}/qr"),
     ("POST", "/api/ui/units/{unitId}/campaigns"),
     ("GET", "/api/ui/units/{unitId}/campaigns/{unitCampaignId}/shell"),
+    ("GET", "/api/ui/units/{unitId}/campaigns/{unitCampaignId}/credits"),
     ("GET", "/api/ui/units/{unitId}/campaigns/{unitCampaignId}"),
     ("POST", "/api/ui/units/{unitId}/campaigns/{unitCampaignId}"),
     ("DELETE", "/api/ui/units/{unitId}/campaigns/{unitCampaignId}/members/{profileId}"),
@@ -316,6 +317,7 @@ def test_templates_security_and_expected_set() -> None:
         "join.html",
         "not_found.html",
         "redeem_success.html",
+        "scout_credits.html",
     ]
     for path in sorted(UNITS_TEMPLATES_DIR.glob("*.html")):
         text = path.read_text(encoding="utf-8")
@@ -341,9 +343,12 @@ def test_unit_helpers_and_validation_branches() -> None:
     assert ui_units._active_unit_tab(None) == "settings"
     assert ui_units._active_unit_tab(" Access ") == "access"
     assert ui_units._active_unit_tab("bogus") == "settings"
-    assert ui_units._active_uc_tab(None) == "overview"
-    assert ui_units._active_uc_tab("inventory") == "inventory"
-    assert ui_units._active_uc_tab("bogus") == "overview"
+    assert ui_units._active_uc_tab(None) == "stock"
+    assert ui_units._active_uc_tab(" Credits ") == "credits"
+    assert ui_units._active_uc_tab("movements") == "movements"
+    assert ui_units._active_uc_tab("overview") == "stock"
+    assert ui_units._active_uc_tab("inventory") == "stock"
+    assert ui_units._active_uc_tab("bogus") == "stock"
 
     assert ui_units._non_blank_str(" key ") == " key "
     assert ui_units._non_blank_str("   ") is None
@@ -593,37 +598,30 @@ def test_unit_detail_shell_tabs_settings_and_not_found() -> None:
     enc_uid = _enc(unit1["unitId"])
     _seed_unit(unit_number=77, city="Boulder", display_name="Pack 77 Boulder")
 
-    shell = _ui_call("GET", f"/api/ui/units/{enc_uid}/shell")
+    with patch.object(ui_units, "_load_unit_tab_context", side_effect=AssertionError("shell must be lightweight")):
+        shell = _ui_call("GET", f"/api/ui/units/{enc_uid}/shell")
     assert shell["statusCode"] == 200
     assert shell["headers"]["Cache-Control"] == "no-store"
     soup = BeautifulSoup(shell["body"], "html.parser")
     root = soup.select_one("#kw-unit-detail-root")
     assert root is not None
     assert root["data-kw-shell-key"] == f"unit|{bare_uid}"
-    assert root["data-refresh-url"] == f"/api/ui/units/{bare_uid}?tab=payments"
+    assert root["data-refresh-url"] == f"/api/ui/units/{bare_uid}/tab/payments"
     assert soup.select_one("#kw-unit-detail-header h1") is not None
     tabs = soup.select('[role="tab"][data-kw-tab]')
     assert [t["data-kw-tab"] for t in tabs] == ["settings", "access", "payments", "campaigns"]
     for tab_el, key in zip(tabs, ("settings", "access", "payments", "campaigns"), strict=True):
         assert tab_el["data-nav"] == f"/units/{bare_uid}/{key}"
-        assert tab_el["hx-get"] == f"/api/ui/units/{bare_uid}/tab/{key}"
-        assert tab_el["hx-target"] == "#kw-unit-tab-panel"
-        assert tab_el["hx-push-url"] == f"/units/{bare_uid}/{key}"
+        for attr in ("hx-get", "hx-target", "hx-swap", "hx-push-url"):
+            assert not tab_el.has_attr(attr)
         assert tab_el["aria-controls"] == "kw-unit-tab-panel"
         is_sel = key == "settings"
         assert tab_el["aria-selected"] == ("true" if is_sel else "false")
         assert ("kw-tab--active" in (tab_el.get("class") or [])) is is_sel
     panel = soup.select_one("#kw-unit-tab-panel")
     assert panel is not None and panel.has_attr("data-kw-unit-panel")
-    form = panel.select_one("form")
-    assert form is not None and form["hx-post"] == f"/api/ui/units/{bare_uid}"
-    assert form["hx-target"] == "#kw-unit-tab-panel"
-    display_input = panel.select_one('input[name="displayName"]')
-    assert display_input is not None and not display_input.has_attr("required")
-    assert 'Leave blank to reset to "Pack 42".' in panel.get_text()
-    assert "Schedules for this unit's campaigns are interpreted in this timezone." in panel.get_text()
-    assert len(panel.select("#kw-unit-settings-state option")) == 59
-    assert panel.select_one("[hx-swap-oob]") is None
+    assert panel.contents == []
+    assert panel.select_one("form") is None
     _assert_clean_urls(shell["body"])
 
     for query, expected_tab in (
@@ -635,7 +633,31 @@ def test_unit_detail_shell_tabs_settings_and_not_found() -> None:
         resp = _ui_call("GET", f"/api/ui/units/{enc_uid}/shell", query=query)
         assert resp["statusCode"] == 200
         rsoup = BeautifulSoup(resp["body"], "html.parser")
-        assert rsoup.select_one("#kw-unit-tab-panel")["aria-labelledby"] == f"kw-unit-tab-{expected_tab}"
+        refresh_panel = rsoup.select_one("#kw-unit-tab-panel")
+        assert refresh_panel["aria-labelledby"] == f"kw-unit-tab-{expected_tab}"
+        assert refresh_panel.contents == []
+        assert rsoup.select_one("#kw-unit-detail-root")["data-refresh-url"] == f"/api/ui/units/{bare_uid}/tab/payments"
+
+    full_default = _ui_call("GET", f"/api/ui/units/{enc_uid}")
+    assert full_default["statusCode"] == 200
+    full_soup = BeautifulSoup(full_default["body"], "html.parser")
+    panel = full_soup.select_one("#kw-unit-tab-panel")
+    form = panel.select_one("form")
+    assert form is not None and form["hx-post"] == f"/api/ui/units/{bare_uid}"
+    assert form["hx-target"] == "#kw-unit-tab-panel"
+    display_input = panel.select_one('input[name="displayName"]')
+    assert display_input is not None and not display_input.has_attr("required")
+    assert 'Leave blank to reset to "Pack 42".' in panel.get_text()
+    assert "Schedules for this unit's campaigns are interpreted in this timezone." in panel.get_text()
+    assert len(panel.select("#kw-unit-settings-state option")) == 59
+    assert panel.select_one("[hx-swap-oob]") is None
+    assert full_soup.select_one("#kw-unit-detail-root")["data-refresh-url"] == (
+        f"/api/ui/units/{bare_uid}/tab/payments"
+    )
+
+    full_payments = _ui_call("GET", f"/api/ui/units/{enc_uid}", query={"tab": "payments"})
+    assert full_payments["statusCode"] == 200
+    assert BeautifulSoup(full_payments["body"], "html.parser").select_one("#kw-unit-tab-panel form") is not None
 
     for tab_name in ("settings", "access", "payments", "campaigns"):
         resp = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/{tab_name}")
@@ -666,9 +688,13 @@ def test_unit_detail_shell_tabs_settings_and_not_found() -> None:
         assert missing["headers"]["HX-Retarget"] == "#kw-main-content"
         assert missing["headers"]["HX-Reswap"] == "innerHTML"
         assert BeautifulSoup(missing["body"], "html.parser").select_one(".kw-unit-not-found") is not None
+    for path in (f"/api/ui/units/{enc_uid}/tab/settings", f"/api/ui/units/{enc_uid}"):
         with patch.object(rest_units, "get_unit", side_effect=AppError(ErrorCode.FORBIDDEN, "forbidden")):
             denied = _ui_call("GET", path)
         assert denied["statusCode"] == 403
+    with patch.object(ui_units.unit_auth, "verify_unit_admin", side_effect=AppError(ErrorCode.FORBIDDEN, "forbidden")):
+        shell_denied = _ui_call("GET", f"/api/ui/units/{enc_uid}/shell")
+    assert shell_denied["statusCode"] == 403
 
     unit2 = _seed_unit(display_name="Pack 42 Duplicate", duplicate_confirmed=True)
     assert unit2["unitId"] != unit1["unitId"]
@@ -1306,15 +1332,25 @@ def test_unit_campaign_shell_tabs_clamping_and_clean_links() -> None:
 
     assert _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell", sub=OTHER_SUB)["statusCode"] == 404
 
+    expected_tabs = [
+        ("stock", "Stock"),
+        ("show-sells", "Show & Sells"),
+        ("custody", "Scout Custody"),
+        ("orders", "Order Fulfillment"),
+        ("credits", "Scout Credits"),
+        ("movements", "Movement History"),
+    ]
     for query, expected_tab in (
-        ({}, "overview"),
-        ({"tab": "overview"}, "overview"),
-        ({"tab": "inventory"}, "inventory"),
-        ({"tab": "fulfillment"}, "fulfillment"),
+        ({}, "stock"),
+        ({"tab": "stock"}, "stock"),
         ({"tab": "show-sells"}, "show-sells"),
+        ({"tab": "custody"}, "custody"),
+        ({"tab": "orders"}, "orders"),
+        ({"tab": "credits"}, "credits"),
+        ({"tab": "movements"}, "movements"),
+        ({"tab": "overview"}, "stock"),
+        ({"tab": "bogus"}, "stock"),
         ({"tab": "we-owe"}, "we-owe"),
-        ({"tab": "reports"}, "reports"),
-        ({"tab": "bogus"}, "overview"),
     ):
         resp = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell", query=query)
         assert resp["statusCode"] == 200
@@ -1325,14 +1361,55 @@ def test_unit_campaign_shell_tabs_clamping_and_clean_links() -> None:
         assert shell_root["data-kw-shell-key"] == f"{unit['unitId']}|{uc['unitCampaignId']}"
         header = soup.select_one("#kw-uc-shell-header")
         assert header is not None and header.get("hx-swap-oob") is None
-        tabs = soup.select("div[role='tablist'] button[role='tab']")
-        assert len(tabs) == 6
-        assert tabs[0]["data-nav"] == f"/units/{bare_uid}/campaigns/{bare_uc}"
-        assert tabs[1]["data-nav"] == f"/units/{bare_uid}/campaigns/{bare_uc}/inventory"
-        assert "hx-get" not in tabs[0] and "hx-push-url" not in tabs[0]
+        crumb_links = header.select(".kw-breadcrumbs__link")
+        assert [b.get_text(strip=True) for b in crumb_links] == ["Units", "Pack 88 Boulder"]
+        assert crumb_links[0]["data-nav"] == "/units"
+        assert crumb_links[1]["data-nav"] == f"/units/{bare_uid}"
+        assert header.select_one(".kw-breadcrumbs__current").get_text(strip=True) == "Fall Shell 2026"
+        h1 = header.select_one("h1.kw-page-header__title")
+        assert h1 is not None and h1.get_text(strip=True) == "Fall Shell 2026"
+        assert header.select_one(".kw-page-header__subtitle").get_text(strip=True) == "Pack 88 Boulder"
+        back = header.select_one("button.kw-page-header__back")
+        assert back is not None
+        assert back["data-nav"] == f"/units/{bare_uid}/campaigns"
+        assert back["aria-label"] == "Back to unit"
+        assert back.get_text(strip=True) == "Back"
+
+        actions = header.select(".kw-page-header__actions > *")
+        assert len(actions) == 3
+        assert "kw-chip" in (actions[0].get("class") or [])
+        assert actions[0].get_text(strip=True) == "Physical Stock"
+        assert actions[1].get("data-dialog-open") == f"kw-join-invite-dialog-{bare_uc}"
+        assert actions[1].get_text(strip=True) == "Join Invite"
+        assert actions[1].select_one("svg") is not None
+        assert actions[2].get("data-testid") == "open-unit-campaign-reports-button"
+        assert actions[2].get("data-nav") == f"/campaign-reports/unit/{bare_uid}/{bare_uc}"
+        assert actions[2].get_text(strip=True) == "Open Reports"
+
+        dialog = soup.select_one(f"dialog#kw-join-invite-dialog-{bare_uc}")
+        assert dialog is not None
+        assert dialog.select_one("kw-join-qr")["data-join-path"] == f"/join/{uc['joinCode']}"
+        assert f"/join/{uc['joinCode']}" in dialog.get_text()
+
+        tablist = soup.select_one("#kw-uc-tablist")
+        assert tablist is not None and "kw-tabs-scrollable" in tablist.get("class")
+        assert tablist.get("hx-swap-oob") is None
+        tabs = tablist.select("button[role='tab']")
+        want_tabs = list(expected_tabs)
+        if expected_tab == "we-owe":
+            want_tabs.append(("we-owe", "We Owe"))
+        assert [t["data-kw-tab"] for t in tabs] == [k for k, _ in want_tabs]
+        assert [t.get_text(strip=True) for t in tabs] == [label for _, label in want_tabs]
+        assert [t["id"] for t in tabs] == [f"kw-uc-tab-{key}" for key, _ in want_tabs]
+        for t, (key, _label) in zip(tabs, want_tabs, strict=True):
+            assert t["data-nav"] == f"/units/{bare_uid}/campaigns/{bare_uc}/{key}"
+            assert "hx-get" not in t and "hx-push-url" not in t
+            assert t["aria-controls"] == "kw-uc-tab-panel"
+            assert t.select_one("svg") is not None
         assert sum(1 for t in tabs if t["aria-selected"] == "true") == 1
+        assert soup.select_one("#kw-uc-tab-panel") is not None
         panel = soup.select_one("#kw-uc-tab-panel")
-        assert panel is not None and panel["aria-labelledby"] == f"kw-uc-tab-{expected_tab}"
+        assert panel["aria-labelledby"] == f"kw-uc-tab-{expected_tab}"
         assert panel.has_attr("data-kw-unit-campaign-panel")
         _assert_clean_urls(resp["body"])
 
@@ -1395,6 +1472,179 @@ def test_unit_campaign_shell_tabs_clamping_and_clean_links() -> None:
     assert (
         "Inactive" in BeautifulSoup(inactive_resp["body"], "html.parser").select_one("#kw-uc-shell-header").get_text()
     )
+
+
+def test_unit_campaign_shell_we_owe_tab_and_council_basis() -> None:
+    from src.utils.dynamodb import tables
+
+    _seed_catalog("CATALOG#cat-we-owe-shell", name="We Owe Shell Cat")
+    unit = _seed_unit(unit_number=89, city="Boulder", display_name="Pack 89 Boulder")
+    enc_uid = _enc(unit["unitId"])
+    status, uc = _v1_call(
+        "POST",
+        f"/api/v1/units/{enc_uid}/campaigns",
+        body={"campaignName": "We Owe Shell", "campaignYear": 2026, "catalogId": "CATALOG#cat-we-owe-shell"},
+    )
+    assert status == 201
+    enc_uc_id = _enc(uc["unitCampaignId"])
+    bare_uid, bare_uc = _bare(unit["unitId"]), _bare(uc["unitCampaignId"])
+
+    plain = BeautifulSoup(
+        _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell")["body"], "html.parser"
+    )
+    assert plain.select_one("#kw-uc-tab-we-owe") is None
+    assert len(plain.select("#kw-uc-tablist button[role='tab']")) == 6
+
+    # AFTER_ASSIGNMENTS basis label on the outlined chip.
+    meta = tables.units.get_item(Key={"pk": unit["unitId"], "sk": "METADATA"})["Item"]
+    meta["councilNeedBasis"] = "AFTER_ASSIGNMENTS"
+    tables.units.put_item(Item=meta)
+    resp_basis = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell", query={"tab": "stock"})
+    bsoup = BeautifulSoup(resp_basis["body"], "html.parser")
+    assert bsoup.select_one("#kw-uc-shell-header .kw-chip").get_text(strip=True) == "After Assignments"
+    assert bsoup.select_one("#kw-uc-tab-we-owe") is None
+
+    # Seed an event with weOweEnabled=True in the ledger so the 7th tab appears.
+    tables.unit_campaign_ledger.put_item(
+        Item={
+            "pk": uc["unitCampaignId"],
+            "sk": "EVENT#ss-we-owe-1",
+            "showAndSellId": "EVENT#ss-we-owe-1",
+            "weOweEnabled": True,
+        }
+    )
+    resp_wo = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell", query={"tab": "show-sells"})
+    we_owe_soup = BeautifulSoup(resp_wo["body"], "html.parser")
+    tabs = we_owe_soup.select("#kw-uc-tablist button[role='tab']")
+    assert len(tabs) == 7
+    assert tabs[-1]["id"] == "kw-uc-tab-we-owe"
+    assert tabs[-1]["data-kw-tab"] == "we-owe"
+    assert tabs[-1].get_text(strip=True) == "We Owe"
+    assert tabs[-1]["data-nav"] == f"/units/{bare_uid}/campaigns/{bare_uc}/we-owe"
+    assert tabs[-1]["aria-selected"] == "false"
+    _assert_clean_urls(resp_wo["body"])
+
+
+def test_unit_campaign_scout_credits_populated_empty_and_auth() -> None:
+    from src.utils.dynamodb import tables
+
+    _seed_catalog("CATALOG#cat-credits-ui", name="Credits Cat")
+    unit = _seed_unit(unit_number=90, city="Boulder", display_name="Pack 90 Credits")
+    enc_uid = _enc(unit["unitId"])
+    status, uc = _v1_call(
+        "POST",
+        f"/api/v1/units/{enc_uid}/campaigns",
+        body={"campaignName": "Credits Sale", "campaignYear": 2026, "catalogId": "CATALOG#cat-credits-ui"},
+    )
+    assert status == 201
+    uc_pk = uc["unitCampaignId"]
+    enc_uc_id = _enc(uc_pk)
+    credits_url = f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/credits"
+
+    empty_resp = _ui_call("GET", credits_url)
+    assert empty_resp["statusCode"] == 200
+    assert empty_resp["headers"]["Cache-Control"] == "no-store"
+    esoup = BeautifulSoup(empty_resp["body"], "html.parser")
+    empty_p = esoup.select_one('[data-testid="scout-credits-panel"] > p.kw-text-muted')
+    assert empty_p is not None and "No approved Show & Sell credits yet." in empty_p.get_text()
+    assert esoup.select_one(".kw-credits-footer") is None
+    assert esoup.select_one('[role="alert"], .kw-callout') is None
+    assert "EVENT#" not in empty_resp["body"]
+    _assert_clean_urls(empty_resp["body"])
+
+    ledger_table = tables.unit_campaign_ledger
+    p1, p2 = "PROFILE#credit-scout-a", "PROFILE#credit-scout-b"
+    tables.units.put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": f"MEMBER#{p1}",
+            "unitCampaignId": uc_pk,
+            "profileId": p1,
+            "sellerName": "Alice Scout",
+        }
+    )
+    tables.units.put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": f"MEMBER#{p2}",
+            "unitCampaignId": uc_pk,
+            "profileId": p2,
+            "sellerName": "Bob Scout",
+        }
+    )
+    ledger_table.put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": "EVENT#ss-credit-1",
+            "showAndSellId": "EVENT#ss-credit-1",
+            "locationName": "Downtown Market",
+            "startAt": "2026-10-10T14:00:00Z",
+        }
+    )
+    ledger_table.put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": "EVENT#ss-credit-2",
+            "showAndSellId": "EVENT#ss-credit-2",
+            "locationName": "Library Kiosk",
+            "startAt": "2026-10-11T15:00:00Z",
+        }
+    )
+    ledger_table.put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": f"CREDIT_SUMMARY#{p1}",
+            "profileId": p1,
+            "campaignId": "CAMPAIGN#c-credits",
+            "approvedAmountCents": 2500,
+            "byShowAndSellId": {
+                "EVENT#ss-credit-1": {"actualMinutes": 60, "amountCents": 1000},
+                "EVENT#ss-credit-2": {"actualMinutes": 45, "amountCents": 1500},
+            },
+        }
+    )
+    ledger_table.put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": f"CREDIT_SUMMARY#{p2}",
+            "profileId": p2,
+            "campaignId": "CAMPAIGN#c-credits",
+            "approvedAmountCents": 500,
+            "byShowAndSellId": {
+                "EVENT#ss-credit-1": {"actualMinutes": 30, "amountCents": 500},
+            },
+        }
+    )
+
+    full = _ui_call("GET", credits_url)
+    assert full["statusCode"] == 200
+    fsoup = BeautifulSoup(full["body"], "html.parser")
+    cards = fsoup.select('[data-testid="scout-credits-panel"] > section.kw-paper')
+    assert len(cards) == 2
+    # Sorted by sellerName casefold: Alice Scout, then Bob Scout.
+    a_text = cards[0].select_one("h2").get_text(strip=True)
+    assert a_text == "Alice Scout"
+    assert cards[0].select_one("h2").get("id") == "kw-scout-credit-credit-scout-a"
+    chips_a = [c.get_text(strip=True) for c in cards[0].select(".kw-chip")]
+    assert chips_a == ["$25.00", "2 credit events"]
+    rows_a = [li.get_text(strip=True) for li in cards[0].select(".kw-credits-event-list li")]
+    assert rows_a == [
+        "Downtown Market (Oct 10, 2026) · 60 min · $10.00",
+        "Library Kiosk (Oct 11, 2026) · 45 min · $15.00",
+    ]
+    assert cards[1].select_one("h2").get_text(strip=True) == "Bob Scout"
+    chips_b = [c.get_text(strip=True) for c in cards[1].select(".kw-chip")]
+    assert chips_b == ["$5.00", "1 credit event"]
+    footer = fsoup.select_one(".kw-credits-footer")
+    assert footer is not None and footer.get_text(strip=True) == "Total approved Show & Sell credit: $30.00"
+    assert "EVENT#" not in full["body"]
+    _assert_clean_urls(full["body"])
+
+    # Cross-Unit / non-admin callers get 404 from get_unit_campaign_credits.
+    other_unit = _seed_unit(unit_number=91, city="Boulder", display_name="Other Unit")
+    cross = _ui_call("GET", f"/api/ui/units/{_enc(other_unit['unitId'])}/campaigns/{enc_uc_id}/credits")
+    assert cross["statusCode"] == 404
+    assert _ui_call("GET", credits_url, sub=OTHER_SUB)["statusCode"] == 404
 
 
 def test_one_click_join_embedded_preview_and_idempotency() -> None:
@@ -1563,7 +1813,7 @@ def test_join_preview_decoration_and_template_branches() -> None:
     from src.utils.jinja import render_template
 
     assert render_template("units/_join_preview.html", preview=None, preview_error=None, embedded=False).strip() == ""
-    assert ui_units._decorate_join_preview({"eligibleProfiles": []})["hasSelectableProfiles"] is False
+    assert "hasSelectableProfiles" not in ui_units._decorate_join_preview({"eligibleProfiles": []})
     assert ui_units._decorate_join_preview({})["eligibleProfiles"] == []
 
     base_preview: dict[str, Any] = {
@@ -1693,7 +1943,7 @@ def test_join_preview_decoration_and_template_branches() -> None:
     assert by_pid["PROFILE#active-unmatched"]["lockedCampaignId"] == ""
     assert by_pid["PROFILE#other"]["statusLabel"] == ""
     assert by_pid["PROFILE#ok"]["joinMode"] == "NEW"
-    assert mixed_preview["hasSelectableProfiles"] is True
+    assert "hasSelectableProfiles" not in mixed_preview
 
     mixed_html = render_template(
         "units/_join_preview.html",

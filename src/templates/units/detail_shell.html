@@ -21,7 +21,7 @@
   id="kw-unit-detail-root"
   class="kw-stack kw-stack--lg kw-unit-page"
   data-kw-shell-key="unit|{{ unit.unitId | url_id }}"
-  data-refresh-url="/api/ui/units/{{ unit.unitId | url_id }}?tab=payments"
+  data-refresh-url="/api/ui/units/{{ unit.unitId | url_id }}/tab/payments"
 >
   {{ unit_detail_header(unit) }}
 
@@ -36,10 +36,6 @@
       class="kw-tab{{ ' kw-tab--active' if active_tab == tab_key else '' }}"
       data-kw-tab="{{ tab_key }}"
       data-nav="/units/{{ unit.unitId | url_id }}/{{ tab_key }}"
-      hx-get="/api/ui/units/{{ unit.unitId | url_id }}/tab/{{ tab_key }}"
-      hx-target="#kw-unit-tab-panel"
-      hx-swap="innerHTML"
-      hx-push-url="/units/{{ unit.unitId | url_id }}/{{ tab_key }}"
     >{{ tab_label }}</button>
     {% endfor %}
   </div>
@@ -49,6 +45,6 @@
     role="tabpanel"
     aria-labelledby="kw-unit-tab-{{ active_tab }}"
     data-kw-unit-panel
-  >{% include active_tab_template %}</div>
+  >{% if render_initial_tab | default(False) %}{% include active_tab_template %}{% endif %}</div>
 </div>
 {% endif %}

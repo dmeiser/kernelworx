@@ -365,6 +365,7 @@ def _render_unit_list(
     *,
     error_message: str | None = None,
     status_code: int = 200,
+    oob_show_we_owe: bool = False,
 ) -> HttpResponse:
     catalog_name, prods = _load_catalog(str(uc["catalogId"]))
     unit_ctx, uc_ctx = _uc_header_ctx(meta, uc, catalog_name)
@@ -385,6 +386,7 @@ def _render_unit_list(
         default_split_method=str(meta.get("splitDefault", "EQUAL")),
         error_message=error_message,
         new_idempotency_key=_new_idempotency_key,
+        oob_show_we_owe=oob_show_we_owe,
     )
 
 
@@ -415,7 +417,10 @@ def _ui_create_event(req: HttpRequest) -> HttpResponse:
     data = parse_request_data(req)
     payload = _build_create_event_payload(data, str(meta.get("timezone", "UTC")))
     create_show_and_sell(child_request(req, body=payload))
-    return with_toast(_render_unit_list(req, meta, uc), "Show & Sell event created")
+    return with_toast(
+        _render_unit_list(req, meta, uc, oob_show_we_owe=payload["weOweEnabled"]),
+        "Show & Sell event created",
+    )
 
 
 def _decorate_obligation(

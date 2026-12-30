@@ -106,7 +106,15 @@ _UNIT_PATCH_COPY_KEYS: tuple[str, ...] = (
     "splitDefault",
     "councilNeedBasis",
 )
-_UNIT_CAMPAIGN_TABS: tuple[str, ...] = ("overview", "inventory", "fulfillment", "show-sells", "we-owe", "reports")
+_UNIT_CAMPAIGN_TABS: tuple[str, ...] = (
+    "stock",
+    "show-sells",
+    "custody",
+    "orders",
+    "credits",
+    "movements",
+    "we-owe",
+)
 _UNIT_DETAIL_TABS: tuple[str, ...] = ("settings", "access", "payments", "campaigns")
 _UNIT_TAB_TEMPLATES: dict[str, str] = {
     "settings": "units/_settings_tab.html",
@@ -157,7 +165,7 @@ def _uc_version_mismatch_headers() -> dict[str, str]:
 
 def _active_uc_tab(raw: str | None) -> str:
     candidate = (raw or "").strip().lower()
-    return candidate if candidate in _UNIT_CAMPAIGN_TABS else "overview"
+    return candidate if candidate in _UNIT_CAMPAIGN_TABS else "stock"
 
 
 def _active_unit_tab(raw: str | None) -> str:
@@ -476,15 +484,23 @@ def _detail_shell_html(
     req: HttpRequest,
     *,
     active_tab: str,
+    render_initial_tab: bool = True,
     status_code: int = 200,
 ) -> HttpResponse:
-    context = _load_unit_tab_context(req, active_tab)
+    context: dict[str, Any]
+    if render_initial_tab:
+        context = _load_unit_tab_context(req, active_tab)
+    else:
+        assert req.caller_account_id is not None
+        meta, _ = unit_auth.verify_unit_admin(req.caller_account_id, req.path_params["unitId"])
+        context = {"unit": meta}
     return render_ui(
         "units/detail_shell.html",
         status_code=status_code,
         cache_control=_NO_STORE,
         active_tab=active_tab,
         active_tab_template=_UNIT_TAB_TEMPLATES[active_tab],
+        render_initial_tab=render_initial_tab,
         **context,
     )
 
@@ -547,7 +563,11 @@ def _load_uc_shell_context(req: HttpRequest) -> tuple[dict[str, Any], dict[str, 
     unit_pk = str(meta["unitId"])
     uc = uc_ops._load_uc_for_unit(unit_pk, req.path_params["unitCampaignId"])
     catalog_id = str(uc["catalogId"])
-    unit_ctx = {"unitId": unit_pk, "displayName": str(meta.get("displayName", ""))}
+    unit_ctx = {
+        "unitId": unit_pk,
+        "displayName": str(meta.get("displayName", "")),
+        "councilNeedBasis": str(meta.get("councilNeedBasis", "PHYSICAL_STOCK")),
+    }
     campaign_ctx = {
         **uc_ops._format_uc_summary(uc),
         "catalogId": catalog_id,
@@ -557,13 +577,18 @@ def _load_uc_shell_context(req: HttpRequest) -> tuple[dict[str, Any], dict[str, 
 
 
 def _campaign_shell_html(req: HttpRequest) -> HttpResponse:
+    from . import unit_campaign_ops as ops
+
     unit_ctx, campaign_ctx = _load_uc_shell_context(req)
+    active_tab = _active_uc_tab(req.query_params.get("tab"))
+    show_we_owe = active_tab == "we-owe" or ops.unit_campaign_has_we_owe(str(campaign_ctx["unitCampaignId"]))
     return render_ui(
         "units/campaign_shell.html",
         cache_control=_NO_STORE,
         campaign=campaign_ctx,
         unit=unit_ctx,
-        active_tab=_active_uc_tab(req.query_params.get("tab")),
+        active_tab=active_tab,
+        show_we_owe=show_we_owe,
     )
 
 
@@ -671,7 +696,6 @@ def _decorate_join_preview(preview: Mapping[str, Any]) -> dict[str, Any]:
     return {
         **dict(preview),
         "eligibleProfiles": profiles,
-        "hasSelectableProfiles": any(ep["joinMode"] != "BLOCKED" for ep in profiles),
     }
 
 
@@ -774,7 +798,11 @@ def register_ui_routes(router: Router) -> None:
     @router.route("GET", "/api/ui/units/{unitId}/shell", auth="cognito", require_mfa=False, cache_control=_NO_STORE)
     def ui_get_unit_shell(req: HttpRequest) -> HttpResponse:
         try:
-            return _detail_shell_html(req, active_tab=_active_unit_tab(req.query_params.get("tab")))
+            return _detail_shell_html(
+                req,
+                active_tab=_active_unit_tab(req.query_params.get("tab")),
+                render_initial_tab=False,
+            )
         except AppError as exc:
             if exc.error_code != ErrorCode.NOT_FOUND:
                 raise
@@ -792,7 +820,11 @@ def register_ui_routes(router: Router) -> None:
     @router.route("GET", "/api/ui/units/{unitId}", auth="cognito", require_mfa=False, cache_control=_NO_STORE)
     def ui_get_unit(req: HttpRequest) -> HttpResponse:
         try:
-            return _detail_shell_html(req, active_tab=_active_unit_tab(req.query_params.get("tab")))
+            return _detail_shell_html(
+                req,
+                active_tab=_active_unit_tab(req.query_params.get("tab")),
+                render_initial_tab=True,
+            )
         except AppError as exc:
             if exc.error_code != ErrorCode.NOT_FOUND:
                 raise
@@ -940,6 +972,25 @@ def register_ui_routes(router: Router) -> None:
     )
     def ui_get_unit_campaign_shell(req: HttpRequest) -> HttpResponse:
         return _campaign_shell_html(req)
+
+    @router.route(
+        "GET",
+        "/api/ui/units/{unitId}/campaigns/{unitCampaignId}/credits",
+        auth="cognito",
+        require_mfa=False,
+        cache_control=_NO_STORE,
+    )
+    def ui_get_unit_campaign_credits(req: HttpRequest) -> HttpResponse:
+        from . import rest_units as ops
+
+        credits = parse_json_response(ops.get_unit_campaign_credits(child_request(req)))
+        return render_ui(
+            "units/scout_credits.html",
+            cache_control=_NO_STORE,
+            scouts=credits["scouts"],
+            total_approved_cents=credits["totalApprovedAmountCents"],
+            unit_timezone=credits["unitTimezone"],
+        )
 
     @router.route(
         "GET",

@@ -729,6 +729,7 @@ def test_unit_list_and_create_event_flow() -> None:
     assert "No Show &amp; Sell events yet" in resp["body"]
     assert 'id="kw-uc-shell-header"' in resp["body"]
     assert 'hx-swap-oob="outerHTML"' in resp["body"]
+    assert 'id="kw-uc-tablist"' not in resp["body"]
 
     # Create via form with local datetime (America/Denver)
     create_resp = _ui(
@@ -754,6 +755,28 @@ def test_unit_list_and_create_event_flow() -> None:
     assert "<script>Booth</script>" not in create_resp["body"]
     assert "Show &amp; Sell event created" in create_resp["body"]
     _assert_table_regions(create_resp["body"])
+
+    # weOweEnabled=True emits an OOB replacement of #kw-uc-tablist with the We Owe tab.
+    create_soup = BeautifulSoup(create_resp["body"], "html.parser")
+    oob_tablist = create_soup.select_one("#kw-uc-tablist")
+    assert oob_tablist is not None
+    assert oob_tablist.get("hx-swap-oob") == "outerHTML"
+    oob_tabs = oob_tablist.select('button[role="tab"][data-kw-tab]')
+    assert [t["data-kw-tab"] for t in oob_tabs] == [
+        "stock",
+        "show-sells",
+        "custody",
+        "orders",
+        "credits",
+        "movements",
+        "we-owe",
+    ]
+    selected_oob = [t for t in oob_tabs if t["aria-selected"] == "true"]
+    assert len(selected_oob) == 1 and selected_oob[0]["data-kw-tab"] == "show-sells"
+    we_owe_tab = create_soup.select_one("#kw-uc-tab-we-owe")
+    assert we_owe_tab is not None
+    assert we_owe_tab["data-nav"] == "/units/u-ui-ss-1/campaigns/uc-ui-ss-1/we-owe"
+    assert "%23" not in create_resp["body"]
 
     list_soup = BeautifulSoup(create_resp["body"], "html.parser")
     manage_links = list_soup.select("a[data-nav][href*='/show-sells/']")
@@ -781,6 +804,9 @@ def test_unit_list_and_create_event_flow() -> None:
     )
     assert json_create["statusCode"] == 200
     assert "Park Kiosk" in json_create["body"]
+    # weOweEnabled=False does not emit an OOB tablist (and never leaks UUID-prefixed URLs).
+    assert 'id="kw-uc-tablist"' not in json_create["body"]
+    assert 'id="kw-uc-tab-we-owe"' not in json_create["body"]
 
 
 def test_unit_list_inactive_uc_and_create_validation_errors() -> None:
