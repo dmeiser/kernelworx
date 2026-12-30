@@ -104,24 +104,30 @@ vi.mock('../src/components/inventory/OrderFulfillmentSection', () => ({
 }));
 
 // Stub the Show & Sells section: it renders the unit/campaign context it is
-// handed so the tab test can assert the props the page passes.
+// handed and exposes its inventory-refresh callback as a "Changed" button so
+// the tab test can assert both the props and the refetch wiring.
 vi.mock('../src/components/showSell/ShowAndSellsSection', () => ({
   ShowAndSellsSection: ({
     unitId,
     unitCampaignId,
     unitTimezone,
     defaultSplitMethod,
+    onInventoryChanged,
   }: {
     unitId: string;
     unitCampaignId: string;
     unitTimezone: string;
     defaultSplitMethod: string;
+    onInventoryChanged?: () => void;
   }) => (
     <div data-testid="show-sells-section">
       <span data-testid="show-sells-unit-id">{unitId}</span>
       <span data-testid="show-sells-campaign-id">{unitCampaignId}</span>
       <span data-testid="show-sells-timezone">{unitTimezone}</span>
       <span data-testid="show-sells-split-default">{defaultSplitMethod}</span>
+      <button data-testid="show-sells-section-changed" onClick={onInventoryChanged}>
+        Inventory Changed
+      </button>
     </div>
   ),
 }));
@@ -632,9 +638,13 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.queryByTestId('custody-section')).not.toBeInTheDocument();
   });
 
-  test('the Show & Sells tab renders the section with the unit campaign context', async () => {
+  test('the Show & Sells tab renders the section with the unit campaign context and refetches inventory on change', async () => {
     const user = userEvent.setup();
-    renderPage([getUnitMock, getInventoryMock]);
+    const refetchInventoryMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+      result: { data: { unitCampaignInventory: makeInventory({ councilNeedBasis: 'AFTER_ASSIGNMENTS' }) } },
+    };
+    renderPage([getUnitMock, getInventoryMock, refetchInventoryMock]);
 
     await waitFor(() => {
       expect(screen.getByTestId('positions-section')).toBeInTheDocument();
@@ -650,12 +660,18 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.getByTestId('show-sells-timezone')).toHaveTextContent('America/Chicago');
     expect(screen.getByTestId('show-sells-split-default')).toHaveTextContent('EQUAL');
     expect(screen.queryByTestId('positions-section')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('show-sells-section-changed'));
+    await waitFor(() => {
+      expect(screen.getByText('After Assignments')).toBeInTheDocument();
+    });
   });
 
   test('the We Owe tab appears once a campaign event has opted in', async () => {
     renderPage([getUnitMock, getInventoryMock, weOweEnabledShowAndSellsMock]);
 
     await screen.findByTestId('positions-section');
+    await screen.findByRole('tab', { name: /we owe/i });
 
     // The full seven-tab order returns, with We Owe last.
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())).toEqual([
@@ -741,7 +757,7 @@ describe('UnitCampaignDetailPage', () => {
     });
     expect(screen.queryByTestId('we-owe-section')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('tab', { name: /we owe/i }));
+    await user.click(await screen.findByRole('tab', { name: /we owe/i }));
     await waitFor(() => {
       expect(screen.getByTestId('we-owe-section')).toBeInTheDocument();
     });

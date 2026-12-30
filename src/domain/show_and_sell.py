@@ -489,15 +489,17 @@ def _slot_instant(slot: dict[str, Any], field: str) -> datetime:
 def _shift_slot_to_date(slot: dict[str, Any], zone: tzinfo, date_shift: timedelta) -> dict[str, Any]:
     """One slot shifted by ``date_shift`` local days, preserving its local wall-clock times.
 
-    The slot shifts from ITS OWN local date -- a Day-2+ slot on a legacy
-    multi-day event stays Day-2+ onto the new window instead of collapsing
-    onto the event's new start date -- and its day-delta (a slot spanning
-    local midnight keeps its next-day end) carries onto the new dates. A
-    shift landing the slot's end at or before its start (a DST fall-back
-    collapse) is a CONFLICT, and the shifted window must still span whole
-    minutes. When the shifted instants equal the stored ones (a same-date
-    reschedule), the stored slot is returned untouched: no version bump.
+    A zero-day shift (a same-date window edit) returns the stored slot
+    untouched -- no version bump, and ``fold=1`` or ``fold=0..fold=1`` slots
+    on a DST fall-back day stay verbatim instead of re-resolving through
+    ``fold=0``. When ``date_shift`` is non-zero, the slot shifts from ITS OWN
+    local date (a Day-2+ slot on a legacy multi-day event stays Day-2+ onto
+    the new window) and carries its day-delta onto the new dates. A shift
+    landing the slot's end at or before its start (a DST fall-back collapse)
+    is a CONFLICT, and the shifted window must still span whole minutes.
     """
+    if not date_shift:
+        return slot
     orig_start = _slot_instant(slot, "startAt")
     orig_end = _slot_instant(slot, "endAt")
     start_local = orig_start.astimezone(zone)
@@ -513,8 +515,6 @@ def _shift_slot_to_date(slot: dict[str, Any], zone: tzinfo, date_shift: timedelt
             "The rescheduled slot window collapsed: the shifted slot's end is not after its start",
         )
     _require_whole_minute_span(start, end)
-    if start == orig_start and end == orig_end:
-        return slot
     return {
         **slot,
         "startAt": canonical_utc_iso(start),

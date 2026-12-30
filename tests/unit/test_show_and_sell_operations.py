@@ -1503,6 +1503,35 @@ class TestUpdateShowAndSellReschedule:
             "the confirmed work anchors the event's current window"
         )
 
+    def test_reschedule_allows_unconfirmed_signup_into_the_future_and_skips_signup_scan_when_unmoved(
+        self, dynamodb_table: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An unconfirmed signup passes the future work gate, and an unmoved reschedule skips the signup scan."""
+        _seed_full_stack()
+        _seed_event("evt-unconfirmed", slots=[_slot("s1", F_1200, F_1330, capacity=2, active_count=1)])
+        _seed_signup("evt-unconfirmed", "s1", PROFILE_ID)  # actualMinutes=0, no confirmedAt
+        _seed_signup("evt-unconfirmed", "s-other", "PROFILE#scout-other")  # unmoved slot id for _moved_signups filter
+        # _moved_signups skips signups whose slotId is not in the moved map.
+        moved_only = ops._moved_signups(LEDGER_PK, "evt-unconfirmed", {"s1": _slot("s1", F_1000, F_1600, capacity=2)})
+        assert [row["slotId"] for row in moved_only] == ["s1"]
+        # A same-day reschedule into the future passes _require_reschedule_work_free
+        # (unconfirmed signups allowed) and short-circuits _reschedule_signup_moves
+        # without re-scanning SIGNUP# rows.
+        calls: List[str] = []
+        real_active_signups = ops.schedule._active_signups
+
+        def _tracking_signups(pk: str, prefix: str) -> List[Dict[str, Any]]:
+            calls.append(prefix)
+            return real_active_signups(pk, prefix)
+
+        monkeypatch.setattr(ops.schedule, "_active_signups", _tracking_signups)
+        view = ops.update_show_and_sell(
+            _update_input("evt-unconfirmed", key="unconfirmed-1", startAt=F_1000, endAt=F_1600), SUB
+        )
+        assert view["version"] == 2
+        # Only _require_reschedule_work_free scanned signups (1 call); _reschedule_signup_moves skipped it.
+        assert len(calls) == 1
+
     def test_reschedule_allows_confirmed_work_when_not_moving_into_the_future(self, dynamodb_table: Any) -> None:
         """An event moving within or past its current window keeps the scouts' confirmed work."""
         _seed_full_stack()

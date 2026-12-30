@@ -1062,4 +1062,98 @@ describe('ShowAndSellsSection', () => {
       locationName: 'Fixed Location',
     });
   });
+
+  test('an event with latestFinalizationId also locks the edit window inputs', async () => {
+    const user = userEvent.setup();
+    const priorFinalized = makeEvent({
+      showAndSellId: 'ss-prior-final',
+      locationName: 'Prior Finalized',
+      effectiveStatus: 'ENDED',
+      status: 'ENDED',
+      latestFinalizationId: 'fin-1',
+    });
+    renderSection([eventsMock([priorFinalized])]);
+    await screen.findByText('Prior Finalized');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText(/^Date/)).toBeDisabled();
+    expect(within(dialog).getByLabelText(/^Start/)).toBeDisabled();
+    expect(within(dialog).getByLabelText(/^End/)).toBeDisabled();
+  });
+
+  test('clearing the edit dialog Date shows the date-specific validation error', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock([makeEvent()])]);
+    await screen.findByText('Community Center');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/^Date/), { target: { value: '' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Enter a valid event date.')).toBeInTheDocument();
+    });
+  });
+
+  test('editing a microsecond-precision stored window back to the same instant omits startAt/endAt', async () => {
+    const user = userEvent.setup();
+    const microEvent = makeEvent({
+      showAndSellId: 'ss-micro',
+      locationName: 'Micro Center',
+      startAt: '2026-03-01T15:00:00.000000Z',
+      endAt: '2026-03-01T23:00:00.000000Z',
+    });
+    renderSection([eventsMock([microEvent]), updateMock(), refetchedMock()]);
+    await screen.findByText('Micro Center');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const dialog = await screen.findByRole('dialog');
+    // Touch Start away and back to the prefill value (09:00 CST = 15:00:00.000Z)
+    // and rename the location; equal timestamps must count as unchanged.
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '10:00' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '09:00' } });
+    await user.clear(within(dialog).getByLabelText(/^Location Name/));
+    await user.type(within(dialog).getByLabelText(/^Location Name/), 'Micro Center Renamed');
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+
+    await waitFor(() => {
+      expect(capturedUpdateInput).toBeDefined();
+    });
+    expect(capturedUpdateInput).not.toHaveProperty('startAt');
+    expect(capturedUpdateInput).not.toHaveProperty('endAt');
+  });
+
+  test('update and cancel notify onInventoryChanged so Stock positions and versions refresh', async () => {
+    const user = userEvent.setup();
+    const onInventoryChanged = vi.fn();
+    renderSection(
+      [
+        eventsMock([makeEvent()]),
+        updateMock(),
+        eventsMock([makeEvent({ version: 4 })]),
+        cancelMock(),
+        refetchedMock(),
+      ],
+      { onInventoryChanged },
+    );
+    await screen.findByText('Community Center');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const editDialog = await screen.findByRole('dialog');
+    await user.clear(within(editDialog).getByLabelText(/^Location Name/));
+    await user.type(within(editDialog).getByLabelText(/^Location Name/), 'Updated Center');
+    await user.click(within(editDialog).getByRole('button', { name: /^save changes$/i }));
+    await waitFor(() => {
+      expect(onInventoryChanged).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /^Cancel Event$/ }));
+    const cancelDialog = await screen.findByRole('dialog');
+    await user.click(within(cancelDialog).getByRole('button', { name: /^cancel event$/i }));
+    await waitFor(() => {
+      expect(onInventoryChanged).toHaveBeenCalledTimes(2);
+    });
+  });
 });

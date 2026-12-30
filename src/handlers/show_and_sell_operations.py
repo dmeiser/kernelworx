@@ -314,11 +314,15 @@ def _reschedule_signup_moves(
 ) -> Tuple[Rows, Dict[str, int]]:
     """Every ACTIVE signup of the moved slots, each carrying its new window, plus the guard versions.
 
-    The moved slots' map drives ONE event-wide signup scan and the scouts'
-    commitment rows are read once per distinct scout. Guard versions are read
-    BEFORE the scans: a concurrent commitment write between the two fails the
-    transaction's CAS instead of ordering behind it.
+    When no slots moved (empty slot list or same-date window edit), skips the
+    event signup scan entirely. Otherwise the moved slots' map drives ONE
+    event-wide signup scan and the scouts' commitment rows are read once per
+    distinct scout. Guard versions are read BEFORE the scans: a concurrent
+    commitment write between the two fails the transaction's CAS instead of
+    ordering behind it.
     """
+    if not moved_slots:
+        return [], {}
     moved = {str(old_slot.get("slotId", "")): new_slot for old_slot, new_slot in moved_slots}
     signups = _moved_signups(bundle["pk"], event_id, moved)
     guards = _signup_guard_versions(signups)

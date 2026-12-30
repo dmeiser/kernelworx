@@ -241,6 +241,7 @@ const SecondaryTabSections: React.FC<SecondaryTabSectionsProps> = ({
         unitCampaignId={unitCampaignId}
         unitTimezone={unitTimezone}
         defaultSplitMethod={splitDefault}
+        onInventoryChanged={refetchInventory}
       />
     );
   }

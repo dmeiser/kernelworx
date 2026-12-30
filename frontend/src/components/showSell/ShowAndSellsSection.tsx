@@ -316,9 +316,13 @@ const resolveSingleDayEditWindow = (
   };
 };
 
-/** True when the resolved edit window equals the event's stored window. */
+/** True when the resolved edit window equals the event's stored window (independent of fractional-second precision). */
 const editWindowUnchanged = (startAt: string, endAt: string, event: EventRow): boolean =>
-  startAt === event.startAt && endAt === event.endAt;
+  Date.parse(startAt) === Date.parse(event.startAt) && Date.parse(endAt) === Date.parse(event.endAt);
+
+/** True when the event's window cannot be rescheduled (mirrors backend _require_reschedule_state_gate). */
+const isEditWindowLocked = (event: EventRow): boolean =>
+  event.effectiveStatus === 'REOPENED' || Boolean(event.latestFinalizationId);
 
 /**
  * The resolved edit window: both ISO instants when the window is valid and
@@ -330,6 +334,25 @@ const editWindowUnchanged = (startAt: string, endAt: string, event: EventRow): b
 type ResolvedEditWindow =
   | { ok: true; startAt: string; endAt: string; unchanged: boolean }
   | { ok: false; error: string };
+
+/** Validates resolved start/end instants and checks whether the window actually moved. */
+const validateResolvedEditWindow = (
+  startAt: string | null,
+  endAt: string | null,
+  event: EventRow,
+): ResolvedEditWindow => {
+  if (startAt === null) {
+    return { ok: false, error: 'Enter a valid start time.' };
+  }
+  if (endAt === null) {
+    return { ok: false, error: 'Enter a valid end time.' };
+  }
+  if (Date.parse(startAt) >= Date.parse(endAt)) {
+    return { ok: false, error: 'The start time must be before the end time.' };
+  }
+  const unchanged = editWindowUnchanged(startAt, endAt, event);
+  return { ok: true, startAt, endAt, unchanged };
+};
 
 /**
  * Resolves the edit dialog's window to its ISO instants, dispatching to the
@@ -344,28 +367,13 @@ const resolveEditWindow = (
   prefill: WindowInputs,
   unitTimezone: string,
 ): ResolvedEditWindow => {
-  let startAt: string | null;
-  let endAt: string | null;
-  if (legacyMode) {
-    const w = resolveLegacyEditWindow(event, current, prefill, unitTimezone);
-    startAt = w.startAt;
-    endAt = w.endAt;
-  } else {
-    const w = resolveSingleDayEditWindow(event, current, prefill, unitTimezone);
-    startAt = w.startAt;
-    endAt = w.endAt;
+  if (!legacyMode && current.dateRaw.trim() === '') {
+    return { ok: false, error: 'Enter a valid event date.' };
   }
-  if (startAt === null) {
-    return { ok: false, error: 'Enter a valid start time.' };
-  }
-  if (endAt === null) {
-    return { ok: false, error: 'Enter a valid end time.' };
-  }
-  if (new Date(startAt).getTime() >= new Date(endAt).getTime()) {
-    return { ok: false, error: 'The start time must be before the end time.' };
-  }
-  const unchanged = editWindowUnchanged(startAt, endAt, event);
-  return { ok: true, startAt, endAt, unchanged };
+  const { startAt, endAt } = legacyMode
+    ? resolveLegacyEditWindow(event, current, prefill, unitTimezone)
+    : resolveSingleDayEditWindow(event, current, prefill, unitTimezone);
+  return validateResolvedEditWindow(startAt, endAt, event);
 };
 
 /** The validated edit submission, or the rejection reason. */
@@ -767,7 +775,7 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   const legacyMode = needsLegacyWindowInputs(event, unitTimezone);
-  const windowLocked = event.effectiveStatus === 'REOPENED';
+  const windowLocked = isEditWindowLocked(event);
   const prefill = editWindowPrefill(event, unitTimezone, legacyMode);
 
   const [dateRaw, setDateRaw] = useState(prefill.dateRaw);
@@ -1088,6 +1096,7 @@ export interface ShowAndSellsSectionProps {
   unitCampaignId: string;
   unitTimezone: string;
   defaultSplitMethod: GqlSplitMethod;
+  onInventoryChanged?: () => void;
 }
 
 export const ShowAndSellsSection: React.FC<ShowAndSellsSectionProps> = ({
@@ -1095,6 +1104,7 @@ export const ShowAndSellsSection: React.FC<ShowAndSellsSectionProps> = ({
   unitCampaignId,
   unitTimezone,
   defaultSplitMethod,
+  onInventoryChanged,
 }) => {
   const navigate = useNavigate();
   const [createOpen, setCreateOpen] = useState(false);
@@ -1121,16 +1131,23 @@ export const ShowAndSellsSection: React.FC<ShowAndSellsSectionProps> = ({
     void refetch();
   };
 
+  // Rescheduling bumps BAL# versions on open allocations and cancelling releases
+  // them, so notify the parent to refresh Stock positions alongside the event list.
+  const refreshEventsAndInventory = () => {
+    refreshEvents();
+    onInventoryChanged?.();
+  };
+
   const [createEvent, { loading: creating }] = useMutation(CREATE_SHOW_AND_SELL, {
     onCompleted: refreshEvents,
     onError: handleError,
   });
   const [updateEvent, { loading: updating }] = useMutation(UPDATE_SHOW_AND_SELL, {
-    onCompleted: refreshEvents,
+    onCompleted: refreshEventsAndInventory,
     onError: handleError,
   });
   const [cancelEvent, { loading: cancelling }] = useMutation(CANCEL_SHOW_AND_SELL, {
-    onCompleted: refreshEvents,
+    onCompleted: refreshEventsAndInventory,
     onError: handleError,
   });
 

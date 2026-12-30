@@ -254,6 +254,23 @@ class TestPlanRescheduledSlots:
         planned = self._plan(slots, EVENT_START, "2026-01-15T09:00:00Z", "2026-01-15T11:00:00Z")
         assert planned == slots  # same contents, versions preserved
 
+    def test_a_same_day_reschedule_on_dst_fall_back_preserves_fold_one_and_spanning_slots(self):
+        # America/Chicago falls back 2026-11-01 at 02:00: 06:00Z..07:00Z is
+        # 01:00-02:00 CDT (fold=0) and 07:00Z..08:00Z is 01:00-02:00 CST (fold=1).
+        # A same-date window edit (date_shift == 0) must keep both a fold=1 slot
+        # and a fold=0..fold=1 spanning slot verbatim with no version bump and no
+        # false DST collapse.
+        fold_one = _slot("slot-fold1", start_at="2026-11-01T07:00:00.000000Z", end_at="2026-11-01T07:45:00.000000Z")
+        spanning = _slot("slot-span", start_at="2026-11-01T06:45:00.000000Z", end_at="2026-11-01T07:15:00.000000Z")
+        planned = self._plan(
+            [fold_one, spanning],
+            "2026-11-01T05:00:00Z",
+            "2026-11-01T05:30:00Z",
+            "2026-11-01T18:00:00Z",
+            "America/Chicago",
+        )
+        assert planned == [fold_one, spanning]
+
     def test_a_tightened_window_excluding_a_slot_is_a_conflict(self):
         slots = [_slot(SLOT_ID, start_at="2026-01-15T11:00:00Z", end_at="2026-01-15T12:30:00Z")]
         raised = _expect_app_error(
