@@ -1,5 +1,8 @@
 # KernelWorx Rewrite & Show & Sell Specification (API Gateway REST v1 + Python 3.14 Lambda + htmx + Floci)
 
+> [!IMPORTANT]
+> **Phases 7–10 Show & Sell Parity & Clean-URL Addendum:** Phases 0–6 below established the core API Gateway REST v1 + Python 3.14 + HTMX + Floci architecture. For all post-Phase-6 Show & Sell, Unit, Inventory, Multi-Kid Parent `/show-sells`, Global `/campaign-reports`, and Clean Slash-URL requirements ported from `origin/dev` (`#1247`–`#1262`), `docs/specs/HTMX_SHOW_AND_SELL_PARITY_PLAN.md` is authoritative and supersedes any conflicting Phase 3–6 rules below (such as `SCHEDULED`-only cancellation/slots, immutable event windows, or exposed seller-campaign pickers on `/join`).
+
 **Status:** Approved Handoff Specification  
 **Base Commit:** `origin/main` (`f3c8a771`) on branch `feat/htmx-apigw-floci`  
 **Target Architecture:** Amazon API Gateway REST API (v1) + `AWS_PROXY` Python 3.14 Lambdas + Jinja2 + htmx + Semantic `--brand-*` CSS + TypeScript Browser Islands (In-Browser Reporting, Auth, POS, QR) + Floci Local Emulation
