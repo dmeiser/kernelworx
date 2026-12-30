@@ -1056,7 +1056,10 @@ def test_ss_sm_10_inventory_list_council_needs_and_exports(owner_page: Page, tmp
         # custody, 3 Council on-order, and 2 Caramel so the Show & Sell
         # sale has stock and allocation cover.
         campaign.goto(unit_id, unit_campaign_id)
-        campaign.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+        # The Stock tab hosts the ledger writes; issue_stock crosses over to the
+        # Scout Custody tab for its dialog and back to Stock for the kernel
+        # balance it asserts, so the surrounding receipts stay put.
+        campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
         campaign.record_receipt("Butter", 8)
         campaign.issue_stock(scout["name"], "Butter", 2)
         campaign.adjust_on_order("Butter", 3)
@@ -1324,7 +1327,7 @@ def test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization(
 
         # The credit event's stock and the scout's individual order.
         campaign.goto(unit_id, unit_campaign_id)
-        campaign.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+        campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
         campaign.record_receipt("Caramel", 1)
         orders = OrderPage(owner_page)
         orders.goto(scout["profile_id"], scout["campaign_id"])

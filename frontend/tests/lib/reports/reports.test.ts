@@ -1727,6 +1727,16 @@ describe('adaptUnitCampaignDataset', () => {
     expect(adapted.events[1].approvedFinalizationId).toBe(null);
   });
 
+  it('forwards weOweEnabled onto each adapted event, preserving both true and false', () => {
+    const adapted = adaptUnitCampaignDataset(
+      rawDataset({
+        events: [rawEvent({ weOweEnabled: true }), rawEvent({ showAndSellId: 'event-2', weOweEnabled: false })],
+      }),
+    );
+
+    expect(adapted.events.map((event) => event.weOweEnabled)).toEqual([true, false]);
+  });
+
   it('preserves the campaign identity and maps the flat lists onto their inputs', () => {
     const adapted = adaptUnitCampaignDataset(flatDataset());
 

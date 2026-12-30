@@ -411,7 +411,7 @@ business assertions live in sibling flows as noted.
 | `FLOW-SS-02` | show-sell | Scout joins unit campaign (ACTIVE roster) | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_scout_joins_unit_campaign`<br>`test_smoke_ui_remediation.py::test_scout_joins_unit_campaign` |  |
 | `FLOW-SS-03` | show-sell | Allocation warning + over-assignment help toggle | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_allocation_warning_and_help_toggle` |  |
 | `FLOW-SS-04` | show-sell | Slots, capacity, signups, and ICS download | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_slots_capacity_and_signup_ics` | Also proves the opportunities route + ICS parsing. |
-| `FLOW-SS-05` | show-sell | Pre-start cancellation, no reschedule | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_pre_start_cancellation_and_no_reschedule` |  |
+| `FLOW-SS-05` | show-sell | Reschedule event & pre-start cancellation | **proven** | `test_smoke_show_sell_schedule_and_ics.py::test_reschedule_and_pre_start_cancellation` |  |
 | `FLOW-SS-06` | show-sell | Sale with time worked → finalize → auto reduction | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction` |  |
 | `FLOW-SS-07` | show-sell | Other payments, printable sheets, We Owe, cash reconciliation | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation` | Printable-sheet content asserted in-browser (PRINT-02/03 anchors). |
 | `FLOW-SS-08` | show-sell | Whole-event pool payment snapshot + rounding cent block | **proven** | `test_smoke_show_sell_sales_and_finalize.py::test_whole_event_pool_payment_snapshot_and_rounding_cent_block` |  |

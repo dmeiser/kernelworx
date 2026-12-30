@@ -115,6 +115,7 @@ export interface ShowAndSellEventInput {
   endAt: string;
   status: string;
   effectiveStatus: string;
+  weOweEnabled?: boolean;
   approvedFinalizationId: string | null;
   sales: SaleInput[];
   signups: SignupInput[];

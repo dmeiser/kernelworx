@@ -67,6 +67,7 @@ import {
   formatWindowInTimezone,
   instantFromWallClock,
   wallClockInTimezone,
+  wallInstantRoundTrips,
 } from '../../lib/zoneTime';
 import type {
   GqlShowAndSellFieldsFragment,
@@ -184,25 +185,10 @@ const isOutsideEventWindow = (
  */
 type SlotDialogMode = 'time-only' | 'legacy';
 
-/**
- * True when one stored instant can be re-expressed as a time-only input on
- * the event's date WITHOUT changing: its wall clock falls on ``eventDate``
- * AND re-deriving through ``instantFromWallClock`` yields the identical
- * instant. An ambiguous DST fall-back instant stored on its second
- * (standard-time) occurrence fails this round-trip — the wall time resolves
- * to the first (DST) occurrence — so the dialog must not offer it as a
- * time-only input that would silently move the slot.
- */
-const slotInstantRoundTrips = (iso: string, eventDate: string, unitTimezone: string): boolean => {
-  const wall = wallClockInTimezone(iso, unitTimezone);
-  const resolved = instantFromWallClock(eventDate, wall.time, unitTimezone);
-  return wall.date === eventDate && resolved !== null && new Date(resolved).getTime() === new Date(iso).getTime();
-};
-
 /** True when the slot's stored window needs full datetime-local inputs. */
 const slotNeedsLegacyInputs = (slot: SlotRow, eventDate: string, unitTimezone: string): boolean =>
-  !slotInstantRoundTrips(slot.startAt, eventDate, unitTimezone) ||
-  !slotInstantRoundTrips(slot.endAt, eventDate, unitTimezone);
+  !wallInstantRoundTrips(slot.startAt, eventDate, unitTimezone) ||
+  !wallInstantRoundTrips(slot.endAt, eventDate, unitTimezone);
 
 /** Resolves one dialog start/end input to its ISO UTC instant in the unit's zone. */
 const resolveDialogInstant = (

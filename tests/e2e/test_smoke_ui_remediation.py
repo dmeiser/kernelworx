@@ -5,9 +5,9 @@ shrunk datetime labels, and the §4.3 slot-gating correction.
 Three deployed failures drove this module, each reproduced here against the
 real browser:
 
-* the unit campaign's **Inventory & Custody** positions table crushed its
-  Actions column, stacking *Record Receipt* / *Adjust Stock* / *Adjust On
-  Order* on top of each other,
+* the unit campaign's **Stock** positions table crushed its Actions column,
+  stacking *Record Receipt* / *Adjust Stock* / *Adjust On Order* on top of
+  each other,
 * the **Create Show & Sell** dialog's *Start*/*End* labels overlapped the
   ``datetime-local`` inputs' placeholder text,
 * an **ACTIVE** event's **Slots & Signups** tab claimed "No slots configured
@@ -26,13 +26,14 @@ CANCELLED and FINALIZED events stay locked.
 
 Layout assertions are geometric (bounding-box disjointness), not
 screenshot-specific: the actions must stay on one non-overlapping line at
-both a wide and a narrow viewport, and the shrunk labels must clear the
-input boxes entirely. The FLOW-SS-12/13 surfaces (event card, event detail
-header) were verified geometry-clean in a real browser at desktop and phone
-viewports; the two tests at the end of this module stretch them with a long
-location and the all-day single-day window so the verification stands as a
-regression guard. The locked-event action matrix is additionally pinned
-by the component tests
+both a wide and a narrow viewport — in BOTH the positions table's compact
+default view and its expanded twelve-metric view — and the shrunk labels
+must clear the input boxes entirely. The FLOW-SS-12/13 surfaces (event
+card, event detail header) were verified geometry-clean in a real browser
+at desktop and phone viewports; the two tests at the end of this module
+stretch them with a long location and the all-day single-day window so the
+verification stands as a regression guard. The locked-event action matrix
+is additionally pinned by the component tests
 (``frontend/tests/components/showSell/EventSlotsAndSignupsSection.test.tsx``)
 and the backend refusals by ``tests/unit/test_show_and_sell_schedule_ops.py``.
 
@@ -107,6 +108,11 @@ _TABLE_ENV_VARS: dict[str, str] = {
 _ROW_TIMEOUT_MS: int = 10_000
 _DIALOG_TIMEOUT_MS: int = 10_000
 _SETTLE_TIMEOUT_MS: int = 15_000
+
+#: The narrow viewport the overlap proofs measure at (a tablet-width window:
+#: wide enough for a real layout, narrow enough that the expanded
+#: twelve-metric positions table must overflow and scroll).
+_NARROW_VIEWPORT_WIDTH: int = 768
 
 # ---------------------------------------------------------------------------
 # Private helpers
@@ -855,6 +861,28 @@ def _stable_action_boxes(row: Locator, names: tuple[str, ...], attempts: int = 6
     return last
 
 
+def _assert_table_scrolls_horizontally(page: Page) -> None:
+    """Assert the positions table overflows its container and scrolls sideways.
+
+    The Stock tab renders one ``MuiTableContainer-root`` (it hosts
+    ``InventoryPositionsSection`` alone), so the first match is the positions
+    table.  Horizontal overflow is the mechanism that replaced the crushed
+    Actions column: the twelve metric columns must widen the table past the
+    viewport instead of compressing the action buttons into each other, so a
+    regression that removes the scroll would resurface the original overlap.
+
+    Args:
+        page: The page hosting the positions table.
+    """
+    container = page.locator("div.MuiTableContainer-root").first
+    expect(container).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+    metrics = container.evaluate("(node) => ({ scrollWidth: node.scrollWidth, clientWidth: node.clientWidth })")
+    assert metrics["scrollWidth"] > metrics["clientWidth"], (
+        "The expanded twelve-metric table must overflow and scroll horizontally "
+        f"instead of crushing the Actions column; got {metrics}"
+    )
+
+
 @pytest.mark.smoke
 def test_inventory_position_actions_never_overlap(
     owner_page: Page,
@@ -867,16 +895,25 @@ def test_inventory_position_actions_never_overlap(
     fix keeps the cell's content on one ``nowrap`` row (the table scrolls
     horizontally instead), so at both a wide and a narrow viewport the three
     buttons must be mutually disjoint and share one line.
+
+    Both layouts are proven.  The compact DEFAULT view (six metric columns) is
+    what a user lands on, and its three ``IconButton`` actions must stay
+    disjoint at both widths.  The expanded twelve-metric view behind
+    ``Show all columns`` is the wide-table case: the same three actions must
+    stay on one line, and at the narrow viewport the table must overflow and
+    scroll rather than compress the cell.
     """
     unit_id = _require(_module_state, "unit_id")
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
     campaign = UnitCampaignPage(owner_page)
     campaign.goto(unit_id, unit_campaign_id)
-    campaign.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+    campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
     expect(campaign.position_row(_PRODUCT)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
     action_names = ("Record Receipt", "Adjust Stock", "Adjust On Order")
-    for width, height in ((1440, 900), (768, 1024)):
+    viewports = ((1440, 900), (_NARROW_VIEWPORT_WIDTH, 1024))
+
+    for width, height in viewports:
         owner_page.set_viewport_size({"width": width, "height": height})
         row = campaign.position_row(_PRODUCT)
         expect(row).to_be_visible(timeout=_ROW_TIMEOUT_MS)
@@ -884,6 +921,21 @@ def test_inventory_position_actions_never_overlap(
         _assert_boxes_disjoint(boxes)
         tops = [box["y"] for _, box in boxes]
         assert max(tops) - min(tops) < 4, f"The action buttons are not on one line at {width}px: tops {tops}"
+
+    # The expanded twelve-metric view: same three actions, one line, and the
+    # table scrolls horizontally instead of crushing the Actions cell.
+    campaign.ensure_all_columns()
+    expect(campaign.position_row(_PRODUCT)).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+    for width, height in viewports:
+        owner_page.set_viewport_size({"width": width, "height": height})
+        row = campaign.position_row(_PRODUCT)
+        expect(row).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        boxes = _stable_action_boxes(row, action_names)
+        _assert_boxes_disjoint(boxes)
+        tops = [box["y"] for _, box in boxes]
+        assert max(tops) - min(tops) < 4, f"The expanded actions are not on one line at {width}px: tops {tops}"
+        if width == _NARROW_VIEWPORT_WIDTH:
+            _assert_table_scrolls_horizontally(owner_page)
 
 
 @pytest.mark.smoke

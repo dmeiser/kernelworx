@@ -36,6 +36,17 @@ match the walkthrough exactly (4, 4, 3).
 
 Units have no delete operation, so everything created here is run-scoped
 (unique suffixes) and is left to the suite's cleanup harness.
+
+Tab topology (post-redesign)
+---------------------------
+The campaign detail page keeps the active section in ``?tab=``.  The ledger
+positions live on the **Stock** tab (default) and the scout custody cards on
+their own **Scout Custody** tab, so every custody issue/return crosses both:
+:meth:`~tests.e2e.pages.unit_campaign_page.UnitCampaignPage.issue_stock` and
+:meth:`~tests.e2e.pages.unit_campaign_page.UnitCampaignPage.return_to_unit_stock`
+read the kernel balance on Stock, drive the dialog on Custody, and assert the
+new balance back on Stock.  The assertions below therefore name the tab they
+read on explicitly at each crossing.
 """
 
 import re
@@ -378,7 +389,7 @@ def test_receipt_raises_all_kernel_metrics(owner_page: Page, _module_state: dict
     unit_id = _require(_module_state, "unit_id")
     campaign = UnitCampaignPage(owner_page)
     campaign.goto(unit_id, _require(_module_state, "door_campaign_id"))
-    campaign.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+    campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
     campaign.record_receipt(_PRODUCT, 10)
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 10
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_SELLABLE) == 10
@@ -398,12 +409,16 @@ def test_issue_to_scout_moves_stock_to_custody(owner_page: Page, _module_state: 
     avery_name = _require(_module_state, "avery_name")
     campaign = UnitCampaignPage(owner_page)
     campaign.goto(unit_id, _require(_module_state, "door_campaign_id"))
-    campaign.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+    campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
+    # issue_stock reads the kernel balance on Stock, drives the dialog on Scout
+    # Custody, and asserts the new balance back on Stock.
     campaign.issue_stock(avery_name, _PRODUCT, 4)
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 6
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_UNASSIGNED) == 6
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_WITH_SCOUT) == 4
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_TOTAL_UNIT_OWNED) == 10
+    # The custody card lives on its own tab, so this read crosses back over.
+    campaign.switch_to_tab(UnitCampaignPage.TAB_CUSTODY)
     assert campaign.has_custody_card(avery_name), "Avery's custody card must render after the issue"
     assert campaign.custody_total(avery_name) == 4, "The custody card header must read 4 in custody"
     assert campaign.custody_product_qty(avery_name, _PRODUCT) == 4, "The card must list 4 of the product"
@@ -424,15 +439,18 @@ def test_more_issues_and_partial_return(owner_page: Page, _module_state: dict[st
     avery_name = _require(_module_state, "avery_name")
     campaign = UnitCampaignPage(owner_page)
     campaign.goto(unit_id, _require(_module_state, "door_campaign_id"))
-    campaign.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+    campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
     campaign.issue_stock(avery_name, _PRODUCT, 2)
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 4
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_WITH_SCOUT) == 6
+    campaign.switch_to_tab(UnitCampaignPage.TAB_CUSTODY)
     assert campaign.custody_total(avery_name) == 6
+    # return_to_unit_stock crosses Custody -> Stock the same way issue_stock does.
     campaign.return_to_unit_stock(avery_name, _PRODUCT, 1)
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 5
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_WITH_SCOUT) == 5
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_TOTAL_UNIT_OWNED) == 10
+    campaign.switch_to_tab(UnitCampaignPage.TAB_CUSTODY)
     assert campaign.custody_total(avery_name) == 5
 
 
@@ -484,8 +502,9 @@ def test_council_planning_balances(owner_page: Page, _module_state: dict[str, st
     seller_name = _require(_module_state, "seller_name")
     campaign = UnitCampaignPage(owner_page)
     campaign.goto(unit_id, _require(_module_state, "council_campaign_id"))
-    campaign.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+    campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
     campaign.record_receipt(_PRODUCT, 8)
+    # Crosses to Scout Custody for the issue dialog and back to Stock.
     campaign.issue_stock(seller_name, _PRODUCT, 2)
     campaign.adjust_on_order(_PRODUCT, 3)
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 6
@@ -531,6 +550,7 @@ def test_owner_sees_after_assignments_basis(owner_page: Page, _module_state: dic
     unit_id = _require(_module_state, "unit_id")
     campaign = UnitCampaignPage(owner_page)
     campaign.goto(unit_id, _require(_module_state, "council_campaign_id"))
+    campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
     assert campaign.has_basis_chip(UnitCampaignPage.BASIS_AFTER_ASSIGNMENTS)
     assert campaign.need_cell(_PRODUCT, UnitCampaignPage._COL_NEED_PRIMARY) == "After Assignments: 4"
     assert campaign.need_cell(_PRODUCT, UnitCampaignPage._COL_NEED_SECONDARY) == "Physical Stock: 4"
@@ -551,7 +571,7 @@ def test_fulfill_from_kernel_stock_draws_the_kernel(owner_page: Page, _module_st
     campaign.switch_to_tab(UnitCampaignPage.TAB_ORDERS)
     campaign.fulfill_line(seller_name, _PRODUCT, UnitCampaignPage._SOURCE_KERNEL, 1)
     assert campaign.order_line_metrics(seller_name, _PRODUCT) == (10, 1, 9)
-    campaign.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+    campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 5
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_SELLABLE) == 5
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_UNASSIGNED) == 5
@@ -575,7 +595,7 @@ def test_fulfill_from_council_direct_leaves_kernel(owner_page: Page, _module_sta
     campaign.switch_to_tab(UnitCampaignPage.TAB_ORDERS)
     campaign.fulfill_line(seller_name, _PRODUCT, UnitCampaignPage._SOURCE_COUNCIL, 1)
     assert campaign.order_line_metrics(seller_name, _PRODUCT) == (10, 2, 8)
-    campaign.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+    campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_KERNEL_PHYSICAL) == 5
     assert campaign.position_metric(_PRODUCT, UnitCampaignPage._COL_UNFULFILLED_DEMAND) == 8
     assert campaign.need_cell(_PRODUCT, UnitCampaignPage._COL_NEED_PRIMARY) == "After Assignments: 3"

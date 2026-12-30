@@ -15,6 +15,7 @@ import {
   formatWindowInTimezone,
   instantFromWallClock,
   wallClockInTimezone,
+  wallInstantRoundTrips,
 } from '../../src/lib/zoneTime';
 
 describe('wallClockInTimezone', () => {
@@ -194,5 +195,38 @@ describe('formatWindowInTimezone', () => {
     expect(formatWindowInTimezone('2026-03-01T09:00:00.000Z', '2026-03-01T17:00:00.000Z', 'UTC')).toBe(
       'Mar 1, 2026, 9:00 AM – 5:00 PM',
     );
+  });
+});
+
+describe('wallInstantRoundTrips', () => {
+  test('returns true for a same-day standard instant', () => {
+    // 15:00Z in America/Chicago is 09:00 CST on Jan 15 — a plain winter
+    // instant that round-trips through its own wall date unchanged.
+    expect(wallInstantRoundTrips('2026-01-15T15:00:00.000Z', '2026-01-15', 'America/Chicago')).toBe(true);
+  });
+
+  test('returns false when the wall date differs from the given date', () => {
+    // The instant's wall date is 2026-01-15, but we ask about 2026-01-16.
+    expect(wallInstantRoundTrips('2026-01-15T15:00:00.000Z', '2026-01-16', 'America/Chicago')).toBe(false);
+  });
+
+  test('returns false for the second DST fall-back occurrence (Europe/Berlin)', () => {
+    // Europe/Berlin DST ends 2026-10-25: 02:30 occurs twice (CEST then CET).
+    // 01:30Z is the SECOND occurrence (02:30 CET, UTC+1); instantFromWallClock
+    // resolves 02:30 to the FIRST occurrence (00:30Z, CEST), so the round-trip
+    // fails and the dialog must keep full datetime-local inputs.
+    expect(wallInstantRoundTrips('2026-10-25T01:30:00.000Z', '2026-10-25', 'Europe/Berlin')).toBe(false);
+  });
+
+  test('returns true for the first DST fall-back occurrence (Europe/Berlin)', () => {
+    // 00:30Z is the FIRST occurrence (02:30 CEST, UTC+2); instantFromWallClock
+    // resolves 02:30 to this same instant, so the round-trip holds.
+    expect(wallInstantRoundTrips('2026-10-25T00:30:00.000Z', '2026-10-25', 'Europe/Berlin')).toBe(true);
+  });
+
+  test('returns false for an unknown timezone', () => {
+    // An empty or unknown timezone resolves to null, so the round-trip fails.
+    expect(wallInstantRoundTrips('2026-01-15T15:00:00.000Z', '2026-01-15', '')).toBe(false);
+    expect(wallInstantRoundTrips('2026-01-15T15:00:00.000Z', '2026-01-15', 'Not/AZone')).toBe(false);
   });
 });

@@ -12,10 +12,12 @@ Walkthrough coverage (docs/specs/show_sell/SHOW_AND_SELL_SMOKE_TEST_PLAN.md):
   the signup and exports an .ics calendar file whose DTSTART/DTEND carry the
   unit's timezone wall clock, a second signup fills the slot (``Full`` chip),
   and cancelling it releases the seat.
-* SS-SM-11 — a pre-start event cancels cleanly (signup released, status chip
-  *Cancelled*, *Edit* / *Cancel Event* actions gone) and the edit dialog
-  offers no reschedule: the event window is fixed once scheduled, so renaming
-  the event leaves the window untouched.
+* SS-SM-11 — an unlocked event reschedules: the edit dialog's prefilled
+  Date/Start/End inputs move the window (+1 day, same wall-clock window, so
+  the signed-up slot shifts onto the new date preserving its wall clock),
+  and the cancellation reason is optional — cancelling with a blank reason
+  flips the card to *Cancelled* (signup released, *Edit* / *Cancel Event*
+  actions gone).
 
 Persona mapping
 ---------------
@@ -62,7 +64,7 @@ from tests.e2e.pages.order_page import OrderPage
 from tests.e2e.pages.show_and_sell_page import ShowAndSellPage
 from tests.e2e.pages.unit_campaign_page import UnitCampaignPage
 from tests.e2e.pages.units_page import UnitsPage
-from tests.e2e.utils.unit_time import day_wall_instant
+from tests.e2e.utils.unit_time import day_wall_instant, local_date, local_time
 
 _PRODUCT: str = "Caramel"
 _PRODUCT_PRICE: float = 15.0
@@ -1000,31 +1002,33 @@ def test_slots_capacity_and_signup_ics(
 
 
 # ---------------------------------------------------------------------------
-# Tests — SS-SM-11: pre-start cancellation, no reschedule
+# Tests — SS-SM-11: reschedule + pre-start cancellation (optional reason)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.smoke
-def test_pre_start_cancellation_and_no_reschedule(
+def test_reschedule_and_pre_start_cancellation(
     owner_page: Page,
     _module_state: dict[str, str],
     _show_sell_cleaner: _ShowAndSellResourceCleaner,
 ) -> None:
-    """SS-SM-11: a pre-start event cancels cleanly and cannot be rescheduled.
+    """SS-SM-11: an unlocked event reschedules, and cancels without a reason.
 
-    The edit dialog deliberately carries no Start/End inputs — the event
-    window is fixed once scheduled — so renaming the event through *Save
-    Changes* leaves the window untouched (the card's window text is captured
-    before the edit and asserted unchanged after).  Cancelling before the
-    start releases the signup (the Slots tab falls back to ``No signups
-    yet.``), flips the status chip to *Cancelled*, and drops the *Edit* /
-    *Cancel Event* actions from the card.
+    The edit dialog carries the event's window as prefilled *Date*/*Start*/*End*
+    inputs (wall clock in the unit's timezone), so the admin can rename AND
+    reschedule the event in one pass: the window moves +1 day (same wall-clock
+    window), the signed-up slot shifts onto the new date preserving its wall
+    clock, and the renamed card renders the NEW window.  Cancelling afterwards
+    with a BLANK reason (the dialog's reason is optional) flips the card to
+    *Cancelled*, drops the *Edit* / *Cancel Event* actions, and releases the
+    signup (the Slots tab falls back to ``No signups yet.``).
 
     The slot's window sits at ``[base+3h, base+4h)`` — inside this event's
     window and clear of the earlier tests' lingering scout commitments (the
     SS-SM-06 signup's slot window ends at ``base+3h`` — adjacent half-open
-    windows do not overlap), so the signup's commitment-conflict check passes
-    in any test ordering.
+    windows do not overlap), and after the reschedule the shifted slot lands
+    a full day later, so the signup's commitment-conflict check passes in any
+    test ordering.
     """
     unit_id = _require(_module_state, "unit_id")
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
@@ -1054,27 +1058,45 @@ def test_pre_start_cancellation_and_no_reschedule(
     ss.goto_campaign(unit_id, unit_campaign_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
 
-    # The edit dialog carries no window inputs: the event window is fixed
-    # once scheduled and no reschedule path exists.
-    card = ss.event_card(location_name)
-    expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-    window_before = card.locator("p").first.inner_text()
+    # The edit dialog now carries the event's window as prefilled Date/Start/End
+    # inputs — editable, in the unit's wall clock — the reschedule path.
     dialog = ss.open_edit_dialog(location_name)
-    expect(dialog.get_by_label("Location Name")).to_be_visible(timeout=_ROW_TIMEOUT_MS)
-    expect(dialog.get_by_label("Start")).to_have_count(0)
-    expect(dialog.get_by_label("End")).to_have_count(0)
-
-    dialog.get_by_label("Location Name").fill(renamed_name)
-    dialog.get_by_role("button", name="Save Changes", exact=True).click()
+    date_field = dialog.get_by_label("Date")
+    start_field = dialog.get_by_label("Start")
+    end_field = dialog.get_by_label("End")
+    expect(date_field).to_have_value(local_date(event_start, _UNIT_TIMEZONE), timeout=_ROW_TIMEOUT_MS)
+    expect(start_field).to_have_value(local_time(event_start, _UNIT_TIMEZONE), timeout=_ROW_TIMEOUT_MS)
+    expect(end_field).to_have_value(local_time(event_end, _UNIT_TIMEZONE), timeout=_ROW_TIMEOUT_MS)
+    expect(date_field).to_be_editable(timeout=_ROW_TIMEOUT_MS)
+    expect(start_field).to_be_editable(timeout=_ROW_TIMEOUT_MS)
+    expect(end_field).to_be_editable(timeout=_ROW_TIMEOUT_MS)
+    # Discard this pass — the reschedule below reopens the dialog and submits
+    # the rename and the new window together.
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
     expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
-    ss.wait_for_loading()
-    renamed_card = ss.event_card(renamed_name)
-    expect(renamed_card).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
-    expect(renamed_card.locator("p").first).to_have_text(window_before, timeout=_SETTLE_TIMEOUT_MS)
 
-    # Cancelling before the start: the chip flips to Cancelled, the Edit and
-    # Cancel Event actions leave the card, and the signup is released.
-    ss.cancel_event(renamed_name, "Smoke cancellation before start")
+    # Reschedule +1 day past the anchored event day (same wall-clock window):
+    # the slot shifts onto the new date preserving its wall clock, and the
+    # renamed card renders the NEW window.
+    reschedule_base = datetime.fromisoformat(day_wall_instant(_UNIT_TIMEZONE, 2, "06:00").replace("Z", "+00:00"))
+    new_start = _iso(reschedule_base + timedelta(hours=2))
+    new_end = _iso(reschedule_base + timedelta(hours=5))
+    ss.reschedule_event(location_name, new_start, new_end, rename_to=renamed_name)
+
+    # The slot followed the event onto the new date, signup intact.
+    ss.goto_event(unit_id, unit_campaign_id, event_id)
+    ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
+    shifted_identity = ss.slot_window_text(
+        _iso(reschedule_base + timedelta(hours=3)), _iso(reschedule_base + timedelta(hours=4))
+    )
+    expect(ss.slot_card(shifted_identity)).to_contain_text("1 / 2", timeout=_SETTLE_TIMEOUT_MS)
+
+    # Cancelling with a BLANK reason: the dialog accepts it (the reason is
+    # optional), the chip flips to Cancelled, and the Edit and Cancel Event
+    # actions leave the card.
+    ss.goto_campaign(unit_id, unit_campaign_id)
+    ss.switch_to_tab(ShowAndSellPage.TAB_SHOW_SELLS)
+    ss.cancel_event(renamed_name)
     cancelled_card = ss.event_card(renamed_name)
     expect(cancelled_card).to_contain_text(ShowAndSellPage._STATUS_CANCELLED, timeout=_SETTLE_TIMEOUT_MS)
     expect(cancelled_card.get_by_role("button", name="Edit", exact=True)).to_have_count(0, timeout=_SETTLE_TIMEOUT_MS)
@@ -1082,6 +1104,7 @@ def test_pre_start_cancellation_and_no_reschedule(
         0, timeout=_SETTLE_TIMEOUT_MS
     )
 
+    # The blank-reason cancellation also released the signup.
     ss.goto_event(unit_id, unit_campaign_id, event_id)
     ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
-    expect(ss.slot_card(slot_identity)).to_contain_text(ShowAndSellPage._NO_SIGNUPS, timeout=_SETTLE_TIMEOUT_MS)
+    expect(ss.slot_card(shifted_identity)).to_contain_text(ShowAndSellPage._NO_SIGNUPS, timeout=_SETTLE_TIMEOUT_MS)

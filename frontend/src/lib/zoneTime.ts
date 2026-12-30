@@ -259,6 +259,21 @@ export const instantFromWallClock = (dateRaw: string, timeRaw: string, timeZone:
   return instantMs === null ? null : new Date(instantMs).toISOString();
 };
 
+/**
+ * True when *iso* round-trips through a ``dateRaw`` wall-clock read in
+ * *timeZone* without changing: the instant's wall date equals *dateRaw*, and
+ * re-deriving the instant from that date and the wall time yields the identical
+ * instant. An ambiguous DST fall-back instant stored on its second
+ * (standard-time) occurrence fails this round-trip — the wall time resolves to
+ * the first (DST) occurrence — so the caller must not offer it as a time-only
+ * input that would silently move the event.
+ */
+export const wallInstantRoundTrips = (iso: string, dateRaw: string, timeZone: string): boolean => {
+  const wall = wallClockInTimezone(iso, timeZone);
+  const resolved = instantFromWallClock(dateRaw, wall.time, timeZone);
+  return wall.date === dateRaw && resolved !== null && new Date(resolved).getTime() === new Date(iso).getTime();
+};
+
 /** The calendar-date text ("Mar 1, 2026") one instant falls on in *timeZone*. */
 export const formatDateInTimezone = (iso: string, timeZone: string): string =>
   formatterFor('date', timeZone, { year: 'numeric', month: 'short', day: 'numeric' }).format(new Date(iso));

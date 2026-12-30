@@ -15,8 +15,9 @@ Nothing in this module touches the network or a database.
 """
 
 from collections.abc import Collection
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .inventory import canonical_utc_iso
 
@@ -185,7 +186,7 @@ def require_work_confirmable(effective_status: str) -> None:
         )
 
 
-def validate_cancel_event(effective_status: str, reason: Any) -> str:
+def validate_cancel_event(effective_status: str, reason: Any) -> str | None:
     """Validate one cancellation against the event's effective status.
 
     Cancellation is available on every event that is neither FINALIZED nor
@@ -194,8 +195,9 @@ def validate_cancel_event(effective_status: str, reason: Any) -> str:
     (a finalized event whose approval was suspended and whose credits were
     rolled back). A FINALIZED event is financially settled -- reopen it
     before cancelling; a CANCELLED event is terminal, so a second
-    cancellation is refused instead of repeated. The reason is required
-    bounded text.
+    cancellation is refused instead of repeated. The reason is OPTIONAL:
+    None or blank text resolves to None (no reason recorded), and any other
+    value is trimmed bounded text.
 
     Status is only the first precondition. Cancellation unwinds the event's
     own stock and commitment state (allocations, signups, commitments) and
@@ -209,7 +211,31 @@ def validate_cancel_event(effective_status: str, reason: Any) -> str:
     ``handlers.show_and_sell_operations._require_cancellable_ledger``.
     """
     require_not_locked(effective_status, "cancel")
-    return _require_bounded_text(reason, "Cancellation reason", MAX_ADDRESS_LEN)
+    if reason is None:
+        return None
+    if not isinstance(reason, str):
+        raise AppError(ErrorCode.INVALID_INPUT, "Cancellation reason must be a string")
+    cleaned = reason.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_ADDRESS_LEN:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Cancellation reason must be at most {MAX_ADDRESS_LEN} characters")
+    return cleaned
+
+
+def validate_optional_event_window(start_at: Any, end_at: Any) -> tuple[str, str] | None:
+    """Validate an optional reschedule window: both ends together, or neither.
+
+    ``None`` for both ends means "not rescheduling"; providing exactly one
+    end is INVALID_INPUT -- the window moves as a pair or not at all. A
+    complete pair is canonicalized and required to run forward exactly like
+    ``validate_event_window``.
+    """
+    if start_at is None and end_at is None:
+        return None
+    if start_at is None or end_at is None:
+        raise AppError(ErrorCode.INVALID_INPUT, "Event startAt and endAt must be provided together")
+    return validate_event_window(start_at, end_at)
 
 
 def _validate_allocation_item(item: Any, catalog_product_ids: Collection[str]) -> tuple[str, int]:
@@ -424,6 +450,119 @@ def evaluate_product_allocation_window(
     if target_remaining_qty > 0:
         _require_concurrent_capacity(product_id, available, assignments)
     return _sequential_over_assignment(product_id, product_name, available, assignments)
+
+
+def _resolve_unit_timezone(unit_timezone: str) -> tzinfo:
+    """The unit's IANA zone; a blank or unknown name falls back to UTC."""
+    name = str(unit_timezone or "").strip()
+    if not name:
+        return timezone.utc
+    try:
+        return ZoneInfo(name)
+    except ValueError, KeyError:
+        return timezone.utc
+
+
+def _wall_instant_on_date(wall: datetime, target_date: date, zone: tzinfo) -> datetime:
+    """The aware instant of ``wall``'s local time on ``target_date``.
+
+    A wall time the zone does not carry on that date -- a DST spring-forward
+    gap -- is INVALID_INPUT; an ambiguous fall-back time resolves to its
+    first occurrence (``fold=0``).
+    """
+    shifted = wall.replace(year=target_date.year, month=target_date.month, day=target_date.day, fold=0)
+    round_trip = shifted.astimezone(timezone.utc).astimezone(zone)
+    if round_trip.replace(tzinfo=None) != shifted.replace(tzinfo=None):
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            "The rescheduled slot window lands on a nonexistent local time (DST spring-forward)",
+        )
+    return shifted
+
+
+def _slot_instant(slot: dict[str, Any], field: str) -> datetime:
+    """The stored slot's canonical instant for one window field."""
+    value: Any = slot.get(field)
+    return _parse_canonical(canonical_utc_iso(value))
+
+
+def _shift_slot_to_date(slot: dict[str, Any], zone: tzinfo, date_shift: timedelta) -> dict[str, Any]:
+    """One slot shifted by ``date_shift`` local days, preserving its local wall-clock times.
+
+    A zero-day shift (a same-date window edit) returns the stored slot
+    untouched -- no version bump, and ``fold=1`` or ``fold=0..fold=1`` slots
+    on a DST fall-back day stay verbatim instead of re-resolving through
+    ``fold=0``. When ``date_shift`` is non-zero, the slot shifts from ITS OWN
+    local date (a Day-2+ slot on a legacy multi-day event stays Day-2+ onto
+    the new window) and carries its day-delta onto the new dates. A shift
+    landing the slot's end at or before its start (a DST fall-back collapse)
+    is a CONFLICT, and the shifted window must still span whole minutes.
+    """
+    if not date_shift:
+        return slot
+    orig_start = _slot_instant(slot, "startAt")
+    orig_end = _slot_instant(slot, "endAt")
+    start_local = orig_start.astimezone(zone)
+    end_local = orig_end.astimezone(zone)
+    day_delta = (end_local.date() - start_local.date()).days
+    start_date = start_local.date() + date_shift
+    end_date = start_date + timedelta(days=day_delta)
+    start = _wall_instant_on_date(start_local, start_date, zone)
+    end = _wall_instant_on_date(end_local, end_date, zone)
+    if end <= start:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "The rescheduled slot window collapsed: the shifted slot's end is not after its start",
+        )
+    _require_whole_minute_span(start, end)
+    return {
+        **slot,
+        "startAt": canonical_utc_iso(start),
+        "endAt": canonical_utc_iso(end),
+        "version": int(slot.get("version", 0)) + 1,
+    }
+
+
+def _require_slot_within_window(slot: dict[str, Any], new_start: datetime, new_end: datetime) -> None:
+    """Every slot must sit inside the updated event window, half-open at both ends."""
+    start = _slot_instant(slot, "startAt")
+    end = _slot_instant(slot, "endAt")
+    if start < new_start or end > new_end:
+        raise AppError(ErrorCode.CONFLICT, "Every slot must fall within the updated Show & Sell window")
+
+
+def plan_rescheduled_slots(
+    slots: list[dict[str, Any]],
+    old_start_at: str,
+    new_start_at: str,
+    new_end_at: str,
+    unit_timezone: str,
+) -> list[dict[str, Any]]:
+    """Plan the event's slot list after its window moves to ``[new_start_at, new_end_at]``.
+
+    Every slot shifts by the unit timezone's local-date delta between the
+    old and new window starts (``new_date - old_date``), preserving its local
+    wall-clock times, its own date offset from the old start (a Day-2+ slot
+    on a legacy multi-day event stays Day-2+), and its day-delta. A shifted
+    slot whose window collapses to zero or negative duration (a DST fall-back
+    edge) is a CONFLICT, a wall time the zone does not carry on the new date
+    (a DST spring-forward gap) is INVALID_INPUT, and every slot's window must
+    still sit inside the updated event window or the plan is refused with a
+    CONFLICT. Slots whose canonical instants do not change keep their stored
+    shape and versions.
+    """
+    zone = _resolve_unit_timezone(unit_timezone)
+    new_start = _parse_canonical(canonical_utc_iso(new_start_at))
+    new_end = _parse_canonical(canonical_utc_iso(new_end_at))
+    old_date = _parse_canonical(canonical_utc_iso(old_start_at)).astimezone(zone).date()
+    new_date = new_start.astimezone(zone).date()
+    date_shift = new_date - old_date
+    planned: list[dict[str, Any]] = []
+    for slot in slots:
+        moved = _shift_slot_to_date(slot, zone, date_shift)
+        _require_slot_within_window(moved, new_start, new_end)
+        planned.append(moved)
+    return planned
 
 
 def _span_microseconds(start: datetime, end: datetime) -> int:

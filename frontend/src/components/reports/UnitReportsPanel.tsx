@@ -18,7 +18,10 @@
  *   readings visible (SS-SM-10); the unit's basis annotates the primary need
  *   column with "(Primary)" instead of hiding the other reading.
  * - We Owe: obligations filtered by status, deliberately WITHOUT due date,
- *   assignee, or aging fields, which the schema does not track.
+ *   assignee, or aging fields, which the schema does not track. We Owe is
+ *   opt-in: the tab renders only when any event carries ``weOweEnabled`` or
+ *   the dataset already has obligations, and a We Owe request that outlives
+ *   its dataset falls back to the first tab.
  */
 
 import React, { useState } from 'react';
@@ -59,7 +62,7 @@ import type {
   WeOweReportRow,
 } from '../../lib/reports';
 
-/** The four report tabs, in the order the Tabs bar shows them. */
+/** The report tabs, in the order the Tabs bar shows them (We Owe renders only for opted-in campaigns). */
 export type UnitReportTabValue = 'show-sell' | 'seller' | 'inventory' | 'we-owe';
 
 interface UnitReportsPanelProps {
@@ -553,7 +556,21 @@ function renderActiveTabContent(
   }
 }
 
-/** The four unit report tabs over one shared campaign snapshot. */
+/** True when the campaign opted into We Owe on any event or already carries obligations. */
+function hasWeOweOptIn(dataset: UnitCampaignDatasetInput): boolean {
+  return dataset.weOweObligations.length > 0 || dataset.events.some((event) => Boolean(event.weOweEnabled));
+}
+
+/**
+ * The tab to render: a We Owe request the dataset no longer supports (the
+ * campaign was switched mid-session and neither opted in nor carries
+ * obligations) falls back to the first tab instead of rendering an empty panel.
+ */
+function resolveUnitReportTab(requestedTab: UnitReportTabValue, hasWeOwe: boolean): UnitReportTabValue {
+  return requestedTab === 'we-owe' && !hasWeOwe ? 'show-sell' : requestedTab;
+}
+
+/** The unit report tabs over one shared campaign snapshot; We Owe renders only when the campaign opted in. */
 export const UnitReportsPanel: React.FC<UnitReportsPanelProps> = ({
   dataset,
   orderLines,
@@ -563,7 +580,8 @@ export const UnitReportsPanel: React.FC<UnitReportsPanelProps> = ({
   onTabChange,
 }) => {
   const [internalTab, setInternalTab] = useState<UnitReportTabValue>('show-sell');
-  const tab = activeTab ?? internalTab;
+  const hasWeOwe = hasWeOweOptIn(dataset);
+  const tab = resolveUnitReportTab(activeTab ?? internalTab, hasWeOwe);
   const { exportError, clearExportError, downloadWorkbook } = useWorkbookDownload();
 
   const handleTabChange = (_event: React.SyntheticEvent, newValue: string) => {
@@ -589,7 +607,7 @@ export const UnitReportsPanel: React.FC<UnitReportsPanelProps> = ({
           <Tab label="Show & Sell" value="show-sell" data-testid="unit-report-tab-show-sell" />
           <Tab label="Seller Report" value="seller" data-testid="unit-report-tab-seller" />
           <Tab label="Inventory & Council Needs" value="inventory" data-testid="unit-report-tab-inventory" />
-          <Tab label="We Owe" value="we-owe" data-testid="unit-report-tab-we-owe" />
+          {hasWeOwe && <Tab label="We Owe" value="we-owe" data-testid="unit-report-tab-we-owe" />}
         </Tabs>
       </Box>
       {renderActiveTabContent(tab, dataset, orderLines, downloadWorkbook)}

@@ -7,17 +7,22 @@
  * Event actions), Open Event navigation with encoded route params, the create
  * dialog (the single-day Date + Start/End time fields, the unit-timezone
  * conversion to ISO UTC instants including the DST-gap refusal, the shrunk
- * labels, cancel, submit with captured idempotency input, refetch,
- * mutation-error alert), the edit dialog (prefill from the event,
- * cancel, validation, submit, mutation-error alert), the cancel dialog
- * (required reason, cancel, submit, mutation-error alert), and the
- * cancellation state matrix: Cancel Event is offered on every unlocked status
+ * labels, the we-owe clarity helper, cancel, submit with captured idempotency
+ * input, refetch, mutation-error alert), the edit dialog (prefill from the
+ * event including the unit-timezone Date/Start/End window, cancel, validation,
+ * submit with the untouched window OMITTED from the input, resubmission of
+ * both instants when the window moves, the changed-window validation walk,
+ * mutation-error alert), the cancel dialog (the OPTIONAL reason: blank omits
+ * it from the input, non-blank trims, over the 300-character cap is refused;
+ * cancel, submit, mutation-error alert), the cancelled card's reason line
+ * (a recorded reason renders trimmed; null/blank renders no line at all), and
+ * the cancellation state matrix: Cancel Event is offered on every unlocked status
  * (SCHEDULED, ACTIVE, ENDED, REOPENED) and withheld on the locked pair
  * (FINALIZED, CANCELLED), with the ACTIVE-event submit proving the new
  * mid-event cancellation path end to end.
  */
 
-// cspell:ignore unshrunk
+// cspell:ignore unshrunk multiday
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, within, fireEvent } from '@testing-library/react';
@@ -424,6 +429,11 @@ describe('ShowAndSellsSection', () => {
     // The single-day copy and the unit's timezone are stated in the dialog.
     expect(within(dialog).getByText(/Show & Sells run on a single day/)).toBeInTheDocument();
     expect(within(dialog).getByText(/America\/Chicago/)).toBeInTheDocument();
+
+    // The we-owe switch states it is optional and off by default, while its
+    // label stays exactly "We Owe Enabled" for the E2E locator.
+    expect(within(dialog).getByRole('switch', { name: 'We Owe Enabled' })).toBeInTheDocument();
+    expect(within(dialog).getByText(/Optional — off by default/)).toBeInTheDocument();
   });
 
   test('surfaces a create mutation error, keeps the dialog open, and dismisses the alert', async () => {
@@ -462,7 +472,16 @@ describe('ShowAndSellsSection', () => {
     expect(screen.getByRole('heading', { name: 'Edit Show & Sell' })).toBeInTheDocument();
     expect(within(dialog).getByLabelText(/^Location Name/)).toHaveValue('Community Center');
     expect(within(dialog).getByLabelText(/^Address/)).toHaveValue('123 Main St');
-    expect(within(dialog).getByRole('switch')).toBeChecked();
+    // The window prefills from the event's instants in the UNIT's timezone
+    // (America/Chicago runs CST on Mar 1): 15:00Z -> 09:00, 23:00Z -> 17:00.
+    expect(within(dialog).getByLabelText(/^Date/)).toHaveValue('2026-03-01');
+    expect(within(dialog).getByLabelText(/^Start/)).toHaveValue('09:00');
+    expect(within(dialog).getByLabelText(/^End/)).toHaveValue('17:00');
+    expect(within(dialog).getByText(/Times are in America\/Chicago/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/moves any existing slots to the new day/)).toBeInTheDocument();
+    // The switch keeps its exact E2E locator label and gains the clarity helper.
+    expect(within(dialog).getByRole('switch', { name: 'We Owe Enabled' })).toBeChecked();
+    expect(within(dialog).getByText(/Optional — off by default/)).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole('button', { name: /^Cancel$/ }));
     await waitFor(() => {
@@ -512,10 +531,123 @@ describe('ShowAndSellsSection', () => {
       expectedVersion: 3,
       idempotencyKey: 'test-idempotency-key',
     });
+    // The window inputs were never touched: the update carries NO startAt/endAt,
+    // so an unrelated edit can never shift the event's stored window.
+    expect(capturedUpdateInput).not.toHaveProperty('startAt');
+    expect(capturedUpdateInput).not.toHaveProperty('endAt');
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
     await screen.findByText('Refetched Center');
+  });
+
+  test('the edit dialog resubmits the window when only the Date changes', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), updateMock(), refetchedMock()]);
+    await screen.findByText('Fairgrounds');
+
+    await user.click(screen.getAllByRole('button', { name: /^Edit$/ })[1]);
+    const dialog = await screen.findByRole('dialog');
+
+    // Moving ONLY the date resubmits the window: Apr 15 is CDT (UTC-5), so
+    // the untouched 09:00/17:00 wall times resolve to 14:00Z/22:00Z there.
+    fireEvent.change(within(dialog).getByLabelText(/^Date/), { target: { value: '2026-04-15' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+
+    await waitFor(() => {
+      expect(capturedUpdateInput).toBeDefined();
+    });
+    expect(capturedUpdateInput).toMatchObject({
+      locationName: 'Fairgrounds',
+      address: null,
+      startAt: '2026-04-15T14:00:00.000Z',
+      endAt: '2026-04-15T22:00:00.000Z',
+      showAndSellId: 'ss-2',
+      expectedVersion: 3,
+    });
+  });
+
+  test('the edit dialog resubmits the window when only the Start changes', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), updateMock(), refetchedMock()]);
+    await screen.findByText('Fairgrounds');
+
+    await user.click(screen.getAllByRole('button', { name: /^Edit$/ })[1]);
+    const dialog = await screen.findByRole('dialog');
+
+    // A Start-only change: 10:00 CST is 16:00Z, and the untouched End wall
+    // time re-resolves to the event's stored 23:00Z instant unchanged.
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '10:00' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+
+    await waitFor(() => {
+      expect(capturedUpdateInput).toBeDefined();
+    });
+    expect(capturedUpdateInput).toMatchObject({
+      startAt: '2026-03-01T16:00:00.000Z',
+      endAt: '2026-03-01T23:00:00.000Z',
+    });
+  });
+
+  test('the edit dialog resubmits the window when only the End changes', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), updateMock(), refetchedMock()]);
+    await screen.findByText('Fairgrounds');
+
+    await user.click(screen.getAllByRole('button', { name: /^Edit$/ })[1]);
+    const dialog = await screen.findByRole('dialog');
+
+    // An End-only change: 17:30 CST is 23:30Z, and the untouched Start wall
+    // time re-resolves to the event's stored 15:00Z instant unchanged.
+    fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '17:30' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+
+    await waitFor(() => {
+      expect(capturedUpdateInput).toBeDefined();
+    });
+    expect(capturedUpdateInput).toMatchObject({
+      startAt: '2026-03-01T15:00:00.000Z',
+      endAt: '2026-03-01T23:30:00.000Z',
+    });
+  });
+
+  test('the edit dialog validates a changed window: DST gap, then start before end', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), updateMock(), refetchedMock()]);
+    await screen.findByText('Fairgrounds');
+
+    await user.click(screen.getAllByRole('button', { name: /^Edit$/ })[1]);
+    const dialog = await screen.findByRole('dialog');
+
+    // The 2026-03-08 spring-forward gap in America/Chicago: 02:30 never occurs.
+    fireEvent.change(within(dialog).getByLabelText(/^Date/), { target: { value: '2026-03-08' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '02:30' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Enter a valid start time.')).toBeInTheDocument();
+    });
+    await user.click(within(screen.getByRole('alert')).getByRole('button'));
+
+    // An end at or before the start is refused.
+    fireEvent.change(within(dialog).getByLabelText(/^Date/), { target: { value: '2026-04-15' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '10:00' } });
+    fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '09:00' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('The start time must be before the end time.')).toBeInTheDocument();
+    });
+    await user.click(within(screen.getByRole('alert')).getByRole('button'));
+
+    // The fixed window submits both instants together, as the API requires.
+    fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '18:00' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+    await waitFor(() => {
+      expect(capturedUpdateInput).toBeDefined();
+    });
+    expect(capturedUpdateInput).toMatchObject({
+      startAt: '2026-04-15T15:00:00.000Z',
+      endAt: '2026-04-15T23:00:00.000Z',
+    });
   });
 
   test('surfaces an edit mutation error, keeps the dialog open, and dismisses the alert', async () => {
@@ -540,7 +672,7 @@ describe('ShowAndSellsSection', () => {
     expect(screen.getByRole('heading', { name: 'Edit Show & Sell' })).toBeInTheDocument();
   });
 
-  test('cancels a Show & Sell: requires a reason, submits, refetches, and closes', async () => {
+  test('cancels a Show & Sell with a blank reason: no error, the reason is omitted', async () => {
     const user = userEvent.setup();
     renderSection([eventsMock(LIST_EVENTS), cancelMock(), refetchedMock()]);
     await screen.findByText('Community Center');
@@ -563,36 +695,100 @@ describe('ShowAndSellsSection', () => {
     // The dialog states what cancelling does and — matching the backend's
     // _require_cancellable_ledger precondition — what blocks it: live sales,
     // open We Owe obligations, or stranded finalization variance. The old
-    // "recorded sales ... are unaffected" claim is gone.
+    // "recorded sales ... are unaffected" claim is gone. The reason is
+    // clearly OPTIONAL: the label stays exactly "Reason" (the E2E locator),
+    // with the optionality stated in the placeholder and the helper text.
     expect(within(reopened).getByText(/open stock allocations/)).toBeInTheDocument();
     expect(within(reopened).getByText(/cannot be cancelled while it still has active/)).toBeInTheDocument();
     expect(within(reopened).queryByText(/unaffected/)).not.toBeInTheDocument();
+    expect(within(reopened).getByLabelText(/^Reason$/)).not.toBeRequired();
+    expect(within(reopened).getByPlaceholderText(/Optional \(e\.g\. Rained out\)/)).toBeInTheDocument();
+    expect(within(reopened).getByText(/Optional — leave blank/)).toBeInTheDocument();
 
+    // Submitting with the reason untouched (blank) cancels WITHOUT a reason:
+    // no validation error fires and the input carries no reason key at all.
     await user.click(within(reopened).getByRole('button', { name: /^cancel event$/i }));
-    await waitFor(() => {
-      expect(screen.getByText('A reason is required to cancel a Show & Sell.')).toBeInTheDocument();
-    });
-    await user.click(within(screen.getByRole('alert')).getByRole('button'));
-    await waitFor(() => {
-      expect(screen.queryByText('A reason is required to cancel a Show & Sell.')).not.toBeInTheDocument();
-    });
-
-    await user.type(within(reopened).getByLabelText(/^Reason/), 'Weather forecast');
-    await user.click(within(reopened).getByRole('button', { name: /^cancel event$/i }));
-
     await waitFor(() => {
       expect(capturedCancelInput).toBeDefined();
     });
     expect(capturedCancelInput).toMatchObject({
       showAndSellId: 'ss-1',
-      reason: 'Weather forecast',
       expectedVersion: 3,
       idempotencyKey: 'test-idempotency-key',
     });
+    expect(capturedCancelInput).not.toHaveProperty('reason');
+    expect(screen.queryByText(/A reason is required/)).not.toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
     await screen.findByText('Refetched Center');
+  });
+
+  test('cancels with an optional reason: trims it, and refuses more than 300 characters', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock(LIST_EVENTS), cancelMock(), refetchedMock()]);
+    await screen.findByText('Community Center');
+
+    await user.click(within(cardFor('Community Center')).getByRole('button', { name: /^Cancel Event$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Over the backend's 300-character cap is refused and the dialog stays open.
+    fireEvent.change(within(dialog).getByLabelText(/^Reason$/), { target: { value: 'x'.repeat(301) } });
+    await user.click(within(dialog).getByRole('button', { name: /^cancel event$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('The reason must be at most 300 characters.')).toBeInTheDocument();
+    });
+    expect(screen.getByRole('heading', { name: 'Cancel Show & Sell' })).toBeInTheDocument();
+    await user.click(within(screen.getByRole('alert')).getByRole('button'));
+
+    // Exactly the cap is accepted, and surrounding whitespace is trimmed away.
+    fireEvent.change(within(dialog).getByLabelText(/^Reason$/), {
+      target: { value: `  ${'y'.repeat(300)}  ` },
+    });
+    await user.click(within(dialog).getByRole('button', { name: /^cancel event$/i }));
+    await waitFor(() => {
+      expect(capturedCancelInput).toBeDefined();
+    });
+    expect(capturedCancelInput).toMatchObject({
+      showAndSellId: 'ss-1',
+      reason: 'y'.repeat(300),
+      expectedVersion: 3,
+    });
+  });
+
+  test('a cancelled card shows the recorded reason and renders cleanly without one', async () => {
+    const events: EventRow[] = [
+      makeEvent({
+        showAndSellId: 'ss-no-reason',
+        locationName: 'Cancelled No Reason',
+        effectiveStatus: 'CANCELLED',
+        status: 'CANCELLED',
+        cancellationReason: null,
+      }),
+      makeEvent({
+        showAndSellId: 'ss-blank-reason',
+        locationName: 'Cancelled Blank Reason',
+        effectiveStatus: 'CANCELLED',
+        status: 'CANCELLED',
+        cancellationReason: '   ',
+      }),
+      makeEvent({
+        showAndSellId: 'ss-with-reason',
+        locationName: 'Cancelled With Reason',
+        effectiveStatus: 'CANCELLED',
+        status: 'CANCELLED',
+        cancellationReason: '  Rained out  ',
+      }),
+    ];
+    renderSection([eventsMock(events)]);
+    await screen.findByText('Cancelled No Reason');
+
+    // A null or blank reason records no line at all — no dangling "Reason:"
+    // label on the card.
+    expect(within(cardFor('Cancelled No Reason')).queryByText(/Reason:/)).not.toBeInTheDocument();
+    expect(within(cardFor('Cancelled Blank Reason')).queryByText(/Reason:/)).not.toBeInTheDocument();
+    // A recorded reason renders trimmed.
+    expect(within(cardFor('Cancelled With Reason')).getByText('Reason: Rained out')).toBeInTheDocument();
   });
 
   test('offers Cancel Event on ENDED and REOPENED and withholds it on the locked pair', async () => {
@@ -686,5 +882,278 @@ describe('ShowAndSellsSection', () => {
       expect(within(dialog).queryByText('cancel refused')).not.toBeInTheDocument();
     });
     expect(screen.getByRole('heading', { name: 'Cancel Show & Sell' })).toBeInTheDocument();
+  });
+
+  // ---------------------------------------------------------------------------
+  // FUNC-3: legacy multi-day / DST fall-back window preservation in the edit
+  // dialog, and FUNC-1: REOPENED window lock.
+  // ---------------------------------------------------------------------------
+
+  test('a legacy multi-day event opens datetime-local inputs and preserves the untouched endpoint', async () => {
+    const user = userEvent.setup();
+    // Multi-day event: Mar 1 09:00 CST – Mar 2 01:00 CST in America/Chicago.
+    const multiDayEvent = makeEvent({
+      showAndSellId: 'ss-multiday',
+      locationName: 'Overnight Lodge',
+      startAt: '2026-03-01T15:00:00.000Z',
+      endAt: '2026-03-02T07:00:00.000Z',
+    });
+    renderSection([eventsMock([multiDayEvent]), updateMock(), refetchedMock()]);
+    await screen.findByText('Overnight Lodge');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Legacy mode: two datetime-local inputs, no separate Date field.
+    const startInput = within(dialog).getByLabelText(/^Start/);
+    const endInput = within(dialog).getByLabelText(/^End/);
+    expect(startInput).toHaveAttribute('type', 'datetime-local');
+    expect(endInput).toHaveAttribute('type', 'datetime-local');
+    expect(within(dialog).queryByLabelText(/^Date$/)).not.toBeInTheDocument();
+    // Prefilled from the unit's wall clock.
+    expect(startInput).toHaveValue('2026-03-01T09:00');
+    expect(endInput).toHaveValue('2026-03-02T01:00');
+    // The legacy-mode note is shown.
+    expect(within(dialog).getByText(/multi-day or daylight-saving windows stay intact/)).toBeInTheDocument();
+
+    // Editing ONLY Start preserves endAt verbatim — it does NOT collapse onto Day 1.
+    fireEvent.change(startInput, { target: { value: '2026-03-01T10:00' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+
+    await waitFor(() => {
+      expect(capturedUpdateInput).toBeDefined();
+    });
+    expect(capturedUpdateInput).toMatchObject({
+      startAt: '2026-03-01T16:00:00.000Z',
+      endAt: '2026-03-02T07:00:00.000Z',
+    });
+  });
+
+  test('a legacy multi-day event validates malformed datetime-local input', async () => {
+    const user = userEvent.setup();
+    const multiDayEvent = makeEvent({
+      showAndSellId: 'ss-multiday2',
+      locationName: 'Overnight Lodge 2',
+      startAt: '2026-03-01T15:00:00.000Z',
+      endAt: '2026-03-02T07:00:00.000Z',
+    });
+    renderSection([eventsMock([multiDayEvent]), updateMock(), refetchedMock()]);
+    await screen.findByText('Overnight Lodge 2');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    // A malformed datetime-local value (no T separator) is refused.
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: 'not-a-datetime' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Enter a valid start time.')).toBeInTheDocument();
+    });
+  });
+
+  test('a second DST fall-back occurrence opens legacy mode and preserves the stored instant', async () => {
+    const user = userEvent.setup();
+    // 2026-10-25T01:30Z is the SECOND occurrence of 02:30 in Europe/Berlin
+    // (02:30 CET, UTC+1). instantFromWallClock resolves 02:30 to the FIRST
+    // occurrence (00:30Z, CEST), so a time-only input would shift the event.
+    const dstEvent = makeEvent({
+      showAndSellId: 'ss-dst',
+      locationName: 'DST Event',
+      startAt: '2026-10-25T01:30:00.000Z',
+      endAt: '2026-10-25T05:00:00.000Z',
+    });
+    renderSection([eventsMock([dstEvent]), updateMock(), refetchedMock()], {
+      unitTimezone: 'Europe/Berlin',
+    });
+    await screen.findByText('DST Event');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Legacy mode: datetime-local inputs.
+    expect(within(dialog).getByLabelText(/^Start/)).toHaveAttribute('type', 'datetime-local');
+    expect(within(dialog).getByLabelText(/^End/)).toHaveAttribute('type', 'datetime-local');
+    // Prefilled: 01:30Z is 02:30 CET, 05:00Z is 06:00 CET.
+    expect(within(dialog).getByLabelText(/^Start/)).toHaveValue('2026-10-25T02:30');
+    expect(within(dialog).getByLabelText(/^End/)).toHaveValue('2026-10-25T06:00');
+
+    // Editing ONLY Location Name omits startAt/endAt entirely.
+    await user.clear(within(dialog).getByLabelText(/^Location Name/));
+    await user.type(within(dialog).getByLabelText(/^Location Name/), 'Renamed DST Event');
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+
+    await waitFor(() => {
+      expect(capturedUpdateInput).toBeDefined();
+    });
+    expect(capturedUpdateInput).not.toHaveProperty('startAt');
+    expect(capturedUpdateInput).not.toHaveProperty('endAt');
+  });
+
+  test('editing only End on a DST fall-back event keeps startAt verbatim', async () => {
+    const user = userEvent.setup();
+    const dstEvent = makeEvent({
+      showAndSellId: 'ss-dst2',
+      locationName: 'DST Event 2',
+      startAt: '2026-10-25T01:30:00.000Z',
+      endAt: '2026-10-25T05:00:00.000Z',
+    });
+    renderSection([eventsMock([dstEvent]), updateMock(), refetchedMock()], {
+      unitTimezone: 'Europe/Berlin',
+    });
+    await screen.findByText('DST Event 2');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Change only End: 06:00 -> 07:00 CET. Start is untouched, so its stored
+    // instant (01:30Z, the second occurrence) is preserved verbatim — it must
+    // NOT shift to 00:30Z (the first occurrence).
+    fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '2026-10-25T07:00' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+
+    await waitFor(() => {
+      expect(capturedUpdateInput).toBeDefined();
+    });
+    expect(capturedUpdateInput).toMatchObject({
+      startAt: '2026-10-25T01:30:00.000Z',
+      endAt: '2026-10-25T06:00:00.000Z',
+    });
+  });
+
+  test('a REOPENED event locks the window inputs and omits startAt/endAt on submit', async () => {
+    const user = userEvent.setup();
+    const reopenedEvent = makeEvent({
+      showAndSellId: 'ss-reopened',
+      locationName: 'Reopened Event',
+      effectiveStatus: 'REOPENED',
+      status: 'REOPENED',
+    });
+    renderSection([eventsMock([reopenedEvent]), updateMock(), refetchedMock()]);
+    await screen.findByText('Reopened Event');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Date/Start/End are rendered but disabled.
+    const dateInput = within(dialog).getByLabelText(/^Date/);
+    const startInput = within(dialog).getByLabelText(/^Start/);
+    const endInput = within(dialog).getByLabelText(/^End/);
+    expect(dateInput).toBeDisabled();
+    expect(startInput).toBeDisabled();
+    expect(endInput).toBeDisabled();
+
+    // The helper caption explains why.
+    expect(within(dialog).getByText(/Reopened events cannot be rescheduled/)).toBeInTheDocument();
+
+    // Location, address, split method, and we-owe remain editable.
+    expect(within(dialog).getByLabelText(/^Location Name/)).not.toBeDisabled();
+
+    // Editing Location Name succeeds without sending startAt/endAt.
+    await user.clear(within(dialog).getByLabelText(/^Location Name/));
+    await user.type(within(dialog).getByLabelText(/^Location Name/), 'Fixed Location');
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+
+    await waitFor(() => {
+      expect(capturedUpdateInput).toBeDefined();
+    });
+    expect(capturedUpdateInput).not.toHaveProperty('startAt');
+    expect(capturedUpdateInput).not.toHaveProperty('endAt');
+    expect(capturedUpdateInput).toMatchObject({
+      locationName: 'Fixed Location',
+    });
+  });
+
+  test('an event with latestFinalizationId also locks the edit window inputs', async () => {
+    const user = userEvent.setup();
+    const priorFinalized = makeEvent({
+      showAndSellId: 'ss-prior-final',
+      locationName: 'Prior Finalized',
+      effectiveStatus: 'ENDED',
+      status: 'ENDED',
+      latestFinalizationId: 'fin-1',
+    });
+    renderSection([eventsMock([priorFinalized])]);
+    await screen.findByText('Prior Finalized');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText(/^Date/)).toBeDisabled();
+    expect(within(dialog).getByLabelText(/^Start/)).toBeDisabled();
+    expect(within(dialog).getByLabelText(/^End/)).toBeDisabled();
+  });
+
+  test('clearing the edit dialog Date shows the date-specific validation error', async () => {
+    const user = userEvent.setup();
+    renderSection([eventsMock([makeEvent()])]);
+    await screen.findByText('Community Center');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText(/^Date/), { target: { value: '' } });
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Enter a valid event date.')).toBeInTheDocument();
+    });
+  });
+
+  test('editing a microsecond-precision stored window back to the same instant omits startAt/endAt', async () => {
+    const user = userEvent.setup();
+    const microEvent = makeEvent({
+      showAndSellId: 'ss-micro',
+      locationName: 'Micro Center',
+      startAt: '2026-03-01T15:00:00.000000Z',
+      endAt: '2026-03-01T23:00:00.000000Z',
+    });
+    renderSection([eventsMock([microEvent]), updateMock(), refetchedMock()]);
+    await screen.findByText('Micro Center');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const dialog = await screen.findByRole('dialog');
+    // Touch Start away and back to the prefill value (09:00 CST = 15:00:00.000Z)
+    // and rename the location; equal timestamps must count as unchanged.
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '10:00' } });
+    fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '09:00' } });
+    await user.clear(within(dialog).getByLabelText(/^Location Name/));
+    await user.type(within(dialog).getByLabelText(/^Location Name/), 'Micro Center Renamed');
+    await user.click(within(dialog).getByRole('button', { name: /^save changes$/i }));
+
+    await waitFor(() => {
+      expect(capturedUpdateInput).toBeDefined();
+    });
+    expect(capturedUpdateInput).not.toHaveProperty('startAt');
+    expect(capturedUpdateInput).not.toHaveProperty('endAt');
+  });
+
+  test('update and cancel notify onInventoryChanged so Stock positions and versions refresh', async () => {
+    const user = userEvent.setup();
+    const onInventoryChanged = vi.fn();
+    renderSection(
+      [
+        eventsMock([makeEvent()]),
+        updateMock(),
+        eventsMock([makeEvent({ version: 4 })]),
+        cancelMock(),
+        refetchedMock(),
+      ],
+      { onInventoryChanged },
+    );
+    await screen.findByText('Community Center');
+
+    await user.click(screen.getByRole('button', { name: /^Edit$/ }));
+    const editDialog = await screen.findByRole('dialog');
+    await user.clear(within(editDialog).getByLabelText(/^Location Name/));
+    await user.type(within(editDialog).getByLabelText(/^Location Name/), 'Updated Center');
+    await user.click(within(editDialog).getByRole('button', { name: /^save changes$/i }));
+    await waitFor(() => {
+      expect(onInventoryChanged).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /^Cancel Event$/ }));
+    const cancelDialog = await screen.findByRole('dialog');
+    await user.click(within(cancelDialog).getByRole('button', { name: /^cancel event$/i }));
+    await waitFor(() => {
+      expect(onInventoryChanged).toHaveBeenCalledTimes(2);
+    });
   });
 });
