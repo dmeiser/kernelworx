@@ -755,7 +755,7 @@ def test_unit_list_create_single_day_cards_edit_cancel_and_oob() -> None:
             "locationName": "Edited Hall UC",
             "preserveOriginalWindow": "1",
         },
-        hx_target="#kw-uc-tab-panel",
+        hx_target="kw-uc-tab-panel",
     )
     assert edit_uc["statusCode"] == 200 and "0 slots" in edit_uc["body"] and "Edited Hall UC" in edit_uc["body"]
     _, ev_after = _api("GET", f"/api/v1/show-and-sells/{enc_ev}")
@@ -916,7 +916,7 @@ def test_unit_list_fold1_preserve_and_stale_from_uc_panel() -> None:
         hx_target="#kw-uc-tab-panel",
     )
     assert stale["statusCode"] == 409
-    assert stale["headers"]["HX-Retarget"] == "#kw-ss-tab-panel"
+    assert stale["headers"]["HX-Retarget"] == "#kw-uc-tab-panel"
     assert "updated elsewhere" in stale["body"] and "hx-swap-oob=" in stale["body"]
 
     stale_slots = _ui(
@@ -2147,10 +2147,10 @@ def test_stale_conflicts_event_mutation_routes() -> None:
 
     # Cancel stale from UC target -> _render_after_event_mutation UC branch with status 409 headers.
     c_uc = _ui(
-        "POST", f"/api/ui/show-and-sells/{bare_ev}/cancel", form={"expectedVersion": "1"}, hx_target="#kw-uc-tab-panel"
+        "POST", f"/api/ui/show-and-sells/{bare_ev}/cancel", form={"expectedVersion": "1"}, hx_target="kw-uc-tab-panel"
     )
     assert c_uc["statusCode"] == 409 and "updated elsewhere" in c_uc["body"]
-    assert c_uc["headers"]["HX-Retarget"] == "#kw-ss-tab-panel"
+    assert c_uc["headers"]["HX-Retarget"] == "#kw-uc-tab-panel"
 
     # Single-signup work stale and non-stale.
     assert (

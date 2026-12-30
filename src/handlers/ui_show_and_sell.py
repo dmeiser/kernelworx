@@ -755,6 +755,10 @@ def _render_slots(
     )
 
 
+def _is_uc_tab_target(req: HttpRequest) -> bool:
+    return str(req.headers.get("hx-target") or "").lstrip("#") == "kw-uc-tab-panel"
+
+
 def _render_after_event_mutation(
     req: HttpRequest,
     meta: Mapping[str, Any],
@@ -764,7 +768,7 @@ def _render_after_event_mutation(
     status_code: int = 200,
     extra_headers: Mapping[str, str] | None = None,
 ) -> HttpResponse:
-    if req.headers.get("hx-target") == "#kw-uc-tab-panel":
+    if _is_uc_tab_target(req):
         return _render_unit_list(
             req,
             meta,
@@ -787,13 +791,14 @@ def _run_event_mutation(
         action()
     except AppError as exc:
         if _is_stale_conflict(exc):
+            target_panel = "kw-uc-tab-panel" if _is_uc_tab_target(req) else "kw-ss-tab-panel"
             return _render_after_event_mutation(
                 req,
                 meta,
                 uc,
                 stale_warning=_STALE_EVENT_WARNING,
                 status_code=409,
-                extra_headers=_stale_headers("kw-ss-tab-panel"),
+                extra_headers=_stale_headers(target_panel),
             )
         raise
     return with_toast(_render_after_event_mutation(req, meta, uc), toast_msg)
