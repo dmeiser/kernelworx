@@ -296,7 +296,10 @@ class UnitCampaignPage(BasePage):
         self.wait_for_loading()
         match = _DETAIL_URL_PATTERN.search(urllib.parse.unquote(self.page.url))
         assert match, f"Expected a /units/{{id}}/campaigns/{{id}} URL; got: {self.page.url}"
-        return match.group(2)
+        url_unit_id, raw_campaign_id = match.group(1), match.group(2)
+        if raw_campaign_id.startswith("UC#"):
+            return raw_campaign_id
+        return f"UC#{url_unit_id}#{raw_campaign_id}"
 
     def _campaign_row(self, campaign_name: str) -> Locator:
         """Return the campaign row containing *campaign_name*.
@@ -322,6 +325,7 @@ class UnitCampaignPage(BasePage):
         tab = self.page.get_by_role("tab", name=label, exact=True)
         expect(tab).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         tab.click()
+        expect(tab).to_have_attribute("aria-selected", "true", timeout=_ROW_TIMEOUT_MS)
         self.wait_for_loading()
 
     def _ensure_tab(self, label: str) -> None:
