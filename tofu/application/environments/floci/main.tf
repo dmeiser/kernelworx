@@ -325,6 +325,20 @@ module "apigateway" {
       lambda_invoke_arn    = module.lambda.function_invoke_arns["show-and-sell-operations"]
       lambda_function_name = module.lambda.function_names["show-and-sell-operations"]
     }
+    v1_datasets = {
+      tier                 = "v1"
+      prefix               = "datasets"
+      lambda_key           = "dataset-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["dataset-operations"]
+      lambda_function_name = module.lambda.function_names["dataset-operations"]
+    }
+    ui_datasets = {
+      tier                 = "ui"
+      prefix               = "datasets"
+      lambda_key           = "dataset-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["dataset-operations"]
+      lambda_function_name = module.lambda.function_names["dataset-operations"]
+    }
     v1_admin = {
       tier                 = "v1"
       prefix               = "admin"

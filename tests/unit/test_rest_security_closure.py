@@ -26,6 +26,7 @@ PHASE1_MODULES = (
     "rest_units",
     "rest_inventory",
     "rest_show_and_sell",
+    "rest_datasets",
 )
 
 IAM_DOC = load_hcl(TF_APP / "modules" / "iam" / "main.tf")
@@ -79,9 +80,9 @@ def _table_accessor_env_vars() -> set[str]:
     raise AssertionError("TableAccessor class not found in src/utils/dynamodb.py")
 
 
-def test_manifest_has_unique_228_routes() -> None:
+def test_manifest_has_unique_235_routes() -> None:
     keys = [entry.contract_key for entry in REST_SECURITY_MANIFEST]
-    assert len(keys) == 228
+    assert len(keys) == 235
     assert len(set(keys)) == len(keys)
     assert {entry.module_name for entry in REST_SECURITY_MANIFEST} == set(PHASE1_MODULES)
 
@@ -100,8 +101,9 @@ def test_manifest_matches_all_registered_router_routes() -> None:
     )
 
 
-def test_floci_domain_routes_cover_manifest_two_way() -> None:
-    apigw_blocks = modules(FLOCI_DOC, "apigateway")
+def _assert_domain_routes_cover_manifest_two_way(env: str) -> None:
+    doc = load_hcl(TF_APP / "environments" / env / "main.tf")
+    apigw_blocks = modules(doc, "apigateway")
     assert len(apigw_blocks) == 1
     domain_routes = apigw_blocks[0]["domain_routes"]
     by_tuple = {(route["tier"], route["prefix"], route.get("sub_path")): route for route in domain_routes.values()}
@@ -110,15 +112,15 @@ def test_floci_domain_routes_cover_manifest_two_way() -> None:
     matched_tuples: set[tuple[str, str, str | None]] = set()
     for entry in REST_SECURITY_MANIFEST:
         route_tuple = _route_key_for_pattern(entry.pattern, domain_routes)
-        assert route_tuple in by_tuple, f"No floci domain_routes entry for {entry.contract_key} ({route_tuple})"
+        assert route_tuple in by_tuple, f"{env}: no domain_routes entry for {entry.contract_key} ({route_tuple})"
         route = by_tuple[route_tuple]
         assert route["lambda_key"] == entry.lambda_key, (
-            f"{entry.contract_key} routed to {route['lambda_key']}, expected {entry.lambda_key}"
+            f"{env}: {entry.contract_key} routed to {route['lambda_key']}, expected {entry.lambda_key}"
         )
         matched_tuples.add(route_tuple)
 
     # /api/v1/* and /api/ui/* share the same domain Lambdas; every non-health
-    # floci route prefix must correspond to a manifest route on its domain lambda.
+    # route prefix must correspond to a manifest route on its domain lambda.
     non_health_lambda_keys = {
         route["lambda_key"] for route in domain_routes.values() if route["lambda_key"] != "floci-probe"
     }
@@ -135,6 +137,15 @@ def test_floci_domain_routes_cover_manifest_two_way() -> None:
         if route["lambda_key"] != "floci-probe"
     }
     assert matched_lambda_prefixes == all_non_health_prefixes
+
+
+def test_floci_domain_routes_cover_manifest_two_way() -> None:
+    _assert_domain_routes_cover_manifest_two_way("floci")
+
+
+def test_all_environments_domain_routes_cover_manifest_two_way() -> None:
+    for env in ENVIRONMENTS:
+        _assert_domain_routes_cover_manifest_two_way(env)
 
 
 def test_cross_environment_iam_role_closure() -> None:
