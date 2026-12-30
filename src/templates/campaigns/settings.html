@@ -4,7 +4,7 @@
     <div class="kw-row kw-row--between">
       <h5 class="kw-h5">Campaign Settings</h5>
       {% if is_owner %}
-      <button type="button" class="kw-btn kw-btn--text" data-nav="/scouts/{{ profile_id | urlencode }}/manage">Manage Scout</button>
+      <button type="button" class="kw-btn kw-btn--text" data-nav="/scouts/{{ profile_id | url_id }}/manage">Manage Scout</button>
       {% endif %}
     </div>
     <div id="kw-campaign-settings-error"></div>

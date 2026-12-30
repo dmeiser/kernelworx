@@ -87,7 +87,15 @@ def _show_and_sell_report_ui(req: HttpRequest) -> HttpResponse:
     )
 
 
+def _campaign_reports_stub(req: HttpRequest) -> HttpResponse:
+    return render_ui(
+        "datasets/campaign_reports_stub.html",
+        cache_control=_NO_STORE,
+    )
+
+
 _UI_ROUTE_TABLE = (
+    ("GET", "/api/ui/datasets/campaign-reports", _campaign_reports_stub),
     ("GET", "/api/ui/datasets/unit-campaigns/{unitCampaignId}/reports", _unit_campaign_reports_ui),
     ("GET", "/api/ui/datasets/show-and-sells/{showAndSellId}/report", _show_and_sell_report_ui),
 )

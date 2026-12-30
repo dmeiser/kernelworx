@@ -1,0 +1,15 @@
+{% from 'partials/macros.html' import page_header %}
+<div class="kw-stack kw-stack--lg" id="kw-show-sells-hub-stub" data-include-past="{{ 'true' if include_past else 'false' }}">
+  {% if include_past %}
+  {{ page_header('Show & Sells', subtitle='Past events view — our upcoming multi-kid Show & Sell hub will bring booth shifts and signups for every child into one place.') }}
+  {% else %}
+  {{ page_header('Show & Sells', subtitle='Upcoming and active events — our upcoming multi-kid Show & Sell hub will bring booth shifts and signups for every child into one place.') }}
+  {% endif %}
+  <div class="kw-paper kw-paper--padded kw-stack">
+    <p class="kw-body1">The multi-kid Show &amp; Sells hub is coming soon. In the meantime, you can manage booth events inside a Unit Campaign or review campaigns on My Scouts.</p>
+    <div class="kw-row kw-row--md">
+      <a class="kw-btn kw-btn--outlined" href="/units" data-nav="/units">Units</a>
+      <a class="kw-btn kw-btn--outlined" href="/scouts" data-nav="/scouts">My Scouts</a>
+    </div>
+  </div>
+</div>

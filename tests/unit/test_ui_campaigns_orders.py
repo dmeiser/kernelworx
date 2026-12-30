@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 
 import boto3
 import pytest
+from bs4 import BeautifulSoup
 from moto import mock_aws
 
 from src.handlers import rest_campaigns_orders as mod
@@ -15,6 +16,7 @@ from src.handlers import ui_campaigns_orders as ui
 from src.utils.dynamodb import reset_dynamodb_resource
 from src.utils.errors import AppError, ErrorCode
 from src.utils.http_router import HttpRequest
+from src.utils.jinja import render_template
 from src.utils.memory_cache import catalog_cache
 from tests.unit.table_schemas import get_all_table_schemas
 
@@ -271,8 +273,8 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
     assert s_post == 200
     assert "HX-Redirect" not in h_post
     nav_post = json.loads(h_post["HX-Trigger"])["kw:navigate"]
-    assert "PROFILE%23p1" in nav_post["path"]
-    assert "CAMPAIGN%23" in nav_post["path"]
+    assert nav_post["path"].startswith("/scouts/p1/campaigns/") and nav_post["path"].endswith("/orders")
+    assert "#" not in nav_post["path"] and "%23" not in nav_post["path"] and "CAMPAIGN#" not in nav_post["path"]
     assert nav_post["toast"] == "Campaign created."
     assert nav_post["severity"] == "success"
     assert nav_post["replace"] is False
@@ -324,6 +326,36 @@ def test_create_campaign_page_and_post_and_by_profile(ddb: Any, monkeypatch: pyt
     assert "Inactive Campaigns" in html_list
     assert "<span>Old Sale</span> <span>2024</span>" in html_list
     assert "kw-scout-campaigns-shell" not in html_list
+    assert 'data-nav="/scouts/p1/campaigns/inactive/orders"' in html_list
+
+    for template_name, ctx in (
+        (
+            "catalogs/table.html",
+            {
+                "catalogs": [
+                    {
+                        "previewId": "CATALOG#cat-1",
+                        "catalogId": "CATALOG#cat-1",
+                        "catalogName": "Cat",
+                        "products": [],
+                        "createdDisplay": "Jan 1, 2026",
+                    }
+                ],
+                "in_use_ids": set(),
+                "owned_ids": set(),
+                "active_tab": "mine",
+            },
+        ),
+        (
+            "catalogs/preview.html",
+            {"catalog": {"catalogId": "CATALOG#cat-1", "catalogName": "Cat", "products": []}, "product_count": 0},
+        ),
+    ):
+        frag = render_template(template_name, **ctx)
+        assert "cat-1" in frag
+        for tag in BeautifulSoup(frag, "html.parser").select("[data-nav], [href]"):
+            target = tag.get("data-nav") or tag.get("href")
+            assert "#" not in target and "%23" not in target and "CATALOG#" not in target
 
     s_nf, html_nf, _ = _call_ui("GET", "/api/ui/campaigns/by-profile/PROFILE%23p1", sub=STRANGER_SUB)
     assert s_nf == 404
@@ -359,6 +391,10 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert 'id="kw-campaign-shell-breadcrumb-current"' in html_shell
     assert 'id="kw-campaign-shell-header"' in html_shell
     assert "Settings" in html_shell
+    assert 'data-nav="/scouts/p1/campaigns/c1/orders"' in html_shell
+    for el in BeautifulSoup(html_shell, "html.parser").select("[data-nav], [href]"):
+        target = el.get("data-nav") or el.get("href")
+        assert "#" not in target and "%23" not in target
 
     _, html_reader_shell, _ = _call_ui(
         "GET", "/api/ui/campaigns/CAMPAIGN%23c-start/shell", query={"tab": "bogus"}, sub=READER_SUB
@@ -404,6 +440,15 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     assert "kw-stat-icon--info" in html_orders
     assert "kw-stat-icon--warning" not in html_orders
     assert '<span class="kw-chip"><span class="kw-chip__label">OldMethod</span></span>' in html_orders
+    assert 'data-nav="/scouts/p1/campaigns/c1/orders/new"' in html_orders
+    assert 'data-nav="/scouts/p1/campaigns/c1/orders/o1/edit"' in html_orders
+    assert 'hx-patch="/api/ui/campaigns/orders/ORDER%23c1%23o1"' in html_orders
+    assert 'hx-delete="/api/ui/campaigns/orders/ORDER%23c1%23o1"' in html_orders
+
+    s_clean_edit, html_clean_edit, _ = _call_ui("GET", "/api/ui/campaigns/orders/o1/edit", query={"campaignId": "c1"})
+    assert s_clean_edit == 200 and "Edit Order" in html_clean_edit
+    assert 'hx-patch="/api/ui/campaigns/orders/ORDER%23c1%23o1"' in html_clean_edit
+    assert 'data-nav="/scouts/p1/campaigns/c1/orders"' in html_clean_edit
 
     _, html_reader_orders, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/orders", sub=READER_SUB)
     assert "New Order" not in html_reader_orders
@@ -487,6 +532,7 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     )
     assert s_create_o == 200 and "HX-Redirect" not in h_create_o
     assert json.loads(h_create_o["HX-Trigger"])["kw:navigate"]["toast"] == "Order created."
+    assert json.loads(h_create_o["HX-Trigger"])["kw:navigate"]["path"] == "/scouts/p1/campaigns/c1/orders"
 
     s_create_j, _, h_create_j = _call_ui(
         "POST",
@@ -527,6 +573,7 @@ def test_shell_orders_editor_summary_and_reports(ddb: Any, monkeypatch: pytest.M
     )
     assert s_patch_form == 200 and "HX-Redirect" not in h_patch_form
     assert json.loads(h_patch_form["HX-Trigger"])["kw:navigate"]["toast"] == "Order updated."
+    assert json.loads(h_patch_form["HX-Trigger"])["kw:navigate"]["path"] == "/scouts/p1/campaigns/c1/orders"
 
     s_clear_addr, _, _ = _call_ui(
         "PATCH",
@@ -585,6 +632,7 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
     assert 'class="kw-btn kw-btn--text"' in html_set
     assert "kw-paper--danger kw-paper--padded" in html_set
     assert "Manage Scout" in html_set
+    assert 'data-nav="/scouts/p1/manage"' in html_set
     assert 'hx-get="/api/ui/campaigns/CAMPAIGN%23c1/catalog-options"' in html_set
     assert 'hx-trigger="load"' in html_set
     assert 'hx-swap="outerHTML"' in html_set
@@ -730,6 +778,7 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
         ],
     )
     assert s_up1 == 200 and "Campaign updated." in html_up1
+    assert 'data-nav="/scouts/p1/campaigns"' in html_up1
     assert '<div id="kw-campaign-settings-error" hx-swap-oob="innerHTML"></div>' in html_up1
     assert (
         '<span id="kw-campaign-shell-breadcrumb-current" class="kw-breadcrumbs__current" '
@@ -917,7 +966,7 @@ def test_settings_public_settings_and_delete_campaign(ddb: Any, monkeypatch: pyt
     assert "HX-Redirect" not in h_del
     assert h_del["HX-Reswap"] == "none"
     del_nav = json.loads(h_del["HX-Trigger"])["kw:navigate"]
-    assert del_nav["path"] == "/scouts/PROFILE%23p1/campaigns"
+    assert del_nav["path"] == "/scouts/p1/campaigns"
     assert del_nav["toast"] == "Campaign deleted."
     assert del_nav["replace"] is True
 
@@ -1480,8 +1529,8 @@ def test_edit_order_sanitizes_order_view_and_shell_opportunities_link(
         s_joined, html_joined, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23joined/shell", sub=sub)
         assert s_joined == 200
         assert 'data-testid="show-sell-opportunities-link"' in html_joined
-        assert 'href="/campaigns/CAMPAIGN%23joined/opportunities"' in html_joined
-        assert 'data-nav="/campaigns/CAMPAIGN%23joined/opportunities"' in html_joined
+        assert 'href="/campaigns/joined/opportunities"' in html_joined
+        assert 'data-nav="/campaigns/joined/opportunities"' in html_joined
         assert "Show &amp; Sell Opportunities" in html_joined
 
     s_read, html_read, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23joined/shell", sub=READER_SUB)

@@ -66,12 +66,16 @@
       <hr class="kw-nav-divider">
 
       <button type="button" role="button" class="kw-nav-item" data-nav="/units" x-on:click="close">
-        <span class="kw-nav-icon">{{ icon('Campaign', class_name='kw-icon') }}</span>
+        <span class="kw-nav-icon">{{ icon('Groups', class_name='kw-icon') }}</span>
         <span class="kw-nav-text">Units</span>
       </button>
-      <button type="button" role="button" class="kw-nav-item" data-nav="/join" x-on:click="close">
+      <button type="button" role="button" class="kw-nav-item" data-nav="/show-sells" x-on:click="close">
+        <span class="kw-nav-icon">{{ icon('Storefront', class_name='kw-icon') }}</span>
+        <span class="kw-nav-text">Show &amp; Sells</span>
+      </button>
+      <button type="button" role="button" class="kw-nav-item" data-nav="/campaign-reports" x-on:click="close">
         <span class="kw-nav-icon">{{ icon('Assessment', class_name='kw-icon') }}</span>
-        <span class="kw-nav-text">Unit Campaigns</span>
+        <span class="kw-nav-text">Campaign Reports</span>
       </button>
       <button type="button" role="button" class="kw-nav-item" data-nav="/accept-invite" x-on:click="close">
         <span class="kw-nav-icon">{{ icon('CardGiftcard', class_name='kw-icon') }}</span>

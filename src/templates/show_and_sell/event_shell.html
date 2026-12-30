@@ -1,8 +1,8 @@
 {# cspell:ignore endcall endmacro hx kw labelledby oob tablist tabpanel urlencode #}
 {% from 'partials/macros.html' import breadcrumbs, page_header %}
 {% macro ss_shell_header(unit, campaign, event, oob=False) -%}
-{% set unit_enc = unit.unitId | urlencode %}
-{% set uc_enc = campaign.unitCampaignId | urlencode %}
+{% set unit_enc = unit.unitId | url_id %}
+{% set uc_enc = campaign.unitCampaignId | url_id %}
 <div id="kw-ss-shell-header" class="kw-stack kw-stack--lg"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
   {{ breadcrumbs([
     {'label': 'Units', 'href': '/units'},
@@ -22,9 +22,9 @@
 </div>
 {%- endmacro %}
 {% if active_tab is defined %}
-{% set unit_enc = unit.unitId | urlencode %}
-{% set uc_enc = campaign.unitCampaignId | urlencode %}
-{% set ev_enc = event.showAndSellId | urlencode %}
+{% set unit_enc = unit.unitId | url_id %}
+{% set uc_enc = campaign.unitCampaignId | url_id %}
+{% set ev_enc = event.showAndSellId | url_id %}
 <div class="kw-stack kw-stack--lg kw-unit-page" data-kw-shell-key="ss|{{ unit.unitId }}|{{ campaign.unitCampaignId }}|{{ event.showAndSellId }}">
   {{ ss_shell_header(unit, campaign, event) }}
 

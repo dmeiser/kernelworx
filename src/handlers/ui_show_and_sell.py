@@ -6,7 +6,6 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import show_sell_common as common
@@ -40,6 +39,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router
+    from src.utils.jinja import url_id
     from src.utils.ui_helpers import (
         child_request,
         format_unit_local_datetime,
@@ -56,6 +56,7 @@ else:  # pragma: no cover
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router
+        from utils.jinja import url_id
         from utils.ui_helpers import (
             child_request,
             format_unit_local_datetime,
@@ -71,6 +72,7 @@ else:  # pragma: no cover
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router
+        from ..utils.jinja import url_id
         from ..utils.ui_helpers import (
             child_request,
             format_unit_local_datetime,
@@ -117,10 +119,6 @@ def _new_idempotency_key() -> str:
 
 def _safe_error_id(prefix: str, item_id: str) -> str:
     return f"{prefix}-{item_id.encode('utf-8').hex()}"
-
-
-def _encode(value: str) -> str:
-    return quote(value, safe="")
 
 
 def _zone(tz_name: str) -> ZoneInfo | Any:
@@ -382,8 +380,8 @@ def _render_unit_list(
         campaign=uc_ctx,
         events=events,
         products=products,
-        uc_encoded=_encode(uc_ctx["unitCampaignId"]),
-        unit_encoded=_encode(unit_ctx["unitId"]),
+        uc_encoded=url_id(uc_ctx["unitCampaignId"]),
+        unit_encoded=url_id(unit_ctx["unitId"]),
         default_split_method=str(meta.get("splitDefault", "EQUAL")),
         error_message=error_message,
         new_idempotency_key=_new_idempotency_key,
@@ -1224,8 +1222,17 @@ def _ui_event_finalization(req: HttpRequest) -> HttpResponse:
     )
 
 
+def _ui_hub_stub(req: HttpRequest) -> HttpResponse:
+    return render_ui(
+        "show_and_sell/hub_stub.html",
+        cache_control=_NO_STORE,
+        include_past=req.query_params.get("past") == "1",
+    )
+
+
 # Static routes MUST be registered BEFORE /{showAndSellId}.
 _UI_ROUTE_TABLE = (
+    ("GET", "/api/ui/show-and-sells/hub", _ui_hub_stub),
     ("GET", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}", _ui_unit_list),
     ("POST", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}", _ui_create_event),
     ("GET", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}/we-owe", _ui_we_owe),

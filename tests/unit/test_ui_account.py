@@ -22,6 +22,7 @@ def _apigw_event(
     hx: bool = True,
     body: str | None = None,
     content_type: str = "application/x-www-form-urlencoded",
+    query: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     headers: dict[str, str] = {"Content-Type": content_type}
     if hx:
@@ -37,6 +38,7 @@ def _apigw_event(
         "httpMethod": method,
         "path": path,
         "headers": headers,
+        "queryStringParameters": query or {},
         "body": body,
         "requestContext": {"requestId": "req-ui-1", "authorizer": {"claims": claims}},
     }
@@ -98,10 +100,24 @@ def test_shell_html_non_admin_and_admin_order_and_elements(dynamodb_table: Any) 
         "Catalogs",
         "Payment Methods",
         "Units",
-        "Unit Campaigns",
+        "Show & Sells",
+        "Campaign Reports",
         "Accept Invite",
         "Settings",
     ]
+    nav_buttons = soup.select(".kw-drawer .kw-nav-list .kw-nav-item[data-nav]")
+    assert [b.get("data-nav") for b in nav_buttons[:8]] == [
+        "/home",
+        "/scouts",
+        "/catalogs",
+        "/payment-methods",
+        "/units",
+        "/show-sells",
+        "/campaign-reports",
+        "/accept-invite",
+    ]
+    assert soup.select(".kw-drawer .kw-nav-divider") and len(soup.select(".kw-drawer .kw-nav-divider")) == 2
+    assert soup.select_one(".kw-drawer button[data-nav='/join']") is None
     assert soup.select(".kw-drawer button[data-nav][hx-get]") == []
     assert soup.select_one("button.kw-brand-btn[data-nav='/home'][hx-get]") is None
     assert "Admin Console" not in resp["body"]
@@ -116,8 +132,9 @@ def test_shell_html_non_admin_and_admin_order_and_elements(dynamodb_table: Any) 
     assert admin_resp["statusCode"] == 200
     admin_soup = BeautifulSoup(admin_resp["body"], "html.parser")
     admin_items = [el.get_text(" ", strip=True) for el in admin_soup.select(".kw-drawer .kw-nav-list .kw-nav-item")]
-    assert admin_items[-1] == "Admin Console"
+    assert admin_items == [*nav_items, "Admin Console"]
     assert admin_soup.select_one("button[data-nav='/admin']") is not None
+    assert len(admin_soup.select(".kw-drawer .kw-nav-divider")) == 3
 
 
 def test_shell_escapes_xss_in_display_name(dynamodb_table: Any) -> None:
@@ -356,19 +373,102 @@ def test_security_accept_invite_and_units_placeholder(dynamodb_table: Any) -> No
     assert invite_resp["statusCode"] == 200
     assert invite_resp["headers"]["Cache-Control"] == "no-store"
     invite_soup = BeautifulSoup(invite_resp["body"], "html.parser")
-    form = invite_soup.select_one("form")
+    form = invite_soup.select_one("form[data-accept-invite-form]")
     assert form is not None and form.get("hx-post") == "/api/ui/profiles/invites/redeem"
+    assert form.get("hx-target") == "#kw-accept-invite-result"
     assert "Profile share" in invite_resp["body"]
     assert "16-character Unit Admin" in invite_resp["body"]
     assert "Enter the invite code you received to gain access to a Scout Profile" in invite_resp["body"]
     invite_input = invite_soup.select_one("input[name='inviteCode']")
     assert invite_input is not None and invite_input.get("data-enable-submit-min") == "1"
     assert invite_soup.select_one("label.kw-label--floating[for='kw-invite-code']") is not None
+    assert invite_soup.select_one("label[for='kw-invite-code']").get_text(strip=True) == "Invite Code"
     invite_submit = invite_soup.select_one("button[type='submit']")
     assert invite_submit is not None
     assert invite_submit.get_text(strip=True) == "Accept Invite"
     assert invite_submit.has_attr("disabled")
     assert invite_soup.select_one(".kw-card.kw-card--elevated") is None
+    assert invite_soup.select_one("#kw-accept-invite-join-slot") is None
+
+    tablist = invite_soup.select_one("[role='tablist'][aria-label='Invite type']")
+    assert tablist is not None and "kw-segmented-bar" in (tablist.get("class") or [])
+    tabs = tablist.select("button.kw-segmented-btn")
+    assert [t.get_text(strip=True) for t in tabs] == [
+        "Scout Share Invite",
+        "Unit Admin Invite",
+        "Unit Campaign Invite",
+    ]
+    assert [t.get("data-nav") for t in tabs] == [
+        "/accept-invite/profile",
+        "/accept-invite/unit",
+        "/accept-invite/unit-campaign",
+    ]
+    assert [t.get("aria-selected") for t in tabs] == ["true", "false", "false"]
+    assert "kw-segmented-btn--active" in (tabs[0].get("class") or [])
 
     units_resp = rest_account.lambda_handler(_apigw_event("GET", "/api/ui/account/units-placeholder"), None)
     assert units_resp["statusCode"] == 404
+
+
+def test_accept_invite_modes_codes_and_fallback(dynamodb_table: Any) -> None:
+    def render(query: dict[str, str] | None = None, groups: list[str] | None = None) -> BeautifulSoup:
+        resp = rest_account.lambda_handler(
+            _apigw_event("GET", "/api/ui/account/accept-invite", query=query, groups=groups), None
+        )
+        assert resp["statusCode"] == 200 and resp["headers"]["Cache-Control"] == "no-store"
+        return BeautifulSoup(resp["body"], "html.parser")
+
+    prefilled = render({"mode": "profile", "code": "  P123  "})
+    p_input = prefilled.select_one("form[data-accept-invite-form] input[name='inviteCode']")
+    assert p_input is not None and p_input.get("value") == "P123"
+    assert prefilled.select_one("button[type='submit']").has_attr("disabled") is False
+    assert prefilled.select_one("form").get("hx-post") == "/api/ui/profiles/invites/redeem"
+
+    for query, expected_code in (({"mode": "bogus", "code": "Z9"}, "Z9"), ({"mode": "UNIT"}, "")):
+        fallback = render(query)
+        assert fallback.select_one("form").get("hx-post") == "/api/ui/profiles/invites/redeem"
+        assert fallback.select_one("input[name='inviteCode']").get("value") == expected_code
+        assert fallback.select_one("button[type='submit']").has_attr("disabled") is (not expected_code)
+        tabs = fallback.select(".kw-segmented-btn")
+        assert tabs[0].get("aria-selected") == "true"
+
+    blank_mode = render({"mode": ""})
+    assert blank_mode.select_one("form").get("hx-post") == "/api/ui/profiles/invites/redeem"
+    assert blank_mode.select_one("input[name='inviteCode']").get("value") == ""
+    assert blank_mode.select_one("button[type='submit']").has_attr("disabled") is True
+
+    unit_mode = render({"mode": "unit"})
+    u_form = unit_mode.select_one("form[data-accept-invite-form]")
+    assert u_form is not None and u_form.get("hx-post") == "/api/ui/units/invites/redeem"
+    assert unit_mode.select_one("label[for='kw-invite-code']").get_text(strip=True) == "Unit Admin Invite Code"
+    assert "16-character Unit Admin" in unit_mode.get_text(" ", strip=True)
+    assert unit_mode.select_one("button[type='submit']").has_attr("disabled") is True
+    assert unit_mode.select(".kw-segmented-btn")[1].get("aria-selected") == "true"
+    assert "kw-segmented-btn--active" in (unit_mode.select(".kw-segmented-btn")[1].get("class") or [])
+
+    unit_prefilled = render({"mode": "unit", "code": " U16ABCDEF12345 "})
+    assert unit_prefilled.select_one("input[name='inviteCode']").get("value") == "U16ABCDEF12345"
+    assert unit_prefilled.select_one("button[type='submit']").has_attr("disabled") is False
+
+    uc_mode = render({"mode": "unit-campaign"})
+    slot = uc_mode.select_one("#kw-accept-invite-join-slot")
+    assert slot is not None
+    assert slot.get("hx-get") == "/api/ui/units/join?embedded=1"
+    assert slot.get("hx-trigger") == "load" and slot.get("hx-swap") == "innerHTML"
+    assert uc_mode.select_one("form[data-accept-invite-form]") is None
+    assert uc_mode.select(".kw-segmented-btn")[2].get("aria-selected") == "true"
+
+    uc_prefilled = render({"mode": "unit-campaign", "code": "JC 99"})
+    uc_slot = uc_prefilled.select_one("#kw-accept-invite-join-slot")
+    assert uc_slot.get("hx-get") == "/api/ui/units/join?embedded=1&code=JC%2099"
+
+    long_code = "X" * 100
+    long_profile = render({"mode": "profile", "code": f"  {long_code}  "})
+    assert long_profile.select_one("input[name='inviteCode']").get("value") == "X" * 64
+    long_uc = render({"mode": "unit-campaign", "code": long_code})
+    assert long_uc.select_one("#kw-accept-invite-join-slot").get("hx-get") == (
+        f"/api/ui/units/join?embedded=1&code={'X' * 64}"
+    )
+
+    admin_page = render({"mode": "unit"}, groups=["ADMIN"])
+    assert admin_page.select_one(".kw-segmented-btn") is not None

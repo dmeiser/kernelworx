@@ -1,4 +1,4 @@
-{% set campaigns_href = '/scouts/' ~ (profile_id | urlencode) ~ '/campaigns' %}
+{% set campaigns_href = '/scouts/' ~ (profile_id | url_id) ~ '/campaigns' %}
 {% set campaign_heading = campaign_name ~ ' ' ~ campaign_year %}
 <div id="kw-campaign-settings-error" hx-swap-oob="innerHTML"></div>
 <span id="kw-campaign-shell-breadcrumb-current" class="kw-breadcrumbs__current" aria-current="page" hx-swap-oob="outerHTML">{{ campaign_heading }}</span>

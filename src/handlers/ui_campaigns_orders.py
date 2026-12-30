@@ -16,6 +16,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router
     from src.utils.ids import ensure_account_id, ensure_catalog_id, ensure_profile_id, strip_prefix
+    from src.utils.jinja import url_id
     from src.utils.order_keys import build_order_id
     from src.utils.pagination import query_all_items
     from src.utils.ui_helpers import (
@@ -41,6 +42,7 @@ else:  # pragma: no cover
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router
         from utils.ids import ensure_account_id, ensure_catalog_id, ensure_profile_id, strip_prefix
+        from utils.jinja import url_id
         from utils.order_keys import build_order_id
         from utils.pagination import query_all_items
         from utils.ui_helpers import (
@@ -65,6 +67,7 @@ else:  # pragma: no cover
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router
         from ..utils.ids import ensure_account_id, ensure_catalog_id, ensure_profile_id, strip_prefix
+        from ..utils.jinja import url_id
         from ..utils.order_keys import build_order_id
         from ..utils.pagination import query_all_items
         from ..utils.ui_helpers import (
@@ -780,7 +783,7 @@ def create_campaign_ui(req: HttpRequest) -> HttpResponse:
 
     payload = _parse_campaign_create_payload(req)
     created = parse_json_response(rest_campaigns_orders.create_campaign(replace(req, json_body=payload)))
-    location = f"/scouts/{_encode(str(created['profileId']))}/campaigns/{_encode(str(created['campaignId']))}/orders"
+    location = f"/scouts/{url_id(created['profileId'])}/campaigns/{url_id(created['campaignId'])}/orders"
     return hx_navigate_response(location, toast="Campaign created.")
 
 
@@ -853,7 +856,7 @@ def create_order_ui(req: HttpRequest) -> HttpResponse:
 
     payload = _parse_order_payload(req, include_date=True)
     created = parse_json_response(rest_campaigns_orders.create_order(replace(req, json_body=payload)))
-    location = f"/scouts/{_encode(str(created['profileId']))}/campaigns/{_encode(str(created['campaignId']))}/orders"
+    location = f"/scouts/{url_id(created['profileId'])}/campaigns/{url_id(created['campaignId'])}/orders"
     return hx_navigate_response(location, toast="Order created.")
 
 
@@ -867,7 +870,7 @@ def update_order_ui(req: HttpRequest) -> HttpResponse:
         return _toast_response(
             render_ui("campaigns/orders.html", cache_control=NO_STORE, **context), "Payment confirmed."
         )
-    location = f"/scouts/{_encode(str(updated['profileId']))}/campaigns/{_encode(str(updated['campaignId']))}/orders"
+    location = f"/scouts/{url_id(updated['profileId'])}/campaigns/{url_id(updated['campaignId'])}/orders"
     return hx_navigate_response(location, toast="Order updated.")
 
 
@@ -1053,7 +1056,7 @@ def delete_campaign_ui(req: HttpRequest) -> HttpResponse:
     campaign = rest_campaigns_orders._load_campaign_for_write(caller_id, req.path_params["campaignId"])
     profile_id = str(campaign["profileId"])
     rest_campaigns_orders._delete_campaign_impl(campaign)
-    return hx_navigate_response(f"/scouts/{_encode(profile_id)}/campaigns", toast="Campaign deleted.", replace=True)
+    return hx_navigate_response(f"/scouts/{url_id(profile_id)}/campaigns", toast="Campaign deleted.", replace=True)
 
 
 def register_ui_routes(router: Router) -> None:

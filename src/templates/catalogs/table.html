@@ -14,7 +14,7 @@
       </thead>
       <tbody>
         {% for cat in catalogs %}
-        {% set cat_preview_id = cat.previewId | urlencode %}
+        {% set cat_preview_id = cat.previewId | url_id %}
         <tr>
           <td><p class="kw-body1 kw-cell-medium">{{ cat.catalogName }}</p></td>
           <td class="kw-col-hide-sm">

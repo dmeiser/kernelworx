@@ -23,7 +23,7 @@
           {{ chip('Public', variant='filled-default-md') }}
         {% endif %}
       </div>
-      <button type="button" class="kw-btn kw-btn--primary" data-nav="/create-campaign?catalogId={{ catalog.get('catalogId', '') | urlencode }}">
+      <button type="button" class="kw-btn kw-btn--primary" data-nav="/create-campaign?catalogId={{ catalog.get('catalogId', '') | url_id }}">
         {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
         Create Campaign
       </button>
@@ -61,7 +61,7 @@
     <button
       type="button"
       class="kw-btn kw-btn--primary kw-btn--lg"
-      data-nav="/create-campaign?catalogId={{ catalog.get('catalogId', '') | urlencode }}"
+      data-nav="/create-campaign?catalogId={{ catalog.get('catalogId', '') | url_id }}"
     >
       {{ icon('Add', class_name='kw-icon') }}
       Create Campaign

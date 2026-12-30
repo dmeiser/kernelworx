@@ -33,11 +33,11 @@
   </div>
   <div class="kw-profile-card__actions">
     {%- if latest and latest.get('campaignId') %}
-    <button type="button" class="kw-btn kw-btn--primary kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | urlencode }}/campaigns/{{ latest.get('campaignId') | urlencode }}/orders">{{ icon('Campaign', class_name='kw-icon kw-icon--sm') }}View Latest Campaign</button>
+    <button type="button" class="kw-btn kw-btn--primary kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | url_id }}/campaigns/{{ latest.get('campaignId') | url_id }}/orders">{{ icon('Campaign', class_name='kw-icon kw-icon--sm') }}View Latest Campaign</button>
     {%- endif %}
-    <button type="button" class="kw-btn {% if latest %}kw-btn--outlined{% else %}kw-btn--primary{% endif %} kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | urlencode }}/campaigns">{{ icon('Visibility', class_name='kw-icon kw-icon--sm') }}View All Campaigns</button>
+    <button type="button" class="kw-btn {% if latest %}kw-btn--outlined{% else %}kw-btn--primary{% endif %} kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | url_id }}/campaigns">{{ icon('Visibility', class_name='kw-icon kw-icon--sm') }}View All Campaigns</button>
     {%- if profile.get('isOwner') %}
-    <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | urlencode }}/manage">{{ icon('Settings', class_name='kw-icon kw-icon--sm') }}Manage Scout</button>
+    <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm kw-btn--full" data-nav="/scouts/{{ pid | url_id }}/manage">{{ icon('Settings', class_name='kw-icon kw-icon--sm') }}Manage Scout</button>
     {%- endif %}
   </div>
 </div>
@@ -56,6 +56,7 @@
         </label>
         <div class="kw-scouts-header-btns">
           <button type="button" class="kw-btn kw-btn--outlined" data-nav="/accept-invite">{{ icon('CardGiftcard', class_name='kw-icon kw-icon--sm') }}Accept Invite</button>
+          <button type="button" class="kw-btn kw-btn--outlined" data-nav="/join">{{ icon('GroupAdd', class_name='kw-icon kw-icon--sm') }}Join a Unit Campaign</button>
           <button type="button" class="kw-btn kw-btn--primary" data-dialog-open="create-profile-dialog">{{ icon('Add', class_name='kw-icon kw-icon--sm') }}Create Scout</button>
         </div>
       </div>

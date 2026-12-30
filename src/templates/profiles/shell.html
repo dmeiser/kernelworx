@@ -15,7 +15,7 @@
       </div>
       <div class="kw-row">
         {%- if profile.get('isOwner') %}
-        <a class="kw-btn kw-btn--outlined kw-btn--sm" href="/scouts/{{ profile.get('profileId', '') | urlencode }}/manage">Manage Scout</a>
+        <a class="kw-btn kw-btn--outlined kw-btn--sm" href="/scouts/{{ profile.get('profileId', '') | url_id }}/manage">Manage Scout</a>
         {%- endif %}
       </div>
     </div>

@@ -39,6 +39,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 TEMPLATES_DIR = REPO_ROOT / "src" / "templates" / "show_and_sell"
 
 _EXPECTED_UI_ROUTES = [
+    ("GET", "/api/ui/show-and-sells/hub"),
     ("GET", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}"),
     ("POST", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}"),
     ("GET", "/api/ui/show-and-sells/unit-campaigns/{unitCampaignId}/we-owe"),
@@ -325,7 +326,7 @@ def test_ui_routes_registered_with_expected_security_metadata() -> None:
 
 def test_templates_have_no_unsafe_directives_or_inline_styles() -> None:
     files = sorted(TEMPLATES_DIR.glob("*.html"))
-    assert len(files) == 9
+    assert len(files) == 10
     for path in files:
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"\|\s*safe\b|\{%[-+]?\s*autoescape\b", text, re.IGNORECASE), path
@@ -408,7 +409,7 @@ def test_p5_r2_ui_slot_editors_hx_target_error_and_opportunities_shell() -> None
     assert opp_root is not None and "kw-unit-page" in (opp_root.get("class") or [])
     back_btn = opp_soup.select_one(".kw-page-header__back")
     assert back_btn is not None
-    assert back_btn.get("data-nav") == f"/scouts/{ENC_S1}/campaigns/{ENC_CAMP_1}/orders"
+    assert back_btn.get("data-nav") == "/scouts/scout-1/campaigns/camp-1/orders"
 
 
 def test_p5_r2_ui_sec1_participant_only_and_origin_binding() -> None:
@@ -754,6 +755,15 @@ def test_unit_list_and_create_event_flow() -> None:
     assert "Show &amp; Sell event created" in create_resp["body"]
     _assert_table_regions(create_resp["body"])
 
+    list_soup = BeautifulSoup(create_resp["body"], "html.parser")
+    manage_links = list_soup.select("a[data-nav][href*='/show-sells/']")
+    assert len(manage_links) == 1
+    manage_url = manage_links[0].get("href")
+    assert manage_links[0].get("data-nav") == manage_url
+    assert manage_url is not None
+    assert manage_url.startswith("/units/u-ui-ss-1/campaigns/uc-ui-ss-1/show-sells/")
+    assert "#" not in manage_url and "%23" not in manage_url and "EVENT#" not in manage_url
+
     # Create via JSON body (list slots branch)
     s, e = _future_window(hours=96)
     json_create = _ui(
@@ -914,6 +924,17 @@ def test_event_shell_slots_settings_signups_work_and_cancel() -> None:
     assert "data-kw-show-sell-panel" in shell["body"]
     for tab in ("slots", "allocations", "sales", "print", "finalization"):
         assert f'id="kw-ss-tab-{tab}"' in shell["body"]
+
+    shell_soup = BeautifulSoup(shell["body"], "html.parser")
+    ev_bare = eid.removeprefix("EVENT#")
+    expected_base = f"/units/u-ui-ss-1/campaigns/uc-ui-ss-1/show-sells/{ev_bare}"
+    for tab in ("slots", "allocations", "sales", "print", "finalization", "report"):
+        tab_btn = shell_soup.select_one(f"#kw-ss-tab-{tab}")
+        assert tab_btn is not None and tab_btn.get("data-nav") == f"{expected_base}/{tab}"
+    back = shell_soup.select_one(".kw-page-header__back")
+    assert back is not None and back.get("data-nav") == "/units/u-ui-ss-1/campaigns/uc-ui-ss-1/show-sells"
+    for el in shell_soup.select("[data-nav]"):
+        assert "#" not in (el.get("data-nav") or "") and "%23" not in (el.get("data-nav") or "")
 
     # Slots initial GET
     slots_resp = _ui("GET", f"/api/ui/show-and-sells/{enc_ev}/slots")
@@ -1585,3 +1606,41 @@ def test_p6_1a_finalized_alloc_rows_and_report_tab(monkeypatch: pytest.MonkeyPat
     assert 'data-kw-tab="report"' in shell["body"]
     assert 'aria-labelledby="kw-ss-tab-report"' in shell["body"]
     assert "Event Report" in shell["body"]
+
+
+def test_show_sells_hub_stub_route() -> None:
+    spec = next(r for r in rest_show_and_sell.router.list_routes() if r.pattern == "/api/ui/show-and-sells/hub")
+    assert spec.method == "GET"
+    assert spec.auth == "cognito"
+    assert spec.require_mfa is False and spec.require_admin is False
+    assert spec.cache_control == "no-store"
+    ui_patterns = [r.pattern for r in rest_show_and_sell.router.list_routes() if r.pattern.startswith("/api/ui/")]
+    assert ui_patterns[0] == "/api/ui/show-and-sells/hub"
+    assert ui_patterns.index("/api/ui/show-and-sells/hub") < next(
+        i for i, p in enumerate(ui_patterns) if "{showAndSellId}" in p
+    )
+
+    for query, expected_flag in (
+        (None, "false"),
+        ({"past": "1"}, "true"),
+        ({"past": "0"}, "false"),
+        ({"past": "yes"}, "false"),
+    ):
+        resp = _ui("GET", "/api/ui/show-and-sells/hub", query=query)
+        assert resp["statusCode"] == 200
+        assert resp["headers"]["Cache-Control"] == "no-store"
+        assert resp["headers"]["Content-Type"].startswith("text/html")
+        soup = BeautifulSoup(resp["body"], "html.parser")
+        h1 = soup.select_one("h1")
+        assert h1 is not None and h1.get_text(strip=True) == "Show & Sells"
+        root = soup.select_one("#kw-show-sells-hub-stub")
+        assert root is not None and root.get("data-include-past") == expected_flag
+        assert "multi-kid" in root.get_text(" ", strip=True)
+        units_link = soup.select_one("a[href='/units']")
+        scouts_link = soup.select_one("a[href='/scouts']")
+        assert units_link is not None and units_link.get("data-nav") == "/units"
+        assert scouts_link is not None and scouts_link.get("data-nav") == "/scouts"
+        assert soup.select("[style]") == []
+
+    no_auth = _ui("GET", "/api/ui/show-and-sells/hub", sub="")
+    assert no_auth["statusCode"] in (401, 403)

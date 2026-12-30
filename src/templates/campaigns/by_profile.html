@@ -34,7 +34,7 @@
           <button
             type="button"
             class="kw-btn kw-btn--outlined kw-btn--sm kw-btn--full"
-            data-nav="/scouts/{{ profile.get('profileId', '') | urlencode }}/campaigns/{{ campaign.get('campaignId', '') | urlencode }}/orders"
+            data-nav="/scouts/{{ profile.get('profileId', '') | url_id }}/campaigns/{{ campaign.get('campaignId', '') | url_id }}/orders"
           >
             View Orders
           </button>
@@ -74,7 +74,7 @@
           <button
             type="button"
             class="kw-btn kw-btn--outlined kw-btn--sm kw-btn--full"
-            data-nav="/scouts/{{ profile.get('profileId', '') | urlencode }}/campaigns/{{ campaign.get('campaignId', '') | urlencode }}/orders"
+            data-nav="/scouts/{{ profile.get('profileId', '') | url_id }}/campaigns/{{ campaign.get('campaignId', '') | url_id }}/orders"
           >
             View Orders
           </button>

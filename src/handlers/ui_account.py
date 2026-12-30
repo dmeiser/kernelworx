@@ -206,8 +206,26 @@ def _get_security(req: HttpRequest) -> HttpResponse:
     )
 
 
+_INVITE_MODES = frozenset({"profile", "unit", "unit-campaign"})
+
+
+def _invite_mode(raw: Any) -> str:
+    text = str(raw or "").strip()
+    return text if text in _INVITE_MODES else "profile"
+
+
+def _initial_invite_code(raw: Any) -> str:
+    return str(raw or "").strip()[:64]
+
+
 def _get_accept_invite(req: HttpRequest) -> HttpResponse:
-    return render_ui("account/accept_invite.html", cache_control="no-store", is_admin=req.is_admin)
+    return render_ui(
+        "account/accept_invite.html",
+        cache_control="no-store",
+        mode=_invite_mode(req.query_params.get("mode")),
+        initial_code=_initial_invite_code(req.query_params.get("code")),
+        is_admin=req.is_admin,
+    )
 
 
 def register_ui_routes(router: Router) -> None:

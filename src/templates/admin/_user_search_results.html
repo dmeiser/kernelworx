@@ -13,7 +13,7 @@
     </thead>
     <tbody>
       {% for user in users %}
-      <tr data-nav="/admin/user-data/{{ user.account_id | urlencode }}">
+      <tr data-nav="/admin/user-data/{{ user.account_id | url_id }}">
         <td>
           <div class="kw-row kw-row--sm">
             <span class="kw-body2">{{ user.email }}</span>

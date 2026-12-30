@@ -55,7 +55,7 @@
       <button
         type="button"
         class="kw-btn kw-btn--primary"
-        data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders/new"
+        data-nav="/scouts/{{ profile_id | url_id }}/campaigns/{{ campaign_id | url_id }}/orders/new"
       >
         {{ icon('Add', class_name='kw-icon kw-icon--sm') }}
         New Order
@@ -116,7 +116,7 @@
                 type="button"
                 class="kw-icon-btn kw-icon-btn--xs"
                 aria-label="Edit order for {{ order.customerName }}"
-                data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders/{{ order.orderId | urlencode }}/edit"
+                data-nav="/scouts/{{ profile_id | url_id }}/campaigns/{{ campaign_id | url_id }}/orders/{{ order.orderId | url_id }}/edit"
               >
                 {{ icon('Edit', class_name='kw-icon kw-icon--sm') }}
               </button>

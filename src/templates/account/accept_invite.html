@@ -1,4 +1,4 @@
-{# cspell:ignore hx kw #}
+{# cspell:ignore hx kw tablist #}
 <div class="kw-auth-card--wide">
   <div class="kw-card">
     <div class="kw-card-content kw-stack kw-stack--lg">
@@ -10,14 +10,74 @@
           </h5>
         </div>
         <h1 class="kw-auth-title">Accept Invite</h1>
-        <p class="kw-body2">
-          Enter the invite code you received to gain access to a Scout Profile
-        </p>
+        {% if mode == 'unit' %}
+        <p class="kw-body2">Enter a Unit Admin invite code to gain Unit Admin access</p>
+        {% elif mode == 'unit-campaign' %}
+        <p class="kw-body2">Join a Unit Campaign with a join code from your unit</p>
+        {% else %}
+        <p class="kw-body2">Enter the invite code you received to gain access to a Scout Profile</p>
+        {% endif %}
+      </div>
+
+      <div class="kw-segmented-bar" role="tablist" aria-label="Invite type">
+        <button
+          type="button"
+          role="tab"
+          class="kw-segmented-btn{% if mode == 'profile' %} kw-segmented-btn--active{% endif %}"
+          aria-selected="{{ 'true' if mode == 'profile' else 'false' }}"
+          data-nav="/accept-invite/profile"
+        >Scout Share Invite</button>
+        <button
+          type="button"
+          role="tab"
+          class="kw-segmented-btn{% if mode == 'unit' %} kw-segmented-btn--active{% endif %}"
+          aria-selected="{{ 'true' if mode == 'unit' else 'false' }}"
+          data-nav="/accept-invite/unit"
+        >Unit Admin Invite</button>
+        <button
+          type="button"
+          role="tab"
+          class="kw-segmented-btn{% if mode == 'unit-campaign' %} kw-segmented-btn--active{% endif %}"
+          aria-selected="{{ 'true' if mode == 'unit-campaign' else 'false' }}"
+          data-nav="/accept-invite/unit-campaign"
+        >Unit Campaign Invite</button>
       </div>
 
       <div>
         <div id="kw-accept-invite-result"></div>
 
+        {% if mode == 'unit-campaign' %}
+        <div id="kw-accept-invite-join-slot" hx-get="/api/ui/units/join?embedded=1{% if initial_code %}&code={{ initial_code | urlencode }}{% endif %}" hx-trigger="load" hx-swap="innerHTML"></div>
+        {% elif mode == 'unit' %}
+        <form
+          class="kw-stack"
+          data-accept-invite-form
+          hx-post="/api/ui/units/invites/redeem"
+          hx-target="#kw-accept-invite-result"
+          hx-swap="innerHTML"
+        >
+          <div class="kw-field">
+            <label class="kw-label kw-label--floating" for="kw-invite-code">Unit Admin Invite Code</label>
+            <div class="kw-input-box">
+              <input
+                id="kw-invite-code"
+                class="kw-input kw-mono"
+                type="text"
+                name="inviteCode"
+                value="{{ initial_code }}"
+                autocomplete="off"
+                data-enable-submit-min="1"
+                required
+              >
+            </div>
+            <span class="kw-helper">Enter the 16-character Unit Admin code provided by your unit.</span>
+          </div>
+
+          <button type="submit" class="kw-btn kw-btn--primary kw-btn--lg kw-btn--full"{% if not initial_code %} disabled{% endif %}>
+            Accept Invite
+          </button>
+        </form>
+        {% else %}
         <form
           class="kw-stack"
           data-accept-invite-form
@@ -33,6 +93,7 @@
                 class="kw-input kw-mono"
                 type="text"
                 name="inviteCode"
+                value="{{ initial_code }}"
                 autocomplete="off"
                 data-enable-submit-min="1"
                 required
@@ -40,17 +101,20 @@
             </div>
           </div>
 
-          <button type="submit" class="kw-btn kw-btn--primary kw-btn--lg kw-btn--full" disabled>
+          <button type="submit" class="kw-btn kw-btn--primary kw-btn--lg kw-btn--full"{% if not initial_code %} disabled{% endif %}>
             Accept Invite
           </button>
         </form>
+        {% endif %}
       </div>
 
+      {% if mode != 'unit-campaign' %}
       <div class="kw-paper--outlined">
         <span class="kw-caption">
           <strong>Don't have an invite code?</strong> Ask the owner for a Profile share code, or ask your unit for a 16-character Unit Admin invite code.
         </span>
       </div>
+      {% endif %}
     </div>
   </div>
 </div>

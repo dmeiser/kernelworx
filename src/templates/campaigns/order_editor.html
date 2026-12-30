@@ -5,10 +5,10 @@
         <button type="button" class="kw-breadcrumbs__link" data-nav="/scouts">Profiles</button>
       </li>
       <li class="kw-breadcrumbs__item">
-        <button type="button" class="kw-breadcrumbs__link" data-nav="/scouts/{{ profile_id | urlencode }}/campaigns">Campaigns</button>
+        <button type="button" class="kw-breadcrumbs__link" data-nav="/scouts/{{ profile_id | url_id }}/campaigns">Campaigns</button>
       </li>
       <li class="kw-breadcrumbs__item">
-        <button type="button" class="kw-breadcrumbs__link" data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders">Orders</button>
+        <button type="button" class="kw-breadcrumbs__link" data-nav="/scouts/{{ profile_id | url_id }}/campaigns/{{ campaign_id | url_id }}/orders">Orders</button>
       </li>
       <li class="kw-breadcrumbs__item">
         <span class="kw-breadcrumbs__current" aria-current="page">{{ 'Edit Order' if is_editing else 'New Order' }}</span>
@@ -22,7 +22,7 @@
         type="button"
         class="kw-icon-btn"
         aria-label="Back to orders"
-        data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders"
+        data-nav="/scouts/{{ profile_id | url_id }}/campaigns/{{ campaign_id | url_id }}/orders"
       >
         {{ icon('ArrowBack', class_name='kw-icon') }}
       </button>
@@ -279,7 +279,7 @@
       <button
         type="button"
         class="kw-btn kw-btn--text"
-        data-nav="/scouts/{{ profile_id | urlencode }}/campaigns/{{ campaign_id | urlencode }}/orders"
+        data-nav="/scouts/{{ profile_id | url_id }}/campaigns/{{ campaign_id | url_id }}/orders"
       >Cancel</button>
       <button type="submit" class="kw-btn kw-btn--primary"{% if not customer_name or not payment_methods %} disabled{% endif %}>
         {% if is_editing %}Update Order{% else %}Create Order{% endif %}

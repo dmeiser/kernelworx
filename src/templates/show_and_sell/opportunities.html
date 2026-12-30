@@ -4,7 +4,7 @@
   {{ page_header(
     'Show & Sell Opportunities',
     subtitle=unit_display_name or 'View and join upcoming unit booth shifts',
-    back_href='/scouts/' ~ (profile_id | urlencode) ~ '/campaigns/' ~ (campaign_id | urlencode) ~ '/orders',
+    back_href='/scouts/' ~ (profile_id | url_id) ~ '/campaigns/' ~ (campaign_id | url_id) ~ '/orders',
     back_aria_label='Back to campaign orders'
   ) }}
   <div id="kw-opp-error" class="kw-error-slot"></div>

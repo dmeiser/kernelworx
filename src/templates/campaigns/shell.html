@@ -1,5 +1,5 @@
-{% set campaigns_href = '/scouts/' ~ (profile_id | urlencode) ~ '/campaigns' %}
-{% set campaign_base = campaigns_href ~ '/' ~ (campaign.campaignId | urlencode) %}
+{% set campaigns_href = '/scouts/' ~ (profile_id | url_id) ~ '/campaigns' %}
+{% set campaign_base = campaigns_href ~ '/' ~ (campaign.campaignId | url_id) %}
 {% set campaign_heading = campaign.campaignName ~ ' ' ~ campaign.campaignYear %}
 <div class="kw-stack kw-stack--lg" id="kw-campaign-shell">
   <nav class="kw-breadcrumbs">
@@ -32,8 +32,8 @@
   {%- if show_opportunities_link %}
   <div class="kw-row kw-row--right">
     <a
-      href="/campaigns/{{ campaign.campaignId | urlencode }}/opportunities"
-      data-nav="/campaigns/{{ campaign.campaignId | urlencode }}/opportunities"
+      href="/campaigns/{{ campaign.campaignId | url_id }}/opportunities"
+      data-nav="/campaigns/{{ campaign.campaignId | url_id }}/opportunities"
       class="kw-btn kw-btn--outlined kw-btn--sm"
       data-testid="show-sell-opportunities-link"
     >Show &amp; Sell Opportunities</a>

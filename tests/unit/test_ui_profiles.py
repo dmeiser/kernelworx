@@ -9,6 +9,7 @@ from urllib.parse import quote, urlencode
 
 import boto3
 import pytest
+from bs4 import BeautifulSoup
 
 from src.handlers import rest_profiles, ui_profiles
 
@@ -168,6 +169,18 @@ def test_create_profile_validates_and_returns_refreshed_scouts_with_headers() ->
     assert 'type="submit" class="kw-btn kw-btn--primary" disabled' in created["body"]
     assert "Show read-only" in created["body"]
 
+    soup = BeautifulSoup(created["body"], "html.parser")
+    hdr_btns = soup.select(".kw-scouts-header-btns > button")
+    assert [b.get_text(strip=True) for b in hdr_btns] == [
+        "Accept Invite",
+        "Join a Unit Campaign",
+        "Create Scout",
+    ]
+    join_btn = hdr_btns[1]
+    assert join_btn.get("data-nav") == "/join"
+    assert "kw-btn--outlined" in (join_btn.get("class") or [])
+    assert join_btn.select_one("svg") is not None
+
     json_created = _dispatch("POST", "/api/ui/profiles", body={"sellerName": "JSON Scout"})
     assert json_created["statusCode"] == 200
     assert "JSON Scout" in json_created["body"]
@@ -186,14 +199,14 @@ def test_scouts_list_filters_shared_by_read_only_preference_and_paginates() -> N
     _profiles().put_item(
         Item={
             "ownerAccountId": _OWNER_ID,
-            "profileId": "PROFILE#owned#special",
+            "profileId": "PROFILE#owned-special",
             "sellerName": "Owned Special",
             "latestCampaignId": "CAMPAIGN#c-special",
         }
     )
     _campaigns().put_item(
         Item={
-            "profileId": "PROFILE#owned#special",
+            "profileId": "PROFILE#owned-special",
             "campaignId": "CAMPAIGN#c-special",
             "campaignName": "Fall 2026",
             "campaignYear": 2026,
@@ -225,8 +238,13 @@ def test_scouts_list_filters_shared_by_read_only_preference_and_paginates() -> N
     assert "Write Shared" in body
     assert "Read Shared" not in body
     assert "Scouts I Own" in body
-    assert "PROFILE%23owned%23special" in body
-    assert 'href="/scouts/PROFILE#owned#special' not in body
+    assert 'data-nav="/scouts/owned-special/campaigns/c-special/orders"' in body
+    assert 'data-nav="/scouts/owned-special/campaigns"' in body
+    soup = BeautifulSoup(body, "html.parser")
+    card_navs = [b.get("data-nav", "") for b in soup.select(".kw-profile-card [data-nav]")]
+    assert card_navs
+    for nav in card_navs:
+        assert "#" not in nav and "%23" not in nav and "PROFILE#" not in nav and "CAMPAIGN#" not in nav
 
     _accounts().put_item(Item={"accountId": _OWNER_ID, "preferences": {"showReadOnlyProfiles": True}})
     show_all = _dispatch("GET", "/api/ui/profiles")
@@ -281,7 +299,7 @@ def test_profile_shell_for_owner_and_shared_and_missing() -> None:
     assert ">Scouts</button>" in shell["body"]
     assert 'data-nav="/scouts"' in shell["body"]
     assert 'aria-label="Breadcrumb"' not in shell["body"]
-    assert f'href="/scouts/{encoded_pid}/manage"' in shell["body"]
+    assert f'href="/scouts/{pid.removeprefix("PROFILE#")}/manage"' in shell["body"]
     assert "kw-campaign-tab-panel" in shell["body"]
 
     _put_share(pid, "collab-shell", ["READ"])
@@ -389,6 +407,8 @@ def test_redeem_success_template_escapes_message() -> None:
     html = render_template("profiles/redeem_success.html", message='<script>alert("x")</script>')
     assert "&lt;script&gt;" in html
     assert "<script>" not in html
+    assert 'data-auto-redirect="/scouts"' in html
+    assert 'data-redirect-after-ms="2000"' in html
 
 
 def test_manage_empty_invites_and_shares() -> None:
@@ -482,6 +502,8 @@ def test_redeem_invite_success_code_aliases_and_validation_alerts() -> None:
     assert form_redeem["body"].count('role="alert"') == 1
     assert 'class="kw-callout kw-callout--success"' in form_redeem["body"]
     assert 'href="/scouts"' in form_redeem["body"]
+    assert 'data-auto-redirect="/scouts"' in form_redeem["body"]
+    assert 'data-redirect-after-ms="2000"' in form_redeem["body"]
     assert "READ and WRITE" in form_redeem["body"]
     assert "HX-Trigger" not in form_redeem["headers"]
 
@@ -644,6 +666,7 @@ def test_campaigns_shell_and_invite_uses_expires_at_epoch() -> None:
     assert "Back to profiles" in owner_shell["body"]
     assert "Sales Campaigns" in owner_shell["body"]
     assert "New Campaign" in owner_shell["body"]
+    assert f'data-nav="/create-campaign?profileId={pid.removeprefix("PROFILE#")}"' in owner_shell["body"]
 
     _shares().put_item(
         Item={
