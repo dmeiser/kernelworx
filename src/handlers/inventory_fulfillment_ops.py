@@ -414,11 +414,9 @@ def _deduct_kernel_stock(
 def _apply_fulfillment_stock_delta(
     uow: TransactUnitOfWork,
     unit_campaign_pk: str,
-    order: Mapping[str, Any],
     plan: ord_d.LineFulfillmentPlan,
     *,
     explicit_balance_version: int | None,
-    explicit_custody_version: int | None,
     now: str,
 ) -> int:
     if plan.source != "KERNEL_STOCK":
@@ -450,7 +448,6 @@ def fulfill_unit_order(
         body.get("expectedFulfillmentVersion"), label="expectedFulfillmentVersion"
     )
     explicit_balance_version = _optional_expected_version(body.get("expectedBalanceVersion"), "expectedBalanceVersion")
-    explicit_custody_version = _optional_expected_version(body.get("expectedCustodyVersion"), "expectedCustodyVersion")
     reason = inv_d.validate_reason(body.get("reason"), required=False)
     idempotency_key = inv_d.validate_optional_idempotency_key(body.get("idempotencyKey"))
     idem_payload = {"orderId": str(order["orderId"]), "body": body}
@@ -492,10 +489,8 @@ def fulfill_unit_order(
     movement_delta = _apply_fulfillment_stock_delta(
         uow,
         unit_campaign_pk,
-        order,
         plan,
         explicit_balance_version=explicit_balance_version,
-        explicit_custody_version=explicit_custody_version,
         now=now,
     )
     movement_item = ledger.build_movement_item(
