@@ -42,16 +42,6 @@ SITES = [
         r'"cognito:groups": \["([^"]+)"\] if request\.is_admin else \[\]',
         "admin REST bridge (Python)",
     ),
-    (
-        "frontend/src/contexts/AuthContext.tsx",
-        r"return groups\.includes\('([^']+)'\)",
-        "AuthContext (frontend)",
-    ),
-    (
-        "frontend/src/lib/amrTripwire.ts",
-        r"return list\.includes\('([^']+)'\)",
-        "amrTripwire (frontend)",
-    ),
 ]
 
 

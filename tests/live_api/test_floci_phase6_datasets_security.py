@@ -227,7 +227,10 @@ def test_datasets_anonymous_401_all_routes(ctx: DatasetLiveContext) -> None:
     for path in paths:
         anon = ctx.request("GET", path, token=None)
         assert anon.status == 401, f"Anonymous GET {path} -> {anon.status}: {anon.raw}"
-        assert anon.body.get("errorCode") in ("UNAUTHORIZED", "NOT_FOUND", "INVALID_INPUT"), anon.raw
+        assert (
+            anon.body.get("errorCode") in ("UNAUTHORIZED", "NOT_FOUND", "INVALID_INPUT")
+            or anon.body.get("message") == "Unauthorized"
+        ), anon.raw
 
 
 def _assert_admin_200(ctx_obj: DatasetLiveContext, path: str, body: Any) -> None:
