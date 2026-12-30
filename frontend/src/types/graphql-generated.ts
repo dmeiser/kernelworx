@@ -506,6 +506,30 @@ export type GqlCreateShowAndSellSaleInput = {
   showAndSellId: Scalars['ID']['input'];
 };
 
+/** One slot inside a createShowAndSellSlots bulk-creation input. */
+export type GqlCreateShowAndSellSlotItemInput = {
+  /** The maximum number of active signups the slot accepts. */
+  capacity: Scalars['Int']['input'];
+  /** The instant the slot ends. */
+  endAt: Scalars['AWSDateTime']['input'];
+  /** A human-friendly label for the slot. */
+  label?: InputMaybe<Scalars['String']['input']>;
+  /** The instant the slot starts. */
+  startAt: Scalars['AWSDateTime']['input'];
+};
+
+/** Input for createShowAndSellSlots. Creates several time slots on the event in ONE atomic write; the whole batch is refused together when any item is invalid or the event version is stale. */
+export type GqlCreateShowAndSellSlotsInput = {
+  /** The event version the caller read; the write is refused when it is stale. */
+  expectedEventVersion: Scalars['Int']['input'];
+  /** A client-chosen key that makes the bulk creation idempotent across retries. */
+  idempotencyKey: Scalars['String']['input'];
+  /** The event owning the slots. */
+  showAndSellId: Scalars['ID']['input'];
+  /** The slots to create; at least one, and the batch plus the event's existing slots must fit the slot cap. */
+  slots: Array<GqlCreateShowAndSellSlotItemInput>;
+};
+
 /** Input for createUnitCampaign. Creates a unit campaign selling from the given catalog. */
 export type GqlCreateUnitCampaignInput = {
   /** The campaign's name (for example "Fall" or "Spring"). */
@@ -1010,6 +1034,8 @@ export type GqlMutation = {
   createShowAndSell: GqlShowAndSell;
   /** Record a sale at a Show & Sell event. Returns the created sale. */
   createShowAndSellSale: GqlShowAndSellSale;
+  /** Create several time slots within the event in ONE atomic write. Returns the updated event. */
+  createShowAndSellSlots: GqlShowAndSell;
   /** Create a scout unit the caller administers. Returns the created unit. */
   createUnit: GqlUnit;
   /** Create a unit campaign the caller administers, selling from the given catalog. Returns the created unit campaign. */
@@ -1238,6 +1264,11 @@ export type GqlMutation_CreateShowAndSellArgs = {
 /** The root mutation object for the KernelWorx API. */
 export type GqlMutation_CreateShowAndSellSaleArgs = {
   input: GqlCreateShowAndSellSaleInput;
+};
+
+/** The root mutation object for the KernelWorx API. */
+export type GqlMutation_CreateShowAndSellSlotsArgs = {
+  input: GqlCreateShowAndSellSlotsInput;
 };
 
 /** The root mutation object for the KernelWorx API. */
@@ -7154,6 +7185,45 @@ export type GqlUpsertShowAndSellSlotMutationVariables = Exact<{
 export type GqlUpsertShowAndSellSlotMutation = {
   __typename?: 'Mutation';
   upsertShowAndSellSlot: {
+    __typename?: 'ShowAndSell';
+    showAndSellId: string;
+    unitId: string;
+    unitCampaignId: string;
+    locationName: string;
+    address?: string | null | undefined;
+    startAt: string;
+    endAt: string;
+    status: GqlShowAndSellStatus;
+    effectiveStatus: GqlShowAndSellStatus;
+    splitMethod: GqlSplitMethod;
+    weOweEnabled: boolean;
+    productIds: Array<string>;
+    approvedFinalizationId?: string | null | undefined;
+    latestFinalizationId?: string | null | undefined;
+    cancellationReason?: string | null | undefined;
+    version: number;
+    createdAt: string;
+    updatedAt: string;
+    slots: Array<{
+      __typename?: 'ShowAndSellSlot';
+      slotId: string;
+      label?: string | null | undefined;
+      startAt: string;
+      endAt: string;
+      capacity: number;
+      activeCount: number;
+      version: number;
+    }>;
+  };
+};
+
+export type GqlCreateShowAndSellSlotsMutationVariables = Exact<{
+  input: GqlCreateShowAndSellSlotsInput;
+}>;
+
+export type GqlCreateShowAndSellSlotsMutation = {
+  __typename?: 'Mutation';
+  createShowAndSellSlots: {
     __typename?: 'ShowAndSell';
     showAndSellId: string;
     unitId: string;

@@ -1,7 +1,7 @@
 /**
- * CampaignLayout tests: header action ("Show & Sell") navigation to
- * /campaigns/:campaignId/opportunities, tab rendering by permission, back
- * navigation, loading and error gates.
+ * CampaignLayout tests: header rendering (no Show & Sell action — parents
+ * reach Show & Sells from the sidebar/Home instead), tab rendering by
+ * permission, back navigation, loading and error gates.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -105,39 +105,20 @@ describe('CampaignLayout', () => {
     expect(screen.getByRole('progressbar')).toBeInTheDocument();
   });
 
-  it('renders the Show & Sell header action and navigates to the prefixed opportunities URL', async () => {
+  it('renders the campaign header and tabs without a Show & Sell header action', async () => {
     renderLayout();
 
-    const button = await screen.findByRole('button', { name: 'Show & Sell' });
-    fireEvent.click(button);
-
-    expect(mockNavigate).toHaveBeenCalledWith(`/campaigns/${encodeURIComponent(CAMPAIGN_DB)}/opportunities`);
-    expect(screen.getByRole('heading', { name: 'Fall 2026' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Fall 2026' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Show & Sell' })).not.toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Orders' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Settings' })).toBeInTheDocument();
     expect(screen.getByText('Orders Page Stub')).toBeInTheDocument();
   });
 
-  it('URL-encodes the normalized campaign id in the Show & Sell action URL', async () => {
-    // Route param carrying a slash must survive encodeURIComponent in the target path.
-    const rawId = 'camp/sub';
-    const prefixed = `CAMPAIGN#${rawId}`;
-    renderLayout(
-      [
-        { request: { query: GET_CAMPAIGN, variables: { campaignId: prefixed } }, result: { data: campaignData } },
-        { request: { query: GET_PROFILE, variables: { profileId: PROFILE_DB } }, result: { data: profileData() } },
-      ],
-      rawId,
-    );
-
-    fireEvent.click(await screen.findByRole('button', { name: 'Show & Sell' }));
-    expect(mockNavigate).toHaveBeenCalledWith(`/campaigns/${encodeURIComponent(prefixed)}/opportunities`);
-  });
-
   it('hides the Settings tab for read-only profiles and navigates back to the campaign list', async () => {
     renderLayout(defaultLayoutMocks(undefined, { data: profileData({ isOwner: false, permissions: ['READ'] }) }));
 
-    await screen.findByRole('button', { name: 'Show & Sell' });
+    await screen.findByRole('heading', { name: 'Fall 2026' });
     expect(screen.queryByRole('tab', { name: 'Settings' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to campaigns' }));
@@ -155,7 +136,7 @@ describe('CampaignLayout', () => {
   it('navigates via breadcrumbs and tab clicks', async () => {
     renderLayout();
 
-    await screen.findByRole('button', { name: 'Show & Sell' });
+    await screen.findByRole('heading', { name: 'Fall 2026' });
     fireEvent.click(screen.getByText('Scouts'));
     expect(mockNavigate).toHaveBeenCalledWith('/scouts');
 
@@ -177,7 +158,7 @@ describe('CampaignLayout', () => {
         </MemoryRouter>
       </MockedProvider>,
     );
-    await screen.findByRole('button', { name: 'Show & Sell' });
+    await screen.findByRole('heading', { name: 'Fall 2026' });
     expect(screen.getByRole('tab', { name: 'Orders' })).toHaveAttribute('aria-selected', 'true');
     unmount();
 
@@ -193,13 +174,13 @@ describe('CampaignLayout', () => {
 
   it('shows Loading... breadcrumb when profile is missing and shows Settings for WRITE-share non-owners', async () => {
     const { unmount } = renderLayout(defaultLayoutMocks(undefined, { data: { getProfile: null } }));
-    await screen.findByRole('button', { name: 'Show & Sell' });
+    await screen.findByRole('heading', { name: 'Fall 2026' });
     expect(screen.getByText('Loading...')).toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: 'Settings' })).not.toBeInTheDocument();
     unmount();
 
     renderLayout(defaultLayoutMocks(undefined, { data: profileData({ isOwner: false, permissions: ['WRITE'] }) }));
-    await screen.findByRole('button', { name: 'Show & Sell' });
+    await screen.findByRole('heading', { name: 'Fall 2026' });
     expect(screen.getByRole('tab', { name: 'Settings' })).toBeInTheDocument();
   });
 });

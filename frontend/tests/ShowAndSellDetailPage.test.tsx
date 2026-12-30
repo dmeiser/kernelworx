@@ -8,9 +8,12 @@
  * location name, the start-end window + timezone + optional-address subtitle,
  * the effective-status chip, the "Type Number" unit-name fallback, the
  * "Printable Sheets" action button, and back navigation), the breadcrumbs, the
- * five tabs and tab switching across every section, the ?tab= URL
- * persistence (initial tab from the URL, invalid fallback, and tab clicks
- * updating the query), the ACTIVE-only roster
+ * five tabs and tab switching across every section, the clean path-segment
+ * tab persistence (/units/:unitId/campaigns/:unitCampaignId/show-sells/
+ * :showAndSellId/:tab — the initial tab from the path, invalid fallback,
+ * legacy ?tab= redirect into the clean path, and tab clicks navigating to the
+ * clean replace path with zero query strings),
+ * the ACTIVE-only roster
  * handed to the slots section, the printable-sheets dialog opened from both
  * the header button and the sales section, and the dataset + inventory refetch
  * triggered by a section's onChanged. The sections and the dialog are stubbed
@@ -36,7 +39,11 @@ import type {
 } from '../src/types';
 
 const UNIT_ID = 'unit-1';
-const UNIT_CAMPAIGN_ID = 'uc-1';
+/** The bare campaign UUID — the clean URL path segment. */
+const UNIT_CAMPAIGN_UUID = 'uc-1';
+/** The UC#<unitId>#<campaignUuid> database composite the page reconstructs;
+ * every GraphQL variable and the dataset route match carry this form. */
+const UNIT_CAMPAIGN_ID = `UC#${UNIT_ID}#${UNIT_CAMPAIGN_UUID}`;
 const SHOW_AND_SELL_ID = 'ss-1';
 
 /** The campaign inventory snapshot, as fetched by UNIT_CAMPAIGN_INVENTORY. */
@@ -62,13 +69,27 @@ type SaleRow = DatasetRow['sales'][number];
 /** The finalization dry-run preview. */
 type PreviewRow = DatasetRow['finalizationPreview'];
 
-// Mock navigate
+// Mock navigate — records every call AND performs the real navigation, so the
+// tab-switch tests prove the clean path actually routes (and the Back /
+// breadcrumb tests still assert the exact navigate arguments).
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
-  const actual = await vi.importActual('react-router-dom');
+  const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
   return {
     ...actual,
-    useNavigate: () => mockNavigate,
+    useNavigate: () => {
+      const navigate = actual.useNavigate();
+      return (to: unknown, options?: unknown) => {
+        // Record the arguments exactly as the component passes them, so
+        // one-arg calls stay one-arg and { replace: true } calls stay two-arg.
+        if (options === undefined) {
+          mockNavigate(to);
+        } else {
+          mockNavigate(to, options);
+        }
+        return navigate(to as string, options as { replace?: boolean } | undefined);
+      };
+    },
   };
 });
 
@@ -483,28 +504,34 @@ const getDatasetErrorMock: MockedResponse = {
   error: new Error('dataset query failed'),
 };
 
-function renderPage(mocks: MockedResponse[], search = '') {
+function renderPage(mocks: MockedResponse[], tabSegment = '', search = '') {
   return render(
     <MockedProvider mocks={mocks}>
       <MemoryRouter
-        initialEntries={[`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_ID}/show-sells/${SHOW_AND_SELL_ID}${search}`]}
+        initialEntries={[
+          `/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}/show-sells/${SHOW_AND_SELL_ID}${tabSegment === '' ? '' : `/${tabSegment}`}${search}`,
+        ]}
       >
         <Routes>
           <Route
             path="/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId"
             element={<ShowAndSellDetailPage />}
           />
+          <Route
+            path="/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab"
+            element={<ShowAndSellDetailPage />}
+          />
         </Routes>
-        <LocationSearchProbe />
+        <LocationProbe />
       </MemoryRouter>
     </MockedProvider>,
   );
 }
 
-/** Renders the current location's search string so ?tab= persistence is assertable. */
-const LocationSearchProbe = () => {
+/** Renders the current path+search so the legacy ?tab= redirect is assertable. */
+const LocationProbe = () => {
   const location = useLocation();
-  return <div data-testid="location-search">{location.search}</div>;
+  return <div data-testid="location-path">{`${location.pathname}${location.search}`}</div>;
 };
 
 /** Waits for the resolved page (the allocations section on the default tab). */
@@ -563,13 +590,14 @@ describe('ShowAndSellDetailPage', () => {
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /back to campaign/i }));
-    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_ID}`);
+    // campaignPath leads to the bare-UUID campaign segment (never the UC# form).
+    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}`);
   });
 
   test('renders the not-found state when the campaign is not one of the unit campaigns', async () => {
     const otherCampaignUnitMock: MockedResponse = {
       request: { query: GET_UNIT, variables: { unitId: UNIT_ID } },
-      result: { data: { unit: makeUnit({ campaigns: [makeCampaign({ unitCampaignId: 'uc-other' })] }) } },
+      result: { data: { unit: makeUnit({ campaigns: [makeCampaign({ unitCampaignId: 'UC#unit-1#uc-other' })] }) } },
     };
     renderPage([otherCampaignUnitMock, getInventoryMock, getDatasetMock]);
 
@@ -689,22 +717,44 @@ describe('ShowAndSellDetailPage', () => {
     expect(subtitle).not.toHaveTextContent('123 Main St');
   });
 
-  test('the breadcrumbs and the Back button navigate to the units, unit, and campaign pages', async () => {
+  // The breadcrumb and Back-button navigations are separate tests: the real
+  // navigation unmounts the page after the first click, so one test cannot
+  // drive all four destinations.
+  test('the Units breadcrumb navigates to the units list', async () => {
     const user = userEvent.setup();
     renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
     await waitForLoaded();
 
     await user.click(screen.getByRole('button', { name: 'Units' }));
     expect(mockNavigate).toHaveBeenCalledWith('/units');
+  });
+
+  test('the unit breadcrumb navigates to the unit page', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
+    await waitForLoaded();
 
     await user.click(screen.getByRole('button', { name: 'Springfield Troop 123' }));
     expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}`);
+  });
+
+  test('the campaign breadcrumb navigates to the clean campaign page', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
+    await waitForLoaded();
 
     await user.click(screen.getByRole('button', { name: 'Summer Campaign 2026' }));
-    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_ID}`);
+    // The bare-UUID campaign segment (never the UC# composite).
+    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}`);
+  });
+
+  test('the Back button navigates to the clean campaign page', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
+    await waitForLoaded();
 
     await user.click(screen.getByRole('button', { name: /back to campaign/i }));
-    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_ID}`);
+    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}`);
   });
 
   test('switching through the five tabs renders each matching section', async () => {
@@ -748,8 +798,8 @@ describe('ShowAndSellDetailPage', () => {
     });
   });
 
-  test('the ?tab= URL parameter selects the initial tab', async () => {
-    renderPage([getUnitMock, getInventoryMock, getDatasetMock], '?tab=sales');
+  test('the :tab path segment selects the initial tab', async () => {
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock], 'sales');
 
     await waitFor(() => {
       expect(screen.getByTestId('sales-section')).toBeInTheDocument();
@@ -757,21 +807,42 @@ describe('ShowAndSellDetailPage', () => {
     expect(screen.queryByTestId('allocations-section')).not.toBeInTheDocument();
   });
 
-  test('an invalid ?tab= value falls back to the Allocations tab', async () => {
-    renderPage([getUnitMock, getInventoryMock, getDatasetMock], '?tab=bogus');
+  test('an invalid :tab path segment falls back to the Allocations tab', async () => {
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock], 'bogus');
     await waitForLoaded();
     expect(screen.queryByTestId('sales-section')).not.toBeInTheDocument();
   });
 
-  test('switching tabs persists the tab in the URL query', async () => {
+  test('legacy ?tab= links redirect silently into the clean path', async () => {
+    // Bookmarks carrying ?tab= are replaced by the canonical segment
+    // (zero query strings) and land on the same tab.
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock], '', '?tab=sales');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent(
+        `/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}/show-sells/${SHOW_AND_SELL_ID}/sales`,
+      );
+    });
+    expect(await screen.findByTestId('sales-section')).toBeInTheDocument();
+    expect(screen.queryByTestId('allocations-section')).not.toBeInTheDocument();
+  });
+
+  test('switching tabs navigates to the clean tab path with replace, zero query strings', async () => {
     const user = userEvent.setup();
     renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
     await waitForLoaded();
 
     await user.click(screen.getByRole('tab', { name: /sales desk/i }));
 
+    // The clean path segment replaces the current entry — no ?tab= query,
+    // and the bare-UUID campaign segment (never the UC# composite).
+    expect(mockNavigate).toHaveBeenCalledWith(
+      `/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}/show-sells/${SHOW_AND_SELL_ID}/sales`,
+      { replace: true },
+    );
+    // And the clean path actually routes: the sales section renders.
     await waitFor(() => {
-      expect(screen.getByTestId('location-search')).toHaveTextContent('tab=sales');
+      expect(screen.getByTestId('sales-section')).toBeInTheDocument();
     });
   });
 

@@ -892,28 +892,32 @@ def test_slots_capacity_and_signup_ics(
     _module_state: dict[str, str],
     _show_sell_cleaner: _ShowAndSellResourceCleaner,
 ) -> None:
-    """SS-SM-06: variable slot windows with capacities and the calendar export.
+    """SS-SM-06: bulk-generated slot windows, capacities, and the calendar export.
 
     One event carries two adjacent half-open slots — the morning window
     (``[base+1h, base+3h)``, capacity 2) and the afternoon window
-    (``[base+3h, base+5h)``, capacity 1).  The dialogs collect no label: each
-    slot card and each opportunity row is keyed by its window text.  The unit
-    admin signs the roster scout up for the morning slot (the card's count
-    chip reads ``1 / 2``); the scout's opportunities page shows the slot
-    ``Signed Up`` and its *Download Calendar (.ics)* button yields a
-    VCALENDAR document whose DTSTART/DTEND carry the unit's
-    ``America/New_York`` wall clock (computed here through ``zoneinfo`` so
-    the assertion holds in any browser timezone) and whose SUMMARY carries
-    the location with no slot parenthetical and whose DESCRIPTION carries no
-    Slot line — an unlabelled slot renders neither.  The scout then fills the
-    afternoon slot from the same page (``1 / 1`` + ``Full``), cancels it
-    (``0 / 1`` + the *Sign Up* button returns), and the *Include past Show &
-    Sells* toggle refetches the list without losing the scheduled event.
+    (``[base+3h, base+5h)``, capacity 1) — created in ONE bulk *Generate
+    Slots* mutation (2-hour length, capacity 2), then narrowed by editing the
+    afternoon slot's capacity down to 1.  The dialogs collect no label: each
+    admin slot card and each detail-view slot card is keyed by its window
+    text.  The unit admin signs the roster scout up for the morning slot (the
+    card's count chip reads ``1 / 2``); the parent's ``/show-sells`` hub lists
+    the event with its available-slots summary (``2 slots open``) and the
+    scout's signup chip, and drilling into ``/show-sells/:showAndSellId``
+    shows the morning slot ``Signed Up`` and its *Download Calendar (.ics)*
+    button yields a VCALENDAR document whose DTSTART/DTEND carry the unit's
+    ``America/New_York`` wall clock (computed here through ``zoneinfo`` so the
+    assertion holds in any browser timezone) and whose SUMMARY carries the
+    location with no slot parenthetical and whose DESCRIPTION carries no Slot
+    line — an unlabelled slot renders neither.  The scout then fills the
+    afternoon slot from the detail view (``1 / 1`` + ``Full``), cancels it
+    (``0 / 1`` + the *Sign Up* button returns), returns to the hub, and the
+    *Include past Show & Sells* toggle refetches the list without losing the
+    scheduled event.
     """
     unit_id = _require(_module_state, "unit_id")
     unit_campaign_id = _require(_module_state, "unit_campaign_id")
     scout_name = _require(_module_state, "scout_name")
-    scout_campaign_id = _require(_module_state, "scout_campaign_id")
     unit_campaign_name = _require(_module_state, "unit_campaign_name")
     unit_display_name = _require(_module_state, "unit_display_name")
     suffix = _require(_module_state, "suffix")
@@ -929,9 +933,11 @@ def test_slots_capacity_and_signup_ics(
     event_id = ss.open_event(location_name)
     _show_sell_cleaner.track_show_and_sell(event_id)
 
-    # Two adjacent half-open slots with different capacities: no slot-vs-slot
-    # overlap exists, and the windows tile the event window exactly.  Neither
-    # slot carries a label — the card/row identity is its window text.
+    # Two adjacent half-open slots tile the event window; the bulk *Generate
+    # Slots* dialog creates them in ONE CreateShowAndSellSlots mutation (2-hour
+    # length, capacity 2), then the afternoon slot's capacity is edited down to
+    # 1 so the scout's self-signup can fill it.  Neither slot carries a label —
+    # the card/row identity is its window text.
     ss.switch_to_tab(ShowAndSellPage.TAB_SLOTS)
     morning_start = _iso(base + timedelta(hours=1))
     morning_end = _iso(base + timedelta(hours=3))
@@ -939,20 +945,30 @@ def test_slots_capacity_and_signup_ics(
     afternoon_end = _iso(base + timedelta(hours=5))
     morning_identity = ss.slot_window_text(morning_start, morning_end)
     afternoon_identity = ss.slot_window_text(afternoon_start, afternoon_end)
-    ss.add_slot(morning_start, morning_end, 2, event_start)
-    ss.add_slot(afternoon_start, afternoon_end, 1, event_start)
+    ss.generate_slots("2 hours", 2)
+    ss.edit_slot(afternoon_identity, afternoon_start, afternoon_end, 1, event_start)
     expect(ss.slot_card(morning_identity)).to_contain_text("0 / 2", timeout=_SETTLE_TIMEOUT_MS)
     expect(ss.slot_card(afternoon_identity)).to_contain_text("0 / 1", timeout=_SETTLE_TIMEOUT_MS)
 
     ss.signup_scout(morning_identity, scout_name)
     expect(ss.slot_card(morning_identity)).to_contain_text("1 / 2", timeout=_SETTLE_TIMEOUT_MS)
 
-    # The scout's opportunities page: the admin-made signup shows as Signed
-    # Up, and the calendar file carries the unit's timezone wall clock.
-    ss.goto_opportunities(scout_campaign_id)
+    # The parent's /show-sells hub lists the event with its available-slots
+    # summary (morning 1/2 + afternoon 0/1 both open → "2 slots open") and the
+    # scout's signup chip ("{scout_name}: 1 slot" — the admin-made morning
+    # signup).
+    ss.goto_show_sells()
     assert ss.has_page_title(ShowAndSellPage._PAGE_TITLE)
     card = ss.opportunity_card(location_name)
     expect(card).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+    expect(card).to_contain_text("2 slots open", timeout=_SETTLE_TIMEOUT_MS)
+    expect(card).to_contain_text(f"{scout_name}: 1 slot", timeout=_SETTLE_TIMEOUT_MS)
+
+    # Drill into the event's detail view (/show-sells/:showAndSellId): the
+    # admin-made morning signup shows as Signed Up, and the calendar file
+    # carries the unit's timezone wall clock.
+    detail_id = ss.open_opportunity(location_name)
+    assert detail_id == event_id, f"Hub drill-down targeted {detail_id!r}, expected {event_id!r}"
     morning_row = ss.opportunity_slot_row(location_name, morning_identity)
     expect(morning_row).to_contain_text(ShowAndSellPage._SIGNED_UP_CHIP, timeout=_SETTLE_TIMEOUT_MS)
 
@@ -980,14 +996,11 @@ def test_slots_capacity_and_signup_ics(
     assert f"\\nCampaign: {unit_campaign_name}" in description
     assert "Slot:" not in description
 
-    # The scout fills the afternoon slot (capacity 1) from the same page: the
-    # row reads 1 / 1 and carries the Full chip; cancelling it releases the
+    # The scout fills the afternoon slot (capacity 1) from the detail view: the
+    # card reads 1 / 1 and carries the Full chip; cancelling it releases the
     # seat and the Sign Up button returns.
+    ss.sign_up_slot(location_name, afternoon_identity)
     afternoon_row = ss.opportunity_slot_row(location_name, afternoon_identity)
-    signup_button = afternoon_row.get_by_role("button", name="Sign Up", exact=True)
-    expect(signup_button).to_be_enabled(timeout=_SETTLE_TIMEOUT_MS)
-    signup_button.click()
-    ss.wait_for_loading()
     expect(afternoon_row).to_contain_text("1 / 1", timeout=_SETTLE_TIMEOUT_MS)
     expect(afternoon_row).to_contain_text(ShowAndSellPage._FULL_CHIP, timeout=_SETTLE_TIMEOUT_MS)
 
@@ -995,8 +1008,10 @@ def test_slots_capacity_and_signup_ics(
     expect(afternoon_row).to_contain_text("0 / 1", timeout=_SETTLE_TIMEOUT_MS)
     expect(afternoon_row.get_by_role("button", name="Sign Up", exact=True)).to_be_enabled(timeout=_SETTLE_TIMEOUT_MS)
 
-    # The Include-past toggle refetches the opportunity list; the scheduled
-    # event survives the refetch.
+    # Back to the hub: the scheduled event survives, and the Include-past
+    # toggle refetches the list without losing it.
+    ss.back_to_show_sells()
+    expect(ss.opportunity_card(location_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
     ss.toggle_include_past()
     expect(ss.opportunity_card(location_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 

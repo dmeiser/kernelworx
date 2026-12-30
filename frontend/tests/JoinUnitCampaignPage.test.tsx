@@ -5,7 +5,8 @@
  * pure decision helpers live in `src/lib/unitCampaignJoin.ts` and are covered
  * by `tests/lib/unitCampaignJoin.test.ts`. These are the component tests,
  * through MockedProvider + MemoryRouter, and they prove the one-click join
- * contract: auto-lookup via ?code=, manual lookup, not-found/inactive/error
+ * contract: auto-lookup via the /join/:code path segment, the legacy ?code=
+ * redirect into the canonical path, manual lookup, not-found/inactive/error
  * lookups, read-only profile filtering, the no-joinable-profiles path with its
  * create-Scout link, and — the product correction — that a user with a Scout
  * profile joins with ONE click: no seller-campaign picker, no create-campaign
@@ -24,7 +25,7 @@ import { GraphQLError } from 'graphql';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
 import { ApolloClient, InMemoryCache } from '@apollo/client';
-import { MemoryRouter, Routes, Route, Link } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, Link, useLocation } from 'react-router-dom';
 
 // Fixed idempotency key so the join mutation mock can match variables exactly.
 const mockCreateIdempotencyKey = vi.fn(() => 'test-idempotency-key');
@@ -194,12 +195,20 @@ const renderPage = (initialEntry: string, mocks: MockedResponse[], cache?: InMem
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
           <Route path="/join" element={<JoinUnitCampaignPage />} />
+          <Route path="/join/:code" element={<JoinUnitCampaignPage />} />
           {/* Destination for the join flow's "Go to / View My Scouts" router links. */}
           <Route path="/scouts" element={<div>Scouts Page Destination</div>} />
         </Routes>
+        <LocationProbe />
       </MemoryRouter>
     </MockedProvider>,
   );
+
+/** Renders the current path+search so the legacy ?code= redirect is assertable. */
+const LocationProbe = () => {
+  const location = useLocation();
+  return <div data-testid="location-path">{`${location.pathname}${location.search}`}</div>;
+};
 
 // Opens the profile dropdown and picks the option whose text matches.
 const selectProfile = async (pattern: RegExp) => {
@@ -225,13 +234,22 @@ const expectNoCampaignSetupUi = () => {
   expect(screen.queryByText(/Create a campaign/i)).not.toBeInTheDocument();
 };
 
+/** The join page plus a link back to the empty /join route (the legacy-reset
+ * proof), shared by both /join route entries so navigation never unmounts. */
+const JoinWithClearLink = () => (
+  <>
+    <Link to="/join">Clear Code</Link>
+    <JoinUnitCampaignPage />
+  </>
+);
+
 describe('JoinUnitCampaignPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  test('auto-looks-up the campaign when the URL carries ?code=', async () => {
-    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock]);
+  test('auto-looks-up the campaign when the URL carries the /join/:code segment', async () => {
+    renderPage('/join/JOIN123', [profilesMock, emptySharesMock, joinInfoMock]);
 
     // The code field is pre-filled and the lookup runs without a click.
     const codeInput = await screen.findByLabelText(/Join Code/i);
@@ -241,6 +259,20 @@ describe('JoinUnitCampaignPage', () => {
     expect(screen.getByText('Pack 124 · Springfield, IL')).toBeInTheDocument();
     expect(screen.getByText("Fall 2026 (2026) · 2026 Trail's End")).toBeInTheDocument();
     expect(screen.getByText('Status: Active')).toBeInTheDocument();
+  });
+
+  test('legacy ?code= links redirect silently into the canonical /join/:code path', async () => {
+    // Printed QRs minted before the clean-URL rollout carry ?code=; the page
+    // replaces the entry with the canonical path (no query string) and the
+    // code arrives pre-filled and auto-looked-up exactly as before.
+    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent('/join/JOIN123');
+    });
+    const codeInput = await screen.findByLabelText(/Join Code/i);
+    expect((codeInput as HTMLInputElement).value).toBe('JOIN123');
+    expect(await screen.findByText('Springfield Pack')).toBeInTheDocument();
   });
 
   test('manual lookup: Look Up is disabled until a code is entered, then resolves', async () => {
@@ -263,7 +295,7 @@ describe('JoinUnitCampaignPage', () => {
       request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'MISSING1' } },
       result: { data: { unitCampaignJoinInfo: null } },
     };
-    renderPage('/join?code=MISSING1', [profilesMock, emptySharesMock, notFoundMock]);
+    renderPage('/join/MISSING1', [profilesMock, emptySharesMock, notFoundMock]);
 
     expect(await screen.findByText(/couldn't find a unit campaign/i)).toBeInTheDocument();
     expect(screen.queryByText('Springfield Pack')).not.toBeInTheDocument();
@@ -278,7 +310,7 @@ describe('JoinUnitCampaignPage', () => {
         },
       },
     };
-    renderPage('/join?code=OLD123', [profilesMock, emptySharesMock, inactiveMock]);
+    renderPage('/join/OLD123', [profilesMock, emptySharesMock, inactiveMock]);
 
     expect(await screen.findByText('Status: Inactive')).toBeInTheDocument();
     expect(screen.getByText(/no longer active/i)).toBeInTheDocument();
@@ -292,7 +324,7 @@ describe('JoinUnitCampaignPage', () => {
       request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'FAILED1' } },
       error: new Error('Lookup service unavailable'),
     };
-    renderPage('/join?code=FAILED1', [profilesMock, emptySharesMock, errorMock]);
+    renderPage('/join/FAILED1', [profilesMock, emptySharesMock, errorMock]);
 
     expect(await screen.findByText(/Lookup service unavailable/i)).toBeInTheDocument();
     expect(screen.queryByText(/couldn't find a unit campaign/i)).not.toBeInTheDocument();
@@ -303,7 +335,7 @@ describe('JoinUnitCampaignPage', () => {
       request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'FAILED2' } },
       result: { errors: [new GraphQLError('Upstream rate limited')] },
     };
-    renderPage('/join?code=FAILED2', [profilesMock, emptySharesMock, gqlErrorMock]);
+    renderPage('/join/FAILED2', [profilesMock, emptySharesMock, gqlErrorMock]);
 
     expect(await screen.findByText(/Upstream rate limited/i)).toBeInTheDocument();
     expect(screen.queryByText(/couldn't find a unit campaign/i)).not.toBeInTheDocument();
@@ -316,9 +348,10 @@ describe('JoinUnitCampaignPage', () => {
     };
     render(
       <MockedProvider mocks={[profilesMock, emptySharesMock, errorMock]}>
-        <MemoryRouter initialEntries={['/join?code=REJECT1']}>
+        <MemoryRouter initialEntries={['/join/REJECT1']}>
           <Routes>
             <Route path="/join" element={<JoinUnitCampaignPage />} />
+            <Route path="/join/:code" element={<JoinUnitCampaignPage />} />
           </Routes>
         </MemoryRouter>
       </MockedProvider>,
@@ -362,7 +395,7 @@ describe('JoinUnitCampaignPage', () => {
       result: { data: { unitCampaignJoinInfo: baseJoinInfo } },
       delay: 700,
     };
-    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, slowJoinInfoMock]);
+    renderPage('/join/JOIN123', [profilesMock, emptySharesMock, slowJoinInfoMock]);
 
     // The auto-lookup is in flight. Edit the code before it resolves:
     // handleCodeChange bumps the request id and immediately unlocks Look Up so
@@ -387,7 +420,7 @@ describe('JoinUnitCampaignPage', () => {
     const cache = new InMemoryCache();
     const evictSpy = vi.spyOn(cache, 'evict');
     const gcSpy = vi.spyOn(cache, 'gc');
-    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, joinSuccessMock], cache);
+    renderPage('/join/JOIN123', [profilesMock, emptySharesMock, joinInfoMock, joinSuccessMock], cache);
 
     // Auto-lookup resolves, then the one-click join runs.
     expect(await screen.findByText('Springfield Pack')).toBeInTheDocument();
@@ -406,7 +439,7 @@ describe('JoinUnitCampaignPage', () => {
   });
 
   test('merges LIST_MY_SHARES WRITE profiles and filters out READ shares', async () => {
-    renderPage('/join?code=JOIN123', [profilesMock, sharesMock, joinInfoMock]);
+    renderPage('/join/JOIN123', [profilesMock, sharesMock, joinInfoMock]);
 
     await screen.findByText('Springfield Pack');
     const combobox = await screen.findByRole('combobox', { name: /Scout Profile/i });
@@ -433,7 +466,7 @@ describe('JoinUnitCampaignPage', () => {
         },
       },
     };
-    renderPage('/join?code=JOIN123', [readOnlyOnlyMock, emptySharesMock, joinInfoMock]);
+    renderPage('/join/JOIN123', [readOnlyOnlyMock, emptySharesMock, joinInfoMock]);
 
     expect(await screen.findByText(/don't have any Scout profiles with write access/i)).toBeInTheDocument();
   });
@@ -450,7 +483,7 @@ describe('JoinUnitCampaignPage', () => {
         },
       },
     };
-    renderPage('/join?code=JOIN123', [readOnlyOnlyMock, emptySharesMock, joinInfoMock]);
+    renderPage('/join/JOIN123', [readOnlyOnlyMock, emptySharesMock, joinInfoMock]);
 
     // FUNC-4 (a11y): the create-Scout way out is a real router link —
     // role=link, an href, keyboard-focusable — that navigates to /scouts.
@@ -467,13 +500,13 @@ describe('JoinUnitCampaignPage', () => {
       request: { query: LIST_MY_PROFILES },
       error: new Error('Profiles unavailable'),
     };
-    renderPage('/join?code=JOIN123', [profilesErrorMock, emptySharesMock, joinInfoMock]);
+    renderPage('/join/JOIN123', [profilesErrorMock, emptySharesMock, joinInfoMock]);
 
     expect(await screen.findByText(/Profiles unavailable/i)).toBeInTheDocument();
   });
 
   test('Join stays disabled until a verified code and a profile are selected', async () => {
-    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock]);
+    renderPage('/join/JOIN123', [profilesMock, emptySharesMock, joinInfoMock]);
 
     await screen.findByText('Springfield Pack');
     const joinButton = screen.getByRole('button', { name: /Join Campaign/i });
@@ -485,7 +518,7 @@ describe('JoinUnitCampaignPage', () => {
   });
 
   test('joins with ONE click and an idempotency key, shows unit campaignName, and links to /scouts', async () => {
-    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, joinSuccessMock]);
+    renderPage('/join/JOIN123', [profilesMock, emptySharesMock, joinInfoMock, joinSuccessMock]);
 
     await screen.findByText('Springfield Pack');
     expect(screen.getByRole('button', { name: /Join Campaign/i })).toBeDisabled();
@@ -511,7 +544,7 @@ describe('JoinUnitCampaignPage', () => {
   });
 
   test('the one-click join shows no seller-campaign picker or create-campaign UI', async () => {
-    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, joinSuccessMock]);
+    renderPage('/join/JOIN123', [profilesMock, emptySharesMock, joinInfoMock, joinSuccessMock]);
 
     await screen.findByText('Springfield Pack');
     await selectProfileOnly();
@@ -537,7 +570,7 @@ describe('JoinUnitCampaignPage', () => {
         ],
       },
     };
-    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, conflictMock]);
+    renderPage('/join/JOIN123', [profilesMock, emptySharesMock, joinInfoMock, conflictMock]);
 
     await screen.findByText('Springfield Pack');
     await selectProfileOnly();
@@ -568,7 +601,7 @@ describe('JoinUnitCampaignPage', () => {
       error: new Error('Join refused by the unit'),
     });
 
-    renderPage('/join?code=JOIN123', [
+    renderPage('/join/JOIN123', [
       profilesMock,
       emptySharesMock,
       joinInfoMock,
@@ -604,7 +637,7 @@ describe('JoinUnitCampaignPage', () => {
 
   test('clears a stale join success when the profile changes', async () => {
     const user = userEvent.setup();
-    renderPage('/join?code=JOIN123', [profilesMock, sharesMock, joinInfoMock, joinSuccessMock]);
+    renderPage('/join/JOIN123', [profilesMock, sharesMock, joinInfoMock, joinSuccessMock]);
 
     await screen.findByText('Springfield Pack');
     await selectProfileOnly();
@@ -623,7 +656,7 @@ describe('JoinUnitCampaignPage', () => {
 
   test('disables Join after a successful join so the selection cannot double-submit', async () => {
     const user = userEvent.setup();
-    renderPage('/join?code=JOIN123', [profilesMock, emptySharesMock, joinInfoMock, joinSuccessMock]);
+    renderPage('/join/JOIN123', [profilesMock, emptySharesMock, joinInfoMock, joinSuccessMock]);
 
     await screen.findByText('Springfield Pack');
     await selectProfileOnly();
@@ -638,7 +671,7 @@ describe('JoinUnitCampaignPage', () => {
     expect(mockCreateIdempotencyKey).toHaveBeenCalledTimes(1);
   });
 
-  test('syncs joinCode and re-looks up when ?code= search param changes', async () => {
+  test('syncs joinCode and re-looks up when the :code path segment changes', async () => {
     const user = userEvent.setup();
     const secondJoinMock: MockedResponse = {
       request: { query: UNIT_CAMPAIGN_JOIN_INFO, variables: { joinCode: 'SECOND9' } },
@@ -646,10 +679,11 @@ describe('JoinUnitCampaignPage', () => {
     };
     render(
       <MockedProvider mocks={[profilesMock, emptySharesMock, joinInfoMock, secondJoinMock]}>
-        <MemoryRouter initialEntries={['/join?code=JOIN123']}>
-          <Link to="/join?code=SECOND9">Switch Code</Link>
+        <MemoryRouter initialEntries={['/join/JOIN123']}>
+          <Link to="/join/SECOND9">Switch Code</Link>
           <Routes>
             <Route path="/join" element={<JoinUnitCampaignPage />} />
+            <Route path="/join/:code" element={<JoinUnitCampaignPage />} />
           </Routes>
         </MemoryRouter>
       </MockedProvider>,
@@ -669,7 +703,7 @@ describe('JoinUnitCampaignPage', () => {
       delay: 50,
       result: { data: { unitCampaignJoinInfo: baseJoinInfo } },
     };
-    renderPage('/join?code=SLOW123', [profilesMock, emptySharesMock, slowMock]);
+    renderPage('/join/SLOW123', [profilesMock, emptySharesMock, slowMock]);
 
     const joinButton = await screen.findByRole('button', { name: /Join Campaign/i });
     expect(joinButton).toBeDisabled();
@@ -685,17 +719,10 @@ describe('JoinUnitCampaignPage', () => {
     };
     render(
       <MockedProvider mocks={[profilesMock, emptySharesMock, slowErrorMock, joinInfoMock]}>
-        <MemoryRouter initialEntries={['/join?code=SLOW999']}>
+        <MemoryRouter initialEntries={['/join/SLOW999']}>
           <Routes>
-            <Route
-              path="/join"
-              element={
-                <>
-                  <Link to="/join">Clear Code</Link>
-                  <JoinUnitCampaignPage />
-                </>
-              }
-            />
+            <Route path="/join" element={<JoinWithClearLink />} />
+            <Route path="/join/:code" element={<JoinWithClearLink />} />
           </Routes>
         </MemoryRouter>
       </MockedProvider>,

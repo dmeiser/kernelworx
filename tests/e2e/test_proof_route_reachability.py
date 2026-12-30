@@ -269,6 +269,21 @@ def test_proof_accept_invite_render(owner_page: Page) -> None:
 
 
 @pytest.mark.smoke
+def test_proof_show_sells_render(owner_page: Page) -> None:
+    """/show-sells renders the parent Show & Sells hub with its Include-past filter.
+
+    Render-only reachability: the hub lists the account's Show & Sell events
+    (or its empty state) behind the *Include past Show & Sells* filter.  The
+    seeded multi-kid signup depth lives in FLOW-SS-04
+    (``test_smoke_show_sell_schedule_and_ics.py``), not here.
+    """
+    _goto_and_check(owner_page, "/show-sells", "show sells")
+    _expect_heading(owner_page, r"Show & Sells", "show sells /show-sells")
+    expect(owner_page.get_by_text("Include past Show & Sells").first).to_be_visible(timeout=15_000)
+    capture_evidence(owner_page, FLOW, "show-sells")
+
+
+@pytest.mark.smoke
 def test_proof_admin_render(owner_page: Page) -> None:
     """/admin renders for the admin owner with its Users/Catalogs/System tabs."""
     base = BasePage(owner_page)

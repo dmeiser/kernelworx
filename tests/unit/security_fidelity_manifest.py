@@ -103,7 +103,7 @@ COGNITO_ONLY_QUERIES: frozenset[str] = frozenset(
     }
 )
 
-# The 74 root Mutation fields with no @aws_api_key directive.
+# The 75 root Mutation fields with no @aws_api_key directive.
 COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
     {
         "updateMyAccount",
@@ -170,6 +170,7 @@ COGNITO_ONLY_MUTATIONS: frozenset[str] = frozenset(
         "updateShowAndSell",
         "cancelShowAndSell",
         "assignShowAndSellInventory",
+        "createShowAndSellSlots",
         "upsertShowAndSellSlot",
         "deleteShowAndSellSlot",
         "signupScoutForShowAndSellSlot",
@@ -481,6 +482,7 @@ OPERATION_TO_CONTRACT: dict[str, tuple[str, ...]] = {
     "createShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "updateShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "cancelShowAndSell": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
+    "createShowAndSellSlots": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "upsertShowAndSellSlot": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "deleteShowAndSellSlot": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),
     "confirmShowAndSellWork": ("SEC-UNIT-TENANT-ISOLATION", "SEC-INVENTORY-CUSTODY-OCC"),

@@ -596,6 +596,21 @@ export const UPSERT_SHOW_AND_SELL_SLOT = gql`
   }
 `;
 
+/**
+ * Creates many time slots for the event in ONE mutation (the Generate Slots
+ * dialog's bulk path); returns the updated event. Every slot carries its own
+ * `startAt`/`endAt`/`capacity`, and the whole batch lands atomically under the
+ * event's `expectedEventVersion` + a single `idempotencyKey`.
+ */
+export const CREATE_SHOW_AND_SELL_SLOTS = gql`
+  ${SHOW_AND_SELL_FRAGMENT}
+  mutation CreateShowAndSellSlots($input: CreateShowAndSellSlotsInput!) {
+    createShowAndSellSlots(input: $input) {
+      ...ShowAndSellFields
+    }
+  }
+`;
+
 /** Deletes a slot with no active signups; returns the updated event. */
 export const DELETE_SHOW_AND_SELL_SLOT = gql`
   ${SHOW_AND_SELL_FRAGMENT}

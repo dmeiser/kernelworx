@@ -229,18 +229,19 @@ describe('unitCampaignJoin descriptive copy', () => {
 });
 
 describe('unitCampaignJoin canonical invite URL', () => {
-  test('buildJoinInviteUrl anchors the code at the origin and collapses trailing slashes', () => {
+  test('buildJoinInviteUrl anchors the code as a clean path segment and collapses trailing slashes', () => {
+    // Zero query strings: the code rides the /join/:code path segment.
     expect(buildJoinInviteUrl('https://dev.kernelworx.app', 'ABCD2345')).toBe(
-      'https://dev.kernelworx.app/join?code=ABCD2345',
+      'https://dev.kernelworx.app/join/ABCD2345',
     );
     expect(buildJoinInviteUrl('https://dev.kernelworx.app///', ' ABCD2345 ')).toBe(
-      'https://dev.kernelworx.app/join?code=ABCD2345',
+      'https://dev.kernelworx.app/join/ABCD2345',
     );
   });
 
   test('buildJoinInviteUrl percent-encodes the code so the URL stays canonical', () => {
     // Join codes come from an unambiguous alphanumeric alphabet, but the
     // encoder keeps a hand-typed odd code from breaking the QR payload.
-    expect(buildJoinInviteUrl('https://x.test', 'A B#1')).toBe('https://x.test/join?code=A%20B%231');
+    expect(buildJoinInviteUrl('https://x.test', 'A B#1')).toBe('https://x.test/join/A%20B%231');
   });
 });

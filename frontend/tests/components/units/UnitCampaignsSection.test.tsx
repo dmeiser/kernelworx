@@ -235,6 +235,16 @@ describe('UnitCampaignsSection', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/units/unit-1/campaigns/uc-1');
   });
 
+  test('the Open Campaign action strips the UC# composite into the bare campaign segment', async () => {
+    const user = userEvent.setup();
+    // The database id arrives in composite form; the clean URL carries only
+    // the campaign UUID (toUnitCampaignUrlId strips the UC#unitId# prefix).
+    renderSection(makeUnit({ campaigns: [makeCampaign({ unitCampaignId: 'UC#unit-1#uc-1' })] }));
+
+    await user.click(screen.getByRole('button', { name: /^open campaign$/i }));
+    expect(mockNavigate).toHaveBeenCalledWith('/units/unit-1/campaigns/uc-1');
+  });
+
   test('renders an Inactive chip and an Activate button for a paused campaign', () => {
     renderSection(
       makeUnit({ campaigns: [makeCampaign({ isActive: false })] }),
@@ -292,7 +302,7 @@ describe('UnitCampaignsSection', () => {
     expect(qrImage).toHaveAttribute('src', expect.stringContaining('data:image/png;base64,'));
     // The visible join code and the canonical link are both present and copyable.
     expect(within(dialog).getByText('JOIN123')).toBeInTheDocument();
-    expect(within(dialog).getByText(`${window.location.origin}/join?code=JOIN123`)).toBeInTheDocument();
+    expect(within(dialog).getByText(`${window.location.origin}/join/JOIN123`)).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /Copy Code/i })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /Copy Link/i })).toBeInTheDocument();
 

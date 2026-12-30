@@ -3,26 +3,33 @@
  * history, order fulfillment, and Show & Sell follow-through (Show & Sell,
  * slice 3 plus the OWE-06/credits slices).
  *
- * Decodes the route's :unitId and :unitCampaignId, fetches GET_UNIT (for the
- * unit's display name, the campaign's metadata, and its active roster) and
- * UNIT_CAMPAIGN_INVENTORY (network-only, refetched after inventory writes),
- * UNIT_CAMPAIGN_SHOW_AND_SELLS (the campaign's event list, one input to
- * We Owe tab visibility), and renders the campaign through MUI tabs in
- * workflow priority: Stock and Show & Sells lead, then Scout Custody, Order
- * Fulfillment, Scout Credits, Movement History, and — only when the campaign
- * opted into it or its inventory carries We Owe activity — We Owe. The active tab is persisted in the ?tab= URL
- * search parameter (the retired 'inventory' value is accepted as a legacy
- * alias of 'stock'), so a hard refresh or a shared link lands on the exact
- * tab. ShowAndSellsSection refetches the event list after its writes, and the
+ * Decodes the route's :unitId and :unitCampaignId (the bare campaign UUID —
+ * the UC#<unitId>#<campaignUuid> database composite is reconstructed with
+ * `ensureUnitCampaignId`, so no internal prefix ever reaches the URL), fetches
+ * GET_UNIT (for the unit's display name, the campaign's metadata, and its
+ * active roster) and UNIT_CAMPAIGN_INVENTORY (network-only, refetched after
+ * inventory writes), UNIT_CAMPAIGN_SHOW_AND_SELLS (the campaign's event list,
+ * one input to We Owe tab visibility), and renders the campaign through MUI
+ * tabs in workflow priority: Stock and Show & Sells lead, then Scout Custody,
+ * Order Fulfillment, Scout Credits, Movement History, and — only when the
+ * campaign opted into it or its inventory carries We Owe activity — We Owe.
+ * The active tab is persisted in the URL as a clean kebab-case path segment
+ * (/units/:unitId/campaigns/:unitCampaignId/:tab — zero query strings; the
+ * retired 'inventory', 'showSells', and 'weOwe' spellings are accepted as
+ * legacy aliases), so a hard refresh or a shared link lands on the exact
+ * tab. Legacy `?tab=` links are silently redirected into the canonical
+ * kebab-case path (retired aliases map onto their canonical spellings).
+ * ShowAndSellsSection refetches the event list after its writes, and the
  * shared cache feeds this page's watcher, so enabling We Owe on an event
  * reveals the tab without a reload. Breadcrumbs lead back to /units and the
  * unit; the header carries the campaign name and year, the unit's display
  * name, the unit's council-need basis as a chip, and an Open Reports button
- * that leads to the campaign reports page for this unit and campaign.
+ * that leads to /campaign-reports/unit/:unitId/:unitCampaignId for this unit
+ * and campaign — zero query params, zero UC# prefixes.
  */
 
 import React, { type SyntheticEvent } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams, Navigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
 import { Box, Tabs, Tab, Chip, Stack, Button } from '@mui/material';
 import {
@@ -38,6 +45,7 @@ import {
 import { GET_UNIT } from '../lib/unitGraphql';
 import { UNIT_CAMPAIGN_INVENTORY } from '../lib/inventoryGraphql';
 import { UNIT_CAMPAIGN_SHOW_AND_SELLS } from '../lib/showAndSellGraphql';
+import { ensureUnitCampaignId, toUnitCampaignUrlId } from '../lib/ids';
 import { PageHeader } from '../components/PageHeader';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
@@ -66,22 +74,38 @@ type InventorySnapshot = GqlUnitCampaignInventoryQuery['unitCampaignInventory'];
 /** One Show & Sell event row, as fetched by UNIT_CAMPAIGN_SHOW_AND_SELLS. */
 type ShowAndSellEventRow = GqlShowAndSellFieldsFragment;
 
-/** The seven tab identifiers; the order here is the tab order on screen. */
-type CampaignTabValue = 'stock' | 'showSells' | 'custody' | 'orders' | 'credits' | 'movements' | 'weOwe';
+/** The seven tab identifiers (kebab-case path segments); the order here is
+ * the tab order on screen. */
+type CampaignTabValue = 'stock' | 'show-sells' | 'custody' | 'orders' | 'credits' | 'movements' | 'we-owe';
 
-/** The valid ?tab= values; Stock and Show & Sells lead as the primary workflows. */
-const CAMPAIGN_TAB_VALUES = ['stock', 'showSells', 'custody', 'orders', 'credits', 'movements', 'weOwe'] as const;
+/** The valid :tab path segments; Stock and Show & Sells lead as the primary workflows. */
+const CAMPAIGN_TAB_VALUES = ['stock', 'show-sells', 'custody', 'orders', 'credits', 'movements', 'we-owe'] as const;
+
+/** Retired camelCase/legacy tab spellings accepted as path-segment aliases. */
+const LEGACY_CAMPAIGN_TAB_ALIASES: Record<string, CampaignTabValue | undefined> = {
+  inventory: 'stock',
+  showSells: 'show-sells',
+  weOwe: 'we-owe',
+};
 
 /**
  * The tab from the URL: 'inventory' is the retired legacy alias of 'stock'
- * (the two sections it once stacked are now separate tabs); anything invalid
- * or missing falls back to 'stock'.
+ * (the two sections it once stacked are now separate tabs), 'showSells' and
+ * 'weOwe' are the retired camelCase spellings of the kebab-case segments, and
+ * anything invalid or missing falls back to 'stock'.
  */
-const parseCampaignTab = (raw: string | null): CampaignTabValue => {
-  if (raw === 'inventory') {
-    return 'stock';
+const parseCampaignTab = (raw: string | undefined): CampaignTabValue =>
+  LEGACY_CAMPAIGN_TAB_ALIASES[raw ?? ''] ?? CAMPAIGN_TAB_VALUES.find((value) => value === raw) ?? 'stock';
+
+/** The clean canonical tab segment for a legacy ?tab= URL value: the retired
+ * camelCase aliases map onto their canonical kebab-case spellings. Returns
+ * null when the path already names a tab (path wins) or none is present. */
+const legacyTabSegment = (searchParams: URLSearchParams, tabParam: string | undefined): string | null => {
+  if (tabParam !== undefined) {
+    return null;
   }
-  return CAMPAIGN_TAB_VALUES.find((value) => value === raw) ?? 'stock';
+  const legacyTab = (searchParams.get('tab') ?? '').trim();
+  return legacyTab === '' ? null : LEGACY_CAMPAIGN_TAB_ALIASES[legacyTab] ?? legacyTab;
 };
 
 /** Decodes a route param, falling back to the empty string when absent. */
@@ -122,7 +146,7 @@ const hasWeOweActivity = (
   positions: InventorySnapshot['positions'],
   tab: CampaignTabValue,
 ): boolean =>
-  tab === 'weOwe' ||
+  tab === 'we-owe' ||
   showAndSells.some((event) => event.weOweEnabled) ||
   positions.some((position) => position.soldInPossessionQty > 0 || position.uncoveredWeOweQty > 0);
 
@@ -192,13 +216,13 @@ const CampaignTabs: React.FC<CampaignTabsProps> = ({ tabValue, onTabChange, show
   <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }}>
     <Tabs value={tabValue} onChange={onTabChange} variant="scrollable" scrollButtons="auto">
       <Tab label="Stock" value="stock" icon={<InventoryIcon />} iconPosition="start" />
-      <Tab label="Show & Sells" value="showSells" icon={<EventIcon />} iconPosition="start" />
+      <Tab label="Show & Sells" value="show-sells" icon={<EventIcon />} iconPosition="start" />
       <Tab label="Scout Custody" value="custody" icon={<PeopleIcon />} iconPosition="start" />
       <Tab label="Order Fulfillment" value="orders" icon={<FulfillmentIcon />} iconPosition="start" />
       <Tab label="Scout Credits" value="credits" icon={<CreditsIcon />} iconPosition="start" />
       <Tab label="Movement History" value="movements" icon={<MovementIcon />} iconPosition="start" />
       {showWeOweTab && (
-        <Tab label="We Owe" value="weOwe" icon={<WeOweIcon />} iconPosition="start" />
+        <Tab label="We Owe" value="we-owe" icon={<WeOweIcon />} iconPosition="start" />
       )}
     </Tabs>
   </Box>
@@ -234,7 +258,7 @@ const SecondaryTabSections: React.FC<SecondaryTabSectionsProps> = ({
   if (tab === 'orders') {
     return <OrderFulfillmentSection unitCampaignId={unitCampaignId} onInventoryChanged={refetchInventory} />;
   }
-  if (tab === 'showSells') {
+  if (tab === 'show-sells') {
     return (
       <ShowAndSellsSection
         unitId={unitId}
@@ -245,7 +269,7 @@ const SecondaryTabSections: React.FC<SecondaryTabSectionsProps> = ({
       />
     );
   }
-  if (tab === 'weOwe') {
+  if (tab === 'we-owe') {
     return <WeOweSection unitCampaignId={unitCampaignId} onInventoryChanged={refetchInventory} />;
   }
   return <ScoutCreditsSection unitCampaignId={unitCampaignId} />;
@@ -316,6 +340,8 @@ interface CampaignDetailViewProps {
   inventory: InventorySnapshot;
   campaign: GqlUnitCampaign;
   unitCampaignId: string;
+  tab: CampaignTabValue;
+  onTabChange: (event: SyntheticEvent, newValue: string) => void;
   showAndSells: ShowAndSellEventRow[];
   onBackToUnits: () => void;
   onBackToUnit: () => void;
@@ -329,19 +355,18 @@ const CampaignDetailView: React.FC<CampaignDetailViewProps> = ({
   inventory,
   campaign,
   unitCampaignId,
+  tab,
+  onTabChange,
   showAndSells,
   onBackToUnits,
   onBackToUnit,
   onOpenReports,
   refetchInventory,
 }) => {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const tab = parseCampaignTab(searchParams.get('tab'));
-
   // We Owe is opt-in: the tab shows once a campaign event has enabled it, or
   // once inventory carries We Owe activity (the position backstop keeps the
   // tab reachable while the event list loads or if its query fails). A
-  // directly-opened ?tab=weOwe link keeps the tab visible, and
+  // directly-opened /we-owe path segment keeps the tab visible, and
   // ShowAndSellsSection's list refetch flows through the shared cache, so
   // enabling We Owe on an event reveals the tab without a reload.
   const hasWeOwe = hasWeOweActivity(showAndSells, inventory.positions, tab);
@@ -357,14 +382,6 @@ const CampaignDetailView: React.FC<CampaignDetailViewProps> = ({
       campaignId: membership.campaignId,
       sellerName: membership.sellerName,
     }));
-
-  // The tab lives in the URL (?tab=...) so refreshes and links preserve it;
-  // any other query parameters survive the update untouched.
-  const handleTabChange = (_event: SyntheticEvent, newValue: string) => {
-    const nextParams = new URLSearchParams(searchParams);
-    nextParams.set('tab', newValue);
-    setSearchParams(nextParams);
-  };
 
   return (
     <Box>
@@ -392,7 +409,7 @@ const CampaignDetailView: React.FC<CampaignDetailViewProps> = ({
           </Stack>
         }
       />
-      <CampaignTabs tabValue={tab} onTabChange={handleTabChange} showWeOweTab={hasWeOwe} />
+      <CampaignTabs tabValue={tab} onTabChange={onTabChange} showWeOweTab={hasWeOwe} />
       <TabSections
         tab={tab}
         unitId={unit.unitId}
@@ -415,10 +432,15 @@ const blockingQueryError = (
 ): Error | undefined => (pieces === null ? error : undefined);
 
 export const UnitCampaignDetailPage: React.FC = () => {
-  const params = useParams<{ unitId?: string; unitCampaignId?: string }>();
+  const params = useParams<{ unitId?: string; unitCampaignId?: string; tab?: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const unitId = decodeUrlParam(params.unitId);
-  const unitCampaignId = decodeUrlParam(params.unitCampaignId);
+  // The route carries the bare campaign UUID; reconstruct the UC#<unitId>#<uuid>
+  // database composite for every GraphQL query and child component, so the
+  // internal prefix never appears in the URL.
+  const unitCampaignId = ensureUnitCampaignId(unitId, decodeUrlParam(params.unitCampaignId));
+  const tab = parseCampaignTab(params.tab);
 
   const unitQuery = useQuery<{ unit: GqlUnitFieldsFragment | null }>(GET_UNIT, {
     variables: { unitId },
@@ -440,6 +462,19 @@ export const UnitCampaignDetailPage: React.FC = () => {
     skip: !unitCampaignId,
     fetchPolicy: 'cache-and-network',
   });
+
+  // Legacy ?tab=... links keep working: redirect once, silently, into the
+  // canonical clean path (replace, so Back does not bounce between the two
+  // spellings). Pure URL normalization — independent of the query results.
+  const legacyTab = legacyTabSegment(searchParams, params.tab);
+  if (legacyTab !== null) {
+    return (
+      <Navigate
+        to={`/units/${unitId}/campaigns/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}/${encodeURIComponent(legacyTab)}`}
+        replace
+      />
+    );
+  }
 
   const unit = queriedUnit(unitQuery.data);
   const inventory = queriedInventory(inventoryQuery.data);
@@ -475,6 +510,17 @@ export const UnitCampaignDetailPage: React.FC = () => {
       inventory={pieces.inventory}
       campaign={pieces.campaign}
       unitCampaignId={unitCampaignId}
+      tab={tab}
+      // The tab lives in the URL as a clean kebab-case path segment, so
+      // refreshes and links preserve it — zero query strings. The campaign
+      // segment is the bare UUID (toUnitCampaignUrlId strips any composite
+      // prefix), never the UC# form.
+      onTabChange={(_event: SyntheticEvent, newValue: string) => {
+        void navigate(
+          `/units/${unitId}/campaigns/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}/${newValue}`,
+          { replace: true },
+        );
+      }}
       showAndSells={queriedShowAndSells(showAndSellsQuery.data)}
       onBackToUnits={() => {
         void navigate('/units');
@@ -483,9 +529,7 @@ export const UnitCampaignDetailPage: React.FC = () => {
         void navigate(`/units/${unitId}`);
       }}
       onOpenReports={() => {
-        void navigate(
-          `/campaign-reports?unitId=${encodeURIComponent(unitId)}&unitCampaignId=${encodeURIComponent(unitCampaignId)}`,
-        );
+        void navigate(`/campaign-reports/unit/${unitId}/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}`);
       }}
       refetchInventory={() => {
         void inventoryQuery.refetch().catch(() => undefined);

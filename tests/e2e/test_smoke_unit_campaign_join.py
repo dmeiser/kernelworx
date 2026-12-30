@@ -9,15 +9,15 @@ Walkthrough coverage (the user-reported dead ends, end to end):
   join (deterministic, idempotent, same transaction as the membership write),
   so a zero-campaign profile joins just like one with a matching campaign.
 * The unit admin's join-invite presentation shows a scannable QR encoding the
-  canonical invite URL (``{origin}/join?code={joinCode}``), the visible join
+  canonical invite URL (``{origin}/join/{joinCode}``), the visible join
   code, and working Copy Code / Copy Link actions. The QR *payload* itself is
   validated in the frontend suite (exact-string capture plus a real
   encode/decode round trip — tests/components/units/
   UnitCampaignJoinInviteDialog.test.tsx and tests/lib/
   unitCampaignJoinQrPayload.test.ts); the browser asserts the QR image, the
   canonical URL text, and the clipboard actions.
-* ``/accept-invite?mode=unit-campaign&code=...`` accepts a Unit Campaign
-  invite through the shared join workflow (the same component ``/join``
+* ``/accept-invite/unit-campaign/<code>`` accepts a Unit Campaign invite
+  through the shared join workflow (the same component ``/join/<code>``
   renders) and completes the one-click join.
 * Membership persistence survives a hard page reload.
 
@@ -156,7 +156,7 @@ def test_join_invite_dialog_shows_qr_code_and_copy_actions(owner_page: Page, _jo
     # The visible join code and the canonical invite URL the QR encodes.
     text = units.join_invite_dialog_text()
     assert join_code in text, f"The dialog must show the visible join code; got: {text!r}"
-    assert f"/join?code={join_code}" in text, f"The dialog must show the canonical invite URL; got: {text!r}"
+    assert f"/join/{join_code}" in text, f"The dialog must show the canonical invite URL; got: {text!r}"
 
     # Copy Code / Copy Link write the exact values to the clipboard.
     owner_page.context.grant_permissions(["clipboard-read", "clipboard-write"])
@@ -165,10 +165,8 @@ def test_join_invite_dialog_shows_qr_code_and_copy_actions(owner_page: Page, _jo
     assert copied_code == join_code, f"Copy Code must copy the join code; got: {copied_code!r}"
 
     units.copy_join_link()
-    copied_link = _read_clipboard_until(owner_page, f"/join?code={join_code}")
-    assert copied_link.endswith(f"/join?code={join_code}"), (
-        f"Copy Link must copy the canonical URL; got: {copied_link!r}"
-    )
+    copied_link = _read_clipboard_until(owner_page, f"/join/{join_code}")
+    assert copied_link.endswith(f"/join/{join_code}"), f"Copy Link must copy the canonical URL; got: {copied_link!r}"
 
     dialog.get_by_role("button", name="Close", exact=True).click()
     expect(dialog).to_be_hidden(timeout=10_000)

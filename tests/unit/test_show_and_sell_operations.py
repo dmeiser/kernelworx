@@ -19,6 +19,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import pytest
 
 from src.handlers import show_and_sell_operations as ops
+from src.handlers import show_and_sell_schedule_ops as schedule_ops
 from src.handlers import show_and_sell_store as store
 from src.storage import uow
 from src.utils.dynamodb import tables
@@ -27,6 +28,11 @@ from src.utils.errors import AppError, ErrorCode
 UNIT = "unit-1"
 SUB = "caller-sub-1"
 DB_CALLER = f"ACCOUNT#{SUB}"
+# A second, grant-less caller: the scout participant whose own profile is the
+# only write proof the non-admin signup/cancel paths accept.
+SCOUT_SUB = "scout-sub-1"
+SCOUT_DB_CALLER = f"ACCOUNT#{SCOUT_SUB}"
+SCOUT_PROFILE = "PROFILE#scout-1"
 PROFILE_ID = "PROFILE#p1"
 OTHER_PROFILE = "PROFILE#p2"
 CAMPAIGN_ID = "CAMPAIGN#camp-1"
@@ -44,13 +50,19 @@ GUARD_SK = "GUARD"
 # against the wall clock; the ACTIVE-window tests compute around ``now``.
 F_0900 = "2099-01-10T09:00:00.000000Z"
 F_1000 = "2099-01-10T10:00:00.000000Z"
+F_1100 = "2099-01-10T11:00:00.000000Z"
 F_1200 = "2099-01-10T12:00:00.000000Z"
+F_1300 = "2099-01-10T13:00:00.000000Z"
 F_1330 = "2099-01-10T13:30:00.000000Z"
+F_1400 = "2099-01-10T14:00:00.000000Z"
 F_1500 = "2099-01-10T15:00:00.000000Z"
 F_1600 = "2099-01-10T16:00:00.000000Z"
+F_1700 = "2099-01-10T17:00:00.000000Z"
 FAR_FUTURE = "2099-03-01T09:00:00.000000Z"
 FAR_END = "2099-03-01T12:00:00.000000Z"
 P_0900 = "2000-01-10T09:00:00.000000Z"
+P_1000 = "2000-01-10T10:00:00.000000Z"
+P_1100 = "2000-01-10T11:00:00.000000Z"
 P_1200 = "2000-01-10T12:00:00.000000Z"
 FEB_FUTURE = "2099-02-01T09:00:00.000000Z"
 FEB_END = "2099-02-01T12:00:00.000000Z"
@@ -357,6 +369,34 @@ def _seed_commitment(profile_id: str, event_id: str, slot_id: str, *, start_at: 
     )
 
 
+def _seed_membership(*, profile_id: str = PROFILE_ID, campaign_id: str = CAMPAIGN_ID) -> None:
+    """Seed one ACTIVE membership row tying a scout profile to the unit campaign."""
+    tables.units.put_item(
+        Item={
+            "pk": f"UNIT#{UNIT}",
+            "sk": f"{UC_SK}#MEMBER#{profile_id}",
+            "profileId": profile_id,
+            "unitCampaignId": UC_ID,
+            "unitId": UNIT,
+            "campaignId": campaign_id,
+            "status": "ACTIVE",
+            "version": 1,
+        }
+    )
+
+
+def _seed_scout_stack() -> None:
+    """The grant-less scout stack: unit metadata + campaign row, the scout's own
+    profile row, and their membership -- no admin grant for ``SCOUT_SUB``.
+    """
+    _seed_metadata()
+    _seed_uc_row()
+    tables.profiles.put_item(
+        Item={"ownerAccountId": SCOUT_DB_CALLER, "profileId": SCOUT_PROFILE, "sellerName": "Scout Sam"}
+    )
+    _seed_membership(profile_id=SCOUT_PROFILE)
+
+
 def _seed_sale(event_id: str, sale_id: str, *, status: str = "ACTIVE", we_owe_qty: int = 0) -> None:
     """Seed one SALE#<eventId>#<saleId> row carrying a single We Owe line item."""
     item: Dict[str, Any] = {
@@ -513,6 +553,81 @@ def _assign_input(
         "showAndSellId": event_id,
         "expectedVersion": expected,
         "items": [{"productId": product_id, "quantity": quantity}],
+        "idempotencyKey": key,
+    }
+
+
+def _signup_input(
+    event_id: str,
+    *,
+    key: str = "signup-1",
+    profile: str = "p1",
+    slot: str = "slot-1",
+    campaign: str = "camp-1",
+) -> Dict[str, Any]:
+    """signupScoutForShowAndSellSlot arguments for one scout slot."""
+    return {
+        "showAndSellId": event_id,
+        "profileId": profile,
+        "campaignId": campaign,
+        "slotId": slot,
+        "idempotencyKey": key,
+    }
+
+
+def _cancel_signup_input(
+    event_id: str,
+    *,
+    key: str = "cancel-signup-1",
+    expected: int = 1,
+    profile: str = "p1",
+    slot: str = "slot-1",
+) -> Dict[str, Any]:
+    """cancelShowAndSellSignup arguments for one scout signup."""
+    return {
+        "showAndSellId": event_id,
+        "profileId": profile,
+        "slotId": slot,
+        "expectedVersion": expected,
+        "idempotencyKey": key,
+    }
+
+
+def _confirm_work_input(
+    event_id: str,
+    *,
+    key: str = "confirm-1",
+    expected: int = 1,
+    work: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """confirmShowAndSellWork arguments; the default confirms one zero-minute entry."""
+    return {
+        "showAndSellId": event_id,
+        "work": work if work is not None else [{"slotId": "slot-1", "profileId": "p1", "actualMinutes": 0}],
+        "expectedVersion": expected,
+        "idempotencyKey": key,
+    }
+
+
+def _create_slots_input(
+    event_id: str,
+    *,
+    key: str = "slots-1",
+    expected: int = 1,
+    items: Any = None,
+) -> Dict[str, Any]:
+    """createShowAndSellSlots arguments; the default carries three one-hour slots
+    inside the default three-hour event window.
+    """
+    default_items: List[Dict[str, Any]] = [
+        {"label": "Morning", "startAt": F_1200, "endAt": F_1300, "capacity": 5},
+        {"startAt": F_1300, "endAt": F_1400, "capacity": 3},
+        {"label": "  Afternoon  ", "startAt": F_1400, "endAt": F_1500, "capacity": 2},
+    ]
+    return {
+        "showAndSellId": event_id,
+        "slots": items if items is not None else default_items,
+        "expectedEventVersion": expected,
         "idempotencyKey": key,
     }
 
@@ -2354,6 +2469,445 @@ class TestAssignShowAndSellInventory:
         assert _ledger_row("EVENT#evt-assign-replay")["version"] == 2
 
 
+class TestCreateShowAndSellSlots:
+    """createShowAndSellSlots: the atomic bulk slot-creation mutation.
+
+    One version-guarded event-row update carries every new slot; the whole
+    batch validates before anything is queued, and the idempotency marker
+    makes a retried request replay the stored result instead of appending the
+    batch a second time.
+    """
+
+    def test_happy_path_creates_every_slot_atomically(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-slots", start_at=F_0900, end_at=F_1700, slots=[])
+        items = [
+            {"label": "Shift 1", "startAt": F_0900, "endAt": F_1100, "capacity": 4},
+            {"startAt": F_1100, "endAt": F_1300, "capacity": 4},
+            {"label": "  Shift 3  ", "startAt": F_1300, "endAt": F_1500, "capacity": 4},
+            {"startAt": F_1500, "endAt": F_1700, "capacity": 4},
+        ]
+        result = schedule_ops.create_show_and_sell_slots(_create_slots_input("evt-slots", items=items), SUB)
+        assert result["version"] == 2
+        assert len(result["slots"]) == 4
+        for slot in result["slots"]:
+            assert slot["activeCount"] == 0
+            assert slot["version"] == 1
+            assert _CANONICAL_TS.match(slot["startAt"])
+            assert _CANONICAL_TS.match(slot["endAt"])
+        assert result["slots"][0]["label"] == "Shift 1"
+        assert result["slots"][1]["label"] is None
+        assert result["slots"][2]["label"] == "Shift 3"  # trimmed, like the single-slot path
+        assert result["slots"][3]["label"] is None
+        assert len({slot["slotId"] for slot in result["slots"]}) == 4  # unique ids
+        row = _ledger_row("EVENT#evt-slots")
+        assert row is not None
+        assert len(row["slots"]) == 4
+        assert row["version"] == 2
+        assert _idem_marker("createShowAndSellSlots", "slots-1") is not None
+
+    def test_replay_returns_the_stored_result(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-slots-replay", slots=[])
+        payload = _create_slots_input("evt-slots-replay")
+        first = schedule_ops.create_show_and_sell_slots(payload, SUB)
+        second = schedule_ops.create_show_and_sell_slots(payload, SUB)
+        assert second == first
+        row = _ledger_row("EVENT#evt-slots-replay")
+        assert row is not None
+        assert len(row["slots"]) == 3  # the replay did not append the batch again
+        assert row["version"] == 2
+
+    def test_stale_expected_event_version_conflicts(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-slots-stale", version=1, slots=[])
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: schedule_ops.create_show_and_sell_slots(_create_slots_input("evt-slots-stale", expected=0), SUB),
+        )
+        assert error.message == "Concurrent modification conflict"
+        row = _ledger_row("EVENT#evt-slots-stale")
+        assert row is not None
+        assert row["version"] == 1  # nothing landed
+        assert not row.get("slots")
+
+    def test_locked_event_refuses(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-slots-locked", status="FINALIZED", slots=[])
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: schedule_ops.create_show_and_sell_slots(_create_slots_input("evt-slots-locked"), SUB),
+        )
+        assert error.message == "Cannot create slots on a FINALIZED Show & Sell event"
+
+    def test_empty_or_missing_slot_list_refused(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-slots-empty", slots=[])
+        for items in ([], "09:00-10:00", None):
+            payload = _create_slots_input("evt-slots-empty", items=items)
+            if items is None:
+                payload.pop("slots")  # a missing "slots" argument resolves to None
+            error = _expect_app_error(
+                ErrorCode.INVALID_INPUT,
+                lambda: schedule_ops.create_show_and_sell_slots(payload, SUB),
+            )
+            assert error.message == "At least one slot is required"
+
+    def test_non_dict_item_refused(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-slots-bad-item", slots=[])
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: schedule_ops.create_show_and_sell_slots(
+                _create_slots_input("evt-slots-bad-item", items=["nope"]), SUB
+            ),
+        )
+        assert error.message == "Each slot item must be an object"
+
+    def test_over_max_slots_refused(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        full = [_slot(f"slot-{i}", F_1200, F_1300, capacity=1) for i in range(20)]
+        _seed_event("evt-slots-full", slots=full)
+        one_item = [{"startAt": F_1300, "endAt": F_1400, "capacity": 2}]
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: schedule_ops.create_show_and_sell_slots(_create_slots_input("evt-slots-full", items=one_item), SUB),
+        )
+        assert error.message == "Show & Sell events support at most 20 slots"
+
+    def test_item_outside_event_window_refused(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-slots-window", slots=[])
+        outside = [{"startAt": F_1000, "endAt": F_1200, "capacity": 2}]  # starts before the event window
+        error = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: schedule_ops.create_show_and_sell_slots(
+                _create_slots_input("evt-slots-window", items=outside), SUB
+            ),
+        )
+        assert error.message == "Slot window must run forward and sit inside the event window"
+
+    def test_non_admin_caller_denied(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-slots-no-grant", slots=[])
+        error = _expect_app_error(
+            ErrorCode.NOT_FOUND,
+            lambda: schedule_ops.create_show_and_sell_slots(_create_slots_input("evt-slots-no-grant"), "no-grant-sub"),
+        )
+        assert error.message == "Unit not found"
+        row = _ledger_row("EVENT#evt-slots-no-grant")
+        assert row is not None
+        assert row["version"] == 1  # the denial wrote nothing
+
+
+class TestScheduleMutationGuards:
+    """The signup/cancel/confirm-work guard branches and the replay paths of the
+    schedule mutations: the failure arcs the happy-path suites never reach.
+    """
+
+    def test_signup_happy_path_admin(self, dynamodb_table: Any) -> None:
+        # A unit admin signs a scout up on any unlocked event: the self-service
+        # window gate returns immediately for the admin path.
+        _seed_full_stack()
+        _seed_membership()
+        _seed_event("evt-signup", slots=[_slot("slot-1", F_1200, F_1300, capacity=5)])
+        view = schedule_ops.signup_scout_for_show_and_sell_slot(_signup_input("evt-signup"), SUB)
+        assert view["status"] == "ACTIVE"
+        assert view["version"] == 1
+        assert view["profileId"] == PROFILE_ID
+        row = _ledger_row("EVENT#evt-signup")
+        assert row is not None
+        assert row["slots"][0]["activeCount"] == 1
+
+    def test_signup_without_membership_is_not_found(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-signup-no-membership", slots=[_slot("slot-1", F_1200, F_1300, capacity=5)])
+        error = _expect_app_error(
+            ErrorCode.NOT_FOUND,
+            lambda: schedule_ops.signup_scout_for_show_and_sell_slot(_signup_input("evt-signup-no-membership"), SUB),
+        )
+        assert error.message == "Scout is not an active member of this unit campaign"
+
+    def test_signup_membership_of_a_different_campaign_conflicts(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_membership(campaign_id="CAMPAIGN#camp-2")
+        _seed_event("evt-signup-foreign-campaign", slots=[_slot("slot-1", F_1200, F_1300, capacity=5)])
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: schedule_ops.signup_scout_for_show_and_sell_slot(_signup_input("evt-signup-foreign-campaign"), SUB),
+        )
+        assert error.message == "The scout's membership is tied to a different seller campaign"
+
+    def test_signup_over_an_existing_active_signup_conflicts(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_membership()
+        _seed_event("evt-signup-dupe", slots=[_slot("slot-1", F_1200, F_1300, capacity=5, active_count=1)])
+        _seed_signup("evt-signup-dupe", "slot-1", PROFILE_ID)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: schedule_ops.signup_scout_for_show_and_sell_slot(_signup_input("evt-signup-dupe"), SUB),
+        )
+        assert error.message == "The scout is already signed up for this slot"
+
+    def test_signup_for_a_missing_or_full_slot_conflicts(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_membership()
+        _seed_event("evt-signup-full", slots=[_slot("slot-1", F_1200, F_1300, capacity=1, active_count=1)])
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: schedule_ops.signup_scout_for_show_and_sell_slot(_signup_input("evt-signup-full"), SUB),
+        )
+        assert error.message == "The slot does not exist or is already full"
+        # A slot the event does not carry refuses the same way.
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: schedule_ops.signup_scout_for_show_and_sell_slot(
+                _signup_input("evt-signup-full", slot="ghost"), SUB
+            ),
+        )
+        assert error.message == "The slot does not exist or is already full"
+
+    def test_signup_overlapping_another_commitment_conflicts(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_membership()
+        _seed_event("evt-signup-conflict", slots=[_slot("slot-1", F_1200, F_1300, capacity=5)])
+        _seed_commitment(PROFILE_ID, "other-event", "other-slot", start_at=F_1200, end_at=F_1500)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: schedule_ops.signup_scout_for_show_and_sell_slot(_signup_input("evt-signup-conflict"), SUB),
+        )
+        assert error.message == f"Scout {PROFILE_ID} already has a commitment overlapping this window"
+
+    def test_signup_replay(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_membership()
+        _seed_event("evt-signup-replay", slots=[_slot("slot-1", F_1200, F_1300, capacity=5)])
+        payload = _signup_input("evt-signup-replay")
+        first = schedule_ops.signup_scout_for_show_and_sell_slot(payload, SUB)
+        second = schedule_ops.signup_scout_for_show_and_sell_slot(payload, SUB)
+        assert second == first
+        row = _ledger_row("EVENT#evt-signup-replay")
+        assert row is not None
+        assert row["slots"][0]["activeCount"] == 1  # the replay did not double-count
+
+    def test_scout_signup_on_an_ended_event_is_refused(self, dynamodb_table: Any) -> None:
+        # The scout's own write needs a SCHEDULED or ACTIVE event: a past window
+        # (ENDED) refuses even though the event is not locked.
+        _seed_scout_stack()
+        _seed_event(
+            "evt-signup-ended",
+            start_at=P_0900,
+            end_at=P_1200,
+            slots=[_slot("slot-1", P_0900, P_1000, capacity=5)],
+        )
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: schedule_ops.signup_scout_for_show_and_sell_slot(
+                _signup_input("evt-signup-ended", profile="scout-1"), SCOUT_SUB
+            ),
+        )
+        assert error.message == "Scouts can only sign up on a SCHEDULED or ACTIVE Show & Sell event, not ENDED"
+
+    def test_scout_signup_for_a_started_slot_is_refused(self, dynamodb_table: Any) -> None:
+        # An ACTIVE event accepts admin writes, but a scout's own signup needs a
+        # slot whose start is still ahead.
+        _seed_scout_stack()
+        start_at, end_at = _now_window()
+        started = store.canonical_utc_iso(datetime.now(timezone.utc) - timedelta(minutes=30))
+        ahead = store.canonical_utc_iso(datetime.now(timezone.utc) + timedelta(minutes=30))
+        _seed_event(
+            "evt-signup-started", start_at=start_at, end_at=end_at, slots=[_slot("slot-1", started, ahead, capacity=5)]
+        )
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: schedule_ops.signup_scout_for_show_and_sell_slot(
+                _signup_input("evt-signup-started", profile="scout-1"), SCOUT_SUB
+            ),
+        )
+        assert error.message == "Scouts can only sign up for a slot that has not started yet"
+
+    def test_cancel_of_a_missing_or_stale_signup_conflicts(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_membership()
+        _seed_event("evt-cancel-missing", slots=[_slot("slot-1", F_1200, F_1300, capacity=5)])
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: schedule_ops.cancel_show_and_sell_signup(_cancel_signup_input("evt-cancel-missing"), SUB),
+        )
+        assert error.message == "The signup is missing, already cancelled, or its version has changed"
+        # A stale expectedVersion refuses the same way.
+        _seed_signup("evt-cancel-missing", "slot-1", PROFILE_ID)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: schedule_ops.cancel_show_and_sell_signup(
+                _cancel_signup_input("evt-cancel-missing", expected=0), SUB
+            ),
+        )
+        assert error.message == "The signup is missing, already cancelled, or its version has changed"
+
+    def test_cancel_of_an_orphaned_signup_stays_available(self, dynamodb_table: Any) -> None:
+        # The event no longer carries the slot: an orphaned signup is still
+        # cancellable by its scout (there is no start to judge), and the
+        # commitment delete is skipped because the slot's window is unknown.
+        _seed_scout_stack()
+        _seed_event("evt-cancel-orphan", slots=[])
+        _seed_signup("evt-cancel-orphan", "slot-gone", SCOUT_PROFILE)
+        view = schedule_ops.cancel_show_and_sell_signup(
+            _cancel_signup_input("evt-cancel-orphan", profile="scout-1", slot="slot-gone"), SCOUT_SUB
+        )
+        assert view["status"] == "CANCELLED"
+        assert view["version"] == 2
+
+    def test_cancel_replay(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_membership()
+        _seed_event("evt-cancel-replay", slots=[_slot("slot-1", F_1200, F_1300, capacity=5, active_count=1)])
+        _seed_signup("evt-cancel-replay", "slot-1", PROFILE_ID)
+        payload = _cancel_signup_input("evt-cancel-replay")
+        first = schedule_ops.cancel_show_and_sell_signup(payload, SUB)
+        second = schedule_ops.cancel_show_and_sell_signup(payload, SUB)
+        assert second == first
+        assert second["status"] == "CANCELLED"
+
+    def test_confirm_work_without_an_active_signup_is_not_found(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event(
+            "evt-confirm-missing", start_at=P_0900, end_at=P_1200, slots=[_slot("slot-1", P_0900, P_1000, capacity=5)]
+        )
+        error = _expect_app_error(
+            ErrorCode.NOT_FOUND,
+            lambda: schedule_ops.confirm_show_and_sell_work(_confirm_work_input("evt-confirm-missing"), SUB),
+        )
+        assert error.message == "No active signup for slot slot-1"
+
+    def test_confirm_work_views_every_active_signup_once_per_scout(self, dynamodb_table: Any) -> None:
+        # The same scout holds two slots of the event: the seller-name lookup
+        # runs once, and the second view hits the memoized cache.
+        _seed_full_stack()
+        _seed_event(
+            "evt-confirm-two",
+            start_at=P_0900,
+            end_at=P_1200,
+            slots=[
+                _slot("slot-1", P_0900, P_1000, capacity=5, active_count=1),
+                _slot("slot-2", P_1000, P_1100, capacity=5, active_count=1),
+            ],
+        )
+        _seed_signup("evt-confirm-two", "slot-1", PROFILE_ID)
+        _seed_signup("evt-confirm-two", "slot-2", PROFILE_ID)
+        payload = _confirm_work_input(
+            "evt-confirm-two",
+            work=[
+                {"slotId": "slot-1", "profileId": "p1", "actualMinutes": 30},
+                {"slotId": "slot-2", "profileId": "p1", "actualMinutes": 30},
+            ],
+        )
+        signups = schedule_ops.confirm_show_and_sell_work(payload, SUB)
+        assert len(signups) == 2
+        assert {signup["slotId"] for signup in signups} == {"slot-1", "slot-2"}
+        assert all(signup["actualMinutes"] == 30 for signup in signups)
+
+    def test_confirm_work_replay(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event(
+            "evt-confirm-replay",
+            start_at=P_0900,
+            end_at=P_1200,
+            slots=[_slot("slot-1", P_0900, P_1000, capacity=5, active_count=1)],
+        )
+        _seed_signup("evt-confirm-replay", "slot-1", PROFILE_ID)
+        payload = _confirm_work_input(
+            "evt-confirm-replay", work=[{"slotId": "slot-1", "profileId": "p1", "actualMinutes": 30}]
+        )
+        first = schedule_ops.confirm_show_and_sell_work(payload, SUB)
+        second = schedule_ops.confirm_show_and_sell_work(payload, SUB)
+        assert second == first
+        assert len(second) == 1
+
+    def test_upsert_replay(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-upsert-replay", slots=[])
+        payload = {
+            "showAndSellId": "evt-upsert-replay",
+            "label": "Morning",
+            "startAt": F_1200,
+            "endAt": F_1300,
+            "capacity": 5,
+            "expectedEventVersion": 1,
+            "idempotencyKey": "upsert-1",
+        }
+        first = schedule_ops.upsert_show_and_sell_slot(payload, SUB)
+        second = schedule_ops.upsert_show_and_sell_slot(payload, SUB)
+        assert second == first
+        row = _ledger_row("EVENT#evt-upsert-replay")
+        assert row is not None
+        assert len(row["slots"]) == 1  # the replay did not append again
+
+    def test_delete_replay(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_event("evt-delete-replay", slots=[_slot("slot-1", F_1200, F_1300, capacity=5)])
+        payload = {
+            "showAndSellId": "evt-delete-replay",
+            "slotId": "slot-1",
+            "expectedVersion": 1,
+            "idempotencyKey": "delete-1",
+        }
+        first = schedule_ops.delete_show_and_sell_slot(payload, SUB)
+        second = schedule_ops.delete_show_and_sell_slot(payload, SUB)
+        assert second == first
+        row = _ledger_row("EVENT#evt-delete-replay")
+        assert row is not None
+        assert row["slots"] == []
+        assert row["version"] == 2
+
+    def test_slot_move_of_the_end_only_reuses_the_commitment_key(self, dynamodb_table: Any) -> None:
+        # A same-start window edit moves only the slot's end: the commitment's
+        # sort key carries the start, so no delete fires -- the put replaces it.
+        _seed_full_stack()
+        _seed_membership()
+        _seed_event("evt-slot-end-only-move", slots=[_slot("slot-1", F_1200, F_1330, capacity=5, active_count=1)])
+        _seed_signup("evt-slot-end-only-move", "slot-1", PROFILE_ID, actual_minutes=30)
+        _seed_commitment(PROFILE_ID, "evt-slot-end-only-move", "slot-1", start_at=F_1200, end_at=F_1330)
+        payload = {
+            "showAndSellId": "evt-slot-end-only-move",
+            "slotId": "slot-1",
+            "startAt": F_1200,
+            "endAt": F_1300,
+            "capacity": 5,
+            "expectedSlotVersion": 1,
+            "expectedEventVersion": 1,
+            "idempotencyKey": "slot-end-only-move-1",
+        }
+        view = schedule_ops.upsert_show_and_sell_slot(payload, SUB)
+        slot = view["slots"][0]
+        assert slot["startAt"] == F_1200
+        assert slot["endAt"] == F_1300
+        assert slot["version"] == 2
+        row = _ledger_row("EVENT#evt-slot-end-only-move")
+        assert row is not None
+        assert row["version"] == 2
+
+    def test_slot_window_cannot_drop_below_confirmed_work(self, dynamodb_table: Any) -> None:
+        _seed_full_stack()
+        _seed_membership()
+        _seed_event("evt-slot-shrink", slots=[_slot("slot-1", F_1200, F_1330, capacity=5, active_count=1)])
+        _seed_signup("evt-slot-shrink", "slot-1", PROFILE_ID, actual_minutes=90)
+        payload = {
+            "showAndSellId": "evt-slot-shrink",
+            "slotId": "slot-1",
+            "startAt": F_1200,
+            "endAt": F_1300,
+            "capacity": 5,
+            "expectedSlotVersion": 1,
+            "expectedEventVersion": 1,
+            "idempotencyKey": "slot-shrink-1",
+        }
+        error = _expect_app_error(ErrorCode.CONFLICT, lambda: schedule_ops.upsert_show_and_sell_slot(payload, SUB))
+        assert (
+            error.message == "Slot window cannot drop below 90 confirmed work minutes: the new window spans 60 minutes"
+        )
+
+
 class TestLambdaHandlerRouter:
     """The decorated router: the caller gate, unknown fields, argument shapes, and query/mutation unwrapping."""
 
@@ -2436,3 +2990,28 @@ class TestLambdaHandlerRouter:
         )
         assert result["status"] == "SCHEDULED"
         assert _lookup_row(result["showAndSellId"]) is not None
+
+    def test_create_show_and_sell_slots_dispatches_through_the_router(self, dynamodb_table: Any) -> None:
+        # The bulk slot-creation field rides the same input-wrapped dispatch as
+        # every other schedule mutation.
+        _seed_full_stack()
+        _seed_event("evt-route-slots", slots=[])
+        result = ops.lambda_handler(
+            {
+                "arguments": {
+                    "input": {
+                        "showAndSellId": "evt-route-slots",
+                        "slots": [{"startAt": F_1200, "endAt": F_1300, "capacity": 5}],
+                        "expectedEventVersion": 1,
+                        "idempotencyKey": "route-slots-1",
+                    }
+                },
+                "identity": {"sub": SUB},
+                "info": {"fieldName": "createShowAndSellSlots"},
+            },
+            None,
+        )
+        assert len(result["slots"]) == 1
+        assert result["version"] == 2
+        row = _ledger_row("EVENT#evt-route-slots")
+        assert row is not None and len(row["slots"]) == 1

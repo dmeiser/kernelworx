@@ -724,6 +724,113 @@ class TestSlotUpsert:
         assert self._upsert(existing_slots=slots, slot_id=SLOT_ID, capacity=4, expected_slot_version=1)["capacity"] == 4
 
 
+class TestBulkSlotCreate:
+    def _bulk(self, **overrides: Any) -> list[dict[str, Any]]:
+        kwargs: dict[str, Any] = {
+            "event_start_at": EVENT_START,
+            "event_end_at": EVENT_END,
+            "existing_slots": [],
+            "items": [
+                {"startAt": "2026-01-15T09:00:00Z", "endAt": "2026-01-15T10:00:00Z", "capacity": 5},
+                {
+                    "label": "  Midday  ",
+                    "startAt": "2026-01-15T10:00:00Z",
+                    "endAt": "2026-01-15T11:00:00Z",
+                    "capacity": 3,
+                },
+            ],
+        }
+        kwargs.update(overrides)
+        return sas.validate_bulk_slot_create(**kwargs)
+
+    def _item(self, **overrides: Any) -> dict[str, Any]:
+        """One bulk slot item in its wire shape; overrides replace individual camelCase keys."""
+        item: dict[str, Any] = {"startAt": "2026-01-15T09:00:00Z", "endAt": "2026-01-15T10:00:00Z", "capacity": 5}
+        item.update(overrides)
+        return item
+
+    def test_batch_returns_one_write_per_item_in_order(self):
+        writes = self._bulk()
+        assert writes == [
+            {
+                "startAt": "2026-01-15T09:00:00.000000Z",
+                "endAt": "2026-01-15T10:00:00.000000Z",
+                "capacity": 5,
+                "label": None,
+            },
+            {
+                "startAt": "2026-01-15T10:00:00.000000Z",
+                "endAt": "2026-01-15T11:00:00.000000Z",
+                "capacity": 3,
+                "label": "Midday",
+            },
+        ]
+
+    def test_a_single_item_batch_is_valid(self):
+        writes = self._bulk(items=[self._item()])
+        assert len(writes) == 1
+        assert writes[0]["capacity"] == 5
+
+    def test_refuses_empty_and_non_list_batches(self):
+        raised = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items=[]))
+        assert raised.message == "At least one slot is required"
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items=None))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items="09:00-10:00"))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items={"startAt": EVENT_START}))
+
+    def test_refuses_a_batch_that_would_breach_the_slot_cap(self):
+        full = [_slot(f"SLOT#s{i}") for i in range(20)]
+        raised = _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: self._bulk(existing_slots=full, items=[self._item()])
+        )
+        assert raised.message == "Show & Sell events support at most 20 slots"
+        # The cap counts existing + new together: 19 existing + 2 new also refuses.
+        almost = [_slot(f"SLOT#s{i}") for i in range(19)]
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: self._bulk(existing_slots=almost, items=[self._item(), self._item()]),
+        )
+
+    def test_a_batch_landing_exactly_on_the_cap_passes(self):
+        almost = [_slot(f"SLOT#s{i}") for i in range(18)]
+        writes = self._bulk(existing_slots=almost, items=[self._item(), self._item()])
+        assert len(writes) == 2
+
+    def test_refuses_non_object_items(self):
+        raised = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items=["09:00-10:00"]))
+        assert raised.message == "Each slot item must be an object"
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items=[None]))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items=[42]))
+
+    def test_every_item_shares_the_upsert_field_validation(self):
+        # Window outside the event window (both ends), backward span, non-whole-minute span.
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: self._bulk(items=[self._item(startAt="2026-01-15T08:30:00Z")])
+        )
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items=[self._item(endAt="2026-01-15T12:30:00Z")]))
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: self._bulk(items=[self._item(startAt="2026-01-15T10:00:00Z", endAt="2026-01-15T09:00:00Z")]),
+        )
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items=[self._item(endAt="2026-01-15T09:00:30Z")]))
+
+    def test_capacity_and_label_bounds_are_enforced_per_item(self):
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items=[self._item(capacity=0)]))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items=[self._item(capacity=101)]))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items=[self._item(capacity=True)]))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items=[self._item(label=5)]))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: self._bulk(items=[self._item(label="l" * 101)]))
+        # A blank label resolves to None, exactly like the single-slot path.
+        assert self._bulk(items=[self._item(label="   ")])[0]["label"] is None
+
+    def test_one_bad_item_refuses_the_whole_batch(self):
+        # The second item is invalid: the batch refuses even though the first is valid.
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: self._bulk(items=[self._item(), self._item(capacity=0)]),
+        )
+
+
 class TestSlotDelete:
     def test_deletes_an_empty_slot(self):
         assert sas.validate_slot_delete([_slot(SLOT_ID)], SLOT_ID) is None

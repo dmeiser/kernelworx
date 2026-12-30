@@ -14,6 +14,7 @@ import PersonIcon from '@mui/icons-material/Person';
 import PaymentIcon from '@mui/icons-material/Payment';
 import InventoryIcon from '@mui/icons-material/Inventory';
 import GroupIcon from '@mui/icons-material/Group';
+import EventIcon from '@mui/icons-material/Event';
 import { PageHeader } from '../components/PageHeader';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -85,7 +86,7 @@ export const HomePage: React.FC = () => {
         Quick Actions
       </Typography>
       <Grid container spacing={3}>
-        <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+        <Grid size={{ xs: 12, sm: 6, md: 4 }}>
           <QuickActionTile
             title="My Scouts"
             description="View and manage your seller profiles."
@@ -95,7 +96,7 @@ export const HomePage: React.FC = () => {
             }}
           />
         </Grid>
-        <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+        <Grid size={{ xs: 12, sm: 6, md: 4 }}>
           <QuickActionTile
             title="Payment Methods"
             description="Set up how buyers can pay you."
@@ -105,7 +106,7 @@ export const HomePage: React.FC = () => {
             }}
           />
         </Grid>
-        <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+        <Grid size={{ xs: 12, sm: 6, md: 4 }}>
           <QuickActionTile
             title="Catalogs"
             description="Browse available product catalogs."
@@ -115,13 +116,23 @@ export const HomePage: React.FC = () => {
             }}
           />
         </Grid>
-        <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+        <Grid size={{ xs: 12, sm: 6, md: 4 }}>
           <QuickActionTile
             title="Units"
             description="View and manage your units."
             icon={<GroupIcon fontSize="large" />}
             onClick={() => {
               void navigate('/units');
+            }}
+          />
+        </Grid>
+        <Grid size={{ xs: 12, sm: 6, md: 4 }}>
+          <QuickActionTile
+            title="Show & Sells"
+            description="Browse events and sign your scouts up for shifts."
+            icon={<EventIcon fontSize="large" />}
+            onClick={() => {
+              void navigate('/show-sells');
             }}
           />
         </Grid>

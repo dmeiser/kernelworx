@@ -13,7 +13,7 @@
  * Every mutation carries a fresh `createIdempotencyKey()`. Each campaign row
  * also offers a *Join Invite* action opening the join-invite presentation
  * (`UnitCampaignJoinInviteDialog`): a scannable QR encoding the canonical
- * `/join?code=...` invite URL, the visible join code, and copy actions.
+ * `/join/<code>` invite URL, the visible join code, and copy actions.
  */
 
 import React, { useEffect, useRef, useState } from 'react';
@@ -39,6 +39,7 @@ import {
   REMOVE_UNIT_CAMPAIGN_MEMBERSHIP,
 } from '../../lib/unitGraphql';
 import { createIdempotencyKey } from '../../lib/idempotency';
+import { toUnitCampaignUrlId } from '../../lib/ids';
 import { useCatalogsData } from '../../hooks/useCatalogsData';
 import { CatalogSection } from '../CatalogSection';
 import { CampaignYearField } from '../CampaignYearField';
@@ -111,9 +112,11 @@ const countActiveMemberships = (campaign: UnitCampaign): number =>
 /** Roster-size label for a campaign row. */
 const getSellerCountLabel = (count: number): string => `${count} ${count === 1 ? 'seller' : 'sellers'}`;
 
-/** The route path to a campaign's inventory & fulfillment detail page. */
+/** The route path to a campaign's inventory & fulfillment detail page: the
+ * bare campaign UUID segment (toUnitCampaignUrlId strips the UC# composite
+ * prefix), so the URL never carries an internal prefix or its encoding. */
 const getCampaignDetailPath = (unitId: string, unitCampaignId: string): string =>
-  `/units/${unitId}/campaigns/${encodeURIComponent(unitCampaignId)}`;
+  `/units/${unitId}/campaigns/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}`;
 
 /** Copies text to the clipboard without awaiting the (fire-and-forget) write. */
 const copyToClipboard = (text: string): void => {

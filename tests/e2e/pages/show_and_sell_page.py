@@ -10,10 +10,11 @@ multi-surface pattern of :mod:`tests.e2e.pages.units_page`:
   ``/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId``
   (``ShowAndSellDetailPage.tsx``) — the *Allocations*, *Slots & Signups*, and
   *Work Confirmation* tabs.
-* The scout campaign opportunities page
-  ``/campaigns/:campaignId/opportunities`` (``ScoutOpportunitiesPage.tsx``) —
-  opportunity cards with per-slot sign-up, cancellation, and the ``.ics``
-  calendar download.
+* The parent Show & Sells hub ``/show-sells`` and its detail view
+  ``/show-sells/:showAndSellId`` (``ScoutOpportunitiesPage.tsx``) — compact
+  event summary cards (an available-slots summary chip plus per-kid signup
+  chips) that drill into a detail view rendering every slot with per-kid
+  sign-up, cancellation, and the ``.ics`` calendar download.
 
 Selector notes:
 
@@ -23,9 +24,10 @@ Selector notes:
   ``h6`` or ``p`` for variant-mapping robustness (the same pattern as
   :mod:`tests.e2e.pages.unit_campaign_page`).  The ancestor depth differs per
   component: the campaign-tab event card's header is a direct child of the
-  card Stack (``ancestor::div[1]``), while the event page's slot cards and
-  the opportunities page's slot rows nest their header one Stack deeper
-  (``ancestor::div[2]``).
+  card Stack (``ancestor::div[1]``), while the event page's slot cards nest
+  their header one Stack deeper (``ancestor::div[2]``).  The Show & Sells
+  detail view's slot cards are MUI ``Card`` components, located by the nearest
+  ``MuiCard-root`` ancestor above the slot's window text.
 * Opportunity cards are MUI ``Card`` components (``div.MuiCard-root``),
   targeted by location-name filtering.
 * The single-day model: the create and edit dialogs' *Date* + *Start*/*End*
@@ -33,8 +35,8 @@ Selector notes:
   with wall-clock strings in the UNIT's timezone (``tests.e2e.utils.unit_time``
   converts the ISO instants under test), so the submitted windows are exactly
   the requested instants regardless of the browser's timezone.  A slot's
-  readable identity on its card and on the opportunities page is its window
-  text (:meth:`ShowAndSellPage.slot_window_text`), never a label — the
+  readable identity on its card and on the Show & Sells detail view is its
+  window text (:meth:`ShowAndSellPage.slot_window_text`), never a label — the
   dialogs collect none.
 * Every MUI ``Alert`` carries ``role="alert"`` and its severity classes carry
   the severity (``MuiAlert-standardWarning``); the over-assignment warning
@@ -86,9 +88,10 @@ class ShowAndSellPage(BasePage):
     """Page object for the Show & Sell scheduling surfaces.
 
     One class serves the campaign's *Show & Sells* tab, the event schedule
-    page's three tabs, and the scout campaign's opportunities page — the
-    surfaces share the event/slot/signup vocabulary but not their routes, so
-    each navigation helper takes the ids its route needs.
+    page's three tabs, and the parent Show & Sells hub (``/show-sells``) with
+    its detail view (``/show-sells/:showAndSellId``) — the surfaces share the
+    event/slot/signup vocabulary but not their routes, so each navigation
+    helper takes the ids its route needs.
 
     Usage::
 
@@ -163,6 +166,19 @@ class ShowAndSellPage(BasePage):
     _NO_SIGNUPS: str = "No signups yet."
     _SLOTS_EMPTY: str = "No slots configured yet."
 
+    # Generate Slots dialog (EventSlotsAndSignupsSection.tsx): the bulk slot
+    # creator.  Start/End arrive prefilled from the event's own wall clock, so
+    # the caller only sets the Slot Length select and Capacity per Slot; the
+    # opt-in shorter-final-slot toggle renders only when the window leaves a
+    # remainder, and the submit button reads "Create N Slots" once the plan is
+    # valid ("Create Slots" while it is not).
+    _GENERATE_SLOTS_BTN: str = "Generate Slots"
+    _GENERATE_SLOTS_DIALOG_TITLE: str = "Generate Slots"
+    _SLOT_LENGTH_LABEL: str = "Slot Length"
+    _CAPACITY_PER_SLOT_LABEL: str = "Capacity per Slot"
+    _INCLUDE_REMAINDER_LABEL: str = "Include shorter final slot"
+    _CREATE_SLOTS_BTN_PATTERN: str = r"Create \d+ Slots"
+
     # Work Confirmation tab (EventWorkSection.tsx).  Work confirmation is
     # gated: a SCHEDULED event shows the info notice and disables the inputs.
     _SAVE_WORK_BTN: str = "Save Work Confirmation"
@@ -171,8 +187,9 @@ class ShowAndSellPage(BasePage):
     _SCHEDULED_WORK_NOTICE: str = "Work confirmation opens once the Show & Sell starts."
     _INFO_ALERT_SELECTOR: str = "[class*='MuiAlert-standardInfo'], [class*='MuiAlert-filledInfo']"
 
-    # Opportunities page (ScoutOpportunitiesPage.tsx).
-    _PAGE_TITLE: str = "Show & Sell Opportunities"
+    # Show & Sells hub (ScoutOpportunitiesPage.tsx): the /show-sells list and
+    # its /show-sells/:showAndSellId detail view.
+    _PAGE_TITLE: str = "Show & Sells"
     _INCLUDE_PAST_LABEL: str = "Include past Show & Sells"
     _SIGNED_UP_CHIP: str = "Signed Up"
     _FULL_CHIP: str = "Full"
@@ -180,6 +197,8 @@ class ShowAndSellPage(BasePage):
     _SIGN_UP_BTN: str = "Sign Up"
     _CANCEL_SIGNUP_BTN_OPPORTUNITY: str = "Cancel Signup"
     _NO_OPPORTUNITIES: str = "No Show & Sell opportunities available right now."
+    _VIEW_SLOTS_BTN: str = "View Slots"
+    _BACK_TO_SELLS_BTN: str = "Back to Show & Sells"
 
     def __init__(self, page: Page, unit_timezone: str = DEFAULT_UNIT_TIMEZONE) -> None:
         """Store the Playwright Page instance and the unit's timezone.
@@ -201,45 +220,65 @@ class ShowAndSellPage(BasePage):
     def goto_campaign(self, unit_id: str, unit_campaign_id: str) -> None:
         """Navigate to the unit campaign detail page and wait for content to load.
 
-        Both ids are URL-encoded so identifiers containing ``#`` are
-        transmitted correctly (the same pattern as
-        :mod:`tests.e2e.pages.units_page`).
+        The unit campaign id is reduced to its BARE UUID segment
+        (``rsplit("#", 1)[-1]``) — the canonical clean URL shape
+        (``/units/:unitId/campaigns/:unitCampaignId``); the page re-composes
+        the ``UC#`` composite internally, so the URL never carries the prefix
+        or its ``UC%23`` encoding.  The unit id is URL-encoded as-is.
 
         Args:
             unit_id: Raw unit identifier string.
-            unit_campaign_id: Raw unit campaign identifier string.
+            unit_campaign_id: Raw unit campaign identifier string — bare UUID
+                or ``UC#`` composite; the bare UUID segment is used.
         """
         enc_unit = urllib.parse.quote(unit_id, safe="")
-        enc_campaign = urllib.parse.quote(unit_campaign_id, safe="")
+        bare_campaign = unit_campaign_id.rsplit("#", 1)[-1]
+        enc_campaign = urllib.parse.quote(bare_campaign, safe="")
         self.navigate(f"/units/{enc_unit}/campaigns/{enc_campaign}")
         self.wait_for_loading()
 
     def goto_event(self, unit_id: str, unit_campaign_id: str, show_and_sell_id: str) -> None:
         """Navigate to one event's schedule page and wait for content to load.
 
+        The unit campaign id is reduced to its BARE UUID segment (the same
+        clean-URL normalization as :meth:`goto_campaign`).
+
         Args:
             unit_id: Raw unit identifier string.
-            unit_campaign_id: Raw unit campaign identifier string.
+            unit_campaign_id: Raw unit campaign identifier string — bare UUID
+                or ``UC#`` composite; the bare UUID segment is used.
             show_and_sell_id: The event's id (as returned by :meth:`open_event`).
         """
         enc_unit = urllib.parse.quote(unit_id, safe="")
-        enc_campaign = urllib.parse.quote(unit_campaign_id, safe="")
+        bare_campaign = unit_campaign_id.rsplit("#", 1)[-1]
+        enc_campaign = urllib.parse.quote(bare_campaign, safe="")
         enc_event = urllib.parse.quote(show_and_sell_id, safe="")
         self.navigate(f"/units/{enc_unit}/campaigns/{enc_campaign}/show-sells/{enc_event}")
         self.wait_for_loading()
 
-    def goto_opportunities(self, campaign_id: str) -> None:
-        """Navigate to a scout campaign's Show & Sell opportunities page.
+    def goto_show_sells(self) -> None:
+        """Navigate to the parent ``/show-sells`` hub and wait for content.
 
-        The page decodes the route param and re-prefixes bare ids
-        (``ensureCampaignId``), so either spelling works.
+        The hub lists every Show & Sell the caller's profiles can see as
+        compact summary cards (an available-slots chip plus per-kid signup
+        chips); each card drills into ``/show-sells/:showAndSellId``.
+        """
+        self.navigate("/show-sells")
+        self.wait_for_loading()
+
+    def goto_opportunities(self, campaign_id: str = "") -> None:
+        """Deprecated alias for :meth:`goto_show_sells`.
+
+        The per-campaign ``/campaigns/:campaignId/opportunities`` route is
+        retired; the parent ``/show-sells`` hub shows every Show & Sell the
+        caller's profiles can see, so *campaign_id* no longer selects anything
+        (it is accepted for call-site continuity and ignored).
 
         Args:
-            campaign_id: The scout seller campaign's id.
+            campaign_id: Vestigial — the hub is campaign-agnostic.
         """
-        enc_campaign = urllib.parse.quote(campaign_id, safe="")
-        self.navigate(f"/campaigns/{enc_campaign}/opportunities")
-        self.wait_for_loading()
+        del campaign_id
+        self.goto_show_sells()
 
     def switch_to_tab(self, label: str) -> None:
         """Click the detail-page tab named *label* and wait for the section.
@@ -662,6 +701,43 @@ class ShowAndSellPage(BasePage):
         self.wait_for_loading()
         expect(self.slot_card(self.slot_window_text(start_at, end_at))).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
 
+    def generate_slots(self, slot_length_label: str, capacity: int, *, include_remainder: bool = False) -> None:
+        """Bulk-create slots through the *Generate Slots* dialog.
+
+        The dialog prefills *Start*/*End* from the event's own wall clock (in
+        the unit's timezone), so untouched inputs generate slots tiling the
+        event's FULL window in whole ``slot_length_label`` steps.  The caller
+        only sets the *Slot Length* select and *Capacity per Slot*; the opt-in
+        *Include shorter final slot* toggle (rendered only when the window
+        leaves a remainder) appends a trailing partial slot.  Every planned
+        slot is created in ONE ``CreateShowAndSellSlots`` mutation under the
+        event's expected version, then the dataset refetches.
+
+        Args:
+            slot_length_label: The *Slot Length* option label to pick (e.g.
+                ``"2 hours"`` — one of the dialog's ``MenuItem`` labels).
+            capacity: Per-slot capacity (1-100), filled into *Capacity per Slot*.
+            include_remainder: When ``True``, opt in to the shorter final slot
+                (only meaningful when the window leaves a remainder; the toggle
+                is clicked only when it renders).
+        """
+        self.get_by_role_button(self._GENERATE_SLOTS_BTN).click()
+        dialog = self.wait_for_dialog(self._GENERATE_SLOTS_DIALOG_TITLE)
+        self._pick_select_option(self._SLOT_LENGTH_LABEL, slot_length_label)
+        dialog.get_by_label(self._CAPACITY_PER_SLOT_LABEL).fill(str(capacity))
+        if include_remainder:
+            toggle = dialog.get_by_text(self._INCLUDE_REMAINDER_LABEL).first
+            expect(toggle).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+            toggle.click()
+        # The submit button carries the planned count ("Create N Slots") only
+        # while the live preview validates the plan, so asserting it enabled
+        # also proves the plan is valid before the write fires.
+        submit = dialog.get_by_role("button", name=re.compile(self._CREATE_SLOTS_BTN_PATTERN))
+        expect(submit).to_be_enabled(timeout=_ROW_TIMEOUT_MS)
+        self._await_write(submit.click, "CreateShowAndSellSlots")
+        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+        self.wait_for_loading()
+
     def edit_slot(self, slot_identity: str, start_at: str, end_at: str, capacity: int, event_start_at: str) -> None:
         """Edit a slot through the *Edit Slot* dialog (fields arrive prefilled).
 
@@ -808,11 +884,16 @@ class ShowAndSellPage(BasePage):
         return alert.inner_text() if alert.is_visible() else ""
 
     # ------------------------------------------------------------------
-    # Opportunities page (scout side)
+    # Show & Sells hub (parent side): /show-sells list + detail view
     # ------------------------------------------------------------------
 
     def opportunity_card(self, location_name: str) -> Locator:
-        """Return the opportunity card for *location_name*.
+        """Return the hub's summary card for *location_name* (the list view).
+
+        The card is the compact ``EventSummaryCard``: the location header, the
+        effective-status chip, the available-slots summary chip ("N slots open"
+        / "Full" / "No slots yet"), the unit + window lines, the per-kid signup
+        chips ("Scout: N slots"), and the *View Slots* action.
 
         Args:
             location_name: The event's location name (the card's header).
@@ -820,50 +901,90 @@ class ShowAndSellPage(BasePage):
         return self.page.locator("div.MuiCard-root").filter(has_text=location_name).first
 
     def has_no_opportunities(self) -> bool:
-        """Return ``True`` when the page renders its empty state."""
+        """Return ``True`` when the hub renders its empty state."""
         return self.page.get_by_text(self._NO_OPPORTUNITIES).first.is_visible()
 
-    def opportunity_slot_row(self, location_name: str, slot_identity: str) -> Locator:
-        """Return the slot row for *slot_identity* inside *location_name*'s card.
+    def open_opportunity(self, location_name: str) -> str:
+        """Drill into *location_name*'s detail view and return its event id.
 
-        The slot's readable identity is its window text ("Mar 1, 2026, 9:00 AM
-        – 11:30 AM"), rendered in the secondary ``<p>`` beside the signup
-        chip — the row carries no label, the dialogs collect none.  The row
-        Stack carrying the *Sign Up* / *Cancel* actions nests one Stack
-        deeper than the card, so it is the second ancestor div above the
-        matched window text.
+        Clicks the summary card's *View Slots* action (the card body is also
+        clickable); the route becomes ``/show-sells/:showAndSellId`` and the
+        detail view renders every slot with its per-kid signup rows.
 
         Args:
-            location_name: The opportunity's location name.
+            location_name: The event's location name (the summary card's header).
+
+        Returns:
+            The decoded ``showAndSellId`` from the detail-page URL.
+        """
+        card = self.opportunity_card(location_name)
+        expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        card.get_by_role("button", name=self._VIEW_SLOTS_BTN, exact=True).first.click()
+        self.wait_for_url_contains("/show-sells/")
+        self.wait_for_loading()
+        return self._decode_event_id(self.page.url)
+
+    def back_to_show_sells(self) -> None:
+        """Return to the ``/show-sells`` hub from a detail view.
+
+        Clicks the detail header's *Back to Show & Sells* action; the hub's
+        summary cards re-render (refetched) with their available-slots and
+        per-kid signup chips.
+        """
+        back = self.page.get_by_role("button", name=self._BACK_TO_SELLS_BTN, exact=True).first
+        expect(back).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        back.click()
+        self.wait_for_loading()
+
+    def opportunity_slot_row(self, location_name: str, slot_identity: str) -> Locator:
+        """Return the detail view's slot card for *slot_identity*.
+
+        On ``/show-sells/:showAndSellId`` every slot is a ``Card`` whose header
+        row (``SlotTimeRow``) carries the window text, the ``{active} /
+        {capacity}`` chip, and a ``Full`` chip when saturated; below it sits one
+        row per eligible kid (``Signed Up`` + *Download Calendar (.ics)* +
+        *Cancel Signup*, or the *Sign Up* button).  The slot's readable identity
+        is its window text (the dialogs collect no label), matched exactly so it
+        cannot collide with the page header's event-window subtitle.  The card
+        is the nearest ``MuiCard-root`` ancestor above the matched window text.
+        ``location_name`` is retained for call-site continuity — the detail view
+        already scopes to one event.
+
+        Args:
+            location_name: The event's location name (detail view header).
             slot_identity: The slot's window text (see
                 :meth:`ShowAndSellPage.slot_window_text`).
         """
-        card = self.opportunity_card(location_name)
-        window = card.locator("p").filter(has_text=slot_identity).first
-        return window.locator("xpath=ancestor::div[2]")
+        heading = self.page.locator("h6, p").filter(has_text=re.compile(rf"^\s*{re.escape(slot_identity)}\s*$")).first
+        return heading.locator("xpath=ancestor::div[contains(@class,'MuiCard-root')][1]")
 
     def sign_up_slot(self, location_name: str, slot_identity: str) -> None:
-        """Click the slot row's *Sign Up* button and wait for the refetch.
+        """Sign the caller's scout up for a slot from the detail view.
+
+        Clicks the slot card's *Sign Up* button (the row of the eligible kid who
+        has not signed up yet) and waits for the refetch.
 
         Args:
-            location_name: The opportunity's location name.
+            location_name: The event's location name.
             slot_identity: The slot's window text.
         """
-        row = self.opportunity_slot_row(location_name, slot_identity)
-        button = row.get_by_role("button", name=self._SIGN_UP_BTN, exact=True)
+        card = self.opportunity_slot_row(location_name, slot_identity)
+        button = card.get_by_role("button", name=self._SIGN_UP_BTN, exact=True).first
         expect(button).to_be_enabled(timeout=_ROW_TIMEOUT_MS)
         button.click()
         self.wait_for_loading()
 
     def cancel_signup_on_opportunities(self, location_name: str, slot_identity: str) -> None:
-        """Click the slot row's *Cancel Signup* button and wait for the refetch.
+        """Cancel the caller's scout signup on a slot from the detail view.
+
+        Clicks the slot card's *Cancel Signup* button and waits for the refetch.
 
         Args:
-            location_name: The opportunity's location name.
+            location_name: The event's location name.
             slot_identity: The slot's window text.
         """
-        row = self.opportunity_slot_row(location_name, slot_identity)
-        button = row.get_by_role("button", name=self._CANCEL_SIGNUP_BTN_OPPORTUNITY, exact=True)
+        card = self.opportunity_slot_row(location_name, slot_identity)
+        button = card.get_by_role("button", name=self._CANCEL_SIGNUP_BTN_OPPORTUNITY, exact=True).first
         expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         button.click()
         self.wait_for_loading()
@@ -872,14 +993,14 @@ class ShowAndSellPage(BasePage):
         """Download the signed-up slot's calendar file and read it back.
 
         Args:
-            location_name: The opportunity's location name.
+            location_name: The event's location name.
             slot_identity: The signed-up slot's window text.
 
         Returns:
             Tuple of the browser-suggested filename and the ``.ics`` text.
         """
-        row = self.opportunity_slot_row(location_name, slot_identity)
-        button = row.get_by_role("button", name=self._DOWNLOAD_BTN, exact=True)
+        card = self.opportunity_slot_row(location_name, slot_identity)
+        button = card.get_by_role("button", name=self._DOWNLOAD_BTN, exact=True).first
         expect(button).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         with self.page.expect_download() as download_info:
             button.click()
@@ -892,7 +1013,8 @@ class ShowAndSellPage(BasePage):
     def toggle_include_past(self) -> None:
         """Toggle the *Include past Show & Sells* switch and await the refetch.
 
-        The FormControlLabel's label text toggles the wrapped switch.
+        The FormControlLabel's label text toggles the wrapped switch; the hub
+        refetches with the widened window.
         """
         self.page.get_by_text(self._INCLUDE_PAST_LABEL).first.click()
         self.wait_for_loading()

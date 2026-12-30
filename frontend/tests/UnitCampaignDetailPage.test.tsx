@@ -5,18 +5,21 @@
  * error / not-found), the three not-found branches (a missing unit, a missing
  * inventory snapshot, and a campaign that is not in the unit's roster), the
  * header (campaign title, unit subtitle with the "Type Number" fallback, the
- * council-need basis chip, the Open Reports button, and back navigation), the
- * breadcrumbs, the tabs in workflow-priority order (Stock and Show & Sells
+ * council-need basis chip, the Open Reports button leading to the clean
+ * /campaign-reports/unit/:unitId/:unitCampaignId path, and back navigation),
+ * the breadcrumbs, the tabs in workflow-priority order (Stock and Show & Sells
  * lead; Scout Custody is its own tab; We Owe shows only for opted-in
- * campaigns), tab switching, the ?tab= URL persistence (initial tab from the
- * URL, the retired 'inventory' legacy alias, invalid fallback, and tab clicks
- * updating the query), the We Owe tab gating (hidden while no event has
+ * campaigns), tab switching, the clean kebab-case path-segment tab persistence
+ * (/units/:unitId/campaigns/:unitCampaignId/:tab — the initial tab from the
+ * path, the retired 'inventory'/'showSells'/'weOwe' legacy aliases, invalid
+ * fallback, legacy ?tab= redirect into the clean canonical path, and tab
+ * clicks navigating to the clean replace path with zero query strings), the We Owe tab gating (hidden while no event has
  * opted in and inventory carries no We Owe activity, visible with an opted-in
  * event, an inventory position's We Owe activity — the backstop that holds
- * while the event list loads or fails — or a direct ?tab=weOwe link), the
- * We Owe section's inventory refetch, the ACTIVE-only
+ * while the event list loads or fails — or a directly-opened /we-owe path
+ * segment), the We Owe section's inventory refetch, the ACTIVE-only
  * roster handed to the custody section, the Show & Sells tab's unit/campaign
- * context props,
+ * context props (the reconstructed UC# database id),
  * and the inventory refetch triggered by a section's onChanged. The sections
  * are stubbed here; each has its own test file.
  */
@@ -40,18 +43,36 @@ import type {
 } from '../src/types';
 
 const UNIT_ID = 'unit-1';
-const UNIT_CAMPAIGN_ID = 'uc-1';
+/** The bare campaign UUID — the clean URL path segment. */
+const UNIT_CAMPAIGN_UUID = 'uc-1';
+/** The UC#<unitId>#<campaignUuid> database composite the page reconstructs;
+ * every GraphQL variable and roster match carries this form, never the bare UUID. */
+const UNIT_CAMPAIGN_ID = `UC#${UNIT_ID}#${UNIT_CAMPAIGN_UUID}`;
 
 /** The campaign inventory snapshot, as fetched by UNIT_CAMPAIGN_INVENTORY. */
 type InventorySnapshot = GqlUnitCampaignInventoryQuery['unitCampaignInventory'];
 
-// Mock navigate
+// Mock navigate — records every call AND performs the real navigation, so the
+// tab-switch tests prove the clean path actually routes (and the Back /
+// breadcrumb / Open Reports tests still assert the exact navigate arguments).
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
-  const actual = await vi.importActual('react-router-dom');
+  const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
   return {
     ...actual,
-    useNavigate: () => mockNavigate,
+    useNavigate: () => {
+      const navigate = actual.useNavigate();
+      return (to: unknown, options?: unknown) => {
+        // Record the arguments exactly as the component passes them, so
+        // one-arg calls stay one-arg and { replace: true } calls stay two-arg.
+        if (options === undefined) {
+          mockNavigate(to);
+        } else {
+          mockNavigate(to, options);
+        }
+        return navigate(to as string, options as { replace?: boolean } | undefined);
+      };
+    },
   };
 });
 
@@ -333,25 +354,27 @@ const weOweEnabledShowAndSellsMock: MockedResponse = {
  * Renders the page. Every render gets the UNIT_CAMPAIGN_SHOW_AND_SELLS mock
  * (an empty event list, so the We Owe tab stays hidden) appended unless the
  * test passes its own event-list mock first — MockLink matches mocks in
- * order, so a test-supplied mock wins.
+ * order, so a test-supplied mock wins. The URL carries the bare campaign UUID
+ * segment; the optional tabSegment is the kebab-case :tab path segment.
  */
-function renderPage(mocks: MockedResponse[], search = '') {
+function renderPage(mocks: MockedResponse[], tabSegment = '', search = '') {
   return render(
     <MockedProvider mocks={[...mocks, getShowAndSellsEmptyMock]}>
-      <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_ID}${search}`]}>
+      <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}${tabSegment === '' ? '' : `/${tabSegment}`}${search}`]}>
         <Routes>
           <Route path="/units/:unitId/campaigns/:unitCampaignId" element={<UnitCampaignDetailPage />} />
+          <Route path="/units/:unitId/campaigns/:unitCampaignId/:tab" element={<UnitCampaignDetailPage />} />
         </Routes>
-        <LocationSearchProbe />
+        <LocationProbe />
       </MemoryRouter>
     </MockedProvider>,
   );
 }
 
-/** Renders the current location's search string so ?tab= persistence is assertable. */
-const LocationSearchProbe = () => {
+/** Renders the current path+search so the legacy ?tab= redirect is assertable. */
+const LocationProbe = () => {
   const location = useLocation();
-  return <div data-testid="location-search">{location.search}</div>;
+  return <div data-testid="location-path">{`${location.pathname}${location.search}`}</div>;
 };
 
 describe('UnitCampaignDetailPage', () => {
@@ -411,7 +434,7 @@ describe('UnitCampaignDetailPage', () => {
   test('renders the not-found state when the campaign is not one of the unit campaigns', async () => {
     const otherCampaignUnitMock: MockedResponse = {
       request: { query: GET_UNIT, variables: { unitId: UNIT_ID } },
-      result: { data: { unit: makeUnit({ campaigns: [makeCampaign({ unitCampaignId: 'uc-other' })] }) } },
+      result: { data: { unit: makeUnit({ campaigns: [makeCampaign({ unitCampaignId: 'UC#unit-1#uc-other' })] }) } },
     };
     renderPage([otherCampaignUnitMock, getInventoryMock]);
 
@@ -489,8 +512,8 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.queryByTestId('scout-credits-section')).not.toBeInTheDocument();
   });
 
-  test('the ?tab= URL parameter selects the initial tab', async () => {
-    renderPage([getUnitMock, getInventoryMock], '?tab=showSells');
+  test('the :tab path segment selects the initial tab', async () => {
+    renderPage([getUnitMock, getInventoryMock], 'show-sells');
 
     await waitFor(() => {
       expect(screen.getByTestId('show-sells-section')).toBeInTheDocument();
@@ -498,8 +521,8 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.queryByTestId('positions-section')).not.toBeInTheDocument();
   });
 
-  test('the retired ?tab=inventory URL value is accepted as the Stock alias', async () => {
-    renderPage([getUnitMock, getInventoryMock], '?tab=inventory');
+  test('the retired inventory path segment is accepted as the Stock alias', async () => {
+    renderPage([getUnitMock, getInventoryMock], 'inventory');
 
     await waitFor(() => {
       expect(screen.getByTestId('positions-section')).toBeInTheDocument();
@@ -507,23 +530,59 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.queryByTestId('custody-section')).not.toBeInTheDocument();
   });
 
-  test('an invalid ?tab= value falls back to the Stock tab', async () => {
-    renderPage([getUnitMock, getInventoryMock], '?tab=bogus');
+  test('the retired camelCase showSells path segment is accepted as the show-sells alias', async () => {
+    renderPage([getUnitMock, getInventoryMock], 'showSells');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('show-sells-section')).toBeInTheDocument();
+    });
+  });
+
+  test('the retired camelCase weOwe path segment is accepted as the we-owe alias', async () => {
+    renderPage([getUnitMock, getInventoryMock], 'weOwe');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('we-owe-section')).toBeInTheDocument();
+    });
+  });
+
+  test('legacy ?tab= links redirect silently into the clean canonical path', async () => {
+    // Bookmarks carrying ?tab= are replaced by the canonical segment — and the
+    // retired 'inventory' spelling maps onto 'stock' on the way.
+    renderPage([getUnitMock, getInventoryMock], '', '?tab=inventory');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent(
+        `/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}/stock`,
+      );
+    });
+    expect(await screen.findByTestId('positions-section')).toBeInTheDocument();
+    expect(screen.queryByTestId('custody-section')).not.toBeInTheDocument();
+  });
+
+  test('an invalid :tab path segment falls back to the Stock tab', async () => {
+    renderPage([getUnitMock, getInventoryMock], 'bogus');
 
     await waitFor(() => {
       expect(screen.getByTestId('positions-section')).toBeInTheDocument();
     });
   });
 
-  test('switching tabs persists the tab in the URL query', async () => {
+  test('switching tabs navigates to the clean kebab-case tab path with replace', async () => {
     const user = userEvent.setup();
     renderPage([getUnitMock, getInventoryMock]);
 
     await screen.findByTestId('positions-section');
     await user.click(screen.getByRole('tab', { name: /scout custody/i }));
 
+    // The clean path segment replaces the current entry — no ?tab= query,
+    // and the bare UUID segment (never the UC# composite).
+    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_UUID}/custody`, {
+      replace: true,
+    });
+    // And the clean path actually routes: the custody section renders.
     await waitFor(() => {
-      expect(screen.getByTestId('location-search')).toHaveTextContent('tab=custody');
+      expect(screen.getByTestId('custody-section')).toBeInTheDocument();
     });
   });
 
@@ -569,7 +628,10 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.getByText('After Assignments')).toBeInTheDocument();
   });
 
-  test('the Back button and the unit breadcrumb navigate to the unit page', async () => {
+  // The Back button and the unit breadcrumb are separate tests: the real
+  // navigation unmounts the page after the first click, so one test cannot
+  // drive both.
+  test('the Back button navigates to the unit page', async () => {
     const user = userEvent.setup();
     renderPage([getUnitMock, getInventoryMock]);
 
@@ -579,6 +641,15 @@ describe('UnitCampaignDetailPage', () => {
 
     await user.click(screen.getByRole('button', { name: /back to unit/i }));
     expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}`);
+  });
+
+  test('the unit breadcrumb navigates to the unit page', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock]);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('positions-section')).toBeInTheDocument();
+    });
 
     await user.click(screen.getByRole('button', { name: 'Springfield Troop 123' }));
     expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}`);
@@ -596,7 +667,7 @@ describe('UnitCampaignDetailPage', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/units');
   });
 
-  test('the Open Reports button renders and navigates to the campaign reports page', async () => {
+  test('the Open Reports button renders and navigates to the clean campaign reports path', async () => {
     const user = userEvent.setup();
     renderPage([getUnitMock, getInventoryMock]);
 
@@ -606,9 +677,8 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.getByTestId('open-unit-campaign-reports-button')).toHaveTextContent('Open Reports');
 
     await user.click(screen.getByTestId('open-unit-campaign-reports-button'));
-    expect(mockNavigate).toHaveBeenCalledWith(
-      `/campaign-reports?unitId=${encodeURIComponent(UNIT_ID)}&unitCampaignId=${encodeURIComponent(UNIT_CAMPAIGN_ID)}`,
-    );
+    // Zero query params, zero UC# prefix: the bare UUID rides the path.
+    expect(mockNavigate).toHaveBeenCalledWith(`/campaign-reports/unit/${UNIT_ID}/${UNIT_CAMPAIGN_UUID}`);
   });
 
   test('switching tabs renders the matching section', async () => {
@@ -656,6 +726,7 @@ describe('UnitCampaignDetailPage', () => {
       expect(screen.getByTestId('show-sells-section')).toBeInTheDocument();
     });
     expect(screen.getByTestId('show-sells-unit-id')).toHaveTextContent(UNIT_ID);
+    // The section receives the RECONSTRUCTED database id, not the URL segment.
     expect(screen.getByTestId('show-sells-campaign-id')).toHaveTextContent(UNIT_CAMPAIGN_ID);
     expect(screen.getByTestId('show-sells-timezone')).toHaveTextContent('America/Chicago');
     expect(screen.getByTestId('show-sells-split-default')).toHaveTextContent('EQUAL');
@@ -731,8 +802,8 @@ describe('UnitCampaignDetailPage', () => {
     expect(screen.queryByText(/Failed to load campaign inventory/)).not.toBeInTheDocument();
   });
 
-  test('the We Owe tab appears when ?tab=weOwe is opened directly, even without an opted-in event', async () => {
-    renderPage([getUnitMock, getInventoryMock], '?tab=weOwe');
+  test('the We Owe tab appears when the /we-owe path segment is opened directly, even without an opted-in event', async () => {
+    renderPage([getUnitMock, getInventoryMock], 'we-owe');
 
     await waitFor(() => {
       expect(screen.getByTestId('we-owe-section')).toBeInTheDocument();

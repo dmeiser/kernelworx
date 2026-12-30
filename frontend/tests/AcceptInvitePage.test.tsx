@@ -6,13 +6,15 @@
  *    defensive ones (empty error messages, junk mode params) that are hard to
  *    reach through the component alone.
  * 2. Component tests through MockedProvider + MemoryRouter — default profile
- *    mode, ?code= pre-fill, ?mode=unit pre-selection, the three-way mode
- *    toggle (incl. the exclusive-deselect null guard and error/success
- *    clearing), the profile-invite success + /scouts redirect, error paths for
- *    both invite kinds, the empty-code submit guard, the unmount redirect
- *    cleanup, and the Unit Campaign Invite mode — which renders the shared
- *    join workflow (the same component /join uses) and completes the one-click
- *    join end-to-end through MockedProvider, with no seller-campaign setup UI.
+ *    mode, :code path-segment pre-fill, the legacy ?mode=/?code= redirect into
+ *    the canonical path, :mode=unit pre-selection, the three-way mode toggle
+ *    (incl. the exclusive-deselect null guard, the clean-path navigation it
+ *    performs, and error/success clearing), the profile-invite success +
+ *    /scouts redirect, error paths for both invite kinds, the empty-code
+ *    submit guard, the unmount redirect cleanup, and the Unit Campaign Invite
+ *    mode — which renders the shared join workflow (the same component /join
+ *    uses) and completes the one-click join end-to-end through MockedProvider,
+ *    with no seller-campaign setup UI.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -20,10 +22,13 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
-import { MemoryRouter, Routes, Route, Link } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, Link, useLocation } from 'react-router-dom';
 
 // Fixed idempotency key so the unit mutation mock can match variables exactly.
 const mockCreateIdempotencyKey = vi.fn(() => 'unit-test-idempotency-key');
+// Mock navigate — records every call AND performs the real navigation, so the
+// mode-toggle tests prove the clean /accept-invite/:mode path actually routes
+// (and the scheduled-redirect tests still assert the exact navigate arguments).
 const mockNavigate = vi.fn();
 
 vi.mock('../src/lib/idempotency', () => ({
@@ -31,14 +36,30 @@ vi.mock('../src/lib/idempotency', () => ({
 }));
 
 vi.mock('react-router-dom', async () => {
-  const actual = await vi.importActual('react-router-dom');
-  return { ...actual, useNavigate: () => mockNavigate };
+  const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
+  return {
+    ...actual,
+    useNavigate: () => {
+      const navigate = actual.useNavigate();
+      return (to: unknown, options?: unknown) => {
+        // Record the arguments exactly as the component passes them, so
+        // one-arg calls stay one-arg and { replace: true } calls stay two-arg.
+        if (options === undefined) {
+          mockNavigate(to);
+        } else {
+          mockNavigate(to, options);
+        }
+        return navigate(to as string, options as { replace?: boolean } | undefined);
+      };
+    },
+  };
 });
 
 import {
   AcceptInvitePage,
   normalizeCodeParam,
   resolveInviteMode,
+  buildAcceptInvitePath,
   getInviteCopy,
   getInviteHelpText,
   isModeLoading,
@@ -117,11 +138,20 @@ const renderPage = (initialEntry: string, mocks: MockedResponse[]) =>
     <MockedProvider mocks={mocks}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
-          <Route path="/accept" element={<AcceptInvitePage />} />
+          <Route path="/accept-invite" element={<AcceptInvitePage />} />
+          <Route path="/accept-invite/:mode" element={<AcceptInvitePage />} />
+          <Route path="/accept-invite/:mode/:code" element={<AcceptInvitePage />} />
         </Routes>
+        <LocationProbe />
       </MemoryRouter>
     </MockedProvider>,
   );
+
+/** Renders the current path+search so the legacy query redirect is assertable. */
+const LocationProbe = () => {
+  const location = useLocation();
+  return <div data-testid="location-path">{`${location.pathname}${location.search}`}</div>;
+};
 
 const getInviteCodeInput = () => screen.getByLabelText(/Invite Code/i) as HTMLInputElement;
 
@@ -226,9 +256,22 @@ describe('AcceptInvitePage helpers', () => {
     expect(resolveInviteMode('unit-campaign')).toBe('unit-campaign');
     expect(resolveInviteMode('profile')).toBe('profile');
     expect(resolveInviteMode(null)).toBe('profile');
+    expect(resolveInviteMode(undefined)).toBe('profile');
     expect(resolveInviteMode('junk')).toBe('profile');
     // The camelCase spelling is not a documented mode; it must not silently join.
     expect(resolveInviteMode('unitCampaign')).toBe('profile');
+  });
+
+  test('buildAcceptInvitePath builds the clean path for every mode/code combination', () => {
+    // The bare form covers the default profile mode with no code; any code
+    // rides the explicit :mode segment so it is never mistaken for a mode.
+    expect(buildAcceptInvitePath('profile', '')).toBe('/accept-invite');
+    expect(buildAcceptInvitePath('profile', profileInviteCode)).toBe(`/accept-invite/profile/${profileInviteCode}`);
+    expect(buildAcceptInvitePath('unit', '')).toBe('/accept-invite/unit');
+    expect(buildAcceptInvitePath('unit', unitInviteCode)).toBe(`/accept-invite/unit/${unitInviteCode}`);
+    expect(buildAcceptInvitePath('unit-campaign', 'JOIN123')).toBe('/accept-invite/unit-campaign/JOIN123');
+    // A code with URL-significant characters is percent-encoded into the segment.
+    expect(buildAcceptInvitePath('profile', 'A B#1')).toBe('/accept-invite/profile/A%20B%231');
   });
 
   test('getInviteCopy swaps the header copy per mode', () => {
@@ -312,7 +355,7 @@ describe('AcceptInvitePage', () => {
 
   test('defaults to the Scout Share Invite mode with the submit button disabled', async () => {
     const user = userEvent.setup();
-    renderPage('/accept', []);
+    renderPage('/accept-invite', []);
 
     expect(await screen.findByRole('heading', { name: 'Accept Scout Profile Invite' })).toBeInTheDocument();
 
@@ -332,7 +375,7 @@ describe('AcceptInvitePage', () => {
 
   test('unit mode keeps the submit button disabled until a code is typed', async () => {
     const user = userEvent.setup();
-    renderPage('/accept?mode=unit', []);
+    renderPage('/accept-invite/unit', []);
 
     await screen.findByRole('heading', { name: 'Accept Unit Admin Invite' });
     const submitButton = screen.getByRole('button', { name: 'Accept Invite' });
@@ -347,16 +390,43 @@ describe('AcceptInvitePage', () => {
     expect(submitButton).toBeEnabled();
   });
 
-  test('pre-fills the invite code from ?code=', async () => {
-    renderPage(`/accept?code=${profileInviteCode}`, []);
+  test('pre-fills the invite code from the :code path segment', async () => {
+    renderPage(`/accept-invite/profile/${profileInviteCode}`, []);
 
     expect(getInviteCodeInput().value).toBe(profileInviteCode);
     expect(screen.getByRole('button', { name: 'Accept Invite' })).toBeEnabled();
   });
 
+  test('legacy ?mode= and ?code= links redirect silently into the canonical path', async () => {
+    // Links printed before the clean-URL rollout carry ?mode=/?code=; the page
+    // replaces the entry with the canonical path (zero query strings) and the
+    // mode/code arrive exactly as before.
+    renderPage(`/accept-invite?mode=unit&code=${unitInviteCode}`, []);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent(`/accept-invite/unit/${unitInviteCode}`);
+    });
+    expect(screen.getByRole('heading', { name: 'Accept Unit Admin Invite' })).toBeInTheDocument();
+    expect(getInviteCodeInput().value).toBe(unitInviteCode);
+    expect(screen.getByRole('button', { name: 'Unit Admin Invite' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  test('a legacy code-only link redirects to the explicit profile-mode path', async () => {
+    // Without a mode segment, a code must never land on /accept-invite/:code
+    // (the code would be misread as a mode): the redirect names the default
+    // profile mode explicitly.
+    renderPage(`/accept-invite?code=${profileInviteCode}`, []);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent(`/accept-invite/profile/${profileInviteCode}`);
+    });
+    expect(screen.getByRole('heading', { name: 'Accept Scout Profile Invite' })).toBeInTheDocument();
+    expect(getInviteCodeInput().value).toBe(profileInviteCode);
+  });
+
   test('redeems a profile invite, shows the permissions message, clears the code, and redirects to /scouts', async () => {
     const user = userEvent.setup();
-    renderPage('/accept', [profileSuccessMock]);
+    renderPage('/accept-invite', [profileSuccessMock]);
 
     await user.type(getInviteCodeInput(), profileInviteCode);
     await user.click(screen.getByRole('button', { name: 'Accept Invite' }));
@@ -373,7 +443,7 @@ describe('AcceptInvitePage', () => {
 
   test('surfaces a profile invite error through the error alert', async () => {
     const user = userEvent.setup();
-    renderPage('/accept', [profileErrorMock]);
+    renderPage('/accept-invite', [profileErrorMock]);
 
     await user.type(getInviteCodeInput(), profileInviteCode);
     await user.click(screen.getByRole('button', { name: 'Accept Invite' }));
@@ -382,7 +452,7 @@ describe('AcceptInvitePage', () => {
   });
 
   test('blocks an empty-code submit with a validation error', () => {
-    const { container } = renderPage('/accept', []);
+    const { container } = renderPage('/accept-invite', []);
 
     // The submit button is disabled for an empty code, but the form itself can
     // still be submitted — the guard must catch that path.
@@ -391,9 +461,9 @@ describe('AcceptInvitePage', () => {
     expect(screen.getByText('Please enter an invite code')).toBeInTheDocument();
   });
 
-  test('toggles between invite kinds, clearing errors, and ignores the exclusive deselect', async () => {
+  test('toggles between invite kinds via the clean path, clearing errors, and ignores the exclusive deselect', async () => {
     const user = userEvent.setup();
-    renderPage('/accept', []);
+    renderPage('/accept-invite', []);
 
     // Generate an error first so the mode change has something to clear.
     fireEvent.submit(screen.getByRole('button', { name: 'Accept Invite' }).closest('form')!);
@@ -408,14 +478,16 @@ describe('AcceptInvitePage', () => {
 
     // Switching to the unit flow swaps the copy and clears the stale error.
     await user.click(screen.getByRole('button', { name: 'Unit Admin Invite' }));
+    // The selected mode lives in the path, so a hard refresh preserves it.
+    expect(mockNavigate).toHaveBeenCalledWith('/accept-invite/unit', { replace: true });
     expect(screen.getByRole('heading', { name: 'Accept Unit Admin Invite' })).toBeInTheDocument();
     expect(screen.getByText('Ask a Unit Admin of the scout unit to send you one.')).toBeInTheDocument();
     expect(screen.queryByText('Please enter an invite code')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Unit Admin Invite' })).toHaveAttribute('aria-pressed', 'true');
   });
 
-  test('pre-selects the unit flow and pre-fills the code from ?mode=unit&code=', async () => {
-    renderPage(`/accept?mode=unit&code=${unitInviteCode}`, []);
+  test('pre-selects the unit flow and pre-fills the code from the path segments', async () => {
+    renderPage(`/accept-invite/unit/${unitInviteCode}`, []);
 
     expect(screen.getByRole('heading', { name: 'Accept Unit Admin Invite' })).toBeInTheDocument();
     expect(getInviteCodeInput().value).toBe(unitInviteCode);
@@ -425,7 +497,7 @@ describe('AcceptInvitePage', () => {
 
   test('surfaces a unit invite error and sends the idempotency key', async () => {
     const user = userEvent.setup();
-    renderPage(`/accept?mode=unit&code=${unitInviteCode}`, [unitErrorMock]);
+    renderPage(`/accept-invite/unit/${unitInviteCode}`, [unitErrorMock]);
 
     await user.click(screen.getByRole('button', { name: 'Accept Invite' }));
 
@@ -436,7 +508,7 @@ describe('AcceptInvitePage', () => {
 
   test('redeems a unit invite, shows the Unit Admin message, and redirects to the unit page', async () => {
     const user = userEvent.setup();
-    renderPage(`/accept?mode=unit&code=${unitInviteCode}`, [unitSuccessMock]);
+    renderPage(`/accept-invite/unit/${unitInviteCode}`, [unitSuccessMock]);
 
     await user.click(screen.getByRole('button', { name: 'Accept Invite' }));
 
@@ -446,14 +518,16 @@ describe('AcceptInvitePage', () => {
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/units/UNIT#u1'), { timeout: 3500 });
   });
 
-  test('syncs mode and normalized code when searchParams change', async () => {
+  test('syncs mode and normalized code when the path params change', async () => {
     const user = userEvent.setup();
     render(
       <MockedProvider mocks={[]}>
-        <MemoryRouter initialEntries={['/accept?code=abc123']}>
-          <Link to="/accept?mode=unit&code=%20unit999999999999%20">Switch to Unit</Link>
+        <MemoryRouter initialEntries={['/accept-invite/profile/abc123']}>
+          <Link to="/accept-invite/unit/%20unit999999999999%20">Switch to Unit</Link>
           <Routes>
-            <Route path="/accept" element={<AcceptInvitePage />} />
+            <Route path="/accept-invite" element={<AcceptInvitePage />} />
+            <Route path="/accept-invite/:mode" element={<AcceptInvitePage />} />
+            <Route path="/accept-invite/:mode/:code" element={<AcceptInvitePage />} />
           </Routes>
         </MemoryRouter>
       </MockedProvider>,
@@ -485,7 +559,7 @@ describe('AcceptInvitePage', () => {
       error: new Error('Unit invite rejected'),
     });
 
-    renderPage(`/accept?mode=unit&code=${unitInviteCode}`, [
+    renderPage(`/accept-invite/unit/${unitInviteCode}`, [
       makeCaptureErrorMock(),
       makeCaptureErrorMock(),
       makeCaptureErrorMock(),
@@ -510,7 +584,7 @@ describe('AcceptInvitePage', () => {
 
   test('cancels the pending redirect when the page unmounts before it fires', async () => {
     const user = userEvent.setup();
-    const { unmount } = renderPage('/accept', [profileSuccessMock]);
+    const { unmount } = renderPage('/accept-invite', [profileSuccessMock]);
 
     await user.type(getInviteCodeInput(), profileInviteCode);
     await user.click(screen.getByRole('button', { name: 'Accept Invite' }));
@@ -524,8 +598,8 @@ describe('AcceptInvitePage', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
-  test('pre-selects the Unit Campaign Invite mode from ?mode=unit-campaign&code= and auto-looks-up the join code', async () => {
-    renderPage('/accept?mode=unit-campaign&code=JOIN123', [joinProfilesMock, joinSharesMock, joinInfoMock]);
+  test('pre-selects the Unit Campaign Invite mode from the path segments and auto-looks-up the join code', async () => {
+    renderPage('/accept-invite/unit-campaign/JOIN123', [joinProfilesMock, joinSharesMock, joinInfoMock]);
 
     expect(await screen.findByRole('heading', { name: 'Accept Unit Campaign Invite' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Unit Campaign Invite' })).toHaveAttribute('aria-pressed', 'true');
@@ -543,7 +617,7 @@ describe('AcceptInvitePage', () => {
   });
 
   test('completes the one-click unit campaign join from the Accept Invite page with the idempotency key', async () => {
-    renderPage('/accept?mode=unit-campaign&code=JOIN123', [
+    renderPage('/accept-invite/unit-campaign/JOIN123', [
       joinProfilesMock,
       joinSharesMock,
       joinInfoMock,
@@ -568,10 +642,12 @@ describe('AcceptInvitePage', () => {
   });
 
   test('switches to the Unit Campaign Invite mode from the toggle and shows the join workflow', async () => {
-    renderPage('/accept', [joinProfilesMock, joinSharesMock]);
+    renderPage('/accept-invite', [joinProfilesMock, joinSharesMock]);
 
     expect(screen.getByRole('heading', { name: 'Accept Scout Profile Invite' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Unit Campaign Invite' }));
+    // The selected mode lives in the path, so a hard refresh preserves it.
+    expect(mockNavigate).toHaveBeenCalledWith('/accept-invite/unit-campaign', { replace: true });
 
     expect(await screen.findByRole('heading', { name: 'Accept Unit Campaign Invite' })).toBeInTheDocument();
     expect(screen.getByLabelText(/Join Code/i)).toBeInTheDocument();

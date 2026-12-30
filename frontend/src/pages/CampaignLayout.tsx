@@ -11,7 +11,7 @@
 import React from 'react';
 import { Routes, Route, Navigate, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
-import { Box, Button, Tabs, Tab } from '@mui/material';
+import { Box, Tabs, Tab } from '@mui/material';
 import {
   ShoppingCart as OrdersIcon,
   Assessment as ReportsIcon,
@@ -80,10 +80,9 @@ const CampaignBreadcrumbs: React.FC<CampaignBreadcrumbsProps> = ({
 interface CampaignHeaderProps {
   campaign: GqlCampaign;
   onBack: () => void;
-  onShowAndSell: () => void;
 }
 
-const CampaignHeader: React.FC<CampaignHeaderProps> = ({ campaign, onBack, onShowAndSell }) => {
+const CampaignHeader: React.FC<CampaignHeaderProps> = ({ campaign, onBack }) => {
   const dateRange = formatDateRange(campaign.startDate ?? undefined, campaign.endDate ?? undefined);
 
   return (
@@ -91,11 +90,6 @@ const CampaignHeader: React.FC<CampaignHeaderProps> = ({ campaign, onBack, onSho
       title={`${campaign.campaignName} ${campaign.campaignYear}`}
       subtitle={dateRange ?? undefined}
       backButton={{ onClick: onBack, 'aria-label': 'Back to campaigns' }}
-      action={
-        <Button variant="outlined" onClick={onShowAndSell}>
-          Show &amp; Sell
-        </Button>
-      }
     />
   );
 };
@@ -178,11 +172,7 @@ function useNavigationHandlers(profileId: string, campaignId: string) {
     void navigate(`/scouts/${toUrlId(profileId)}/campaigns`);
   };
 
-  const handleShowAndSell = () => {
-    void navigate(`/campaigns/${encodeURIComponent(ensureCampaignId(campaignId) ?? '')}/opportunities`);
-  };
-
-  return { navigate, handleTabChange, handleBack, handleShowAndSell };
+  return { navigate, handleTabChange, handleBack };
 }
 
 function useRouteParams() {
@@ -216,7 +206,7 @@ const CampaignContent: React.FC<CampaignContentProps> = ({ profileId, tabValue, 
         void navHandlers.navigate(path);
       }}
     />
-    <CampaignHeader campaign={campaign} onBack={navHandlers.handleBack} onShowAndSell={navHandlers.handleShowAndSell} />
+    <CampaignHeader campaign={campaign} onBack={navHandlers.handleBack} />
     <CampaignTabs
       tabValue={tabValue}
       hasWritePermission={getWritePermission(profile)}

@@ -6,8 +6,8 @@
  * the summary chips, the approved-credit table (Event, Date, Credit, Minutes —
  * ZERO finalization IDs), the pending Show & Sell hours, the custody scopes,
  * and the event commitments with a per-commitment "Download .ics" button.
- * A campaign that is not joined to a Unit Campaign shows an info alert while
- * still serving the individual sales summary and both exports.
+ * A campaign that is not joined to a Unit Campaign shows a quiet muted note
+ * while still serving the individual sales summary and both exports.
  *
  * Money is integer cents everywhere; every money cell renders through
  * `formatCents`, so the screen, the CSV, and the XLSX carry identical amounts.
@@ -56,37 +56,54 @@ const exportFileStem = (campaignName: string, campaignYear: number): string =>
   `${campaignName}-${campaignYear}`.replace(/\s+/g, '-');
 
 interface DisplayTableProps {
+  /** The quiet section heading above the table (and inside its empty note). */
+  title: string;
   headers: string[];
   rows: (string | number)[][];
   emptyMessage: string;
   ariaLabel: string;
 }
 
-/** One report table on screen: header row, data rows, or a clear empty state. */
-const DisplayTable: React.FC<DisplayTableProps> = ({ headers, rows, emptyMessage, ariaLabel }) =>
+/**
+ * One report table on screen: a quiet section heading above the table, or —
+ * when there is nothing to show yet — a muted outlined note carrying the same
+ * heading and the empty message. Deliberately never an `Alert`: a missing
+ * report section is quiet information, not a warning banner.
+ */
+const DisplayTable: React.FC<DisplayTableProps> = ({ title, headers, rows, emptyMessage, ariaLabel }) =>
   rows.length === 0 ? (
-    <Alert severity="info">{emptyMessage}</Alert>
+    <Paper variant="outlined" sx={{ p: 2 }}>
+      <Typography variant="subtitle2">{title}</Typography>
+      <Typography variant="body2" color="text.secondary">
+        {emptyMessage}
+      </Typography>
+    </Paper>
   ) : (
-    <TableContainer>
-      <Table size="small" aria-label={ariaLabel}>
-        <TableHead>
-          <TableRow>
-            {headers.map((header) => (
-              <TableCell key={header}>{header}</TableCell>
-            ))}
-          </TableRow>
-        </TableHead>
-        <TableBody>
-          {rows.map((row, rowIndex) => (
-            <TableRow key={rowIndex}>
-              {row.map((cell, cellIndex) => (
-                <TableCell key={cellIndex}>{cell}</TableCell>
+    <>
+      <Typography variant="subtitle2" sx={{ mb: 1 }}>
+        {title}
+      </Typography>
+      <TableContainer>
+        <Table size="small" aria-label={ariaLabel}>
+          <TableHead>
+            <TableRow>
+              {headers.map((header) => (
+                <TableCell key={header}>{header}</TableCell>
               ))}
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </TableContainer>
+          </TableHead>
+          <TableBody>
+            {rows.map((row, rowIndex) => (
+              <TableRow key={rowIndex}>
+                {row.map((cell, cellIndex) => (
+                  <TableCell key={cellIndex}>{cell}</TableCell>
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </TableContainer>
+    </>
   );
 
 const APPROVED_CREDIT_HEADERS = ['Event', 'Date', 'Credit', 'Minutes'];
@@ -223,9 +240,9 @@ export const ScoutReportPanel: React.FC<ScoutReportPanelProps> = ({ dataset, ord
       />
 
       {dataset.isJoinedToUnitCampaign ? null : (
-        <Alert severity="info">
+        <Typography variant="body2" color="text.secondary">
           This campaign is not joined to a Unit Campaign yet. Your individual sales summary and exports still work.
-        </Alert>
+        </Typography>
       )}
 
       <Stack direction="row" spacing={2} flexWrap="wrap">
@@ -238,24 +255,28 @@ export const ScoutReportPanel: React.FC<ScoutReportPanelProps> = ({ dataset, ord
       </Stack>
 
       <DisplayTable
+        title="Approved credits"
         headers={APPROVED_CREDIT_HEADERS}
         rows={approvedCreditRows(summary.approvedCredits, timeZone)}
         emptyMessage="No approved credits yet."
         ariaLabel="Approved credits"
       />
       <DisplayTable
+        title="Pending Show & Sell hours"
         headers={PENDING_ALLOCATION_HEADERS}
         rows={pendingAllocationRows(summary.pendingAllocations, timeZone)}
         emptyMessage="No pending Show & Sell hours yet."
         ariaLabel="Pending Show & Sell hours"
       />
       <DisplayTable
+        title="Scout custody"
         headers={CUSTODY_SCOPE_HEADERS}
         rows={custodyScopeRows(summary.custodyScopes)}
         emptyMessage="No products in custody yet."
         ariaLabel="Scout custody"
       />
       <DisplayTable
+        title="Event commitments"
         headers={COMMITMENT_HEADERS}
         rows={commitmentRows(summary.commitments, timeZone)}
         emptyMessage="No event commitments yet."

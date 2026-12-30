@@ -629,6 +629,37 @@ def _clean_optional_label(label: Any) -> str | None:
     return _require_bounded_text(cleaned, "Slot label", MAX_SLOT_LABEL_LEN)
 
 
+def _validate_slot_fields(
+    *,
+    event_start: datetime,
+    event_end: datetime,
+    start_at: Any,
+    end_at: Any,
+    capacity: Any,
+    label: Any,
+) -> dict[str, Any]:
+    """The per-slot field validation shared by the single and bulk write paths.
+
+    The window must run forward, sit inside the event window (half-open at
+    both ends), and span whole minutes; the capacity is a true int in
+    MIN_SLOT_CAPACITY..MAX_SLOT_CAPACITY; the label is optional bounded text.
+    Returns the canonical write shape (``startAt``/``endAt``/``capacity``/``label``).
+    """
+    slot_start = _parse_canonical(canonical_utc_iso(start_at))
+    slot_end = _parse_canonical(canonical_utc_iso(end_at))
+    if slot_start >= slot_end or slot_start < event_start or slot_end > event_end:
+        raise AppError(ErrorCode.INVALID_INPUT, "Slot window must run forward and sit inside the event window")
+    _require_whole_minute_span(slot_start, slot_end)
+    clean_capacity = _require_int_in_range(capacity, MIN_SLOT_CAPACITY, MAX_SLOT_CAPACITY, "Slot capacity")
+    clean_label = _clean_optional_label(label)
+    return {
+        "startAt": canonical_utc_iso(start_at),
+        "endAt": canonical_utc_iso(end_at),
+        "capacity": clean_capacity,
+        "label": clean_label,
+    }
+
+
 def validate_slot_upsert(
     *,
     event_start_at: Any,
@@ -650,26 +681,64 @@ def validate_slot_upsert(
     """
     event_start = _parse_canonical(canonical_utc_iso(event_start_at))
     event_end = _parse_canonical(canonical_utc_iso(event_end_at))
-    slot_start = _parse_canonical(canonical_utc_iso(start_at))
-    slot_end = _parse_canonical(canonical_utc_iso(end_at))
-    if slot_start >= slot_end or slot_start < event_start or slot_end > event_end:
-        raise AppError(ErrorCode.INVALID_INPUT, "Slot window must run forward and sit inside the event window")
-    _require_whole_minute_span(slot_start, slot_end)
-    clean_capacity = _require_int_in_range(capacity, MIN_SLOT_CAPACITY, MAX_SLOT_CAPACITY, "Slot capacity")
-    clean_label = _clean_optional_label(label)
-    write = {
-        "startAt": canonical_utc_iso(start_at),
-        "endAt": canonical_utc_iso(end_at),
-        "capacity": clean_capacity,
-        "label": clean_label,
-    }
+    write = _validate_slot_fields(
+        event_start=event_start,
+        event_end=event_end,
+        start_at=start_at,
+        end_at=end_at,
+        capacity=capacity,
+        label=label,
+    )
     if slot_id is None:
         _require_slot_room(len(existing_slots))
         return write
     slot = _find_slot(existing_slots, slot_id)
     _require_version_match(expected_slot_version, slot)
-    _require_capacity_floor(clean_capacity, slot)
+    _require_capacity_floor(write["capacity"], slot)
     return write
+
+
+def validate_bulk_slot_create(
+    *,
+    event_start_at: Any,
+    event_end_at: Any,
+    existing_slots: list[dict[str, Any]],
+    items: Any,
+) -> list[dict[str, Any]]:
+    """Validate one atomic bulk slot-creation batch and return the write shapes.
+
+    The batch is a non-empty list of slot items that, together with the
+    event's existing slots, fits under the MAX_SLOTS cap; every item must be
+    an object passing the same per-slot field validation as
+    ``validate_slot_upsert`` (window inside the event window, whole-minute
+    span, bounded true-int capacity, optional label). The whole batch is
+    validated before any write is queued, so a single malformed item refuses
+    the entire creation atomically.
+    """
+    if not isinstance(items, list) or not items:
+        raise AppError(ErrorCode.INVALID_INPUT, "At least one slot is required")
+    if len(existing_slots) + len(items) > MAX_SLOTS:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"Show & Sell events support at most {MAX_SLOTS} slots",
+        )
+    event_start = _parse_canonical(canonical_utc_iso(event_start_at))
+    event_end = _parse_canonical(canonical_utc_iso(event_end_at))
+    writes: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise AppError(ErrorCode.INVALID_INPUT, "Each slot item must be an object")
+        writes.append(
+            _validate_slot_fields(
+                event_start=event_start,
+                event_end=event_end,
+                start_at=item.get("startAt"),
+                end_at=item.get("endAt"),
+                capacity=item.get("capacity"),
+                label=item.get("label"),
+            )
+        )
+    return writes
 
 
 def validate_slot_delete(existing_slots: list[dict[str, Any]], slot_id: str) -> None:

@@ -659,10 +659,14 @@ describe('UnitReportsPanel', () => {
       expect(lastXlsxSheets().map((sheet) => sheet.name)).toEqual(['Show & Sell Summary', 'Event Totals']);
     });
 
-    it('shows the empty state when there are no events', () => {
+    it('shows the quiet empty state with the section heading and zero alert banners', () => {
       renderUnitPanel(emptyDataset());
 
+      // The section stays visible: its heading above the muted note, and the
+      // note itself is quiet text — never an <Alert severity="info"> banner.
+      expect(screen.getByText('Show & Sell events')).toBeInTheDocument();
       expect(screen.getByText('No Show & Sell events yet.')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       expect(screen.getByText('Total Pool: $0.00')).toBeInTheDocument();
       expect(screen.getByText('Total Sales: 0')).toBeInTheDocument();
       expect(screen.getByText('Confirmed Minutes: 0')).toBeInTheDocument();
@@ -713,12 +717,15 @@ describe('UnitReportsPanel', () => {
       expect(lastXlsxSheets().map((sheet) => sheet.name)).toEqual(['Seller Summary', 'Order Details', 'Seller Totals']);
     });
 
-    it('shows both empty states when there are no sellers or orders', async () => {
+    it('shows both quiet empty states with their headings and zero alert banners', async () => {
       renderUnitPanel(emptyDataset(), []);
       await openUnitTab('unit-report-tab-seller');
 
+      expect(screen.getByText('Seller summaries')).toBeInTheDocument();
       expect(screen.getByText('No sellers or orders yet.')).toBeInTheDocument();
+      expect(screen.getByText('Order details')).toBeInTheDocument();
       expect(screen.getByText('No order details yet.')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
   });
 
@@ -767,12 +774,14 @@ describe('UnitReportsPanel', () => {
       expect(lastXlsxSheets().map((sheet) => sheet.name)).toEqual(['Inventory & Council', 'Scout Custody']);
     });
 
-    it('shows both empty states when there are no positions or custody', async () => {
+    it('shows both quiet empty states with their headings and zero alert banners', async () => {
       renderUnitPanel(emptyDataset());
       await openUnitTab('unit-report-tab-inventory');
 
+      expect(screen.getByText('Product inventory and council needs')).toBeInTheDocument();
       expect(screen.getByText('No inventory positions yet.')).toBeInTheDocument();
       expect(screen.getByText('No scout custody yet.')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
   });
 
@@ -852,9 +861,11 @@ describe('UnitReportsPanel', () => {
       await user.click(screen.getByRole('combobox', { name: /we owe status/i }));
       await user.click(await screen.findByRole('option', { name: 'Closed' }));
 
+      expect(screen.getByText('We owe obligations')).toBeInTheDocument();
       expect(screen.getByText('No We Owe obligations matching this filter.')).toBeInTheDocument();
       expect(screen.getByText('Open: 0')).toBeInTheDocument();
       expect(screen.getByText('Total Value: $0.00')).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
     it('hides the We Owe tab when the campaign carries no obligations', () => {
@@ -1069,7 +1080,7 @@ describe('ScoutReportPanel', () => {
     expect(screen.queryByText(/fin-1/)).not.toBeInTheDocument();
   });
 
-  it('alerts on an unjoined campaign while still showing the summary and exports', async () => {
+  it('shows a quiet muted note on an unjoined campaign (never an alert) while still showing the summary and exports', async () => {
     render(
       <ScoutReportPanel
         dataset={unjoinedScoutDataset()}
@@ -1079,7 +1090,9 @@ describe('ScoutReportPanel', () => {
       />,
     );
 
+    // The unjoined notice is quiet body text, not a role="alert" banner.
     expect(screen.getByText(/This campaign is not joined to a Unit Campaign yet/i)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.getByText('Individual Sales: $15.00')).toBeInTheDocument();
     expect(screen.getByText('Approved Show & Sell Credits: $12.00')).toBeInTheDocument();
 
@@ -1099,15 +1112,19 @@ describe('ScoutReportPanel', () => {
     );
   });
 
-  it('shows every empty state and no .ics buttons for an empty scout campaign', () => {
+  it('shows every quiet empty state with its section heading, zero alert banners, and no .ics buttons', () => {
     render(
       <ScoutReportPanel dataset={emptyScoutDataset()} orders={[]} generatedAt={GENERATED_AT} onRefresh={vi.fn()} />,
     );
 
+    // Each section keeps its heading above the muted note — no info banners.
+    expect(screen.getByText('Approved credits')).toBeInTheDocument();
     expect(screen.getByText('No approved credits yet.')).toBeInTheDocument();
+    expect(screen.getByText('Pending Show & Sell hours')).toBeInTheDocument();
     expect(screen.getByText('No pending Show & Sell hours yet.')).toBeInTheDocument();
     expect(screen.getByText('No products in custody yet.')).toBeInTheDocument();
     expect(screen.getByText('No event commitments yet.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryAllByRole('button', { name: /^Download \.ics/ })).toHaveLength(0);
     expect(screen.getByText('Individual Sales: $0.00')).toBeInTheDocument();
     expect(screen.getByText('Approved Show & Sell Credits: $0.00')).toBeInTheDocument();

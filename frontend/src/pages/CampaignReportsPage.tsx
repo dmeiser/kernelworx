@@ -21,13 +21,18 @@
  *    through ScoutReportPanel. No finalization IDs, actor IDs, cash, or other
  *    scouts' data ever reach this surface (SEC-PARTICIPANT-PROJECTION).
  *
- * `?mode=scout` opens the scout tab; `?unitId` and `?unitCampaignId`
- * pre-select the unit and unit campaign (UnitCampaignDetailPage's "Open
- * Reports" button links here carrying both).
+ * Clean slash URLs carry the state (no query strings): `/campaign-reports`
+ * and `/campaign-reports/:mode` pick the tab (`scout` opens the scout tab,
+ * anything else the unit tab), and `/campaign-reports/unit/:unitId/:unitCampaignId`
+ * pre-selects the unit and unit campaign (the bare campaign UUID in the last
+ * segment is re-composed into the composite database id by
+ * `ensureUnitCampaignId`). Switching tabs or selections navigates with
+ * `replace: true`, so a hard refresh always restores the active mode and
+ * selection with zero query strings.
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import type { ApolloClient } from '@apollo/client';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import { Alert, Box, Button, MenuItem, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
@@ -55,6 +60,7 @@ import {
   type ScoutOrderInput,
 } from '../lib/reports';
 import { formatPrintTimestamp } from '../lib/printSheets';
+import { ensureUnitCampaignId, toUnitCampaignUrlId } from '../lib/ids';
 import type {
   GqlMyUnitsQuery,
   GqlGetUnitQuery,
@@ -85,9 +91,15 @@ type RawOrder = ListScoutReportOrdersQuery['listOrdersByCampaign']['orders'][num
 /** One orders connection page of LIST_SCOUT_REPORT_ORDERS. */
 type ScoutReportConnection = ListScoutReportOrdersQuery['listOrdersByCampaign'];
 
-/** The tab's mode for a search param: scout when ?mode=scout, unit otherwise. */
-const modeFromSearchParams = (searchParams: URLSearchParams): ReportMode =>
-  searchParams.get('mode') === 'scout' ? 'scout' : 'unit';
+/** The route params this page reads across its three slash-URL shapes. */
+type ReportRouteParams = {
+  mode?: string;
+  unitId?: string;
+  unitCampaignId?: string;
+};
+
+/** The tab's mode for the :mode path segment: scout when "scout", unit otherwise. */
+const modeFromRouteParam = (modeParam: string | undefined): ReportMode => (modeParam === 'scout' ? 'scout' : 'unit');
 
 /** The unit id to preselect: the ?unitId match when present, else the first unit's id. */
 const pickUnitId = (units: UnitRecord[], requestedUnitId: string | null): string => {
@@ -210,16 +222,27 @@ const ReportModeTabs: React.FC<ReportModeTabsProps> = ({ mode, onChange }) => (
   </Box>
 );
 
-/** The report mode from the URL, held in state so the tabs can switch it. */
+/**
+ * The report mode from the :mode path segment (never query strings). Switching
+ * tabs navigates to `/campaign-reports/unit` or `/campaign-reports/scout`
+ * with `replace: true`, so a hard refresh keeps the active mode.
+ */
 const useReportMode = (): { mode: ReportMode; setMode: (mode: ReportMode) => void } => {
-  const [searchParams] = useSearchParams();
-  const [mode, setMode] = useState<ReportMode>(modeFromSearchParams(searchParams));
+  const { mode: modeParam } = useParams<ReportRouteParams>();
+  const navigate = useNavigate();
+  const mode = modeFromRouteParam(modeParam);
+  const setMode = useCallback(
+    (nextMode: ReportMode) => {
+      void navigate(`/campaign-reports/${nextMode}`, { replace: true });
+    },
+    [navigate],
+  );
   return { mode, setMode };
 };
 
-/** The caller's units, the selected unit id (auto-selected from ?unitId or the first), and its query state. */
+/** The caller's units, the selected unit id (auto-selected from the :unitId segment or the first), and its query state. */
 const useUnitSelection = () => {
-  const [searchParams] = useSearchParams();
+  const { unitId: requestedUnitId } = useParams<ReportRouteParams>();
   const { data, loading, error } = useQuery<GqlMyUnitsQuery>(MY_UNITS, { fetchPolicy: 'network-only' });
   const units = useMemo(() => data?.myUnits ?? [], [data]);
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
@@ -231,8 +254,8 @@ const useUnitSelection = () => {
     if (selectedUnitId !== null && units.some((unit) => unit.unitId === selectedUnitId)) {
       return;
     }
-    setSelectedUnitId(pickUnitId(units, searchParams.get('unitId')));
-  }, [units, selectedUnitId, searchParams]);
+    setSelectedUnitId(pickUnitId(units, requestedUnitId ?? null));
+  }, [units, selectedUnitId, requestedUnitId]);
 
   const selectUnit = useCallback((unitId: string) => {
     setSelectedUnitId(unitId);
@@ -241,9 +264,14 @@ const useUnitSelection = () => {
   return { units, loading, error, selectedUnitId, selectUnit };
 };
 
-/** The selected unit's campaigns, the selected campaign id (auto-selected from ?unitCampaignId or the first), and its query state. */
+/**
+ * The selected unit's campaigns, the selected campaign id (auto-selected from
+ * the :unitCampaignId segment or the first), and its query state. The URL
+ * segment is the bare campaign UUID; `ensureUnitCampaignId` re-composes the
+ * composite database id (`UC#<unitId>#<uuid>`).
+ */
 const useUnitCampaignSelection = (selectedUnitId: string | null) => {
-  const [searchParams] = useSearchParams();
+  const { unitId: unitIdParam, unitCampaignId: unitCampaignIdParam } = useParams<ReportRouteParams>();
   const { data, loading, error } = useQuery<GqlGetUnitQuery>(GET_UNIT, {
     variables: { unitId: selectedUnitId ?? '' },
     skip: selectedUnitId === null,
@@ -251,6 +279,10 @@ const useUnitCampaignSelection = (selectedUnitId: string | null) => {
   });
   const campaigns = useMemo(() => data?.unit?.campaigns ?? [], [data]);
   const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
+  const requestedCampaignId =
+    unitIdParam !== undefined && unitCampaignIdParam !== undefined
+      ? ensureUnitCampaignId(unitIdParam, decodeURIComponent(unitCampaignIdParam))
+      : null;
 
   useEffect(() => {
     if (campaigns.length === 0) {
@@ -260,8 +292,8 @@ const useUnitCampaignSelection = (selectedUnitId: string | null) => {
     if (selectedCampaignId !== null && campaigns.some((campaign) => campaign.unitCampaignId === selectedCampaignId)) {
       return;
     }
-    setSelectedCampaignId(pickUnitCampaignId(campaigns, searchParams.get('unitCampaignId')));
-  }, [campaigns, selectedCampaignId, searchParams]);
+    setSelectedCampaignId(pickUnitCampaignId(campaigns, requestedCampaignId));
+  }, [campaigns, selectedCampaignId, requestedCampaignId]);
 
   const selectCampaign = useCallback((campaignId: string) => {
     setSelectedCampaignId(campaignId);
@@ -885,6 +917,35 @@ const ScoutCampaignSection: React.FC<ScoutCampaignSectionProps> = ({
   );
 };
 
+/**
+ * Keeps the selected unit and campaign in a clean slash URL
+ * (`/campaign-reports/unit/:unitId/:unitCampaignId`, `replace: true`) once
+ * both are selected, so a hard refresh restores the exact selection with zero
+ * query strings. The bare campaign UUID rides the last segment
+ * (`toUnitCampaignUrlId`); the composite database id never appears in a URL.
+ * `selectionSettled` gates the sync: while the campaign list is reloading for
+ * a unit switch the previous selection is stale, and publishing it under the
+ * new unit would be wrong.
+ */
+const useSelectionUrlSync = (
+  selectionSettled: boolean,
+  selectedUnitId: string | null,
+  selectedCampaignId: string | null,
+): void => {
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    if (!selectionSettled || selectedUnitId === null || selectedCampaignId === null) {
+      return;
+    }
+    const target = `/campaign-reports/unit/${selectedUnitId}/${toUnitCampaignUrlId(selectedCampaignId)}`;
+    if (pathname !== target) {
+      void navigate(target, { replace: true });
+    }
+  }, [selectionSettled, selectedUnitId, selectedCampaignId, pathname, navigate]);
+};
+
 /** The Unit Reports mode: unit selector, campaign selector, and the unit report area. */
 const UnitReportsMode: React.FC = () => {
   const { units, loading: unitsLoading, error: unitsError, selectedUnitId, selectUnit } = useUnitSelection();
@@ -892,6 +953,11 @@ const UnitReportsMode: React.FC = () => {
     useUnitCampaignSelection(selectedUnitId);
   const report = useUnitCampaignReport(selectedCampaignId);
   const [activeTab, setActiveTab] = useState<UnitReportTabValue>('show-sell');
+  // The URL only tracks a selection that belongs to the LOADED campaign list,
+  // so a unit switch never publishes the previous unit's campaign id.
+  const selectionSettled =
+    selectedCampaignId !== null && campaigns.some((campaign) => campaign.unitCampaignId === selectedCampaignId);
+  useSelectionUrlSync(selectionSettled, selectedUnitId, selectedCampaignId);
 
   if (unitsLoading) {
     return <LoadingState />;

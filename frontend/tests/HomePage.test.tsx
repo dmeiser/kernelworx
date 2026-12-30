@@ -103,6 +103,7 @@ describe('HomePage', () => {
       expect(screen.getByText('Payment Methods')).toBeInTheDocument();
       expect(screen.getByText('Catalogs')).toBeInTheDocument();
       expect(screen.getByText('Units')).toBeInTheDocument();
+      expect(screen.getByText('Show & Sells')).toBeInTheDocument();
       expect(screen.queryByText('Shared Campaigns')).not.toBeInTheDocument();
     });
   });
@@ -164,6 +165,21 @@ describe('HomePage', () => {
 
     await waitFor(() => {
       expect(mockNavigate).toHaveBeenCalledWith('/units');
+    });
+  });
+
+  it('navigates to /show-sells when Show & Sells tile clicked', async () => {
+    const user = userEvent.setup();
+    renderWithAuth();
+
+    await waitFor(() => {
+      expect(screen.getByText('Show & Sells')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByText('Show & Sells'));
+
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith('/show-sells');
     });
   });
 });

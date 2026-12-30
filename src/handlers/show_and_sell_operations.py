@@ -876,6 +876,7 @@ _FIELD_HANDLERS: Dict[str, Callable[[Dict[str, Any], str], Any]] = {
     "updateShowAndSell": update_show_and_sell,
     "cancelShowAndSell": cancel_show_and_sell,
     "assignShowAndSellInventory": assign_show_and_sell_inventory,
+    "createShowAndSellSlots": schedule.create_show_and_sell_slots,
     "upsertShowAndSellSlot": schedule.upsert_show_and_sell_slot,
     "deleteShowAndSellSlot": schedule.delete_show_and_sell_slot,
     "signupScoutForShowAndSellSlot": schedule.signup_scout_for_show_and_sell_slot,

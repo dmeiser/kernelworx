@@ -3,12 +3,12 @@
  *
  * Opens per unit campaign from the Campaigns section and shows everything a
  * unit administrator needs to share the campaign: a scannable QR code that
- * encodes the canonical invite URL (`{origin}/join?code={joinCode}` — the same
- * URL `buildJoinInviteUrl` mints, so the QR, the visible code, and the copied
- * link all describe one destination), the visible join code, and Copy Code /
- * Copy Link actions. An inactive campaign gets a warning: the QR still works
- * as a reference, but the join page refuses the code until the campaign is
- * reactivated.
+ * encodes the canonical invite URL (`{origin}/join/{joinCode}` — a clean
+ * slash-based path with zero query strings, the same URL `buildJoinInviteUrl`
+ * mints, so the QR, the visible code, and the copied link all describe one
+ * destination), the visible join code, and Copy Code / Copy Link actions. An
+ * inactive campaign gets a warning: the QR still works as a reference, but the
+ * join page refuses the code until the campaign is reactivated.
  */
 
 import React from 'react';
