@@ -897,15 +897,19 @@ def campaign_summary_ui(req: HttpRequest) -> HttpResponse:
 
 
 def campaign_reports_ui(req: HttpRequest) -> HttpResponse:
-    from . import rest_campaigns_orders
+    from . import rest_campaigns_orders, rest_datasets
 
     caller_id = rest_campaigns_orders._caller_id(req)
     campaign = rest_campaigns_orders._load_campaign_for_read(caller_id, req.path_params["campaignId"])
+    unit_campaign_id = str(campaign.get("unitCampaignId") or "")
+    can_calendar = rest_datasets.can_view_campaign_calendar(caller_id, campaign) if unit_campaign_id else False
     return render_ui(
         "campaigns/reports.html",
         cache_control=NO_STORE,
         campaign_id=str(campaign["campaignId"]),
         profile_id=str(campaign["profileId"]),
+        unit_campaign_id=unit_campaign_id,
+        can_calendar=can_calendar,
     )
 
 

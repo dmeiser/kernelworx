@@ -615,9 +615,22 @@ def test_payment_methods_and_two_prefix_qr_lifecycle() -> None:
         _s3().head_object(Bucket=BUCKET, Key=upload_key)
 
     # Valid PNG promotes uploads/ -> attachments/ and removes uploads/.
+    # PERF-1: inactive payment methods skip S3 QR presigning even after QR confirm.
     _s3().put_object(Bucket=BUCKET, Key=upload_key, Body=PNG_BYTES, ContentType="image/png")
     status, confirmed = _call("POST", f"{base}/{mid}/qr-confirm", body={"s3Key": upload_key, "sha256": PNG_SHA})
-    assert status == 200 and confirmed["qrCodeUrl"] is not None and "/attachments/" in confirmed["qrCodeUrl"]
+    assert status == 200 and confirmed["isActive"] is False and confirmed["qrCodeUrl"] is None
+    unit_meta_now = unit_qr_ops.get_unit_item(uid, "METADATA") or {}
+    stored_entry = next(m for m in unit_meta_now["paymentMethods"] if m["paymentMethodId"] == mid)
+    assert str(stored_entry["qrCodeS3Key"]).startswith("payment-qr-codes/units/")
+    formatted_off = unit_qr_ops.format_unit_payment_methods(unit_meta_now)
+    custom_off = next(m for m in formatted_off if m["paymentMethodId"] == mid)
+    assert custom_off["qrCodeUrl"] is None and custom_off["isActive"] is False
+    assert unit_qr_ops.format_custom_payment_method(uid, stored_entry, sign_qr=False)["qrCodeUrl"] is None
+    active_entry = {**stored_entry, "isActive": True}
+    assert "/attachments/" in str(unit_qr_ops.format_custom_payment_method(uid, active_entry)["qrCodeUrl"])
+    active_meta = {**unit_meta_now, "paymentMethods": [active_entry]}
+    custom_on = next(m for m in unit_qr_ops.format_unit_payment_methods(active_meta) if m["paymentMethodId"] == mid)
+    assert custom_on["qrCodeUrl"] is not None and custom_on["isActive"] is True
     with pytest.raises(ClientError):
         _s3().head_object(Bucket=BUCKET, Key=upload_key)
 
@@ -639,7 +652,7 @@ def test_payment_methods_and_two_prefix_qr_lifecycle() -> None:
     assert status == 200
     _s3().put_object(Bucket=BUCKET, Key=t2["s3Key"], Body=WEBP_BYTES, ContentType="image/webp")
     status, replaced = _call("POST", f"{base}/{mid}/qr-confirm", body={"s3Key": t2["s3Key"]})
-    assert status == 200 and "/attachments/" in replaced["qrCodeUrl"]
+    assert status == 200 and replaced["isActive"] is False and replaced["qrCodeUrl"] is None
     stored_pm = next(
         m for m in unit_qr_ops.get_unit_item(uid, "METADATA")["paymentMethods"] if m["paymentMethodId"] == mid
     )  # type: ignore[index]

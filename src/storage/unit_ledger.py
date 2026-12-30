@@ -465,6 +465,41 @@ def prepare_idempotency_check(
     return IdempotencyCheck(guard=guard, fingerprint=fingerprint, replay=replay)
 
 
+def commit_uow_with_status(
+    uow: TransactUnitOfWork,
+    *,
+    actor_id: str,
+    operation: str,
+    unit_campaign_pk: str,
+    idempotency_key: str | None,
+    payload: Any,
+    result_payload: dict[str, Any],
+    conflict_subcode: str = "VERSION_MISMATCH",
+    conflict_message: str = VERSION_MISMATCH_MSG,
+    idempotency_check: IdempotencyCheck | None = None,
+) -> tuple[dict[str, Any], bool]:
+    if idempotency_key is not None:
+        guard = (
+            idempotency_check.guard
+            if idempotency_check is not None
+            else IdempotencyGuard(tables.unit_campaign_ledger.table_name)
+        )
+        checked_fp = idempotency_check.fingerprint if idempotency_check is not None else None
+        return guard.commit_idempotent_with_status(
+            uow,
+            actor_id=actor_id,
+            op=operation,
+            scope=f"{unit_campaign_pk}#{idempotency_key}",
+            payload=payload,
+            result_payload=result_payload,
+            conflict_subcode=conflict_subcode,
+            conflict_message=conflict_message,
+            checked_fingerprint=checked_fp,
+        )
+    uow.commit(conflict_subcode=conflict_subcode, conflict_message=conflict_message)
+    return result_payload, False
+
+
 def commit_uow(
     uow: TransactUnitOfWork,
     *,
@@ -478,26 +513,19 @@ def commit_uow(
     conflict_message: str = VERSION_MISMATCH_MSG,
     idempotency_check: IdempotencyCheck | None = None,
 ) -> dict[str, Any]:
-    if idempotency_key is not None:
-        guard = (
-            idempotency_check.guard
-            if idempotency_check is not None
-            else IdempotencyGuard(tables.unit_campaign_ledger.table_name)
-        )
-        checked_fp = idempotency_check.fingerprint if idempotency_check is not None else None
-        return guard.commit_idempotent(
-            uow,
-            actor_id=actor_id,
-            op=operation,
-            scope=f"{unit_campaign_pk}#{idempotency_key}",
-            payload=payload,
-            result_payload=result_payload,
-            conflict_subcode=conflict_subcode,
-            conflict_message=conflict_message,
-            checked_fingerprint=checked_fp,
-        )
-    uow.commit(conflict_subcode=conflict_subcode, conflict_message=conflict_message)
-    return result_payload
+    result, _ = commit_uow_with_status(
+        uow,
+        actor_id=actor_id,
+        operation=operation,
+        unit_campaign_pk=unit_campaign_pk,
+        idempotency_key=idempotency_key,
+        payload=payload,
+        result_payload=result_payload,
+        conflict_subcode=conflict_subcode,
+        conflict_message=conflict_message,
+        idempotency_check=idempotency_check,
+    )
+    return result
 
 
 def assert_version_matches(actual: int, expected: int, message: str = VERSION_MISMATCH_MSG) -> None:

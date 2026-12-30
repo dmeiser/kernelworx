@@ -574,3 +574,69 @@ class TestIdempotencyGuard:
         assert committed == {"unitId": "UNIT#FAST"}
         client.get_item.assert_not_called()
         client.transact_write_items.assert_called_once()
+
+    def test_commit_idempotent_with_status_and_direct_recheck_replay(self) -> None:
+        payload = {"name": "Pack 7"}
+        fp = request_fingerprint(payload)
+        winner_item = {
+            "pk": {"S": "IDEM#ACCOUNT#1#createUnit#S9"},
+            "sk": {"S": "IDEM"},
+            "expiresAtEpoch": {"N": "2000"},
+            "requestFingerprint": {"S": fp},
+            "resultPayload": {"M": {"unitId": {"S": "UNIT#WIN"}}},
+        }
+
+        fresh_client = MagicMock()
+        fresh_client.get_item.return_value = {}
+        fresh_guard = IdempotencyGuard("units", client=fresh_client, clock=lambda: 1000.0)
+        fresh_payload, fresh_replayed = fresh_guard.commit_idempotent_with_status(
+            TransactUnitOfWork(client=fresh_client),
+            actor_id="ACCOUNT#1",
+            op="createUnit",
+            scope="S9",
+            payload=payload,
+            result_payload={"unitId": "UNIT#FRESH"},
+        )
+        assert (fresh_payload, fresh_replayed) == ({"unitId": "UNIT#FRESH"}, False)
+
+        recheck_client = MagicMock()
+        recheck_client.get_item.side_effect = [{}, {"Item": winner_item}, {"Item": winner_item}]
+        recheck_client.transact_write_items.side_effect = _client_error(
+            "TransactionCanceledException", [{"Code": "TransactionConflict"}]
+        )
+        recheck_guard = IdempotencyGuard("units", client=recheck_client, clock=lambda: 1000.0)
+        won_payload, won_replayed = recheck_guard.commit_idempotent_with_status(
+            TransactUnitOfWork(client=recheck_client),
+            actor_id="ACCOUNT#1",
+            op="createUnit",
+            scope="S9",
+            payload=payload,
+            result_payload={"unitId": "UNIT#LOSE"},
+        )
+        assert (won_payload, won_replayed) == ({"unitId": "UNIT#WIN"}, True)
+
+        uow = TransactUnitOfWork(client=recheck_client)
+        uow.put("units", {"pk": "UNIT#x", "sk": "METADATA"})
+        rechecked, rechecked_flag = recheck_guard._commit_or_recheck(
+            uow,
+            actor_id="ACCOUNT#1",
+            op="createUnit",
+            scope="S9",
+            payload=payload,
+            result_payload={"unitId": "UNIT#FRESH2"},
+        )
+        assert (rechecked, rechecked_flag) == ({"unitId": "UNIT#WIN"}, True)
+
+        fast_client = MagicMock()
+        fast_client.get_item.return_value = {"Item": winner_item}
+        fast_guard = IdempotencyGuard("units", client=fast_client, clock=lambda: 1000.0)
+        replayed_now, replayed_flag = fast_guard.commit_idempotent_with_status(
+            TransactUnitOfWork(client=fast_client),
+            actor_id="ACCOUNT#1",
+            op="createUnit",
+            scope="S9",
+            payload=payload,
+            result_payload={"unitId": "UNIT#OTHER"},
+        )
+        assert (replayed_now, replayed_flag) == ({"unitId": "UNIT#WIN"}, True)
+        fast_client.transact_write_items.assert_not_called()

@@ -2,6 +2,8 @@
   <h5 class="kw-h5">Reports &amp; Exports</h5>
   <kw-report-viewer
     data-campaign-id="{{ campaign_id }}"
-    data-profile-id="{{ profile_id }}"
+    data-profile-id="{{ profile_id }}"{% if unit_campaign_id %}
+    data-unit-campaign-id="{{ unit_campaign_id }}"
+    data-can-calendar="{{ 'true' if can_calendar else 'false' }}"{% endif %}
   ></kw-report-viewer>
 </div>

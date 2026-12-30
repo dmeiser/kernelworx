@@ -62,12 +62,12 @@ def _load_campaign_by_id(raw_cid: str) -> tuple[str, dict[str, Any]]:
     return cid, dict(fresh)
 
 
-def _require_profile_write(caller_id: str, profile_id: str, *, not_found_message: str = "Campaign not found") -> None:
+def _require_profile_write(caller_id: str, profile_id: str) -> None:
     level = common.check_profile_access_level(caller_id, profile_id)
     if level == "READ":
         raise AppError(ErrorCode.FORBIDDEN, "WRITE access to this profile is required")
     if level == "NONE":
-        raise AppError(ErrorCode.NOT_FOUND, not_found_message)
+        raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
 
 
 def _opp_slot(slot: Mapping[str, Any], mine: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -153,7 +153,7 @@ def list_campaign_opportunities(
     else:
         cid, camp = _load_campaign_by_id(req.path_params["campaignId"])
         pid = str(camp["profileId"])
-        _require_profile_write(caller_id, pid, not_found_message="Campaign not found")
+        _require_profile_write(caller_id, pid)
     origin, err = unit_auth.resolve_active_unit_origin_status(cid, camp, use_batch_get=False)
     if err is not None or not origin.get("unitCampaignId"):
         return json_response(
@@ -767,14 +767,7 @@ def _prefetch_balances_and_guards(
 
 
 def _active_sold_by_product(uc_pk: str, event_id: str) -> dict[str, int]:
-    totals: dict[str, int] = {}
-    for sale in ledger.query_ledger_prefix(uc_pk, f"SALE#{event_id}#"):
-        if sale.get("status", "ACTIVE") != "ACTIVE":
-            continue
-        for ln in common.as_list(sale, "lineItems"):
-            pid = str(ln["productId"])
-            totals[pid] = totals.get(pid, 0) + ledger.as_int(ln.get("immediateQty"))
-    return totals
+    return common.sold_immediate_by_product(ledger.query_ledger_prefix(uc_pk, f"SALE#{event_id}#"))
 
 
 def _seeded_sold_for_entries(

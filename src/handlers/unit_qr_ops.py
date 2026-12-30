@@ -85,12 +85,13 @@ def _sign_attachment_url(unit_pk: str, method_id: str, stored_key: Any, *, sign_
 
 def format_custom_payment_method(unit_pk: str, entry: Mapping[str, Any], *, sign_qr: bool = True) -> dict[str, Any]:
     method_id = str(entry["paymentMethodId"])
+    is_active = entry.get("isActive", True) is not False
     return {
         "paymentMethodId": method_id,
         "displayName": str(entry["displayName"]),
         "isBuiltIn": False,
-        "isActive": entry.get("isActive", True) is not False,
-        "qrCodeUrl": _sign_attachment_url(unit_pk, method_id, entry.get("qrCodeS3Key"), sign_qr=sign_qr),
+        "isActive": is_active,
+        "qrCodeUrl": _sign_attachment_url(unit_pk, method_id, entry.get("qrCodeS3Key"), sign_qr=sign_qr and is_active),
         "version": int(entry.get("version", 1)),
     }
 

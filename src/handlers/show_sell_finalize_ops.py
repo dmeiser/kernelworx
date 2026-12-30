@@ -205,25 +205,26 @@ def _is_noop_ow_reconcile(
     )
 
 
-def _reconcile_one_ow_entry(
+def _reconcile_missing_ow(
     uow: TransactUnitOfWork,
     uc_pk: str,
     eid: str,
     key: tuple[str, str],
     ow: Mapping[str, Any],
-    desired: Mapping[tuple[str, str], tuple[Mapping[str, Any], Mapping[str, Any]]],
+    active_sale_ids: Collection[str],
+    active_sales_by_id: Mapping[str, Mapping[str, Any]],
     req: HttpRequest,
     now: str,
 ) -> int:
-    match = desired.get(key)
-    if match is None:
+    sale_id = key[0]
+    if sale_id not in active_sale_ids:
         if _is_voided_closed_ow(ow):
             return 0
         return sales_ops.reconcile_we_owe_line(
             uow,
             uc_pk,
             eid,
-            key[0],
+            sale_id,
             ow,
             0,
             buyer_name="",
@@ -232,6 +233,45 @@ def _reconcile_one_ow_entry(
             now=now,
             preserve_original=True,
         )
+    sale = active_sales_by_id[sale_id]
+    buyer_name = str(sale.get("buyerName") or "")
+    buyer_phone = _opt_str(sale, "buyerPhone")
+    buyer_email = _opt_str(sale, "buyerEmail")
+    if _is_noop_ow_reconcile(ow, 0, buyer_name, buyer_phone, buyer_email):
+        return 0
+    return sales_ops.reconcile_we_owe_line(
+        uow,
+        uc_pk,
+        eid,
+        sale_id,
+        ow,
+        0,
+        buyer_name=buyer_name,
+        buyer_phone=buyer_phone,
+        buyer_email=buyer_email,
+        sync_buyer_contact=True,
+        req=req,
+        reason=f"Re-finalize {eid}",
+        now=now,
+        preserve_original=False,
+    )
+
+
+def _reconcile_one_ow_entry(
+    uow: TransactUnitOfWork,
+    uc_pk: str,
+    eid: str,
+    key: tuple[str, str],
+    ow: Mapping[str, Any],
+    desired: Mapping[tuple[str, str], tuple[Mapping[str, Any], Mapping[str, Any]]],
+    active_sale_ids: Collection[str],
+    active_sales_by_id: Mapping[str, Mapping[str, Any]],
+    req: HttpRequest,
+    now: str,
+) -> int:
+    match = desired.get(key)
+    if match is None:
+        return _reconcile_missing_ow(uow, uc_pk, eid, key, ow, active_sale_ids, active_sales_by_id, req, now)
     sale, ln = match
     new_qty = ledger.as_int(ln.get("weOweQty"))
     buyer_name = str(sale.get("buyerName") or "")
@@ -262,16 +302,42 @@ def _reconcile_existing_ow(
     eid: str,
     existing: Mapping[tuple[str, str], Mapping[str, Any]],
     desired: Mapping[tuple[str, str], tuple[Mapping[str, Any], Mapping[str, Any]]],
+    active_sale_ids: Collection[str],
+    active_sales_by_id: Mapping[str, Mapping[str, Any]],
     req: HttpRequest,
     now: str,
 ) -> dict[str, int]:
     sold_deltas: dict[str, int] = {}
     for key, ow in existing.items():
-        rel = _reconcile_one_ow_entry(uow, uc_pk, eid, key, ow, desired, req, now)
+        rel = _reconcile_one_ow_entry(uow, uc_pk, eid, key, ow, desired, active_sale_ids, active_sales_by_id, req, now)
         if rel > 0:
             pid = str(ow["productId"])
             sold_deltas[pid] = sold_deltas.get(pid, 0) - rel
     return sold_deltas
+
+
+def _existing_ow_for_event(uc_pk: str, eid: str) -> dict[tuple[str, str], Mapping[str, Any]]:
+    return {
+        (str(ow["saleId"]), str(ow["lineItemId"])): ow
+        for ow in ledger.query_ledger_prefix(uc_pk, "WE_OWE#")
+        if ow.get("showAndSellId") == eid
+    }
+
+
+def _add_missing_desired_ow(
+    uow: TransactUnitOfWork,
+    uid: str,
+    uc_pk: str,
+    eid: str,
+    desired: Mapping[tuple[str, str], tuple[Mapping[str, Any], Mapping[str, Any]]],
+    existing: Mapping[tuple[str, str], Mapping[str, Any]],
+    now: str,
+) -> None:
+    for key, (sale, ln) in desired.items():
+        if key not in existing:
+            sales_ops.put_we_owe_with_pointer(
+                uow, uid, uc_pk, sales_ops.build_we_owe_item(uc_pk, uid, eid, key[0], ln, sale, now)
+            )
 
 
 def _reconcile_reopened_ow(
@@ -284,17 +350,13 @@ def _reconcile_reopened_ow(
     now: str,
 ) -> dict[str, int]:
     desired = _desired_ow_lines(sales)
-    existing = {
-        (str(ow["saleId"]), str(ow["lineItemId"])): ow
-        for ow in ledger.query_ledger_prefix(uc_pk, "WE_OWE#")
-        if ow.get("showAndSellId") == eid
-    }
-    sold_deltas = _reconcile_existing_ow(uow, uc_pk, eid, existing, desired, req, now)
-    for key, (sale, ln) in desired.items():
-        if key not in existing:
-            sales_ops.put_we_owe_with_pointer(
-                uow, uid, uc_pk, sales_ops.build_we_owe_item(uc_pk, uid, eid, key[0], ln, sale, now)
-            )
+    existing = _existing_ow_for_event(uc_pk, eid)
+    active_sales_by_id = {str(s["saleId"]): s for s in sales}
+    active_sale_ids = set(active_sales_by_id)
+    sold_deltas = _reconcile_existing_ow(
+        uow, uc_pk, eid, existing, desired, active_sale_ids, active_sales_by_id, req, now
+    )
+    _add_missing_desired_ow(uow, uid, uc_pk, eid, desired, existing, now)
     return sold_deltas
 
 
@@ -578,15 +640,6 @@ def _update_credit_summaries(
             )
 
 
-def _sum_imm_sold(sales: Sequence[Mapping[str, Any]]) -> dict[str, int]:
-    totals: dict[str, int] = {}
-    for sale in sales:
-        for ln in common.as_list(sale, "lineItems"):
-            pid = str(ln["productId"])
-            totals[pid] = totals.get(pid, 0) + ledger.as_int(ln.get("immediateQty"))
-    return totals
-
-
 def _collect_work(signups: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int], dict[str, str]]:
     work: list[dict[str, Any]] = []
     mins: dict[str, int] = {}
@@ -723,7 +776,7 @@ def _compute_finalize_inputs(
     split = ss.compute_event_split_preview(pool_cents, split_method, mins, rounding, require_resolved=True)
     alloc_map = {str(r["productId"]): ledger.as_int(r.get("allocatedQty")) for r in ev_allocs}
     deltas = ss.compute_finalization_stock_deltas(
-        alloc_map, _sum_imm_sold(sales), returns_map, prior.get("returnLines") if prior else None
+        alloc_map, common.sold_immediate_by_product(sales), returns_map, prior.get("returnLines") if prior else None
     )
     return product_names, ev_allocs, other_open, sales, work, mins, camps, cash, rounding, split, prior, deltas
 
@@ -810,7 +863,7 @@ def finalize_show_and_sell(req: HttpRequest) -> HttpResponse:
         "eventVersion": updated["version"],
         "warnings": warnings,
     }
-    committed = common.commit_tx(
+    committed, replayed = common.commit_tx_with_status(
         uow,
         req,
         "finalizeShowAndSell",
@@ -820,7 +873,7 @@ def finalize_show_and_sell(req: HttpRequest) -> HttpResponse:
         resource_scope=op.event_id,
         idem_pair=op.idem_pair,
     )
-    if committed.get("finalizationId") != fid:
+    if replayed:
         return json_response(_hydrate_finalize_replay_payload(op, committed))
     logger.info(
         "SS_EVENT_FINALIZED",
@@ -954,7 +1007,7 @@ def reopen_show_and_sell(req: HttpRequest) -> HttpResponse:
         "suspensionReason": reason,
     }
     compact_replay = {"suspendedFinalizationId": approved_id, "eventVersion": next_ver}
-    committed = common.commit_tx(
+    committed, replayed = common.commit_tx_with_status(
         uow,
         req,
         "reopenShowAndSell",
@@ -964,7 +1017,7 @@ def reopen_show_and_sell(req: HttpRequest) -> HttpResponse:
         resource_scope=op.event_id,
         idem_pair=op.idem_pair,
     )
-    if committed.get("suspendedFinalizationId") != approved_id:
+    if replayed:
         return json_response(_hydrate_reopen_replay(op, committed))
     logger.info(
         "SS_EVENT_REOPENED",

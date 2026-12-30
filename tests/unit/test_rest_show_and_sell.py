@@ -2590,6 +2590,8 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
             (sid_c, lid_c),
             ow_synced,
             {(sid_c, lid_c): ({"buyerName": "Sam", "buyerPhone": "555-111-2222"}, {"weOweQty": 2})},
+            {sid_c},
+            {sid_c: {"buyerName": "Sam"}},
             _req("POST", "/"),
             common.now_iso(),
         )
@@ -2602,6 +2604,8 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
             eid_c,
             {(sid_c, lid_c): ow_synced},
             {(sid_c, lid_c): ({"buyerName": "Sam"}, {"weOweQty": 2})},
+            {sid_c},
+            {sid_c: {"buyerName": "Sam"}},
             _req("POST", "/"),
             common.now_iso(),
         )
@@ -2634,6 +2638,8 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
             (sid_c, lid_c),
             {"status": "CLOSED", "fulfilledQty": 0},
             {},
+            set(),
+            {},
             _req("POST", "/"),
             common.now_iso(),
         )
@@ -2646,6 +2652,8 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
             eid_c,
             (sid_c, lid_c),
             ow_synced,
+            {},
+            set(),
             {},
             _req("POST", "/"),
             common.now_iso(),
@@ -2673,7 +2681,7 @@ def test_p5_r2_sec_func_prin_perf_regressions(monkeypatch: pytest.MonkeyPatch) -
             TransactUnitOfWork(), _req("PUT", "/"), "updateSale", op_stub, sid_c, 3, {}, (None, None)
         )
     assert passthrough_exc.value.message == "boom"
-    events_ops._commit_overflow([])
+    events_ops._commit_pre_batches([])
 
 
 def test_p5_r3_sec1_read_share_non_member_uniform_404(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3152,13 +3160,24 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
         ("SALE#1", "l1"),
         ow_orig,
         {("SALE#1", "l1"): ({"buyerName": "Keep Me"}, {"weOweQty": 3})},
+        {"SALE#1"},
+        {"SALE#1": {"buyerName": "Keep Me"}},
         _req("POST", "/"),
         common.now_iso(),
     )
     assert uow_noop.item_count == 0
     uow_preserve = TransactUnitOfWork()
     finalize_ops._reconcile_one_ow_entry(
-        uow_preserve, UC_1, "EVENT#x", ("SALE#1", "l1"), ow_orig, {}, _req("POST", "/"), common.now_iso()
+        uow_preserve,
+        UC_1,
+        "EVENT#x",
+        ("SALE#1", "l1"),
+        ow_orig,
+        {},
+        set(),
+        {},
+        _req("POST", "/"),
+        common.now_iso(),
     )
     assert uow_preserve.item_count == 1
     assert uow_preserve._items[0]["Update"]["ExpressionAttributeValues"][":orig"]["N"] == "3"
@@ -3374,12 +3393,12 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
         f["finalizationId"] for f in print_sec["finalizations"]
     ]
 
-    # PRIN-1/2: finalize_show_and_sell concurrent-winner replay hydrates winner's finalizationId.
+    # PRIN-1/2: finalize_show_and_sell concurrent-winner replay hydrates winner's finalizationId via replayed flag.
     winner_fid = f1["finalization"]["finalizationId"]
     monkeypatch.setattr(
         common,
-        "commit_tx",
-        lambda *_a, **_kw: {"finalizationId": winner_fid, "warnings": [{"code": "WIN"}]},
+        "commit_tx_with_status",
+        lambda *_a, **_kw: ({"finalizationId": winner_fid, "warnings": [{"code": "WIN"}]}, True),
     )
     st_win, win_body = _call(
         "POST",
@@ -3406,8 +3425,8 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
     )
     monkeypatch.setattr(
         common,
-        "commit_tx",
-        lambda *_a, **_kw: {"suspendedFinalizationId": "FINAL#winner-override", "eventVersion": 10},
+        "commit_tx_with_status",
+        lambda *_a, **_kw: ({"suspendedFinalizationId": "FINAL#winner-override", "eventVersion": 10}, True),
     )
     st_ro_win, ro_win_body = _call(
         "POST",
@@ -3415,3 +3434,114 @@ def test_p5_r3_func3_func4_func5_sec2_sec3_arch4_perf1_out_of_event(monkeypatch:
         body={"expectedVersion": 9, "reason": "Race", "idempotencyKey": "ro-win"},
     )
     assert st_ro_win == 200 and ro_win_body["suspendedFinalization"] == {}
+
+
+def test_p6_1a_prin1_arch1_prin3_dry1_polish(monkeypatch: pytest.MonkeyPatch) -> None:
+    from decimal import Decimal
+
+    # PRIN-1: commit_tx_with_status and commit_tx delegate cleanly without idempotency pair.
+    payload, replayed = common.commit_tx_with_status(
+        TransactUnitOfWork(), _req("POST", "/"), "noIdem", UC_1, {}, {"ok": 1}
+    )
+    assert payload == {"ok": 1} and replayed is False
+    assert common.commit_tx(TransactUnitOfWork(), _req("POST", "/"), "noIdem2", UC_1, {}, {"ok": 2}) == {"ok": 2}
+
+    # DRY-1: sold_immediate_by_product covers active filter, exclude id, malformed lines, Decimal qty.
+    totals = common.sold_immediate_by_product(
+        [
+            {"saleId": "S0", "status": "VOIDED", "lineItems": [{"productId": CARAMEL, "immediateQty": 9}]},
+            {"saleId": "S1", "lineItems": [{"productId": CARAMEL, "immediateQty": 4}]},
+            {
+                "saleId": "S2",
+                "status": "ACTIVE",
+                "lineItems": ["bad", {"productId": ""}, {"productId": CARAMEL, "immediateQty": Decimal("3")}],
+            },
+            {"saleId": "S3", "status": "ACTIVE", "lineItems": "not-a-list"},
+        ],
+        exclude_sale_id="S1",
+    )
+    assert totals == {CARAMEL: 3}
+
+    # PRIN-3: missing event raises 404 NOT_FOUND rather than EVENT_REOPENED.
+    with pytest.raises(AppError) as missing_exc:
+        sales_ops._require_we_owe_event_not_reopened(UC_1, "EVENT#does-not-exist-p6")
+    assert missing_exc.value.error_code == ErrorCode.NOT_FOUND
+
+    # ARCH-1: active sale edited to weOweQty=0 closes with originalQty=0 and syncs buyer contact.
+    ow_row = {
+        "sk": "WE_OWE#p6-a1",
+        "weOweId": "WE_OWE#p6-a1",
+        "productId": CARAMEL,
+        "originalQty": 2,
+        "fulfilledQty": 0,
+        "cancelledQty": 0,
+        "remainingQty": 2,
+        "reservedQty": 1,
+        "status": "OPEN",
+        "buyerName": "Old Buyer",
+        "buyerPhone": "555-0000",
+        "version": 1,
+    }
+    sid_c = "SALE#p6-a1"
+    active_sales = {sid_c: {"buyerName": "New Buyer", "buyerPhone": "555-9999", "buyerEmail": "new@example.com"}}
+    uow_active = TransactUnitOfWork()
+    rel = finalize_ops._reconcile_one_ow_entry(
+        uow_active,
+        UC_1,
+        "EVENT#p6",
+        (sid_c, "li-1"),
+        ow_row,
+        {},
+        {sid_c},
+        active_sales,
+        _req("POST", "/"),
+        common.now_iso(),
+    )
+    assert rel >= 0 and uow_active.item_count >= 1
+    upd_vals = next(i["Update"] for i in uow_active._items if "Update" in i)["ExpressionAttributeValues"]
+    assert upd_vals[":orig"] == {"N": "0"} and upd_vals[":bp"] == {"S": "555-9999"}
+
+    # Active sale edited to weOweQty=0 no-op branch when already closed with zero originalQty.
+    closed_zero_ow = {
+        **ow_row,
+        "originalQty": 0,
+        "remainingQty": 0,
+        "reservedQty": 0,
+        "status": "CLOSED",
+        "buyerName": "Plain Buyer",
+        "buyerPhone": None,
+        "buyerEmail": None,
+    }
+    uow_noop_active = TransactUnitOfWork()
+    assert (
+        finalize_ops._reconcile_one_ow_entry(
+            uow_noop_active,
+            UC_1,
+            "EVENT#p6",
+            (sid_c, "li-1"),
+            closed_zero_ow,
+            {},
+            {sid_c},
+            {sid_c: {"buyerName": "Plain Buyer"}},
+            _req("POST", "/"),
+            common.now_iso(),
+        )
+        == 0
+    )
+    assert uow_noop_active.item_count == 0
+
+    # Active sale reconcile with non-None buyerPhone/buyerEmail removal path (buyer contact cleared on sale).
+    uow_clear = TransactUnitOfWork()
+    finalize_ops._reconcile_one_ow_entry(
+        uow_clear,
+        UC_1,
+        "EVENT#p6",
+        (sid_c, "li-1"),
+        ow_row,
+        {},
+        {sid_c},
+        {sid_c: {"buyerName": "Plain Buyer", "buyerPhone": None, "buyerEmail": None}},
+        _req("POST", "/"),
+        common.now_iso(),
+    )
+    assert uow_clear.item_count >= 1

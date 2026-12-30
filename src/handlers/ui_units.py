@@ -101,7 +101,7 @@ _UNIT_PATCH_COPY_KEYS: tuple[str, ...] = (
     "splitDefault",
     "councilNeedBasis",
 )
-_UNIT_CAMPAIGN_TABS: tuple[str, ...] = ("overview", "inventory", "fulfillment", "show-sells", "we-owe")
+_UNIT_CAMPAIGN_TABS: tuple[str, ...] = ("overview", "inventory", "fulfillment", "show-sells", "we-owe", "reports")
 _BOOL_STRINGS: dict[str, bool] = {"true": True, "false": False}
 
 

@@ -83,7 +83,7 @@ else:  # pragma: no cover
         )
 
 _NO_STORE = "no-store"
-_SS_TABS = frozenset({"slots", "allocations", "sales", "print", "finalization"})
+_SS_TABS = frozenset({"slots", "allocations", "sales", "print", "finalization", "report"})
 _STALE_SUB_CODES = frozenset({"VERSION_MISMATCH", "WE_OWE_VERSION_STALE"})
 _STALE_EVENT_WARNING = "This Show & Sell event was updated elsewhere. The view has been refreshed — please try again."
 _STALE_WE_OWE_WARNING = "This We Owe obligation was updated elsewhere. The view has been refreshed — please try again."
@@ -833,17 +833,36 @@ def _alloc_row_qty(alloc: Mapping[str, Any], pid: str, sold_by_pid: Mapping[str,
     return allocated, sold, max(0, allocated - sold)
 
 
+def _finalization_sold_map(fin: Mapping[str, Any]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for ln in common.as_list(fin, "returnLines"):
+        if isinstance(ln, Mapping) and ln.get("productId"):
+            out[str(ln["productId"])] = int(ln.get("immediateSoldQty") or 0)
+    return out
+
+
+def _alloc_sold_by_product(
+    status: str, sales: Sequence[Mapping[str, Any]], finalizations: Sequence[Mapping[str, Any]]
+) -> dict[str, int] | None:
+    if status == "REOPENED":
+        return common.sold_immediate_by_product(sales)
+    if status == "FINALIZED" and finalizations:
+        return _finalization_sold_map(finalizations[0])
+    return None
+
+
 def _build_alloc_rows(
     uc_pk: str,
     products: Sequence[Mapping[str, Any]],
     existing_allocs: Sequence[Mapping[str, Any]],
     *,
-    is_reopened: bool = False,
+    status: str = "",
     sales: Sequence[Mapping[str, Any]] = (),
+    finalizations: Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
     by_pid = {str(a["productId"]): a for a in existing_allocs}
     sellable = common.sellable_by_product(uc_pk)
-    sold_by_pid = _sold_immediate_by_product(sales) if is_reopened else None
+    sold_by_pid = _alloc_sold_by_product(status, sales, finalizations)
     rows: list[dict[str, Any]] = []
     for prod in products:
         pid = str(prod["productId"])
@@ -875,8 +894,9 @@ def _render_allocations(
         uc_ctx["unitCampaignId"],
         detail["products"],
         detail["allocations"],
-        is_reopened=ev_ctx["status"] == "REOPENED",
+        status=str(ev_ctx["status"]),
         sales=detail["sales"],
+        finalizations=detail["finalizations"],
     )
     return render_ui(
         "show_and_sell/allocations.html",
@@ -941,7 +961,7 @@ def _effective_alloc_remaining(
 ) -> dict[str, int]:
     if not is_reopened:
         return {str(a["productId"]): int(a["remainingQty"]) for a in allocations}
-    sold_by_pid = _sold_immediate_by_product(sales)
+    sold_by_pid = common.sold_immediate_by_product(sales)
     return {
         str(a["productId"]): max(0, int(a.get("allocatedQty", 0)) - sold_by_pid.get(str(a["productId"]), 0))
         for a in allocations
@@ -1086,17 +1106,6 @@ def _ui_event_print(req: HttpRequest) -> HttpResponse:
     )
 
 
-def _sold_immediate_by_product(sales: Sequence[Mapping[str, Any]]) -> dict[str, int]:
-    totals: dict[str, int] = {}
-    for sale in sales:
-        if sale.get("status", "ACTIVE") != "ACTIVE":
-            continue
-        for line in common.as_list(sale, "lineItems"):
-            pid = str(line["productId"])
-            totals[pid] = totals.get(pid, 0) + int(line.get("immediateQty") or 0)
-    return totals
-
-
 def _prior_return_qty(finalizations: Sequence[Mapping[str, Any]]) -> dict[str, int]:
     if not finalizations:
         return {}
@@ -1114,7 +1123,7 @@ def _return_products(
     finalizations: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     alloc_by_pid = {str(a["productId"]): int(a["allocatedQty"]) for a in allocations}
-    sold_by_pid = _sold_immediate_by_product(sales)
+    sold_by_pid = common.sold_immediate_by_product(sales)
     prior_by_pid = _prior_return_qty(finalizations)
     out: list[dict[str, Any]] = []
     for prod in products:

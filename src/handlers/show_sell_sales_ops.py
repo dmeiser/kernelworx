@@ -183,7 +183,9 @@ def _reopened_event_error() -> AppError:
 
 def _require_we_owe_event_not_reopened(uc_pk: str, event_id: str) -> None:
     event = ledger.get_ledger_item(uc_pk, event_id)
-    if event is None or event.get("status") == "REOPENED":
+    if event is None:
+        raise AppError(ErrorCode.NOT_FOUND, "Show & Sell event not found")
+    if event.get("status") == "REOPENED":
         raise _reopened_event_error()
 
 
@@ -241,7 +243,7 @@ def _run_we_owe_transition(req: HttpRequest, action: str) -> HttpResponse:
     uow.condition_check(
         tables.unit_campaign_ledger.table_name,
         {"pk": uc_pk, "sk": event_id},
-        "#st <> :reopened",
+        "attribute_exists(pk) AND #st <> :reopened",
         expression_attribute_names={"#st": "status"},
         expression_attribute_values={":reopened": "REOPENED"},
     )
@@ -591,13 +593,9 @@ def _all_event_alloc_qty(uc_pk: str, event_id: str) -> dict[str, int]:
 
 
 def _active_other_sales_imm(uc_pk: str, event_id: str, exclude_id: str | None) -> dict[str, int]:
-    lines = [
-        ln
-        for s in ledger.query_ledger_prefix(uc_pk, f"SALE#{event_id}#")
-        if s.get("status", "ACTIVE") == "ACTIVE" and str(s.get("saleId")) != exclude_id
-        for ln in common.as_list(s, "lineItems")
-    ]
-    return _sum_imm(lines)
+    return common.sold_immediate_by_product(
+        ledger.query_ledger_prefix(uc_pk, f"SALE#{event_id}#"), exclude_sale_id=exclude_id
+    )
 
 
 def _reopened_rem_caps(uc_pk: str, event_id: str, existing: Mapping[str, Any] | None) -> dict[str, int]:

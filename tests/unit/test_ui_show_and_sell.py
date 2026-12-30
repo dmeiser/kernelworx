@@ -1532,5 +1532,47 @@ def test_p5_r3_arch2_reopened_remaining_and_perf2_inactive_pm() -> None:
     products = [{"productId": PROD_1, "productName": "Caramel", "priceCents": 2000}]
     desk = ui_show_and_sell._sales_desk_products(products, allocs, is_reopened=True, sales=sales)
     assert desk[0]["remainingQty"] == 1
-    rows = ui_show_and_sell._build_alloc_rows(UC_PK, products, allocs, is_reopened=True, sales=sales)
+    rows = ui_show_and_sell._build_alloc_rows(UC_PK, products, allocs, status="REOPENED", sales=sales)
     assert rows[0]["soldQty"] == 3 and rows[0]["remainingQty"] == 1
+
+
+def test_p6_1a_finalized_alloc_rows_and_report_tab(monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_base()
+    prods = [{"productId": PROD_1, "productName": "Caramel"}]
+    allocs = [{"productId": PROD_1, "allocatedQty": 5, "soldQty": 1, "remainingQty": 4, "sellableKernelQty": 9}]
+    monkeypatch.setattr(ui_show_and_sell.common, "sellable_by_product", lambda _uc: {PROD_1: 9})
+
+    fin_rows = ui_show_and_sell._build_alloc_rows(
+        UC_PK,
+        prods,
+        allocs,
+        status="FINALIZED",
+        finalizations=[
+            {
+                "returnLines": [
+                    "not-a-mapping",
+                    {"immediateSoldQty": 99},
+                    {"productId": PROD_1, "immediateSoldQty": 3},
+                ]
+            }
+        ],
+    )
+    assert fin_rows[0]["soldQty"] == 3 and fin_rows[0]["remainingQty"] == 2
+
+    no_fin = ui_show_and_sell._build_alloc_rows(UC_PK, prods, allocs, status="FINALIZED", finalizations=[])
+    assert no_fin[0]["soldQty"] == 1 and no_fin[0]["remainingQty"] == 4
+    other_status = ui_show_and_sell._build_alloc_rows(UC_PK, prods, allocs, status="SCHEDULED")
+    assert other_status[0]["soldQty"] == 1
+    null_imm = ui_show_and_sell._alloc_sold_by_product(
+        "FINALIZED", [], [{"returnLines": [{"productId": PROD_1, "immediateSoldQty": None}]}]
+    )
+    assert null_imm == {PROD_1: 0}
+
+    ev = _create_event()
+    eid = ev["showAndSellId"]
+    shell = _ui("GET", f"/api/ui/show-and-sells/{quote(eid, safe='')}/shell", query={"tab": "report"})
+    assert shell["statusCode"] == 200
+    assert 'id="kw-ss-tab-report"' in shell["body"]
+    assert 'data-kw-tab="report"' in shell["body"]
+    assert 'aria-labelledby="kw-ss-tab-report"' in shell["body"]
+    assert "Event Report" in shell["body"]

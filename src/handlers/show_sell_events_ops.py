@@ -567,8 +567,8 @@ def _cancel_signup_chunks(
     return len(rows), pre_batches
 
 
-def _commit_overflow(overflow: Sequence[TransactUnitOfWork]) -> None:
-    for extra_uow in overflow:
+def _commit_pre_batches(pre_batches: Sequence[TransactUnitOfWork]) -> None:
+    for extra_uow in pre_batches:
         extra_uow.commit(conflict_subcode="VERSION_MISMATCH", conflict_message=common.EVENT_VERSION_MISMATCH_MSG)
 
 
@@ -618,7 +618,7 @@ def cancel_show_and_sell(req: HttpRequest) -> HttpResponse:
         "releasedAllocations": released,
         "cancelledSignups": cancelled,
     }
-    _commit_overflow(pre_batches)
+    _commit_pre_batches(pre_batches)
     result = common.commit_tx(
         final_uow, req, "cancelShowAndSell", uc_pk, body, payload, resource_scope=eid, idem_pair=idem_pair
     )
@@ -782,6 +782,16 @@ def _scout_shift_entries(uc_pk: str, event_id: str, changed: set[str]) -> list[t
     return entries
 
 
+def _scout_commit_and_guard_rows(cpk: str) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    rows = query_all_items(
+        tables.unit_campaign_ledger,
+        {"KeyConditionExpression": Key("pk").eq(cpk), "ConsistentRead": True},
+    )
+    commits = [row for row in rows if str(row.get("sk", "")).startswith("COMMIT#")]
+    guard_item = next((row for row in rows if row.get("sk") == "GUARD"), None)
+    return commits, guard_item
+
+
 def _build_scout_shift_plan(
     pid: str,
     held: Sequence[str],
@@ -790,15 +800,12 @@ def _build_scout_shift_plan(
     new_slots: Mapping[str, ss.SlotSpec],
 ) -> _ScoutShiftPlan | None:
     cpk = ledger.scout_commit_pk(pid)
-    commits = query_all_items(
-        tables.unit_campaign_ledger,
-        {"KeyConditionExpression": Key("pk").eq(cpk) & Key("sk").begins_with("COMMIT#"), "ConsistentRead": True},
-    )
+    commits, guard_item = _scout_commit_and_guard_rows(cpk)
     _check_overlaps(pid, eid, commits, [new_slots[sid] for sid in held])
     slot_ops = tuple(op for sid in shifted if (op := _plan_slot_shift(commits, eid, new_slots[sid])) is not None)
     if not slot_ops:
         return None
-    return _ScoutShiftPlan(profile_id=pid, guard_item=ledger.get_ledger_item(cpk, "GUARD"), slot_ops=slot_ops)
+    return _ScoutShiftPlan(profile_id=pid, guard_item=guard_item, slot_ops=slot_ops)
 
 
 def _apply_scout_shift_plan(uow: TransactUnitOfWork, plan: _ScoutShiftPlan, event: Mapping[str, Any], now: str) -> None:
@@ -861,7 +868,7 @@ def update_show_and_sell_slots(req: HttpRequest) -> HttpResponse:
         extra_clauses=("slots = :slots",),
         extra_values={":slots": slot_dicts},
     )
-    _commit_overflow(pre_batches)
+    _commit_pre_batches(pre_batches)
     common.commit_tx(final_uow, req, "updateShowAndSellSlots", op.uc_pk, op.body, {}, resource_scope=op.event_id)
     return json_response(
         {"event": common.format_event({**op.event, "slots": slot_dicts, "version": next_ver, "updatedAt": now})}

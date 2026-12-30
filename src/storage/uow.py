@@ -331,7 +331,7 @@ class IdempotencyGuard:
         result_payload: dict[str, Any],
         conflict_subcode: str | None = None,
         conflict_message: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], bool]:
         try:
             uow.commit(conflict_subcode=conflict_subcode, conflict_message=conflict_message)
         except AppError as exc:
@@ -339,11 +339,11 @@ class IdempotencyGuard:
                 raise
             _, saved = self.check(actor_id=actor_id, op=op, scope=scope, payload=payload)
             if saved is not None:
-                return copy.deepcopy(saved)
+                return copy.deepcopy(saved), True
             raise
-        return copy.deepcopy(result_payload)
+        return copy.deepcopy(result_payload), False
 
-    def commit_idempotent(
+    def commit_idempotent_with_status(
         self,
         uow: TransactUnitOfWork,
         *,
@@ -355,7 +355,7 @@ class IdempotencyGuard:
         conflict_subcode: str | None = None,
         conflict_message: str | None = None,
         checked_fingerprint: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], bool]:
         if checked_fingerprint is not None:
             self.attach_put(
                 uow,
@@ -375,7 +375,7 @@ class IdempotencyGuard:
                 result_payload=result_payload,
             )
             if replay is not None:
-                return copy.deepcopy(replay)
+                return copy.deepcopy(replay), True
         return self._commit_or_recheck(
             uow,
             actor_id=actor_id,
@@ -386,3 +386,29 @@ class IdempotencyGuard:
             conflict_subcode=conflict_subcode,
             conflict_message=conflict_message,
         )
+
+    def commit_idempotent(
+        self,
+        uow: TransactUnitOfWork,
+        *,
+        actor_id: str,
+        op: str,
+        scope: str,
+        payload: Any,
+        result_payload: dict[str, Any],
+        conflict_subcode: str | None = None,
+        conflict_message: str | None = None,
+        checked_fingerprint: str | None = None,
+    ) -> dict[str, Any]:
+        result, _ = self.commit_idempotent_with_status(
+            uow,
+            actor_id=actor_id,
+            op=op,
+            scope=scope,
+            payload=payload,
+            result_payload=result_payload,
+            conflict_subcode=conflict_subcode,
+            conflict_message=conflict_message,
+            checked_fingerprint=checked_fingerprint,
+        )
+        return result

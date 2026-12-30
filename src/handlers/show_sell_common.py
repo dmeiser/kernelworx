@@ -301,6 +301,26 @@ def sellable_by_product(uc_pk: str) -> dict[str, int]:
     }
 
 
+def _accumulate_immediate_qty(totals: dict[str, int], lines: Sequence[Any]) -> None:
+    for ln in lines:
+        if isinstance(ln, Mapping) and ln.get("productId"):
+            pid = str(ln["productId"])
+            totals[pid] = totals.get(pid, 0) + ledger.as_int(ln.get("immediateQty"))
+
+
+def sold_immediate_by_product(
+    sales: Sequence[Mapping[str, Any]], *, exclude_sale_id: str | None = None
+) -> dict[str, int]:
+    totals: dict[str, int] = {}
+    for sale in sales:
+        if sale.get("status", "ACTIVE") != "ACTIVE":
+            continue
+        if exclude_sale_id is not None and str(sale.get("saleId")) == exclude_sale_id:
+            continue
+        _accumulate_immediate_qty(totals, as_list(sale, "lineItems"))
+    return totals
+
+
 def scoped_idem_payload(resource_scope: str, body: Mapping[str, Any]) -> dict[str, Any]:
     return {"__resource": resource_scope, "body": dict(body)}
 
@@ -420,6 +440,35 @@ def ledger_update(
     )
 
 
+def commit_tx_with_status(
+    uow: TransactUnitOfWork,
+    req: HttpRequest,
+    op: str,
+    uc_pk: str,
+    body: Mapping[str, Any],
+    result_payload: dict[str, Any],
+    *,
+    resource_scope: str = "",
+    idem_pair: tuple[str | None, Any] = (None, None),
+    conflict_subcode: str = "VERSION_MISMATCH",
+    conflict_msg: str = EVENT_VERSION_MISMATCH_MSG,
+) -> tuple[dict[str, Any], bool]:
+    caller_id = require_caller_id(req)
+    scoped = scoped_idem_payload(resource_scope or uc_pk, body)
+    return ledger.commit_uow_with_status(
+        uow,
+        actor_id=caller_id,
+        operation=op,
+        unit_campaign_pk=uc_pk,
+        idempotency_key=idem_pair[0],
+        payload=scoped,
+        result_payload=result_payload,
+        conflict_subcode=conflict_subcode,
+        conflict_message=conflict_msg,
+        idempotency_check=idem_pair[1],
+    )
+
+
 def commit_tx(
     uow: TransactUnitOfWork,
     req: HttpRequest,
@@ -433,20 +482,19 @@ def commit_tx(
     conflict_subcode: str = "VERSION_MISMATCH",
     conflict_msg: str = EVENT_VERSION_MISMATCH_MSG,
 ) -> dict[str, Any]:
-    caller_id = require_caller_id(req)
-    scoped = scoped_idem_payload(resource_scope or uc_pk, body)
-    return ledger.commit_uow(
+    result, _ = commit_tx_with_status(
         uow,
-        actor_id=caller_id,
-        operation=op,
-        unit_campaign_pk=uc_pk,
-        idempotency_key=idem_pair[0],
-        payload=scoped,
-        result_payload=result_payload,
+        req,
+        op,
+        uc_pk,
+        body,
+        result_payload,
+        resource_scope=resource_scope,
+        idem_pair=idem_pair,
         conflict_subcode=conflict_subcode,
-        conflict_message=conflict_msg,
-        idempotency_check=idem_pair[1],
+        conflict_msg=conflict_msg,
     )
+    return result
 
 
 def append_event_version_bump(

@@ -77,6 +77,16 @@
       data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/we-owe"
       data-kw-tab="we-owe"
     >We Owe</button>
+    <button
+      type="button"
+      role="tab"
+      id="kw-uc-tab-reports"
+      aria-selected="{{ 'true' if active_tab == 'reports' else 'false' }}"
+      aria-controls="kw-uc-tab-panel"
+      class="kw-tab{{ ' kw-tab--active' if active_tab == 'reports' else '' }}"
+      data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/reports"
+      data-kw-tab="reports"
+    >Reports</button>
   </div>
 
   <div id="kw-uc-tab-panel" role="tabpanel" aria-labelledby="kw-uc-tab-{{ active_tab }}" data-kw-unit-campaign-panel></div>

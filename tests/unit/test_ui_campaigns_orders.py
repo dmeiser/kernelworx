@@ -1494,3 +1494,39 @@ def test_edit_order_sanitizes_order_view_and_shell_opportunities_link(
         assert s_other == 200
         assert "show-sell-opportunities-link" not in html_other
         assert "Show &amp; Sell Opportunities" not in html_other
+
+
+def test_campaign_reports_ui_unit_campaign_flags_and_standalone_byte_identity(ddb: Any) -> None:
+    _seed_account(ddb)
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_campaign(ddb)
+    _seed_share(ddb, "PROFILE#p1", READER_ACCOUNT, OWNER_ACCOUNT, ["READ"])
+
+    s0, html0, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/reports")
+    assert s0 == 200
+    expected_standalone = (
+        '<div class="kw-stack kw-stack--lg" id="kw-campaign-reports-page">\n'
+        '  <h5 class="kw-h5">Reports &amp; Exports</h5>\n'
+        "  <kw-report-viewer\n"
+        '    data-campaign-id="CAMPAIGN#c1"\n'
+        '    data-profile-id="PROFILE#p1"\n'
+        "  ></kw-report-viewer>\n"
+        "</div>"
+    )
+    assert html0 == expected_standalone
+
+    ddb.Table("kernelworx-campaigns-v2-ue1-dev").update_item(
+        Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1"},
+        UpdateExpression="SET unitCampaignId = :uc, unitId = :u",
+        ExpressionAttributeValues={":uc": "UC#uc-rep-1", ":u": "UNIT#unit-rep-1"},
+    )
+    s1, html1, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/reports")
+    assert s1 == 200
+    assert 'data-unit-campaign-id="UC#uc-rep-1"' in html1
+    assert 'data-can-calendar="true"' in html1
+
+    s2, html2, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/reports", sub=READER_SUB)
+    assert s2 == 200
+    assert 'data-unit-campaign-id="UC#uc-rep-1"' in html2
+    assert 'data-can-calendar="false"' in html2

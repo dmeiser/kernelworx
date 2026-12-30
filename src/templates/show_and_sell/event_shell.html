@@ -79,6 +79,16 @@
       data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/finalization"
       data-kw-tab="finalization"
     >Finalization</button>
+    <button
+      type="button"
+      role="tab"
+      id="kw-ss-tab-report"
+      aria-selected="{{ 'true' if active_tab == 'report' else 'false' }}"
+      aria-controls="kw-ss-tab-panel"
+      class="kw-tab{{ ' kw-tab--active' if active_tab == 'report' else '' }}"
+      data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/report"
+      data-kw-tab="report"
+    >Event Report</button>
   </div>
 
   <div id="kw-ss-tab-panel" role="tabpanel" aria-labelledby="kw-ss-tab-{{ active_tab }}" data-kw-show-sell-panel></div>

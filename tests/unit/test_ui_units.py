@@ -1094,6 +1094,7 @@ def test_unit_campaign_shell_tabs_clamping_and_auth(monkeypatch: pytest.MonkeyPa
         ({"tab": "fulfillment"}, "fulfillment", "Order Fulfillment"),
         ({"tab": "show-sells"}, "show-sells", "Show & Sells"),
         ({"tab": "we-owe"}, "we-owe", "We Owe"),
+        ({"tab": "reports"}, "reports", "Reports"),
         ({"tab": "bogus"}, "overview", "Overview"),
     ):
         resp = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell", query=query)
@@ -1111,13 +1112,14 @@ def test_unit_campaign_shell_tabs_clamping_and_auth(monkeypatch: pytest.MonkeyPa
         tablist = soup.select_one("div[role='tablist'][aria-label='Unit campaign tabs'].kw-tabs")
         assert tablist is not None
         tabs = tablist.select("button[role='tab']")
-        assert len(tabs) == 5
+        assert len(tabs) == 6
         expected_tabs = [
             (f"/units/{enc_uid}/campaigns/{enc_uc_id}", "overview", "Overview"),
             (f"/units/{enc_uid}/campaigns/{enc_uc_id}/inventory", "inventory", "Inventory & Custody"),
             (f"/units/{enc_uid}/campaigns/{enc_uc_id}/fulfillment", "fulfillment", "Order Fulfillment"),
             (f"/units/{enc_uid}/campaigns/{enc_uc_id}/show-sells", "show-sells", "Show & Sells"),
             (f"/units/{enc_uid}/campaigns/{enc_uc_id}/we-owe", "we-owe", "We Owe"),
+            (f"/units/{enc_uid}/campaigns/{enc_uc_id}/reports", "reports", "Reports"),
         ]
         for tab_el, (nav_url, kw_tab, label) in zip(tabs, expected_tabs, strict=True):
             assert tab_el.get_text(strip=True) == label
