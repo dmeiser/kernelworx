@@ -720,13 +720,30 @@ def test_datasets_calendar_data_access_and_live_share_downgrade(ctx: DatasetLive
         denied = ctx.request("GET", url, token=user.id_token)
         assert denied.status == 404 and denied.body["errorCode"] == "NOT_FOUND", f"{label}: {denied.raw}"
 
-    # SEC-4: removing the Scout from the Unit Campaign revokes the Unit Admin's calendar grant path.
+    # SEC-4: removing the Scout from the Unit Campaign is blocked while signed up,
+    # and once the signup is cancelled it revokes the Unit Admin's calendar grant path.
     member_row = ctx.table("units").get_item(
         Key={"pk": inv.uc_id, "sk": f"MEMBER#{inv.profile_id}"}, ConsistentRead=True
     )["Item"]
+    member_path = f"/api/v1/units/{_seg(inv.unit_id)}/campaigns/{_seg(inv.uc_id)}/members/{_seg(inv.profile_id)}"
+    blocked = ctx.request(
+        "DELETE",
+        member_path,
+        token=inv.owner.id_token,
+        body={"expectedVersion": int(member_row["version"])},
+    )
+    assert blocked.status == 409 and blocked.body["error"]["details"]["subcode"] == "ACTIVE_SHOW_AND_SELL_SIGNUPS", (
+        blocked.raw
+    )
+    cancel_signup = ctx.request(
+        "DELETE",
+        f"/api/v1/show-and-sells/{_seg(eid)}/slots/{_seg(slot_id)}/signups/{_seg(inv.profile_id)}",
+        token=inv.owner.id_token,
+    )
+    assert cancel_signup.status == 200, cancel_signup.raw
     removed = ctx.request(
         "DELETE",
-        f"/api/v1/units/{_seg(inv.unit_id)}/campaigns/{_seg(inv.uc_id)}/members/{_seg(inv.profile_id)}",
+        member_path,
         token=inv.owner.id_token,
         body={"expectedVersion": int(member_row["version"])},
     )

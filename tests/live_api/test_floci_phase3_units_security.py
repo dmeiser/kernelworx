@@ -63,7 +63,7 @@ _JOIN_PREVIEW_KEYS = frozenset(
         "eligibleProfiles",
     }
 )
-_ELIGIBLE_PROFILE_KEYS = frozenset({"profileId", "sellerName", "matchingCampaigns", "existingMembership"})
+_ELIGIBLE_PROFILE_KEYS = frozenset({"profileId", "sellerName", "isOwner", "matchingCampaigns", "existingMembership"})
 
 
 def _raw_http_bytes(
