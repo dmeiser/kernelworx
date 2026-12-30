@@ -11,7 +11,6 @@ EXTRA_FLAGS=("$@")
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-PROJECT_ROOT="$ROOT_DIR"
 ENV_DIR="$SCRIPT_DIR/../environments/$ENV"
 
 
@@ -38,17 +37,8 @@ build_lambda_layer() {
     "$ROOT_DIR/scripts/build-lambda-layer.sh"
 }
 
-# Tofu reads resolver code from the esbuild bundle; regenerate it so init/plan/apply
-# never evaluate file() against a missing or stale directory.
-build_resolvers() {
-    (cd "$ROOT_DIR" && npm run build:resolvers)
-}
-
 # Check whether a saved plan is still fresh relative to source/config changes.
 # Returns 0 (true) if the plan exists and no relevant source files are newer.
-# Build output under appsync/dist is regenerated (rm -rf + rewrite) on every
-# apply, so its mtimes always postdate the plan even when sources are unchanged;
-# prune it so a resolver rebuild alone never invalidates a saved plan.
 plan_is_fresh() {
     local plan_file="$1"
     if [ ! -f "$plan_file" ]; then
@@ -56,9 +46,8 @@ plan_is_fresh() {
     fi
     local newer_source
     newer_source=$(find "$ROOT_DIR/src" "$ROOT_DIR/tofu" \
-        -path "*/appsync/dist" -prune -o \
         -type f \
-        \( -name "*.tf" -o -name "*.py" -o -name "*.js" -o -name "*.graphql" \
+        \( -name "*.tf" -o -name "*.py" \
            -o -name "*.lock.hcl" -o -name "uv.lock" -o -name "pyproject.toml" \) \
         -newer "$plan_file" -print 2>/dev/null | head -n 1)
     if [ -n "$newer_source" ]; then
@@ -94,13 +83,11 @@ main() {
     case "$ACTION" in
     init)
         echo "📦 Initializing OpenTofu..."
-        build_resolvers
         tofu init -upgrade "${EXTRA_FLAGS[@]}"
         ;;
     plan)
         echo "📋 Planning changes..."
         build_lambda_layer
-        build_resolvers
         tofu plan -out=tfplan "${EXTRA_FLAGS[@]}"
         ;;
     apply)
@@ -110,7 +97,6 @@ main() {
         fi
 
         build_lambda_layer
-        build_resolvers
         if [ -f tfplan ] && plan_is_fresh tfplan; then
             echo "🚀 Applying saved plan..."
             tofu apply "${AUTO_APPROVE_FLAGS[@]}" "${EXTRA_FLAGS[@]}" tfplan
@@ -126,13 +112,11 @@ main() {
             tofu apply "${AUTO_APPROVE_FLAGS[@]}" "${EXTRA_FLAGS[@]}" tfplan
             rm tfplan
         fi
-        "${PROJECT_ROOT}/scripts/appsync-ensure-resolver-order.sh"
         ;;
     destroy)
         echo "⚠️  Are you sure? This will destroy all resources!"
         read -r -p "Type 'yes' to confirm: " confirm
         if [ "$confirm" == "yes" ]; then
-            build_resolvers
             tofu destroy "${EXTRA_FLAGS[@]}"
         else
             echo "Aborted."
@@ -140,7 +124,6 @@ main() {
         ;;
     validate)
         echo "✅ Validating configuration..."
-        build_resolvers
         tofu validate "${EXTRA_FLAGS[@]}"
         ;;
     fmt)

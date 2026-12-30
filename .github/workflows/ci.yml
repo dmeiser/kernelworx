@@ -104,14 +104,6 @@ jobs:
       - name: TypeScript type check
         run: npm run typecheck
 
-      - name: Generated GraphQL types are in sync with the schema
-        run: |
-          npm run codegen
-          git diff --exit-code -- src/types/graphql-generated.ts || {
-            echo "::error::frontend/src/types/graphql-generated.ts is out of sync with tofu/application/schema/schema.graphql. Run 'npm run codegen' in frontend/ and commit the result."
-            exit 1
-          }
-
       - name: Vitest (coverage)
         run: npm run test -- --coverage
 
@@ -169,7 +161,6 @@ jobs:
             koalaman/shellcheck:v0.11.0 \
             frontend/deploy.sh \
             frontend/setup-local-dev.sh \
-            scripts/appsync-ensure-resolver-order.sh \
             scripts/build-lambda-layer.sh \
             scripts/create-ephemeral-test-users.sh \
             scripts/create-screenshot-user.sh \
@@ -191,29 +182,6 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "- Shellcheck 0.11.0 over every tracked repo-owned \`*.sh\` script" >> $GITHUB_STEP_SUMMARY
 
-  js-resolvers:
-    name: AppSync JS resolver tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: ".node-version"
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: JS resolver tests
-        run: npm run test:js-resolvers
-
   infra:
     name: Infrastructure linting
     runs-on: ubuntu-latest
@@ -223,19 +191,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: ".node-version"
-          cache: npm
-          cache-dependency-path: package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build AppSync resolvers
-        run: npm run build:resolvers
 
       - name: Set up OpenTofu
         uses: opentofu/setup-opentofu@v1

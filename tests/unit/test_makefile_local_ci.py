@@ -1,7 +1,7 @@
 """Behavioral tests for the Makefile's local CI mirror (#536).
 
 The `ci` target advertises itself as the local CI pipeline, so it must plan
-every suite the CI workflow runs (including the AppSync JS resolver suite),
+every suite the CI workflow runs (including the TypeScript guard suite),
 and its `.PHONY` list must be consistent with the targets it actually
 declares.
 """
@@ -49,18 +49,18 @@ def _defined_target_names(text: str) -> set[str]:
     return {m.group(1) for line in text.splitlines() if (m := TARGET_RE.match(line))}
 
 
-def test_ci_plans_the_appsync_js_resolver_suite():
-    """`make ci` must plan the exact command the CI js-resolvers job runs."""
+def test_ci_plans_the_guard_suite():
+    """`make ci` must plan the guard suite CI runs and never the retired js-resolver suite."""
     proc = _run_make(REPO_ROOT, "-n", "ci")
     assert proc.returncode == 0, proc.stderr
-    assert "npm run test:js-resolvers" in proc.stdout, (
-        f"`make ci` does not plan the AppSync JS resolver suite that CI runs (planned commands:\n{proc.stdout})"
-    )
+    assert "npm run test:guards" in proc.stdout
+    assert "test:js-resolvers" not in proc.stdout
+    assert "js-resolvers" not in _phony_names(MAKEFILE.read_text())
 
 
 def test_stray_files_cannot_shadow_test_targets(tmp_path: Path):
     """A stray file named after a recipe target must not make make skip it."""
-    for target in ("test-guards", "ci-full", "ci", "js-resolvers"):
+    for target in ("test-guards", "ci-full", "ci", "test"):
         sandbox = tmp_path / target
         sandbox.mkdir()
         shutil.copy(MAKEFILE, sandbox / "Makefile")

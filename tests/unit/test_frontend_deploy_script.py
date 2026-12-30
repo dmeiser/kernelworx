@@ -71,8 +71,8 @@ case "$*" in
   *'list-distributions'*)
     echo "E1234567890ABC"
     ;;
-  *'list-graphql-apis'*)
-    echo "https://appsync.example.com/graphql"
+  *'get-rest-apis'*)
+    echo "restapi123"
     ;;
   *'s3 sync'*)
     exit 0
@@ -206,3 +206,17 @@ class TestStaticAssetUpload:
         syncs = s3_sync_calls(run_dir)
         assert len(syncs) == 1, f"expected one s3 sync, got {syncs}"
         assert "--delete" not in syncs[0], f"the destructive --delete is back: {syncs[0]}"
+
+
+class TestApiEndpointConfig:
+    def test_api_url_migrates_and_no_appsync_vars_written(self, run_dir: Path) -> None:
+        result = run_deploy(run_dir)
+        assert result.returncode == 0, result.stdout + result.stderr
+        prod_env = (run_dir / "frontend" / ".env.production").read_text()
+        dev_env = (run_dir / "frontend" / ".env").read_text()
+        assert "VITE_APPSYNC" not in prod_env
+        assert "VITE_APPSYNC" not in dev_env
+        assert "VITE_API_ENDPOINT=https://restapi123.execute-api.us-east-1.amazonaws.com/v1" in dev_env
+        for inv in invocations(run_dir):
+            assert "appsync" not in inv
+            assert "list-graphql-apis" not in inv

@@ -62,12 +62,6 @@ STATE_KEY="application/ephemeral/${RUN_ID}/terraform.tfstate"
 
 cd "$ENV_DIR"
 
-# Every tofu plan/apply/destroy evaluates file() against the bundled resolver
-# output, so the bundle must exist before any tofu invocation.
-ensure_resolvers_built() {
-  (cd "$ROOT_DIR" && npm run build:resolvers)
-}
-
 build_lambda_layer() {
   log "📦 Building Lambda layer dependencies..."
   LAYER_REQ="$LAYER_DIR/requirements.txt"
@@ -99,20 +93,6 @@ case "$ACTION" in
 
     log "📋 Planning and applying ephemeral stack..."
 
-    log "📦 Building AppSync JS resolvers..."
-    ensure_resolvers_built
-
-    # AppSync rejects deleting a pipeline function or data source that a resolver or function
-    # still references, and removing such a resource from the config removes the edge that
-    # ordered its destroy after the referencing objects' updates. The guard plans, derives
-    # every planned aws_appsync_function / aws_appsync_datasource deletion address from the
-    # plan JSON, and applies everything else with `-exclude=<addr>` so those references are
-    # released before the full apply below performs the deletes. The target set is derived,
-    # not hand-maintained — see scripts/appsync-ensure-resolver-order.sh.
-    "$ROOT_DIR/scripts/appsync-ensure-resolver-order.sh" \
-      -d "$ENV_DIR" \
-      -- -var="environment=$RUN_ID"
-
     tofu apply -input=false -auto-approve -var="environment=$RUN_ID"
 
     log ""
@@ -126,20 +106,12 @@ case "$ACTION" in
     log ""
     TEST_REGION="${AWS_REGION:-us-east-1}"
     COGNITO_DOMAIN=$(tofu output -raw cognito_domain)
-    APPSYNC_API_KEY=$(tofu output -raw appsync_api_key 2>/dev/null) || true
-    echo "export TEST_APPSYNC_ENDPOINT=$(tofu output -raw appsync_api_url)"
-    if [ -n "$APPSYNC_API_KEY" ]; then
-      echo "export TEST_APPSYNC_API_KEY=$APPSYNC_API_KEY"
-    fi
+    echo "export TEST_API_ENDPOINT=$(tofu output -raw api_url)"
     echo "export TEST_USER_POOL_ID=$USER_POOL_ID"
     echo "export TEST_USER_POOL_CLIENT_ID=$(tofu output -raw cognito_client_id)"
     echo "export TEST_REGION=$TEST_REGION"
     echo "export E2E_BASE_URL=http://localhost:4173"
-    echo "export VITE_APPSYNC_ENDPOINT=$(tofu output -raw appsync_api_url)"
-    if [ -n "$APPSYNC_API_KEY" ]; then
-      echo "export VITE_APPSYNC_API_KEY=$APPSYNC_API_KEY"
-    fi
-    echo "export VITE_APPSYNC_REGION=$TEST_REGION"
+    echo "export VITE_API_ENDPOINT=$(tofu output -raw api_url)"
     echo "export VITE_COGNITO_USER_POOL_ID=$USER_POOL_ID"
     echo "export VITE_COGNITO_USER_POOL_CLIENT_ID=$(tofu output -raw cognito_client_id)"
     echo "export VITE_COGNITO_DOMAIN=$COGNITO_DOMAIN"
@@ -168,24 +140,14 @@ case "$ACTION" in
       -backend-config="region=$STATE_REGION"
     TEST_REGION="${AWS_REGION:-us-east-1}"
     COGNITO_DOMAIN=$(tofu output -raw cognito_domain)
-    APPSYNC_API_KEY=$(tofu output -raw appsync_api_key 2>/dev/null) || true
     log "📤 Environment exports for existing stack: $RUN_ID"
     log ""
-    echo "export TEST_APPSYNC_ENDPOINT=$(tofu output -raw appsync_api_url)"
-    if [ -n "$APPSYNC_API_KEY" ]; then
-      echo "export TEST_APPSYNC_API_KEY=$APPSYNC_API_KEY"
-    else
-      log "⚠️  appsync_api_key output is absent from this stack's state; the stack has not yet deployed the public-orders feature, so TEST_APPSYNC_API_KEY/VITE_APPSYNC_API_KEY are omitted"
-    fi
+    echo "export TEST_API_ENDPOINT=$(tofu output -raw api_url)"
     echo "export TEST_USER_POOL_ID=$(tofu output -raw cognito_user_pool_id)"
     echo "export TEST_USER_POOL_CLIENT_ID=$(tofu output -raw cognito_client_id)"
     echo "export TEST_REGION=$TEST_REGION"
     echo "export E2E_BASE_URL=http://localhost:4173"
-    echo "export VITE_APPSYNC_ENDPOINT=$(tofu output -raw appsync_api_url)"
-    if [ -n "$APPSYNC_API_KEY" ]; then
-      echo "export VITE_APPSYNC_API_KEY=$APPSYNC_API_KEY"
-    fi
-    echo "export VITE_APPSYNC_REGION=$TEST_REGION"
+    echo "export VITE_API_ENDPOINT=$(tofu output -raw api_url)"
     echo "export VITE_COGNITO_USER_POOL_ID=$(tofu output -raw cognito_user_pool_id)"
     echo "export VITE_COGNITO_USER_POOL_CLIENT_ID=$(tofu output -raw cognito_client_id)"
     echo "export VITE_COGNITO_DOMAIN=$COGNITO_DOMAIN"
@@ -229,17 +191,6 @@ case "$ACTION" in
 
     cleanup_stale_lock "$RUN_ID"
     empty_ephemeral_s3_buckets "$RUN_ID"
-
-    log "📦 Building AppSync JS resolvers..."
-    ensure_resolvers_built
-
-    # AppSync rejects deleting pipeline functions or data sources that are still
-    # referenced by a resolver. Run the same ordering guard as `up` (in destroy
-    # mode) so resolver references are removed before the full destroy deletes
-    # the functions/data sources they reference.
-    "$ROOT_DIR/scripts/appsync-ensure-resolver-order.sh" \
-      -d "$ENV_DIR" \
-      -- -destroy -var="environment=$RUN_ID"
 
     log "💥 Destroying AWS resources..."
     if tofu destroy -input=false -auto-approve -var="environment=$RUN_ID"; then

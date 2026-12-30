@@ -45,7 +45,6 @@ jobs:
       tofu-directory: tofu/application/environments/prod
       aws-role-session-name: github-actions-deploy-prod
       smoke-role-session-name: github-actions-smoke-tests-prod
-      run-delete-profile-migration: true
       e2e-base-url: ${{ needs.resolve-vars.outputs.e2e_base_url }}
       e2e-base-url-var-suffix: PROD
       smoke-url-block-pattern: 'https://dev.*|http://localhost:*'

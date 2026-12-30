@@ -15,11 +15,6 @@ on:
         description: "AWS role session name for this deployment"
         required: true
         type: string
-      run-delete-profile-migration:
-        description: "Whether to run the delete-profile migration workaround"
-        required: false
-        type: boolean
-        default: false
       e2e-base-url:
         description: "Base URL for post-deploy smoke tests"
         required: false
@@ -76,6 +71,9 @@ on:
         required: true
       TF_VAR_GOOGLE_CLIENT_SECRET:
         required: true
+      TF_VAR_ORIGIN_VERIFY_SECRET:
+        required: false
+        default: ""
       TEST_OWNER_EMAIL:
         required: false
       TEST_OWNER_PASSWORD:
@@ -99,11 +97,11 @@ jobs:
     outputs:
       user_pool_id: ${{ steps.tofu_outputs.outputs.user_pool_id }}
       client_id: ${{ steps.tofu_outputs.outputs.client_id }}
-      appsync_api_key: ${{ steps.tofu_outputs.outputs.appsync_api_key }}
     environment:
       name: ${{ inputs.environment }}
     env:
       TF_VAR_github_token: ${{ github.token }}
+      TF_VAR_origin_verify_secret: ${{ secrets.TF_VAR_ORIGIN_VERIFY_SECRET }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -136,11 +134,6 @@ jobs:
       - name: Install root Node.js dependencies
         run: npm ci
 
-      # All tofu steps below (resolver-order guard, migration apply, plan/apply)
-      # evaluate file() against the bundled resolver output, so it must exist first.
-      - name: Build AppSync resolvers
-        run: npm run build:resolvers
-
       - name: Set up OpenTofu
         uses: opentofu/setup-opentofu@v1
 
@@ -160,44 +153,6 @@ jobs:
           TF_IN_AUTOMATION: "true"
         working-directory: ${{ inputs.tofu-directory }}
         run: tofu init
-
-      - name: Check if delete profile migration is needed
-        id: check_delete_profile_migration
-        if: ${{ inputs.run-delete-profile-migration }}
-        env:
-          TF_VAR_encryption_passphrase: ${{ secrets.TF_VAR_ENCRYPTION_PASSPHRASE }}
-          TF_VAR_google_client_id: ${{ secrets.TF_VAR_GOOGLE_CLIENT_ID }}
-          TF_VAR_google_client_secret: ${{ secrets.TF_VAR_GOOGLE_CLIENT_SECRET }}
-          TF_VAR_github_token: ${{ github.token }}
-          TF_IN_AUTOMATION: "true"
-        working-directory: ${{ inputs.tofu-directory }}
-        run: |
-          old_functions=$(tofu state list 2>/dev/null | grep -E '^module\.appsync\.aws_appsync_function\.(delete_profile_(campaigns|invites|metadata|orders_cascade_appsync|ownership|shares)|query_profile_(shares|invites|campaigns)_for_delete|verify_profile_owner_for_delete)$' || true)
-          if [ -n "$old_functions" ]; then
-            echo "needs_migration=true" >> "$GITHUB_OUTPUT"
-            echo "Old delete-profile pipeline functions still in state; migration required."
-          else
-            echo "needs_migration=false" >> "$GITHUB_OUTPUT"
-            echo "No old delete-profile pipeline functions in state; skipping migration."
-          fi
-
-      - name: OpenTofu apply - migrate delete profile resolver first
-        if: ${{ inputs.run-delete-profile-migration && steps.check_delete_profile_migration.outputs.needs_migration == 'true' }}
-        env:
-          TF_VAR_encryption_passphrase: ${{ secrets.TF_VAR_ENCRYPTION_PASSPHRASE }}
-          TF_VAR_google_client_id: ${{ secrets.TF_VAR_GOOGLE_CLIENT_ID }}
-          TF_VAR_google_client_secret: ${{ secrets.TF_VAR_GOOGLE_CLIENT_SECRET }}
-          TF_VAR_github_token: ${{ github.token }}
-          TF_IN_AUTOMATION: "true"
-        working-directory: ${{ inputs.tofu-directory }}
-        # One-time migration: the deleteSellerProfile resolver was refactored from
-        # a multi-function pipeline to a single function. AppSync rejects deleting
-        # functions still referenced by a resolver, and the AWS provider has a
-        # long-standing issue ordering resolver updates before function deletions.
-        # Recreating the resolver first removes the old function references reliably.
-        # This state-changing step must run BEFORE the saved plan so the plan stays valid.
-        run: |
-          tofu apply -replace=module.appsync.aws_appsync_resolver.delete_seller_profile -auto-approve
 
       # One-time migration (#665): the custom CloudFront response headers
       # policies `security` and `auth_security` were retired in favour of the
@@ -234,36 +189,6 @@ jobs:
           fi
           # Single-line space-separated ids for the post-apply cleanup step.
           echo "retired_policy_ids=${retired_ids# }" >> "$GITHUB_OUTPUT"
-
-      # Runs after the state-forget migration above and immediately before the
-      # saved plan is created: the guard itself applies every planned change
-      # except the deferred AppSync destroys, so any pre-apply state surgery has
-      # to be finished when it runs, and a guard failure aborts the deploy before
-      # the saved plan exists.
-      - name: Ensure AppSync reference-releasing updates precede function/datasource deletes
-        env:
-          TF_VAR_encryption_passphrase: ${{ secrets.TF_VAR_ENCRYPTION_PASSPHRASE }}
-          TF_VAR_google_client_id: ${{ secrets.TF_VAR_GOOGLE_CLIENT_ID }}
-          TF_VAR_google_client_secret: ${{ secrets.TF_VAR_GOOGLE_CLIENT_SECRET }}
-          TF_VAR_github_token: ${{ github.token }}
-          TF_IN_AUTOMATION: "true"
-        working-directory: ${{ inputs.tofu-directory }}
-        run: |
-          # AppSync rejects deleting a pipeline function or data source that a resolver or
-          # function still references. Removing such a resource from the configuration also
-          # removes the edge that ordered its destroy after the referencing objects' updates,
-          # so the apply walks the destroy nodes first and aborts before any reference-
-          # releasing update runs (#750: 13 consecutive failed deploys, every later merge
-          # replaying the identical BadRequestException).
-          #
-          # The guard derives its own targets: it plans, reads every planned
-          # aws_appsync_function / aws_appsync_datasource deletion address out of the plan
-          # JSON, and applies everything else with `-exclude=<addr>`. The reference-releasing
-          # updates land there, and the saved plan below only destroys objects nothing
-          # references any more. There is deliberately no hand-maintained target list — the
-          # derivation covers every future consolidation without a human remembering to
-          # extend it.
-          "$GITHUB_WORKSPACE/scripts/appsync-ensure-resolver-order.sh"
 
       - name: OpenTofu plan
         env:
@@ -338,26 +263,12 @@ jobs:
           echo "site_url=$(tofu output -raw site_url)" >> $GITHUB_OUTPUT
           echo "static_assets_bucket=$(tofu output -raw static_assets_bucket)" >> $GITHUB_OUTPUT
           echo "cloudfront_distribution_id=$(tofu output -raw cloudfront_distribution_id)" >> $GITHUB_OUTPUT
-          # The public-orders API key is a Terraform output threaded into the
-          # frontend build environment as VITE_APPSYNC_API_KEY (it grants only
-          # the @aws_api_key fields; the per-campaign share token in the URL is
-          # the authorization), so it is not a secret here. The public pages
-          # read it from the build via their key-only Apollo client, so a build
-          # MUST pick up this value in the same run: a replaced key with a stale
-          # bundle fails every public call Unauthorized until the next deploy.
-          echo "appsync_api_key=$(tofu output -raw appsync_api_key)" >> $GITHUB_OUTPUT
 
       - name: Build and deploy frontend
         env:
-          # Vite build-time variables.
-          # VITE_APPSYNC_ENDPOINT is intentionally unset: dev/prod serve
-          # /graphql same-origin through the site's CloudFront distribution.
-          # VITE_COGNITO_DOMAIN is intentionally unset: auth is proxied
-          # same-origin at root paths (/login, /logout, /oauth2/*), so the
-          # frontend derives the OAuth domain from the site URL. Ephemeral
-          # environments set both to absolute values (no CloudFront there).
-          VITE_APPSYNC_REGION: ${{ secrets.AWS_REGION }}
-          VITE_APPSYNC_API_KEY: ${{ steps.tofu_outputs.outputs.appsync_api_key }}
+          # Vite build-time variables. API and Cognito auth calls are
+          # same-origin through the site's CloudFront distribution (/api and
+          # /login, /logout, /oauth2/*).
           VITE_COGNITO_USER_POOL_ID: ${{ steps.tofu_outputs.outputs.user_pool_id }}
           VITE_COGNITO_USER_POOL_CLIENT_ID: ${{ steps.tofu_outputs.outputs.client_id }}
           VITE_OAUTH_REDIRECT_SIGNIN: ${{ steps.tofu_outputs.outputs.site_url }}
@@ -622,20 +533,9 @@ jobs:
           TEST_READONLY_PASSWORD: ${{ secrets.TEST_READONLY_PASSWORD }}
           TEST_USER_POOL_ID: ${{ secrets.TEST_USER_POOL_ID }}
           TEST_REGION: ${{ secrets.AWS_REGION }}
-          # Scripted auth-boundary probes (test_smoke_auth_boundary.py) and the
-          # through-site-origin API-key call (test_smoke_public_orders.py). The
-          # key is not a secret here: it grants only the @aws_api_key fields.
-          # The endpoint is the site origin's /graphql, NOT the appsync_api_url
-          # output: that URL contains the AWS region, which is a configured
-          # repository secret, and Actions refuses to set any step or job output
-          # whose value contains a secret (deploy run 39112162724: "Skip output
-          # 'appsync_api_url' since it may contain secret"), which left the
-          # variable empty and skipped both probes. Going through the site origin
-          # is also the stronger assertion - it proves the distribution forwards
-          # the key-only request and that AppSync still refuses the key on
-          # Cognito-only fields.
-          TEST_APPSYNC_ENDPOINT: ${{ inputs.e2e-base-url }}/graphql
-          TEST_APPSYNC_API_KEY: ${{ needs.deploy.outputs.appsync_api_key }}
+          # Exercise the REST API through the site's CloudFront origin so the
+          # same-origin /api/* proxy path is what the smoke probes assert.
+          TEST_API_ENDPOINT: ${{ inputs.e2e-base-url }}/api
           # A recipient verified in the sending account's SES sandbox. Unset (the
           # default) leaves the emailed-order test on its honest "the email did
           # not go out, the order did" branch; set it to exercise the send-

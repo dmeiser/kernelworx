@@ -77,32 +77,19 @@ def run_deploy(
 
 
 class TestDeployInit:
-    def test_init_builds_resolvers_before_tofu_init(self, repo_root: Path, mock_env: dict[str, Path]) -> None:
-        result = run_deploy(repo_root, "init")
+    def test_init_runs_tofu_init_without_resolver_build(self, repo_root: Path, mock_env: dict[str, Path]) -> None:
+        result = run_deploy(repo_root, "init", extra_env={"FAIL_NPM": "1"})
         assert result.returncode == 0, f"deploy.sh init failed: {result.stderr}\n{result.stdout}"
 
         calls = mock_env["log_file"].read_text().strip().splitlines()
-        assert calls == [
-            "npm run build:resolvers",
-            "tofu init -upgrade",
-        ]
+        assert calls == ["tofu init -upgrade"]
 
     def test_init_passes_extra_flags_to_tofu_init(self, repo_root: Path, mock_env: dict[str, Path]) -> None:
         result = run_deploy(repo_root, "init", "-reconfigure", "-backend-config=key=val")
         assert result.returncode == 0, f"deploy.sh init failed: {result.stderr}\n{result.stdout}"
 
         calls = mock_env["log_file"].read_text().strip().splitlines()
-        assert calls == [
-            "npm run build:resolvers",
-            "tofu init -upgrade -reconfigure -backend-config=key=val",
-        ]
-
-    def test_init_aborts_if_build_resolvers_fails(self, repo_root: Path, mock_env: dict[str, Path]) -> None:
-        result = run_deploy(repo_root, "init", extra_env={"FAIL_NPM": "1"})
-        assert result.returncode != 0
-
-        calls = mock_env["log_file"].read_text().strip().splitlines()
-        assert calls == ["npm run build:resolvers"]
+        assert calls == ["tofu init -upgrade -reconfigure -backend-config=key=val"]
 
 
 class TestPlanIsFresh:
@@ -114,22 +101,19 @@ class TestPlanIsFresh:
 
     PLAN_MTIME = 1_000
 
-    def _build_fixture(self, tmp_path: Path, *, dist_mtime: int, source_mtime: int) -> Path:
+    def _build_fixture(self, tmp_path: Path, *, module_mtime: int, source_mtime: int) -> Path:
         fixture = tmp_path / "fixture"
         (fixture / "src").mkdir(parents=True)
-        (fixture / "tofu/application/appsync/dist").mkdir(parents=True)
-        (fixture / "tofu/application/appsync/js-resolvers").mkdir(parents=True)
+        (fixture / "tofu/application/modules/apigateway").mkdir(parents=True)
 
         plan = fixture / "tfplan"
         plan.write_text("saved plan")
-        dist = fixture / "tofu/application/appsync/dist/query.js"
-        dist.write_text("// esbuild bundle output")
-        source = fixture / "tofu/application/appsync/js-resolvers/query.js"
-        source.write_text("// resolver source")
+        tf_file = fixture / "tofu/application/modules/apigateway/main.tf"
+        tf_file.write_text("# module config")
 
         os.utime(plan, (self.PLAN_MTIME, self.PLAN_MTIME))
-        os.utime(dist, (dist_mtime, dist_mtime))
-        os.utime(source, (source_mtime, source_mtime))
+        os.utime(tf_file, (module_mtime, module_mtime))
+        os.utime(plan, (self.PLAN_MTIME, self.PLAN_MTIME))
         return fixture
 
     def _run_plan_is_fresh(self, repo_root: Path, fixture: Path, plan_name: str = "tfplan") -> str:
@@ -157,19 +141,17 @@ class TestPlanIsFresh:
         assert result.returncode == 0, f"plan_is_fresh driver failed: {result.stderr}"
         return result.stdout.strip()
 
-    def test_rebuilt_dist_does_not_invalidate_plan(self, repo_root: Path, tmp_path: Path) -> None:
-        """A dist/ bundle rebuilt after the plan must not count as a source change."""
-        fixture = self._build_fixture(tmp_path, dist_mtime=self.PLAN_MTIME + 500, source_mtime=self.PLAN_MTIME - 500)
+    def test_older_module_edit_does_not_invalidate_plan(self, repo_root: Path, tmp_path: Path) -> None:
+        fixture = self._build_fixture(tmp_path, module_mtime=self.PLAN_MTIME - 500, source_mtime=self.PLAN_MTIME - 500)
         assert self._run_plan_is_fresh(repo_root, fixture) == "FRESH"
 
-    def test_resolver_source_change_invalidates_plan(self, repo_root: Path, tmp_path: Path) -> None:
-        """A real resolver source edit newer than the plan must force a re-plan."""
-        fixture = self._build_fixture(tmp_path, dist_mtime=self.PLAN_MTIME - 500, source_mtime=self.PLAN_MTIME + 500)
+    def test_module_change_invalidates_plan(self, repo_root: Path, tmp_path: Path) -> None:
+        fixture = self._build_fixture(tmp_path, module_mtime=self.PLAN_MTIME + 500, source_mtime=self.PLAN_MTIME - 500)
         assert self._run_plan_is_fresh(repo_root, fixture) == "STALE"
 
     def test_python_source_change_invalidates_plan(self, repo_root: Path, tmp_path: Path) -> None:
         """A Lambda handler edit newer than the plan must force a re-plan."""
-        fixture = self._build_fixture(tmp_path, dist_mtime=self.PLAN_MTIME - 500, source_mtime=self.PLAN_MTIME - 500)
+        fixture = self._build_fixture(tmp_path, module_mtime=self.PLAN_MTIME - 500, source_mtime=self.PLAN_MTIME - 500)
         handler = fixture / "src/handlers/example.py"
         handler.parent.mkdir(parents=True, exist_ok=True)
         handler.write_text("# handler")
@@ -177,12 +159,12 @@ class TestPlanIsFresh:
         assert self._run_plan_is_fresh(repo_root, fixture) == "STALE"
 
     def test_missing_plan_is_stale(self, repo_root: Path, tmp_path: Path) -> None:
-        fixture = self._build_fixture(tmp_path, dist_mtime=self.PLAN_MTIME - 500, source_mtime=self.PLAN_MTIME - 500)
+        fixture = self._build_fixture(tmp_path, module_mtime=self.PLAN_MTIME - 500, source_mtime=self.PLAN_MTIME - 500)
         assert self._run_plan_is_fresh(repo_root, fixture, plan_name="no-such-plan") == "STALE"
 
     def test_newer_env_invalidates_plan(self, repo_root: Path, tmp_path: Path) -> None:
         """A root .env newer than the plan must force a re-plan."""
-        fixture = self._build_fixture(tmp_path, dist_mtime=self.PLAN_MTIME - 500, source_mtime=self.PLAN_MTIME - 500)
+        fixture = self._build_fixture(tmp_path, module_mtime=self.PLAN_MTIME - 500, source_mtime=self.PLAN_MTIME - 500)
         dot_env = fixture / ".env"
         dot_env.write_text("TF_VAR_encryption_passphrase=x")
         os.utime(dot_env, (self.PLAN_MTIME + 500, self.PLAN_MTIME + 500))

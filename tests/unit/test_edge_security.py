@@ -14,10 +14,10 @@ python-hcl2) and assert the *meaning* of the edge architecture contract:
   aws-waf-logs-* log group, no log-delivery resource policy. Every WAF
   resource no-ops when create = false so ephemeral environments create zero
   objects.
-- The existing CloudFront distribution gains /graphql and auth ordered
+- The existing CloudFront distribution gains /api/* and auth ordered
   behaviors in place (prevent_destroy intact). #665: every behavior uses
   AWS-managed cache/origin-request policies (Managed-CachingDisabled +
-  Managed-AllViewerExceptHostHeader on /graphql and the auth paths,
+  Managed-AllViewerExceptHostHeader on /api/* and the auth paths,
   Managed-CachingOptimized on the default S3 behavior) — no legacy
   forwarded_values or behavior-level TTLs anywhere; the auth paths run the
   viewer-response Location-rewrite function.
@@ -34,12 +34,12 @@ python-hcl2) and assert the *meaning* of the edge architecture contract:
 - Dev/prod wire the WAF into the distribution; ephemeral passes create =
   false and has no CloudFront at all. The api Route53 record is gone while
   the load-bearing login record remains.
-- Behavior count: default + /graphql + /l* + /oauth2/* + /.well-known/* = 5,
+- Behavior count: default + /api/* + /l* + /oauth2/* + /.well-known/* = 5,
   the CloudFront Free plan cap (hard, not increasable). /l* is a wildcard:
   no SPA route may ever start with /l. The favicons ship from S3 via the
   default behavior (the old /favicon.ico Cognito proxy behavior is gone).
 - The dev/prod frontend build contract: deploy-shared.yml stops exporting
-  VITE_APPSYNC_ENDPOINT / VITE_COGNITO_DOMAIN, while ephemeral-env.sh keeps
+  VITE_API_ENDPOINT / VITE_COGNITO_DOMAIN handling, while ephemeral-env.sh keeps
   exporting both as absolute values.
 """
 
@@ -315,9 +315,9 @@ def test_distribution_prevent_destroy_and_single_distribution(cloudfront_module)
     assert dist["web_acl_id"] == "${var.web_acl_id}"
 
 
-def test_graphql_behavior_same_origin_no_cache(cloudfront_module):
+def test_api_behavior_same_origin_no_cache(cloudfront_module):
     dist = first_resource(cloudfront_module, "aws_cloudfront_distribution", "site")
-    behaviors = [b for b in dynamic_blocks(dist, "ordered_cache_behavior") if b["path_pattern"] == "/graphql"]
+    behaviors = [b for b in dynamic_blocks(dist, "ordered_cache_behavior") if b["path_pattern"] == "/api/*"]
     assert len(behaviors) == 1
     behavior = behaviors[0]
     assert behavior["target_origin_id"] == "${local.api_origin_id}"
@@ -330,10 +330,15 @@ def test_graphql_behavior_same_origin_no_cache(cloudfront_module):
     for legacy in ("min_ttl", "default_ttl", "max_ttl"):
         assert legacy not in behavior
 
-    # The API origin is the AppSync default endpoint hostname with TLS
-    # protocols inside the provider-accepted enum (the TLSv1.3 plan blocker
-    # from the failed dev deploy).
+    # The API origin is API Gateway with the stage origin path and TLS
+    # protocols inside the provider-accepted enum.
     api_origin = next(o for o in dynamic_blocks(dist, "origin") if o["origin_id"] == "${local.api_origin_id}")
+    assert api_origin["domain_name"] == "${var.api_origin_domain}"
+    assert api_origin["origin_path"] == "${var.api_origin_path}"
+    custom_headers = dynamic_blocks(api_origin, "custom_header")
+    assert len(custom_headers) == 1
+    assert custom_headers[0]["name"] == "X-Origin-Verify"
+    assert custom_headers[0]["value"] == "${var.origin_verify_secret}"
     cfg = block(api_origin["custom_origin_config"])
     allowed = {"SSLv3", "TLSv1", "TLSv1.1", "TLSv1.2"}
     assert set(cfg["origin_ssl_protocols"]) <= allowed
@@ -369,7 +374,7 @@ def test_auth_behaviors_proxy_cognito_with_location_rewrite(cloudfront_module):
     assert behavior["path_pattern"] == "${ordered_cache_behavior.value}"
     for behavior in [behavior]:
         assert behavior["target_origin_id"] == "${local.auth_origin_id}"
-        # Cookies must flow to Cognito: same managed pair as /graphql (#665).
+        # Cookies must flow to Cognito: same managed pair as /api/* (#665).
         assert behavior["cache_policy_id"] == "${local.managed_cache_disabled_policy_id}"
         assert behavior["origin_request_policy_id"] == "${local.managed_all_viewer_except_host_policy_id}"
         assert "forwarded_values" not in behavior
@@ -410,7 +415,7 @@ def test_all_cache_behaviors_attach_managed_security_headers_policy(cloudfront_m
     locals_block = block(cloudfront_module["locals"])
     assert locals_block["managed_security_headers_policy_id"] == MANAGED_SECURITY_HEADERS_POLICY_ID
     for behavior in _all_cache_behaviors(cloudfront_module):
-        if behavior.get("path_pattern") == "/graphql":
+        if behavior.get("path_pattern") == "/api/*":
             # API responses never carried a headers policy and still don't.
             assert "response_headers_policy_id" not in behavior
             continue
@@ -422,7 +427,7 @@ def test_all_cache_behaviors_attach_managed_security_headers_policy(cloudfront_m
 def test_managed_cache_policies_and_no_legacy_settings(cloudfront_module):
     """#665: every behavior uses managed cache policies - no legacy
     forwarded_values, no behavior-level min/max/default TTLs anywhere.
-    /graphql and the auth behaviors pair Managed-CachingDisabled with
+    /api/* and the auth behaviors pair Managed-CachingDisabled with
     Managed-AllViewerExceptHostHeader; the default S3 behavior uses
     Managed-CachingOptimized with no origin request policy."""
     locals_block = block(cloudfront_module["locals"])
@@ -454,7 +459,7 @@ def test_distribution_carries_no_price_class(cloudfront_module):
 
 def test_behavior_count_within_free_tier_cap(cloudfront_module):
     """The CloudFront Free plan caps cache behaviors at 5 (hard, not
-    increasable). Realized count: default + /graphql + the auth path
+    increasable). Realized count: default + /api/* + the auth path
     patterns. /l* is a wildcard covering /login and /logout - no SPA route
     may ever start with /l."""
     locals_block = block(cloudfront_module["locals"])
@@ -551,10 +556,9 @@ def test_env_wires_single_waf_into_distribution(env_name):
     cf_mods = modules(doc, "cloudfront")
     assert len(cf_mods) == 1
     assert cf_mods[0]["web_acl_id"] == "${module.waf.web_acl_arn}"
-    # AppSync default endpoint hostname, custom-domain name deliberately unused.
-    assert cf_mods[0]["api_origin_domain"] == (
-        '${replace(replace(module.appsync.api_url, "https://", ""), "/graphql", "")}'
-    )
+    assert cf_mods[0]["api_origin_domain"] == "${module.apigateway.origin_domain_name}"
+    assert cf_mods[0]["api_origin_path"] == "${module.apigateway.origin_path}"
+    assert cf_mods[0]["origin_verify_secret"] == "${var.origin_verify_secret}"
     assert cf_mods[0]["auth_origin_domain"] == "${local.login_domain}"
 
 
@@ -591,5 +595,6 @@ def test_deploy_workflow_stops_setting_absolute_frontend_endpoints():
 
 def test_ephemeral_env_keeps_absolute_frontend_endpoints():
     script = (REPO_ROOT / "scripts" / "ephemeral-env.sh").read_text()
-    assert "export VITE_APPSYNC_ENDPOINT=$(tofu output -raw appsync_api_url)" in script
+    assert "export VITE_API_ENDPOINT=$(tofu output -raw api_url)" in script
+    assert "VITE_APPSYNC" not in script
     assert "export VITE_COGNITO_DOMAIN=$COGNITO_DOMAIN" in script

@@ -18,7 +18,7 @@ exclude-queries:
   # CloudWatch log groups AWS-managed encryption used to avoid KMS charges
   - 0afbcfe9-d341-4b92-a64c-7e6de0543879
   # CIS-style rule demanding every log metric filter watch S3 policy changes:
-  # this repo's (only) filters watch public-orders abuse signals, and the
+  # this repo's (only) filters watch abuse/throttle signals, and the
   # alarms module is deliberately not a CIS-benchmark monitoring stack
   - 27c6a499-895a-4dc7-9617-5c485218db13
   # REST API Gateway posture (§1.2/§3.1 $10/mo budget):

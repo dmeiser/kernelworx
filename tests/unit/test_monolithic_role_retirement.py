@@ -464,6 +464,7 @@ class TestPhase1TableAndRoleConsolidation:
             "unit-operations": ("handlers.rest_units.lambda_handler", 30, 256),
             "inventory-operations": ("handlers.rest_inventory.lambda_handler", 30, 256),
             "show-and-sell-operations": ("handlers.rest_show_and_sell.lambda_handler", 30, 256),
+            "dataset-operations": ("handlers.rest_datasets.lambda_handler", 30, 256),
         }
         for key, (handler, timeout, memory) in expected_functions.items():
             spec = locals_["functions"][key]
@@ -487,6 +488,7 @@ class TestPhase1TableAndRoleConsolidation:
             "unit-operations": "${module.iam.lambda_unit_ops_execution_role_arn}",
             "inventory-operations": "${module.iam.lambda_inventory_ops_execution_role_arn}",
             "show-and-sell-operations": "${module.iam.lambda_show_sell_ops_execution_role_arn}",
+            "dataset-operations": "${module.iam.lambda_dataset_execution_role_arn}",
         }
         for env in ENVIRONMENTS:
             domain_map = _lambda_module_block(env)["lambda_domain_role_arns"]

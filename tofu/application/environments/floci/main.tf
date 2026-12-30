@@ -95,7 +95,6 @@ module "iam" {
   name_prefix                 = local.name_prefix
   dynamodb_table_arns         = module.dynamodb.table_arns
   exports_bucket_arn          = module.s3.exports_bucket_arn
-  lambda_function_arns        = module.lambda.function_arns
   cloudfront_distribution_arn = null
   prevent_destroy             = false
 }
@@ -109,25 +108,17 @@ module "lambda" {
 
   lambda_admin_role_arn = module.iam.lambda_admin_execution_role_arn
   lambda_domain_role_arns = {
-    "delete-campaign-orders"         = module.iam.lambda_campaign_execution_role_arn
-    "unit-reporting"                 = module.iam.lambda_campaign_execution_role_arn
-    "transfer-ownership"             = module.iam.lambda_profile_sharing_execution_role_arn
-    "delete-profile-cascade"         = module.iam.lambda_profile_sharing_execution_role_arn
-    "request-qr-upload"              = module.iam.lambda_payment_execution_role_arn
-    "confirm-qr-upload"              = module.iam.lambda_payment_execution_role_arn
-    "generate-qr-code-presigned-url" = module.iam.lambda_payment_execution_role_arn
-    "delete-qr-code"                 = module.iam.lambda_payment_execution_role_arn
-    "list-catalogs-in-use"           = module.iam.lambda_account_reporting_execution_role_arn
-    "post-auth"                      = module.iam.lambda_post_auth_execution_role_arn
-    "public-orders"                  = module.iam.lambda_public_orders_execution_role_arn
-    "account-operations"             = module.iam.lambda_account_reporting_execution_role_arn
-    "catalog-operations"             = module.iam.lambda_account_reporting_execution_role_arn
-    "payment-operations"             = module.iam.lambda_payment_execution_role_arn
-    "profile-sharing-operations"     = module.iam.lambda_profile_sharing_execution_role_arn
-    "campaign-order-operations"      = module.iam.lambda_campaign_execution_role_arn
-    "unit-operations"                = module.iam.lambda_unit_ops_execution_role_arn
-    "inventory-operations"           = module.iam.lambda_inventory_ops_execution_role_arn
-    "show-and-sell-operations"       = module.iam.lambda_show_sell_ops_execution_role_arn
+    "post-auth"                  = module.iam.lambda_post_auth_execution_role_arn
+    "public-orders"              = module.iam.lambda_public_orders_execution_role_arn
+    "account-operations"         = module.iam.lambda_account_reporting_execution_role_arn
+    "catalog-operations"         = module.iam.lambda_account_reporting_execution_role_arn
+    "payment-operations"         = module.iam.lambda_payment_execution_role_arn
+    "profile-sharing-operations" = module.iam.lambda_profile_sharing_execution_role_arn
+    "campaign-order-operations"  = module.iam.lambda_campaign_execution_role_arn
+    "unit-operations"            = module.iam.lambda_unit_ops_execution_role_arn
+    "inventory-operations"       = module.iam.lambda_inventory_ops_execution_role_arn
+    "show-and-sell-operations"   = module.iam.lambda_show_sell_ops_execution_role_arn
+    "dataset-operations"         = module.iam.lambda_dataset_execution_role_arn
   }
 
   exports_bucket_name = module.s3.exports_bucket_name

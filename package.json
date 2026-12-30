@@ -5,12 +5,9 @@
   "scripts": {
     "spellcheck": "./frontend/node_modules/.bin/cspell --config cspell.json . '.github/**'",
     "test:guards": "vitest --run",
-    "test:js-resolvers": "cd tofu/application/appsync/js-resolvers && node --import ./register-loader.mjs --test",
-    "build:resolvers": "node scripts/build-resolvers.mjs",
-    "test": "npm run test:js-resolvers"
+    "test": "npm run test:guards"
   },
   "devDependencies": {
-    "@aws-sdk/client-appsync": "^3.955.0",
     "@aws-sdk/client-cloudformation": "^3.955.0",
     "@aws-sdk/client-cognito-identity-provider": "3.955.0",
     "esbuild": "0.28.2",

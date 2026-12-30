@@ -38,9 +38,22 @@ variable "web_acl_id" {
 }
 
 variable "api_origin_domain" {
-  description = "AppSync default endpoint hostname for the /graphql behavior (null = no API behavior)"
+  description = "API Gateway custom origin hostname for the /api/* behavior (null = no API behavior)"
   type        = string
   default     = null
+}
+
+variable "api_origin_path" {
+  description = "Origin path prefix for the API Gateway origin (e.g. the stage path)"
+  type        = string
+  default     = ""
+}
+
+variable "origin_verify_secret" {
+  description = "Shared secret sent as X-Origin-Verify to the API Gateway origin (empty = omit header)"
+  type        = string
+  sensitive   = true
+  default     = ""
 }
 
 variable "auth_origin_domain" {
@@ -52,7 +65,7 @@ variable "auth_origin_domain" {
 locals {
   site_domain = var.site_domain
 
-  api_origin_id  = "AppSync-${var.api_origin_domain}"
+  api_origin_id  = "ApiGateway-${var.api_origin_domain}"
   auth_origin_id = "Cognito-${var.auth_origin_domain}"
 
   # Auth paths proxied to the Cognito custom domain (Amplify builds OAuth URLs
@@ -198,14 +211,23 @@ resource "aws_cloudfront_distribution" "site" {
     }
   }
 
-  # AppSync default endpoint hostname (the served TLS cert matches it; the
-  # custom-domain name does not work as an origin name).
+  # API Gateway stage origin (execute-api hostname with stage origin_path).
   dynamic "origin" {
     for_each = var.api_origin_domain != null ? [1] : []
 
     content {
       domain_name = var.api_origin_domain
       origin_id   = local.api_origin_id
+      origin_path = var.api_origin_path
+
+      dynamic "custom_header" {
+        for_each = var.origin_verify_secret != "" ? [1] : []
+
+        content {
+          name  = "X-Origin-Verify"
+          value = var.origin_verify_secret
+        }
+      }
 
       custom_origin_config {
         http_port              = 80
@@ -233,20 +255,20 @@ resource "aws_cloudfront_distribution" "site" {
     }
   }
 
-  # GraphQL API path: same-origin through the distribution, no caching.
+  # REST API path: same-origin through the distribution, no caching.
   dynamic "ordered_cache_behavior" {
     for_each = var.api_origin_domain != null ? [1] : []
 
     content {
-      path_pattern           = "/graphql"
+      path_pattern           = "/api/*"
       allowed_methods        = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
       cached_methods         = ["GET", "HEAD"]
       target_origin_id       = local.api_origin_id
       viewer_protocol_policy = "redirect-to-https"
 
       # Managed-CachingDisabled (TTLs 0) + Managed-AllViewerExceptHostHeader
-      # (forwards Authorization/Content-Type/Accept and all cookies): same
-      # same-origin GraphQL semantics as the old forwarded_values block.
+      # (forwards Authorization/Content-Type and all cookies) for the
+      # same-origin REST API.
       cache_policy_id          = local.managed_cache_disabled_policy_id
       origin_request_policy_id = local.managed_all_viewer_except_host_policy_id
     }
@@ -265,7 +287,7 @@ resource "aws_cloudfront_distribution" "site" {
       viewer_protocol_policy = "redirect-to-https"
 
       # Caching disabled; cookies must flow to Cognito (same managed pair as
-      # /graphql). #550 headers now come from the AWS-managed
+      # /api/*). #550 headers now come from the AWS-managed
       # SecurityHeadersPolicy (#665): nosniff, Referrer-Policy, HSTS
       # max-age=31536000, and XFO SAMEORIGIN. Cognito's own values win when
       # it already sends one of these (managed policy, Override origin? = No).

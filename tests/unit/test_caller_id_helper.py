@@ -19,9 +19,7 @@ import ast
 from pathlib import Path
 from typing import List, Set
 
-from src.handlers import list_catalogs_in_use
 from src.utils.appsync_types import get_caller_id
-from src.utils.errors import ErrorCode
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC_ROOT = REPO_ROOT / "src"
@@ -92,14 +90,6 @@ def test_no_handler_inlines_the_caller_id_read() -> None:
     assert offenders == [], "inline caller-ID extraction reintroduced; call get_caller_id() instead: " + ", ".join(
         offenders
     )
-
-
-def test_list_catalogs_in_use_reports_unauthenticated_instead_of_key_error() -> None:
-    """A missing identity is UNAUTHORIZED, not the KeyError's generic INTERNAL_ERROR."""
-    result = list_catalogs_in_use.handler({"identity": None}, None)
-
-    assert result["__isError"] is True
-    assert result["errorCode"] == ErrorCode.UNAUTHORIZED
 
 
 def test_get_caller_id_is_the_total_dialect() -> None:

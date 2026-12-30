@@ -16,8 +16,23 @@ variable "create" {
   default     = true
 }
 
-variable "appsync_api_id" {
-  description = "AppSync GraphQL API ID whose 4XXError metric the public-surface alarm watches"
+variable "api_gateway_name" {
+  description = "Name of the API Gateway REST API whose 4XXError metric the API alarm watches"
+  type        = string
+}
+
+variable "api_gateway_stage" {
+  description = "Stage name of the API Gateway deployment watched by the 4XXError alarm"
+  type        = string
+}
+
+variable "public_orders_log_group_name" {
+  description = "CloudWatch log group name of the public-orders Lambda for public order metric filters"
+  type        = string
+}
+
+variable "unit_operations_log_group_name" {
+  description = "CloudWatch log group name of the unit-operations Lambda for the invite redemption throttle metric filter"
   type        = string
 }
 
@@ -26,14 +41,14 @@ variable "alert_email" {
   type        = string
 }
 
-variable "appsync_4xx_threshold" {
-  description = "Alarm when the sum of AppSync 4XXError over appsync_4xx_period_seconds reaches this count. Above organic bad-token noise, below flood volume, and low enough that day-zero API-key expiry (every public call answering Unauthorized) trips it."
+variable "apigw_4xx_threshold" {
+  description = "Alarm when the sum of API Gateway 4XXError over apigw_4xx_period_seconds reaches this count."
   type        = number
   default     = 100
 }
 
-variable "appsync_4xx_period_seconds" {
-  description = "Aggregation window for the AppSync 4XXError alarm"
+variable "apigw_4xx_period_seconds" {
+  description = "Aggregation window for the API Gateway 4XXError alarm"
   type        = number
   default     = 300
 }
@@ -45,15 +60,27 @@ variable "public_abuse_period_seconds" {
 }
 
 variable "public_token_mismatch_threshold" {
-  description = "Alarm when publicCreateOrder share-token mismatches reach this count in public_abuse_period_seconds. A legitimate buyer never mismatches (the token travels in their own URL), so sustained mismatches are a probe flood. Chosen below flood volume but above a single careless retry burst."
+  description = "Alarm when public order share-token mismatches reach this count in public_abuse_period_seconds."
   type        = number
   default     = 20
 }
 
 variable "public_cap_rejection_threshold" {
-  description = "Alarm when publicCreateOrder cap/throttle rejections reach this count in public_abuse_period_seconds. Set above what an organic sell-out burst (the campaign's last few orders racing the cap) can produce, below a deliberate order flood."
+  description = "Alarm when public order cap rejections reach this count in public_abuse_period_seconds."
   type        = number
   default     = 10
+}
+
+variable "invite_redemption_throttle_threshold" {
+  description = "Alarm when invite redemption throttles reach this count in invite_redemption_period_seconds."
+  type        = number
+  default     = 10
+}
+
+variable "invite_redemption_period_seconds" {
+  description = "Aggregation window for the invite redemption throttle alarm"
+  type        = number
+  default     = 300
 }
 
 variable "ses_reputation_enabled" {
@@ -72,16 +99,4 @@ variable "ses_complaint_rate_threshold" {
   description = "Alarm when the average SES complaint rate (percent) over one hour reaches this. 0.1% is the account-level threshold above which SES begins to restrict sending."
   type        = number
   default     = 0.1
-}
-
-variable "api_key_expiry_reminder_enabled" {
-  description = "Whether to create the scheduled public-orders API-key expiry reminder. Prod only (the spec's ExpiredAPIKeys alarm): the `expires` literal is one module-level value shared by every environment, so one named reminder covers the whole fleet."
-  type        = bool
-  default     = false
-}
-
-variable "api_key_expiry" {
-  description = "The aws_appsync_api_key.public_orders `expires` value (module.appsync.api_key_expires). The reminder date is derived from it, so renewing the key moves the reminder automatically — there is no second date to keep in sync."
-  type        = string
-  default     = ""
 }

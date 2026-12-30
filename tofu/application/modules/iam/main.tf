@@ -25,12 +25,6 @@ variable "exports_bucket_arn" {
   type        = string
 }
 
-# Restrict AppSync's Lambda invoke permissions to only the functions it needs
-variable "lambda_function_arns" {
-  type        = map(string)
-  description = "Map of Lambda function ARNs that AppSync is permitted to invoke"
-}
-
 variable "cloudfront_distribution_arn" {
   description = "ARN of the CloudFront site distribution to scope invalidations to. When null, CloudFront invalidation permissions are omitted."
   type        = string
@@ -65,8 +59,6 @@ locals {
   role_suffix         = "-${var.region_abbrev}-${var.environment}"
   dynamodb_table_arns = values(var.dynamodb_table_arns)
   dynamodb_index_arns = [for arn in values(var.dynamodb_table_arns) : "${arn}/index/*"]
-  # Include both the base function ARN and the qualifier variant (versions/aliases)
-  lambda_invoke_arns = flatten([for arn in values(var.lambda_function_arns) : [arn, "${arn}:*"]])
 }
 
 # =============================================================================
@@ -122,8 +114,7 @@ data "aws_iam_policy_document" "lambda_dynamodb" {
 }
 
 # Lambda S3 Access
-# NOTE: S3 GetObject permission is required for Lambda functions to download reports
-# from the exports bucket. This is expected behavior, not data exfiltration.
+# Read and cleanup access for QR objects and legacy exports in the exports bucket.
 # kics-scan disable-line
 data "aws_iam_policy_document" "lambda_s3" {
   statement {
@@ -131,7 +122,6 @@ data "aws_iam_policy_document" "lambda_s3" {
     # kics-scan ignore-line
     actions = [
       "s3:GetObject",
-      "s3:PutObject",
       "s3:DeleteObject",
       "s3:DeleteObjectVersion",
       "s3:ListBucket",
@@ -260,9 +250,8 @@ resource "aws_iam_role_policy" "lambda_admin_cloudfront" {
 #
 # First scoped per-domain execution role, establishing the pattern the remaining
 # #326 chunks reuse. Assigned to the campaign-domain handlers via the lambda
-# module's domain-role map (lambda_domain_role_arns):
-#   - delete-campaign-orders (handlers/campaign_operations.py)
-#   - unit-reporting (handlers/campaign_reporting.py)
+# module's domain-role map (lambda_domain_role_arns) by campaign REST handlers
+# (campaign-order-operations).
 #
 # Scoped to campaign/order/profile/sharing domain reads plus the Phase 1
 # campaign-order REST writes (PutItem/UpdateItem/DeleteItem/ConditionCheckItem/
@@ -358,13 +347,11 @@ resource "aws_iam_role_policy" "lambda_campaign_dynamodb" {
 # Second scoped per-domain execution role, reusing the wiring pattern #351
 # established (the lambda module's lambda_domain_role_arns map). Assigned to
 # the profile/sharing-domain handlers:
-#   - transfer-ownership   (handlers/transfer_profile_ownership.py)
-#   - delete-profile-cascade (handlers/delete_profile_cascade.py)
-# list-my-shares was removed in #371; listMyShares is served by the
-# batch_get_shared_profiles AppSync JS pipeline.
+# REST profile/sharing handlers (profile-sharing-operations) and shared
+# profile-deletion cascade helpers.
 #
-# DynamoDB scope covers profile-sharing handlers and the Phase 1 REST profile
-# operations mapped to this role: reads on the domain tables, item/transaction
+# DynamoDB scope covers profile-sharing handlers and REST profile
+# operations (profile-sharing-operations) mapped to this role: reads on the domain tables, item/transaction
 # writes on profiles/shares/invites, and BatchWriteItem on the cascade-delete
 # tables (boto3 batch_writer cannot be restricted to delete-only by IAM).
 #
@@ -476,11 +463,8 @@ resource "aws_iam_role_policy" "lambda_profile_sharing_s3" {
 #
 # Third scoped per-domain execution role, reusing the wiring pattern #351
 # established (the lambda module's lambda_domain_role_arns map). Assigned to
-# the payment-domain handlers:
-#   - request-qr-upload              (handlers/payment_methods_handlers.py)
-#   - confirm-qr-upload              (handlers/payment_methods_handlers.py)
-#   - generate-qr-code-presigned-url (handlers/generate_qr_code_presigned_url.py)
-#   - delete-qr-code                 (handlers/payment_methods_handlers.py)
+# the payment-domain REST handlers (payment-operations, backed by
+# handlers/payment_methods_handlers.py and handlers/rest_payments.py).
 #
 # DynamoDB scope was verified against the handler source (including the shared
 # helpers they invoke):
@@ -491,13 +475,11 @@ resource "aws_iam_role_policy" "lambda_profile_sharing_s3" {
 #     store the new key and by delete-qr-code to clear it). Payment methods
 #     live in the account record's preferences.paymentMethods attribute; the
 #     handlers never touch any other table's items for payment CRUD.
-#   - profiles/shares: only generate-qr-code-presigned-url reaches these, via
+#   - profiles/shares: read-only profile/share lookups via
 #     utils.auth.check_profile_access (owner check, share check, and
 #     profile-exists verification): GetItem + Query on profileId-index on
-#     profiles, GetItem on shares. That helper's single-profile path uses no
-#     BatchGetItem, so it is not granted here.
-#   - orders/catalogs: NOT touched by any payment handler (order paymentMethod
-#     fields are read/written by AppSync direct resolvers, not these Lambdas).
+#     profiles, GetItem on shares.
+#   - orders/catalogs: NOT touched by any payment handler.
 #
 # S3 scope: QR codes live under payment-qr-codes/<accountId>/ in the exports
 # bucket. confirm-qr-upload HEADs the uploaded object
@@ -616,19 +598,13 @@ resource "aws_iam_role_policy" "lambda_payment_s3" {
 # ListUsers) and stays on the isolated admin role (#121), which takes
 # precedence in the lambda module's role resolution. Issue #354 item 3.
 #
-# DynamoDB scope covers the account/reporting handlers plus the REST account
-# and catalog operations mapped to this role in Phase 1: broad reads on the
+# DynamoDB scope covers the account and catalog operations mapped to this
+# role: broad reads on the
 # domain tables and narrow PutItem/UpdateItem writes on accounts and catalogs.
 #
-# S3 scope: request-report writes the generated report under
-# reports/<profileId>/<campaignId>/ in the exports bucket and returns a
-# pre-signed GET URL valid for 3 hours. s3:PutObject covers the upload; the
-# pre-signed download is authorized at request time against the signing
-# role's policy, so the role must also hold s3:GetObject on the reports
-# prefix (same reasoning as the #353 payment role's QR prefix). Scoped to
-# the reports/* prefix only. No CloudFront or Cognito permissions. The
-# monolithic shared role was retired in #355 (chunk 5), the final chunk of
-# the #326 split.
+# Reporting is browser-only: this role has NO S3 policy at all (no report
+# uploads and no pre-signed report downloads), and no CloudFront or Cognito
+# permissions.
 
 locals {
   account_reporting_table_keys = [
@@ -684,32 +660,6 @@ resource "aws_iam_role_policy" "lambda_account_reporting_dynamodb" {
   policy = data.aws_iam_policy_document.lambda_account_reporting_dynamodb.json
 }
 
-data "aws_iam_policy_document" "lambda_account_reporting_s3" {
-  # request-report uploads the generated report and returns a pre-signed GET
-  # URL; S3 authorizes the pre-signed request against the signing role's
-  # policy at request time, so the role must hold GetObject on the reports
-  # prefix. KICS flags scoped s3:GetObject as potential data exfiltration;
-  # the keys are written by this same handler under reports/<profileId>/ and
-  # access is ownership-validated in code, so this is expected access, not
-  # exfiltration.
-  # kics-scan disable-line
-  statement {
-    effect = "Allow"
-    # kics-scan ignore-line
-    actions = [
-      "s3:PutObject",
-      "s3:GetObject",
-    ]
-    resources = ["${var.exports_bucket_arn}/reports/*"]
-  }
-}
-
-resource "aws_iam_role_policy" "lambda_account_reporting_s3" {
-  name   = "s3-reports"
-  role   = aws_iam_role.lambda_account_reporting_execution.id
-  policy = data.aws_iam_policy_document.lambda_account_reporting_s3.json
-}
-
 # =============================================================================
 # Lambda Public Orders Domain Execution Role (#679 public-orders offer slice)
 # =============================================================================
@@ -717,8 +667,8 @@ resource "aws_iam_role_policy" "lambda_account_reporting_s3" {
 # Scoped per-domain role for the public-orders Lambda, reusing the wiring
 # pattern #351 established (the lambda module's lambda_domain_role_arns map).
 # Assigned to:
-#   - public-orders  (handlers/public_orders_offer.py — publicGetOrderOffer and
-#                     publicGetOrderReceipt)
+#   - public-orders  (handlers/public_orders_offer.py — REST public offer and
+#                     receipt routes)
 #
 # DynamoDB scope verified against the handler source including the shared
 # helpers it calls:
@@ -1133,80 +1083,6 @@ resource "aws_iam_role_policy" "lambda_dataset_dynamodb" {
 }
 
 # =============================================================================
-# AppSync Service Role
-# =============================================================================
-
-resource "aws_iam_role" "appsync_service" {
-  name = "${var.name_prefix}-appsync${local.role_suffix}"
-
-  assume_role_policy = data.aws_iam_policy_document.appsync_assume_role.json
-
-  lifecycle {
-    prevent_destroy = var.prevent_destroy
-  }
-}
-
-data "aws_iam_policy_document" "appsync_assume_role" {
-  statement {
-    actions = ["sts:AssumeRole"]
-    effect  = "Allow"
-
-    principals {
-      type        = "Service"
-      identifiers = ["appsync.amazonaws.com"]
-    }
-  }
-}
-
-# AppSync DynamoDB Access
-data "aws_iam_policy_document" "appsync_dynamodb" {
-  statement {
-    effect = "Allow"
-    actions = [
-      "dynamodb:GetItem",
-      "dynamodb:PutItem",
-      "dynamodb:UpdateItem",
-      "dynamodb:DeleteItem",
-      # ConditionCheckItem is the IAM action for condition checks inside TransactWriteItems.
-      "dynamodb:ConditionCheckItem",
-      "dynamodb:Query",
-      "dynamodb:BatchGetItem",
-      "dynamodb:BatchWriteItem",
-    ]
-    resources = concat(local.dynamodb_table_arns, local.dynamodb_index_arns)
-  }
-}
-
-resource "aws_iam_role_policy" "appsync_dynamodb" {
-  name   = "dynamodb-access"
-  role   = aws_iam_role.appsync_service.id
-  policy = data.aws_iam_policy_document.appsync_dynamodb.json
-}
-
-# AppSync Lambda Invoke
-# Guarded by count: when no Lambda ARNs are provided, the policy is omitted
-# entirely rather than falling back to a wildcard on every Lambda in the account.
-data "aws_iam_policy_document" "appsync_lambda" {
-  count = length(local.lambda_invoke_arns) > 0 ? 1 : 0
-
-  statement {
-    effect  = "Allow"
-    actions = ["lambda:InvokeFunction"]
-    # Principle of least privilege: limit AppSync to specific Lambda functions it calls.
-    # KICS recommendation: also allow qualified ARNs (":*") for versions/aliases.
-    resources = local.lambda_invoke_arns
-  }
-}
-
-resource "aws_iam_role_policy" "appsync_lambda" {
-  count = length(local.lambda_invoke_arns) > 0 ? 1 : 0
-
-  name   = "lambda-invoke"
-  role   = aws_iam_role.appsync_service.id
-  policy = data.aws_iam_policy_document.appsync_lambda[0].json
-}
-
-# =============================================================================
 # Cognito SMS Role
 # =============================================================================
 
@@ -1275,22 +1151,22 @@ output "lambda_admin_execution_role_name" {
 }
 
 output "lambda_account_reporting_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the account/reporting domain (request-report, list-catalogs-in-use, list-unit-catalogs, list-unit-campaign-catalogs). Chunk 4 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the account and catalog domain (account-operations, catalog-operations). Chunk 4 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_account_reporting_execution.arn
 }
 
 output "lambda_campaign_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the campaign domain (delete-campaign-orders, unit-reporting). First entry of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the campaign domain (campaign-order-operations). First entry of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_campaign_execution.arn
 }
 
 output "lambda_payment_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the payment domain (request-qr-upload, confirm-qr-upload, generate-qr-code-presigned-url, delete-qr-code). Chunk 3 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the payment domain (payment-operations). Chunk 3 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_payment_execution.arn
 }
 
 output "lambda_profile_sharing_execution_role_arn" {
-  description = "ARN of the scoped Lambda execution role for the profile/sharing domain (transfer-ownership, delete-profile-cascade). Chunk 2 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
+  description = "ARN of the scoped Lambda execution role for the profile/sharing domain (profile-sharing-operations). Chunk 2 of the #326 per-domain role split; see lambda_domain_role_arns in the lambda module."
   value       = aws_iam_role.lambda_profile_sharing_execution.arn
 }
 
@@ -1317,11 +1193,6 @@ output "lambda_show_sell_ops_execution_role_arn" {
 output "lambda_dataset_execution_role_arn" {
   description = "ARN of the read-only scoped Lambda execution role for dataset exports"
   value       = aws_iam_role.lambda_dataset_execution.arn
-}
-
-output "appsync_service_role_arn" {
-  description = "ARN of the AppSync service role"
-  value       = aws_iam_role.appsync_service.arn
 }
 
 output "cognito_sms_role_arn" {

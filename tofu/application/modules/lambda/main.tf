@@ -80,6 +80,13 @@ variable "public_site_url" {
   default     = ""
 }
 
+variable "origin_verify_secret" {
+  description = "Shared secret CloudFront sends as X-Origin-Verify so API Lambdas can reject direct origin calls (empty = unset)"
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
 
 variable "lambda_src_dir" {
   type        = string
@@ -116,6 +123,10 @@ locals {
     SITE_URL = var.public_site_url
   } : {}
 
+  origin_verify_env = var.origin_verify_secret != "" ? {
+    ORIGIN_VERIFY_SECRET = var.origin_verify_secret
+  } : {}
+
   # Use provided paths or default to relative paths from module
   src_dir     = var.lambda_src_dir != "" ? var.lambda_src_dir : "${path.module}/../../../../src"
   payload_dir = var.lambda_payload_dir != "" ? var.lambda_payload_dir : "${path.module}/../../../.build/lambda"
@@ -134,30 +145,10 @@ locals {
     UNITS_TABLE_NAME                  = var.table_names.units
     UNIT_CAMPAIGN_LEDGER_TABLE_NAME   = var.table_names.unit_campaign_ledger
     PUBLIC_ORDER_THROTTLES_TABLE_NAME = var.table_names.public_order_throttles
-  }, var.extra_common_env)
+  }, local.origin_verify_env, var.extra_common_env)
 
   # Lambda functions configuration
   functions = {
-    "list-catalogs-in-use" = {
-      handler     = "handlers.list_catalogs_in_use.handler"
-      timeout     = 30
-      memory_size = 256
-    }
-    "unit-reporting" = {
-      handler     = "handlers.campaign_reporting.get_unit_report"
-      timeout     = 60
-      memory_size = 512
-    }
-    "delete-campaign-orders" = {
-      handler     = "handlers.campaign_operations.delete_campaign_orders"
-      timeout     = 60
-      memory_size = 512
-    }
-    "delete-profile-cascade" = {
-      handler     = "handlers.delete_profile_cascade.lambda_handler"
-      timeout     = 60
-      memory_size = 512
-    }
     "delete-account" = {
       handler     = "handlers.account_operations.delete_my_account"
       timeout     = 30
@@ -165,31 +156,6 @@ locals {
       extra_env = {
         USER_POOL_ID = var.user_pool_id
       }
-    }
-    "transfer-ownership" = {
-      handler     = "handlers.transfer_profile_ownership.lambda_handler"
-      timeout     = 10
-      memory_size = 256
-    }
-    "request-qr-upload" = {
-      handler     = "handlers.payment_methods_handlers.request_qr_upload"
-      timeout     = 10
-      memory_size = 256
-    }
-    "confirm-qr-upload" = {
-      handler     = "handlers.payment_methods_handlers.confirm_qr_upload"
-      timeout     = 10
-      memory_size = 256
-    }
-    "generate-qr-code-presigned-url" = {
-      handler     = "handlers.generate_qr_code_presigned_url.generate_qr_code_presigned_url"
-      timeout     = 10
-      memory_size = 128
-    }
-    "delete-qr-code" = {
-      handler     = "handlers.payment_methods_handlers.delete_qr_code"
-      timeout     = 10
-      memory_size = 256
     }
     "admin-operations" = {
       handler     = "handlers.admin_operations.lambda_handler"
@@ -240,12 +206,15 @@ locals {
       timeout     = 30
       memory_size = 256
     }
-    # Public buyer order offer + receipt (API key auth, #679) and the
-    # best-effort order-confirmation mailer (KW-PUBLIC-ORDERS-SES-1). One
-    # Lambda serves all three surfaces; the handler dispatches on
-    # info.fieldName for the reads and on the explicit operation
-    # discriminator for the pipeline's email invoke. The SES env arrives via
-    # local.ses_env and is absent entirely where no SES module exists.
+    "dataset-operations" = {
+      handler     = "handlers.rest_datasets.lambda_handler"
+      timeout     = 30
+      memory_size = 256
+    }
+    # Public buyer order offer + receipt REST endpoints (#679) and the
+    # best-effort order-confirmation mailer (KW-PUBLIC-ORDERS-SES-1). The SES
+    # env arrives via local.ses_env and is absent entirely where no SES module
+    # exists.
     "public-orders" = {
       handler     = "handlers.public_orders_offer.handler"
       timeout     = 15
@@ -450,12 +419,12 @@ resource "aws_cloudwatch_log_group" "trigger_functions" {
 
 # Outputs
 output "function_arns" {
-  description = "Map of app Lambda function logical names to their ARNs (AppSync-invokable only; excludes Cognito trigger functions to avoid over-broad IAM invoke permissions)"
+  description = "Map of app Lambda function logical names to their ARNs (excludes Cognito trigger functions)"
   value       = { for k, v in aws_lambda_function.functions : k => v.arn }
 }
 
 output "function_names" {
-  description = "Map of app Lambda function logical names to their function names (AppSync-invokable only; excludes Cognito trigger functions)"
+  description = "Map of app Lambda function logical names to their function names (excludes Cognito trigger functions)"
   value       = { for k, v in aws_lambda_function.functions : k => v.function_name }
 }
 
@@ -490,3 +459,8 @@ output "payload_source_code_hash" {
 }
 
 
+
+output "log_group_names" {
+  description = "Map of app Lambda function logical names to their CloudWatch log group names"
+  value       = { for k, v in aws_cloudwatch_log_group.functions : k => v.name }
+}

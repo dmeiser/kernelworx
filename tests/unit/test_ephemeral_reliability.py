@@ -57,7 +57,6 @@ def run_bash(repo_root: Path, script: str, env: dict[str, str] | None = None) ->
 class TestBashSyntax:
     def test_all_shell_scripts_parse(self, repo_root: Path) -> None:
         scripts = [
-            repo_root / "scripts" / "appsync-ensure-resolver-order.sh",
             repo_root / "scripts" / "build-lambda-layer.sh",
             repo_root / "scripts" / "ephemeral-env.sh",
             repo_root / "scripts" / "ephemeral-recover-common.sh",
@@ -699,20 +698,20 @@ class TestImportEphemeralResources:
               "cognito-idp list-user-pool-clients")
                 echo '{"UserPoolClients": [{"ClientName": "KernelWorx-Web", "ClientId": "client123"}]}'
                 ;;
-              "appsync list-graphql-apis")
-                echo '{"graphqlApis": [{"name": "kernelworx-api-ue1-pr-999", "apiId": "api123"}]}'
+              "apigateway get-rest-apis")
+                echo '{"items": [{"name": "kernelworx-rest-ue1-pr-999", "id": "rest-api-123"}]}'
                 ;;
-              "appsync list-api-keys")
-                # SEC-3 two-slot rotation model: recovery distinguishes the
-                # slots by their description tags and imports each existing
-                # one at its counted address.
-                echo '{"apiKeys": [{"id": "key123", "description": "Public orders slot A (campaign-scoped share tokens)"}, {"id": "key456", "description": "Public orders rotation slot B (campaign-scoped share tokens)"}]}'
+              "apigateway get-authorizers")
+                echo '{"items": [{"name": "cognito-user-pool", "id": "auth-123"}]}'
                 ;;
-              "appsync list-data-sources" | "appsync list-functions")
-                echo '{"dataSources": [], "functions": []}'
+              "apigateway get-resources")
+                echo '{"items": []}'
                 ;;
-              "appsync list-resolvers")
-                echo '{"resolvers": []}'
+              "apigateway get-deployments")
+                echo '{"items": [{"id": "dep-123"}]}'
+                ;;
+              "apigateway get-stages")
+                echo '{"item": [{"stageName": "v1"}]}'
                 ;;
               "lambda list-layer-versions")
                 echo '{"LayerVersions": []}'
@@ -758,16 +757,16 @@ class TestImportEphemeralResources:
         assert "module.iam.aws_iam_role_policy.lambda_admin_cloudfront" in calls
         assert "module.cognito.aws_iam_role_policy.lambda_cognito_admin" in calls
         assert "kernelworx-lambda-admin-exec-ue1-pr-999:cognito-admin" in calls
-        assert "module.appsync.aws_iam_role_policy.appsync_logging" in calls
-        # The public-orders API keys (#679 rev 7, SEC-3 two-slot rotation) are
-        # NOT covered by the dynamic AppSync discovery below (datasources/
-        # functions/resolvers only), so their import lines in
-        # scripts/ephemeral-recover-common.sh are manual: slot A always (counted
-        # address) and slot B whenever it exists (rotation window).
-        assert "module.appsync.aws_appsync_api_key.public_orders[0]" in calls
-        assert "module.appsync.aws_appsync_api_key.public_orders_rotation[0]" in calls
-        assert "api123:key123" in calls, "the slot-A key import id must be <api_id>:<key_id>"
-        assert "api123:key456" in calls, "the rotation slot-B key must be imported too when it exists"
+        assert "module.appsync." not in calls
+        assert "appsync_service" not in calls
+        assert "lambda_account_reporting_s3" not in calls
+        assert "module.apigateway.aws_api_gateway_rest_api.main" in calls
+        assert "module.apigateway.aws_api_gateway_authorizer.cognito" in calls
+        assert "module.apigateway.aws_api_gateway_deployment.main" in calls
+        assert "module.apigateway.aws_api_gateway_stage.main" in calls
+        assert "module.apigateway.aws_api_gateway_method_settings.all[0]" in calls
+        assert 'module.apigateway.aws_api_gateway_method_settings.public["prefix:public/offers"]' in calls
+        assert 'module.apigateway.aws_lambda_permission.apigateway["public-orders"]' in calls
         assert "module.s3.aws_s3_bucket_versioning.static" in calls
         assert "module.s3.aws_s3_bucket_cors_configuration.exports" in calls
 
@@ -810,7 +809,7 @@ class TestImportEphemeralResources:
               "cognito-idp list-user-pools")
                 exit 1
                 ;;
-              "appsync list-graphql-apis")
+              "apigateway get-rest-apis")
                 exit 1
                 ;;
               "lambda list-layer-versions" | "lambda list-functions")
@@ -1215,32 +1214,19 @@ class TestWorkflowDispatchSurface:
         jobs = workflow.get("jobs", {})
         assert set(jobs) == {"recover"}
 
-    def test_ci_infra_job_installs_dependencies_and_builds_resolvers_before_opentofu(self, repo_root: Path) -> None:
+    def test_ci_infra_job_has_no_appsync_resolver_build(self, repo_root: Path) -> None:
         workflow = self._load_workflow(repo_root, "ci.yml")
+        assert "js-resolvers" not in workflow.get("jobs", {})
+
         infra_job = workflow.get("jobs", {}).get("infra")
         assert infra_job is not None, "CI workflow must define an 'infra' job"
-
         steps = infra_job.get("steps", [])
-        step_names = [s.get("name") for s in steps]
-
-        setup_node_idx = next((i for i, s in enumerate(steps) if "actions/setup-node" in s.get("uses", "")), -1)
-        npm_ci_idx = next((i for i, s in enumerate(steps) if (s.get("run") or "").strip() == "npm ci"), -1)
-        build_resolvers_idx = next(
-            (i for i, s in enumerate(steps) if (s.get("run") or "").strip() == "npm run build:resolvers"), -1
-        )
-        setup_opentofu_idx = next(
-            (i for i, s in enumerate(steps) if "opentofu/setup-opentofu" in s.get("uses", "")), -1
-        )
-
-        assert setup_node_idx != -1, f"Expected Node.js setup step in infra job steps: {step_names}"
-        assert npm_ci_idx != -1, f"Expected 'npm ci' step in infra job steps: {step_names}"
-        assert build_resolvers_idx != -1, f"Expected 'npm run build:resolvers' step in infra job steps: {step_names}"
-        assert setup_opentofu_idx != -1, f"Expected OpenTofu setup step in infra job steps: {step_names}"
-
-        # Invariant: Node setup -> npm ci -> build:resolvers -> setup-opentofu / tofu operations
-        assert setup_node_idx < npm_ci_idx, "Node.js setup must precede npm ci"
-        assert npm_ci_idx < build_resolvers_idx, "npm ci must precede building resolvers"
-        assert build_resolvers_idx < setup_opentofu_idx, "Building resolvers must precede OpenTofu setup and operations"
+        assert any("opentofu/setup-opentofu" in st.get("uses", "") for st in steps)
+        for job in workflow.get("jobs", {}).values():
+            for st in job.get("steps", []):
+                run = st.get("run") or ""
+                assert "build:resolvers" not in run
+                assert "npm run codegen" not in run
 
     def test_sweep_skips_open_and_unknown_pr_states(self, repo_root: Path, tmp_env: Path) -> None:
         workflow = self._load_workflow(repo_root)
@@ -1495,24 +1481,73 @@ class TestEphemeralResourceImportCoverage:
             lambda_res.add(f'module.lambda.aws_lambda_function.trigger_functions["{tfk}"]')
             lambda_res.add(f'module.lambda.aws_cloudwatch_log_group.trigger_functions["{tfk}"]')
 
-        # 6. AppSync (static: api, logging role, logging policy, cloudwatch log group; dynamic: datasources, functions, resolvers)
-        appsync_res = {
-            "module.appsync.aws_appsync_graphql_api.main",
-            "module.appsync.aws_iam_role.appsync_logging",
-            "module.appsync.aws_iam_role_policy.appsync_logging",
-            "module.appsync.aws_cloudwatch_log_group.appsync",
-        }
-        for tf_file in sorted((modules_dir / "appsync").glob("*.tf")):
-            content = tf_file.read_text()
-            for m in re.finditer(
-                r'resource\s+"(aws_appsync_datasource|aws_appsync_function|aws_appsync_resolver)"\s+"([^"]+)"', content
-            ):
-                appsync_res.add(f"module.appsync.{m.group(1)}.{m.group(2)}")
+        # 6. API Gateway (every resource declared in modules/apigateway/main.tf)
+        from tests.unit.test_edge_security import load_hcl, modules
 
-        return dynamodb_res | s3_res | iam_res | cognito_res | lambda_res | appsync_res
+        apigw_tf = (modules_dir / "apigateway" / "main.tf").read_text()
+        declared_labels = {(m.group(1), m.group(2)) for m in re.finditer(r'resource\s+"([^"]+)"\s+"([^"]+)"', apigw_tf)}
+        expected_labels = {
+            ("aws_api_gateway_rest_api", "main"),
+            ("aws_api_gateway_authorizer", "cognito"),
+            ("aws_api_gateway_resource", "api"),
+            ("aws_api_gateway_resource", "tier"),
+            ("aws_api_gateway_resource", "prefix"),
+            ("aws_api_gateway_resource", "proxy"),
+            ("aws_api_gateway_resource", "sub_route"),
+            ("aws_api_gateway_method", "prefix"),
+            ("aws_api_gateway_method", "proxy"),
+            ("aws_api_gateway_method", "sub_route"),
+            ("aws_api_gateway_integration", "prefix"),
+            ("aws_api_gateway_integration", "proxy"),
+            ("aws_api_gateway_integration", "sub_route"),
+            ("aws_api_gateway_deployment", "main"),
+            ("aws_api_gateway_stage", "main"),
+            ("aws_api_gateway_method_settings", "all"),
+            ("aws_api_gateway_method_settings", "public"),
+            ("aws_lambda_permission", "apigateway"),
+        }
+        assert declared_labels == expected_labels, (
+            "apigateway module resource set changed; update import_ephemeral_apigateway_resources: "
+            f"{declared_labels ^ expected_labels}"
+        )
+
+        env_main = repo_root / "tofu" / "application" / "environments" / "ephemeral" / "main.tf"
+        routes = modules(load_hcl(env_main), "apigateway")[0]["domain_routes"]
+        primary = {f"{r['tier']}/{r['prefix']}": r for r in routes.values() if r.get("sub_path") is None}
+        sub = {k: r for k, r in routes.items() if r.get("sub_path") is not None}
+
+        apigw_res = {
+            "module.apigateway.aws_api_gateway_rest_api.main",
+            "module.apigateway.aws_api_gateway_authorizer.cognito",
+            "module.apigateway.aws_api_gateway_resource.api",
+            "module.apigateway.aws_api_gateway_deployment.main",
+            "module.apigateway.aws_api_gateway_stage.main",
+            "module.apigateway.aws_api_gateway_method_settings.all[0]",
+        }
+        for tier in ("ui", "v1", "public"):
+            apigw_res.add(f'module.apigateway.aws_api_gateway_resource.tier["{tier}"]')
+        for pkey in primary:
+            for kind in ("prefix", "proxy"):
+                apigw_res.add(f'module.apigateway.aws_api_gateway_resource.{kind}["{pkey}"]')
+                apigw_res.add(f'module.apigateway.aws_api_gateway_method.{kind}["{pkey}"]')
+                apigw_res.add(f'module.apigateway.aws_api_gateway_integration.{kind}["{pkey}"]')
+        for skey in sub:
+            apigw_res.add(f'module.apigateway.aws_api_gateway_resource.sub_route["{skey}"]')
+            apigw_res.add(f'module.apigateway.aws_api_gateway_method.sub_route["{skey}"]')
+            apigw_res.add(f'module.apigateway.aws_api_gateway_integration.sub_route["{skey}"]')
+        for pkey, r in primary.items():
+            if r["tier"] == "public":
+                apigw_res.add(f'module.apigateway.aws_api_gateway_method_settings.public["prefix:{pkey}"]')
+                apigw_res.add(f'module.apigateway.aws_api_gateway_method_settings.public["proxy:{pkey}"]')
+        for skey, r in sub.items():
+            if r["tier"] == "public":
+                apigw_res.add(f'module.apigateway.aws_api_gateway_method_settings.public["sub_route:{skey}"]')
+        for lambda_key in {r["lambda_key"] for r in routes.values()}:
+            apigw_res.add(f'module.apigateway.aws_lambda_permission.apigateway["{lambda_key}"]')
+
+        return dynamodb_res | s3_res | iam_res | cognito_res | lambda_res | apigw_res
 
     def test_dynamic_resource_import_coverage(self, repo_root: Path, tmp_env: Path) -> None:
-        import re
 
         declared_resources = self.get_declared_ephemeral_resources(repo_root)
         assert len(declared_resources) > 0, "Declared ephemeral resources must not be empty"
@@ -1528,38 +1563,23 @@ class TestEphemeralResourceImportCoverage:
         ]
         functions_json = json.dumps({"Functions": [{"FunctionName": fn} for fn in all_func_names]})
 
-        appsync_dir = repo_root / "tofu" / "application" / "modules" / "appsync"
-        appsync_tf_content = "".join(f.read_text() + "\n" for f in sorted(appsync_dir.glob("*.tf")))
+        from tests.unit.test_edge_security import load_hcl, modules
 
-        ds_names = re.findall(
-            r'resource\s+"aws_appsync_datasource"\s+"([^"]+)".*?name\s*=\s*"([^"]+)"',
-            appsync_tf_content,
-            re.DOTALL,
-        )
-        ds_json = json.dumps({"dataSources": [{"name": aws_name} for _, aws_name in ds_names]})
-
-        fn_matches = re.findall(
-            r'resource\s+"aws_appsync_function"\s+"([^"]+)".*?name\s*=\s*"([^"]+)"',
-            appsync_tf_content,
-            re.DOTALL,
-        )
-        fn_list = []
-        for i, (_, raw_name) in enumerate(fn_matches):
-            fn_name = raw_name.replace("${local.env_suffix}", "_pr_coverage")
-            fn_list.append({"name": fn_name, "functionId": f"fn_{i}"})
-        fn_json = json.dumps({"functions": fn_list})
-
-        res_matches = re.findall(
-            r'resource\s+"aws_appsync_resolver"\s+"([^"]+)".*?type\s*=\s*"([^"]+)".*?field\s*=\s*"([^"]+)"',
-            appsync_tf_content,
-            re.DOTALL,
-        )
-        resolvers_by_type: dict[str, list[dict]] = {}
-        for _, type_name, field_name in res_matches:
-            resolvers_by_type.setdefault(type_name, []).append({"typeName": type_name, "fieldName": field_name})
-
-        resolvers_map_file = tmp_env / "resolvers.json"
-        resolvers_map_file.write_text(json.dumps(resolvers_by_type))
+        env_main = repo_root / "tofu" / "application" / "environments" / "ephemeral" / "main.tf"
+        routes = modules(load_hcl(env_main), "apigateway")[0]["domain_routes"]
+        paths = ["/api", "/api/ui", "/api/v1", "/api/public"]
+        for r in routes.values():
+            base = f"/api/{r['tier']}/{r['prefix']}"
+            if r.get("sub_path") is None:
+                paths.extend([base, f"{base}/{{proxy+}}"])
+            else:
+                paths.append(f"{base}/{r['sub_path']}")
+        dedup_paths = list(dict.fromkeys(paths))
+        resources_json = json.dumps({"items": [{"id": f"res-{i}", "path": p} for i, p in enumerate(dedup_paths)]})
+        rest_apis_json = json.dumps({"items": [{"name": "kernelworx-rest-ue1-pr-coverage", "id": "api-coverage"}]})
+        authorizers_json = json.dumps({"items": [{"name": "cognito-user-pool", "id": "auth-coverage"}]})
+        deployments_json = json.dumps({"items": [{"id": "dep-coverage"}]})
+        stages_json = json.dumps({"item": [{"stageName": "v1"}]})
 
         write_mock(
             tmp_env,
@@ -1582,26 +1602,20 @@ class TestEphemeralResourceImportCoverage:
               "lambda get-function")
                 exit 0
                 ;;
-              "appsync list-graphql-apis")
-                echo '{json.dumps({"graphqlApis": [{"name": "kernelworx-api-ue1-pr-coverage", "apiId": "api-coverage"}]})}'
+              "apigateway get-rest-apis")
+                echo '{rest_apis_json}'
                 ;;
-              "appsync list-data-sources")
-                echo '{ds_json}'
+              "apigateway get-authorizers")
+                echo '{authorizers_json}'
                 ;;
-              "appsync list-functions")
-                echo '{fn_json}'
+              "apigateway get-resources")
+                echo '{resources_json}'
                 ;;
-              "appsync list-resolvers")
-                type_name=""
-                while [ $# -gt 0 ]; do
-                  if [ "$1" = "--type-name" ]; then
-                    type_name="$2"
-                    shift 2
-                  else
-                    shift
-                  fi
-                done
-                python3 -c "import sys, json; m=json.load(open('{resolvers_map_file}')); print(json.dumps({{'resolvers': m.get('$type_name', [])}}))"
+              "apigateway get-deployments")
+                echo '{deployments_json}'
+                ;;
+              "apigateway get-stages")
+                echo '{stages_json}'
                 ;;
               "lambda list-layer-versions")
                 echo '{json.dumps({"LayerVersions": [{"Version": 1}]})}'

@@ -117,11 +117,17 @@ variable "alert_email" {
   description = "Ops address the CloudWatch alarms notify (same address the bootstrap cost budgets notify). The SNS email subscription needs a one-time confirmation."
 }
 
+variable "origin_verify_secret" {
+  type        = string
+  sensitive   = true
+  default     = ""
+  description = "Shared secret CloudFront sends to the API Gateway origin in X-Origin-Verify"
+}
+
 # Local computed values
 locals {
   name_prefix  = "kernelworx"
   site_domain  = "${var.environment}.${var.domain}"
-  api_domain   = "api.${var.environment}.${var.domain}"
   login_domain = "login.${var.environment}.${var.domain}"
   zone_domain  = "${var.environment}.${var.domain}"
 
@@ -172,9 +178,8 @@ module "iam" {
   region_abbrev = var.region_abbrev
   name_prefix   = local.name_prefix
 
-  dynamodb_table_arns  = module.dynamodb.table_arns
-  exports_bucket_arn   = module.s3.exports_bucket_arn
-  lambda_function_arns = module.lambda.function_arns
+  dynamodb_table_arns = module.dynamodb.table_arns
+  exports_bucket_arn  = module.s3.exports_bucket_arn
 
   cloudfront_distribution_arn = module.cloudfront.distribution_arn
 
@@ -209,7 +214,6 @@ module "certificates" {
 
   environment  = var.environment
   site_domain  = local.site_domain
-  api_domain   = local.api_domain
   login_domain = local.login_domain
 }
 
@@ -259,28 +263,7 @@ module "lambda" {
   # maps to a scoped domain role below. The monolithic shared role is retired,
   # so a function missing from this map fails the plan.
   lambda_domain_role_arns = {
-    "delete-campaign-orders" = module.iam.lambda_campaign_execution_role_arn
-    "unit-reporting"         = module.iam.lambda_campaign_execution_role_arn
-    # #352 (chunk 2 of #326): profile/sharing-domain handlers use the scoped
-    # profile-sharing execution role.
-    "transfer-ownership"     = module.iam.lambda_profile_sharing_execution_role_arn
-    "delete-profile-cascade" = module.iam.lambda_profile_sharing_execution_role_arn
-    # #353 (chunk 3 of #326): payment-domain handlers use the scoped payment
-    # execution role.
-    "request-qr-upload"              = module.iam.lambda_payment_execution_role_arn
-    "confirm-qr-upload"              = module.iam.lambda_payment_execution_role_arn
-    "generate-qr-code-presigned-url" = module.iam.lambda_payment_execution_role_arn
-    "delete-qr-code"                 = module.iam.lambda_payment_execution_role_arn
-    # #354 (chunk 4 of #326): account/reporting-domain handlers use the scoped
-    # account-reporting execution role. delete-account stays on the admin role
-    # (#121, which takes precedence in the lambda module's role resolution).
-    "list-catalogs-in-use" = module.iam.lambda_account_reporting_execution_role_arn
-    # #355 (chunk 5 of #326, final): the Cognito post-auth account-bootstrap
-    # trigger uses its own scoped role (accounts table only). The monolithic
-    # shared role is retired.
-    "post-auth" = module.iam.lambda_post_auth_execution_role_arn
-    # #679 (public-orders offer slice): the public buyer order offer + receipt
-    # Lambda uses its own scoped role (the anonymous-facing read path).
+    "post-auth"                  = module.iam.lambda_post_auth_execution_role_arn
     "public-orders"              = module.iam.lambda_public_orders_execution_role_arn
     "account-operations"         = module.iam.lambda_account_reporting_execution_role_arn
     "catalog-operations"         = module.iam.lambda_account_reporting_execution_role_arn
@@ -290,8 +273,10 @@ module "lambda" {
     "unit-operations"            = module.iam.lambda_unit_ops_execution_role_arn
     "inventory-operations"       = module.iam.lambda_inventory_ops_execution_role_arn
     "show-and-sell-operations"   = module.iam.lambda_show_sell_ops_execution_role_arn
+    "dataset-operations"         = module.iam.lambda_dataset_execution_role_arn
   }
-  exports_bucket_name = module.s3.exports_bucket_name
+  origin_verify_secret = var.origin_verify_secret
+  exports_bucket_name  = module.s3.exports_bucket_name
 
   table_names = module.dynamodb.table_names
 
@@ -307,39 +292,186 @@ module "lambda" {
   public_site_url                = "https://${local.site_domain}"
 }
 
-module "appsync" {
-  source = "../../modules/appsync"
+module "apigateway" {
+  source = "../../modules/apigateway"
 
-  environment              = var.environment
-  region_abbrev            = var.region_abbrev
-  name_prefix              = local.name_prefix
-  api_domain               = local.api_domain
-  api_certificate_arn      = module.certificates.api_certificate_arn
-  certificate_validation   = aws_acm_certificate_validation.api
-  appsync_service_role_arn = module.iam.appsync_service_role_arn
-  user_pool_id             = module.cognito.user_pool_id
-  aws_region               = var.aws_region
+  name_prefix           = local.name_prefix
+  environment           = var.environment
+  region_abbrev         = var.region_abbrev
+  stage_name            = "v1"
+  cognito_user_pool_arn = module.cognito.user_pool_arn
 
-  dynamodb_table_names = module.dynamodb.table_names
-  lambda_function_arns = module.lambda.function_arns
+  domain_routes = {
+    public_offers = {
+      tier                 = "public"
+      prefix               = "offers"
+      lambda_key           = "public-orders"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["public-orders"]
+      lambda_function_name = module.lambda.function_names["public-orders"]
+    }
+    public_receipts = {
+      tier                 = "public"
+      prefix               = "receipts"
+      lambda_key           = "public-orders"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["public-orders"]
+      lambda_function_name = module.lambda.function_names["public-orders"]
+    }
+    v1_account = {
+      tier                 = "v1"
+      prefix               = "account"
+      lambda_key           = "account-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["account-operations"]
+      lambda_function_name = module.lambda.function_names["account-operations"]
+    }
+    v1_account_delete = {
+      tier                 = "v1"
+      prefix               = "account"
+      sub_path             = "delete"
+      lambda_key           = "delete-account"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["delete-account"]
+      lambda_function_name = module.lambda.function_names["delete-account"]
+    }
+    v1_payments = {
+      tier                 = "v1"
+      prefix               = "payments"
+      lambda_key           = "payment-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["payment-operations"]
+      lambda_function_name = module.lambda.function_names["payment-operations"]
+    }
+    v1_profiles = {
+      tier                 = "v1"
+      prefix               = "profiles"
+      lambda_key           = "profile-sharing-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["profile-sharing-operations"]
+      lambda_function_name = module.lambda.function_names["profile-sharing-operations"]
+    }
+    v1_catalogs = {
+      tier                 = "v1"
+      prefix               = "catalogs"
+      lambda_key           = "catalog-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["catalog-operations"]
+      lambda_function_name = module.lambda.function_names["catalog-operations"]
+    }
+    v1_campaigns = {
+      tier                 = "v1"
+      prefix               = "campaigns"
+      lambda_key           = "campaign-order-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["campaign-order-operations"]
+      lambda_function_name = module.lambda.function_names["campaign-order-operations"]
+    }
+    v1_units = {
+      tier                 = "v1"
+      prefix               = "units"
+      lambda_key           = "unit-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["unit-operations"]
+      lambda_function_name = module.lambda.function_names["unit-operations"]
+    }
+    v1_inventory = {
+      tier                 = "v1"
+      prefix               = "inventory"
+      lambda_key           = "inventory-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["inventory-operations"]
+      lambda_function_name = module.lambda.function_names["inventory-operations"]
+    }
+    v1_show_and_sells = {
+      tier                 = "v1"
+      prefix               = "show-and-sells"
+      lambda_key           = "show-and-sell-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["show-and-sell-operations"]
+      lambda_function_name = module.lambda.function_names["show-and-sell-operations"]
+    }
+    v1_admin = {
+      tier                 = "v1"
+      prefix               = "admin"
+      lambda_key           = "admin-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["admin-operations"]
+      lambda_function_name = module.lambda.function_names["admin-operations"]
+    }
+    ui_account = {
+      tier                 = "ui"
+      prefix               = "account"
+      lambda_key           = "account-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["account-operations"]
+      lambda_function_name = module.lambda.function_names["account-operations"]
+    }
+    ui_account_delete = {
+      tier                 = "ui"
+      prefix               = "account"
+      sub_path             = "delete"
+      lambda_key           = "delete-account"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["delete-account"]
+      lambda_function_name = module.lambda.function_names["delete-account"]
+    }
+    ui_payments = {
+      tier                 = "ui"
+      prefix               = "payments"
+      lambda_key           = "payment-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["payment-operations"]
+      lambda_function_name = module.lambda.function_names["payment-operations"]
+    }
+    ui_profiles = {
+      tier                 = "ui"
+      prefix               = "profiles"
+      lambda_key           = "profile-sharing-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["profile-sharing-operations"]
+      lambda_function_name = module.lambda.function_names["profile-sharing-operations"]
+    }
+    ui_catalogs = {
+      tier                 = "ui"
+      prefix               = "catalogs"
+      lambda_key           = "catalog-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["catalog-operations"]
+      lambda_function_name = module.lambda.function_names["catalog-operations"]
+    }
+    ui_campaigns = {
+      tier                 = "ui"
+      prefix               = "campaigns"
+      lambda_key           = "campaign-order-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["campaign-order-operations"]
+      lambda_function_name = module.lambda.function_names["campaign-order-operations"]
+    }
+    ui_units = {
+      tier                 = "ui"
+      prefix               = "units"
+      lambda_key           = "unit-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["unit-operations"]
+      lambda_function_name = module.lambda.function_names["unit-operations"]
+    }
+    ui_inventory = {
+      tier                 = "ui"
+      prefix               = "inventory"
+      lambda_key           = "inventory-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["inventory-operations"]
+      lambda_function_name = module.lambda.function_names["inventory-operations"]
+    }
+    ui_show_and_sells = {
+      tier                 = "ui"
+      prefix               = "show-and-sells"
+      lambda_key           = "show-and-sell-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["show-and-sell-operations"]
+      lambda_function_name = module.lambda.function_names["show-and-sell-operations"]
+    }
+    ui_admin = {
+      tier                 = "ui"
+      prefix               = "admin"
+      lambda_key           = "admin-operations"
+      lambda_invoke_arn    = module.lambda.function_invoke_arns["admin-operations"]
+      lambda_function_name = module.lambda.function_names["admin-operations"]
+    }
+  }
 }
 
-# Operational alarms for the public-orders surface (spec §9, slice 10). Dev runs
-# the AppSync 4xx/throttle alarm so the wiring is proven on the dev stack before
-# prod (the feature's dev-first posture). The SES reputation alarms are prod-only
-# (reputation is account-level) and the API-key expiry reminder is prod-only too:
-# `expires` is one module-level literal shared by every environment, so one named
-# reminder covers the fleet. Ephemeral does not instantiate this module at all.
 module "alarms" {
   source = "../../modules/alarms"
 
-  name_prefix                     = local.name_prefix
-  environment                     = var.environment
-  appsync_api_id                  = module.appsync.api_id
-  alert_email                     = var.alert_email
-  api_key_expiry                  = module.appsync.api_key_expires
-  ses_reputation_enabled          = false
-  api_key_expiry_reminder_enabled = false
+  name_prefix                    = local.name_prefix
+  environment                    = var.environment
+  alert_email                    = var.alert_email
+  api_gateway_name               = module.apigateway.rest_api_name
+  api_gateway_stage              = module.apigateway.stage_name
+  public_orders_log_group_name   = module.lambda.log_group_names["public-orders"]
+  unit_operations_log_group_name = module.lambda.log_group_names["unit-operations"]
+  ses_reputation_enabled         = false
 }
 
 module "cloudfront" {
@@ -355,11 +487,11 @@ module "cloudfront" {
   # #165: one CLOUDFRONT-scope WAF on the distribution (the only WAF).
   web_acl_id = module.waf.web_acl_arn
 
-  # Same-origin API and auth proxy through the distribution. The AppSync
-  # origin is the default endpoint hostname: the served TLS cert matches it,
-  # unlike the custom-domain name.
-  api_origin_domain  = replace(replace(module.appsync.api_url, "https://", ""), "/graphql", "")
-  auth_origin_domain = local.login_domain
+  # Same-origin REST API and auth proxy through the distribution.
+  api_origin_domain    = module.apigateway.origin_domain_name
+  api_origin_path      = module.apigateway.origin_path
+  origin_verify_secret = var.origin_verify_secret
+  auth_origin_domain   = local.login_domain
 }
 
 # The only WAF in the design: CLOUDFRONT scope, attached to the site
@@ -380,15 +512,8 @@ module "route53" {
   zone_domain               = local.zone_domain
   cognito_cloudfront_domain = module.cognito.cloudfront_domain
   cloudfront_domain_name    = module.cloudfront.distribution_domain
-  api_validation_records    = module.certificates.api_validation_records
   login_validation_records  = module.certificates.login_validation_records
   site_validation_records   = module.certificates.site_validation_records
-}
-
-# Certificate validations - wait for DNS records to propagate and certificates to validate
-resource "aws_acm_certificate_validation" "api" {
-  certificate_arn         = module.certificates.api_certificate_arn
-  validation_record_fqdns = [for rec in module.route53.cert_validation_records : rec.fqdn if can(regex("api\\.", rec.name))]
 }
 
 resource "aws_acm_certificate_validation" "login" {
@@ -398,7 +523,7 @@ resource "aws_acm_certificate_validation" "login" {
 
 resource "aws_acm_certificate_validation" "site" {
   certificate_arn         = module.certificates.site_certificate_arn
-  validation_record_fqdns = [for rec in module.route53.cert_validation_records : rec.fqdn if !can(regex("(api|login)\\.", rec.name))]
+  validation_record_fqdns = [for rec in module.route53.cert_validation_records : rec.fqdn if !can(regex("login\\.", rec.name))]
 }
 
 # Outputs
@@ -417,26 +542,14 @@ output "cognito_domain" {
   value       = module.cognito.domain
 }
 
-output "appsync_api_url" {
-  description = "GraphQL API URL for the AppSync API"
-  value       = module.appsync.api_url
+output "api_url" {
+  description = "Invoke URL of the API Gateway REST API stage"
+  value       = module.apigateway.invoke_url
 }
 
-# The public-orders API key (#679 rev 7). Read by
-# scripts/generate_integration_env.py to write the TEST_APPSYNC_API_KEY and
-# VITE_APPSYNC_API_KEY managed keys, and by the deploy build to bake
-# VITE_APPSYNC_API_KEY into the frontend bundle. Not a secret: it is shipped in
-# the public bundle and only reaches the @aws_api_key fields, each of which
-# also requires the per-campaign share token, a GraphQL argument checked
-# inside the resolver (NOT_FOUND when absent).
-output "appsync_api_key" {
-  description = "AppSync API key for the public-orders (@aws_api_key) fields"
-  value       = module.appsync.api_key
-}
-
-output "appsync_api_key_expires" {
-  description = "RFC3339 expiry of the public-orders AppSync API key (renewal runbook: docs/PUBLIC_API_KEY_RUNBOOK.md)"
-  value       = module.appsync.api_key_expires
+output "api_gateway_id" {
+  description = "ID of the API Gateway REST API"
+  value       = module.apigateway.rest_api_id
 }
 
 output "cloudfront_distribution_id" {

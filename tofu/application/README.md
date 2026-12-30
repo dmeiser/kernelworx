@@ -16,7 +16,7 @@ tofu/
 │   ├── iam/               # IAM roles
 │   ├── cognito/           # Cognito User Pool
 │   ├── lambda/            # Lambda functions
-│   ├── appsync/           # AppSync API
+│   ├── apigateway/        # API Gateway REST API
 │   ├── cloudfront/        # CloudFront distribution
 │   ├── waf/               # CloudFront-scope WAF (per-IP rate limiting, #165; GitHub Actions CI exemption, #269)
 │   └── certificates/      # ACM certificates
@@ -60,7 +60,7 @@ All resources previously managed by CDK have been imported:
 - 2 S3 buckets
 - 20 Lambda functions
 - 1 Cognito User Pool + Client + Domain
-- 1 AppSync API
+- 1 API Gateway REST API
 - 1 CloudFront distribution
 - 3 ACM certificates
-- IAM roles (Lambda, AppSync, Cognito SMS)
+- IAM roles (Lambda, Cognito SMS)

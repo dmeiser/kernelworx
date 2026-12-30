@@ -18,8 +18,8 @@ SCRIPT_REL = Path("scripts") / "generate_integration_env.py"
 # A plausible `tofu output -json` document for the dev stack (same shape as
 # `tofu output -json`; values never touch real infrastructure).
 DEFAULT_OUTPUTS: dict[str, dict[str, str]] = {
-    "appsync_api_url": {
-        "value": "https://test-api.appsync-api.us-east-1.amazonaws.com/graphql",
+    "api_url": {
+        "value": "https://test-api.execute-api.us-east-1.amazonaws.com/v1",
         "type": "string",
     },
     "cognito_user_pool_id": {"value": "us-east-1_TestPool", "type": "string"},
@@ -82,7 +82,7 @@ class TestGeneration:
         result = run_script(script_path, "--outputs-json", str(fixture), "--out", str(target), cwd=tmp_path)
         assert result.returncode == 0, result.stderr
         values = parse_env_file(target)
-        assert values["TEST_APPSYNC_ENDPOINT"] == DEFAULT_OUTPUTS["appsync_api_url"]["value"]
+        assert values["TEST_API_ENDPOINT"] == DEFAULT_OUTPUTS["api_url"]["value"]
         assert values["TEST_USER_POOL_ID"] == "us-east-1_TestPool"
         assert values["TEST_USER_POOL_CLIENT_ID"] == "0123456789abcdef0123456789ab"
         assert values["TEST_REGION"] == "us-east-1"
@@ -100,7 +100,7 @@ class TestGeneration:
         target.write_text(
             "# keep me\n"
             "TEST_USER_POOL_ID=us-east-1_OldPool\n"
-            "TEST_APPSYNC_ENDPOINT=https://old.appsync-api.us-east-1.amazonaws.com/graphql\n"
+            "TEST_API_ENDPOINT=https://old.execute-api.us-east-1.amazonaws.com/v1\n"
             "CUSTOM_VAR=keep\n"
         )
         result = run_script(script_path, "--outputs-json", str(fixture), "--out", str(target), cwd=tmp_path)
@@ -109,11 +109,11 @@ class TestGeneration:
         assert lines[0] == "# keep me"
         values = parse_env_file(target)
         assert values["TEST_USER_POOL_ID"] == "us-east-1_TestPool"
-        assert values["TEST_APPSYNC_ENDPOINT"] == DEFAULT_OUTPUTS["appsync_api_url"]["value"]
+        assert values["TEST_API_ENDPOINT"] == DEFAULT_OUTPUTS["api_url"]["value"]
         assert values["CUSTOM_VAR"] == "keep"
         # No duplicated managed keys: each managed key appears exactly once.
         assert sum(1 for line in lines if line.startswith("TEST_USER_POOL_ID=")) == 1
-        assert sum(1 for line in lines if line.startswith("TEST_APPSYNC_ENDPOINT=")) == 1
+        assert sum(1 for line in lines if line.startswith("TEST_API_ENDPOINT=")) == 1
 
     def test_appends_missing_keys_with_marker_comment(self, script_path: Path, tmp_path: Path) -> None:
         fixture = tmp_path / "outputs.json"
@@ -167,8 +167,9 @@ class TestGeneration:
         )
         assert result.returncode == 0, result.stderr
         values = parse_env_file(target)
-        assert values["VITE_APPSYNC_ENDPOINT"] == DEFAULT_OUTPUTS["appsync_api_url"]["value"]
-        assert values["VITE_APPSYNC_REGION"] == "us-east-1"
+        assert values["VITE_API_ENDPOINT"] == DEFAULT_OUTPUTS["api_url"]["value"]
+        assert "VITE_APPSYNC_REGION" not in values
+        assert "VITE_APPSYNC_ENDPOINT" not in values
         assert values["VITE_COGNITO_USER_POOL_ID"] == "us-east-1_TestPool"
         assert values["VITE_COGNITO_USER_POOL_CLIENT_ID"] == "0123456789abcdef0123456789ab"
         assert values["VITE_COGNITO_DOMAIN"] == "login.test.kernelworx.app"
@@ -220,7 +221,7 @@ class TestCheckMode:
         target.write_text("TEST_USER_POOL_ID=us-east-1_TestPool\n")
         result = run_script(script_path, "--check", "--outputs-json", str(fixture), "--out", str(target), cwd=tmp_path)
         assert result.returncode == 1
-        assert "TEST_APPSYNC_ENDPOINT" in result.stderr
+        assert "TEST_API_ENDPOINT" in result.stderr
         assert "missing" in result.stderr
 
     def test_check_missing_file_fails(self, script_path: Path, tmp_path: Path) -> None:
@@ -359,35 +360,33 @@ class TestWiring:
 
     def test_managed_keys_cover_integration_setup_requirements(self, script_path: Path, repo_root: Path) -> None:
         module = self._load_module(script_path)
-        setup_ts = (repo_root / "tests" / "integration" / "setup.ts").read_text()
-        match = re.search(r"requiredEnvVars\s*=\s*\[([^\]]*)\]", setup_ts, re.DOTALL)
-        assert match, "requiredEnvVars list not found in tests/integration/setup.ts"
-        required = re.findall(r"'([A-Z_]+)'", match.group(1))
-        # User credentials are created by scripts/create-test-users.sh, not by tofu.
-        user_provided = {
-            "TEST_OWNER_EMAIL",
-            "TEST_OWNER_PASSWORD",
-            "TEST_OWNER_TOTP_SECRET",
-            "TEST_CONTRIBUTOR_EMAIL",
-            "TEST_CONTRIBUTOR_PASSWORD",
-            "TEST_READONLY_EMAIL",
-            "TEST_READONLY_PASSWORD",
+        values = module.expected_integration_values(
+            {
+                "api_url": "https://api.example/v1",
+                "cognito_user_pool_id": "y",
+                "cognito_client_id": "z",
+                "site_url": "w",
+            },
+            "us-east-1",
+        )
+        assert values == {
+            "TEST_API_ENDPOINT": "https://api.example/v1",
+            "TEST_USER_POOL_ID": "y",
+            "TEST_USER_POOL_CLIENT_ID": "z",
+            "TEST_REGION": "us-east-1",
+            "E2E_BASE_URL": "w",
         }
-        infra_required = {key for key in required if key not in user_provided}
-        managed = set(
-            module.expected_integration_values(
-                {
-                    "appsync_api_url": "x",
-                    "cognito_user_pool_id": "y",
-                    "cognito_client_id": "z",
-                    "site_url": "w",
-                },
-                "us-east-1",
-            )
+        frontend = module.expected_frontend_values(
+            {
+                "api_url": "https://api.example/v1",
+                "cognito_user_pool_id": "y",
+                "cognito_client_id": "z",
+                "cognito_domain": "login.example",
+            }
         )
-        assert infra_required <= managed, (
-            f"integration setup requires {sorted(infra_required)} but the generator only manages {sorted(managed)}"
-        )
+        assert frontend["VITE_API_ENDPOINT"] == "https://api.example/v1"
+        assert not any(k.startswith("TEST_APPSYNC") for k in values)
+        assert not any(k.startswith("VITE_APPSYNC") for k in frontend)
 
     def test_replaced_script_is_gone(self, repo_root: Path) -> None:
         """scripts/update-integration-env.sh was superseded by the generator."""

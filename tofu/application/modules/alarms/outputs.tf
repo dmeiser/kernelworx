@@ -5,9 +5,18 @@ output "ops_alert_topic_arn" {
   value       = var.create ? aws_sns_topic.ops_alerts[0].arn : ""
 }
 
-output "appsync_4xx_alarm_arn" {
-  description = "ARN of the AppSync 4xx/throttle alarm"
-  value       = var.create ? aws_cloudwatch_metric_alarm.appsync_4xx[0].arn : ""
+output "apigw_4xx_alarm_arn" {
+  description = "ARN of the API Gateway 4xx alarm"
+  value       = var.create ? aws_cloudwatch_metric_alarm.apigw_4xx[0].arn : ""
+}
+
+output "log_signal_alarm_arns" {
+  description = "Map of log-signal metric alarm ARNs keyed by alarm label"
+  value = var.create ? {
+    public_token_mismatch      = aws_cloudwatch_metric_alarm.public_token_mismatch[0].arn
+    public_cap_rejected        = aws_cloudwatch_metric_alarm.public_cap_rejected[0].arn
+    invite_redemption_throttle = aws_cloudwatch_metric_alarm.invite_redemption_throttle[0].arn
+  } : {}
 }
 
 output "ses_reputation_alarm_arns" {
@@ -16,9 +25,4 @@ output "ses_reputation_alarm_arns" {
     aws_cloudwatch_metric_alarm.ses_bounce_rate[0].arn,
     aws_cloudwatch_metric_alarm.ses_complaint_rate[0].arn,
   ] : []
-}
-
-output "api_key_expiry_reminder_rule_arn" {
-  description = "ARN of the scheduled public-orders API-key expiry reminder rule (empty outside prod)"
-  value       = var.create && var.api_key_expiry_reminder_enabled ? aws_cloudwatch_event_rule.api_key_expiry_reminder[0].arn : ""
 }

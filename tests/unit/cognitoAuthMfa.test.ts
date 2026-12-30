@@ -9,6 +9,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const sendMock = vi.fn();
 
+vi.mock('../integration/setup/awsConfig', () => ({
+  getAwsConfig: async () => ({
+    userPoolId: 'us-east-1_pool',
+    userPoolClientId: 'client-id',
+    appSyncEndpoint: 'https://api.example.com/graphql',
+    region: 'us-east-1',
+  }),
+}));
+
 vi.mock('@aws-sdk/client-cognito-identity-provider', () => ({
   AuthFlowType: { USER_PASSWORD_AUTH: 'USER_PASSWORD_AUTH' },
   CognitoIdentityProviderClient: class {

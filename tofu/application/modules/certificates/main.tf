@@ -10,11 +10,6 @@ variable "site_domain" {
   type        = string
 }
 
-variable "api_domain" {
-  description = "Fully qualified API domain (e.g., api.dev.kernelworx.app or api.kernelworx.app)"
-  type        = string
-}
-
 variable "login_domain" {
   description = "Fully qualified login domain (e.g., login.dev.kernelworx.app or login.kernelworx.app)"
   type        = string
@@ -33,19 +28,6 @@ resource "aws_acm_certificate" "site" {
 
   tags = {
     Name = "site-${var.environment}"
-  }
-}
-
-resource "aws_acm_certificate" "api" {
-  domain_name       = var.api_domain
-  validation_method = "DNS"
-
-  lifecycle {
-    create_before_destroy = true
-  }
-
-  tags = {
-    Name = "api-${var.environment}"
   }
 }
 
@@ -68,23 +50,9 @@ output "site_certificate_arn" {
   value       = aws_acm_certificate.site.arn
 }
 
-output "api_certificate_arn" {
-  description = "ARN of the ACM certificate for the API domain"
-  value       = aws_acm_certificate.api.arn
-}
-
 output "login_certificate_arn" {
   description = "ARN of the ACM certificate for the login domain"
   value       = aws_acm_certificate.login.arn
-}
-
-output "api_validation_records" {
-  description = "Validation records for API certificate"
-  value = [for dvo in aws_acm_certificate.api.domain_validation_options : {
-    name   = dvo.resource_record_name
-    record = dvo.resource_record_value
-    type   = dvo.resource_record_type
-  }]
 }
 
 output "login_validation_records" {

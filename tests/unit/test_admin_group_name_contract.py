@@ -5,12 +5,9 @@ The admin group is created out-of-band in the AWS console: there is no
 (`grep -rn 'aws_cognito_user_group' tofu/` returns nothing), so its exact name
 is an undeclared, unversioned contract that exists only in operator memory.
 
-Five sites decide admin status from the `cognito:groups` JWT claim. They must
-therefore agree byte-for-byte on the accepted spelling. `get_catalog_for_delete_fn.js`
-once also accepted a lowercase `admin`, which let a member of a lowercase group
-delete any catalog (including every `ADMIN_MANAGED` global catalog) while
-`admin-operations` denied the same user - a broken access control invisible in
-IaC and in the UI.
+The remaining server and frontend sites decide admin status from the
+`cognito:groups` JWT claim. They must agree byte-for-byte on the accepted
+spelling so a lowercase `admin` group member is never treated as an admin.
 
 This test pins the literal at each site, so the next rename breaks CI rather
 than production.
@@ -30,11 +27,6 @@ ADMIN_GROUP = "ADMIN"
 # Each site: path relative to the repo root, a regex with exactly one capture
 # group around the group-name literal, and a human label for failures.
 SITES = [
-    (
-        "tofu/application/appsync/js-resolvers/get_catalog_for_delete_fn.js",
-        r"const isAdmin = groups\.includes\('([^']+)'\)",
-        "deleteCatalog resolver (JS)",
-    ),
     (
         "src/utils/auth.py",
         r'return "([^"]+)" in _parse_cognito_groups',
@@ -88,7 +80,7 @@ def test_admin_group_name_is_uppercase_admin(relpath: str, pattern: str, label: 
     assert literal == ADMIN_GROUP, (
         f"{label} ({relpath}) checks the Cognito group {literal!r}, "
         f"but the admin group name is {ADMIN_GROUP!r}. The group is created "
-        f"out-of-band, so the five call sites must agree byte-for-byte (#504)."
+        f"out-of-band, so all call sites must agree byte-for-byte (#504)."
     )
 
 
@@ -98,10 +90,7 @@ def test_no_site_accepts_a_lowercase_admin_spelling(relpath: str, pattern: str, 
 
     Asserts only over the exact admin-check expressions pinned in SITES, not
     a whole-file scan: an innocuous lowercase 'admin' elsewhere in the file
-    (a comment, a log message) does not grant admin and must not fail CI. The
-    behavioral regression itself is covered by the node test
-    "does not treat the lowercase group \"admin\" as admin (#504)" in
-    get_catalog_for_delete_fn.test.js.
+    (a comment, a log message) does not grant admin and must not fail CI.
     """
     expression = _admin_expression(relpath, pattern)
     lowercase_in_expression = re.findall(r"['\"]admin['\"]", expression)
