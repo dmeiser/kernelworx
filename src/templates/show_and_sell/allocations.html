@@ -1,7 +1,7 @@
-{# cspell:ignore hx kw oob testid urlencode #}
+{# cspell:ignore hx kw oob testid #}
 {% from 'partials/macros.html' import callout %}
 {% from 'show_and_sell/event_shell.html' import ss_shell_header %}
-{% set ev_enc = event.showAndSellId | urlencode %}
+{% set ev_enc = event.showAndSellId | url_id %}
 {{ ss_shell_header(unit, campaign, event, oob=True) }}
 <div class="kw-stack kw-stack--lg" data-kw-show-sell-panel>
   {% if stale_warning is defined and stale_warning %}
@@ -10,16 +10,18 @@
   {% for warn in warnings %}
   <div role="alert" class="kw-callout kw-callout--warning" data-testid="alloc-warning-{{ warn.code }}">
     <div class="kw-callout__body">
-      <div class="kw-callout__title">{{ warn.code }}</div>
-      <div class="kw-callout__message">
-        {{ warn.productName }}: available {{ warn.available }}, assigned {{ warn.assigned }}, overage {{ warn.overage }}.
-      </div>
+      <div class="kw-callout__title">Over-assignment warning</div>
+      <div class="kw-callout__message">{{ warn.get('message') or warn.productName }}</div>
     </div>
   </div>
   {% endfor %}
 
   <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-alloc-heading">
     <h2 id="kw-ss-alloc-heading" class="kw-h6">Product Allocations</h2>
+    <details class="kw-disclosure">
+      <summary class="kw-disclosure__summary">Over-assignment help</summary>
+      <p>Enter each product's target Remaining quantity. Raising Remaining allocates additional stock to this Show &amp; Sell; lowering Remaining releases open stock back to the Unit Campaign. Warnings show where open assignments exceed sellable kernel stock and persist after you reload.</p>
+    </details>
     <div id="kw-ss-alloc-error" class="kw-error-slot"></div>
     {% if allocations %}
     <form
@@ -35,38 +37,46 @@
       hx-disabled-elt="find button[type='submit']"
     >
       <input type="hidden" name="expectedVersion" value="{{ event.version }}">
+      <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
       <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Show &amp; Sell allocations table">
         <table class="kw-table kw-table--compact">
           <thead class="kw-table-head-muted">
             <tr>
               <th scope="col">Product</th>
-              <th scope="col" class="kw-text-right">Sellable Kernel Stock</th>
+              <th scope="col" class="kw-text-right">Sellable Kernel</th>
+              <th scope="col" class="kw-text-right">Assigned Open</th>
+              <th scope="col" class="kw-text-right">Overage</th>
               <th scope="col" class="kw-text-right">Allocated</th>
               <th scope="col" class="kw-text-right">Sold</th>
-              <th scope="col" class="kw-text-right">Remaining</th>
+              <th scope="col" class="kw-text-right">Current Remaining</th>
+              <th scope="col" class="kw-text-right">Target Remaining</th>
             </tr>
           </thead>
           <tbody>
             {% for row in allocations %}
-            <tr data-product-id="{{ row.productId }}">
+            <tr data-product-id="{{ row.productId }}" data-testid="alloc-row-{{ row.productId | url_id }}">
               <td>{{ row.productName }}</td>
               <td class="kw-text-right kw-mono">{{ row.sellableKernelQty }}</td>
+              <td class="kw-text-right kw-mono">{{ row.assignedOpenQty }}</td>
+              <td class="kw-text-right kw-mono">{{ row.assignmentOverageQty }}</td>
+              <td class="kw-text-right kw-mono">{{ row.allocatedQty }}</td>
+              <td class="kw-text-right kw-mono">{{ row.soldQty }}</td>
+              <td class="kw-text-right kw-mono">{{ row.remainingQty }}</td>
               <td class="kw-text-right">
                 <input type="hidden" name="productId" value="{{ row.productId }}">
                 <input
                   class="kw-input kw-sales-desk__qty-input"
                   type="number"
-                  name="allocatedQty"
-                  min="{{ row.soldQty }}"
+                  name="remainingQty"
+                  min="0"
                   step="1"
-                  value="{{ row.allocatedQty }}"
-                  aria-label="Allocated quantity for {{ row.productName }}"
+                  value="{{ row.remainingQty }}"
+                  data-testid="alloc-remaining-{{ row.productId | url_id }}"
+                  aria-label="Target remaining quantity for {{ row.productName }}"
                   {% if not can_edit_allocations %}disabled{% endif %}
                   required
                 >
               </td>
-              <td class="kw-text-right kw-mono">{{ row.soldQty }}</td>
-              <td class="kw-text-right kw-mono">{{ row.remainingQty }}</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -79,7 +89,7 @@
       {% endif %}
     </form>
     {% else %}
-    {{ callout('No products configured for this Show & Sell event.', severity='info') }}
+    <p class="kw-body2 kw-text-muted">No products available in this catalog.</p>
     {% endif %}
   </section>
 </div>

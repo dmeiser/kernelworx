@@ -1,10 +1,19 @@
 {# cspell:ignore forceescape kw oob testid tojson urlencode #}
 {% from 'show_and_sell/event_shell.html' import ss_shell_header %}
-{% set ev_enc = event.showAndSellId | urlencode %}
+{% set ev_enc = event.showAndSellId | url_id %}
 {{ ss_shell_header(unit, campaign, event, oob=True) }}
 <div class="kw-stack kw-stack--lg" data-kw-show-sell-panel>
   <section class="kw-stack" aria-labelledby="kw-ss-sales-desk-heading">
-    <h2 id="kw-ss-sales-desk-heading" class="kw-h6">Sales Desk</h2>
+    <div class="kw-row kw-row--sm">
+      <h2 id="kw-ss-sales-desk-heading" class="kw-h6">Sales Desk</h2>
+      <button
+        type="button"
+        class="kw-btn kw-btn--outlined kw-btn--sm"
+        data-testid="sales-open-print-sheets"
+        data-open-print-sheets-dialog="kw-print-sheets-dialog"
+        data-print-url="/api/ui/show-and-sells/{{ ev_enc }}/print"
+      >Printable Sheets</button>
+    </div>
     <kw-sales-desk data-config="{{ sales_desk_config | tojson | forceescape }}"></kw-sales-desk>
   </section>
 
@@ -16,6 +25,7 @@
         <thead class="kw-table-head-muted">
           <tr>
             <th scope="col">Time</th>
+            <th scope="col">Buyer</th>
             <th scope="col">Status</th>
             <th scope="col">Payment Method</th>
             <th scope="col">Items</th>
@@ -25,8 +35,12 @@
         </thead>
         <tbody>
           {% for sale in sales %}
-          <tr data-testid="ss-sale-row-{{ sale.saleId }}">
+          <tr data-testid="ss-sale-row-{{ sale.saleId | url_id }}">
             <td>{{ sale.saleAtLocal }}</td>
+            <td>
+              <span>{{ sale.buyerDisplayName }}</span>
+              {% if sale.revision > 1 %}<span class="kw-chip kw-chip--default"><span class="kw-chip__label">Rev {{ sale.revision }}</span></span>{% endif %}
+            </td>
             <td><span class="kw-status-chip kw-status-chip--{{ sale.statusClass }}">{{ sale.status }}</span></td>
             <td>
               <div>{{ sale.paymentDisplayName }}</div>

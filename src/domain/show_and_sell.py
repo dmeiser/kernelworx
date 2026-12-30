@@ -1076,34 +1076,6 @@ def plan_we_owe_fulfill(obligation: Mapping[str, Any], qty: int, source: Any) ->
     return _fulfill_we_owe_external(requested, fulfilled, cancelled, remaining, reserved, version)
 
 
-def plan_we_owe_cancel(obligation: Mapping[str, Any], qty: int) -> WeOweTransitionPlan:
-    fulfilled, cancelled, remaining, reserved, version = _open_we_owe_state(obligation)
-    requested = _require_positive_we_owe_qty(qty)
-    if requested > remaining - reserved:
-        raise AppError(
-            ErrorCode.CONFLICT,
-            "Cancel quantity exceeds uncovered We Owe quantity",
-            details={"subcode": "EXCEEDS_UNCOVERED_WE_OWE"},
-        )
-    new_cancelled = cancelled + requested
-    new_remaining = remaining - requested
-    status, close_reason = _close_state(fulfilled, new_remaining, reserved)
-    return WeOweTransitionPlan(
-        action="CANCEL",
-        qty=requested,
-        source=None,
-        fulfilled_qty=fulfilled,
-        cancelled_qty=new_cancelled,
-        remaining_qty=new_remaining,
-        reserved_qty=reserved,
-        status=status,
-        close_reason=close_reason,
-        kernel_physical_delta=0,
-        sold_in_possession_delta=0,
-        next_version=version + 1,
-    )
-
-
 def _is_active_sale(sale: Mapping[str, Any]) -> bool:
     return bool(sale.get("status", "ACTIVE") == "ACTIVE")
 

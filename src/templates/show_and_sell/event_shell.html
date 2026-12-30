@@ -1,8 +1,9 @@
-{# cspell:ignore endcall endmacro hx kw labelledby oob tablist tabpanel urlencode #}
+{# cspell:ignore endcall endmacro hx kw labelledby oob tablist tabpanel #}
 {% from 'partials/macros.html' import breadcrumbs, page_header %}
 {% macro ss_shell_header(unit, campaign, event, oob=False) -%}
 {% set unit_enc = unit.unitId | url_id %}
 {% set uc_enc = campaign.unitCampaignId | url_id %}
+{% set ev_enc = event.showAndSellId | url_id %}
 <div id="kw-ss-shell-header" class="kw-stack kw-stack--lg"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
   {{ breadcrumbs([
     {'label': 'Units', 'href': '/units'},
@@ -13,84 +14,166 @@
 
   {% call page_header(
     event.locationName,
-    subtitle=event.get('address') or ('Split: ' ~ event.splitMethod),
+    subtitle=event.get('headerSubtitle') or event.get('address') or ('Split: ' ~ event.get('splitMethod', 'EQUAL')),
     back_href='/units/' ~ unit_enc ~ '/campaigns/' ~ uc_enc ~ '/show-sells',
     back_aria_label='Back to Show & Sell events'
   ) %}
-    <span class="kw-status-chip kw-status-chip--{{ event.statusClass }}">{{ event.status }}</span>
+    <span class="kw-status-chip kw-status-chip--{{ event.statusClass }}">{{ event.get('friendlyStatus') or event.status }}</span>
+    <button
+      type="button"
+      class="kw-btn kw-btn--outlined kw-btn--sm"
+      data-open-print-sheets-dialog="kw-print-sheets-dialog"
+      data-print-url="/api/ui/show-and-sells/{{ ev_enc }}/print"
+    >Printable Sheets</button>
   {% endcall %}
 </div>
 {%- endmacro %}
+
+{% macro ss_event_dialogs(target_panel, new_idempotency_key, timezone, default_settings_url='', default_cancel_url='') -%}
+<dialog id="kw-ss-edit-dialog" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-ss-edit-title">
+  <div class="kw-dialog__header">
+    <h2 id="kw-ss-edit-title" class="kw-dialog-title">Edit Show &amp; Sell Event</h2>
+    <button type="button" class="kw-dialog__close" aria-label="Close" data-dialog-close="kw-ss-edit-dialog">{{ icon('Close', class_name='kw-icon') }}</button>
+  </div>
+  <form
+    class="kw-dialog__body kw-stack"
+    data-testid="ss-edit-form"
+    data-rotate-idempotency-on-edit
+    {% if default_settings_url %}hx-post="{{ default_settings_url }}"{% endif %}
+    hx-target="{{ target_panel }}"
+    hx-swap="innerHTML"
+    hx-target-400="#kw-ss-edit-dialog-error"
+    hx-target-404="#kw-ss-edit-dialog-error"
+    hx-target-409="#kw-ss-edit-dialog-error"
+    hx-target-422="#kw-ss-edit-dialog-error"
+    hx-target-error="#kw-ss-edit-dialog-error"
+    hx-disabled-elt="find button[type='submit']"
+  >
+    <div id="kw-ss-edit-dialog-error" class="kw-error-slot" data-dialog-error></div>
+    <input type="hidden" name="expectedVersion" value="">
+    <input type="hidden" name="originalStartAt" value="">
+    <input type="hidden" name="originalEndAt" value="">
+    <input type="hidden" name="preserveOriginalWindow" value="0">
+    <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+    <p class="kw-caption kw-text-muted">Show &amp; Sells run on a single day. Times are in the unit's timezone ({{ timezone }}).</p>
+    <div class="kw-field">
+      <label class="kw-label" for="kw-ss-edit-location">Location Name</label>
+      <div class="kw-input-box">
+        <input id="kw-ss-edit-location" class="kw-input" type="text" name="locationName" maxlength="200" required>
+      </div>
+    </div>
+    <div class="kw-field">
+      <label class="kw-label" for="kw-ss-edit-address">Address (optional)</label>
+      <div class="kw-input-box">
+        <input id="kw-ss-edit-address" class="kw-input" type="text" name="address" maxlength="500">
+      </div>
+    </div>
+    <div class="kw-unit-form-grid">
+      <div class="kw-field">
+        <label class="kw-label" for="kw-ss-edit-date">Date</label>
+        <div class="kw-input-box">
+          <input id="kw-ss-edit-date" class="kw-input" type="date" name="date" required>
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-ss-edit-start-time">Start</label>
+        <div class="kw-input-box">
+          <input id="kw-ss-edit-start-time" class="kw-input" type="time" name="startTime" required>
+        </div>
+      </div>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-ss-edit-end-time">End</label>
+        <div class="kw-input-box">
+          <input id="kw-ss-edit-end-time" class="kw-input" type="time" name="endTime" required>
+        </div>
+      </div>
+    </div>
+    <div class="kw-field">
+      <label class="kw-label" for="kw-ss-edit-split">Default Split Method</label>
+      <select id="kw-ss-edit-split" class="kw-select" name="splitMethod">
+        <option value="EQUAL">Equal</option>
+        <option value="TIME_WORKED">Time Worked</option>
+      </select>
+    </div>
+    <div class="kw-dialog-actions">
+      <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-ss-edit-dialog">Cancel</button>
+      <button type="submit" class="kw-btn kw-btn--primary">Save Changes</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="kw-ss-cancel-dialog" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-ss-cancel-title">
+  <div class="kw-dialog__header">
+    <h2 id="kw-ss-cancel-title" class="kw-dialog-title">Cancel Show &amp; Sell Event</h2>
+    <button type="button" class="kw-dialog__close" aria-label="Close" data-dialog-close="kw-ss-cancel-dialog">{{ icon('Close', class_name='kw-icon') }}</button>
+  </div>
+  <form
+    class="kw-dialog__body kw-stack"
+    data-testid="ss-cancel-dialog-form"
+    data-rotate-idempotency-on-edit
+    {% if default_cancel_url %}hx-post="{{ default_cancel_url }}"{% endif %}
+    hx-target="{{ target_panel }}"
+    hx-swap="innerHTML"
+    hx-target-400="#kw-ss-cancel-dialog-error"
+    hx-target-404="#kw-ss-cancel-dialog-error"
+    hx-target-409="#kw-ss-cancel-dialog-error"
+    hx-target-422="#kw-ss-cancel-dialog-error"
+    hx-target-error="#kw-ss-cancel-dialog-error"
+    hx-disabled-elt="find button[type='submit']"
+  >
+    <div id="kw-ss-cancel-dialog-error" class="kw-error-slot" data-dialog-error></div>
+    <p class="kw-body1">Cancel <strong data-ss-cancel-title></strong>?</p>
+    <input type="hidden" name="expectedVersion" value="">
+    <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+    <div class="kw-field">
+      <label class="kw-label" for="kw-ss-cancel-reason">Cancellation Reason</label>
+      <div class="kw-input-box kw-input-box--multiline">
+        <textarea id="kw-ss-cancel-reason" class="kw-textarea" name="reason" rows="3" maxlength="500"></textarea>
+      </div>
+      <p class="kw-caption kw-text-muted">Optional — leave blank if you don't need a note.</p>
+    </div>
+    <div class="kw-dialog-actions">
+      <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-ss-cancel-dialog">Keep Event</button>
+      <button type="submit" class="kw-btn kw-btn--danger">Cancel Event</button>
+    </div>
+  </form>
+</dialog>
+{%- endmacro %}
+
 {% if active_tab is defined %}
-{% set unit_enc = unit.unitId | url_id %}
-{% set uc_enc = campaign.unitCampaignId | url_id %}
-{% set ev_enc = event.showAndSellId | url_id %}
 <div class="kw-stack kw-stack--lg kw-unit-page" data-kw-shell-key="ss|{{ unit.unitId }}|{{ campaign.unitCampaignId }}|{{ event.showAndSellId }}">
   {{ ss_shell_header(unit, campaign, event) }}
 
-  <div role="tablist" aria-label="Show &amp; Sell tabs" class="kw-tabs">
+  <div role="tablist" aria-label="Show &amp; Sell tabs" class="kw-tabs kw-tabs-scrollable">
+    {% for tab in tabs %}
     <button
       type="button"
       role="tab"
-      id="kw-ss-tab-slots"
-      aria-selected="{{ 'true' if active_tab == 'slots' else 'false' }}"
+      id="kw-ss-tab-{{ tab.key }}"
+      aria-selected="{{ 'true' if active_tab == tab.key else 'false' }}"
       aria-controls="kw-ss-tab-panel"
-      class="kw-tab{{ ' kw-tab--active' if active_tab == 'slots' else '' }}"
-      data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/slots"
-      data-kw-tab="slots"
-    >Slots</button>
-    <button
-      type="button"
-      role="tab"
-      id="kw-ss-tab-allocations"
-      aria-selected="{{ 'true' if active_tab == 'allocations' else 'false' }}"
-      aria-controls="kw-ss-tab-panel"
-      class="kw-tab{{ ' kw-tab--active' if active_tab == 'allocations' else '' }}"
-      data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/allocations"
-      data-kw-tab="allocations"
-    >Allocations</button>
-    <button
-      type="button"
-      role="tab"
-      id="kw-ss-tab-sales"
-      aria-selected="{{ 'true' if active_tab == 'sales' else 'false' }}"
-      aria-controls="kw-ss-tab-panel"
-      class="kw-tab{{ ' kw-tab--active' if active_tab == 'sales' else '' }}"
-      data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/sales"
-      data-kw-tab="sales"
-    >Sales</button>
-    <button
-      type="button"
-      role="tab"
-      id="kw-ss-tab-print"
-      aria-selected="{{ 'true' if active_tab == 'print' else 'false' }}"
-      aria-controls="kw-ss-tab-panel"
-      class="kw-tab{{ ' kw-tab--active' if active_tab == 'print' else '' }}"
-      data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/print"
-      data-kw-tab="print"
-    >Print</button>
-    <button
-      type="button"
-      role="tab"
-      id="kw-ss-tab-finalization"
-      aria-selected="{{ 'true' if active_tab == 'finalization' else 'false' }}"
-      aria-controls="kw-ss-tab-panel"
-      class="kw-tab{{ ' kw-tab--active' if active_tab == 'finalization' else '' }}"
-      data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/finalization"
-      data-kw-tab="finalization"
-    >Finalization</button>
-    <button
-      type="button"
-      role="tab"
-      id="kw-ss-tab-report"
-      aria-selected="{{ 'true' if active_tab == 'report' else 'false' }}"
-      aria-controls="kw-ss-tab-panel"
-      class="kw-tab{{ ' kw-tab--active' if active_tab == 'report' else '' }}"
-      data-nav="/units/{{ unit_enc }}/campaigns/{{ uc_enc }}/show-sells/{{ ev_enc }}/report"
-      data-kw-tab="report"
-    >Event Report</button>
+      class="kw-tab{{ ' kw-tab--active' if active_tab == tab.key else '' }}"
+      data-nav="{{ tab.nav_url }}"
+      data-kw-tab="{{ tab.key }}"
+    >{{ tab.label }}</button>
+    {% endfor %}
   </div>
 
   <div id="kw-ss-tab-panel" role="tabpanel" aria-labelledby="kw-ss-tab-{{ active_tab }}" data-kw-show-sell-panel></div>
+
+  <dialog id="kw-print-sheets-dialog" class="kw-dialog kw-dialog--wide" role="dialog" aria-modal="true" aria-labelledby="kw-print-sheets-title" data-print-url="/api/ui/show-and-sells/{{ event.showAndSellId | url_id }}/print">
+    <div class="kw-dialog__header">
+      <h2 id="kw-print-sheets-title" class="kw-dialog-title">Printable Sheets</h2>
+      <button type="button" class="kw-dialog__close" aria-label="Close" data-dialog-close="kw-print-sheets-dialog">{{ icon('Close', class_name='kw-icon') }}</button>
+    </div>
+    <div class="kw-dialog__body kw-stack">
+      <div id="kw-print-sheets-body">
+        <p class="kw-body2 kw-text-muted">Printable sheets load when you open this dialog.</p>
+      </div>
+      <div class="kw-dialog-actions">
+        <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-print-sheets-dialog">Close</button>
+      </div>
+    </div>
+  </dialog>
 </div>
 {% endif %}

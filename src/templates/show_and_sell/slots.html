@@ -1,68 +1,80 @@
-{# cspell:ignore datetime hx kw oob testid urlencode #}
+{# cspell:ignore endcall hx kw oob testid #}
 {% from 'partials/macros.html' import callout %}
-{% from 'show_and_sell/event_shell.html' import ss_shell_header %}
-{% set ev_enc = event.showAndSellId | urlencode %}
+{% from 'show_and_sell/event_shell.html' import ss_shell_header, ss_event_dialogs %}
+{% set ev_enc = event.showAndSellId | url_id %}
 {{ ss_shell_header(unit, campaign, event, oob=True) }}
 <div class="kw-stack kw-stack--lg" data-kw-show-sell-panel>
-  {% if stale_warning is defined and stale_warning %}
+  {% if stale_warning %}
   {{ callout(stale_warning, severity='warning') }}
   {% endif %}
   <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-slots-heading">
-    <h2 id="kw-ss-slots-heading" class="kw-h6">Shift Slots &amp; Signups</h2>
+    <div class="kw-row kw-row--sm">
+      <h2 id="kw-ss-slots-heading" class="kw-h6">Slots &amp; Signups</h2>
+      {% if can_edit_slots %}
+      <div class="kw-row kw-row--sm">
+        <button
+          type="button"
+          class="kw-btn kw-btn--primary kw-btn--sm"
+          data-testid="ss-add-slot-btn"
+          data-open-ss-slot-dialog="kw-ss-slot-dialog"
+          data-post-url="/api/ui/show-and-sells/{{ ev_enc }}/slots"
+          data-start-time="{{ default_start_time }}"
+          data-end-time="{{ default_end_time }}"
+          data-capacity="2"
+          data-expected-version="{{ event.version }}"
+        >Add Slot</button>
+        <button
+          type="button"
+          class="kw-btn kw-btn--outlined kw-btn--sm"
+          data-testid="ss-generate-slots-btn"
+          data-open-generate-slots-dialog="kw-generate-slots-dialog"
+          data-post-url="/api/ui/show-and-sells/{{ ev_enc }}/slots/bulk"
+          data-start-time="{{ default_start_time }}"
+          data-end-time="{{ default_end_time }}"
+          data-existing-count="{{ slots | length }}"
+          data-existing-windows="{{ existing_windows_json }}"
+          data-expected-version="{{ event.version }}"
+        >Generate Slots</button>
+      </div>
+      {% endif %}
+    </div>
+
+    {% if slots %}
     <div class="kw-slot-grid">
       {% for slot in slots %}
-      {% set slot_enc = slot.slotId | urlencode %}
-      <article class="kw-slot-card" data-testid="ss-slot-{{ slot.slotId }}">
+      {% set slot_bare = slot.slotId | url_id %}
+      {% set slot_enc = slot_bare %}
+      <article class="kw-slot-card" data-testid="ss-slot-{{ slot_bare }}">
         <div class="kw-slot-card__header">
-          <h3 class="kw-subtitle2">{{ slot.label }}</h3>
+          <h3 class="kw-subtitle2">{{ slot.windowLabel }}</h3>
           <span class="kw-slot-card__capacity">{{ slot.activeCount }} / {{ slot.capacity }}</span>
         </div>
-        <div class="kw-caption kw-text-muted">{{ slot.dateRange }}</div>
+        {% if slot.label %}<div class="kw-caption kw-text-muted">{{ slot.label }}</div>{% endif %}
+        <div class="kw-caption kw-text-muted">{{ timezone }}</div>
         <div id="{{ slot.errorId }}" class="kw-error-slot"></div>
 
         {% if slot.signups %}
-        <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Signups for {{ slot.label }}">
+        <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Signups for {{ slot.windowLabel }}">
           <table class="kw-table kw-table--compact">
             <thead class="kw-table-head-muted">
               <tr>
                 <th scope="col">Scout</th>
-                <th scope="col">Worked Minutes</th>
+                <th scope="col">Confirmed Minutes</th>
                 <th scope="col">Calendar</th>
-                <th scope="col">Action</th>
+                {% if can_manage_signups %}<th scope="col">Action</th>{% endif %}
               </tr>
             </thead>
             <tbody>
               {% for su in slot.signups %}
-              {% set pid_enc = su.profileId | urlencode %}
               <tr>
                 <td>{{ su.sellerName }}</td>
-                <td>
-                  {% if can_edit_work %}
-                  <form
-                    class="kw-row kw-row--sm"
-                    hx-post="/api/ui/show-and-sells/{{ ev_enc }}/slots/{{ slot_enc }}/signups/{{ pid_enc }}/work"
-                    hx-target="#kw-ss-tab-panel"
-                    hx-swap="innerHTML"
-                    hx-target-400="#{{ slot.errorId }}"
-                    hx-target-409="#{{ slot.errorId }}"
-                    hx-target-422="#{{ slot.errorId }}"
-                    hx-target-error="#{{ slot.errorId }}"
-                    hx-disabled-elt="find button[type='submit']"
-                  >
-                    <input type="hidden" name="expectedVersion" value="{{ su.version }}">
-                    <input class="kw-input kw-sales-desk__qty-input" type="number" name="actualMinutes" min="0" step="1" value="{{ su.actualMinutes }}" aria-label="Actual minutes for {{ su.sellerName }}" required>
-                    <button type="submit" class="kw-btn kw-btn--outlined kw-btn--sm">Save</button>
-                  </form>
-                  {% else %}
-                  <span class="kw-body2">{{ su.actualMinutes }}m</span>
-                  {% endif %}
-                </td>
+                <td><span class="kw-body2">Confirmed: {{ su.actualMinutes }} min</span></td>
                 <td>
                   <kw-ics-button
                     data-show-and-sell-id="{{ event.showAndSellId }}"
                     data-slot-id="{{ slot.slotId }}"
                     data-profile-id="{{ su.profileId }}"
-                    data-summary="{{ event.locationName }} - {{ slot.label }}"
+                    data-summary="{{ event.locationName }}{% if slot.label %} - {{ slot.label }}{% endif %}"
                     data-location="{{ event.locationName }}"
                     data-address="{{ event.get('address') or '' }}"
                     data-start-at="{{ slot.startAt }}"
@@ -70,12 +82,10 @@
                     data-timezone="{{ timezone }}"
                   ></kw-ics-button>
                 </td>
+                {% if can_manage_signups %}
                 <td>
-                  {% if can_manage_signups %}
-                  <button
-                    type="button"
-                    class="kw-btn kw-btn--danger kw-btn--sm"
-                    hx-post="/api/ui/show-and-sells/{{ ev_enc }}/slots/{{ slot_enc }}/signups/{{ pid_enc }}/cancel"
+                  <form
+                    hx-post="/api/ui/show-and-sells/{{ ev_enc }}/slots/{{ slot_enc }}/signups/{{ su.profileId | urlencode }}/cancel"
                     hx-target="#kw-ss-tab-panel"
                     hx-swap="innerHTML"
                     hx-target-400="#{{ slot.errorId }}"
@@ -83,10 +93,12 @@
                     hx-target-409="#{{ slot.errorId }}"
                     hx-target-422="#{{ slot.errorId }}"
                     hx-target-error="#{{ slot.errorId }}"
-                    hx-disabled-elt="this"
-                  >Cancel</button>
-                  {% endif %}
+                    hx-disabled-elt="find button[type='submit']"
+                  >
+                    <button type="submit" class="kw-btn kw-btn--danger kw-btn--sm">Cancel</button>
+                  </form>
                 </td>
+                {% endif %}
               </tr>
               {% endfor %}
             </tbody>
@@ -96,7 +108,7 @@
         <p class="kw-body2 kw-text-muted">No Scouts signed up yet.</p>
         {% endif %}
 
-        {% if can_add_scouts and active_roster and not slot.isFull %}
+        {% if can_add_scouts and slot.eligibleMembers and not slot.isFull %}
         <form
           class="kw-row kw-row--sm"
           data-rotate-idempotency-on-edit
@@ -110,142 +122,60 @@
           hx-disabled-elt="find button[type='submit']"
         >
           <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
-          <select class="kw-select" name="profileId" aria-label="Scout to assign to {{ slot.label }}" required>
-            {% for member in active_roster %}
+          <select class="kw-select" name="profileId" aria-label="Sign Up Scout for {{ slot.windowLabel }}" required>
+            {% for member in slot.eligibleMembers %}
             <option value="{{ member.profileId }}">{{ member.sellerName }}</option>
             {% endfor %}
           </select>
-          <button type="submit" class="kw-btn kw-btn--primary kw-btn--sm">Add Scout</button>
+          <button type="submit" class="kw-btn kw-btn--primary kw-btn--sm">Sign Up Scout</button>
         </form>
+        {% endif %}
+
+        {% if can_edit_slots %}
+        <div class="kw-row kw-row--sm">
+          <button
+            type="button"
+            class="kw-btn kw-btn--outlined kw-btn--sm"
+            data-open-ss-slot-dialog="kw-ss-slot-dialog"
+            data-post-url="/api/ui/show-and-sells/{{ ev_enc }}/slots"
+            data-slot-id="{{ slot.slotId }}"
+            data-start-time="{{ slot.startTimeInput }}"
+            data-end-time="{{ slot.endTimeInput }}"
+            data-capacity="{{ slot.capacity }}"
+            data-expected-version="{{ event.version }}"
+          >Edit Slot</button>
+          <form
+            hx-post="/api/ui/show-and-sells/{{ ev_enc }}/slots/{{ slot_enc }}/delete"
+            hx-target="#kw-ss-tab-panel"
+            hx-swap="innerHTML"
+            hx-target-400="#{{ slot.errorId }}"
+            hx-target-404="#{{ slot.errorId }}"
+            hx-target-409="#{{ slot.errorId }}"
+            hx-target-422="#{{ slot.errorId }}"
+            hx-target-error="#{{ slot.errorId }}"
+            hx-disabled-elt="find button[type='submit']"
+          >
+            <input type="hidden" name="expectedVersion" value="{{ event.version }}">
+            <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+            <button
+              type="submit"
+              class="kw-btn kw-btn--danger kw-btn--sm"
+              data-testid="ss-delete-slot-{{ slot_bare }}"
+              aria-label="Delete slot {{ slot.windowLabel }}"
+            >Delete Slot</button>
+          </form>
+        </div>
         {% endif %}
       </article>
       {% endfor %}
     </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">No slots configured yet. Add a slot or use Generate Slots to build a shift schedule.</p>
+    {% endif %}
   </section>
-
-  {% if can_edit_slots %}
-  <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-slot-editor-heading">
-    <h2 id="kw-ss-slot-editor-heading" class="kw-h6">Edit Slots</h2>
-    <div id="kw-ss-slots-editor-error" class="kw-error-slot"></div>
-    <form
-      class="kw-stack"
-      data-testid="ss-slot-editor-form"
-      hx-post="/api/ui/show-and-sells/{{ ev_enc }}/slots"
-      hx-target="#kw-ss-tab-panel"
-      hx-swap="innerHTML"
-      hx-target-400="#kw-ss-slots-editor-error"
-      hx-target-409="#kw-ss-slots-editor-error"
-      hx-target-422="#kw-ss-slots-editor-error"
-      hx-target-error="#kw-ss-slots-editor-error"
-      hx-disabled-elt="find button[type='submit']"
-    >
-      <input type="hidden" name="expectedVersion" value="{{ event.version }}">
-      <div class="kw-stack kw-stack--sm" data-ss-slots-editor data-max-slots="20" data-min-slots="1">
-        <div class="kw-stack kw-stack--sm" data-ss-slots-list>
-          {% for slot in slots %}
-          {% set has_signups = slot.activeCount > 0 %}
-          <div class="kw-unit-form-grid" data-ss-slot-row{% if has_signups %} data-has-signups="true"{% endif %}>
-            <input type="hidden" name="slotId" value="{{ slot.slotId }}">
-            <div class="kw-field">
-              <label class="kw-label" for="kw-edit-slot-label-{{ loop.index }}">Label</label>
-              <input id="kw-edit-slot-label-{{ loop.index }}" class="kw-input" type="text" name="slotLabel" value="{{ slot.label }}" maxlength="100" pattern=".*\S.*" required>
-            </div>
-            <div class="kw-field">
-              <label class="kw-label" for="kw-edit-slot-start-{{ loop.index }}">Start ({{ timezone }})</label>
-              <input id="kw-edit-slot-start-{{ loop.index }}" class="kw-input" type="datetime-local" name="slotStartAt" value="{{ slot.startLocalInput }}" required>
-            </div>
-            <div class="kw-field">
-              <label class="kw-label" for="kw-edit-slot-end-{{ loop.index }}">End ({{ timezone }})</label>
-              <input id="kw-edit-slot-end-{{ loop.index }}" class="kw-input" type="datetime-local" name="slotEndAt" value="{{ slot.endLocalInput }}" required>
-            </div>
-            <div class="kw-field">
-              <label class="kw-label" for="kw-edit-slot-cap-{{ loop.index }}">Capacity</label>
-              <input id="kw-edit-slot-cap-{{ loop.index }}" class="kw-input" type="number" name="slotCapacity" min="1" max="100" step="1" value="{{ slot.capacity }}" required>
-            </div>
-            <div class="kw-field">
-              <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-ss-remove-slot{% if has_signups or (slots | length) <= 1 %} disabled{% endif %}>Remove</button>
-            </div>
-          </div>
-          {% endfor %}
-        </div>
-        <template data-ss-slot-template>
-          <div class="kw-unit-form-grid" data-ss-slot-row>
-            <input type="hidden" name="slotId" value="">
-            <div class="kw-field">
-              <label class="kw-label" for="kw-edit-slot-label-0">Label</label>
-              <input id="kw-edit-slot-label-0" class="kw-input" type="text" name="slotLabel" value="" maxlength="100" pattern=".*\S.*" required>
-            </div>
-            <div class="kw-field">
-              <label class="kw-label" for="kw-edit-slot-start-0">Start ({{ timezone }})</label>
-              <input id="kw-edit-slot-start-0" class="kw-input" type="datetime-local" name="slotStartAt" value="" required>
-            </div>
-            <div class="kw-field">
-              <label class="kw-label" for="kw-edit-slot-end-0">End ({{ timezone }})</label>
-              <input id="kw-edit-slot-end-0" class="kw-input" type="datetime-local" name="slotEndAt" value="" required>
-            </div>
-            <div class="kw-field">
-              <label class="kw-label" for="kw-edit-slot-cap-0">Capacity</label>
-              <input id="kw-edit-slot-cap-0" class="kw-input" type="number" name="slotCapacity" min="1" max="100" step="1" value="2" required>
-            </div>
-            <div class="kw-field">
-              <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-ss-remove-slot>Remove</button>
-            </div>
-          </div>
-        </template>
-        <div class="kw-sales-desk__actions">
-          <button type="button" class="kw-btn kw-btn--outlined kw-btn--sm" data-ss-add-slot{% if (slots | length) >= 20 %} disabled{% endif %}>Add Slot</button>
-          <button type="submit" class="kw-btn kw-btn--outlined">Save Slots</button>
-        </div>
-      </div>
-    </form>
-  </section>
-  {% endif %}
 
   <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-settings-heading">
     <h2 id="kw-ss-settings-heading" class="kw-h6">Event Settings</h2>
-    {% if can_edit_settings %}
-    <div id="kw-ss-settings-error" class="kw-error-slot"></div>
-    <form
-      class="kw-stack"
-      data-testid="ss-settings-form"
-      hx-post="/api/ui/show-and-sells/{{ ev_enc }}/settings"
-      hx-target="#kw-ss-tab-panel"
-      hx-swap="innerHTML"
-      hx-target-400="#kw-ss-settings-error"
-      hx-target-409="#kw-ss-settings-error"
-      hx-target-422="#kw-ss-settings-error"
-      hx-target-error="#kw-ss-settings-error"
-      hx-disabled-elt="find button[type='submit']"
-    >
-      <input type="hidden" name="expectedVersion" value="{{ event.version }}">
-      <div class="kw-unit-form-grid">
-        <div class="kw-field">
-          <label class="kw-label" for="kw-ss-set-location">Location Name</label>
-          <input id="kw-ss-set-location" class="kw-input" type="text" name="locationName" value="{{ event.locationName }}" maxlength="200" required>
-        </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-ss-set-address">Address (optional)</label>
-          <input id="kw-ss-set-address" class="kw-input" type="text" name="address" value="{{ event.get('address') or '' }}" maxlength="500">
-        </div>
-        <div class="kw-field">
-          <label class="kw-label" for="kw-ss-set-split">Split Method</label>
-          <select id="kw-ss-set-split" class="kw-select" name="splitMethod">
-            <option value="EQUAL"{% if event.splitMethod == 'EQUAL' %} selected{% endif %}>Equal</option>
-            <option value="TIME_WORKED"{% if event.splitMethod == 'TIME_WORKED' %} selected{% endif %}>Time Worked</option>
-          </select>
-        </div>
-        <div class="kw-field">
-          <label class="kw-checkbox-label" for="kw-ss-set-we-owe">
-            <input id="kw-ss-set-we-owe" type="checkbox" name="weOweEnabled" value="true"{% if event.weOweEnabled %} checked{% endif %}>
-            <span>Enable We Owe sales</span>
-          </label>
-        </div>
-      </div>
-      <div class="kw-sales-desk__actions">
-        <button type="submit" class="kw-btn kw-btn--primary">Save Settings</button>
-      </div>
-    </form>
-    {% else %}
     <dl class="kw-unit-form-grid">
       <div class="kw-field">
         <dt class="kw-label">Location</dt>
@@ -264,36 +194,196 @@
         <dd class="kw-body2">{{ 'Yes' if event.weOweEnabled else 'No' }}</dd>
       </div>
     </dl>
-    {% endif %}
+    <div class="kw-row kw-row--sm">
+      {% if can_edit_settings %}
+      <button
+        type="button"
+        class="kw-btn kw-btn--outlined kw-btn--sm"
+        data-testid="ss-edit-event-btn"
+        data-open-ss-edit-dialog="kw-ss-edit-dialog"
+        data-post-url="/api/ui/show-and-sells/{{ ev_enc }}/settings"
+        data-location-name="{{ event.locationName }}"
+        data-address="{{ event.get('address') or '' }}"
+        data-date="{{ event.editDate }}"
+        data-start-time="{{ event.editStartTime }}"
+        data-end-time="{{ event.editEndTime }}"
+        data-split-method="{{ event.splitMethod }}"
+        data-expected-version="{{ event.version }}"
+        data-original-start-at="{{ event.startAt }}"
+        data-original-end-at="{{ event.endAt }}"
+      >Edit</button>
+      {% endif %}
+      {% if can_cancel_event %}
+      <button
+        type="button"
+        class="kw-btn kw-btn--danger kw-btn--sm"
+        data-testid="ss-cancel-event-btn"
+        data-open-ss-cancel-dialog="kw-ss-cancel-dialog"
+        data-post-url="/api/ui/show-and-sells/{{ ev_enc }}/cancel"
+        data-event-title="{{ event.locationName }}"
+        data-expected-version="{{ event.version }}"
+      >Cancel Event</button>
+      {% endif %}
+    </div>
   </section>
 
-  {% if can_cancel_event %}
-  <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-cancel-heading">
-    <h2 id="kw-ss-cancel-heading" class="kw-h6">Cancel Event</h2>
-    <div id="kw-ss-cancel-error" class="kw-error-slot"></div>
+  {% if can_edit_slots %}
+  <dialog id="kw-ss-slot-dialog" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-ss-slot-title">
+    <div class="kw-dialog__header">
+      <h2 id="kw-ss-slot-title" class="kw-dialog-title">Add or Edit Slot</h2>
+      <button type="button" class="kw-dialog__close" aria-label="Close" data-dialog-close="kw-ss-slot-dialog">{{ icon('Close', class_name='kw-icon') }}</button>
+    </div>
     <form
-      class="kw-stack"
-      data-testid="ss-cancel-form"
+      class="kw-dialog__body kw-stack"
+      data-testid="ss-slot-dialog-form"
       data-rotate-idempotency-on-edit
-      hx-post="/api/ui/show-and-sells/{{ ev_enc }}/cancel"
+      hx-post="/api/ui/show-and-sells/{{ ev_enc }}/slots"
       hx-target="#kw-ss-tab-panel"
       hx-swap="innerHTML"
-      hx-target-400="#kw-ss-cancel-error"
-      hx-target-409="#kw-ss-cancel-error"
-      hx-target-422="#kw-ss-cancel-error"
-      hx-target-error="#kw-ss-cancel-error"
+      hx-target-400="#kw-ss-slot-dialog-error"
+      hx-target-409="#kw-ss-slot-dialog-error"
+      hx-target-422="#kw-ss-slot-dialog-error"
+      hx-target-error="#kw-ss-slot-dialog-error"
       hx-disabled-elt="find button[type='submit']"
     >
+      <div id="kw-ss-slot-dialog-error" class="kw-error-slot" data-dialog-error></div>
+      <p class="kw-body2 kw-text-muted">Event date {{ event_date }}. Times are in {{ timezone }}.</p>
+      <input type="hidden" name="slotId" value="">
       <input type="hidden" name="expectedVersion" value="{{ event.version }}">
       <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
-      <div class="kw-field">
-        <label class="kw-label" for="kw-ss-cancel-reason">Cancellation Reason</label>
-        <input id="kw-ss-cancel-reason" class="kw-input" type="text" name="reason" maxlength="500" required>
+      <div class="kw-unit-form-grid">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-ss-slot-start">Start</label>
+          <div class="kw-input-box">
+            <input id="kw-ss-slot-start" class="kw-input" type="time" name="startTime" required>
+          </div>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-ss-slot-end">End</label>
+          <div class="kw-input-box">
+            <input id="kw-ss-slot-end" class="kw-input" type="time" name="endTime" required>
+          </div>
+        </div>
       </div>
-      <div class="kw-sales-desk__actions">
-        <button type="submit" class="kw-btn kw-btn--danger">Cancel Event</button>
+      <div class="kw-field">
+        <label class="kw-label" for="kw-ss-slot-capacity">Capacity</label>
+        <div class="kw-input-box">
+          <input id="kw-ss-slot-capacity" class="kw-input" type="number" name="capacity" min="1" max="100" step="1" value="2" required>
+        </div>
+      </div>
+      <div class="kw-dialog-actions">
+        <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-ss-slot-dialog">Cancel</button>
+        <button type="submit" class="kw-btn kw-btn--primary">Save Slot</button>
       </div>
     </form>
-  </section>
+  </dialog>
+
+  <dialog id="kw-generate-slots-dialog" class="kw-dialog" role="dialog" aria-modal="true" aria-labelledby="kw-generate-slots-title" data-start-time="{{ default_start_time }}" data-end-time="{{ default_end_time }}" data-existing-count="{{ slots | length }}" data-existing-windows="{{ existing_windows_json }}">
+    <div class="kw-dialog__header">
+      <h2 id="kw-generate-slots-title" class="kw-dialog-title">Generate Slots</h2>
+      <button type="button" class="kw-dialog__close" aria-label="Close" data-dialog-close="kw-generate-slots-dialog">{{ icon('Close', class_name='kw-icon') }}</button>
+    </div>
+    <form
+      class="kw-dialog__body kw-stack"
+      data-testid="ss-generate-slots-form"
+      hx-post="/api/ui/show-and-sells/{{ ev_enc }}/slots/bulk"
+      hx-target="#kw-ss-tab-panel"
+      hx-swap="innerHTML"
+      hx-target-400="#kw-generate-slots-error"
+      hx-target-409="#kw-generate-slots-error"
+      hx-target-422="#kw-generate-slots-error"
+      hx-target-error="#kw-generate-slots-error"
+      hx-disabled-elt="find button[type='submit']"
+      x-data="kwBulkSlotGenerator"
+      x-init="initFromDataset()"
+      x-on:kw:init-bulk-slots.window="initFromDataset()"
+    >
+      <div id="kw-generate-slots-error" class="kw-error-slot" data-dialog-error></div>
+      <input type="hidden" name="expectedVersion" value="{{ event.version }}">
+      <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+      <input type="hidden" name="existingCount" value="{{ slots | length }}">
+      <input type="hidden" name="durationMinutes" value="60" x-bind:value="effectiveDuration()">
+      <p class="kw-caption kw-text-muted">Slots are generated on the event date ({{ event_date }}) in {{ timezone }}.</p>
+      <div class="kw-unit-form-grid">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-bulk-start-time">Window Start</label>
+          <div class="kw-input-box">
+            <input id="kw-bulk-start-time" class="kw-input" type="time" name="startTime" x-model="startTime" required>
+          </div>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-bulk-end-time">Window End</label>
+          <div class="kw-input-box">
+            <input id="kw-bulk-end-time" class="kw-input" type="time" name="endTime" x-model="endTime" required>
+          </div>
+        </div>
+      </div>
+      <div class="kw-unit-form-grid">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-bulk-duration">Slot Duration</label>
+          <select id="kw-bulk-duration" class="kw-select" x-model="durationPreset">
+            <option value="30">30 min</option>
+            <option value="60">1 hr</option>
+            <option value="90">1.5 hr</option>
+            <option value="120">2 hr</option>
+            <option value="180">3 hr</option>
+            <option value="custom">Custom (minutes)</option>
+          </select>
+        </div>
+        <template x-if="isCustomDuration()">
+          <div class="kw-field">
+            <label class="kw-label" for="kw-bulk-custom-minutes">Custom Duration (minutes)</label>
+            <div class="kw-input-box">
+              <input id="kw-bulk-custom-minutes" class="kw-input" type="number" min="1" max="720" step="1" x-model="customMinutes">
+            </div>
+          </div>
+        </template>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-bulk-capacity">Capacity</label>
+          <div class="kw-input-box">
+            <input id="kw-bulk-capacity" class="kw-input" type="number" name="capacity" min="1" max="100" step="1" x-model="capacity" required>
+          </div>
+        </div>
+      </div>
+      <fieldset class="kw-field kw-stack kw-stack--sm">
+        <legend class="kw-label">Remainder Handling</legend>
+        <label class="kw-checkbox-label">
+          <input type="radio" name="remainderMode" value="SKIP" x-model="remainderMode">
+          <span>Skip remainder</span>
+        </label>
+        <label class="kw-checkbox-label">
+          <input type="radio" name="remainderMode" value="SHORT_FINAL" x-model="remainderMode">
+          <span>Create shorter final slot</span>
+        </label>
+      </fieldset>
+      <div class="kw-bulk-slot-preview" data-testid="ss-bulk-slot-preview">
+        <p class="kw-body2"><span x-text="previewCount()"></span> new slot(s), <span x-text="totalAfterGenerate()"></span> total</p>
+        <ul>
+          <template x-for="slotLabel in previewSlots()" x-bind:key="slotLabel">
+            <li x-text="slotLabel"></li>
+          </template>
+        </ul>
+      </div>
+      <template x-if="hasError()">
+        <div class="kw-callout kw-callout--error" role="alert">
+          <div class="kw-callout__body">
+            <div class="kw-callout__message" x-text="errorMessage()"></div>
+          </div>
+        </div>
+      </template>
+      <div class="kw-dialog-actions">
+        <button type="button" class="kw-btn kw-btn--text" data-dialog-close="kw-generate-slots-dialog">Cancel</button>
+        <button type="submit" class="kw-btn kw-btn--primary" x-bind:disabled="!canSubmit()">Generate Slots</button>
+      </div>
+    </form>
+  </dialog>
   {% endif %}
+
+  {{ ss_event_dialogs(
+    '#kw-ss-tab-panel',
+    new_idempotency_key,
+    timezone,
+    '/api/ui/show-and-sells/' ~ ev_enc ~ '/settings',
+    '/api/ui/show-and-sells/' ~ ev_enc ~ '/cancel'
+  ) }}
 </div>

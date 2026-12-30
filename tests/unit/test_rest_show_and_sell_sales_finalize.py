@@ -688,15 +688,11 @@ def test_fulfill_we_owe_v2_sources_notes_history_and_movements(monkeypatch: pyte
     assert closed["obligation"]["closeReason"] == "FULFILLED"
     assert closed["obligation"]["fulfillments"][-1]["note"] is None
 
-    # Cancel flow: partial then full on a new obligation (cancel_we_owe exported & covered).
+    # Standalone We Owe cancel route and handler are retired (404 on API route, attribute removed).
     _, wid2 = _make_ow_sale(eid, we_qty=2)
-    st_c1, c1 = _we_action(wid2, "cancel", {"expectedVersion": _ow_ver(wid2), "quantity": 1, "reason": "Refunded"})
-    assert st_c1 == 200 and c1["obligation"]["status"] == "OPEN" and c1["obligation"]["cancelledQty"] == 1
-    assert c1["movement"]["movementType"] == "WE_OWE_CANCEL" and c1["movement"]["quantityDelta"] == 0
-    st_c2, c2 = _we_action(wid2, "cancel", {"expectedVersion": _ow_ver(wid2), "quantity": 1})
-    assert st_c2 == 200 and c2["obligation"]["status"] == "CLOSED" and c2["obligation"]["closeReason"] == "CANCELLED"
-    # Cancel on closed obligation -> 409 WE_OWE_CLOSED
-    assert _we_action(wid2, "cancel", {"expectedVersion": _ow_ver(wid2), "quantity": 1})[0] == 409
+    st_c1, _ = _we_action(wid2, "cancel", {"expectedVersion": _ow_ver(wid2), "quantity": 1, "reason": "Refunded"})
+    assert st_c1 == 404
+    assert not hasattr(show_sell_sales_ops, "cancel_we_owe")
 
 
 def test_we_owe_reopened_guard_and_commit_conflict_branches(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -716,7 +712,6 @@ def test_we_owe_reopened_guard_and_commit_conflict_branches(monkeypatch: pytest.
         ("reserve", {"quantity": 1}),
         ("release", {"quantity": 1}),
         ("fulfill", {"quantity": 1, "source": "COUNCIL_DIRECT"}),
-        ("cancel", {"quantity": 1}),
     ):
         st, body = _call(
             "POST", f"/api/v1/show-and-sells/we-owe/{enc_w}/{action}", body={"expectedVersion": 1, **extra}
@@ -798,13 +793,23 @@ def test_list_we_owe_filter_and_enrichment(monkeypatch: pytest.MonkeyPatch) -> N
     # CLOSED - FULFILLED (fulfilled > 0, cancelled == 0).
     _, wid_f = _make_ow_sale(e1, we_qty=2)
     assert _we_action(wid_f, "fulfill", {"expectedVersion": 1, "quantity": 2, "source": "COUNCIL_DIRECT"})[0] == 200
-    # CLOSED - CANCELLED (fulfilled == 0).
+    # CLOSED - CANCELLED (fulfilled == 0), seeded directly on the ledger row.
     _, wid_c = _make_ow_sale(e2, we_qty=2)
-    assert _we_action(wid_c, "cancel", {"expectedVersion": 1, "quantity": 2})[0] == 200
+    _ledger_tbl().update_item(
+        Key={"pk": UC_PK, "sk": wid_c},
+        UpdateExpression="SET #st = :cl, cancelledQty = :c, remainingQty = :z, closeReason = :cr",
+        ExpressionAttributeNames={"#st": "status"},
+        ExpressionAttributeValues={":cl": "CLOSED", ":c": 2, ":z": 0, ":cr": "CANCELLED"},
+    )
     # CLOSED with both fulfilled > 0 and cancelled > 0 -> CANCELLED per closeCategory rule.
     _, wid_mix = _make_ow_sale(e2, we_qty=3)
     assert _we_action(wid_mix, "fulfill", {"expectedVersion": 1, "quantity": 1, "source": "COUNCIL_DIRECT"})[0] == 200
-    assert _we_action(wid_mix, "cancel", {"expectedVersion": 2, "quantity": 2})[0] == 200
+    _ledger_tbl().update_item(
+        Key={"pk": UC_PK, "sk": wid_mix},
+        UpdateExpression="SET #st = :cl, cancelledQty = :c, remainingQty = :z, closeReason = :cr",
+        ExpressionAttributeNames={"#st": "status"},
+        ExpressionAttributeValues={":cl": "CLOSED", ":c": 2, ":z": 0, ":cr": "CANCELLED"},
+    )
     # CLOSED with no fulfillments attribute at all + missing event -> fulfillments [] and locationName "".
     _ledger_tbl().put_item(
         Item={
@@ -880,7 +885,7 @@ def test_void_sale_reason_audit_and_branches(monkeypatch: pytest.MonkeyPatch) ->
     eid = _create_event(monkeypatch, we_owe=True, products=[CHOC, BUTTER])
     _set_alloc(eid, [{"productId": CHOC, "allocatedQty": 5}, {"productId": BUTTER, "allocatedQty": 5}])
 
-    # Sale with two OW lines: one cancelled to CLOSED, one OPEN reserved -> _void_linked_ow all branches.
+    # Sale with two OW lines: one CLOSED, one OPEN reserved -> _void_linked_ow all branches.
     st, s1 = _create_sale(
         eid,
         [
@@ -901,7 +906,12 @@ def test_void_sale_reason_audit_and_branches(monkeypatch: pytest.MonkeyPatch) ->
     ow_list = [o for o in s1["createdWeOwe"]]
     ow_choc = next(o for o in ow_list if o["productId"] == CHOC)["weOweId"]
     ow_butter = next(o for o in ow_list if o["productId"] == BUTTER)["weOweId"]
-    assert _we_action(ow_butter, "cancel", {"expectedVersion": 1, "quantity": 2})[0] == 200
+    _ledger_tbl().update_item(
+        Key={"pk": UC_PK, "sk": ow_butter},
+        UpdateExpression="SET #st = :cl, cancelledQty = :c, remainingQty = :z",
+        ExpressionAttributeNames={"#st": "status"},
+        ExpressionAttributeValues={":cl": "CLOSED", ":c": 2, ":z": 0},
+    )
     assert _we_action(ow_choc, "reserve", {"expectedVersion": 1, "quantity": 1})[0] == 200
 
     path1 = f"/api/v1/show-and-sells/{quote(eid, safe='')}/sales/{quote(sid1, safe='')}/void"
@@ -1885,7 +1895,12 @@ def test_reopened_second_finalize_and_ow_reconcile(monkeypatch: pytest.MonkeyPat
     ow1 = next(o["weOweId"] for o in s1["createdWeOwe"] if o["productId"] == CHOC)
     ow2 = next(o["weOweId"] for o in s1["createdWeOwe"] if o["productId"] == BUTTER)
     assert _we_action(ow1, "reserve", {"expectedVersion": 1, "quantity": 2})[0] == 200
-    assert _we_action(ow2, "cancel", {"expectedVersion": 1, "quantity": 2})[0] == 200
+    _ledger_tbl().update_item(
+        Key={"pk": UC_PK, "sk": ow2},
+        UpdateExpression="SET #st = :cl, cancelledQty = :c, remainingQty = :z, closeReason = :cr",
+        ExpressionAttributeNames={"#st": "status"},
+        ExpressionAttributeValues={":cl": "CLOSED", ":c": 2, ":z": 0, ":cr": "CANCELLED"},
+    )
 
     st2, s2 = _create_sale(eid, [{"productId": CHOC, "immediateQty": 1}], payment="Cash")
     assert st2 == 201
@@ -1902,7 +1917,12 @@ def test_reopened_second_finalize_and_ow_reconcile(monkeypatch: pytest.MonkeyPat
     )
     assert st5 == 201
     sid5, ow5 = str(s5["sale"]["saleId"]), str(s5["createdWeOwe"][0]["weOweId"])
-    assert _we_action(ow5, "cancel", {"expectedVersion": 1, "quantity": 1})[0] == 200
+    _ledger_tbl().update_item(
+        Key={"pk": UC_PK, "sk": ow5},
+        UpdateExpression="SET #st = :cl, cancelledQty = :c, remainingQty = :z, closeReason = :cr",
+        ExpressionAttributeNames={"#st": "status"},
+        ExpressionAttributeValues={":cl": "CLOSED", ":c": 1, ":z": 0, ":cr": "CANCELLED"},
+    )
 
     st6, s6 = _create_sale(
         eid,

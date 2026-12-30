@@ -1,0 +1,82 @@
+{# cspell:ignore hx kw oob testid #}
+{% from 'partials/macros.html' import callout %}
+{% from 'show_and_sell/event_shell.html' import ss_shell_header %}
+{% set ev_enc = event.showAndSellId | url_id %}
+{{ ss_shell_header(unit, campaign, event, oob=True) }}
+<div class="kw-stack kw-stack--lg" data-kw-show-sell-panel>
+  {% if stale_warning %}
+  {{ callout(stale_warning, severity='warning') }}
+  {% endif %}
+  {% if effective_status == 'SCHEDULED' %}
+  {{ callout('Work confirmation opens once the Show & Sell starts.', severity='info') }}
+  {% endif %}
+
+  <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-ss-work-heading">
+    <h2 id="kw-ss-work-heading" class="kw-h6">Work Confirmation</h2>
+    <div id="kw-ss-work-error" class="kw-error-slot"></div>
+    {% if work_rows %}
+    <form
+      class="kw-stack"
+      data-work-minutes-form
+      data-testid="ss-work-form"
+      hx-post="/api/ui/show-and-sells/{{ ev_enc }}/work"
+      hx-target="#kw-ss-tab-panel"
+      hx-swap="innerHTML"
+      hx-target-400="#kw-ss-work-error"
+      hx-target-409="#kw-ss-work-error"
+      hx-target-422="#kw-ss-work-error"
+      hx-target-error="#kw-ss-work-error"
+      hx-disabled-elt="find button[type='submit']"
+    >
+      <input type="hidden" name="expectedVersion" value="{{ event.version }}">
+      <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+      <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Work confirmation table">
+        <table class="kw-table kw-table--compact">
+          <thead class="kw-table-head-muted">
+            <tr>
+              <th scope="col">Scout</th>
+              <th scope="col">Slot</th>
+              <th scope="col">Minutes</th>
+              <th scope="col" class="kw-text-right">Confirmed Minutes</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in work_rows %}
+            <tr data-testid="work-row-{{ row.profileId | url_id }}-{{ row.slotId | url_id }}">
+              <td>{{ row.sellerName }}</td>
+              <td>{{ row.slotWindow }}</td>
+              <td class="kw-caption">{{ row.durationMinutes }} min max · Confirmed: {{ row.actualMinutes }} min</td>
+              <td class="kw-text-right">
+                <input type="hidden" name="profileId" value="{{ row.profileId }}">
+                <input type="hidden" name="slotId" value="{{ row.slotId }}">
+                <input
+                  class="kw-input kw-sales-desk__qty-input"
+                  type="number"
+                  name="actualMinutes"
+                  data-work-minutes-input
+                  min="0"
+                  max="{{ row.durationMinutes }}"
+                  step="1"
+                  value="{{ row.actualMinutes }}"
+                  aria-label="Confirmed minutes for {{ row.sellerName }} in {{ row.slotWindow }}"
+                  {% if not work_allowed %}disabled{% endif %}
+                  required
+                >
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="kw-work-total-bar">
+        <span data-work-total-minutes>Total Confirmed Minutes: {{ total_confirmed_minutes }}</span>
+      </div>
+      <div class="kw-sales-desk__actions">
+        <button type="submit" class="kw-btn kw-btn--primary"{% if not work_allowed %} disabled{% endif %}>Save Work Confirmation</button>
+      </div>
+    </form>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">No active Scout signups on this Show &amp; Sell event yet.</p>
+    {% endif %}
+  </section>
+</div>

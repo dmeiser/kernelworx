@@ -37,7 +37,7 @@ else:  # pragma: no cover
         from ..utils.logging import get_logger
 
 logger = get_logger(__name__)
-_WE_OWE_MOVEMENTS = {"RESERVE": "WE_OWE_RESERVE", "RELEASE": "WE_OWE_RELEASE", "CANCEL": "WE_OWE_CANCEL"}
+_WE_OWE_MOVEMENTS = {"RESERVE": "WE_OWE_RESERVE", "RELEASE": "WE_OWE_RELEASE"}
 _WE_OWE_STATUS_FILTERS = frozenset({"ALL", "OPEN", "CLOSED"})
 _PRE_FINALIZED_SALE_STATUSES = frozenset({"ACTIVE", "ENDED"})
 
@@ -128,9 +128,7 @@ def _plan_action(action: str, ow: Mapping[str, Any], qty: Any, sellable: int, so
         return ss.plan_we_owe_reserve(ow, qty, sellable)
     if action == "RELEASE":
         return ss.plan_we_owe_release(ow, qty)
-    if action == "FULFILL":
-        return ss.plan_we_owe_fulfill_v2(ow, qty, source)
-    return ss.plan_we_owe_cancel(ow, qty)
+    return ss.plan_we_owe_fulfill_v2(ow, qty, source)
 
 
 def _mov_meta(plan: ss.WeOweTransitionPlan) -> tuple[str, int]:
@@ -138,7 +136,7 @@ def _mov_meta(plan: ss.WeOweTransitionPlan) -> tuple[str, int]:
         mov_type = "WE_OWE_FULFILLMENT" if plan.source == "RESERVED_KERNEL" else "WE_OWE_EXTERNAL_FULFILLMENT"
     else:
         mov_type = _WE_OWE_MOVEMENTS[plan.action]
-    if mov_type in {"WE_OWE_EXTERNAL_FULFILLMENT", "WE_OWE_CANCEL"}:
+    if mov_type == "WE_OWE_EXTERNAL_FULFILLMENT":
         return mov_type, 0
     delta = plan.kernel_physical_delta if plan.kernel_physical_delta != 0 else -plan.sold_in_possession_delta
     return mov_type, delta
@@ -215,18 +213,6 @@ def _assert_we_owe_version(ow: Mapping[str, Any], exp_ver: int) -> None:
             ErrorCode.CONFLICT,
             common.WE_OWE_VERSION_MISMATCH_MSG,
             details={"subcode": "WE_OWE_VERSION_STALE"},
-        )
-
-
-def _log_we_owe_cancel(req: HttpRequest, action: str, uc_pk: str, wid: str, eid: str, qty: int) -> None:
-    if action == "CANCEL":
-        logger.info(
-            "SS_WE_OWE_CANCELLED",
-            actor_sub=req.caller_sub,
-            unitCampaignId=uc_pk,
-            weOweId=wid,
-            showAndSellId=eid,
-            quantity=qty,
         )
 
 
@@ -349,7 +335,6 @@ def _run_we_owe_transition(req: HttpRequest, action: str) -> HttpResponse:
         "movement": common.format_ss_movement(mov),
     }
     result = _commit_we_owe_tx(uow, req, op_name, uc_pk, event_id, body, payload, wid, idem_pair)
-    _log_we_owe_cancel(req, action, uc_pk, wid, event_id, plan.qty)
     return json_response(result)
 
 
@@ -363,10 +348,6 @@ def release_we_owe(req: HttpRequest) -> HttpResponse:
 
 def fulfill_we_owe(req: HttpRequest) -> HttpResponse:
     return _run_we_owe_transition(req, "FULFILL")
-
-
-def cancel_we_owe(req: HttpRequest) -> HttpResponse:
-    return _run_we_owe_transition(req, "CANCEL")
 
 
 def _load_event_allocs(uc_pk: str, event_id: str) -> dict[str, dict[str, Any]]:

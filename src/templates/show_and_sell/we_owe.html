@@ -1,52 +1,72 @@
 {# cspell:ignore hx kw oob testid urlencode #}
 {% from 'partials/macros.html' import callout, empty_state %}
 {% from 'units/campaign_shell.html' import uc_shell_header %}
+{% set uc_bare = campaign.unitCampaignId | url_id %}
 {{ uc_shell_header(unit, campaign, oob=True) }}
 <div class="kw-stack kw-stack--lg" data-kw-unit-campaign-panel>
-  {% if stale_warning is defined and stale_warning %}
+  {% if stale_warning %}
   {{ callout(stale_warning, severity='warning') }}
   {% endif %}
+
   <section class="kw-paper kw-paper--padded kw-stack" aria-labelledby="kw-we-owe-heading">
-    <h2 id="kw-we-owe-heading" class="kw-h6">We Owe Obligations</h2>
+    <div class="kw-row kw-row--sm">
+      <h2 id="kw-we-owe-heading" class="kw-h6">We Owe Obligations</h2>
+      <form
+        class="kw-row kw-row--sm"
+        data-testid="we-owe-filter-form"
+        hx-get="/api/ui/show-and-sells/unit-campaigns/{{ uc_bare }}/we-owe"
+        hx-target="#kw-uc-tab-panel"
+        hx-swap="innerHTML"
+      >
+        <label class="kw-label" for="kw-we-owe-status">Obligation Status</label>
+        <select id="kw-we-owe-status" class="kw-select" name="status">
+          <option value="ALL"{% if selected_status == 'ALL' %} selected{% endif %}>All</option>
+          <option value="OPEN"{% if selected_status == 'OPEN' %} selected{% endif %}>Open</option>
+          <option value="CLOSED"{% if selected_status == 'CLOSED' %} selected{% endif %}>Closed</option>
+        </select>
+        <button type="submit" class="kw-btn kw-btn--outlined kw-btn--sm">Filter</button>
+      </form>
+    </div>
+
     {% if obligations %}
     <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="We Owe obligations table">
       <table class="kw-table kw-table--compact">
         <thead class="kw-table-head-muted">
           <tr>
             <th scope="col">Buyer</th>
+            <th scope="col">Event</th>
             <th scope="col">Product</th>
             <th scope="col">Status</th>
+            <th scope="col" class="kw-text-right">Original</th>
             <th scope="col" class="kw-text-right">Remaining</th>
             <th scope="col" class="kw-text-right">Reserved</th>
-            <th scope="col" class="kw-text-right">Uncovered</th>
-            <th scope="col" class="kw-text-right">Fulfilled</th>
-            <th scope="col" class="kw-text-right">Sellable</th>
-            <th scope="col">Actions</th>
+            <th scope="col" class="kw-text-right">Total Value</th>
+            <th scope="col">Actions &amp; History</th>
           </tr>
         </thead>
         <tbody>
           {% for ow in obligations %}
-          {% set wid_enc = ow.weOweId | urlencode %}
-          <tr data-testid="we-owe-row-{{ ow.weOweId }}">
+          {% set wid_enc = ow.weOweId | url_id %}
+          <tr data-testid="we-owe-row-{{ ow.weOweId | urlencode }}">
             <td>
               <div class="kw-font-bold">{{ ow.buyerName }}</div>
               {% if ow.get('buyerPhone') %}<div class="kw-caption kw-text-muted">{{ ow.get('buyerPhone') }}</div>{% endif %}
               {% if ow.get('buyerEmail') %}<div class="kw-caption kw-text-muted">{{ ow.get('buyerEmail') }}</div>{% endif %}
             </td>
+            <td>{{ ow.locationName }}</td>
             <td>{{ ow.productName }}</td>
-            <td><span class="kw-status-chip kw-status-chip--{{ ow.statusClass }}">{{ ow.status }}</span></td>
+            <td><span class="kw-status-chip kw-status-chip--{{ ow.statusClass }}">{{ ow.statusLabel }}</span></td>
+            <td class="kw-text-right kw-mono">{{ ow.originalQty }}</td>
             <td class="kw-text-right kw-mono">{{ ow.remainingQty }}</td>
             <td class="kw-text-right kw-mono">{{ ow.reservedQty }}</td>
-            <td class="kw-text-right kw-mono">{{ ow.uncoveredQty }}</td>
-            <td class="kw-text-right kw-mono">{{ ow.fulfilledQty }}</td>
-            <td class="kw-text-right kw-mono">{{ ow.sellableKernelQty }}</td>
+            <td class="kw-text-right kw-mono">{{ ow.totalValueCents | format_cents }}</td>
             <td>
               <div id="{{ ow.errorId }}" class="kw-error-slot"></div>
               {% if ow.status == 'OPEN' %}
               <div class="kw-stack kw-stack--sm">
                 <form
                   class="kw-row kw-row--sm"
-                  data-testid="we-owe-reserve-{{ ow.weOweId }}"
+                  data-testid="we-owe-reserve-{{ ow.weOweId | urlencode }}"
                   data-rotate-idempotency-on-edit
                   hx-post="/api/ui/show-and-sells/we-owe/{{ wid_enc }}/reserve"
                   hx-target="#kw-uc-tab-panel"
@@ -60,12 +80,13 @@
                 >
                   <input type="hidden" name="expectedVersion" value="{{ ow.version }}">
                   <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+                  <input type="hidden" name="filterStatus" value="{{ selected_status }}">
                   <input class="kw-input kw-sales-desk__qty-input" type="number" name="quantity" min="1" step="1" value="{{ ow.uncoveredQty or 1 }}" aria-label="Reserve quantity for {{ ow.buyerName }}" required>
                   <button type="submit" class="kw-btn kw-btn--outlined kw-btn--sm">Reserve</button>
                 </form>
                 <form
                   class="kw-row kw-row--sm"
-                  data-testid="we-owe-release-{{ ow.weOweId }}"
+                  data-testid="we-owe-release-{{ ow.weOweId | urlencode }}"
                   data-rotate-idempotency-on-edit
                   hx-post="/api/ui/show-and-sells/we-owe/{{ wid_enc }}/release"
                   hx-target="#kw-uc-tab-panel"
@@ -79,12 +100,13 @@
                 >
                   <input type="hidden" name="expectedVersion" value="{{ ow.version }}">
                   <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
+                  <input type="hidden" name="filterStatus" value="{{ selected_status }}">
                   <input class="kw-input kw-sales-desk__qty-input" type="number" name="quantity" min="1" step="1" value="{{ ow.reservedQty or 1 }}" aria-label="Release quantity for {{ ow.buyerName }}" required>
                   <button type="submit" class="kw-btn kw-btn--outlined kw-btn--sm">Release</button>
                 </form>
                 <form
-                  class="kw-row kw-row--sm"
-                  data-testid="we-owe-fulfill-{{ ow.weOweId }}"
+                  class="kw-stack kw-stack--sm"
+                  data-testid="we-owe-fulfill-{{ ow.weOweId | urlencode }}"
                   data-rotate-idempotency-on-edit
                   hx-post="/api/ui/show-and-sells/we-owe/{{ wid_enc }}/fulfill"
                   hx-target="#kw-uc-tab-panel"
@@ -98,36 +120,33 @@
                 >
                   <input type="hidden" name="expectedVersion" value="{{ ow.version }}">
                   <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
-                  <select class="kw-select" name="source" aria-label="Fulfillment source for {{ ow.buyerName }}" required>
-                    <option value="KERNEL_STOCK"{% if ow.reservedQty > 0 %} selected{% endif %}>Kernel Stock</option>
-                    <option value="EXTERNAL_COUNCIL"{% if ow.reservedQty <= 0 %} selected{% endif %}>External Council</option>
-                  </select>
-                  <input class="kw-input kw-sales-desk__qty-input" type="number" name="quantity" min="1" step="1" value="{{ ow.reservedQty if ow.reservedQty > 0 else (ow.uncoveredQty or 1) }}" aria-label="Fulfill quantity for {{ ow.buyerName }}" required>
-                  <button type="submit" class="kw-btn kw-btn--primary kw-btn--sm">Fulfill</button>
-                </form>
-                <form
-                  class="kw-row kw-row--sm"
-                  data-testid="we-owe-cancel-{{ ow.weOweId }}"
-                  data-rotate-idempotency-on-edit
-                  hx-post="/api/ui/show-and-sells/we-owe/{{ wid_enc }}/cancel"
-                  hx-target="#kw-uc-tab-panel"
-                  hx-swap="innerHTML"
-                  hx-target-400="#{{ ow.errorId }}"
-                  hx-target-404="#{{ ow.errorId }}"
-                  hx-target-409="#{{ ow.errorId }}"
-                  hx-target-422="#{{ ow.errorId }}"
-                  hx-target-error="#{{ ow.errorId }}"
-                  hx-disabled-elt="find button[type='submit']"
-                >
-                  <input type="hidden" name="expectedVersion" value="{{ ow.version }}">
-                  <input type="hidden" name="idempotencyKey" value="{{ new_idempotency_key() }}">
-                  <input class="kw-input kw-sales-desk__qty-input" type="number" name="quantity" min="1" step="1" value="{{ ow.uncoveredQty or 1 }}" aria-label="Cancel quantity for {{ ow.buyerName }}" required>
-                  <input class="kw-input" type="text" name="reason" maxlength="500" placeholder="Reason" aria-label="Cancel reason for {{ ow.buyerName }}">
-                  <button type="submit" class="kw-btn kw-btn--danger kw-btn--sm">Cancel</button>
+                  <input type="hidden" name="filterStatus" value="{{ selected_status }}">
+                  <div class="kw-row kw-row--sm">
+                    <select class="kw-select" name="source" aria-label="Fulfillment source for {{ ow.buyerName }}" required>
+                      <option value="RESERVED_KERNEL"{% if ow.reservedQty > 0 %} selected{% endif %}>Reserved Kernel</option>
+                      <option value="COUNCIL_DIRECT"{% if ow.reservedQty <= 0 %} selected{% endif %}>Council Direct</option>
+                    </select>
+                    <input class="kw-input kw-sales-desk__qty-input" type="number" name="quantity" min="1" step="1" value="{{ ow.reservedQty if ow.reservedQty > 0 else (ow.uncoveredQty or 1) }}" aria-label="Fulfill quantity for {{ ow.buyerName }}" required>
+                  </div>
+                  <div class="kw-row kw-row--sm">
+                    <label class="kw-sr-only" for="kw-we-owe-note-{{ loop.index }}">Note</label>
+                    <input id="kw-we-owe-note-{{ loop.index }}" class="kw-input" type="text" name="note" maxlength="500" placeholder="Note (optional)" aria-label="Fulfillment note for {{ ow.buyerName }}">
+                    <button type="submit" class="kw-btn kw-btn--primary kw-btn--sm">Fulfill</button>
+                  </div>
                 </form>
               </div>
               {% else %}
               <span class="kw-caption kw-text-muted">{{ ow.get('closeReason') or 'Closed' }}</span>
+              {% endif %}
+              {% if ow.fulfillmentRows %}
+              <div class="kw-stack kw-stack--sm" data-testid="we-owe-history-{{ ow.weOweId | urlencode }}">
+                <div class="kw-caption kw-font-bold">Fulfillment History</div>
+                {% for f in ow.fulfillmentRows %}
+                <div class="kw-caption">
+                  {{ f.sourceLabel }} · Qty {{ f.quantity }}{% if f.note %} · {{ f.note }}{% endif %}{% if f.fulfilledAtLocal %} · {{ f.fulfilledAtLocal }}{% endif %}
+                </div>
+                {% endfor %}
+              </div>
               {% endif %}
             </td>
           </tr>

@@ -1,6 +1,4 @@
-{# cspell:ignore forceescape kw oob tojson #}
-{% from 'show_and_sell/event_shell.html' import ss_shell_header %}
-{{ ss_shell_header(unit, campaign, event, oob=True) }}
-<div class="kw-stack kw-stack--lg" data-kw-show-sell-panel>
+{# cspell:ignore forceescape kw tojson #}
+<div class="kw-stack kw-stack--lg" data-kw-print-sheets-panel>
   <kw-print-sheets data-config="{{ print_config | tojson | forceescape }}"></kw-print-sheets>
 </div>

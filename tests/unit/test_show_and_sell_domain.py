@@ -724,18 +724,9 @@ def test_we_owe_transitions_ss_sm_07_and_guards() -> None:
     )
     assert (ful_ext.kernel_physical_delta, ful_ext.sold_in_possession_delta) == (0, 0)
 
-    cancelled = ss.plan_we_owe_cancel(ob, 2)
-    assert (cancelled.cancelled_qty, cancelled.remaining_qty, cancelled.status, cancelled.close_reason) == (
-        2,
-        0,
-        "CLOSED",
-        "CANCELLED",
-    )
-    mixed_cancel = ss.plan_we_owe_cancel(ob_after_k, 1)
-    assert (mixed_cancel.status, mixed_cancel.close_reason) == ("CLOSED", "FULFILLED")
-
+    assert not hasattr(ss, "plan_we_owe_cancel")
     with pytest.raises(AppError) as closed_err:
-        ss.plan_we_owe_cancel({**ob, "status": "CLOSED"}, 1)
+        ss.plan_we_owe_fulfill({**ob, "status": "CLOSED"}, 1, "KERNEL_STOCK")
     assert closed_err.value.details["subcode"] == "WE_OWE_CLOSED"
     with pytest.raises(AppError) as bad_source:
         ss.plan_we_owe_fulfill(ob_reserved, 1, "SCOUT_CUSTODY")
@@ -755,9 +746,6 @@ def test_we_owe_transitions_ss_sm_07_and_guards() -> None:
     with pytest.raises(AppError) as ext_err:
         ss.plan_we_owe_fulfill(ob_reserved, 2, "EXTERNAL_COUNCIL")
     assert ext_err.value.details["subcode"] == "EXCEEDS_UNCOVERED_WE_OWE"
-    with pytest.raises(AppError) as can_err:
-        ss.plan_we_owe_cancel(ob_reserved, 2)
-    assert can_err.value.details["subcode"] == "EXCEEDS_UNCOVERED_WE_OWE"
 
 
 def test_finalization_cash_splits_reopen_02_and_snapshot() -> None:

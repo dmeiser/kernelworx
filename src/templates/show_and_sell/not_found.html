@@ -1,0 +1,7 @@
+{# cspell:ignore endcall kw #}
+{% from 'partials/macros.html' import empty_state %}
+<div class="kw-unit-not-found kw-card kw-paper--padded kw-stack kw-stack--lg">
+  {% call empty_state('Show & Sell Not Found', message='This Show & Sell could not be found, does not belong to the linked Unit Campaign, or you no longer have access to it.', icon_name='Storefront') %}
+    <a class="kw-btn kw-btn--primary" href="{{ back_url }}" data-nav="{{ back_url }}">Back to Show &amp; Sells</a>
+  {% endcall %}
+</div>
