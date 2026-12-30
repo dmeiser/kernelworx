@@ -8,8 +8,10 @@
  * section edits against), and SHOW_AND_SELL_DATASET (network-only, refetched
  * after event writes), and renders the event through five MUI tabs in
  * workflow order: Allocations, Slots & Signups, Work Confirmation, Sales
- * Desk, and Finalization & Reopen. Breadcrumbs lead back to /units, the unit,
- * and the unit campaign; the header carries the event's location name, its
+ * Desk, and Finalization & Reopen. The active tab is persisted in the ?tab=
+ * URL search parameter, so a hard refresh or a shared link lands on the exact
+ * tab. Breadcrumbs lead back to /units, the unit, and the unit campaign; the
+ * header carries the event's location name, its
  * start-end window in the unit's timezone (plus the address when set), a back
  * button to the campaign, the event's effective status as a chip, and a
  * "Printable Sheets" button that opens the printable Sales Sheet / Payment
@@ -17,7 +19,7 @@
  */
 
 import React, { useState, type SyntheticEvent } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
 import { Box, Button, Stack, Tabs, Tab, Chip } from '@mui/material';
 import {
@@ -62,6 +64,13 @@ type EventRow = DatasetRow['event'];
 
 /** The five tab identifiers; the order here is the tab order on screen. */
 type ScheduleTabValue = 'allocations' | 'slots' | 'work' | 'sales' | 'finalization';
+
+/** The valid ?tab= values; the first is the fallback for missing/invalid ones. */
+const SCHEDULE_TAB_VALUES = ['allocations', 'slots', 'work', 'sales', 'finalization'] as const;
+
+/** The tab from the URL: a valid ?tab= value, else the allocations fallback. */
+const parseScheduleTab = (raw: string | null): ScheduleTabValue =>
+  SCHEDULE_TAB_VALUES.find((value) => value === raw) ?? 'allocations';
 
 /** Decodes a route param, falling back to the empty string when absent. */
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
@@ -311,14 +320,19 @@ const EventDetailView: React.FC<EventDetailViewProps> = ({
   onBackToCampaign,
   refetchAll,
 }) => {
-  const [tab, setTab] = useState<ScheduleTabValue>('allocations');
+  const [searchParams, setSearchParams] = useSearchParams();
   const [printOpen, setPrintOpen] = useState(false);
+  const tab = parseScheduleTab(searchParams.get('tab'));
 
   const event = dataset.event;
   const roster = getActiveRoster(campaign);
 
+  // The tab lives in the URL (?tab=...) so refreshes and links preserve it;
+  // any other query parameters survive the update untouched.
   const handleTabChange = (_event: SyntheticEvent, newValue: string) => {
-    setTab(newValue as ScheduleTabValue);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('tab', newValue);
+    setSearchParams(nextParams);
   };
 
   const openPrintableSheets = () => setPrintOpen(true);

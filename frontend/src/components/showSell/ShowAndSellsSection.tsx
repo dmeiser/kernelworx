@@ -5,17 +5,24 @@
  * Queries UNIT_CAMPAIGN_SHOW_AND_SELLS (network-only) and renders one card per
  * event: the location name, the optional street address, the event window
  * formatted in the unit's timezone, the effective-status chip, the slot count,
- * and a "We Owe Enabled" chip when the event reserves stock for we-owe
- * obligations. Per-event actions:
+ * a "We Owe Enabled" chip when the event reserves stock for we-owe
+ * obligations, and a "Reason: ..." line when a cancelled event recorded one
+ * (cancelling without a reason records none, and the card shows no line).
+ * Per-event actions:
  *
  * - Open Event -> the event's schedule page under the campaign route
  * - Edit -> UPDATE_SHOW_AND_SELL from the "Edit Show & Sell" dialog (location
- *   name, optional address, split method, we-owe flag; expectedVersion guards
- *   against stale writes). No startAt/endAt inputs: rescheduling is not offered.
+ *   name, optional address, the Date/Start/End window prefilled from the event
+ *   in the unit's timezone, split method, we-owe flag; expectedVersion guards
+ *   against stale writes). The window submits ONLY when the user changed
+ *   Date, Start, or End — an untouched window is omitted from the update so a
+ *   legacy multi-day or DST-ambiguous event never shifts under an unrelated
+ *   edit; a changed window validates exactly like the create dialog's.
  * - Cancel Event -> CANCEL_SHOW_AND_SELL from the "Cancel Show & Sell" dialog,
  *   offered on every event that is not FINALIZED or CANCELLED (SCHEDULED,
  *   ACTIVE, ENDED, REOPENED — the same unlocked set the backend gates on),
- *   with a required reason; the write releases the event's stock allocations,
+ *   with an OPTIONAL reason (blank records no reason; a non-blank reason is
+ *   trimmed and bounded); the write releases the event's stock allocations,
  *   cancels its signups and commitments, and zeroes its slot counts.
  *
  * The header's "Create Show & Sell" button opens the CREATE_SHOW_AND_SELL
@@ -60,7 +67,7 @@ import {
 } from '../../lib/showAndSellGraphql';
 import { STATUS_LABELS } from '../../lib/showAndSellStatus';
 import { createIdempotencyKey } from '../../lib/idempotency';
-import { formatWindowInTimezone, instantFromWallClock } from '../../lib/zoneTime';
+import { formatWindowInTimezone, instantFromWallClock, wallClockInTimezone } from '../../lib/zoneTime';
 import { LoadingState } from '../LoadingState';
 import { ErrorAlert } from '../ErrorAlert';
 import type {
@@ -78,6 +85,13 @@ const SPLIT_METHOD_OPTIONS: Array<{ value: GqlSplitMethod; label: string }> = [
   { value: 'EQUAL', label: 'Equal Split' },
   { value: 'TIME_WORKED', label: 'Split by Actual Time Worked' },
 ];
+
+/** The longest cancellation reason the backend stores (its MAX_ADDRESS_LEN). */
+const MAX_CANCEL_REASON_LENGTH = 300;
+
+/** The we-owe switch helper: the flag is optional and new events start with it off. */
+const WE_OWE_HELPER =
+  'Optional — off by default. Enable only if this event reserves stock for we-owe obligations.';
 
 /** True when an event's effective status still allows edits. */
 const isEditable = (status: GqlShowAndSellStatus): boolean =>
@@ -102,6 +116,25 @@ const toNullableText = (value: string): string | null => {
   return trimmed === '' ? null : trimmed;
 };
 
+/** The validated cancel reason: trimmed text, or null when the reason is blank. */
+type CancelReasonValidation = { ok: true; reason: string | null } | { ok: false; error: string };
+
+/**
+ * Validates the cancel dialog's reason: OPTIONAL — blank/whitespace-only
+ * resolves to null (the backend records no reason), and a non-blank reason is
+ * trimmed and bounded by the backend's 300-character cap.
+ */
+const validateCancelReason = (reasonRaw: string): CancelReasonValidation => {
+  const trimmed = reasonRaw.trim();
+  if (trimmed === '') {
+    return { ok: true, reason: null };
+  }
+  if (trimmed.length > MAX_CANCEL_REASON_LENGTH) {
+    return { ok: false, error: `The reason must be at most ${MAX_CANCEL_REASON_LENGTH} characters.` };
+  }
+  return { ok: true, reason: trimmed };
+};
+
 /** The event list from the query result (empty while there is no data). */
 const queriedEvents = (data: GqlUnitCampaignShowAndSellsQuery | undefined): EventRow[] =>
   data?.unitCampaignShowAndSells ?? [];
@@ -121,6 +154,9 @@ interface EditSubmission {
   address: string | null;
   splitMethod: GqlSplitMethod;
   weOweEnabled: boolean;
+  /** The rescheduled window — present only when the user changed Date/Start/End. */
+  startAt?: string;
+  endAt?: string;
 }
 
 /** The validated create submission, or the rejection reason. */
@@ -188,16 +224,62 @@ const validateCreateForm = (
   };
 };
 
-/** The validated edit submission, or the rejection reason. */
-type EditValidation = { ok: true; submission: Omit<EditSubmission, 'splitMethod' | 'weOweEnabled'> } | { ok: false; error: string };
+/** The three raw wall-clock window inputs (Date, Start, End) of a dialog form. */
+interface WindowInputs {
+  dateRaw: string;
+  startRaw: string;
+  endRaw: string;
+}
 
-/** Validates the edit form: a location name is required (the window is not editable). */
-const validateEditForm = (locationName: string, address: string): EditValidation => {
+/** The Date/Start/End values the edit dialog prefills from the event's stored window. */
+const editWindowInitials = (event: EventRow, unitTimezone: string): WindowInputs => {
+  const startWall = wallClockInTimezone(event.startAt, unitTimezone);
+  const endWall = wallClockInTimezone(event.endAt, unitTimezone);
+  return { dateRaw: startWall.date, startRaw: startWall.time, endRaw: endWall.time };
+};
+
+/** True when any window input differs from the prefill — the user moved the event. */
+const editWindowChanged = (prefill: WindowInputs, current: WindowInputs): boolean =>
+  current.dateRaw !== prefill.dateRaw || current.startRaw !== prefill.startRaw || current.endRaw !== prefill.endRaw;
+
+/** The validated edit submission, or the rejection reason. */
+type EditValidation = { ok: true; submission: EditSubmission } | { ok: false; error: string };
+
+/**
+ * Validates the edit form: the location name is required, and the event window
+ * moves ONLY when the user changed Date, Start, or End — an untouched window is
+ * omitted from the update so a legacy multi-day or DST-ambiguous event never
+ * shifts under an unrelated edit. A changed window validates exactly like the
+ * create dialog's single-day window (valid date/time, start before end, no DST
+ * gap) and submits both instants together, as the API requires.
+ */
+const validateEditForm = (
+  locationName: string,
+  address: string,
+  splitMethod: GqlSplitMethod,
+  weOweEnabled: boolean,
+  current: WindowInputs,
+  prefill: WindowInputs,
+  unitTimezone: string,
+): EditValidation => {
   const trimmedLocation = locationName.trim();
   if (trimmedLocation === '') {
     return { ok: false, error: 'A location name is required.' };
   }
-  return { ok: true, submission: { locationName: trimmedLocation, address: toNullableText(address) } };
+  const submission: EditSubmission = {
+    locationName: trimmedLocation,
+    address: toNullableText(address),
+    splitMethod,
+    weOweEnabled,
+  };
+  if (!editWindowChanged(prefill, current)) {
+    return { ok: true, submission };
+  }
+  const window = resolveEventWindow(current.dateRaw, current.startRaw, current.endRaw, unitTimezone);
+  if (!window.ok) {
+    return { ok: false, error: window.error };
+  }
+  return { ok: true, submission: { ...submission, startAt: window.startAt, endAt: window.endAt } };
 };
 
 interface ShowAndSellHeaderProps {
@@ -248,28 +330,42 @@ interface EventCardProps {
   onCancel: (event: EventRow) => void;
 }
 
+/** The card's cancellation-reason line, or null when the event recorded no reason. */
+const cancellationReasonLine = (event: EventRow): string | null => {
+  const trimmed = (event.cancellationReason ?? '').trim();
+  return trimmed === '' ? null : `Reason: ${trimmed}`;
+};
+
 /** One event card: location, optional address, window, status chips, and actions. */
-const ShowAndSellEventCard: React.FC<EventCardProps> = ({ event, unitTimezone, onOpen, onEdit, onCancel }) => (
-  <Stack spacing={1} sx={{ py: 1, borderBottom: 1, borderColor: 'divider' }}>
-    <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
-      {event.locationName}
-    </Typography>
-    {event.address && (
-      <Typography variant="body2" color="text.secondary">
-        {event.address}
+const ShowAndSellEventCard: React.FC<EventCardProps> = ({ event, unitTimezone, onOpen, onEdit, onCancel }) => {
+  const reasonLine = cancellationReasonLine(event);
+  return (
+    <Stack spacing={1} sx={{ py: 1, borderBottom: 1, borderColor: 'divider' }}>
+      <Typography variant="subtitle1" sx={{ fontWeight: 600 }}>
+        {event.locationName}
       </Typography>
-    )}
-    <Typography variant="body2" color="text.secondary">
-      {formatWindowInTimezone(event.startAt, event.endAt, unitTimezone)}
-    </Typography>
-    <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
-      <Chip label={STATUS_LABELS[event.effectiveStatus]} size="small" />
-      <Chip label={slotCountLabel(event.slots.length)} size="small" variant="outlined" />
-      {event.weOweEnabled && <Chip label="We Owe Enabled" size="small" color="secondary" />}
-      <EventActions event={event} onOpen={onOpen} onEdit={onEdit} onCancel={onCancel} />
+      {event.address && (
+        <Typography variant="body2" color="text.secondary">
+          {event.address}
+        </Typography>
+      )}
+      <Typography variant="body2" color="text.secondary">
+        {formatWindowInTimezone(event.startAt, event.endAt, unitTimezone)}
+      </Typography>
+      {reasonLine !== null && (
+        <Typography variant="body2" color="text.secondary">
+          {reasonLine}
+        </Typography>
+      )}
+      <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+        <Chip label={STATUS_LABELS[event.effectiveStatus]} size="small" />
+        <Chip label={slotCountLabel(event.slots.length)} size="small" variant="outlined" />
+        {event.weOweEnabled && <Chip label="We Owe Enabled" size="small" color="secondary" />}
+        <EventActions event={event} onOpen={onOpen} onEdit={onEdit} onCancel={onCancel} />
+      </Stack>
     </Stack>
-  </Stack>
-);
+  );
+};
 
 interface EventsListProps {
   loading: boolean;
@@ -452,16 +548,21 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
               </MenuItem>
             ))}
           </TextField>
-          <FormControlLabel
-            control={
-              <Switch
-                checked={weOweEnabled}
-                onChange={(event) => setWeOweEnabled(event.target.checked)}
-                disabled={isLoading}
-              />
-            }
-            label="We Owe Enabled"
-          />
+          <Stack spacing={0.5}>
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={weOweEnabled}
+                  onChange={(event) => setWeOweEnabled(event.target.checked)}
+                  disabled={isLoading}
+                />
+              }
+              label="We Owe Enabled"
+            />
+            <Typography variant="body2" color="text.secondary">
+              {WE_OWE_HELPER}
+            </Typography>
+          </Stack>
         </Stack>
       </DialogContent>
       <DialogActions>
@@ -478,23 +579,36 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
 
 interface EditShowAndSellDialogProps {
   event: EventRow;
+  unitTimezone: string;
   isLoading: boolean;
   onClose: () => void;
   onSubmit: (event: EventRow, submission: EditSubmission, idempotencyKey: string) => Promise<void>;
 }
 
 /**
- * The edit dialog: location, address, split method, and we-owe flag. There are
- * deliberately no startAt/endAt inputs and no reschedule option — the event
- * window is fixed once scheduled.
+ * The edit dialog: location, address, the Date/Start/End window prefilled from
+ * the event in the unit's timezone, split method, and we-owe flag. The window
+ * inputs submit ONLY when the user changed Date, Start, or End — an untouched
+ * window is omitted from the update so a legacy multi-day or DST-ambiguous
+ * event is never silently shifted by an unrelated edit.
  */
-const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({ event, isLoading, onClose, onSubmit }) => {
+const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({
+  event,
+  unitTimezone,
+  isLoading,
+  onClose,
+  onSubmit,
+}) => {
   const [locationName, setLocationName] = useState(event.locationName);
   const [address, setAddress] = useState(event.address ?? '');
   const [splitMethod, setSplitMethod] = useState<GqlSplitMethod>(event.splitMethod);
   const [weOweEnabled, setWeOweEnabled] = useState(event.weOweEnabled);
   const [formError, setFormError] = useState<string | null>(null);
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const prefill = editWindowInitials(event, unitTimezone);
+  const [dateRaw, setDateRaw] = useState(prefill.dateRaw);
+  const [startRaw, setStartRaw] = useState(prefill.startRaw);
+  const [endRaw, setEndRaw] = useState(prefill.endRaw);
 
   const handleClose = (): void => {
     if (!isLoading) {
@@ -503,19 +617,28 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({ event, is
   };
 
   const handleSubmit = async () => {
-    const validated = validateEditForm(locationName, address);
+    const validated = validateEditForm(
+      locationName,
+      address,
+      splitMethod,
+      weOweEnabled,
+      { dateRaw, startRaw, endRaw },
+      prefill,
+      unitTimezone,
+    );
     if (!validated.ok) {
       setFormError(validated.error);
       return;
     }
     setFormError(null);
-    const submission: EditSubmission = { ...validated.submission, splitMethod, weOweEnabled };
+    // The fingerprint carries startAt/endAt when the window moved, so a
+    // reschedule rotates the key while a retried identical edit reuses it.
     const idempotencyKey = resolveDialogKey(idempotencyRef, {
       showAndSellId: event.showAndSellId,
-      ...submission,
+      ...validated.submission,
     });
     try {
-      await onSubmit(event, submission, idempotencyKey);
+      await onSubmit(event, validated.submission, idempotencyKey);
       onClose();
     } catch (caught) {
       setFormError(caught instanceof Error ? caught.message : 'Failed to update Show & Sell.');
@@ -546,6 +669,36 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({ event, is
             disabled={isLoading}
           />
           <TextField
+            label="Date"
+            type="date"
+            value={dateRaw}
+            onChange={(event) => setDateRaw(event.target.value)}
+            disabled={isLoading}
+            required
+            InputLabelProps={{ shrink: true }}
+          />
+          <TextField
+            label="Start"
+            type="time"
+            value={startRaw}
+            onChange={(event) => setStartRaw(event.target.value)}
+            disabled={isLoading}
+            required
+            InputLabelProps={{ shrink: true }}
+          />
+          <TextField
+            label="End"
+            type="time"
+            value={endRaw}
+            onChange={(event) => setEndRaw(event.target.value)}
+            disabled={isLoading}
+            required
+            InputLabelProps={{ shrink: true }}
+          />
+          <Typography variant="body2" color="text.secondary">
+            {`Times are in ${unitTimezone}. Changing the date moves any existing slots to the new day.`}
+          </Typography>
+          <TextField
             select
             label="Split Method"
             value={splitMethod}
@@ -558,16 +711,21 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({ event, is
               </MenuItem>
             ))}
           </TextField>
-          <FormControlLabel
-            control={
-              <Switch
-                checked={weOweEnabled}
-                onChange={(event) => setWeOweEnabled(event.target.checked)}
-                disabled={isLoading}
-              />
-            }
-            label="We Owe Enabled"
-          />
+          <Stack spacing={0.5}>
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={weOweEnabled}
+                  onChange={(event) => setWeOweEnabled(event.target.checked)}
+                  disabled={isLoading}
+                />
+              }
+              label="We Owe Enabled"
+            />
+            <Typography variant="body2" color="text.secondary">
+              {WE_OWE_HELPER}
+            </Typography>
+          </Stack>
         </Stack>
       </DialogContent>
       <DialogActions>
@@ -586,10 +744,10 @@ interface CancelShowAndSellDialogProps {
   event: EventRow;
   isLoading: boolean;
   onClose: () => void;
-  onSubmit: (event: EventRow, reason: string, idempotencyKey: string) => Promise<void>;
+  onSubmit: (event: EventRow, reason: string | null, idempotencyKey: string) => Promise<void>;
 }
 
-/** The cancel dialog: a reason is required because a cancellation must be explainable. */
+/** The cancel dialog: the reason is OPTIONAL — blank records no reason at all. */
 const CancelShowAndSellDialog: React.FC<CancelShowAndSellDialogProps> = ({ event, isLoading, onClose, onSubmit }) => {
   const [reason, setReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
@@ -611,18 +769,18 @@ const CancelShowAndSellDialog: React.FC<CancelShowAndSellDialogProps> = ({ event
   };
 
   const handleSubmit = async () => {
-    const trimmed = reason.trim();
-    if (trimmed === '') {
-      setFormError('A reason is required to cancel a Show & Sell.');
+    const validated = validateCancelReason(reason);
+    if (!validated.ok) {
+      setFormError(validated.error);
       return;
     }
     setFormError(null);
     const idempotencyKey = resolveDialogKey(idempotencyRef, {
       showAndSellId: event.showAndSellId,
-      reason: trimmed,
+      reason: validated.reason,
     });
     try {
-      await onSubmit(event, trimmed, idempotencyKey);
+      await onSubmit(event, validated.reason, idempotencyKey);
       onClose();
     } catch (caught) {
       setFormError(caught instanceof Error ? caught.message : 'Failed to cancel Show & Sell.');
@@ -647,7 +805,8 @@ const CancelShowAndSellDialog: React.FC<CancelShowAndSellDialogProps> = ({ event
             value={reason}
             onChange={(event) => setReason(event.target.value)}
             disabled={isLoading}
-            required
+            placeholder="Optional (e.g. Rained out)"
+            helperText="Optional — leave blank if you don’t need a note."
             multiline
             rows={2}
           />
@@ -679,7 +838,7 @@ interface ShowAndSellDialogsProps {
   onCloseCancel: () => void;
   onSubmitCreate: (submission: CreateSubmission, idempotencyKey: string) => Promise<void>;
   onSubmitEdit: (event: EventRow, submission: EditSubmission, idempotencyKey: string) => Promise<void>;
-  onSubmitCancel: (event: EventRow, reason: string, idempotencyKey: string) => Promise<void>;
+  onSubmitCancel: (event: EventRow, reason: string | null, idempotencyKey: string) => Promise<void>;
 }
 
 /** The three dialogs, each rendered only while its trigger is active. */
@@ -712,6 +871,7 @@ const ShowAndSellDialogs: React.FC<ShowAndSellDialogsProps> = ({
     {editTarget !== null && (
       <EditShowAndSellDialog
         event={editTarget}
+        unitTimezone={unitTimezone}
         isLoading={updating}
         onClose={onCloseEdit}
         onSubmit={onSubmitEdit}
@@ -812,13 +972,14 @@ export const ShowAndSellsSection: React.FC<ShowAndSellsSectionProps> = ({
     });
   };
 
-  const handleCancelSubmit = async (event: EventRow, reason: string, idempotencyKey: string) => {
+  const handleCancelSubmit = async (event: EventRow, reason: string | null, idempotencyKey: string) => {
     setMutationError(null);
     await cancelEvent({
       variables: {
         input: {
           showAndSellId: event.showAndSellId,
-          reason,
+          // A blank reason is omitted entirely — the backend records no reason.
+          ...(reason === null ? {} : { reason }),
           expectedVersion: event.version,
           idempotencyKey,
         },

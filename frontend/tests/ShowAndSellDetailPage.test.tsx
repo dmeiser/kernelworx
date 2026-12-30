@@ -8,7 +8,9 @@
  * location name, the start-end window + timezone + optional-address subtitle,
  * the effective-status chip, the "Type Number" unit-name fallback, the
  * "Printable Sheets" action button, and back navigation), the breadcrumbs, the
- * five tabs and tab switching across every section, the ACTIVE-only roster
+ * five tabs and tab switching across every section, the ?tab= URL
+ * persistence (initial tab from the URL, invalid fallback, and tab clicks
+ * updating the query), the ACTIVE-only roster
  * handed to the slots section, the printable-sheets dialog opened from both
  * the header button and the sales section, and the dataset + inventory refetch
  * triggered by a section's onChanged. The sections and the dialog are stubbed
@@ -20,7 +22,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
-import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { ShowAndSellDetailPage } from '../src/pages/ShowAndSellDetailPage';
 import { GET_UNIT } from '../src/lib/unitGraphql';
 import { UNIT_CAMPAIGN_INVENTORY } from '../src/lib/inventoryGraphql';
@@ -481,20 +483,29 @@ const getDatasetErrorMock: MockedResponse = {
   error: new Error('dataset query failed'),
 };
 
-function renderPage(mocks: MockedResponse[]) {
+function renderPage(mocks: MockedResponse[], search = '') {
   return render(
     <MockedProvider mocks={mocks}>
-      <MemoryRouter initialEntries={[`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_ID}/show-sells/${SHOW_AND_SELL_ID}`]}>
+      <MemoryRouter
+        initialEntries={[`/units/${UNIT_ID}/campaigns/${UNIT_CAMPAIGN_ID}/show-sells/${SHOW_AND_SELL_ID}${search}`]}
+      >
         <Routes>
           <Route
             path="/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId"
             element={<ShowAndSellDetailPage />}
           />
         </Routes>
+        <LocationSearchProbe />
       </MemoryRouter>
     </MockedProvider>,
   );
 }
+
+/** Renders the current location's search string so ?tab= persistence is assertable. */
+const LocationSearchProbe = () => {
+  const location = useLocation();
+  return <div data-testid="location-search">{location.search}</div>;
+};
 
 /** Waits for the resolved page (the allocations section on the default tab). */
 const waitForLoaded = async () => {
@@ -734,6 +745,33 @@ describe('ShowAndSellDetailPage', () => {
     await user.click(screen.getByRole('tab', { name: /allocations/i }));
     await waitFor(() => {
       expect(screen.getByTestId('allocations-section')).toBeInTheDocument();
+    });
+  });
+
+  test('the ?tab= URL parameter selects the initial tab', async () => {
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock], '?tab=sales');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sales-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('allocations-section')).not.toBeInTheDocument();
+  });
+
+  test('an invalid ?tab= value falls back to the Allocations tab', async () => {
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock], '?tab=bogus');
+    await waitForLoaded();
+    expect(screen.queryByTestId('sales-section')).not.toBeInTheDocument();
+  });
+
+  test('switching tabs persists the tab in the URL query', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock, getInventoryMock, getDatasetMock]);
+    await waitForLoaded();
+
+    await user.click(screen.getByRole('tab', { name: /sales desk/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-search')).toHaveTextContent('tab=sales');
     });
   });
 

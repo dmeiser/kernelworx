@@ -2,18 +2,28 @@
 
 Covers the ``/units/:unitId/campaigns/:unitCampaignId`` detail page
 (``UnitCampaignDetailPage.tsx``, Show & Sell slice 3) and the unit-campaign
-creation dialog it is reached from.  The page renders three MUI tabs —
-Inventory & Custody, Movement History, and Order Fulfillment — behind a header
-carrying the campaign name/year, the unit's display name, and the unit's
-council-need basis as a chip.
+creation dialog it is reached from.  The page renders seven MUI tabs — Stock,
+Show & Sells, Scout Custody, Order Fulfillment, Scout Credits, Movement
+History, and We Owe — behind a header carrying the campaign name/year, the
+unit's display name, and the unit's council-need basis as a chip.  The active
+tab is URL-persistent (``?tab=``), so a hard refresh reopens the same section;
+:attr:`UnitCampaignPage.TAB_QUERY` maps each tab label to its query value.
 
 Selector notes (mirroring :mod:`tests.e2e.pages.units_page`):
 
 * Table rows are targeted by scoping to ``tbody tr`` filtered by text — the
-  positions table is the only ``MuiTableContainer-root`` on the Inventory &
-  Custody tab, so product-name filtering is unambiguous there.
-* Positions-table metrics are read through ``td`` indices in the fixed column
-  order the component renders (``POSITION_METRIC_COLUMNS`` + Product/Actions).
+  positions table is the only ``MuiTableContainer-root`` on the Stock tab (the
+  only section that tab renders), so product-name filtering is unambiguous
+  there.
+* The positions table has TWO layouts: a compact default (Product, On Hand,
+  Available, Assigned, With Scouts, Council Need) and the expanded
+  twelve-metric view behind the ``Show all columns`` switch.  The ``_COL_*``
+  indices address the EXPANDED layout, so every metric read expands the table
+  first — see :meth:`UnitCampaignPage.ensure_all_columns`.
+* A row's three ledger writes are ``Tooltip``-wrapped ``IconButton``s whose
+  accessible names (``aria-label``) are exactly *Record Receipt*, *Adjust
+  Stock*, and *Adjust On Order* in BOTH layouts, so the button lookups scoped
+  to :meth:`position_row` need no layout argument.
 * Custody and order cards are MUI ``Stack`` sections whose header is a
   ``Typography`` with ``variant="subtitle1"`` (which renders as an ``<h6>``;
   the locator accepts ``h6`` or ``p`` for variant-mapping robustness); card
@@ -65,26 +75,55 @@ class UnitCampaignPage(BasePage):
     """Page object for one unit campaign's inventory & fulfillment detail page.
 
     The detail page (``UnitCampaignDetailPage.tsx``) renders the campaign's
-    inventory ledger through three MUI tabs — Inventory & Custody, Movement
-    History, and Order Fulfillment.  The Inventory & Custody tab hosts the
-    product positions table (every §4.1 metric plus BOTH council-need
-    readings) and the scout custody cards (issue / return-to-unit-stock);
-    Movement History hosts the ledger's movement table behind product and
-    type filters; Order Fulfillment hosts the PII-redacted order cards with
-    their fulfill / reverse actions.
+    inventory ledger through seven MUI tabs, each URL-persistent under
+    ``?tab=``:
+
+    * **Stock** (:attr:`TAB_STOCK`, the default) — the product positions table
+      ONLY: every §4.1 metric plus BOTH council-need readings in the expanded
+      twelve-column view, six columns in the compact default.
+    * **Scout Custody** (:attr:`TAB_CUSTODY`) — the scout custody cards
+      (issue / return-to-unit-stock).  These moved OFF the positions tab, so
+      every custody helper pins this tab first and every positions helper pins
+      :attr:`TAB_STOCK` first.
+    * **Show & Sells** (:attr:`TAB_SHOW_SELLS`), **Order Fulfillment**
+      (:attr:`TAB_ORDERS`), **Scout Credits** (:attr:`TAB_CREDITS`), **Movement
+      History** (:attr:`TAB_MOVEMENTS`), and **We Owe** (:attr:`TAB_WE_OWE`).
+
+    :attr:`TAB_INVENTORY` is kept as an alias of :attr:`TAB_STOCK` so callers
+    written against the retired "Inventory & Custody" label keep landing on
+    the same tab.
 
     Usage::
 
         campaign = UnitCampaignPage(page)
         campaign.goto(unit_id, unit_campaign_id)
-        campaign.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+        campaign.switch_to_tab(UnitCampaignPage.TAB_STOCK)
         campaign.record_receipt("Butter Popcorn", 2, "Opening receipt")
     """
 
-    # Detail-page tab labels (UnitCampaignDetailPage.tsx).
-    TAB_INVENTORY: str = "Inventory & Custody"
-    TAB_MOVEMENTS: str = "Movement History"
+    # Detail-page tab labels (UnitCampaignDetailPage.tsx), in on-screen order.
+    TAB_STOCK: str = "Stock"
+    TAB_SHOW_SELLS: str = "Show & Sells"
+    TAB_CUSTODY: str = "Scout Custody"
     TAB_ORDERS: str = "Order Fulfillment"
+    TAB_CREDITS: str = "Scout Credits"
+    TAB_MOVEMENTS: str = "Movement History"
+    TAB_WE_OWE: str = "We Owe"
+
+    #: Alias of :attr:`TAB_STOCK` for callers written against the retired
+    #: "Inventory & Custody" label — it lands on the same tab.
+    TAB_INVENTORY: str = "Stock"
+
+    #: ``?tab=`` query value per tab label (the page's URL persistence).
+    TAB_QUERY: dict[str, str] = {
+        TAB_STOCK: "stock",
+        TAB_SHOW_SELLS: "showSells",
+        TAB_CUSTODY: "custody",
+        TAB_ORDERS: "orders",
+        TAB_CREDITS: "credits",
+        TAB_MOVEMENTS: "movements",
+        TAB_WE_OWE: "weOwe",
+    }
 
     # Council-need basis chip labels (getCouncilNeedBasisLabel / inventoryMath).
     BASIS_PHYSICAL: str = "Physical Stock"
@@ -96,9 +135,21 @@ class UnitCampaignPage(BasePage):
     _EMPTY_MOVEMENTS: str = "No movements recorded yet."
     _EMPTY_ORDERS: str = "No orders recorded for this campaign yet."
 
-    # Positions table column order (Product first, metrics, two council-need
-    # cells, Actions last).  Index 13 is the actions cell; the need cells read
-    # "{label}: {qty}" (e.g. "Physical Stock: 4").
+    # The Stock tab's compact/full toggle (InventoryPositionsSection.tsx).
+    # Compact is the DEFAULT: Product + On Hand + Available + Assigned + With
+    # Scouts + Council Need (primary) + Actions.  Checking the switch expands
+    # the twelve metric columns the ``_COL_*`` indices below address.
+    _ALL_COLUMNS_LABEL: str = "Show all columns"
+
+    #: A header that exists ONLY in the expanded view — the oracle
+    #: :meth:`ensure_all_columns` waits on.
+    _FULL_VIEW_MARKER_COLUMN: str = "Sold in Possession"
+
+    # Positions table column order in the EXPANDED twelve-metric view (Product
+    # first, the twelve metrics, two council-need cells, Actions last).  Index
+    # 13 is the actions cell; the need cells read "{label}: {qty}" (e.g.
+    # "Physical Stock: 4").  These indices are meaningless in the compact
+    # default view — call :meth:`ensure_all_columns` before reading one.
     _COL_KERNEL_PHYSICAL: int = 1
     _COL_SOLD_IN_POSSESSION: int = 2
     _COL_SELLABLE: int = 3
@@ -254,13 +305,78 @@ class UnitCampaignPage(BasePage):
         """Click the detail-page tab named *label* and wait for the section.
 
         Args:
-            label: One of :attr:`TAB_INVENTORY`, :attr:`TAB_MOVEMENTS`, or
-                :attr:`TAB_ORDERS`.
+            label: One of the :attr:`TAB_*` constants.
         """
         tab = self.page.get_by_role("tab", name=label, exact=True)
         expect(tab).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         tab.click()
         self.wait_for_loading()
+
+    def _ensure_tab(self, label: str) -> None:
+        """Land on *label*'s tab, clicking only when it is not already selected.
+
+        Every section reader pins its own tab first: the redesign moved the
+        scout custody cards onto a dedicated :attr:`TAB_CUSTODY` tab and made
+        the active tab URL-persistent, so a helper reading a positions metric
+        or a custody card can no longer assume the caller navigated there.
+
+        The MUI ``aria-selected`` attribute is the oracle rather than the URL
+        parameter (the parameter can lag a click), and skipping the click when
+        the tab is already active keeps repeated metric reads off the
+        re-render path.
+
+        Args:
+            label: One of the :attr:`TAB_*` constants.
+        """
+        tab = self.page.get_by_role("tab", name=label, exact=True).first
+        if tab.is_visible() and tab.get_attribute("aria-selected") == "true":
+            return
+        self.switch_to_tab(label)
+
+    def current_tab_param(self) -> str:
+        """Return the ``?tab=`` query value on the current URL.
+
+        The detail page persists the active section in ``?tab=`` so a hard
+        refresh reopens it; an absent parameter means the default tab.
+
+        Returns:
+            The raw ``tab`` query value, or ``""`` when the URL carries none.
+        """
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.page.url).query)
+        values = query.get("tab")
+        return values[0] if values else ""
+
+    def ensure_all_columns(self) -> None:
+        """Expand the positions table to all twelve metric columns.
+
+        The Stock tab defaults to a six-column compact view, while the
+        ``_COL_*`` indices address the EXPANDED twelve-metric layout — reading
+        one against the compact table would silently read the wrong cell (or
+        time out past the last column).  Every positions-metric reader calls
+        this first, so ``td`` indices 1..12 are valid the moment it reads.
+
+        Checking the switch is idempotent: an already-expanded table returns
+        immediately once the first full-view-only header is visible.
+        """
+        # The Stock tab must be active FIRST: the toggle lives in the positions
+        # section's own header, and switching back onto Stock remounts that
+        # section with its compact default, so expanding before pinning the tab
+        # would expand a table that is not on screen.
+        self._ensure_tab(self.TAB_STOCK)
+        header = self.page.get_by_role("columnheader", name=self._FULL_VIEW_MARKER_COLUMN, exact=True).first
+        if header.is_visible():
+            return
+        switch = self.page.get_by_label(self._ALL_COLUMNS_LABEL, exact=True).first
+        if not switch.is_visible():
+            # No toggle rendered (an empty ledger has no table to expand);
+            # the caller's row read fails loudly instead of hanging here.
+            return
+        if not switch.is_checked():
+            # MUI's Switch hides its real <input>, so the clickable surface is
+            # the wrapping FormControlLabel's text; activating that label
+            # toggles the input natively.
+            self.page.get_by_text(self._ALL_COLUMNS_LABEL, exact=True).first.click()
+        expect(header).to_be_visible(timeout=_ROW_TIMEOUT_MS)
 
     def has_basis_chip(self, label: str) -> bool:
         """Return ``True`` when the header chip shows the council-need *label*.
@@ -275,19 +391,22 @@ class UnitCampaignPage(BasePage):
         return chip.first.is_visible()
 
     # ------------------------------------------------------------------
-    # Positions table (Inventory & Custody tab)
+    # Positions table (Stock tab)
     # ------------------------------------------------------------------
 
     def position_row(self, product_name: str) -> Locator:
         """Return the positions-table row whose product cell is *product_name*.
 
-        The positions table is the only table rendered on the Inventory &
-        Custody tab (custody cards are ``Stack`` sections), so filtering body
-        rows by the exact product name is unambiguous.
+        The positions table is the only table rendered on the Stock tab (the
+        custody cards are ``Stack`` sections on their own tab), so filtering
+        body rows by the exact product name is unambiguous.  The row is
+        looked up after pinning :attr:`TAB_STOCK`, because the ledger writes
+        and the custody helpers move between the two tabs.
 
         Args:
             product_name: Exact product name (case-sensitive).
         """
+        self._ensure_tab(self.TAB_STOCK)
         return self.page.locator("tbody tr").filter(has=self.page.get_by_text(product_name, exact=True)).first
 
     def has_position(self, product_name: str) -> bool:
@@ -300,11 +419,16 @@ class UnitCampaignPage(BasePage):
 
     def has_empty_positions(self) -> bool:
         """Return ``True`` when the positions section renders its empty state."""
+        self._ensure_tab(self.TAB_STOCK)
         empty = self.page.get_by_text(self._EMPTY_POSITIONS)
         return empty.first.is_visible()
 
     def position_metric(self, product_name: str, column: int) -> int:
         """Return the integer metric *column*'s cell on *product_name*'s row.
+
+        The table is expanded first: *column* is a ``_COL_*`` index into the
+        twelve-metric layout, which the compact default view does not render.
+        :meth:`ensure_all_columns` pins :attr:`TAB_STOCK` as part of expanding.
 
         Args:
             product_name: Exact product name (case-sensitive).
@@ -314,6 +438,7 @@ class UnitCampaignPage(BasePage):
         Returns:
             The cell's integer value.
         """
+        self.ensure_all_columns()
         cell = self.position_row(product_name).locator("td").nth(column)
         return int(cell.inner_text().strip())
 
@@ -327,7 +452,25 @@ class UnitCampaignPage(BasePage):
         Returns:
             The cell's text, e.g. ``"Physical Stock: 4"``.
         """
+        self.ensure_all_columns()
         return self.position_row(product_name).locator("td").nth(column).inner_text().strip()
+
+    def _assert_position_metric(self, product_name: str, column: int, expected: int) -> None:
+        """Assert *product_name*'s *column* cell reads *expected* after a write.
+
+        The refetch can re-render the section, and a custody write leaves the
+        page on :attr:`TAB_CUSTODY`, so the tab is pinned and the expansion
+        re-asserted (idempotently) before the cell is read.
+
+        Args:
+            product_name: Exact product name (case-sensitive).
+            column: One of the ``_COL_*`` constants.
+            expected: The value the cell must carry.
+        """
+        self.ensure_all_columns()
+        expect(self.position_row(product_name).locator("td").nth(column)).to_have_text(
+            str(expected), timeout=_ROW_TIMEOUT_MS
+        )
 
     # ------------------------------------------------------------------
     # Shared dialog / select helpers
@@ -444,6 +587,7 @@ class UnitCampaignPage(BasePage):
             quantity: Units received (at least 1).
             reason: Optional free-text reason recorded with the movement.
         """
+        self.ensure_all_columns()
         row = self.position_row(product_name)
         expect(row).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         expected_physical = self.position_metric(product_name, self._COL_KERNEL_PHYSICAL) + quantity
@@ -454,9 +598,7 @@ class UnitCampaignPage(BasePage):
             dialog.get_by_label(self._REASON_LABEL).fill(reason)
         submit = self._submit_dialog(self._RECEIPT_BTN, self._RECEIPT_BTN)
         self._wait_write_settled(dialog, submit, "RecordInventoryReceipt")
-        expect(self.position_row(product_name).locator("td").nth(self._COL_KERNEL_PHYSICAL)).to_have_text(
-            str(expected_physical), timeout=_ROW_TIMEOUT_MS
-        )
+        self._assert_position_metric(product_name, self._COL_KERNEL_PHYSICAL, expected_physical)
 
     def adjust_stock(self, product_name: str, delta: int, reason: str) -> None:
         """Apply a signed stock adjustment through the *Adjust Stock* dialog.
@@ -469,6 +611,7 @@ class UnitCampaignPage(BasePage):
             delta: Signed change to kernel physical stock (e.g. ``2`` or ``-1``).
             reason: Explanation recorded with the movement (must not be blank).
         """
+        self.ensure_all_columns()
         row = self.position_row(product_name)
         expect(row).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         expected_physical = self.position_metric(product_name, self._COL_KERNEL_PHYSICAL) + delta
@@ -478,9 +621,7 @@ class UnitCampaignPage(BasePage):
         dialog.get_by_label(self._REASON_LABEL).fill(reason)
         submit = self._submit_dialog(self._ADJUST_DIALOG_TITLE, self._ADJUST_DIALOG_TITLE)
         self._wait_write_settled(dialog, submit, "AdjustInventory")
-        expect(self.position_row(product_name).locator("td").nth(self._COL_KERNEL_PHYSICAL)).to_have_text(
-            str(expected_physical), timeout=_ROW_TIMEOUT_MS
-        )
+        self._assert_position_metric(product_name, self._COL_KERNEL_PHYSICAL, expected_physical)
 
     def adjust_on_order(self, product_name: str, delta: int, reason: str = "") -> None:
         """Adjust the council on-order quantity through the *Adjust On Order* dialog.
@@ -492,6 +633,7 @@ class UnitCampaignPage(BasePage):
             delta: Signed change to the council on-order quantity.
             reason: Optional free-text reason recorded with the movement.
         """
+        self.ensure_all_columns()
         row = self.position_row(product_name)
         expect(row).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         expected_on_order = self.position_metric(product_name, self._COL_COUNCIL_ON_ORDER) + delta
@@ -502,12 +644,10 @@ class UnitCampaignPage(BasePage):
             dialog.get_by_label(self._REASON_LABEL).fill(reason)
         submit = self._submit_dialog(self._ON_ORDER_DIALOG_TITLE, self._ON_ORDER_DIALOG_TITLE)
         self._wait_write_settled(dialog, submit, "AdjustCouncilOnOrder")
-        expect(self.position_row(product_name).locator("td").nth(self._COL_COUNCIL_ON_ORDER)).to_have_text(
-            str(expected_on_order), timeout=_ROW_TIMEOUT_MS
-        )
+        self._assert_position_metric(product_name, self._COL_COUNCIL_ON_ORDER, expected_on_order)
 
     # ------------------------------------------------------------------
-    # Scout custody: issue / return-to-unit-stock
+    # Scout custody: issue / return-to-unit-stock (Scout Custody tab)
     # ------------------------------------------------------------------
 
     def custody_card(self, seller_name: str) -> Locator:
@@ -518,9 +658,13 @@ class UnitCampaignPage(BasePage):
         card's first ancestor div is the Stack carrying the header, the
         per-product rows, and the return form.
 
+        The cards live on :attr:`TAB_CUSTODY`, which this pins first: the
+        ledger writes and the positions readers move between the two tabs.
+
         Args:
             seller_name: Seller profile name shown on the card.
         """
+        self._ensure_tab(self.TAB_CUSTODY)
         header = self.page.locator("h6, p").filter(has_text=seller_name).filter(has_text=self._IN_CUSTODY_SUFFIX).first
         return header.locator("xpath=ancestor::div[1]")
 
@@ -534,6 +678,7 @@ class UnitCampaignPage(BasePage):
 
     def has_empty_custody(self) -> bool:
         """Return ``True`` when the custody section renders its empty state."""
+        self._ensure_tab(self.TAB_CUSTODY)
         empty = self.page.get_by_text(self._EMPTY_CUSTODY)
         return empty.first.is_visible()
 
@@ -549,6 +694,7 @@ class UnitCampaignPage(BasePage):
         Returns:
             The card's total custody quantity.
         """
+        self._ensure_tab(self.TAB_CUSTODY)
         header = (
             self.page.locator("h6, p")
             .filter(has_text=seller_name)
@@ -586,6 +732,14 @@ class UnitCampaignPage(BasePage):
         fills the positive whole-number quantity (and an optional reason), and
         submits; waits for the dialog to close and the snapshot to refetch.
 
+        The write crosses both inventory tabs: the kernel balance it asserts is
+        a :attr:`TAB_STOCK` metric, while the issue dialog lives on
+        :attr:`TAB_CUSTODY`.  The pre-write balance is read on Stock, the
+        dialog is driven on Custody, and the post-write balance is asserted
+        back on Stock — so this method leaves the page on :attr:`TAB_STOCK`
+        and a caller that then reads a custody card must switch to
+        :attr:`TAB_CUSTODY` (or call a custody helper, which pins it).
+
         Args:
             seller_name: Seller profile name on the roster (option label).
             product_name: Product name on a visible position row (option label).
@@ -593,6 +747,7 @@ class UnitCampaignPage(BasePage):
             reason: Optional free-text reason recorded with the movement.
         """
         expected_physical = self.position_metric(product_name, self._COL_KERNEL_PHYSICAL) - quantity
+        self._ensure_tab(self.TAB_CUSTODY)
         self.get_by_role_button(self._ISSUE_BTN).click()
         dialog = self.wait_for_dialog(self._ISSUE_DIALOG_TITLE)
         self._pick_select_option(self._SCOUT_LABEL, seller_name)
@@ -602,9 +757,7 @@ class UnitCampaignPage(BasePage):
             dialog.get_by_label(self._REASON_LABEL).fill(reason)
         submit = self._submit_dialog(self._ISSUE_DIALOG_TITLE, self._ISSUE_SUBMIT_BTN)
         self._wait_write_settled(dialog, submit, "IssueStockToScout")
-        expect(self.position_row(product_name).locator("td").nth(self._COL_KERNEL_PHYSICAL)).to_have_text(
-            str(expected_physical), timeout=_ROW_TIMEOUT_MS
-        )
+        self._assert_position_metric(product_name, self._COL_KERNEL_PHYSICAL, expected_physical)
 
     def return_to_unit_stock(self, seller_name: str, product_name: str, quantity: int, reason: str = "") -> None:
         """Return stock from a scout through the card's inline return form.
@@ -614,12 +767,19 @@ class UnitCampaignPage(BasePage):
         refetched snapshot.  The form validates the whole batch before
         submitting — an over-custody or malformed quantity is refused locally.
 
+        Like :meth:`issue_stock` this crosses both tabs (pre-write balance on
+        :attr:`TAB_STOCK`, the card's form on :attr:`TAB_CUSTODY`, the
+        post-write assertion back on :attr:`TAB_STOCK`), so it leaves the page
+        on :attr:`TAB_STOCK`.
+
         Args:
             seller_name: Seller profile name shown on the custody card.
             product_name: Product name the scout holds in custody.
             quantity: Units returned (at least 1, at most the custody balance).
             reason: Optional free-text reason recorded with the movements.
         """
+        expected_physical = self.position_metric(product_name, self._COL_KERNEL_PHYSICAL) + quantity
+        self._ensure_tab(self.TAB_CUSTODY)
         card = self.custody_card(seller_name)
         expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         field = card.get_by_label(self._RETURN_FIELD_TEMPLATE.format(product_name=product_name))
@@ -630,12 +790,9 @@ class UnitCampaignPage(BasePage):
         # The inline form has no dialog; the mutation's GraphQL response is
         # awaited directly, then the refetched snapshot settles.
         button = card.get_by_role("button", name=self._RETURN_BTN, exact=True)
-        expected_physical = self.position_metric(product_name, self._COL_KERNEL_PHYSICAL) + quantity
         self._await_inventory_write(button.click, "ReturnStockFromScout")
         self.wait_for_loading()
-        expect(self.position_row(product_name).locator("td").nth(self._COL_KERNEL_PHYSICAL)).to_have_text(
-            str(expected_physical), timeout=_ROW_TIMEOUT_MS
-        )
+        self._assert_position_metric(product_name, self._COL_KERNEL_PHYSICAL, expected_physical)
 
     # ------------------------------------------------------------------
     # Alert helpers

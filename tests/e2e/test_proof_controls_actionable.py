@@ -117,11 +117,21 @@ def test_proof_seed_unit_campaign_world(owner_page: Page, ensure_owner_catalog: 
 
 @pytest.mark.smoke
 def test_proof_inventory_actions_actionable_desktop(owner_page: Page, _module_state: dict[str, object]) -> None:
-    """Every inventory position row exposes all three action buttons, unobscured."""
+    """Every inventory position row exposes all three action buttons, unobscured.
+
+    The compact DEFAULT view is the surface proven here: six metric columns
+    plus the Actions cell, whose three ledger writes are ``Tooltip``-wrapped
+    ``IconButton``s named by ``aria-label`` — the same lookups work in the
+    expanded twelve-metric view, which the compact proof does not need.
+
+    The hard-refresh tab-persistence check rides along on the same navigation:
+    the detail page keeps the active section in ``?tab=``, so a reload must
+    reopen it rather than snapping back to the Stock default.
+    """
     seeded = _require(_module_state, "seeded")
     campaign_page = UnitCampaignPage(owner_page)
     campaign_page.goto(seeded.unit_id, seeded.unit_campaign_id)
-    campaign_page.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+    campaign_page.switch_to_tab(UnitCampaignPage.TAB_STOCK)
 
     row = campaign_page.position_row(seeded.product_name)
     expect(row).to_be_visible(timeout=15_000)
@@ -129,15 +139,28 @@ def test_proof_inventory_actions_actionable_desktop(owner_page: Page, _module_st
         expect_actionable(owner_page, row.get_by_role("button", name=action, exact=True), name=f"{action} (desktop)")
     capture_evidence(owner_page, FLOW_CONTROLS, "inventory-actions-desktop")
 
+    campaign_page.switch_to_tab(UnitCampaignPage.TAB_SHOW_SELLS)
+    assert campaign_page.current_tab_param() == "showSells", (
+        f"Show & Sells must persist as ?tab=showSells; the URL carried ?tab={campaign_page.current_tab_param()!r}"
+    )
+    assert UnitCampaignPage.TAB_QUERY[UnitCampaignPage.TAB_SHOW_SELLS] == "showSells", (
+        "TAB_QUERY has drifted from the page's ?tab= contract"
+    )
+    owner_page.reload()
+    campaign_page.wait_for_loading()
+    show_sells_tab = owner_page.get_by_role("tab", name=UnitCampaignPage.TAB_SHOW_SELLS, exact=True)
+    expect(show_sells_tab).to_have_attribute("aria-selected", "true", timeout=15_000)
+    capture_evidence(owner_page, FLOW_CONTROLS, "tab-persistence-after-reload")
+
 
 @pytest.mark.smoke
 def test_proof_inventory_actions_actionable_mobile(owner_page: Page, _module_state: dict[str, object]) -> None:
-    """The same three buttons stay actionable on a phone viewport (390x844)."""
+    """The same three icon buttons stay actionable on a phone viewport (390x844)."""
     seeded = _require(_module_state, "seeded")
     use_mobile_viewport(owner_page)
     campaign_page = UnitCampaignPage(owner_page)
     campaign_page.goto(seeded.unit_id, seeded.unit_campaign_id)
-    campaign_page.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+    campaign_page.switch_to_tab(UnitCampaignPage.TAB_STOCK)
 
     row = campaign_page.position_row(seeded.product_name)
     expect(row).to_be_visible(timeout=15_000)

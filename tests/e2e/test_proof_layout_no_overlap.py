@@ -138,10 +138,17 @@ def test_proof_seed_overlap_world(owner_page: Page, ensure_owner_catalog: None, 
 
 
 def _inventory_action_pair(seeded: SeededUnitCampaign, page: Page) -> list[tuple[str, Locator]]:
-    """Return the position row's three action buttons as named locators."""
+    """Return the position row's three action buttons as named locators.
+
+    Measured in the Stock tab's compact DEFAULT view — six metric columns plus
+    the Actions cell — which is what a user sees on arrival and where the
+    reported overlap lived.  The buttons are ``Tooltip``-wrapped
+    ``IconButton``s whose ``aria-label`` is the action name, so the same
+    lookups resolve in the expanded twelve-metric view too.
+    """
     campaign_page = UnitCampaignPage(page)
     campaign_page.goto(seeded.unit_id, seeded.unit_campaign_id)
-    campaign_page.switch_to_tab(UnitCampaignPage.TAB_INVENTORY)
+    campaign_page.switch_to_tab(UnitCampaignPage.TAB_STOCK)
     row = campaign_page.position_row(seeded.product_name)
     expect(row).to_be_visible(timeout=15_000)
     return [(action, row.get_by_role("button", name=action, exact=True)) for action in INVENTORY_ACTIONS]
@@ -149,7 +156,7 @@ def _inventory_action_pair(seeded: SeededUnitCampaign, page: Page) -> list[tuple
 
 @pytest.mark.smoke
 def test_proof_inventory_row_actions_no_overlap_desktop(owner_page: Page, _module_state: dict[str, object]) -> None:
-    """The three inventory row buttons never paint on top of each other (desktop)."""
+    """The three inventory row icon buttons never paint on top of each other (desktop)."""
     seeded = _require_seeded(_module_state)
     expect_no_pairwise_overlap(_inventory_action_pair(seeded, owner_page))
     capture_evidence(owner_page, FLOW_OVERLAP_INVENTORY, "inventory-no-overlap-desktop")
@@ -157,7 +164,7 @@ def test_proof_inventory_row_actions_no_overlap_desktop(owner_page: Page, _modul
 
 @pytest.mark.smoke
 def test_proof_inventory_row_actions_no_overlap_mobile(owner_page: Page, _module_state: dict[str, object]) -> None:
-    """The same buttons never overlap on a phone viewport (390x844)."""
+    """The same icon buttons never overlap on a phone viewport (390x844)."""
     seeded = _require_seeded(_module_state)
     use_mobile_viewport(owner_page)
     expect_no_pairwise_overlap(_inventory_action_pair(seeded, owner_page))

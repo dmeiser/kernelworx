@@ -6,16 +6,23 @@
  * Decodes the route's :unitId and :unitCampaignId, fetches GET_UNIT (for the
  * unit's display name, the campaign's metadata, and its active roster) and
  * UNIT_CAMPAIGN_INVENTORY (network-only, refetched after inventory writes),
- * and renders the campaign through MUI tabs: Inventory & Custody, Movement
- * History, Order Fulfillment, Show & Sells, We Owe, and Scout Credits.
- * Breadcrumbs lead back to /units and the unit; the header carries the
- * campaign name and year, the unit's display name, the unit's council-need
- * basis as a chip, and an Open Reports button that leads to the campaign
- * reports page for this unit and campaign.
+ * UNIT_CAMPAIGN_SHOW_AND_SELLS (the campaign's event list, which decides
+ * We Owe tab visibility), and renders the campaign through MUI tabs in
+ * workflow priority: Stock and Show & Sells lead, then Scout Custody, Order
+ * Fulfillment, Scout Credits, Movement History, and — only for campaigns that
+ * opted into it — We Owe. The active tab is persisted in the ?tab= URL
+ * search parameter (the retired 'inventory' value is accepted as a legacy
+ * alias of 'stock'), so a hard refresh or a shared link lands on the exact
+ * tab. ShowAndSellsSection refetches the event list after its writes, and the
+ * shared cache feeds this page's watcher, so enabling We Owe on an event
+ * reveals the tab without a reload. Breadcrumbs lead back to /units and the
+ * unit; the header carries the campaign name and year, the unit's display
+ * name, the unit's council-need basis as a chip, and an Open Reports button
+ * that leads to the campaign reports page for this unit and campaign.
  */
 
-import React, { useState, type SyntheticEvent } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import React, { type SyntheticEvent } from 'react';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
 import { Box, Tabs, Tab, Chip, Stack, Button } from '@mui/material';
 import {
@@ -23,12 +30,14 @@ import {
   History as MovementIcon,
   Assignment as FulfillmentIcon,
   Event as EventIcon,
+  People as PeopleIcon,
   ReceiptLong as WeOweIcon,
   Star as CreditsIcon,
 } from '@mui/icons-material';
 
 import { GET_UNIT } from '../lib/unitGraphql';
 import { UNIT_CAMPAIGN_INVENTORY } from '../lib/inventoryGraphql';
+import { UNIT_CAMPAIGN_SHOW_AND_SELLS } from '../lib/showAndSellGraphql';
 import { PageHeader } from '../components/PageHeader';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
@@ -46,14 +55,34 @@ import type {
   GqlUnitCampaign,
   GqlCouncilNeedBasis,
   GqlUnitCampaignInventoryQuery,
+  GqlUnitCampaignShowAndSellsQuery,
+  GqlShowAndSellFieldsFragment,
   GqlSplitMethod,
 } from '../types';
 
 /** The campaign inventory snapshot, as fetched by UNIT_CAMPAIGN_INVENTORY. */
 type InventorySnapshot = GqlUnitCampaignInventoryQuery['unitCampaignInventory'];
 
-/** The six tab identifiers; the order here is the tab order on screen. */
-type CampaignTabValue = 'inventory' | 'movements' | 'orders' | 'showSells' | 'weOwe' | 'credits';
+/** One Show & Sell event row, as fetched by UNIT_CAMPAIGN_SHOW_AND_SELLS. */
+type ShowAndSellEventRow = GqlShowAndSellFieldsFragment;
+
+/** The seven tab identifiers; the order here is the tab order on screen. */
+type CampaignTabValue = 'stock' | 'showSells' | 'custody' | 'orders' | 'credits' | 'movements' | 'weOwe';
+
+/** The valid ?tab= values; Stock and Show & Sells lead as the primary workflows. */
+const CAMPAIGN_TAB_VALUES = ['stock', 'showSells', 'custody', 'orders', 'credits', 'movements', 'weOwe'] as const;
+
+/**
+ * The tab from the URL: 'inventory' is the retired legacy alias of 'stock'
+ * (the two sections it once stacked are now separate tabs); anything invalid
+ * or missing falls back to 'stock'.
+ */
+const parseCampaignTab = (raw: string | null): CampaignTabValue => {
+  if (raw === 'inventory') {
+    return 'stock';
+  }
+  return CAMPAIGN_TAB_VALUES.find((value) => value === raw) ?? 'stock';
+};
 
 /** Decodes a route param, falling back to the empty string when absent. */
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
@@ -76,6 +105,11 @@ const queriedUnit = (data: { unit: GqlUnitFieldsFragment | null } | undefined): 
 /** The inventory snapshot from the inventory query result (undefined when there is no data). */
 const queriedInventory = (data: GqlUnitCampaignInventoryQuery | undefined): InventorySnapshot | undefined =>
   data?.unitCampaignInventory;
+
+/** The Show & Sell event list from the event-list query result: an empty list
+ * while loading or on error, so the We Owe tab stays hidden by default. */
+const queriedShowAndSells = (data: GqlUnitCampaignShowAndSellsQuery | undefined): ShowAndSellEventRow[] =>
+  data?.unitCampaignShowAndSells ?? [];
 
 /** The campaign matching the route param within a unit's campaigns, if any. */
 const findUnitCampaign = (
@@ -133,18 +167,24 @@ const getNotFoundMessage = (
 interface CampaignTabsProps {
   tabValue: CampaignTabValue;
   onTabChange: (event: SyntheticEvent, newValue: string) => void;
+  showWeOweTab: boolean;
 }
 
-/** The six campaign tabs. */
-const CampaignTabs: React.FC<CampaignTabsProps> = ({ tabValue, onTabChange }) => (
-  <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 3 }}>
-    <Tabs value={tabValue} onChange={onTabChange}>
-      <Tab label="Inventory & Custody" value="inventory" icon={<InventoryIcon />} iconPosition="start" />
-      <Tab label="Movement History" value="movements" icon={<MovementIcon />} iconPosition="start" />
-      <Tab label="Order Fulfillment" value="orders" icon={<FulfillmentIcon />} iconPosition="start" />
+/** The campaign tabs; the two primary workflows lead, and the scrollable
+ * bar never overflows or wraps awkwardly on narrow viewports. We Owe is an
+ * opt-in workflow, so its tab only renders for opted-in campaigns. */
+const CampaignTabs: React.FC<CampaignTabsProps> = ({ tabValue, onTabChange, showWeOweTab }) => (
+  <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }}>
+    <Tabs value={tabValue} onChange={onTabChange} variant="scrollable" scrollButtons="auto">
+      <Tab label="Stock" value="stock" icon={<InventoryIcon />} iconPosition="start" />
       <Tab label="Show & Sells" value="showSells" icon={<EventIcon />} iconPosition="start" />
-      <Tab label="We Owe" value="weOwe" icon={<WeOweIcon />} iconPosition="start" />
+      <Tab label="Scout Custody" value="custody" icon={<PeopleIcon />} iconPosition="start" />
+      <Tab label="Order Fulfillment" value="orders" icon={<FulfillmentIcon />} iconPosition="start" />
       <Tab label="Scout Credits" value="credits" icon={<CreditsIcon />} iconPosition="start" />
+      <Tab label="Movement History" value="movements" icon={<MovementIcon />} iconPosition="start" />
+      {showWeOweTab && (
+        <Tab label="We Owe" value="weOwe" icon={<WeOweIcon />} iconPosition="start" />
+      )}
     </Tabs>
   </Box>
 );
@@ -160,7 +200,7 @@ interface SecondaryTabSectionsProps {
 }
 
 /**
- * The sections behind the non-inventory tabs: Movement History, Order
+ * The sections behind the non-stock, non-custody tabs: Movement History, Order
  * Fulfillment, Show & Sells, We Owe, and Scout Credits. Keeping this split
  * keeps every function on the page within the CC 5 complexity gate.
  */
@@ -207,7 +247,9 @@ interface TabSectionsProps {
   refetchInventory: () => void;
 }
 
-/** The sections behind the active tab; inventory writes refetch the snapshot. */
+/** The sections behind the active tab; inventory writes refetch the snapshot.
+ * Stock and Scout Custody are their own tabs now (they used to stack on one
+ * page), so each renders its section alone. */
 const TabSections: React.FC<TabSectionsProps> = ({
   tab,
   unitId,
@@ -219,23 +261,25 @@ const TabSections: React.FC<TabSectionsProps> = ({
   roster,
   refetchInventory,
 }) => {
-  if (tab === 'inventory') {
+  if (tab === 'stock') {
     return (
-      <Stack spacing={2}>
-        <InventoryPositionsSection
-          unitCampaignId={unitCampaignId}
-          positions={inventory.positions}
-          councilNeedBasis={inventory.councilNeedBasis}
-          onChanged={refetchInventory}
-        />
-        <ScoutCustodySection
-          unitCampaignId={unitCampaignId}
-          scoutCustody={inventory.scoutCustody}
-          products={products}
-          roster={roster}
-          onChanged={refetchInventory}
-        />
-      </Stack>
+      <InventoryPositionsSection
+        unitCampaignId={unitCampaignId}
+        positions={inventory.positions}
+        councilNeedBasis={inventory.councilNeedBasis}
+        onChanged={refetchInventory}
+      />
+    );
+  }
+  if (tab === 'custody') {
+    return (
+      <ScoutCustodySection
+        unitCampaignId={unitCampaignId}
+        scoutCustody={inventory.scoutCustody}
+        products={products}
+        roster={roster}
+        onChanged={refetchInventory}
+      />
     );
   }
   return (
@@ -256,6 +300,7 @@ interface CampaignDetailViewProps {
   inventory: InventorySnapshot;
   campaign: GqlUnitCampaign;
   unitCampaignId: string;
+  showAndSells: ShowAndSellEventRow[];
   onBackToUnits: () => void;
   onBackToUnit: () => void;
   onOpenReports: () => void;
@@ -268,12 +313,21 @@ const CampaignDetailView: React.FC<CampaignDetailViewProps> = ({
   inventory,
   campaign,
   unitCampaignId,
+  showAndSells,
   onBackToUnits,
   onBackToUnit,
   onOpenReports,
   refetchInventory,
 }) => {
-  const [tab, setTab] = useState<CampaignTabValue>('inventory');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = parseCampaignTab(searchParams.get('tab'));
+
+  // We Owe is opt-in: the tab shows only once a campaign event has enabled it
+  // (an unloaded list counts as not opted in, so the tab stays hidden by
+  // default). A directly-opened ?tab=weOwe link keeps the tab visible, and
+  // ShowAndSellsSection's list refetch flows through the shared cache, so
+  // enabling We Owe on an event reveals the tab without a reload.
+  const hasWeOwe = showAndSells.some((event) => event.weOweEnabled) || tab === 'weOwe';
 
   const products = inventory.positions.map((position) => ({
     productId: position.productId,
@@ -287,8 +341,12 @@ const CampaignDetailView: React.FC<CampaignDetailViewProps> = ({
       sellerName: membership.sellerName,
     }));
 
+  // The tab lives in the URL (?tab=...) so refreshes and links preserve it;
+  // any other query parameters survive the update untouched.
   const handleTabChange = (_event: SyntheticEvent, newValue: string) => {
-    setTab(newValue as CampaignTabValue);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('tab', newValue);
+    setSearchParams(nextParams);
   };
 
   return (
@@ -317,7 +375,7 @@ const CampaignDetailView: React.FC<CampaignDetailViewProps> = ({
           </Stack>
         }
       />
-      <CampaignTabs tabValue={tab} onTabChange={handleTabChange} />
+      <CampaignTabs tabValue={tab} onTabChange={handleTabChange} showWeOweTab={hasWeOwe} />
       <TabSections
         tab={tab}
         unitId={unit.unitId}
@@ -351,6 +409,16 @@ export const UnitCampaignDetailPage: React.FC = () => {
   });
   const inventoryQuery = useQuery<GqlUnitCampaignInventoryQuery>(UNIT_CAMPAIGN_INVENTORY, {
     variables: { unitCampaignId },
+    fetchPolicy: 'network-only',
+  });
+  // The event list decides We Owe tab visibility. This query is auxiliary:
+  // its failure leaves the tab hidden (the safe default) and never blocks the
+  // page. ShowAndSellsSection refetches the same query+variables after its
+  // writes; the cache write feeds this watcher, so the tab appears the moment
+  // an event enables We Owe.
+  const showAndSellsQuery = useQuery<GqlUnitCampaignShowAndSellsQuery>(UNIT_CAMPAIGN_SHOW_AND_SELLS, {
+    variables: { unitCampaignId },
+    skip: !unitCampaignId,
     fetchPolicy: 'network-only',
   });
 
@@ -388,6 +456,7 @@ export const UnitCampaignDetailPage: React.FC = () => {
       inventory={pieces.inventory}
       campaign={pieces.campaign}
       unitCampaignId={unitCampaignId}
+      showAndSells={queriedShowAndSells(showAndSellsQuery.data)}
       onBackToUnits={() => {
         void navigate('/units');
       }}

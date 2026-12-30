@@ -28,8 +28,8 @@ Selector notes:
   (``ancestor::div[2]``).
 * Opportunity cards are MUI ``Card`` components (``div.MuiCard-root``),
   targeted by location-name filtering.
-* The single-day model: the create dialog's *Date* + *Start*/*End* time
-  inputs and the slot dialogs' time-only *Start*/*End* inputs are filled
+* The single-day model: the create and edit dialogs' *Date* + *Start*/*End*
+  time inputs and the slot dialogs' time-only *Start*/*End* inputs are filled
   with wall-clock strings in the UNIT's timezone (``tests.e2e.utils.unit_time``
   converts the ISO instants under test), so the submitted windows are exactly
   the requested instants regardless of the browser's timezone.  A slot's
@@ -110,8 +110,9 @@ class ShowAndSellPage(BasePage):
     TAB_SLOTS: str = "Slots & Signups"
     TAB_WORK: str = "Work Confirmation"
 
-    # Event dialogs (ShowAndSellsSection.tsx).  The edit dialog deliberately
-    # carries no Start/End inputs — the event window is fixed once scheduled.
+    # Event dialogs (ShowAndSellsSection.tsx).  The edit dialog carries the
+    # event's window as prefilled Date/Start/End inputs, so an unlocked event
+    # can be rescheduled (its slots shift onto the new date).
     _CREATE_BTN: str = "Create Show & Sell"
     _CREATE_DIALOG_TITLE: str = "Create Show & Sell"
     _EDIT_BTN: str = "Edit"
@@ -320,8 +321,9 @@ class ShowAndSellPage(BasePage):
     def open_edit_dialog(self, location_name: str) -> Locator:
         """Open the event card's *Edit Show & Sell* dialog and return it.
 
-        The dialog deliberately carries no Start/End inputs: the event window
-        is fixed once scheduled and no reschedule path exists.
+        The dialog carries the event's window as prefilled *Date*/*Start*/*End*
+        inputs (wall clock in the unit's timezone); :meth:`reschedule_event`
+        drives the full reschedule submission.
 
         Args:
             location_name: The event's location name.
@@ -334,20 +336,77 @@ class ShowAndSellPage(BasePage):
         card.get_by_role("button", name=self._EDIT_BTN, exact=True).click()
         return self.wait_for_dialog(self._EDIT_DIALOG_TITLE)
 
-    def cancel_event(self, location_name: str, reason: str) -> None:
+    def reschedule_event(self, location_name: str, start_at: str, end_at: str, rename_to: str = "") -> None:
+        """Reschedule an event through the *Edit Show & Sell* dialog.
+
+        The edit dialog carries the event's window as prefilled *Date*/*Start*/*End*
+        inputs; the new window is entered as wall-clock strings in the UNIT's
+        timezone — the same single-date resolution as :meth:`create_event` — so
+        the submitted window is exactly the requested instants, and the backend
+        shifts every slot onto the new date preserving its wall clock.
+
+        Args:
+            location_name: The event's current location name.
+            start_at: ISO UTC instant for the new window start.
+            end_at: ISO UTC instant for the new window end (must run forward).
+                Both must fall on the same calendar date in the unit's
+                timezone.
+            rename_to: Optional new location name submitted alongside the
+                reschedule; blank leaves the name untouched.
+
+        Raises:
+            ValueError: When the window crosses a calendar date in the unit's
+                timezone.
+        """
+        require_single_day(start_at, end_at, self.unit_timezone)
+        card = self.event_card(location_name)
+        expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
+        card.get_by_role("button", name=self._EDIT_BTN, exact=True).click()
+        dialog = self.wait_for_dialog(self._EDIT_DIALOG_TITLE)
+        if rename_to:
+            dialog.get_by_label(self._LOCATION_LABEL).fill(rename_to)
+        dialog.get_by_label(self._DATE_LABEL).fill(local_date(start_at, self.unit_timezone))
+        dialog.get_by_label(self._START_LABEL).fill(local_time(start_at, self.unit_timezone))
+        dialog.get_by_label(self._END_LABEL).fill(local_time(end_at, self.unit_timezone))
+        submit = dialog.get_by_role("button", name=self._EDIT_SUBMIT_BTN, exact=True)
+        with self.page.expect_response(
+            _graphql_response_for("query UnitCampaignShowAndSells"), timeout=_SETTLE_TIMEOUT_MS
+        ) as list_info:
+            with self.page.expect_response(
+                _graphql_response_for("mutation UpdateShowAndSell"), timeout=_SETTLE_TIMEOUT_MS
+            ) as mutation_info:
+                submit.click()
+            payload = mutation_info.value.json()
+            errors = payload.get("errors") or []
+            assert not errors, f"UpdateShowAndSell failed: {errors}"
+        payload = list_info.value.json()
+        errors = payload.get("errors") or []
+        assert not errors, f"UnitCampaignShowAndSells refetch failed: {errors}"
+        expect(dialog).to_be_hidden(timeout=_DIALOG_TIMEOUT_MS)
+        self.page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        rescheduled_name = rename_to or location_name
+        expect(self.event_card(rescheduled_name)).to_be_visible(timeout=_SETTLE_TIMEOUT_MS)
+        expect(self.event_card(rescheduled_name).locator("p").first).to_have_text(
+            format_window(start_at, end_at, self.unit_timezone), timeout=_SETTLE_TIMEOUT_MS
+        )
+
+    def cancel_event(self, location_name: str, reason: str = "") -> None:
         """Cancel an event through the *Cancel Show & Sell* dialog.
 
-        The dialog refuses a blank reason before submitting.
+        The reason is OPTIONAL: a non-empty *reason* is filled into the
+        dialog's *Reason* input; a blank one (the default) submits the
+        cancellation without recording any.
 
         Args:
             location_name: The event's location name.
-            reason: The cancellation reason.
+            reason: The cancellation reason; blank leaves it empty (optional).
         """
         card = self.event_card(location_name)
         expect(card).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         card.get_by_role("button", name=self._CANCEL_EVENT_BTN, exact=True).click()
         dialog = self.wait_for_dialog(self._CANCEL_DIALOG_TITLE)
-        dialog.get_by_label(self._REASON_LABEL).fill(reason)
+        if reason:
+            dialog.get_by_label(self._REASON_LABEL).fill(reason)
         submit = dialog.get_by_role("button", name=self._CANCEL_EVENT_BTN, exact=True)
         with self.page.expect_response(
             _graphql_response_for("query UnitCampaignShowAndSells"), timeout=_SETTLE_TIMEOUT_MS

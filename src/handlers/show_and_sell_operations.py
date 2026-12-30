@@ -69,6 +69,11 @@ _MSG_CANCEL_TOO_LARGE = (
     "This event has too many open allocations and active signups to cancel in a single "
     "transaction; cancel some signups or clear allocations first and retry"
 )
+_MSG_RESCHEDULE_TOO_LARGE = (
+    "This event has too many open allocations and active signups to reschedule in a single "
+    "transaction; move some signups or clear allocations first and retry"
+)
+_MSG_RESCHEDULE_DOUBLE_BOOKED = "The scout is already double-booked across the rescheduled event's slots"
 _QUERY_FIELDS = frozenset(
     {"unitCampaignShowAndSells", "showAndSellSchedule", "scoutCampaignOpportunities", "showAndSellDataset"}
     | {"unitCampaignWeOweObligations", "unitCampaignCreditSummaries", "unitCampaignDataset"}
@@ -200,8 +205,174 @@ def _we_owe_activity(pk: str, event_id: str) -> bool:
     return owed or bool(we_owe._event_we_owes(pk, event_id))
 
 
+def _reschedule_window(event: Row, arguments: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """The validated (startAt, endAt) pair when the caller actually moves the window, else None."""
+    window = ss_rules.validate_optional_event_window(arguments.get("startAt"), arguments.get("endAt"))
+    if window is None:
+        return None
+    new_start, new_end = window
+    if new_start == str(event.get("startAt", "")) and new_end == str(event.get("endAt", "")):
+        return None
+    return new_start, new_end
+
+
+def _moved_slots(old_slots: Rows, new_slots: Rows) -> List[Tuple[Row, Row]]:
+    """The (old, new) pairs of the slots whose stored window actually changed."""
+    by_id = {str(slot.get("slotId", "")): slot for slot in new_slots}
+    pairs: List[Tuple[Row, Row]] = []
+    for old in old_slots:
+        new = by_id.get(str(old.get("slotId", "")), old)
+        start_moved = str(old.get("startAt", "")) != str(new.get("startAt", ""))
+        end_moved = str(old.get("endAt", "")) != str(new.get("endAt", ""))
+        if start_moved or end_moved:
+            pairs.append((old, new))
+    return pairs
+
+
+def _reschedule_signup_moves(
+    bundle: Row, event_id: str, moved_slots: List[Tuple[Row, Row]]
+) -> Tuple[Rows, Dict[str, int]]:
+    """Every ACTIVE signup of the moved slots, each carrying its new window, plus the guard versions.
+
+    Each moved signup's new window must not overlap any of the scout's other
+    ACTIVE commitments, and the event's own moved slots must not double-book
+    one scout across two of them. Guard versions are read BEFORE the scans:
+    a concurrent commitment write between the two fails the transaction's CAS
+    instead of ordering behind it.
+    """
+    signups: Rows = []
+    for old_slot, new_slot in moved_slots:
+        slot_id = str(old_slot.get("slotId", ""))
+        prefix = f"{store._SIGNUP_PREFIX}{event_id}#{slot_id}#"
+        for row in schedule._active_signups(bundle["pk"], prefix):
+            moved = {**row, "newStartAt": str(new_slot.get("startAt", "")), "newEndAt": str(new_slot.get("endAt", ""))}
+            signups.append(moved)
+    guards = _signup_guard_versions(signups)
+    for signup in signups:
+        profile_id, slot_id = str(signup.get("profileId", "")), str(signup.get("slotId", ""))
+        schedule._require_no_commit_conflict(
+            profile_id, signup.get("newStartAt"), signup.get("newEndAt"), event_id, slot_id
+        )
+    _require_no_moved_slot_conflicts(signups)
+    return signups, guards
+
+
+def _moved_slot_commitments(signups: Rows, signup: Row) -> Rows:
+    """Synthetic ACTIVE commitment rows for the other moved slots this scout holds."""
+    profile_id, slot_id = str(signup.get("profileId", "")), str(signup.get("slotId", ""))
+    return [
+        {
+            "showAndSellId": str(row.get("showAndSellId", "")),
+            "slotId": str(row.get("slotId", "")),
+            "startAt": row.get("newStartAt"),
+            "endAt": row.get("newEndAt"),
+            "status": "ACTIVE",
+        }
+        for row in signups
+        if str(row.get("profileId", "")) == profile_id and str(row.get("slotId", "")) != slot_id
+    ]
+
+
+def _require_no_moved_slot_conflicts(signups: Rows) -> None:
+    """Refuse a scout whose moved slots' new windows double-book each other."""
+    for signup in signups:
+        siblings = _moved_slot_commitments(signups, signup)
+        conflict = ss_rules.find_conflicting_commitment(siblings, signup.get("newStartAt"), signup.get("newEndAt"))
+        if conflict is not None:
+            raise AppError(ErrorCode.CONFLICT, _MSG_RESCHEDULE_DOUBLE_BOOKED)
+
+
+def _require_reschedule_transaction_fits(open_allocs: Rows, signups: Rows, guards: Dict[str, int]) -> None:
+    """Refuse a reschedule whose transaction would exceed TransactWriteItems' 100-op bound.
+
+    The reschedule queues the event-row update (carrying the new slots), one
+    window rewrite per OPEN allocation, a commitment delete plus put per moved
+    signup, one guard bump per distinct profile, and the idempotency marker --
+    ``2 + A + 2S + G`` total, the same two fixed ops as the cancel cascade.
+    An oversized reschedule is refused as a retryable CONFLICT, never the
+    uow's internal INVALID_INPUT, so the caller can shed work and retry.
+    """
+    total = _MAX_CANCEL_FIXED_OPS + len(open_allocs) + 2 * len(signups) + len(guards)
+    if total > _MAX_TRANSACTION_ITEMS:
+        raise AppError(ErrorCode.CONFLICT, _MSG_RESCHEDULE_TOO_LARGE)
+
+
+def _reschedule_plan(bundle: Row, event: Row, arguments: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The full reschedule plan when the caller moves the event window, else None.
+
+    The plan carries the new window and slot list (the event-row update rides
+    those), the moved slots' ACTIVE signups with their guard versions, and the
+    event's OPEN allocation rows -- every conflict scan and the transaction-size
+    bound run BEFORE the transaction is built.
+    """
+    window = _reschedule_window(event, arguments)
+    if window is None:
+        return None
+    new_start, new_end = window
+    event_id = str(event.get("showAndSellId", ""))
+    old_slots = list(event.get("slots") or [])
+    unit_timezone = str(bundle["metadata"].get("timezone") or "UTC")
+    next_slots = ss_rules.plan_rescheduled_slots(
+        old_slots, str(event.get("startAt", "")), new_start, new_end, unit_timezone
+    )
+    moved = _moved_slots(old_slots, next_slots)
+    signups, guards = _reschedule_signup_moves(bundle, event_id, moved)
+    allocs = _open_allocation_rows(bundle["pk"], event_id)
+    _require_reschedule_transaction_fits(allocs, signups, guards)
+    plan: Dict[str, Any] = {
+        "startAt": new_start,
+        "endAt": new_end,
+        "slots": next_slots,
+        "signups": signups,
+        "guards": guards,
+        "allocs": allocs,
+    }
+    return plan
+
+
+def _queue_moved_commitment(unit: TransactUnitOfWork, event: Row, event_id: str, signup: Row) -> None:
+    """Replace one moved signup's commitment: delete the old-window row, put the new-window row."""
+    db_profile_id, slot_id = str(signup.get("profileId", "")), str(signup.get("slotId", ""))
+    schedule._queue_commit_delete(unit, event, event_id, slot_id, db_profile_id)
+    unit.put(
+        store._ledger().table_name,
+        schedule._commit_row(
+            db_profile_id, str(signup.get("newStartAt", "")), str(signup.get("newEndAt", "")), event_id, slot_id
+        ),
+    )
+
+
+def _queue_reschedule_allocations(
+    unit: TransactUnitOfWork, allocs: Rows, new_start: str, new_end: str, now: str
+) -> None:
+    """Queue each OPEN allocation's version-guarded rewrite onto the new event window."""
+    table = store._ledger().table_name
+    for row in allocs:
+        expected = store._int_of(row.get("version"))
+        rewritten = {**row, "startAt": new_start, "endAt": new_end, "updatedAt": now, "version": expected + 1}
+        _queue_cancelled_put(unit, table, rewritten, expected)
+
+
+def _queue_reschedule_writes(
+    unit: TransactUnitOfWork, plan: Dict[str, Any], event: Row, event_id: str, now: str
+) -> None:
+    """Queue the reschedule's commitment moves, guard bumps, and allocation window rewrites."""
+    for signup in plan["signups"]:
+        _queue_moved_commitment(unit, event, event_id, signup)
+    for profile_id, guard_version in plan["guards"].items():
+        store._queue_commit_guard_bump(unit, profile_id, guard_version, now)
+    _queue_reschedule_allocations(unit, plan["allocs"], str(plan["startAt"]), str(plan["endAt"]), now)
+
+
 def update_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
-    """Edit the event's location, split method, or we-owe flag under the version guard."""
+    """Edit the event's location, window, split method, or we-owe flag under the version guard.
+
+    A reschedule (startAt + endAt together) moves the event window and every
+    slot onto it in ONE transaction: slots shift when the unit timezone's
+    local date changes, moved slots' ACTIVE signups have their commitments
+    replaced, and the event's OPEN allocations are rewritten onto the new
+    window so the stock overlap scans always see it.
+    """
     bundle = store._event_admin_context(payment._clean_text(arguments, "showAndSellId"), caller_id)
     if (replay := store._check_replay(arguments, caller_id, "updateShowAndSell")) is not None:
         return dict(replay)
@@ -211,8 +382,13 @@ def update_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
     updates, event_id = _event_field_updates(event, arguments), str(event.get("showAndSellId", ""))
     if updates.get("weOweEnabled") is False and _we_owe_activity(bundle["pk"], event_id):
         raise AppError(ErrorCode.CONFLICT, "Cannot disable We Owe while the event has We Owe sales or obligations")
+    plan = _reschedule_plan(bundle, event, arguments)
+    if plan is not None:
+        updates["startAt"], updates["endAt"], updates["slots"] = plan["startAt"], plan["endAt"], plan["slots"]
 
     def queue(unit: TransactUnitOfWork) -> Tuple[Optional[Dict[str, Any]], None]:
+        if plan is not None:
+            _queue_reschedule_writes(unit, plan, event, event_id, now)
         store._queue_event_fields_update(unit, bundle["pk"], event_id, updates, expected_version, now)
         return store._event_view({**event, **updates, "version": expected_version + 1, "updatedAt": now}, now), None
 
@@ -388,7 +564,8 @@ def cancel_show_and_sell(arguments: Dict[str, Any], caller_id: str) -> Any:
     """Cancel an event that is not FINALIZED/CANCELLED: release allocations, cancel signups, zero slots.
 
     Cancellation is open to every unlocked status -- SCHEDULED, ACTIVE,
-    ENDED, and REOPENED (``validate_cancel_event``) -- and lands as ONE
+    ENDED, and REOPENED (``validate_cancel_event``; the reason itself is
+    optional, None or blank recording no reason) -- and lands as ONE
     transaction: the version-guarded event row, the version-guarded
     allocation releases and signup cancellations (``_queue_cancelled_put``),
     the commitment deletes with their guard bumps, and the idempotency

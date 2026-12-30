@@ -25,7 +25,7 @@ deployed stack, using only the owner persona:
   tab refuses finalization.
 
 The pre-start cancellation path stays covered by
-``test_smoke_show_sell_schedule_and_ics.py::test_pre_start_cancellation_and_no_reschedule``;
+``test_smoke_show_sell_schedule_and_ics.py::test_reschedule_and_pre_start_cancellation``;
 this module owns the mid-event path and the cancellation state matrix's
 browser-visible half.
 

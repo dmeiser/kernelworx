@@ -1,8 +1,11 @@
 /**
  * Tests for InventoryPositionsSection (Show & Sell, slice 3).
  *
- * Covers the empty state, the §4.1 metric row (council-need primary/secondary
- * labels follow the unit's basis), and the three ledger writes —
+ * Covers the empty state, the compact default table (the focused columns and
+ * the primary council need), the "Show all columns" toggle revealing every
+ * §4.1 metric column (council-need primary/secondary labels follow the unit's
+ * basis), the three ledger-write action icon buttons (exact accessible names
+ * and SVG icons), and the three ledger writes —
  * RECORD_INVENTORY_RECEIPT, ADJUST_INVENTORY (reason required), and
  * ADJUST_COUNCIL_ON_ORDER — each opened through the shared position-action
  * dialog: quantity/delta validation messages, the required-reason guard,
@@ -154,15 +157,72 @@ describe('InventoryPositionsSection', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
-  test('renders every §4.1 metric with council needs on the basis reading', () => {
+  test('the default compact table shows the focused columns and the primary council need', () => {
     renderSection([makePosition()]);
 
     expect(screen.getByText('Popcorn')).toBeInTheDocument();
-    expect(screen.getByText('Kernel Physical')).toBeInTheDocument();
-    expect(screen.getByText('Council On Order')).toBeInTheDocument();
-    // PHYSICAL_STOCK basis: the physical reading is the primary highlight.
+    // The focused compact columns lead; the wide §4.1 ledger stays behind the
+    // "Show all columns" toggle.
+    expect(screen.getByRole('columnheader', { name: /^On Hand$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Available$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Assigned$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^With Scouts$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Council Need$/ })).toBeInTheDocument();
+    // PHYSICAL_STOCK basis: the physical reading is the primary highlight; the
+    // secondary reading stays hidden until the toggle reveals it.
+    expect(screen.getByText(/Physical Stock: 4/)).toBeInTheDocument();
+    expect(screen.queryByText(/After Assignments: 6/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: /^Sold in Possession$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: /^Assignment Overage$/ })).not.toBeInTheDocument();
+  });
+
+  test('the default compact table stays narrow: Product + five focused columns + Actions', () => {
+    renderSection([makePosition()]);
+
+    // Product + On Hand + Available + Assigned + With Scouts + Council Need + Actions.
+    expect(screen.getAllByRole('columnheader')).toHaveLength(7);
+  });
+
+  test('the "Show all columns" toggle reveals every §4.1 metric column', async () => {
+    const user = userEvent.setup();
+    renderSection([makePosition()]);
+
+    expect(screen.getAllByRole('columnheader')).toHaveLength(7);
+
+    await user.click(screen.getByRole('switch', { name: /show all columns/i }));
+
+    // Product + all twelve §4.1 metric columns + Actions.
+    expect(screen.getAllByRole('columnheader')).toHaveLength(14);
+    expect(screen.getByRole('columnheader', { name: /^Kernel Physical$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Sold in Possession$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Sellable$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Assigned$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Unassigned$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Assignment Overage$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^With Scout$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Total Unit-Owned$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Council On Order$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Unfulfilled Demand$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Council Need \(primary\)$/ })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: /^Council Need \(secondary\)$/ })).toBeInTheDocument();
+    // The detailed row shows BOTH council-need readings.
     expect(screen.getByText(/Physical Stock: 4/)).toBeInTheDocument();
     expect(screen.getByText(/After Assignments: 6/)).toBeInTheDocument();
+  });
+
+  test('the three ledger writes render as compact icon buttons with their exact accessible names', () => {
+    renderSection([makePosition()]);
+
+    const actions = [
+      { name: /^record receipt$/i, ariaLabel: 'Record Receipt' },
+      { name: /^adjust stock$/i, ariaLabel: 'Adjust Stock' },
+      { name: /^adjust on order$/i, ariaLabel: 'Adjust On Order' },
+    ];
+    for (const { name, ariaLabel } of actions) {
+      const button = screen.getByRole('button', { name });
+      expect(button).toHaveAttribute('aria-label', ariaLabel);
+      expect(button.querySelector('svg')).toBeInTheDocument();
+    }
   });
 
   test('pins the Product column to the left so identity survives horizontal scroll', () => {
@@ -181,15 +241,21 @@ describe('InventoryPositionsSection', () => {
     expect(productCell).toHaveStyle({ zIndex: '2', backgroundColor: '#ffffff' });
   });
 
-  test('preserves the wide scrollable ledger: all metric columns and the nowrap actions remain', () => {
+  test('preserves the wide ledger behind the toggle: the nowrap action icons remain in both modes', async () => {
+    const user = userEvent.setup();
     renderSection([makePosition()]);
 
-    // The table keeps its full width (Product + 12 metric columns + Actions), so
-    // the TableContainer's horizontal scroll is still what reveals the metrics —
-    // the sticky Product column is the fix for identity, not a reason to crush it.
-    const headerCells = screen.getAllByRole('columnheader');
-    expect(headerCells).toHaveLength(14);
-    // The three ledger writes stay on one line (nowrap) in the Actions column.
+    // The three ledger writes stay on one line (nowrap) as icon buttons in the
+    // compact default...
+    expect(screen.getByRole('button', { name: /^record receipt$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^adjust stock$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^adjust on order$/i })).toBeInTheDocument();
+
+    // ...and in the detailed mode the TableContainer's horizontal scroll is
+    // still what reveals the metrics — the sticky Product column is the fix
+    // for identity, not a reason to crush it.
+    await user.click(screen.getByRole('switch', { name: /show all columns/i }));
+    expect(screen.getAllByRole('columnheader')).toHaveLength(14);
     expect(screen.getByRole('button', { name: /^record receipt$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^adjust stock$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^adjust on order$/i })).toBeInTheDocument();
@@ -198,8 +264,10 @@ describe('InventoryPositionsSection', () => {
   test('the AFTER_ASSIGNMENTS basis makes the other reading primary', () => {
     renderSection([makePosition()], [], vi.fn(), 'AFTER_ASSIGNMENTS');
 
+    // Compact mode shows the primary reading only: with the basis flipped, the
+    // After Assignments reading is primary and the physical reading hides.
     expect(screen.getByText(/After Assignments: 6/)).toBeInTheDocument();
-    expect(screen.getByText(/Physical Stock: 4/)).toBeInTheDocument();
+    expect(screen.queryByText(/Physical Stock: 4/)).not.toBeInTheDocument();
   });
 
   test('records a receipt with a reason and refreshes the snapshot', async () => {

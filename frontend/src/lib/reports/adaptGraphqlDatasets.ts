@@ -116,6 +116,7 @@ function toEventInput(event: RawEvent, sales: RawSale[], signups: RawSignup[], f
     endAt: event.endAt,
     status: event.status,
     effectiveStatus: event.effectiveStatus,
+    weOweEnabled: event.weOweEnabled,
     approvedFinalizationId: event.approvedFinalizationId ?? null,
     sales: ownSales.map(toSaleInput),
     signups: ownSignups.map(toSignupInput),

@@ -2579,7 +2579,7 @@ input CreateShowAndSellInput {
   idempotencyKey: String!
 }
 
-"""Input for updateShowAndSell. Edits a scheduled or active event; the event's time window is immutable once created."""
+"""Input for updateShowAndSell. Edits a scheduled or active event, including rescheduling its window. startAt and endAt must be provided together when rescheduling: when the unit timezone's local date changes, every slot shifts onto the new date preserving its local wall-clock times (shifted slots bump their version); a slot that would fall outside the updated window or double-book a signed-up scout refuses the reschedule with a CONFLICT, and the event's open stock allocations are rewritten onto the new window in the same transaction."""
 input UpdateShowAndSellInput {
   """The event to update."""
   showAndSellId: ID!
@@ -2587,6 +2587,10 @@ input UpdateShowAndSellInput {
   locationName: String
   """The event's new street address, when changing it."""
   address: String
+  """The event's new window opening instant; required together with endAt when rescheduling."""
+  startAt: AWSDateTime
+  """The event's new window closing instant; required together with startAt when rescheduling."""
+  endAt: AWSDateTime
   """The event's new split method, when changing it."""
   splitMethod: SplitMethod
   """Whether the event now reserves stock for we-owe obligations, when changing it."""
@@ -2603,8 +2607,8 @@ input CancelShowAndSellInput {
   showAndSellId: ID!
   """The event version the caller read; the write is refused when it is stale."""
   expectedVersion: Int!
-  """Free-text reason; required because a cancellation must be explainable."""
-  reason: String!
+  """Optional free-text reason for cancelling the event; may be omitted or blank."""
+  reason: String
   """A client-chosen key that makes the cancellation idempotent across retries."""
   idempotencyKey: String!
 }
@@ -3450,14 +3454,14 @@ type Mutation {
     """The event's unit campaign, location, window, and idempotency key."""
     input: CreateShowAndSellInput!
   ): ShowAndSell!
-  """Edit a scheduled or active Show & Sell event's location, split method, or we-owe flag. Returns the updated event."""
+  """Edit a scheduled or active Show & Sell event's location, window (reschedule), split method, or we-owe flag. Returns the updated event."""
   updateShowAndSell(
-    """The event ID, expected version, fields to update, and idempotency key."""
+    """The event ID, expected version, fields to update (including the optional reschedule window), and idempotency key."""
     input: UpdateShowAndSellInput!
   ): ShowAndSell!
-  """Cancel a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED) and release its allocations. Returns the updated event."""
+  """Cancel a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED) and release its allocations. The cancellation reason is optional. Returns the updated event."""
   cancelShowAndSell(
-    """The event ID, expected version, cancellation reason, and idempotency key."""
+    """The event ID, expected version, optional cancellation reason, and idempotency key."""
     input: CancelShowAndSellInput!
   ): ShowAndSell!
   """Assign kernel stock to the event's products; over-assignment lands with warnings. Returns the updated event with its allocations, positions, and warnings."""

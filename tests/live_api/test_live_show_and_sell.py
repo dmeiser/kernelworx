@@ -60,6 +60,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import boto3
 import pytest
@@ -87,6 +88,7 @@ _SCOUT_COMMIT_PK = "SCOUT_COMMIT#"
 
 # AWSDateTime-compatible timestamp format for event/slot windows.
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+_CANONICAL_TS = "%Y-%m-%dT%H:%M:%S.%fZ"  # the format the domain canonicalizes and the API stores
 
 # The keys a participant response must NEVER carry at any depth: stock
 # quantities, buyer identity, confirmation actors, other-scout data, and
@@ -504,6 +506,26 @@ _CANCEL_EVENT = """mutation CancelShowAndSell($input: CancelShowAndSellInput!) {
   }
 }"""
 
+_UPDATE_EVENT = """mutation UpdateShowAndSell($input: UpdateShowAndSellInput!) {
+  updateShowAndSell(input: $input) {
+    showAndSellId
+    startAt
+    endAt
+    status
+    effectiveStatus
+    version
+    slots {
+      slotId
+      label
+      startAt
+      endAt
+      capacity
+      activeCount
+      version
+    }
+  }
+}"""
+
 _ASSIGN = """mutation AssignShowAndSellInventory($input: AssignShowAndSellInventoryInput!) {
   assignShowAndSellInventory(input: $input) {
     event {
@@ -627,6 +649,62 @@ def _schedule(client: LiveGraphQLClient, show_and_sell_id: str) -> dict[str, Any
 def _event_version(client: LiveGraphQLClient, show_and_sell_id: str) -> int:
     """The event's current version, read through the admin schedule view."""
     return int(_schedule(client, show_and_sell_id)["event"]["version"])
+
+
+def _wall_window_on_next_date(start_at: str, end_at: str) -> tuple[str, str]:
+    """The same wall-clock window resolved onto the next America/Chicago date.
+
+    The live stack's unit runs America/Chicago, so rescheduling the window
+    onto the next local date shifts every slot's wall time onto that date --
+    a deterministic cross-date reschedule for the test. The start lands on
+    the target date's wall time; the end preserves the exact span (an
+    instant offset, so a window that crosses local midnight stays a window
+    that crosses local midnight on the new date). Both instants come back
+    canonicalized, the format the API stores and returns.
+    """
+    zone = ZoneInfo("America/Chicago")
+    start = datetime.fromisoformat(start_at.replace("Z", "+00:00"))
+    end = datetime.fromisoformat(end_at.replace("Z", "+00:00"))
+    local = start.astimezone(zone)
+    target = local.date() + timedelta(days=1)
+    new_start = local.replace(year=target.year, month=target.month, day=target.day)
+    new_end = new_start.astimezone(timezone.utc) + (end - start)
+    fmt_start = new_start.astimezone(timezone.utc).strftime(_CANONICAL_TS)
+    fmt_end = new_end.astimezone(timezone.utc).strftime(_CANONICAL_TS)
+    return fmt_start, fmt_end
+
+
+def _scout_commitments(stack: _ShowAndSellStack, profile_id: str, event_id: str, slot_id: str) -> list[dict[str, Any]]:
+    """The scout's commitment rows for one event+slot, read straight from the ledger.
+
+    The commitment's sort key carries the slot's stored start instant, so a
+    reschedule moves it to a new key; the partition query finds whatever
+    carries the event+slot pair regardless of the key's window stamp.
+    """
+    table = stack.cleaner.ledger_table()
+    if table is None:
+        raise RuntimeError("UNIT_CAMPAIGN_LEDGER_TABLE_NAME is unset; cannot read commitments")
+    response = table.query(
+        KeyConditionExpression="pk = :pk",
+        ExpressionAttributeValues={":pk": f"{_SCOUT_COMMIT_PK}{profile_id}"},
+    )
+    return [
+        item
+        for item in response.get("Items", [])
+        if item.get("showAndSellId") == event_id and item.get("slotId") == slot_id
+    ]
+
+
+def _allocation_row(stack: _ShowAndSellStack, event_id: str, product_id: str) -> dict[str, Any]:
+    """One event allocation row read straight from the ledger (the window the reschedule rewrote)."""
+    table = stack.cleaner.ledger_table()
+    if table is None:
+        raise RuntimeError("UNIT_CAMPAIGN_LEDGER_TABLE_NAME is unset; cannot read allocations")
+    response = table.get_item(Key={"pk": stack.unit_campaign_id, "sk": f"ALLOC#{product_id}#{event_id}"})
+    item = response.get("Item")
+    if item is None:
+        raise AssertionError(f"no allocation row for {product_id} on {event_id}")
+    return item
 
 
 def _create_event(
@@ -2036,6 +2114,28 @@ class TestEventLifecycle:
 
     @pytest.mark.live_api
     @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_cancellation_without_reason_records_none(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # The cancellation reason is optional: omitting the field entirely
+        # cancels cleanly and records no reason (the response carries null).
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(1000), _at_offset(1120))
+        event_id = str(event["showAndSellId"])
+        cancel = stack.owner.execute(
+            _CANCEL_EVENT,
+            {
+                "input": {
+                    "showAndSellId": event_id,
+                    "expectedVersion": int(event["version"]),
+                    "idempotencyKey": _idem(),
+                }
+            },
+        )
+        assert cancel.is_ok, f"the reason-less cancellation failed: {cancel.raw_body[:500]}"
+        assert cancel.data["cancelShowAndSell"]["status"] == "CANCELLED"
+        assert cancel.data["cancelShowAndSell"]["cancellationReason"] is None
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
     def test_active_event_cancellation_releases_allocations_and_signups(
         self, show_and_sell_stack: _ShowAndSellStack
     ) -> None:
@@ -2314,3 +2414,78 @@ class TestEventLifecycle:
             },
         )
         _expect_error(refused, "CONFLICT")
+
+
+class TestEventReschedule:
+    """Rescheduling moves the event window, the slot, the commitment, and the allocation.
+
+    The unit runs America/Chicago: the reschedule targets the next local
+    date, so the slot's wall time shifts onto the new date (version bumped),
+    the scout's commitment follows the shifted window, and the OPEN
+    allocation's window rides the new event window -- one transaction, proven
+    through the deployed stack. The signup itself survives the move.
+    """
+
+    @pytest.mark.live_api
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_reschedule_moves_the_window_slot_commitment_and_allocation(
+        self, show_and_sell_stack: _ShowAndSellStack
+    ) -> None:
+        stack = show_and_sell_stack
+        _receipt(stack.owner, stack.unit_campaign_id, stack.caramel_id, 2, "Reschedule stock")
+        old_start, old_end = _at_offset(1000), _at_offset(1120)
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, old_start, old_end)
+        event_id = str(event["showAndSellId"])
+        assert event["effectiveStatus"] == "SCHEDULED", f"the event is not scheduled: {event!r}"
+        slot_start, slot_end = _at_offset(1010), _at_offset(1070)
+        slot_event = _upsert_slot(stack.owner, event_id, slot_start, slot_end, 2, int(event["version"]))
+        slot_id = str(slot_event["slots"][0]["slotId"])
+        _assign(stack.owner, event_id, stack.caramel_id, 2, _event_version(stack.owner, event_id))
+        _signup(stack.contributor, event_id, slot_id, stack.scout_profile_id, stack.scout_campaign_id)
+        # The new window is the old window's wall time on the next local date:
+        # a deterministic cross-date reschedule for a Chicago unit.
+        new_start, new_end = _wall_window_on_next_date(old_start, old_end)
+        updated = expect_data(
+            stack.owner.execute(
+                _UPDATE_EVENT,
+                {
+                    "input": {
+                        "showAndSellId": event_id,
+                        "startAt": new_start,
+                        "endAt": new_end,
+                        "expectedVersion": _event_version(stack.owner, event_id),
+                        "idempotencyKey": _idem(),
+                    }
+                },
+            ),
+            "updateShowAndSell",
+        )
+        assert updated["startAt"] == new_start
+        assert updated["endAt"] == new_end
+        assert updated["version"] == int(event["version"]) + 1
+        # The slot shifted onto the new date: same wall time, bumped version,
+        # still inside the new window, same duration.
+        listed = _event_slots(stack.owner, event_id)
+        slot = _slot_of(listed, slot_id)
+        assert slot["version"] == 2, "the shifted slot did not bump its version"
+        assert slot["startAt"] != slot_event["slots"][0]["startAt"], "the slot did not move"
+        assert slot_duration(stack.owner, event_id, slot_id) == 60, "the slot's duration changed"
+        slot_begin = datetime.fromisoformat(str(slot["startAt"]).replace("Z", "+00:00"))
+        slot_finish = datetime.fromisoformat(str(slot["endAt"]).replace("Z", "+00:00"))
+        window_begin = datetime.fromisoformat(new_start.replace("Z", "+00:00"))
+        window_finish = datetime.fromisoformat(new_end.replace("Z", "+00:00"))
+        assert window_begin <= slot_begin and slot_finish <= window_finish, (
+            f"the shifted slot left the new window: {slot!r}"
+        )
+        # The signup survived and its commitment now carries the shifted window.
+        view = _schedule(stack.owner, event_id)
+        assert view["signups"][0]["status"] == "ACTIVE", "the reschedule lost the signup"
+        commitments = _scout_commitments(stack, stack.scout_profile_id, event_id, slot_id)
+        assert len(commitments) == 1, f"the commitment did not follow the slot: {commitments!r}"
+        assert commitments[0]["startAt"] == slot["startAt"]
+        assert commitments[0]["endAt"] == slot["endAt"]
+        # The OPEN allocation's window rode the new event window.
+        alloc = _allocation_row(stack, event_id, stack.caramel_id)
+        assert alloc["startAt"] == new_start
+        assert alloc["endAt"] == new_end
+        assert alloc["status"] == "OPEN"

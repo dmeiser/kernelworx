@@ -1,7 +1,9 @@
 /**
  * ReportPanels.test.tsx - UnitReportsPanel + ScoutReportPanel (Slice 6A).
  *
- * Covers every tab, every we-owe filter value, the empty AND populated state
+ * Covers every tab, the We Owe tab's opt-in visibility (hidden for campaigns
+ * without obligations, clean fallback when the dataset switches away from it
+ * mid-session), every we-owe filter value, the empty AND populated state
  * of every table, BOTH council-need bases (SS-SM-10 keeps both need columns
  * visible and annotates the primary one), the joined/unjoined Scout states,
  * the participant-safe credit table (ZERO finalization IDs), the .ics download
@@ -842,13 +844,71 @@ describe('UnitReportsPanel', () => {
       expect(lastXlsxSheets().map((sheet) => sheet.name)).toEqual(['We-Owe Obligations', 'We-Owe Totals']);
     });
 
-    it('shows the empty state when no obligation matches', async () => {
-      renderUnitPanel(emptyDataset());
+    it('shows the empty state when no obligation matches the selected filter', async () => {
+      renderUnitPanel(populatedDataset({ weOweObligations: [obligation()] }));
       await openUnitTab('unit-report-tab-we-owe');
+
+      const user = userEvent.setup();
+      await user.click(screen.getByRole('combobox', { name: /we owe status/i }));
+      await user.click(await screen.findByRole('option', { name: 'Closed' }));
 
       expect(screen.getByText('No We Owe obligations matching this filter.')).toBeInTheDocument();
       expect(screen.getByText('Open: 0')).toBeInTheDocument();
       expect(screen.getByText('Total Value: $0.00')).toBeInTheDocument();
+    });
+
+    it('hides the We Owe tab when the campaign carries no obligations', () => {
+      renderUnitPanel(populatedDataset({ weOweObligations: [] }));
+
+      expect(screen.queryByTestId('unit-report-tab-we-owe')).not.toBeInTheDocument();
+      expect(screen.getAllByRole('tab')).toHaveLength(3);
+      expect(screen.getByTestId('unit-report-tab-show-sell')).toBeInTheDocument();
+      expect(screen.getByTestId('unit-report-tab-seller')).toBeInTheDocument();
+      expect(screen.getByTestId('unit-report-tab-inventory')).toBeInTheDocument();
+    });
+
+    it('keeps the We Owe tab when the campaign carries obligations', () => {
+      renderUnitPanel(populatedDataset());
+
+      expect(screen.getByTestId('unit-report-tab-we-owe')).toBeInTheDocument();
+      expect(screen.getAllByRole('tab')).toHaveLength(4);
+    });
+
+    it('keeps the We Owe tab when an event opted into We Owe even before any obligation exists', () => {
+      const ds = populatedDataset({ weOweObligations: [] });
+      ds.events = [{ ...ds.events[0], weOweEnabled: true }];
+      renderUnitPanel(ds);
+
+      expect(screen.getByTestId('unit-report-tab-we-owe')).toBeInTheDocument();
+      expect(screen.getAllByRole('tab')).toHaveLength(4);
+    });
+
+    it('falls back to Show & Sell when the dataset switches to a non-We-Owe campaign on the We Owe tab', async () => {
+      const onRefresh = vi.fn();
+      const { rerender } = render(
+        <UnitReportsPanel
+          dataset={populatedDataset()}
+          orderLines={populatedOrderLines}
+          generatedAt={GENERATED_AT}
+          onRefresh={onRefresh}
+        />,
+      );
+      await openUnitTab('unit-report-tab-we-owe');
+      expect(screen.getByText('Open: 1')).toBeInTheDocument();
+
+      rerender(
+        <UnitReportsPanel
+          dataset={populatedDataset({ weOweObligations: [] })}
+          orderLines={populatedOrderLines}
+          generatedAt={GENERATED_AT}
+          onRefresh={onRefresh}
+        />,
+      );
+
+      expect(screen.queryByTestId('unit-report-tab-we-owe')).not.toBeInTheDocument();
+      expect(screen.getByTestId('unit-report-tab-show-sell')).toHaveAttribute('aria-selected', 'true');
+      expect(screen.getByText('Total Pool: $50.00')).toBeInTheDocument();
+      expect(screen.queryByText('We Owe Status')).not.toBeInTheDocument();
     });
   });
 

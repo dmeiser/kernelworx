@@ -1050,10 +1050,10 @@ FLOWS: tuple[Flow, ...] = (
     ),
     Flow(
         "FLOW-SS-05",
-        "Pre-start cancellation, no reschedule",
+        "Reschedule event & pre-start cancellation",
         "show-sell",
         ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
-        ("test_smoke_show_sell_schedule_and_ics.py::test_pre_start_cancellation_and_no_reschedule",),
+        ("test_smoke_show_sell_schedule_and_ics.py::test_reschedule_and_pre_start_cancellation",),
         "proven",
         "",
     ),

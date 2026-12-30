@@ -2,15 +2,18 @@
  * InventoryPositionsSection - one unit campaign's inventory ledger positions
  * (Show & Sell, slice 3).
  *
- * Renders every §4.1 metric of each product position as a MUI table row —
- * Kernel Physical, Sold in Possession, Sellable, Assigned, Unassigned,
- * Assignment Overage, With Scout, Total Unit-Owned, Council On Order,
- * Unfulfilled Demand, and BOTH council needs (the unit's basis reading is the
- * primary highlight via getCouncilNeedsSummary; the other reading stays
- * visible as the secondary) — and hosts three ledger writes, each opened as a
- * clean dialog that validates cleanly, reuses one idempotency key per dialog
- * open/payload, surfaces mutation errors inside the dialog via an Alert, and
- * calls onChanged on success:
+ * Renders each product position as a MUI table row in one of two widths:
+ * a compact default (Product, On Hand, Available, Assigned, With Scouts, and
+ * the primary council need — the unit's basis reading via
+ * getCouncilNeedsSummary) plus the three ledger-write action icon buttons,
+ * and — behind a "Show all columns" toggle — every §4.1 metric column of the
+ * position (Kernel Physical, Sold in Possession, Sellable, Assigned,
+ * Unassigned, Assignment Overage, With Scout, Total Unit-Owned, Council On
+ * Order, Unfulfilled Demand, and BOTH council needs: the unit's basis reading
+ * is the primary highlight, the other reading stays visible as the secondary).
+ * The three ledger writes each open as a clean dialog that validates cleanly,
+ * reuses one idempotency key per dialog open/payload, surfaces mutation errors
+ * inside the dialog via an Alert, and calls onChanged on success:
  *
  * - Record Receipt -> RECORD_INVENTORY_RECEIPT (positive whole-number
  *   quantity, optional reason)
@@ -29,7 +32,10 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
+  IconButton,
   Stack,
+  Switch,
   Table,
   TableContainer,
   TableHead,
@@ -37,8 +43,10 @@ import {
   TableCell,
   TableBody,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
+import { AddBox, LocalShipping, Tune } from '@mui/icons-material';
 
 import {
   RECORD_INVENTORY_RECEIPT,
@@ -252,7 +260,7 @@ const PositionActionDialog: React.FC<PositionActionDialogProps> = ({
   );
 };
 
-/** The §4.1 metric cells one position row carries, council needs included. */
+/** The §4.1 metric cells one detailed position row carries, council needs included. */
 const POSITION_METRIC_COLUMNS = [
   'Kernel Physical',
   'Sold in Possession',
@@ -267,6 +275,13 @@ const POSITION_METRIC_COLUMNS = [
   'Council Need (primary)',
   'Council Need (secondary)',
 ] as const;
+
+/**
+ * The compact ledger's focused metric columns: the on-hand reading, the
+ * unassigned/assigned split, what scouts carry, and the primary council need.
+ * The full §4.1 column set stays one toggle away.
+ */
+const COMPACT_METRIC_COLUMNS = ['On Hand', 'Available', 'Assigned', 'With Scouts', 'Council Need'] as const;
 
 // The Product column is each row's identity. With 13 metric columns the table is
 // far wider than the viewport and scrolls horizontally, so Product is pinned to
@@ -288,8 +303,59 @@ interface PositionRowProps {
   onAction: (position: GqlInventoryPositionFieldsFragment, action: PositionAction) => void;
 }
 
-/** One position row: every metric plus the three action buttons. */
-const PositionRow: React.FC<PositionRowProps> = ({ position, councilNeedBasis, onAction }) => {
+interface PositionActionButtonsProps {
+  position: GqlInventoryPositionFieldsFragment;
+  onAction: (position: GqlInventoryPositionFieldsFragment, action: PositionAction) => void;
+}
+
+/**
+ * The three ledger writes as compact icon buttons. The aria-labels keep the
+ * exact action names ("Record Receipt", "Adjust Stock", "Adjust On Order") as
+ * the accessible names, and the nowrap Stack keeps the trio on one line at
+ * every viewport width — the table scrolls instead of overlapping them.
+ */
+const PositionActionButtons: React.FC<PositionActionButtonsProps> = ({ position, onAction }) => (
+  <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'nowrap', justifyContent: 'flex-end' }}>
+    <Tooltip title="Record Receipt">
+      <IconButton size="small" color="primary" aria-label="Record Receipt" onClick={() => onAction(position, 'receipt')}>
+        <AddBox />
+      </IconButton>
+    </Tooltip>
+    <Tooltip title="Adjust Stock">
+      <IconButton size="small" aria-label="Adjust Stock" onClick={() => onAction(position, 'adjust')}>
+        <Tune />
+      </IconButton>
+    </Tooltip>
+    <Tooltip title="Adjust On Order">
+      <IconButton size="small" aria-label="Adjust On Order" onClick={() => onAction(position, 'onOrder')}>
+        <LocalShipping />
+      </IconButton>
+    </Tooltip>
+  </Stack>
+);
+
+/** One compact row: the focused columns plus the primary council need. */
+const CompactPositionRow: React.FC<PositionRowProps> = ({ position, councilNeedBasis, onAction }) => {
+  const summary = getCouncilNeedsSummary(position, councilNeedBasis);
+  return (
+    <TableRow key={position.productId}>
+      <TableCell style={STICKY_PRODUCT_BODY_STYLE}>{position.productName}</TableCell>
+      <TableCell align="right">{position.kernelPhysicalQty}</TableCell>
+      <TableCell align="right">{position.unassignedKernelQty}</TableCell>
+      <TableCell align="right">{position.assignedOpenQty}</TableCell>
+      <TableCell align="right">{position.withScoutQty}</TableCell>
+      <TableCell align="right" sx={{ fontWeight: 600, color: 'primary.main' }}>
+        {`${summary.primaryLabel}: ${summary.primaryQty}`}
+      </TableCell>
+      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+        <PositionActionButtons position={position} onAction={onAction} />
+      </TableCell>
+    </TableRow>
+  );
+};
+
+/** One detailed row: every §4.1 metric column plus the three action buttons. */
+const DetailedPositionRow: React.FC<PositionRowProps> = ({ position, councilNeedBasis, onAction }) => {
   const summary = getCouncilNeedsSummary(position, councilNeedBasis);
   return (
     <TableRow key={position.productId}>
@@ -311,20 +377,7 @@ const PositionRow: React.FC<PositionRowProps> = ({ position, councilNeedBasis, o
         {`${summary.secondaryLabel}: ${summary.secondaryQty}`}
       </TableCell>
       <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-        {/* nowrap keeps the three labels on one line: the table's min-content
-            sizing then refuses to crush this column below the buttons' full
-            width, and the TableContainer scrolls instead of overlapping them. */}
-        <Stack direction="row" spacing={1} sx={{ flexWrap: 'nowrap', justifyContent: 'flex-end' }}>
-          <Button size="small" onClick={() => onAction(position, 'receipt')}>
-            Record Receipt
-          </Button>
-          <Button size="small" onClick={() => onAction(position, 'adjust')}>
-            Adjust Stock
-          </Button>
-          <Button size="small" onClick={() => onAction(position, 'onOrder')}>
-            Adjust On Order
-          </Button>
-        </Stack>
+        <PositionActionButtons position={position} onAction={onAction} />
       </TableCell>
     </TableRow>
   );
@@ -334,33 +387,61 @@ interface PositionsTableProps {
   positions: GqlInventoryPositionFieldsFragment[];
   councilNeedBasis: CouncilNeedBasis;
   onAction: (position: GqlInventoryPositionFieldsFragment, action: PositionAction) => void;
+  showAllColumns: boolean;
 }
 
-/** The product-level metrics table: one row per inventory position. */
-const PositionsTable: React.FC<PositionsTableProps> = ({ positions, councilNeedBasis, onAction }) => (
-  <TableContainer sx={{ overflowX: 'auto' }}>
-    {/* border-collapse: separate (spacing 0) is what makes position: sticky work
-        reliably on table cells; the table has no cell borders, so the rendering
-        is otherwise unchanged. */}
-    <Table size="small" sx={{ borderCollapse: 'separate', borderSpacing: 0 }}>
-      <TableHead>
-        <TableRow>
-          <TableCell style={STICKY_PRODUCT_HEADER_STYLE}>Product</TableCell>
-          {POSITION_METRIC_COLUMNS.map((column) => (
-            <TableCell key={column} align="right">
-              {column}
-            </TableCell>
+/** The product-level metrics table: compact by default, every §4.1 column on toggle. */
+const PositionsTable: React.FC<PositionsTableProps> = ({
+  positions,
+  councilNeedBasis,
+  onAction,
+  showAllColumns,
+}) => {
+  const PositionRowComponent = showAllColumns ? DetailedPositionRow : CompactPositionRow;
+  const metricColumns = showAllColumns ? POSITION_METRIC_COLUMNS : COMPACT_METRIC_COLUMNS;
+  return (
+    <TableContainer sx={{ overflowX: 'auto' }}>
+      {/* border-collapse: separate (spacing 0) is what makes position: sticky work
+          reliably on table cells; the table has no cell borders, so the rendering
+          is otherwise unchanged. */}
+      <Table size="small" sx={{ borderCollapse: 'separate', borderSpacing: 0 }}>
+        <TableHead>
+          <TableRow>
+            <TableCell style={STICKY_PRODUCT_HEADER_STYLE}>Product</TableCell>
+            {metricColumns.map((column) => (
+              <TableCell key={column} align="right">
+                {column}
+              </TableCell>
+            ))}
+            <TableCell align="right">Actions</TableCell>
+          </TableRow>
+        </TableHead>
+        <TableBody>
+          {positions.map((position) => (
+            <PositionRowComponent
+              key={position.productId}
+              position={position}
+              councilNeedBasis={councilNeedBasis}
+              onAction={onAction}
+            />
           ))}
-          <TableCell align="right">Actions</TableCell>
-        </TableRow>
-      </TableHead>
-      <TableBody>
-        {positions.map((position) => (
-          <PositionRow key={position.productId} position={position} councilNeedBasis={councilNeedBasis} onAction={onAction} />
-        ))}
-      </TableBody>
-    </Table>
-  </TableContainer>
+        </TableBody>
+      </Table>
+    </TableContainer>
+  );
+};
+
+/** The compact/detailed column toggle sitting in the section header. */
+const ColumnsToggle: React.FC<{ showAllColumns: boolean; onToggle: (showAll: boolean) => void }> = ({
+  showAllColumns,
+  onToggle,
+}) => (
+  <Stack direction="row" justifyContent="flex-end">
+    <FormControlLabel
+      control={<Switch size="small" checked={showAllColumns} onChange={(event) => onToggle(event.target.checked)} />}
+      label="Show all columns"
+    />
+  </Stack>
 );
 
 /** True while any of the three ledger writes is in flight. */
@@ -371,10 +452,16 @@ interface PositionsOrEmptyProps {
   positions: GqlInventoryPositionFieldsFragment[];
   councilNeedBasis: CouncilNeedBasis;
   onAction: (position: GqlInventoryPositionFieldsFragment, action: PositionAction) => void;
+  showAllColumns: boolean;
 }
 
 /** The positions table, or the empty-state hint when there are no positions. */
-const PositionsOrEmpty: React.FC<PositionsOrEmptyProps> = ({ positions, councilNeedBasis, onAction }) => {
+const PositionsOrEmpty: React.FC<PositionsOrEmptyProps> = ({
+  positions,
+  councilNeedBasis,
+  onAction,
+  showAllColumns,
+}) => {
   if (positions.length === 0) {
     return (
       <Typography variant="body2" color="text.secondary">
@@ -382,7 +469,14 @@ const PositionsOrEmpty: React.FC<PositionsOrEmptyProps> = ({ positions, councilN
       </Typography>
     );
   }
-  return <PositionsTable positions={positions} councilNeedBasis={councilNeedBasis} onAction={onAction} />;
+  return (
+    <PositionsTable
+      positions={positions}
+      councilNeedBasis={councilNeedBasis}
+      onAction={onAction}
+      showAllColumns={showAllColumns}
+    />
+  );
 };
 
 export interface InventoryPositionsSectionProps {
@@ -401,6 +495,7 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
 }) => {
   const [pending, setPending] = useState<PendingAction | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
+  const [showAllColumns, setShowAllColumns] = useState(false);
   const keySlotRef = useRef<IdempotencyKeySlot | null>(null);
 
   const handleCompleted = () => {
@@ -502,10 +597,12 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
 
   return (
     <Stack spacing={2}>
+      <ColumnsToggle showAllColumns={showAllColumns} onToggle={setShowAllColumns} />
       <PositionsOrEmpty
         positions={positions}
         councilNeedBasis={councilNeedBasis}
         onAction={handleOpenAction}
+        showAllColumns={showAllColumns}
       />
 
       {pending !== null && (

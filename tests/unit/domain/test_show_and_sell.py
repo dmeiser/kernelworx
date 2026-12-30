@@ -198,12 +198,135 @@ class TestCancelEvent:
         raised = _expect_app_error(ErrorCode.CONFLICT, lambda: sas.validate_cancel_event(status, "why"))
         assert raised.message == f"Cannot cancel a {status} Show & Sell event"
 
-    def test_refuses_missing_or_unbounded_reason(self):
-        for status in ("SCHEDULED", "ACTIVE", "ENDED", "REOPENED"):
-            _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_cancel_event(status, None))
-            _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_cancel_event(status, "  "))
-            _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_cancel_event(status, 5))
-            _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_cancel_event(status, "r" * 301))
+    @pytest.mark.parametrize("status", ["SCHEDULED", "ACTIVE", "ENDED", "REOPENED"])
+    def test_the_reason_is_optional(self, status):
+        """None and blank text both record no reason; a non-string is still refused."""
+        assert sas.validate_cancel_event(status, None) is None
+        assert sas.validate_cancel_event(status, "") is None
+        assert sas.validate_cancel_event(status, "   \t ") is None
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_cancel_event(status, 5))
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_cancel_event(status, True))
+
+    def test_reason_is_trimmed_and_bounded(self):
+        assert sas.validate_cancel_event("SCHEDULED", "  Plans changed  ") == "Plans changed"
+        assert sas.validate_cancel_event("SCHEDULED", "r" * 300) == "r" * 300
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_cancel_event("SCHEDULED", "r" * 301))
+
+
+class TestOptionalEventWindow:
+    """The reschedule window gate: both ends together, or neither."""
+
+    def test_both_ends_omitted_means_no_reschedule(self):
+        assert sas.validate_optional_event_window(None, None) is None
+
+    def test_one_end_alone_is_refused(self):
+        raised = _expect_app_error(
+            ErrorCode.INVALID_INPUT, lambda: sas.validate_optional_event_window(EVENT_START, None)
+        )
+        assert raised.message == "Event startAt and endAt must be provided together"
+        raised = _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_optional_event_window(None, EVENT_END))
+        assert raised.message == "Event startAt and endAt must be provided together"
+
+    def test_a_complete_pair_is_canonicalized(self):
+        assert sas.validate_optional_event_window("2026-01-15T09:00:00Z", "2026-01-15T12:00:00Z") == (
+            "2026-01-15T09:00:00.000000Z",
+            "2026-01-15T12:00:00.000000Z",
+        )
+
+    def test_a_backward_pair_is_refused(self):
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_optional_event_window(EVENT_END, EVENT_START))
+
+    def test_non_timestamp_values_are_refused(self):
+        _expect_app_error(ErrorCode.INVALID_INPUT, lambda: sas.validate_optional_event_window(5, EVENT_END))
+
+
+class TestPlanRescheduledSlots:
+    """The reschedule planner: same-day keeps, cross-day shifts, the DST edges, and the window bound."""
+
+    def _plan(self, slots, old_start, new_start, new_end, tz="UTC"):
+        return sas.plan_rescheduled_slots(slots, old_start, new_start, new_end, tz)
+
+    def test_an_empty_slot_list_plans_empty(self):
+        assert self._plan([], EVENT_START, "2026-01-16T09:00:00Z", "2026-01-16T12:00:00Z") == []
+
+    def test_a_same_day_reschedule_leaves_slots_untouched(self):
+        slots = [_slot(SLOT_ID, start_at="2026-01-15T09:30:00Z", end_at="2026-01-15T10:30:00Z")]
+        planned = self._plan(slots, EVENT_START, "2026-01-15T09:00:00Z", "2026-01-15T11:00:00Z")
+        assert planned == slots  # same contents, versions preserved
+
+    def test_a_tightened_window_excluding_a_slot_is_a_conflict(self):
+        slots = [_slot(SLOT_ID, start_at="2026-01-15T11:00:00Z", end_at="2026-01-15T12:30:00Z")]
+        raised = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: self._plan(slots, EVENT_START, "2026-01-15T09:00:00Z", "2026-01-15T12:00:00Z"),
+        )
+        assert raised.message == "Every slot must fall within the updated Show & Sell window"
+
+    def test_a_cross_day_shift_preserves_local_wall_clock_times(self):
+        # America/Chicago in January runs CST (UTC-6): the slot's local
+        # 10:00-11:00 window lands on the new date at the same wall time.
+        slots = [_slot(SLOT_ID, start_at="2026-01-15T16:00:00Z", end_at="2026-01-15T17:00:00Z")]
+        planned = self._plan(
+            slots, "2026-01-15T15:00:00Z", "2026-01-16T15:00:00Z", "2026-01-16T21:00:00Z", "America/Chicago"
+        )
+        assert planned[0]["startAt"] == "2026-01-16T16:00:00.000000Z"
+        assert planned[0]["endAt"] == "2026-01-16T17:00:00.000000Z"
+        assert planned[0]["version"] == 2
+        assert planned[0]["slotId"] == SLOT_ID and planned[0]["activeCount"] == 0
+
+    def test_a_cross_day_shift_carries_a_midnight_spanning_day_delta(self):
+        # The slot spans local midnight (23:00 -> 01:00 next day, CST -6);
+        # the shift carries the day-delta onto the new date.
+        slots = [_slot(SLOT_ID, start_at="2026-01-16T05:00:00Z", end_at="2026-01-16T07:00:00Z")]
+        planned = self._plan(
+            slots, "2026-01-15T06:00:00Z", "2026-01-16T06:00:00Z", "2026-01-17T08:00:00Z", "America/Chicago"
+        )
+        assert planned[0]["startAt"] == "2026-01-17T05:00:00.000000Z"
+        assert planned[0]["endAt"] == "2026-01-17T07:00:00.000000Z"
+
+    def test_a_dst_spring_forward_gap_on_the_slot_start_is_refused(self):
+        # America/Chicago springs forward 2026-03-08 at 02:00: the slot's wall
+        # time 02:30 does not exist on the new date.
+        slots = [_slot(SLOT_ID, start_at="2026-03-07T08:30:00Z", end_at="2026-03-07T09:30:00Z")]
+        raised = _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: self._plan(
+                slots, "2026-03-07T06:00:00Z", "2026-03-08T06:00:00Z", "2026-03-08T20:00:00Z", "America/Chicago"
+            ),
+        )
+        assert "nonexistent local time" in raised.message
+
+    def test_a_dst_spring_forward_gap_on_the_slot_end_is_refused(self):
+        # The start (01:30) exists on the new date; the 02:30 end lands in the gap.
+        slots = [_slot(SLOT_ID, start_at="2026-03-07T07:30:00Z", end_at="2026-03-07T08:30:00Z")]
+        _expect_app_error(
+            ErrorCode.INVALID_INPUT,
+            lambda: self._plan(
+                slots, "2026-03-07T06:00:00Z", "2026-03-08T06:00:00Z", "2026-03-08T20:00:00Z", "America/Chicago"
+            ),
+        )
+
+    def test_a_dst_fall_back_ambiguous_time_resolves_to_the_first_occurrence(self):
+        # America/Chicago falls back 2026-11-01 at 02:00: local 01:30 occurs
+        # twice; the shifted slot resolves to fold=0 (the first, CDT, -5) pass,
+        # and the 02:30 end runs CST (-6).
+        slots = [_slot(SLOT_ID, start_at="2026-10-31T06:30:00Z", end_at="2026-10-31T07:30:00Z")]
+        planned = self._plan(
+            slots, "2026-10-31T05:00:00Z", "2026-11-01T06:00:00Z", "2026-11-01T18:00:00Z", "America/Chicago"
+        )
+        assert planned[0]["startAt"] == "2026-11-01T06:30:00.000000Z"
+        assert planned[0]["endAt"] == "2026-11-01T08:30:00.000000Z"
+
+    def test_a_blank_timezone_falls_back_to_utc(self):
+        slots = [_slot(SLOT_ID, start_at="2026-01-15T10:00:00Z", end_at="2026-01-15T11:00:00Z")]
+        planned = self._plan(slots, EVENT_START, "2026-01-16T09:00:00Z", "2026-01-16T12:00:00Z", "")
+        assert planned[0]["startAt"] == "2026-01-16T10:00:00.000000Z"
+        assert planned[0]["version"] == 2
+
+    def test_an_unknown_timezone_falls_back_to_utc(self):
+        slots = [_slot(SLOT_ID, start_at="2026-01-15T10:00:00Z", end_at="2026-01-15T11:00:00Z")]
+        planned = self._plan(slots, EVENT_START, "2026-01-16T09:00:00Z", "2026-01-16T12:00:00Z", "Not/AZone")
+        assert planned[0]["startAt"] == "2026-01-16T10:00:00.000000Z"
 
 
 class TestAllocationBatch:

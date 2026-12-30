@@ -3,8 +3,10 @@
  *
  * Covers the GET_UNIT query states (loading / error / not-found), the page
  * header (display name with "Type Number" fallback, back navigation), the four
- * tab labels and tab switching, and the shared refresh callback every section
- * receives. The four sections are stubbed here; each has its own test file.
+ * tab labels, tab switching, the ?tab= URL persistence (initial tab from the
+ * URL, invalid fallback, and tab clicks updating the query while preserving
+ * other parameters), and the shared refresh callback every section receives.
+ * The four sections are stubbed here; each has its own test file.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -12,7 +14,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MockedProvider } from '@apollo/client/testing/react';
 import type { MockedResponse } from '@apollo/client/testing';
-import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { UnitDetailPage } from '../src/pages/UnitDetailPage';
 import { GET_UNIT } from '../src/lib/unitGraphql';
 
@@ -140,17 +142,24 @@ const getUnitErrorMock: MockedResponse = {
   error: new Error('query failed'),
 };
 
-function renderPage(mocks: MockedResponse[], unitId = UNIT_ID) {
+function renderPage(mocks: MockedResponse[], unitId = UNIT_ID, search = '') {
   return render(
     <MockedProvider mocks={mocks}>
-      <MemoryRouter initialEntries={[`/units/${unitId}`]}>
+      <MemoryRouter initialEntries={[`/units/${unitId}${search}`]}>
         <Routes>
           <Route path="/units/:unitId" element={<UnitDetailPage />} />
         </Routes>
+        <LocationSearchProbe />
       </MemoryRouter>
     </MockedProvider>,
   );
 }
+
+/** Renders the current location's search string so ?tab= persistence is assertable. */
+const LocationSearchProbe = () => {
+  const location = useLocation();
+  return <div data-testid="location-search">{location.search}</div>;
+};
 
 describe('UnitDetailPage', () => {
   beforeEach(() => {
@@ -281,6 +290,41 @@ describe('UnitDetailPage', () => {
     await waitFor(() => {
       expect(screen.getByTestId('settings-section')).toBeInTheDocument();
     });
+  });
+
+  test('the ?tab= URL parameter selects the initial tab', async () => {
+    renderPage([getUnitMock], UNIT_ID, '?tab=campaigns');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('campaigns-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('settings-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('access-section')).not.toBeInTheDocument();
+  });
+
+  test('an invalid ?tab= value falls back to the Settings tab', async () => {
+    renderPage([getUnitMock], UNIT_ID, '?tab=bogus');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('campaigns-section')).not.toBeInTheDocument();
+  });
+
+  test('switching tabs persists the tab in the URL query, preserving other parameters', async () => {
+    const user = userEvent.setup();
+    renderPage([getUnitMock], UNIT_ID, '?keep=me');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-section')).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('tab', { name: /campaigns/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-search')).toHaveTextContent('tab=campaigns');
+    });
+    expect(screen.getByTestId('location-search')).toHaveTextContent('keep=me');
   });
 
   test('a section refresh refetches the unit and updates the header', async () => {

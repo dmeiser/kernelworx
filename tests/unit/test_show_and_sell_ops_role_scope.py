@@ -969,6 +969,52 @@ class TestShowSellMutations:
         assert_within_show_sell_ops_role_scope(api_calls)
         assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls
 
+    def test_update_show_and_sell_reschedule(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        """A cross-day reschedule moves the slot, replaces the scout's commitment, and rewrites the allocation.
+
+        The unit's timezone is UTC: shifting the window a whole day onto the
+        next local date shifts the slot's wall time onto the new date, and the
+        old-window commitment is deleted while the new-window one lands --
+        every write rides the ledger's CRUD grants, and the reads are the
+        signup/commitment/allocation prefix scans plus the guard point read.
+        """
+        _seed_admin_stack()
+        start_at, end_at = _pair(timedelta(days=1), timedelta(days=3))
+        slot_start, slot_end = _pair(timedelta(days=1, hours=1), timedelta(days=1, hours=2))
+        new_start, new_end = _pair(timedelta(days=2), timedelta(days=4))
+        # The unit's timezone is UTC, so the wall-clock-preserving shift onto
+        # the next local date is exactly +24h on the slot's own instants (one
+        # shared base -- separate now reads would drift in microseconds).
+        shifted_start = canonical_utc_iso(datetime.fromisoformat(slot_start) + timedelta(days=1))
+        shifted_end = canonical_utc_iso(datetime.fromisoformat(slot_end) + timedelta(days=1))
+        _seed_event(start_at, end_at, _slot_list(slot_start, slot_end, active_count=1))
+        _seed_signup()
+        _seed_commitment(slot_start, slot_end)
+        _seed_commit_guard(version=1)
+        _seed_allocation(slot_start, slot_end)
+        api_calls.attach()
+        view = _ss_dispatch(
+            "updateShowAndSell",
+            {
+                "showAndSellId": EVENT_ID,
+                "startAt": new_start,
+                "endAt": new_end,
+                "expectedVersion": 1,
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert view["startAt"] == new_start
+        assert view["endAt"] == new_end
+        assert view["version"] == 2
+        assert view["slots"][0]["startAt"] == shifted_start
+        assert view["slots"][0]["endAt"] == shifted_end
+        assert view["slots"][0]["version"] == 2
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the event, guard, and allocation CAS writes"
+        assert ("DeleteItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the old-window commitment is released"
+        assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the new-window commitment and the marker"
+        assert ("Query", LEDGER_TABLE) in api_calls.dynamodb_calls, "the signup/commitment/allocation scans"
+
     def test_assign_show_and_sell_inventory(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
         _seed_admin_stack()
         _seed_event(*_pair(timedelta(days=1), timedelta(days=3)))
@@ -1185,6 +1231,26 @@ class TestShowSellMutations:
         assert ("Query", PROFILES_TABLE) not in api_calls.dynamodb_calls, (
             "the cancelled signups need no seller-name GSI"
         )
+
+    def test_cancel_show_and_sell_without_reason(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        """The reason is optional: a cancel with no reason field cancels cleanly inside the role's scope."""
+        _seed_admin_stack()
+        start_at, end_at = _pair(timedelta(days=1), timedelta(days=3))
+        _seed_event(start_at, end_at)
+        api_calls.attach()
+        view = _ss_dispatch(
+            "cancelShowAndSell",
+            {
+                "showAndSellId": EVENT_ID,
+                "expectedVersion": 1,
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert view["status"] == "CANCELLED"
+        assert view["effectiveStatus"] == "CANCELLED"
+        assert view["cancellationReason"] is None
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the event row and the marker"
 
 
 class TestShowSellDatasetQueries:

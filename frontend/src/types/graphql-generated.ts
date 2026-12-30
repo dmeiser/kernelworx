@@ -259,8 +259,8 @@ export type GqlCancelShowAndSellInput = {
   expectedVersion: Scalars['Int']['input'];
   /** A client-chosen key that makes the cancellation idempotent across retries. */
   idempotencyKey: Scalars['String']['input'];
-  /** Free-text reason; required because a cancellation must be explainable. */
-  reason: Scalars['String']['input'];
+  /** Optional free-text reason for cancelling the event; may be omitted or blank. */
+  reason?: InputMaybe<Scalars['String']['input']>;
   /** The event to cancel. */
   showAndSellId: Scalars['ID']['input'];
 };
@@ -980,7 +980,7 @@ export type GqlMutation = {
   adminResetUserPassword: Scalars['Boolean']['output'];
   /** Assign kernel stock to the event's products; over-assignment lands with warnings. Returns the updated event with its allocations, positions, and warnings. */
   assignShowAndSellInventory: GqlAssignShowAndSellInventoryResult;
-  /** Cancel a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED) and release its allocations. Returns the updated event. */
+  /** Cancel a Show & Sell event that is not FINALIZED or CANCELLED (SCHEDULED, ACTIVE, ENDED, or REOPENED) and release its allocations. The cancellation reason is optional. Returns the updated event. */
   cancelShowAndSell: GqlShowAndSell;
   /** Cancel a scout's signup, freeing slot capacity. Returns the participant-safe signup. */
   cancelShowAndSellSignup: GqlParticipantSignup;
@@ -1096,7 +1096,7 @@ export type GqlMutation = {
   updatePaymentMethod: GqlPaymentMethod;
   /** Update a seller profile the caller owns. Returns the updated profile. */
   updateSellerProfile: GqlSellerProfile;
-  /** Edit a scheduled or active Show & Sell event's location, split method, or we-owe flag. Returns the updated event. */
+  /** Edit a scheduled or active Show & Sell event's location, window (reschedule), split method, or we-owe flag. Returns the updated event. */
   updateShowAndSell: GqlShowAndSell;
   /** Persist the event's draft rounding assignments before finalization. Returns the updated event. */
   updateShowAndSellRoundingDraft: GqlShowAndSell;
@@ -3473,10 +3473,12 @@ export type GqlUpdateSellerProfileInput = {
   sellerName: Scalars['String']['input'];
 };
 
-/** Input for updateShowAndSell. Edits a scheduled or active event; the event's time window is immutable once created. */
+/** Input for updateShowAndSell. Edits a scheduled or active event, including rescheduling its window. startAt and endAt must be provided together when rescheduling: when the unit timezone's local date changes, every slot shifts onto the new date preserving its local wall-clock times (shifted slots bump their version); a slot that would fall outside the updated window or double-book a signed-up scout refuses the reschedule with a CONFLICT, and the event's open stock allocations are rewritten onto the new window in the same transaction. */
 export type GqlUpdateShowAndSellInput = {
   /** The event's new street address, when changing it. */
   address?: InputMaybe<Scalars['String']['input']>;
+  /** The event's new window closing instant; required together with startAt when rescheduling. */
+  endAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
   /** The event version the caller read; the write is refused when it is stale. */
   expectedVersion: Scalars['Int']['input'];
   /** A client-chosen key that makes the update idempotent across retries. */
@@ -3487,6 +3489,8 @@ export type GqlUpdateShowAndSellInput = {
   showAndSellId: Scalars['ID']['input'];
   /** The event's new split method, when changing it. */
   splitMethod?: InputMaybe<GqlSplitMethod>;
+  /** The event's new window opening instant; required together with endAt when rescheduling. */
+  startAt?: InputMaybe<Scalars['AWSDateTime']['input']>;
   /** Whether the event now reserves stock for we-owe obligations, when changing it. */
   weOweEnabled?: InputMaybe<Scalars['Boolean']['input']>;
 };
