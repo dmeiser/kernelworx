@@ -125,6 +125,8 @@ def _currency_cents(text: str) -> int | None:
 
 
 def _sanitize_export_cell(text: str) -> str:
+    if _CURRENCY_RE.match(text):
+        return text
     if text and (text[0] in _FORMULA_LEADERS or (text[:1].isspace() and text.lstrip()[:1] in _FORMULA_LEADERS)):
         return f"'{text}"
     return text
@@ -644,6 +646,14 @@ def test_unit_campaign_reports_reconcile_and_aaa(
         assert caramel_row[with_idx] == "3", f"Expected 3 With Scouts on Caramel: {caramel_row}"
         assert caramel_row[coo_idx] == "8", f"Expected 8 Council On Order on Caramel: {caramel_row}"
 
+        # SCOPE-1: spelled-out Approved Show & Sell Credits header/footer (no "S&S" abbreviation).
+        seller_report_rows = captured["Sellers"]
+        assert "Approved Show & Sell Credits" in seller_report_rows[0], seller_report_rows[0]
+        assert seller_report_rows[-1][0] == "Total (Door-to-Door + Approved Show & Sell Credits)", seller_report_rows[
+            -1
+        ]
+        assert all("S&S" not in cell for row in seller_report_rows for cell in row), seller_report_rows
+
         # Formula injection neutralization on Sellers (sellerName) and We Owe (buyerName).
         seller_screen = _find_row_containing(captured["Sellers"], _FORMULA_PAYLOAD, col=0)
         assert seller_screen[0] == _FORMULA_PAYLOAD
@@ -701,6 +711,7 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
         expect(viewer).to_contain_text(_fmt_usd(sc.scout1_v1_credit_cents))
         assert _summary_metric_value(viewer, "Event Status / Version") == "SUPERSEDED / v1"
         _assert_show_sell_tables_and_exports(viewer, owner_page, tmp_path, "ss_v1", 3)
+        _assert_snapshot_buyer_names(viewer)
         credits_v1 = _screen_table_rows(viewer, 0)[1][1:-1]
         credit_col_v1 = _screen_table_rows(viewer, 0)[1][0].index("Credit")
         v1_credits = {row[0]: row[credit_col_v1] for row in credits_v1}
@@ -726,6 +737,7 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
         assert sorted(v2_credits.values()) == sorted(
             [_fmt_usd(sc.scout1_v2_credit_cents), _fmt_usd(sc.scout2_v2_credit_cents)]
         )
+        _assert_snapshot_buyer_names(viewer)
         # Integer-cent delta between v1 and v2 Scout credits is exactly -1 cent / +1 cent.
         assert sc.scout1_v2_credit_cents - sc.scout1_v1_credit_cents == -1
         assert sc.scout2_v2_credit_cents - sc.scout2_v1_credit_cents == 1
@@ -758,6 +770,12 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
             select.select_option(value="")
         _wait_viewer_table(viewer)
         assert "/ v" in _summary_metric_value(viewer, "Event Status / Version")
+        returns_title, return_rows = _screen_table_rows(viewer, 1)
+        assert returns_title == "Return Lines", returns_title
+        products = [row[0].strip() for row in return_rows[1:-1]]
+        assert products and all(p and not p.startswith("PRODUCT#") for p in products), return_rows
+        assert "Caramel" in products and "Butter" in products, products
+        assert sc.caramel_id not in products and sc.butter_id not in products, products
         _assert_show_sell_tables_and_exports(viewer, owner_page, tmp_path, "ss_live", 3)
 
         # Switch back to v2 for deterministic AAA verification.
@@ -772,6 +790,17 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
         guards.assert_strict_csp_and_clean()
     finally:
         tracker.teardown()
+
+
+def _assert_snapshot_buyer_names(viewer: Locator) -> None:
+    title, sales_rows = _screen_table_rows(viewer, 2)
+    assert title == "Active Sales", title
+    buyer_col = sales_rows[0].index("Buyer")
+    body = sales_rows[1:-1]
+    assert body, f"Expected Active Sales rows, got {sales_rows}"
+    buyers = [row[buyer_col].strip() for row in body]
+    assert all(b and b != "-" for b in buyers), f"Snapshot Active Sales missing buyerName: {sales_rows}"
+    assert any("Immediate Booth Buyer" in b for b in buyers), buyers
 
 
 def _assert_show_sell_tables_and_exports(
@@ -843,6 +872,8 @@ def test_scout_campaign_reports_and_ics_and_aaa(
         assert titles == ["Show & Sell Credits", "Custody", "My Show & Sell Shifts"], titles
 
         credits_text = sections.nth(0).inner_text()
+        assert sc.event_location in credits_text, f"Expected hydrated event location in {credits_text}"
+        assert "EVENT#" not in credits_text, credits_text
         assert _fmt_usd(sc.scout1_v2_credit_cents) in credits_text, (
             f"Expected Scout 1 approved credit {_fmt_usd(sc.scout1_v2_credit_cents)} in {credits_text}"
         )
@@ -894,6 +925,144 @@ def test_scout_campaign_reports_and_ics_and_aaa(
 
         violations = run_axe_aaa(contributor_page, "kw-report-viewer")
         assert not violations, f"Axe WCAG AAA violations on Scout campaign reports: {violations}"
+        guards.assert_strict_csp_and_clean()
+    finally:
+        tracker.teardown()
+
+
+@pytest.mark.smoke
+def test_scout_campaign_reports_pre_final_show_and_sell(
+    owner_page: Page,
+    contributor_page: Page,
+    tmp_path: Path,
+) -> None:
+    tracker = CleanupTracker()
+    guards = _PageGuards(contributor_page)
+    viewer = contributor_page.locator("kw-report-viewer")
+    try:
+        run = uuid.uuid4().hex[:6]
+        cat = _post_ok(
+            owner_page,
+            "/api/v1/catalogs",
+            {
+                "catalogName": f"Pre-Final Catalog {run}",
+                "products": [{"productName": "Caramel", "priceCents": _CARAMEL_CENTS, "sortOrder": 1}],
+            },
+        )
+        catalog_id = tracker.track_catalog(str(cat["catalogId"]))
+        caramel_id = str(cat["products"][0]["productId"])
+
+        unit_num = (int(run[:6], 16) % 800_000) + 100_000
+        unit = _post_ok(
+            owner_page,
+            "/api/v1/units",
+            {
+                "unitType": "Pack",
+                "unitNumber": unit_num,
+                "city": f"PreFinalCity{run}",
+                "state": "CO",
+                "timezone": "America/Denver",
+            },
+        )
+        unit_id = tracker.track_unit(str(unit["unitId"]))
+        uc = _post_ok(
+            owner_page,
+            f"/api/v1/units/{seg(unit_id)}/campaigns",
+            {"campaignName": f"Pre-Final UC {run}", "campaignYear": 2026, "catalogId": catalog_id},
+        )
+        uc_id = tracker.track_unit_campaign(str(uc["unitCampaignId"]))
+
+        scout_owner_id = browser_account_id(contributor_page)
+        prof = _post_ok(contributor_page, "/api/v1/profiles", {"sellerName": f"Pre-Final Scout {run}"})
+        pid = tracker.track_profile(str(prof["profileId"]), scout_owner_id)
+        join = _post_ok(
+            contributor_page,
+            "/api/v1/units/join",
+            {"joinCode": str(uc["joinCode"]), "profileId": pid},
+            expected=(200, 201),
+        )
+        cid = str(join["campaignId"])
+
+        rec = _post_ok(
+            owner_page,
+            f"/api/v1/inventory/unit-campaigns/{seg(uc_id)}/receipts",
+            {"productId": caramel_id, "quantity": 10, "expectedVersion": 0},
+        )
+        _post_ok(
+            owner_page,
+            f"/api/v1/inventory/unit-campaigns/{seg(uc_id)}/custody/issue",
+            {
+                "profileId": pid,
+                "productId": caramel_id,
+                "quantity": 2,
+                "expectedBalanceVersion": int(rec["balance"]["version"]),
+                "expectedCustodyVersion": 0,
+            },
+        )
+
+        base = datetime.now(UTC).replace(second=0, microsecond=0)
+        start_iso = _iso(base + timedelta(hours=24))
+        end_iso = _iso(base + timedelta(hours=28))
+        location = f"Pre-Final Booth {run}"
+        ev = _post_ok(
+            owner_page,
+            f"/api/v1/show-and-sells/unit-campaigns/{seg(uc_id)}",
+            {
+                "locationName": location,
+                "startAt": start_iso,
+                "endAt": end_iso,
+                "address": "500 Pre-Final Ave, Denver, CO",
+                "splitMethod": "TIME_WORKED",
+                "weOweEnabled": False,
+                "productIds": [caramel_id],
+                "slots": [{"label": "Shift 1", "startAt": start_iso, "endAt": end_iso, "capacity": 5}],
+            },
+        )
+        event = ev["event"]
+        eid = tracker.track_event(str(event["showAndSellId"]))
+        slot_id = str(event["slots"][0]["slotId"])
+        _post_ok(owner_page, f"/api/v1/show-and-sells/{seg(eid)}/slots/{seg(slot_id)}/signups", {"profileId": pid})
+
+        # No Show & Sell has been finalized: dataset, tables, and ICS must render cleanly.
+        contributor_page.goto(
+            f"{_base_url()}/scouts/{seg(pid)}/campaigns/{seg(cid)}/reports",
+            wait_until="domcontentloaded",
+        )
+        _wait_viewer_table(viewer)
+        expect(viewer).to_contain_text("Show & Sell, Custody & Shifts")
+        expect(viewer).not_to_contain_text("Unable to load Show & Sell credits and shifts.")
+
+        sections = viewer.locator("section.kw-report-table-section")
+        expect(sections).to_have_count(3)
+        titles = [sections.nth(i).locator("h6").inner_text().strip() for i in range(3)]
+        assert titles == ["Show & Sell Credits", "Custody", "My Show & Sell Shifts"], titles
+
+        credits_section = sections.nth(0)
+        expect(credits_section.locator("tbody tr")).to_have_count(0)
+        assert "$0.00" in credits_section.inner_text()
+
+        custody_rows = sections.nth(1).locator("tbody tr")
+        expect(custody_rows).to_have_count(1)
+        custody_cells = [c.inner_text().strip() for c in custody_rows.first.locator("td").all()]
+        assert custody_cells == ["Caramel", "2"], custody_cells
+
+        shifts_rows = sections.nth(2).locator("tbody tr")
+        expect(shifts_rows).to_have_count(1)
+        shift_cells = [c.inner_text().strip() for c in shifts_rows.first.locator("td").all()]
+        assert location in shift_cells[0] and shift_cells[-2] == "ACTIVE", shift_cells
+
+        ics_btn = viewer.locator("button[data-shifts-ics]")
+        expect(ics_btn).to_be_visible()
+        with contributor_page.expect_download(timeout=20_000) as ics_info:
+            ics_btn.click()
+        ics_download = ics_info.value
+        assert ics_download.suggested_filename.endswith(".ics"), ics_download.suggested_filename
+        ics_path = tmp_path / ics_download.suggested_filename
+        ics_download.save_as(ics_path)
+        unfolded = ics_path.read_text(encoding="utf-8").replace("\r\n ", "").replace("\r\n", "\n")
+        assert "BEGIN:VCALENDAR" in unfolded and unfolded.count("BEGIN:VEVENT") == 1, unfolded
+
+        expect(viewer).not_to_contain_text("Unable to load Show & Sell credits and shifts.")
         guards.assert_strict_csp_and_clean()
     finally:
         tracker.teardown()

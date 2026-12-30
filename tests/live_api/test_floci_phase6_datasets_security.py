@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import urllib.parse
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -227,10 +228,7 @@ def test_datasets_anonymous_401_all_routes(ctx: DatasetLiveContext) -> None:
     for path in paths:
         anon = ctx.request("GET", path, token=None)
         assert anon.status == 401, f"Anonymous GET {path} -> {anon.status}: {anon.raw}"
-        assert (
-            anon.body.get("errorCode") in ("UNAUTHORIZED", "NOT_FOUND", "INVALID_INPUT")
-            or anon.body.get("message") == "Unauthorized"
-        ), anon.raw
+        assert anon.body.get("errorCode") == "UNAUTHORIZED" or anon.body.get("message") == "Unauthorized", anon.raw
 
 
 def _assert_admin_200(ctx_obj: DatasetLiveContext, path: str, body: Any) -> None:
@@ -408,7 +406,7 @@ def test_datasets_show_and_sell_snapshot_cache_and_validation(ctx: DatasetLiveCo
     slot_id = str(event["slots"][0]["slotId"])
     ctx.allocate(inv.owner, eid, inv.product_id, 5)
     ctx.signup_and_work(inv.owner, eid, slot_id, inv.profile_id, 60)
-    ctx.add_sale(inv.owner, eid, inv.product_id, immediate_qty=2)
+    ctx.add_sale(inv.owner, eid, inv.product_id, immediate_qty=2, buyer_name="Snapshot Booth Buyer")
     fin = ctx.finalize_event(
         inv.owner,
         inv.uc_id,
@@ -422,18 +420,56 @@ def test_datasets_show_and_sell_snapshot_cache_and_validation(ctx: DatasetLiveCo
     live = ctx.request("GET", url, token=inv.owner.id_token)
     assert live.status == 200 and live.body["mode"] == "live", live.raw
     assert "no-store" in live.headers.get("cache-control", ""), live.headers
+    live_allocs = live.body["allocations"]
+    assert live_allocs, live.raw
+    for alloc in live_allocs:
+        alloc_product = alloc.get("productName") or ""
+        assert alloc_product and not alloc_product.startswith("PRODUCT#"), alloc
+
+    # ARCH-4: APPROVED snapshots are never cached shared/persistent; only SUPERSEDED are immutable.
+    snap_v1_approved = ctx.request("GET", f"{url}?finalizationVersion=1", token=inv.owner.id_token)
+    assert snap_v1_approved.status == 200 and snap_v1_approved.body["mode"] == "snapshot", snap_v1_approved.raw
+    _assert_no_store(snap_v1_approved)
+    assert snap_v1_approved.body["finalizationVersion"] == 1
+    fin_v1 = snap_v1_approved.body["selectedFinalization"]
+    assert fin_v1["versionNumber"] == 1 and fin_v1["status"] == "APPROVED", fin_v1
+    sale_snaps = fin_v1["saleSnapshots"]
+    assert sale_snaps and all(s.get("status") == "ACTIVE" for s in sale_snaps), sale_snaps
+    assert [s.get("buyerName") for s in sale_snaps] == ["Snapshot Booth Buyer"], sale_snaps
+
+    reopen = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(eid)}/reopen",
+        token=inv.owner.id_token,
+        body={"expectedVersion": ctx.event_version(inv.owner, eid), "reason": "Phase 6 cache-control reopen"},
+    )
+    assert reopen.status == 200, reopen.raw
+    fin_v2 = ctx.finalize_event(
+        inv.owner,
+        inv.uc_id,
+        eid,
+        [{"productId": inv.product_id, "actualReturnQty": 3}],
+        actual_cash_cents=3000,
+    )
+    assert fin_v2["finalization"]["versionNumber"] == 2, fin_v2
 
     snap = ctx.request("GET", f"{url}?finalizationVersion=1", token=inv.owner.id_token)
     assert snap.status == 200 and snap.body["mode"] == "snapshot", snap.raw
-    cc = snap.headers.get("cache-control", "")
-    assert "private" in cc and "max-age=86400" in cc and "immutable" in cc, cc
+    assert snap.headers.get("cache-control") == "private, max-age=31536000, immutable", snap.headers
     assert "authorization" in snap.headers.get("vary", "").lower(), snap.headers
     assert snap.body["finalizationVersion"] == 1
     assert snap.body["selectedFinalization"]["versionNumber"] == 1
+    assert snap.body["selectedFinalization"]["status"] == "SUPERSEDED", snap.body["selectedFinalization"]
 
-    for bad in ("abc", "0", "-1"):
+    snap2 = ctx.request("GET", f"{url}?finalizationVersion=2", token=inv.owner.id_token)
+    assert snap2.status == 200 and snap2.body["mode"] == "snapshot", snap2.raw
+    _assert_no_store(snap2)
+    assert snap2.body["selectedFinalization"]["versionNumber"] == 2
+    assert snap2.body["selectedFinalization"]["status"] == "APPROVED"
+
+    for bad in ("abc", "0", "-1", "9" * 5000):
         resp = ctx.request("GET", f"{url}?finalizationVersion={bad}", token=inv.owner.id_token)
-        assert resp.status == 400, f"{bad} -> {resp.status}: {resp.raw}"
+        assert resp.status == 400, f"{bad[:20]} -> {resp.status}: {resp.raw}"
         assert resp.body["errorCode"] == "INVALID_INPUT", resp.raw
         assert "no-store" in resp.headers.get("cache-control", ""), resp.headers
 
@@ -478,6 +514,21 @@ def test_datasets_scout_campaign_dataset_access_and_redaction(ctx: DatasetLiveCo
     )
     assert issue_b.status == 201, issue_b.raw
 
+    # Issue non-empty custody to Scout A as well (after Scout B, so balance version advanced).
+    issue_a = ctx.request(
+        "POST",
+        f"/api/v1/inventory/unit-campaigns/{_seg(inv.uc_id)}/custody/issue",
+        token=inv.owner.id_token,
+        body={
+            "profileId": inv.profile_id,
+            "productId": inv.product_id,
+            "quantity": 3,
+            "expectedBalanceVersion": int(issue_b.body["balance"]["version"]),
+            "expectedCustodyVersion": 0,
+        },
+    )
+    assert issue_a.status == 201, issue_a.raw
+
     event = ctx.create_event(
         inv.owner,
         inv.uc_id,
@@ -502,6 +553,15 @@ def test_datasets_scout_campaign_dataset_access_and_redaction(ctx: DatasetLiveCo
         buyer_phone="3035550166",
         buyer_email="confidential-buyer@example.com",
     )
+    url = f"/api/v1/datasets/scout-campaigns/{_seg(inv.campaign_id)}/dataset"
+
+    # FUNC-1: prior to the first finalized Show & Sell, creditSummary is cleanly None.
+    pre_fin = ctx.request("GET", url, token=inv.scout_parent.id_token)
+    assert pre_fin.status == 200, pre_fin.raw
+    assert pre_fin.body["creditSummary"] is None, pre_fin.raw
+    assert isinstance(pre_fin.body["custody"], list) and len(pre_fin.body["custody"]) >= 1, pre_fin.raw
+    assert isinstance(pre_fin.body["mySignups"], list) and pre_fin.body["mySignups"], pre_fin.raw
+
     ctx.finalize_event(
         inv.owner,
         inv.uc_id,
@@ -530,7 +590,19 @@ def test_datasets_scout_campaign_dataset_access_and_redaction(ctx: DatasetLiveCo
     ctx.grant_share(inv.scout_parent, inv.profile_id, reader, ["READ"])
     stranger = ctx.make_user()
 
-    url = f"/api/v1/datasets/scout-campaigns/{_seg(inv.campaign_id)}/dataset"
+    live_ss = ctx.request("GET", f"/api/v1/datasets/show-and-sells/{_seg(eid)}/dataset", token=inv.owner.id_token)
+    assert live_ss.status == 200 and live_ss.body["mode"] == "live", live_ss.raw
+    live_allocs = live_ss.body["allocations"]
+    assert live_allocs, live_ss.raw
+    for alloc in live_allocs:
+        alloc_product = alloc.get("productName") or ""
+        assert alloc_product and not alloc_product.startswith("PRODUCT#"), alloc
+
+    # PERF-1: ?includeOrders=false skips loading and returns an empty orders list.
+    no_orders = ctx.request("GET", f"{url}?includeOrders=false", token=inv.scout_parent.id_token)
+    assert no_orders.status == 200 and no_orders.body["orders"] == [], no_orders.raw
+    _assert_no_store(no_orders)
+
     for label, user in (
         ("Owner", inv.scout_parent),
         ("WRITE share", writer),
@@ -560,9 +632,20 @@ def test_datasets_scout_campaign_dataset_access_and_redaction(ctx: DatasetLiveCo
         )
         own_ids = {str(o["orderId"]) for o in body["orders"]}
         assert str(own_order["orderId"]) in own_ids, body["orders"]
-        assert body["creditSummary"] is not None and int(body["creditSummary"]["approvedAmountCents"]) > 0
+        credit_summary = body["creditSummary"]
+        assert credit_summary is not None and int(credit_summary["approvedAmountCents"]) > 0
+        event_credit = credit_summary["byShowAndSellId"][eid]
+        credit_loc = event_credit.get("locationName") or ""
+        assert credit_loc and not credit_loc.startswith("EVENT#"), event_credit
         assert body["mySignups"] and all(s["profileId"] == inv.profile_id for s in body["mySignups"])
-        assert all(c["profileId"] == inv.profile_id for c in body["custody"])
+        custody = body["custody"]
+        assert len(custody) >= 1, custody
+        own_custody = [row for row in custody if row["productId"] == inv.product_id]
+        assert own_custody, custody
+        for row in own_custody:
+            assert row["profileId"] == sc.inv.profile_id, row
+            assert row["withScoutQty"] > 0, row
+        assert all(c["profileId"] == inv.profile_id for c in custody)
 
     for label, user in (("Unrelated user", stranger), ("Global ADMIN", admin_mfa)):
         denied = ctx.request("GET", url, token=user.id_token)
@@ -613,6 +696,11 @@ def test_datasets_calendar_data_access_and_live_share_downgrade(ctx: DatasetLive
         assert ok.body["profileId"] == inv.profile_id
         assert ok.body["campaignId"] == inv.campaign_id
         assert any(entry["showAndSellId"] == eid for entry in ok.body["entries"]), ok.raw
+        uid_values = [str(entry["uid"]) for entry in ok.body["entries"] if entry["showAndSellId"] == eid]
+        assert uid_values, ok.raw
+        for uid in uid_values:
+            assert "EVENT_23" in uid and "#" not in uid, uid
+            assert re.search(r"EVENT_(?!23)", uid) is None, uid
 
     denied_read = ctx.request("GET", url, token=reader.id_token)
     assert denied_read.status == 403 and denied_read.body["errorCode"] == "FORBIDDEN", denied_read.raw
@@ -626,6 +714,23 @@ def test_datasets_calendar_data_access_and_live_share_downgrade(ctx: DatasetLive
     for label, user in (("Unrelated user", stranger), ("Global ADMIN without grant", admin_mfa)):
         denied = ctx.request("GET", url, token=user.id_token)
         assert denied.status == 404 and denied.body["errorCode"] == "NOT_FOUND", f"{label}: {denied.raw}"
+
+    # SEC-4: removing the Scout from the Unit Campaign revokes the Unit Admin's calendar grant path.
+    removed = ctx.request(
+        "DELETE",
+        f"/api/v1/units/{_seg(inv.unit_id)}/campaigns/{_seg(inv.uc_id)}/members/{_seg(inv.profile_id)}",
+        token=inv.owner.id_token,
+    )
+    assert removed.status == 200 and removed.body["status"] == "REMOVED", removed.raw
+
+    ex_admin_none = ctx.request("GET", url, token=inv.owner.id_token)
+    assert ex_admin_none.status == 404 and ex_admin_none.body["errorCode"] == "NOT_FOUND", ex_admin_none.raw
+    _assert_no_store(ex_admin_none)
+
+    ctx.grant_share(inv.scout_parent, inv.profile_id, inv.owner, ["READ"])
+    ex_admin_read = ctx.request("GET", url, token=inv.owner.id_token)
+    assert ex_admin_read.status == 403 and ex_admin_read.body["errorCode"] == "FORBIDDEN", ex_admin_read.raw
+    _assert_no_store(ex_admin_read)
 
 
 @security_contract("GET /api/ui/datasets/show-and-sells/{showAndSellId}/report")
