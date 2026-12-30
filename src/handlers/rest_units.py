@@ -18,6 +18,9 @@ from .unit_campaign_ops import (
     get_unit_campaign as get_unit_campaign,
 )
 from .unit_campaign_ops import (
+    get_unit_campaign_credits as get_unit_campaign_credits,
+)
+from .unit_campaign_ops import (
     join_unit_campaign as join_unit_campaign,
 )
 from .unit_campaign_ops import (
@@ -705,6 +708,7 @@ _ROUTE_TABLE = (
     ("POST", "/api/v1/units/{unitId}/campaigns", create_unit_campaign),
     ("GET", "/api/v1/units/{unitId}/campaigns/{unitCampaignId}", get_unit_campaign),
     ("PATCH", "/api/v1/units/{unitId}/campaigns/{unitCampaignId}", update_unit_campaign),
+    ("GET", "/api/v1/units/{unitId}/campaigns/{unitCampaignId}/credits", get_unit_campaign_credits),
     ("DELETE", "/api/v1/units/{unitId}/campaigns/{unitCampaignId}/members/{profileId}", remove_unit_campaign_member),
 )
 

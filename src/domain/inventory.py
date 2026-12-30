@@ -17,18 +17,22 @@ MAX_REASON_LENGTH = 500
 MAX_MOVEMENT_QTY = 1_000_000
 MAX_COUNCIL_ON_ORDER_QTY = 1_000_000
 MAX_IDEMPOTENCY_KEY_LENGTH = 128
+MAX_CUSTODY_RETURN_BATCH_ITEMS = 29
 
-FULFILLMENT_SOURCES: frozenset[str] = frozenset({"KERNEL_STOCK", "SCOUT_CUSTODY", "EXTERNAL_COUNCIL"})
+FULFILLMENT_SOURCES: frozenset[str] = frozenset({"KERNEL_STOCK", "SCOUT_CUSTODY", "COUNCIL_DIRECT", "EXTERNAL_COUNCIL"})
+MANUAL_FULFILLMENT_SOURCES: frozenset[str] = frozenset({"KERNEL_STOCK", "COUNCIL_DIRECT"})
 MOVEMENT_TYPES: frozenset[str] = frozenset(
     {
         "RECEIPT",
         "ADJUSTMENT",
         "COUNCIL_ON_ORDER_UPDATED",
+        "COUNCIL_ON_ORDER_ADJUSTMENT",
         "CUSTODY_ISSUE",
         "CUSTODY_RETURN",
         "SCOUT_CUSTODY_ORDER_FULFILLMENT",
         "ORDER_FULFILLMENT_KERNEL_STOCK",
         "ORDER_FULFILLMENT_SCOUT_CUSTODY",
+        "ORDER_FULFILLMENT_COUNCIL_DIRECT",
         "ORDER_FULFILLMENT_EXTERNAL_COUNCIL",
         "ORDER_FULFILLMENT_REVERSAL",
         "EVENT_ALLOCATION_RELEASE",
@@ -44,6 +48,25 @@ MOVEMENT_TYPES: frozenset[str] = frozenset(
         "WE_OWE_CANCEL",
     }
 )
+
+_BUCKET_DELTA_MULTIPLIERS: dict[str, tuple[int, int, int, int]] = {
+    "RECEIPT": (1, 0, 0, 0),
+    "ADJUSTMENT": (1, 0, 0, 0),
+    "ORDER_FULFILLMENT_KERNEL_STOCK": (1, 0, 0, 0),
+    "SHOW_AND_SELL_SALE": (1, 0, 0, 0),
+    "SHOW_AND_SELL_SALE_CORRECTION": (1, 0, 0, 0),
+    "SHOW_AND_SELL_SALE_VOID": (1, 0, 0, 0),
+    "SHOW_AND_SELL_FINALIZATION_VARIANCE": (1, 0, 0, 0),
+    "WE_OWE_FULFILLMENT": (1, 0, 0, 0),
+    "COUNCIL_ON_ORDER_UPDATED": (0, 0, 1, 0),
+    "COUNCIL_ON_ORDER_ADJUSTMENT": (0, 0, 1, 0),
+    "CUSTODY_ISSUE": (1, 0, 0, -1),
+    "CUSTODY_RETURN": (1, 0, 0, -1),
+    "SCOUT_CUSTODY_ORDER_FULFILLMENT": (0, 0, 0, 1),
+    "ORDER_FULFILLMENT_SCOUT_CUSTODY": (0, 0, 0, 1),
+    "WE_OWE_RESERVE": (0, -1, 0, 0),
+    "WE_OWE_RELEASE": (0, -1, 0, 0),
+}
 
 
 @dataclass(frozen=True)
@@ -376,6 +399,47 @@ def validate_fulfillment_source(raw: Any) -> str:
     if not isinstance(raw, str) or raw not in FULFILLMENT_SOURCES:
         raise AppError(ErrorCode.INVALID_INPUT, "source must be KERNEL_STOCK, SCOUT_CUSTODY, or EXTERNAL_COUNCIL")
     return raw
+
+
+def validate_manual_fulfillment_source(raw: Any) -> str:
+    if not isinstance(raw, str):
+        raise AppError(ErrorCode.INVALID_INPUT, "source must be KERNEL_STOCK or COUNCIL_DIRECT")
+    normalized = "COUNCIL_DIRECT" if raw == "EXTERNAL_COUNCIL" else raw
+    if normalized not in MANUAL_FULFILLMENT_SOURCES:
+        raise AppError(ErrorCode.INVALID_INPUT, "source must be KERNEL_STOCK or COUNCIL_DIRECT")
+    return normalized
+
+
+def derive_movement_bucket_deltas(
+    movement_type: str, quantity_delta: int, *, source: str | None = None
+) -> tuple[int, int, int, int]:
+    if movement_type == "ORDER_FULFILLMENT_REVERSAL":
+        if source == "KERNEL_STOCK":
+            return (quantity_delta, 0, 0, 0)
+        if source == "SCOUT_CUSTODY":
+            return (0, 0, 0, quantity_delta)
+        return (0, 0, 0, 0)
+    mp, ms, mc, mu = _BUCKET_DELTA_MULTIPLIERS.get(movement_type, (0, 0, 0, 0))
+    return (mp * quantity_delta, ms * quantity_delta, mc * quantity_delta, mu * quantity_delta)
+
+
+def format_movement_deltas(
+    physical_delta: int,
+    sold_in_possession_delta: int,
+    council_on_order_delta: int,
+    custody_delta: int,
+) -> str:
+    parts = [
+        f"{label} {delta:+d}"
+        for label, delta in (
+            ("Physical", physical_delta),
+            ("In Possession", sold_in_possession_delta),
+            ("On Order", council_on_order_delta),
+            ("Custody", custody_delta),
+        )
+        if delta != 0
+    ]
+    return ", ".join(parts) if parts else "No stock changes"
 
 
 _FORBIDDEN_IDEMPOTENCY_CHARS: frozenset[str] = frozenset({"#", "/", "\\"})

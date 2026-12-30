@@ -26,7 +26,6 @@ DEFAULT_TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "templates"
 
 
 def url_id(value: Any) -> str:
-    """Strip internal entity prefixes so URLs carry only bare IDs."""
     if value is None:
         return ""
     text = str(value)

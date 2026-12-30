@@ -46,17 +46,21 @@ def test_inventory_module_has_zero_boto_imports_and_constants() -> None:
     assert inv.MAX_MOVEMENT_QTY == 1_000_000
     assert inv.MAX_COUNCIL_ON_ORDER_QTY == 1_000_000
     assert inv.MAX_IDEMPOTENCY_KEY_LENGTH == 128
-    assert inv.FULFILLMENT_SOURCES == frozenset({"KERNEL_STOCK", "SCOUT_CUSTODY", "EXTERNAL_COUNCIL"})
+    assert inv.MAX_CUSTODY_RETURN_BATCH_ITEMS == 29
+    assert inv.FULFILLMENT_SOURCES == frozenset({"KERNEL_STOCK", "SCOUT_CUSTODY", "COUNCIL_DIRECT", "EXTERNAL_COUNCIL"})
+    assert inv.MANUAL_FULFILLMENT_SOURCES == frozenset({"KERNEL_STOCK", "COUNCIL_DIRECT"})
     assert inv.MOVEMENT_TYPES == frozenset(
         {
             "RECEIPT",
             "ADJUSTMENT",
             "COUNCIL_ON_ORDER_UPDATED",
+            "COUNCIL_ON_ORDER_ADJUSTMENT",
             "CUSTODY_ISSUE",
             "CUSTODY_RETURN",
             "SCOUT_CUSTODY_ORDER_FULFILLMENT",
             "ORDER_FULFILLMENT_KERNEL_STOCK",
             "ORDER_FULFILLMENT_SCOUT_CUSTODY",
+            "ORDER_FULFILLMENT_COUNCIL_DIRECT",
             "ORDER_FULFILLMENT_EXTERNAL_COUNCIL",
             "ORDER_FULFILLMENT_REVERSAL",
             "EVENT_ALLOCATION_RELEASE",
@@ -371,3 +375,59 @@ def test_inventory_validators() -> None:
     with pytest.raises(AppError) as exc:
         inv.validate_expected_version(bad_any, default=0)
     assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+
+def test_validate_manual_fulfillment_source() -> None:
+    assert inv.validate_manual_fulfillment_source("KERNEL_STOCK") == "KERNEL_STOCK"
+    assert inv.validate_manual_fulfillment_source("COUNCIL_DIRECT") == "COUNCIL_DIRECT"
+    assert inv.validate_manual_fulfillment_source("EXTERNAL_COUNCIL") == "COUNCIL_DIRECT"
+    for bad in ("SCOUT_CUSTODY", "", "OTHER", None, 123, True, ["KERNEL_STOCK"]):
+        with pytest.raises(AppError) as exc:
+            inv.validate_manual_fulfillment_source(bad)
+        assert exc.value.error_code == ErrorCode.INVALID_INPUT
+
+
+@pytest.mark.parametrize(
+    ("movement_type", "quantity_delta", "source", "expected"),
+    [
+        ("RECEIPT", 5, None, (5, 0, 0, 0)),
+        ("ADJUSTMENT", -5, None, (-5, 0, 0, 0)),
+        ("ORDER_FULFILLMENT_KERNEL_STOCK", -5, None, (-5, 0, 0, 0)),
+        ("SHOW_AND_SELL_SALE", -5, None, (-5, 0, 0, 0)),
+        ("SHOW_AND_SELL_SALE_CORRECTION", 5, None, (5, 0, 0, 0)),
+        ("SHOW_AND_SELL_SALE_VOID", 5, None, (5, 0, 0, 0)),
+        ("SHOW_AND_SELL_FINALIZATION_VARIANCE", -5, None, (-5, 0, 0, 0)),
+        ("WE_OWE_FULFILLMENT", -5, None, (-5, 0, 0, 0)),
+        ("COUNCIL_ON_ORDER_UPDATED", 5, None, (0, 0, 5, 0)),
+        ("COUNCIL_ON_ORDER_ADJUSTMENT", -5, None, (0, 0, -5, 0)),
+        ("CUSTODY_ISSUE", 5, None, (5, 0, 0, -5)),
+        ("CUSTODY_RETURN", -4, None, (-4, 0, 0, 4)),
+        ("SCOUT_CUSTODY_ORDER_FULFILLMENT", 5, None, (0, 0, 0, 5)),
+        ("ORDER_FULFILLMENT_SCOUT_CUSTODY", -5, None, (0, 0, 0, -5)),
+        ("ORDER_FULFILLMENT_REVERSAL", -5, "KERNEL_STOCK", (-5, 0, 0, 0)),
+        ("ORDER_FULFILLMENT_REVERSAL", -5, "SCOUT_CUSTODY", (0, 0, 0, -5)),
+        ("ORDER_FULFILLMENT_REVERSAL", 5, "COUNCIL_DIRECT", (0, 0, 0, 0)),
+        ("ORDER_FULFILLMENT_REVERSAL", 5, None, (0, 0, 0, 0)),
+        ("WE_OWE_RESERVE", 5, None, (0, -5, 0, 0)),
+        ("WE_OWE_RELEASE", -3, None, (0, 3, 0, 0)),
+        ("ORDER_FULFILLMENT_COUNCIL_DIRECT", 5, None, (0, 0, 0, 0)),
+        ("ORDER_FULFILLMENT_EXTERNAL_COUNCIL", 5, None, (0, 0, 0, 0)),
+        ("WE_OWE_EXTERNAL_FULFILLMENT", 5, None, (0, 0, 0, 0)),
+        ("WE_OWE_CANCEL", 5, None, (0, 0, 0, 0)),
+        ("EVENT_ALLOCATION_RELEASE", 5, None, (0, 0, 0, 0)),
+        ("EVENT_AUTO_REDUCE", 5, None, (0, 0, 0, 0)),
+        ("UNKNOWN_TYPE", 5, None, (0, 0, 0, 0)),
+    ],
+)
+def test_derive_movement_bucket_deltas(
+    movement_type: str, quantity_delta: int, source: str | None, expected: tuple[int, int, int, int]
+) -> None:
+    assert inv.derive_movement_bucket_deltas(movement_type, quantity_delta, source=source) == expected
+
+
+def test_format_movement_deltas() -> None:
+    assert inv.format_movement_deltas(0, 0, 0, 0) == "No stock changes"
+    assert inv.format_movement_deltas(-4, 0, 0, 4) == "Physical -4, Custody +4"
+    assert inv.format_movement_deltas(0, 0, 12, 0) == "On Order +12"
+    assert inv.format_movement_deltas(0, 1, 0, 0) == "In Possession +1"
+    assert inv.format_movement_deltas(1, -2, 3, -4) == ("Physical +1, In Possession -2, On Order +3, Custody -4")

@@ -357,3 +357,21 @@ def test_format_unit_local_datetime() -> None:
     assert ui_helpers.format_unit_local_datetime("2026-10-10T15:00:00Z", "Invalid/Timezone") == (
         "Oct 10, 2026, 3:00 PM UTC"
     )
+
+
+def test_format_iso_datetime_and_date_in_tz() -> None:
+    assert ui_helpers.format_iso_datetime_in_tz(None, "America/Denver") == ""
+    assert ui_helpers.format_iso_datetime_in_tz("   ", "America/Denver") == ""
+    assert ui_helpers.format_iso_datetime_in_tz("2026-02-30T10:00:00Z", "America/Denver") == ""
+    assert ui_helpers.format_iso_datetime_in_tz("2026-10-15T20:30:00Z", "America/Denver") == (
+        "Oct 15, 2026, 2:30 PM MDT"
+    )
+    assert ui_helpers.format_iso_datetime_in_tz("2026-10-15T20:30:00", "") == "Oct 15, 2026, 8:30 PM UTC"
+    assert ui_helpers.format_iso_datetime_in_tz("2026-10-15T20:30:00+00:00", None) == ("Oct 15, 2026, 8:30 PM UTC")
+    assert ui_helpers.format_iso_datetime_in_tz("2026-10-15T20:30:00Z", "Bad/Zone") == ("Oct 15, 2026, 8:30 PM UTC")
+
+    assert ui_helpers.format_iso_date_in_tz(None, "America/Denver") == ""
+    assert ui_helpers.format_iso_date_in_tz("bad-date", "America/Denver") == ""
+    assert ui_helpers.format_iso_date_in_tz("2026-10-16T05:30:00Z", "America/Denver") == "Oct 15, 2026"
+    assert ui_helpers.format_iso_date_in_tz("2026-10-16T05:30:00", "   ") == "Oct 16, 2026"
+    assert ui_helpers.format_iso_date_in_tz("2026-10-16T05:30:00Z", "Bad/Zone") == "Oct 16, 2026"

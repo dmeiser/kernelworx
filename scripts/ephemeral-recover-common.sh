@@ -276,6 +276,7 @@ import_ephemeral_resources() {
 
   import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_campaign_basic" "${lambda_campaign_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_campaign_dynamodb" "${lambda_campaign_exec_role}:dynamodb-access"
+  import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_campaign_s3" "${lambda_campaign_exec_role}:s3-qr-codes"
 
   import_resource "$run_id" "module.iam.aws_iam_role_policy_attachment.lambda_profile_sharing_basic" "${lambda_profile_sharing_exec_role}/arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
   import_resource "$run_id" "module.iam.aws_iam_role_policy.lambda_profile_sharing_dynamodb" "${lambda_profile_sharing_exec_role}:dynamodb-access"

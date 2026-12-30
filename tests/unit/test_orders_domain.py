@@ -40,8 +40,9 @@ def test_orders_module_has_zero_boto_imports_and_modes() -> None:
     )
     assert proc.returncode == 0, proc.stderr
 
-    assert orders.FULFILLMENT_MODES == frozenset({"STANDARD", "CONSUME_SCOUT_CUSTODY"})
+    assert orders.FULFILLMENT_MODES == frozenset({"NONE", "STANDARD", "CONSUME_SCOUT_CUSTODY"})
     assert orders.validate_fulfillment_mode(None) == "STANDARD"
+    assert orders.validate_fulfillment_mode("NONE") == "NONE"
     assert orders.validate_fulfillment_mode("STANDARD") == "STANDARD"
     assert orders.validate_fulfillment_mode("CONSUME_SCOUT_CUSTODY") == "CONSUME_SCOUT_CUSTODY"
     for bad in ("OTHER", 123, True, ""):
@@ -177,7 +178,7 @@ def test_plan_line_fulfillment_and_errors() -> None:
         orders.plan_line_fulfillment(
             order,
             line_item_id="l1",
-            source="SCOUT_CUSTODY",
+            source="KERNEL_STOCK",
             quantity=4,
             actor_account_id="ACCOUNT#admin",
             actor_label="Alex",
@@ -188,6 +189,36 @@ def test_plan_line_fulfillment_and_errors() -> None:
         )
     assert over_exc.value.error_code == ErrorCode.CONFLICT
     assert over_exc.value.details == {"subcode": "OVER_FULFILLMENT"}
+
+    with pytest.raises(AppError) as custody_src_exc:
+        orders.plan_line_fulfillment(
+            order,
+            line_item_id="l1",
+            source="SCOUT_CUSTODY",
+            quantity=1,
+            actor_account_id="ACCOUNT#admin",
+            actor_label="Alex",
+            created_at="2026-10-10T15:00:00Z",
+            reason="",
+            fulfillment_id="f3",
+            movement_id="m3",
+        )
+    assert custody_src_exc.value.error_code == ErrorCode.INVALID_INPUT
+
+    council_plan = orders.plan_line_fulfillment(
+        order,
+        line_item_id="l1",
+        source="EXTERNAL_COUNCIL",
+        quantity=1,
+        actor_account_id="ACCOUNT#admin",
+        actor_label="Alex",
+        created_at="2026-10-10T15:00:00Z",
+        reason="",
+        fulfillment_id="f4",
+        movement_id="m4",
+    )
+    assert council_plan.source == "COUNCIL_DIRECT"
+    assert council_plan.new_fulfillment["source"] == "COUNCIL_DIRECT"
 
 
 def test_plan_line_fulfillment_enforces_embedded_limit_and_keeps_reversal_headroom() -> None:
@@ -311,6 +342,20 @@ def test_plan_fulfillment_reversal_and_errors() -> None:
         "reason": "Wrong order",
     }
 
+    for blank_reason in ("", "   ", None):
+        with pytest.raises(AppError) as blank_exc:
+            orders.plan_fulfillment_reversal(
+                order,
+                target_fulfillment_id="f1",
+                actor_account_id="a",
+                actor_label="A",
+                created_at="2026-10-10T16:00:00Z",
+                reason=blank_reason,  # type: ignore[arg-type]
+                reversal_id="r2",
+                movement_id="m2",
+            )
+        assert blank_exc.value.error_code == ErrorCode.INVALID_INPUT
+
     with pytest.raises(AppError) as missing_target:
         orders.plan_fulfillment_reversal(
             order,
@@ -318,7 +363,7 @@ def test_plan_fulfillment_reversal_and_errors() -> None:
             actor_account_id="a",
             actor_label="A",
             created_at="2026-10-10T16:00:00Z",
-            reason="",
+            reason="Correction",
             reversal_id="r2",
             movement_id="m2",
         )
@@ -331,7 +376,7 @@ def test_plan_fulfillment_reversal_and_errors() -> None:
             actor_account_id="a",
             actor_label="A",
             created_at="2026-10-10T16:00:00Z",
-            reason="",
+            reason="Correction",
             reversal_id="r2",
             movement_id="m2",
         )
@@ -345,7 +390,7 @@ def test_plan_fulfillment_reversal_and_errors() -> None:
             actor_account_id="a",
             actor_label="A",
             created_at="2026-10-10T16:00:00Z",
-            reason="",
+            reason="Correction",
             reversal_id="r2",
             movement_id="m2",
         )
@@ -360,7 +405,7 @@ def test_plan_fulfillment_reversal_and_errors() -> None:
             actor_account_id="a",
             actor_label="A",
             created_at="2026-10-10T16:00:00Z",
-            reason="",
+            reason="Correction",
             reversal_id="r2",
             movement_id="m2",
         )
@@ -378,7 +423,7 @@ def test_plan_fulfillment_reversal_and_errors() -> None:
             actor_account_id="a",
             actor_label="A",
             created_at="2026-10-10T16:00:00Z",
-            reason="",
+            reason="Correction",
             reversal_id="r2",
             movement_id="m2",
         )
@@ -392,6 +437,8 @@ def test_project_unit_order_redacted_allowlist() -> None:
         "campaignId": "CAMPAIGN#1",
         "profileId": "PROFILE#1",
         "sellerName": "",
+        "unitId": "UNIT#u1",
+        "unitCampaignId": "UC#uc1",
         "orderDate": "2026-10-10",
         "status": "OPEN",
         "fulfillmentVersion": Decimal("2"),
@@ -449,19 +496,22 @@ def test_project_unit_order_redacted_allowlist() -> None:
     projected = orders.project_unit_order_redacted(raw_order, seller_name_fallback="Avery")
     assert set(projected.keys()) == {
         "orderId",
-        "campaignId",
         "profileId",
+        "campaignId",
         "sellerName",
+        "unitId",
+        "unitCampaignId",
         "orderDate",
-        "status",
         "fulfillmentVersion",
-        "totalAmountCents",
-        "fulfillments",
         "lineItems",
+        "fulfillments",
     }
     assert projected["sellerName"] == "Avery"
+    assert projected["unitId"] == "UNIT#u1"
+    assert projected["unitCampaignId"] == "UC#uc1"
     assert projected["fulfillmentVersion"] == 2
-    assert projected["totalAmountCents"] == 6000
+    assert "status" not in projected
+    assert "totalAmountCents" not in projected
     assert projected["lineItems"] == [
         {
             "lineItemId": "l1",

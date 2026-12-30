@@ -354,6 +354,22 @@ def _attach_optional_strings(item: dict[str, Any], pairs: Sequence[tuple[str, st
             item[key] = value
 
 
+def _or_zero(value: int | None) -> int:
+    return 0 if value is None else value
+
+
+def _resolve_movement_bucket_deltas(
+    movement_type: str,
+    quantity_delta: int,
+    source: str | None,
+    overrides: tuple[int | None, int | None, int | None, int | None],
+) -> tuple[int, int, int, int]:
+    if all(value is None for value in overrides):
+        return inv_d.derive_movement_bucket_deltas(movement_type, quantity_delta, source=source)
+    physical_delta, sold_delta, council_delta, custody_delta = overrides
+    return (_or_zero(physical_delta), _or_zero(sold_delta), _or_zero(council_delta), _or_zero(custody_delta))
+
+
 def build_movement_item(
     *,
     unit_campaign_pk: str,
@@ -374,8 +390,18 @@ def build_movement_item(
     sale_id: str | None = None,
     we_owe_id: str | None = None,
     new_council_on_order_qty: int | None = None,
+    physical_delta: int | None = None,
+    sold_in_possession_delta: int | None = None,
+    council_on_order_delta: int | None = None,
+    custody_delta: int | None = None,
 ) -> dict[str, Any]:
     resolved_id = movement_id if movement_id is not None else str(uuid.uuid4())
+    physical_d, sold_d, council_d, custody_d = _resolve_movement_bucket_deltas(
+        movement_type,
+        quantity_delta,
+        source,
+        (physical_delta, sold_in_possession_delta, council_on_order_delta, custody_delta),
+    )
     item: dict[str, Any] = {
         "pk": unit_campaign_pk,
         "sk": movement_sk(occurred_at, resolved_id),
@@ -384,6 +410,10 @@ def build_movement_item(
         "movementType": movement_type,
         "productId": product_id,
         "quantityDelta": quantity_delta,
+        "physicalDelta": physical_d,
+        "soldInPossessionDelta": sold_d,
+        "councilOnOrderDelta": council_d,
+        "custodyDelta": custody_d,
         "actorAccountId": actor_account_id,
         "actorLabel": actor_label,
         "reason": reason,
@@ -416,6 +446,16 @@ def _resolve_movement_profile_id(item: Mapping[str, Any]) -> str:
     return str(legacy) if legacy else ""
 
 
+def _format_movement_bucket_deltas(item: Mapping[str, Any]) -> dict[str, int]:
+    derived = inv_d.derive_movement_bucket_deltas(
+        str(item.get("movementType", "")),
+        as_int(item.get("quantityDelta")),
+        source=str(item["source"]) if item.get("source") else None,
+    )
+    keys = ("physicalDelta", "soldInPossessionDelta", "councilOnOrderDelta", "custodyDelta")
+    return {key: as_int(item[key]) if item.get(key) is not None else derived[idx] for idx, key in enumerate(keys)}
+
+
 def format_movement(item: Mapping[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {
         "movementId": str(item["movementId"]),
@@ -423,6 +463,7 @@ def format_movement(item: Mapping[str, Any]) -> dict[str, Any]:
         "movementType": str(item["movementType"]),
         "productId": str(item["productId"]),
         "quantityDelta": as_int(item.get("quantityDelta")),
+        **_format_movement_bucket_deltas(item),
         "actorAccountId": str(item.get("actorAccountId", "")),
         "actorLabel": str(item.get("actorLabel", "")),
         "reason": str(item.get("reason", "")),
@@ -540,6 +581,52 @@ def assert_sellable_available(balance: inv_d.ProductBalance, required_qty: int) 
             ErrorCode.CONFLICT,
             "Insufficient sellable Kernel stock",
             details={"subcode": "INSUFFICIENT_SELLABLE_STOCK"},
+        )
+
+
+def assert_unassigned_available(balance: inv_d.ProductBalance, assigned_open_qty: int, required_qty: int) -> None:
+    assert_sellable_available(balance, required_qty)
+    unassigned = max(0, (balance.kernel_physical_qty - balance.sold_in_possession_qty) - max(0, assigned_open_qty))
+    if unassigned < required_qty:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "Insufficient unassigned Kernel stock; stock is allocated to open Show & Sell events",
+            details={"subcode": "INSUFFICIENT_UNASSIGNED_STOCK"},
+        )
+
+
+def load_open_allocations_for_product(unit_campaign_pk: str, product_id: str) -> tuple[int, list[dict[str, Any]]]:
+    rows = query_all_items(
+        tables.unit_campaign_ledger,
+        {
+            "KeyConditionExpression": Key("pk").eq(unit_campaign_pk) & Key("sk").begins_with("ALLOC#"),
+            "ConsistentRead": True,
+        },
+    )
+    matched = [
+        dict(row)
+        for row in rows
+        if row.get("status") == "OPEN" and _row_product_id(row, str(row.get("sk", ""))) == product_id
+    ]
+    return sum(max(0, as_int(r.get("remainingQty"))) for r in matched), matched
+
+
+def append_open_alloc_condition_checks(
+    uow: TransactUnitOfWork,
+    unit_campaign_pk: str,
+    open_alloc_rows: Sequence[Mapping[str, Any]],
+) -> None:
+    for row in open_alloc_rows:
+        uow.condition_check(
+            tables.unit_campaign_ledger.table_name,
+            {"pk": unit_campaign_pk, "sk": str(row["sk"])},
+            "version = :expected_v AND #st = :open AND remainingQty = :rem",
+            expression_attribute_names={"#st": "status"},
+            expression_attribute_values={
+                ":expected_v": as_int(row.get("version")),
+                ":open": "OPEN",
+                ":rem": as_int(row.get("remainingQty")),
+            },
         )
 
 

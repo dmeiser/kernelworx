@@ -17,6 +17,7 @@ from .unit_qr_ops import (
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain import units as ud
+    from src.storage import unit_ledger as ledger
     from src.storage.uow import IdempotencyGuard, TransactUnitOfWork, expected_version_condition
     from src.utils import auth, ids, unit_auth
     from src.utils.dynamodb import batch_get_chunked, tables
@@ -24,9 +25,11 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.http_router import HttpRequest, HttpResponse, json_response
     from src.utils.logging import get_logger
     from src.utils.pagination import query_all_items
+    from src.utils.ui_helpers import format_iso_date_in_tz
 else:  # pragma: no cover
     try:
         from domain import units as ud
+        from storage import unit_ledger as ledger
         from storage.uow import IdempotencyGuard, TransactUnitOfWork, expected_version_condition
         from utils import auth, ids, unit_auth
         from utils.dynamodb import batch_get_chunked, tables
@@ -34,8 +37,10 @@ else:  # pragma: no cover
         from utils.http_router import HttpRequest, HttpResponse, json_response
         from utils.logging import get_logger
         from utils.pagination import query_all_items
+        from utils.ui_helpers import format_iso_date_in_tz
     except ModuleNotFoundError:
         from ..domain import units as ud
+        from ..storage import unit_ledger as ledger
         from ..storage.uow import IdempotencyGuard, TransactUnitOfWork, expected_version_condition
         from ..utils import auth, ids, unit_auth
         from ..utils.dynamodb import batch_get_chunked, tables
@@ -43,6 +48,7 @@ else:  # pragma: no cover
         from ..utils.http_router import HttpRequest, HttpResponse, json_response
         from ..utils.logging import get_logger
         from ..utils.pagination import query_all_items
+        from ..utils.ui_helpers import format_iso_date_in_tz
 
 logger = get_logger(__name__)
 
@@ -1259,3 +1265,138 @@ def list_my_unit_memberships(req: HttpRequest) -> HttpResponse:
         key=lambda m: (0 if m["status"] == "ACTIVE" else 1, str(m["sellerName"]).casefold(), str(m["unitCampaignId"]))
     )
     return json_response({"memberships": memberships})
+
+
+def unit_campaign_has_we_owe(unit_campaign_pk: str) -> bool:
+    pk_cond = Key("pk").eq(unit_campaign_pk)
+    obligations = tables.unit_campaign_ledger.query(
+        KeyConditionExpression=pk_cond & Key("sk").begins_with("WE_OWE#"),
+        ConsistentRead=True,
+        Limit=1,
+        ProjectionExpression="sk",
+    ).get("Items", [])
+    if obligations:
+        return True
+    events = query_all_items(
+        tables.unit_campaign_ledger,
+        {
+            "KeyConditionExpression": pk_cond & Key("sk").begins_with("EVENT#"),
+            "ConsistentRead": True,
+            "ProjectionExpression": "weOweEnabled",
+        },
+    )
+    if any(item.get("weOweEnabled") is True for item in events):
+        return True
+    balances = query_all_items(
+        tables.unit_campaign_ledger,
+        {
+            "KeyConditionExpression": pk_cond & Key("sk").begins_with("BAL#"),
+            "ConsistentRead": True,
+            "ProjectionExpression": "soldInPossessionQty",
+        },
+    )
+    return any(ledger.as_int(item.get("soldInPossessionQty")) > 0 for item in balances)
+
+
+def _credit_events_map(summary: Mapping[str, Any]) -> Mapping[str, Any]:
+    raw = summary.get("byShowAndSellId")
+    return raw if isinstance(raw, Mapping) else {}
+
+
+def _credit_event_place_and_start(event: Mapping[str, Any] | None) -> tuple[str, str]:
+    if event is None:
+        return "Show & Sell Event", ""
+    location = str(event.get("locationName") or "Show & Sell Event")
+    return location, str(event.get("startAt") or "")
+
+
+def _format_credit_event(
+    show_and_sell_id: str,
+    credit: Mapping[str, Any],
+    event: Mapping[str, Any] | None,
+    unit_tz: str,
+) -> dict[str, Any]:
+    location, start_at = _credit_event_place_and_start(event)
+    return {
+        "showAndSellId": show_and_sell_id,
+        "locationName": location,
+        "startAt": start_at,
+        "eventDate": format_iso_date_in_tz(start_at, unit_tz),
+        "actualMinutes": ledger.as_int(credit.get("actualMinutes")),
+        "amountCents": ledger.as_int(credit.get("amountCents")),
+    }
+
+
+def _credit_seller_name(profile_id: str, live_names: Mapping[str, str], member_names: Mapping[str, str]) -> str:
+    name = live_names.get(profile_id) or member_names.get(profile_id)
+    return name if name else profile_id
+
+
+def _format_scout_credit_entry(
+    summary: Mapping[str, Any],
+    events_by_id: Mapping[str, Mapping[str, Any]],
+    live_names: Mapping[str, str],
+    member_names: Mapping[str, str],
+    unit_tz: str,
+) -> dict[str, Any] | None:
+    profile_id = str(summary.get("profileId", ""))
+    by_event = _credit_events_map(summary)
+    events = [
+        _format_credit_event(str(eid), credit, events_by_id.get(str(eid)), unit_tz)
+        for eid, credit in by_event.items()
+        if isinstance(credit, Mapping)
+    ]
+    events.sort(key=lambda e: (str(e["startAt"]), str(e["showAndSellId"])))
+    approved = ledger.as_int(summary.get("approvedAmountCents"))
+    if approved <= 0 and not events:
+        return None
+    return {
+        "profileId": profile_id,
+        "campaignId": str(summary.get("campaignId", "")),
+        "sellerName": _credit_seller_name(profile_id, live_names, member_names),
+        "approvedAmountCents": approved,
+        "eventCount": len(events),
+        "events": events,
+    }
+
+
+def _credit_profile_ids(summaries: Sequence[Mapping[str, Any]], members: Sequence[Mapping[str, Any]]) -> set[str]:
+    pids = {str(s["profileId"]) for s in summaries if s.get("profileId")}
+    pids.update(str(m["profileId"]) for m in members if m.get("profileId"))
+    return pids
+
+
+def _member_seller_names(members: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    return {str(m["profileId"]): str(m.get("sellerName") or "") for m in members if m.get("profileId")}
+
+
+def _build_credits_payload(uc_pk: str, unit_tz: str) -> dict[str, Any]:
+    summaries = ledger.query_ledger_prefix(uc_pk, "CREDIT_SUMMARY#")
+    events_by_id = {
+        str(row["showAndSellId"]): row
+        for row in ledger.query_ledger_prefix(uc_pk, "EVENT#")
+        if row.get("showAndSellId")
+    }
+    members = ledger.load_uc_members(uc_pk)
+    live_names = unit_auth.hydrate_live_seller_names(members, profile_ids=_credit_profile_ids(summaries, members))
+    member_names = _member_seller_names(members)
+    scouts = [
+        entry
+        for summary in summaries
+        if (entry := _format_scout_credit_entry(summary, events_by_id, live_names, member_names, unit_tz)) is not None
+    ]
+    scouts.sort(key=lambda item: (str(item["sellerName"]).casefold(), str(item["profileId"])))
+    return {
+        "unitCampaignId": uc_pk,
+        "unitTimezone": unit_tz,
+        "totalApprovedAmountCents": sum(ledger.as_int(s["approvedAmountCents"]) for s in scouts),
+        "scouts": scouts,
+    }
+
+
+def get_unit_campaign_credits(req: HttpRequest) -> HttpResponse:
+    assert req.caller_account_id is not None
+    meta, _ = unit_auth.verify_unit_admin(req.caller_account_id, req.path_params["unitId"])
+    uc = _load_uc_for_unit(str(meta["unitId"]), req.path_params["unitCampaignId"])
+    unit_tz = str(meta.get("timezone") or "UTC")
+    return json_response(_build_credits_payload(str(uc["unitCampaignId"]), unit_tz))

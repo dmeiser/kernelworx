@@ -325,6 +325,17 @@ data "aws_iam_policy_document" "lambda_campaign_dynamodb" {
     resources = [var.dynamodb_table_arns["unit_campaign_ledger"]]
   }
 
+  # In-transaction CAMPAIGN_JOIN#<cid>/GUARD verification on create_order
+  # needs ConditionCheckItem on units without standalone write permissions.
+  statement {
+    effect = "Allow"
+    actions = [
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [var.dynamodb_table_arns["units"]]
+  }
+
   # boto3 batch_writer issues BatchWriteItem, which IAM cannot restrict to
   # delete-only at the action level.
   statement {
@@ -338,6 +349,26 @@ resource "aws_iam_role_policy" "lambda_campaign_dynamodb" {
   name   = "dynamodb-access"
   role   = aws_iam_role.lambda_campaign_execution.id
   policy = data.aws_iam_policy_document.lambda_campaign_dynamodb.json
+}
+
+data "aws_iam_policy_document" "lambda_campaign_s3" {
+  # Campaign order views issue pre-signed QR GET URLs; S3 authorizes pre-signed
+  # requests against the signing role's policy at request time.
+  # kics-scan disable-line
+  statement {
+    effect = "Allow"
+    # kics-scan ignore-line
+    actions = [
+      "s3:GetObject",
+    ]
+    resources = ["${var.exports_bucket_arn}/payment-qr-codes/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "lambda_campaign_s3" {
+  name   = "s3-qr-codes"
+  role   = aws_iam_role.lambda_campaign_execution.id
+  policy = data.aws_iam_policy_document.lambda_campaign_s3.json
 }
 
 # =============================================================================

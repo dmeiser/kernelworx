@@ -399,3 +399,164 @@ def test_sec3_and_func7_key_builders_and_movement_fields() -> None:
     assert fmt["saleId"] == "SALE#s1"
     assert fmt["weOweId"] == "WE_OWE#w1"
     assert fmt["quantityDelta"] == 0
+    assert (fmt["physicalDelta"], fmt["soldInPossessionDelta"], fmt["councilOnOrderDelta"], fmt["custodyDelta"]) == (
+        0,
+        0,
+        0,
+        0,
+    )
+
+
+def test_catalog_and_member_read_helpers() -> None:
+    assert ledger.batch_get_ledger_items(UC_PK, []) == []
+    tables.catalogs.put_item(
+        Item={
+            "catalogId": "CATALOG#ledger-cat",
+            "products": [
+                {"productId": BUTTER, "name": "Butter"},
+                {"name": "No id"},
+                "not-a-mapping",
+            ],
+        }
+    )
+    loaded = ledger.load_catalog("CATALOG#ledger-cat")
+    assert ledger.catalog_products_map(loaded) == {BUTTER: {"productId": BUTTER, "name": "Butter"}}
+    assert ledger.load_catalog_products("CATALOG#ledger-cat") == {BUTTER: {"productId": BUTTER, "name": "Butter"}}
+    assert ledger.catalog_products_map({}) == {}
+
+    with pytest.raises(AppError) as missing_cat:
+        ledger.load_catalog("CATALOG#missing-ledger")
+    assert missing_cat.value.error_code == ErrorCode.NOT_FOUND
+
+    tables.units.put_item(Item={"pk": UC_PK, "sk": f"MEMBER#{SCOUT_1}", "profileId": SCOUT_1})
+    tables.units.put_item(Item={"pk": UC_PK, "sk": "METADATA"})
+    members = ledger.load_uc_members(UC_PK)
+    assert [m["sk"] for m in members] == [f"MEMBER#{SCOUT_1}"]
+
+
+def test_batch_get_and_append_guard_bump() -> None:
+    uow_create = TransactUnitOfWork()
+    ledger.append_guard_bump(uow_create, UC_PK, "GUARD#1", None, "2026-10-01T00:00:00Z", create_attrs={"kind": "guard"})
+    uow_create.commit()
+    first = ledger.get_ledger_item(UC_PK, "GUARD#1")
+    assert first is not None and first["version"] == 1
+
+    uow_update = TransactUnitOfWork()
+    ledger.append_guard_bump(uow_update, UC_PK, "GUARD#1", first, "2026-10-02T00:00:00Z")
+    uow_update.commit()
+    second = ledger.get_ledger_item(UC_PK, "GUARD#1")
+    assert second is not None and second["version"] == 2
+
+    rows = ledger.batch_get_ledger_items(UC_PK, ["GUARD#1", "GUARD#missing"])
+    assert [r["sk"] for r in rows] == ["GUARD#1"]
+
+
+def test_load_open_allocations_and_assert_unassigned_available() -> None:
+    for sk, attrs in (
+        (ledger.alloc_sk(BUTTER, "ss-1"), {"status": "OPEN", "remainingQty": 4}),
+        (ledger.alloc_sk(BUTTER, "ss-2"), {"status": "OPEN", "remainingQty": 3, "productId": BUTTER}),
+        (ledger.alloc_sk(BUTTER, "ss-3"), {"status": "OPEN", "remainingQty": -2, "productId": BUTTER}),
+        (ledger.alloc_sk(BUTTER, "ss-4"), {"status": "RELEASED", "remainingQty": 50, "productId": BUTTER}),
+        (ledger.alloc_sk("PRODUCT#other", "ss-5"), {"status": "OPEN", "remainingQty": 20}),
+    ):
+        _ddb_ledger().put_item(Item={"pk": UC_PK, "sk": sk, "version": 1, **attrs})
+
+    total, matched = ledger.load_open_allocations_for_product(UC_PK, BUTTER)
+    assert total == 7
+    assert len(matched) == 3
+    assert all(row["status"] == "OPEN" for row in matched)
+    assert ledger.load_open_allocations_for_product(UC_PK, "PRODUCT#none") == (0, [])
+
+    balance = inv_d.ProductBalance(BUTTER, kernel_physical_qty=10, sold_in_possession_qty=2)
+    ledger.assert_unassigned_available(balance, 3, 5)
+    ledger.assert_unassigned_available(balance, -4, 8)
+
+    with pytest.raises(AppError) as sellable_exc:
+        ledger.assert_unassigned_available(balance, 0, 9)
+    assert sellable_exc.value.details == {"subcode": "INSUFFICIENT_SELLABLE_STOCK"}
+
+    with pytest.raises(AppError) as unassigned_exc:
+        ledger.assert_unassigned_available(balance, 30, 1)
+    assert unassigned_exc.value.error_code == ErrorCode.CONFLICT
+    assert unassigned_exc.value.details == {"subcode": "INSUFFICIENT_UNASSIGNED_STOCK"}
+
+
+def test_append_open_alloc_condition_checks() -> None:
+    sk_a = ledger.alloc_sk(BUTTER, "ss-ca")
+    sk_b = ledger.alloc_sk(BUTTER, "ss-cb")
+    _ddb_ledger().put_item(Item={"pk": UC_PK, "sk": sk_a, "status": "OPEN", "remainingQty": 4, "version": 3})
+    _ddb_ledger().put_item(Item={"pk": UC_PK, "sk": sk_b, "status": "OPEN", "remainingQty": 1, "version": Decimal("2")})
+    _, rows = ledger.load_open_allocations_for_product(UC_PK, BUTTER)
+
+    empty_uow = TransactUnitOfWork()
+    ledger.append_open_alloc_condition_checks(empty_uow, UC_PK, [])
+    ledger.append_open_alloc_condition_checks(empty_uow, UC_PK, rows)
+    empty_uow.commit()
+
+    _ddb_ledger().update_item(
+        Key={"pk": UC_PK, "sk": sk_a},
+        UpdateExpression="SET remainingQty = :r",
+        ExpressionAttributeValues={":r": 5},
+    )
+    stale_uow = TransactUnitOfWork()
+    ledger.append_open_alloc_condition_checks(stale_uow, UC_PK, rows)
+    with pytest.raises(AppError) as conflict_exc:
+        stale_uow.commit()
+    assert conflict_exc.value.error_code == ErrorCode.CONFLICT
+
+
+def test_movement_bucket_delta_overrides_and_legacy_fallback() -> None:
+    derived_mov = ledger.build_movement_item(
+        unit_campaign_pk=UC_PK,
+        movement_type="CUSTODY_ISSUE",
+        product_id=BUTTER,
+        quantity_delta=-3,
+        actor_account_id="ACCOUNT#a1",
+        actor_label="admin",
+        reason="",
+        occurred_at="2026-10-04T00:00:00Z",
+        movement_id="m-derived",
+    )
+    assert (derived_mov["physicalDelta"], derived_mov["custodyDelta"]) == (-3, 3)
+
+    override_mov = ledger.build_movement_item(
+        unit_campaign_pk=UC_PK,
+        movement_type="CUSTODY_ISSUE",
+        product_id=BUTTER,
+        quantity_delta=-3,
+        actor_account_id="ACCOUNT#a1",
+        actor_label="admin",
+        reason="",
+        occurred_at="2026-10-04T00:00:00Z",
+        movement_id="m-override",
+        physical_delta=7,
+        custody_delta=0,
+    )
+    assert (override_mov["physicalDelta"], override_mov["soldInPossessionDelta"]) == (7, 0)
+    assert (override_mov["councilOnOrderDelta"], override_mov["custodyDelta"]) == (0, 0)
+    assert ledger.format_movement(override_mov)["physicalDelta"] == 7
+
+    legacy_rev = {
+        "movementId": "m-leg-1",
+        "unitCampaignId": UC_PK,
+        "movementType": "ORDER_FULFILLMENT_REVERSAL",
+        "productId": BUTTER,
+        "quantityDelta": -2,
+        "source": "KERNEL_STOCK",
+    }
+    legacy_fmt = ledger.format_movement(legacy_rev)
+    assert (legacy_fmt["physicalDelta"], legacy_fmt["soldInPossessionDelta"]) == (-2, 0)
+    assert (legacy_fmt["councilOnOrderDelta"], legacy_fmt["custodyDelta"]) == (0, 0)
+
+    partial_legacy = {
+        **legacy_rev,
+        "movementType": "CUSTODY_ISSUE",
+        "quantityDelta": 4,
+        "source": "",
+        "physicalDelta": 99,
+        "soldInPossessionDelta": None,
+    }
+    partial_fmt = ledger.format_movement(partial_legacy)
+    assert partial_fmt["physicalDelta"] == 99
+    assert partial_fmt["soldInPossessionDelta"] == 0
+    assert partial_fmt["custodyDelta"] == -4

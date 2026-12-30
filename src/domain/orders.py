@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from .inventory import validate_fulfillment_source, validate_positive_qty, validate_reason
+from .inventory import validate_manual_fulfillment_source, validate_positive_qty, validate_reason
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.utils.errors import AppError, ErrorCode
@@ -15,7 +15,7 @@ else:  # pragma: no cover
     except ModuleNotFoundError:
         from ..utils.errors import AppError, ErrorCode
 
-FULFILLMENT_MODES: frozenset[str] = frozenset({"STANDARD", "CONSUME_SCOUT_CUSTODY"})
+FULFILLMENT_MODES: frozenset[str] = frozenset({"NONE", "STANDARD", "CONSUME_SCOUT_CUSTODY"})
 _CUSTODY_SALE_REASON = "Door-to-door Scout custody sale"
 MAX_EMBEDDED_FULFILLMENTS = 150
 
@@ -83,7 +83,7 @@ def validate_fulfillment_mode(raw: Any) -> str:
     if raw is None:
         return "STANDARD"
     if not isinstance(raw, str) or raw not in FULFILLMENT_MODES:
-        raise AppError(ErrorCode.INVALID_INPUT, "fulfillmentMode must be STANDARD or CONSUME_SCOUT_CUSTODY")
+        raise AppError(ErrorCode.INVALID_INPUT, "fulfillmentMode must be NONE, STANDARD, or CONSUME_SCOUT_CUSTODY")
     return raw
 
 
@@ -252,7 +252,7 @@ def plan_line_fulfillment(
     fulfillment_id: str,
     movement_id: str,
 ) -> LineFulfillmentPlan:
-    validated_source = validate_fulfillment_source(source)
+    validated_source = validate_manual_fulfillment_source(source)
     validated_qty = validate_positive_qty(quantity, label="quantity")
     cleaned_reason = validate_reason(reason, required=False)
 
@@ -334,7 +334,7 @@ def plan_fulfillment_reversal(
     reversal_id: str,
     movement_id: str,
 ) -> ReversalPlan:
-    cleaned_reason = validate_reason(reason, required=False)
+    cleaned_reason = validate_reason(reason, required=True)
     updated_fulfillments = _copy_mapping_list(order.get("fulfillments"))
     target = _validate_reversal_target(updated_fulfillments, target_fulfillment_id)
 
@@ -413,13 +413,13 @@ def project_unit_order_redacted(order: Mapping[str, Any], *, seller_name_fallbac
     raw_fulfillments = _copy_mapping_list(order.get("fulfillments"))
     return {
         "orderId": str(order.get("orderId", "")),
-        "campaignId": str(order.get("campaignId", "")),
         "profileId": str(order.get("profileId", "")),
+        "campaignId": str(order.get("campaignId", "")),
         "sellerName": str(order.get("sellerName") or seller_name_fallback),
+        "unitId": str(order.get("unitId", "")),
+        "unitCampaignId": str(order.get("unitCampaignId", "")),
         "orderDate": str(order.get("orderDate", "")),
-        "status": str(order.get("status", "")),
         "fulfillmentVersion": _as_int(order.get("fulfillmentVersion")),
-        "totalAmountCents": _as_int(order.get("totalAmountCents")),
-        "fulfillments": [_project_redacted_fulfillment(entry) for entry in raw_fulfillments],
         "lineItems": [_project_redacted_line(line) for line in raw_lines],
+        "fulfillments": [_project_redacted_fulfillment(entry) for entry in raw_fulfillments],
     }

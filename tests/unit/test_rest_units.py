@@ -190,6 +190,7 @@ def test_routes_registered_with_static_precedence_and_auth() -> None:
         ("POST", "/api/v1/units/{unitId}/campaigns"),
         ("GET", "/api/v1/units/{unitId}/campaigns/{unitCampaignId}"),
         ("PATCH", "/api/v1/units/{unitId}/campaigns/{unitCampaignId}"),
+        ("GET", "/api/v1/units/{unitId}/campaigns/{unitCampaignId}/credits"),
         ("DELETE", "/api/v1/units/{unitId}/campaigns/{unitCampaignId}/members/{profileId}"),
     ]
     assert [(r.method, r.pattern) for r in routes] == expected
@@ -1625,3 +1626,209 @@ def test_remove_member_expected_version_idempotency_and_signup_guard() -> None:
             body={"expectedVersion": 1, "idempotencyKey": "rm-race-3"},
         )
     assert status == 200 and race_res == saved_payload
+
+
+def test_unit_campaign_has_we_owe_uses_consistent_queries() -> None:
+    pk = "UC#we-owe-detect"
+    assert unit_campaign_ops.unit_campaign_has_we_owe(pk) is False
+
+    _ledger().put_item(Item={"pk": pk, "sk": "BAL#PRODUCT#b1", "soldInPossessionQty": 0})
+    _ledger().put_item(Item={"pk": pk, "sk": "BAL#PRODUCT#b2"})
+    assert unit_campaign_ops.unit_campaign_has_we_owe(pk) is False
+
+    _ledger().put_item(Item={"pk": pk, "sk": "EVENT#e1", "weOweEnabled": False})
+    _ledger().put_item(Item={"pk": pk, "sk": "EVENT#e2"})
+    assert unit_campaign_ops.unit_campaign_has_we_owe(pk) is False
+
+    _ledger().update_item(
+        Key={"pk": pk, "sk": "EVENT#e1"},
+        UpdateExpression="SET weOweEnabled = :t",
+        ExpressionAttributeValues={":t": True},
+    )
+    assert unit_campaign_ops.unit_campaign_has_we_owe(pk) is True
+    _ledger().update_item(
+        Key={"pk": pk, "sk": "EVENT#e1"},
+        UpdateExpression="SET weOweEnabled = :f",
+        ExpressionAttributeValues={":f": False},
+    )
+
+    _ledger().update_item(
+        Key={"pk": pk, "sk": "BAL#PRODUCT#b1"},
+        UpdateExpression="SET soldInPossessionQty = :q",
+        ExpressionAttributeValues={":q": 3},
+    )
+    assert unit_campaign_ops.unit_campaign_has_we_owe(pk) is True
+    _ledger().update_item(
+        Key={"pk": pk, "sk": "BAL#PRODUCT#b1"},
+        UpdateExpression="SET soldInPossessionQty = :z",
+        ExpressionAttributeValues={":z": 0},
+    )
+    assert unit_campaign_ops.unit_campaign_has_we_owe(pk) is False
+
+    _ledger().put_item(Item={"pk": pk, "sk": "WE_OWE#w1", "status": "CLOSED"})
+    assert unit_campaign_ops.unit_campaign_has_we_owe(pk) is True
+
+
+def test_get_unit_campaign_credits_endpoint() -> None:
+    unit = _seed_unit(timezone="America/Denver")
+    uid = str(unit["unitId"])
+    _seed_catalog("CATALOG#credit-cat")
+    st_uc, uc_data = _call(
+        "POST",
+        f"/api/v1/units/{_enc(uid)}/campaigns",
+        body={"campaignName": "Credits Camp", "campaignYear": 2026, "catalogId": "CATALOG#credit-cat"},
+    )
+    assert st_uc == 201
+    uc_pk = str(uc_data["unitCampaignId"])
+    url = f"/api/v1/units/{_enc(uid)}/campaigns/{_enc(uc_pk)}/credits"
+
+    st_empty, empty_data = _call("GET", url)
+    assert st_empty == 200
+    assert empty_data == {
+        "unitCampaignId": uc_pk,
+        "unitTimezone": "America/Denver",
+        "totalApprovedAmountCents": 0,
+        "scouts": [],
+    }
+
+    assert _call("GET", url, sub=OTHER_SUB)[0] == 404
+    unit_b = _seed_unit(number=77)
+    uid_b = str(unit_b["unitId"])
+    assert _call("GET", f"/api/v1/units/{_enc(uid_b)}/campaigns/{_enc(uc_pk)}/credits")[0] == 404
+    assert _call("GET", f"/api/v1/units/{_enc(uid)}/campaigns/{_enc('UC#missing')}/credits")[0] == 404
+
+    _units().put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": "MEMBER#PROFILE#p-alpha",
+            "profileId": "PROFILE#p-alpha",
+            "sellerName": "Member Alpha Fallback",
+            "profileOwnerAccountId": OWNER_ID,
+        }
+    )
+    _seed_profile(OWNER_SUB, "PROFILE#p-alpha", "Beta Live Scout")
+    _units().put_item(
+        Item={"pk": uc_pk, "sk": "MEMBER#PROFILE#p-beta", "profileId": "PROFILE#p-beta", "sellerName": "alpha member"}
+    )
+    _units().put_item(Item={"pk": uc_pk, "sk": "MEMBER#PROFILE#p-noowner", "profileId": "PROFILE#p-noowner"})
+    _units().put_item(Item={"pk": uc_pk, "sk": "MEMBER#no-pid", "sellerName": "No Pid"})
+
+    _ledger().put_item(
+        Item={
+            "pk": uc_pk,
+            "sk": "EVENT#e1",
+            "showAndSellId": "EVENT#e1",
+            "locationName": "City Hall",
+            "startAt": "2026-10-15T20:30:00Z",
+        }
+    )
+    _ledger().put_item(Item={"pk": uc_pk, "sk": "EVENT#e2", "showAndSellId": "EVENT#e2"})
+    _ledger().put_item(Item={"pk": uc_pk, "sk": "EVENT#no-id", "locationName": "Orphan"})
+
+    summaries = [
+        {
+            "pk": uc_pk,
+            "sk": "CREDIT_SUMMARY#CAMPAIGN#c-alpha",
+            "profileId": "PROFILE#p-alpha",
+            "campaignId": "CAMPAIGN#c-alpha",
+            "approvedAmountCents": 2500,
+            "byShowAndSellId": {
+                "EVENT#e1": {"amountCents": 1500, "actualMinutes": 45},
+                "EVENT#e2": {"amountCents": 1000, "actualMinutes": 30},
+                "EVENT#not-map": "skip-me",
+                "EVENT#missing-ev": {"amountCents": 0, "actualMinutes": 5},
+            },
+        },
+        {
+            "pk": uc_pk,
+            "sk": "CREDIT_SUMMARY#CAMPAIGN#c-beta",
+            "profileId": "PROFILE#p-beta",
+            "campaignId": "CAMPAIGN#c-beta",
+            "approvedAmountCents": 0,
+            "byShowAndSellId": {"EVENT#e1": {"amountCents": 0, "actualMinutes": 20}},
+        },
+        {
+            "pk": uc_pk,
+            "sk": "CREDIT_SUMMARY#CAMPAIGN#c-noowner",
+            "profileId": "PROFILE#p-noowner",
+            "campaignId": "CAMPAIGN#c-noowner",
+            "approvedAmountCents": 500,
+            "byShowAndSellId": "not-a-mapping",
+        },
+        {
+            "pk": uc_pk,
+            "sk": "CREDIT_SUMMARY#CAMPAIGN#c-zero",
+            "profileId": "PROFILE#p-zero",
+            "campaignId": "CAMPAIGN#c-zero",
+            "approvedAmountCents": 0,
+            "byShowAndSellId": {},
+        },
+        {
+            "pk": uc_pk,
+            "sk": "CREDIT_SUMMARY#no-pid",
+            "approvedAmountCents": 0,
+            "byShowAndSellId": {},
+        },
+    ]
+    for summary in summaries:
+        _ledger().put_item(Item=summary)
+
+    status, data = _call("GET", url)
+    assert status == 200
+    assert data["unitCampaignId"] == uc_pk
+    assert data["unitTimezone"] == "America/Denver"
+    assert data["totalApprovedAmountCents"] == 3000
+    scouts = data["scouts"]
+    assert [(s["profileId"], s["sellerName"]) for s in scouts] == [
+        ("PROFILE#p-beta", "alpha member"),
+        ("PROFILE#p-alpha", "Beta Live Scout"),
+        ("PROFILE#p-noowner", "PROFILE#p-noowner"),
+    ]
+    assert scouts[0] == {
+        "profileId": "PROFILE#p-beta",
+        "campaignId": "CAMPAIGN#c-beta",
+        "sellerName": "alpha member",
+        "approvedAmountCents": 0,
+        "eventCount": 1,
+        "events": [
+            {
+                "showAndSellId": "EVENT#e1",
+                "locationName": "City Hall",
+                "startAt": "2026-10-15T20:30:00Z",
+                "eventDate": "Oct 15, 2026",
+                "actualMinutes": 20,
+                "amountCents": 0,
+            }
+        ],
+    }
+    alpha_events = scouts[1]["events"]
+    assert scouts[1]["eventCount"] == 3
+    assert [(e["showAndSellId"], e["startAt"], e["eventDate"]) for e in alpha_events] == [
+        ("EVENT#e2", "", ""),
+        ("EVENT#missing-ev", "", ""),
+        ("EVENT#e1", "2026-10-15T20:30:00Z", "Oct 15, 2026"),
+    ]
+    assert alpha_events[0] == {
+        "showAndSellId": "EVENT#e2",
+        "locationName": "Show & Sell Event",
+        "startAt": "",
+        "eventDate": "",
+        "actualMinutes": 30,
+        "amountCents": 1000,
+    }
+    assert scouts[2] == {
+        "profileId": "PROFILE#p-noowner",
+        "campaignId": "CAMPAIGN#c-noowner",
+        "sellerName": "PROFILE#p-noowner",
+        "approvedAmountCents": 500,
+        "eventCount": 0,
+        "events": [],
+    }
+
+    _units().update_item(
+        Key={"pk": uid, "sk": "METADATA"},
+        UpdateExpression="REMOVE #tz",
+        ExpressionAttributeNames={"#tz": "timezone"},
+    )
+    st_utc, utc_data = _call("GET", url)
+    assert st_utc == 200 and utc_data["unitTimezone"] == "UTC"

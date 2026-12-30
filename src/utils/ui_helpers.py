@@ -312,3 +312,15 @@ def format_unit_local_datetime(iso_utc: str | None, tz_name: str | None) -> str:
         f"{_MONTH_ABBR[local_dt.month - 1]} {local_dt.day}, {local_dt.year}, "
         f"{hour12}:{local_dt.minute:02d} {meridiem} {local_dt.tzname()}"
     )
+
+
+def format_iso_datetime_in_tz(raw_iso: str | None, tz_name: str | None) -> str:
+    return format_unit_local_datetime(raw_iso, tz_name)
+
+
+def format_iso_date_in_tz(raw_iso: str | None, tz_name: str | None) -> str:
+    parsed = _parse_iso_datetime(raw_iso)
+    if parsed is None:
+        return ""
+    local_dt = parsed.astimezone(_resolve_zone(tz_name))
+    return f"{_MONTH_ABBR[local_dt.month - 1]} {local_dt.day}, {local_dt.year}"
