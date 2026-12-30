@@ -1,6 +1,8 @@
+# cspell:ignore pids
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -41,7 +43,7 @@ else:  # pragma: no cover
         from ..utils.pagination import query_all_items
 
 _ADMIN_SIGNUP_STATUSES: frozenset[str] = frozenset({"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"})
-_ALLOC_ALLOWED_STATUSES: frozenset[str] = frozenset({"SCHEDULED", "ACTIVE", "ENDED"})
+_ALLOC_ALLOWED_STATUSES: frozenset[str] = frozenset({"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"})
 
 
 def _load_campaign_by_id(raw_cid: str) -> tuple[str, dict[str, Any]]:
@@ -261,14 +263,17 @@ def _append_signup_tx(
     commit: dict[str, Any],
     caller_id: str,
     now: str,
+    *,
+    require_active_uc: bool = True,
 ) -> int:
     pid, eid = str(signup["scoutProfileId"]), str(event["showAndSellId"])
-    uow.condition_check(
-        tables.units.table_name,
-        {"pk": uc_pk, "sk": "METADATA"},
-        "isActive = :t",
-        expression_attribute_values={":t": True},
-    )
+    if require_active_uc:
+        uow.condition_check(
+            tables.units.table_name,
+            {"pk": uc_pk, "sk": "METADATA"},
+            "isActive = :t",
+            expression_attribute_values={":t": True},
+        )
     uow.condition_check(
         tables.units.table_name,
         {"pk": uc_pk, "sk": f"MEMBER#{pid}"},
@@ -298,6 +303,11 @@ def _append_signup_tx(
     return next_ver
 
 
+def _assert_signup_uc_active(uc: Mapping[str, Any], is_admin: bool) -> None:
+    if not is_admin and uc.get("isActive", True) is False:
+        raise AppError(ErrorCode.CONFLICT, "Unit Campaign is inactive", details={"subcode": "UNIT_CAMPAIGN_INACTIVE"})
+
+
 def _prepare_signup_target(
     uid: str,
     uc: Mapping[str, Any],
@@ -308,8 +318,7 @@ def _prepare_signup_target(
     is_admin: bool,
     verified_member: dict[str, Any] | None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], int, dict[str, Any], dict[str, Any] | None]:
-    if uc.get("isActive", True) is False:
-        raise AppError(ErrorCode.CONFLICT, "Unit Campaign is inactive", details={"subcode": "UNIT_CAMPAIGN_INACTIVE"})
+    _assert_signup_uc_active(uc, is_admin)
     member = (
         verified_member if verified_member is not None else _enforce_admin_signup_member(str(uc["unitCampaignId"]), pid)
     )
@@ -399,7 +408,9 @@ def create_slot_signup(
     now, slots[idx]["activeCount"] = common.now_iso(), ledger.as_int(slot.get("activeCount")) + 1
     signup, commit = _build_signup_items(uc_pk, uid, eid, slot_id, pid, resolved_member, slot, existing, now)
     uow = TransactUnitOfWork()
-    next_ver = _append_signup_tx(uow, uc_pk, event, slots, signup, commit, caller_id, now)
+    next_ver = _append_signup_tx(
+        uow, uc_pk, event, slots, signup, commit, caller_id, now, require_active_uc=not is_admin
+    )
     return json_response(
         common.commit_tx(
             uow,
@@ -444,11 +455,6 @@ def _assert_expected_uc(uc_pk: str, expected_uc_pk: str | None) -> None:
         raise AppError(ErrorCode.NOT_FOUND, "Show & Sell event not found")
 
 
-def _bump_guard_if_exists(uow: TransactUnitOfWork, pid: str, now: str) -> None:
-    if (guard := ledger.get_ledger_item(ledger.scout_commit_pk(pid), "GUARD")) is not None:
-        common.append_scout_guard_bump(uow, pid, guard, now)
-
-
 def cancel_slot_signup(
     req: HttpRequest,
     *,
@@ -488,20 +494,25 @@ def cancel_slot_signup(
         uow,
         uc_pk,
         sk,
-        "SET #st = :c, version = version + :o, updatedAt = :n",
+        "SET #st = :c, actualMinutes = :z, confirmedAt = :nc, confirmedByAccountId = :nba, version = version + :o, updatedAt = :n",
         cond=f"{cond} AND #st = :a",
         names={"#st": "status"},
-        vals={**vals, ":c": "CANCELLED", ":a": "ACTIVE", ":o": 1, ":n": now},
+        vals={**vals, ":c": "CANCELLED", ":a": "ACTIVE", ":z": 0, ":nc": None, ":nba": None, ":o": 1, ":n": now},
     )
-    common.ledger_update(
+    common.ledger_delete(
         uow,
         ledger.scout_commit_pk(pid),
         ledger.scout_commit_sk(str(slot["startAt"]), eid, slot_id),
-        "SET #st = :c, updatedAt = :n",
-        names={"#st": "status"},
-        vals={":c": "CANCELLED", ":n": now},
     )
-    _bump_guard_if_exists(uow, pid, now)
+    common.append_scout_guard_bump(uow, pid, ledger.get_ledger_item(ledger.scout_commit_pk(pid), "GUARD"), now)
+    cancelled_item = {
+        **existing,
+        "status": "CANCELLED",
+        "actualMinutes": 0,
+        "confirmedAt": None,
+        "confirmedByAccountId": None,
+        "version": ledger.as_int(existing.get("version"), 1) + 1,
+    }
     common.commit_tx(
         uow,
         req,
@@ -515,9 +526,7 @@ def cancel_slot_signup(
     return json_response(
         {
             "cancelled": True,
-            "signup": common.format_signup(
-                {**existing, "status": "CANCELLED", "version": ledger.as_int(existing.get("version"), 1) + 1}
-            ),
+            "signup": common.format_signup(cancelled_item),
             "eventVersion": next_ver,
         }
     )
@@ -561,9 +570,9 @@ def confirm_signup_work(req: HttpRequest) -> HttpResponse:
         uow,
         uc_pk,
         sk,
-        "SET actualMinutes = :m, confirmedByAccountId = :a, version = version + :o, updatedAt = :n",
+        "SET actualMinutes = :m, confirmedAt = :ca, confirmedByAccountId = :a, version = version + :o, updatedAt = :n",
         cond=cond,
-        vals={**vals, ":m": mins, ":a": caller_id, ":o": 1, ":n": now},
+        vals={**vals, ":m": mins, ":ca": now, ":a": caller_id, ":o": 1, ":n": now},
     )
     common.commit_tx(
         uow,
@@ -578,10 +587,122 @@ def confirm_signup_work(req: HttpRequest) -> HttpResponse:
     return json_response(
         {
             "signup": common.format_signup(
-                {**existing, "actualMinutes": mins, "confirmedByAccountId": caller_id, "version": cur_ver + 1}
+                {
+                    **existing,
+                    "actualMinutes": mins,
+                    "confirmedAt": now,
+                    "confirmedByAccountId": caller_id,
+                    "version": cur_ver + 1,
+                }
             )
         }
     )
+
+
+def _work_signup_key_map(signups: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], Mapping[str, Any]]:
+    return {(common.signup_profile_id(s), str(s["slotId"])): s for s in signups}
+
+
+def _apply_one_work_entry(
+    uow: TransactUnitOfWork,
+    uc_pk: str,
+    existing: Mapping[str, Any],
+    minutes: int,
+    caller_id: str,
+    now: str,
+) -> dict[str, Any]:
+    sv = ledger.as_int(existing.get("version"), 1)
+    cond, vals = expected_version_condition(sv)
+    common.ledger_update(
+        uow,
+        uc_pk,
+        str(existing["sk"]),
+        "SET actualMinutes = :m, confirmedAt = :ca, confirmedByAccountId = :cba, version = version + :o, updatedAt = :n",
+        cond=cond,
+        vals={**vals, ":m": minutes, ":ca": now, ":cba": caller_id, ":o": 1, ":n": now},
+    )
+    return {
+        **existing,
+        "actualMinutes": minutes,
+        "confirmedAt": now,
+        "confirmedByAccountId": caller_id,
+        "version": sv + 1,
+    }
+
+
+def _apply_batch_work_updates(
+    uow: TransactUnitOfWork,
+    uc_pk: str,
+    by_key: Mapping[tuple[str, str], Mapping[str, Any]],
+    validated: Sequence[Mapping[str, Any]],
+    caller_id: str,
+    now: str,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for entry in validated:
+        existing = by_key[(str(entry["profileId"]), str(entry["slotId"]))]
+        out.append(_apply_one_work_entry(uow, uc_pk, existing, ledger.as_int(entry["actualMinutes"]), caller_id, now))
+    return out
+
+
+def _validated_work_entries(
+    event: Mapping[str, Any], signups: Sequence[Mapping[str, Any]], body: Mapping[str, Any]
+) -> tuple[dict[tuple[str, str], Mapping[str, Any]], tuple[dict[str, Any], ...]]:
+    by_key = _work_signup_key_map(signups)
+    slots_by_id = {str(s["slotId"]): s for s in common.as_list(event, "slots")}
+    raw_entries = body["entries"] if "entries" in body else body.get("workEntries")
+    validated = ss.validate_batch_work_entries(
+        raw_entries,
+        signups_by_key=by_key,
+        slots_by_id=slots_by_id,
+        max_entries=ss.MAX_WORK_BATCH_ENTRIES,
+    )
+    return by_key, validated
+
+
+def confirm_show_and_sell_work(req: HttpRequest) -> HttpResponse:
+    caller_id = common.require_caller_id(req)
+    _, uc, event = common.load_event_for_admin(caller_id, req.path_params["showAndSellId"])
+    uc_pk, eid, body = str(uc["unitCampaignId"]), str(event["showAndSellId"]), common.require_dict_body(req.json_body)
+    common.require_status_in(
+        common.effective_status(event),
+        ss.WORK_ALLOWED_STATUSES,
+        "Work minutes cannot be edited in the current event status",
+        "EVENT_STATUS_DISALLOWS_WORK",
+    )
+    exp_ver = inv_d.validate_expected_version(
+        body.get("expectedVersion"), default=ledger.as_int(event.get("version"), 1)
+    )
+    idem_pair = common.check_idempotency(req, "confirmShowAndSellWork", uc_pk, body, resource_scope=eid)
+    replay = idem_pair[1].replay if idem_pair[1] is not None else None
+    if replay is not None:
+        return json_response(replay)
+    ledger.assert_version_matches(ledger.as_int(event.get("version"), 1), exp_ver, common.EVENT_VERSION_MISMATCH_MSG)
+    by_key, validated = _validated_work_entries(event, ledger.query_ledger_prefix(uc_pk, f"SIGNUP#{eid}#"), body)
+    now, uow = common.now_iso(), TransactUnitOfWork()
+    updated_items = _apply_batch_work_updates(uow, uc_pk, by_key, validated, caller_id, now)
+    next_ver = common.append_event_version_bump(uow, uc_pk, eid, exp_ver, caller_id, now)
+    payload = {
+        "event": common.format_event({**event, "version": next_ver, "updatedAt": now}),
+        "signups": [common.format_signup(r) for r in updated_items],
+        "confirmedCount": len(updated_items),
+        "eventVersion": next_ver,
+    }
+    result = common.commit_tx(
+        uow, req, "confirmShowAndSellWork", uc_pk, body, payload, resource_scope=eid, idem_pair=idem_pair
+    )
+    return json_response(result)
+
+
+def _entry_qty_and_mode(entry: Mapping[str, Any]) -> tuple[int, bool]:
+    if "remainingQty" in entry:
+        return (
+            inv_d.validate_non_negative_qty(entry.get("remainingQty"), label="remainingQty", max_value=ss.MAX_SALE_QTY),
+            True,
+        )
+    return inv_d.validate_non_negative_qty(
+        entry.get("allocatedQty"), label="allocatedQty", max_value=ss.MAX_SALE_QTY
+    ), False
 
 
 def _parse_alloc_entry(
@@ -589,16 +710,15 @@ def _parse_alloc_entry(
     valid: Mapping[str, Mapping[str, Any]],
     allowed_product_ids: Collection[str],
     seen: set[str],
-) -> tuple[str, int]:
+) -> tuple[str, int, bool]:
     if not isinstance(entry, Mapping):
         raise AppError(ErrorCode.INVALID_INPUT, "Each allocation must be an object")
     pid = str(entry.get("productId", "")).strip()
     if pid not in valid or pid not in allowed_product_ids or pid in seen:
         raise AppError(ErrorCode.INVALID_INPUT, f"Invalid or duplicate productId: {pid}")
     seen.add(pid)
-    return pid, inv_d.validate_non_negative_qty(
-        entry.get("allocatedQty"), label="allocatedQty", max_value=ss.MAX_SALE_QTY
-    )
+    qty, is_remaining = _entry_qty_and_mode(entry)
+    return pid, qty, is_remaining
 
 
 def _check_alloc_win(
@@ -678,52 +798,185 @@ def _write_alloc_guards(
         )
 
 
-def _apply_one_alloc(
-    uow: TransactUnitOfWork,
+def _mov_for_delta(delta: int) -> tuple[str, int] | None:
+    if delta > 0:
+        return "EVENT_ASSIGN", delta
+    if delta < 0:
+        return "EVENT_RELEASE", delta
+    return None
+
+
+def _existing_int(existing: Mapping[str, Any] | None, key: str) -> int:
+    return ledger.as_int(existing.get(key)) if existing is not None else 0
+
+
+def _open_rem(existing: Mapping[str, Any] | None) -> int:
+    if existing is not None and existing.get("status") == "OPEN":
+        return ledger.as_int(existing.get("remainingQty"))
+    return 0
+
+
+def _remaining_alloc_plan(target_rem: int, existing: Mapping[str, Any] | None) -> tuple[int, int, int, str] | None:
+    old_alloc = _existing_int(existing, "allocatedQty")
+    old_rel = _existing_int(existing, "releasedQty")
+    delta = target_rem - _open_rem(existing)
+    if delta == 0:
+        return None
+    is_inc = delta > 0
+    new_alloc = old_alloc + delta if is_inc else old_alloc
+    new_rel = old_rel if is_inc else old_rel - delta
+    new_status = "RELEASED" if target_rem == 0 else "OPEN"
+    return new_alloc, new_rel, target_rem, new_status
+
+
+def _legacy_alloc_plan(
+    event: Mapping[str, Any], pid: str, qty: int, sold: int, existing: Mapping[str, Any] | None
+) -> tuple[int, int, int, str] | None:
+    if _is_noop_alloc(event, existing, qty):
+        return None
+    _check_alloc_floor(qty, sold, pid)
+    return qty, 0, qty - sold, "OPEN"
+
+
+def _synthetic_zero_alloc(uc_pk: str, event: Mapping[str, Any], pid: str, sold: int, now: str) -> dict[str, Any]:
+    return {
+        "pk": uc_pk,
+        "sk": ledger.alloc_sk(pid, str(event["showAndSellId"])),
+        "productId": pid,
+        "showAndSellId": str(event["showAndSellId"]),
+        "startAt": str(event["startAt"]),
+        "endAt": str(event["endAt"]),
+        "status": "OPEN",
+        "allocatedQty": 0,
+        "soldQty": sold,
+        "releasedQty": 0,
+        "remainingQty": 0,
+        "version": 1,
+        "updatedAt": now,
+    }
+
+
+@dataclass(frozen=True)
+class _AllocOutcome:
+    row: dict[str, Any]
+    warn: dict[str, Any] | None
+    over_row: dict[str, Any]
+
+
+def _over_row(alloc_row: Mapping[str, Any], name: str, sellable: int) -> dict[str, Any]:
+    return {
+        "productId": str(alloc_row["productId"]),
+        "productName": name,
+        "sellableKernelQty": sellable,
+        "assignedOpenQty": ledger.as_int(alloc_row.get("remainingQty")),
+        "assignmentOverageQty": max(0, ledger.as_int(alloc_row.get("remainingQty")) - sellable),
+    }
+
+
+def _noop_alloc_outcome(
     uc_pk: str,
     event: Mapping[str, Any],
     pid: str,
     product_name: str,
-    qty: int,
     existing: Mapping[str, Any] | None,
-    bal_item: Mapping[str, Any] | None,
-    guard_item: Mapping[str, Any] | None,
-    others: Sequence[inv_d.AllocationWindow],
-    seeded_sold: Mapping[str, int],
+    sold: int,
+    sellable: int,
     now: str,
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    bal, eid = ledger.balance_from_item(pid, bal_item), str(event["showAndSellId"])
-    sellable = bal.kernel_physical_qty - bal.sold_in_possession_qty
-    if _is_noop_alloc(event, existing, qty):
-        assert existing is not None
-        return common.format_allocation(existing, product_name=product_name, sellable_kernel_qty=sellable), None
-    sold = ledger.as_int(existing.get("soldQty")) if existing else seeded_sold.get(pid, 0)
-    _check_alloc_floor(qty, sold, pid)
-    warning = _check_alloc_win(pid, product_name, event, sellable, others, qty - sold)
-    ver = (ledger.as_int(existing.get("version"), 1) + 1) if existing else 1
-    item = {
+) -> _AllocOutcome:
+    base = existing if existing is not None else _synthetic_zero_alloc(uc_pk, event, pid, sold, now)
+    row = common.format_allocation(base, product_name=product_name, sellable_kernel_qty=sellable)
+    return _AllocOutcome(row, None, _over_row(base, product_name, sellable))
+
+
+def _alloc_item_dict(
+    uc_pk: str,
+    eid: str,
+    event: Mapping[str, Any],
+    pid: str,
+    plan: tuple[int, int, int, str],
+    sold: int,
+    ver: int,
+    now: str,
+) -> dict[str, Any]:
+    new_alloc, new_rel, new_rem, new_status = plan
+    return {
         "pk": uc_pk,
         "sk": ledger.alloc_sk(pid, eid),
         "productId": pid,
         "showAndSellId": eid,
         "startAt": str(event["startAt"]),
         "endAt": str(event["endAt"]),
-        "status": "OPEN",
-        "allocatedQty": qty,
+        "status": new_status,
+        "allocatedQty": new_alloc,
         "soldQty": sold,
-        "releasedQty": 0,
-        "remainingQty": qty - sold,
+        "releasedQty": new_rel,
+        "remainingQty": new_rem,
         "version": ver,
         "updatedAt": now,
     }
+
+
+def _sold_for_alloc(existing: Mapping[str, Any] | None, pid: str, seeded_sold: Mapping[str, int]) -> int:
+    return ledger.as_int(existing.get("soldQty")) if existing is not None else seeded_sold.get(pid, 0)
+
+
+def _plan_for_alloc(
+    event: Mapping[str, Any],
+    pid: str,
+    qty: int,
+    is_remaining: bool,
+    sold: int,
+    existing: Mapping[str, Any] | None,
+) -> tuple[int, int, int, str] | None:
+    return _remaining_alloc_plan(qty, existing) if is_remaining else _legacy_alloc_plan(event, pid, qty, sold, existing)
+
+
+def _append_alloc_mov(
+    uow: TransactUnitOfWork, req: HttpRequest, uc_pk: str, eid: str, pid: str, delta: int, now: str
+) -> None:
+    mov = _mov_for_delta(delta)
+    if mov is not None:
+        common.put_ss_movement(uow, uc_pk, mov[0], pid, mov[1], req, "Event allocation updated", now, event_id=eid)
+
+
+def _apply_one_alloc(
+    uow: TransactUnitOfWork,
+    req: HttpRequest,
+    uc_pk: str,
+    event: Mapping[str, Any],
+    pid: str,
+    product_name: str,
+    qty: int,
+    is_remaining: bool,
+    existing: Mapping[str, Any] | None,
+    bal_item: Mapping[str, Any] | None,
+    guard_item: Mapping[str, Any] | None,
+    others: Sequence[inv_d.AllocationWindow],
+    seeded_sold: Mapping[str, int],
+    now: str,
+) -> _AllocOutcome:
+    bal, eid = ledger.balance_from_item(pid, bal_item), str(event["showAndSellId"])
+    sellable = bal.kernel_physical_qty - bal.sold_in_possession_qty
+    sold = _sold_for_alloc(existing, pid, seeded_sold)
+    plan = _plan_for_alloc(event, pid, qty, is_remaining, sold, existing)
+    if plan is None:
+        return _noop_alloc_outcome(uc_pk, event, pid, product_name, existing, sold, sellable, now)
+    warning = _check_alloc_win(pid, product_name, event, sellable, others, plan[2])
+    ver = _existing_int(existing, "version") + 1
+    item = _alloc_item_dict(uc_pk, eid, event, pid, plan, sold, ver, now)
     common.put_versioned_item(uow, item, existing)
     _write_alloc_guards(uow, uc_pk, pid, bal_item, guard_item, bal.version, now)
-    return common.format_allocation(item, product_name=product_name, sellable_kernel_qty=sellable), warning
+    _append_alloc_mov(uow, req, uc_pk, eid, pid, plan[2] - _open_rem(existing), now)
+    return _AllocOutcome(
+        common.format_allocation(item, product_name=product_name, sellable_kernel_qty=sellable),
+        warning,
+        _over_row(item, product_name, sellable),
+    )
 
 
 def _parse_alloc_list(
     raw: Any, prods: Mapping[str, Mapping[str, Any]], allowed_product_ids: Collection[str]
-) -> list[tuple[str, int]]:
+) -> list[tuple[str, int, bool]]:
     if not isinstance(raw, list) or not raw:
         raise AppError(ErrorCode.INVALID_INPUT, "allocations must be a non-empty list")
     seen: set[str] = set()
@@ -771,37 +1024,41 @@ def _active_sold_by_product(uc_pk: str, event_id: str) -> dict[str, int]:
 
 
 def _seeded_sold_for_entries(
-    op: common.EventOp, entries: Sequence[tuple[str, int]], by_pid: Mapping[str, Mapping[str, Any]]
+    op: common.EventOp, entries: Sequence[tuple[str, int, bool]], by_pid: Mapping[str, Mapping[str, Any]]
 ) -> dict[str, int]:
-    if op.eff_status not in {"ACTIVE", "ENDED"}:
+    if op.eff_status not in {"ACTIVE", "ENDED", "REOPENED"}:
         return {}
-    if not any(pid not in by_pid for pid, _ in entries):
+    if not any(pid not in by_pid for pid, _, _ in entries):
         return {}
     return _active_sold_by_product(op.uc_pk, op.event_id)
 
 
 def _apply_alloc_entries(
     uow: TransactUnitOfWork,
+    req: HttpRequest,
     op: common.EventOp,
     prods: Mapping[str, Mapping[str, Any]],
-    entries: Sequence[tuple[str, int]],
+    entries: Sequence[tuple[str, int, bool]],
     all_allocs: Sequence[Mapping[str, Any]],
     now: str,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     others = _other_open_windows(all_allocs, op.event_id)
     by_pid = _existing_allocs_by_pid(all_allocs, op.event_id)
     seeded_sold = _seeded_sold_for_entries(op, entries, by_pid)
-    balances, guards = _prefetch_balances_and_guards(op.uc_pk, [pid for pid, _ in entries])
+    balances, guards = _prefetch_balances_and_guards(op.uc_pk, [pid for pid, _, _ in entries])
     warnings: list[dict[str, Any]] = []
+    over_rows: list[dict[str, Any]] = []
     out: list[dict[str, Any]] = []
-    for pid, qty in entries:
-        alloc_out, warn = _apply_one_alloc(
+    for pid, qty, is_remaining in entries:
+        outcome = _apply_one_alloc(
             uow,
+            req,
             op.uc_pk,
             op.event,
             pid,
             str(prods[pid].get("productName") or pid),
             qty,
+            is_remaining,
             by_pid.get(pid),
             balances.get(pid),
             guards.get(pid),
@@ -809,10 +1066,11 @@ def _apply_alloc_entries(
             seeded_sold,
             now,
         )
-        out.append(alloc_out)
-        if warn is not None:
-            warnings.append(warn)
-    return out, warnings
+        out.append(outcome.row)
+        over_rows.append(outcome.over_row)
+        if outcome.warn is not None:
+            warnings.append(outcome.warn)
+    return out, warnings, common.build_over_assignment_warnings(over_rows)
 
 
 def set_event_allocations(req: HttpRequest) -> HttpResponse:
@@ -823,18 +1081,36 @@ def set_event_allocations(req: HttpRequest) -> HttpResponse:
         allowed=_ALLOC_ALLOWED_STATUSES,
         disallow_msg="Allocations cannot be updated in the current event status",
         disallow_subcode="EVENT_STATUS_DISALLOWS_ALLOCATION",
+        idempotent=True,
     )
+    if op.replay is not None:
+        return json_response(op.replay)
     prods = common.load_catalog_products(str(op.unit_campaign["catalogId"]))
-    allowed_product_ids = set(common.as_list(op.event, "productIds"))
-    entries = _parse_alloc_list(op.body.get("allocations"), prods, allowed_product_ids)
+    entries = _parse_alloc_list(op.body.get("allocations"), prods, prods.keys())
     now, uow = common.now_iso(), TransactUnitOfWork()
-    out, warnings = _apply_alloc_entries(uow, op, prods, entries, ledger.query_ledger_prefix(op.uc_pk, "ALLOC#"), now)
-    next_ver = common.append_event_version_bump(uow, op.uc_pk, op.event_id, op.expected_version, caller_id, now)
-    common.commit_tx(uow, req, "setEventAllocations", op.uc_pk, op.body, {}, resource_scope=op.event_id)
-    return json_response(
-        {
-            "event": common.format_event({**op.event, "version": next_ver, "updatedAt": now}),
-            "allocations": out,
-            "warnings": warnings,
-        }
+    out, warnings, over_warnings = _apply_alloc_entries(
+        uow, req, op, prods, entries, ledger.query_ledger_prefix(op.uc_pk, "ALLOC#"), now
     )
+    union_pids = list(
+        dict.fromkeys([*(str(p) for p in common.as_list(op.event, "productIds")), *(pid for pid, _, _ in entries)])
+    )
+    next_ver = common.append_event_version_bump(
+        uow,
+        op.uc_pk,
+        op.event_id,
+        op.expected_version,
+        caller_id,
+        now,
+        extra_clauses=("productIds = :pids",),
+        extra_values={":pids": union_pids},
+    )
+    payload = {
+        "event": common.format_event({**op.event, "productIds": union_pids, "version": next_ver, "updatedAt": now}),
+        "allocations": out,
+        "warnings": warnings,
+        "overAssignmentWarnings": over_warnings,
+    }
+    result = common.commit_tx(
+        uow, req, "setEventAllocations", op.uc_pk, op.body, payload, resource_scope=op.event_id, idem_pair=op.idem_pair
+    )
+    return json_response(result)

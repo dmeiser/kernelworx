@@ -1,3 +1,4 @@
+# cspell:ignore RESCHEDULABLE pids
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
@@ -12,7 +13,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.domain import show_and_sell as ss
     from src.storage import unit_ledger as ledger
     from src.storage.uow import TransactUnitOfWork, expected_version_condition
-    from src.utils import auth, ids, unit_auth
+    from src.utils import auth, ids, ui_helpers, unit_auth
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest
@@ -22,7 +23,7 @@ else:  # pragma: no cover
         from domain import show_and_sell as ss
         from storage import unit_ledger as ledger
         from storage.uow import TransactUnitOfWork, expected_version_condition
-        from utils import auth, ids, unit_auth
+        from utils import auth, ids, ui_helpers, unit_auth
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest
@@ -31,7 +32,7 @@ else:  # pragma: no cover
         from ..domain import show_and_sell as ss
         from ..storage import unit_ledger as ledger
         from ..storage.uow import TransactUnitOfWork, expected_version_condition
-        from ..utils import auth, ids, unit_auth
+        from ..utils import auth, ids, ui_helpers, unit_auth
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest
@@ -224,6 +225,21 @@ def load_event_context(raw_event_id: str) -> tuple[dict[str, Any], dict[str, Any
     event = _require_found(ledger.get_ledger_item(uc_pk, eid), "Show & Sell event")
     _verify_item_binding(ptr, unit_meta, uc, event, uc_pk, "Show & Sell event")
     return unit_meta, uc, event
+
+
+def _route_norm_id(raw: Any, norm_fn: Callable[[str | None], str | None]) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    return norm_fn(raw.strip())
+
+
+def assert_event_matches_route_scope(event: Mapping[str, Any], unit_id: str | None, uc_id: str | None) -> None:
+    norm_uid = _route_norm_id(unit_id, ids.ensure_unit_id)
+    norm_uc_pk = _route_norm_id(uc_id, ids.ensure_unit_campaign_id)
+    uid_bad = norm_uid is not None and norm_uid != event.get("unitId")
+    uc_bad = norm_uc_pk is not None and norm_uc_pk != event.get("unitCampaignId")
+    if uid_bad or uc_bad:
+        raise AppError(ErrorCode.NOT_FOUND, "Show & Sell event not found")
 
 
 def load_event_for_admin(caller_id: str, raw_event_id: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -434,6 +450,24 @@ def ledger_update(
         tables.unit_campaign_ledger.table_name,
         {"pk": pk, "sk": sk},
         expr,
+        condition_expression=cond,
+        expression_attribute_names=names,
+        expression_attribute_values=vals,
+    )
+
+
+def ledger_delete(
+    uow: TransactUnitOfWork,
+    pk: str,
+    sk: str,
+    *,
+    cond: str | None = None,
+    names: Mapping[str, str] | None = None,
+    vals: Mapping[str, Any] | None = None,
+) -> None:
+    uow.delete(
+        tables.unit_campaign_ledger.table_name,
+        {"pk": pk, "sk": sk},
         condition_expression=cond,
         expression_attribute_names=names,
         expression_attribute_values=vals,
@@ -683,9 +717,10 @@ def signup_profile_id(item: Mapping[str, Any]) -> str:
 
 def format_slot(slot: Mapping[str, Any]) -> dict[str, Any]:
     cap, cnt = ledger.as_int(slot.get("capacity")), ledger.as_int(slot.get("activeCount"))
+    raw_label = slot.get("label")
     return {
         "slotId": str(slot["slotId"]),
-        "label": str(slot.get("label", "")),
+        "label": str(raw_label) if raw_label is not None else None,
         "startAt": str(slot["startAt"]),
         "endAt": str(slot["endAt"]),
         "capacity": cap,
@@ -749,6 +784,7 @@ def format_signup(item: Mapping[str, Any], *, seller_name: str = "") -> dict[str
         "sellerName": seller_name or pid,
         "status": str(item.get("status", "ACTIVE")),
         "actualMinutes": ledger.as_int(item.get("actualMinutes")),
+        "confirmedAt": str(item["confirmedAt"]) if item.get("confirmedAt") else None,
         "confirmedByAccountId": str(item["confirmedByAccountId"]) if item.get("confirmedByAccountId") else None,
         "version": ledger.as_int(item.get("version"), 1),
     }
@@ -812,3 +848,345 @@ def format_split_preview(preview: ss.EventSplitPreview) -> dict[str, Any]:
         "unassignedCents": preview.unassigned_cents,
         "finalSharesByProfileId": dict(preview.final_shares_by_profile),
     }
+
+
+_ALL_DETAIL_SECTIONS: frozenset[str] = frozenset({"slots", "allocations", "sales", "weOwe", "finalization", "print"})
+_RESCHEDULABLE_STATUSES: frozenset[str] = frozenset({"SCHEDULED", "ACTIVE", "ENDED"})
+_UNLOCKED_STATUSES: frozenset[str] = frozenset({"SCHEDULED", "ACTIVE", "ENDED", "REOPENED"})
+
+
+def build_over_assignment_warnings(products: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    warnings: list[dict[str, Any]] = []
+    for prod in products:
+        overage = ledger.as_int(prod.get("assignmentOverageQty"))
+        if overage <= 0:
+            continue
+        avail, assigned = ledger.as_int(prod.get("sellableKernelQty")), ledger.as_int(prod.get("assignedOpenQty"))
+        name, pid = str(prod.get("productName") or prod.get("productId")), str(prod.get("productId"))
+        warnings.append(
+            {
+                "code": "SEQUENTIAL_OVER_ASSIGNMENT",
+                "productId": pid,
+                "productName": name,
+                "available": max(0, avail),
+                "assigned": assigned,
+                "overage": overage,
+                "message": f"{name}: assigned {assigned} exceeds available {max(0, avail)} by {overage}.",
+            }
+        )
+    return warnings
+
+
+def _wants_detail_roster(active: frozenset[str]) -> bool:
+    return "slots" in active or "finalization" in active
+
+
+def _is_active_member(m: Mapping[str, Any]) -> bool:
+    return m.get("status", "ACTIVE") == "ACTIVE" and bool(m.get("profileId"))
+
+
+def _detail_active_roster(
+    uc_pk: str, eid: str, active: frozenset[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
+    if not _wants_detail_roster(active):
+        return [], [], {}
+    members = load_uc_members(uc_pk)
+    signups = ledger.query_ledger_prefix(uc_pk, f"SIGNUP#{eid}#")
+    all_profile_ids = [str(m["profileId"]) for m in members if _is_active_member(m)]
+    all_profile_ids.extend(signup_profile_id(r) for r in signups)
+    names = unit_auth.hydrate_live_seller_names(members, profile_ids=all_profile_ids)
+    return members, signups, names
+
+
+def _detail_roster_row(m: Mapping[str, Any], names: Mapping[str, str]) -> dict[str, Any]:
+    pid = str(m["profileId"])
+    return {
+        "profileId": pid,
+        "campaignId": str(m.get("campaignId", "")),
+        "sellerName": names.get(pid) or str(m.get("sellerName") or pid),
+    }
+
+
+def _detail_roster_rows(members: Sequence[Mapping[str, Any]], names: Mapping[str, str]) -> list[dict[str, Any]]:
+    rows = [_detail_roster_row(m, names) for m in members if _is_active_member(m)]
+    return sorted(rows, key=lambda i: (i["sellerName"].casefold(), i["profileId"]))
+
+
+def _detail_allocs(
+    uc_pk: str,
+    eid: str,
+    product_ids: Sequence[str],
+    prods: Mapping[str, Mapping[str, Any]],
+    sellable: Mapping[str, int],
+) -> list[dict[str, Any]]:
+    return [
+        format_allocation(
+            r,
+            product_name=str(prods.get(str(r["productId"]), {}).get("productName", r["productId"])),
+            sellable_kernel_qty=sellable.get(str(r["productId"]), 0),
+        )
+        for r in load_event_allocations_batch(uc_pk, eid, product_ids)
+        if r.get("showAndSellId") == eid
+    ]
+
+
+def _alloc_field_int(alloc: Mapping[str, Any] | None, key: str, fallback: int) -> int:
+    return ledger.as_int(alloc.get(key)) if alloc is not None else fallback
+
+
+def _detail_product_row(
+    base: Mapping[str, Any],
+    alloc: Mapping[str, Any] | None,
+    *,
+    sellable_qty: int,
+    fallback_sold: int,
+) -> dict[str, Any]:
+    rem = _alloc_field_int(alloc, "remainingQty", 0) if alloc is not None and alloc.get("status") == "OPEN" else 0
+    return {
+        **dict(base),
+        "sellableKernelQty": sellable_qty,
+        "assignedOpenQty": rem,
+        "assignmentOverageQty": max(0, rem - sellable_qty),
+        "allocatedQty": _alloc_field_int(alloc, "allocatedQty", 0),
+        "soldQty": _alloc_field_int(alloc, "soldQty", fallback_sold),
+        "remainingQty": rem,
+    }
+
+
+def _default_prod(pid: str) -> dict[str, Any]:
+    return {"productId": pid, "productName": pid, "priceCents": 0}
+
+
+def _alloc_map_by_pid(alloc_rows: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    return {str(a["productId"]): a for a in alloc_rows if a.get("productId")}
+
+
+def _positive_alloc_pids(alloc_by_pid: Mapping[str, Mapping[str, Any]]) -> set[str]:
+    return {pid for pid, a in alloc_by_pid.items() if ledger.as_int(a.get("allocatedQty")) > 0}
+
+
+def _detail_products(
+    event: Mapping[str, Any],
+    prods: Mapping[str, Mapping[str, Any]],
+    alloc_rows: Sequence[Mapping[str, Any]],
+    sales: Sequence[Mapping[str, Any]],
+    sellable: Mapping[str, int],
+) -> list[dict[str, Any]]:
+    alloc_by_pid = _alloc_map_by_pid(alloc_rows)
+    sold_totals = sold_immediate_by_product(sales)
+    hist = _positive_alloc_pids(alloc_by_pid) | set(sold_totals)
+    ordered = list(prods.keys()) + sorted(hist - set(prods))
+    return [
+        _detail_product_row(
+            prods.get(pid, _default_prod(pid)),
+            alloc_by_pid.get(pid),
+            sellable_qty=sellable.get(pid, 0),
+            fallback_sold=sold_totals.get(pid, 0),
+        )
+        for pid in ordered
+    ]
+
+
+def _print_sale_summary(lines: Sequence[Any], prods: Mapping[str, Mapping[str, Any]]) -> str:
+    parts: list[str] = []
+    for ln in lines:
+        if isinstance(ln, Mapping):
+            pid = str(ln.get("productId", ""))
+            name = str(prods.get(pid, {}).get("productName") or ln.get("productNameSnapshot") or pid)
+            qty = ledger.as_int(ln.get("immediateQty")) + ledger.as_int(ln.get("weOweQty"))
+            parts.append(f"{qty}x {name}")
+    return ", ".join(parts)
+
+
+def _print_active_sale_row(sale: Mapping[str, Any], prods: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    snap = as_dict(sale, "paymentMethodSnapshot")
+    row: dict[str, Any] = {
+        "saleAt": str(sale.get("saleAt", "")),
+        "buyerName": str(sale.get("buyerName") or "Walk-up"),
+        "paymentDisplayName": str(snap.get("displayName", "")),
+        "itemsSummary": _print_sale_summary(as_list(sale, "lineItems"), prods),
+        "totalCents": ledger.as_int(sale.get("totalCents")),
+    }
+    if snap.get("otherDetails"):
+        row["otherDetails"] = str(snap["otherDetails"])
+    return row
+
+
+def _detail_we_owe_stats(rows: Sequence[Mapping[str, Any]]) -> tuple[int, int]:
+    open_rows = [r for r in rows if r.get("status") == "OPEN"]
+    cents = sum(
+        ledger.as_int(r.get("unitPriceCentsSnapshot")) * ledger.as_int(r.get("remainingQty")) for r in open_rows
+    )
+    return len(open_rows), cents
+
+
+def _detail_can_reschedule(event: Mapping[str, Any]) -> bool:
+    stored = str(event.get("status", ""))
+    if stored not in _RESCHEDULABLE_STATUSES or event.get("latestFinalizationId"):
+        return False
+    return True
+
+
+def _cash_expected_cents(sales: Sequence[Mapping[str, Any]]) -> int:
+    return sum(
+        ledger.as_int(s.get("totalCents"))
+        for s in sales
+        if s.get("status", "ACTIVE") == "ACTIVE"
+        and as_dict(s, "paymentMethodSnapshot").get("methodCode") == ss.BUILTIN_CASH_METHOD_CODE
+    )
+
+
+def _detail_want_sales(active: frozenset[str], event: Mapping[str, Any]) -> bool:
+    if "sales" in active or "finalization" in active:
+        return True
+    return "allocations" in active and event.get("status") == "REOPENED"
+
+
+def _detail_want_allocs(active: frozenset[str]) -> bool:
+    return bool(active & {"allocations", "sales", "finalization", "print"})
+
+
+def _detail_want_finals(active: frozenset[str]) -> bool:
+    return bool(active & {"finalization", "allocations", "print"})
+
+
+def _detail_alloc_block(
+    uc_pk: str,
+    eid: str,
+    event: Mapping[str, Any],
+    prods: Mapping[str, Mapping[str, Any]],
+    sellable: Mapping[str, int],
+    ev_alloc_rows: Sequence[Mapping[str, Any]],
+    sales: Sequence[Mapping[str, Any]],
+    finals: Sequence[Mapping[str, Any]],
+    *,
+    want_allocs: bool,
+    want_sales: bool,
+    want_finals: bool,
+) -> list[dict[str, Any]]:
+    if not want_allocs:
+        return []
+    historical_ids = event_historical_product_ids(
+        uc_pk, eid, allocs=ev_alloc_rows, sales=sales if want_sales else (), finals=finals if want_finals else ()
+    )
+    product_ids = list(dict.fromkeys([*(str(p) for p in as_list(event, "productIds")), *sorted(historical_ids)]))
+    return _detail_allocs(uc_pk, eid, product_ids, prods, sellable)
+
+
+def _detail_event_meta_row(event: Mapping[str, Any], tz: str, eff: str, friendly: str) -> dict[str, Any]:
+    return {
+        **format_event(event),
+        "effectiveStatus": eff,
+        "friendlyStatus": friendly,
+        "unitTimezone": tz,
+        "canReschedule": _detail_can_reschedule(event),
+        "canCancel": str(event.get("status", "")) in _UNLOCKED_STATUSES,
+    }
+
+
+def _query_prefix_for_event(uc_pk: str, prefix: str, eid: str) -> list[dict[str, Any]]:
+    return [r for r in ledger.query_ledger_prefix(uc_pk, prefix) if r.get("showAndSellId") == eid]
+
+
+def _opt_ledger_query(uc_pk: str, prefix: str, wanted: bool) -> list[dict[str, Any]]:
+    return ledger.query_ledger_prefix(uc_pk, prefix) if wanted else []
+
+
+def _all_or_query_sales(sales: list[dict[str, Any]], uc_pk: str, eid: str, want_sales: bool) -> list[dict[str, Any]]:
+    return sales if want_sales else ledger.query_ledger_prefix(uc_pk, f"SALE#{eid}#")
+
+
+def _formatted_we_owe(rows: Sequence[Mapping[str, Any]], active: frozenset[str]) -> list[dict[str, Any]]:
+    return [format_we_owe(r) for r in rows] if "weOwe" in active else []
+
+
+def _detail_payment_methods(meta: Mapping[str, Any], active: frozenset[str]) -> list[dict[str, Any]]:
+    return unit_qr_ops.format_unit_payment_methods(meta, sign_qr=True) if active & {"sales", "print"} else []
+
+
+def _print_active_sales(
+    sales: Sequence[Mapping[str, Any]], prods: Mapping[str, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    return [_print_active_sale_row(s, prods) for s in sales if s.get("status", "ACTIVE") == "ACTIVE"]
+
+
+def load_event_detail(
+    meta: Mapping[str, Any],
+    uc: Mapping[str, Any],
+    event: Mapping[str, Any],
+    *,
+    sections: frozenset[str] | None = None,
+) -> dict[str, Any]:
+    active = _ALL_DETAIL_SECTIONS if sections is None else sections
+    uc_pk, eid = str(uc["unitCampaignId"]), str(event["showAndSellId"])
+    prods = load_catalog_products(str(uc["catalogId"]))
+    members, signups, names = _detail_active_roster(uc_pk, eid, active)
+    want_sales = _detail_want_sales(active, event)
+    want_finals = _detail_want_finals(active)
+    want_allocs = _detail_want_allocs(active)
+    sales = _opt_ledger_query(uc_pk, f"SALE#{eid}#", want_sales)
+    all_sales = _all_or_query_sales(sales, uc_pk, eid, want_sales)
+    finals = _opt_ledger_query(uc_pk, f"FINAL#{eid}#", want_finals)
+    sellable = sellable_by_product(uc_pk)
+    ev_alloc_rows = _query_prefix_for_event(uc_pk, "ALLOC#", eid)
+    allocs = _detail_alloc_block(
+        uc_pk,
+        eid,
+        event,
+        prods,
+        sellable,
+        ev_alloc_rows,
+        sales,
+        finals,
+        want_allocs=want_allocs,
+        want_sales=want_sales,
+        want_finals=want_finals,
+    )
+    we_owe_rows = _query_prefix_for_event(uc_pk, "WE_OWE#", eid)
+    ow_count, ow_cents = _detail_we_owe_stats(we_owe_rows)
+    products = _detail_products(event, prods, ev_alloc_rows, all_sales, sellable)
+    tz = str(meta.get("timezone", "UTC"))
+    eff = effective_status(event)
+    friendly = ui_helpers.format_friendly_status(eff)
+    can_reschedule = _detail_can_reschedule(event)
+    can_cancel = str(event.get("status", "")) in _UNLOCKED_STATUSES
+    split = ss.compute_event_split_preview(
+        ss.compute_whole_event_pool_cents(sales),
+        str(event.get("splitMethod", "EQUAL")),
+        _active_signup_minutes(signups),
+    )
+    return {
+        "event": _detail_event_meta_row(event, tz, eff, friendly),
+        "timezone": tz,
+        "unitTimezone": tz,
+        "unit": {"unitId": str(meta["unitId"]), "displayName": str(meta.get("displayName", "")), "timezone": tz},
+        "effectiveStatus": eff,
+        "friendlyStatus": friendly,
+        "canReschedule": can_reschedule,
+        "canCancel": can_cancel,
+        "openWeOweCount": ow_count,
+        "openWeOweCents": ow_cents,
+        "paymentMethods": _detail_payment_methods(meta, active),
+        "products": products,
+        "overAssignmentWarnings": build_over_assignment_warnings(products),
+        "allocations": allocs,
+        "signups": [format_signup(r, seller_name=names.get(signup_profile_id(r), "")) for r in signups],
+        "sales": [format_sale(r) for r in sales],
+        "activeSales": _print_active_sales(all_sales, prods),
+        "weOwe": _formatted_we_owe(we_owe_rows, active),
+        "finalizations": sorted(
+            (format_finalization(r) for r in finals), key=lambda i: ledger.as_int(i.get("versionNumber")), reverse=True
+        ),
+        "splitPreview": format_split_preview(split),
+        "cashExpectedCents": _cash_expected_cents(sales),
+        "activeRosterMembers": _detail_roster_rows(members, names),
+    }
+
+
+def _active_signup_minutes(signups: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    mins: dict[str, int] = {}
+    for row in signups:
+        if row.get("status", "ACTIVE") == "ACTIVE":
+            pid = signup_profile_id(row)
+            mins[pid] = mins.get(pid, 0) + ledger.as_int(row.get("actualMinutes"))
+    return mins
