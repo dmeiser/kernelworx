@@ -3,7 +3,18 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { downloadAsCSV, downloadAsXLSX, formatCents, formatCentsDecimal } from './reportExport';
+import {
+  buildCsvFromTable,
+  downloadAsCSV,
+  downloadAsXLSX,
+  downloadTableAsCSV,
+  downloadTablesAsCSV,
+  downloadTableAsXLSX,
+  formatCents,
+  formatCentsDecimal,
+  sanitizeReportValue,
+} from './reportExport';
+import type { ReportTableModel } from '../types/reports';
 
 const mockAoaToSheet = vi.fn();
 const mockBookNew = vi.fn();
@@ -98,6 +109,21 @@ describe('downloadAsXLSX', () => {
     expect(mockWriteFile).toHaveBeenCalledWith(expect.anything(), 'campaign-campaign-1.xlsx');
   });
 
+  it('defaults missing order totals to zero cents in both CSV and XLSX exports', async () => {
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:z'), revokeObjectURL: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const blobSpy = vi.spyOn(globalThis, 'Blob');
+    downloadAsCSV([{ customerName: 'Zero Total', lineItems: [] }], 'zero');
+    const parts = blobSpy.mock.calls[0]?.[0] as string[];
+    expect(parts.join('')).toContain('"0.00"');
+
+    await downloadAsXLSX([{ customerName: 'Zero Total', lineItems: [] }], 'zero');
+    const rows = mockAoaToSheet.mock.calls.at(-1)?.[0] as (string | number)[][];
+    expect(rows[1]).toEqual(['Zero Total', '', '', 0]);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
   it('formats integer cents exactly without float division', () => {
     expect(formatCentsDecimal(0)).toBe('0.00');
     expect(formatCentsDecimal(5)).toBe('0.05');
@@ -112,5 +138,99 @@ describe('downloadAsXLSX', () => {
     expect(formatCents(123456)).toBe('$1,234.56');
     expect(formatCents(-123456)).toBe('-$1,234.56');
     expect(formatCents(123456789)).toBe('$1,234,567.89');
+  });
+});
+
+describe('table report exports', () => {
+  const table: ReportTableModel = {
+    id: 't1',
+    title: 'Sellers Report',
+    fileName: 'sellers-report',
+    headers: ['Seller', '=Formula', 'Qty'],
+    rows: [
+      ['+Alice', null, 3],
+      ['Bob "B"', undefined, 0],
+    ],
+    footer: ['Total', '@SUM(A1)', 3],
+  };
+
+  beforeEach(() => {
+    mockAoaToSheet.mockReset();
+    mockBookNew.mockReset();
+    mockBookAppendSheet.mockReset();
+    mockWriteFile.mockReset();
+    mockAoaToSheet.mockImplementation((rows) => ({ rows }));
+    mockBookNew.mockReturnValue({ sheets: [] });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('builds sanitized CSV with every header, data, and footer cell protected', () => {
+    const csv = buildCsvFromTable(table);
+    const lines = csv.split('\n');
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toBe(`"Seller","'=Formula","Qty"`);
+    expect(lines[1]).toBe(`"'+Alice","","3"`);
+    expect(lines[2]).toBe(`"Bob ""B""","","0"`);
+    expect(lines[3]).toBe(`"Total","'@SUM(A1)","3"`);
+
+    const noFooter: ReportTableModel = { ...table, footer: undefined };
+    expect(buildCsvFromTable(noFooter).split('\n')).toHaveLength(3);
+  });
+
+  it('neutralizes every formula trigger character and NFKC equivalents', () => {
+    for (const bad of ['=1', '+1', '-1', '@x', '\tx', '\rx', '\nx', '  =2', '＝cmd']) {
+      expect(String(sanitizeReportValue(bad)).startsWith("'")).toBe(true);
+    }
+    expect(sanitizeReportValue('plain')).toBe('plain');
+    expect(sanitizeReportValue(-5)).toBe(-5);
+  });
+
+  it('downloads table CSV with .csv extension appended or preserved and supports multi-table CSV', () => {
+    const createObjectURL = vi.fn(() => 'blob:table-csv');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+    const downloads: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.getAttribute('download') ?? '');
+    });
+
+    downloadTableAsCSV(table);
+    downloadTableAsCSV({ ...table, fileName: 'already.csv' });
+    downloadTablesAsCSV([table], 'bundle');
+    downloadTablesAsCSV([table], 'bundle.csv');
+
+    expect(downloads).toEqual(['sellers-report.csv', 'already.csv', 'bundle.csv', 'bundle.csv']);
+    expect(createObjectURL).toHaveBeenCalledTimes(4);
+    expect(revokeObjectURL).toHaveBeenCalledTimes(4);
+  });
+
+  it('exports multi-sheet XLSX with sanitized cells and safe sheet names via dynamic import', async () => {
+    const longName = 'A'.repeat(40);
+    await downloadTableAsXLSX(
+      [
+        table,
+        { ...table, id: 't2', title: '***', fileName: 'x', sheetName: 'Bad:Name/With*Chars' },
+        { ...table, id: 't3', title: `${longName}:Extra`, fileName: 'y', sheetName: undefined },
+      ],
+      'workbook',
+    );
+
+    expect(mockAoaToSheet).toHaveBeenCalledTimes(3);
+    const firstRows = mockAoaToSheet.mock.calls[0]?.[0] as (string | number)[][];
+    expect(firstRows[0]).toEqual(['Seller', "'=Formula", 'Qty']);
+    expect(firstRows[1]).toEqual(["'+Alice", '', 3]);
+    expect(firstRows[3]).toEqual(['Total', "'@SUM(A1)", 3]);
+
+    const sheetNames = mockBookAppendSheet.mock.calls.map((call) => call[2]);
+    expect(sheetNames).toEqual(['Sellers Report', 'BadNameWithChars', 'A'.repeat(31)]);
+    expect(mockWriteFile).toHaveBeenCalledWith(expect.anything(), 'workbook.xlsx');
+
+    await downloadTableAsXLSX([{ ...table, title: '***', sheetName: undefined }], 'named.xlsx');
+    expect(mockBookAppendSheet.mock.calls[3]?.[2]).toBe('Sheet');
+    expect(mockWriteFile).toHaveBeenCalledWith(expect.anything(), 'named.xlsx');
   });
 });

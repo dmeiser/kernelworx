@@ -279,6 +279,7 @@ const UNIT_CAMPAIGN_TAB_ROUTES = {
   fulfillment: (_uid: string, ucId: string) => `/api/ui/inventory/unit-campaigns/${ucId}/fulfillment`,
   'show-sells': (_uid: string, ucId: string) => `/api/ui/show-and-sells/unit-campaigns/${ucId}`,
   'we-owe': (_uid: string, ucId: string) => `/api/ui/show-and-sells/unit-campaigns/${ucId}/we-owe`,
+  reports: (_uid: string, ucId: string) => `/api/ui/datasets/unit-campaigns/${ucId}/reports`,
 } satisfies Record<string, (uid: string, ucId: string) => string>;
 
 type UnitCampaignTab = keyof typeof UNIT_CAMPAIGN_TAB_ROUTES;
@@ -306,7 +307,7 @@ function matchUnitCampaignTabRoute(pathname: string): ResolvedRoute | null {
   return buildUnitCampaignRoute(match[1], match[2], match[3]);
 }
 
-const SHOW_AND_SELL_TABS = new Set(['slots', 'allocations', 'sales', 'print', 'finalization']);
+const SHOW_AND_SELL_TABS = new Set(['slots', 'allocations', 'sales', 'print', 'finalization', 'report']);
 
 function buildShowAndSellRoute(uidRaw: string, ucIdRaw: string, ssIdRaw: string, tab: string): ResolvedRoute {
   const ssId = safeEncodeSegment(ssIdRaw);

@@ -2,11 +2,9 @@
  * Report export utilities for generating CSV/XLSX files from order data
  */
 
-import type { GqlOrder, GqlAddress } from '../types';
+import type { ReportAddress, ReportCell, ReportOrder, ReportTableModel } from '../types/reports';
 
-/** Minimal order shape needed for report export (structurally satisfied by GqlOrder). */
-export type ReportOrder = Pick<GqlOrder, 'customerName' | 'customerPhone' | 'customerAddress' | 'lineItems'> &
-  ({ totalAmountCents: number; totalAmount?: number } | { totalAmount: number; totalAmountCents?: number });
+export type { ReportOrder } from '../types/reports';
 
 function splitCurrencyParts(cents: number): { sign: string; whole: string; frac: string } {
   const rounded = Math.round(cents);
@@ -54,7 +52,7 @@ export function formatPhone(phone?: string | null): string {
   return phone;
 }
 
-function formatAddress(address?: GqlAddress | null): string {
+function formatAddress(address?: ReportAddress | null): string {
   if (!address) return '';
   const cityStateZip = [address.city, address.state, address.zipCode].filter(Boolean).join(' ');
   return [address.street, cityStateZip].filter(Boolean).join(', ');
@@ -124,25 +122,28 @@ function escapeCsvCell(value: string | number): string {
   return `"${str.replace(/"/g, '""')}"`;
 }
 
-export function downloadAsCSV(orders: ReportOrder[], campaignId: string): void {
-  const { rows } = prepareReportData(orders);
-
-  // Convert to CSV
-  const csv = rows.map((row) => row.map(escapeCsvCell).join(',')).join('\n');
-
-  // Create blob and download
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+function downloadBlob(blob: Blob, fileName: string): void {
   const link = document.createElement('a');
   const url = URL.createObjectURL(blob);
 
   link.setAttribute('href', url);
-  link.setAttribute('download', `campaign-${campaignId}.csv`);
+  link.setAttribute('download', fileName);
   link.hidden = true;
 
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+}
+
+function withExtension(fileName: string, ext: string): string {
+  return fileName.toLowerCase().endsWith(ext) ? fileName : `${fileName}${ext}`;
+}
+
+export function downloadAsCSV(orders: ReportOrder[], campaignId: string): void {
+  const { rows } = prepareReportData(orders);
+  const csv = rows.map((row) => row.map(escapeCsvCell).join(',')).join('\n');
+  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `campaign-${campaignId}.csv`);
 }
 
 export async function downloadAsXLSX(orders: ReportOrder[], campaignId: string): Promise<void> {
@@ -174,4 +175,52 @@ export async function downloadAsXLSX(orders: ReportOrder[], campaignId: string):
 
   // Download
   XLSX.writeFile(wb, `campaign-${campaignId}.xlsx`);
+}
+
+function sanitizeCell(cell: ReportCell): string | number {
+  return sanitizeReportValue(cell ?? '');
+}
+
+function tableToRows(table: ReportTableModel): Array<Array<string | number>> {
+  const rows: Array<Array<string | number>> = [
+    table.headers.map(sanitizeCell),
+    ...table.rows.map((row) => row.map(sanitizeCell)),
+  ];
+  if (table.footer) rows.push(table.footer.map(sanitizeCell));
+  return rows;
+}
+
+export function buildCsvFromTable(table: ReportTableModel): string {
+  return tableToRows(table)
+    .map((row) => row.map(escapeCsvCell).join(','))
+    .join('\n');
+}
+
+export function downloadTableAsCSV(table: ReportTableModel): void {
+  const csv = buildCsvFromTable(table);
+  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), withExtension(table.fileName, '.csv'));
+}
+
+export function downloadTablesAsCSV(tables: ReportTableModel[], fileName: string): void {
+  const csv = tables.map((table) => buildCsvFromTable(table)).join('\n\n');
+  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), withExtension(fileName, '.csv'));
+}
+
+function safeSheetName(raw: string): string {
+  const cleaned = Array.from(raw)
+    .filter((ch) => !'\\/?*[]:'.includes(ch))
+    .join('')
+    .trim()
+    .slice(0, 31);
+  return cleaned || 'Sheet';
+}
+
+export async function downloadTableAsXLSX(tables: ReportTableModel[], fileName: string): Promise<void> {
+  const XLSX = await import('xlsx');
+  const wb = XLSX.utils.book_new();
+  tables.forEach((table) => {
+    const ws = XLSX.utils.aoa_to_sheet(tableToRows(table));
+    XLSX.utils.book_append_sheet(wb, ws, safeSheetName(table.sheetName ?? table.title));
+  });
+  XLSX.writeFile(wb, withExtension(fileName, '.xlsx'));
 }

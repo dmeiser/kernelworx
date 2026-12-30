@@ -728,7 +728,8 @@ describe('islands/pos-island', () => {
     await vi.waitFor(() =>
       expect(fin2.querySelector('[data-finalization-error]')!.textContent).toContain('failed to refresh latest data'),
     );
-    expect(fin2.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(false);
+    expect(fin2.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
+    expect(fin2.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.disabled).toBe(true);
     expect(fin2.querySelector('[data-reload-panel]')).not.toBeNull();
   });
 
@@ -774,7 +775,7 @@ describe('islands/pos-island', () => {
     await vi.waitFor(() => expect(reopenEvt).toHaveBeenCalledTimes(1));
     expect(document.getElementById('kw-toast-region')!.textContent).toContain('Event reopened.');
     expect(reopen.querySelector('[data-reload-panel]')).not.toBeNull();
-    expect(reopen.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(false);
+    expect(reopen.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(true);
 
     const panel = document.createElement('div');
     panel.id = 'kw-ss-tab-panel';
@@ -1179,16 +1180,16 @@ describe('islands/pos-island', () => {
 
     const finDraftStaleJson = mountFinalization(finalizationConfig(), panel);
     setInput(finDraftStaleJson.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
-    let resolveDraftJson!: (v: unknown) => void;
+    let resolveDraftJson!: (v: string) => void;
     fetchSpy.mockResolvedValueOnce({
       ok: true,
       status: 200,
-      json: () => new Promise((r) => (resolveDraftJson = r)),
+      text: () => new Promise<string>((r) => (resolveDraftJson = r)),
     } as unknown as Response);
     finDraftStaleJson.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.click();
     await vi.waitFor(() => expect(typeof resolveDraftJson).toBe('function'));
     await clearAuth(finDraftStaleJson);
-    resolveDraftJson({ eventVersion: 9 });
+    resolveDraftJson('{"eventVersion":9}');
     await flush();
 
     const finDraftRej = mountFinalization(finalizationConfig(), panel);
@@ -1549,6 +1550,296 @@ describe('islands/pos-island', () => {
     expect(JSON.parse(String(fetchSpy.mock.calls[3][1]!.body)).expectedVersion).toBe(5);
 
     voidBtn.remove();
+    shell.remove();
+  });
+
+  it('PRIN-2: never downgrades expectedVersion from stale data-expected-version on void buttons', async () => {
+    const desk = mountSalesDesk(salesConfig({ eventVersion: 9 }));
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const confirmForm = desk.querySelector<HTMLFormElement>('form[data-void-confirm-box]')!;
+
+    const runVoid = async (attrValue: string): Promise<number> => {
+      const before = fetchSpy.mock.calls.length;
+      const btn = createVoidTriggerButton({
+        'data-show-and-sell-id': 'EVENT#ev-1',
+        'data-sale-id': 'SALE#1',
+        'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%231/void',
+        'data-expected-version': attrValue,
+      });
+      btn.click();
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+      confirmForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      await vi.waitFor(() => expect(fetchSpy.mock.calls.length).toBe(before + 1));
+      await vi.waitFor(() => expect(confirmForm.hidden).toBe(true));
+      await new Promise((r) => setTimeout(r, 0));
+      btn.remove();
+      return JSON.parse(String(fetchSpy.mock.calls[before][1]!.body)).expectedVersion as number;
+    };
+
+    expect(await runVoid('3')).toBe(9);
+    expect(await runVoid('12')).toBe(12);
+    expect(await runVoid('not-an-int')).toBe(9);
+  });
+
+  it('FUNC-1: preserves request errors on failed syncFinalizeState and handles stale reopen swap result', async () => {
+    const fin = mountFinalization(finalizationConfig());
+    const returnInput = fin.querySelector<HTMLInputElement>('input[data-return-product-id="p-choc"]')!;
+    setInput(returnInput, '');
+    expect(fin.querySelector('[data-unassigned-cents]')!.textContent).toBe('Unassigned cents: Invalid');
+
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'Draft rejected' }), { status: 400 }));
+    fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.click();
+    await vi.waitFor(() =>
+      expect(fin.querySelector('[data-finalization-error]')!.textContent).toContain('Draft rejected'),
+    );
+    expect(fin.querySelector('[data-unassigned-cents]')!.textContent).toBe('Unassigned cents: Invalid');
+
+    fetchSpy.mockResolvedValueOnce(new Response('not-json', { status: 200 }));
+    fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.click();
+    await vi.waitFor(() =>
+      expect(document.getElementById('kw-toast-region')!.textContent).toContain('Rounding draft saved.'),
+    );
+    expect(fin.querySelector('[data-finalization-error]')!.textContent).toBe('');
+  });
+
+  it('covers stale swap catch, panel-disconnect dispatch, and empty draft body version handling', async () => {
+    const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    const shell = document.createElement('div');
+    shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#1');
+    const panel = document.createElement('div');
+    panel.id = 'kw-ss-tab-panel';
+    shell.appendChild(panel);
+    document.body.appendChild(shell);
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const htmxMock = vi.mocked(htmx.ajax);
+
+    // A) executePanelSwap catch returns 'stale' when shellKey changed
+    htmxMock.mockReset();
+    const finA = mountFinalization(finalizationConfig(), panel);
+    setInput(finA.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+    setInput(finA.querySelector<HTMLInputElement>('input[name="actualCashCounted"]')!, '25.00');
+    htmxMock.mockImplementationOnce(async () => {
+      shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#OTHER');
+      throw new Error('swap rejected stale');
+    });
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+    finA.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flush();
+    await flush();
+    finA.remove();
+    shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#1');
+
+    // B) real innerHTML swap disconnects host but panel stays connected and result is 'ok' -> dispatch on panel
+    const finB = mountFinalization(finalizationConfig(), panel);
+    setInput(finB.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+    setInput(finB.querySelector<HTMLInputElement>('input[name="actualCashCounted"]')!, '25.00');
+    const panelUpdated = vi.fn();
+    panel.addEventListener('kw:ss-finalization-updated', panelUpdated);
+    htmxMock.mockImplementationOnce(async () => {
+      finB.remove();
+    });
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+    finB.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(panelUpdated).toHaveBeenCalledTimes(1));
+
+    // C) empty bodyText on rounding draft 200 still shows toast and leaves eventVersion unchanged
+    const finC = mountFinalization(finalizationConfig());
+    setInput(finC.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+    fetchSpy.mockResolvedValueOnce(new Response('', { status: 200 }));
+    const draftBtnC = finC.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!;
+    draftBtnC.click();
+    await vi.waitFor(() =>
+      expect(document.getElementById('kw-toast-region')!.textContent).toContain('Rounding draft saved.'),
+    );
+    await flush();
+    shell.remove();
+  });
+
+  it('covers sales desk guards while submitting and with invalid config, missing subtotal cell, and void reload', async () => {
+    const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const htmxMock = vi.mocked(htmx.ajax);
+    htmxMock.mockReset();
+    htmxMock.mockResolvedValue(undefined);
+
+    const desk = mountSalesDesk(salesConfig());
+    const editBtn = document.createElement('button');
+    editBtn.setAttribute('data-edit-sale', JSON.stringify({ saleId: 'SALE#9' }));
+    editBtn.setAttribute('data-show-and-sell-id', 'EVENT#ev-1');
+    document.body.appendChild(editBtn);
+    const voidBtn = createVoidTriggerButton({
+      'data-show-and-sell-id': 'EVENT#ev-1',
+      'data-sale-id': 'SALE#1',
+      'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%231/void',
+    });
+
+    let resolveSale!: (res: Response) => void;
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>((res) => (resolveSale = res)));
+    setInput(desk.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!, '1');
+    desk.querySelector('form.kw-sales-desk')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+
+    // Clicking edit/void while this.submitting is true hits early return guards.
+    editBtn.click();
+    voidBtn.click();
+    expect(desk.querySelector<HTMLElement>('[data-edit-banner]')!.hidden).toBe(true);
+    expect(desk.querySelector<HTMLFormElement>('form[data-void-confirm-box]')!.hidden).toBe(true);
+
+    // Remove desk (aborts pending fetch) and reject deferred cleanly
+    desk.remove();
+    resolveSale(new Response(JSON.stringify({ ok: true }), { status: 201 }));
+    await flush();
+
+    // Invalid config desk -> !this.config true branch in both click handlers
+    const badDesk = document.createElement('kw-sales-desk');
+    badDesk.setAttribute('data-config', '{}');
+    document.body.appendChild(badDesk);
+    editBtn.click();
+    voidBtn.click();
+    badDesk.remove();
+
+    // Missing subtotalCell map entry -> if (subtotalCell) false arm
+    const desk2 = mountSalesDesk(salesConfig());
+    const subMap = (desk2 as unknown as { subtotalCells: Map<string, HTMLElement> }).subtotalCells;
+    subMap.delete('p-butter');
+    setInput(desk2.querySelector<HTMLInputElement>('input[data-product-id="p-butter"][data-qty-kind="immediate"]')!, '1');
+
+    // Failed void (409) shows reload button; clicking it runs void renderApiError reload callback.
+    const shell = document.createElement('div');
+    shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#1');
+    const panel = document.createElement('div');
+    panel.id = 'kw-ss-tab-panel';
+    shell.appendChild(panel);
+    document.body.appendChild(panel);
+    const deskVoidReload = mountSalesDesk(salesConfig(), panel);
+    const vBtn = createVoidTriggerButton({
+      'data-show-and-sell-id': 'EVENT#ev-1',
+      'data-sale-id': 'SALE#1',
+      'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%231/void',
+    });
+    vBtn.click();
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'Void conflict' }), { status: 409 }));
+    deskVoidReload
+      .querySelector<HTMLFormElement>('form[data-void-confirm-box]')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(deskVoidReload.querySelector('[data-reload-panel]')).not.toBeNull());
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    htmxMock.mockResolvedValue(undefined);
+    deskVoidReload.querySelector<HTMLButtonElement>('[data-reload-panel]')!.click();
+    await flush();
+    deskVoidReload.remove();
+    editBtn.remove();
+    voidBtn.remove();
+    vBtn.remove();
+    panel.remove();
+  });
+
+  it('covers void and reopen stale-after-text guards and finalize failed-refresh reload callback', async () => {
+    const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const htmxMock = vi.mocked(htmx.ajax);
+    htmxMock.mockReset();
+    htmxMock.mockResolvedValue(undefined);
+
+    // Void stale right after fetch promise resolves (before first isRequestStale check runs on response)
+    const desk = mountSalesDesk(salesConfig());
+    const vBtn = createVoidTriggerButton({
+      'data-show-and-sell-id': 'EVENT#ev-1',
+      'data-sale-id': 'SALE#1',
+      'data-void-url': '/api/v1/show-and-sells/EVENT%23ev-1/sales/SALE%231/void',
+    });
+    vBtn.click();
+    let resolveVoidFetch!: (res: Response) => void;
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>((res) => (resolveVoidFetch = res)));
+    desk.querySelector<HTMLFormElement>('form[data-void-confirm-box]')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    desk.remove();
+    resolveVoidFetch(new Response('{}', { status: 200 }));
+    await flush();
+
+    // Reopen stale right after fetch promise resolves
+    const reopen = mountFinalization(finalizationConfig({ status: 'FINALIZED' }));
+    setInput(reopen.querySelector<HTMLTextAreaElement>('#kw-reopen-reason')!, 'Fix');
+    let resolveReopenFetch!: (res: Response) => void;
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>((res) => (resolveReopenFetch = res)));
+    reopen.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2));
+    reopen.remove();
+    resolveReopenFetch(new Response('{}', { status: 200 }));
+    await flush();
+
+    // Finalize 200 OK with failed htmx swap renders refresh warning with reload button; click it to run finishPanelRefresh onReload
+    const shell = document.createElement('div');
+    shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#1');
+    const panel = document.createElement('div');
+    panel.id = 'kw-ss-tab-panel';
+    shell.appendChild(panel);
+    document.body.appendChild(panel);
+    const fin = mountFinalization(finalizationConfig(), panel);
+    setInput(fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!, '1');
+    setInput(fin.querySelector<HTMLInputElement>('input[name="actualCashCounted"]')!, '25.00');
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+    htmxMock.mockRejectedValueOnce(new Error('swap network failure'));
+    fin.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(fin.querySelector('[data-reload-panel]')).not.toBeNull());
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }));
+    fin.querySelector<HTMLButtonElement>('[data-reload-panel]')!.click();
+    await flush();
+    shell.remove();
+    vBtn.remove();
+  });
+
+  it('covers invalid rounding draft assignments and stale sendRoundingDraftFetch completion guards', async () => {
+    const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const fin = mountFinalization(finalizationConfig());
+    const blake = fin.querySelector<HTMLInputElement>('input[data-rounding-profile-id="blake"]')!;
+    const shareCells = (fin as unknown as { finalShareCells: Map<string, HTMLTableCellElement> }).finalShareCells;
+    shareCells.delete('avery');
+    setInput(blake, '1');
+    setInput(blake, 'abc');
+    expect(fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.disabled).toBe(false);
+
+    fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.click();
+    expect(fin.querySelector('[data-finalization-error]')!.textContent).toContain(
+      'Enter whole numbers (0 or greater) for all rounding quantities.',
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // sendRoundingDraftFetch resolves after auth-cleared abort -> !isRequestStale false
+    setInput(blake, '1');
+    let resolveDraftFetch!: (res: Response) => void;
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>((res) => (resolveDraftFetch = res)));
+    fin.querySelector<HTMLButtonElement>('[data-save-rounding-draft]')!.click();
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+    resolveDraftFetch(new Response(JSON.stringify({ eventVersion: 12 }), { status: 200 }));
+    await flush();
+    fin.remove();
+  });
+
+  it('FUNC-1: re-enables reopen button when a 200 OK swap resolves stale without request staleness', async () => {
+    const fetchSpy = vi.spyOn(bridge, 'authenticatedFetch');
+    const shell = document.createElement('div');
+    shell.setAttribute('data-kw-shell-key', 'ss|UNIT#1|UC#1|EVENT#1');
+    const panel = document.createElement('div');
+    panel.id = 'kw-ss-tab-panel';
+    shell.appendChild(panel);
+    document.body.appendChild(shell);
+    const reopen = mountFinalization(finalizationConfig({ status: 'FINALIZED' }), panel);
+    setInput(reopen.querySelector<HTMLTextAreaElement>('#kw-reopen-reason')!, 'Fix mistake');
+    let seq = 20;
+    const seqSpy = vi.spyOn(router, 'getCurrentRenderSeq').mockImplementation(() => seq);
+    vi.mocked(htmx.ajax).mockReset();
+    vi.mocked(htmx.ajax).mockImplementation(async () => {
+      seq = 21;
+    });
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    const reopenBtn = reopen.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    reopen.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(reopenBtn.disabled).toBe(false));
+    seqSpy.mockRestore();
     shell.remove();
   });
 });

@@ -1,37 +1,213 @@
 import { buildSignupIcs } from '../lib/buildSignupIcs';
-import { downloadAsCSV, downloadAsXLSX, formatCents, formatPhone } from '../lib/reportExport';
+import {
+  buildInventoryAndCouncilReport,
+  buildScoutCampaignReport,
+  buildSellerReport,
+  buildShowAndSellReport,
+  buildUnitShowAndSellSummaryReport,
+  buildWeOweReport,
+} from '../lib/reportBuilders';
+import {
+  downloadAsCSV,
+  downloadAsXLSX,
+  downloadTableAsCSV,
+  downloadTablesAsCSV,
+  downloadTableAsXLSX,
+  formatCents,
+  formatPhone,
+} from '../lib/reportExport';
 import { isSafeQrImageUrl } from '../lib/urlSafety';
-import type { GqlAddress, GqlOrder } from '../types';
+import type {
+  CalendarDataResponse,
+  ReportAddress,
+  ReportCell,
+  ReportOrder,
+  ReportTableModel,
+  ScoutCampaignDataset,
+  ShowAndSellDataset,
+  UnitCampaignDataset,
+  UnitCampaignOrderLine,
+} from '../types/reports';
 import { clearEl, createCallout, createIcon, createSpinner, el } from '../shell/dom';
 import { authenticatedFetch } from '../shell/htmxBridge';
 import { showToast } from '../shell/toast';
 
-type ReportOrder = Pick<GqlOrder, 'customerName' | 'customerPhone' | 'customerAddress' | 'lineItems'> & {
-  orderId?: string;
-  paymentMethod?: string;
-  totalAmount?: number;
-  totalAmountCents: number;
-};
-
-type RawReportOrder = Omit<ReportOrder, 'lineItems' | 'totalAmountCents'> & {
-  lineItems?: ReportOrder['lineItems'];
-  totalAmount?: number;
-  totalAmountCents?: number;
-};
-
+type NormalizedReportOrder = ReportOrder & { totalAmountCents: number };
+type RawReportOrder = ReportOrder;
 type OrdersPayload = { orders?: RawReportOrder[]; nextToken?: string | null } | RawReportOrder[];
 
+type ViewerMode = 'campaign' | 'unit-campaign' | 'show-and-sell';
+type UnitReportTab = 'Show & Sells' | 'Sellers' | 'Inventory & Council Needs' | 'We Owe';
+
+const UNIT_REPORT_TABS: UnitReportTab[] = [
+  'Show & Sells',
+  'Sellers',
+  'Inventory & Council Needs',
+  'We Owe',
+];
+
 const DESKTOP_BREAKPOINT = 900;
+const MAX_FETCH_ATTEMPTS = 3;
+const MAX_BACKOFF_MS = 200;
 
 function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === 'AbortError';
 }
 
-function formatCityStateZip(address?: GqlAddress | null): string {
+function shouldApplyLoadError(signal: AbortSignal, err: unknown): boolean {
+  return !signal.aborted && !isAbortError(err);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function arrOrEmpty<T>(items: T[] | undefined): T[] {
+  return items ?? [];
+}
+
+function textOr(value: string | undefined | null, fallback: string): string {
+  return value ?? fallback;
+}
+
+function parseViewerMode(raw: string | null): ViewerMode {
+  if (raw === 'unit-campaign') return 'unit-campaign';
+  if (raw === 'show-and-sell') return 'show-and-sell';
+  return 'campaign';
+}
+
+function readAttrAny(host: HTMLElement, names: string[]): string {
+  for (const name of names) {
+    const value = host.getAttribute(name);
+    if (value && value.trim()) return value.trim();
+  }
+  return '';
+}
+
+function alignClass(table: ReportTableModel, idx: number): string {
+  const align = table.align ? table.align[idx] : undefined;
+  if (align === 'right') return 'kw-text-right';
+  if (align === 'center') return 'kw-text-center';
+  return '';
+}
+
+function cellText(cell: ReportCell): string {
+  return cell == null ? '' : String(cell);
+}
+
+function renderCells(table: ReportTableModel, cells: ReportCell[], tag: 'td' | 'th', boldIdx: number): HTMLTableCellElement[] {
+  return cells.map((cell, idx) => {
+    const baseClass = alignClass(table, idx);
+    const boldClass = idx === boldIdx ? 'kw-font-bold' : '';
+    const className = [baseClass, boldClass].filter(Boolean).join(' ');
+    return el(tag, { ...(className ? { className } : {}), text: cellText(cell) });
+  });
+}
+
+export function buildReportTableElement(table: ReportTableModel, boldHeader = ''): HTMLDivElement {
+  const boldIdx = table.headers.indexOf(boldHeader);
+  const headCells = table.headers.map((header, idx) =>
+    el('th', {
+      ...(alignClass(table, idx) ? { className: alignClass(table, idx) } : {}),
+      text: header,
+      attrs: { scope: 'col' },
+    }),
+  );
+  const bodyRows = table.rows.map((row) => el('tr', { children: renderCells(table, row, 'td', boldIdx) }));
+  const sections: HTMLTableSectionElement[] = [el('thead', { children: [el('tr', { children: headCells })] })];
+  sections.push(el('tbody', { children: bodyRows }));
+  const tableChildren: HTMLTableSectionElement[] = [];
+  tableChildren.push(sections[0]);
+  if (table.footer) {
+    tableChildren.push(el('tfoot', { children: [el('tr', { children: renderCells(table, table.footer, 'td', -1) })] }));
+  }
+  tableChildren.push(sections[1]);
+  return el('div', {
+    className: 'kw-table-wrap',
+    attrs: { tabindex: '0', role: 'region', 'aria-label': table.title },
+    children: [el('table', { className: 'kw-table', children: tableChildren })],
+  });
+}
+
+function tableSection(table: ReportTableModel, boldHeader = ''): HTMLElement {
+  return el('section', {
+    className: 'kw-report-table-section kw-stack',
+    children: [
+      el('h6', { className: 'kw-h6', text: table.title }),
+      buildReportTableElement(table, boldHeader),
+    ],
+  });
+}
+
+function delayBackoff(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function isRetryable503(status: number, attempt: number): boolean {
+  return status === 503 && attempt < MAX_FETCH_ATTEMPTS;
+}
+
+async function fetchJsonWithRetry(url: string, signal: AbortSignal): Promise<unknown> {
+  for (let attempt = 1; ; attempt++) {
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    const res = await authenticatedFetch(url, { signal });
+    if (res.ok) return res.json() as Promise<unknown>;
+    if (!isRetryable503(res.status, attempt)) {
+      throw new Error(`Failed to load report data (${res.status})`);
+    }
+    await delayBackoff(Math.min(25 * attempt * attempt, MAX_BACKOFF_MS), signal);
+  }
+}
+
+function firstArrayField(rec: Record<string, unknown>, keys: string[]): unknown[] {
+  for (const key of keys) {
+    const value = rec[key];
+    if (Array.isArray(value)) return value;
+  }
+  return [];
+}
+
+function firstCursor(rec: Record<string, unknown>): string | undefined {
+  const token = rec.nextToken;
+  if (typeof token === 'string' && token) return token;
+  const cursor = rec.cursor;
+  if (typeof cursor === 'string' && cursor) return cursor;
+  return undefined;
+}
+
+function parseOrderLinesPage(payload: unknown): { items: UnitCampaignOrderLine[]; nextToken?: string } {
+  if (Array.isArray(payload)) return { items: payload as UnitCampaignOrderLine[] };
+  const rec = isRecord(payload) ? payload : {};
+  const items = firstArrayField(rec, ['items', 'orderLines', 'orders']) as UnitCampaignOrderLine[];
+  const nextToken = isRecord(payload) ? firstCursor(rec) : undefined;
+  return nextToken ? { items, nextToken } : { items };
+}
+
+function buildOrdersSummaryPayload(payload: OrdersPayload): {
+  orders: NormalizedReportOrder[];
+  nextToken?: string | null;
+} {
+  return {
+    orders: parseOrdersPayload(payload),
+    nextToken: Array.isArray(payload) ? null : payload.nextToken,
+  };
+}
+
+function formatCityStateZip(address?: ReportAddress | null): string {
   return [address?.city, address?.state, address?.zipCode].filter(Boolean).join(' ');
 }
 
-function buildAddressLines(address: GqlAddress): HTMLDivElement[] {
+function buildAddressLines(address: ReportAddress): HTMLDivElement[] {
   const lines: HTMLDivElement[] = [];
   if (address.street) lines.push(el('div', { text: address.street }));
   const cityStateZip = formatCityStateZip(address);
@@ -39,14 +215,14 @@ function buildAddressLines(address: GqlAddress): HTMLDivElement[] {
   return lines;
 }
 
-function buildAddressCellContent(address?: GqlAddress | null): Node | string {
+function buildAddressCellContent(address?: ReportAddress | null): Node | string {
   if (!address) return '-';
   const lines = buildAddressLines(address);
   if (lines.length === 0) return '-';
   return el('div', { className: 'kw-reports-address', children: lines });
 }
 
-function normalizeOrder(raw: RawReportOrder): ReportOrder {
+function normalizeOrder(raw: RawReportOrder): NormalizedReportOrder {
   const totalAmountCents =
     typeof raw.totalAmountCents === 'number'
       ? Math.round(raw.totalAmountCents)
@@ -55,20 +231,20 @@ function normalizeOrder(raw: RawReportOrder): ReportOrder {
   return { ...raw, lineItems, totalAmountCents };
 }
 
-function parseOrdersPayload(payload: OrdersPayload): ReportOrder[] {
+function parseOrdersPayload(payload: OrdersPayload): NormalizedReportOrder[] {
   const items = Array.isArray(payload) ? payload : (payload.orders ?? []);
   return items.map(normalizeOrder);
 }
 
-function getAllProducts(orders: ReportOrder[]): string[] {
+function getAllProducts(orders: NormalizedReportOrder[]): string[] {
   return Array.from(new Set(orders.flatMap((order) => order.lineItems.map((item) => item.productName)))).sort();
 }
 
-function sumProductQuantity(order: ReportOrder, product: string): number {
+function sumProductQuantity(order: NormalizedReportOrder, product: string): number {
   return order.lineItems.filter((item) => item.productName === product).reduce((sum, item) => sum + item.quantity, 0);
 }
 
-function buildProductCell(order: ReportOrder, product: string): HTMLTableCellElement {
+function buildProductCell(order: NormalizedReportOrder, product: string): HTMLTableCellElement {
   const totalQuantity = sumProductQuantity(order, product);
   return el('td', {
     className: 'kw-text-center',
@@ -76,7 +252,7 @@ function buildProductCell(order: ReportOrder, product: string): HTMLTableCellEle
   });
 }
 
-function buildOrderRow(order: ReportOrder, allProducts: string[]): HTMLTableRowElement {
+function buildOrderRow(order: NormalizedReportOrder, allProducts: string[]): HTMLTableRowElement {
   return el('tr', {
     children: [
       el('td', { text: order.customerName }),
@@ -103,7 +279,7 @@ function buildTableHead(allProducts: string[]): HTMLTableSectionElement {
   });
 }
 
-function buildOrdersTable(orders: ReportOrder[]): HTMLDivElement {
+function buildOrdersTable(orders: NormalizedReportOrder[]): HTMLDivElement {
   const allProducts = getAllProducts(orders);
   const rows = orders.map((order) => buildOrderRow(order, allProducts));
   return el('div', {
@@ -160,46 +336,158 @@ function buildMobileWarning(): HTMLDivElement {
   });
 }
 
+function buildErrorWithRetry(message: string, onRetry: () => void): HTMLDivElement {
+  const retryBtn = el('button', {
+    className: 'kw-btn kw-btn--outlined kw-btn--sm',
+    text: 'Retry',
+    attrs: { type: 'button', 'data-testid': 'reports-retry' },
+  });
+  retryBtn.addEventListener('click', onRetry);
+  return el('div', {
+    className: 'kw-report-error kw-stack',
+    children: [createCallout('error', message), retryBtn],
+  });
+}
+
+function downloadIcsBlob(ics: string, fileName: string): void {
+  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  try {
+    const link = el('a', { attrs: { href: url, download: fileName, hidden: true } });
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function safeIcsPart(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9._-]/g, '-') || 'shift';
+}
+
+function downloadCalendarEntries(data: CalendarDataResponse): number {
+  const entries = arrOrEmpty(data.entries);
+  const fallbackTz = textOr(data.timezone, 'UTC');
+  for (const entry of entries) {
+    downloadIcsBlob(
+      buildSignupIcs({
+        uid: entry.uid,
+        showAndSellId: entry.showAndSellId,
+        slotId: textOr(entry.slotId, 'shift'),
+        profileId: data.profileId,
+        summary: textOr(entry.summary, 'Show & Sell Shift'),
+        locationName: entry.locationName,
+        address: entry.address,
+        startAt: entry.startAt,
+        endAt: entry.endAt,
+        timezone: textOr(entry.timezone, fallbackTz),
+      }),
+      `show-and-sell-${safeIcsPart(textOr(entry.slotId, entry.showAndSellId))}.ics`,
+    );
+  }
+  return entries.length;
+}
+
+function buildShowAndSellDatasetUrl(showAndSellId: string, selectedVersion: string): string {
+  const query = selectedVersion ? `?finalizationVersion=${encodeURIComponent(selectedVersion)}` : '';
+  return `/api/v1/datasets/show-and-sells/${encodeURIComponent(showAndSellId)}/dataset${query}`;
+}
+
+function primaryCouncilHeader(basis: string): string {
+  return basis === 'AFTER_ASSIGNMENTS' ? 'Council Need (After Assignments)' : 'Council Need (Physical Stock)';
+}
+
+function versionOptionInfo(item: number | { versionNumber: number; status: string }): { value: string; label: string } {
+  if (typeof item === 'number') return { value: String(item), label: `v${item}` };
+  return { value: String(item.versionNumber), label: `v${item.versionNumber} (${item.status})` };
+}
+
 export class KwReportViewer extends HTMLElement {
+  private mode: ViewerMode = 'campaign';
   private campaignId = '';
-  private orders: ReportOrder[] = [];
+  private unitCampaignId = '';
+  private showAndSellId = '';
+  private canCalendar = false;
+  private orders: NormalizedReportOrder[] = [];
   private loading = true;
   private tableExpanded = false;
   private abortController: AbortController | null = null;
+  private scoutAbort: AbortController | null = null;
+
+  private scoutDataset: ScoutCampaignDataset | null = null;
+  private scoutError = false;
+
+  private ucDataset: UnitCampaignDataset | null = null;
+  private orderLines: UnitCampaignOrderLine[] = [];
+  private ssDataset: ShowAndSellDataset | null = null;
+  private selectedVersion = '';
+  private datasetError = false;
+  private activeTab: UnitReportTab = 'Show & Sells';
 
   connectedCallback(): void {
     this.campaignId = this.getAttribute('data-campaign-id') ?? '';
+    this.unitCampaignId = (this.getAttribute('data-unit-campaign-id') ?? '').trim();
+    this.mode = parseViewerMode(this.getAttribute('data-mode'));
+    this.showAndSellId = readAttrAny(this, ['data-show-and-sell-id', 'data-event-id']);
+    this.canCalendar = this.getAttribute('data-can-calendar') === 'true';
     this.tableExpanded = window.innerWidth >= DESKTOP_BREAKPOINT;
     this.orders = [];
     this.loading = true;
+    this.datasetError = false;
+    this.ucDataset = null;
+    this.ssDataset = null;
+    this.scoutDataset = null;
+    this.scoutError = false;
+    this.selectedVersion = '';
+    this.activeTab = 'Show & Sells';
     this.render();
-    void this.loadOrders();
+    this.startLoad();
   }
 
   disconnectedCallback(): void {
     this.abortController?.abort();
     this.abortController = null;
+    this.scoutAbort?.abort();
   }
+
+  private startLoad(): void {
+    if (this.mode === 'unit-campaign') {
+      void this.loadUnitCampaign();
+      return;
+    }
+    if (this.mode === 'show-and-sell') {
+      void this.loadShowAndSell();
+      return;
+    }
+    void this.loadOrders();
+    if (this.unitCampaignId) void this.loadScoutDataset();
+  }
+
+  private beginSignal(): AbortSignal {
+    this.abortController?.abort();
+    const controller = new AbortController();
+    this.abortController = controller;
+    return controller.signal;
+  }
+
+
 
   private async fetchOrdersPage(
     signal: AbortSignal,
     nextToken?: string,
-  ): Promise<{ orders: ReportOrder[]; nextToken?: string | null }> {
+  ): Promise<{ orders: NormalizedReportOrder[]; nextToken?: string | null }> {
     const qs = new URLSearchParams({ limit: '100' });
     if (nextToken) qs.set('nextToken', nextToken);
     const res = await authenticatedFetch(`/api/v1/campaigns/${encodeURIComponent(this.campaignId)}/orders?${qs}`, {
       signal,
     });
     if (!res.ok) throw new Error(`Failed to load orders (${res.status})`);
-    const payload = (await res.json()) as OrdersPayload;
-    return {
-      orders: parseOrdersPayload(payload),
-      nextToken: Array.isArray(payload) ? null : payload.nextToken,
-    };
+    return buildOrdersSummaryPayload((await res.json()) as OrdersPayload);
   }
 
-  private async collectAllOrders(signal: AbortSignal): Promise<ReportOrder[]> {
-    const collected: ReportOrder[] = [];
+  private async collectAllOrders(signal: AbortSignal): Promise<NormalizedReportOrder[]> {
+    const collected: NormalizedReportOrder[] = [];
     let nextToken: string | undefined;
     do {
       const page = await this.fetchOrdersPage(signal, nextToken);
@@ -218,26 +506,105 @@ export class KwReportViewer extends HTMLElement {
   private finishLoad(signal: AbortSignal): void {
     if (this.abortController?.signal !== signal) return;
     this.abortController = null;
-    if (signal.aborted) return;
     this.loading = false;
     this.render();
   }
 
   private async loadOrders(): Promise<void> {
-    this.abortController?.abort();
-    const controller = new AbortController();
-    this.abortController = controller;
+    const signal = this.beginSignal();
     this.loading = true;
     this.render();
     try {
-      const collected = await this.collectAllOrders(controller.signal);
-      if (!controller.signal.aborted) {
-        this.orders = collected;
-      }
+      const collected = await this.collectAllOrders(signal);
+      if (!signal.aborted) this.orders = collected;
     } catch (err: unknown) {
-      this.handleLoadFailure(err, controller.signal);
+      this.handleLoadFailure(err, signal);
     } finally {
-      this.finishLoad(controller.signal);
+      this.finishLoad(signal);
+    }
+  }
+
+  private async loadScoutDataset(): Promise<void> {
+    const controller = new AbortController();
+    const signal = controller.signal;
+    this.scoutAbort = controller;
+    this.scoutError = false;
+    this.render();
+    try {
+      const url = `/api/v1/datasets/scout-campaigns/${encodeURIComponent(this.campaignId)}/dataset`;
+      const res = await authenticatedFetch(url, { signal: controller.signal });
+      if (!res.ok) throw new Error(`Failed to load scout dataset (${res.status})`);
+      const data = (await res.json()) as ScoutCampaignDataset;
+      if (signal.aborted) return;
+      this.scoutDataset = data;
+        this.render();
+    } catch (err: unknown) {
+      if (!shouldApplyLoadError(signal, err)) return;
+      this.scoutDataset = null;
+        this.scoutError = true;
+      this.render();
+    }
+  }
+
+  private async loadUnitCampaign(): Promise<void> {
+    const signal = this.beginSignal();
+    this.loading = true;
+    this.datasetError = false;
+    this.render();
+    const base = `/api/v1/datasets/unit-campaigns/${encodeURIComponent(this.unitCampaignId)}`;
+    try {
+      const [datasetRaw, lines] = await Promise.all([
+        fetchJsonWithRetry(`${base}/dataset`, signal),
+        this.collectOrderLines(`${base}/order-lines`, signal),
+      ]);
+      if (signal.aborted) return;
+      this.ucDataset = datasetRaw as UnitCampaignDataset;
+      this.orderLines = lines;
+      this.loading = false;
+      this.render();
+    } catch (err: unknown) {
+      if (!shouldApplyLoadError(signal, err)) return;
+      this.ucDataset = null;
+      this.orderLines = [];
+      this.loading = false;
+      this.datasetError = true;
+      this.render();
+    }
+  }
+
+  private async collectOrderLines(baseUrl: string, signal: AbortSignal): Promise<UnitCampaignOrderLine[]> {
+    const collected: UnitCampaignOrderLine[] = [];
+    let nextToken: string | undefined;
+    do {
+      const qs = new URLSearchParams({ limit: '100' });
+      if (nextToken) qs.set('nextToken', nextToken);
+      const raw = await fetchJsonWithRetry(`${baseUrl}?${qs}`, signal);
+      const page = parseOrderLinesPage(raw);
+      collected.push(...page.items);
+      nextToken = page.nextToken;
+    } while (nextToken);
+    return collected;
+  }
+
+  private async loadShowAndSell(): Promise<void> {
+    const signal = this.beginSignal();
+    this.loading = true;
+    this.datasetError = false;
+    this.render();
+    try {
+      if (!this.showAndSellId) throw new Error('Missing Show & Sell id');
+      const url = buildShowAndSellDatasetUrl(this.showAndSellId, this.selectedVersion);
+      const raw = await fetchJsonWithRetry(url, signal);
+      if (signal.aborted) return;
+      this.ssDataset = raw as ShowAndSellDataset;
+      this.loading = false;
+      this.render();
+    } catch (err: unknown) {
+      if (!shouldApplyLoadError(signal, err)) return;
+      this.ssDataset = null;
+      this.loading = false;
+      this.datasetError = true;
+      this.render();
     }
   }
 
@@ -314,13 +681,220 @@ export class KwReportViewer extends HTMLElement {
     return el('div', { className: 'kw-reports-table-section', children });
   }
 
+  private buildScoutSection(): HTMLElement {
+    if (this.scoutError) {
+      return buildErrorWithRetry('Unable to load Show & Sell credits and shifts.', () => void this.loadScoutDataset());
+    }
+    if (!this.scoutDataset) {
+      return el('section', { className: 'kw-scout-report-section', children: [createSpinner()] });
+    }
+    const report = buildScoutCampaignReport(this.scoutDataset);
+    const sectionChildren: Node[] = [
+      el('h5', { className: 'kw-h5', text: 'Show & Sell, Custody & Shifts' }),
+    ];
+    if (this.canCalendar) {
+      const icsBtn = el('button', {
+        className: 'kw-btn kw-btn--outlined kw-btn--sm kw-no-print',
+        text: 'Download Shifts (.ics)',
+        attrs: { type: 'button', 'data-shifts-ics': '' },
+      });
+      icsBtn.addEventListener('click', () => void this.handleDownloadShiftsIcs());
+      sectionChildren.push(el('div', { className: 'kw-report-toolbar kw-no-print', children: [icsBtn] }));
+    }
+    sectionChildren.push(tableSection(report.creditsTable));
+    sectionChildren.push(tableSection(report.custodyTable));
+    sectionChildren.push(tableSection(report.shiftsTable));
+    return el('section', { className: 'kw-scout-report-section kw-stack', children: sectionChildren });
+  }
+
+  private async handleDownloadShiftsIcs(): Promise<void> {
+    try {
+      const url = `/api/v1/datasets/scout-campaigns/${encodeURIComponent(this.campaignId)}/calendar-data`;
+      const res = await authenticatedFetch(url);
+      if (!res.ok) throw new Error(`Calendar data failed (${res.status})`);
+      const data = (await res.json()) as CalendarDataResponse;
+      const count = downloadCalendarEntries(data);
+      if (count === 0) showToast('No shifts available for calendar download.', 'info');
+    } catch {
+      showToast('Failed to generate calendar invite.', 'error');
+    }
+  }
+
+  private async handleModelXlsx(tables: ReportTableModel[], fileName: string): Promise<void> {
+    try {
+      await downloadTableAsXLSX(tables, fileName);
+    } catch {
+      showToast('Failed to download Excel file. Please try again.', 'error');
+    }
+  }
+
+  private buildModelToolbar(
+    onCsv: () => void,
+    onXlsx: () => Promise<void>,
+  ): HTMLDivElement {
+    const csvBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined kw-btn--sm',
+      text: 'CSV',
+      attrs: { type: 'button', 'data-report-export': 'csv' },
+    });
+    const xlsxBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined kw-btn--sm',
+      text: 'XLSX',
+      attrs: { type: 'button', 'data-report-export': 'xlsx' },
+    });
+    const printBtn = el('button', {
+      className: 'kw-btn kw-btn--outlined kw-btn--sm',
+      text: 'Print',
+      attrs: { type: 'button', 'data-report-export': 'print' },
+    });
+    csvBtn.addEventListener('click', onCsv);
+    xlsxBtn.addEventListener('click', () => {
+      void onXlsx();
+    });
+    printBtn.addEventListener('click', () => window.print());
+    return el('div', {
+      className: 'kw-report-toolbar kw-no-print',
+      attrs: { role: 'toolbar', 'aria-label': 'Report export and print actions' },
+      children: [csvBtn, xlsxBtn, printBtn],
+    });
+  }
+
+  private renderUnitCampaign(): void {
+    const wrapper = el('div', { className: 'kw-report-viewer kw-report-viewer--printable kw-stack' });
+    if (this.loading) {
+      wrapper.appendChild(el('div', { className: 'kw-reports-loading', children: [createSpinner()] }));
+      this.appendChild(wrapper);
+      return;
+    }
+    if (this.datasetError) {
+      wrapper.appendChild(
+        buildErrorWithRetry(
+          'Unable to load complete Unit Campaign report data. No partial report was generated.',
+          () => void this.loadUnitCampaign(),
+        ),
+      );
+      this.appendChild(wrapper);
+      return;
+    }
+    const ds = this.ucDataset!;
+    const activeTable = this.buildUnitTabTable(this.activeTab, ds);
+    const boldHeader = primaryCouncilHeader(ds.unit.councilNeedBasis);
+    const subtabButtons = UNIT_REPORT_TABS.map((tab) =>
+      el('button', {
+        className: tab === this.activeTab ? 'kw-report-subtab kw-report-subtab--active' : 'kw-report-subtab',
+        text: tab,
+        attrs: { type: 'button', 'aria-pressed': tab === this.activeTab ? 'true' : 'false' },
+      }),
+    );
+    const subtabWrap = el('div', { className: 'kw-report-subtabs kw-no-print', children: subtabButtons });
+    subtabButtons.forEach((btn, idx) => {
+      btn.addEventListener('click', () => {
+        this.activeTab = UNIT_REPORT_TABS[idx];
+        this.render();
+      });
+    });
+    const toolbar = this.buildModelToolbar(
+      () => downloadTableAsCSV(activeTable),
+      () => this.handleModelXlsx([activeTable], activeTable.fileName),
+    );
+    const boldForActive = this.activeTab === 'Inventory & Council Needs' ? boldHeader : '';
+    this.appendChild(
+      el('div', {
+        className: 'kw-report-viewer kw-report-viewer--printable kw-stack',
+        children: [
+          el('h5', { className: 'kw-h5', text: `${textOr(ds.unitCampaign.campaignName, 'Unit Campaign')} Reports` }),
+          subtabWrap,
+          toolbar,
+          tableSection(activeTable, boldForActive),
+        ],
+      }),
+    );
+  }
+
+  private buildUnitTabTable(tab: UnitReportTab, ds: UnitCampaignDataset): ReportTableModel {
+    if (tab === 'Sellers') return buildSellerReport(ds, this.orderLines);
+    if (tab === 'Inventory & Council Needs') return buildInventoryAndCouncilReport(ds, this.orderLines);
+    if (tab === 'We Owe') return buildWeOweReport(ds);
+    return buildUnitShowAndSellSummaryReport(ds);
+  }
+
+  private buildSnapshotSelect(): HTMLLabelElement {
+    const ds = this.ssDataset!;
+    const select = el('select', {
+      className: 'kw-select',
+      attrs: { 'data-snapshot-select': '' },
+    });
+    const liveOption = el('option', { text: 'Live / Current', attrs: { value: '' } });
+    liveOption.selected = this.selectedVersion === '';
+    select.appendChild(liveOption);
+    for (const item of arrOrEmpty(ds.availableFinalizationVersions)) {
+      const info = versionOptionInfo(item);
+      const option = el('option', { text: info.label, attrs: { value: info.value } });
+      option.selected = this.selectedVersion === info.value;
+      select.appendChild(option);
+    }
+    select.addEventListener('change', () => {
+      this.selectedVersion = select.value;
+      void this.loadShowAndSell();
+    });
+    return el('label', { className: 'kw-label kw-report-select-label', children: ['Snapshot Version', select] });
+  }
+
+  private renderShowAndSell(): void {
+    const wrapper = el('div', { className: 'kw-report-viewer kw-report-viewer--printable kw-stack' });
+    if (this.loading) {
+      wrapper.appendChild(el('div', { className: 'kw-reports-loading', children: [createSpinner()] }));
+      this.appendChild(wrapper);
+      return;
+    }
+    if (this.datasetError) {
+      wrapper.appendChild(
+        buildErrorWithRetry('Unable to load Show & Sell report dataset.', () => void this.loadShowAndSell()),
+      );
+      this.appendChild(wrapper);
+      return;
+    }
+    const report = buildShowAndSellReport(this.ssDataset!);
+    const summaryGrid = el('div', {
+      className: 'kw-report-summary-grid',
+      children: report.summary.map((metric) =>
+        el('div', {
+          className: metric.emphasis ? 'kw-report-metric kw-report-metric--emphasized' : 'kw-report-metric',
+          children: [
+            el('div', { className: 'kw-report-metric__label', text: metric.label }),
+            el('div', { className: 'kw-report-metric__value', text: metric.value }),
+            ...(metric.detail ? [el('div', { className: 'kw-report-metric__detail', text: metric.detail })] : []),
+          ],
+        }),
+      ),
+    });
+    const toolbar = this.buildModelToolbar(
+      () => downloadTablesAsCSV(report.tables, `show-and-sell-${this.ssDataset!.event.showAndSellId}`),
+      () =>
+        this.handleModelXlsx(report.tables, `show-and-sell-${this.ssDataset!.event.showAndSellId}`),
+    );
+    wrapper.appendChild(el('div', { className: 'kw-report-controls kw-no-print', children: [this.buildSnapshotSelect(), toolbar] }));
+    wrapper.appendChild(summaryGrid);
+    for (const table of report.tables) wrapper.appendChild(tableSection(table));
+    this.appendChild(wrapper);
+  }
+
   private render(): void {
     clearEl(this);
+    if (this.mode === 'unit-campaign') {
+      this.renderUnitCampaign();
+      return;
+    }
+    if (this.mode === 'show-and-sell') {
+      this.renderShowAndSell();
+      return;
+    }
     const children: Node[] = [buildAboutSection()];
     if (window.innerWidth < DESKTOP_BREAKPOINT) {
       children.push(buildMobileWarning());
     }
     children.push(this.buildTableSection());
+    if (this.unitCampaignId) children.push(this.buildScoutSection());
     this.appendChild(el('div', { className: 'kw-reports-root', children }));
   }
 }
@@ -379,13 +953,12 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 function createLinkedTimeoutController(outer: AbortSignal): { controller: AbortController; cleanup: () => void } {
   const controller = new AbortController();
-  const onOuterAbort = (): void => controller.abort();
-  if (outer.aborted) {
-    controller.abort();
-  } else {
-    outer.addEventListener('abort', onOuterAbort, { once: true });
-  }
   const timer = setTimeout(() => controller.abort(), QR_FETCH_TIMEOUT_MS);
+  const onOuterAbort = (): void => {
+    clearTimeout(timer);
+    controller.abort();
+  };
+  outer.addEventListener('abort', onOuterAbort, { once: true });
   const cleanup = (): void => {
     clearTimeout(timer);
     outer.removeEventListener('abort', onOuterAbort);
@@ -419,7 +992,7 @@ async function fetchQrDataUrl(url: string, signal: AbortSignal): Promise<string 
 }
 
 function sanitizeIcsFilename(raw: string): string | null {
-  const base = raw.split(/[/\\]/).pop() ?? '';
+  const base = raw.replace(/^.*[/\\]/, '');
   const cleaned = base
     .replace(/[^A-Za-z0-9._-]/g, '-')
     .replace(/^\.+/, '')

@@ -277,6 +277,11 @@ function parseIntMap(inputs: Map<string, HTMLInputElement>): Record<string, numb
   return out;
 }
 
+function resolveVoidExpectedVersion(rawVersion: string | undefined, configVersion: number): number {
+  const btnVer = Number(rawVersion ?? configVersion);
+  return Number.isInteger(btnVer) ? Math.max(btnVer, configVersion) : configVersion;
+}
+
 function isRequestStale(host: HTMLElement, signal: AbortSignal, startEpoch: number): boolean {
   return signal.aborted || !host.isConnected || getAuthEpoch() !== startEpoch;
 }
@@ -336,7 +341,6 @@ async function refreshShowAndSellPanel(
   startEpoch: number,
   signal: AbortSignal,
 ): Promise<RefreshResult> {
-  if (isSignalStale(signal, startEpoch)) return 'stale';
   const ctx = buildRefreshContext(host, startEpoch, signal);
   return ctx ? executePanelSwap(ctx, showAndSellId, tab) : 'failed';
 }
@@ -353,9 +357,9 @@ function maybeRenderRefreshWarning(
   }
 }
 
-function dispatchUpdateEvent(host: HTMLElement, panel: HTMLElement | null, eventName: string): void {
-  const target = host.isConnected ? host : panel?.isConnected ? panel : null;
-  target?.dispatchEvent(new CustomEvent(eventName, { bubbles: true }));
+function dispatchUpdateEvent(host: HTMLElement, fallback: HTMLElement, eventName: string): void {
+  const target = host.isConnected ? host : fallback;
+  target.dispatchEvent(new CustomEvent(eventName, { bubbles: true }));
 }
 
 function createAuthClearSwapAbort(requestCtrl: AbortController | null): { signal: AbortSignal; cleanup: () => void } {
@@ -380,7 +384,7 @@ async function runPanelRefreshAfterWrite(
   warningText: string,
   requestCtrl: AbortController | null,
   onReload: () => void,
-): Promise<boolean> {
+): Promise<RefreshResult> {
   const panel = host.closest<HTMLElement>('#kw-ss-tab-panel');
   const swapAbort = createAuthClearSwapAbort(requestCtrl);
   let result: RefreshResult;
@@ -389,11 +393,11 @@ async function runPanelRefreshAfterWrite(
   } finally {
     swapAbort.cleanup();
   }
-  if (result === 'stale' || isSignalStale(swapAbort.signal, startEpoch)) return false;
+  if (result === 'stale' || isSignalStale(swapAbort.signal, startEpoch)) return 'stale';
   maybeRenderRefreshWarning(result, host, errorSlot, warningText, onReload);
   const eventName = tab === 'sales' ? 'kw:ss-sales-updated' : 'kw:ss-finalization-updated';
-  dispatchUpdateEvent(host, panel, eventName);
-  return result === 'ok';
+  dispatchUpdateEvent(host, panel ?? host, eventName);
+  return result;
 }
 
 function applyEventVersionFromBody(config: { eventVersion: number }, bodyText: string): void {
@@ -1234,8 +1238,8 @@ export class KwSalesDesk extends HTMLElement {
   }
 
   private buildPendingVoidState(config: SalesDeskConfig, btn: HTMLButtonElement, url: string): PendingVoidState {
-    const saleId = btn.dataset.saleId?.trim() || 'selected sale';
-    const expectedVersion = Number(btn.dataset.expectedVersion ?? config.eventVersion);
+    const saleId = String(btn.dataset.saleId).trim();
+    const expectedVersion = resolveVoidExpectedVersion(btn.dataset.expectedVersion, config.eventVersion);
     const expectedRevision = parsePositiveInt(btn.dataset.expectedRevision);
     const state: PendingVoidState = { url, saleId, expectedVersion };
     if (expectedRevision !== undefined) state.expectedRevision = expectedRevision;
@@ -1258,9 +1262,10 @@ export class KwSalesDesk extends HTMLElement {
     startEpoch: number,
     warningText: string,
   ): Promise<boolean> {
-    const requestCtrl = this.abortCtrl?.signal === signal ? this.abortCtrl : null;
-    if (requestCtrl) this.abortCtrl = null;
-    return runPanelRefreshAfterWrite(
+    signal.throwIfAborted();
+    const requestCtrl = this.abortCtrl;
+    this.abortCtrl = null;
+    const result = await runPanelRefreshAfterWrite(
       this,
       this.errorSlot,
       config.showAndSellId,
@@ -1272,6 +1277,7 @@ export class KwSalesDesk extends HTMLElement {
         this.triggerReloadPanel(config.showAndSellId);
       },
     );
+    return result === 'ok';
   }
 
   private async finishSaleSuccess(
@@ -1537,9 +1543,10 @@ export class KwFinalizationForm extends HTMLElement {
     signal: AbortSignal,
     startEpoch: number,
     warningText: string,
-  ): Promise<boolean> {
-    const requestCtrl = this.abortCtrl?.signal === signal ? this.abortCtrl : null;
-    if (requestCtrl) this.abortCtrl = null;
+  ): Promise<RefreshResult> {
+    signal.throwIfAborted();
+    const requestCtrl = this.abortCtrl;
+    this.abortCtrl = null;
     return runPanelRefreshAfterWrite(
       this,
       this.errorSlot,
@@ -1558,10 +1565,20 @@ export class KwFinalizationForm extends HTMLElement {
     config: FinalizationFormConfig,
     signal: AbortSignal,
     startEpoch: number,
-  ): Promise<boolean> {
+  ): Promise<RefreshResult> {
     this.writeIntent.reset();
     showToast('Event reopened.', 'success');
     return this.finishPanelRefresh(config, signal, startEpoch, 'Event reopened, but failed to refresh latest data.');
+  }
+
+  private writeRequestAlert(message: string | null): void {
+    this.showingInvalidIntError = false;
+    renderAlert(this.errorSlot, 'error', message);
+  }
+
+  private writeRequestApiError(config: FinalizationFormConfig, res: Response, bodyText: string): void {
+    this.showingInvalidIntError = false;
+    renderApiError(this.errorSlot, res, bodyText, () => this.triggerReloadPanel(config.showAndSellId));
   }
 
   private async sendReopenFetch(
@@ -1581,10 +1598,11 @@ export class KwFinalizationForm extends HTMLElement {
     const bodyText = await res.text();
     if (isRequestStale(this, signal, startEpoch)) return false;
     if (!res.ok) {
-      renderApiError(this.errorSlot, res, bodyText, () => this.triggerReloadPanel(config.showAndSellId));
+      this.writeRequestApiError(config, res, bodyText);
       return false;
     }
-    return this.finishReopenSuccess(config, signal, startEpoch);
+    const result = await this.finishReopenSuccess(config, signal, startEpoch);
+    return result !== 'stale';
   }
 
   private clearActiveAbort(signal: AbortSignal): void {
@@ -1602,7 +1620,7 @@ export class KwFinalizationForm extends HTMLElement {
     let keepDisabled = false;
     this.submitting = true;
     this.reopenBtn.disabled = true;
-    renderAlert(this.errorSlot, 'error', null);
+    this.writeRequestAlert(null);
     try {
       keepDisabled = await this.sendReopenFetch(
         config,
@@ -1612,7 +1630,7 @@ export class KwFinalizationForm extends HTMLElement {
       );
     } catch {
       if (!isRequestStale(this, signal, startEpoch)) {
-        renderAlert(this.errorSlot, 'error', 'Network error while reopening event. Please try again.');
+        this.writeRequestAlert('Network error while reopening event. Please try again.');
       }
     } finally {
       this.finishReopenState(signal, startEpoch, keepDisabled);
@@ -1623,7 +1641,7 @@ export class KwFinalizationForm extends HTMLElement {
     if (this.submitting) return;
     const reason = this.reopenReasonInput.value.trim();
     if (!reason) {
-      renderAlert(this.errorSlot, 'error', 'Enter a reason for reopening this event.');
+      this.writeRequestAlert('Enter a reason for reopening this event.');
       return;
     }
     await this.runReopenRequest(config, reason);
@@ -1920,14 +1938,16 @@ export class KwFinalizationForm extends HTMLElement {
     return `Rounding exceeds pool by ${Math.abs(remaining)} cent(s).`;
   }
 
-  private applyInvalidIntFinalizeState(): void {
+  private applyInvalidIntFinalizeState(preserveError = false): void {
     this.unassignedEl.textContent = 'Unassigned cents: Invalid';
     this.roundingHintEl.textContent = INVALID_FINALIZATION_INT_MSG;
     this.roundingBarEl.classList.add('kw-rounding-bar--blocked');
     this.roundingBarEl.classList.remove('kw-rounding-bar--ready');
     this.finalizeBtn.disabled = true;
-    this.showingInvalidIntError = true;
-    renderAlert(this.errorSlot, 'error', INVALID_FINALIZATION_INT_MSG);
+    if (!preserveError) {
+      this.showingInvalidIntError = true;
+      renderAlert(this.errorSlot, 'error', INVALID_FINALIZATION_INT_MSG);
+    }
   }
 
   private applyValidFinalizeState(
@@ -1948,13 +1968,13 @@ export class KwFinalizationForm extends HTMLElement {
     this.finalizeBtn.disabled = this.submitting || !RECORDABLE_STATUSES.has(config.status) || blocked;
   }
 
-  private syncFinalizeState(config: FinalizationFormConfig): void {
+  private syncFinalizeState(config: FinalizationFormConfig, preserveError = false): void {
     this.saveDraftBtn.disabled = this.submitting || !RECORDABLE_STATUSES.has(config.status);
     const cashValid = this.syncCashDisplay(config);
     const returns = parseIntMap(this.returnInputs);
     const assignments = parseIntMap(this.roundingInputs);
     if (returns === null || assignments === null) {
-      this.applyInvalidIntFinalizeState();
+      this.applyInvalidIntFinalizeState(preserveError);
       return;
     }
     this.applyValidFinalizeState(config, assignments, cashValid);
@@ -1969,12 +1989,13 @@ export class KwFinalizationForm extends HTMLElement {
     if (!res.ok) {
       const bodyText = await res.text();
       if (isRequestStale(this, signal, startEpoch)) return;
-      renderApiError(this.errorSlot, res, bodyText, () => this.triggerReloadPanel(config.showAndSellId));
+      this.writeRequestApiError(config, res, bodyText);
       return;
     }
-    const data = (await res.json()) as { eventVersion?: number };
+    const bodyText = await res.text();
     if (isRequestStale(this, signal, startEpoch)) return;
-    if (typeof data.eventVersion === 'number') config.eventVersion = data.eventVersion;
+    applyEventVersionFromBody(config, bodyText);
+    this.writeRequestAlert(null);
     showToast('Rounding draft saved.', 'success');
   }
 
@@ -2011,7 +2032,7 @@ export class KwFinalizationForm extends HTMLElement {
   private finishRoundingDraftState(config: FinalizationFormConfig, signal: AbortSignal, startEpoch: number): void {
     this.clearActiveAbort(signal);
     if (!isRequestStale(this, signal, startEpoch)) {
-      this.syncFinalizeState(config);
+      this.syncFinalizeState(config, true);
     }
   }
 
@@ -2023,12 +2044,12 @@ export class KwFinalizationForm extends HTMLElement {
     this.submitting = true;
     this.saveDraftBtn.disabled = true;
     this.finalizeBtn.disabled = true;
-    renderAlert(this.errorSlot, 'error', null);
+    this.writeRequestAlert(null);
     try {
       await this.sendRoundingDraftFetch(config, roundingAssignments, signal, startEpoch);
     } catch {
       if (!isRequestStale(this, signal, startEpoch)) {
-        renderAlert(this.errorSlot, 'error', 'Network error while saving rounding draft.');
+        this.writeRequestAlert('Network error while saving rounding draft.');
       }
     } finally {
       this.finishRoundingDraftState(config, signal, startEpoch);
@@ -2088,7 +2109,7 @@ export class KwFinalizationForm extends HTMLElement {
     warnings: FinalizationApiWarning[] | undefined,
     signal: AbortSignal,
     startEpoch: number,
-  ): Promise<boolean> {
+  ): Promise<RefreshResult> {
     this.writeIntent.reset();
     this.surfaceWarnings(warnings);
     showToast('Event finalized.', 'success');
@@ -2101,7 +2122,7 @@ export class KwFinalizationForm extends HTMLElement {
       this.saveDraftBtn.disabled = true;
       return;
     }
-    this.syncFinalizeState(config);
+    this.syncFinalizeState(config, true);
   }
 
   private async sendFinalizeFetch(
@@ -2124,12 +2145,13 @@ export class KwFinalizationForm extends HTMLElement {
     if (!res.ok) {
       const bodyText = await res.text();
       if (isRequestStale(this, signal, startEpoch)) return false;
-      renderApiError(this.errorSlot, res, bodyText, () => this.triggerReloadPanel(config.showAndSellId));
+      this.writeRequestApiError(config, res, bodyText);
       return false;
     }
     const data = (await res.json()) as FinalizationApiResponse;
     if (isRequestStale(this, signal, startEpoch)) return false;
-    return this.finishFinalizeSuccess(config, data.warnings, signal, startEpoch);
+    const result = await this.finishFinalizeSuccess(config, data.warnings, signal, startEpoch);
+    return result !== 'stale';
   }
 
   private finishFinalizeRequestState(
@@ -2150,12 +2172,12 @@ export class KwFinalizationForm extends HTMLElement {
     this.submitting = true;
     this.finalizeBtn.disabled = true;
     this.saveDraftBtn.disabled = true;
-    renderAlert(this.errorSlot, 'error', null);
+    this.writeRequestAlert(null);
     try {
       keepDisabled = await this.sendFinalizeFetch(config, payload, signal, startEpoch);
     } catch {
       if (!isRequestStale(this, signal, startEpoch)) {
-        renderAlert(this.errorSlot, 'error', 'Network error while finalizing event. Please try again.');
+        this.writeRequestAlert('Network error while finalizing event. Please try again.');
       }
     } finally {
       this.finishFinalizeRequestState(config, signal, startEpoch, keepDisabled);
@@ -2185,7 +2207,7 @@ export class KwFinalizationForm extends HTMLElement {
     const discrepancy = cash.actualCents - (config.calculatedExpectedCashCents + cash.adjCents);
     const reasonError = this.validateCashReasons(cash.adjCents, discrepancy);
     if (reasonError) {
-      renderAlert(this.errorSlot, 'error', reasonError);
+      this.writeRequestAlert(reasonError);
       return null;
     }
     return this.buildFinalizePayload(config, returns, cash.adjCents, cash.actualCents, assignments);

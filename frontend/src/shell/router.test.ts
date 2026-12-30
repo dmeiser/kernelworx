@@ -211,7 +211,15 @@ describe('shell/router', () => {
       shellKey: 'ss|UNIT#u1|UC#uc2|EVENT#ev3',
       activeTab: 'slots',
     });
-    for (const tab of ['slots', 'allocations', 'sales', 'print', 'finalization']) {
+    expect(resolveRoute('/units/UNIT%231/campaigns/UC%232/reports')).toEqual({
+      kind: 'authed',
+      shellPath: '/api/ui/units/UNIT%231/campaigns/UC%232/shell?tab=reports',
+      apiPath: '/api/ui/datasets/unit-campaigns/UC%232/reports',
+      panelId: 'kw-uc-tab-panel',
+      shellKey: 'UNIT#1|UC#2',
+      activeTab: 'reports',
+    });
+    for (const tab of ['slots', 'allocations', 'sales', 'print', 'finalization', 'report']) {
       expect(resolveRoute(`/units/UNIT%231/campaigns/UC%232/show-sells/EVENT%233/${tab}`)).toEqual({
         kind: 'authed',
         shellPath: `/api/ui/show-and-sells/EVENT%233/shell?tab=${tab}`,
