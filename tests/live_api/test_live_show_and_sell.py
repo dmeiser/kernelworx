@@ -2445,6 +2445,7 @@ class TestEventReschedule:
         # The new window is the old window's wall time on the next local date:
         # a deterministic cross-date reschedule for a Chicago unit.
         new_start, new_end = _wall_window_on_next_date(old_start, old_end)
+        before_version = _event_version(stack.owner, event_id)
         updated = expect_data(
             stack.owner.execute(
                 _UPDATE_EVENT,
@@ -2453,7 +2454,7 @@ class TestEventReschedule:
                         "showAndSellId": event_id,
                         "startAt": new_start,
                         "endAt": new_end,
-                        "expectedVersion": _event_version(stack.owner, event_id),
+                        "expectedVersion": before_version,
                         "idempotencyKey": _idem(),
                     }
                 },
@@ -2462,7 +2463,7 @@ class TestEventReschedule:
         )
         assert updated["startAt"] == new_start
         assert updated["endAt"] == new_end
-        assert updated["version"] == int(event["version"]) + 1
+        assert updated["version"] == before_version + 1
         # The slot shifted onto the new date: same wall time, bumped version,
         # still inside the new window, same duration.
         listed = _event_slots(stack.owner, event_id)
