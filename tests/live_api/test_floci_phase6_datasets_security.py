@@ -455,7 +455,7 @@ def test_datasets_show_and_sell_snapshot_cache_and_validation(ctx: DatasetLiveCo
 
     snap = ctx.request("GET", f"{url}?finalizationVersion=1", token=inv.owner.id_token)
     assert snap.status == 200 and snap.body["mode"] == "snapshot", snap.raw
-    assert snap.headers.get("cache-control") == "private, max-age=31536000, immutable", snap.headers
+    assert snap.headers.get("cache-control") == "private, max-age=86400, immutable", snap.headers
     assert "authorization" in snap.headers.get("vary", "").lower(), snap.headers
     assert snap.body["finalizationVersion"] == 1
     assert snap.body["selectedFinalization"]["versionNumber"] == 1
