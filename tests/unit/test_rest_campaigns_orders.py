@@ -864,7 +864,7 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
         Item={
             "pk": "CAMPAIGN_JOIN#CAMPAIGN#u1",
             "sk": "GUARD",
-            "activeUnitCampaignId": "uc-1",
+            "activeUnitCampaignId": "UC#uc-1",
             "unitId": "UNIT#from-guard",
         }
     )
@@ -877,7 +877,7 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
 
     _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#u2")
     ddb.Table(UNITS_TABLE).put_item(
-        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u2", "sk": "GUARD", "activeUnitCampaignId": "uc-2"}
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u2", "sk": "GUARD", "activeUnitCampaignId": "UC#uc-2"}
     )
     _seed_unit_membership(ddb, "UC#uc-2", "CAMPAIGN#u2", meta_unit_id="UNIT#from-meta")
     u2_order = _call(
@@ -890,7 +890,7 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
 
     _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#u3", unitId="UNIT#from-camp")
     ddb.Table(UNITS_TABLE).put_item(
-        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u3", "sk": "GUARD", "activeUnitCampaignId": "uc-3"}
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u3", "sk": "GUARD", "activeUnitCampaignId": "UC#uc-3"}
     )
     _seed_unit_membership(ddb, "UC#uc-3", "CAMPAIGN#u3")
     u3_order = _call("POST", "/api/v1/campaigns/CAMPAIGN#u3/orders", _valid_order_body(customerPhone="   "))[1]
@@ -906,7 +906,7 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
 
     _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#u6")
     ddb.Table(UNITS_TABLE).put_item(
-        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u6", "sk": "GUARD", "activeUnitCampaignId": "uc-6"}
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#u6", "sk": "GUARD", "activeUnitCampaignId": "UC#uc-6"}
     )
     _seed_unit_membership(ddb, "UC#uc-6", "CAMPAIGN#u6")
     u6_order = _call("POST", "/api/v1/campaigns/CAMPAIGN#u6/orders", _valid_order_body())[1]
@@ -960,9 +960,7 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
         _valid_order_body(customerAddress="not-dict"),
         _valid_order_body(customerAddress={"street": 12, "city": "D", "state": "CO", "zipCode": "80202"}),
         _valid_order_body(customerAddress={"street": "1 A", "city": "D", "state": "CO", "zipCode": 80202}),
-        _valid_order_body(customerAddress={"street": " ", "city": "D", "state": "CO", "zipCode": "80202"}),
-        _valid_order_body(customerAddress={"street": "1 A", "city": "", "state": "CO", "zipCode": "80202"}),
-        _valid_order_body(customerAddress={"street": "1 A", "city": None, "state": "CO", "zipCode": "80202"}),
+        _valid_order_body(customerAddress={"street": "1 A", "city": "D", "state": "CO", "zipCode": 80202}),
         _valid_order_body(customerAddress={"street": "1 A", "city": "D", "state": "CO", "zipCode": "802"}),
         _valid_order_body(customerAddress={"street": "1 A", "city": "D", "state": "CO", "zipCode": "abc80202"}),
         _valid_order_body(
@@ -998,6 +996,22 @@ def test_create_order_cents_unit_stamp_and_counters(ddb: Any) -> None:
         "state": "CO",
         "zipCode": "80202",
     }
+
+    for partial_in, partial_out in (
+        ({"street": " 1 Main "}, {"street": "1 Main"}),
+        ({"city": " Denver "}, {"city": "Denver"}),
+        ({"state": " CO "}, {"state": "CO"}),
+        ({"zipCode": " 80202 "}, {"zipCode": "80202"}),
+        ({"zipCode": " 80202-1234 "}, {"zipCode": "80202-1234"}),
+        ({"street": " ", "city": None, "zipCode": "80202"}, {"zipCode": "80202"}),
+    ):
+        p_code, p_data = _call("POST", orders_url, _valid_order_body(customerAddress=partial_in))
+        assert p_code == 201 and p_data["customerAddress"] == partial_out
+
+    for blank_addr in ({}, {"street": " ", "city": "", "state": None}):
+        b_code, b_data = _call("POST", orders_url, _valid_order_body(customerAddress=blank_addr))
+        assert b_code == 201 and "customerAddress" not in b_data
+    assert _call("POST", orders_url, _valid_order_body(customerAddress={"zipCode": "12"}))[0] == 400
 
     assert _call("POST", orders_url, _valid_order_body(), sub=READER_SUB)[0] == 403
     assert _call("POST", orders_url, _valid_order_body(), sub=STRANGER_SUB)[0] == 404
@@ -1152,7 +1166,14 @@ def test_update_order_status_fields_and_line_preservation(ddb: Any) -> None:
     assert _call("PATCH", url, {})[0] == 400
     assert _call("PATCH", url, {"nonMutable": "x"})[1]["message"] == "At least one field must be provided"
     assert _call("PATCH", url, {"orderDate": ""})[0] == 400
-    assert _call("PATCH", url, {"customerAddress": {"street": "x"}})[0] == 400
+    partial_patch_code, partial_patch_data = _call("PATCH", url, {"customerAddress": {"street": "x"}})
+    assert partial_patch_code == 200 and partial_patch_data["customerAddress"] == {"street": "x"}
+    assert _call("PATCH", url, {"customerAddress": {"zipCode": "abc"}})[0] == 400
+    assert _call("PATCH", url, {"customerAddress": {"city": 9}})[0] == 400
+    assert _call("PATCH", url, {"customerAddress": "bad"})[0] == 400
+    blank_cleared_code, blank_cleared = _call("PATCH", url, {"customerAddress": {"street": " ", "zipCode": ""}})
+    assert blank_cleared_code == 200 and "customerAddress" not in blank_cleared
+    _call("PATCH", url, {"customerAddress": {"city": "Denver"}})
     cleared_addr_code, cleared_addr = _call("PATCH", url, {"customerAddress": None})
     assert cleared_addr_code == 200
     assert "customerAddress" not in cleared_addr
@@ -2527,37 +2548,25 @@ def test_create_order_consume_scout_custody_errors_conflict_and_iam_scope(
     )
     assert bad_mode_code == 400
 
-    unjoined_code, unjoined_body = _call(
-        "POST",
-        "/api/v1/campaigns/CAMPAIGN#unjoined/orders",
-        _valid_order_body(fulfillmentMode="CONSUME_SCOUT_CUSTODY"),
-    )
-    assert unjoined_code == 409
-    assert unjoined_body["errorCode"] == "CONFLICT"
-    assert unjoined_body["error"]["details"]["subcode"] == "NOT_JOINED_TO_UNIT_CAMPAIGN"
-    assert unjoined_body["message"] == "Scout custody fulfillment requires an active Unit Campaign membership"
+    for cid in ("CAMPAIGN#unjoined", "CAMPAIGN#uc-off", "CAMPAIGN#mem-rem"):
+        if cid == "CAMPAIGN#uc-off":
+            _seed_joined_campaign_with_custody(ddb, cid, "UC#off", {"PRODUCT#p1": (3, 1)}, is_active=False)
+        elif cid == "CAMPAIGN#mem-rem":
+            _seed_joined_campaign_with_custody(ddb, cid, "UC#rem", {"PRODUCT#p1": (3, 1)}, member_status="REMOVED")
+        code_g, body_g = _call(
+            "POST",
+            f"/api/v1/campaigns/{cid}/orders",
+            _valid_order_body(fulfillmentMode="CONSUME_SCOUT_CUSTODY"),
+        )
+        assert code_g == 201
+        assert body_g["fulfillmentMode"] == "CONSUME_SCOUT_CUSTODY"
+        assert body_g["fulfillmentVersion"] == 0
+        assert body_g["fulfillments"] == []
+        assert [li["fulfilledQuantity"] for li in body_g["lineItems"]] == [0, 0]
+        assert "unitCampaignId" not in body_g
 
-    _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#uc-off", "UC#off", {"PRODUCT#p1": (3, 1)}, is_active=False)
-    off_code, off_body = _call(
-        "POST",
-        "/api/v1/campaigns/CAMPAIGN#uc-off/orders",
-        _valid_order_body(fulfillmentMode="CONSUME_SCOUT_CUSTODY"),
-    )
-    assert off_code == 409
-    assert off_body["error"]["details"]["subcode"] == "UNIT_CAMPAIGN_INACTIVE"
-    assert off_body["message"] == "Unit Campaign is inactive"
-
-    _seed_joined_campaign_with_custody(
-        ddb, "CAMPAIGN#mem-rem", "UC#rem", {"PRODUCT#p1": (3, 1)}, member_status="REMOVED"
-    )
-    rem_code, rem_body = _call(
-        "POST",
-        "/api/v1/campaigns/CAMPAIGN#mem-rem/orders",
-        _valid_order_body(fulfillmentMode="CONSUME_SCOUT_CUSTODY"),
-    )
-    assert rem_code == 409
-    assert rem_body["error"]["details"]["subcode"] == "NOT_JOINED_TO_UNIT_CAMPAIGN"
-    assert rem_body["message"] == "Scout custody fulfillment requires an active Unit Campaign membership"
+    assert _list_ledger_movements(ddb, "UC#off") == []
+    assert _list_ledger_movements(ddb, "UC#rem") == []
 
     _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#cust-race", "UC#race", {"PRODUCT#p1": (3, 1)})
     orig_commit = mod.TransactUnitOfWork.commit
@@ -2605,11 +2614,19 @@ def test_create_order_consume_scout_custody_errors_conflict_and_iam_scope(
     )
     assert scope_code == 201
     assert_within_role_scope("lambda_campaign_execution", recorder)
+    unit_actions = [action for action, resource in recorder.dynamodb_checks if resource.endswith(f"/{UNITS_TABLE}")]
+    assert "dynamodb:ConditionCheckItem" in unit_actions
     unit_writes = [
-        (action, resource)
-        for action, resource in recorder.dynamodb_checks
-        if resource.endswith(f"/{UNITS_TABLE}")
-        and action not in {"dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query"}
+        a
+        for a in unit_actions
+        if a
+        not in {
+            "dynamodb:GetItem",
+            "dynamodb:BatchGetItem",
+            "dynamodb:Query",
+            "dynamodb:ConditionCheckItem",
+            "dynamodb:TransactWriteItems",
+        }
     ]
     assert unit_writes == []
     account_calls = [table for _, table in recorder.dynamodb_calls if table == "kernelworx-accounts-ue1-dev"]
@@ -2641,3 +2658,255 @@ def test_create_order_consume_scout_custody_errors_conflict_and_iam_scope(
         assert perf_code == 201
         profile_calls = [op for op, table in recorder.dynamodb_calls if table == "kernelworx-profiles-v2-ue1-dev"]
         assert profile_calls == expected_profile_calls
+
+
+def test_create_order_join_guard_condition_check_and_stale_guard(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#std-unjoined")
+    _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#std-joined", "UC#std-j", {"PRODUCT#p1": (5, 1)})
+
+    cond_calls: list[tuple[Any, ...]] = []
+    orig_cond = mod.TransactUnitOfWork.condition_check
+
+    def _spy_cond(self: Any, table_name: Any, key: Any, condition: Any, **kwargs: Any) -> Any:
+        cond_calls.append((table_name, key, condition, kwargs))
+        return orig_cond(self, table_name, key, condition, **kwargs)
+
+    monkeypatch.setattr(mod.TransactUnitOfWork, "condition_check", _spy_cond)
+
+    code_unjoined, unjoined = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#std-unjoined/orders",
+        _valid_order_body(fulfillmentMode="NONE"),
+    )
+    assert code_unjoined == 201 and "fulfillmentMode" not in unjoined and "unitCampaignId" not in unjoined
+    assert cond_calls == []
+
+    code_std, std_order = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#std-joined/orders",
+        _valid_order_body(fulfillmentMode="STANDARD"),
+    )
+    assert code_std == 201 and std_order["unitCampaignId"] == "UC#std-j"
+    assert len(cond_calls) == 1
+    tbl_name, key_arg, cond_expr, kwargs_arg = cond_calls[0]
+    assert tbl_name == mod.tables.units.table_name
+    assert key_arg == {"pk": "CAMPAIGN_JOIN#CAMPAIGN#std-joined", "sk": "GUARD"}
+    assert cond_expr == "activeUnitCampaignId = :uc_id"
+    assert kwargs_arg["expression_attribute_values"] == {":uc_id": "UC#std-j"}
+
+    cond_calls.clear()
+    code_consume, consume_order = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#std-joined/orders",
+        _valid_order_body(
+            fulfillmentMode="CONSUME_SCOUT_CUSTODY",
+            lineItems=[{"productId": "PRODUCT#p1", "quantity": 1}],
+        ),
+    )
+    assert code_consume == 201 and consume_order["lineItems"][0]["fulfilledQuantity"] == 1
+    assert len(cond_calls) == 1 and cond_calls[0][2] == "activeUnitCampaignId = :uc_id"
+
+    monkeypatch.setattr(
+        mod,
+        "resolve_active_unit_origin_status",
+        lambda *a, **kw: ({"unitCampaignId": "UC#stale-other"}, None),
+    )
+    stale_code, stale_body = _call(
+        "POST",
+        "/api/v1/campaigns/CAMPAIGN#std-joined/orders",
+        _valid_order_body(fulfillmentMode="STANDARD"),
+    )
+    assert stale_code == 409 and stale_body["errorCode"] == "CONFLICT"
+    assert int(_get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#std-joined")["totalOrders"]) == 2
+
+
+def test_create_order_idempotency_key_replay_conflict_validation_and_custody(ddb: Any) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#idem")
+    url = "/api/v1/campaigns/CAMPAIGN#idem/orders"
+
+    body = _valid_order_body(idempotencyKey="  idem-create-1  ")
+    c1, o1 = _call("POST", url, body)
+    c2, o2 = _call("POST", url, body)
+    assert c1 == 201 and c2 == 201 and o1["orderId"] == o2["orderId"] and o1 == o2
+    camp_row = _get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#idem")
+    assert int(camp_row["totalOrders"]) == 1 and int(camp_row["totalRevenueCents"]) == 1650
+    assert (
+        len(
+            ddb.Table(ORDERS_TABLE).query(
+                KeyConditionExpression="campaignId = :c", ExpressionAttributeValues={":c": "CAMPAIGN#idem"}
+            )["Items"]
+        )
+        == 1
+    )
+
+    conflict_code, conflict_body = _call(
+        "POST", url, _valid_order_body(idempotencyKey="idem-create-1", notes="changed")
+    )
+    assert conflict_code == 400 and conflict_body["errorCode"] == "INVALID_INPUT"
+    assert conflict_body["error"]["details"]["subcode"] == "IDEMPOTENCY_CONFLICT"
+
+    for bad_key in ("", "   ", "a" * 129, "bad#key", "bad/key", "bad\\key", 123, True, "bad\nkey"):
+        bad_code, bad_body = _call("POST", url, _valid_order_body(idempotencyKey=bad_key))
+        assert bad_code == 400 and bad_body["errorCode"] == "INVALID_INPUT", bad_key
+
+    _seed_joined_campaign_with_custody(ddb, "CAMPAIGN#idem-stock", "UC#idem-stock", {"PRODUCT#p1": (5, 1)})
+    stock_body = _valid_order_body(
+        fulfillmentMode="CONSUME_SCOUT_CUSTODY",
+        idempotencyKey="stock-idem-1",
+        lineItems=[{"productId": "PRODUCT#p1", "quantity": 2}],
+    )
+    stock_url = "/api/v1/campaigns/CAMPAIGN#idem-stock/orders"
+    cc1, co1 = _call("POST", stock_url, stock_body)
+    cc2, co2 = _call("POST", stock_url, stock_body)
+    assert cc1 == 201 and cc2 == 201 and co1["orderId"] == co2["orderId"]
+    assert co1["lineItems"][0]["fulfilledQuantity"] == 2
+    ledger_row = ddb.Table(LEDGER_TABLE).get_item(Key={"pk": "UC#idem-stock", "sk": "CUSTODY#PROFILE#p1#PRODUCT#p1"})[
+        "Item"
+    ]
+    assert int(ledger_row["withScoutQty"]) == 3
+    assert int(_get_campaign_row(ddb, "PROFILE#p1", "CAMPAIGN#idem-stock")["totalOrders"]) == 1
+    assert _list_ledger_movements(ddb, "UC#idem-stock") != []
+
+
+def test_update_order_reversed_and_fulfillment_history_locked_lines(ddb: Any) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1", totalOrders=1, totalRevenueCents=6000)
+    oid = "ORDER#c1#rev-lock"
+    existing = [
+        {
+            "lineItemId": "LI#FUL",
+            "productId": "PRODUCT#p1",
+            "productName": "Thin Mints",
+            "quantity": 5,
+            "pricePerUnitCents": 500,
+            "subtotalCents": 2500,
+            "fulfilledQuantity": 2,
+        },
+        {
+            "lineItemId": "LI#REV",
+            "productId": "PRODUCT#p2",
+            "productName": "Caramel Corn",
+            "quantity": 3,
+            "pricePerUnitCents": 650,
+            "subtotalCents": 1950,
+            "fulfilledQuantity": 0,
+        },
+        {
+            "lineItemId": "LI#FREE",
+            "productId": "PRODUCT#p1",
+            "productName": "Thin Mints",
+            "quantity": 1,
+            "pricePerUnitCents": 500,
+            "subtotalCents": 500,
+            "fulfilledQuantity": 0,
+        },
+    ]
+    fulfillments = [
+        {"lineItemId": "LI#REV", "recordType": "FULFILLMENT", "quantity": 3},
+        {"lineItemId": "LI#REV", "recordType": "REVERSAL", "quantity": 3},
+        "corrupt-fulfillment",
+        {"lineItemId": ""},
+        {},
+    ]
+    _seed_order_row(ddb, "CAMPAIGN#c1", oid, line_items=existing, fulfillments=fulfillments, total_cents=6000)
+    url = f"/api/v1/campaigns/orders/{oid}"
+
+    assert mod._fulfillment_locked_ids({"fulfillments": "not-a-list"}) == set()
+    assert mod._fulfillment_locked_ids({}) == set()
+
+    change_rev = _call(
+        "PATCH",
+        url,
+        {
+            "lineItems": [
+                {"lineItemId": "LI#FUL", "productId": "PRODUCT#p1", "quantity": 5},
+                {"lineItemId": "LI#REV", "productId": "PRODUCT#p1", "quantity": 3},
+            ]
+        },
+    )
+    assert change_rev[0] == 409
+    assert change_rev[1]["message"] == "Cannot change productId on a line item with fulfilled quantity"
+
+    drop_rev = _call(
+        "PATCH",
+        url,
+        {
+            "lineItems": [
+                {"lineItemId": "LI#FUL", "productId": "PRODUCT#p1", "quantity": 5},
+            ]
+        },
+    )
+    assert drop_rev[0] == 409 and drop_rev[1]["message"] == "Cannot drop a line item with fulfilled quantity"
+
+    keep_rev = _call(
+        "PATCH",
+        url,
+        {
+            "lineItems": [
+                {"lineItemId": "LI#REV", "productId": "PRODUCT#p2", "quantity": 4},
+                {"lineItemId": "LI#FUL", "productId": "PRODUCT#p1", "quantity": 2},
+            ]
+        },
+    )
+    assert keep_rev[0] == 200, keep_rev[1]
+    lines_out = keep_rev[1]["lineItems"]
+    assert (
+        lines_out[0]["lineItemId"] == "LI#REV"
+        and lines_out[0]["quantity"] == 4
+        and lines_out[0]["fulfilledQuantity"] == 0
+    )
+    assert lines_out[1]["lineItemId"] == "LI#FUL" and lines_out[1]["fulfilledQuantity"] == 2
+
+    prod_map = mod._catalog_products_map({"catalogId": "CATALOG#cat-1"})
+    built, _ = mod._build_updated_lines([{"productId": "PRODUCT#p1", "quantity": 3}], prod_map, existing[:1])
+    assert built[0]["fulfilledQuantity"] == 2
+
+    del_blocked = _call("DELETE", url)
+    assert del_blocked[0] == 409
+    assert ddb.Table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": oid}).get("Item")
+
+    vals: dict[str, Any] = {}
+    remove_fields = ["customerAddress"]
+    mod._patch_customer_address({"customerAddress": None}, vals, remove_fields)
+    assert vals == {} and remove_fields == ["customerAddress"]
+    mod._patch_customer_address({}, vals, remove_fields)
+    assert remove_fields == ["customerAddress"]
+
+
+def test_delete_order_fulfillment_history_condition_and_race(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _seed_profile(ddb, OWNER_ACCOUNT, "PROFILE#p1")
+    _seed_catalog(ddb, "CATALOG#cat-1")
+    _seed_campaign(ddb, "PROFILE#p1", "CAMPAIGN#c1", totalOrders=3, totalRevenueCents=3000)
+    oid_hist = "ORDER#c1#hist-only"
+    _seed_order_row(
+        ddb,
+        "CAMPAIGN#c1",
+        oid_hist,
+        line_items=[{"lineItemId": "LI#1", "productId": "PRODUCT#p1", "quantity": 1, "fulfilledQuantity": 0}],
+        fulfillments=[{"lineItemId": "LI#1", "recordType": "REVERSAL"}],
+    )
+    assert mod._order_blocks_delete(mod._load_order(oid_hist)) is True
+    assert _call("DELETE", f"/api/v1/campaigns/orders/{oid_hist}")[0] == 409
+    assert _call("DELETE", "/api/v1/campaigns/CAMPAIGN#c1")[0] == 409
+
+    oid_race = "ORDER#c1#ful-race"
+    _seed_order_row(ddb, "CAMPAIGN#c1", oid_race)
+    orig_commit = mod.TransactUnitOfWork.commit
+
+    def _fulfill_then_commit(self: Any, **kwargs: Any) -> Any:
+        ddb.Table(ORDERS_TABLE).update_item(
+            Key={"campaignId": "CAMPAIGN#c1", "orderId": oid_race},
+            UpdateExpression="SET fulfillments = :f",
+            ExpressionAttributeValues={":f": [{"lineItemId": "LI#1"}]},
+        )
+        return orig_commit(self, **kwargs)
+
+    monkeypatch.setattr(mod.TransactUnitOfWork, "commit", _fulfill_then_commit)
+    code_r, body_r = _call("DELETE", f"/api/v1/campaigns/orders/{oid_race}")
+    assert code_r == 409 and body_r["errorCode"] == "CONFLICT"
+    assert ddb.Table(ORDERS_TABLE).get_item(Key={"campaignId": "CAMPAIGN#c1", "orderId": oid_race}).get("Item")

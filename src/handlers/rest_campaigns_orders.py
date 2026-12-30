@@ -5,7 +5,7 @@ import json
 import re
 import secrets
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, cast
@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 from botocore.exceptions import ClientError
 
 if TYPE_CHECKING:  # pragma: no cover
+    from src.domain.inventory import validate_optional_idempotency_key
     from src.domain.money import compute_line_subtotal_cents, parse_stored_cents
     from src.domain.orders import CustodyConsumptionPlan, plan_scout_custody_consumption, validate_fulfillment_mode
     from src.storage.unit_ledger import (
@@ -21,7 +22,7 @@ if TYPE_CHECKING:  # pragma: no cover
         confirm_positive_custody_for_profile,
         query_ledger_prefix,
     )
-    from src.storage.uow import TransactUnitOfWork
+    from src.storage.uow import IdempotencyGuard, TransactUnitOfWork
     from src.utils.auth import normalize_permissions
     from src.utils.dynamodb import tables
     from src.utils.errors import AppError, ErrorCode
@@ -39,6 +40,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
 else:  # pragma: no cover
     try:
+        from domain.inventory import validate_optional_idempotency_key
         from domain.money import compute_line_subtotal_cents, parse_stored_cents
         from domain.orders import CustodyConsumptionPlan, plan_scout_custody_consumption, validate_fulfillment_mode
         from storage.unit_ledger import (
@@ -47,7 +49,7 @@ else:  # pragma: no cover
             confirm_positive_custody_for_profile,
             query_ledger_prefix,
         )
-        from storage.uow import TransactUnitOfWork
+        from storage.uow import IdempotencyGuard, TransactUnitOfWork
         from utils.auth import normalize_permissions
         from utils.dynamodb import tables
         from utils.errors import AppError, ErrorCode
@@ -64,6 +66,7 @@ else:  # pragma: no cover
         from utils.unit_auth import has_active_campaign_join_guard, resolve_active_unit_origin_status
         from utils.validation import ASCII_ZIP_RE, normalize_optional_us_phone, validate_unit_number
     except ModuleNotFoundError:
+        from ..domain.inventory import validate_optional_idempotency_key
         from ..domain.money import compute_line_subtotal_cents, parse_stored_cents
         from ..domain.orders import CustodyConsumptionPlan, plan_scout_custody_consumption, validate_fulfillment_mode
         from ..storage.unit_ledger import (
@@ -72,7 +75,7 @@ else:  # pragma: no cover
             confirm_positive_custody_for_profile,
             query_ledger_prefix,
         )
-        from ..storage.uow import TransactUnitOfWork
+        from ..storage.uow import IdempotencyGuard, TransactUnitOfWork
         from ..utils.auth import normalize_permissions
         from ..utils.dynamodb import tables
         from ..utils.errors import AppError, ErrorCode
@@ -769,32 +772,57 @@ def _product_for_updated_line(
     return _product_for_line(raw_line, products_map)
 
 
+def _fulfillment_locked_ids(order: Mapping[str, Any]) -> set[str]:
+    raw = order.get("fulfillments")
+    locked: set[str] = set()
+    if not isinstance(raw, list):
+        return locked
+    for entry in raw:
+        if isinstance(entry, Mapping) and entry.get("lineItemId"):
+            locked.add(str(entry["lineItemId"]))
+    return locked
+
+
+def _is_line_locked(ex: Mapping[str, Any], locked_ids: Collection[str]) -> bool:
+    lid = ex.get("lineItemId")
+    return _line_fulfilled(ex) > 0 or (isinstance(lid, str) and lid in locked_ids)
+
+
+def _matched_line_identity(
+    ex: Mapping[str, Any], raw_line: Mapping[str, Any], locked_ids: Collection[str]
+) -> tuple[str, int]:
+    fulfilled = _line_fulfilled(ex)
+    line_id = str(ex.get("lineItemId") or uuid.uuid4())
+    if _is_line_locked(ex, locked_ids) and raw_line.get("productId") != ex.get("productId"):
+        raise AppError(ErrorCode.CONFLICT, "Cannot change productId on a line item with fulfilled quantity")
+    return line_id, fulfilled
+
+
+def _validated_update_qty(raw_qty: Any, fulfilled: int) -> int:
+    if isinstance(raw_qty, bool) or not isinstance(raw_qty, int):
+        raise AppError(ErrorCode.INVALID_INPUT, "quantity must be an integer")
+    if raw_qty < fulfilled:
+        raise AppError(ErrorCode.CONFLICT, "quantity cannot be reduced below fulfilledQuantity")
+    return _order_quantity(raw_qty)
+
+
 def _build_updated_line(
     raw_line: Any,
     products_map: Mapping[str, dict[str, Any]],
     existing: list[Any],
     matched: set[int],
     idx: int | None,
+    locked_ids: Collection[str],
 ) -> dict[str, Any]:
     _check_no_price_fields(raw_line)
     existing_line = existing[idx] if idx is not None else None
     prod = _product_for_updated_line(raw_line, products_map, existing_line)
     if idx is None:
-        line_id = str(uuid.uuid4())
-        fulfilled = 0
+        line_id, fulfilled = str(uuid.uuid4()), 0
     else:
-        ex = existing[idx]
         matched.add(idx)
-        line_id = str(ex.get("lineItemId") or uuid.uuid4())
-        fulfilled = _line_fulfilled(ex)
-        if fulfilled > 0 and raw_line.get("productId") != ex.get("productId"):
-            raise AppError(ErrorCode.CONFLICT, "Cannot change productId on a line item with fulfilled quantity")
-    raw_qty = raw_line.get("quantity")
-    if isinstance(raw_qty, bool) or not isinstance(raw_qty, int):
-        raise AppError(ErrorCode.INVALID_INPUT, "quantity must be an integer")
-    if raw_qty < fulfilled:
-        raise AppError(ErrorCode.CONFLICT, "quantity cannot be reduced below fulfilledQuantity")
-    qty = _order_quantity(raw_qty)
+        line_id, fulfilled = _matched_line_identity(existing[idx], raw_line, locked_ids)
+    qty = _validated_update_qty(raw_line.get("quantity"), fulfilled)
     price_cents = parse_stored_cents(prod.get("priceCents"))
     return {
         "lineItemId": line_id,
@@ -807,9 +835,9 @@ def _build_updated_line(
     }
 
 
-def _check_dropped_fulfilled(existing: list[Any], matched: set[int]) -> None:
+def _check_dropped_fulfilled(existing: list[Any], matched: set[int], locked_ids: Collection[str]) -> None:
     for idx, ex in enumerate(existing):
-        if idx not in matched and _line_fulfilled(ex) > 0:
+        if idx not in matched and isinstance(ex, Mapping) and _is_line_locked(ex, locked_ids):
             raise AppError(ErrorCode.CONFLICT, "Cannot drop a line item with fulfilled quantity")
 
 
@@ -817,17 +845,23 @@ def _build_updated_lines(
     raw_items: Any,
     products_map: Mapping[str, dict[str, Any]],
     existing: list[Any],
+    locked_ids: Collection[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], int]:
     items = _line_items_list(raw_items)
     matched: set[int] = set()
     explicit = _reserve_explicit_line_indices(items, existing, matched)
     lines = [
         _build_updated_line(
-            raw, products_map, existing, matched, _pass2_line_index(pos, raw, explicit, existing, matched)
+            raw,
+            products_map,
+            existing,
+            matched,
+            _pass2_line_index(pos, raw, explicit, existing, matched),
+            locked_ids,
         )
         for pos, raw in enumerate(items)
     ]
-    _check_dropped_fulfilled(existing, matched)
+    _check_dropped_fulfilled(existing, matched, locked_ids)
     return lines, sum(int(line["subtotalCents"]) for line in lines)
 
 
@@ -835,16 +869,32 @@ def _optional_phone(value: Any) -> str | None:
     return normalize_optional_us_phone(value, type_error="customerPhone must be a string")
 
 
-def _validate_address(value: Any) -> dict[str, str]:
-    if not isinstance(value, dict):
-        raise AppError(ErrorCode.INVALID_INPUT, "Address is missing required fields")
-    for field in ADDRESS_REQUIRED_FIELDS:
-        field_value = value.get(field)
-        if not isinstance(field_value, str) or not field_value.strip():
-            raise AppError(ErrorCode.INVALID_INPUT, f"Address is missing required field {field}")
-    if not ASCII_ZIP_RE.fullmatch(value["zipCode"].strip()):
+def _address_field_value(value: Mapping[str, Any], field: str) -> str | None:
+    raw = value.get(field)
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise AppError(ErrorCode.INVALID_INPUT, f"Address field {field} must be a string")
+    return raw.strip() or None
+
+
+def _validate_optional_zip(zip_code: str | None) -> None:
+    if zip_code is not None and not ASCII_ZIP_RE.fullmatch(zip_code):
         raise AppError(ErrorCode.INVALID_INPUT, "ZIP code must be 5 or 9 digits")
-    return {field: value[field].strip() for field in ADDRESS_REQUIRED_FIELDS}
+
+
+def _validate_address(value: Any) -> dict[str, str] | None:
+    if not isinstance(value, dict):
+        raise AppError(ErrorCode.INVALID_INPUT, "Address must be a JSON object")
+    cleaned: dict[str, str] = {}
+    for field in ADDRESS_REQUIRED_FIELDS:
+        text = _address_field_value(value, field)
+        if text is not None:
+            cleaned[field] = text
+    _validate_optional_zip(cleaned.get("zipCode"))
+    if not cleaned:
+        return None
+    return cleaned
 
 
 def _normalize_order_date(value: Any) -> tuple[str, str]:
@@ -873,8 +923,9 @@ def _create_customer_fields(body: Mapping[str, Any], order_date: str) -> dict[st
     phone = _optional_phone(body.get("customerPhone"))
     if phone is not None:
         fields["customerPhone"] = phone
-    if body.get("customerAddress") is not None:
-        fields["customerAddress"] = _validate_address(body["customerAddress"])
+    address = _validate_address(body["customerAddress"]) if body.get("customerAddress") is not None else None
+    if address is not None:
+        fields["customerAddress"] = address
     if body.get("notes") is not None:
         fields["notes"] = _optional_str(body["notes"], "notes")
     return fields
@@ -896,29 +947,44 @@ def _apply_status_patch(
     values["confirmedAt"] = _now_iso()
 
 
-def _patch_order_text_fields(
-    body: Mapping[str, Any],
-    values: dict[str, Any],
-    remove_fields: list[str],
-    order_id: str,
-) -> None:
+def _patch_customer_address(body: Mapping[str, Any], values: dict[str, Any], remove_fields: list[str]) -> None:
+    if "customerAddress" not in body:
+        return
+    address = _validate_address(body["customerAddress"]) if body["customerAddress"] is not None else None
+    if address is None:
+        if "customerAddress" not in remove_fields:
+            remove_fields.append("customerAddress")
+        return
+    values["customerAddress"] = address
+
+
+def _patch_order_core_fields(body: Mapping[str, Any], values: dict[str, Any], order_id: str) -> None:
     if "customerName" in body:
         values["customerName"] = _non_blank_str(body["customerName"], "customerName")
     if "orderDate" in body:
         order_date, canonical_utc = _normalize_order_date(body["orderDate"])
         values["orderDate"] = order_date
         values["orderSortKey"] = f"{canonical_utc}#{order_id}"
-    if "customerPhone" in body:
-        values["customerPhone"] = _optional_phone(body["customerPhone"])
-    if "customerAddress" in body:
-        if body["customerAddress"] is None:
-            remove_fields.append("customerAddress")
-        else:
-            values["customerAddress"] = _validate_address(body["customerAddress"])
     if "paymentMethod" in body:
         values["paymentMethod"] = _non_blank_str(body["paymentMethod"], "paymentMethod")
+
+
+def _patch_order_contact_fields(body: Mapping[str, Any], values: dict[str, Any]) -> None:
+    if "customerPhone" in body:
+        values["customerPhone"] = _optional_phone(body["customerPhone"])
     if "notes" in body:
         values["notes"] = _optional_str(body["notes"], "notes")
+
+
+def _patch_order_text_fields(
+    body: Mapping[str, Any],
+    values: dict[str, Any],
+    remove_fields: list[str],
+    order_id: str,
+) -> None:
+    _patch_order_core_fields(body, values, order_id)
+    _patch_order_contact_fields(body, values)
+    _patch_customer_address(body, values, remove_fields)
 
 
 def _patch_order_line_items(raw_line_items: Any, order: Mapping[str, Any], values: dict[str, Any]) -> int:
@@ -930,7 +996,7 @@ def _patch_order_line_items(raw_line_items: Any, order: Mapping[str, Any], value
         raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
     products_map = _catalog_products_map(campaign_row)
     existing = list(order.get("lineItems") or [])
-    lines, total_cents = _build_updated_lines(raw_line_items, products_map, existing)
+    lines, total_cents = _build_updated_lines(raw_line_items, products_map, existing, _fulfillment_locked_ids(order))
     values["lineItems"] = lines
     values["totalAmountCents"] = total_cents
     values["fulfillmentVersion"] = _int_or_zero(order.get("fulfillmentVersion")) + 1
@@ -1079,7 +1145,7 @@ def _has_fulfilled_lines(order: Mapping[str, Any]) -> bool:
 
 
 def _order_blocks_delete(order: Mapping[str, Any]) -> bool:
-    return bool(order.get("unitCampaignId")) or _has_fulfilled_lines(order)
+    return bool(order.get("unitCampaignId")) or bool(order.get("fulfillments")) or _has_fulfilled_lines(order)
 
 
 def _list_campaigns_by_profile_impl(req: HttpRequest, db_pid: str) -> HttpResponse:
@@ -1230,12 +1296,14 @@ def _delete_order_impl(order: Mapping[str, Any]) -> HttpResponse:
         condition_expression=(
             "attribute_exists(orderId) AND totalAmountCents = :expectedTotal "
             "AND (attribute_not_exists(fulfillmentVersion) OR fulfillmentVersion = :expectedFv) "
-            "AND (attribute_not_exists(unitCampaignId) OR attribute_type(unitCampaignId, :nullType))"
+            "AND (attribute_not_exists(unitCampaignId) OR attribute_type(unitCampaignId, :nullType)) "
+            "AND (attribute_not_exists(fulfillments) OR size(fulfillments) = :zero)"
         ),
         expression_attribute_values={
             ":expectedTotal": old_total,
             ":expectedFv": _int_or_zero(order.get("fulfillmentVersion")),
             ":nullType": "NULL",
+            ":zero": 0,
         },
     )
     uow.update(
@@ -1399,19 +1467,6 @@ def _validate_custody_product_limit(lines: Sequence[Mapping[str, Any]]) -> None:
         )
 
 
-def _require_custody_unit_campaign_id(unit_origin: Mapping[str, Any], origin_error: str | None) -> str:
-    uc_id = unit_origin.get("unitCampaignId")
-    if uc_id:
-        return str(uc_id)
-    subcode = origin_error or "NOT_JOINED_TO_UNIT_CAMPAIGN"
-    message = (
-        "Unit Campaign is inactive"
-        if subcode == "UNIT_CAMPAIGN_INACTIVE"
-        else "Scout custody fulfillment requires an active Unit Campaign membership"
-    )
-    raise AppError(ErrorCode.CONFLICT, message, details={"subcode": subcode})
-
-
 def _apply_custody_consumption(
     uow: TransactUnitOfWork,
     *,
@@ -1422,11 +1477,14 @@ def _apply_custody_consumption(
     lines: Sequence[Mapping[str, Any]],
     order_item: dict[str, Any],
     unit_origin: Mapping[str, Any],
-    origin_error: str | None,
     now: str,
 ) -> bool:
     _validate_custody_product_limit(lines)
-    uc_id_str = _require_custody_unit_campaign_id(unit_origin, origin_error)
+    order_item["fulfillmentMode"] = "CONSUME_SCOUT_CUSTODY"
+    raw_uc_id = unit_origin.get("unitCampaignId")
+    if not raw_uc_id:
+        return False
+    uc_id_str = str(raw_uc_id)
     custody_by_product, custody_rows = _load_scout_custody(uc_id_str, db_pid)
     actor_label = _scout_actor_label(seller_name)
     plan = plan_scout_custody_consumption(
@@ -1440,7 +1498,6 @@ def _apply_custody_consumption(
     order_item["lineItems"] = plan.updated_lines
     order_item["fulfillments"] = plan.new_fulfillments
     order_item["fulfillmentVersion"] = plan.fulfillment_version
-    order_item["fulfillmentMode"] = "CONSUME_SCOUT_CUSTODY"
     _attach_custody_ledger_writes(
         uow,
         uc_id=uc_id_str,
@@ -1455,6 +1512,53 @@ def _apply_custody_consumption(
     return bool(plan.custody_decrements)
 
 
+def _attach_join_guard_condition(uow: TransactUnitOfWork, db_cid: str, unit_origin: Mapping[str, Any]) -> None:
+    uc_id = unit_origin.get("unitCampaignId")
+    if not uc_id:
+        return
+    uow.condition_check(
+        tables.units.table_name,
+        {"pk": f"CAMPAIGN_JOIN#{db_cid}", "sk": "GUARD"},
+        "activeUnitCampaignId = :uc_id",
+        expression_attribute_values={":uc_id": str(uc_id)},
+    )
+
+
+def _commit_create_order(
+    uow: TransactUnitOfWork,
+    *,
+    caller_id: str,
+    db_cid: str,
+    idempotency_key: str | None,
+    payload: Mapping[str, Any],
+    order_view: dict[str, Any],
+    has_custody_writes: bool,
+) -> HttpResponse:
+    conflict_subcode = "CUSTODY_CHANGED" if has_custody_writes else None
+    conflict_message = "Scout custody balance changed concurrently — please retry" if has_custody_writes else None
+    if idempotency_key is None:
+        uow.commit(conflict_subcode=conflict_subcode, conflict_message=conflict_message)
+        return json_response(order_view, status_code=201)
+    guard = IdempotencyGuard(tables.unit_campaign_ledger.table_name)
+    op = "createOrder"
+    scope = f"{db_cid}#{idempotency_key}"
+    fingerprint, replay = guard.check(actor_id=caller_id, op=op, scope=scope, payload=payload)
+    if replay is not None:
+        return json_response(replay, status_code=201)
+    saved, _replayed = guard.commit_idempotent_with_status(
+        uow,
+        actor_id=caller_id,
+        op=op,
+        scope=scope,
+        payload=payload,
+        result_payload=order_view,
+        conflict_subcode=conflict_subcode,
+        conflict_message=conflict_message,
+        checked_fingerprint=fingerprint,
+    )
+    return json_response(saved, status_code=201)
+
+
 @router.route("POST", "/api/v1/campaigns/{campaignId}/orders")
 def create_order(req: HttpRequest) -> HttpResponse:
     caller_id = _caller_id(req)
@@ -1462,6 +1566,7 @@ def create_order(req: HttpRequest) -> HttpResponse:
     body = _body(req)
     _check_no_price_fields(body)
     fulfillment_mode = validate_fulfillment_mode(body.get("fulfillmentMode"))
+    idempotency_key = validate_optional_idempotency_key(body.get("idempotencyKey"))
     order_date, canonical_utc = _normalize_order_date(body.get("orderDate"))
     customer_fields = _create_customer_fields(body, order_date)
     products_map = _catalog_products_map(campaign)
@@ -1470,7 +1575,7 @@ def create_order(req: HttpRequest) -> HttpResponse:
     db_pid = str(campaign["profileId"])
     order_id = cast(str, build_order_id(db_cid, str(uuid.uuid4())))
     now = _now_iso()
-    unit_origin, origin_error = resolve_active_unit_origin_status(db_cid, campaign)
+    unit_origin, _origin_error = resolve_active_unit_origin_status(db_cid, campaign)
     order_item: dict[str, Any] = {
         "orderId": order_id,
         "profileId": db_pid,
@@ -1497,9 +1602,9 @@ def create_order(req: HttpRequest) -> HttpResponse:
             lines=lines,
             order_item=order_item,
             unit_origin=unit_origin,
-            origin_error=origin_error,
             now=now,
         )
+    _attach_join_guard_condition(uow, db_cid, unit_origin)
     uow.put(tables.orders.table_name, order_item, condition_expression="attribute_not_exists(orderId)")
     uow.update(
         tables.campaigns.table_name,
@@ -1508,14 +1613,15 @@ def create_order(req: HttpRequest) -> HttpResponse:
         condition_expression="attribute_exists(campaignId)",
         expression_attribute_values={":one": 1, ":rev": total_cents},
     )
-    if has_custody_writes:
-        uow.commit(
-            conflict_subcode="CUSTODY_CHANGED",
-            conflict_message="Scout custody balance changed concurrently — please retry",
-        )
-    else:
-        uow.commit()
-    return json_response(_order_view(order_item), status_code=201)
+    return _commit_create_order(
+        uow,
+        caller_id=caller_id,
+        db_cid=db_cid,
+        idempotency_key=idempotency_key,
+        payload=body,
+        order_view=_order_view(order_item),
+        has_custody_writes=has_custody_writes,
+    )
 
 
 @router.route("GET", "/api/v1/campaigns/{campaignId}", cache_control=NO_STORE)

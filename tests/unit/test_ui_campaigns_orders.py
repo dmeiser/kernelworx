@@ -1236,17 +1236,21 @@ def test_order_editor_custody_toggle_and_form_submission(ddb: Any) -> None:
     s_unjoined, html_unjoined, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23unjoined/orders/new")
     assert s_unjoined == 200
     assert 'data-testid="consume-scout-custody-toggle"' not in html_unjoined
-    assert "Consume Scout Custody" not in html_unjoined
+    assert "Consume With Scout custody stock" not in html_unjoined
 
     s_edit, html_edit, _ = _call_ui("GET", "/api/ui/campaigns/orders/ORDER%23joined%23o1/edit")
     assert s_edit == 200
     assert 'data-testid="consume-scout-custody-toggle"' not in html_edit
-    assert "Consume Scout Custody" not in html_edit
+    assert "Consume With Scout custody stock" not in html_edit
 
     s_empty, html_empty, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23joined/orders/new")
     assert s_empty == 200
     assert 'data-testid="consume-scout-custody-toggle"' in html_empty
-    assert "Consume Scout Custody" in html_empty
+    assert "Consume With Scout custody stock" in html_empty
+    empty_soup = BeautifulSoup(html_empty, "html.parser")
+    toggle = empty_soup.find("input", id="kw-consume-scout-custody")
+    assert toggle is not None and toggle.has_attr("checked")
+    assert empty_soup.find("input", attrs={"name": "idempotencyKey"}) is not None
     assert "No stock currently in Scout custody" in html_empty
 
     ledger = ddb.Table("kernelworx-unit-campaign-ledger-ue1-dev")
@@ -1384,7 +1388,7 @@ def test_order_editor_hides_custody_card_when_uc_inactive_or_member_removed(ddb:
     s_off, html_off, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23inactive-uc/orders/new")
     assert s_off == 200
     assert 'data-testid="consume-scout-custody-toggle"' not in html_off
-    assert "Consume Scout Custody" not in html_off
+    assert "Consume With Scout custody stock" not in html_off
 
     units_table.put_item(
         Item={
@@ -1417,7 +1421,7 @@ def test_order_editor_hides_custody_card_when_uc_inactive_or_member_removed(ddb:
     s_rem, html_rem, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23removed-mem/orders/new")
     assert s_rem == 200
     assert 'data-testid="consume-scout-custody-toggle"' not in html_rem
-    assert "Consume Scout Custody" not in html_rem
+    assert "Consume With Scout custody stock" not in html_rem
 
 
 def test_edit_order_sanitizes_order_view_and_shell_opportunities_link(
@@ -1601,3 +1605,292 @@ def test_campaign_reports_ui_unit_campaign_flags_and_standalone_byte_identity(dd
     assert called_calendar is False
     assert "data-unit-campaign-id=" not in html3
     assert "data-can-calendar=" not in html3
+
+
+def test_edit_order_locked_lines_html_and_form_submission(ddb: Any) -> None:
+    _seed_account(ddb)
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#lock")
+
+    lines = [
+        {
+            "lineItemId": "li-ful",
+            "productId": "PRODUCT#p1",
+            "productName": "Popcorn",
+            "quantity": 3,
+            "pricePerUnitCents": 1000,
+            "subtotalCents": 3000,
+            "fulfilledQuantity": 2,
+        },
+        {
+            "lineItemId": "li-rev",
+            "productId": "PRODUCT#p2",
+            "productName": "Caramel",
+            "quantity": 2,
+            "pricePerUnitCents": 1500,
+            "subtotalCents": 3000,
+            "fulfilledQuantity": 0,
+        },
+        {
+            "lineItemId": "li-free",
+            "productId": "PRODUCT#p1",
+            "productName": "Popcorn",
+            "quantity": 1,
+            "pricePerUnitCents": 1000,
+            "subtotalCents": 1000,
+            "fulfilledQuantity": 0,
+        },
+    ]
+    _seed_order(
+        ddb,
+        campaign_id="CAMPAIGN#lock",
+        order_id="ORDER#lock#1",
+        lineItems=lines,
+        fulfillments=[
+            {"lineItemId": "li-ful", "recordType": "FULFILLMENT"},
+            {"lineItemId": "li-rev", "recordType": "FULFILLMENT"},
+            {"lineItemId": "li-rev", "recordType": "REVERSAL"},
+        ],
+    )
+
+    assert ui._locked_line_ids(None) == set()
+    assert ui._positive_fulfilled_line_id("bad-line") is None
+    assert ui._positive_fulfilled_line_id({"lineItemId": "", "fulfilledQuantity": 3}) is None
+    assert ui._positive_fulfilled_line_id({"lineItemId": "x", "fulfilledQuantity": 0}) is None
+    assert ui._positive_fulfilled_line_id({"productId": "p", "fulfilledQuantity": 5}) is None
+    assert ui._fulfillment_line_ids({"fulfillments": "not-list"}) == set()
+    assert ui._fulfillment_line_ids({"fulfillments": ["bad", {"lineItemId": ""}, {}]}) == set()
+    assert ui._locked_line_ids({"lineItems": "not-list", "fulfillments": None}) == set()
+
+    s_edit, html_edit, _ = _call_ui("GET", "/api/ui/campaigns/orders/ORDER%23lock%231/edit")
+    assert s_edit == 200
+    assert 'style="' not in html_edit
+    assert "Consume With Scout custody stock" not in html_edit
+    soup = BeautifulSoup(html_edit, "html.parser")
+    assert soup.find("input", attrs={"name": "idempotencyKey"}) is None
+    rows = soup.select("tr[data-line-item-row]")
+    assert len(rows) == 3
+
+    r0, r1, r2 = rows
+    assert r0.get("data-locked-line") == "true"
+    sel0 = r0.find("select", attrs={"name": "productId"})
+    assert sel0 is not None and sel0.has_attr("disabled")
+    hid0 = r0.find("input", attrs={"name": "productId", "type": "hidden"})
+    assert hid0 is not None and hid0.get("value") == "PRODUCT#p1"
+    qty0 = r0.find("input", attrs={"name": "quantity"})
+    assert qty0 is not None and qty0.get("min") == "2"
+    cap0 = r0.select_one(".kw-line-locked-caption")
+    assert cap0 is not None and cap0.get_text(strip=True) == "2 fulfilled"
+    rm0 = r0.find("button", attrs={"data-remove-line-item": True})
+    assert rm0 is not None and rm0.has_attr("disabled")
+
+    assert r1.get("data-locked-line") == "true"
+    sel1 = r1.find("select", attrs={"name": "productId"})
+    assert sel1 is not None and sel1.has_attr("disabled")
+    hid1 = r1.find("input", attrs={"name": "productId", "type": "hidden"})
+    assert hid1 is not None and hid1.get("value") == "PRODUCT#p2"
+    qty1 = r1.find("input", attrs={"name": "quantity"})
+    assert qty1 is not None and qty1.get("min") == "1"
+    cap1 = r1.select_one(".kw-line-locked-caption")
+    assert cap1 is not None and cap1.get_text(strip=True) == "Fulfillment history locked"
+    rm1 = r1.find("button", attrs={"data-remove-line-item": True})
+    assert rm1 is not None and rm1.has_attr("disabled")
+
+    assert r2.get("data-locked-line") is None
+    sel2 = r2.find("select", attrs={"name": "productId"})
+    assert sel2 is not None and not sel2.has_attr("disabled")
+    assert r2.find("input", attrs={"name": "productId", "type": "hidden"}) is None
+    qty2 = r2.find("input", attrs={"name": "quantity"})
+    assert qty2 is not None and qty2.get("min") == "1"
+    assert r2.select_one(".kw-line-locked-caption") is None
+    rm2 = r2.find("button", attrs={"data-remove-line-item": True})
+    assert rm2 is not None and not rm2.has_attr("disabled")
+
+    s_patch, _, _ = _call_ui(
+        "PATCH",
+        "/api/ui/campaigns/orders/ORDER%23lock%231",
+        form=[
+            ("customerName", "Locked Buyer"),
+            ("paymentMethod", "Cash"),
+            ("lineItemId", "li-ful"),
+            ("productId", "PRODUCT#p1"),
+            ("quantity", "3"),
+            ("lineItemId", "li-rev"),
+            ("productId", "PRODUCT#p2"),
+            ("quantity", "4"),
+            ("lineItemId", "li-free"),
+            ("productId", "PRODUCT#p2"),
+            ("quantity", "2"),
+        ],
+    )
+    assert s_patch == 200
+    updated_row = ddb.Table("kernelworx-orders-v2-ue1-dev").get_item(
+        Key={"campaignId": "CAMPAIGN#lock", "orderId": "ORDER#lock#1"}
+    )["Item"]
+    updated_lines = {li["lineItemId"]: li for li in updated_row["lineItems"]}
+    assert updated_lines["li-rev"]["productId"] == "PRODUCT#p2" and int(updated_lines["li-rev"]["quantity"]) == 4
+    assert updated_lines["li-free"]["productId"] == "PRODUCT#p2"
+    assert int(updated_lines["li-ful"]["fulfilledQuantity"]) == 2
+
+
+def test_order_editor_qr_preview_urls_button_dialog_and_sign_errors(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    valid_key = "payment-qr-codes/user-1/venmo.png"
+    foreign_key = "payment-qr-codes/other-user/foreign.png"
+    _seed_account(
+        ddb,
+        methods=[
+            {"name": "Venmo", "qrCodeUrl": valid_key},
+            {"name": "ForeignPay", "qrCodeUrl": foreign_key},
+            {"name": "NoQrPay"},
+            {"name": "BlankKeyPay", "qrCodeUrl": ""},
+            {"name": "NonStrKeyPay", "qrCodeUrl": 123},
+            "not-a-dict-entry",
+            {"name": "   "},
+        ],
+    )
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#qr-camp")
+    _seed_order(ddb, campaign_id="CAMPAIGN#qr-camp", order_id="ORDER#qr-camp#venmo", paymentMethod="Venmo")
+    _seed_order(ddb, campaign_id="CAMPAIGN#qr-camp", order_id="ORDER#qr-camp#cash", paymentMethod="Cash")
+
+    s_new, html_new, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23qr-camp/orders/new")
+    assert s_new == 200 and 'style="' not in html_new
+    soup_new = BeautifulSoup(html_new, "html.parser")
+    row_wrap = soup_new.select_one(".kw-order-payment-row")
+    assert row_wrap is not None
+    btn = row_wrap.find("button", id="kw-order-payment-qr-btn")
+    assert btn is not None and btn.has_attr("hidden")
+    assert btn.has_attr("data-open-order-payment-qr") and btn.get("aria-label") == "View QR code"
+
+    opt_cash = row_wrap.find("option", value="Cash")
+    assert opt_cash is not None and not opt_cash.has_attr("data-qr-url")
+    opt_venmo = row_wrap.find("option", value="Venmo")
+    assert opt_venmo is not None
+    venmo_url = opt_venmo.get("data-qr-url")
+    assert isinstance(venmo_url, str) and venmo_url.startswith("https://") and "venmo.png" in venmo_url
+    for method_name in ("ForeignPay", "NoQrPay", "BlankKeyPay", "NonStrKeyPay"):
+        opt = row_wrap.find("option", value=method_name)
+        assert opt is not None and not opt.has_attr("data-qr-url"), method_name
+
+    dialog = soup_new.find("dialog", id="kw-order-payment-qr-dialog")
+    assert dialog is not None and "kw-dialog" in (dialog.get("class") or [])
+    assert dialog.select_one("#kw-order-payment-qr-title") is not None
+    img = dialog.select_one("#kw-order-payment-qr-img")
+    assert img is not None and img.get("src") == "" and img.get("alt") == ""
+    assert dialog.select_one("[data-dialog-close]") is not None
+
+    idem_input = soup_new.find("input", attrs={"name": "idempotencyKey", "type": "hidden"})
+    assert idem_input is not None and len(str(idem_input.get("value"))) == 36
+
+    s_v, html_v, _ = _call_ui("GET", "/api/ui/campaigns/orders/ORDER%23qr-camp%23venmo/edit")
+    assert s_v == 200
+    btn_v = BeautifulSoup(html_v, "html.parser").find("button", id="kw-order-payment-qr-btn")
+    assert btn_v is not None and not btn_v.has_attr("hidden")
+
+    s_c, html_c, _ = _call_ui("GET", "/api/ui/campaigns/orders/ORDER%23qr-camp%23cash/edit")
+    assert s_c == 200
+    btn_c = BeautifulSoup(html_c, "html.parser").find("button", id="kw-order-payment-qr-btn")
+    assert btn_c is not None and btn_c.has_attr("hidden")
+
+    monkeypatch.delenv("EXPORTS_BUCKET")
+    s_no_bucket, html_no_bucket, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23qr-camp/orders/new")
+    assert s_no_bucket == 200
+    soup_nb = BeautifulSoup(html_no_bucket, "html.parser")
+    btn_nb = soup_nb.find("button", id="kw-order-payment-qr-btn")
+    assert btn_nb is not None and btn_nb.has_attr("hidden")
+    assert not soup_nb.select("option[data-qr-url]")
+
+    monkeypatch.setattr(ui, "generate_presigned_get_url", lambda *a, **kw: "")
+    assert ui._presign_qr_safe(OWNER_ACCOUNT, "Venmo", "k") is None
+    monkeypatch.setattr(ui, "generate_presigned_get_url", lambda *a, **kw: None)
+    assert ui._presign_qr_safe(OWNER_ACCOUNT, "Venmo", "k") is None
+
+    def _raise(exc: Exception) -> Any:
+        def _inner(*a: Any, **kw: Any) -> Any:
+            raise exc
+
+        return _inner
+
+    monkeypatch.setattr(ui, "generate_presigned_get_url", _raise(AppError(ErrorCode.INTERNAL_ERROR, "boom")))
+    with pytest.raises(AppError):
+        ui._presign_qr_safe(OWNER_ACCOUNT, "Venmo", "k")
+    monkeypatch.setattr(ui, "generate_presigned_get_url", _raise(AppError(ErrorCode.FORBIDDEN, "denied")))
+    assert ui._presign_qr_safe(OWNER_ACCOUNT, "Venmo", "k") is None
+    monkeypatch.setattr(ui, "generate_presigned_get_url", _raise(KeyError("k")))
+    assert ui._presign_qr_safe(OWNER_ACCOUNT, "Venmo", "k") is None
+    monkeypatch.setattr(ui, "generate_presigned_get_url", _raise(ValueError("v")))
+    assert ui._presign_qr_safe(OWNER_ACCOUNT, "Venmo", "k") is None
+    assert ui._presigned_method_qr(OWNER_ACCOUNT, "X", 123) is None
+    assert ui._presigned_method_qr(OWNER_ACCOUNT, "X", None) is None
+
+
+def test_order_editor_idempotency_form_roundtrip_and_payload_parsing(ddb: Any) -> None:
+    _seed_account(ddb)
+    _seed_profile(ddb)
+    _seed_catalog(ddb)
+    _seed_campaign(ddb, campaign_id="CAMPAIGN#ui-idem")
+
+    form_pairs = [
+        ("customerName", "Idem Buyer"),
+        ("paymentMethod", "Cash"),
+        ("productId", "PRODUCT#p1"),
+        ("quantity", "2"),
+        ("idempotencyKey", "ui-idem-key-1"),
+    ]
+    url = "/api/ui/campaigns/CAMPAIGN%23ui-idem/orders"
+    s1, _, _ = _call_ui("POST", url, form=form_pairs)
+    s2, _, _ = _call_ui("POST", url, form=form_pairs)
+    assert s1 == 200 and s2 == 200
+    orders = ddb.Table("kernelworx-orders-v2-ue1-dev").query(
+        KeyConditionExpression="campaignId = :c",
+        ExpressionAttributeValues={":c": "CAMPAIGN#ui-idem"},
+    )["Items"]
+    assert len(orders) == 1 and orders[0]["customerName"] == "Idem Buyer"
+
+    s_blank, _, _ = _call_ui(
+        "POST",
+        url,
+        form=[*form_pairs[:-1], ("idempotencyKey", "   "), ("consumeScoutCustody", "")],
+    )
+    assert s_blank == 200
+    assert len(orders_query_ids(ddb)) == 2
+
+    req = HttpRequest(
+        method="POST",
+        path="/api/ui/campaigns/CAMPAIGN%23ui-idem/orders",
+        raw_path="/api/ui/campaigns/CAMPAIGN%23ui-idem/orders",
+        path_params={},
+        query_params={},
+        headers={"content-type": "application/x-www-form-urlencoded"},
+        body_raw=urlencode({"customerName": "B", "paymentMethod": "Cash", "idempotencyKey": "key-x"}),
+        json_body=None,
+        claims={},
+        caller_sub=OWNER_SUB,
+        caller_account_id=OWNER_ACCOUNT,
+        is_admin=False,
+        has_mfa=True,
+        is_htmx=True,
+        request_id="req-idem",
+    )
+    assert "idempotencyKey" not in ui._parse_order_payload(req, include_date=False)
+    assert ui._parse_order_payload(req, include_date=True)["idempotencyKey"] == "key-x"
+
+
+def orders_query_ids(ddb: Any) -> list[Any]:
+    return ddb.Table("kernelworx-orders-v2-ue1-dev").query(
+        KeyConditionExpression="campaignId = :c",
+        ExpressionAttributeValues={":c": "CAMPAIGN#ui-idem"},
+    )["Items"]
+
+
+def test_order_editor_template_has_no_inline_style_or_unsafe_filter() -> None:
+    from pathlib import Path
+
+    template_text = (Path(__file__).resolve().parents[2] / "src/templates/campaigns/order_editor.html").read_text(
+        encoding="utf-8"
+    )
+    assert "| safe" not in template_text
+    assert 'style="' not in template_text
+    assert "style=" not in template_text

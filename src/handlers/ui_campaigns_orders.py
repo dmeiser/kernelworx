@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import uuid
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -19,6 +20,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from src.utils.jinja import url_id
     from src.utils.order_keys import build_order_id
     from src.utils.pagination import query_all_items
+    from src.utils.payment_methods import generate_presigned_get_url
     from src.utils.ui_helpers import (
         US_STATES,
         format_iso_date,
@@ -45,6 +47,7 @@ else:  # pragma: no cover
         from utils.jinja import url_id
         from utils.order_keys import build_order_id
         from utils.pagination import query_all_items
+        from utils.payment_methods import generate_presigned_get_url
         from utils.ui_helpers import (
             US_STATES,
             format_iso_date,
@@ -70,6 +73,7 @@ else:  # pragma: no cover
         from ..utils.jinja import url_id
         from ..utils.order_keys import build_order_id
         from ..utils.pagination import query_all_items
+        from ..utils.payment_methods import generate_presigned_get_url
         from ..utils.ui_helpers import (
             US_STATES,
             format_iso_date,
@@ -468,6 +472,60 @@ def _load_custody_context(
     return True, balances
 
 
+def _positive_fulfilled_line_id(line: Any) -> str | None:
+    if not isinstance(line, Mapping):
+        return None
+    lid = line.get("lineItemId")
+    qty = int(line.get("fulfilledQuantity") or 0)
+    if not lid or qty <= 0:
+        return None
+    return str(lid)
+
+
+def _fulfillment_line_ids(order: Mapping[str, Any]) -> set[str]:
+    raw = order.get("fulfillments")
+    entries = raw if isinstance(raw, list) else []
+    return {str(entry["lineItemId"]) for entry in entries if isinstance(entry, Mapping) and entry.get("lineItemId")}
+
+
+def _locked_line_ids(order: Mapping[str, Any] | None) -> set[str]:
+    if order is None:
+        return set()
+    fulfilled_ids = {lid for line in _order_lines(order) if (lid := _positive_fulfilled_line_id(line)) is not None}
+    return fulfilled_ids | _fulfillment_line_ids(order)
+
+
+def _presign_qr_safe(owner_key: str, name: str, stored_key: str) -> str | None:
+    try:
+        return generate_presigned_get_url(strip_prefix(owner_key), name, s3_key=stored_key, expiry_seconds=900) or None
+    except AppError as exc:
+        if exc.error_code != ErrorCode.FORBIDDEN:
+            raise
+        return None
+    except KeyError, ValueError:
+        return None
+
+
+def _presigned_method_qr(owner_key: str, name: str, stored_key: Any) -> str | None:
+    if not isinstance(stored_key, str) or not stored_key:
+        return None
+    return _presign_qr_safe(owner_key, name, stored_key)
+
+
+def _payment_method_qr_urls(owner_key: str) -> dict[str, str]:
+    urls: dict[str, str] = {}
+    for entry in _raw_payment_methods(owner_key):
+        if not isinstance(entry, Mapping):
+            continue
+        name = _extract_method_name(entry)
+        if name is None:
+            continue
+        url = _presigned_method_qr(owner_key, name, entry.get("qrCodeUrl"))
+        if url is not None:
+            urls[name] = url
+    return urls
+
+
 def _load_editor_context(
     campaign: Mapping[str, Any],
     order: Mapping[str, Any] | None,
@@ -486,6 +544,9 @@ def _load_editor_context(
         products, methods, us_states = _augment_existing_editor_options(order, products, products_map, methods)
     else:
         custody_available, custody_balances = _load_custody_context(campaign, products_map)
+    order_fields = _editor_order_fields(order, methods[0])
+    selected_payment_method = str(order_fields["selected_payment_method"])
+    payment_method_qr_urls = _payment_method_qr_urls(owner_key)
     return {
         "campaign_id": str(campaign["campaignId"]),
         "profile_id": profile_id,
@@ -495,7 +556,11 @@ def _load_editor_context(
         "us_states": us_states,
         "custody_available": custody_available,
         "custody_balances": custody_balances,
-        **_editor_order_fields(order, methods[0]),
+        "locked_line_ids": _locked_line_ids(order),
+        "payment_method_qr_urls": payment_method_qr_urls,
+        "selected_qr_url": payment_method_qr_urls.get(selected_payment_method, ""),
+        "idempotency_key": str(uuid.uuid4()) if order is None else "",
+        **order_fields,
     }
 
 
@@ -621,6 +686,9 @@ def _attach_create_order_fields(form: Mapping[str, list[str]], payload: dict[str
         or _form_first(form, "fulfillmentMode") == "CONSUME_SCOUT_CUSTODY"
     ):
         payload["fulfillmentMode"] = "CONSUME_SCOUT_CUSTODY"
+    idempotency_key = _form_first(form, "idempotencyKey")
+    if idempotency_key:
+        payload["idempotencyKey"] = idempotency_key
 
 
 def _attach_optional_order_fields(form: Mapping[str, list[str]], payload: dict[str, Any], include_date: bool) -> None:

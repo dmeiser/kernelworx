@@ -154,17 +154,18 @@
             </thead>
             <tbody data-line-items-body>
               {% for line in line_items %}
+              {% set line_locked = is_editing and line.get('lineItemId') in locked_line_ids %}
               {% set sel = namespace(label='') %}
               {% for product in products %}
                 {% if product.get('productId') == line.get('productId') %}
                   {% set sel.label = product.get('productName', '') %}
                 {% endif %}
               {% endfor %}
-              <tr data-line-item-row>
+              <tr data-line-item-row{% if line_locked %} data-locked-line="true"{% endif %}>
                 <td>
                   <input type="hidden" name="lineItemId" value="{{ line.get('lineItemId') or '' }}">
                   <div class="kw-input-box kw-input-box--sm kw-select-sizer" data-selected-label="{{ sel.label }}">
-                    <select class="kw-select" name="productId" title="Product">
+                    <select class="kw-select" name="productId" title="Product"{% if line_locked %} disabled{% endif %}>
                       <option value=""></option>
                       {% for product in products %}
                       <option value="{{ product.get('productId', '') }}" data-price-cents="{{ product.get('priceCents', 0) }}"{% if product.get('productId') == line.get('productId') %} selected{% endif %}>
@@ -172,7 +173,13 @@
                       </option>
                       {% endfor %}
                     </select>
+                    {% if line_locked %}
+                    <input type="hidden" name="productId" value="{{ line.get('productId', '') }}">
+                    {% endif %}
                   </div>
+                  {% if line_locked %}
+                  <span class="kw-caption kw-text-muted kw-line-locked-caption">{% if line.get('fulfilledQuantity', 0) | int > 0 %}{{ line.get('fulfilledQuantity', 0) }} fulfilled{% else %}Fulfillment history locked{% endif %}</span>
+                  {% endif %}
                 </td>
                 <td class="kw-text-right">
                   <div class="kw-input-box kw-input-box--sm">
@@ -180,7 +187,7 @@
                       class="kw-input"
                       type="number"
                       name="quantity"
-                      min="1"
+                      min="{% if line_locked %}{{ [1, line.get('fulfilledQuantity', 0) | int] | max }}{% else %}1{% endif %}"
                       max="99999"
                       step="1"
                       value="{{ line.get('quantity', 1) }}"
@@ -195,7 +202,7 @@
                     class="kw-icon-btn kw-icon-btn--xs kw-icon-btn--error"
                     aria-label="Remove product"
                     data-remove-line-item
-                    {% if line_items | length <= 1 %} disabled{% endif %}
+                    {% if line_locked or line_items | length <= 1 %} disabled{% endif %}
                   >
                     {{ icon('Delete', class_name='kw-icon kw-icon--sm') }}
                   </button>
@@ -217,20 +224,24 @@
         <h6 class="kw-h6 kw-gutter-bottom">Payment &amp; Notes</h6>
         <div class="kw-stack">
           {% set order_notes = (order.get('notes') or '') if order else '' %}
-          <div class="kw-field kw-field--floating kw-field--filled">
-            <div class="kw-input-box">
-              <select id="kw-order-payment-method" class="kw-select" name="paymentMethod" required>
-                {% if not payment_methods %}
-                <option value="">No payment methods available</option>
-                {% else %}
-                {% for method in payment_methods %}
-                <option value="{{ method }}"{% if method == selected_payment_method %} selected{% endif %}>{{ method }}</option>
-                {% endfor %}
-                {% endif %}
-              </select>
+          <div class="kw-order-payment-row">
+            <div class="kw-field kw-field--floating kw-field--filled">
+              <div class="kw-input-box">
+                <select id="kw-order-payment-method" class="kw-select" name="paymentMethod" required>
+                  {% if not payment_methods %}
+                  <option value="">No payment methods available</option>
+                  {% else %}
+                  {% for method in payment_methods %}
+                  <option value="{{ method }}"{% if payment_method_qr_urls.get(method) %} data-qr-url="{{ payment_method_qr_urls.get(method, '') }}"{% endif %}{% if method == selected_payment_method %} selected{% endif %}>{{ method }}</option>
+                  {% endfor %}
+                  {% endif %}
+                </select>
+              </div>
+              <label class="kw-label kw-label--floating" for="kw-order-payment-method">Payment Method</label>
             </div>
-            <label class="kw-label kw-label--floating" for="kw-order-payment-method">Payment Method</label>
+            <button type="button" id="kw-order-payment-qr-btn" class="kw-icon-btn" aria-label="View QR code" data-open-order-payment-qr{% if not selected_qr_url %} hidden{% endif %}>{{ icon('QrCode2', class_name='kw-icon') }}</button>
           </div>
+          <dialog id="kw-order-payment-qr-dialog" class="kw-dialog"><div class="kw-dialog-header"><h2 id="kw-order-payment-qr-title" class="kw-h6">QR Code</h2></div><div class="kw-dialog-body"><img id="kw-order-payment-qr-img" class="kw-order-qr-preview-img" src="" alt=""></div><div class="kw-dialog-actions"><button type="button" class="kw-btn kw-btn--text" data-dialog-close>Close</button></div></dialog>
           <div class="kw-field kw-field--floating{% if order_notes %} kw-field--filled{% endif %}">
             <div class="kw-input-box kw-input-box--multiline">
               <textarea id="kw-order-notes" class="kw-textarea" name="notes" rows="3">{{ order_notes }}</textarea>
@@ -242,6 +253,9 @@
     </div>
 
     <input type="hidden" name="orderDate" value="{{ order_date }}">
+    {% if not is_editing %}
+    <input type="hidden" name="idempotencyKey" value="{{ idempotency_key }}">
+    {% endif %}
     {%- if not is_editing and custody_available %}
 
     <div class="kw-paper">
@@ -252,9 +266,10 @@
             type="checkbox"
             name="consumeScoutCustody"
             value="true"
+            checked
             data-testid="consume-scout-custody-toggle"
           >
-          <span>Consume Scout Custody</span>
+          <span>Consume With Scout custody stock</span>
         </label>
         <p class="kw-body2 kw-text-muted">
           Fulfill this order from stock currently in Scout custody. Partial shortages are accepted and any remaining quantity stays unfulfilled.
