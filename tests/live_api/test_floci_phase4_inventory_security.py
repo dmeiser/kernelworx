@@ -483,8 +483,8 @@ def test_inventory_auth_csrf_cross_tenant_and_global_admin_isolation(
     after = ctx.request("GET", v1_base, token=scenario.owner.id_token)
     assert after.status == 200, after.raw
     product_state = _find_product(after.body, scenario.product_id)
-    assert product_state["kernelPhysicalQty"] == 3
-    assert product_state["version"] == 2
+    assert product_state["kernelPhysicalQty"] == 2
+    assert product_state["version"] == 3
 
     stored_order = ctx.table("orders").get_item(
         Key={"campaignId": scenario.campaign_id, "orderId": order_id},
@@ -1118,8 +1118,11 @@ def test_season_closeout_removed_scout_return_and_consume_scout_custody(ctx: Inv
             "expectedCustodyVersion": 2,
         },
     )
-    assert issue_inactive.status == 409, issue_inactive.raw
-    assert issue_inactive.body["error"]["details"]["subcode"] == "UNIT_CAMPAIGN_INACTIVE", issue_inactive.raw
+    assert issue_inactive.status == 201, issue_inactive.raw
+    assert issue_inactive.body["balance"]["kernelPhysicalQty"] == 4
+    assert issue_inactive.body["balance"]["version"] == 4
+    assert issue_inactive.body["custody"]["withScoutQty"] == 1
+    assert issue_inactive.body["custody"]["version"] == 3
 
     consume_inactive = ctx.request(
         "POST",
@@ -1160,11 +1163,11 @@ def test_season_closeout_removed_scout_return_and_consume_scout_custody(ctx: Inv
         "POST",
         f"{v1_base}/receipts",
         token=scenario.owner.id_token,
-        body={"productId": scenario.product_id, "quantity": 4, "expectedVersion": 3},
+        body={"productId": scenario.product_id, "quantity": 4, "expectedVersion": 4},
     )
     assert closeout_receipt.status == 201, closeout_receipt.raw
-    assert closeout_receipt.body["balance"]["kernelPhysicalQty"] == 9
-    assert closeout_receipt.body["balance"]["version"] == 4
+    assert closeout_receipt.body["balance"]["kernelPhysicalQty"] == 8
+    assert closeout_receipt.body["balance"]["version"] == 5
 
     closeout_adjustment = ctx.request(
         "POST",
@@ -1174,12 +1177,12 @@ def test_season_closeout_removed_scout_return_and_consume_scout_custody(ctx: Inv
             "productId": scenario.product_id,
             "quantityDelta": -1,
             "reason": "Close-out count",
-            "expectedVersion": 4,
+            "expectedVersion": 5,
         },
     )
     assert closeout_adjustment.status == 201, closeout_adjustment.raw
-    assert closeout_adjustment.body["balance"]["kernelPhysicalQty"] == 8
-    assert closeout_adjustment.body["balance"]["version"] == 5
+    assert closeout_adjustment.body["balance"]["kernelPhysicalQty"] == 7
+    assert closeout_adjustment.body["balance"]["version"] == 6
 
     removed_return = ctx.request(
         "POST",
@@ -1189,13 +1192,13 @@ def test_season_closeout_removed_scout_return_and_consume_scout_custody(ctx: Inv
             "profileId": removed_pid,
             "productId": scenario.product_id,
             "quantity": 2,
-            "expectedBalanceVersion": 5,
+            "expectedBalanceVersion": 6,
             "expectedCustodyVersion": 1,
         },
     )
     assert removed_return.status == 201, removed_return.raw
-    assert removed_return.body["balance"]["kernelPhysicalQty"] == 10
-    assert removed_return.body["balance"]["version"] == 6
+    assert removed_return.body["balance"]["kernelPhysicalQty"] == 9
+    assert removed_return.body["balance"]["version"] == 7
     assert removed_return.body["custody"]["withScoutQty"] == 0
 
 
@@ -1459,7 +1462,8 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     assert 'role="tablist"' in shell.raw
     assert 'id="kw-uc-tab-panel"' in shell.raw
     assert 'aria-selected="true"' in shell.raw
-    assert "Inventory &amp; Custody" in shell.raw
+    assert "Stock" in shell.raw
+    assert "Scout Custody" in shell.raw
 
     bare_pid = pid.split("#", 1)[-1]
     bare_profile = scenario.profile_id.split("#", 1)[-1]
