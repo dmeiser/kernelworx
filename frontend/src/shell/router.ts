@@ -384,9 +384,25 @@ function legacyUcMappedPath(unitId: string, ucId: string, mapped: string | undef
   return mapped ? `/units/${unitId}/campaigns/${ucId}/${mapped}` : null;
 }
 
+function ssLegacyTabName(tab: string): string {
+  return tab === 'print' ? 'sales' : tab;
+}
+
 function legacySsTabPath(segments: string[], tab: string): string | null {
   if (segments.length !== 6 || segments[2] !== 'campaigns' || segments[4] !== 'show-sells') return null;
-  return SHOW_AND_SELL_TABS.has(tab) ? `/units/${segments[1]}/campaigns/${segments[3]}/show-sells/${segments[5]}/${tab}` : null;
+  const mapped = ssLegacyTabName(tab);
+  return SHOW_AND_SELL_TABS.has(mapped)
+    ? `/units/${segments[1]}/campaigns/${segments[3]}/show-sells/${segments[5]}/${mapped}`
+    : null;
+}
+
+function legacySsPrintPath(pathname: string): string | null {
+  const match = /^(\/units\/[^/]+\/campaigns\/[^/]+\/show-sells\/[^/]+)\/print$/.exec(pathname);
+  return match ? `${match[1]}/sales` : null;
+}
+
+function isSsPrintPath(pathname: string): boolean {
+  return legacySsPrintPath(trimTrailingSlashes(stripUrlExtras(pathname))) !== null;
 }
 
 function legacyTabRoute(pathname: string, segments: string[], params: URLSearchParams): string | null {
@@ -457,7 +473,7 @@ function normalizeCreateCampaignSearch(pathname: string, search: string): string
 
 function normalizeLegacyUcRoute(pathname: string, search: string): string | null {
   const segments = pathname.split('/').filter((s) => s.length > 0);
-  return legacyUcSegmentPath(segments) ?? normalizeLegacyQueryRoute(pathname, search);
+  return legacyUcSegmentPath(segments) ?? legacySsPrintPath(pathname) ?? normalizeLegacyQueryRoute(pathname, search);
 }
 
 export function normalizeCanonicalUrl(pathname: string, search: string, hash: string): string {
@@ -519,19 +535,26 @@ function matchUnitCampaignTabRoute(pathname: string): ResolvedRoute | null {
   return buildUnitCampaignRoute(match[1], match[2], match[3]);
 }
 
-const SHOW_AND_SELL_TABS = new Set(['slots', 'allocations', 'sales', 'print', 'finalization', 'report']);
+const SHOW_AND_SELL_TABS = new Set(['allocations', 'slots', 'work', 'sales', 'finalization', 'report']);
 
-function buildShowAndSellRoute(uidRaw: string, ucIdRaw: string, ssIdRaw: string, tab: string): ResolvedRoute {
+function buildShowAndSellApiPath(ssId: string, tab: string, tenancy: string, version?: string): string {
+  if (tab === 'report') {
+    const versionParam = version ? `version=${encodeURIComponent(version)}&` : '';
+    return `/api/ui/datasets/show-and-sells/${ssId}/report?${versionParam}${tenancy}`;
+  }
+  return `/api/ui/show-and-sells/${ssId}/${tab}?${tenancy}`;
+}
+
+function buildShowAndSellRoute(uidRaw: string, ucIdRaw: string, ssIdRaw: string, tab: string, version?: string): ResolvedRoute {
   const bareUid = stripIdPrefix(uidRaw);
   const bareUcId = stripIdPrefix(ucIdRaw);
   const bareSsId = stripIdPrefix(ssIdRaw);
   const ssId = encodeURIComponent(bareSsId);
-  const apiPath =
-    tab === 'report' ? `/api/ui/datasets/show-and-sells/${ssId}/report` : `/api/ui/show-and-sells/${ssId}/${tab}`;
+  const tenancy = `unitId=${encodeURIComponent(bareUid)}&unitCampaignId=${encodeURIComponent(bareUcId)}`;
   return {
     kind: 'authed',
-    shellPath: `/api/ui/show-and-sells/${ssId}/shell?tab=${tab}`,
-    apiPath,
+    shellPath: `/api/ui/show-and-sells/${ssId}/shell?tab=${tab}&${tenancy}`,
+    apiPath: buildShowAndSellApiPath(ssId, tab, tenancy, version),
     panelId: SHOW_AND_SELL_PANEL_ID,
     shellKey: `ss|${normalizePrefix('UNIT', bareUid)}|${normalizePrefix('UC', bareUcId)}|${normalizePrefix('EVENT', bareSsId)}`,
     activeTab: tab,
@@ -564,10 +587,18 @@ function matchAcceptInviteRoute(pathname: string): ResolvedRoute | null {
   return { kind: 'authed', apiPath: `/api/ui/account/accept-invite?mode=${match[1]}${codePart}` };
 }
 
+function matchShowAndSellVersionRoute(pathname: string): ResolvedRoute | null {
+  const match = /^\/units\/([^/]+)\/campaigns\/([^/]+)\/show-sells\/([^/]+)\/report\/v\/([^/]+)\/?$/.exec(pathname);
+  if (!match) return null;
+  return buildShowAndSellRoute(match[1], match[2], match[3], 'report', safeDecodeSegment(match[4]));
+}
+
 function matchShowAndSellRoute(pathname: string): ResolvedRoute | null {
+  const versionRoute = matchShowAndSellVersionRoute(pathname);
+  if (versionRoute) return versionRoute;
   const match = /^\/units\/([^/]+)\/campaigns\/([^/]+)\/show-sells\/([^/]+)(?:\/([^/]+))?\/?$/.exec(pathname);
   if (!match) return null;
-  const tab = match[4] ?? 'slots';
+  const tab = match[4] ?? 'allocations';
   if (!SHOW_AND_SELL_TABS.has(tab)) return null;
   return buildShowAndSellRoute(match[1], match[2], match[3], tab);
 }
@@ -960,7 +991,10 @@ function resolveRenderTarget(pathname: string): { pathname: string; currentPath:
   return { pathname: stripUrlExtras(canonical), currentPath: canonical };
 }
 
-export async function renderCurrentRoute(pathname = window.location.pathname): Promise<void> {
+export async function renderCurrentRoute(
+  pathname = window.location.pathname,
+  openPrintModal = isSsPrintPath(pathname),
+): Promise<void> {
   const seq = ++renderSeq;
   restoreModalDrawerIfNoOpenDialog();
   const target = resolveRenderTarget(pathname);
@@ -972,10 +1006,13 @@ export async function renderCurrentRoute(pathname = window.location.pathname): P
     mountDevFooter();
   }
   await dispatchRoute(getAppRoot(), route, seq, target.currentPath);
-  if (seq === renderSeq) {
-    scrollActiveTabIntoView(document);
-    scrollToCurrentHash();
-  }
+  if (seq === renderSeq) finishRouteRender(openPrintModal);
+}
+
+function finishRouteRender(openPrintModal: boolean): void {
+  scrollActiveTabIntoView(document);
+  scrollToCurrentHash();
+  if (openPrintModal) window.dispatchEvent(new CustomEvent('kw:open-print-sheets'));
 }
 
 function updateHistoryState(safePath: string, replace: boolean): void {
@@ -993,12 +1030,14 @@ function toCanonicalNavigationTarget(safePath: string): string {
 }
 
 export function navigate(path: string, replace = false): void {
-  const safePath = toCanonicalNavigationTarget(sanitizeRedirect(path, '/home'));
+  const safeTarget = sanitizeRedirect(path, '/home');
+  const safePath = toCanonicalNavigationTarget(safeTarget);
+  const openPrintModal = isSsPrintPath(new URL(safeTarget, window.location.origin).pathname);
   updateHistoryState(safePath, replace);
   if (!window.location.hash) {
     window.scrollTo?.(0, 0);
   }
-  void renderCurrentRoute(window.location.pathname);
+  void renderCurrentRoute(window.location.pathname, openPrintModal);
 }
 
 function hasModifierKey(event: MouseEvent): boolean {

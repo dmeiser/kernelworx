@@ -49,7 +49,7 @@ describe('shell/main', () => {
     expect(installToasts).toHaveBeenCalledTimes(1);
     expect(installBridge).toHaveBeenCalledTimes(1);
     expect(installForms).toHaveBeenCalledTimes(1);
-    expect(dataSpy).toHaveBeenCalledTimes(3);
+    expect(dataSpy).toHaveBeenCalledTimes(4);
     expect(startSpy).toHaveBeenCalledTimes(1);
     expect(mountFooter).toHaveBeenCalledTimes(1);
     expect(installRouter).toHaveBeenCalledTimes(1);

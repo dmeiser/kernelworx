@@ -223,29 +223,6 @@ describe('shell/router', () => {
       shellKey: 'UNIT#1|UC#2',
       activeTab: 'stock',
     });
-    expect(resolveRoute('/units/u1/campaigns/uc2/show-sells/ev3')).toEqual({
-      kind: 'authed',
-      shellPath: '/api/ui/show-and-sells/ev3/shell?tab=slots',
-      apiPath: '/api/ui/show-and-sells/ev3/slots',
-      panelId: 'kw-ss-tab-panel',
-      shellKey: 'ss|UNIT#u1|UC#uc2|EVENT#ev3',
-      activeTab: 'slots',
-    });
-    for (const tab of ['slots', 'allocations', 'sales', 'print', 'finalization', 'report']) {
-      const apiPath =
-        tab === 'report'
-          ? '/api/ui/datasets/show-and-sells/3/report'
-          : `/api/ui/show-and-sells/3/${tab}`;
-      expect(resolveRoute(`/units/UNIT%231/campaigns/UC%232/show-sells/EVENT%233/${tab}`)).toEqual({
-        kind: 'authed',
-        shellPath: `/api/ui/show-and-sells/3/shell?tab=${tab}`,
-        apiPath,
-        panelId: 'kw-ss-tab-panel',
-        shellKey: 'ss|UNIT#1|UC#2|EVENT#3',
-        activeTab: tab,
-      });
-    }
-    expect(resolveRoute('/units/u1/campaigns/uc2/show-sells/ev3/unknown')).toEqual({ kind: 'unknown' });
     expect(resolveRoute('/campaigns/CAMPAIGN%231/opportunities/')).toEqual({
       kind: 'authed',
       apiPath: '/api/ui/show-and-sells/campaigns/1/opportunities',
@@ -1284,6 +1261,54 @@ describe('shell/router', () => {
     expect(dlg.querySelector('form')?.dataset.idemRotated).toBeUndefined();
   });
 
+  it('resolves Show & Sell 6 clean tabs, allocations default, versioned report, and unknown paths', () => {
+    const ssTenancy = 'unitId=u1&unitCampaignId=uc2';
+    for (const defaultUrl of [
+      '/units/u1/campaigns/uc2/show-sells/ev3',
+      '/units/u1/campaigns/uc2/show-sells/ev3/',
+    ]) {
+      expect(resolveRoute(defaultUrl)).toEqual({
+        kind: 'authed',
+        shellPath: `/api/ui/show-and-sells/ev3/shell?tab=allocations&${ssTenancy}`,
+        apiPath: `/api/ui/show-and-sells/ev3/allocations?${ssTenancy}`,
+        panelId: 'kw-ss-tab-panel',
+        shellKey: 'ss|UNIT#u1|UC#uc2|EVENT#ev3',
+        activeTab: 'allocations',
+      });
+    }
+    for (const tab of ['allocations', 'slots', 'work', 'sales', 'finalization', 'report']) {
+      const loopTenancy = 'unitId=1&unitCampaignId=2';
+      const apiPath =
+        tab === 'report'
+          ? `/api/ui/datasets/show-and-sells/3/report?${loopTenancy}`
+          : `/api/ui/show-and-sells/3/${tab}?${loopTenancy}`;
+      expect(resolveRoute(`/units/UNIT%231/campaigns/UC%232/show-sells/EVENT%233/${tab}`)).toEqual({
+        kind: 'authed',
+        shellPath: `/api/ui/show-and-sells/3/shell?tab=${tab}&${loopTenancy}`,
+        apiPath,
+        panelId: 'kw-ss-tab-panel',
+        shellKey: 'ss|UNIT#1|UC#2|EVENT#3',
+        activeTab: tab,
+      });
+    }
+    expect(resolveRoute('/units/UNIT%23u1/campaigns/UC%23uc2/show-sells/EVENT%23ev3/report/v/4')).toEqual({
+      kind: 'authed',
+      shellPath: `/api/ui/show-and-sells/ev3/shell?tab=report&${ssTenancy}`,
+      apiPath: `/api/ui/datasets/show-and-sells/ev3/report?version=4&${ssTenancy}`,
+      panelId: 'kw-ss-tab-panel',
+      shellKey: 'ss|UNIT#u1|UC#uc2|EVENT#ev3',
+      activeTab: 'report',
+    });
+    for (const badSsPath of [
+      '/units/u1/campaigns/uc2/show-sells/ev3/unknown',
+      '/units/u1/campaigns/uc2/show-sells/ev3/print',
+      '/units/u1/campaigns/uc2/show-sells/ev3/report/v',
+      '/units/u1/campaigns/uc2/show-sells/ev3/report/v/2/extra',
+    ]) {
+      expect(resolveRoute(badSsPath)).toEqual({ kind: 'unknown' });
+    }
+  });
+
   it('reuses generic data-kw-shell-key Show & Sell shells, normalizes unprefixed keys, and syncs aria-labelledby', async () => {
     const frame = installMockShellFrame();
     const main = frame.querySelector('main')!;
@@ -1304,7 +1329,7 @@ describe('shell/router', () => {
     expect(ajaxSpy).toHaveBeenCalledTimes(1);
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/show-and-sells/ev3/sales',
+      '/api/ui/show-and-sells/ev3/sales?unitId=u1&unitCampaignId=uc2',
       expect.objectContaining({ target: panel }),
     );
     expect(main.querySelector('[data-kw-shell-key]')).toBe(shellRoot);
@@ -1318,7 +1343,7 @@ describe('shell/router', () => {
     expect(ajaxSpy).toHaveBeenCalledTimes(1);
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/show-and-sells/ev3/sales',
+      '/api/ui/show-and-sells/ev3/sales?unitId=u1&unitCampaignId=uc2',
       expect.objectContaining({ target: panel }),
     );
 
@@ -1328,7 +1353,7 @@ describe('shell/router', () => {
     await renderCurrentRoute('/units/u1/campaigns/uc2/show-sells/ev3/slots');
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/show-and-sells/ev3/shell?tab=slots',
+      '/api/ui/show-and-sells/ev3/shell?tab=slots&unitId=u1&unitCampaignId=uc2',
       expect.objectContaining({ target: main }),
     );
   });
@@ -1477,6 +1502,25 @@ describe('shell/router', () => {
     );
     expect(normalizeCanonicalUrl(`${ucBase}/show-sells/EVENT%23e1`, '?tab=bogus', '')).toBe(
       '/units/u1/campaigns/uc1/show-sells/e1?tab=bogus',
+    );
+    for (const [rawTab, mapped] of [
+      ['allocations', 'allocations'],
+      ['slots', 'slots'],
+      ['work', 'work'],
+      ['sales', 'sales'],
+      ['finalization', 'finalization'],
+      ['report', 'report'],
+      ['print', 'sales'],
+    ]) {
+      expect(normalizeCanonicalUrl(`${ucBase}/show-sells/EVENT%23e1`, `?tab=${rawTab}`, '')).toBe(
+        `/units/u1/campaigns/uc1/show-sells/e1/${mapped}`,
+      );
+    }
+    expect(normalizeCanonicalUrl(`${ucBase}/show-sells/EVENT%23e1/print`, '', '')).toBe(
+      '/units/u1/campaigns/uc1/show-sells/e1/sales',
+    );
+    expect(normalizeCanonicalUrl(`${ucBase}/show-sells/EVENT%23e1/print/`, '?tab=slots', '')).toBe(
+      '/units/u1/campaigns/uc1/show-sells/e1/sales',
     );
     expect(normalizeCanonicalUrl(`${ucBase}/foo/e1`, '?tab=sales', '')).toBe(
       '/units/u1/campaigns/uc1/foo/e1?tab=sales',
@@ -1709,5 +1753,76 @@ describe('shell/router', () => {
     expect(activeFor('/campaign-reports/scout/p1')).toEqual(['/campaign-reports']);
     expect(activeFor('/accept-invite/unit')).toEqual(['/accept-invite']);
     expect(activeFor('/units-extra')).toEqual([]);
+  });
+
+  it('redirects legacy Show & Sell /print to /sales via replaceState and opens print sheets after panel settles', async () => {
+    mountRouter();
+    document.getElementById('app')!.appendChild(installMockShellFrame());
+    const order: string[] = [];
+    const replaceSpy = vi.spyOn(window.history, 'replaceState');
+    vi.spyOn(htmx, 'ajax').mockImplementation(async (_verb, url) => {
+      order.push(`start:${String(url)}`);
+      if (typeof url === 'string' && url.includes('/shell')) {
+        const panelTarget = document.getElementById(bridge.MAIN_CONTENT_ID)!;
+        panelTarget.innerHTML = '<div id="kw-ss-tab-panel" data-kw-show-sell-panel></div>';
+      }
+      if (typeof url === 'string' && url.includes('/sales?')) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        order.push('sales-settled');
+      }
+      return undefined;
+    });
+    const onPrint = vi.fn(() => order.push('print-event'));
+    window.addEventListener('kw:open-print-sheets', onPrint);
+    try {
+      window.history.replaceState({}, '', '/units/UNIT%23u1/campaigns/UC%23uc2/show-sells/EVENT%23e1/print?tab=print');
+      await renderCurrentRoute();
+      expect(window.location.pathname).toBe('/units/u1/campaigns/uc2/show-sells/e1/sales');
+      expect(window.location.search).toBe('');
+      expect(replaceSpy).toHaveBeenCalledWith({}, '', '/units/u1/campaigns/uc2/show-sells/e1/sales');
+      expect(onPrint).toHaveBeenCalledTimes(1);
+      expect(htmx.ajax).toHaveBeenCalledWith(
+        'get',
+        '/api/ui/show-and-sells/e1/sales?unitId=u1&unitCampaignId=uc2',
+        expect.objectContaining({ target: expect.any(HTMLElement) }),
+      );
+      expect(order.indexOf('print-event')).toBeGreaterThan(order.indexOf('sales-settled'));
+
+      onPrint.mockClear();
+      order.length = 0;
+      navigate('/units/u1/campaigns/uc2/show-sells/e1/print');
+      expect(window.location.pathname).toBe('/units/u1/campaigns/uc2/show-sells/e1/sales');
+      await vi.waitFor(() => expect(onPrint).toHaveBeenCalledTimes(1));
+      expect(order.indexOf('print-event')).toBeGreaterThan(order.indexOf('sales-settled'));
+
+      onPrint.mockClear();
+      await renderCurrentRoute('/units/u1/campaigns/uc2/show-sells/e1/sales');
+      expect(onPrint).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('kw:open-print-sheets', onPrint);
+    }
+  });
+
+  it('keeps browser URL clean on versioned report slash routes while passing version to API', async () => {
+    mountRouter();
+    document.getElementById('app')!.appendChild(installMockShellFrame());
+    vi.spyOn(htmx, 'ajax').mockImplementation(async (_verb, url) => {
+      if (typeof url === 'string' && url.includes('/shell')) {
+        document.getElementById(bridge.MAIN_CONTENT_ID)!.innerHTML =
+          '<div id="kw-ss-tab-panel" data-kw-show-sell-panel></div>';
+      }
+      return undefined;
+    });
+
+    navigate('/units/u1/campaigns/uc2/show-sells/ev3/report/v/7');
+    await vi.waitFor(() => {
+      expect(htmx.ajax).toHaveBeenCalledWith(
+        'get',
+        '/api/ui/datasets/show-and-sells/ev3/report?version=7&unitId=u1&unitCampaignId=uc2',
+        expect.objectContaining({ target: expect.any(HTMLElement) }),
+      );
+    });
+    expect(window.location.pathname).toBe('/units/u1/campaigns/uc2/show-sells/ev3/report/v/7');
+    expect(window.location.search).toBe('');
   });
 });

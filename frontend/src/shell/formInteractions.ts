@@ -508,8 +508,14 @@ function setDialogIdempotencyKey(dialog: ParentNode): void {
 }
 
 function setInputValue(scope: ParentNode, selector: string, value: string): void {
-  const input = scope.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
+  const input = scope.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(selector);
   if (input) input.value = value;
+}
+
+function setCheckboxChecked(scope: ParentNode, selector: string, checked: boolean): void {
+  for (const input of scope.querySelectorAll<HTMLInputElement>(selector)) {
+    input.checked = checked;
+  }
 }
 
 function clearDialogFields(scope: ParentNode, selector: string): void {
@@ -668,6 +674,207 @@ function openOrderPaymentQrDialog(): void {
   const title = document.getElementById('kw-order-payment-qr-title');
   if (title) title.textContent = `${selection.label} QR Code`;
   openModalDialog(dialog);
+}
+
+function resolveTriggerDialog(btn: Element, attr: string, defaultId: string): HTMLDialogElement | null {
+  const id = attrValue(btn, attr) || defaultId;
+  const dialog = document.getElementById(id);
+  return dialog instanceof HTMLDialogElement ? dialog : null;
+}
+
+function applyDialogPostUrl(dialog: HTMLDialogElement, btn: Element): void {
+  const postUrl = btn.getAttribute('data-post-url');
+  if (!isSafeRefreshUrl(postUrl, '/api/')) return;
+  const form = dialog.querySelector('form');
+  if (!form) return;
+  form.setAttribute('hx-post', postUrl);
+  htmx.process?.(form);
+}
+
+function openSsCreateDialog(btn: Element): void {
+  const dialog = resolveTriggerDialog(btn, 'data-open-ss-create-dialog', 'kw-ss-create-dialog');
+  if (!dialog) return;
+  clearDialogFields(
+    dialog,
+    'input[type="text"], input[type="date"], input[type="time"], input:not([type]), textarea',
+  );
+  setCheckboxChecked(dialog, 'input[name="weOweEnabled"][type="checkbox"]', false);
+  setInputValue(dialog, 'input[name="weOweEnabled"]:not([type="checkbox"])', 'false');
+  clearDialogErrorSlots(dialog);
+  setDialogIdempotencyKey(dialog);
+  applyDialogPostUrl(dialog, btn);
+  openModalDialog(dialog);
+}
+
+function populateSsEditFields(dialog: HTMLDialogElement, btn: Element): void {
+  setInputValue(dialog, 'input[name="locationName"]', readFirstAttr(btn, ['data-location-name', 'data-location']));
+  setInputValue(dialog, 'input[name="address"]', attrValue(btn, 'data-address'));
+  setInputValue(dialog, 'input[name="date"]', attrValue(btn, 'data-date'));
+  setInputValue(dialog, 'input[name="startTime"]', readFirstAttr(btn, ['data-start-time', 'data-start']));
+  setInputValue(dialog, 'input[name="endTime"]', readFirstAttr(btn, ['data-end-time', 'data-end']));
+  setInputValue(dialog, 'select[name="splitMethod"]', attrValue(btn, 'data-split-method'));
+  setInputValue(
+    dialog,
+    'input[name="expectedVersion"]',
+    readFirstAttr(btn, ['data-expected-version', 'data-version']),
+  );
+}
+
+function applyEditOriginalWindow(dialog: HTMLDialogElement, btn: Element): void {
+  const originalStart = attrValue(btn, 'data-original-start-at');
+  const originalEnd = attrValue(btn, 'data-original-end-at');
+  dialog.dataset.originalStartAt = originalStart;
+  dialog.dataset.originalEndAt = originalEnd;
+  setInputValue(dialog, 'input[name="originalStartAt"]', originalStart);
+  setInputValue(dialog, 'input[name="originalEndAt"]', originalEnd);
+  setInputValue(dialog, 'input[name="preserveOriginalWindow"]', '1');
+}
+
+function openSsEditDialog(btn: Element): void {
+  const dialog = resolveTriggerDialog(btn, 'data-open-ss-edit-dialog', 'kw-ss-edit-dialog');
+  if (!dialog) return;
+  populateSsEditFields(dialog, btn);
+  applyEditOriginalWindow(dialog, btn);
+  clearDialogErrorSlots(dialog);
+  setDialogIdempotencyKey(dialog);
+  applyDialogPostUrl(dialog, btn);
+  openModalDialog(dialog);
+}
+
+function openSsCancelDialog(btn: Element): void {
+  const dialog = resolveTriggerDialog(btn, 'data-open-ss-cancel-dialog', 'kw-ss-cancel-dialog');
+  if (!dialog) return;
+  setSlotText(dialog, '[data-ss-cancel-title], [data-event-title], #kw-ss-cancel-title', readFirstAttr(btn, ['data-event-title', 'data-title']));
+  setInputValue(
+    dialog,
+    'input[name="expectedVersion"]',
+    readFirstAttr(btn, ['data-expected-version', 'data-version']),
+  );
+  clearDialogFields(dialog, 'textarea[name="reason"], input[name="reason"]');
+  clearDialogErrorSlots(dialog);
+  setDialogIdempotencyKey(dialog);
+  applyDialogPostUrl(dialog, btn);
+  openModalDialog(dialog);
+}
+
+function openSsSlotDialog(btn: Element): void {
+  const dialog = resolveTriggerDialog(btn, 'data-open-ss-slot-dialog', 'kw-ss-slot-dialog');
+  if (!dialog) return;
+  setInputValue(dialog, 'input[name="startTime"]', readFirstAttr(btn, ['data-start-time', 'data-start']));
+  setInputValue(dialog, 'input[name="endTime"]', readFirstAttr(btn, ['data-end-time', 'data-end']));
+  setInputValue(dialog, 'input[name="capacity"]', attrValue(btn, 'data-capacity') || '2');
+  setInputValue(dialog, 'input[name="slotId"]', attrValue(btn, 'data-slot-id'));
+  setInputValue(
+    dialog,
+    'input[name="expectedVersion"]',
+    readFirstAttr(btn, ['data-expected-version', 'data-version']),
+  );
+  clearDialogFields(dialog, 'input[name="label"]');
+  clearDialogErrorSlots(dialog);
+  setDialogIdempotencyKey(dialog);
+  applyDialogPostUrl(dialog, btn);
+  openModalDialog(dialog);
+}
+
+function applyBulkSlotDataset(target: HTMLElement, btn: Element): void {
+  const startTime = btn.getAttribute('data-start-time');
+  const endTime = btn.getAttribute('data-end-time');
+  const existingCount = btn.getAttribute('data-existing-count');
+  const existingWindows = btn.getAttribute('data-existing-windows');
+  if (startTime !== null) target.dataset.startTime = startTime;
+  if (endTime !== null) target.dataset.endTime = endTime;
+  if (existingCount !== null) target.dataset.existingCount = existingCount;
+  if (existingWindows !== null) target.dataset.existingWindows = existingWindows;
+}
+
+function applyBulkDialogContext(dialog: HTMLDialogElement, btn: Element): void {
+  const scope = dialog.querySelector<HTMLElement>('[x-data]') ?? dialog;
+  applyBulkSlotDataset(scope, btn);
+  applyBulkSlotDataset(dialog, btn);
+  setInputValue(dialog, 'input[name="startTime"]', attrValue(btn, 'data-start-time'));
+  setInputValue(dialog, 'input[name="endTime"]', attrValue(btn, 'data-end-time'));
+  setInputValue(
+    dialog,
+    'input[name="expectedVersion"]',
+    readFirstAttr(btn, ['data-expected-version', 'data-version']),
+  );
+  setInputValue(dialog, 'input[name="existingCount"]', attrValue(btn, 'data-existing-count'));
+}
+
+function openGenerateSlotsDialog(btn: Element): void {
+  const dialog = resolveTriggerDialog(btn, 'data-open-generate-slots-dialog', 'kw-generate-slots-dialog');
+  if (!dialog) return;
+  applyBulkDialogContext(dialog, btn);
+  dialog.dispatchEvent(
+    new CustomEvent('kw:init-bulk-slots', {
+      bubbles: true,
+      detail: {
+        startTime: attrValue(btn, 'data-start-time'),
+        endTime: attrValue(btn, 'data-end-time'),
+        existingCount: attrValue(btn, 'data-existing-count'),
+        existingWindows: attrValue(btn, 'data-existing-windows'),
+      },
+    }),
+  );
+  clearDialogErrorSlots(dialog);
+  setDialogIdempotencyKey(dialog);
+  applyDialogPostUrl(dialog, btn);
+  openModalDialog(dialog);
+}
+
+function loadAndOpenPrintSheets(dialog: HTMLDialogElement, printUrl: string | null): void {
+  openModalDialog(dialog);
+  if (!isSafeRefreshUrl(printUrl, '/api/ui/')) return;
+  const body = document.getElementById('kw-print-sheets-body');
+  if (!body) return;
+  void Promise.resolve(htmx.ajax('get', printUrl, { target: body, source: dialog, swap: 'innerHTML' })).catch(() => {});
+}
+
+function openPrintSheetsFromTrigger(btn: Element): void {
+  const dialog = resolveTriggerDialog(btn, 'data-open-print-sheets-dialog', 'kw-print-sheets-dialog');
+  if (!dialog) return;
+  const printUrl = attrValue(btn, 'data-print-url') || attrValue(dialog, 'data-print-url');
+  loadAndOpenPrintSheets(dialog, printUrl);
+}
+
+function readPrintEventUrl(evt: Event): string | null {
+  const detail = (evt as CustomEvent<{ printUrl?: unknown } | undefined>).detail;
+  if (detail && typeof detail.printUrl === 'string') return detail.printUrl;
+  return null;
+}
+
+function handleOpenPrintSheetsEvent(evt: Event): void {
+  const dialog = document.getElementById('kw-print-sheets-dialog');
+  if (!(dialog instanceof HTMLDialogElement)) return;
+  const printUrl = readPrintEventUrl(evt) ?? attrValue(dialog, 'data-print-url');
+  loadAndOpenPrintSheets(dialog, printUrl);
+}
+
+function clearPreserveWindowOnTimeEdit(target: Element): void {
+  const dialog = target.closest('#kw-ss-edit-dialog');
+  if (!dialog) return;
+  if (!target.matches('input[name="date"], input[name="startTime"], input[name="endTime"]')) return;
+  setInputValue(dialog, 'input[name="preserveOriginalWindow"]', '0');
+}
+
+function parseMinutesValue(input: HTMLInputElement): number {
+  const value = Number(input.value);
+  return Number.isFinite(value) ? value : 0;
+}
+
+function syncWorkMinutesTotal(form: Element): void {
+  let total = 0;
+  for (const input of form.querySelectorAll<HTMLInputElement>('[data-work-minutes-input]')) {
+    total += parseMinutesValue(input);
+  }
+  const slot = form.querySelector('[data-work-total-minutes]') ?? document.querySelector('[data-work-total-minutes]');
+  if (slot) slot.textContent = `Total Confirmed Minutes: ${total}`;
+}
+
+function handleWorkMinutesInput(target: Element): void {
+  const form = target.closest('[data-work-minutes-form]');
+  if (!form) return;
+  syncWorkMinutesTotal(form);
 }
 
 function isFailedStatus(detail: HtmxAfterRequestDetail | undefined): boolean {
@@ -1166,6 +1373,12 @@ const CLICK_HANDLERS: readonly [string, (el: Element) => void][] = [
   ['[data-open-fulfill-dialog]', openFulfillDialog],
   ['[data-open-reverse-dialog]', openReverseDialog],
   ['[data-open-order-payment-qr]', openOrderPaymentQrDialog],
+  ['[data-open-ss-create-dialog]', openSsCreateDialog],
+  ['[data-open-ss-edit-dialog]', openSsEditDialog],
+  ['[data-open-ss-cancel-dialog]', openSsCancelDialog],
+  ['[data-open-ss-slot-dialog]', openSsSlotDialog],
+  ['[data-open-generate-slots-dialog]', openGenerateSlotsDialog],
+  ['[data-open-print-sheets-dialog]', openPrintSheetsFromTrigger],
 ];
 
 function handleFormClick(evt: MouseEvent): void {
@@ -1246,6 +1459,8 @@ function handleFormInputOrChange(evt: Event): void {
   rotateFormIdempotencyKeyOnce(target);
   rotateJoinIdempotencyKey(target);
   markTimezoneTouched(target);
+  clearPreserveWindowOnTimeEdit(target);
+  handleWorkMinutesInput(target);
   if (evt.type === 'change') handleChangeEvent(target);
 }
 
@@ -1474,6 +1689,7 @@ export function installFormInteractions(): () => void {
   document.addEventListener('kw:unit-detail-refresh', handleUnitDetailRefresh);
   document.addEventListener('kw:auth-cleared', handleAuthCleared);
   document.addEventListener('kw:dialog-opened', handleDialogOpenedEvent);
+  window.addEventListener('kw:open-print-sheets', handleOpenPrintSheetsEvent);
   window.addEventListener('popstate', clearPendingRedirect);
   document.body.addEventListener('htmx:confirm', handlePublicOrderConfirm);
   document.body.addEventListener('htmx:beforeRequest', handleAcceptInviteBeforeRequest);
@@ -1497,6 +1713,7 @@ export function installFormInteractions(): () => void {
     document.removeEventListener('kw:unit-detail-refresh', handleUnitDetailRefresh);
     document.removeEventListener('kw:auth-cleared', handleAuthCleared);
     document.removeEventListener('kw:dialog-opened', handleDialogOpenedEvent);
+    window.removeEventListener('kw:open-print-sheets', handleOpenPrintSheetsEvent);
     window.removeEventListener('popstate', clearPendingRedirect);
     document.body.removeEventListener('htmx:confirm', handlePublicOrderConfirm);
     document.body.removeEventListener('htmx:beforeRequest', handleAcceptInviteBeforeRequest);

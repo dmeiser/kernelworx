@@ -94,3 +94,103 @@ export function localInputToIso(localValue: string, timezone: string): string | 
   // Round-trip check rejects spring-forward DST gap times that shift when resolved.
   return toLocalInputValue(iso, timezone) === trimmed ? iso : null;
 }
+
+function zonedMinuteValue(date: Date, formatter: Intl.DateTimeFormat): string {
+  const parts = readDateParts(date, formatter);
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+
+function candidateOffsets(naiveUtc: number, formatter: Intl.DateTimeFormat): Set<number> {
+  const offsets = new Set<number>();
+  for (const deltaMs of [-86_400_000, -3_600_000, 0, 3_600_000, 86_400_000]) {
+    offsets.add(getUtcOffsetMinutes(new Date(naiveUtc + deltaMs), formatter));
+  }
+  return offsets;
+}
+
+function matchingWallInstants(naiveUtc: number, localValue: string, formatter: Intl.DateTimeFormat): number[] {
+  const matches: number[] = [];
+  for (const offsetMinutes of candidateOffsets(naiveUtc, formatter)) {
+    const instantMs = naiveUtc - offsetMinutes * 60_000;
+    if (zonedMinuteValue(new Date(instantMs), formatter) === localValue) matches.push(instantMs);
+  }
+  return matches;
+}
+
+export function localDateTimeToIsoStrict(dateStr: string, timeStr: string, timezone: string): string | null {
+  const formatter = createZoneFormatter(timezone);
+  if (!formatter) return null;
+  const localValue = `${dateStr}T${timeStr}`;
+  const naiveUtc = parseValidatedLocalUtc(localValue);
+  if (naiveUtc === null) return null;
+  const matches = matchingWallInstants(naiveUtc, localValue, formatter);
+  if (matches.length === 0) return null;
+  return new Date(Math.min(...matches)).toISOString();
+}
+
+export function splitIsoToLocalDateAndTime(
+  iso: string,
+  timezone: string,
+): { date: string; time: string } | null {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const formatter = createZoneFormatter(timezone);
+  if (!formatter) return null;
+  const parts = readDateParts(date, formatter);
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    time: `${parts.hour}:${parts.minute}`,
+  };
+}
+
+export function wallInstantRoundTrips(iso: string, timezone: string): boolean {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return false;
+  const local = splitIsoToLocalDateAndTime(iso, timezone);
+  if (!local) return false;
+  const resolved = localDateTimeToIsoStrict(local.date, local.time, timezone);
+  return Date.parse(String(resolved)) === date.getTime();
+}
+
+function createDateLabelFormatter(timezone: string): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function createTimeLabelFormatter(timezone: string): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+export function formatWindowInTimezone(startIso: string, endIso: string, timezone: string): string {
+  const zoneFormatter = createZoneFormatter(timezone);
+  const start = new Date(startIso);
+  const end = new Date(endIso);
+  if (!zoneFormatter || Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return '';
+  const dateFormatter = createDateLabelFormatter(timezone);
+  const timeFormatter = createTimeLabelFormatter(timezone);
+  const tzName = readDateParts(start, zoneFormatter).timeZoneName;
+  const startDate = dateFormatter.format(start);
+  const startTime = timeFormatter.format(start);
+  const endTime = timeFormatter.format(end);
+  const endDate = dateFormatter.format(end);
+  if (startDate === endDate) return `${startDate}, ${startTime} – ${endTime} (${tzName})`;
+  return `${startDate}, ${startTime} – ${endDate}, ${endTime} (${tzName})`;
+}
+
+export function formatTimestampInTimezone(date: Date, timezone: string): string {
+  const zoneFormatter = createZoneFormatter(timezone);
+  if (!zoneFormatter || Number.isNaN(date.getTime())) return '';
+  const dateLabel = createDateLabelFormatter(timezone).format(date);
+  const timeLabel = createTimeLabelFormatter(timezone).format(date);
+  const tzName = readDateParts(date, zoneFormatter).timeZoneName;
+  return `${dateLabel}, ${timeLabel} ${tzName}`;
+}

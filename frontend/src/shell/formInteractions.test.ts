@@ -2397,4 +2397,367 @@ describe('shell/formInteractions', () => {
     document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { bubbles: true }));
     expect(document.getElementById('kw-order-payment-qr-btn')!.hasAttribute('hidden')).toBe(true);
   });
+
+  it('sets QR img src when image starts without any src attribute (Phase 8 polish)', () => {
+    const qrUrl = 'https://bucket.s3.amazonaws.com/qr.png';
+    document.body.innerHTML =
+      '<select id="kw-order-payment-method">' +
+      `<option value="venmo" data-qr-url="${qrUrl}" selected>Venmo</option>` +
+      '</select>' +
+      '<button id="kw-order-payment-qr-btn" data-open-order-payment-qr>View QR</button>' +
+      '<dialog id="kw-order-payment-qr-dialog"><h6 id="kw-order-payment-qr-title"></h6><img id="kw-order-payment-qr-img"></dialog>';
+    cleanup();
+    cleanup = installFormInteractions();
+
+    const img = document.getElementById('kw-order-payment-qr-img') as HTMLImageElement;
+    expect(img.hasAttribute('src')).toBe(false);
+    document.getElementById('kw-order-payment-qr-btn')!.click();
+    expect(img.hasAttribute('src')).toBe(true);
+    expect(img.getAttribute('src')).toBe(qrUrl);
+    expect(img.src).toBe(qrUrl);
+    expect(document.getElementById('kw-order-payment-qr-dialog')?.hasAttribute('open')).toBe(true);
+  });
+
+  const openAndTrack = (dialog: HTMLDialogElement) => {
+    const { showModal } = stubDialogMethods(dialog);
+    return { dialog, showModal };
+  };
+
+  it('wires SS create dialog reset, weOwe default false, idempotency, safe post URL, and guards', () => {
+    document.body.innerHTML =
+      '<dialog id="kw-ss-create-dialog"><form hx-post="/api/ui/original">' +
+      '<input type="text" name="locationName" value="Old Hall"><input type="text" name="address" value="123 St">' +
+      '<input type="date" name="date" value="2026-01-01"><input type="time" name="startTime" value="08:00">' +
+      '<input type="time" name="endTime" value="09:00"><input type="hidden" name="keepMe" value="unit-1">' +
+      '<input type="checkbox" name="weOweEnabled" checked>' +
+      '<input name="idempotencyKey" value="seed-key"><div data-dialog-error><b>bad</b></div>' +
+      '</form></dialog>' +
+      '<button id="c1" data-open-ss-create-dialog data-post-url="/api/ui/show-and-sells/uc1">Open</button>' +
+      '<button id="c2" data-open-ss-create-dialog="kw-ss-create-dialog" data-post-url="https://evil.example/api/ui/x">Bad URL</button>' +
+      '<button id="c3" data-open-ss-create-dialog="missing-dialog">Missing</button>' +
+      '<div id="not-dialog"></div><button id="c4" data-open-ss-create-dialog="not-dialog">Not Dialog</button>';
+
+    const dialog = document.getElementById('kw-ss-create-dialog') as HTMLDialogElement;
+    const { showModal } = openAndTrack(dialog);
+    document.getElementById('c1')!.click();
+    expect(showModal).toHaveBeenCalledTimes(1);
+    expect(dialog.open).toBe(true);
+    for (const name of ['locationName', 'address', 'date', 'startTime', 'endTime']) {
+      expect(dialog.querySelector<HTMLInputElement>(`input[name="${name}"]`)!.value).toBe('');
+    }
+    expect(dialog.querySelector<HTMLInputElement>('input[name="keepMe"]')!.value).toBe('unit-1');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="weOweEnabled"]')!.checked).toBe(false);
+    expect(dialog.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!.value).not.toBe('seed-key');
+    expect(dialog.querySelector('[data-dialog-error]')!.childNodes).toHaveLength(0);
+    expect(dialog.querySelector('form')!.getAttribute('hx-post')).toBe('/api/ui/show-and-sells/uc1');
+    expect(htmx.process).toHaveBeenCalled();
+
+    dialog.close();
+    document.getElementById('c2')!.click();
+    expect(dialog.querySelector('form')!.getAttribute('hx-post')).toBe('/api/ui/show-and-sells/uc1');
+    document.getElementById('c3')!.click();
+    document.getElementById('c4')!.click();
+    expect(showModal).toHaveBeenCalledTimes(2);
+
+    // Dialog without a form still opens cleanly when a post URL is supplied.
+    dialog.close();
+    dialog.querySelector('form')!.remove();
+    document.getElementById('c1')!.click();
+    expect(showModal).toHaveBeenCalledTimes(3);
+
+    cleanup();
+    cleanup = installFormInteractions();
+    document.getElementById('c1')!.click();
+    expect(showModal).toHaveBeenCalledTimes(3);
+  });
+
+  it('wires SS edit dialog fields, original fold/multi-day window preservation, and edit invalidation', () => {
+    document.body.innerHTML =
+      '<dialog id="kw-ss-edit-dialog"><form>' +
+      '<input name="locationName"><input name="address"><input name="date">' +
+      '<input name="startTime"><input name="endTime">' +
+      '<select name="splitMethod"><option value="EQUAL">Equal</option><option value="TIME_WORKED">Time</option></select>' +
+      '<input name="expectedVersion"><input type="hidden" name="originalStartAt">' +
+      '<input type="hidden" name="originalEndAt"><input type="hidden" name="preserveOriginalWindow" value="0">' +
+      '<input name="idempotencyKey" value="old"><div data-dialog-error>err</div>' +
+      '</form></dialog>' +
+      '<input id="outside-date" name="date" value="2026-03-01">' +
+      '<button id="e1" data-open-ss-edit-dialog data-location-name="Community Hall" data-address="9 Main St" ' +
+      'data-date="2026-11-01" data-start-time="01:30" data-end-time="03:30" data-split-method="TIME_WORKED" ' +
+      'data-expected-version="5" data-original-start-at="2026-11-01T08:30:00.000Z" ' +
+      'data-original-end-at="2026-11-01T10:30:00.000Z" data-post-url="/api/ui/show-and-sells/e1/reschedule">Edit</button>' +
+      '<button id="e2" data-open-ss-edit-dialog data-location="Alt Name" data-start="10:00" data-end="11:00" data-version="8">Alt</button>';
+
+    const dialog = document.getElementById('kw-ss-edit-dialog') as HTMLDialogElement;
+    openAndTrack(dialog);
+    const preserve = dialog.querySelector<HTMLInputElement>('input[name="preserveOriginalWindow"]')!;
+    document.getElementById('e1')!.click();
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector<HTMLInputElement>('input[name="locationName"]')!.value).toBe('Community Hall');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="address"]')!.value).toBe('9 Main St');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="date"]')!.value).toBe('2026-11-01');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="startTime"]')!.value).toBe('01:30');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="endTime"]')!.value).toBe('03:30');
+    expect(dialog.querySelector<HTMLSelectElement>('select[name="splitMethod"]')!.value).toBe('TIME_WORKED');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="expectedVersion"]')!.value).toBe('5');
+    expect(preserve.value).toBe('1');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="originalStartAt"]')!.value).toBe(
+      '2026-11-01T08:30:00.000Z',
+    );
+    expect(dialog.querySelector<HTMLInputElement>('input[name="originalEndAt"]')!.value).toBe(
+      '2026-11-01T10:30:00.000Z',
+    );
+    expect(dialog.dataset.originalStartAt).toBe('2026-11-01T08:30:00.000Z');
+
+    // Editing non-window field keeps preserveOriginalWindow="1"; editing window fields clears to "0".
+    dialog.querySelector<HTMLInputElement>('input[name="locationName"]')!.dispatchEvent(
+      new Event('input', { bubbles: true }),
+    );
+    expect(preserve.value).toBe('1');
+
+    document.getElementById('outside-date')!.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(preserve.value).toBe('1');
+
+    for (const [idx, field] of ['date', 'startTime', 'endTime'].entries()) {
+      if (idx > 0) {
+        preserve.value = '1';
+        // Trigger reopen with minimal dataset to test dataset attribute fallbacks too.
+        document.getElementById('e2')!.click();
+        expect(preserve.value).toBe('1');
+      }
+      const input = dialog.querySelector<HTMLInputElement>(`input[name="${field}"]`)!;
+      input.dispatchEvent(new Event(idx === 1 ? 'change' : 'input', { bubbles: true }));
+      expect(preserve.value).toBe('0');
+    }
+
+    expect(dialog.querySelector<HTMLInputElement>('input[name="locationName"]')!.value).toBe('Alt Name');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="startTime"]')!.value).toBe('10:00');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="endTime"]')!.value).toBe('11:00');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="expectedVersion"]')!.value).toBe('8');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="originalStartAt"]')!.value).toBe('');
+    expect(dialog.querySelector('[data-dialog-error]')!.childNodes).toHaveLength(0);
+
+    document.body.innerHTML += '<button id="orphan-edit" data-open-ss-edit-dialog="nope">x</button>';
+    document.getElementById('orphan-edit')!.click();
+  });
+
+  it('wires SS cancel dialog title, version, hx-post, reason/error reset, and idempotency', () => {
+    document.body.innerHTML =
+      '<dialog id="kw-ss-cancel-dialog"><form hx-post="/api/ui/old">' +
+      '<span data-ss-cancel-title></span><input name="expectedVersion" value="1">' +
+      '<textarea name="reason">stale reason</textarea>' +
+      '<input name="idempotencyKey" value="old-key"><div data-dialog-error><span>bad</span></div>' +
+      '</form></dialog>' +
+      '<button id="x1" data-open-ss-cancel-dialog data-event-title="Spring Booth" data-expected-version="6" ' +
+      'data-post-url="/api/ui/show-and-sells/e1/cancel">Cancel</button>' +
+      '<button id="x2" data-open-ss-cancel-dialog data-title="Fallback Title" data-version="2" ' +
+      'data-post-url="javascript:alert(1)">Cancel 2</button>' +
+      '<button id="x3" data-open-ss-cancel-dialog="none">Missing</button>';
+
+    const dialog = document.getElementById('kw-ss-cancel-dialog') as HTMLDialogElement;
+    openAndTrack(dialog);
+    document.getElementById('x1')!.click();
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector('[data-ss-cancel-title]')!.textContent).toBe('Spring Booth');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="expectedVersion"]')!.value).toBe('6');
+    expect(dialog.querySelector<HTMLTextAreaElement>('textarea[name="reason"]')!.value).toBe('');
+    expect(dialog.querySelector('[data-dialog-error]')!.childNodes).toHaveLength(0);
+    expect(dialog.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!.value).not.toBe('old-key');
+    expect(dialog.querySelector('form')!.getAttribute('hx-post')).toBe('/api/ui/show-and-sells/e1/cancel');
+
+    document.getElementById('x2')!.click();
+    expect(dialog.querySelector('[data-ss-cancel-title]')!.textContent).toBe('Fallback Title');
+    expect(dialog.querySelector('form')!.getAttribute('hx-post')).toBe('/api/ui/show-and-sells/e1/cancel');
+    document.getElementById('x3')!.click();
+  });
+
+  it('wires SS time-only slot dialog fields, capacity default, and cleared error/idempotency', () => {
+    document.body.innerHTML =
+      '<dialog id="kw-ss-slot-dialog"><form>' +
+      '<input name="startTime"><input name="endTime"><input name="capacity" value="9">' +
+      '<input name="slotId" value="old"><input name="expectedVersion" value="0">' +
+      '<input name="idempotencyKey" value="k0"><div data-dialog-error>bad</div>' +
+      '</form></dialog>' +
+      '<button id="s1" data-open-ss-slot-dialog data-start-time="09:00" data-end-time="11:00" data-capacity="4" ' +
+      'data-slot-id="slot-7" data-expected-version="3">Edit Slot</button>' +
+      '<button id="s2" data-open-ss-slot-dialog data-start-time="12:00" data-end-time="13:00" data-version="4">Add Slot</button>';
+
+    const dialog = document.getElementById('kw-ss-slot-dialog') as HTMLDialogElement;
+    openAndTrack(dialog);
+    document.getElementById('s1')!.click();
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector<HTMLInputElement>('input[name="startTime"]')!.value).toBe('09:00');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="endTime"]')!.value).toBe('11:00');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="capacity"]')!.value).toBe('4');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="slotId"]')!.value).toBe('slot-7');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="expectedVersion"]')!.value).toBe('3');
+    expect(dialog.querySelector('[data-dialog-error]')!.childNodes).toHaveLength(0);
+    expect(dialog.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!.value).not.toBe('k0');
+
+    document.getElementById('s2')!.click();
+    expect(dialog.querySelector<HTMLInputElement>('input[name="capacity"]')!.value).toBe('2');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="slotId"]')!.value).toBe('');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="expectedVersion"]')!.value).toBe('4');
+  });
+
+  it('wires generate slots dialog dataset, kw:init-bulk-slots event, and reset helpers', () => {
+    document.body.innerHTML =
+      '<dialog id="kw-generate-slots-dialog"><div x-data="kwBulkSlotGenerator">' +
+      '<input name="startTime"><input name="endTime"><input name="expectedVersion">' +
+      '<input name="existingCount"><input name="idempotencyKey" value="old-bulk">' +
+      '</div><div data-dialog-error><b>bad</b></div></dialog>' +
+      '<button id="g1" data-open-generate-slots-dialog data-start-time="10:00" data-end-time="14:00" ' +
+      'data-expected-version="9" data-existing-count="3" data-existing-windows=\'["10:00-10:30"]\'>Generate</button>' +
+      '<button id="g2" data-open-generate-slots-dialog data-start-time="11:00">Partial</button>';
+
+    const dialog = document.getElementById('kw-generate-slots-dialog') as HTMLDialogElement;
+    openAndTrack(dialog);
+    const events: CustomEvent[] = [];
+    const onInit = (evt: Event) => {
+      events.push(evt as CustomEvent);
+    };
+    window.addEventListener('kw:init-bulk-slots', onInit);
+    try {
+      document.getElementById('g1')!.click();
+      expect(dialog.open).toBe(true);
+      expect(dialog.dataset.startTime).toBe('10:00');
+      expect(dialog.dataset.endTime).toBe('14:00');
+      expect(dialog.dataset.existingCount).toBe('3');
+      expect(dialog.dataset.existingWindows).toBe('["10:00-10:30"]');
+      const xRoot = dialog.querySelector<HTMLElement>('[x-data]')!;
+      expect(xRoot.dataset.startTime).toBe('10:00');
+      expect(xRoot.dataset.existingWindows).toBe('["10:00-10:30"]');
+      expect(dialog.querySelector<HTMLInputElement>('input[name="startTime"]')!.value).toBe('10:00');
+      expect(dialog.querySelector<HTMLInputElement>('input[name="endTime"]')!.value).toBe('14:00');
+      expect(dialog.querySelector<HTMLInputElement>('input[name="expectedVersion"]')!.value).toBe('9');
+      expect(dialog.querySelector<HTMLInputElement>('input[name="existingCount"]')!.value).toBe('3');
+      expect(dialog.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!.value).not.toBe('old-bulk');
+      expect(dialog.querySelector('[data-dialog-error]')!.childNodes).toHaveLength(0);
+      expect(events).toHaveLength(1);
+      expect(events[0]!.detail).toEqual({
+        startTime: '10:00',
+        endTime: '14:00',
+        existingCount: '3',
+        existingWindows: '["10:00-10:30"]',
+      });
+
+      // Partial dataset copies only provided fields and works without an inner [x-data] wrapper.
+      dialog.querySelector('[x-data]')!.remove();
+      document.getElementById('g2')!.click();
+      expect(dialog.dataset.startTime).toBe('11:00');
+      expect(dialog.dataset.endTime).toBe('14:00');
+      expect(events).toHaveLength(2);
+    } finally {
+      window.removeEventListener('kw:init-bulk-slots', onInit);
+    }
+
+    document.body.innerHTML = '<button id="g-missing" data-open-generate-slots-dialog="none">x</button>';
+    document.getElementById('g-missing')!.click();
+  });
+
+  it('wires printable sheets lazy fetch from trigger and window event with safe URL checks', async () => {
+    vi.mocked(htmx.ajax).mockClear();
+    document.body.innerHTML =
+      '<dialog id="kw-print-sheets-dialog" data-print-url="/api/ui/datasets/show-and-sells/e1/print">' +
+      '<div id="kw-print-sheets-body"></div></dialog>' +
+      '<button id="p1" data-open-print-sheets-dialog data-print-url="/api/ui/show-and-sells/e1/print">Print</button>' +
+      '<button id="p2" data-open-print-sheets-dialog>Fallback Print</button>' +
+      '<button id="p3" data-open-print-sheets-dialog data-print-url="https://evil.example/print">Evil</button>' +
+      '<button id="p4" data-open-print-sheets-dialog data-print-url="/api/v1/show-and-sells/e1/print">V1</button>' +
+      '<button id="p5" data-open-print-sheets-dialog="missing" data-print-url="/api/ui/x">Missing</button>';
+
+    const dialog = document.getElementById('kw-print-sheets-dialog') as HTMLDialogElement;
+    openAndTrack(dialog);
+    const body = document.getElementById('kw-print-sheets-body')!;
+    document.getElementById('p1')!.click();
+    expect(dialog.open).toBe(true);
+    expect(htmx.ajax).toHaveBeenCalledTimes(1);
+    expect(htmx.ajax).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/show-and-sells/e1/print',
+      { target: body, source: dialog, swap: 'innerHTML' },
+    );
+
+    document.getElementById('p2')!.click();
+    expect(htmx.ajax).toHaveBeenCalledTimes(2);
+    expect(htmx.ajax).toHaveBeenLastCalledWith('get', '/api/ui/datasets/show-and-sells/e1/print', expect.any(Object));
+
+    document.getElementById('p3')!.click();
+    document.getElementById('p4')!.click();
+    document.getElementById('p5')!.click();
+    expect(htmx.ajax).toHaveBeenCalledTimes(2);
+
+    // Window event paths: explicit detail URL, non-string detail URL fallback, missing detail fallback.
+    window.dispatchEvent(
+      new CustomEvent('kw:open-print-sheets', { detail: { printUrl: '/api/ui/show-and-sells/e1/print?sheet=pay' } }),
+    );
+    expect(htmx.ajax).toHaveBeenCalledTimes(3);
+    window.dispatchEvent(new CustomEvent('kw:open-print-sheets', { detail: { printUrl: 42 } }));
+    expect(htmx.ajax).toHaveBeenCalledTimes(4);
+    window.dispatchEvent(new CustomEvent('kw:open-print-sheets'));
+    expect(htmx.ajax).toHaveBeenCalledTimes(5);
+
+    // Missing body element skips ajax but still opens dialog.
+    vi.mocked(htmx.ajax).mockRejectedValueOnce(new Error('network down'));
+    window.dispatchEvent(
+      new CustomEvent('kw:open-print-sheets', { detail: { printUrl: '/api/ui/show-and-sells/e1/print' } }),
+    );
+    await Promise.resolve();
+    body.remove();
+    window.dispatchEvent(new CustomEvent('kw:open-print-sheets'));
+    expect(htmx.ajax).toHaveBeenCalledTimes(6);
+
+    dialog.setAttribute('data-print-url', 'https://evil.example/bad');
+    window.dispatchEvent(new CustomEvent('kw:open-print-sheets'));
+    expect(htmx.ajax).toHaveBeenCalledTimes(6);
+
+    dialog.remove();
+    window.dispatchEvent(new CustomEvent('kw:open-print-sheets'));
+
+    // Cleanup removes the window listener.
+    const otherDialog = document.createElement('dialog');
+    otherDialog.id = 'kw-print-sheets-dialog';
+    document.body.appendChild(otherDialog);
+    cleanup();
+    cleanup = installFormInteractions();
+    window.dispatchEvent(new CustomEvent('kw:open-print-sheets'));
+    expect(htmx.ajax).toHaveBeenCalledTimes(6);
+  });
+
+  it('recomputes live Work Confirmation total minutes on input within work forms', () => {
+    document.body.innerHTML =
+      '<form data-work-minutes-form>' +
+      '<input type="number" data-work-minutes-input value="30">' +
+      '<input type="number" data-work-minutes-input value="45">' +
+      '<input type="number" data-work-minutes-input value="abc">' +
+      '<input type="text" name="other">' +
+      '<span data-work-total-minutes></span>' +
+      '</form>' +
+      '<div id="outside-work"></div>';
+
+    const first = document.querySelectorAll<HTMLInputElement>('[data-work-minutes-input]')[0];
+    first.value = '20';
+    first.dispatchEvent(new Event('input', { bubbles: true }));
+    const slot = document.querySelector('[data-work-total-minutes]')!;
+    expect(slot.textContent).toBe('Total Confirmed Minutes: 65');
+
+    // Any input inside the form recomputes from current minute inputs.
+    document.querySelector<HTMLInputElement>('input[name="other"]')!.dispatchEvent(
+      new Event('input', { bubbles: true }),
+    );
+    expect(slot.textContent).toBe('Total Confirmed Minutes: 65');
+
+    // Input outside a work form does nothing; missing inner slot falls back to document-level slot.
+    document.getElementById('outside-work')!.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('[data-work-minutes-form] span[data-work-total-minutes]')!.remove();
+    const docSlot = document.createElement('div');
+    docSlot.setAttribute('data-work-total-minutes', '');
+    document.body.appendChild(docSlot);
+    first.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(docSlot.textContent).toBe('Total Confirmed Minutes: 65');
+
+    // When neither inner nor document slot exists, nothing throws.
+    docSlot.remove();
+    first.dispatchEvent(new Event('input', { bubbles: true }));
+  });
 });
