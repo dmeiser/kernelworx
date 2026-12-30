@@ -11,6 +11,7 @@ vi.mock('htmx.org', () => ({
   default: {
     ajax: vi.fn().mockResolvedValue(undefined),
     trigger: vi.fn(),
+    process: vi.fn(),
     config: {},
   },
 }));
@@ -1912,5 +1913,480 @@ describe('shell/formInteractions', () => {
     addedRemove.click();
     expect(keyInput.value).not.toBe(afterReAddKey);
     expect(form.dataset.idemRotated).toBe('1');
+  });
+
+  const stubDialogMethods = (dialog: HTMLDialogElement) => {
+    const showModal = vi.fn(() => {
+      dialog.open = true;
+    });
+    const close = vi.fn(() => {
+      dialog.open = false;
+    });
+    Object.defineProperties(dialog, {
+      showModal: { value: showModal, configurable: true },
+      close: { value: close, configurable: true },
+    });
+    return { showModal, close };
+  };
+
+  it('refreshes only the unit tab panel for /tab/ refresh URLs and falls back to full root otherwise', async () => {
+    vi.mocked(htmx.ajax).mockClear();
+    const main = document.createElement('main');
+    main.id = bridge.MAIN_CONTENT_ID;
+    main.innerHTML =
+      '<div id="kw-unit-detail-root" data-refresh-url="/api/ui/units/u1/tab/payments">' +
+      '<div id="kw-unit-tab-panel"><p>Panel body</p></div></div>';
+    document.body.appendChild(main);
+    const root = document.getElementById('kw-unit-detail-root')!;
+    const panel = document.getElementById('kw-unit-tab-panel')!;
+    const seedSpy = vi.spyOn(router, 'seedTargetRenderSeq');
+
+    main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    await vi.waitFor(() => expect(htmx.ajax).toHaveBeenCalledTimes(1));
+    expect(htmx.trigger).toHaveBeenCalledWith(panel, 'htmx:abort');
+    expect(seedSpy).toHaveBeenCalledWith(panel, expect.any(Number));
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/units/u1/tab/payments', {
+      target: panel,
+      source: panel,
+      swap: 'innerHTML',
+    });
+    expect(document.getElementById('kw-unit-tab-panel')).toBe(panel);
+
+    vi.mocked(htmx.ajax).mockClear();
+    root.removeAttribute('data-refresh-url');
+    panel.setAttribute('data-refresh-url', '/api/ui/units/u1/tab/access');
+    main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    await vi.waitFor(() => expect(htmx.ajax).toHaveBeenCalledTimes(1));
+    expect(htmx.ajax).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/units/u1/tab/access',
+      expect.objectContaining({ target: panel, source: panel }),
+    );
+
+    vi.mocked(htmx.ajax).mockClear();
+    panel.setAttribute('data-refresh-url', 'https://evil.example/api/ui/units/u1/tab/access');
+    main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    panel.removeAttribute('data-refresh-url');
+    root.setAttribute('data-refresh-url', '/api/ui/units/u1/tab/access');
+    panel.remove();
+    main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    await vi.waitFor(() => expect(htmx.ajax).toHaveBeenCalledTimes(1));
+    expect(htmx.ajax).toHaveBeenCalledWith(
+      'get',
+      '/api/ui/units/u1/tab/access',
+      expect.objectContaining({ target: main, source: root }),
+    );
+
+    vi.mocked(htmx.ajax).mockClear();
+    root.remove();
+    main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    expect(htmx.ajax).not.toHaveBeenCalled();
+
+    main.innerHTML = '<div id="kw-unit-detail-root"></div>';
+    main.dispatchEvent(new CustomEvent('kw:unit-detail-refresh', { bubbles: true }));
+    expect(htmx.ajax).not.toHaveBeenCalled();
+  });
+
+  it('wires stock dialog triggers with OCC version, labels, cleared fields, and idempotency keys', () => {
+    document.body.innerHTML =
+      '<dialog id="kw-stock-adjust-dialog"><form>' +
+      '<input name="productId" value="old"><input name="expectedVersion" value="0">' +
+      '<input name="quantity" value="5"><input name="quantityDelta" value="3">' +
+      '<div class="kw-field--floating kw-field--filled"><textarea name="reason">stale</textarea></div>' +
+      '<input name="idempotencyKey" value="seed-key">' +
+      '<div data-dialog-error><span>old error</span></div>' +
+      '<div data-stock-dialog-product></div><div data-stock-dialog-current></div>' +
+      '</form></dialog>' +
+      '<button data-open-stock-dialog="kw-stock-adjust-dialog" ' +
+      'data-product-id="p-1" data-expected-version="4" data-product-name="Kernel Bar" data-current-on-order="7">Open</button>' +
+      '<button data-open-stock-dialog="missing-dialog">Missing</button>' +
+      '<button data-open-stock-dialog="">Empty</button>' +
+      '<div id="not-a-dialog"></div>' +
+      '<button data-open-stock-dialog="not-a-dialog">Not dialog</button>';
+
+    const dialog = document.getElementById('kw-stock-adjust-dialog') as HTMLDialogElement;
+    const { showModal } = stubDialogMethods(dialog);
+    const trigger = document.querySelector<HTMLButtonElement>('[data-open-stock-dialog="kw-stock-adjust-dialog"]')!;
+    trigger.click();
+    expect(dialog.open).toBe(true);
+    expect(showModal).toHaveBeenCalledTimes(1);
+    expect(dialog.querySelector<HTMLInputElement>('input[name="productId"]')!.value).toBe('p-1');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="expectedVersion"]')!.value).toBe('4');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="quantity"]')!.value).toBe('');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="quantityDelta"]')!.value).toBe('');
+    expect(dialog.querySelector<HTMLTextAreaElement>('textarea[name="reason"]')!.value).toBe('');
+    expect(dialog.querySelector('.kw-field--filled')).toBeNull();
+    expect(dialog.querySelector('[data-stock-dialog-product]')!.textContent).toBe('Kernel Bar');
+    expect(dialog.querySelector('[data-stock-dialog-current]')!.textContent).toBe('7');
+    expect(dialog.querySelector('[data-dialog-error]')!.childNodes).toHaveLength(0);
+    const key = dialog.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!.value;
+    expect(key).not.toBe('seed-key');
+    expect(key.length).toBeGreaterThan(8);
+
+    document.querySelector<HTMLButtonElement>('[data-open-stock-dialog="missing-dialog"]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-open-stock-dialog=""]')!.click();
+    document.querySelector<HTMLButtonElement>('[data-open-stock-dialog="not-a-dialog"]')!.click();
+    expect(showModal).toHaveBeenCalledTimes(1);
+
+    vi.stubGlobal('crypto', { randomUUID: undefined });
+    dialog.querySelector('form')!.innerHTML = '<input name="idempotencyKey" value="">';
+    dialog.close();
+    trigger.click();
+    const fallbackKey = dialog.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!.value;
+    expect(fallbackKey).toMatch(/^kw-\d+-/);
+    vi.unstubAllGlobals();
+
+    dialog.close();
+    dialog.querySelector('form')!.innerHTML = '<input name="idempotencyKey" value="keep-none">';
+    trigger.click();
+    expect(dialog.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')).not.toBeNull();
+
+    document.body.innerHTML =
+      '<button id="bare-v3" data-open-stock-dialog="bare-dialog" data-version="3">Open</button>' +
+      '<button id="bare-nov" data-open-stock-dialog="bare-dialog">No version</button>' +
+      '<dialog id="bare-dialog"><form>' +
+      '<input name="productId"><input name="expectedVersion" value="old">' +
+      '</form></dialog>';
+    const bareDialog = document.getElementById('bare-dialog') as HTMLDialogElement;
+    stubDialogMethods(bareDialog);
+    document.getElementById('bare-v3')!.click();
+    expect(bareDialog.open).toBe(true);
+    expect(bareDialog.querySelector<HTMLInputElement>('input[name="productId"]')!.value).toBe('');
+    expect(bareDialog.querySelector<HTMLInputElement>('input[name="expectedVersion"]')!.value).toBe('3');
+    document.getElementById('bare-nov')!.click();
+    expect(bareDialog.querySelector<HTMLInputElement>('input[name="expectedVersion"]')!.value).toBe('');
+  });
+
+  it('wires custody issue dialog reset, idempotency, and balance version sync on open and change', () => {
+    document.body.innerHTML =
+      '<dialog id="kw-issue-custody-dialog"><form>' +
+      '<input name="quantity" value="9"><textarea name="reason">r</textarea>' +
+      '<input type="hidden" name="token" value="keep">' +
+      '<input name="idempotencyKey" value="old-key">' +
+      '<input name="expectedBalanceVersion" value="0">' +
+      '<div data-dialog-error><b>bad</b></div>' +
+      '<select name="productId">' +
+      '<option value="" >None</option>' +
+      '<option value="p1" data-version="3">P1</option>' +
+      '<option value="p2" data-version="8" selected>P2</option>' +
+      '</select>' +
+      '<select name="profileId"><option value="s1" selected>S1</option></select>' +
+      '</form></dialog>' +
+      '<button data-open-custody-issue-dialog>Issue</button>';
+
+    const trigger = document.querySelector<HTMLButtonElement>('[data-open-custody-issue-dialog]')!;
+    trigger.click();
+    const dialog = document.getElementById('kw-issue-custody-dialog') as HTMLDialogElement;
+    expect(dialog.open).toBe(true);
+    expect(dialog.querySelector<HTMLInputElement>('input[name="quantity"]')!.value).toBe('');
+    expect(dialog.querySelector<HTMLTextAreaElement>('textarea[name="reason"]')!.value).toBe('');
+    expect(dialog.querySelector<HTMLInputElement>('input[name="token"]')!.value).toBe('keep');
+    expect(dialog.querySelector('[data-dialog-error]')!.childNodes).toHaveLength(0);
+    expect(dialog.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!.value).not.toBe('old-key');
+    const versionInput = dialog.querySelector<HTMLInputElement>('input[name="expectedBalanceVersion"]')!;
+    expect(versionInput.value).toBe('8');
+
+    const productSelect = dialog.querySelector<HTMLSelectElement>('select[name="productId"]')!;
+    productSelect.value = 'p1';
+    productSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(versionInput.value).toBe('3');
+
+    productSelect.value = '';
+    productSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(versionInput.value).toBe('');
+
+    dialog.querySelector<HTMLSelectElement>('select[name="profileId"]')!
+      .dispatchEvent(new Event('change', { bubbles: true }));
+    expect(versionInput.value).toBe('');
+
+    versionInput.remove();
+    productSelect.value = 'p1';
+    productSelect.dispatchEvent(new Event('change', { bubbles: true }));
+
+    dialog.innerHTML = '<input name="quantity" value="4">';
+    trigger.click();
+    expect(dialog.querySelector<HTMLInputElement>('input[name="quantity"]')!.value).toBe('');
+
+    document.body.innerHTML = '<button data-open-custody-issue-dialog>Orphan</button>';
+    document.querySelector<HTMLButtonElement>('button')!.click();
+    expect(document.querySelector('dialog')).toBeNull();
+  });
+
+  it('wires fulfill dialog post URL, source reset, remaining max/value, and summary safely', () => {
+    document.body.innerHTML =
+      '<dialog id="kw-fulfill-line-dialog"><form hx-post="/api/ui/original">' +
+      '<input name="lineItemId" value="old"><input name="expectedFulfillmentVersion" value="0">' +
+      '<input name="quantity" type="number" min="1" max="50" value="50">' +
+      '<select name="source"><option value="" selected>Choose</option><option value="KERNEL_STOCK">Stock</option></select>' +
+      '<textarea name="reason">old</textarea><input name="idempotencyKey" value="seed">' +
+      '<div data-dialog-error><span>err</span></div><div data-fulfill-dialog-summary></div>' +
+      '</form></dialog>' +
+      '<button id="ful-btn" data-open-fulfill-dialog data-post-url="/api/ui/inventory/fulfill" ' +
+      'data-line-item-id="li-9" data-expected-version="2" data-remaining="12" data-summary="Line summary">Fulfill</button>' +
+      '<button id="evil-btn" data-open-fulfill-dialog data-post-url="https://evil.example/api/ui/fulfill">Evil</button>' +
+      '<button id="api-v1-btn" data-open-fulfill-dialog data-post-url="/api/v1/fulfill">V1</button>';
+
+    const btn = document.getElementById('ful-btn')!;
+    btn.click();
+    const dialog = document.getElementById('kw-fulfill-line-dialog') as HTMLDialogElement;
+    const form = dialog.querySelector('form')!;
+    expect(dialog.open).toBe(true);
+    expect(form.getAttribute('hx-post')).toBe('/api/ui/inventory/fulfill');
+    expect(form.querySelector<HTMLInputElement>('input[name="lineItemId"]')!.value).toBe('li-9');
+    expect(form.querySelector<HTMLInputElement>('input[name="expectedFulfillmentVersion"]')!.value).toBe('2');
+    const qty = form.querySelector<HTMLInputElement>('input[name="quantity"]')!;
+    expect(qty.max).toBe('12');
+    expect(qty.value).toBe('12');
+    expect(form.querySelector<HTMLSelectElement>('select[name="source"]')!.value).toBe('');
+    expect(form.querySelector<HTMLTextAreaElement>('textarea[name="reason"]')!.value).toBe('');
+    expect(dialog.querySelector('[data-dialog-error]')!.childNodes).toHaveLength(0);
+    expect(dialog.querySelector('[data-fulfill-dialog-summary]')!.textContent).toBe('Line summary');
+    expect(form.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!.value).not.toBe('seed');
+    expect(htmx.process).toHaveBeenCalledWith(form);
+
+    dialog.removeAttribute('open');
+    document.getElementById('evil-btn')!.click();
+    document.getElementById('api-v1-btn')!.click();
+    expect(form.getAttribute('hx-post')).toBe('/api/ui/inventory/fulfill');
+    expect(dialog.open).toBe(false);
+
+    dialog.innerHTML = '';
+    btn.click();
+    expect(dialog.open).toBe(false);
+
+    dialog.innerHTML = '<form></form>';
+    btn.click();
+    expect(dialog.open).toBe(true);
+
+    document.body.innerHTML = '<button data-open-fulfill-dialog data-post-url="/api/ui/ok">Only button</button>';
+    document.querySelector<HTMLButtonElement>('button')!.click();
+    expect(document.querySelector('dialog')).toBeNull();
+  });
+
+  it('wires reverse dialog post URL, required reason reset, and summary safely', () => {
+    document.body.innerHTML =
+      '<dialog id="kw-reverse-fulfillment-dialog"><form>' +
+      '<input name="expectedFulfillmentVersion" value="0">' +
+      '<textarea name="reason">prior</textarea><input name="idempotencyKey" value="seed">' +
+      '<div data-dialog-error>err</div><div data-reverse-dialog-summary></div>' +
+      '</form></dialog>' +
+      '<button id="rev-btn" data-open-reverse-dialog data-post-url="/api/ui/inventory/reverse" ' +
+      'data-fulfillment-version="6" data-summary="Reverse line">Reverse</button>' +
+      '<button id="rev-ver-btn" data-open-reverse-dialog data-post-url="/api/ui/inventory/reverse" data-version="9">V</button>' +
+      '<button id="rev-bad-btn" data-open-reverse-dialog data-post-url="/api/ui-bad/reverse">Bad</button>';
+
+    document.getElementById('rev-btn')!.click();
+    const dialog = document.getElementById('kw-reverse-fulfillment-dialog') as HTMLDialogElement;
+    const form = dialog.querySelector('form')!;
+    expect(dialog.open).toBe(true);
+    expect(form.getAttribute('hx-post')).toBe('/api/ui/inventory/reverse');
+    expect(form.querySelector<HTMLInputElement>('input[name="expectedFulfillmentVersion"]')!.value).toBe('6');
+    expect(form.querySelector<HTMLTextAreaElement>('textarea[name="reason"]')!.value).toBe('');
+    expect(dialog.querySelector('[data-dialog-error]')!.childNodes).toHaveLength(0);
+    expect(dialog.querySelector('[data-reverse-dialog-summary]')!.textContent).toBe('Reverse line');
+    expect(form.querySelector<HTMLInputElement>('input[name="idempotencyKey"]')!.value).not.toBe('seed');
+    expect(htmx.process).toHaveBeenCalledWith(form);
+
+    dialog.removeAttribute('open');
+    document.getElementById('rev-ver-btn')!.click();
+    expect(form.querySelector<HTMLInputElement>('input[name="expectedFulfillmentVersion"]')!.value).toBe('9');
+
+    dialog.removeAttribute('open');
+    document.getElementById('rev-bad-btn')!.click();
+    expect(dialog.open).toBe(false);
+
+    form.remove();
+    document.getElementById('rev-btn')!.click();
+    expect(dialog.open).toBe(false);
+
+    document.body.innerHTML = '<button data-open-reverse-dialog data-post-url="/api/ui/rev">Only button</button>';
+    document.querySelector<HTMLButtonElement>('button')!.click();
+    expect(document.querySelector('dialog')).toBeNull();
+  });
+
+  it('closes open hx-post dialogs after successful requests and keeps them open on failures', () => {
+    document.body.innerHTML =
+      '<dialog id="d-open" open><form hx-post="/api/ui/save"><input name="quantity" value="7"></form></dialog>' +
+      '<dialog id="d-closed"><form hx-post="/api/ui/save"></form></dialog>' +
+      '<form hx-post="/api/ui/outside"></form>' +
+      '<dialog id="d-no-hx" open><form></form></dialog>';
+    const openDialog = document.getElementById('d-open') as HTMLDialogElement;
+    const closedDialog = document.getElementById('d-closed') as HTMLDialogElement;
+    const { close: closeOpen } = stubDialogMethods(openDialog);
+    const { close: closeClosed } = stubDialogMethods(closedDialog);
+    const openForm = openDialog.querySelector('form')!;
+
+    openForm.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { successful: true } }));
+    expect(closeOpen).toHaveBeenCalledTimes(1);
+    openDialog.setAttribute('open', '');
+
+    openForm.dispatchEvent(
+      new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { successful: false, xhr: { status: 409 } } }),
+    );
+    expect(closeOpen).toHaveBeenCalledTimes(1);
+    expect(openForm.querySelector<HTMLInputElement>('input')!.value).toBe('7');
+
+    openForm.dispatchEvent(
+      new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { successful: false, xhr: { status: 500 } } }),
+    );
+    expect(closeOpen).toHaveBeenCalledTimes(1);
+
+    openForm.dispatchEvent(new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { xhr: { status: 200 } } }));
+    expect(closeOpen).toHaveBeenCalledTimes(2);
+
+    document.getElementById('d-no-hx')!.querySelector('form')!.dispatchEvent(
+      new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { successful: true } }),
+    );
+    document.querySelector('#d-closed form')!.dispatchEvent(
+      new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { successful: true } }),
+    );
+    expect(closeClosed).not.toHaveBeenCalled();
+    expect(closeOpen).toHaveBeenCalledTimes(2);
+    document.querySelector('body > form[hx-post]')!.dispatchEvent(
+      new CustomEvent('htmx:afterRequest', { bubbles: true, detail: { successful: true } }),
+    );
+    expect(closeOpen).toHaveBeenCalledTimes(2);
+    expect(closeClosed).not.toHaveBeenCalled();
+  });
+
+  it('protects locked order lines from removal and strips lock state on cloned rows', () => {
+    document.body.innerHTML =
+      '<div id="kw-order-editor-page"><button data-add-line-item>Add</button>' +
+      '<table><tbody data-line-items-body>' +
+      '<tr data-line-item-row data-locked-line="true">' +
+      '<td><input type="hidden" name="lineItemId" value="li-1">' +
+      '<input type="hidden" name="productId" value="p1">' +
+      '<div class="kw-select-sizer"><select name="productId" disabled><option value="p1" data-price-cents="500" selected>P1</option></select></div>' +
+      '<span class="kw-line-locked-caption">2 fulfilled</span></td>' +
+      '<td><input name="quantity" min="2" value="2"></td><td>$5.00</td><td>$10.00</td>' +
+      '<td><button type="button" data-remove-line-item>Remove</button></td></tr>' +
+      '<tr data-line-item-row>' +
+      '<td><input type="hidden" name="lineItemId" value="li-2"><select name="productId"><option value="p2" data-price-cents="300" selected>P2</option></select></td>' +
+      '<td><input name="quantity" min="1" value="1"></td><td>$3.00</td><td>$3.00</td>' +
+      '<td><button type="button" data-remove-line-item>Remove</button></td></tr>' +
+      '</tbody></table></div>';
+
+    const body = document.querySelector('[data-line-items-body]')!;
+    const removeBtns = body.querySelectorAll<HTMLButtonElement>('[data-remove-line-item]');
+    removeBtns[1].click();
+    expect(body.querySelectorAll('tr')).toHaveLength(1);
+    expect(body.querySelector<HTMLButtonElement>('[data-remove-line-item]')!.disabled).toBe(true);
+
+    document.querySelector<HTMLButtonElement>('[data-add-line-item]')!.click();
+    let rows = body.querySelectorAll<HTMLTableRowElement>('tr[data-line-item-row]');
+    expect(rows).toHaveLength(2);
+    expect(rows[1].querySelector<HTMLButtonElement>('[data-remove-line-item]')!.disabled).toBe(false);
+
+    // Single unlocked row alongside a locked row still disables only the locked row's button.
+    rows[1].remove();
+    expect(body.querySelector<HTMLButtonElement>('[data-remove-line-item]')!.disabled).toBe(true);
+
+    // Fresh two-row fixture with locked first row and unlocked second row.
+    const freshBody = body;
+    freshBody.innerHTML =
+      '<tr data-line-item-row data-locked-line="true">' +
+      '<td><input type="hidden" name="lineItemId" value="li-1">' +
+      '<input type="hidden" name="productId" value="p1">' +
+      '<div class="kw-select-sizer"><select name="productId" disabled><option value="p1" data-price-cents="500" selected>P1</option></select></div>' +
+      '<span class="kw-line-locked-caption">2 fulfilled</span></td>' +
+      '<td><input name="quantity" min="2" value="2"></td><td>$5.00</td><td>$10.00</td>' +
+      '<td><button type="button" data-remove-line-item>Remove</button></td></tr>' +
+      '<tr data-line-item-row>' +
+      '<td><input type="hidden" name="lineItemId" value="li-2"><select name="productId"><option value="p2" data-price-cents="300" selected>P2</option></select></td>' +
+      '<td><input name="quantity" min="1" value="1"></td><td>$3.00</td><td>$3.00</td>' +
+      '<td><button type="button" data-remove-line-item>Remove</button></td></tr>';
+
+    document.querySelector<HTMLButtonElement>('[data-add-line-item]')!.click();
+    rows = body.querySelectorAll<HTMLTableRowElement>('tr[data-line-item-row]');
+    expect(rows).toHaveLength(3);
+    const firstBtn = rows[0].querySelector<HTMLButtonElement>('[data-remove-line-item]')!;
+    expect(firstBtn.disabled).toBe(true);
+    expect(rows[1].querySelector<HTMLButtonElement>('[data-remove-line-item]')!.disabled).toBe(false);
+
+    firstBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(body.querySelectorAll('tr')).toHaveLength(3);
+
+    const clone = rows[2];
+    expect(clone.hasAttribute('data-locked-line')).toBe(false);
+    const cloneSelect = clone.querySelector<HTMLSelectElement>('select[name="productId"]')!;
+    expect(cloneSelect.disabled).toBe(false);
+    expect(cloneSelect.value).toBe('');
+    expect(clone.querySelector('input[type="hidden"][name="productId"]')).toBeNull();
+    expect(clone.querySelector('.kw-line-locked-caption')).toBeNull();
+    expect(clone.querySelector<HTMLInputElement>('input[name="quantity"]')!.min).toBe('1');
+    expect(clone.querySelector<HTMLInputElement>('input[name="quantity"]')!.value).toBe('1');
+    expect(clone.querySelector<HTMLInputElement>('input[name="lineItemId"]')!.value).toBe('');
+  });
+
+  it('syncs and opens order payment QR preview for safe QR URLs only', () => {
+    const qrUrl = 'https://bucket.s3.amazonaws.com/qr.png';
+    const buildDom = (selectedValue: string) => {
+      document.body.innerHTML =
+        `<select id="kw-order-payment-method">` +
+        `<option value="cash"${selectedValue === 'cash' ? ' selected' : ''}>Cash</option>` +
+        `<option value="venmo" data-qr-url="${qrUrl}"${selectedValue === 'venmo' ? ' selected' : ''}>Venmo</option>` +
+        `<option value="bad" data-qr-url="https://evil.example/qr.png"${selectedValue === 'bad' ? ' selected' : ''}>Bad</option>` +
+        `</select>` +
+        '<button id="kw-order-payment-qr-btn" data-open-order-payment-qr hidden>View QR</button>' +
+        '<dialog id="kw-order-payment-qr-dialog"><h6 id="kw-order-payment-qr-title"></h6><img id="kw-order-payment-qr-img"></dialog>';
+    };
+
+    cleanup();
+    buildDom('venmo');
+    cleanup = installFormInteractions();
+    const btn = document.getElementById('kw-order-payment-qr-btn') as HTMLButtonElement;
+    expect(btn.hidden).toBe(false);
+
+    const select = document.getElementById('kw-order-payment-method') as HTMLSelectElement;
+    select.value = 'bad';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(btn.hidden).toBe(true);
+
+    select.value = 'venmo';
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { bubbles: true }));
+    expect(btn.hidden).toBe(false);
+
+    btn.click();
+    const dialog = document.getElementById('kw-order-payment-qr-dialog') as HTMLDialogElement;
+    const { showModal } = stubDialogMethods(dialog);
+    dialog.removeAttribute('open');
+    btn.click();
+    expect(showModal).toHaveBeenCalledTimes(1);
+    const img = document.getElementById('kw-order-payment-qr-img') as HTMLImageElement;
+    expect(img.src).toBe(qrUrl);
+    expect(img.alt).toBe('Venmo QR Code');
+    expect(document.getElementById('kw-order-payment-qr-title')!.textContent).toBe('Venmo QR Code');
+
+    select.value = 'bad';
+    btn.click();
+    expect(showModal).toHaveBeenCalledTimes(1);
+
+    select.value = 'venmo';
+    dialog.close();
+    document.getElementById('kw-order-payment-qr-img')!.remove();
+    document.getElementById('kw-order-payment-qr-title')!.remove();
+    btn.click();
+    expect(showModal).toHaveBeenCalledTimes(2);
+
+    select.innerHTML = '<option value="">Empty</option>';
+    btn.click();
+    expect(showModal).toHaveBeenCalledTimes(2);
+
+    select.remove();
+    document.dispatchEvent(new Event('change', { bubbles: true }));
+    btn.click();
+    expect(showModal).toHaveBeenCalledTimes(2);
+
+    buildDom('cash');
+    expect((document.getElementById('kw-order-payment-qr-btn') as HTMLButtonElement).hidden).toBe(true);
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { bubbles: true }));
+    expect((document.getElementById('kw-order-payment-qr-btn') as HTMLButtonElement).hidden).toBe(true);
+
+    document.body.innerHTML = '<div id="kw-order-payment-qr-btn"></div>';
+    document.getElementById('kw-order-payment-qr-btn')!.dispatchEvent(new Event('change', { bubbles: true }));
+    document.body.dispatchEvent(new CustomEvent('htmx:afterSwap', { bubbles: true }));
+    expect(document.getElementById('kw-order-payment-qr-btn')!.hasAttribute('hidden')).toBe(true);
   });
 });

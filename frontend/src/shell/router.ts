@@ -334,14 +334,22 @@ function normalizeDynamicIds(pathname: string): string {
 }
 
 const UC_LEGACY_TAB_MAP = new Map<string, string>([
-  ['overview', 'overview'],
-  ['inventory', 'inventory'],
-  ['fulfillment', 'fulfillment'],
+  ['stock', 'stock'],
+  ['inventory', 'stock'],
   ['show-sells', 'show-sells'],
   ['showSells', 'show-sells'],
+  ['custody', 'custody'],
+  ['orders', 'orders'],
+  ['fulfillment', 'orders'],
+  ['credits', 'credits'],
+  ['movements', 'movements'],
   ['we-owe', 'we-owe'],
   ['weOwe', 'we-owe'],
-  ['reports', 'reports'],
+]);
+
+const UC_LEGACY_SEGMENT_MAP = new Map<string, string>([
+  ['inventory', 'stock'],
+  ['fulfillment', 'orders'],
 ]);
 
 function legacyUnitTabPath(segments: string[], tab: string): string | null {
@@ -349,10 +357,31 @@ function legacyUnitTabPath(segments: string[], tab: string): string | null {
   return UNIT_DETAIL_TABS.has(tab) ? `/units/${segments[1]}/${tab}` : null;
 }
 
+function legacyUcSpecialTarget(unitId: string, ucId: string, tab: string): string | null {
+  if (tab === 'overview') return `/units/${unitId}/campaigns`;
+  if (tab === 'reports') return `/campaign-reports/unit/${unitId}/${ucId}`;
+  return null;
+}
+
 function legacyUcTabPath(segments: string[], tab: string): string | null {
   if (segments.length !== 4 || segments[2] !== 'campaigns') return null;
+  const special = legacyUcSpecialTarget(segments[1], segments[3], tab);
+  if (special) return special;
   const mapped = UC_LEGACY_TAB_MAP.get(tab);
   return mapped ? `/units/${segments[1]}/campaigns/${segments[3]}/${mapped}` : null;
+}
+
+function legacyUcSegmentPath(segments: string[]): string | null {
+  if (segments.length !== 5 || segments[0] !== 'units' || segments[2] !== 'campaigns') return null;
+  const suffix = segments[4];
+  return (
+    legacyUcSpecialTarget(segments[1], segments[3], suffix) ??
+    legacyUcMappedPath(segments[1], segments[3], UC_LEGACY_SEGMENT_MAP.get(suffix))
+  );
+}
+
+function legacyUcMappedPath(unitId: string, ucId: string, mapped: string | undefined): string | null {
+  return mapped ? `/units/${unitId}/campaigns/${ucId}/${mapped}` : null;
 }
 
 function legacySsTabPath(segments: string[], tab: string): string | null {
@@ -426,9 +455,14 @@ function normalizeCreateCampaignSearch(pathname: string, search: string): string
   return next ? `?${next}` : '';
 }
 
+function normalizeLegacyUcRoute(pathname: string, search: string): string | null {
+  const segments = pathname.split('/').filter((s) => s.length > 0);
+  return legacyUcSegmentPath(segments) ?? normalizeLegacyQueryRoute(pathname, search);
+}
+
 export function normalizeCanonicalUrl(pathname: string, search: string, hash: string): string {
   const cleanInputPath = trimTrailingSlashes(stripUrlExtras(pathname));
-  const legacyPath = normalizeLegacyQueryRoute(cleanInputPath, search);
+  const legacyPath = normalizeLegacyUcRoute(cleanInputPath, search);
   const finalPath = normalizeDynamicIds(legacyPath ?? cleanInputPath);
   const finalSearch = legacyPath ? '' : normalizeCreateCampaignSearch(cleanInputPath, search);
   return `${finalPath}${finalSearch}${hash}`;
@@ -449,12 +483,13 @@ function normalizeShellKey(rawKey: string): string {
 }
 
 const UNIT_CAMPAIGN_TAB_ROUTES = {
-  overview: (uid: string, ucId: string) => `/api/ui/units/${uid}/campaigns/${ucId}`,
-  inventory: (_uid: string, ucId: string) => `/api/ui/inventory/unit-campaigns/${ucId}/panel`,
-  fulfillment: (_uid: string, ucId: string) => `/api/ui/inventory/unit-campaigns/${ucId}/fulfillment`,
+  stock: (_uid: string, ucId: string) => `/api/ui/inventory/unit-campaigns/${ucId}/stock`,
   'show-sells': (_uid: string, ucId: string) => `/api/ui/show-and-sells/unit-campaigns/${ucId}`,
+  custody: (_uid: string, ucId: string) => `/api/ui/inventory/unit-campaigns/${ucId}/custody`,
+  orders: (_uid: string, ucId: string) => `/api/ui/inventory/unit-campaigns/${ucId}/fulfillment`,
+  credits: (uid: string, ucId: string) => `/api/ui/units/${uid}/campaigns/${ucId}/credits`,
+  movements: (_uid: string, ucId: string) => `/api/ui/inventory/unit-campaigns/${ucId}/movements`,
   'we-owe': (_uid: string, ucId: string) => `/api/ui/show-and-sells/unit-campaigns/${ucId}/we-owe`,
-  reports: (_uid: string, ucId: string) => `/api/ui/datasets/unit-campaigns/${ucId}/reports`,
 } satisfies Record<string, (uid: string, ucId: string) => string>;
 
 type UnitCampaignTab = keyof typeof UNIT_CAMPAIGN_TAB_ROUTES;
@@ -588,7 +623,7 @@ const PATTERN_MATCHERS: Array<(pathname: string) => ResolvedRoute | null> = [
   matchShowAndSellRoute,
   matchUnitCampaignTabRoute,
   (p) =>
-    matchRegex(p, /^\/units\/([^/]+)\/campaigns\/([^/]+)\/?$/, (m) => buildUnitCampaignRoute(m[1], m[2], 'overview')),
+    matchRegex(p, /^\/units\/([^/]+)\/campaigns\/([^/]+)\/?$/, (m) => buildUnitCampaignRoute(m[1], m[2], 'stock')),
   matchUnitDetailTabRoute,
   (p) =>
     matchRegex(p, /^\/units\/([^/]+)\/?$/, (m) => buildUnitDetailRoute(m[1], 'settings')),

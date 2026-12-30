@@ -217,59 +217,11 @@ describe('shell/router', () => {
     });
     expect(resolveRoute('/units/UNIT%231/campaigns/UC%232')).toEqual({
       kind: 'authed',
-      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=overview',
-      apiPath: '/api/ui/units/1/campaigns/2',
+      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=stock',
+      apiPath: '/api/ui/inventory/unit-campaigns/2/stock',
       panelId: 'kw-uc-tab-panel',
       shellKey: 'UNIT#1|UC#2',
-      activeTab: 'overview',
-    });
-    expect(resolveRoute('/units/UNIT%231/campaigns/UC%232/overview')).toEqual({
-      kind: 'authed',
-      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=overview',
-      apiPath: '/api/ui/units/1/campaigns/2',
-      panelId: 'kw-uc-tab-panel',
-      shellKey: 'UNIT#1|UC#2',
-      activeTab: 'overview',
-    });
-    expect(resolveRoute('/units/UNIT%231/campaigns/UC%232/inventory')).toEqual({
-      kind: 'authed',
-      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=inventory',
-      apiPath: '/api/ui/inventory/unit-campaigns/2/panel',
-      panelId: 'kw-uc-tab-panel',
-      shellKey: 'UNIT#1|UC#2',
-      activeTab: 'inventory',
-    });
-    expect(resolveRoute('/units/UNIT%231/campaigns/UC%232/fulfillment')).toEqual({
-      kind: 'authed',
-      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=fulfillment',
-      apiPath: '/api/ui/inventory/unit-campaigns/2/fulfillment',
-      panelId: 'kw-uc-tab-panel',
-      shellKey: 'UNIT#1|UC#2',
-      activeTab: 'fulfillment',
-    });
-    expect(resolveRoute('/units/UNIT#1/campaigns/UC#2/inventory')).toEqual({
-      kind: 'authed',
-      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=inventory',
-      apiPath: '/api/ui/inventory/unit-campaigns/2/panel',
-      panelId: 'kw-uc-tab-panel',
-      shellKey: 'UNIT#1|UC#2',
-      activeTab: 'inventory',
-    });
-    expect(resolveRoute('/units/1/campaigns/2/show-sells')).toEqual({
-      kind: 'authed',
-      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=show-sells',
-      apiPath: '/api/ui/show-and-sells/unit-campaigns/2',
-      panelId: 'kw-uc-tab-panel',
-      shellKey: 'UNIT#1|UC#2',
-      activeTab: 'show-sells',
-    });
-    expect(resolveRoute('/units/UNIT%231/campaigns/UC%232/we-owe')).toEqual({
-      kind: 'authed',
-      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=we-owe',
-      apiPath: '/api/ui/show-and-sells/unit-campaigns/2/we-owe',
-      panelId: 'kw-uc-tab-panel',
-      shellKey: 'UNIT#1|UC#2',
-      activeTab: 'we-owe',
+      activeTab: 'stock',
     });
     expect(resolveRoute('/units/u1/campaigns/uc2/show-sells/ev3')).toEqual({
       kind: 'authed',
@@ -278,14 +230,6 @@ describe('shell/router', () => {
       panelId: 'kw-ss-tab-panel',
       shellKey: 'ss|UNIT#u1|UC#uc2|EVENT#ev3',
       activeTab: 'slots',
-    });
-    expect(resolveRoute('/units/UNIT%231/campaigns/UC%232/reports')).toEqual({
-      kind: 'authed',
-      shellPath: '/api/ui/units/1/campaigns/2/shell?tab=reports',
-      apiPath: '/api/ui/datasets/unit-campaigns/2/reports',
-      panelId: 'kw-uc-tab-panel',
-      shellKey: 'UNIT#1|UC#2',
-      activeTab: 'reports',
     });
     for (const tab of ['slots', 'allocations', 'sales', 'print', 'finalization', 'report']) {
       const apiPath =
@@ -394,13 +338,13 @@ describe('shell/router', () => {
       const target = (opts as { target: HTMLElement }).target;
       target.innerHTML = '<div data-kw-unit-campaign-panel></div>';
     });
-    await renderCurrentRoute('/units/u1/campaigns/uc1/inventory');
+    await renderCurrentRoute('/units/u1/campaigns/uc1/stock');
     expect(htmx.ajax).toHaveBeenCalledWith(
       'get',
-      '/api/ui/units/u1/campaigns/uc1/shell?tab=inventory',
+      '/api/ui/units/u1/campaigns/uc1/shell?tab=stock',
       expect.anything(),
     );
-    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/inventory/unit-campaigns/uc1/panel', expect.anything());
+    expect(htmx.ajax).toHaveBeenCalledWith('get', '/api/ui/inventory/unit-campaigns/uc1/stock', expect.anything());
 
     vi.mocked(htmx.ajax).mockClear();
     vi.mocked(htmx.ajax).mockImplementationOnce(async (_verb, _url, opts) => {
@@ -1191,9 +1135,9 @@ describe('shell/router', () => {
     main.innerHTML =
       '<div data-kw-shell-key="UNIT#1|UC#2">' +
       '<div role="tablist">' +
-      '<button type="button" role="tab" data-kw-tab="overview" aria-selected="true" class="kw-tab kw-tab--active"></button>' +
-      '<button type="button" role="tab" data-kw-tab="inventory" aria-selected="false" class="kw-tab"></button>' +
-      '<button type="button" role="tab" data-kw-tab="fulfillment" aria-selected="false" class="kw-tab"></button>' +
+      '<button type="button" role="tab" data-kw-tab="custody" aria-selected="true" class="kw-tab kw-tab--active"></button>' +
+      '<button type="button" role="tab" data-kw-tab="stock" aria-selected="false" class="kw-tab"></button>' +
+      '<button type="button" role="tab" data-kw-tab="orders" aria-selected="false" class="kw-tab"></button>' +
       '</div>' +
       '<div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div>' +
       '</div>';
@@ -1202,24 +1146,24 @@ describe('shell/router', () => {
     const panel = document.getElementById('kw-uc-tab-panel')!;
     const ajaxSpy = vi.spyOn(htmx, 'ajax').mockResolvedValue(undefined);
 
-    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/stock');
     expect(ajaxSpy).toHaveBeenCalledTimes(1);
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/inventory/unit-campaigns/2/panel',
+      '/api/ui/inventory/unit-campaigns/2/stock',
       expect.objectContaining({ target: panel, swap: 'innerHTML' }),
     );
-    const invTab = shellRoot.querySelector('[data-kw-tab="inventory"]')!;
-    const overviewTab = shellRoot.querySelector('[data-kw-tab="overview"]')!;
-    const fulfillTab = shellRoot.querySelector('[data-kw-tab="fulfillment"]')!;
+    const stockTab = shellRoot.querySelector('[data-kw-tab="stock"]')!;
+    const custodyTab = shellRoot.querySelector('[data-kw-tab="custody"]')!;
+    const ordersTab = shellRoot.querySelector('[data-kw-tab="orders"]')!;
     expect(main.querySelector('[data-kw-shell-key]')).toBe(shellRoot);
-    expect(invTab.getAttribute('aria-selected')).toBe('true');
-    expect(invTab.classList.contains('kw-tab--active')).toBe(true);
-    expect(overviewTab.getAttribute('aria-selected')).toBe('false');
-    expect(overviewTab.classList.contains('kw-tab--active')).toBe(false);
+    expect(stockTab.getAttribute('aria-selected')).toBe('true');
+    expect(stockTab.classList.contains('kw-tab--active')).toBe(true);
+    expect(custodyTab.getAttribute('aria-selected')).toBe('false');
+    expect(custodyTab.classList.contains('kw-tab--active')).toBe(false);
 
     ajaxSpy.mockClear();
-    window.history.replaceState({}, '', '/units/UNIT%231/campaigns/UC%232/fulfillment');
+    window.history.replaceState({}, '', '/units/UNIT%231/campaigns/UC%232/orders');
     window.dispatchEvent(new PopStateEvent('popstate'));
     await vi.waitFor(() => {
       expect(ajaxSpy).toHaveBeenCalledWith(
@@ -1230,8 +1174,8 @@ describe('shell/router', () => {
     });
     expect(ajaxSpy).toHaveBeenCalledTimes(1);
     expect(main.querySelector('[data-kw-shell-key]')).toBe(shellRoot);
-    expect(fulfillTab.getAttribute('aria-selected')).toBe('true');
-    expect(invTab.getAttribute('aria-selected')).toBe('false');
+    expect(ordersTab.getAttribute('aria-selected')).toBe('true');
+    expect(stockTab.getAttribute('aria-selected')).toBe('false');
   });
 
   it('aborts stale Unit Campaign tab request and refetches shell on key mismatch or missing panel', async () => {
@@ -1239,8 +1183,8 @@ describe('shell/router', () => {
     const main = frame.querySelector('main')!;
     main.innerHTML =
       '<div data-kw-shell-key="UNIT#1|UC#2">' +
-      '<button type="button" role="tab" data-kw-tab="inventory"></button>' +
-      '<button type="button" role="tab" data-kw-tab="fulfillment"></button>' +
+      '<button type="button" role="tab" data-kw-tab="stock"></button>' +
+      '<button type="button" role="tab" data-kw-tab="orders"></button>' +
       '<div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div>' +
       '</div>';
     document.getElementById('app')!.appendChild(frame);
@@ -1254,21 +1198,21 @@ describe('shell/router', () => {
         }),
     );
 
-    const firstTab = renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
+    const firstTab = renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/stock');
     await vi.waitFor(() => expect(typeof resolveSlow).toBe('function'));
     const firstSeq = getCurrentRenderSeq();
     ajaxSpy.mockResolvedValueOnce(undefined);
-    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/fulfillment');
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/orders');
     expect(getCurrentRenderSeq()).toBeGreaterThan(firstSeq);
     expect(triggerSpy).toHaveBeenCalledWith(panel, 'htmx:abort');
     resolveSlow();
     await firstTab;
 
     ajaxSpy.mockClear();
-    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%2399/overview');
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%2399/credits');
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/units/1/campaigns/99/shell?tab=overview',
+      '/api/ui/units/1/campaigns/99/shell?tab=credits',
       expect.objectContaining({ target: main }),
     );
 
@@ -1276,29 +1220,29 @@ describe('shell/router', () => {
     main.innerHTML =
       '<div data-uc-shell-key="UNIT#1|UC#2"><div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div></div>';
     ajaxSpy.mockClear();
-    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/stock');
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/units/1/campaigns/2/shell?tab=inventory',
+      '/api/ui/units/1/campaigns/2/shell?tab=stock',
       expect.objectContaining({ target: main }),
     );
 
     // Retired data-uc-tab attribute is ignored when syncing mounted tabs.
     main.innerHTML =
       '<div data-kw-shell-key="UNIT#1|UC#2">' +
-      '<button type="button" role="tab" data-uc-tab="inventory" aria-selected="false"></button>' +
+      '<button type="button" role="tab" data-uc-tab="stock" aria-selected="false"></button>' +
       '<div id="kw-uc-tab-panel" data-kw-unit-campaign-panel></div>' +
       '</div>';
     ajaxSpy.mockClear();
-    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
-    expect(main.querySelector('[data-uc-tab="inventory"]')!.getAttribute('aria-selected')).toBe('false');
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/stock');
+    expect(main.querySelector('[data-uc-tab="stock"]')!.getAttribute('aria-selected')).toBe('false');
 
     main.innerHTML = '<div data-kw-shell-key="UNIT#1|UC#2"></div>';
     ajaxSpy.mockClear();
-    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/inventory');
+    await renderCurrentRoute('/units/UNIT%231/campaigns/UC%232/stock');
     expect(ajaxSpy).toHaveBeenCalledWith(
       'get',
-      '/api/ui/units/1/campaigns/2/shell?tab=inventory',
+      '/api/ui/units/1/campaigns/2/shell?tab=stock',
       expect.objectContaining({ target: main }),
     );
   });
@@ -1465,6 +1409,31 @@ describe('shell/router', () => {
     expect(stripIdPrefix('CAMP%232')).toBe('2');
   });
 
+  it('resolves the 7 canonical Unit Campaign tabs and rejects retired tab routes', () => {
+    const ucTabs: Array<[string, string]> = [
+      ['stock', '/api/ui/inventory/unit-campaigns/2/stock'],
+      ['show-sells', '/api/ui/show-and-sells/unit-campaigns/2'],
+      ['custody', '/api/ui/inventory/unit-campaigns/2/custody'],
+      ['orders', '/api/ui/inventory/unit-campaigns/2/fulfillment'],
+      ['credits', '/api/ui/units/1/campaigns/2/credits'],
+      ['movements', '/api/ui/inventory/unit-campaigns/2/movements'],
+      ['we-owe', '/api/ui/show-and-sells/unit-campaigns/2/we-owe'],
+    ];
+    for (const [tab, apiPath] of ucTabs) {
+      expect(resolveRoute(`/units/UNIT%231/campaigns/UC%232/${tab}`)).toEqual({
+        kind: 'authed',
+        shellPath: `/api/ui/units/1/campaigns/2/shell?tab=${tab}`,
+        apiPath,
+        panelId: 'kw-uc-tab-panel',
+        shellKey: 'UNIT#1|UC#2',
+        activeTab: tab,
+      });
+    }
+    for (const legacy of ['overview', 'inventory', 'fulfillment', 'reports']) {
+      expect(resolveRoute(`/units/UNIT%231/campaigns/UC%232/${legacy}`)).toEqual({ kind: 'unknown' });
+    }
+  });
+
   it('normalizeCanonicalUrl rewrites legacy query routes and strips dynamic ID prefixes', () => {
     for (const tab of ['settings', 'access', 'payments', 'campaigns']) {
       expect(normalizeCanonicalUrl('/units/UNIT%23u1', `?tab=${tab}`, '')).toBe(`/units/u1/${tab}`);
@@ -1477,19 +1446,30 @@ describe('shell/router', () => {
     const ucBase = '/units/UNIT%23u1/campaigns/UC%23uc1';
     expect(normalizeCanonicalUrl(ucBase, '', '')).toBe('/units/u1/campaigns/uc1');
     for (const [rawTab, mapped] of [
-      ['overview', 'overview'],
-      ['inventory', 'inventory'],
-      ['fulfillment', 'fulfillment'],
+      ['stock', 'stock'],
+      ['inventory', 'stock'],
       ['show-sells', 'show-sells'],
       ['showSells', 'show-sells'],
+      ['custody', 'custody'],
+      ['orders', 'orders'],
+      ['fulfillment', 'orders'],
+      ['credits', 'credits'],
+      ['movements', 'movements'],
       ['we-owe', 'we-owe'],
       ['weOwe', 'we-owe'],
-      ['reports', 'reports'],
     ]) {
       expect(normalizeCanonicalUrl(ucBase, `?tab=${rawTab}`, '')).toBe(
         `/units/u1/campaigns/uc1/${mapped}`,
       );
     }
+    expect(normalizeCanonicalUrl(ucBase, '?tab=overview', '')).toBe('/units/u1/campaigns');
+    expect(normalizeCanonicalUrl(ucBase, '?tab=reports', '')).toBe('/campaign-reports/unit/u1/uc1');
+    expect(normalizeCanonicalUrl(`${ucBase}/inventory`, '', '')).toBe('/units/u1/campaigns/uc1/stock');
+    expect(normalizeCanonicalUrl(`${ucBase}/inventory`, '?foo=bar', '')).toBe('/units/u1/campaigns/uc1/stock');
+    expect(normalizeCanonicalUrl(`${ucBase}/fulfillment`, '', '')).toBe('/units/u1/campaigns/uc1/orders');
+    expect(normalizeCanonicalUrl(`${ucBase}/overview`, '?x=1', '')).toBe('/units/u1/campaigns');
+    expect(normalizeCanonicalUrl(`${ucBase}/reports`, '', '')).toBe('/campaign-reports/unit/u1/uc1');
+    expect(normalizeCanonicalUrl(`${ucBase}/stock`, '', '')).toBe('/units/u1/campaigns/uc1/stock');
     expect(normalizeCanonicalUrl(ucBase, '?tab=nope', '')).toBe('/units/u1/campaigns/uc1?tab=nope');
     expect(normalizeCanonicalUrl('/units/u1/foo/uc1', '?tab=inventory', '')).toBe('/units/u1/foo/uc1?tab=inventory');
     expect(normalizeCanonicalUrl(`${ucBase}/show-sells/EVENT%23e1`, '?tab=sales', '#panel')).toBe(
@@ -1620,6 +1600,36 @@ describe('shell/router', () => {
     expect(window.location.pathname).toBe('/accept-invite/unit-campaign/JC1');
     navigate('https://evil.example/phish');
     expect(window.location.pathname).toBe('/home');
+  });
+
+  it('silently redirects legacy Unit Campaign paths and tab queries via replaceState with zero query strings', async () => {
+    mountRouter();
+    document.getElementById('app')?.appendChild(installMockShellFrame());
+    const replaceSpy = vi.spyOn(window.history, 'replaceState');
+    const cases: Array<[string, string, string]> = [
+      ['/units/u1/campaigns/uc1/inventory', '', '/units/u1/campaigns/uc1/stock'],
+      ['/units/UNIT%23u1/campaigns/UC%23uc1/fulfillment', '?keep=1', '/units/u1/campaigns/uc1/orders'],
+      ['/units/u1/campaigns/uc1/overview', '', '/units/u1/campaigns'],
+      ['/units/u1/campaigns/uc1/reports', '', '/campaign-reports/unit/u1/uc1'],
+      ['/units/u1/campaigns/uc1', '?tab=overview', '/units/u1/campaigns'],
+      ['/units/u1/campaigns/uc1', '?tab=reports', '/campaign-reports/unit/u1/uc1'],
+      ['/units/u1/campaigns/uc1', '?tab=inventory', '/units/u1/campaigns/uc1/stock'],
+      ['/units/u1/campaigns/uc1', '?tab=showSells', '/units/u1/campaigns/uc1/show-sells'],
+      ['/units/u1/campaigns/uc1', '?tab=custody', '/units/u1/campaigns/uc1/custody'],
+      ['/units/u1/campaigns/uc1', '?tab=fulfillment', '/units/u1/campaigns/uc1/orders'],
+      ['/units/u1/campaigns/uc1', '?tab=credits', '/units/u1/campaigns/uc1/credits'],
+      ['/units/u1/campaigns/uc1', '?tab=movements', '/units/u1/campaigns/uc1/movements'],
+      ['/units/u1/campaigns/uc1', '?tab=weOwe', '/units/u1/campaigns/uc1/we-owe'],
+    ];
+    for (const [path, search, expected] of cases) {
+      window.history.replaceState({}, '', `${path}${search}`);
+      replaceSpy.mockClear();
+      await renderCurrentRoute();
+      expect(window.location.pathname).toBe(expected);
+      expect(window.location.search).toBe('');
+      expect(replaceSpy).toHaveBeenCalledWith({}, '', expected);
+    }
+    replaceSpy.mockRestore();
   });
 
   it('reuses 4-tab unit detail shells, distinguishes unit keys from UC keys, and supports panel selectors', async () => {

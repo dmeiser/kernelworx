@@ -6838,3 +6838,162 @@ kw-report-viewer[data-unit-campaign-id] .kw-btn--outlined:active {
   object-fit: contain;
   margin: 0 auto;
 }
+
+.kw-tabs-scrollable {
+  overflow-x: auto;
+  max-width: 100%;
+  white-space: nowrap;
+  scrollbar-width: thin;
+  scrollbar-color: #757575 #f5f5f5;
+}
+
+.kw-tabs-scrollable > .kw-tabs {
+  flex-wrap: nowrap;
+}
+
+.kw-tabs-scrollable:focus-visible {
+  outline: 2px solid #0c57ab;
+  outline-offset: 2px;
+}
+
+.kw-tabs-scrollable::-webkit-scrollbar {
+  height: 8px;
+}
+
+.kw-tabs-scrollable::-webkit-scrollbar-track {
+  background: #f5f5f5;
+}
+
+.kw-tabs-scrollable::-webkit-scrollbar-thumb {
+  background: #757575;
+  border-radius: 4px;
+}
+
+.kw-stock-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.kw-stock-table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.kw-stock-col-sticky {
+  position: sticky;
+  left: 0;
+  background: #ffffff;
+  z-index: 1;
+  box-shadow: 1px 0 0 #e0e0e0;
+}
+
+.kw-stock-col-detail {
+  display: none;
+}
+
+.kw-stock-table--expanded .kw-stock-col-detail {
+  display: table-cell;
+}
+
+.kw-stock-col-compact {
+  display: table-cell;
+}
+
+.kw-stock-table--expanded .kw-stock-col-compact {
+  display: none;
+}
+
+.kw-stock-actions-cell {
+  white-space: nowrap;
+}
+
+.kw-stock-need-cell {
+  color: #1a1a1a;
+  font-weight: 700;
+  background-color: #f5f5f5;
+}
+
+.kw-stock-toolbar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.kw-stock-toolbar-toggle {
+  margin-left: auto;
+}
+
+.kw-custody-scout-card {
+  display: block;
+  background: #ffffff;
+  color: #1a1a1a;
+  border: 1px solid #e0e0e0;
+  border-radius: 4px;
+  padding: 16px;
+}
+
+.kw-alert-amber {
+  background: #fff8e1;
+  color: #6d4c00;
+  border-left: 4px solid #b26a00;
+  padding: 12px 16px;
+  border-radius: 4px;
+}
+
+.kw-movement-delta--pos {
+  color: #1b5e20;
+  font-weight: 600;
+}
+
+.kw-movement-delta--neg {
+  color: #b71c1c;
+  font-weight: 600;
+}
+
+.kw-movement-delta--zero {
+  color: #595959;
+}
+
+.kw-order-payment-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kw-order-payment-row .kw-field {
+  flex: 1 1 auto;
+}
+
+.kw-line-locked-caption {
+  display: block;
+  margin-top: 4px;
+  color: #333333;
+}
+
+.kw-credits-event-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kw-credits-footer {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #e0e0e0;
+  font-weight: 600;
+  color: #1a1a1a;
+}
+
+.kw-order-qr-preview-img {
+  display: block;
+  width: 220px;
+  height: 220px;
+  object-fit: contain;
+  margin: 0 auto;
+}

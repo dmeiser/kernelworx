@@ -2,7 +2,7 @@
 import htmx from 'htmx.org';
 import { getSafeRedirect, isSafeRedirect } from '../lib/redirect';
 import { formatCents } from '../lib/reportExport';
-import { isRootRelativePath, resolveSameOriginPathname } from '../lib/urlSafety';
+import { isRootRelativePath, isSafeQrImageUrl, resolveSameOriginPathname } from '../lib/urlSafety';
 import { clearEl, createCallout, createIcon, el } from './dom';
 import {
   authenticatedFetch,
@@ -195,20 +195,35 @@ function syncLineItemRemoveButtons(tbody: Element): void {
   const single = rows.length <= 1;
   for (const row of rows) {
     const btn = row.querySelector<HTMLButtonElement>('[data-remove-line-item]');
-    if (btn) btn.disabled = single;
+    if (btn) btn.disabled = single || row.dataset.lockedLine === 'true';
+  }
+}
+
+function clearClonedLockMarkers(clone: HTMLTableRowElement): void {
+  delete clone.dataset.lockedLine;
+  for (const hidden of Array.from(clone.querySelectorAll('input[type="hidden"][name="productId"]'))) {
+    hidden.remove();
+  }
+  for (const caption of Array.from(clone.querySelectorAll('.kw-line-locked-caption'))) {
+    caption.remove();
   }
 }
 
 function resetClonedOrderRow(clone: HTMLTableRowElement): void {
+  clearClonedLockMarkers(clone);
   const lineItemId = clone.querySelector<HTMLInputElement>('input[name="lineItemId"]');
   if (lineItemId) lineItemId.value = '';
   const select = clone.querySelector<HTMLSelectElement>('select[name="productId"]');
-  const qty = clone.querySelector<HTMLInputElement>('input[name="quantity"]');
   if (select) {
+    select.disabled = false;
     select.value = '';
     syncSelectSizer(select);
   }
-  if (qty) qty.value = '1';
+  const qty = clone.querySelector<HTMLInputElement>('input[name="quantity"]');
+  if (qty) {
+    qty.min = '1';
+    qty.value = '1';
+  }
   const cells = clone.querySelectorAll('td');
   setCellText(cells, 2, '—');
   setCellText(cells, 3, '$0.00');
@@ -225,11 +240,15 @@ function addOrderLineItem(): void {
   recalcOrderEditor();
 }
 
+function isLineItemRemovalBlocked(tbody: Element, row: HTMLTableRowElement): boolean {
+  if (row.dataset.lockedLine === 'true') return true;
+  return tbody.querySelectorAll('tr[data-line-item-row]').length <= 1;
+}
+
 function removeOrderLineItem(btn: Element): void {
   const tbody = btn.closest('[data-line-items-body]');
-  const row = btn.closest('tr[data-line-item-row]');
-  if (!tbody || !row) return;
-  if (tbody.querySelectorAll('tr[data-line-item-row]').length <= 1) return;
+  const row = btn.closest<HTMLTableRowElement>('tr[data-line-item-row]');
+  if (!tbody || !row || isLineItemRemovalBlocked(tbody, row)) return;
   row.remove();
   syncLineItemRemoveButtons(tbody);
   recalcOrderEditor();
@@ -462,6 +481,193 @@ function reloadAdminCatalogsAfterDelete(target: Element): void {
   }
 }
 
+function attrValue(el: Element, name: string): string {
+  return el.getAttribute(name) ?? '';
+}
+
+function readFirstAttr(el: Element, names: readonly string[]): string {
+  for (const name of names) {
+    const value = el.getAttribute(name);
+    if (value !== null) return value;
+  }
+  return '';
+}
+
+function freshIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `kw-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function setDialogIdempotencyKey(dialog: ParentNode): void {
+  const input = dialog.querySelector<HTMLInputElement>('input[name="idempotencyKey"]');
+  if (input) input.value = freshIdempotencyKey();
+}
+
+function setInputValue(scope: ParentNode, selector: string, value: string): void {
+  const input = scope.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
+  if (input) input.value = value;
+}
+
+function clearDialogFields(scope: ParentNode, selector: string): void {
+  for (const field of Array.from(scope.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(selector))) {
+    field.value = '';
+    field.closest('.kw-field--floating')?.classList.remove('kw-field--filled');
+  }
+}
+
+function clearDialogErrorSlots(dialog: ParentNode): void {
+  for (const slot of Array.from(dialog.querySelectorAll('[data-dialog-error]'))) {
+    clearEl(slot);
+  }
+}
+
+function setSlotText(scope: ParentNode, selector: string, text: string): void {
+  const slot = scope.querySelector<HTMLElement>(selector);
+  if (slot) slot.textContent = text;
+}
+
+function openStockDialogFromTrigger(btn: Element): void {
+  const dialogId = btn.getAttribute('data-open-stock-dialog');
+  const dialog = dialogId ? document.getElementById(dialogId) : null;
+  if (!(dialog instanceof HTMLDialogElement)) return;
+  setInputValue(dialog, 'input[name="productId"]', attrValue(btn, 'data-product-id'));
+  setInputValue(dialog, 'input[name="expectedVersion"]', readFirstAttr(btn, ['data-expected-version', 'data-version']));
+  setSlotText(dialog, '[data-stock-dialog-product]', attrValue(btn, 'data-product-name'));
+  setSlotText(dialog, '[data-stock-dialog-current]', attrValue(btn, 'data-current-on-order'));
+  clearDialogFields(dialog, 'input[name="quantity"], input[name="quantityDelta"], input[name="reason"], textarea[name="reason"]');
+  clearDialogErrorSlots(dialog);
+  setDialogIdempotencyKey(dialog);
+  openModalDialog(dialog);
+}
+
+function syncCustodyBalanceVersion(scope: ParentNode): void {
+  const select = scope.querySelector<HTMLSelectElement>('select[name="productId"]');
+  const input = scope.querySelector<HTMLInputElement>('input[name="expectedBalanceVersion"]');
+  if (!select || !input) return;
+  input.value = select.selectedOptions[0]?.getAttribute('data-version') ?? '';
+}
+
+function handleCustodyProductChange(select: HTMLSelectElement): void {
+  const dialog = select.closest('#kw-issue-custody-dialog');
+  if (!dialog || !select.matches('select[name="productId"]')) return;
+  syncCustodyBalanceVersion(dialog);
+}
+
+function openCustodyIssueDialog(): void {
+  const dialog = document.getElementById('kw-issue-custody-dialog');
+  if (!(dialog instanceof HTMLDialogElement)) return;
+  clearDialogFields(dialog, 'input:not([type="hidden"]), textarea');
+  clearDialogErrorSlots(dialog);
+  setDialogIdempotencyKey(dialog);
+  syncCustodyBalanceVersion(dialog);
+  openModalDialog(dialog);
+}
+
+function resolveDialogFormWithPostUrl(
+  dialogId: string,
+  postUrl: string | null,
+): { dialog: HTMLDialogElement; form: HTMLFormElement } | null {
+  const dialog = document.getElementById(dialogId);
+  if (!(dialog instanceof HTMLDialogElement)) return null;
+  const form = dialog.querySelector('form');
+  if (!form || !isSafeRefreshUrl(postUrl, '/api/ui/')) return null;
+  form.setAttribute('hx-post', postUrl);
+  return { dialog, form };
+}
+
+function openFulfillDialog(btn: Element): void {
+  const resolved = resolveDialogFormWithPostUrl('kw-fulfill-line-dialog', btn.getAttribute('data-post-url'));
+  if (!resolved) return;
+  const { dialog, form } = resolved;
+  setInputValue(form, 'input[name="lineItemId"]', attrValue(btn, 'data-line-item-id'));
+  setInputValue(
+    form,
+    'input[name="expectedFulfillmentVersion"]',
+    readFirstAttr(btn, ['data-expected-version', 'data-fulfillment-version', 'data-version']),
+  );
+  const remaining = attrValue(btn, 'data-remaining');
+  const qty = form.querySelector<HTMLInputElement>('input[name="quantity"]');
+  if (qty) {
+    qty.max = remaining;
+    qty.value = remaining;
+  }
+  const source = form.querySelector<HTMLSelectElement>('select[name="source"]');
+  if (source) source.value = '';
+  clearDialogFields(form, 'input[name="reason"], textarea[name="reason"]');
+  clearDialogErrorSlots(dialog);
+  setDialogIdempotencyKey(dialog);
+  setSlotText(dialog, '[data-fulfill-dialog-summary]', attrValue(btn, 'data-summary'));
+  htmx.process?.(form);
+  openModalDialog(dialog);
+}
+
+function openReverseDialog(btn: Element): void {
+  const resolved = resolveDialogFormWithPostUrl('kw-reverse-fulfillment-dialog', btn.getAttribute('data-post-url'));
+  if (!resolved) return;
+  const { dialog, form } = resolved;
+  setInputValue(
+    form,
+    'input[name="expectedFulfillmentVersion"]',
+    readFirstAttr(btn, ['data-expected-version', 'data-fulfillment-version', 'data-version']),
+  );
+  clearDialogFields(form, 'textarea[name="reason"], input[name="reason"]');
+  clearDialogErrorSlots(dialog);
+  setDialogIdempotencyKey(dialog);
+  setSlotText(dialog, '[data-reverse-dialog-summary]', attrValue(btn, 'data-summary'));
+  htmx.process?.(form);
+  openModalDialog(dialog);
+}
+
+function handleDialogFormAfterRequest(evt: Event): void {
+  if (!(evt.target instanceof Element)) return;
+  const form = evt.target.closest('form[hx-post]');
+  const dialog = form?.closest('dialog[open]');
+  if (!(dialog instanceof HTMLDialogElement)) return;
+  if (isRequestSuccessful((evt as CustomEvent<HtmxAfterRequestDetail>).detail)) {
+    closeModalDialog(dialog);
+  }
+}
+
+function readOrderPaymentMethodOption(): HTMLOptionElement | undefined {
+  const select = document.getElementById('kw-order-payment-method');
+  if (!(select instanceof HTMLSelectElement)) return undefined;
+  return select.selectedOptions[0];
+}
+
+function syncOrderPaymentQrButton(): void {
+  const btn = document.getElementById('kw-order-payment-qr-btn');
+  if (!btn) return;
+  const opt = readOrderPaymentMethodOption();
+  btn.hidden = !isSafeQrImageUrl(opt?.getAttribute('data-qr-url'));
+}
+
+function readOrderPaymentQrSelection(): { url: string; label: string } | null {
+  const opt = readOrderPaymentMethodOption();
+  const url = opt ? opt.getAttribute('data-qr-url') : null;
+  if (!url || !isSafeQrImageUrl(url)) return null;
+  return { url, label: readOptionTextLabel(opt) };
+}
+
+function readOptionTextLabel(opt: HTMLOptionElement | undefined): string {
+  return opt ? (opt.textContent ?? '').trim() : '';
+}
+
+function openOrderPaymentQrDialog(): void {
+  const selection = readOrderPaymentQrSelection();
+  const dialog = document.getElementById('kw-order-payment-qr-dialog');
+  if (!selection || !(dialog instanceof HTMLDialogElement)) return;
+  const img = document.getElementById('kw-order-payment-qr-img');
+  if (img instanceof HTMLImageElement) {
+    img.src = selection.url;
+    img.alt = `${selection.label} QR Code`;
+  }
+  const title = document.getElementById('kw-order-payment-qr-title');
+  if (title) title.textContent = `${selection.label} QR Code`;
+  openModalDialog(dialog);
+}
+
 function isFailedStatus(detail: HtmxAfterRequestDetail | undefined): boolean {
   return (detail?.xhr?.status ?? 0) >= 400;
 }
@@ -509,6 +715,7 @@ function handleAfterRequest(evt: Event): void {
   handleAdminCatalogDeleteAfterRequest(evt);
   handleAdminShareRevokeAfterRequest(evt);
   handleAcceptInviteSettled(evt);
+  handleDialogFormAfterRequest(evt);
 }
 
 function handleAdminUsersRefresh(): void {
@@ -952,6 +1159,11 @@ const CLICK_HANDLERS: readonly [string, (el: Element) => void][] = [
   ['[data-copy-value]', handleCopyClick],
   ['[data-copy-path]', handleCopyPathClick],
   ['[data-dialog-open]', handleDialogOpenTrigger],
+  ['[data-open-stock-dialog]', openStockDialogFromTrigger],
+  ['[data-open-custody-issue-dialog]', openCustodyIssueDialog],
+  ['[data-open-fulfill-dialog]', openFulfillDialog],
+  ['[data-open-reverse-dialog]', openReverseDialog],
+  ['[data-open-order-payment-qr]', openOrderPaymentQrDialog],
 ];
 
 function handleFormClick(evt: MouseEvent): void {
@@ -990,6 +1202,11 @@ function rotateJoinIdempotencyKey(target: Element): void {
 }
 
 function handleChangeEvent(target: Element): void {
+  if (target instanceof HTMLSelectElement) {
+    handleCustodyProductChange(target);
+    if (target.id === 'kw-order-payment-method') syncOrderPaymentQrButton();
+    return;
+  }
   if (target instanceof HTMLInputElement) handleTypedChange(target);
 }
 
@@ -1165,11 +1382,25 @@ function isEventInsideElement(evt: Event, container: Element): boolean {
   return evt.target instanceof Node && container.contains(evt.target);
 }
 
-function resolveUnitDetailRefreshRoot(main: Element): { root: Element; url: string } | null {
+interface UnitDetailRefreshPlan {
+  source: Element;
+  target: HTMLElement;
+  url: string;
+}
+
+function pickUnitDetailRefreshUrl(root: Element, panel: HTMLElement | null): string | null {
+  const rawUrl = root.getAttribute('data-refresh-url') ?? panel?.getAttribute('data-refresh-url') ?? null;
+  return isSafeRefreshUrl(rawUrl, '/api/ui/units/') ? rawUrl : null;
+}
+
+function resolveUnitDetailRefreshRoot(main: HTMLElement): UnitDetailRefreshPlan | null {
   const root = main.querySelector('#kw-unit-detail-root');
-  const rawUrl = root?.getAttribute('data-refresh-url') ?? null;
-  if (!root || !isSafeRefreshUrl(rawUrl, '/api/ui/units/')) return null;
-  return { root, url: rawUrl };
+  if (!root) return null;
+  const panel = root.querySelector<HTMLElement>('#kw-unit-tab-panel');
+  const url = pickUnitDetailRefreshUrl(root, panel);
+  if (!url) return null;
+  if (url.includes('/tab/') && panel) return { source: panel, target: panel, url };
+  return { source: root, target: main, url };
 }
 
 function notifyUnitRefreshError(seq: number, aborted: boolean): void {
@@ -1178,22 +1409,22 @@ function notifyUnitRefreshError(seq: number, aborted: boolean): void {
   }
 }
 
-async function runUnitDetailRefresh(main: HTMLElement, refresh: { root: Element; url: string }): Promise<void> {
+async function runUnitDetailRefresh(refresh: UnitDetailRefreshPlan): Promise<void> {
   const seq = getCurrentRenderSeq();
-  htmx.trigger?.(refresh.root, 'htmx:abort');
+  htmx.trigger?.(refresh.source, 'htmx:abort');
   let aborted = false;
   const onSendAbort = (abortEvt: Event): void => {
-    if (abortEvt.target === refresh.root) aborted = true;
+    if (abortEvt.target === refresh.source) aborted = true;
   };
-  refresh.root.addEventListener('htmx:sendAbort', onSendAbort);
-  seedTargetRenderSeq(main, seq);
+  refresh.source.addEventListener('htmx:sendAbort', onSendAbort);
+  seedTargetRenderSeq(refresh.target, seq);
   try {
-    await htmx.ajax('get', refresh.url, { target: main, source: refresh.root, swap: 'innerHTML' });
-    await awaitPendingTargetRetry(main);
+    await htmx.ajax('get', refresh.url, { target: refresh.target, source: refresh.source, swap: 'innerHTML' });
+    await awaitPendingTargetRetry(refresh.target);
   } catch {
     notifyUnitRefreshError(seq, aborted);
   } finally {
-    refresh.root.removeEventListener('htmx:sendAbort', onSendAbort);
+    refresh.source.removeEventListener('htmx:sendAbort', onSendAbort);
   }
 }
 
@@ -1202,7 +1433,7 @@ function handleUnitDetailRefresh(evt: Event): void {
   if (!main || !isEventInsideElement(evt, main)) return;
   const refresh = resolveUnitDetailRefreshRoot(main);
   if (!refresh) return;
-  void runUnitDetailRefresh(main, refresh);
+  void runUnitDetailRefresh(refresh);
 }
 
 function handleAfterSwap(evt: Event): void {
@@ -1210,6 +1441,7 @@ function handleAfterSwap(evt: Event): void {
   syncPublicSettingsEnable();
   syncAllSlotEditors(document);
   hydrateOriginPaths(document);
+  syncOrderPaymentQrButton();
   const detail = (evt as CustomEvent<HtmxAfterSwapDetail>).detail;
   scheduleRedirectIfPresent(detail?.target ?? document.body);
 }
@@ -1251,6 +1483,7 @@ export function installFormInteractions(): () => void {
   syncCreateCampaignSubmit();
   syncPublicSettingsEnable();
   syncAllSlotEditors(document);
+  syncOrderPaymentQrButton();
   return () => {
     handleAuthCleared();
     document.removeEventListener('click', handleFormClick);

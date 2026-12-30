@@ -12,6 +12,11 @@ export interface CollapsibleState {
   toggle: () => void;
 }
 
+export interface StockTableState {
+  expanded: boolean;
+  toggle: () => void;
+}
+
 export function createDrawerState(): DrawerState {
   return {
     open: false,
@@ -36,7 +41,17 @@ export function createCollapsibleState(): CollapsibleState {
   };
 }
 
+export function createStockTableState(): StockTableState {
+  return {
+    expanded: false,
+    toggle() {
+      this.expanded = !this.expanded;
+    },
+  };
+}
+
 export function registerAlpineComponents(alpine: typeof Alpine): void {
   alpine.data('kwDrawer', () => createDrawerState() as unknown as Record<string, unknown>);
   alpine.data('kwCollapsible', () => createCollapsibleState() as unknown as Record<string, unknown>);
+  alpine.data('kwStockTable', () => createStockTableState() as unknown as Record<string, unknown>);
 }
