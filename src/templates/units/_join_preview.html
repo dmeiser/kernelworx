@@ -1,5 +1,6 @@
 {# cspell:ignore hx kw #}
 {% from 'partials/macros.html' import callout %}
+{% set join_target = '#kw-accept-invite-join-slot' if (embedded is defined and embedded) else '#kw-main-content' %}
 {% if preview_error %}
 {{ callout(preview_error, severity='error') }}
 {% elif preview %}
@@ -13,61 +14,37 @@
   <div id="kw-join-error" class="kw-error-slot"></div>
 
   {% if preview.eligibleProfiles %}
-  {% if preview.hasSelectableProfiles %}
   <form
     class="kw-stack"
+    data-join-submit-form
     hx-post="/api/ui/units/join"
-    hx-target="#kw-main-content"
+    hx-target="{{ join_target }}"
     hx-swap="innerHTML"
     hx-target-404="#kw-join-error"
     hx-target-409="#kw-join-error"
     hx-target-422="#kw-join-error"
   >
     <input type="hidden" name="joinCode" value="{{ preview.joinCode }}">
+    <input type="hidden" name="idempotencyKey" value="{{ idempotency_key | default('') }}">
+    {% if embedded is defined and embedded %}
+    <input type="hidden" name="embedded" value="1">
+    {% endif %}
 
     <div class="kw-field">
       <label class="kw-label" for="kw-join-profile-select">Scout Profile</label>
       <div class="kw-input-box">
-        <select id="kw-join-profile-select" class="kw-select" name="profileId" data-join-profile-select required>
+        <select id="kw-join-profile-select" class="kw-select" name="profileId" required>
           {% for ep in preview.eligibleProfiles %}
-          <option
-            value="{{ ep.profileId }}"
-            data-membership-status="{{ ep.membershipStatus }}"
-            data-membership-campaign-id="{{ ep.lockedCampaignId }}"
-            {% if ep.joinMode == 'BLOCKED' %}disabled{% endif %}
-          >
-            {{ ep.sellerName }}{{ ep.statusLabel }}
-          </option>
-          {% endfor %}
-        </select>
-      </div>
-    </div>
-
-    <div class="kw-field">
-      <label class="kw-label" for="kw-join-campaign-select">Scout Campaign (optional)</label>
-      <div class="kw-input-box">
-        <select id="kw-join-campaign-select" class="kw-select" name="campaignId" data-join-campaign-select>
-          <option value="">Create new Scout Campaign</option>
-          {% for ep in preview.eligibleProfiles %}
-          {% if ep.matchingCampaigns %}
-          <optgroup label="{{ ep.sellerName }}" data-profile-id="{{ ep.profileId }}">
-            {% for mc in ep.matchingCampaigns %}
-            <option value="{{ mc.campaignId }}" data-profile-id="{{ ep.profileId }}">{{ mc.campaignName }} ({{ mc.campaignYear }})</option>
-            {% endfor %}
-          </optgroup>
-          {% endif %}
+          <option value="{{ ep.profileId | url_id }}">{{ ep.sellerName }} ({{ 'Owner' if ep.isOwner else 'Shared' }}){{ ep.statusLabel }}</option>
           {% endfor %}
         </select>
       </div>
     </div>
 
     <div>
-      <button type="submit" class="kw-btn kw-btn--primary">Join Unit Campaign</button>
+      <button type="submit" class="kw-btn kw-btn--primary">Join Campaign</button>
     </div>
   </form>
-  {% else %}
-  {{ callout('Your eligible Scout Profiles cannot rejoin this Unit Campaign because their original Scout Campaigns were deleted, changed catalog, or joined another Unit Campaign.', severity='warning') }}
-  {% endif %}
   {% else %}
   {{ callout('You need a Scout Profile with Owner or WRITE access before joining this Unit Campaign.', severity='info') }}
   <div>

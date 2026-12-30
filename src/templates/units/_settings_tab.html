@@ -1,0 +1,150 @@
+{# cspell:ignore endcall hx kw #}
+{% from 'partials/macros.html' import callout %}
+{% from 'units/detail_shell.html' import unit_detail_header %}
+<div class="kw-stack kw-stack--lg">
+  <section class="kw-paper kw-paper--padded" aria-labelledby="kw-unit-settings-heading">
+    <h2 id="kw-unit-settings-heading" class="kw-h6 kw-gutter-bottom">Unit Settings</h2>
+
+    {% if unit.duplicateMetadataWarning %}
+    <div class="kw-mb-2">
+      {{ callout(
+        'Another Unit shares the same type, unit number, city, and state. Review these details to confirm this Unit is distinct.',
+        severity='warning',
+        title='Similar Unit details'
+      ) }}
+    </div>
+    {% endif %}
+
+    <div id="kw-unit-settings-error" class="kw-error-slot kw-mb-2">
+      {% if settings_error %}
+      <div class="kw-callout kw-callout--error" role="alert">{{ settings_error }}</div>
+      {% endif %}
+    </div>
+
+    <form
+      class="kw-stack"
+      hx-post="/api/ui/units/{{ unit.unitId | url_id }}"
+      hx-target="#kw-unit-tab-panel"
+      hx-swap="innerHTML"
+      hx-target-409="#kw-unit-settings-error"
+      hx-target-422="#kw-unit-settings-error"
+    >
+      <input type="hidden" name="expectedVersion" value="{{ unit.version }}">
+      <div class="kw-grid-2">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-unit-settings-type">Unit Type</label>
+          <div class="kw-input-box">
+            <select id="kw-unit-settings-type" class="kw-select" name="unitType" required>
+              {% for ut in unit_types %}
+              <option value="{{ ut }}"{% if ut == unit.unitType %} selected{% endif %}>{{ ut }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-unit-settings-number">Unit Number</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-unit-settings-number"
+              class="kw-input"
+              type="number"
+              name="unitNumber"
+              min="1"
+              step="1"
+              value="{{ unit.unitNumber }}"
+              required
+            >
+          </div>
+        </div>
+      </div>
+
+      <div class="kw-grid-2">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-unit-settings-city">City</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-unit-settings-city"
+              class="kw-input"
+              type="text"
+              name="city"
+              maxlength="100"
+              value="{{ unit.city }}"
+              required
+            >
+          </div>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-unit-settings-state">State</label>
+          <div class="kw-input-box">
+            <select id="kw-unit-settings-state" class="kw-select" name="state" required>
+              {% for st in us_states %}
+              <option value="{{ st }}"{% if st == unit.state %} selected{% endif %}>{{ st }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="kw-grid-2">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-unit-settings-display-name">Display Name (optional)</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-unit-settings-display-name"
+              class="kw-input"
+              type="text"
+              name="displayName"
+              maxlength="120"
+              value="{{ unit.displayName }}"
+            >
+          </div>
+          <p class="kw-caption">Leave blank to reset to "{{ unit.unitType }} {{ unit.unitNumber }}".</p>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-unit-settings-timezone">Timezone</label>
+          <div class="kw-input-box">
+            <input
+              id="kw-unit-settings-timezone"
+              class="kw-input"
+              type="text"
+              name="timezone"
+              value="{{ unit.timezone }}"
+              required
+            >
+          </div>
+          <p class="kw-caption">Schedules for this unit's campaigns are interpreted in this timezone.</p>
+        </div>
+      </div>
+
+      <div class="kw-grid-2">
+        <div class="kw-field">
+          <label class="kw-label" for="kw-unit-settings-split">Default Split</label>
+          <div class="kw-input-box">
+            <select id="kw-unit-settings-split" class="kw-select" name="splitDefault">
+              {% for value, label in split_defaults %}
+              <option value="{{ value }}"{% if value == unit.splitDefault %} selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        <div class="kw-field">
+          <label class="kw-label" for="kw-unit-settings-basis">Council Need Basis</label>
+          <div class="kw-input-box">
+            <select id="kw-unit-settings-basis" class="kw-select" name="councilNeedBasis">
+              {% for value, label in council_need_bases %}
+              <option value="{{ value }}"{% if value == unit.councilNeedBasis %} selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="kw-row kw-row--right">
+        <button type="submit" class="kw-btn kw-btn--primary">Save Unit Settings</button>
+      </div>
+    </form>
+  </section>
+</div>
+{% if include_oob_header is defined and include_oob_header %}
+{{ unit_detail_header(unit, oob=True) }}
+{% endif %}

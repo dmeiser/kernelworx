@@ -1,22 +1,22 @@
-{# cspell:ignore kw urlencode #}
-<div role="alert" class="kw-callout kw-callout--success kw-unit-callout kw-unit-callout--success">
-  {{ icon('SuccessOutlined', class_name='kw-icon kw-callout__icon') }}
-  <div class="kw-callout__body kw-stack kw-stack--sm">
-    <div class="kw-body1">
-      {% if already_admin %}
-      You are already a Unit Admin for <strong>{{ display_name }}</strong>.
-      {% else %}
-      Unit Admin invite accepted. You now manage <strong>{{ display_name }}</strong>.
-      {% endif %}
-    </div>
-    <div>
-      <a
-        href="/units/{{ unit_id | urlencode }}"
-        data-nav="/units/{{ unit_id | urlencode }}"
-        class="kw-btn kw-btn--text kw-btn--sm kw-unit-callout__link"
-      >
-        Open Unit
-      </a>
+{# cspell:ignore kw #}
+<div
+  class="kw-unit-redeem-success"
+  data-auto-redirect="/units/{{ unit_id | url_id }}"
+  data-redirect-after-ms="2000"
+>
+  <div role="status" class="kw-callout kw-callout--success kw-unit-callout kw-unit-callout--success">
+    <div class="kw-callout__body kw-stack kw-stack--sm">
+      <div class="kw-body1">Successfully accepted! You are now a Unit Admin.</div>
+      {% if display_name is defined and display_name %}<p class="kw-body2 kw-text-muted">{{ display_name }}</p>{% endif %}
+      <div>
+        <a
+          href="/units/{{ unit_id | url_id }}"
+          data-nav="/units/{{ unit_id | url_id }}"
+          class="kw-btn kw-btn--text kw-btn--sm kw-unit-callout__link"
+        >
+          Open Unit
+        </a>
+      </div>
     </div>
   </div>
 </div>

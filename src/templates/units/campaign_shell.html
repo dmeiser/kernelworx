@@ -4,14 +4,14 @@
 <div id="kw-uc-shell-header" class="kw-stack kw-stack--lg"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
   {{ breadcrumbs([
     {'label': 'Units', 'href': '/units'},
-    {'label': unit.displayName, 'href': '/units/' ~ (unit.unitId | urlencode)},
+    {'label': unit.displayName, 'href': '/units/' ~ (unit.unitId | url_id)},
     {'label': campaign.campaignName ~ ' ' ~ campaign.campaignYear}
   ]) }}
 
   {% call page_header(
     campaign.campaignName ~ ' (' ~ campaign.campaignYear ~ ')',
     subtitle='Catalog: ' ~ campaign.catalogName,
-    back_href='/units/' ~ (unit.unitId | urlencode),
+    back_href='/units/' ~ (unit.unitId | url_id),
     back_aria_label='Back to ' ~ unit.displayName
   ) %}
     {% if campaign.isActive %}
@@ -34,7 +34,7 @@
       aria-selected="{{ 'true' if active_tab == 'overview' else 'false' }}"
       aria-controls="kw-uc-tab-panel"
       class="kw-tab{{ ' kw-tab--active' if active_tab == 'overview' else '' }}"
-      data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}"
+      data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}"
       data-kw-tab="overview"
     >Overview</button>
     <button
@@ -44,7 +44,7 @@
       aria-selected="{{ 'true' if active_tab == 'inventory' else 'false' }}"
       aria-controls="kw-uc-tab-panel"
       class="kw-tab{{ ' kw-tab--active' if active_tab == 'inventory' else '' }}"
-      data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/inventory"
+      data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}/inventory"
       data-kw-tab="inventory"
     >Inventory &amp; Custody</button>
     <button
@@ -54,7 +54,7 @@
       aria-selected="{{ 'true' if active_tab == 'fulfillment' else 'false' }}"
       aria-controls="kw-uc-tab-panel"
       class="kw-tab{{ ' kw-tab--active' if active_tab == 'fulfillment' else '' }}"
-      data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/fulfillment"
+      data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}/fulfillment"
       data-kw-tab="fulfillment"
     >Order Fulfillment</button>
     <button
@@ -64,7 +64,7 @@
       aria-selected="{{ 'true' if active_tab == 'show-sells' else 'false' }}"
       aria-controls="kw-uc-tab-panel"
       class="kw-tab{{ ' kw-tab--active' if active_tab == 'show-sells' else '' }}"
-      data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/show-sells"
+      data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}/show-sells"
       data-kw-tab="show-sells"
     >Show &amp; Sells</button>
     <button
@@ -74,7 +74,7 @@
       aria-selected="{{ 'true' if active_tab == 'we-owe' else 'false' }}"
       aria-controls="kw-uc-tab-panel"
       class="kw-tab{{ ' kw-tab--active' if active_tab == 'we-owe' else '' }}"
-      data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/we-owe"
+      data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}/we-owe"
       data-kw-tab="we-owe"
     >We Owe</button>
     <button
@@ -84,7 +84,7 @@
       aria-selected="{{ 'true' if active_tab == 'reports' else 'false' }}"
       aria-controls="kw-uc-tab-panel"
       class="kw-tab{{ ' kw-tab--active' if active_tab == 'reports' else '' }}"
-      data-nav="/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/reports"
+      data-nav="/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}/reports"
       data-kw-tab="reports"
     >Reports</button>
   </div>

@@ -24,7 +24,7 @@
         </button>
       </div>
       <form
-        hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}"
+        hx-post="/api/ui/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}"
         hx-target="#kw-uc-tab-panel"
         hx-swap="innerHTML"
         hx-target-404="#kw-uc-error"
@@ -41,7 +41,7 @@
 
     <form
       class="kw-unit-inline-form"
-      hx-post="/api/ui/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}"
+      hx-post="/api/ui/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}"
       hx-target="#kw-uc-tab-panel"
       hx-swap="innerHTML"
       hx-target-404="#kw-uc-error"
@@ -112,7 +112,7 @@
               <button
                 type="button"
                 class="kw-btn kw-btn--outlined-danger kw-btn--sm"
-                hx-delete="/api/ui/units/{{ unit.unitId | urlencode }}/campaigns/{{ campaign.unitCampaignId | urlencode }}/members/{{ member.profileId | urlencode }}"
+                hx-delete="/api/ui/units/{{ unit.unitId | url_id }}/campaigns/{{ campaign.unitCampaignId | url_id }}/members/{{ member.profileId | url_id }}?expectedVersion={{ member.version }}"
                 hx-target="#kw-uc-tab-panel"
                 hx-swap="innerHTML"
                 hx-target-404="#kw-uc-error"

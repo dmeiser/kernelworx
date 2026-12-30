@@ -1,0 +1,162 @@
+{# cspell:ignore hx kw #}
+{% from 'partials/macros.html' import callout, chip %}
+<div class="kw-stack kw-stack--lg">
+  <section class="kw-paper kw-paper--padded" aria-labelledby="kw-unit-admins-heading">
+    <div class="kw-row kw-row--between kw-mb-2">
+      <h2 id="kw-unit-admins-heading" class="kw-h6">Unit Admins</h2>
+      {{ chip(admin_count ~ (' Unit Admin' if admin_count == 1 else ' Unit Admins'), variant='default') }}
+    </div>
+    <div id="kw-unit-admins-error" class="kw-error-slot kw-mb-2"></div>
+    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Unit admins table">
+      <table class="kw-table kw-table--compact">
+        <thead class="kw-table-head-muted">
+          <tr>
+            <th scope="col">Admin</th>
+            <th scope="col">Role</th>
+            <th scope="col" class="kw-col-hide-sm">Added</th>
+            <th scope="col" class="kw-text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for admin in admins %}
+          <tr>
+            <td>
+              <div class="kw-body2">
+                {{ admin.email or admin.accountId }}
+                {% if admin.accountId == caller_account_id %}<span class="kw-caption kw-text-muted">(You)</span>{% endif %}
+              </div>
+              {% if admin.givenName or admin.familyName %}
+              <div class="kw-caption">{{ (admin.givenName ~ ' ' ~ admin.familyName).strip() }}</div>
+              {% endif %}
+            </td>
+            <td>{{ chip(admin.role, variant='primary') }}</td>
+            <td class="kw-col-hide-sm">{{ format_date(admin.createdAt) }}</td>
+            <td class="kw-text-right">
+              {% if admin_count > 1 %}
+              <button
+                type="button"
+                class="kw-btn kw-btn--outlined-danger kw-btn--sm"
+                aria-label="Revoke {{ admin.email or admin.accountId }}"
+                hx-delete="/api/ui/units/{{ unit.unitId | url_id }}/admins/{{ admin.accountId | url_id }}"
+                hx-target="#kw-unit-tab-panel"
+                hx-swap="innerHTML"
+                hx-target-409="#kw-unit-admins-error"
+                hx-target-422="#kw-unit-admins-error"
+              >
+                Revoke
+              </button>
+              {% else %}
+              <button
+                type="button"
+                class="kw-btn kw-btn--outlined-danger kw-btn--sm"
+                aria-label="Revoke {{ admin.email or admin.accountId }}"
+                disabled
+              >
+                Revoke
+              </button>
+              <p class="kw-caption">You are the only unit admin, so access cannot be removed. Create an invite so another admin can take over first.</p>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="kw-paper kw-paper--padded" aria-labelledby="kw-unit-invites-heading">
+    <h2 id="kw-unit-invites-heading" class="kw-h6 kw-gutter-bottom">Unit Admin Invites</h2>
+    <div id="kw-unit-invites-error" class="kw-error-slot kw-mb-2"></div>
+    {% if new_invite_code %}
+    <div class="kw-mb-2">
+      {{ callout('New Unit Admin invite code: ' ~ new_invite_code, severity='success') }}
+    </div>
+    {% endif %}
+    {% set invite_limit_reached = (unit.activeInviteCount >= 20) or (invites | length >= 20) %}
+    <form
+      class="kw-unit-inline-form kw-mb-2"
+      hx-post="/api/ui/units/{{ unit.unitId | url_id }}/invites"
+      hx-target="#kw-unit-tab-panel"
+      hx-swap="innerHTML"
+      hx-target-409="#kw-unit-invites-error"
+      hx-target-422="#kw-unit-invites-error"
+    >
+      <div class="kw-field">
+        <label class="kw-label" for="kw-unit-invite-days">Expires In (days)</label>
+        <div class="kw-input-box">
+          <input
+            id="kw-unit-invite-days"
+            class="kw-input"
+            type="number"
+            name="expiresInDays"
+            min="1"
+            max="14"
+            value="7"
+            required
+          >
+        </div>
+      </div>
+      <button type="submit" class="kw-btn kw-btn--primary"{% if invite_limit_reached %} disabled{% endif %}>Create Invite</button>
+    </form>
+    {% if invite_limit_reached %}
+    <p class="kw-caption kw-mb-2">Maximum of 20 active invites reached. Revoke an existing invite to create a new one.</p>
+    {% endif %}
+
+    {% if invites %}
+    <div class="kw-table-wrap kw-table-wrap--borderless" tabindex="0" role="region" aria-label="Unit admin invites table">
+      <table class="kw-table kw-table--compact">
+        <thead class="kw-table-head-muted">
+          <tr>
+            <th scope="col">Invite Code</th>
+            <th scope="col" class="kw-col-hide-sm">Expires</th>
+            <th scope="col" class="kw-text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for inv in invites %}
+          <tr>
+            <td>
+              <code class="kw-mono" data-testid="unit-invite-code">{{ inv.inviteCode }}</code>
+            </td>
+            <td class="kw-col-hide-sm">{{ format_date(inv.expiresAt) }}</td>
+            <td class="kw-text-right">
+              <div class="kw-row kw-row--sm kw-row--right">
+                <button
+                  type="button"
+                  class="kw-btn kw-btn--outlined kw-btn--sm"
+                  data-copy-value="{{ inv.inviteCode }}"
+                >
+                  {{ icon('ContentCopy', class_name='kw-icon kw-icon--sm') }}
+                  <span>Copy Code</span>
+                </button>
+                <button
+                  type="button"
+                  class="kw-btn kw-btn--outlined kw-btn--sm"
+                  data-copy-path="/accept-invite/unit/{{ inv.inviteCode }}"
+                >
+                  <span>Copy Link</span>
+                </button>
+                <button
+                  type="button"
+                  class="kw-btn kw-btn--outlined-danger kw-btn--sm"
+                  aria-label="Revoke invite {{ inv.inviteCode }}"
+                  hx-delete="/api/ui/units/{{ unit.unitId | url_id }}/invites/{{ inv.inviteCode }}"
+                  hx-target="#kw-unit-tab-panel"
+                  hx-swap="innerHTML"
+                  hx-target-409="#kw-unit-invites-error"
+                  hx-target-422="#kw-unit-invites-error"
+                >
+                  Revoke
+                </button>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="kw-body2 kw-text-muted">No active Unit Admin invites.</p>
+    {% endif %}
+  </section>
+</div>

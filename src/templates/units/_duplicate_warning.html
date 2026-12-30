@@ -11,7 +11,7 @@
     </ul>
     <form
       hx-post="{{ submit_url }}"
-      hx-target="#kw-main-content"
+      hx-target="{{ swap_target | default('#kw-main-content') }}"
       hx-swap="innerHTML"
       hx-target-404="{{ error_target }}"
       hx-target-409="{{ error_target }}"

@@ -40,10 +40,11 @@ def _req(
 
 
 def test_us_states_contains_50_states_plus_dc() -> None:
-    assert len(ui_helpers.US_STATES) == 51
-    assert len(set(ui_helpers.US_STATES)) == 51
+    assert len(ui_helpers.US_STATES) == 59
+    assert len(set(ui_helpers.US_STATES)) == 59
     assert "CO" in ui_helpers.US_STATES
-    assert "DC" in ui_helpers.US_STATES
+    for code in ("DC", "PR", "GU", "VI", "AS", "MP", "AE", "AP", "AA"):
+        assert code in ui_helpers.US_STATES
 
 
 def test_parse_form_values_and_request_data() -> None:

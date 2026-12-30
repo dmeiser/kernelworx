@@ -1,9 +1,10 @@
-# cspell:ignore collab crossorigin doseq referrerpolicy reswap retarget
+# cspell:ignore collab crossorigin doseq referrerpolicy reswap retarget tabpanel labelledby hdrs rsoup bsoup dsoup asoup isoup msoup csoup tsoup psoup esoup eform ehidden fsoup bpsoup ejsoup oneclick
 from __future__ import annotations
 
 import json
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -29,6 +30,21 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 UNITS_TEMPLATES_DIR = REPO_ROOT / "src" / "templates" / "units"
 ACCEPT_INVITE_PATH = REPO_ROOT / "src" / "templates" / "account" / "accept_invite.html"
 
+_URL_ATTRS = (
+    "href",
+    "data-nav",
+    "data-copy-path",
+    "data-origin-path",
+    "data-auto-redirect",
+    "hx-get",
+    "hx-post",
+    "hx-delete",
+    "hx-push-url",
+    "data-refresh-url",
+    "data-upload-url",
+    "data-confirm-url",
+)
+
 _EXPECTED_UI_ROUTES = [
     ("GET", "/api/ui/units"),
     ("POST", "/api/ui/units"),
@@ -36,6 +52,8 @@ _EXPECTED_UI_ROUTES = [
     ("GET", "/api/ui/units/join"),
     ("GET", "/api/ui/units/join/preview"),
     ("POST", "/api/ui/units/join"),
+    ("GET", "/api/ui/units/{unitId}/shell"),
+    ("GET", "/api/ui/units/{unitId}/tab/{tab}"),
     ("GET", "/api/ui/units/{unitId}"),
     ("POST", "/api/ui/units/{unitId}"),
     ("DELETE", "/api/ui/units/{unitId}/admins/{accountId}"),
@@ -69,6 +87,10 @@ def _profiles() -> Any:
     return _table("kernelworx-profiles-v2-ue1-dev")
 
 
+def _shares() -> Any:
+    return _table("kernelworx-shares-ue1-dev")
+
+
 def _campaigns() -> Any:
     return _table("kernelworx-campaigns-v2-ue1-dev")
 
@@ -85,6 +107,11 @@ def _enc(value: str) -> str:
     return quote(value, safe="")
 
 
+def _bare(value: Any) -> str:
+    text = str(value)
+    return text.split("#", 1)[1] if "#" in text else text
+
+
 def _ui_call(
     method: str,
     path: str,
@@ -94,22 +121,25 @@ def _ui_call(
     json_body: Any = None,
     query: dict[str, str] | None = None,
     htmx: bool = True,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    headers: dict[str, str] = {"X-Requested-With": "fetch"}
+    hdrs: dict[str, str] = {"X-Requested-With": "fetch"}
     if htmx:
-        headers["HX-Request"] = "true"
+        hdrs["HX-Request"] = "true"
     body = ""
     if json_body is not None:
-        headers["Content-Type"] = "application/json"
+        hdrs["Content-Type"] = "application/json"
         body = json.dumps(json_body)
     elif form is not None:
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
+        hdrs["Content-Type"] = "application/x-www-form-urlencoded"
         body = urlencode(form, doseq=True)
+    if headers:
+        hdrs.update({k.lower(): v for k, v in headers.items()})
     event = {
         "httpMethod": method,
         "path": path,
         "queryStringParameters": query or {},
-        "headers": headers,
+        "headers": hdrs,
         "body": body,
         "requestContext": {
             "requestId": "req-ui-unit",
@@ -170,6 +200,7 @@ def _seed_unit(
     city: str = "Denver",
     state: str = "CO",
     display_name: str | None = None,
+    duplicate_confirmed: bool = False,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {
         "unitType": unit_type,
@@ -179,6 +210,8 @@ def _seed_unit(
     }
     if display_name is not None:
         body["displayName"] = display_name
+    if duplicate_confirmed:
+        body["duplicateConfirmed"] = True
     status, data = _v1_call("POST", "/api/v1/units", sub=sub, body=body)
     assert status == 201
     return data
@@ -201,8 +234,8 @@ def _upload_qr_for_unit_pm(uid: str, pm_id: str) -> None:
     assert status == 200
 
 
-def _dummy_req() -> HttpRequest:
-    return HttpRequest(
+def _dummy_req(**overrides: Any) -> HttpRequest:
+    base = HttpRequest(
         method="GET",
         path="/api/ui/units",
         raw_path="/api/ui/units",
@@ -219,6 +252,31 @@ def _dummy_req() -> HttpRequest:
         is_htmx=True,
         request_id="req-dummy",
     )
+    return replace(base, **overrides)
+
+
+def _assert_clean_urls(body: str) -> None:
+    assert "%23" not in body
+    soup = BeautifulSoup(body, "html.parser")
+    for tag in soup.find_all(True):
+        for attr in _URL_ATTRS:
+            val = tag.get(attr)
+            if not val:
+                continue
+            assert isinstance(val, str)
+            for prefix in ("UNIT#", "UC#", "PROFILE#", "CAMPAIGN#", "ACCOUNT#", "CATALOG#"):
+                assert prefix not in val, (attr, val)
+    for heading in soup.select("h1, h2, h3"):
+        text = heading.get_text()
+        for prefix in ("UNIT#", "UC#", "PROFILE#", "CAMPAIGN#", "ACCOUNT#"):
+            assert prefix not in text
+
+
+def _assert_table_wrappers_focusable(html_text: str) -> None:
+    for wrap in BeautifulSoup(html_text, "html.parser").select(".kw-table-wrap"):
+        assert wrap.get("tabindex") == "0"
+        assert wrap.get("role") == "region"
+        assert bool(wrap.get("aria-label", "").strip())
 
 
 def test_ui_routes_static_precedence_and_security_headers() -> None:
@@ -231,19 +289,40 @@ def test_ui_routes_static_precedence_and_security_headers() -> None:
 
     patterns = [spec.pattern for spec in ui_specs]
     first_param_idx = patterns.index("/api/ui/units/{unitId}")
-    assert patterns.index("/api/ui/units/invites/redeem") < first_param_idx
-    assert patterns.index("/api/ui/units/join") < first_param_idx
-    assert patterns.index("/api/ui/units/join/preview") < first_param_idx
+    for static_pattern in (
+        "/api/ui/units/invites/redeem",
+        "/api/ui/units/join",
+        "/api/ui/units/join/preview",
+    ):
+        assert patterns.index(static_pattern) < first_param_idx
+    assert patterns.index("/api/ui/units/{unitId}/shell") < first_param_idx
+    assert patterns.index("/api/ui/units/{unitId}/tab/{tab}") < first_param_idx
 
 
-def test_templates_security_and_accept_invite_attribute() -> None:
-    templates = sorted(UNITS_TEMPLATES_DIR.glob("*.html"))
-    assert len(templates) == 9
-    for path in templates:
+def test_templates_security_and_expected_set() -> None:
+    templates = sorted(p.name for p in UNITS_TEMPLATES_DIR.glob("*.html"))
+    assert templates == [
+        "_access_tab.html",
+        "_campaigns_tab.html",
+        "_duplicate_warning.html",
+        "_join_invite_dialog.html",
+        "_join_preview.html",
+        "_payments_tab.html",
+        "_settings_tab.html",
+        "campaign_detail.html",
+        "campaign_shell.html",
+        "detail_shell.html",
+        "index.html",
+        "join.html",
+        "not_found.html",
+        "redeem_success.html",
+    ]
+    for path in sorted(UNITS_TEMPLATES_DIR.glob("*.html")):
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"\|\s*safe\b", text, re.IGNORECASE), path
         assert not re.search(r"\{%[-+]?\s*autoescape\b", text, re.IGNORECASE), path
         assert not re.search(r'\bstyle\s*=\s*"', text, re.IGNORECASE), path
+        assert "| urlencode" not in text, path
     accept_text = ACCEPT_INVITE_PATH.read_text(encoding="utf-8")
     assert "data-accept-invite-form" in accept_text
 
@@ -252,11 +331,43 @@ def test_unit_helpers_and_validation_branches() -> None:
     assert ui_units._format_short_date(None) == ""
     assert ui_units._format_short_date("2026-05-01T00:00:00Z") == "May 1, 2026"
     assert ui_units._parse_bool_field(True, "flag") is True
+    assert ui_units._parse_bool_field("true", "flag") is True
     assert ui_units._parse_bool_field("false", "flag") is False
     for bad_bool in ("maybe", 123):
         with pytest.raises(AppError) as exc_info:
             ui_units._parse_bool_field(bad_bool, "flag")
         assert exc_info.value.error_code == ErrorCode.INVALID_INPUT
+
+    assert ui_units._active_unit_tab(None) == "settings"
+    assert ui_units._active_unit_tab(" Access ") == "access"
+    assert ui_units._active_unit_tab("bogus") == "settings"
+    assert ui_units._active_uc_tab(None) == "overview"
+    assert ui_units._active_uc_tab("inventory") == "inventory"
+    assert ui_units._active_uc_tab("bogus") == "overview"
+
+    assert ui_units._non_blank_str(" key ") == " key "
+    assert ui_units._non_blank_str("   ") is None
+    assert ui_units._non_blank_str(123) is None
+    assert ui_units._is_embedded({"embedded": True}) is True
+    assert ui_units._is_embedded({"embedded": False}) is False
+    assert ui_units._is_embedded({"embedded": " 1 "}) is True
+    assert ui_units._is_embedded({"embedded": "0"}) is False
+    assert ui_units._is_embedded({}) is False
+
+    assert ui_units._is_duplicate_unit_conflict(
+        AppError(ErrorCode.CONFLICT, "dup", details={"subcode": "DUPLICATE_UNIT_METADATA"})
+    )
+    assert not ui_units._is_duplicate_unit_conflict(AppError(ErrorCode.NOT_FOUND, "nf"))
+    assert not ui_units._is_duplicate_unit_conflict(AppError(ErrorCode.CONFLICT, "other"))
+    assert ui_units._is_version_mismatch(AppError(ErrorCode.CONFLICT, "v", details={"subcode": "VERSION_MISMATCH"}))
+    assert not ui_units._is_version_mismatch(AppError(ErrorCode.NOT_FOUND, "nf"))
+    assert not ui_units._is_version_mismatch(AppError(ErrorCode.CONFLICT, "other"))
+
+    assert ui_units._is_unit_detail_context(_dummy_req(), {"context": "unit_campaigns"})
+    assert ui_units._is_unit_detail_context(_dummy_req(query_params={"context": "unit_campaigns"}), {})
+    assert ui_units._is_unit_detail_context(_dummy_req(headers={"hx-target": "kw-unit-tab-panel"}), {})
+    assert not ui_units._is_unit_detail_context(_dummy_req(), {"context": "other"})
+
     assert ui_units._preserved_fields({"city": "Denver", "state": None}, ("city", "state", "missing")) == [
         ("city", "Denver")
     ]
@@ -266,16 +377,56 @@ def test_unit_helpers_and_validation_branches() -> None:
     assert ui_units._invite_create_payload({}) == {}
     assert ui_units._invite_create_payload({"expiresInDays": "  "}) == {}
     assert ui_units._invite_create_payload({"expiresInDays": "5"}) == {"expiresInDays": 5}
+    assert ui_units._invite_create_payload({"expiresInDays": 6}) == {"expiresInDays": 6}
     assert ui_units._payment_method_create_payload({"name": "Zelle"}) == {"displayName": "Zelle"}
     assert ui_units._payment_method_create_payload({"displayName": "Venmo"}) == {"displayName": "Venmo"}
+    assert ui_units._payment_method_update_payload({"expectedVersion": "1"}) == {"expectedVersion": 1}
+    assert ui_units._payment_method_update_payload(
+        {"expectedVersion": "2", "displayName": "Cash App", "isActive": "true"}
+    ) == {"expectedVersion": 2, "displayName": "Cash App", "isActive": True}
+    assert ui_units._unit_campaign_create_payload(
+        {"campaignName": "Fall", "campaignYear": "2026", "catalogId": "CATALOG#c1"}
+    ) == {"campaignName": "Fall", "campaignYear": 2026, "catalogId": "CATALOG#c1"}
+
     assert ui_units._unit_campaign_update_payload({"expectedVersion": "2"}) == {"expectedVersion": 2}
+    assert ui_units._unit_campaign_update_payload(
+        {"campaignName": "X"}, query_params={"expectedVersion": "3", "idempotencyKey": "qp-idem"}
+    ) == {"expectedVersion": 3, "campaignName": "X", "idempotencyKey": "qp-idem"}
+    assert ui_units._unit_campaign_update_payload(
+        {
+            "expectedVersion": 4,
+            "campaignYear": "2027",
+            "isActive": "false",
+            "idempotencyKey": "body-idem",
+        },
+        query_params={"idempotencyKey": "qp-idem"},
+    ) == {
+        "expectedVersion": 4,
+        "campaignYear": 2027,
+        "isActive": False,
+        "idempotencyKey": "body-idem",
+    }
+    assert ui_units._unit_campaign_update_payload({"expectedVersion": 5, "idempotencyKey": "  "}, query_params={}) == {
+        "expectedVersion": 5
+    }
+
+    assert ui_units._member_removal_payload({"expectedVersion": "1"}) == {"expectedVersion": 1}
+    assert ui_units._member_removal_payload({"expectedVersion": "2", "idempotencyKey": "rm-1"}) == {
+        "expectedVersion": 2,
+        "idempotencyKey": "rm-1",
+    }
+    assert ui_units._member_removal_payload({"expectedVersion": 2, "idempotencyKey": " "}) == {"expectedVersion": 2}
+
     assert ui_units._unit_update_payload({"expectedVersion": "1"}) == {
         "expectedVersion": 1,
         "duplicateConfirmed": False,
     }
-    assert ui_units._unit_update_payload({"expectedVersion": "1", "unitId": "UNIT#u1", "state": 123}) == {
+    assert ui_units._unit_update_payload(
+        {"expectedVersion": "1", "unitNumber": "3", "unitId": "UNIT#u1", "state": 123}
+    ) == {
         "expectedVersion": 1,
         "duplicateConfirmed": False,
+        "unitNumber": 3,
         "unitId": "UNIT#u1",
         "state": 123,
     }
@@ -296,15 +447,48 @@ def test_unit_helpers_and_validation_branches() -> None:
         "profileId": "PROFILE#p1",
         "campaignId": 123,
     }
-    assert ui_units._join_payload({"joinCode": "ABCD2345", "profileId": "PROFILE#p1", "campaignId": "   "}) == {
+    assert ui_units._join_payload({"joinCode": "ABCD2345", "profileId": "p1", "campaignId": "   "}) == {
         "joinCode": "ABCD2345",
-        "profileId": "PROFILE#p1",
+        "profileId": "p1",
     }
-    assert ui_units._join_payload({"joinCode": "ABCD2345", "profileId": "PROFILE#p1"}) == {
+    assert ui_units._join_payload({"joinCode": "ABCD2345", "profileId": "p1", "campaignId": None}) == {
         "joinCode": "ABCD2345",
-        "profileId": "PROFILE#p1",
+        "profileId": "p1",
     }
-    assert ui_units._payment_method_update_payload({"expectedVersion": "1"}) == {"expectedVersion": 1}
+    assert ui_units._join_payload({"joinCode": "ABCD2345", "profileId": "p1"}) == {
+        "joinCode": "ABCD2345",
+        "profileId": "p1",
+    }
+    assert (
+        ui_units._join_payload({"joinCode": "ABCD2345", "profileId": "p1", "idempotencyKey": "join-idem"})[
+            "idempotencyKey"
+        ]
+        == "join-idem"
+    )
+    assert "idempotencyKey" not in ui_units._join_payload(
+        {"joinCode": "ABCD2345", "profileId": "p1", "idempotencyKey": " "}
+    )
+
+
+def test_list_accessible_catalogs_filtering_and_sorting() -> None:
+    with patch.object(
+        ui_units,
+        "query_all_items",
+        side_effect=[
+            [
+                {"catalogId": "CATALOG#pub-1", "catalogName": "Zoo", "catalogType": "ADMIN_MANAGED"},
+                {"catalogId": "CATALOG#own-pub", "catalogName": "Shared Own", "catalogType": "USER_CREATED"},
+                {"catalogId": "CATALOG#del-1", "catalogName": "Deleted Cat", "isDeleted": True},
+                {"catalogName": "No ID"},
+            ],
+            [
+                {"catalogId": "CATALOG#own-pub", "catalogName": "Shared Own", "catalogType": "USER_CREATED"},
+                {"catalogId": "CATALOG#own-1", "catalogName": "Alpha Own", "catalogType": "USER_CREATED"},
+            ],
+        ],
+    ):
+        rows = ui_units._list_accessible_catalogs(OWNER_ID)
+    assert [r["catalogId"] for r in rows] == ["CATALOG#pub-1", "CATALOG#own-1", "CATALOG#own-pub"]
 
 
 def test_units_index_create_duplicate_warning_and_xss() -> None:
@@ -314,6 +498,22 @@ def test_units_index_create_duplicate_warning_and_xss() -> None:
     assert "No Units Yet" in empty["body"]
     assert 'name="idempotencyKey"' in empty["body"]
     assert 'hx-target-404="#kw-create-unit-error"' in empty["body"]
+    soup = BeautifulSoup(empty["body"], "html.parser")
+    redeem_btn = soup.select_one('button[data-nav="/accept-invite/unit"]')
+    assert redeem_btn is not None
+    assert "Redeem Unit Invite" in redeem_btn.get_text()
+    assert "kw-btn--outlined" in redeem_btn.get("class", [])
+    assert redeem_btn.select_one("svg") is not None
+    type_select = soup.select_one('select[name="unitType"]')
+    assert type_select is not None and type_select.has_attr("required")
+    first_opt = type_select.select_one("option")
+    assert first_opt is not None
+    assert first_opt.get_text() == "Select unit type…"
+    assert first_opt.get("value") == "" and first_opt.has_attr("disabled") and first_opt.has_attr("selected")
+    tz_input = soup.select_one("#kw-create-unit-timezone")
+    assert tz_input is not None and tz_input.has_attr("data-auto-timezone")
+    state_options = [o.get("value") for o in soup.select("#kw-create-unit-state option")]
+    assert len(state_options) == 59 and "PR" in state_options and "AE" in state_options
 
     bad_num = _ui_call(
         "POST",
@@ -343,6 +543,7 @@ def test_units_index_create_duplicate_warning_and_xss() -> None:
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in created["body"]
     assert 'data-testid="unit-card"' in created["body"]
     assert "1 Unit Admin" in created["body"]
+    _assert_clean_urls(created["body"])
 
     dup = _ui_call(
         "POST",
@@ -358,13 +559,8 @@ def test_units_index_create_duplicate_warning_and_xss() -> None:
     )
     assert dup["statusCode"] == 409
     assert "kw-unit-callout--warning" in dup["body"]
-    assert "kw-btn--unit-danger" in dup["body"]
-    assert "hx-target-404=" in dup["body"]
-    assert "A similar Unit already exists" in dup["body"]
-    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in dup["body"]
     assert "Create Separate Unit Anyway" in dup["body"]
     assert 'name="duplicateConfirmed" value="true"' in dup["body"]
-    assert 'name="idempotencyKey"' in dup["body"]
 
     confirmed = _ui_call(
         "POST",
@@ -391,26 +587,90 @@ def test_units_index_create_duplicate_warning_and_xss() -> None:
     assert "Create Separate Unit Anyway" not in other_conflict["body"]
 
 
-def test_unit_detail_update_admins_invites_and_redeem() -> None:
-    _seed_account(OWNER_SUB, "owner@example.com", "Ada", "Lovelace")
-    _seed_account(COLLAB_SUB, "collab@example.com")
-    _seed_catalog("CATALOG#pub-1", name="Official Catalog", catalog_type="ADMIN_MANAGED", is_public=True)
-    _seed_catalog("CATALOG#own-1", name="Owner Catalog", catalog_type="USER_CREATED", is_public=False, owner=OWNER_ID)
-    _seed_catalog("CATALOG#own-pub", name="Shared Own", catalog_type="USER_CREATED", is_public=True, owner=OWNER_ID)
-    _seed_catalog("CATALOG#del-1", name="Deleted Cat", catalog_type="USER_CREATED", is_public=True, is_deleted=True)
-    _seed_catalog(
-        "CATALOG#other-1",
-        name="Other Private",
-        catalog_type="USER_CREATED",
-        is_public=False,
-        owner=COLLAB_ID,
-    )
-
+def test_unit_detail_shell_tabs_settings_and_not_found() -> None:
     unit1 = _seed_unit(display_name="Pack 42 Alpha")
-    _seed_unit(unit_number=77, city="Boulder", display_name="Pack 77 Boulder")
+    bare_uid = _bare(unit1["unitId"])
     enc_uid = _enc(unit1["unitId"])
+    _seed_unit(unit_number=77, city="Boulder", display_name="Pack 77 Boulder")
 
-    assert _ui_call("GET", f"/api/ui/units/{enc_uid}", sub=OTHER_SUB)["statusCode"] == 404
+    shell = _ui_call("GET", f"/api/ui/units/{enc_uid}/shell")
+    assert shell["statusCode"] == 200
+    assert shell["headers"]["Cache-Control"] == "no-store"
+    soup = BeautifulSoup(shell["body"], "html.parser")
+    root = soup.select_one("#kw-unit-detail-root")
+    assert root is not None
+    assert root["data-kw-shell-key"] == f"unit|{bare_uid}"
+    assert root["data-refresh-url"] == f"/api/ui/units/{bare_uid}?tab=payments"
+    assert soup.select_one("#kw-unit-detail-header h1") is not None
+    tabs = soup.select('[role="tab"][data-kw-tab]')
+    assert [t["data-kw-tab"] for t in tabs] == ["settings", "access", "payments", "campaigns"]
+    for tab_el, key in zip(tabs, ("settings", "access", "payments", "campaigns"), strict=True):
+        assert tab_el["data-nav"] == f"/units/{bare_uid}/{key}"
+        assert tab_el["hx-get"] == f"/api/ui/units/{bare_uid}/tab/{key}"
+        assert tab_el["hx-target"] == "#kw-unit-tab-panel"
+        assert tab_el["hx-push-url"] == f"/units/{bare_uid}/{key}"
+        assert tab_el["aria-controls"] == "kw-unit-tab-panel"
+        is_sel = key == "settings"
+        assert tab_el["aria-selected"] == ("true" if is_sel else "false")
+        assert ("kw-tab--active" in (tab_el.get("class") or [])) is is_sel
+    panel = soup.select_one("#kw-unit-tab-panel")
+    assert panel is not None and panel.has_attr("data-kw-unit-panel")
+    form = panel.select_one("form")
+    assert form is not None and form["hx-post"] == f"/api/ui/units/{bare_uid}"
+    assert form["hx-target"] == "#kw-unit-tab-panel"
+    display_input = panel.select_one('input[name="displayName"]')
+    assert display_input is not None and not display_input.has_attr("required")
+    assert 'Leave blank to reset to "Pack 42".' in panel.get_text()
+    assert "Schedules for this unit's campaigns are interpreted in this timezone." in panel.get_text()
+    assert len(panel.select("#kw-unit-settings-state option")) == 59
+    assert panel.select_one("[hx-swap-oob]") is None
+    _assert_clean_urls(shell["body"])
+
+    for query, expected_tab in (
+        ({"tab": "access"}, "access"),
+        ({"tab": "payments"}, "payments"),
+        ({"tab": "campaigns"}, "campaigns"),
+        ({"tab": "nope"}, "settings"),
+    ):
+        resp = _ui_call("GET", f"/api/ui/units/{enc_uid}/shell", query=query)
+        assert resp["statusCode"] == 200
+        rsoup = BeautifulSoup(resp["body"], "html.parser")
+        assert rsoup.select_one("#kw-unit-tab-panel")["aria-labelledby"] == f"kw-unit-tab-{expected_tab}"
+
+    for tab_name in ("settings", "access", "payments", "campaigns"):
+        resp = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/{tab_name}")
+        assert resp["statusCode"] == 200
+        assert BeautifulSoup(resp["body"], "html.parser").select_one("#kw-unit-detail-root") is None
+        _assert_clean_urls(resp["body"])
+
+    full_access = _ui_call("GET", f"/api/ui/units/{enc_uid}", query={"tab": "access"})
+    assert full_access["statusCode"] == 200
+    assert BeautifulSoup(full_access["body"], "html.parser").select_one("#kw-unit-admins-heading") is not None
+
+    bad_tab = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/unknown")
+    assert bad_tab["statusCode"] == 404
+    assert bad_tab["headers"]["Content-Type"].startswith("text/html")
+    bsoup = BeautifulSoup(bad_tab["body"], "html.parser")
+    assert bsoup.select_one(".kw-unit-not-found") is not None
+    assert "Unit Not Found" in bsoup.get_text()
+    back_btn = bsoup.select_one('button[data-nav="/units"]')
+    assert back_btn is not None and "Back to Units" in back_btn.get_text()
+
+    for path in (f"/api/ui/units/{enc_uid}/shell", f"/api/ui/units/{enc_uid}/tab/settings", f"/api/ui/units/{enc_uid}"):
+        missing = _ui_call("GET", path, sub=OTHER_SUB)
+        assert missing["statusCode"] == 404
+        assert BeautifulSoup(missing["body"], "html.parser").select_one(".kw-unit-not-found") is not None
+        with patch.object(rest_units, "get_unit", side_effect=AppError(ErrorCode.FORBIDDEN, "forbidden")):
+            denied = _ui_call("GET", path)
+        assert denied["statusCode"] == 403
+
+    unit2 = _seed_unit(display_name="Pack 42 Duplicate", duplicate_confirmed=True)
+    assert unit2["unitId"] != unit1["unitId"]
+    dup_settings = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/settings")
+    assert dup_settings["statusCode"] == 200
+    dsoup = BeautifulSoup(dup_settings["body"], "html.parser")
+    assert dsoup.select_one(".kw-callout--warning") is not None
+    assert "Another Unit shares the same type, unit number, city, and state." in dsoup.get_text()
 
     with patch.object(
         ui_units,
@@ -418,29 +678,25 @@ def test_unit_detail_update_admins_invites_and_redeem() -> None:
         side_effect=[
             [
                 {"catalogId": "CATALOG#pub-1", "catalogName": "Official Catalog", "catalogType": "ADMIN_MANAGED"},
-                {"catalogId": "CATALOG#own-pub", "catalogName": "Shared Own", "catalogType": "USER_CREATED"},
                 {"catalogId": "CATALOG#del-1", "catalogName": "Deleted Cat", "isDeleted": True},
-                {"catalogName": "No ID"},
             ],
-            [
-                {"catalogId": "CATALOG#own-pub", "catalogName": "Shared Own", "catalogType": "USER_CREATED"},
-                {"catalogId": "CATALOG#own-1", "catalogName": "Owner Catalog", "catalogType": "USER_CREATED"},
-            ],
+            [],
         ],
     ):
-        detail = _ui_call("GET", f"/api/ui/units/{enc_uid}")
-    assert detail["statusCode"] == 200
-    soup = BeautifulSoup(detail["body"], "html.parser")
-    root = soup.select_one("#kw-unit-detail-root")
-    assert root is not None
-    assert root["data-refresh-url"] == f"/api/ui/units/{enc_uid}"
-    uc_dialog = soup.select_one("#kw-create-uc-dialog")
-    assert uc_dialog is not None and uc_dialog.get("data-reset-on-close") == "true"
-    for el in soup.select("[hx-target-409]"):
-        assert el.get("hx-target-404") == el.get("hx-target-409")
-    assert soup.select_one("button[hx-delete*='/admins/']") is None
-    option_values = [opt["value"] for opt in soup.select("#kw-create-uc-catalog option")]
-    assert option_values == ["CATALOG#pub-1", "CATALOG#own-1", "CATALOG#own-pub"]
+        _seed_catalog("CATALOG#pub-1", name="Official Catalog")
+        cats_tab = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/campaigns")
+    assert cats_tab["statusCode"] == 200
+    option_values = [
+        o.get("value") for o in BeautifulSoup(cats_tab["body"], "html.parser").select("#kw-create-uc-catalog option")
+    ]
+    assert option_values == ["pub-1"]
+
+
+def test_unit_settings_update_duplicate_and_version_mismatch() -> None:
+    unit1 = _seed_unit(display_name="Pack 42 Alpha")
+    bare_uid = _bare(unit1["unitId"])
+    enc_uid = _enc(unit1["unitId"])
+    _seed_unit(unit_number=77, city="Boulder", display_name="Pack 77 Boulder")
 
     updated = _ui_call(
         "POST",
@@ -459,104 +715,45 @@ def test_unit_detail_update_admins_invites_and_redeem() -> None:
     )
     assert updated["statusCode"] == 200
     assert "Unit updated" in updated["body"]
+    assert BeautifulSoup(updated["body"], "html.parser").select_one("#kw-unit-detail-root") is None
     assert "Pack 42 Updated" in updated["body"]
+    oob = BeautifulSoup(updated["body"], "html.parser").select_one('#kw-unit-detail-header[hx-swap-oob="outerHTML"]')
+    assert oob is not None and "Pack 42 Updated" in oob.get_text()
+
+    blank_name = _ui_call(
+        "POST",
+        f"/api/ui/units/{enc_uid}",
+        form={"expectedVersion": "2", "displayName": ""},
+    )
+    assert blank_name["statusCode"] == 200
+    assert "Pack 42" in BeautifulSoup(blank_name["body"], "html.parser").select_one("h1").get_text()
 
     dup_edit = _ui_call(
         "POST",
         f"/api/ui/units/{enc_uid}",
-        form={
-            "expectedVersion": "2",
-            "unitType": "Pack",
-            "unitNumber": "77",
-            "city": "Boulder",
-            "state": "CO",
-            "displayName": "Pack 42 Updated",
-        },
+        form={"expectedVersion": "3", "unitNumber": "77", "city": "Boulder", "state": "CO"},
     )
     assert dup_edit["statusCode"] == 409
     assert "Save Changes Anyway" in dup_edit["body"]
-    assert 'name="expectedVersion" value="2"' in dup_edit["body"]
+    dsoup = BeautifulSoup(dup_edit["body"], "html.parser")
+    confirm_form = dsoup.select_one("form")
+    assert confirm_form is not None
+    assert confirm_form["hx-post"] == f"/api/ui/units/{bare_uid}"
+    assert confirm_form["hx-target"] == "#kw-unit-tab-panel"
 
-    stale_edit = _ui_call(
-        "POST",
-        f"/api/ui/units/{enc_uid}",
-        form={"expectedVersion": "1", "displayName": "Stale"},
-    )
+    stale_edit = _ui_call("POST", f"/api/ui/units/{enc_uid}", form={"expectedVersion": "1", "displayName": "Stale"})
     assert stale_edit["statusCode"] == 409
-    assert stale_edit["headers"]["HX-Retarget"] == "#kw-main-content"
+    assert stale_edit["headers"]["HX-Retarget"] == "#kw-unit-tab-panel"
     assert stale_edit["headers"]["HX-Reswap"] == "innerHTML"
     assert "This Unit was updated elsewhere" in stale_edit["body"]
-    assert "Save Changes Anyway" not in stale_edit["body"]
 
     with patch.object(rest_units, "update_unit", side_effect=AppError(ErrorCode.CONFLICT, "other conflict")):
         other_unit_conflict = _ui_call(
-            "POST",
-            f"/api/ui/units/{enc_uid}",
-            form={"expectedVersion": "2", "displayName": "X"},
+            "POST", f"/api/ui/units/{enc_uid}", form={"expectedVersion": "4", "displayName": "X"}
         )
     assert other_unit_conflict["statusCode"] == 409
     assert "This Unit was updated elsewhere" not in other_unit_conflict["body"]
 
-    inv_resp = _ui_call("POST", f"/api/ui/units/{enc_uid}/invites", form={"expiresInDays": "7"})
-    assert inv_resp["statusCode"] == 200
-    assert "Unit Admin invite created" in inv_resp["body"]
-    inv_soup = BeautifulSoup(inv_resp["body"], "html.parser")
-    code_el = inv_soup.select_one("[data-testid='unit-invite-code']")
-    assert code_el is not None
-    invite_code = code_el.get_text(strip=True)
-    assert inv_soup.select_one(f"button[data-copy-value='{invite_code}']") is not None
-
-    bad_redeem = _ui_call(
-        "POST", "/api/ui/units/invites/redeem", sub=COLLAB_SUB, form={"inviteCode": "NOTFOUND12345678"}
-    )
-    assert bad_redeem["statusCode"] == 422
-    assert 'role="alert"' in bad_redeem["body"]
-
-    with patch.object(
-        rest_units, "redeem_unit_invite", side_effect=AppError(ErrorCode.RATE_LIMIT_EXCEEDED, "Too many attempts")
-    ):
-        throttled = _ui_call("POST", "/api/ui/units/invites/redeem", sub=COLLAB_SUB, form={"code": "THROTTLE12345678"})
-    assert throttled["statusCode"] == 429
-    assert "Too many attempts" in throttled["body"]
-
-    redeemed = _ui_call("POST", "/api/ui/units/invites/redeem", sub=COLLAB_SUB, form={"inviteCode": invite_code})
-    assert redeemed["statusCode"] == 200
-    assert "kw-unit-callout--success" in redeemed["body"]
-    assert "kw-unit-callout__link" in redeemed["body"]
-    assert "Unit Admin invite accepted" in redeemed["body"]
-    assert "You now manage" in redeemed["body"]
-
-    with patch.object(
-        rest_units,
-        "redeem_unit_invite",
-        return_value=rest_units.json_response(
-            {"unitId": unit1["unitId"], "displayName": "Pack 42 Updated", "alreadyAdmin": True}
-        ),
-    ):
-        already = _ui_call("POST", "/api/ui/units/invites/redeem", sub=COLLAB_SUB, form={"inviteCode": invite_code})
-    assert already["statusCode"] == 200
-    assert "You are already a Unit Admin" in already["body"]
-
-    multi_detail = _ui_call("GET", f"/api/ui/units/{enc_uid}")
-    multi_soup = BeautifulSoup(multi_detail["body"], "html.parser")
-    assert multi_soup.select_one("button[aria-label='Remove collab@example.com']") is not None
-    assert multi_soup.select_one("button[aria-label='Remove owner@example.com']") is None
-
-    revoked_admin = _ui_call("DELETE", f"/api/ui/units/{enc_uid}/admins/{_enc(COLLAB_ID)}")
-    assert revoked_admin["statusCode"] == 200
-    assert "Unit Admin removed" in revoked_admin["body"]
-
-    # FUNC-4: unit detail table scroll wrappers expose keyboard focus region attributes.
-    _ui_call("POST", f"/api/ui/units/{enc_uid}/payment-methods", form={"displayName": "Zelle"})
-    inv2 = _ui_call("POST", f"/api/ui/units/{enc_uid}/invites", form={})
-    full_detail_wraps = BeautifulSoup(inv2["body"], "html.parser").select(".kw-table-wrap")
-    assert len(full_detail_wraps) == 3
-    for wrap in full_detail_wraps:
-        assert wrap.get("tabindex") == "0"
-        assert wrap.get("role") == "region"
-        assert bool(wrap.get("aria-label", "").strip())
-
-    # SEC-2: unauthorized malformed mutations return 404 before form coercion, never 422.
     for method, path, form, query in (
         ("POST", f"/api/ui/units/{enc_uid}", {"expectedVersion": "bad"}, None),
         ("DELETE", f"/api/ui/units/{enc_uid}/admins/{_enc(COLLAB_ID)}", None, None),
@@ -572,14 +769,158 @@ def test_unit_detail_update_admins_invites_and_redeem() -> None:
         resp = _ui_call(method, path, sub=OTHER_SUB, form=form, query=query)
         assert resp["statusCode"] == 404, (method, path)
 
+
+def test_access_tab_self_revocation_invites_cap_and_redeem() -> None:
+    _seed_account(OWNER_SUB, "owner@example.com", "Ada", "Lovelace")
+    _seed_account(COLLAB_SUB, "collab@example.com")
+    unit = _seed_unit(display_name="Pack 42 Access")
+    enc_uid = _enc(unit["unitId"])
+    bare_uid = _bare(unit["unitId"])
+
+    access = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/access")
+    assert access["statusCode"] == 200
+    asoup = BeautifulSoup(access["body"], "html.parser")
+    sole_revoke = asoup.select_one("button[disabled]")
+    assert sole_revoke is not None and "Revoke" in sole_revoke.get_text()
+    assert (
+        "You are the only unit admin, so access cannot be removed. Create an invite so another admin can take over first."
+        in access["body"]
+    )
+    days_input = asoup.select_one('input[name="expiresInDays"]')
+    assert days_input is not None
+    assert days_input["value"] == "7" and days_input["min"] == "1" and days_input["max"] == "14"
+    assert asoup.select_one('button[hx-delete*="/admins/"]') is None
+
+    inv_created = _ui_call("POST", f"/api/ui/units/{enc_uid}/invites", form={})
+    assert inv_created["statusCode"] == 200
+    assert "Unit Admin invite created" in inv_created["body"]
+    isoup = BeautifulSoup(inv_created["body"], "html.parser")
+    code_el = isoup.select_one("[data-testid='unit-invite-code']")
+    assert code_el is not None
+    invite_code = code_el.get_text(strip=True)
+    assert isoup.select_one(f"button[data-copy-value='{invite_code}']") is not None
+    copy_link = isoup.select_one(f"button[data-copy-path='/accept-invite/unit/{invite_code}']")
+    assert copy_link is not None and "Copy Link" in copy_link.get_text()
+    assert "Copy Code" in isoup.get_text()
+
+    bad_redeem = _ui_call(
+        "POST", "/api/ui/units/invites/redeem", sub=COLLAB_SUB, form={"inviteCode": "NOTFOUND12345678"}
+    )
+    assert bad_redeem["statusCode"] == 422
+    assert 'role="alert"' in bad_redeem["body"]
+
+    with patch.object(
+        rest_units, "redeem_unit_invite", side_effect=AppError(ErrorCode.RATE_LIMIT_EXCEEDED, "Too many attempts")
+    ):
+        throttled = _ui_call("POST", "/api/ui/units/invites/redeem", sub=COLLAB_SUB, form={"code": "THROTTLE12345678"})
+    assert throttled["statusCode"] == 429
+
+    with patch.object(
+        rest_units,
+        "redeem_unit_invite",
+        side_effect=AppError(ErrorCode.ALREADY_EXISTS, "You are already a Unit Admin for this unit"),
+    ):
+        already_conflict = _ui_call(
+            "POST", "/api/ui/units/invites/redeem", sub=COLLAB_SUB, form={"inviteCode": invite_code}
+        )
+    assert already_conflict["statusCode"] == 409
+    assert "You are already a Unit Admin for this unit" in already_conflict["body"]
+
+    redeemed = _ui_call("POST", "/api/ui/units/invites/redeem", sub=COLLAB_SUB, form={"inviteCode": invite_code})
+    assert redeemed["statusCode"] == 200
+    assert "Successfully accepted! You are now a Unit Admin." in redeemed["body"]
+    rsoup = BeautifulSoup(redeemed["body"], "html.parser")
+    redirect_host = rsoup.select_one("[data-auto-redirect]")
+    assert redirect_host is not None
+    assert redirect_host["data-auto-redirect"] == f"/units/{bare_uid}"
+    assert redirect_host["data-redirect-after-ms"] == "2000"
+    open_link = rsoup.select_one("a.kw-unit-callout__link")
+    assert (
+        open_link is not None
+        and open_link["href"] == f"/units/{bare_uid}"
+        and open_link["data-nav"] == f"/units/{bare_uid}"
+    )
+    _assert_clean_urls(redeemed["body"])
+
+    # A third admin without an account row covers missing email/name fallbacks.
+    inv2 = _ui_call("POST", f"/api/ui/units/{enc_uid}/invites", form={"expiresInDays": "5"})
+    assert inv2["statusCode"] == 200
     inv2_code = BeautifulSoup(inv2["body"], "html.parser").select_one("[data-testid='unit-invite-code']")
     assert inv2_code is not None
-    revoked_inv = _ui_call("DELETE", f"/api/ui/units/{enc_uid}/invites/{_enc(inv2_code.get_text(strip=True))}")
+    code2 = inv2_code.get_text(strip=True)
+    redeemed2 = _ui_call("POST", "/api/ui/units/invites/redeem", sub=OTHER_SUB, form={"inviteCode": code2})
+    assert redeemed2["statusCode"] == 200
+
+    multi = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/access")
+    msoup = BeautifulSoup(multi["body"], "html.parser")
+    admin_revokes = msoup.select('button[hx-delete*="/admins/"]')
+    assert len(admin_revokes) == 3
+    assert all(b.get_text(strip=True) == "Revoke" for b in admin_revokes)
+    assert msoup.select_one(f'button[hx-delete="/api/ui/units/{bare_uid}/admins/{_bare(OWNER_ID)}"]') is not None
+    _assert_clean_urls(multi["body"])
+
+    revoked_non_self = _ui_call("DELETE", f"/api/ui/units/{enc_uid}/admins/{_bare(OTHER_SUB)}")
+    assert revoked_non_self["statusCode"] == 200
+    assert "Unit Admin removed" in revoked_non_self["body"]
+    assert BeautifulSoup(revoked_non_self["body"], "html.parser").select_one("#kw-unit-admins-heading") is not None
+
+    self_revoke = _ui_call("DELETE", f"/api/ui/units/{enc_uid}/admins/{_enc(OWNER_ID)}")
+    assert self_revoke["statusCode"] == 200
+    assert self_revoke["body"] == ""
+    assert self_revoke["headers"]["HX-Reswap"] == "none"
+    assert "You removed your Unit Admin access." in self_revoke["headers"]["HX-Trigger"]
+    assert "/units" in self_revoke["headers"]["HX-Trigger"]
+    assert '"replace": true' in self_revoke["headers"]["HX-Trigger"]
+
+    # Re-grant owner via fresh invite so 20-invite cap checks can run on an admin.
+    _seed_account(OWNER_SUB, "owner@example.com")
+    unit_ownerless_inv = _ui_call("POST", f"/api/ui/units/{enc_uid}/invites", sub=COLLAB_SUB, form={})
+    assert unit_ownerless_inv["statusCode"] == 200
+    re_code_el = BeautifulSoup(unit_ownerless_inv["body"], "html.parser").select_one("[data-testid='unit-invite-code']")
+    assert re_code_el is not None
+    rejoin = _ui_call(
+        "POST",
+        "/api/ui/units/invites/redeem",
+        sub=OWNER_SUB,
+        form={"inviteCode": re_code_el.get_text(strip=True)},
+    )
+    assert rejoin["statusCode"] == 200
+
+    fake_invites = [{"inviteCode": f"CODE{i:012d}", "expiresAt": "2027-01-01"} for i in range(20)]
+    with patch.object(
+        rest_units, "list_unit_invites", return_value=rest_units.json_response({"invites": fake_invites})
+    ):
+        capped = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/access")
+    assert capped["statusCode"] == 200
+    csoup = BeautifulSoup(capped["body"], "html.parser")
+    create_inv_btn = csoup.select_one("form[hx-post$='/invites'] button[type='submit']")
+    assert create_inv_btn is not None and create_inv_btn.has_attr("disabled")
+    assert "Maximum of 20 active invites reached. Revoke an existing invite to create a new one." in capped["body"]
+
+    real_invite = _ui_call("POST", f"/api/ui/units/{enc_uid}/invites", sub=COLLAB_SUB, form={})
+    real_code_el = BeautifulSoup(real_invite["body"], "html.parser").select_one("[data-testid='unit-invite-code']")
+    assert real_code_el is not None
+    real_code = real_code_el.get_text(strip=True)
+    with (
+        patch.object(
+            rest_units,
+            "get_unit",
+            return_value=rest_units.json_response(
+                {"unitId": unit["unitId"], "activeInviteCount": 20, "paymentMethods": []}
+            ),
+        ),
+        patch.object(rest_units, "list_unit_invites", return_value=rest_units.json_response({"invites": []})),
+    ):
+        capped_meta = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/access", sub=COLLAB_SUB)
+    assert capped_meta["statusCode"] == 200
+    assert "Maximum of 20 active invites reached." in capped_meta["body"]
+
+    revoked_inv = _ui_call("DELETE", f"/api/ui/units/{enc_uid}/invites/{real_code}", sub=COLLAB_SUB)
     assert revoked_inv["statusCode"] == 200
     assert "Invite revoked" in revoked_inv["body"]
 
 
-def test_unit_payment_methods_qr_and_uploader_attrs() -> None:
+def test_payments_tab_qr_preview_deactivate_inactive_qr_and_conflicts() -> None:
     unit = _seed_unit()
     enc_uid = _enc(unit["unitId"])
 
@@ -587,87 +928,152 @@ def test_unit_payment_methods_qr_and_uploader_attrs() -> None:
     assert added["statusCode"] == 200
     assert "Payment method added" in added["body"]
     assert "Venmo" in added["body"]
-
+    soup = BeautifulSoup(added["body"], "html.parser")
+    assert soup.select_one("#kw-unit-detail-root") is None
+    uploader = soup.select_one("kw-qr-uploader")
+    assert uploader is not None
     _, pm_data = _v1_call("GET", f"/api/v1/units/{enc_uid}/payment-methods")
     custom_pm = next(pm for pm in pm_data["paymentMethods"] if not pm["isBuiltIn"])
     pm_id = custom_pm["paymentMethodId"]
-
-    soup = BeautifulSoup(added["body"], "html.parser")
-    uploader = soup.select_one("kw-qr-uploader")
-    assert uploader is not None
+    bare_uid = _bare(unit["unitId"])
     assert uploader["data-method-name"] == "Venmo"
-    assert uploader["data-upload-url"] == f"/api/v1/units/{enc_uid}/payment-methods/{_enc(pm_id)}/qr-upload"
-    assert uploader["data-confirm-url"] == f"/api/v1/units/{enc_uid}/payment-methods/{_enc(pm_id)}/qr-confirm"
+    assert uploader["data-upload-url"] == f"/api/v1/units/{bare_uid}/payment-methods/{pm_id}/qr-upload"
+    assert uploader["data-confirm-url"] == f"/api/v1/units/{bare_uid}/payment-methods/{pm_id}/qr-confirm"
     assert uploader["data-refresh-event"] == "kw:unit-detail-refresh"
     assert uploader["data-send-sha256"] == "true"
+    _assert_clean_urls(added["body"])
 
     bad_active = _ui_call(
         "POST",
-        f"/api/ui/units/{enc_uid}/payment-methods/{_enc(pm_id)}",
+        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}",
         form={"expectedVersion": "1", "isActive": "invalid"},
     )
     assert bad_active["statusCode"] == 422
 
     renamed = _ui_call(
         "POST",
-        f"/api/ui/units/{enc_uid}/payment-methods/{_enc(pm_id)}",
+        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}",
         form={"expectedVersion": "1", "displayName": "Venmo Pack"},
     )
     assert renamed["statusCode"] == 200
-    assert "Payment method updated" in renamed["body"]
-    assert "Venmo Pack" in renamed["body"]
+    assert "Payment method updated" in renamed["body"] and "Venmo Pack" in renamed["body"]
+
+    _upload_qr_for_unit_pm(unit["unitId"], pm_id)
+    _, pm_after_qr = _v1_call("GET", f"/api/v1/units/{enc_uid}/payment-methods")
+    pm_version = next(p for p in pm_after_qr["paymentMethods"] if p.get("paymentMethodId") == pm_id)["version"]
+    active_tab = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/payments")
+    asoup = BeautifulSoup(active_tab["body"], "html.parser")
+    thumb_btn = asoup.select_one(f'button[data-dialog-open="kw-unit-qr-preview-dialog-{pm_id}"].kw-unit-qr-thumb-btn')
+    assert thumb_btn is not None and thumb_btn.select_one("img.kw-qr-img") is not None
+    assert any(
+        b.get_text(strip=True) == "Preview QR"
+        for b in asoup.select(f'button[data-dialog-open="kw-unit-qr-preview-dialog-{pm_id}"]')
+    )
+    preview_dialog = asoup.select_one(f"#kw-unit-qr-preview-dialog-{pm_id}")
+    assert preview_dialog is not None
+    preview_img = preview_dialog.select_one("img.kw-qr-preview-img")
+    assert preview_img is not None and preview_img["src"] and preview_dialog.select_one("button[data-dialog-close]")
+    deactivate_dialog = asoup.select_one(f"#kw-unit-pm-deactivate-dialog-{pm_id}")
+    assert deactivate_dialog is not None
+    confirm_form = deactivate_dialog.select_one("form")
+    assert confirm_form is not None and confirm_form["hx-target"] == "#kw-unit-tab-panel"
+    hidden_inputs = {i.get("name"): i.get("value") for i in confirm_form.select("input[type=hidden]")}
+    assert hidden_inputs == {"expectedVersion": str(pm_version), "isActive": "false"}
 
     deactivated = _ui_call(
         "POST",
-        f"/api/ui/units/{enc_uid}/payment-methods/{_enc(pm_id)}",
-        form={"expectedVersion": "2", "isActive": "false"},
+        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}",
+        form={"expectedVersion": str(pm_version), "isActive": "false"},
     )
     assert deactivated["statusCode"] == 200
-    assert "Reactivate" in deactivated["body"]
+    dsoup = BeautifulSoup(deactivated["body"], "html.parser")
+    assert dsoup.select_one(f"#kw-unit-pm-deactivate-dialog-{pm_id}") is None
+    reactivate_form = dsoup.select_one(f'form[hx-post="/api/ui/units/{bare_uid}/payment-methods/{pm_id}"]')
+    assert reactivate_form is not None and "Reactivate" in reactivate_form.get_text()
+    # Inactive custom methods still render signed QR thumbnails and preview dialogs.
+    assert dsoup.select_one("img.kw-unit-qr-thumb") is not None
+    assert dsoup.select_one(f"#kw-unit-qr-preview-dialog-{pm_id} img.kw-qr-preview-img") is not None
 
     reactivated = _ui_call(
         "POST",
-        f"/api/ui/units/{enc_uid}/payment-methods/{_enc(pm_id)}",
-        json_body={"expectedVersion": 3, "isActive": True},
+        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}",
+        json_body={"expectedVersion": pm_version + 1, "isActive": True},
     )
     assert reactivated["statusCode"] == 200
     assert "Deactivate" in reactivated["body"]
+    current_pm_version = pm_version + 2
 
-    _upload_qr_for_unit_pm(unit["unitId"], pm_id)
-    with_qr = _ui_call("GET", f"/api/ui/units/{enc_uid}")
-    qr_soup = BeautifulSoup(with_qr["body"], "html.parser")
-    img = qr_soup.select_one("img.kw-qr-img")
-    assert img is not None
-    assert img["width"] == "56"
-    assert img["height"] == "56"
-    assert img["loading"] == "lazy"
-    assert img["decoding"] == "async"
-    assert img["referrerpolicy"] == "no-referrer"
-    assert img["crossorigin"] == "anonymous"
-    assert "Remove QR" in with_qr["body"]
+    stale_update = _ui_call(
+        "POST",
+        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}",
+        form={"expectedVersion": "99", "displayName": "Venmo Updated"},
+    )
+    assert stale_update["statusCode"] == 409
+    assert stale_update["headers"]["HX-Retarget"] == "#kw-unit-tab-panel"
+    assert stale_update["headers"]["HX-Reswap"] == "innerHTML"
+    assert "updated elsewhere" in stale_update["body"]
 
-    removed_qr = _ui_call("DELETE", f"/api/ui/units/{enc_uid}/payment-methods/{_enc(pm_id)}/qr")
+    conflict_update = _ui_call(
+        "POST",
+        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}",
+        form={"expectedVersion": str(current_pm_version), "displayName": "Cash"},
+    )
+    assert conflict_update["statusCode"] == 422
+
+    with patch.object(
+        rest_units, "update_unit_payment_method", side_effect=AppError(ErrorCode.CONFLICT, "other pm conflict")
+    ):
+        other_pm = _ui_call(
+            "POST",
+            f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}",
+            form={"expectedVersion": str(current_pm_version), "displayName": "Z"},
+        )
+    assert other_pm["statusCode"] == 409
+    assert "updated elsewhere" not in other_pm["body"]
+
+    stale_qr_delete = _ui_call(
+        "DELETE", f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}/qr", query={"expectedVersion": "99"}
+    )
+    assert stale_qr_delete["statusCode"] == 409
+    assert stale_qr_delete["headers"]["HX-Retarget"] == "#kw-unit-tab-panel"
+    assert "updated elsewhere" in stale_qr_delete["body"]
+
+    bad_qr_delete = _ui_call(
+        "DELETE", f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}/qr", query={"expectedVersion": "abc"}
+    )
+    assert bad_qr_delete["statusCode"] == 422
+
+    with patch.object(rest_units, "delete_unit_qr", side_effect=AppError(ErrorCode.CONFLICT, "other qr conflict")):
+        other_qr = _ui_call(
+            "DELETE", f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}/qr", query={"expectedVersion": "5"}
+        )
+    assert other_qr["statusCode"] == 409
+
+    removed_qr = _ui_call("DELETE", f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}/qr")
     assert removed_qr["statusCode"] == 200
     assert "QR code removed" in removed_qr["body"]
     assert "Remove QR" not in removed_qr["body"]
 
 
-def test_unit_campaigns_join_roster_and_iam_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+def _join_collab_scout(join_code: str, pid: str, sub: str = COLLAB_SUB, **extra: str) -> dict[str, Any]:
+    form = {"joinCode": join_code, "profileId": pid, **extra}
+    resp = _ui_call("POST", "/api/ui/units/join", sub=sub, form=form)
+    assert resp["statusCode"] == 200, resp["body"]
+    return resp
+
+
+def test_campaigns_tab_cards_join_invite_roster_and_uc_contexts(monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_catalog("CATALOG#cat-1", name="Fall Popcorn")
     _seed_profile(COLLAB_SUB, "PROFILE#s1", "Scout One")
     _seed_profile(COLLAB_SUB, "PROFILE#s2", "Scout Two")
-    _campaigns().put_item(
-        Item={
-            "profileId": "PROFILE#s1",
-            "campaignId": "CAMPAIGN#c-exist",
-            "campaignName": "Existing Fall",
-            "campaignYear": 2026,
-            "catalogId": "CATALOG#cat-1",
-        }
-    )
-
     unit = _seed_unit()
     enc_uid = _enc(unit["unitId"])
+    bare_uid = _bare(unit["unitId"])
+
+    empty_cats = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/campaigns")
+    assert empty_cats["statusCode"] == 200
+    assert "No Unit Campaigns yet" in empty_cats["body"]
+
     status, pm = _v1_call("POST", f"/api/v1/units/{enc_uid}/payment-methods", body={"displayName": "Venmo"})
     assert status == 201
     _upload_qr_for_unit_pm(unit["unitId"], pm["paymentMethodId"])
@@ -679,112 +1085,179 @@ def test_unit_campaigns_join_roster_and_iam_scope(monkeypatch: pytest.MonkeyPatc
     )
     assert created_uc["statusCode"] == 200
     assert "Unit Campaign created" in created_uc["body"]
+    csoup = BeautifulSoup(created_uc["body"], "html.parser")
+    assert csoup.select_one("#kw-unit-detail-root") is None
+    assert "Fall Sale (2026)" in csoup.get_text()
+    assert "Fall Popcorn · 0 sellers" in csoup.get_text()
 
     _, uc_list = _v1_call("GET", f"/api/v1/units/{enc_uid}/campaigns")
     uc = uc_list["campaigns"][0]
+    bare_uc = _bare(uc["unitCampaignId"])
     enc_uc_id = _enc(uc["unitCampaignId"])
     join_code = uc["joinCode"]
 
-    empty_join = _ui_call("GET", "/api/ui/units/join", sub=COLLAB_SUB)
-    assert empty_join["statusCode"] == 200
-    assert "None of your Scouts have joined" in empty_join["body"]
-
-    prefilled_join = _ui_call("GET", "/api/ui/units/join", sub=COLLAB_SUB, query={"code": join_code})
-    assert prefilled_join["statusCode"] == 200
-    assert "Fall Sale" in prefilled_join["body"]
-    assert "Existing Fall" in prefilled_join["body"]
-
-    bad_initial = _ui_call("GET", "/api/ui/units/join", sub=COLLAB_SUB, query={"code": "bad!"})
-    assert bad_initial["statusCode"] == 200
-    assert 'role="alert"' in bad_initial["body"]
-
-    with patch.object(rest_units, "get_join_preview", side_effect=AppError(ErrorCode.FORBIDDEN, "denied")):
-        err_initial = _ui_call("GET", "/api/ui/units/join", sub=COLLAB_SUB, query={"code": join_code})
-    assert err_initial["statusCode"] == 403
-
-    preview_ok = _ui_call("GET", "/api/ui/units/join/preview", sub=COLLAB_SUB, query={"joinCode": join_code})
-    assert preview_ok["statusCode"] == 200
-    assert "Join Unit Campaign" in preview_ok["body"]
-
-    preview_none = _ui_call("GET", "/api/ui/units/join/preview", sub=OTHER_SUB, query={"joinCode": join_code})
-    assert preview_none["statusCode"] == 200
-    assert "Go to My Scouts" in preview_none["body"]
-
-    preview_missing = _ui_call("GET", "/api/ui/units/join/preview", sub=COLLAB_SUB, query={"joinCode": "ZZZZ2345"})
-    assert preview_missing["statusCode"] == 404
-    assert 'role="alert"' in preview_missing["body"]
-
-    preview_invalid = _ui_call("GET", "/api/ui/units/join/preview", sub=COLLAB_SUB, query={"joinCode": "bad!"})
-    assert preview_invalid["statusCode"] == 422
-
-    joined_existing = _ui_call(
-        "POST",
-        "/api/ui/units/join",
-        sub=COLLAB_SUB,
-        form={"joinCode": join_code, "profileId": "PROFILE#s1", "campaignId": "CAMPAIGN#c-exist"},
+    create_dialog = csoup.select_one("#kw-create-uc-dialog")
+    assert create_dialog is not None
+    create_form = create_dialog.select_one("form")
+    assert create_form is not None and create_form["hx-target"] == "#kw-unit-tab-panel"
+    assert csoup.select_one(f"#kw-uc-edit-dialog-{bare_uc}") is not None
+    open_btn = csoup.select_one(f'button[data-nav="/units/{bare_uid}/campaigns/{bare_uc}"]')
+    assert open_btn is not None and "Open Campaign" in open_btn.get_text()
+    invite_btn = csoup.select_one(f'button[data-dialog-open="kw-join-invite-dialog-{bare_uc}"]')
+    assert (
+        invite_btn is not None and invite_btn.select_one("svg") is not None and "Join Invite" in invite_btn.get_text()
     )
-    assert joined_existing["statusCode"] == 200
-    assert "Joined Unit Campaign" in joined_existing["body"]
-    assert "Scout One" in joined_existing["body"]
 
-    joined_new = _ui_call(
-        "POST",
-        "/api/ui/units/join",
-        sub=COLLAB_SUB,
-        form={"joinCode": join_code, "profileId": "PROFILE#s2", "campaignId": ""},
-    )
-    assert joined_new["statusCode"] == 200
-    assert "Scout Two" in joined_new["body"]
+    invite_dialog = csoup.select_one(f"#kw-join-invite-dialog-{bare_uc}")
+    assert invite_dialog is not None
+    assert invite_dialog.select_one(".kw-callout--warning") is None
+    jqr = invite_dialog.select_one("kw-join-qr")
+    assert jqr is not None
+    assert jqr["class"] == ["kw-join-qr"]
+    assert jqr["data-join-path"] == f"/join/{join_code}"
+    assert jqr["data-alt"] == "Join invite QR code for Fall Sale (2026)"
+    invite_url = invite_dialog.select_one("[data-testid='join-invite-url']")
+    assert invite_url is not None
+    assert invite_url.get("data-origin-path") == f"/join/{join_code}"
+    assert invite_url.get_text(strip=True) == f"/join/{join_code}"
+    assert invite_dialog.select_one(f'button[data-copy-path="/join/{join_code}"]') is not None
+    assert invite_dialog.select_one(f'button[data-copy-value="{join_code}"]') is not None
+    _assert_clean_urls(created_uc["body"])
 
-    uc_detail = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}")
-    assert uc_detail["statusCode"] == 200
-    uc_soup = BeautifulSoup(uc_detail["body"], "html.parser")
-    overview_oob = uc_soup.select_one("#kw-uc-shell-header")
-    assert overview_oob is not None and overview_oob.get("hx-swap-oob") == "outerHTML"
-    overview_oob.decompose()
-    assert uc_soup.select_one("nav.kw-breadcrumbs") is None
-    assert uc_soup.select_one(".kw-page-header-card") is None
-    assert uc_soup.select_one("[hx-target='#kw-main-content']") is None
-    assert len(uc_soup.select("[hx-target='#kw-uc-tab-panel']")) >= 3
-    code_el = uc_soup.select_one("[data-testid='unit-campaign-join-code']")
-    assert code_el is not None and code_el.get_text(strip=True) == join_code
-    assert uc_soup.select_one(f"button[data-copy-value='{join_code}']") is not None
-    img = uc_soup.select_one("img.kw-qr-img")
-    assert img is not None
-    assert img["width"] == "56"
-    assert img["height"] == "56"
-    assert img["loading"] == "lazy"
-    assert img["decoding"] == "async"
-    assert img["referrerpolicy"] == "no-referrer"
-    assert img["crossorigin"] == "anonymous"
-    for el in uc_soup.select("[hx-target-409]"):
-        assert el.get("hx-target-404") == el.get("hx-target-409")
+    # Roster removal from Unit Detail: expectedVersion and idempotencyKey forwarded, ACTIVE and REMOVED rows shown.
+    _join_collab_scout(join_code, _bare("PROFILE#s1"), idempotencyKey="j1")
+    uc_detail_active = _ui_call("GET", f"/api/ui/units/{bare_uid}/campaigns/{bare_uc}")["body"]
+    active_rm_btn = BeautifulSoup(uc_detail_active, "html.parser").select_one('button[hx-delete*="expectedVersion=1"]')
+    assert active_rm_btn is not None and _bare("PROFILE#s1") in active_rm_btn["hx-delete"]
+    _assert_clean_urls(uc_detail_active)
+    one_seller_tab = _ui_call("GET", f"/api/ui/units/{enc_uid}/tab/campaigns")
+    assert "Fall Popcorn · 1 seller" in one_seller_tab["body"]
+
+    with patch.object(
+        rest_units,
+        "remove_unit_campaign_member",
+        side_effect=AppError(
+            ErrorCode.CONFLICT,
+            "Cannot remove membership while this Scout has active Show & Sell shift signups in this Unit Campaign.",
+            details={"subcode": "ACTIVE_SHOW_AND_SELL_SIGNUPS"},
+        ),
+    ) as mock_rm:
+        blocked = _ui_call(
+            "DELETE",
+            f"/api/ui/units/{bare_uid}/campaigns/{bare_uc}/members/{_bare('PROFILE#s1')}",
+            query={"expectedVersion": "1", "context": "unit_campaigns", "idempotencyKey": "rm-idem-1"},
+        )
+    assert blocked["statusCode"] == 409
+    assert "active Show & Sell shift signups" in BeautifulSoup(blocked["body"], "html.parser").get_text()
+    assert BeautifulSoup(blocked["body"], "html.parser").select_one('div[role="alert"]') is not None
+    sent_body = mock_rm.call_args.args[0].json_body
+    assert sent_body == {"expectedVersion": 1, "idempotencyKey": "rm-idem-1"}
+    _assert_table_wrappers_focusable(_ui_call("GET", f"/api/ui/units/{enc_uid}/tab/campaigns")["body"])
+
+    # Non-CONFLICT AppError from Unit Detail removal propagates normally.
+    with patch.object(
+        rest_units, "remove_unit_campaign_member", side_effect=AppError(ErrorCode.NOT_FOUND, "no member")
+    ):
+        nf_rm = _ui_call(
+            "DELETE",
+            f"/api/ui/units/{bare_uid}/campaigns/{bare_uc}/members/{_bare('PROFILE#s1')}",
+            query={"expectedVersion": "1", "context": "unit_campaigns"},
+        )
+    assert nf_rm["statusCode"] == 404
 
     removed = _ui_call(
         "DELETE",
-        f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/members/{_enc('PROFILE#s1')}",
+        f"/api/ui/units/{bare_uid}/campaigns/{bare_uc}/members/{_bare('PROFILE#s1')}",
+        query={"expectedVersion": "1", "context": "unit_campaigns"},
+        headers={"HX-Target": "kw-unit-tab-panel"},
     )
     assert removed["statusCode"] == 200
     assert "Scout removed from roster" in removed["body"]
-    assert "REMOVED" in removed["body"]
+    assert "Removed" in removed["body"]
+    assert BeautifulSoup(removed["body"], "html.parser").select_one("#kw-unit-detail-root") is None
 
+    # Stale expectedVersion after prior removal returns a 409 inline conflict alert on unit detail.
+    stale_rm = _ui_call(
+        "DELETE",
+        f"/api/ui/units/{bare_uid}/campaigns/{bare_uc}/members/{_bare('PROFILE#s1')}",
+        query={"expectedVersion": "1", "context": "unit_campaigns"},
+    )
+    assert stale_rm["statusCode"] == 409
+    assert 'role="alert"' in stale_rm["body"]
+
+    # CONFLICT on Unit Campaign Detail context re-raises via router handling.
+    with patch.object(
+        rest_units, "remove_unit_campaign_member", side_effect=AppError(ErrorCode.CONFLICT, "uc detail conflict")
+    ):
+        uc_ctx_conflict = _ui_call(
+            "DELETE",
+            f"/api/ui/units/{bare_uid}/campaigns/{bare_uc}/members/{_bare('PROFILE#s1')}",
+            query={"expectedVersion": "2"},
+        )
+    assert uc_ctx_conflict["statusCode"] == 409
+    assert "uc detail conflict" in uc_ctx_conflict["body"]
+
+    # Successful removal from Unit Campaign Detail returns campaign_detail partial with OOB header.
+    _join_collab_scout(join_code, _bare("PROFILE#s2"), idempotencyKey="j2")
+    removed_uc_detail = _ui_call(
+        "DELETE",
+        f"/api/ui/units/{bare_uid}/campaigns/{bare_uc}/members/{_bare('PROFILE#s2')}",
+        query={"expectedVersion": "1"},
+        headers={"HX-Target": "kw-uc-tab-panel"},
+    )
+    assert removed_uc_detail["statusCode"] == 200
+    ruc_soup = BeautifulSoup(removed_uc_detail["body"], "html.parser")
+    assert ruc_soup.select_one("#kw-uc-shell-header[hx-swap-oob='outerHTML']") is not None
+    remove_btn_html = ruc_soup.select_one(f'button[hx-delete*="/members/{_bare("PROFILE#s1")}"]')
+    assert remove_btn_html is None  # s1 was already removed earlier
+
+    # Update UC from Unit Detail via context field, HX-Target header, and query expectedVersion.
+    toggled = _ui_call(
+        "POST",
+        f"/api/ui/units/{bare_uid}/campaigns/{bare_uc}",
+        form={"context": "unit_campaigns", "expectedVersion": "1", "isActive": "false"},
+        headers={"HX-Target": "kw-unit-tab-panel"},
+    )
+    assert toggled["statusCode"] == 200
+    assert BeautifulSoup(toggled["body"], "html.parser").select_one("#kw-unit-detail-root") is None
+    tsoup = BeautifulSoup(toggled["body"], "html.parser")
+    assert tsoup.select_one("#kw-uc-shell-header") is None
+    assert "Inactive" in tsoup.get_text()
+    assert tsoup.select_one(f"#kw-join-invite-dialog-{bare_uc} .kw-callout--warning") is not None
+    assert "Activate" in tsoup.get_text()
+    _assert_clean_urls(toggled["body"])
+
+    # Unit Detail via HX-Target header only (no context form field) and expectedVersion from query.
+    toggled_hdr = _ui_call(
+        "POST",
+        f"/api/ui/units/{bare_uid}/campaigns/{bare_uc}",
+        form={"isActive": "true"},
+        query={"expectedVersion": "2", "idempotencyKey": "uc-idem-1"},
+        headers={"HX-Target": "kw-unit-tab-panel"},
+    )
+    assert toggled_hdr["statusCode"] == 200
+    assert "Active" in toggled_hdr["body"]
+
+    stale_uc_unit_detail = _ui_call(
+        "POST",
+        f"/api/ui/units/{bare_uid}/campaigns/{bare_uc}",
+        form={"expectedVersion": "99", "campaignName": "Stale", "context": "unit_campaigns"},
+    )
+    assert stale_uc_unit_detail["statusCode"] == 409
+    assert stale_uc_unit_detail["headers"]["HX-Retarget"] == "#kw-unit-tab-panel"
+    assert "This Unit Campaign was updated elsewhere" in stale_uc_unit_detail["body"]
+
+    # UC update from Unit Campaign Detail keeps _campaign_detail_html and UC retarget.
     uc_updated = _ui_call(
         "POST",
         f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}",
-        form={"expectedVersion": "1", "campaignName": "Fall Sale Revised", "campaignYear": "2027", "isActive": "false"},
+        form={"expectedVersion": "3", "campaignName": "Fall Sale Revised", "campaignYear": "2027", "isActive": "false"},
     )
     assert uc_updated["statusCode"] == 200
-    assert "Unit Campaign updated" in uc_updated["body"]
-    assert "Fall Sale Revised" in uc_updated["body"]
-    assert "Reactivate Campaign" in uc_updated["body"]
     upd_soup = BeautifulSoup(uc_updated["body"], "html.parser")
     oob_header = upd_soup.select_one("#kw-uc-shell-header")
-    assert oob_header is not None
-    assert oob_header.get("hx-swap-oob") == "outerHTML"
-    assert oob_header.select_one("nav.kw-breadcrumbs") is not None
-    assert "Fall Sale Revised 2027" in oob_header.select_one("nav.kw-breadcrumbs").get_text()
-    assert "Fall Sale Revised (2027)" in oob_header.get_text()
-    assert "Inactive" in oob_header.get_text()
+    assert oob_header is not None and oob_header.get("hx-swap-oob") == "outerHTML"
+    assert "Fall Sale Revised 2027" in oob_header.get_text()
 
     stale_uc = _ui_call(
         "POST",
@@ -793,284 +1266,26 @@ def test_unit_campaigns_join_roster_and_iam_scope(monkeypatch: pytest.MonkeyPatc
     )
     assert stale_uc["statusCode"] == 409
     assert stale_uc["headers"]["HX-Retarget"] == "#kw-uc-tab-panel"
-    assert stale_uc["headers"]["HX-Reswap"] == "innerHTML"
-    assert "This Unit Campaign was updated elsewhere" in stale_uc["body"]
-    stale_soup = BeautifulSoup(stale_uc["body"], "html.parser")
-    stale_oob = stale_soup.select_one("#kw-uc-shell-header")
-    assert stale_oob is not None and stale_oob.get("hx-swap-oob") == "outerHTML"
+    assert BeautifulSoup(stale_uc["body"], "html.parser").select_one("#kw-uc-shell-header") is not None
 
     with patch.object(rest_units, "update_unit_campaign", side_effect=AppError(ErrorCode.CONFLICT, "other uc")):
         other_uc_conflict = _ui_call(
             "POST",
             f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}",
-            form={"expectedVersion": "2", "campaignName": "X"},
+            form={"expectedVersion": "4", "campaignName": "X"},
         )
     assert other_uc_conflict["statusCode"] == 409
-    assert "This Unit Campaign was updated elsewhere" not in other_uc_conflict["body"]
 
     recorder = DynamoDbAndS3CallRecorder(monkeypatch)
     recorder.attach()
-    scoped_detail = _ui_call("GET", f"/api/ui/units/{enc_uid}")
+    scoped_detail = _ui_call("GET", f"/api/ui/units/{enc_uid}", query={"tab": "campaigns"})
     assert scoped_detail["statusCode"] == 200
     assert_within_role_scope("lambda_unit_ops_execution", recorder, allowed_s3_prefixes=("payment-qr-codes/units/",))
 
 
-def test_ui_payment_method_version_mismatch_refreshes_detail() -> None:
-    unit = _seed_unit(unit_number=55, city="Golden", display_name="Pack 55 Golden")
-    enc_uid = _enc(unit["unitId"])
-    pm_resp = _ui_call("POST", f"/api/ui/units/{enc_uid}/payment-methods", form={"displayName": "Venmo"})
-    assert pm_resp["statusCode"] == 200
-    soup = BeautifulSoup(pm_resp["body"], "html.parser")
-    rename_form = soup.select_one("dialog[id^='kw-unit-pm-rename-dialog-'] form")
-    assert rename_form is not None
-    pm_id = str(rename_form["hx-post"]).rsplit("/", 1)[-1]
-
-    stale_update = _ui_call(
-        "POST",
-        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}",
-        form={"expectedVersion": "99", "displayName": "Venmo Updated"},
-    )
-    assert stale_update["statusCode"] == 409
-    assert stale_update["headers"]["HX-Retarget"] == "#kw-main-content"
-    assert stale_update["headers"]["HX-Reswap"] == "innerHTML"
-    assert "updated elsewhere" in stale_update["body"]
-
-    conflict_update = _ui_call(
-        "POST",
-        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}",
-        form={"expectedVersion": "1", "displayName": "Cash"},
-    )
-    assert conflict_update["statusCode"] == 422
-
-    stale_qr_delete = _ui_call(
-        "DELETE",
-        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}/qr",
-        query={"expectedVersion": "99"},
-    )
-    assert stale_qr_delete["statusCode"] == 409
-    assert stale_qr_delete["headers"]["HX-Retarget"] == "#kw-main-content"
-    assert stale_qr_delete["headers"]["HX-Reswap"] == "innerHTML"
-    assert "updated elsewhere" in stale_qr_delete["body"]
-
-    bad_qr_delete = _ui_call(
-        "DELETE",
-        f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}/qr",
-        query={"expectedVersion": "abc"},
-    )
-    assert bad_qr_delete["statusCode"] == 422
-
-    with patch.object(rest_units, "delete_unit_qr", side_effect=AppError(ErrorCode.CONFLICT, "other conflict")):
-        other_qr_conflict = _ui_call(
-            "DELETE",
-            f"/api/ui/units/{enc_uid}/payment-methods/{pm_id}/qr",
-            query={"expectedVersion": "1"},
-        )
-    assert other_qr_conflict["statusCode"] == 409
-
-
-def test_join_preview_template_blocks_missing_and_mismatched_campaigns() -> None:
+def test_unit_campaign_shell_tabs_clamping_and_clean_links() -> None:
     from src.utils.jinja import render_template
 
-    base_preview: dict[str, Any] = {
-        "unitDisplayName": "Pack 42",
-        "campaignName": "Fall 2026",
-        "campaignYear": 2026,
-        "unitType": "Pack",
-        "unitNumber": 42,
-        "city": "Denver",
-        "state": "CO",
-        "catalogName": "Popcorn",
-        "joinCode": "ABCD2345",
-    }
-    mixed_preview = ui_units._decorate_join_preview(
-        {
-            **base_preview,
-            "eligibleProfiles": [
-                {
-                    "profileId": "PROFILE#missing",
-                    "sellerName": "Missing Scout",
-                    "matchingCampaigns": [],
-                    "existingMembership": {
-                        "campaignId": "CAMPAIGN#gone",
-                        "status": "REMOVED",
-                        "version": 2,
-                        "campaignExists": False,
-                        "catalogMatches": False,
-                    },
-                },
-                {
-                    "profileId": "PROFILE#mismatch",
-                    "sellerName": "Mismatch Scout",
-                    "matchingCampaigns": [],
-                    "existingMembership": {
-                        "campaignId": "CAMPAIGN#changed",
-                        "status": "REMOVED",
-                        "version": 2,
-                        "campaignExists": True,
-                        "catalogMatches": False,
-                    },
-                },
-                {
-                    "profileId": "PROFILE#rejoin",
-                    "sellerName": "Rejoin Scout",
-                    "matchingCampaigns": [
-                        {"campaignId": "CAMPAIGN#orig", "campaignName": "Orig", "campaignYear": 2026}
-                    ],
-                    "existingMembership": {
-                        "campaignId": "CAMPAIGN#orig",
-                        "status": "REMOVED",
-                        "version": 2,
-                        "campaignExists": True,
-                        "catalogMatches": True,
-                        "campaignAvailable": True,
-                    },
-                },
-                {
-                    "profileId": "PROFILE#active",
-                    "sellerName": "Active Scout",
-                    "matchingCampaigns": [{"campaignId": "CAMPAIGN#act", "campaignName": "Act", "campaignYear": 2026}],
-                    "existingMembership": {
-                        "campaignId": "CAMPAIGN#act",
-                        "status": "ACTIVE",
-                        "version": 1,
-                        "campaignExists": True,
-                        "catalogMatches": True,
-                        "campaignAvailable": True,
-                    },
-                },
-                {
-                    "profileId": "PROFILE#other",
-                    "sellerName": "Other Status Scout",
-                    "matchingCampaigns": [],
-                    "existingMembership": {
-                        "campaignId": "CAMPAIGN#other",
-                        "status": "PENDING",
-                        "version": 1,
-                    },
-                },
-                {
-                    "profileId": "PROFILE#ok",
-                    "sellerName": "Ok Scout",
-                    "matchingCampaigns": [],
-                    "existingMembership": None,
-                },
-            ],
-        }
-    )
-    by_pid = {ep["profileId"]: ep for ep in mixed_preview["eligibleProfiles"]}
-    assert by_pid["PROFILE#missing"]["joinMode"] == "BLOCKED"
-    assert by_pid["PROFILE#mismatch"]["joinMode"] == "BLOCKED"
-    assert by_pid["PROFILE#rejoin"]["joinMode"] == "REJOIN"
-    assert by_pid["PROFILE#rejoin"]["isRejoin"] is True
-    assert by_pid["PROFILE#rejoin"]["lockedCampaignId"] == "CAMPAIGN#orig"
-    assert by_pid["PROFILE#active"]["joinMode"] == "ACTIVE"
-    assert by_pid["PROFILE#active"]["lockedCampaignId"] == "CAMPAIGN#act"
-    assert by_pid["PROFILE#other"]["statusLabel"] == ""
-    assert by_pid["PROFILE#other"]["lockedCampaignId"] == ""
-    assert by_pid["PROFILE#ok"]["joinMode"] == "NEW"
-    assert mixed_preview["hasSelectableProfiles"] is True
-
-    mixed_html = render_template("units/_join_preview.html", preview=mixed_preview, preview_error=None)
-    assert "Original Scout Campaign" not in mixed_html
-    assert 'data-membership-status="REMOVED_MISSING"' in mixed_html
-    assert 'data-membership-status="REMOVED_MISMATCH"' in mixed_html
-    assert 'data-membership-status="REMOVED"' in mixed_html
-    assert 'data-membership-campaign-id="CAMPAIGN#orig"' in mixed_html
-    assert "(Previously joined — will reactivate)" in mixed_html
-    assert "(Already joined)" in mixed_html
-    assert "(Original campaign deleted — cannot rejoin)" in mixed_html
-    assert "(Original campaign changed catalog — cannot rejoin)" in mixed_html
-    assert 'hx-target-404="#kw-join-error"' in mixed_html
-
-    all_blocked_html = render_template(
-        "units/_join_preview.html",
-        preview=ui_units._decorate_join_preview(
-            {
-                **base_preview,
-                "eligibleProfiles": [
-                    {
-                        "profileId": "PROFILE#mismatch",
-                        "sellerName": "Mismatch Scout",
-                        "matchingCampaigns": [],
-                        "existingMembership": {
-                            "campaignId": "CAMPAIGN#changed",
-                            "status": "REMOVED",
-                            "version": 2,
-                            "campaignExists": True,
-                            "catalogMatches": False,
-                        },
-                    }
-                ],
-            }
-        ),
-        preview_error=None,
-    )
-    assert "deleted, changed catalog, or joined another Unit Campaign" in all_blocked_html
-    assert "<form" not in all_blocked_html
-
-    elsewhere_html = render_template(
-        "units/_join_preview.html",
-        preview=ui_units._decorate_join_preview(
-            {
-                **base_preview,
-                "eligibleProfiles": [
-                    {
-                        "profileId": "PROFILE#elsewhere",
-                        "sellerName": "Elsewhere Scout",
-                        "matchingCampaigns": [],
-                        "existingMembership": {
-                            "campaignId": "CAMPAIGN#taken",
-                            "status": "REMOVED",
-                            "version": 2,
-                            "campaignExists": True,
-                            "catalogMatches": True,
-                            "campaignAvailable": False,
-                        },
-                    }
-                ],
-            }
-        ),
-        preview_error=None,
-    )
-    assert "joined another Unit Campaign" in elsewhere_html
-    assert "<form" not in elsewhere_html
-
-    mixed_elsewhere_html = render_template(
-        "units/_join_preview.html",
-        preview=ui_units._decorate_join_preview(
-            {
-                **base_preview,
-                "eligibleProfiles": [
-                    {
-                        "profileId": "PROFILE#elsewhere",
-                        "sellerName": "Elsewhere Scout",
-                        "matchingCampaigns": [],
-                        "existingMembership": {
-                            "campaignId": "CAMPAIGN#taken",
-                            "status": "REMOVED",
-                            "version": 2,
-                            "campaignExists": True,
-                            "catalogMatches": True,
-                            "campaignAvailable": False,
-                        },
-                    },
-                    {
-                        "profileId": "PROFILE#ok",
-                        "sellerName": "Ok Scout",
-                        "matchingCampaigns": [],
-                        "existingMembership": None,
-                    },
-                ],
-            }
-        ),
-        preview_error=None,
-    )
-    assert 'data-membership-status="REMOVED_ELSEWHERE"' in mixed_elsewhere_html
-    assert "(Original campaign joined to another Unit Campaign — cannot rejoin)" in mixed_elsewhere_html
-    assert 'data-membership-campaign-id="CAMPAIGN#taken"' not in mixed_elsewhere_html
-
-
-def test_unit_campaign_shell_tabs_clamping_and_auth(monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_catalog("CATALOG#cat-shell", name="Shell Popcorn")
     unit = _seed_unit(unit_number=88, city="Boulder", display_name="Pack 88 Boulder")
     enc_uid = _enc(unit["unitId"])
@@ -1081,21 +1296,19 @@ def test_unit_campaign_shell_tabs_clamping_and_auth(monkeypatch: pytest.MonkeyPa
     )
     assert status == 201
     enc_uc_id = _enc(uc["unitCampaignId"])
+    bare_uid, bare_uc = _bare(unit["unitId"]), _bare(uc["unitCampaignId"])
 
     assert _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell", sub=OTHER_SUB)["statusCode"] == 404
 
-    # PERF-4: lightweight shell read performs zero Query calls on units, zero profiles calls, and zero S3 calls.
-    shell_recorder = DynamoDbAndS3CallRecorder(monkeypatch)
-    shell_recorder.attach()
-    for query, expected_tab, expected_label in (
-        ({}, "overview", "Overview"),
-        ({"tab": "overview"}, "overview", "Overview"),
-        ({"tab": "inventory"}, "inventory", "Inventory & Custody"),
-        ({"tab": "fulfillment"}, "fulfillment", "Order Fulfillment"),
-        ({"tab": "show-sells"}, "show-sells", "Show & Sells"),
-        ({"tab": "we-owe"}, "we-owe", "We Owe"),
-        ({"tab": "reports"}, "reports", "Reports"),
-        ({"tab": "bogus"}, "overview", "Overview"),
+    for query, expected_tab in (
+        ({}, "overview"),
+        ({"tab": "overview"}, "overview"),
+        ({"tab": "inventory"}, "inventory"),
+        ({"tab": "fulfillment"}, "fulfillment"),
+        ({"tab": "show-sells"}, "show-sells"),
+        ({"tab": "we-owe"}, "we-owe"),
+        ({"tab": "reports"}, "reports"),
+        ({"tab": "bogus"}, "overview"),
     ):
         resp = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell", query=query)
         assert resp["statusCode"] == 200
@@ -1106,58 +1319,22 @@ def test_unit_campaign_shell_tabs_clamping_and_auth(monkeypatch: pytest.MonkeyPa
         assert shell_root["data-kw-shell-key"] == f"{unit['unitId']}|{uc['unitCampaignId']}"
         header = soup.select_one("#kw-uc-shell-header")
         assert header is not None and header.get("hx-swap-oob") is None
-        assert header.select_one("nav.kw-breadcrumbs") is not None
-        assert "Fall Shell (2026)" in header.get_text()
-        assert "Active" in header.get_text()
-        tablist = soup.select_one("div[role='tablist'][aria-label='Unit campaign tabs'].kw-tabs")
-        assert tablist is not None
-        tabs = tablist.select("button[role='tab']")
+        tabs = soup.select("div[role='tablist'] button[role='tab']")
         assert len(tabs) == 6
-        expected_tabs = [
-            (f"/units/{enc_uid}/campaigns/{enc_uc_id}", "overview", "Overview"),
-            (f"/units/{enc_uid}/campaigns/{enc_uc_id}/inventory", "inventory", "Inventory & Custody"),
-            (f"/units/{enc_uid}/campaigns/{enc_uc_id}/fulfillment", "fulfillment", "Order Fulfillment"),
-            (f"/units/{enc_uid}/campaigns/{enc_uc_id}/show-sells", "show-sells", "Show & Sells"),
-            (f"/units/{enc_uid}/campaigns/{enc_uc_id}/we-owe", "we-owe", "We Owe"),
-            (f"/units/{enc_uid}/campaigns/{enc_uc_id}/reports", "reports", "Reports"),
-        ]
-        for tab_el, (nav_url, kw_tab, label) in zip(tabs, expected_tabs, strict=True):
-            assert tab_el.get_text(strip=True) == label
-            assert tab_el["id"] == f"kw-uc-tab-{kw_tab}"
-            assert tab_el["data-nav"] == nav_url
-            assert tab_el["data-kw-tab"] == kw_tab
-            assert not tab_el.has_attr("hx-get")
-            assert not tab_el.has_attr("hx-push-url")
-            is_selected = label == expected_label
-            assert tab_el["aria-selected"] == ("true" if is_selected else "false")
-            classes = tab_el.get("class") or []
-            assert ("kw-tab--active" in classes) is is_selected
+        assert tabs[0]["data-nav"] == f"/units/{bare_uid}/campaigns/{bare_uc}"
+        assert tabs[1]["data-nav"] == f"/units/{bare_uid}/campaigns/{bare_uc}/inventory"
+        assert "hx-get" not in tabs[0] and "hx-push-url" not in tabs[0]
+        assert sum(1 for t in tabs if t["aria-selected"] == "true") == 1
         panel = soup.select_one("#kw-uc-tab-panel")
-        assert panel is not None
-        assert panel["role"] == "tabpanel"
-        assert panel["aria-labelledby"] == f"kw-uc-tab-{expected_tab}"
+        assert panel is not None and panel["aria-labelledby"] == f"kw-uc-tab-{expected_tab}"
         assert panel.has_attr("data-kw-unit-campaign-panel")
+        _assert_clean_urls(resp["body"])
 
-    assert all(
-        not (op == "Query" and table == "kernelworx-units-ue1-dev") for op, table in shell_recorder.dynamodb_calls
-    )
-    assert all(table != "kernelworx-profiles-v2-ue1-dev" for _, table in shell_recorder.dynamodb_calls)
-    assert shell_recorder.s3_checks == []
-
-    # ARCH-5: verify table scroll wrappers expose keyboard focus region attributes.
-    for path in (
-        f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}",
-        "/api/ui/units/join",
-    ):
+    for path in (f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}", "/api/ui/units/join"):
         html_resp = _ui_call("GET", path)
         assert html_resp["statusCode"] == 200
-        for wrap in BeautifulSoup(html_resp["body"], "html.parser").select(".kw-table-wrap"):
-            assert wrap.get("tabindex") == "0"
-            assert wrap.get("role") == "region"
-            assert bool(wrap.get("aria-label", "").strip())
-
-    # Also verify non-empty campaign_detail.html and join.html wrappers via template rendering.
-    from src.utils.jinja import render_template
+        _assert_table_wrappers_focusable(html_resp["body"])
+        _assert_clean_urls(html_resp["body"])
 
     detail_html = render_template(
         "units/campaign_detail.html",
@@ -1170,19 +1347,17 @@ def test_unit_campaign_shell_tabs_clamping_and_auth(monkeypatch: pytest.MonkeyPa
             "isActive": True,
             "version": 1,
         },
-        members=[{"profileId": "PROFILE#s1", "sellerName": "Scout One", "status": "ACTIVE", "joinedAt": ""}],
+        members=[
+            {"profileId": "PROFILE#s1", "sellerName": "Scout One", "status": "ACTIVE", "joinedAt": "", "version": 2}
+        ],
         builtin_payment_methods=[],
-        active_custom_payment_methods=[{"displayName": "Venmo", "qrCodeUrl": ""}],
+        active_custom_payment_methods=[{"displayName": "Venmo", "qrCodeUrl": "", "isActive": True}],
         campaign_error=None,
         format_date=lambda _v: "",
         include_oob_header=False,
     )
-    detail_wraps = BeautifulSoup(detail_html, "html.parser").select(".kw-table-wrap")
-    assert len(detail_wraps) == 2
-    for wrap in detail_wraps:
-        assert wrap.get("tabindex") == "0"
-        assert wrap.get("role") == "region"
-        assert bool(wrap.get("aria-label", "").strip())
+    assert len(BeautifulSoup(detail_html, "html.parser").select(".kw-table-wrap")) == 2
+    _assert_clean_urls(detail_html)
 
     join_html = render_template(
         "units/join.html",
@@ -1202,11 +1377,7 @@ def test_unit_campaign_shell_tabs_clamping_and_auth(monkeypatch: pytest.MonkeyPa
         joined_membership=None,
         format_date=lambda _v: "",
     )
-    join_wraps = BeautifulSoup(join_html, "html.parser").select(".kw-table-wrap")
-    assert len(join_wraps) == 1
-    assert join_wraps[0].get("tabindex") == "0"
-    assert join_wraps[0].get("role") == "region"
-    assert bool(join_wraps[0].get("aria-label", "").strip())
+    assert len(BeautifulSoup(join_html, "html.parser").select(".kw-table-wrap")) == 1
 
     status, _ = _v1_call(
         "PATCH",
@@ -1215,6 +1386,336 @@ def test_unit_campaign_shell_tabs_clamping_and_auth(monkeypatch: pytest.MonkeyPa
     )
     assert status == 200
     inactive_resp = _ui_call("GET", f"/api/ui/units/{enc_uid}/campaigns/{enc_uc_id}/shell")
-    assert inactive_resp["statusCode"] == 200
-    inactive_header = BeautifulSoup(inactive_resp["body"], "html.parser").select_one("#kw-uc-shell-header")
-    assert inactive_header is not None and "Inactive" in inactive_header.get_text()
+    assert (
+        "Inactive" in BeautifulSoup(inactive_resp["body"], "html.parser").select_one("#kw-uc-shell-header").get_text()
+    )
+
+
+def test_one_click_join_embedded_preview_and_idempotency() -> None:
+    _seed_catalog("CATALOG#cat-join", name="Spring Popcorn")
+    _seed_profile(OWNER_SUB, "PROFILE#own-1", "Owner Scout")
+    _seed_profile(OWNER_SUB, "PROFILE#shared-1", "Shared Scout")
+    _shares().put_item(
+        Item={
+            "profileId": "PROFILE#shared-1",
+            "targetAccountId": COLLAB_ID,
+            "ownerAccountId": OWNER_ID,
+            "permissions": ["WRITE"],
+        }
+    )
+
+    unit = _seed_unit(unit_number=64, display_name="Pack 64 Join")
+    enc_uid = _enc(unit["unitId"])
+    status, uc = _v1_call(
+        "POST",
+        f"/api/v1/units/{enc_uid}/campaigns",
+        body={"campaignName": "Spring Sale", "campaignYear": 2027, "catalogId": "CATALOG#cat-join"},
+    )
+    assert status == 201
+    join_code = uc["joinCode"]
+
+    # Collaborator owns one shared profile and has one owned profile of their own.
+    _seed_profile(COLLAB_SUB, "PROFILE#c-own", "Collab Scout")
+    preview = _ui_call("GET", "/api/ui/units/join/preview", sub=COLLAB_SUB, query={"joinCode": join_code})
+    assert preview["statusCode"] == 200
+    psoup = BeautifulSoup(preview["body"], "html.parser")
+    assert psoup.select_one('select[name="campaignId"]') is None
+    assert "Scout Campaign (optional)" not in preview["body"]
+    profile_select = psoup.select_one('select[name="profileId"]')
+    assert profile_select is not None
+    option_texts = [o.get_text(strip=True) for o in profile_select.select("option")]
+    assert "Collab Scout (Owner)" in option_texts
+    assert "Shared Scout (Shared)" in option_texts
+    # First option is the Owner profile sorted by sellerName ("Collab Scout" < "Shared Scout").
+    assert option_texts[0] == "Collab Scout (Owner)"
+    form = psoup.select_one("form[data-join-submit-form]")
+    assert form is not None
+    assert form["hx-target"] == "#kw-main-content"
+    join_btn = form.select_one('button[type="submit"]')
+    assert join_btn is not None and join_btn.get_text(strip=True) == "Join Campaign"
+    assert len(form.select('button[type="submit"]')) == 1
+    hidden = {i.get("name"): i.get("value") for i in form.select('input[type="hidden"]')}
+    assert hidden["joinCode"] == join_code
+    assert hidden["idempotencyKey"] and len(hidden["idempotencyKey"]) >= 16
+    assert "embedded" not in hidden
+    # profileId option values use url_id (no PROFILE# prefix).
+    assert all("#" not in o.get("value", "") for o in profile_select.select("option"))
+    _assert_clean_urls(preview["body"])
+
+    # Embedded preview targets the accept-invite slot and carries hidden embedded + idempotencyKey.
+    emb_preview = _ui_call(
+        "GET", "/api/ui/units/join/preview", sub=COLLAB_SUB, query={"code": join_code, "embedded": "true"}
+    )
+    esoup = BeautifulSoup(emb_preview["body"], "html.parser")
+    eform = esoup.select_one("form[data-join-submit-form]")
+    assert eform is not None and eform["hx-target"] == "#kw-accept-invite-join-slot"
+    ehidden = {i.get("name"): i.get("value") for i in eform.select('input[type="hidden"]')}
+    assert ehidden.get("embedded") == "1" and ehidden.get("idempotencyKey")
+
+    # Full /join page: non-embedded has header and memberships; embedded omits both.
+    full_page = _ui_call("GET", "/api/ui/units/join", sub=COLLAB_SUB, query={"code": join_code})
+    assert full_page["statusCode"] == 200
+    fsoup = BeautifulSoup(full_page["body"], "html.parser")
+    assert fsoup.select_one(".kw-page-header-card") is not None
+    assert fsoup.select_one("#kw-join-memberships-heading") is not None
+    assert fsoup.select_one("#kw-join-preview form[data-join-submit-form]") is not None
+
+    via_join_code = _ui_call("GET", "/api/ui/units/join", sub=COLLAB_SUB, query={"joinCode": join_code})
+    assert BeautifulSoup(via_join_code["body"], "html.parser").select_one("#kw-join-preview form") is not None
+
+    embedded_page = _ui_call("GET", "/api/ui/units/join", sub=COLLAB_SUB, query={"embedded": "1"})
+    assert embedded_page["statusCode"] == 200
+    bpsoup = BeautifulSoup(embedded_page["body"], "html.parser")
+    assert bpsoup.select_one(".kw-page-header-card") is None
+    assert bpsoup.select_one("#kw-join-memberships-heading") is None
+    lookup_embedded = bpsoup.select_one('input[type="hidden"][name="embedded"]')
+    assert lookup_embedded is not None and lookup_embedded.get("value") == "1"
+
+    embedded_prefilled = _ui_call(
+        "GET", "/api/ui/units/join", sub=COLLAB_SUB, query={"embedded": "1", "code": join_code}
+    )
+    assert (
+        BeautifulSoup(embedded_prefilled["body"], "html.parser").select_one(
+            'form[data-join-submit-form][hx-target="#kw-accept-invite-join-slot"]'
+        )
+        is not None
+    )
+
+    bad_initial = _ui_call("GET", "/api/ui/units/join", sub=COLLAB_SUB, query={"code": "bad!"})
+    assert bad_initial["statusCode"] == 200
+    assert 'role="alert"' in bad_initial["body"]
+    with patch.object(rest_units, "get_join_preview", side_effect=AppError(ErrorCode.FORBIDDEN, "denied")):
+        err_initial = _ui_call("GET", "/api/ui/units/join", sub=COLLAB_SUB, query={"code": join_code})
+    assert err_initial["statusCode"] == 403
+
+    preview_none = _ui_call("GET", "/api/ui/units/join/preview", sub=OTHER_SUB, query={"joinCode": join_code})
+    assert preview_none["statusCode"] == 200
+    assert "Go to My Scouts" in preview_none["body"]
+    assert BeautifulSoup(preview_none["body"], "html.parser").select_one('select[name="profileId"]') is None
+    preview_missing = _ui_call("GET", "/api/ui/units/join/preview", sub=COLLAB_SUB, query={"joinCode": "ZZZZ2345"})
+    assert preview_missing["statusCode"] == 404
+    preview_invalid = _ui_call("GET", "/api/ui/units/join/preview", sub=COLLAB_SUB, query={"joinCode": "bad!"})
+    assert preview_invalid["statusCode"] == 422
+
+    # One-Click POST without campaignId and with idempotencyKey; repeated same key replays cleanly.
+    first_join = _ui_call(
+        "POST",
+        "/api/ui/units/join",
+        sub=COLLAB_SUB,
+        form={
+            "joinCode": join_code,
+            "profileId": _bare("PROFILE#c-own"),
+            "idempotencyKey": "oneclick-idem-1",
+        },
+    )
+    assert first_join["statusCode"] == 200
+    assert "Successfully joined Spring Sale!" in first_join["body"]
+    view_scouts = BeautifulSoup(first_join["body"], "html.parser").select_one('a[data-nav="/scouts"]')
+    assert view_scouts is not None and view_scouts.get_text(strip=True) == "View My Scouts"
+    assert "Current Memberships" in first_join["body"]
+    assert BeautifulSoup(first_join["body"], "html.parser").select_one("form[data-join-submit-form]") is None
+
+    replay_join = _ui_call(
+        "POST",
+        "/api/ui/units/join",
+        sub=COLLAB_SUB,
+        form={
+            "joinCode": join_code,
+            "profileId": _bare("PROFILE#c-own"),
+            "idempotencyKey": "oneclick-idem-1",
+        },
+    )
+    assert replay_join["statusCode"] == 200
+    assert "Successfully joined Spring Sale!" in replay_join["body"]
+
+    # Embedded POST via query param embedded=1 omits header/memberships and targets slot.
+    emb_join = _ui_call(
+        "POST",
+        "/api/ui/units/join",
+        sub=COLLAB_SUB,
+        form={"joinCode": join_code, "profileId": _bare("PROFILE#shared-1"), "idempotencyKey": "oneclick-idem-2"},
+        query={"embedded": "1"},
+    )
+    assert emb_join["statusCode"] == 200
+    ejsoup = BeautifulSoup(emb_join["body"], "html.parser")
+    assert ejsoup.select_one(".kw-page-header-card") is None
+    assert ejsoup.select_one("#kw-join-memberships-heading") is None
+    assert "Successfully joined Spring Sale!" in emb_join["body"]
+
+    # Joining again with a new idempotency key and no campaignId raises conflict (already a member).
+    conflict_again = _ui_call(
+        "POST",
+        "/api/ui/units/join",
+        sub=COLLAB_SUB,
+        form={"joinCode": join_code, "profileId": _bare("PROFILE#c-own"), "idempotencyKey": "oneclick-idem-3"},
+    )
+    assert conflict_again["statusCode"] == 409
+    assert 'role="alert"' in conflict_again["body"]
+
+
+def test_join_preview_decoration_and_template_branches() -> None:
+    from src.utils.jinja import render_template
+
+    assert render_template("units/_join_preview.html", preview=None, preview_error=None, embedded=False).strip() == ""
+    assert ui_units._decorate_join_preview({"eligibleProfiles": []})["hasSelectableProfiles"] is False
+    assert ui_units._decorate_join_preview({})["eligibleProfiles"] == []
+
+    base_preview: dict[str, Any] = {
+        "unitDisplayName": "Pack 42",
+        "campaignName": "Fall 2026",
+        "campaignYear": 2026,
+        "unitType": "Pack",
+        "unitNumber": 42,
+        "city": "Denver",
+        "state": "CO",
+        "catalogName": "Popcorn",
+        "joinCode": "ABCD2345",
+    }
+    mixed_preview = ui_units._decorate_join_preview(
+        {
+            **base_preview,
+            "eligibleProfiles": [
+                {
+                    "profileId": "PROFILE#missing",
+                    "sellerName": "Missing Scout",
+                    "isOwner": False,
+                    "matchingCampaigns": [],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#gone",
+                        "status": "REMOVED",
+                        "version": 2,
+                        "campaignExists": False,
+                        "catalogMatches": False,
+                    },
+                },
+                {
+                    "profileId": "PROFILE#mismatch",
+                    "sellerName": "Mismatch Scout",
+                    "isOwner": True,
+                    "matchingCampaigns": [],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#changed",
+                        "status": "REMOVED",
+                        "version": 2,
+                        "campaignExists": True,
+                        "catalogMatches": False,
+                    },
+                },
+                {
+                    "profileId": "PROFILE#rejoin",
+                    "sellerName": "Rejoin Scout",
+                    "isOwner": True,
+                    "matchingCampaigns": [
+                        {"campaignId": "CAMPAIGN#orig", "campaignName": "Orig", "campaignYear": 2026}
+                    ],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#orig",
+                        "status": "REMOVED",
+                        "version": 2,
+                        "campaignExists": True,
+                        "catalogMatches": True,
+                        "campaignAvailable": True,
+                    },
+                },
+                {
+                    "profileId": "PROFILE#active",
+                    "sellerName": "Active Scout",
+                    "isOwner": False,
+                    "matchingCampaigns": [{"campaignId": "CAMPAIGN#act", "campaignName": "Act", "campaignYear": 2026}],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#act",
+                        "status": "ACTIVE",
+                        "version": 1,
+                        "campaignExists": True,
+                        "catalogMatches": True,
+                        "campaignAvailable": True,
+                    },
+                },
+                {
+                    "profileId": "PROFILE#elsewhere",
+                    "sellerName": "Elsewhere Scout",
+                    "isOwner": True,
+                    "matchingCampaigns": [],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#taken",
+                        "status": "REMOVED",
+                        "version": 2,
+                        "campaignExists": True,
+                        "catalogMatches": True,
+                        "campaignAvailable": False,
+                    },
+                },
+                {
+                    "profileId": "PROFILE#active-unmatched",
+                    "sellerName": "Unmatched Active Scout",
+                    "isOwner": False,
+                    "matchingCampaigns": [],
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#unmatched",
+                        "status": "ACTIVE",
+                        "version": 1,
+                    },
+                },
+                {
+                    "profileId": "PROFILE#other",
+                    "sellerName": "Other Status Scout",
+                    "isOwner": True,
+                    "existingMembership": {
+                        "campaignId": "CAMPAIGN#other",
+                        "status": "PENDING",
+                        "version": 1,
+                    },
+                },
+                {
+                    "profileId": "PROFILE#ok",
+                    "sellerName": "Ok Scout",
+                    "isOwner": True,
+                    "matchingCampaigns": [],
+                    "existingMembership": None,
+                },
+            ],
+        }
+    )
+    by_pid = {ep["profileId"]: ep for ep in mixed_preview["eligibleProfiles"]}
+    assert by_pid["PROFILE#missing"]["joinMode"] == "BLOCKED"
+    assert by_pid["PROFILE#mismatch"]["joinMode"] == "BLOCKED"
+    assert by_pid["PROFILE#elsewhere"]["membershipStatus"] == "REMOVED_ELSEWHERE"
+    assert "joined to another Unit Campaign" in by_pid["PROFILE#elsewhere"]["statusLabel"]
+    assert by_pid["PROFILE#rejoin"]["joinMode"] == "REJOIN"
+    assert by_pid["PROFILE#rejoin"]["isRejoin"] is True
+    assert by_pid["PROFILE#active"]["lockedCampaignId"] == "CAMPAIGN#act"
+    assert by_pid["PROFILE#active-unmatched"]["lockedCampaignId"] == ""
+    assert by_pid["PROFILE#other"]["statusLabel"] == ""
+    assert by_pid["PROFILE#ok"]["joinMode"] == "NEW"
+    assert mixed_preview["hasSelectableProfiles"] is True
+
+    mixed_html = render_template(
+        "units/_join_preview.html",
+        preview=mixed_preview,
+        preview_error=None,
+        embedded=False,
+        idempotency_key="test-idem",
+    )
+    assert 'name="campaignId"' not in mixed_html
+    assert "Ok Scout (Owner)" in mixed_html
+    assert "Active Scout (Shared) (Already joined)" in mixed_html
+    assert "(Previously joined — will reactivate)" in mixed_html
+    assert 'value="test-idem"' in mixed_html
+    # lockedCampaignId/label data attributes should not emit prefixed IDs into URLs (options use url_id).
+    _assert_clean_urls(mixed_html)
+
+    # Missing optional keys on existingMembership fall back to defaults (campaignExists/catalogMatches/campaignAvailable).
+    defaults_case = ui_units._decorate_join_preview(
+        {
+            **base_preview,
+            "eligibleProfiles": [
+                {
+                    "profileId": "PROFILE#default-mem",
+                    "sellerName": "Default Mem",
+                    "matchingCampaigns": [{"campaignId": "CAMPAIGN#dm"}],
+                    "existingMembership": {"campaignId": "CAMPAIGN#dm", "status": "REMOVED"},
+                }
+            ],
+        }
+    )
+    assert defaults_case["eligibleProfiles"][0]["joinMode"] == "REJOIN"

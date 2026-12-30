@@ -1,0 +1,7 @@
+{# cspell:ignore endcall kw #}
+{% from 'partials/macros.html' import empty_state %}
+<div class="kw-unit-not-found kw-card kw-paper--padded kw-stack kw-stack--lg">
+  {% call empty_state('Unit Not Found', message='This Unit could not be found or you no longer have access to it.', icon_name='Groups') %}
+    <button type="button" class="kw-btn kw-btn--primary" data-nav="/units">Back to Units</button>
+  {% endcall %}
+</div>

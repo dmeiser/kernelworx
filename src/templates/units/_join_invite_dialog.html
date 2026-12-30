@@ -1,0 +1,61 @@
+{# cspell:ignore hx kw #}
+{% from 'partials/macros.html' import callout %}
+<dialog
+  id="kw-join-invite-dialog-{{ uc.unitCampaignId | url_id }}"
+  class="kw-dialog"
+  role="dialog"
+  aria-modal="true"
+  aria-labelledby="kw-join-invite-title-{{ uc.unitCampaignId | url_id }}"
+>
+  <div class="kw-dialog__header">
+    <h2 id="kw-join-invite-title-{{ uc.unitCampaignId | url_id }}" class="kw-dialog-title">Join Invite — {{ uc.campaignName }} ({{ uc.campaignYear }})</h2>
+    <button
+      type="button"
+      class="kw-dialog__close"
+      aria-label="Close"
+      data-dialog-close="kw-join-invite-dialog-{{ uc.unitCampaignId | url_id }}"
+    >
+      {{ icon('Close', class_name='kw-icon') }}
+    </button>
+  </div>
+  <div class="kw-dialog-content kw-stack kw-stack--sm">
+    {% if not uc.isActive %}
+    {{ callout('This Unit Campaign is inactive. Scouts cannot join with this code until it is reactivated.', severity='warning') }}
+    {% endif %}
+
+    <kw-join-qr
+      class="kw-join-qr"
+      data-join-path="/join/{{ uc.joinCode }}"
+      data-alt="Join invite QR code for {{ uc.campaignName }} ({{ uc.campaignYear }})"
+    ></kw-join-qr>
+
+    <div class="kw-stack kw-stack--sm">
+      <span class="kw-label">Join code</span>
+      <div class="kw-row kw-row--sm">
+        <code class="kw-mono">{{ uc.joinCode }}</code>
+        <button
+          type="button"
+          class="kw-btn kw-btn--outlined kw-btn--sm"
+          data-copy-value="{{ uc.joinCode }}"
+        >
+          {{ icon('ContentCopy', class_name='kw-icon kw-icon--sm') }}
+          <span>Copy Code</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="kw-stack kw-stack--sm">
+      <span class="kw-label">Invite link</span>
+      <div class="kw-row kw-row--sm">
+        <code class="kw-mono" data-origin-path="/join/{{ uc.joinCode }}" data-testid="join-invite-url">/join/{{ uc.joinCode }}</code>
+        <button
+          type="button"
+          class="kw-btn kw-btn--outlined kw-btn--sm"
+          data-copy-path="/join/{{ uc.joinCode }}"
+        >
+          <span>Copy Link</span>
+        </button>
+      </div>
+    </div>
+  </div>
+</dialog>

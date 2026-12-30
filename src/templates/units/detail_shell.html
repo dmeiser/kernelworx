@@ -1,0 +1,54 @@
+{# cspell:ignore endcall endmacro hx kw labelledby oob tablist tabpanel #}
+{% from 'partials/macros.html' import breadcrumbs, page_header %}
+{% macro unit_detail_header(unit, oob=False) -%}
+<div id="kw-unit-detail-header" class="kw-stack"{% if oob %} hx-swap-oob="outerHTML"{% endif %}>
+  {{ breadcrumbs([
+    {'label': 'Units', 'href': '/units'},
+    {'label': unit.displayName}
+  ]) }}
+
+  {{ page_header(
+    unit.displayName,
+    subtitle=unit.unitType ~ ' ' ~ unit.unitNumber ~ ' — ' ~ unit.city ~ ', ' ~ unit.state,
+    back_href='/units',
+    back_aria_label='Back to units'
+  ) }}
+</div>
+{%- endmacro %}
+{% if active_tab is defined %}
+{% set unit_tabs = [('settings', 'Settings'), ('access', 'Unit Admins & Invites'), ('payments', 'Payment Methods'), ('campaigns', 'Campaigns')] %}
+<div
+  id="kw-unit-detail-root"
+  class="kw-stack kw-stack--lg kw-unit-page"
+  data-kw-shell-key="unit|{{ unit.unitId | url_id }}"
+  data-refresh-url="/api/ui/units/{{ unit.unitId | url_id }}?tab=payments"
+>
+  {{ unit_detail_header(unit) }}
+
+  <div role="tablist" aria-label="Unit detail tabs" class="kw-tabs">
+    {% for tab_key, tab_label in unit_tabs %}
+    <button
+      type="button"
+      role="tab"
+      id="kw-unit-tab-{{ tab_key }}"
+      aria-selected="{{ 'true' if active_tab == tab_key else 'false' }}"
+      aria-controls="kw-unit-tab-panel"
+      class="kw-tab{{ ' kw-tab--active' if active_tab == tab_key else '' }}"
+      data-kw-tab="{{ tab_key }}"
+      data-nav="/units/{{ unit.unitId | url_id }}/{{ tab_key }}"
+      hx-get="/api/ui/units/{{ unit.unitId | url_id }}/tab/{{ tab_key }}"
+      hx-target="#kw-unit-tab-panel"
+      hx-swap="innerHTML"
+      hx-push-url="/units/{{ unit.unitId | url_id }}/{{ tab_key }}"
+    >{{ tab_label }}</button>
+    {% endfor %}
+  </div>
+
+  <div
+    id="kw-unit-tab-panel"
+    role="tabpanel"
+    aria-labelledby="kw-unit-tab-{{ active_tab }}"
+    data-kw-unit-panel
+  >{% include active_tab_template %}</div>
+</div>
+{% endif %}

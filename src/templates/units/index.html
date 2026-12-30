@@ -1,7 +1,15 @@
-{# cspell:ignore endcall hx kw urlencode #}
+{# cspell:ignore endcall hx kw #}
 {% from 'partials/macros.html' import chip, empty_state, page_header %}
 <div id="kw-units-page" class="kw-stack kw-stack--lg kw-unit-page">
   {% call page_header('Units', subtitle='Manage Scouting Units, Unit Admins, shared payment methods, and Unit Campaigns.') %}
+    <button
+      type="button"
+      class="kw-btn kw-btn--outlined"
+      data-nav="/accept-invite/unit"
+    >
+      {{ icon('Redeem', class_name='kw-icon kw-icon--sm') }}
+      <span>Redeem Unit Invite</span>
+    </button>
     <button
       type="button"
       class="kw-btn kw-btn--primary"
@@ -17,7 +25,7 @@
     {% for u in units %}
     <article
       class="kw-card kw-unit-card"
-      data-nav="/units/{{ u.unitId | urlencode }}"
+      data-nav="/units/{{ u.unitId | url_id }}"
       data-testid="unit-card"
     >
       <div class="kw-card-content kw-stack kw-stack--sm">
@@ -31,7 +39,7 @@
           <button
             type="button"
             class="kw-btn kw-btn--outlined kw-btn--sm"
-            data-nav="/units/{{ u.unitId | urlencode }}"
+            data-nav="/units/{{ u.unitId | url_id }}"
           >
             Open Unit
           </button>
@@ -81,6 +89,7 @@
             <label class="kw-label" for="kw-create-unit-type">Unit Type</label>
             <div class="kw-input-box">
               <select id="kw-create-unit-type" class="kw-select" name="unitType" required>
+                <option value="" selected disabled>Select unit type…</option>
                 {% for ut in unit_types %}
                 <option value="{{ ut }}">{{ ut }}</option>
                 {% endfor %}
@@ -153,6 +162,7 @@
               type="text"
               name="timezone"
               value="{{ default_timezone }}"
+              data-auto-timezone
               required
             >
           </div>
