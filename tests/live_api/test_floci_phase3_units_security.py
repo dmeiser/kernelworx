@@ -311,6 +311,20 @@ def ctx(floci_stack: dict[str, str], clients: dict[str, Any]) -> Iterator[UnitLi
         context.cleanup()
 
 
+def _member_version(ctx_obj: UnitLiveContext, uc_id: str, profile_id: str) -> int:
+    item = (
+        ctx_obj.table("units")
+        .get_item(Key={"pk": uc_id, "sk": f"MEMBER#{profile_id}"}, ConsistentRead=True)
+        .get("Item")
+    )
+    assert item is not None, f"Member {profile_id} missing in {uc_id}"
+    return int(item["version"])
+
+
+def _track_join_idem(ctx_obj: UnitLiveContext, user: LiveUser, uc_id: str, idem_key: str) -> None:
+    ctx_obj.idem_keys.add((f"IDEM#{user.account_id}#joinUnitCampaign#{uc_id}#{idem_key}", "IDEM"))
+
+
 def _upload_qr_via_presigned_post(
     ctx_obj: UnitLiveContext,
     user: LiveUser,
@@ -674,6 +688,26 @@ def test_unit_qr_two_prefix_s3_enforcement(ctx: UnitLiveContext) -> None:
     assert status == 200, f"Presigned GET failed with {status}"
     assert body_bytes == PNG_1X1
 
+    deactivated_pm = ctx.request(
+        "PATCH",
+        f"/api/v1/units/{_seg(uid)}/payment-methods/{_seg(mid)}",
+        token=owner.id_token,
+        body={"expectedVersion": int(pm_with_qr["version"]), "isActive": False},
+    )
+    assert deactivated_pm.status == 200, deactivated_pm.raw
+    assert deactivated_pm.body["isActive"] is False, deactivated_pm.raw
+
+    listed_inactive = ctx.request("GET", f"/api/v1/units/{_seg(uid)}/payment-methods", token=owner.id_token)
+    assert listed_inactive.status == 200, listed_inactive.raw
+    _assert_no_store(listed_inactive)
+    pm_inactive = next(m for m in listed_inactive.body["paymentMethods"] if m["paymentMethodId"] == mid)
+    assert pm_inactive["isActive"] is False
+    assert pm_inactive["qrCodeUrl"], pm_inactive
+    inactive_url = str(pm_inactive["qrCodeUrl"])
+    inactive_status, _, inactive_bytes = _raw_http_bytes("GET", inactive_url)
+    assert inactive_status == 200, f"Inactive method presigned GET failed with {inactive_status}"
+    assert inactive_bytes == PNG_1X1
+
     deleted_qr = ctx.request(
         "DELETE",
         f"/api/v1/units/{_seg(uid)}/payment-methods/{_seg(mid)}/qr",
@@ -932,10 +966,23 @@ def test_unit_duplicates_payment_rules_campaigns_and_roster_lifecycle(
     _assert_no_store(uc_detail)
     assert {m["profileId"] for m in uc_detail.body["members"]} == {p_auto, p_exist}
 
+    member_path = f"/api/v1/units/{_seg(uid)}/campaigns/{_seg(uc_id)}/members/{_seg(p_exist)}"
+    member_ver = _member_version(ctx, uc_id, str(p_exist))
+
+    missing_ver = ctx.request("DELETE", member_path, token=owner.id_token)
+    assert missing_ver.status == 400, missing_ver.raw
+    assert missing_ver.body["errorCode"] == "INVALID_INPUT", missing_ver.raw
+
+    stale_ver = ctx.request("DELETE", member_path, token=owner.id_token, body={"expectedVersion": member_ver + 1})
+    assert stale_ver.status == 409, stale_ver.raw
+    assert stale_ver.body["errorCode"] == "CONFLICT", stale_ver.raw
+    assert stale_ver.body["error"]["details"]["subcode"] == "VERSION_MISMATCH", stale_ver.raw
+
     removed = ctx.request(
         "DELETE",
-        f"/api/v1/units/{_seg(uid)}/campaigns/{_seg(uc_id)}/members/{_seg(p_exist)}",
+        member_path,
         token=owner.id_token,
+        body={"expectedVersion": member_ver},
     )
     assert removed.status == 200, removed.raw
     _assert_no_store(removed)
@@ -1047,17 +1094,26 @@ def test_unit_concurrency_races_and_invite_throttle(ctx: UnitLiveContext) -> Non
         token=winner.id_token,
         body={"inviteCode": second_invite["inviteCode"]},
     )
-    assert already.status == 200, already.raw
-    assert already.body["alreadyAdmin"] is True
+    assert already.status == 409, already.raw
+    assert already.body["errorCode"] == "CONFLICT", already.raw
+    assert already.body["error"]["details"]["subcode"] == "ALREADY_EXISTS", already.raw
     admins_after_second = ctx.request("GET", f"/api/v1/units/{_seg(uid)}/admins", token=owner.id_token)
     assert admins_after_second.status == 200 and admins_after_second.body["adminCount"] == 2
+
+    open_invites = ctx.request("GET", f"/api/v1/units/{_seg(uid)}/invites", token=owner.id_token)
+    assert open_invites.status == 200, open_invites.raw
+    assert second_invite["inviteCode"] in {i["inviteCode"] for i in open_invites.body["invites"]}
+
     consumed = ctx.request(
         "POST",
         "/api/v1/units/invites/redeem",
         token=bystander.id_token,
         body={"inviteCode": second_invite["inviteCode"]},
     )
-    assert consumed.status == 404, consumed.raw
+    assert consumed.status == 200, consumed.raw
+    assert consumed.body["alreadyAdmin"] is False, consumed.raw
+    admins_after_third = ctx.request("GET", f"/api/v1/units/{_seg(uid)}/admins", token=owner.id_token)
+    assert admins_after_third.status == 200 and admins_after_third.body["adminCount"] == 3
 
     throttle_unit = ctx.create_unit(owner)
     valid_invite = ctx.create_unit_invite(owner, throttle_unit["unitId"])
@@ -1431,12 +1487,250 @@ def test_ui_units_all_htmx_routes_xss_escaping_and_invite_fallback(ctx: UnitLive
     _assert_no_store(join_submit_html)
     assert "Joined Unit Campaign" in join_submit_html.raw
 
+    ui_member_url = f"/api/ui/units/{_seg(uid)}/campaigns/{_seg(uc_id)}/members/{_seg(pid)}"
+    ui_member_ver = _member_version(ctx, uc_id, str(pid))
+
+    ui_missing_ver = _form_request(ctx, "DELETE", ui_member_url, token=owner.id_token, htmx=False)
+    assert ui_missing_ver.status == 400, ui_missing_ver.raw
+
+    ui_stale_ver = _form_request(
+        ctx,
+        "DELETE",
+        ui_member_url,
+        token=owner.id_token,
+        form={"expectedVersion": str(ui_member_ver + 1)},
+        htmx=False,
+    )
+    assert ui_stale_ver.status == 409, ui_stale_ver.raw
+
     remove_member_html = _form_request(
         ctx,
         "DELETE",
-        f"/api/ui/units/{_seg(uid)}/campaigns/{_seg(uc_id)}/members/{_seg(pid)}",
+        ui_member_url,
         token=owner.id_token,
+        form={"expectedVersion": str(ui_member_ver)},
     )
     _assert_html_ok(remove_member_html)
     _assert_no_store(remove_member_html)
     assert "Scout removed from roster" in remove_member_html.raw
+
+
+@security_contract(
+    "GET /api/ui/units/{unitId}/shell",
+    "GET /api/ui/units/{unitId}/tab/{tab}",
+)
+def test_unit_shell_and_tab_routes_security_contract(ctx: UnitLiveContext, admin_mfa: LiveUser) -> None:
+    owner = ctx.make_user()
+    outsider = ctx.make_user()
+
+    unit = ctx.create_unit(owner)
+    uid = str(unit["unitId"])
+
+    shell_path = f"/api/ui/units/{_seg(uid)}/shell"
+    tab_paths = [f"/api/ui/units/{_seg(uid)}/tab/{tab}" for tab in ("settings", "access", "payments", "campaigns")]
+    all_paths = [shell_path, *tab_paths]
+
+    for path in all_paths:
+        anon = ctx.request("GET", path, token=None)
+        assert anon.status == 401, f"Anonymous GET {path} -> {anon.status}: {anon.raw[:300]}"
+
+        cross = _form_request(ctx, "GET", path, token=outsider.id_token)
+        assert cross.status == 404, f"Cross-tenant GET {path} -> {cross.status}: {cross.raw[:300]}"
+
+        global_admin = _form_request(ctx, "GET", path, token=admin_mfa.id_token)
+        assert global_admin.status == 404, f"Global admin without grant GET {path} -> {global_admin.status}"
+
+        ok = _form_request(ctx, "GET", path, token=owner.id_token)
+        _assert_html_ok(ok)
+        _assert_no_store(ok)
+
+    shell_ok = _form_request(ctx, "GET", shell_path, token=owner.id_token)
+    assert 'id="kw-unit-detail-root"' in shell_ok.raw
+
+
+@security_contract("POST /api/v1/units/join")
+def test_unit_one_click_join_auto_campaign_and_idempotency(ctx: UnitLiveContext, admin_mfa: LiveUser) -> None:
+    owner = ctx.make_user()
+    parent_a = ctx.make_user()
+    parent_b = ctx.make_user()
+
+    unit = ctx.create_unit(owner)
+    uid = str(unit["unitId"])
+    catalog_resp = ctx.request(
+        "POST",
+        "/api/v1/admin/catalogs",
+        token=admin_mfa.id_token,
+        body={
+            "catalogName": f"OneClick Catalog {uuid.uuid4().hex[:6]}",
+            "isPublic": True,
+            "products": [{"productName": "Cookie Box", "priceCents": 500, "sortOrder": 0}],
+        },
+    )
+    assert catalog_resp.status == 201, catalog_resp.raw
+    catalog_id = str(catalog_resp.body["catalogId"])
+    ctx.catalog_ids.add(catalog_id)
+    uc = ctx.create_unit_campaign(owner, uid, catalog_id)
+    uc_id = str(uc["unitCampaignId"])
+    join_code = str(uc["joinCode"])
+
+    prof_a = ctx.create_profile(parent_a, sellerName="Auto Reuse Scout")
+    pid_a = str(prof_a["profileId"])
+    older = ctx.create_campaign(parent_a, pid_a, catalog_id, name="Older Free Campaign")
+    newer = ctx.create_campaign(parent_a, pid_a, catalog_id, name="Newer Free Campaign")
+    older_cid = str(older["campaignId"])
+    newer_cid = str(newer["campaignId"])
+    campaigns_tbl = ctx.table("campaigns")
+    campaigns_tbl.update_item(
+        Key={"profileId": pid_a, "campaignId": older_cid},
+        UpdateExpression="SET createdAt = :ts",
+        ExpressionAttributeValues={":ts": "2026-01-01T00:00:00Z"},
+    )
+    campaigns_tbl.update_item(
+        Key={"profileId": pid_a, "campaignId": newer_cid},
+        UpdateExpression="SET createdAt = :ts",
+        ExpressionAttributeValues={":ts": "2026-06-01T00:00:00Z"},
+    )
+
+    idem_a = f"join-auto-a-{uuid.uuid4().hex}"
+    _track_join_idem(ctx, parent_a, uc_id, idem_a)
+    reuse = ctx.request(
+        "POST",
+        "/api/v1/units/join",
+        token=parent_a.id_token,
+        body={"joinCode": join_code, "profileId": pid_a, "idempotencyKey": idem_a},
+    )
+    assert reuse.status == 201, reuse.raw
+    assert reuse.body["campaignId"] == older_cid, reuse.raw
+    assert reuse.body["campaignId"] != newer_cid
+    assert reuse.body["unitCampaignId"] == uc_id
+    ctx.campaign_keys.add((pid_a, older_cid))
+
+    prof_b = ctx.create_profile(parent_b, sellerName="Auto Provision Scout")
+    pid_b = str(prof_b["profileId"])
+    idem_b = f"join-auto-b-{uuid.uuid4().hex}"
+    _track_join_idem(ctx, parent_b, uc_id, idem_b)
+    body_b = {"joinCode": join_code, "profileId": pid_b, "idempotencyKey": idem_b}
+
+    provisioned = ctx.request("POST", "/api/v1/units/join", token=parent_b.id_token, body=body_b)
+    assert provisioned.status == 201, provisioned.raw
+    new_cid = str(provisioned.body["campaignId"])
+    ctx.campaign_keys.add((pid_b, new_cid))
+    assert new_cid.startswith("CAMPAIGN#")
+
+    camp_row = campaigns_tbl.get_item(Key={"profileId": pid_b, "campaignId": new_cid}, ConsistentRead=True).get("Item")
+    assert camp_row is not None and camp_row["catalogId"] == catalog_id and camp_row["isActive"] is True, camp_row
+
+    prof_row = (
+        ctx.table("profiles")
+        .get_item(Key={"ownerAccountId": parent_b.account_id, "profileId": pid_b}, ConsistentRead=True)
+        .get("Item")
+    )
+    assert prof_row is not None and prof_row.get("latestCampaignId") == new_cid, prof_row
+
+    repeat_idem = f"join-auto-b2-{uuid.uuid4().hex}"
+    _track_join_idem(ctx, parent_b, uc_id, repeat_idem)
+    repeat = ctx.request(
+        "POST",
+        "/api/v1/units/join",
+        token=parent_b.id_token,
+        body={"joinCode": join_code, "profileId": pid_b, "idempotencyKey": repeat_idem},
+    )
+    assert repeat.status == 409, repeat.raw
+    assert repeat.body["errorCode"] == "CONFLICT", repeat.raw
+    assert repeat.body["error"]["details"]["subcode"] == "ALREADY_MEMBER", repeat.raw
+
+    replay = ctx.request("POST", "/api/v1/units/join", token=parent_b.id_token, body=body_b)
+    assert replay.status == 200, replay.raw
+    assert replay.body["campaignId"] == new_cid and replay.body["unitCampaignId"] == uc_id, replay.raw
+
+
+@security_contract("DELETE /api/v1/units/{unitId}/campaigns/{unitCampaignId}/members/{profileId}")
+def test_unit_remove_member_blocked_by_active_show_and_sell_signup(ctx: UnitLiveContext, admin_mfa: LiveUser) -> None:
+    owner = ctx.make_user()
+    scout_parent = ctx.make_user()
+
+    unit = ctx.create_unit(owner)
+    uid = str(unit["unitId"])
+    catalog_resp = ctx.request(
+        "POST",
+        "/api/v1/admin/catalogs",
+        token=admin_mfa.id_token,
+        body={
+            "catalogName": f"Guard Catalog {uuid.uuid4().hex[:6]}",
+            "isPublic": True,
+            "products": [{"productName": "Cookie Box", "priceCents": 500, "sortOrder": 0}],
+        },
+    )
+    assert catalog_resp.status == 201, catalog_resp.raw
+    catalog_id = str(catalog_resp.body["catalogId"])
+    product_id = str(catalog_resp.body["products"][0]["productId"])
+    ctx.catalog_ids.add(catalog_id)
+    uc = ctx.create_unit_campaign(owner, uid, catalog_id)
+    uc_id = str(uc["unitCampaignId"])
+    join_code = str(uc["joinCode"])
+
+    profile = ctx.create_profile(scout_parent, sellerName="Booth Shift Scout")
+    pid = str(profile["profileId"])
+    joined = ctx.request(
+        "POST",
+        "/api/v1/units/join",
+        token=scout_parent.id_token,
+        body={"joinCode": join_code, "profileId": pid},
+    )
+    assert joined.status == 201, joined.raw
+    ctx.campaign_keys.add((pid, str(joined.body["campaignId"])))
+
+    start_at = (datetime.now(UTC) + timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    end_at = (datetime.now(UTC) + timedelta(hours=28)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ev_resp = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/unit-campaigns/{_seg(uc_id)}",
+        token=owner.id_token,
+        body={
+            "locationName": "Guard Booth",
+            "startAt": start_at,
+            "endAt": end_at,
+            "productIds": [product_id],
+            "splitMethod": "EQUAL",
+            "weOweEnabled": False,
+            "slots": [{"label": "Shift 1", "startAt": start_at, "endAt": end_at, "capacity": 3}],
+        },
+    )
+    assert ev_resp.status == 201, ev_resp.raw
+    event = ev_resp.body["event"]
+    eid = str(event["showAndSellId"])
+    slot_id = str(event["slots"][0]["slotId"])
+
+    signup = ctx.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(eid)}/slots/{_seg(slot_id)}/signups",
+        token=scout_parent.id_token,
+        body={"profileId": pid},
+    )
+    assert signup.status == 201, signup.raw
+
+    ledger = ctx.ledger_table()
+    commit_rows = _query_all(ledger, KeyConditionExpression=Key("pk").eq(f"SCOUT_COMMIT#{pid}"))
+    assert commit_rows, "Expected SCOUT_COMMIT rows for active signup"
+    for row in commit_rows:
+        ctx.ledger_keys.add((str(row["pk"]), str(row["sk"])))
+    ctx.ledger_keys.add((f"EVENT_LOOKUP#{eid}", "POINTER"))
+
+    member_ver = _member_version(ctx, uc_id, pid)
+    remove_path = f"/api/v1/units/{_seg(uid)}/campaigns/{_seg(uc_id)}/members/{_seg(pid)}"
+    blocked = ctx.request("DELETE", remove_path, token=owner.id_token, body={"expectedVersion": member_ver})
+    assert blocked.status == 409, blocked.raw
+    assert blocked.body["errorCode"] == "CONFLICT", blocked.raw
+    assert blocked.body["error"]["details"]["subcode"] == "ACTIVE_SHOW_AND_SELL_SIGNUPS", blocked.raw
+    assert _member_version(ctx, uc_id, pid) == member_ver
+
+    cancel = ctx.request(
+        "DELETE",
+        f"/api/v1/show-and-sells/{_seg(eid)}/slots/{_seg(slot_id)}/signups/{_seg(pid)}",
+        token=scout_parent.id_token,
+    )
+    assert cancel.status == 200, cancel.raw
+
+    removed = ctx.request("DELETE", remove_path, token=owner.id_token, body={"expectedVersion": member_ver})
+    assert removed.status == 200, removed.raw
+    assert removed.body["status"] == "REMOVED"

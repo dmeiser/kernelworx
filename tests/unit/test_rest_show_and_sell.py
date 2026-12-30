@@ -373,10 +373,10 @@ def _walk_keys(obj: Any) -> set[str]:
 
 def test_route_table_contract_and_order() -> None:
     all_specs = rest_show_and_sell.router.list_routes()
-    assert len(all_specs) == 45
+    assert len(all_specs) == 46
     v1_specs = [s for s in all_specs if s.pattern.startswith("/api/v1/")]
     ui_specs = [s for s in all_specs if s.pattern.startswith("/api/ui/")]
-    assert len(ui_specs) == 23
+    assert len(ui_specs) == 24
     assert [(s.method, s.pattern) for s in v1_specs] == _EXPECTED_ROUTES
     for spec in all_specs:
         assert spec.auth == "cognito"

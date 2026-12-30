@@ -1622,10 +1622,14 @@ def test_wave1_sec1_uniform_404_pre_lookup_and_removed_member_cancel(ctx: ShowAn
         assert cross_uc_ev.body["message"] == "Show & Sell event not found", cross_uc_ev.raw
 
     # REMOVED member calling cancel gets 403.
+    member_row = ctx.table("units").get_item(
+        Key={"pk": sc.inv.uc_id, "sk": f"MEMBER#{sc.inv.profile_id}"}, ConsistentRead=True
+    )["Item"]
     removed = ctx.request(
         "DELETE",
         f"/api/v1/units/{_seg(sc.inv.unit_id)}/campaigns/{_seg(sc.inv.uc_id)}/members/{_seg(sc.inv.profile_id)}",
         token=sc.inv.owner.id_token,
+        body={"expectedVersion": int(member_row["version"])},
     )
     assert removed.status == 200, removed.raw
     removed_cancel = ctx.request(
@@ -2306,3 +2310,20 @@ def test_wave1_prin1_stale_conflict_codes_and_cross_resource_idempotency(ctx: Sh
     )
     assert stale_void.status == 409, stale_void.raw
     assert stale_void.body["error"]["details"]["subcode"] == "STALE_SALE_REVISION", stale_void.raw
+
+
+@security_contract("GET /api/ui/show-and-sells/hub")
+def test_ui_show_and_sells_hub_anonymous_401_and_authenticated_200(ctx: ShowAndSellLiveContext) -> None:
+    viewer = ctx.make_user()
+    cases = (
+        ("/api/ui/show-and-sells/hub", "false"),
+        ("/api/ui/show-and-sells/hub?past=1", "true"),
+    )
+    for path, past_flag in cases:
+        anon = ctx.request("GET", path, token=None)
+        assert anon.status == 401, f"Anonymous GET {path} -> {anon.status}: {anon.raw[:300]}"
+
+        ok = _form_request(ctx, "GET", path, token=viewer.id_token)
+        _assert_html_ok(ok)
+        _assert_no_store(ok)
+        assert f'data-include-past="{past_flag}"' in ok.raw, ok.raw[:500]

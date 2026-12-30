@@ -22,7 +22,7 @@ from tests.live_api.test_floci_phase1_security import (
 from tests.live_api.test_floci_phase1_security import (
     security_contract as _security_contract,
 )
-from tests.live_api.test_floci_phase2_ui_security import _assert_html_ok
+from tests.live_api.test_floci_phase2_ui_security import _assert_html_ok, _form_request
 from tests.live_api.test_floci_phase4_inventory_security import (
     _assert_no_pii_in_json,
 )
@@ -721,10 +721,14 @@ def test_datasets_calendar_data_access_and_live_share_downgrade(ctx: DatasetLive
         assert denied.status == 404 and denied.body["errorCode"] == "NOT_FOUND", f"{label}: {denied.raw}"
 
     # SEC-4: removing the Scout from the Unit Campaign revokes the Unit Admin's calendar grant path.
+    member_row = ctx.table("units").get_item(
+        Key={"pk": inv.uc_id, "sk": f"MEMBER#{inv.profile_id}"}, ConsistentRead=True
+    )["Item"]
     removed = ctx.request(
         "DELETE",
         f"/api/v1/units/{_seg(inv.unit_id)}/campaigns/{_seg(inv.uc_id)}/members/{_seg(inv.profile_id)}",
         token=inv.owner.id_token,
+        body={"expectedVersion": int(member_row["version"])},
     )
     assert removed.status == 200 and removed.body["status"] == "REMOVED", removed.raw
 
@@ -776,3 +780,16 @@ def test_datasets_unit_admin_revocation_replay(ctx: DatasetLiveContext) -> None:
         assert replay.status == 404, f"Post-revocation {path} -> {replay.status}: {replay.raw}"
         assert replay.body["errorCode"] == "NOT_FOUND", replay.raw
         assert "no-store" in replay.headers.get("cache-control", ""), replay.headers
+
+
+@security_contract("GET /api/ui/datasets/campaign-reports")
+def test_datasets_campaign_reports_hub_anonymous_401_and_authenticated_200(ctx: DatasetLiveContext) -> None:
+    path = "/api/ui/datasets/campaign-reports"
+    anon = ctx.request("GET", path, token=None)
+    assert anon.status == 401, f"Anonymous GET {path} -> {anon.status}: {anon.raw}"
+
+    viewer = ctx.make_user()
+    authed = _form_request(ctx, "GET", path, token=viewer.id_token)
+    _assert_html_ok(authed)
+    _assert_no_store(authed)
+    assert 'id="kw-campaign-reports-stub"' in authed.raw, authed.raw[:500]

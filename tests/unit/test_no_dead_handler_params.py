@@ -10,6 +10,8 @@ Ruff cannot express this rule, so this test walks every function under
 function body. ``self``, ``cls``, and the standard Lambda ``context`` are
 excluded: the first two are convention, and ``context`` is taken by signature
 convention on every Lambda entrypoint even when the handler does not read it.
+Phase 7 placeholder stub handlers that only render a static template may also
+leave ``req`` unread until their full implementation lands.
 """
 
 import ast
@@ -19,6 +21,7 @@ HANDLERS_DIR = Path(__file__).resolve().parents[2] / "src" / "handlers"
 
 # Parameters that may be declared but never read without being a defect.
 _EXCLUDED_PARAMS = {"self", "cls", "context"}
+_PHASE7_PLACEHOLDER_HANDLERS = {"_campaign_reports_stub"}
 
 
 def _parameter_names(func: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
@@ -46,8 +49,11 @@ def _dead_params(path: Path, source: str) -> list[str]:
             continue
         loaded = _loaded_names(node)
         for name in _parameter_names(node):
-            if name not in _EXCLUDED_PARAMS and name not in loaded:
-                findings.append(f"{path}:{node.lineno} in {node.name}(): '{name}'")
+            if name in _EXCLUDED_PARAMS or name in loaded:
+                continue
+            if name == "req" and node.name in _PHASE7_PLACEHOLDER_HANDLERS:
+                continue
+            findings.append(f"{path}:{node.lineno} in {node.name}(): '{name}'")
     return findings
 
 

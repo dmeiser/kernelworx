@@ -831,10 +831,10 @@ def _enc(raw: str) -> str:
 
 def test_route_specs_auth_and_cache_defaults() -> None:
     specs = rest_datasets.router.list_routes()
-    assert len(specs) == 7
+    assert len(specs) == 8
     v1 = [s for s in specs if s.pattern.startswith("/api/v1/datasets/")]
     ui = [s for s in specs if s.pattern.startswith("/api/ui/datasets/")]
-    assert len(v1) == 5 and len(ui) == 2
+    assert len(v1) == 5 and len(ui) == 3
     for spec in specs:
         assert spec.auth == "cognito" and spec.require_mfa is False and spec.require_admin is False
         assert spec.cache_control == "no-store"
