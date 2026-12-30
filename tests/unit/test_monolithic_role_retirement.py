@@ -464,7 +464,7 @@ class TestPhase1TableAndRoleConsolidation:
             "unit-operations": ("handlers.rest_units.lambda_handler", 30, 256),
             "inventory-operations": ("handlers.rest_inventory.lambda_handler", 30, 256),
             "show-and-sell-operations": ("handlers.rest_show_and_sell.lambda_handler", 30, 256),
-            "dataset-operations": ("handlers.rest_datasets.lambda_handler", 30, 256),
+            "dataset-operations": ("handlers.rest_datasets.lambda_handler", 28, 256),
         }
         for key, (handler, timeout, memory) in expected_functions.items():
             spec = locals_["functions"][key]
@@ -472,11 +472,36 @@ class TestPhase1TableAndRoleConsolidation:
             assert spec["timeout"] == timeout
             assert spec["memory_size"] == memory
 
+        assert locals_["functions"]["public-orders"]["handler"] == "handlers.rest_public_orders.lambda_handler"
         assert "function_invoke_arns" in _outputs(LAMBDA_DOC)
         runtime_outputs = [
             body for entry in LAMBDA_DOC.get("output", []) for k, body in entry.items() if k == "python_runtime"
         ]
         assert runtime_outputs and runtime_outputs[0]["value"] == "python3.14"
+
+    def test_lambda_map_outputs_use_explicit_literal_keys(self) -> None:
+        outputs = {k: body for entry in LAMBDA_DOC.get("output", []) for k, body in entry.items()}
+        locals_ = _locals(LAMBDA_DOC)
+        app_keys = set(locals_["functions"])
+        trigger_keys = set(locals_["trigger_functions"])
+        expected = {
+            "function_arns": (app_keys, "aws_lambda_function.functions", "arn"),
+            "function_names": (app_keys, "aws_lambda_function.functions", "function_name"),
+            "function_invoke_arns": (app_keys, "aws_lambda_function.functions", "invoke_arn"),
+            "trigger_function_arns": (trigger_keys, "aws_lambda_function.trigger_functions", "arn"),
+            "log_group_names": (app_keys, "aws_cloudwatch_log_group.functions", "name"),
+        }
+        assert len(app_keys) == 12
+        assert len(trigger_keys) == 3
+        for name, (keys, resource_ref, attr) in expected.items():
+            value = outputs[name]["value"]
+            assert isinstance(value, dict), name
+            assert set(value) == keys, name
+            for key, val in value.items():
+                assert val == f'${{{resource_ref}["{key}"].{attr}}}', f"{name}[{key}]={val}"
+        source = (TF_APP / "modules" / "lambda" / "main.tf").read_text()
+        assert "{ for k, v in aws_lambda_function." not in source
+        assert "{ for k, v in aws_cloudwatch_log_group." not in source
 
     def test_rest_operations_role_mappings_in_all_environments(self) -> None:
         expected_map = {

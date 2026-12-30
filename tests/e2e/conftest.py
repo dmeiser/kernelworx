@@ -7,9 +7,8 @@ repository root.
 
 Cleanup policy
 --------------
-After the full test suite completes, all DynamoDB records created by test users
-are deleted by ``global_cleanup`` — via the TypeScript integration cleanup on
-AWS environments, or via partition-key Python queries against loopback Floci.
+After the full test suite completes, test data in DynamoDB and personal QR
+objects in S3 are cleaned by ``global_cleanup`` via partition-key queries.
 Persistent Cognito test users and Account records are intentionally preserved so
 the same accounts can be reused across multiple runs; throwaway ``smoke+``
 signup users are deleted in any confirmation state.
@@ -28,7 +27,7 @@ This conftest adds:
   ensure_owner_profile (session scope)  – guarantee owner has an owned seller profile
   ensure_owner_catalog (session scope)  – guarantee owner can access at least one catalog
   ensure_managed_catalog (session scope) – guarantee an ADMIN_MANAGED catalog exists
-    global_cleanup     (session scope, autouse) – post-suite TypeScript cleanup
+    global_cleanup     (session scope, autouse) – post-suite Python cleanup
 """
 
 import datetime
@@ -58,8 +57,8 @@ from tests.e2e.floci_helpers import (
     ddb_table,
     delete_profile_dependents,
     delete_profile_unit_dependents,
+    delete_s3_prefix,
     delete_unit_tree,
-    loopback_aws_endpoint,
     query_partition,
 )
 from tests.e2e.pages.catalogs_page import CatalogsPage
@@ -215,28 +214,7 @@ def _resolve_cleanup_account_ids(accounts: Any) -> set[str]:
     return account_ids
 
 
-def _run_units_python_cleanup() -> None:
-    region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
-    accounts = ddb_table("accounts")
-    profiles = ddb_table("profiles")
-    units = ddb_table("units")
-    ledger = ddb_table("unit_campaign_ledger")
-    throttles = ddb_table("public_order_throttles")
-    exports_bucket = os.getenv("EXPORTS_BUCKET", "").strip()
-    s3_client = boto3.client("s3", region_name=region, **boto3_endpoint_kwargs()) if exports_bucket else None
-    try:
-        account_ids = _resolve_cleanup_account_ids(accounts)
-        _cleanup_units_for_accounts(account_ids, units, ledger, throttles, s3_client, exports_bucket)
-        for account_id in account_ids:
-            for profile in query_partition(profiles, KeyConditionExpression=Key("ownerAccountId").eq(account_id)):
-                delete_profile_unit_dependents(profile["profileId"], units=units, ledger=ledger)
-    except Exception as exc:
-        _handle_cleanup_error("Unit cleanup failed", exc)
-
-
-def _run_floci_python_cleanup() -> None:
-    # Floci cleanup must stay O(partition size): scans over shared local tables
-    # are slow and can touch records owned by other local suites.
+def _run_python_partition_cleanup() -> None:
     region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
     accounts = ddb_table("accounts")
     profiles = ddb_table("profiles")
@@ -272,6 +250,12 @@ def _run_floci_python_cleanup() -> None:
                 ExpressionAttributeValues={":prefs": prefs},
             )
 
+        if s3_client is not None and exports_bucket:
+            bare_id = account_id.removeprefix("ACCOUNT#")
+            prefixes = {f"payment-qr-codes/{account_id}/", f"payment-qr-codes/{bare_id}/"}
+            for prefix in prefixes:
+                delete_s3_prefix(s3_client, exports_bucket, prefix)
+
         for profile in query_partition(profiles, KeyConditionExpression=Key("ownerAccountId").eq(account_id)):
             delete_profile_unit_dependents(profile["profileId"], units=units, ledger=ledger)
             delete_profile_dependents(
@@ -302,33 +286,7 @@ def _run_floci_python_cleanup() -> None:
 
 
 def _run_data_cleanup() -> None:
-    if loopback_aws_endpoint():
-        _run_floci_python_cleanup()
-    else:
-        _run_units_python_cleanup()
-        _run_typescript_cleanup()
-
-
-def _run_typescript_cleanup() -> None:
-    """Run canonical TypeScript cleanup from ``tests/integration``.
-
-    Raises:
-        RuntimeError: If the cleanup command fails.
-    """
-    integration_dir = _REPO_ROOT / "tests" / "integration"
-    result = subprocess.run(
-        ["npm", "run", "cleanup"],
-        cwd=integration_dir,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            "TypeScript cleanup failed with exit code "
-            f"{result.returncode}\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
-        )
+    _run_python_partition_cleanup()
 
 
 def _cleanup_unconfirmed_smoke_users(user_pool_id: str) -> None:
@@ -854,11 +812,7 @@ def global_setup() -> Generator[None, None, None]:
 
 @pytest.fixture(scope="session", autouse=True)
 def global_cleanup() -> Generator[None, None, None]:
-    """Session-scoped autouse fixture that runs data cleanup after tests.
-
-    Uses TypeScript integration cleanup on AWS and partition-key Python cleanup
-    when ``AWS_ENDPOINT_URL`` points at loopback Floci.
-    """
+    """Session-scoped autouse fixture that runs data cleanup after tests."""
     yield  # ← all tests run here
 
     try:

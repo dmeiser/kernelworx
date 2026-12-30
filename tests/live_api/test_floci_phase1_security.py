@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import boto3
@@ -30,7 +30,20 @@ from src.utils.cognito_filters import cognito_user_filter
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FLOCI_ENV_DIR = REPO_ROOT / "tofu" / "application" / "environments" / "floci"
 FLOCI_ENDPOINT = "http://localhost:4566"
-EXPORTS_BUCKET = "kernelworx-exports-ue1-floci"
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _live_aws_base_url() -> str | None:
+    raw = os.environ.get("TEST_API_ENDPOINT", "").strip()
+    if not raw:
+        return None
+    host = (urlparse(raw).hostname or "").lower()
+    if host in LOOPBACK_HOSTS:
+        return None
+    return raw.removesuffix("/api").rstrip("/")
+
+
+EXPORTS_BUCKET = (os.environ.get("EXPORTS_BUCKET") if _live_aws_base_url() else None) or "kernelworx-exports-ue1-floci"
 AWS_CREDS = {"aws_access_key_id": "test", "aws_secret_access_key": "test", "region_name": "us-east-1"}
 MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 SHELL_CACHE_CONTROL = "no-store"
@@ -199,6 +212,8 @@ def _assert_cognito_present(cognito: Any, pool_id: str, sub: str) -> None:
 class LiveContext:
     def __init__(self, stack: dict[str, str], clients: dict[str, Any]) -> None:
         self.stack = stack
+        self.table_names: dict[str, str] = dict(stack.get("table_names") or TABLES)
+        self.exports_bucket = stack.get("exports_bucket") or EXPORTS_BUCKET
         self.clients = clients
         self.cognito = clients["cognito"]
         self.ddb = clients["ddb"]
@@ -214,7 +229,7 @@ class LiveContext:
         self.throttle_tokens: set[str] = set()
 
     def table(self, name: str) -> Any:
-        return self.ddb.Table(TABLES[name])
+        return self.ddb.Table(self.table_names[name])
 
     def request(
         self,
@@ -573,17 +588,17 @@ class LiveContext:
 
     def _cleanup_s3(self) -> None:
         for key in list(self.s3_keys):
-            self._swallow(lambda key=key: self.s3.delete_object(Bucket=EXPORTS_BUCKET, Key=key))
+            self._swallow(lambda key=key: self.s3.delete_object(Bucket=self.exports_bucket, Key=key))
         for _, sub, _ in self.user_identities:
             prefix = f"payment-qr-codes/{sub}/"
             token: str | None = None
             while True:
-                kwargs: dict[str, Any] = {"Bucket": EXPORTS_BUCKET, "Prefix": prefix}
+                kwargs: dict[str, Any] = {"Bucket": self.exports_bucket, "Prefix": prefix}
                 if token:
                     kwargs["ContinuationToken"] = token
                 resp = self.s3.list_objects_v2(**kwargs)
                 for obj in resp.get("Contents", []):
-                    self._swallow(lambda k=obj["Key"]: self.s3.delete_object(Bucket=EXPORTS_BUCKET, Key=k))
+                    self._swallow(lambda k=obj["Key"]: self.s3.delete_object(Bucket=self.exports_bucket, Key=k))
                 if not resp.get("IsTruncated"):
                     break
                 token = resp.get("NextContinuationToken")
@@ -602,8 +617,41 @@ class LiveContext:
             return []
 
 
+def _resolve_live_table_names() -> dict[str, str]:
+    accounts_name = os.environ.get("ACCOUNTS_TABLE_NAME", "").strip()
+    names: dict[str, str] = {}
+    for key in TABLES:
+        env_key = f"{key.upper().replace('-', '_')}_TABLE_NAME"
+        explicit = os.environ.get(env_key, "").strip()
+        if explicit:
+            names[key] = explicit
+        elif accounts_name and "-accounts-" in accounts_name:
+            names[key] = accounts_name.replace("-accounts-", f"-{key}-", 1)
+        else:
+            names[key] = TABLES[key]
+    return names
+
+
 @pytest.fixture(scope="module")
-def floci_stack() -> dict[str, str]:
+def floci_stack() -> dict[str, Any]:
+    live_base = _live_aws_base_url()
+    if live_base is not None:
+        pool_id = os.environ.get("TEST_USER_POOL_ID")
+        client_id = os.environ.get("TEST_USER_POOL_CLIENT_ID")
+        if not pool_id or not client_id:
+            pytest.fail(
+                "TEST_USER_POOL_ID and TEST_USER_POOL_CLIENT_ID are required for non-loopback TEST_API_ENDPOINT"
+            )
+        exports_bucket = os.environ.get("EXPORTS_BUCKET", "").strip() or EXPORTS_BUCKET
+        return {
+            "api_id": "",
+            "user_pool_id": pool_id,
+            "client_id": client_id,
+            "base_url": live_base,
+            "region": os.environ.get("TEST_REGION", "us-east-1"),
+            "exports_bucket": exports_bucket,
+            "table_names": _resolve_live_table_names(),
+        }
     outputs = _tofu_outputs()
     api_id = os.environ.get("FLOCI_REST_API_ID") or outputs.get("rest_api_id")
     pool_id = os.environ.get("FLOCI_COGNITO_USER_POOL_ID") or outputs.get("cognito_user_pool_id")
@@ -615,11 +663,28 @@ def floci_stack() -> dict[str, str]:
         "user_pool_id": str(pool_id),
         "client_id": str(client_id),
         "base_url": f"{FLOCI_ENDPOINT}/restapis/{api_id}/v1/_user_request_",
+        "region": "us-east-1",
+        "exports_bucket": EXPORTS_BUCKET,
+        "table_names": dict(TABLES),
     }
 
 
 @pytest.fixture(scope="module")
-def clients(floci_stack: dict[str, str]) -> dict[str, Any]:
+def clients(floci_stack: dict[str, Any]) -> dict[str, Any]:
+    if _live_aws_base_url() is not None:
+        region = floci_stack.get("region", os.environ.get("TEST_REGION", "us-east-1"))
+        cognito = boto3.client("cognito-idp", region_name=region)
+        try:
+            cognito.create_group(UserPoolId=floci_stack["user_pool_id"], GroupName="ADMIN")
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            if "Exists" not in code:
+                raise
+        return {
+            "cognito": cognito,
+            "ddb": boto3.resource("dynamodb", region_name=region),
+            "s3": boto3.client("s3", region_name=region),
+        }
     cognito = boto3.client("cognito-idp", endpoint_url=FLOCI_ENDPOINT, **AWS_CREDS)
     try:
         cognito.create_group(UserPoolId=floci_stack["user_pool_id"], GroupName="ADMIN")

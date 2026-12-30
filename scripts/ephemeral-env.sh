@@ -71,6 +71,38 @@ build_lambda_layer() {
   (cd "$ROOT_DIR" && uv pip install --requirement "$LAYER_REQ" --target "$LAYER_DIR/python")
 }
 
+print_env_exports() {
+  local user_pool_id api_url cognito_domain test_region exports_bucket
+  user_pool_id=$(tofu output -raw cognito_user_pool_id)
+  api_url=$(tofu output -raw api_url)
+  cognito_domain=$(tofu output -raw cognito_domain)
+  test_region="${AWS_REGION:-us-east-1}"
+  exports_bucket=$(tofu output -raw exports_bucket_name 2>/dev/null || true)
+  exports_bucket="${exports_bucket:-kernelworx-exports-ue1-${RUN_ID}}"
+  echo "export TEST_API_ENDPOINT=$api_url"
+  echo "export TEST_USER_POOL_ID=$user_pool_id"
+  echo "export TEST_USER_POOL_CLIENT_ID=$(tofu output -raw cognito_client_id)"
+  echo "export TEST_REGION=$test_region"
+  echo "export EXPORTS_BUCKET=$exports_bucket"
+  echo "export E2E_BASE_URL=http://localhost:4173"
+  echo "export VITE_API_ENDPOINT=$api_url"
+  echo "export VITE_COGNITO_USER_POOL_ID=$user_pool_id"
+  echo "export VITE_COGNITO_USER_POOL_CLIENT_ID=$(tofu output -raw cognito_client_id)"
+  echo "export VITE_COGNITO_DOMAIN=$cognito_domain"
+  echo "export VITE_OAUTH_REDIRECT_SIGNIN=http://localhost:4173/"
+  echo "export VITE_OAUTH_REDIRECT_SIGNOUT=http://localhost:4173/"
+  echo "export ACCOUNTS_TABLE_NAME=kernelworx-accounts-ue1-${RUN_ID}"
+  echo "export PROFILES_TABLE_NAME=kernelworx-profiles-ue1-${RUN_ID}"
+  echo "export CAMPAIGNS_TABLE_NAME=kernelworx-campaigns-ue1-${RUN_ID}"
+  echo "export ORDERS_TABLE_NAME=kernelworx-orders-ue1-${RUN_ID}"
+  echo "export SHARES_TABLE_NAME=kernelworx-shares-ue1-${RUN_ID}"
+  echo "export CATALOGS_TABLE_NAME=kernelworx-catalogs-ue1-${RUN_ID}"
+  echo "export INVITES_TABLE_NAME=kernelworx-invites-ue1-${RUN_ID}"
+  echo "export UNITS_TABLE_NAME=kernelworx-units-ue1-${RUN_ID}"
+  echo "export UNIT_CAMPAIGN_LEDGER_TABLE_NAME=kernelworx-unit-campaign-ledger-ue1-${RUN_ID}"
+  echo "export PUBLIC_ORDER_THROTTLES_TABLE_NAME=kernelworx-public-order-throttles-ue1-${RUN_ID}"
+}
+
 case "$ACTION" in
   up)
     log "🚀 Bringing up ephemeral environment: $RUN_ID"
@@ -104,29 +136,7 @@ case "$ACTION" in
     log ""
     log "📤 Environment exports (eval this output):"
     log ""
-    TEST_REGION="${AWS_REGION:-us-east-1}"
-    COGNITO_DOMAIN=$(tofu output -raw cognito_domain)
-    echo "export TEST_API_ENDPOINT=$(tofu output -raw api_url)"
-    echo "export TEST_USER_POOL_ID=$USER_POOL_ID"
-    echo "export TEST_USER_POOL_CLIENT_ID=$(tofu output -raw cognito_client_id)"
-    echo "export TEST_REGION=$TEST_REGION"
-    echo "export E2E_BASE_URL=http://localhost:4173"
-    echo "export VITE_API_ENDPOINT=$(tofu output -raw api_url)"
-    echo "export VITE_COGNITO_USER_POOL_ID=$USER_POOL_ID"
-    echo "export VITE_COGNITO_USER_POOL_CLIENT_ID=$(tofu output -raw cognito_client_id)"
-    echo "export VITE_COGNITO_DOMAIN=$COGNITO_DOMAIN"
-    echo "export VITE_OAUTH_REDIRECT_SIGNIN=http://localhost:4173/"
-    echo "export VITE_OAUTH_REDIRECT_SIGNOUT=http://localhost:4173/"
-    echo "export ACCOUNTS_TABLE_NAME=kernelworx-accounts-ue1-${RUN_ID}"
-    echo "export PROFILES_TABLE_NAME=kernelworx-profiles-ue1-${RUN_ID}"
-    echo "export CAMPAIGNS_TABLE_NAME=kernelworx-campaigns-ue1-${RUN_ID}"
-    echo "export ORDERS_TABLE_NAME=kernelworx-orders-ue1-${RUN_ID}"
-    echo "export SHARES_TABLE_NAME=kernelworx-shares-ue1-${RUN_ID}"
-    echo "export CATALOGS_TABLE_NAME=kernelworx-catalogs-ue1-${RUN_ID}"
-    echo "export INVITES_TABLE_NAME=kernelworx-invites-ue1-${RUN_ID}"
-    echo "export UNITS_TABLE_NAME=kernelworx-units-ue1-${RUN_ID}"
-    echo "export UNIT_CAMPAIGN_LEDGER_TABLE_NAME=kernelworx-unit-campaign-ledger-ue1-${RUN_ID}"
-    echo "export PUBLIC_ORDER_THROTTLES_TABLE_NAME=kernelworx-public-order-throttles-ue1-${RUN_ID}"
+    print_env_exports
     ;;
 
   env)
@@ -138,31 +148,9 @@ case "$ACTION" in
       -backend-config="key=$STATE_KEY" \
       -backend-config="bucket=$STATE_BUCKET" \
       -backend-config="region=$STATE_REGION"
-    TEST_REGION="${AWS_REGION:-us-east-1}"
-    COGNITO_DOMAIN=$(tofu output -raw cognito_domain)
     log "📤 Environment exports for existing stack: $RUN_ID"
     log ""
-    echo "export TEST_API_ENDPOINT=$(tofu output -raw api_url)"
-    echo "export TEST_USER_POOL_ID=$(tofu output -raw cognito_user_pool_id)"
-    echo "export TEST_USER_POOL_CLIENT_ID=$(tofu output -raw cognito_client_id)"
-    echo "export TEST_REGION=$TEST_REGION"
-    echo "export E2E_BASE_URL=http://localhost:4173"
-    echo "export VITE_API_ENDPOINT=$(tofu output -raw api_url)"
-    echo "export VITE_COGNITO_USER_POOL_ID=$(tofu output -raw cognito_user_pool_id)"
-    echo "export VITE_COGNITO_USER_POOL_CLIENT_ID=$(tofu output -raw cognito_client_id)"
-    echo "export VITE_COGNITO_DOMAIN=$COGNITO_DOMAIN"
-    echo "export VITE_OAUTH_REDIRECT_SIGNIN=http://localhost:4173/"
-    echo "export VITE_OAUTH_REDIRECT_SIGNOUT=http://localhost:4173/"
-    echo "export ACCOUNTS_TABLE_NAME=kernelworx-accounts-ue1-${RUN_ID}"
-    echo "export PROFILES_TABLE_NAME=kernelworx-profiles-ue1-${RUN_ID}"
-    echo "export CAMPAIGNS_TABLE_NAME=kernelworx-campaigns-ue1-${RUN_ID}"
-    echo "export ORDERS_TABLE_NAME=kernelworx-orders-ue1-${RUN_ID}"
-    echo "export SHARES_TABLE_NAME=kernelworx-shares-ue1-${RUN_ID}"
-    echo "export CATALOGS_TABLE_NAME=kernelworx-catalogs-ue1-${RUN_ID}"
-    echo "export INVITES_TABLE_NAME=kernelworx-invites-ue1-${RUN_ID}"
-    echo "export UNITS_TABLE_NAME=kernelworx-units-ue1-${RUN_ID}"
-    echo "export UNIT_CAMPAIGN_LEDGER_TABLE_NAME=kernelworx-unit-campaign-ledger-ue1-${RUN_ID}"
-    echo "export PUBLIC_ORDER_THROTTLES_TABLE_NAME=kernelworx-public-order-throttles-ue1-${RUN_ID}"
+    print_env_exports
     ;;
 
   down)

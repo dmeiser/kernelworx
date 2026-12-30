@@ -76,9 +76,8 @@ locals {
   # CloudFront Free plan's 5-behavior cap. Sharp edge: never add an SPA
   # route starting with /l - it would be silently proxied to Cognito and 404.
   # The same shadowing hit ROOT STATIC ASSETS: /logo.svg and
-  # logo-rotating.svg in frontend/public matched /l*, were proxied to
-  # Cognito (404), and the 403/404 custom error response served index.html
-  # as a 200 - the broken-logo incident of 2026-10-06 (issue #689, proven
+  # logo-rotating.svg in frontend/public matched /l* and were proxied to
+  # Cognito (the broken-logo incident of 2026-10-06, issue #689, proven
   # 2026-10-10). They were renamed kernelworx-logo*.svg (KW-LOGO-PATHFIX-1);
   # tests/unit/test_frontend_public_path_shadowing.py guards every root file
   # in frontend/public against auth_path_patterns, so any new shadowed asset
@@ -119,6 +118,30 @@ resource "aws_cloudfront_function" "auth_location_rewrite" {
       location.value = "https://${local.site_domain}" + rest;
     }
     return response;
+  }
+  EOF
+}
+
+resource "aws_cloudfront_function" "spa_rewrite" {
+  name    = "${replace(local.site_domain, ".", "-")}-spa-rewrite"
+  runtime = "cloudfront-js-2.0"
+  comment = "Rewrite SPA document paths to /index.html"
+  publish = true
+
+  code = <<-EOF
+  function handler(event) {
+    var request = event.request;
+    var uri = request.uri;
+    if (uri === "/" || uri.charAt(uri.length - 1) === "/") {
+      request.uri = "/index.html";
+    } else {
+      var segments = uri.split("/");
+      var lastSegment = segments[segments.length - 1];
+      if (lastSegment.indexOf(".") === -1) {
+        request.uri = "/index.html";
+      }
+    }
+    return request;
   }
   EOF
 }
@@ -269,8 +292,9 @@ resource "aws_cloudfront_distribution" "site" {
       # Managed-CachingDisabled (TTLs 0) + Managed-AllViewerExceptHostHeader
       # (forwards Authorization/Content-Type and all cookies) for the
       # same-origin REST API.
-      cache_policy_id          = local.managed_cache_disabled_policy_id
-      origin_request_policy_id = local.managed_all_viewer_except_host_policy_id
+      cache_policy_id            = local.managed_cache_disabled_policy_id
+      origin_request_policy_id   = local.managed_all_viewer_except_host_policy_id
+      response_headers_policy_id = local.managed_security_headers_policy_id
     }
   }
 
@@ -320,19 +344,11 @@ resource "aws_cloudfront_distribution" "site" {
     # max-age=31536000, XFO SAMEORIGIN. The application CSP survives only
     # as the <meta> tag in frontend/index.html - a documented #665 trade-off.
     response_headers_policy_id = local.managed_security_headers_policy_id
-  }
 
-  # SPA routing - return index.html for 404s
-  custom_error_response {
-    error_code         = 404
-    response_code      = 200
-    response_page_path = "/index.html"
-  }
-
-  custom_error_response {
-    error_code         = 403
-    response_code      = 200
-    response_page_path = "/index.html"
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.spa_rewrite.arn
+    }
   }
 
   restrictions {

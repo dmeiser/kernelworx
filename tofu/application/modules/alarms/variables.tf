@@ -53,6 +53,16 @@ variable "apigw_4xx_period_seconds" {
   default     = 300
 }
 
+variable "apigw_5xx_threshold" {
+  type    = number
+  default = 5
+}
+
+variable "apigw_5xx_period_seconds" {
+  type    = number
+  default = 300
+}
+
 variable "public_abuse_period_seconds" {
   description = "Aggregation window shared by the public-abuse metric-filter alarms (token mismatch and cap rejection)"
   type        = number

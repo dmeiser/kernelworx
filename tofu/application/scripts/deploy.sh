@@ -48,6 +48,7 @@ plan_is_fresh() {
     newer_source=$(find "$ROOT_DIR/src" "$ROOT_DIR/tofu" \
         -type f \
         \( -name "*.tf" -o -name "*.py" \
+           -o -name "*.html" -o -name "*.json" \
            -o -name "*.lock.hcl" -o -name "uv.lock" -o -name "pyproject.toml" \) \
         -newer "$plan_file" -print 2>/dev/null | head -n 1)
     if [ -n "$newer_source" ]; then

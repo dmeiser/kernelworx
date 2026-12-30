@@ -172,7 +172,6 @@ jobs:
             scripts/recover-deploy.sh \
             scripts/recover-destroy.sh \
             scripts/sync-to-cloudflare.sh \
-            tests/integration/refactor-cleanup.sh \
             tofu/application/scripts/deploy.sh
 
       - name: Generate job summary

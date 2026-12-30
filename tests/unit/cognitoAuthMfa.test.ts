@@ -1,19 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-/**
- * Behavioral tests for the SOFTWARE_TOKEN_MFA challenge handling in
- * ``signInUser`` (tests/integration/setup/cognitoAuth.ts). The Cognito SDK
- * client is replaced with a fake so no AWS calls are made; the tests assert
- * the challenge is detected and answered with a valid TOTP code.
- */
+/** Exercises SOFTWARE_TOKEN_MFA handling against a fake Cognito client. */
 
 const sendMock = vi.fn();
 
-vi.mock('../integration/setup/awsConfig', () => ({
+vi.mock('./helpers/awsConfig', () => ({
   getAwsConfig: async () => ({
     userPoolId: 'us-east-1_pool',
     userPoolClientId: 'client-id',
-    appSyncEndpoint: 'https://api.example.com/graphql',
     region: 'us-east-1',
   }),
 }));
@@ -34,8 +28,8 @@ vi.mock('@aws-sdk/client-cognito-identity-provider', () => ({
   },
 }));
 
-import { signInUser } from '../integration/setup/cognitoAuth';
-import { generateTotp, resetTotpWindowTracking } from '../integration/setup/totp';
+import { signInUser } from './helpers/cognitoAuth';
+import { generateTotp, resetTotpWindowTracking } from './helpers/totp';
 
 const FIXED_NOW_MS = 1_700_000_000_000;
 const SECRET_B32 = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
@@ -60,14 +54,12 @@ describe('signInUser SOFTWARE_TOKEN_MFA challenge', () => {
     sendMock.mockReset();
     process.env.TEST_USER_POOL_ID = 'us-east-1_pool';
     process.env.TEST_USER_POOL_CLIENT_ID = 'client-id';
-    process.env.TEST_APPSYNC_ENDPOINT = 'https://api.example.com/graphql';
   });
 
   afterEach(() => {
     vi.useRealTimers();
     delete process.env.TEST_USER_POOL_ID;
     delete process.env.TEST_USER_POOL_CLIENT_ID;
-    delete process.env.TEST_APPSYNC_ENDPOINT;
   });
 
   it('returns tokens directly when Cognito issues no challenge', async () => {

@@ -44,7 +44,6 @@ EXPECTED_DATASET_TABLE_KEYS = [
     "profiles",
     "shares",
     "catalogs",
-    "accounts",
 ]
 ALLOWED_DDB_ACTIONS = {"dynamodb:GetItem", "dynamodb:Query", "dynamodb:BatchGetItem"}
 ALLOWED_BOTOCORE_OPS = {"GetItem", "Query", "BatchGetItem"}
@@ -145,7 +144,7 @@ def test_lambda_dataset_execution_hcl_policy_shape() -> None:
     for loc in doc.get("locals", []):
         locals_merged.update(loc)
     assert locals_merged["dataset_table_keys"] == EXPECTED_DATASET_TABLE_KEYS
-    assert len(locals_merged["dataset_table_keys"]) == 8
+    assert len(locals_merged["dataset_table_keys"]) == 7
     assert "local.dataset_table_keys" in str(locals_merged["dataset_table_arns"])
     assert "/index/*" in str(locals_merged["dataset_index_arns"])
 
@@ -217,7 +216,8 @@ def test_all_7_dataset_routes_stay_within_lambda_dataset_execution(
 
     declared_table_names = {TABLE_NAMES[k] for k in EXPECTED_DATASET_TABLE_KEYS}
     used_tables = {table for _, table in recorder.dynamodb_calls}
-    assert used_tables and used_tables <= declared_table_names
+    assert used_tables == declared_table_names
+    assert TABLE_NAMES["accounts"] not in used_tables
     assert TABLE_NAMES["invites"] not in used_tables
     assert TABLE_NAMES["public_order_throttles"] not in used_tables
 
@@ -255,6 +255,7 @@ def test_dataset_role_scope_verifier_rejects_forbidden_operations(
         ("dynamodb:Scan", f"arn:aws:dynamodb:table/{TABLE_NAMES['unit_campaign_ledger']}"),
         ("dynamodb:PutItem", f"arn:aws:dynamodb:table/{TABLE_NAMES['unit_campaign_ledger']}"),
         ("dynamodb:Query", f"arn:aws:dynamodb:table/{TABLE_NAMES['invites']}"),
+        ("dynamodb:GetItem", f"arn:aws:dynamodb:table/{TABLE_NAMES['accounts']}"),
     ]
     recorder.dynamodb_calls[:] = [("GetItem", TABLE_NAMES["unit_campaign_ledger"])]
     for action, arn in forbidden_checks:

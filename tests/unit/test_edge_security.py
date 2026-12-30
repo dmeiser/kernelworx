@@ -22,8 +22,8 @@ python-hcl2) and assert the *meaning* of the edge architecture contract:
   forwarded_values or behavior-level TTLs anywhere; the auth paths run the
   viewer-response Location-rewrite function.
 - Security headers come from the AWS-managed SecurityHeadersPolicy
-  (67f7725c-6f97-4210-82d7-5512b31e9d03) attached to the default behavior and
-  all auth behaviors. There is NO custom aws_cloudfront_response_headers_policy
+  (67f7725c-6f97-4210-82d7-5512b31e9d03) attached to every cache behavior
+  (default, /api/*, and auth paths). There is NO custom aws_cloudfront_response_headers_policy
   resource anywhere: custom policies are a Business-tier feature and the
   #665 Free-tier decision removed them, along with the per-environment HSTS
   ramp (#430) — the managed policy carries fixed max-age=31536000.
@@ -408,17 +408,11 @@ def test_no_custom_response_headers_policy_anywhere(cloudfront_module):
 
 
 def test_all_cache_behaviors_attach_managed_security_headers_policy(cloudfront_module):
-    """#166/#550/#665: the default behavior and every auth behavior carry the
-    AWS-managed SecurityHeadersPolicy (nosniff, Referrer-Policy, HSTS
-    max-age=31536000, XFO SAMEORIGIN). It is a managed policy, so it is
-    referenced by the stable AWS-published ID pinned in the module locals."""
     locals_block = block(cloudfront_module["locals"])
     assert locals_block["managed_security_headers_policy_id"] == MANAGED_SECURITY_HEADERS_POLICY_ID
-    for behavior in _all_cache_behaviors(cloudfront_module):
-        if behavior.get("path_pattern") == "/api/*":
-            # API responses never carried a headers policy and still don't.
-            assert "response_headers_policy_id" not in behavior
-            continue
+    behaviors = _all_cache_behaviors(cloudfront_module)
+    assert any(b.get("path_pattern") == "/api/*" for b in behaviors)
+    for behavior in behaviors:
         assert behavior.get("response_headers_policy_id") == "${local.managed_security_headers_policy_id}", (
             f"behavior {behavior.get('path_pattern', '(default)')} must attach the managed SecurityHeadersPolicy"
         )
@@ -537,13 +531,33 @@ def test_img_src_allows_real_presigned_qr_url_host(cloudfront_module):
         assert f"https://{host}" in meta_img_src.split(), f"{env} meta CSP blocks presigned QR host {host}"
 
 
-def test_spa_fallback_and_s3_default_behavior_unchanged(cloudfront_module):
+def test_spa_fallback_uses_default_only_viewer_request_rewrite(cloudfront_module):
     dist = first_resource(cloudfront_module, "aws_cloudfront_distribution", "site")
+    assert dist.get("custom_error_response", []) == []
+
+    fn = first_resource(cloudfront_module, "aws_cloudfront_function", "spa_rewrite")
+    assert "replace(local.site_domain" in fn["name"] and "spa-rewrite" in fn["name"]
+    assert fn["runtime"] == "cloudfront-js-2.0"
+    assert fn["publish"] is True
+    assert '"/index.html"' in fn["code"]
+    assert 'lastSegment.indexOf(".")' in fn["code"]
+
     default = block(dist["default_cache_behavior"])
     assert default["target_origin_id"] == "S3-${var.static_bucket_id}"
-    errors = {e["error_code"]: e["response_page_path"] for e in dist["custom_error_response"]}
-    assert errors.get(404) == "/index.html"
-    assert errors.get(403) == "/index.html"
+    default_associations = default.get("function_association", [])
+    assert default_associations == [
+        {
+            "event_type": "viewer-request",
+            "function_arn": "${aws_cloudfront_function.spa_rewrite.arn}",
+        }
+    ]
+
+    for spec in dist.get("dynamic", []):
+        if "ordered_cache_behavior" in spec:
+            for behavior in spec["ordered_cache_behavior"]["content"]:
+                for assoc in behavior.get("function_association", []):
+                    assert assoc.get("function_arn") != "${aws_cloudfront_function.spa_rewrite.arn}"
+                    assert assoc.get("event_type") != "viewer-request"
 
 
 # ---------------------------------------------------------------------------
@@ -598,6 +612,6 @@ def test_deploy_workflow_stops_setting_absolute_frontend_endpoints():
 
 def test_ephemeral_env_keeps_absolute_frontend_endpoints():
     script = (REPO_ROOT / "scripts" / "ephemeral-env.sh").read_text()
-    assert "export VITE_API_ENDPOINT=$(tofu output -raw api_url)" in script
+    assert "export VITE_API_ENDPOINT=$api_url" in script
     assert "VITE_APPSYNC" not in script
-    assert "export VITE_COGNITO_DOMAIN=$COGNITO_DOMAIN" in script
+    assert "export VITE_COGNITO_DOMAIN=$cognito_domain" in script

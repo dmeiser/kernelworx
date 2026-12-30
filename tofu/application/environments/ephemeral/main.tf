@@ -406,6 +406,10 @@ output "api_url" {
   value       = module.apigateway.invoke_url
 }
 
+output "exports_bucket_name" {
+  value = module.s3.exports_bucket_name
+}
+
 output "api_gateway_id" {
   description = "ID of the API Gateway REST API"
   value       = module.apigateway.rest_api_id

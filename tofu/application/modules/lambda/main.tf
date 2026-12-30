@@ -208,26 +208,14 @@ locals {
     }
     "dataset-operations" = {
       handler     = "handlers.rest_datasets.lambda_handler"
-      timeout     = 30
+      timeout     = 28
       memory_size = 256
     }
-    # Public buyer order offer + receipt REST endpoints (#679) and the
-    # best-effort order-confirmation mailer (KW-PUBLIC-ORDERS-SES-1). The SES
-    # env arrives via local.ses_env and is absent entirely where no SES module
-    # exists.
     "public-orders" = {
-      handler     = "handlers.public_orders_offer.handler"
+      handler     = "handlers.rest_public_orders.lambda_handler"
       timeout     = 15
       memory_size = 256
       extra_env   = local.ses_env
-      # SEC-6 (captain's ruling, Option A): no reserved_concurrent_executions
-      # on this function. AWS requires the account's unreserved concurrency to
-      # stay at or above 100, and this account's ConcurrentExecutions quota is
-      # too low to reserve any amount for a single function. The flood guard
-      # is the application-layer throttle instead:
-      # throttle_public_order_create_fn.js (5 creates/min per share token,
-      # already wired as pipeline step 3). If the account quota is ever raised
-      # via Service Quotas, restoring a cap here is a one-line change.
     }
   }
 
@@ -420,17 +408,56 @@ resource "aws_cloudwatch_log_group" "trigger_functions" {
 # Outputs
 output "function_arns" {
   description = "Map of app Lambda function logical names to their ARNs (excludes Cognito trigger functions)"
-  value       = { for k, v in aws_lambda_function.functions : k => v.arn }
+  value = {
+    "delete-account"             = aws_lambda_function.functions["delete-account"].arn
+    "admin-operations"           = aws_lambda_function.functions["admin-operations"].arn
+    "account-operations"         = aws_lambda_function.functions["account-operations"].arn
+    "payment-operations"         = aws_lambda_function.functions["payment-operations"].arn
+    "profile-sharing-operations" = aws_lambda_function.functions["profile-sharing-operations"].arn
+    "catalog-operations"         = aws_lambda_function.functions["catalog-operations"].arn
+    "campaign-order-operations"  = aws_lambda_function.functions["campaign-order-operations"].arn
+    "unit-operations"            = aws_lambda_function.functions["unit-operations"].arn
+    "inventory-operations"       = aws_lambda_function.functions["inventory-operations"].arn
+    "show-and-sell-operations"   = aws_lambda_function.functions["show-and-sell-operations"].arn
+    "dataset-operations"         = aws_lambda_function.functions["dataset-operations"].arn
+    "public-orders"              = aws_lambda_function.functions["public-orders"].arn
+  }
 }
 
 output "function_names" {
   description = "Map of app Lambda function logical names to their function names (excludes Cognito trigger functions)"
-  value       = { for k, v in aws_lambda_function.functions : k => v.function_name }
+  value = {
+    "delete-account"             = aws_lambda_function.functions["delete-account"].function_name
+    "admin-operations"           = aws_lambda_function.functions["admin-operations"].function_name
+    "account-operations"         = aws_lambda_function.functions["account-operations"].function_name
+    "payment-operations"         = aws_lambda_function.functions["payment-operations"].function_name
+    "profile-sharing-operations" = aws_lambda_function.functions["profile-sharing-operations"].function_name
+    "catalog-operations"         = aws_lambda_function.functions["catalog-operations"].function_name
+    "campaign-order-operations"  = aws_lambda_function.functions["campaign-order-operations"].function_name
+    "unit-operations"            = aws_lambda_function.functions["unit-operations"].function_name
+    "inventory-operations"       = aws_lambda_function.functions["inventory-operations"].function_name
+    "show-and-sell-operations"   = aws_lambda_function.functions["show-and-sell-operations"].function_name
+    "dataset-operations"         = aws_lambda_function.functions["dataset-operations"].function_name
+    "public-orders"              = aws_lambda_function.functions["public-orders"].function_name
+  }
 }
 
 output "function_invoke_arns" {
   description = "Map of app Lambda function logical names to their invoke ARNs for API Gateway integrations"
-  value       = { for k, v in aws_lambda_function.functions : k => v.invoke_arn }
+  value = {
+    "delete-account"             = aws_lambda_function.functions["delete-account"].invoke_arn
+    "admin-operations"           = aws_lambda_function.functions["admin-operations"].invoke_arn
+    "account-operations"         = aws_lambda_function.functions["account-operations"].invoke_arn
+    "payment-operations"         = aws_lambda_function.functions["payment-operations"].invoke_arn
+    "profile-sharing-operations" = aws_lambda_function.functions["profile-sharing-operations"].invoke_arn
+    "catalog-operations"         = aws_lambda_function.functions["catalog-operations"].invoke_arn
+    "campaign-order-operations"  = aws_lambda_function.functions["campaign-order-operations"].invoke_arn
+    "unit-operations"            = aws_lambda_function.functions["unit-operations"].invoke_arn
+    "inventory-operations"       = aws_lambda_function.functions["inventory-operations"].invoke_arn
+    "show-and-sell-operations"   = aws_lambda_function.functions["show-and-sell-operations"].invoke_arn
+    "dataset-operations"         = aws_lambda_function.functions["dataset-operations"].invoke_arn
+    "public-orders"              = aws_lambda_function.functions["public-orders"].invoke_arn
+  }
 }
 
 output "python_runtime" {
@@ -440,7 +467,11 @@ output "python_runtime" {
 
 output "trigger_function_arns" {
   description = "Map of Cognito trigger Lambda function names to their ARNs (no user_pool_id dependency)"
-  value       = { for k, v in aws_lambda_function.trigger_functions : k => v.arn }
+  value = {
+    "post-auth"            = aws_lambda_function.trigger_functions["post-auth"].arn
+    "pre-signup"           = aws_lambda_function.trigger_functions["pre-signup"].arn
+    "pre-token-generation" = aws_lambda_function.trigger_functions["pre-token-generation"].arn
+  }
 }
 
 output "layer_arn" {
@@ -462,5 +493,18 @@ output "payload_source_code_hash" {
 
 output "log_group_names" {
   description = "Map of app Lambda function logical names to their CloudWatch log group names"
-  value       = { for k, v in aws_cloudwatch_log_group.functions : k => v.name }
+  value = {
+    "delete-account"             = aws_cloudwatch_log_group.functions["delete-account"].name
+    "admin-operations"           = aws_cloudwatch_log_group.functions["admin-operations"].name
+    "account-operations"         = aws_cloudwatch_log_group.functions["account-operations"].name
+    "payment-operations"         = aws_cloudwatch_log_group.functions["payment-operations"].name
+    "profile-sharing-operations" = aws_cloudwatch_log_group.functions["profile-sharing-operations"].name
+    "catalog-operations"         = aws_cloudwatch_log_group.functions["catalog-operations"].name
+    "campaign-order-operations"  = aws_cloudwatch_log_group.functions["campaign-order-operations"].name
+    "unit-operations"            = aws_cloudwatch_log_group.functions["unit-operations"].name
+    "inventory-operations"       = aws_cloudwatch_log_group.functions["inventory-operations"].name
+    "show-and-sell-operations"   = aws_cloudwatch_log_group.functions["show-and-sell-operations"].name
+    "dataset-operations"         = aws_cloudwatch_log_group.functions["dataset-operations"].name
+    "public-orders"              = aws_cloudwatch_log_group.functions["public-orders"].name
+  }
 }

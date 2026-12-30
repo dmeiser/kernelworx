@@ -72,8 +72,7 @@ on:
       TF_VAR_GOOGLE_CLIENT_SECRET:
         required: true
       TF_VAR_ORIGIN_VERIFY_SECRET:
-        required: false
-        default: ""
+        required: true
       TEST_OWNER_EMAIL:
         required: false
       TEST_OWNER_PASSWORD:
@@ -97,6 +96,17 @@ jobs:
     outputs:
       user_pool_id: ${{ steps.tofu_outputs.outputs.user_pool_id }}
       client_id: ${{ steps.tofu_outputs.outputs.client_id }}
+      exports_bucket_name: ${{ steps.tofu_outputs.outputs.exports_bucket_name }}
+      accounts_table_name: ${{ steps.tofu_outputs.outputs.accounts_table_name }}
+      catalogs_table_name: ${{ steps.tofu_outputs.outputs.catalogs_table_name }}
+      profiles_table_name: ${{ steps.tofu_outputs.outputs.profiles_table_name }}
+      campaigns_table_name: ${{ steps.tofu_outputs.outputs.campaigns_table_name }}
+      orders_table_name: ${{ steps.tofu_outputs.outputs.orders_table_name }}
+      shares_table_name: ${{ steps.tofu_outputs.outputs.shares_table_name }}
+      invites_table_name: ${{ steps.tofu_outputs.outputs.invites_table_name }}
+      units_table_name: ${{ steps.tofu_outputs.outputs.units_table_name }}
+      unit_campaign_ledger_table_name: ${{ steps.tofu_outputs.outputs.unit_campaign_ledger_table_name }}
+      public_order_throttles_table_name: ${{ steps.tofu_outputs.outputs.public_order_throttles_table_name }}
     environment:
       name: ${{ inputs.environment }}
     env:
@@ -190,6 +200,33 @@ jobs:
           # Single-line space-separated ids for the post-apply cleanup step.
           echo "retired_policy_ids=${retired_ids# }" >> "$GITHUB_OUTPUT"
 
+      - name: Verify origin verify secret length
+        run: |
+          compact=${TF_VAR_origin_verify_secret//[[:space:]]/}
+          if [ "${#compact}" -lt 32 ]; then
+            echo "::error::TF_VAR_ORIGIN_VERIFY_SECRET must contain at least 32 non-whitespace characters"
+            exit 1
+          fi
+
+      - name: Disable shared campaigns table deletion protection for apply
+        env:
+          AWS_REGION: ${{ secrets.AWS_REGION }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          case "$DEPLOY_ENVIRONMENT" in
+            production) env_short="prod" ;;
+            dev) env_short="dev" ;;
+            *) echo "Unknown deployment environment '$DEPLOY_ENVIRONMENT'" >&2; exit 1 ;;
+          esac
+          tbl="kernelworx-shared-campaigns-ue1-${env_short}"
+          if table_json=$(aws dynamodb describe-table --table-name "$tbl" --region "$AWS_REGION" --output json 2>/dev/null); then
+            enabled=$(printf '%s' "$table_json" | jq -r '.Table.DeletionProtectionEnabled // false')
+            if [ "$enabled" = "true" ]; then
+              aws dynamodb update-table --table-name "$tbl" --no-deletion-protection-enabled --region "$AWS_REGION"
+              aws dynamodb wait table-exists --table-name "$tbl" --region "$AWS_REGION"
+            fi
+          fi
+
       - name: OpenTofu plan
         env:
           TF_VAR_encryption_passphrase: ${{ secrets.TF_VAR_ENCRYPTION_PASSPHRASE }}
@@ -263,6 +300,11 @@ jobs:
           echo "site_url=$(tofu output -raw site_url)" >> $GITHUB_OUTPUT
           echo "static_assets_bucket=$(tofu output -raw static_assets_bucket)" >> $GITHUB_OUTPUT
           echo "cloudfront_distribution_id=$(tofu output -raw cloudfront_distribution_id)" >> $GITHUB_OUTPUT
+          echo "exports_bucket_name=$(tofu output -raw exports_bucket_name)" >> $GITHUB_OUTPUT
+          table_names_json=$(tofu output -json table_names)
+          for key in accounts catalogs profiles campaigns orders shares invites units unit_campaign_ledger public_order_throttles; do
+            echo "${key}_table_name=$(printf '%s' "$table_names_json" | jq -r --arg k "$key" '.[$k]')" >> "$GITHUB_OUTPUT"
+          done
 
       - name: Build and deploy frontend
         env:
@@ -284,7 +326,8 @@ jobs:
           # be requested by clients that have an old index.html cached before the
           # CloudFront invalidation below completes. Keeping old chunks prevents
           # white-screen errors for open sessions during the deploy window.
-          aws s3 sync dist "s3://${STATIC_ASSETS_BUCKET}" --region "${AWS_REGION}"
+          aws s3 sync dist/assets "s3://${STATIC_ASSETS_BUCKET}/assets" --region "${AWS_REGION}" --cache-control "public, max-age=31536000, immutable"
+          aws s3 sync dist "s3://${STATIC_ASSETS_BUCKET}" --region "${AWS_REGION}" --exclude "assets/*" --cache-control "no-cache, no-store, must-revalidate"
           aws cloudfront create-invalidation --distribution-id "${CLOUDFRONT_DISTRIBUTION_ID}" --paths "/*"
 
   smoke-tests:
@@ -295,6 +338,18 @@ jobs:
     if: ${{ needs.deploy.result == 'success' && inputs.e2e-base-url != '' }}
     environment:
       name: ${{ inputs.environment }}
+    env:
+      EXPORTS_BUCKET: ${{ needs.deploy.outputs.exports_bucket_name }}
+      ACCOUNTS_TABLE_NAME: ${{ needs.deploy.outputs.accounts_table_name }}
+      CATALOGS_TABLE_NAME: ${{ needs.deploy.outputs.catalogs_table_name }}
+      PROFILES_TABLE_NAME: ${{ needs.deploy.outputs.profiles_table_name }}
+      CAMPAIGNS_TABLE_NAME: ${{ needs.deploy.outputs.campaigns_table_name }}
+      ORDERS_TABLE_NAME: ${{ needs.deploy.outputs.orders_table_name }}
+      SHARES_TABLE_NAME: ${{ needs.deploy.outputs.shares_table_name }}
+      INVITES_TABLE_NAME: ${{ needs.deploy.outputs.invites_table_name }}
+      UNITS_TABLE_NAME: ${{ needs.deploy.outputs.units_table_name }}
+      UNIT_CAMPAIGN_LEDGER_TABLE_NAME: ${{ needs.deploy.outputs.unit_campaign_ledger_table_name }}
+      PUBLIC_ORDER_THROTTLES_TABLE_NAME: ${{ needs.deploy.outputs.public_order_throttles_table_name }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -314,17 +369,6 @@ jobs:
 
       - name: Install Playwright browser dependencies
         run: uv run playwright install --with-deps chromium
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: ".node-version"
-          cache: npm
-          cache-dependency-path: tests/integration/package-lock.json
-
-      - name: Install Node.js dependencies for integration cleanup
-        working-directory: tests/integration
-        run: npm ci
 
       - name: Configure AWS credentials for cleanup
         uses: aws-actions/configure-aws-credentials@v4

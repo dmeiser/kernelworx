@@ -13,7 +13,7 @@
 # module call.
 #
 # Metric names and dimensions:
-#   AWS/ApiGateway  4XXError  dimensions: ApiName, Stage
+#   AWS/ApiGateway  4XXError / 5XXError  dimensions: ApiName, Stage
 #   AWS/SES         Reputation.BounceRate / Reputation.ComplaintRate (no dimensions)
 #
 # There is deliberately NO CloudTrail and NO X-Ray here — both are excluded from
@@ -135,6 +135,29 @@ resource "aws_cloudwatch_metric_alarm" "apigw_4xx" {
   alarm_actions = [aws_sns_topic.ops_alerts[0].arn]
 }
 
+resource "aws_cloudwatch_metric_alarm" "apigw_5xx" {
+  count = var.create ? 1 : 0
+
+  alarm_name          = "${local.name}-apigw-5xx"
+  alarm_description   = "API Gateway 5XXError reached ${var.apigw_5xx_threshold} in ${var.apigw_5xx_period_seconds}s"
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  evaluation_periods  = 1
+  threshold           = var.apigw_5xx_threshold
+  treat_missing_data  = "notBreaching"
+
+  namespace   = "AWS/ApiGateway"
+  metric_name = "5XXError"
+  period      = var.apigw_5xx_period_seconds
+  statistic   = "Sum"
+
+  dimensions = {
+    ApiName = var.api_gateway_name
+    Stage   = var.api_gateway_stage
+  }
+
+  alarm_actions = [aws_sns_topic.ops_alerts[0].arn]
+}
+
 # ---------------------------------------------------------------------------
 # Lambda log-signal metric filters and alarms (dev + prod)
 # ---------------------------------------------------------------------------
@@ -149,7 +172,7 @@ resource "aws_cloudwatch_log_metric_filter" "public_token_mismatch" {
 
   name           = "${local.name}-public-token-mismatch"
   log_group_name = var.public_orders_log_group_name
-  pattern        = "\"PUBLIC_ORDER_TOKEN_MISMATCH\""
+  pattern        = "{ ($.message = \"PUBLIC_ORDER_TOKEN_MISMATCH\") && ($.level = \"ERROR\") }"
 
   metric_transformation {
     name      = "PublicOrderTokenMismatch"
@@ -163,7 +186,7 @@ resource "aws_cloudwatch_log_metric_filter" "public_cap_rejected" {
 
   name           = "${local.name}-public-cap-rejected"
   log_group_name = var.public_orders_log_group_name
-  pattern        = "\"PUBLIC_ORDER_CAP_REJECTED\""
+  pattern        = "{ ($.message = \"PUBLIC_ORDER_CAP_REJECTED\") && ($.level = \"WARNING\") }"
 
   metric_transformation {
     name      = "PublicOrderCapRejected"
@@ -177,7 +200,7 @@ resource "aws_cloudwatch_log_metric_filter" "invite_redemption_throttle" {
 
   name           = "${local.name}-invite-redemption-throttle"
   log_group_name = var.unit_operations_log_group_name
-  pattern        = "\"INVITE_REDEMPTION_THROTTLE\""
+  pattern        = "{ ($.message = \"INVITE_REDEMPTION_THROTTLE\") && ($.level = \"WARNING\") }"
 
   metric_transformation {
     name      = "InviteRedemptionThrottle"

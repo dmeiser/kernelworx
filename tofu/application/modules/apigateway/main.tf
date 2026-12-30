@@ -38,8 +38,9 @@ locals {
 }
 
 resource "aws_api_gateway_rest_api" "main" {
-  name        = "${var.name_prefix}-rest-${var.region_abbrev}-${var.environment}"
-  description = "KernelWorx REST v1 API (${var.environment})"
+  name                     = "${var.name_prefix}-rest-${var.region_abbrev}-${var.environment}"
+  description              = "KernelWorx REST v1 API (${var.environment})"
+  minimum_compression_size = 1024
 
   endpoint_configuration {
     types = ["REGIONAL"]

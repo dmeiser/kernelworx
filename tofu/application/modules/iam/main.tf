@@ -777,8 +777,8 @@ resource "aws_iam_role_policy" "lambda_public_orders_s3" {
 }
 
 # SES order-confirmation mailer grant (KW-PUBLIC-ORDERS-SES-1, spec §6): the
-# best-effort email step of the publicCreateOrder pipeline sends through
-# ses:SendTemplatedEmail, scoped to the environment's sending identity, its
+# public-orders Lambda sends ses:SendTemplatedEmail directly, scoped to the
+# environment's sending identity, its
 # two namespaced templates, and the account's SES identities as recipients.
 # Present only where the SES module is instantiated (dev); ephemeral and
 # prod-until-its-slice pass null and the whole statement is omitted, matching
@@ -835,7 +835,7 @@ locals {
   show_sell_ops_index_arns = [for arn in local.show_sell_ops_table_arns : "${arn}/index/*"]
 
   dataset_table_keys = [
-    "units", "unit_campaign_ledger", "orders", "campaigns", "profiles", "shares", "catalogs", "accounts",
+    "units", "unit_campaign_ledger", "orders", "campaigns", "profiles", "shares", "catalogs",
   ]
   dataset_table_arns = [for k in local.dataset_table_keys : var.dynamodb_table_arns[k]]
   dataset_index_arns = [for arn in local.dataset_table_arns : "${arn}/index/*"]

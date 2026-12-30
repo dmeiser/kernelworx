@@ -4,7 +4,7 @@ import {
   generateTotp,
   resetTotpWindowTracking,
   totpReuseWaitMs,
-} from '../integration/setup/totp';
+} from './helpers/totp';
 
 /**
  * RFC 6238 Appendix B SHA-1 test vectors (8-digit) reduced to the 6-digit

@@ -1,5 +1,3 @@
-"""Static guard that report generation is browser-only (no server report builders/uploads)."""
-
 import ast
 from pathlib import Path
 from typing import Any

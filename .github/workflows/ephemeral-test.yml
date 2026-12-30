@@ -84,22 +84,21 @@ jobs:
 
       - name: Build frontend and start preview
         if: steps.ephemeral_up.outcome == 'success'
-        working-directory: frontend
         run: |
-          npm ci
-          npm run build
-          npm run preview -- --port 4173 &
+          npm --prefix frontend ci
+          npm --prefix frontend run build
+          node scripts/ephemeral_preview_server.mjs > preview-server.log 2>&1 &
           PREVIEW_PID=$!
           echo "PREVIEW_PID=${PREVIEW_PID}" >> "$GITHUB_ENV"
-          # Wait for the preview server to become ready.
           for _ in $(seq 1 30); do
             if curl -sf http://localhost:4173 >/dev/null 2>&1; then
-              echo "✅ Vite preview ready on http://localhost:4173"
+              echo "Preview server ready on http://localhost:4173"
               exit 0
             fi
             sleep 1
           done
-          echo "❌ Vite preview failed to start"
+          echo "Preview server failed to start"
+          cat preview-server.log || true
           kill "${PREVIEW_PID}" || true
           exit 1
 
@@ -128,7 +127,7 @@ jobs:
           E2E_FAIL_ON_CLEANUP_ERROR: "1"
         run: uv run pytest tests/e2e/ -m smoke -v
 
-      - name: Stop Vite preview
+      - name: Stop ephemeral preview server
         if: always() && env.PREVIEW_PID != ''
         run: kill "${PREVIEW_PID}" || true
         continue-on-error: true

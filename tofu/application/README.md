@@ -9,7 +9,9 @@ tofu/
 ├── bootstrap/              # CloudFormation for state bucket (one-time setup)
 ├── environments/
 │   ├── dev/               # Dev environment configuration
-│   └── prod/              # Production environment configuration  
+│   ├── prod/              # Production environment configuration
+│   ├── ephemeral/         # Per-PR ephemeral environment configuration
+│   └── floci/             # Local Floci emulator configuration
 ├── modules/
 │   ├── dynamodb/          # DynamoDB tables
 │   ├── s3/                # S3 buckets
@@ -55,12 +57,12 @@ State files are encrypted using PBKDF2+AES-GCM with the passphrase from `TF_VAR_
 
 ## Migrated Resources
 
-All resources previously managed by CDK have been imported:
-- 8 DynamoDB tables
-- 2 S3 buckets
-- 20 Lambda functions
-- 1 Cognito User Pool + Client + Domain
+Core stack resources:
+- DynamoDB tables and scoped per-domain IAM execution roles
+- S3 buckets for static assets and report exports
+- Lambda functions for the REST API handlers and Cognito triggers
+- 1 Cognito User Pool + web Client + custom domain
 - 1 API Gateway REST API
-- 1 CloudFront distribution
-- 3 ACM certificates
-- IAM roles (Lambda, Cognito SMS)
+- 1 CloudFront distribution (dev/prod)
+- ACM certificates and Route 53 records
+- CloudWatch operational alarms (dev/prod)
