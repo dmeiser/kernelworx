@@ -452,19 +452,30 @@ def require_campaign_calendar_access(
     raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
 
 
+def _non_empty_str(value: Any) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _calendar_ids(campaign: Mapping[str, Any]) -> tuple[str, str] | None:
+    cid = _non_empty_str(campaign.get("campaignId"))
+    pid = _non_empty_str(campaign.get("profileId"))
+    return (cid, pid) if (cid and pid) else None
+
+
+def _resolve_unit_id_for_member(member: Mapping[str, Any] | None, campaign: Mapping[str, Any]) -> str:
+    member_unit = member.get("unitId") if member else None
+    return _non_empty_str(member_unit or campaign.get("unitId"))
+
+
 def can_view_campaign_calendar(caller_id: str, campaign: Mapping[str, Any]) -> bool:
-    cid = campaign.get("campaignId")
-    pid = campaign.get("profileId")
-    if not isinstance(cid, str) or not cid or not isinstance(pid, str) or not pid:
+    ids = _calendar_ids(campaign)
+    if ids is None:
         return False
-    level = check_profile_access_level(caller_id, pid)
-    if level in ("OWNER", "WRITE"):
+    cid, pid = ids
+    if check_profile_access_level(caller_id, pid) in ("OWNER", "WRITE"):
         return True
-    uc_pk = resolve_campaign_uc_pk(cid, campaign, pid)
-    member = _member_for_uc(uc_pk, pid)
-    unit_id_raw = (member.get("unitId") if member else None) or campaign.get("unitId")
-    unit_id = unit_id_raw if isinstance(unit_id_raw, str) else ""
-    return _is_unit_admin_for_member(caller_id, unit_id, member, cid)
+    member = _member_for_uc(resolve_campaign_uc_pk(cid, campaign, pid), pid)
+    return _is_unit_admin_for_member(caller_id, _resolve_unit_id_for_member(member, campaign), member, cid)
 
 
 def encode_cursor(key: Mapping[str, Any] | None) -> str | None:

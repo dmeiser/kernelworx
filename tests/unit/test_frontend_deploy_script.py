@@ -139,7 +139,7 @@ def invocations(run_dir: Path) -> list[list[str]]:
     raw = (run_dir / "calls.log").read_bytes()
     if not raw:
         return []
-    return [chunk.decode().split("\0")[:-1] for chunk in raw.split(b"\0\0") if chunk]
+    return [[arg for arg in chunk.decode().split("\0") if arg] for chunk in raw.split(b"\0\0") if chunk]
 
 
 def client_lookup_calls(run_dir: Path) -> list[list[str]]:
@@ -205,9 +205,12 @@ class TestStaticAssetUpload:
         assert result.returncode == 0, result.stdout + result.stderr
         syncs = s3_sync_calls(run_dir)
         assert len(syncs) == 2, f"expected root + assets s3 sync calls, got {syncs}"
+        assert "dist/assets" in syncs[0], f"assets must sync before root dist: {syncs}"
+        assert "dist/assets" not in syncs[1], f"expected root dist sync second: {syncs}"
         for sync in syncs:
             assert "--delete" not in sync, f"the destructive --delete is back: {sync}"
             assert "--cache-control" in sync, f"missing --cache-control in {sync}"
+        assert "no-cache" in syncs[1] and "no-store" not in syncs[1], f"unexpected cache-control: {syncs[1]}"
 
 
 class TestApiEndpointConfig:

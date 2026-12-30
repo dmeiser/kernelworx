@@ -378,4 +378,14 @@ describe('table report exports', () => {
     expect(wb.SheetNames.every((n) => n.length <= 31)).toBe(true);
     expect(new Set(wb.SheetNames.map((n) => n.toLowerCase())).size).toBe(wb.SheetNames.length);
   });
+
+  it('skips writing XLSX files when shouldWrite returns false after loading xlsx', async () => {
+    await downloadAsXLSX([orderFixture()], 'cancelled-campaign', () => false);
+    await downloadTablesAsXLSX([table], 'cancelled-workbook', () => false);
+    expect(mockWriteFile).not.toHaveBeenCalled();
+
+    await downloadAsXLSX([orderFixture()], 'allowed-campaign', () => true);
+    await downloadTablesAsXLSX([table], 'allowed-workbook', () => true);
+    expect(mockWriteFile).toHaveBeenCalledTimes(2);
+  });
 });

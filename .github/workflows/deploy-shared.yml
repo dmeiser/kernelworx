@@ -202,9 +202,8 @@ jobs:
 
       - name: Verify origin verify secret length
         run: |
-          compact=${TF_VAR_origin_verify_secret//[[:space:]]/}
-          if [ "${#compact}" -lt 32 ]; then
-            echo "::error::TF_VAR_ORIGIN_VERIFY_SECRET must contain at least 32 non-whitespace characters"
+          if [[ ! "${TF_VAR_origin_verify_secret}" =~ ^[!-~]{32,}$ ]]; then
+            echo "::error::TF_VAR_ORIGIN_VERIFY_SECRET must be at least 32 printable non-whitespace ASCII characters"
             exit 1
           fi
 
@@ -327,7 +326,7 @@ jobs:
           # CloudFront invalidation below completes. Keeping old chunks prevents
           # white-screen errors for open sessions during the deploy window.
           aws s3 sync dist/assets "s3://${STATIC_ASSETS_BUCKET}/assets" --region "${AWS_REGION}" --cache-control "public, max-age=31536000, immutable"
-          aws s3 sync dist "s3://${STATIC_ASSETS_BUCKET}" --region "${AWS_REGION}" --exclude "assets/*" --cache-control "no-cache, no-store, must-revalidate"
+          aws s3 sync dist "s3://${STATIC_ASSETS_BUCKET}" --region "${AWS_REGION}" --exclude "assets/*" --cache-control "no-cache"
           aws cloudfront create-invalidation --distribution-id "${CLOUDFRONT_DISTRIBUTION_ID}" --paths "/*"
 
   smoke-tests:

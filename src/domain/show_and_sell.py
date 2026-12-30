@@ -1315,8 +1315,11 @@ def _copy_mappings(entries: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]
     return [copy.deepcopy(dict(entry)) for entry in entries]
 
 
+def _copy_dict_list(raw: Any) -> list[dict[str, Any]]:
+    return copy.deepcopy([dict(ln) for ln in (raw or [])])
+
+
 def _project_sale_snapshot(sale: Mapping[str, Any]) -> dict[str, Any]:
-    raw_lines = sale.get("lineItems") or []
     return {
         "saleId": str(sale["saleId"]),
         "saleAt": str(sale.get("saleAt", "")),
@@ -1325,7 +1328,7 @@ def _project_sale_snapshot(sale: Mapping[str, Any]) -> dict[str, Any]:
         "revision": money.parse_stored_cents(sale.get("revision")) or 1,
         "totalCents": money.parse_stored_cents(sale.get("totalCents")),
         "paymentMethodSnapshot": copy.deepcopy(dict(sale.get("paymentMethodSnapshot") or {})),
-        "lineItems": copy.deepcopy([dict(ln) for ln in raw_lines]),
+        "lineItems": _copy_dict_list(sale.get("lineItems")),
     }
 
 

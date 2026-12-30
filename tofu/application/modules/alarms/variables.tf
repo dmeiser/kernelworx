@@ -54,13 +54,15 @@ variable "apigw_4xx_period_seconds" {
 }
 
 variable "apigw_5xx_threshold" {
-  type    = number
-  default = 5
+  description = "Alarm when the sum of API Gateway 5XXError over apigw_5xx_period_seconds reaches this count."
+  type        = number
+  default     = 5
 }
 
 variable "apigw_5xx_period_seconds" {
-  type    = number
-  default = 300
+  description = "Aggregation window for the API Gateway 5XXError alarm"
+  type        = number
+  default     = 300
 }
 
 variable "public_abuse_period_seconds" {

@@ -123,8 +123,8 @@ variable "origin_verify_secret" {
   description = "Shared secret CloudFront sends to the API Gateway origin in X-Origin-Verify"
 
   validation {
-    condition     = length(trimspace(var.origin_verify_secret)) >= 32
-    error_message = "origin_verify_secret must contain at least 32 non-whitespace characters."
+    condition     = var.origin_verify_secret == trimspace(var.origin_verify_secret) && can(regex("^[!-~]{32,}$", var.origin_verify_secret))
+    error_message = "origin_verify_secret must be at least 32 printable non-whitespace ASCII characters with no leading or trailing whitespace."
   }
 }
 
@@ -586,11 +586,13 @@ output "exports_bucket" {
 }
 
 output "exports_bucket_name" {
-  value = module.s3.exports_bucket_name
+  description = "Name of the S3 bucket for generated reports and payment QR assets"
+  value       = module.s3.exports_bucket_name
 }
 
 output "table_names" {
-  value = module.dynamodb.table_names
+  description = "Map of logical DynamoDB table names to deployed table names"
+  value       = module.dynamodb.table_names
 }
 
 output "site_url" {

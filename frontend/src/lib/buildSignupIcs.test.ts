@@ -207,7 +207,10 @@ describe('lib/buildSignupIcs', () => {
     expect(flat).toContain('TZID:America/New_York');
     expect(flat).toContain('SUMMARY:Morning Shift');
     expect(flat).toContain('SUMMARY:Afternoon Shift');
-    expect(flat).toContain('DTSTART;TZID=UTC:20260717T150000');
+    expect(flat).toContain('DTSTART:20260717T150000Z');
+    expect(flat).toContain('DTEND:20260717T160000Z');
+    expect(flat).not.toContain('TZID=UTC');
+    expect(flat).not.toContain('TZID:UTC');
   });
 
   it('merges overlapping timezone ranges for multi-day events and validates every input before emitting', () => {

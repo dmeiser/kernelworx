@@ -226,7 +226,14 @@ function parseSignupIcsInput(input: SignupIcsInput): ParsedSignupIcsInput {
   }
   const dtstamp = parseIcsDate(input.dtstamp ?? new Date(), 'dtstamp');
   const timezone = input.timezone.trim();
-  return { input, start, end, dtstamp, timezone, formatter: createZoneFormatter(timezone) };
+  return {
+    input,
+    start,
+    end,
+    dtstamp,
+    timezone,
+    formatter: timezone === 'UTC' ? null : createZoneFormatter(timezone),
+  };
 }
 
 function buildVEventLines(parsed: ParsedSignupIcsInput): string[] {
@@ -261,7 +268,7 @@ function collectTimezoneRanges(
   const ranges = new Map<string, { start: Date; end: Date; formatter: Intl.DateTimeFormat }>();
   for (const item of parsed) {
     const formatter = item.formatter;
-    if (!formatter || item.timezone === 'UTC') continue;
+    if (!formatter) continue;
     ranges.set(item.timezone, {
       ...mergeTimezoneRange(ranges.get(item.timezone), item),
       formatter,

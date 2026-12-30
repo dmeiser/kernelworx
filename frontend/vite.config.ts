@@ -1,4 +1,5 @@
 /// <reference types="vitest" />
+import { loadEnv } from 'vite';
 import { defineConfig } from 'vitest/config';
 import fs from 'fs';
 import { execSync } from 'child_process';
@@ -37,58 +38,64 @@ const resolveHttpsConfig = () => {
 export const normalizeApiProxyTarget = (raw = process.env.VITE_API_ENDPOINT): string => {
   if (!raw) return 'http://localhost:8000';
   if (!/^https?:\/\//.test(raw)) return raw;
-  return raw.replace(/\/api\/?$/, '');
+  return raw.replace(/\/+$/, '').replace(/\/api$/, '');
 };
 
 const httpsConfig = resolveHttpsConfig();
-const apiProxy = {
-  '/api': {
-    target: normalizeApiProxyTarget(),
-    changeOrigin: true,
-  },
-};
+
+const buildDefineConstants = () => ({
+  __BUILD_TIME__: JSON.stringify(process.env.VITE_BUILD_TIME || new Date().toISOString()),
+  __GIT_COMMIT__: JSON.stringify(process.env.VITE_GIT_COMMIT || buildInfo.gitCommit),
+  __GIT_BRANCH__: JSON.stringify(process.env.VITE_GIT_BRANCH || buildInfo.gitBranch),
+  __APP_VERSION__: JSON.stringify(process.env.npm_package_version || '0.0.0'),
+});
 
 // https://vite.dev/config/
-export default defineConfig({
-  define: {
-    __BUILD_TIME__: JSON.stringify(process.env.VITE_BUILD_TIME || new Date().toISOString()),
-    __GIT_COMMIT__: JSON.stringify(process.env.VITE_GIT_COMMIT || buildInfo.gitCommit),
-    __GIT_BRANCH__: JSON.stringify(process.env.VITE_GIT_BRANCH || buildInfo.gitBranch),
-    __APP_VERSION__: JSON.stringify(process.env.npm_package_version || '0.0.0'),
-  },
-  server: {
-    host: '0.0.0.0', // Listen on all interfaces
-    port: 5173,
-    strictPort: true,
-    https: httpsConfig,
-    proxy: apiProxy,
-    hmr: {
-      host: 'local.dev.appworx.app',
-      protocol: 'wss',
-      port: 5173,
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, import.meta.dirname, '');
+  const apiProxy = {
+    '/api': {
+      target: normalizeApiProxyTarget(process.env.VITE_API_ENDPOINT || env.VITE_API_ENDPOINT),
+      changeOrigin: true,
     },
-  },
-  preview: {
-    proxy: apiProxy,
-  },
-  test: {
-    globals: true,
-    environment: 'jsdom',
-    setupFiles: './tests/setup.ts',
-    exclude: ['**/node_modules/**', '**/dist/**', '**/tests/e2e/**'],
-    testTimeout: 20000,
-    hookTimeout: 20000,
-    teardownTimeout: 20000,
-    coverage: {
-      provider: 'v8',
-      reporter: ['text', 'json', 'html'],
-      exclude: ['node_modules/', 'tests/', '**/*.d.ts', '**/*.config.*', '**/mockData', 'dist/'],
-      thresholds: {
-        lines: 99,
-        functions: 97,
-        branches: 96,
-        statements: 97,
+  };
+
+  return {
+    define: buildDefineConstants(),
+    server: {
+      host: '0.0.0.0', // Listen on all interfaces
+      port: 5173,
+      strictPort: true,
+      https: httpsConfig,
+      proxy: apiProxy,
+      hmr: {
+        host: 'local.dev.appworx.app',
+        protocol: 'wss',
+        port: 5173,
       },
     },
-  },
+    preview: {
+      proxy: apiProxy,
+    },
+    test: {
+      globals: true,
+      environment: 'jsdom',
+      setupFiles: './tests/setup.ts',
+      exclude: ['**/node_modules/**', '**/dist/**', '**/tests/e2e/**'],
+      testTimeout: 20000,
+      hookTimeout: 20000,
+      teardownTimeout: 20000,
+      coverage: {
+        provider: 'v8',
+        reporter: ['text', 'json', 'html'],
+        exclude: ['node_modules/', 'tests/', '**/*.d.ts', '**/*.config.*', '**/mockData', 'dist/'],
+        thresholds: {
+          lines: 99,
+          functions: 97,
+          branches: 96,
+          statements: 97,
+        },
+      },
+    },
+  };
 });

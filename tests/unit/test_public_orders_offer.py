@@ -34,8 +34,8 @@ from src.handlers.public_orders_offer import (
     _signed_qr_url,
     _sort_key,
     _stored_methods,
-    handler,
 )
+from src.handlers.rest_public_orders import lambda_handler as handler
 from src.utils.appsync_types import as_float
 from src.utils.errors import AppError, ErrorCode
 from src.utils.logging import get_logger, redact_secrets
@@ -471,7 +471,7 @@ class TestHandlerDispatch:
 
 class TestHttpEntryPoint:
     def test_offer_not_found_http_error_is_not_wrapped_in_is_error(self, dynamodb_table: Any) -> None:
-        resp = offer.handler(
+        resp = handler(
             {
                 "httpMethod": "GET",
                 "path": "/api/public/offers/c1/bad-token",

@@ -33,7 +33,7 @@ function n(value: number | undefined): number {
 }
 
 function txt(value: string | undefined | null, fallback: string): string {
-  return value ?? fallback;
+  return value ? value : fallback;
 }
 
 function arrOf<T>(items: T[] | undefined): T[] {
@@ -121,7 +121,7 @@ function productNameMap(products: ReportProduct[]): Map<string, string> {
 
 function returnVariance(line: ReportReturnLine): number {
   if (typeof line.varianceQty === 'number') return line.varianceQty;
-  return line.actualReturnQty - (line.allocatedQty - line.immediateSoldQty);
+  return line.actualReturnQty - Math.max(0, line.allocatedQty - line.immediateSoldQty);
 }
 
 function buildCreditsTable(
@@ -305,7 +305,9 @@ function liveReturnLines(
   const priorNames = new Map(
     priorLines.filter((line) => line.productName).map((line) => [line.productId, line.productName as string]),
   );
-  const productIds = Array.from(new Set([...allocatedByProduct.keys(), ...priorLines.map((line) => line.productId)]));
+  const productIds = Array.from(
+    new Set([...allocatedByProduct.keys(), ...priorLines.map((line) => line.productId), ...soldByProduct.keys()]),
+  );
   return productIds.map((productId) => {
     const allocatedQty = mapNumber(allocatedByProduct, productId, mapNumber(priorAllocated, productId, 0));
     const immediateSoldQty = mapNumber(soldByProduct, productId, 0);

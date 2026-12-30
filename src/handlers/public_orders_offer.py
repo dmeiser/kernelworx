@@ -61,12 +61,6 @@ QR_URL_EXPIRY_SECONDS = 900
 OFFER_UNAVAILABLE_MESSAGE = "Offer not available"
 
 
-def handler(event: Dict[str, Any], context: Any) -> Any:
-    from .rest_public_orders import lambda_handler as rest_lambda_handler
-
-    return rest_lambda_handler(event, context)
-
-
 def _offer_unavailable() -> AppError:
     """Return the single NOT_FOUND every negative branch raises."""
     return AppError(ErrorCode.NOT_FOUND, OFFER_UNAVAILABLE_MESSAGE)

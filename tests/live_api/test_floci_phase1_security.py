@@ -59,6 +59,7 @@ TABLES = {
     "profiles": "kernelworx-profiles-ue1-floci",
     "public-order-throttles": "kernelworx-public-order-throttles-ue1-floci",
     "shares": "kernelworx-shares-ue1-floci",
+    "unit-campaign-ledger": "kernelworx-unit-campaign-ledger-ue1-floci",
     "units": "kernelworx-units-ue1-floci",
 }
 

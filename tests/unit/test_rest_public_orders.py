@@ -800,20 +800,6 @@ class TestEmailCentsAndRouterDispatch:
             == "4.50"
         )
 
-    def test_public_orders_offer_handler_dispatches_http_events(self) -> None:
-        from src.handlers import public_orders_offer
-
-        event = _http_event("GET", "/api/public/offers/missing/tok")
-        result = public_orders_offer.handler(event, None)
-        assert result["statusCode"] == 404
-        assert "__isError" not in result and json.loads(result["body"])["errorCode"] == "NOT_FOUND"
-
-    def test_deployed_offer_handler_passes_http_response_through(self) -> None:
-        from src.handlers.public_orders_offer import handler
-
-        result = handler(_http_event("GET", "/api/public/offers/missing/tok"), None)
-        assert result["statusCode"] == 404
-
 
 class TestPublicRestIamScope:
     def test_all_three_routes_stay_inside_public_orders_role_scope(self, monkeypatch: pytest.MonkeyPatch) -> None:

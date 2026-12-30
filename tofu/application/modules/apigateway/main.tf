@@ -165,6 +165,7 @@ resource "aws_api_gateway_deployment" "main" {
   triggers = {
     redeployment = sha1(jsonencode({
       cognito_user_pool_arn      = var.cognito_user_pool_arn
+      minimum_compression_size   = aws_api_gateway_rest_api.main.minimum_compression_size
       routes                     = var.domain_routes
       authorizer_id              = aws_api_gateway_authorizer.cognito.id
       prefix_method_ids          = { for k, m in aws_api_gateway_method.prefix : k => m.id }

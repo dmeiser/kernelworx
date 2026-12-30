@@ -173,7 +173,8 @@ module "lambda" {
 
   table_names = module.dynamodb.table_names
 
-  user_pool_id = module.cognito.user_pool_id
+  user_pool_id    = module.cognito.user_pool_id
+  public_site_url = "http://localhost:4173"
 }
 
 module "cognito" {
@@ -407,7 +408,8 @@ output "api_url" {
 }
 
 output "exports_bucket_name" {
-  value = module.s3.exports_bucket_name
+  description = "Name of the S3 bucket for generated reports and payment QR assets"
+  value       = module.s3.exports_bucket_name
 }
 
 output "api_gateway_id" {

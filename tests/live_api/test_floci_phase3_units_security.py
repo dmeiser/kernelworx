@@ -18,7 +18,6 @@ from botocore.exceptions import ClientError
 
 from tests.live_api.test_floci_phase1_security import (
     _OPENER,
-    EXPORTS_BUCKET,
     PNG_1X1,
     LiveContext,
     LiveUser,
@@ -45,7 +44,6 @@ from tests.live_api.test_floci_phase2_ui_security import (
 
 __all__ = ["admin_mfa", "clients", "ctx", "floci_stack"]
 
-UNIT_CAMPAIGN_LEDGER_TABLE = "kernelworx-unit-campaign-ledger-ue1-floci"
 _NOT_FOUND_S3_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
 _UNIT_INVITE_CODE_RE = re.compile(r"New Unit Admin invite code:\s*([A-Z0-9]{16})")
 _JOIN_PREVIEW_KEYS = frozenset(
@@ -88,9 +86,9 @@ def _assert_no_store(resp: Any) -> None:
     assert resp.headers.get("cache-control") == "no-store", resp.headers
 
 
-def _assert_s3_absent(s3_client: Any, key: str) -> None:
+def _assert_s3_absent(s3_client: Any, key: str, *, bucket: str) -> None:
     try:
-        s3_client.head_object(Bucket=EXPORTS_BUCKET, Key=key)
+        s3_client.head_object(Bucket=bucket, Key=key)
     except ClientError as exc:
         assert exc.response.get("Error", {}).get("Code", "") in _NOT_FOUND_S3_CODES, str(exc)
         return
@@ -118,7 +116,7 @@ class UnitLiveContext(LiveContext):
         self.idem_keys: set[tuple[str, str]] = set()
 
     def ledger_table(self) -> Any:
-        return self.ddb.Table(UNIT_CAMPAIGN_LEDGER_TABLE)
+        return self.table("unit-campaign-ledger")
 
     def unit_version(self, unit_id: str) -> int:
         item = self.table("units").get_item(Key={"pk": unit_id, "sk": "METADATA"}, ConsistentRead=True).get("Item")
@@ -209,12 +207,12 @@ class UnitLiveContext(LiveContext):
     def _delete_s3_prefix(self, prefix: str) -> None:
         token: str | None = None
         while True:
-            kwargs: dict[str, Any] = {"Bucket": EXPORTS_BUCKET, "Prefix": prefix}
+            kwargs: dict[str, Any] = {"Bucket": self.exports_bucket, "Prefix": prefix}
             if token:
                 kwargs["ContinuationToken"] = token
             resp = self.s3.list_objects_v2(**kwargs)
             for obj in resp.get("Contents", []):
-                self._swallow(lambda k=obj["Key"]: self.s3.delete_object(Bucket=EXPORTS_BUCKET, Key=k))
+                self._swallow(lambda k=obj["Key"]: self.s3.delete_object(Bucket=self.exports_bucket, Key=k))
             if not resp.get("IsTruncated"):
                 break
             token = resp.get("NextContinuationToken")
@@ -666,7 +664,7 @@ def test_unit_qr_two_prefix_s3_enforcement(ctx: UnitLiveContext) -> None:
     assert attachment_key.startswith(f"payment-qr-codes/units/{bare_uid}/{mid}/attachments/{real_sha}-")
     assert attachment_key.endswith(".png")
     ctx.s3_keys.add(attachment_key)
-    _assert_s3_absent(ctx.s3, upload_key)
+    _assert_s3_absent(ctx.s3, upload_key, bucket=ctx.exports_bucket)
 
     listed_with_qr = ctx.request("GET", f"/api/v1/units/{_seg(uid)}/payment-methods", token=owner.id_token)
     assert listed_with_qr.status == 200, listed_with_qr.raw
@@ -692,7 +690,7 @@ def test_unit_qr_two_prefix_s3_enforcement(ctx: UnitLiveContext) -> None:
     meta_after_del = ctx.table("units").get_item(Key={"pk": uid, "sk": "METADATA"}, ConsistentRead=True)["Item"]
     stored_after_del = next(m for m in meta_after_del["paymentMethods"] if m["paymentMethodId"] == mid)
     assert stored_after_del["qrCodeS3Key"] is None
-    _assert_s3_absent(ctx.s3, attachment_key)
+    _assert_s3_absent(ctx.s3, attachment_key, bucket=ctx.exports_bucket)
 
 
 @security_contract(

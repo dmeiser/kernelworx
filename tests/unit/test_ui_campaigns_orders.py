@@ -1530,3 +1530,25 @@ def test_campaign_reports_ui_unit_campaign_flags_and_standalone_byte_identity(dd
     assert s2 == 200
     assert 'data-unit-campaign-id="UC#uc-rep-1"' in html2
     assert 'data-can-calendar="false"' in html2
+
+    # Standalone campaign with stale unitId must still short-circuit without calling calendar check.
+    ddb.Table("kernelworx-campaigns-v2-ue1-dev").update_item(
+        Key={"profileId": "PROFILE#p1", "campaignId": "CAMPAIGN#c1"},
+        UpdateExpression="REMOVE unitCampaignId",
+    )
+    called_calendar = False
+    orig_can_calendar = ui._can_view_campaign_calendar
+
+    def _spy_calendar(*args: Any, **kwargs: Any) -> bool:
+        nonlocal called_calendar
+        called_calendar = True
+        return orig_can_calendar(*args, **kwargs)
+
+    from unittest.mock import patch
+
+    with patch.object(ui, "_can_view_campaign_calendar", side_effect=_spy_calendar):
+        s3, html3, _ = _call_ui("GET", "/api/ui/campaigns/CAMPAIGN%23c1/reports")
+    assert s3 == 200
+    assert called_calendar is False
+    assert "data-unit-campaign-id=" not in html3
+    assert "data-can-calendar=" not in html3

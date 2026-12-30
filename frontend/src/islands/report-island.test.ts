@@ -970,6 +970,7 @@ describe('report-island extended modes', () => {
     expect(reportExport.downloadTablesAsXLSX).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({ id: 'inventory-council' })]),
       expect.stringContaining('inventory'),
+      expect.any(Function),
     );
 
     vi.mocked(reportExport.downloadTablesAsXLSX).mockRejectedValueOnce(new Error('xlsx fail'));
@@ -1912,8 +1913,13 @@ describe('report-island round 2 hardening', () => {
     let epoch = 20;
     const epochSpy = vi.spyOn(bridge, 'getAuthEpoch').mockImplementation(() => epoch);
     const rejectDownload = vi.fn();
+    let captureShouldWrite!: (() => boolean) | undefined;
     vi.mocked(reportExport.downloadAsXLSX).mockImplementationOnce(
-      () => new Promise((_, rej) => rejectDownload.mockImplementation(rej)),
+      (_orders, _cid, shouldWrite) =>
+        new Promise((_, rej) => {
+          captureShouldWrite = shouldWrite;
+          rejectDownload.mockImplementation(rej);
+        }),
     );
     vi.spyOn(bridge, 'authenticatedFetch').mockResolvedValue(
       new Response(JSON.stringify([{ customerName: 'A', lineItems: [], totalAmountCents: 1 }]), { status: 200 }),
@@ -1928,9 +1934,11 @@ describe('report-island round 2 hardening', () => {
 
     buttonByText(node, 'XLSX').click();
     epoch = 21;
+    expect(captureShouldWrite?.()).toBe(false);
     rejectDownload(new Error('late export error'));
     await new Promise((r) => setTimeout(r, 10));
     expect(readToastText()).not.toContain('Failed to download Excel file');
+    expect((node as unknown as { exportAbort: AbortController | null }).exportAbort).toBeNull();
 
     vi.mocked(reportExport.downloadAsXLSX).mockRejectedValueOnce(
       Object.assign(new Error('abort'), { name: 'AbortError' }),
@@ -1939,14 +1947,21 @@ describe('report-island round 2 hardening', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(readToastText()).not.toContain('Failed to download Excel file');
 
-    vi.mocked(reportExport.downloadTablesAsXLSX).mockRejectedValueOnce(new Error('model boom'));
+    let captureModelShouldWrite!: (() => boolean) | undefined;
+    vi.mocked(reportExport.downloadTablesAsXLSX).mockImplementationOnce((_tables, _name, shouldWrite) => {
+      captureModelShouldWrite = shouldWrite;
+      return Promise.reject(new Error('model boom'));
+    });
     const ucTables: ReportTableModel[] = [];
     const handleModel = (
       node as unknown as { handleModelXlsx(t: ReportTableModel[], f: string): Promise<void> }
     ).handleModelXlsx(ucTables, 'f');
+    expect(captureModelShouldWrite?.()).toBe(true);
     epoch = 22;
+    expect(captureModelShouldWrite?.()).toBe(false);
     await handleModel;
     expect(readToastText()).not.toContain('Failed to download Excel file');
+    expect((node as unknown as { exportAbort: AbortController | null }).exportAbort).toBeNull();
     epochSpy.mockRestore();
 
     const deferredOrders = createDeferred<Response>();

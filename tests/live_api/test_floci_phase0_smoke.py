@@ -35,6 +35,12 @@ def _live_aws_base_url() -> str | None:
     return raw.removesuffix("/api").rstrip("/")
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _require_local_floci_probe() -> None:
+    if _live_aws_base_url() is not None:
+        pytest.skip("Floci probe /api/{public,v1}/health routes are only deployed in local Floci")
+
+
 def _http(
     method: str, url: str, *, headers: dict[str, str] | None = None, timeout: float = 30.0
 ) -> tuple[int, dict[str, str], Any, str]:

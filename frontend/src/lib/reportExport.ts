@@ -138,11 +138,16 @@ export function downloadAsCSV(orders: ReportOrder[], campaignId: string): void {
   downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), `campaign-${campaignId}.csv`);
 }
 
-export async function downloadAsXLSX(orders: ReportOrder[], campaignId: string): Promise<void> {
+export async function downloadAsXLSX(
+  orders: ReportOrder[],
+  campaignId: string,
+  shouldWrite?: () => boolean,
+): Promise<void> {
   const { rows } = prepareReportData(orders, true);
 
   // Dynamically import xlsx only when requested so it stays out of the initial bundle.
   const XLSX = await import('xlsx');
+  if (shouldWrite && !shouldWrite()) return;
 
   const ws = XLSX.utils.aoa_to_sheet(rows);
   // The community xlsx build does not persist cell styles, so header styling is omitted.
@@ -206,9 +211,14 @@ function uniqueSheetName(raw: string, usedLowerNames: Set<string>): string {
   return candidate;
 }
 
-export async function downloadTablesAsXLSX(tables: ReportTableModel[], fileName: string): Promise<void> {
+export async function downloadTablesAsXLSX(
+  tables: ReportTableModel[],
+  fileName: string,
+  shouldWrite?: () => boolean,
+): Promise<void> {
   // Dynamically import xlsx only when requested so it stays out of the initial bundle.
   const XLSX = await import('xlsx');
+  if (shouldWrite && !shouldWrite()) return;
   const wb = XLSX.utils.book_new();
   const usedLowerNames = new Set<string>();
   tables.forEach((table) => {

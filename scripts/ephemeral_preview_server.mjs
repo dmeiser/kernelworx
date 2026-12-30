@@ -191,6 +191,8 @@ function forwardToUpstream(config, req, res, rawPathname, rawSearch) {
   const headers = stripHopByHop(req.headers, req.headers.connection);
   headers.host = upstreamUrl.host;
   delete headers['x-origin-verify'];
+  delete headers['x-forwarded-host'];
+  delete headers['x-forwarded-proto'];
 
   const targetPath = `${config.basePath}${rawPathname}${rawSearch}`;
   const proxyReq = transport.request(
@@ -223,7 +225,7 @@ function forwardToUpstream(config, req, res, rawPathname, rawSearch) {
   req.pipe(proxyReq);
 }
 
-function proxyApi(config, req, res, rawUrl, rawPathname, rawSearch) {
+function proxyApi(config, req, res, rawPathname, rawSearch) {
   if (/[\0\\]/.test(rawPathname) || /%2f|%5c/i.test(rawPathname)) {
     sendJson(res, 400, { ok: false, error: 'BAD_REQUEST' });
     return;
@@ -359,7 +361,7 @@ export function createPreviewServer(options = {}) {
     const rawSearch = queryIndex === -1 ? '' : rawUrl.slice(queryIndex);
 
     if (isApiPath(rawPathname)) {
-      proxyApi(config, req, res, rawUrl, rawPathname, rawSearch);
+      proxyApi(config, req, res, rawPathname, rawSearch);
       return;
     }
     serveStatic(config, req, res, rawPathname).catch(() => {

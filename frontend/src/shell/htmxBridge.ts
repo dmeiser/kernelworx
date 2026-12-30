@@ -210,8 +210,8 @@ function teardownPreviousAccountDom(): void {
   lastAppliedShellVersion = shellCacheVersion;
   clearToasts();
   clearHtmxHistoryStorage();
-  document.getElementById(SHELL_FRAME_ID)?.remove();
   document.dispatchEvent(new CustomEvent('kw:auth-cleared'));
+  document.getElementById(SHELL_FRAME_ID)?.remove();
 }
 
 export function clearAuthShellState(): void {

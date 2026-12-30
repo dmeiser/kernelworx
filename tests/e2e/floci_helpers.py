@@ -493,12 +493,18 @@ class CleanupTracker:
         profiles_tbl = ddb_table("profiles")
         catalogs = ddb_table("catalogs")
 
+        exports_bucket = os.getenv("EXPORTS_BUCKET", "").strip() or str(
+            floci_stack_outputs().get("exports_bucket_name") or ""
+        )
+        region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
+        s3_client = boto3.client("s3", region_name=region, **boto3_endpoint_kwargs()) if exports_bucket else None
+
         if self.event_ids:
             delete_event_lookups(self.event_ids, ledger=ledger)
         if self.we_owe_ids:
             delete_we_owe_lookups(self.we_owe_ids, ledger=ledger)
         for unit_id in reversed(self.unit_ids):
-            delete_unit_tree(unit_id, units=units, ledger=ledger)
+            delete_unit_tree(unit_id, units=units, ledger=ledger, s3_client=s3_client, exports_bucket=exports_bucket)
         for uc_id in reversed(self.unit_campaign_ids):
             delete_unit_campaign_tree(uc_id, units=units, ledger=ledger)
         for profile_id, owner_account_id in reversed(self.profiles):

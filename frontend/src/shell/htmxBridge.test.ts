@@ -2068,6 +2068,25 @@ describe('shell/htmxBridge', () => {
     expect(() => clearAuthShellState()).not.toThrow();
   });
 
+  it('dispatches kw:auth-cleared before removing the shell frame so nested islands can wipe state', () => {
+    const frame = document.createElement('div');
+    frame.id = SHELL_FRAME_ID;
+    const child = document.createElement('div');
+    frame.appendChild(child);
+    document.body.appendChild(frame);
+
+    const events: string[] = [];
+    const onCleared = () => {
+      events.push(document.getElementById(SHELL_FRAME_ID) ? 'cleared-before-remove' : 'cleared-after-remove');
+    };
+    document.addEventListener('kw:auth-cleared', onCleared);
+    clearAuthShellState();
+    document.removeEventListener('kw:auth-cleared', onCleared);
+
+    expect(events).toEqual(['cleared-before-remove']);
+    expect(document.getElementById(SHELL_FRAME_ID)).toBeNull();
+  });
+
   it('routes failed Load More requests to hx-target-error without wiping list containers', () => {
     mountBridge();
     document.body.innerHTML =

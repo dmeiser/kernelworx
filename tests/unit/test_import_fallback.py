@@ -79,11 +79,10 @@ class TestMigratedCallSites:
 
     def test_admin_operations(self) -> None:
         from src.handlers import admin_operations
-        from src.utils import appsync_types, auth, handlers
+        from src.utils import appsync_types, auth
 
         assert admin_operations.get_caller_id is appsync_types.get_caller_id
         assert admin_operations.require_admin_mfa is auth.require_admin_mfa
         assert admin_operations.TRANSIENT_ERROR_CODES is dynamodb.TRANSIENT_ERROR_CODES
         assert admin_operations.AppError is errors.AppError
         assert admin_operations.ErrorCode is errors.ErrorCode
-        assert admin_operations.with_error_handling is handlers.lambda_handler

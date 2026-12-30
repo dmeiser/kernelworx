@@ -619,14 +619,17 @@ def _event_map_for_ids(uc_pk: str, eids: set[str]) -> dict[str, dict[str, Any]]:
     return {_first_str(e.get("showAndSellId")): e for e in items}
 
 
+def _signup_event_ids(rows: Sequence[Mapping[str, Any]]) -> set[str]:
+    return {_first_str(r.get("showAndSellId")) for r in rows} - {""}
+
+
 def _scout_unit_data(uc_pk: str | None, cid: str, pid: str) -> dict[str, Any]:
     if uc_pk is None:
         return {"custody": [], "creditSummary": None, "mySignups": []}
     custody_rows = ledger.query_ledger_prefix(uc_pk, f"CUSTODY#{pid}#")
     summary = ledger.get_ledger_item(uc_pk, ledger.credit_summary_sk(cid))
     mine = [r for r in _query_uc_signups(uc_pk) if _is_own_signup(r, pid, cid)]
-    eids = _credit_event_ids(summary) | ({_first_str(r.get("showAndSellId")) for r in mine} - {""})
-    event_map = _event_map_for_ids(uc_pk, eids)
+    event_map = _event_map_for_ids(uc_pk, _credit_event_ids(summary) | _signup_event_ids(mine))
     return {
         "custody": [_scout_custody_row(r, pid) for r in custody_rows],
         "creditSummary": _credit_summary_or_none(summary, event_map),
@@ -699,23 +702,30 @@ def _calendar_entries_for(uc_pk: str | None, cid: str, pid: str, tz: str) -> lis
     return _collect_calendar_entries(mine, _event_map_for_signups(uc_pk, mine), tz)
 
 
+def _item_attr(item: Mapping[str, Any] | None, key: str) -> Any:
+    return item.get(key) if item else None
+
+
+def _resolve_calendar_seller_name(member: Mapping[str, Any] | None, pid: str) -> str:
+    live_names = unit_auth.hydrate_live_seller_names([member] if member else [], profile_ids={pid})
+    return _first_str(live_names.get(pid), _item_attr(member, "sellerName"), pid)
+
+
 def get_scout_campaign_calendar_data(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     cid, camp, pid = _load_scout_campaign_context(req.path_params["campaignId"])
     level = common.check_profile_access_level(caller_id, pid)
     uc_pk = unit_auth.resolve_campaign_uc_pk(cid, camp, pid)
     member = common.get_unit_item(uc_pk, f"MEMBER#{pid}") if uc_pk else None
-    unit_id = _first_str(member.get("unitId") if member else None, camp.get("unitId"))
+    unit_id = _first_str(_item_attr(member, "unitId"), camp.get("unitId"))
     unit_auth.require_campaign_calendar_access(caller_id, level, unit_id, member, cid)
     unit_meta = common.get_unit_item(unit_id, "METADATA") if unit_id else None
-    tz = _first_str(unit_meta.get("timezone") if unit_meta else None, "UTC")
-    live_names = unit_auth.hydrate_live_seller_names([member] if member else [], profile_ids={pid})
-    seller_name = _first_str(live_names.get(pid), member.get("sellerName") if member else None, pid)
+    tz = _first_str(_item_attr(unit_meta, "timezone"), "UTC")
     return json_response(
         {
             "campaignId": cid,
             "profileId": pid,
-            "sellerName": seller_name,
+            "sellerName": _resolve_calendar_seller_name(member, pid),
             "unitId": unit_id,
             "unitCampaignId": _first_str(uc_pk),
             "timezone": tz,

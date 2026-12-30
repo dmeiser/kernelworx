@@ -181,6 +181,7 @@ describe('buildShowAndSellReport', () => {
             varianceQty: -1,
           },
           { productId: 'p2', allocatedQty: 5, immediateSoldQty: 5, actualReturnQty: 0 },
+          { productId: 'p3', allocatedQty: 2, immediateSoldQty: 5, actualReturnQty: 1 },
         ],
         saleSnapshots: [
           {
@@ -196,6 +197,7 @@ describe('buildShowAndSellReport', () => {
             saleId: 's2',
             saleAt: '2026-07-15T17:00:00Z',
             status: 'ACTIVE',
+            buyerName: '',
             paymentMethodSnapshot: { displayName: 'Other', otherDetails: 'Half Venmo' },
             lineItems: [
               { productId: 'p1', immediateQty: 2, weOweQty: 1, productName: 'Fallback Name' },
@@ -240,7 +242,8 @@ describe('buildShowAndSellReport', () => {
     ]);
     expect(returns.rows[0]).toEqual(['Caramel Corn', 10, 7, 2, -1]);
     expect(returns.rows[1]).toEqual(['p2', 5, 5, 0, 0]);
-    expect(returns.footer).toEqual(['Total', 15, 12, 2, -1]);
+    expect(returns.rows[2]).toEqual(['p3', 2, 5, 1, 1]);
+    expect(returns.footer).toEqual(['Total', 17, 17, 3, 0]);
 
     expect(sales.rows[0]).toEqual(['2026-07-15T16:00:00Z', 'Buyer One', 'Cash', '3x Caramel Corn', '$30.00']);
     expect(sales.rows[1]).toEqual([
@@ -320,7 +323,10 @@ describe('buildShowAndSellReport', () => {
           showAndSellId: 'EVENT#1',
           saleAt: '2026-07-15T16:00:00Z',
           status: 'ACTIVE',
-          lineItems: [{ productId: 'p1', immediateQty: 12 }],
+          lineItems: [
+            { productId: 'p1', immediateQty: 12 },
+            { productId: 'p-sold-only', immediateQty: 3 },
+          ],
           totalCents: 7500,
           paymentMethodSnapshot: { methodCode: 'builtin:cash' },
         },
@@ -341,8 +347,9 @@ describe('buildShowAndSellReport', () => {
     expect(live.summary[6].value).toBe('-$75.00');
     expect(live.tables[0].rows).toHaveLength(2);
     expect(live.tables[0].rows[0]).toEqual(['Scout One', 70, '$0.00']);
-    expect(live.tables[1].rows).toHaveLength(1);
+    expect(live.tables[1].rows).toHaveLength(2);
     expect(live.tables[1].rows[0]).toEqual(['Caramel', 20, 12, 8, 0]);
+    expect(live.tables[1].rows[1]).toEqual(['p-sold-only', 0, 3, 0, 0]);
     expect(live.tables[2].rows).toHaveLength(1);
     expect(live.tables[2].footer).toEqual(['Total', '', '', '1', '$75.00']);
 
@@ -387,7 +394,10 @@ describe('buildShowAndSellReport', () => {
     });
     expect(finNoCash.summary[1].value).toBe('$75.00');
     expect(finNoCash.summary[6].value).toBe('-$75.00');
-    expect(finNoCash.tables[1].rows).toEqual([]);
+    expect(finNoCash.tables[1].rows).toEqual([
+      ['Caramel', 0, 12, 0, 0],
+      ['p-sold-only', 0, 3, 0, 0],
+    ]);
   });
 
   it('computes pre-finalization expected cash from built-in Cash only and ignores non-approved finalizations', () => {
@@ -968,9 +978,18 @@ describe('buildScoutCampaignReport', () => {
 
     const noLoc = buildScoutCampaignReport({
       ...base,
-      creditSummary: { approvedAmountCents: 500, byShowAndSellId: { 'NO-SIGNUP': { amountCents: 500 } } },
+      creditSummary: {
+        approvedAmountCents: 500,
+        byShowAndSellId: {
+          'NO-SIGNUP': { amountCents: 500, locationName: '' },
+          'EVENT#9': { amountCents: 250, locationName: '' },
+        },
+      },
     });
-    expect(noLoc.creditsTable.rows).toEqual([['NO-SIGNUP', 0, '$5.00']]);
+    expect(noLoc.creditsTable.rows).toEqual([
+      ['NO-SIGNUP', 0, '$5.00'],
+      ['Tent', 0, '$2.50'],
+    ]);
   });
 });
 

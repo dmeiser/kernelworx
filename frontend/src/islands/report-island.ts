@@ -1,4 +1,4 @@
-import { buildSignupsIcs, type SignupIcsInput } from '../lib/buildSignupIcs';
+import { buildSignupsIcs, downloadSignupsIcs, type SignupIcsInput } from '../lib/buildSignupIcs';
 import {
   buildInventoryAndCouncilReport,
   buildScoutCampaignReport,
@@ -71,7 +71,7 @@ function arrOrEmpty<T>(items: T[] | undefined): T[] {
 }
 
 function textOr(value: string | undefined | null, fallback: string): string {
-  return value ?? fallback;
+  return value ? value : fallback;
 }
 
 function parseViewerMode(raw: string | null): ViewerMode {
@@ -374,8 +374,10 @@ function entryToSignupIcsInput(entry: CalendarDataEntry, data: CalendarDataRespo
 function downloadCalendarEntries(data: CalendarDataResponse): number {
   const entries = arrOrEmpty(data.entries);
   if (entries.length === 0) return 0;
-  const ics = buildSignupsIcs(entries.map((entry) => entryToSignupIcsInput(entry, data)));
-  downloadBlob(new Blob([ics], { type: 'text/calendar;charset=utf-8' }), withExtension('show-and-sell-shifts', '.ics'));
+  downloadSignupsIcs(
+    entries.map((entry) => entryToSignupIcsInput(entry, data)),
+    'show-and-sell-shifts',
+  );
   return entries.length;
 }
 
@@ -494,11 +496,19 @@ export class KwReportViewer extends HTMLElement {
     return controller.signal;
   }
 
-  private beginExportSignal(): AbortSignal {
+  private beginExportController(): AbortController {
     this.exportAbort?.abort();
     const controller = new AbortController();
     this.exportAbort = controller;
-    return controller.signal;
+    return controller;
+  }
+
+  private isExportRunCurrent(controller: AbortController, startEpoch: number): boolean {
+    return this.exportAbort === controller && this.isRunActive(controller.signal, startEpoch);
+  }
+
+  private finishExport(controller: AbortController): void {
+    if (this.exportAbort === controller) this.exportAbort = null;
   }
 
   private isRunActive(signal: AbortSignal, startEpoch: number): boolean {
@@ -676,12 +686,14 @@ export class KwReportViewer extends HTMLElement {
   }
 
   private async handleDownloadXLSX(): Promise<void> {
-    const signal = this.beginExportSignal();
+    const controller = this.beginExportController();
     const startEpoch = getAuthEpoch();
     try {
-      await downloadAsXLSX(this.orders, this.campaignId);
+      await downloadAsXLSX(this.orders, this.campaignId, () => this.isExportRunCurrent(controller, startEpoch));
     } catch (err: unknown) {
-      this.handleExportFailure(err, signal, startEpoch);
+      this.handleExportFailure(err, controller.signal, startEpoch);
+    } finally {
+      this.finishExport(controller);
     }
   }
 
@@ -817,12 +829,14 @@ export class KwReportViewer extends HTMLElement {
   }
 
   private async handleModelXlsx(tables: ReportTableModel[], fileName: string): Promise<void> {
-    const signal = this.beginExportSignal();
+    const controller = this.beginExportController();
     const startEpoch = getAuthEpoch();
     try {
-      await downloadTablesAsXLSX(tables, fileName);
+      await downloadTablesAsXLSX(tables, fileName, () => this.isExportRunCurrent(controller, startEpoch));
     } catch (err: unknown) {
-      this.handleExportFailure(err, signal, startEpoch);
+      this.handleExportFailure(err, controller.signal, startEpoch);
+    } finally {
+      this.finishExport(controller);
     }
   }
 

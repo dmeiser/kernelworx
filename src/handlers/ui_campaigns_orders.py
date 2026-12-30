@@ -32,6 +32,7 @@ if TYPE_CHECKING:  # pragma: no cover
     )
     from src.utils.unit_auth import can_view_campaign_calendar as _can_view_campaign_calendar
     from src.utils.unit_auth import resolve_active_unit_origin
+    from src.utils.unit_auth import resolve_campaign_uc_pk as _resolve_campaign_uc_pk
 else:  # pragma: no cover
     try:
         from domain.money import parse_stored_cents
@@ -56,6 +57,7 @@ else:  # pragma: no cover
         )
         from utils.unit_auth import can_view_campaign_calendar as _can_view_campaign_calendar
         from utils.unit_auth import resolve_active_unit_origin
+        from utils.unit_auth import resolve_campaign_uc_pk as _resolve_campaign_uc_pk
     except ModuleNotFoundError:
         from ..domain.money import parse_stored_cents
         from ..domain.units import UNIT_TYPES
@@ -79,6 +81,7 @@ else:  # pragma: no cover
         )
         from ..utils.unit_auth import can_view_campaign_calendar as _can_view_campaign_calendar
         from ..utils.unit_auth import resolve_active_unit_origin
+        from ..utils.unit_auth import resolve_campaign_uc_pk as _resolve_campaign_uc_pk
 
 NO_STORE = "no-store"
 PUBLIC_ORDER_CAP = 500
@@ -904,13 +907,15 @@ def campaign_reports_ui(req: HttpRequest) -> HttpResponse:
 
     caller_id = rest_campaigns_orders._caller_id(req)
     campaign = rest_campaigns_orders._load_campaign_for_read(caller_id, req.path_params["campaignId"])
-    unit_campaign_id = str(campaign.get("unitCampaignId") or "")
-    can_calendar = _can_view_campaign_calendar(caller_id, campaign)
+    campaign_id = str(campaign["campaignId"])
+    profile_id = str(campaign["profileId"])
+    unit_campaign_id = _resolve_campaign_uc_pk(campaign_id, campaign, profile_id) or ""
+    can_calendar = bool(unit_campaign_id) and _can_view_campaign_calendar(caller_id, campaign)
     return render_ui(
         "campaigns/reports.html",
         cache_control=NO_STORE,
-        campaign_id=str(campaign["campaignId"]),
-        profile_id=str(campaign["profileId"]),
+        campaign_id=campaign_id,
+        profile_id=profile_id,
         unit_campaign_id=unit_campaign_id,
         can_calendar=can_calendar,
     )

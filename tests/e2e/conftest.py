@@ -268,6 +268,7 @@ def _run_python_partition_cleanup() -> None:
             )
             profiles.delete_item(Key={"ownerAccountId": profile["ownerAccountId"], "profileId": profile["profileId"]})
 
+    allow_name_prefix_cleanup = not catalogs.name.endswith(("-prod", "-dev"))
     for flag in ("true", "false"):
         for item in query_partition(
             catalogs,
@@ -280,7 +281,7 @@ def _run_python_partition_cleanup() -> None:
             if catalog_id and (
                 owner_id in account_ids
                 or catalog_id.startswith("CATALOG#e2e-managed-smoke-")
-                or catalog_name.startswith("E2E ")
+                or (allow_name_prefix_cleanup and catalog_name.startswith("E2E "))
             ):
                 catalogs.delete_item(Key={"catalogId": catalog_id})
 

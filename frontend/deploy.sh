@@ -197,13 +197,13 @@ echo "☁️  Uploading to S3..."
 # requested by clients holding a cached index.html until the CloudFront
 # invalidation below completes. Keeping old chunks prevents white-screen errors
 # for open sessions during the deploy window (see deploy-shared.yml).
-aws s3 sync dist "s3://${S3_BUCKET}" --region "$REGION" \
-    --exclude "assets/*" \
-    --cache-control "no-cache, no-store, must-revalidate"
 aws s3 sync dist/assets "s3://${S3_BUCKET}/assets" --region "$REGION" \
     --cache-control "public, max-age=31536000, immutable"
+aws s3 sync dist "s3://${S3_BUCKET}" --region "$REGION" \
+    --exclude "assets/*" \
+    --cache-control "no-cache"
 aws s3 cp dist/index.html "s3://${S3_BUCKET}/index.html" --region "$REGION" \
-    --cache-control "no-cache, no-store, must-revalidate" --content-type "text/html"
+    --cache-control "no-cache" --content-type "text/html"
 
 # ============================================================
 # Step 5: Invalidate CloudFront cache

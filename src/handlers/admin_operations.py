@@ -13,7 +13,6 @@ get_caller_id = import_from_utils("appsync_types", "get_caller_id")
 require_admin_mfa = import_from_utils("auth", "require_admin_mfa")
 TRANSIENT_ERROR_CODES = import_from_utils("dynamodb", "TRANSIENT_ERROR_CODES")
 AppError, ErrorCode = import_from_utils("errors", "AppError", "ErrorCode")
-with_error_handling = import_from_utils("handlers", "lambda_handler")
 
 # DynamoDB/Cognito throttling codes: the lookup is retryable, so surface a
 # RESOURCE_BUSY error instead of silently incomplete admin data (#291, #456).

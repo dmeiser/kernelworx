@@ -188,7 +188,13 @@ describe('ephemeral_preview_server', () => {
     const body = JSON.stringify({ sellerName: 'Scout' });
     const r1 = await rawRequest(originServer, '/api/v1/profiles?x=1', {
       method: 'POST',
-      headers: { Authorization: 'Bearer tok-123', 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: 'Bearer tok-123',
+        'Content-Type': 'application/json',
+        'X-Origin-Verify': 'spoofed-secret',
+        'X-Forwarded-Host': 'evil.example',
+        'X-Forwarded-Proto': 'https',
+      },
       body,
     });
     expect(r1.status).toBe(201);
@@ -203,6 +209,9 @@ describe('ephemeral_preview_server', () => {
     expect(captured[0].body).toBe(body);
     expect(captured[0].headers.authorization).toBe('Bearer tok-123');
     expect(captured[0].headers.host).toBe(upstreamHost);
+    expect(captured[0].headers['x-origin-verify']).toBeUndefined();
+    expect(captured[0].headers['x-forwarded-host']).toBeUndefined();
+    expect(captured[0].headers['x-forwarded-proto']).toBeUndefined();
     expect(captured[1].url).toBe('/v1/api/public/offers/c1/tok');
   });
 
