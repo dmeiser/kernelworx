@@ -457,6 +457,15 @@
       ]
     },
     {
+      "id": "settings_nav_active_on_account_settings",
+      "description": "Phase 7 §3.1 makes the sidebar Settings nav item active on both /settings and /account/settings.",
+      "routes": [ "/account/settings" ],
+      "maskPixels": true,
+      "selectors": [
+        "key=button|Settings#0"
+      ]
+    },
+    {
       "id": "order_editor_custody_toggle",
       "description": "Joined-campaign OrderEditorPage adds the optional CONSUME_SCOUT_CUSTODY fulfillment toggle.",
       "routes": [ "/scouts/prof-1/campaigns/camp-1/orders/new", "/scouts/prof-1/campaigns/camp-1/orders/ord-1/edit" ],

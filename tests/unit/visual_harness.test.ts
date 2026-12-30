@@ -371,6 +371,7 @@ describe('tests/visual/diff_manifest.json', () => {
       'retired_shared_campaign_surfaces',
       'unified_accept_invite_copy',
       'scouts_join_unit_campaign_cta',
+      'settings_nav_active_on_account_settings',
       'order_editor_custody_toggle',
       'dynamic_campaign_share_pixels',
       'dynamic_account_id_pixel',
