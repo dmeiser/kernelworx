@@ -6943,6 +6943,11 @@ kw-report-viewer[data-unit-campaign-id] .kw-btn--outlined:active {
   border-radius: 4px;
 }
 
+.kw-alert-amber a {
+  color: #4d3500;
+  text-decoration: underline;
+}
+
 .kw-movement-delta--pos {
   color: #1b5e20;
   font-weight: 600;

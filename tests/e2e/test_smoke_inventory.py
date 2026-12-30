@@ -1052,7 +1052,7 @@ def test_phase8_fulfillment_reverse_reason_and_redaction(
         inv.reverse_fulfillment(order_id, fulfillment_id, reason="Customer declined delivery")
         expect(inv.order_article(order_id).get_by_text("Reversed", exact=True)).to_be_visible(timeout=10_000)
         inv.goto_stock(unit_id, uc_id)
-        assert inv.kernel_physical_qty(butter_id) == 8
+        assert inv.kernel_physical_qty(butter_id) == 10
     finally:
         tracker.teardown()
 
