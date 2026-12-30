@@ -1,7 +1,9 @@
 .PHONY: help test test-frontend test-e2e test-all \
 	lint lint-python lint-frontend lint-infra spellcheck typecheck \
 	format format-python format-frontend tflint kics all ci ci-full \
-	test-guards clean
+	test-guards clean local
+
+PORT ?= 4173
 
 # Default target
 help:
@@ -29,6 +31,9 @@ help:
 	@echo "  make lint-infra        - Run infrastructure checks (tflint + kics)"
 	@echo "  make tflint            - Run tflint on OpenTofu code"
 	@echo "  make kics              - Run KICS security scan"
+	@echo ""
+	@echo "Local Development:"
+	@echo "  make local             - Start Floci, apply OpenTofu, build frontend, seed demo data, and serve http://localhost:4173 (RESET=1 to re-seed, PORT=4173)"
 	@echo ""
 	@echo "Comprehensive:"
 	@echo "  make all               - Run everything (format + lint + typecheck + test + test-frontend)"
@@ -135,6 +140,10 @@ ci: lint typecheck spellcheck test test-frontend test-guards
 
 # CI plus live E2E smoke tests (requires AWS credentials)
 ci-full: ci test-e2e
+
+# Start a complete local Floci environment with seeded demo data
+local:
+	uv run python scripts/local_env.py --port $(PORT) $(if $(filter 1,$(RESET)),--reset) $(if $(filter 1,$(SKIP_APPLY)),--skip-apply) $(if $(filter 1,$(NO_SERVE)),--no-serve)
 
 # Clean generated files
 clean:
