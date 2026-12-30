@@ -13,10 +13,9 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import pytest
-from playwright.sync_api import Locator, Page, Route, expect
+from playwright.sync_api import Locator, Page, expect
 
 from tests.e2e.floci_helpers import (
     CleanupTracker,
@@ -677,16 +676,6 @@ def test_show_and_sell_event_report_snapshots_and_aaa(
     try:
         sc = _seed_report_scenario(owner_page, contributor_page, tracker)
 
-        # Bridge /api/ui/show-and-sells/{id}/report to the canonical dataset UI fragment on the
-        # real dataset-operations Lambda so the browser route always renders <kw-report-viewer>.
-        def _bridge_report_fragment(route: Route) -> None:
-            segments = [s for s in urlparse(route.request.url).path.split("/") if s]
-            ss_segment = segments[-2]
-            target_url = f"{_base_url()}/api/ui/datasets/show-and-sells/{ss_segment}/report"
-            response = route.fetch(url=target_url)
-            route.fulfill(response=response)
-
-        owner_page.route("**/api/ui/show-and-sells/*/report", _bridge_report_fragment)
         owner_page.goto(
             f"{_base_url()}/units/{seg(sc.unit_id)}/campaigns/{seg(sc.uc_id)}/show-sells/{seg(sc.event_id)}/report",
             wait_until="domcontentloaded",

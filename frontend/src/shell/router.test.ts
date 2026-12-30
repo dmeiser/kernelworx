@@ -220,10 +220,14 @@ describe('shell/router', () => {
       activeTab: 'reports',
     });
     for (const tab of ['slots', 'allocations', 'sales', 'print', 'finalization', 'report']) {
+      const apiPath =
+        tab === 'report'
+          ? '/api/ui/datasets/show-and-sells/EVENT%233/report'
+          : `/api/ui/show-and-sells/EVENT%233/${tab}`;
       expect(resolveRoute(`/units/UNIT%231/campaigns/UC%232/show-sells/EVENT%233/${tab}`)).toEqual({
         kind: 'authed',
         shellPath: `/api/ui/show-and-sells/EVENT%233/shell?tab=${tab}`,
-        apiPath: `/api/ui/show-and-sells/EVENT%233/${tab}`,
+        apiPath,
         panelId: 'kw-ss-tab-panel',
         shellKey: 'ss|UNIT#1|UC#2|EVENT#3',
         activeTab: tab,

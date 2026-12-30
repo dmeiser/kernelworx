@@ -311,10 +311,12 @@ const SHOW_AND_SELL_TABS = new Set(['slots', 'allocations', 'sales', 'print', 'f
 
 function buildShowAndSellRoute(uidRaw: string, ucIdRaw: string, ssIdRaw: string, tab: string): ResolvedRoute {
   const ssId = safeEncodeSegment(ssIdRaw);
+  const apiPath =
+    tab === 'report' ? `/api/ui/datasets/show-and-sells/${ssId}/report` : `/api/ui/show-and-sells/${ssId}/${tab}`;
   return {
     kind: 'authed',
     shellPath: `/api/ui/show-and-sells/${ssId}/shell?tab=${tab}`,
-    apiPath: `/api/ui/show-and-sells/${ssId}/${tab}`,
+    apiPath,
     panelId: SHOW_AND_SELL_PANEL_ID,
     shellKey: `ss|${normalizePrefix('UNIT', uidRaw)}|${normalizePrefix('UC', ucIdRaw)}|${normalizePrefix('EVENT', ssIdRaw)}`,
     activeTab: tab,
