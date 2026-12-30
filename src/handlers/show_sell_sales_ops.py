@@ -38,6 +38,8 @@ else:  # pragma: no cover
 
 logger = get_logger(__name__)
 _WE_OWE_MOVEMENTS = {"RESERVE": "WE_OWE_RESERVE", "RELEASE": "WE_OWE_RELEASE", "CANCEL": "WE_OWE_CANCEL"}
+_WE_OWE_STATUS_FILTERS = frozenset({"ALL", "OPEN", "CLOSED"})
+_PRE_FINALIZED_SALE_STATUSES = frozenset({"ACTIVE", "ENDED"})
 
 
 def _resolve_we_owe_uc(req: HttpRequest, verified_uc: tuple[dict[str, Any], dict[str, Any]] | None) -> dict[str, Any]:
@@ -47,16 +49,68 @@ def _resolve_we_owe_uc(req: HttpRequest, verified_uc: tuple[dict[str, Any], dict
     return uc
 
 
+def _we_owe_status_filter(req: HttpRequest) -> str:
+    raw = req.query_params.get("status")
+    if raw is None:
+        return "ALL"
+    if raw not in _WE_OWE_STATUS_FILTERS:
+        raise AppError(ErrorCode.INVALID_INPUT, "status query param must be ALL, OPEN, or CLOSED")
+    return raw
+
+
+def _we_owe_matches_status(item: Mapping[str, Any], status_filter: str) -> bool:
+    return status_filter == "ALL" or str(item.get("status", "OPEN")) == status_filter
+
+
+def _we_owe_close_category(item: Mapping[str, Any]) -> str | None:
+    if str(item.get("status", "OPEN")) != "CLOSED":
+        return None
+    ful, can = ledger.as_int(item.get("fulfilledQty")), ledger.as_int(item.get("cancelledQty"))
+    return "FULFILLED" if ful > 0 and can == 0 else "CANCELLED"
+
+
+def _we_owe_original_qty(item: Mapping[str, Any]) -> int:
+    if item.get("originalQty") is not None:
+        return ledger.as_int(item.get("originalQty"))
+    return (
+        ledger.as_int(item.get("fulfilledQty"))
+        + ledger.as_int(item.get("cancelledQty"))
+        + ledger.as_int(item.get("remainingQty"))
+    )
+
+
+def _enrich_we_owe(item: Mapping[str, Any], locations: Mapping[str, str]) -> dict[str, Any]:
+    formatted = common.format_we_owe(item)
+    orig = _we_owe_original_qty(item)
+    unit_price = ledger.as_int(item.get("unitPriceCentsSnapshot", item.get("unitPriceCents")))
+    return {
+        **formatted,
+        "locationName": locations.get(str(item["showAndSellId"]), ""),
+        "originalQty": orig,
+        "totalValueCents": orig * unit_price,
+        "closeCategory": _we_owe_close_category(item),
+    }
+
+
+def _event_location_names(uc_pk: str, items: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    sks = sorted({str(i["showAndSellId"]) for i in items})
+    rows = ledger.batch_get_ledger_items(uc_pk, sks)
+    return {str(r["sk"]): str(r.get("locationName") or "") for r in rows}
+
+
 def list_we_owe(
     req: HttpRequest,
     *,
     verified_uc: tuple[dict[str, Any], dict[str, Any]] | None = None,
 ) -> HttpResponse:
+    status_filter = _we_owe_status_filter(req)
     uc = _resolve_we_owe_uc(req, verified_uc)
     uc_pk = str(uc["unitCampaignId"])
     prods = common.load_catalog_products(str(uc["catalogId"]))
+    matched = [r for r in ledger.query_ledger_prefix(uc_pk, "WE_OWE#") if _we_owe_matches_status(r, status_filter)]
+    locations = _event_location_names(uc_pk, matched)
     obligations = sorted(
-        (common.format_we_owe(r) for r in ledger.query_ledger_prefix(uc_pk, "WE_OWE#")),
+        (_enrich_we_owe(r, locations) for r in matched),
         key=lambda i: (0 if i["status"] == "OPEN" else 1, i["weOweId"]),
     )
     return json_response(
@@ -74,15 +128,16 @@ def _plan_action(action: str, ow: Mapping[str, Any], qty: Any, sellable: int, so
         return ss.plan_we_owe_reserve(ow, qty, sellable)
     if action == "RELEASE":
         return ss.plan_we_owe_release(ow, qty)
-    return ss.plan_we_owe_fulfill(ow, qty, source) if action == "FULFILL" else ss.plan_we_owe_cancel(ow, qty)
+    if action == "FULFILL":
+        return ss.plan_we_owe_fulfill_v2(ow, qty, source)
+    return ss.plan_we_owe_cancel(ow, qty)
 
 
 def _mov_meta(plan: ss.WeOweTransitionPlan) -> tuple[str, int]:
-    mov_type = (
-        ("WE_OWE_FULFILLMENT" if plan.source == "KERNEL_STOCK" else "WE_OWE_EXTERNAL_FULFILLMENT")
-        if plan.action == "FULFILL"
-        else _WE_OWE_MOVEMENTS[plan.action]
-    )
+    if plan.action == "FULFILL":
+        mov_type = "WE_OWE_FULFILLMENT" if plan.source == "RESERVED_KERNEL" else "WE_OWE_EXTERNAL_FULFILLMENT"
+    else:
+        mov_type = _WE_OWE_MOVEMENTS[plan.action]
     if mov_type in {"WE_OWE_EXTERNAL_FULFILLMENT", "WE_OWE_CANCEL"}:
         return mov_type, 0
     delta = plan.kernel_physical_delta if plan.kernel_physical_delta != 0 else -plan.sold_in_possession_delta
@@ -94,7 +149,8 @@ def _append_transition(
     uc_pk: str,
     ow: Mapping[str, Any],
     plan: ss.WeOweTransitionPlan,
-    reason: str,
+    note: str | None,
+    actor_label: str,
     actor_id: str,
     now: str,
 ) -> dict[str, Any]:
@@ -106,9 +162,10 @@ def _append_transition(
                 "fulfillmentId": str(uuid.uuid4()),
                 "source": plan.source,
                 "quantity": plan.qty,
-                "reason": reason,
+                "note": note,
                 "actorAccountId": actor_id,
-                "occurredAt": now,
+                "actorLabel": actor_label,
+                "fulfilledAt": now,
             }
         )
     fields: dict[str, Any] = {
@@ -251,6 +308,7 @@ def _run_we_owe_transition(req: HttpRequest, action: str) -> HttpResponse:
     _assert_we_owe_version(ow, exp_ver)
     qty = body["quantity"] if "quantity" in body else body.get("qty")
     reason = inv_d.validate_reason(body.get("reason"), required=False)
+    note = inv_d.validate_reason(body.get("note"), required=False) or None
     bal = ledger.balance_from_item(pid, ledger.get_ledger_item(uc_pk, ledger.balance_sk(pid)))
     plan = _plan_action(action, ow, qty, bal.kernel_physical_qty - bal.sold_in_possession_qty, body.get("source"))
     now, uow = common.now_iso(), TransactUnitOfWork()
@@ -262,7 +320,8 @@ def _run_we_owe_transition(req: HttpRequest, action: str) -> HttpResponse:
         expression_attribute_values={":reopened": "REOPENED"},
     )
     _guard_we_owe_reserve_unassigned(uow, uc_pk, pid, bal, plan)
-    updated_ow = _append_transition(uow, uc_pk, ow, plan, reason, caller_id, now)
+    actor_label = common.actor_label(req)
+    updated_ow = _append_transition(uow, uc_pk, ow, plan, note, actor_label, caller_id, now)
     bal_item = _apply_we_owe_bal(uow, uc_pk, bal, plan, now)
     mov_type, mov_delta = _mov_meta(plan)
     mov = ledger.build_movement_item(
@@ -271,9 +330,10 @@ def _run_we_owe_transition(req: HttpRequest, action: str) -> HttpResponse:
         product_id=pid,
         quantity_delta=mov_delta,
         actor_account_id=caller_id,
-        actor_label=common.actor_label(req),
-        reason=reason,
+        actor_label=actor_label,
+        reason=note or reason,
         occurred_at=now,
+        source=plan.source,
         physical_delta=plan.kernel_physical_delta,
         sold_in_possession_delta=plan.sold_in_possession_delta,
         council_on_order_delta=0,
@@ -565,9 +625,7 @@ def _apply_one_product_stock(
         common.append_balance_upsert(uow, uc_pk, bal, phys_delta=-imm_d, sold_delta=sold_d, now=now)
     if imm_d != 0:
         if pid in allocs:
-            _append_alloc_delta(
-                uow, uc_pk, allocs[pid], imm_d, enforce_rem=not bool(event.get("weOweEnabled", False)), now=now
-            )
+            _append_alloc_delta(uow, uc_pk, allocs[pid], imm_d, enforce_rem=True, now=now)
         common.put_ss_movement(
             uow,
             uc_pk,
@@ -629,12 +687,12 @@ def _price_sale_for_event(
     op: common.EventOp,
     allocs: Mapping[str, Mapping[str, Any]],
     *,
+    sale_at: str,
     existing: Mapping[str, Any] | None = None,
     existing_ow: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ss.PricedSale:
     unit_pms = unit_qr_ops.format_unit_payment_methods(op.unit_meta, sign_qr=False)
     fulfilled = {lid: ledger.as_int(r.get("fulfilledQty")) for lid, r in (existing_ow or {}).items()}
-    allowed_product_ids = set(common.as_list(op.event, "productIds"))
     rem_caps = (
         None
         if op.event.get("weOweEnabled", False)
@@ -644,15 +702,16 @@ def _price_sale_for_event(
             else _compute_rem_caps(allocs, existing)
         )
     )
+    payload = {**common.normalize_sale_payload(op.body, unit_pms, existing_sale=existing), "saleAt": sale_at}
     priced = ss.validate_and_price_sale(
-        common.normalize_sale_payload(op.body, unit_pms, existing_sale=existing),
+        payload,
         effective_status=op.eff_status,
         event_start_at=str(op.event["startAt"]),
         event_end_at=str(op.event["endAt"]),
         we_owe_enabled=bool(op.event.get("weOweEnabled", False)),
         catalog_products=common.load_catalog_products(str(op.unit_campaign["catalogId"])),
         unit_payment_methods=unit_pms,
-        allowed_product_ids=allowed_product_ids,
+        allowed_product_ids=None,
         remaining_allocations=rem_caps,
         existing_sale=existing,
         fulfilled_we_owe_by_line=fulfilled,
@@ -660,6 +719,39 @@ def _price_sale_for_event(
     )
     _check_we_owe_product_immutable(priced.line_items, existing_ow)
     return priced
+
+
+def _union_event_product_ids(event: Mapping[str, Any], priced: ss.PricedSale) -> list[str]:
+    merged = [str(pid) for pid in common.as_list(event, "productIds")]
+    for line in priced.line_items:
+        if line.product_id not in merged:
+            merged.append(line.product_id)
+    return merged
+
+
+def _assert_immediate_alloc_caps(
+    allocs: Mapping[str, Mapping[str, Any]],
+    existing: Mapping[str, Any] | None,
+    lines: Sequence[Mapping[str, Any]],
+    eff_status: str,
+) -> None:
+    if eff_status not in _PRE_FINALIZED_SALE_STATUSES:
+        return
+    new_imm = _sum_imm(lines)
+    caps = _compute_rem_caps(allocs, existing)
+    for pid in sorted(new_imm):
+        cap = ledger.as_int(caps.get(pid, 0))
+        if new_imm[pid] > cap:
+            raise AppError(
+                ErrorCode.CONFLICT,
+                f"Immediate quantity for product {pid} exceeds remaining event allocation ({max(0, cap)} available); unallocated units must be entered as We Owe (weOweQty).",
+                details={
+                    "subcode": "EXCEEDS_REMAINING_ALLOCATION",
+                    "productId": pid,
+                    "remainingAllocationQty": max(0, cap),
+                    "requestedImmediateQty": new_imm[pid],
+                },
+            )
 
 
 def _check_we_owe_product_immutable(
@@ -756,17 +848,29 @@ def create_sale(req: HttpRequest) -> HttpResponse:
     if op.replay is not None:
         return json_response(op.replay, status_code=201)
     allocs = _load_event_allocs(op.uc_pk, op.event_id)
-    priced, sale_id, now, uow = (
-        _price_sale_for_event(op, allocs),
-        f"SALE#{uuid.uuid4()}",
-        common.now_iso(),
-        TransactUnitOfWork(),
+    now = common.now_iso()
+    sale_at = ss.resolve_default_sale_at(
+        op.body.get("saleAt"),
+        event_start_at=str(op.event["startAt"]),
+        event_end_at=str(op.event["endAt"]),
+        now_iso=now,
     )
+    priced = _price_sale_for_event(op, allocs, sale_at=sale_at)
+    sale_id, uow = f"SALE#{uuid.uuid4()}", TransactUnitOfWork()
     sale_item = _build_sale_item(sale_id, op.event_id, op.uc_pk, priced, caller_id, now)
+    _assert_immediate_alloc_caps(allocs, None, sale_item["lineItems"], op.eff_status)
     common.ledger_put(uow, sale_item, cond="attribute_not_exists(pk)")
     m_clauses, m_vals = _sale_metrics_clauses(1, priced.total_cents)
+    product_ids = _union_event_product_ids(op.event, priced)
     next_ver = common.append_event_version_bump(
-        uow, op.uc_pk, op.event_id, op.expected_version, caller_id, now, extra_clauses=m_clauses, extra_values=m_vals
+        uow,
+        op.uc_pk,
+        op.event_id,
+        op.expected_version,
+        caller_id,
+        now,
+        extra_clauses=(*m_clauses, "productIds = :eventProducts"),
+        extra_values={**m_vals, ":eventProducts": product_ids},
     )
     created_ow: list[dict[str, Any]] = []
     if op.eff_status != "REOPENED":
@@ -790,26 +894,17 @@ def create_sale(req: HttpRequest) -> HttpResponse:
             "createSale",
             op.uc_pk,
             op.body,
-            {"sale": common.format_sale(sale_item), "eventVersion": next_ver, "createdWeOwe": created_ow},
+            {
+                "sale": common.format_sale(sale_item),
+                "eventVersion": next_ver,
+                "createdWeOwe": created_ow,
+                "productIds": product_ids,
+            },
             resource_scope=op.event_id,
             idem_pair=op.idem_pair,
         ),
         status_code=201,
     )
-
-
-def _prior_rev(existing: Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        "revision": ledger.as_int(existing.get("revision"), 1),
-        "saleAt": str(existing["saleAt"]),
-        "paymentMethodSnapshot": common.as_dict(existing, "paymentMethodSnapshot"),
-        "lineItems": [dict(ln) for ln in common.as_list(existing, "lineItems")],
-        "totalCents": ledger.as_int(existing.get("totalCents")),
-        "buyerName": existing.get("buyerName"),
-        "buyerPhone": existing.get("buyerPhone"),
-        "buyerEmail": existing.get("buyerEmail"),
-        "updatedAt": str(existing.get("updatedAt", "")),
-    }
 
 
 def _add_released_delta(sold_deltas: dict[str, int], ow: Mapping[str, Any], released: int) -> None:
@@ -922,15 +1017,22 @@ def update_sale(req: HttpRequest) -> HttpResponse:
     common.require_status_in(
         str(existing.get("status", "ACTIVE")), frozenset({"ACTIVE"}), "Voided sales cannot be edited", "SALE_VOIDED"
     )
+    reason = ss.validate_required_reason(op.body.get("reason"), label="reason")
     expected_rev = _validate_expected_revision(op.body, existing)
     _check_deferred_sale_op(op)
     allocs, existing_ow = _load_event_allocs(op.uc_pk, op.event_id), _load_sale_we_owe(op.uc_pk, sale_id)
-    priced, now, uow = (
-        _price_sale_for_event(op, allocs, existing=existing, existing_ow=existing_ow),
-        common.now_iso(),
-        TransactUnitOfWork(),
+    now = common.now_iso()
+    sale_at = ss.resolve_default_sale_at(
+        op.body.get("saleAt"),
+        event_start_at=str(op.event["startAt"]),
+        event_end_at=str(op.event["endAt"]),
+        now_iso=now,
+        existing_sale_at=str(existing["saleAt"]),
     )
-    prior_revs = [*common.as_list(existing, "priorRevisions"), _prior_rev(existing)][-ss.MAX_SALE_PRIOR_REVISIONS :]
+    priced = _price_sale_for_event(op, allocs, sale_at=sale_at, existing=existing, existing_ow=existing_ow)
+    uow = TransactUnitOfWork()
+    revision_entry = ss.build_sale_revision_entry(existing, reason=reason, edited_by=caller_id, edited_at=now)
+    prior_revs = [*common.as_list(existing, "priorRevisions"), revision_entry][-ss.MAX_SALE_PRIOR_REVISIONS :]
     updated = {
         **_build_sale_item(
             sale_id, op.event_id, op.uc_pk, priced, str(existing.get("enteredByAccountId") or caller_id), now
@@ -940,6 +1042,7 @@ def update_sale(req: HttpRequest) -> HttpResponse:
         "priorRevisions": prior_revs,
         "createdAt": str(existing.get("createdAt", now)),
     }
+    _assert_immediate_alloc_caps(allocs, existing, updated["lineItems"], op.eff_status)
     common.ledger_put(
         uow,
         updated,
@@ -949,8 +1052,16 @@ def update_sale(req: HttpRequest) -> HttpResponse:
     )
     cents_delta = priced.total_cents - ledger.as_int(existing.get("totalCents"))
     m_clauses, m_vals = _sale_metrics_clauses(0, cents_delta)
+    product_ids = _union_event_product_ids(op.event, priced)
     next_ver = common.append_event_version_bump(
-        uow, op.uc_pk, op.event_id, op.expected_version, caller_id, now, extra_clauses=m_clauses, extra_values=m_vals
+        uow,
+        op.uc_pk,
+        op.event_id,
+        op.expected_version,
+        caller_id,
+        now,
+        extra_clauses=(*m_clauses, "productIds = :eventProducts"),
+        extra_values={**m_vals, ":eventProducts": product_ids},
     )
     if op.eff_status != "REOPENED":
         sold_d = _reconcile_updated_ow(
@@ -968,7 +1079,7 @@ def update_sale(req: HttpRequest) -> HttpResponse:
         op,
         sale_id,
         expected_rev,
-        {"sale": common.format_sale(updated), "eventVersion": next_ver},
+        {"sale": common.format_sale(updated), "eventVersion": next_ver, "productIds": product_ids},
         op.idem_pair,
     )
     logger.info(
@@ -1004,7 +1115,7 @@ def _void_linked_ow(
                 0,
                 buyer_name="",
                 req=req,
-                reason=reason or f"Void sale {sale_id}",
+                reason=reason,
                 now=now,
                 preserve_original=True,
             )
@@ -1051,7 +1162,7 @@ def void_sale(req: HttpRequest) -> HttpResponse:
         disallow_subcode="EVENT_STATUS_DISALLOWS_SALE",
     )
     reason, now, uow = (
-        inv_d.validate_reason(op.body.get("reason"), required=False),
+        ss.validate_required_reason(op.body.get("reason"), label="reason"),
         common.now_iso(),
         TransactUnitOfWork(),
     )

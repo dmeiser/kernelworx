@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from . import show_sell_common as common
@@ -80,11 +81,22 @@ def save_rounding_draft(req: HttpRequest) -> HttpResponse:
         allowed=ss.SALE_ALLOWED_STATUSES,
         disallow_msg="Rounding draft cannot be updated in the current event status",
         disallow_subcode="EVENT_STATUS_DISALLOWS_ROUNDING",
+        idempotent=True,
     )
+    if op.replay is not None:
+        return json_response(op.replay)
     raw_map = (
         op.body["roundingAssignments"] if "roundingAssignments" in op.body else op.body.get("roundingDraftByProfileId")
     )
-    rounding_map = _parse_rounding_map(raw_map, "roundingAssignments")
+    parsed_map = {} if raw_map is None else _parse_rounding_map(raw_map, "roundingAssignments")
+    _, mins, _ = _collect_work(ledger.query_ledger_prefix(op.uc_pk, f"SIGNUP#{op.event_id}#"))
+    pool_cents = ss.compute_whole_event_pool_cents(_active_event_sales(op.uc_pk, op.event_id))
+    base_split = ss.compute_event_split_preview(pool_cents, str(op.event.get("splitMethod", "EQUAL")), mins)
+    rounding_map = ss.validate_rounding_draft_strict(
+        parsed_map,
+        eligible_scouts={pid for pid, m in mins.items() if m > 0},
+        unassigned_cents=base_split.unassigned_cents,
+    )
     uow = TransactUnitOfWork()
     next_ver = common.append_event_version_bump(
         uow,
@@ -96,8 +108,18 @@ def save_rounding_draft(req: HttpRequest) -> HttpResponse:
         extra_clauses=("roundingDraftByProfileId = :rd",),
         extra_values={":rd": rounding_map},
     )
-    common.commit_tx(uow, req, "saveRoundingDraft", op.uc_pk, op.body, {}, resource_scope=op.event_id)
-    return json_response({"eventVersion": next_ver, "version": next_ver, "roundingDraftByProfileId": rounding_map})
+    result_payload = {"eventVersion": next_ver, "version": next_ver, "roundingDraftByProfileId": rounding_map}
+    common.commit_tx(
+        uow,
+        req,
+        "saveRoundingDraft",
+        op.uc_pk,
+        op.body,
+        result_payload,
+        resource_scope=op.event_id,
+        idem_pair=op.idem_pair,
+    )
+    return json_response(result_payload)
 
 
 def _validate_return_product_id(raw_pid: Any, allowed_product_ids: Collection[str]) -> str:
@@ -139,6 +161,70 @@ def _parse_returns_map(raw: Any, *, allowed_product_ids: Collection[str]) -> dic
         raise AppError(ErrorCode.INVALID_INPUT, "returnsByProductId must be an object or list")
     seen: set[str] = set()
     return dict(_parse_return_entry(e, allowed_product_ids, seen) for e in raw)
+
+
+def _parse_return_lines_list(raw: Any, allowed_product_ids: Collection[str]) -> tuple[dict[str, int], dict[str, Any]]:
+    if not isinstance(raw, list):
+        raise AppError(ErrorCode.INVALID_INPUT, "returnLines must be a list")
+    actual_map: dict[str, int] = {}
+    reasons: dict[str, Any] = {}
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            raise AppError(ErrorCode.INVALID_INPUT, "Each return line must be an object")
+        pid = _validate_return_product_id(entry.get("productId"), allowed_product_ids)
+        if pid in actual_map:
+            raise AppError(ErrorCode.INVALID_INPUT, f"Duplicate return line for productId: {pid}")
+        actual_map[pid] = _require_non_neg_int(
+            entry.get("actualReturnQty", 0), "actualReturnQty must be a non-negative integer"
+        )
+        reasons[pid] = entry.get("varianceReason")
+    return actual_map, reasons
+
+
+def _prepare_return_lines(
+    body: Mapping[str, Any],
+    *,
+    allowed_product_ids: Collection[str],
+    alloc_map: Mapping[str, int],
+    sold_map: Mapping[str, int],
+    prior_return_lines: Any,
+    product_names: Mapping[str, str],
+) -> tuple[list[dict[str, Any]], tuple[ss.FinalizationStockDelta, ...]]:
+    if body.get("returnLines") is not None:
+        actual_map, raw_reasons = _parse_return_lines_list(body["returnLines"], allowed_product_ids)
+    else:
+        actual_map = _parse_returns_map(body.get("returnsByProductId"), allowed_product_ids=allowed_product_ids)
+        raw_reasons = {}
+    deltas = ss.compute_finalization_stock_deltas(alloc_map, sold_map, actual_map, prior_return_lines)
+    candidates = [
+        {**d.to_return_line(product_names.get(d.product_id, "")), "varianceReason": raw_reasons.get(d.product_id)}
+        for d in deltas
+    ]
+    return ss.validate_return_line_variance_reasons(candidates), deltas
+
+
+def _write_return_variance_movements(
+    uow: TransactUnitOfWork,
+    uc_pk: str,
+    eid: str,
+    return_lines: Sequence[Mapping[str, Any]],
+    req: HttpRequest,
+    now: str,
+) -> None:
+    for ln in return_lines:
+        variance = ledger.as_int(ln.get("varianceQty"))
+        if variance != 0:
+            common.put_ss_movement(
+                uow,
+                uc_pk,
+                "EVENT_RETURN_VARIANCE",
+                str(ln["productId"]),
+                variance,
+                req,
+                str(ln["varianceReason"]),
+                now,
+                event_id=eid,
+            )
 
 
 def _prune_rounding_draft(saved: Mapping[str, Any], eligible_ids: set[str]) -> dict[str, int] | None:
@@ -375,7 +461,7 @@ def _apply_auto_step(
         uow,
         uc_pk,
         str(row["sk"]),
-        "SET allocatedQty = allocatedQty - :red, remainingQty = :rem, version = version + :o, updatedAt = :n",
+        "SET releasedQty = if_not_exists(releasedQty, :zero) + :red, remainingQty = :rem, #st = :nst, version = version + :o, updatedAt = :n",
         cond=f"{cond} AND #st = :op AND allocatedQty >= :red AND remainingQty = :exp_rem",
         names={"#st": "status"},
         vals={
@@ -383,6 +469,8 @@ def _apply_auto_step(
             ":rem": step.new_remaining_qty,
             ":exp_rem": step.previous_remaining_qty,
             ":red": step.reduction_qty,
+            ":zero": 0,
+            ":nst": "RELEASED" if step.new_remaining_qty == 0 else "OPEN",
             ":o": 1,
             ":n": now,
             ":op": "OPEN",
@@ -733,24 +821,50 @@ def _allowed_finalize_product_ids(
     return allowed
 
 
-def _compute_finalize_inputs(
-    op: common.EventOp,
-) -> tuple[
-    dict[str, str],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    dict[str, int],
-    dict[str, str],
-    ss.CashReconciliation,
-    dict[str, int] | None,
-    ss.EventSplitPreview,
-    dict[str, Any] | None,
-    tuple[ss.FinalizationStockDelta, ...],
-]:
+@dataclass(frozen=True)
+class _FinalizeInputs:
+    product_names: dict[str, str]
+    ev_allocs: list[dict[str, Any]]
+    other_open: list[dict[str, Any]]
+    sales: list[dict[str, Any]]
+    work: list[dict[str, Any]]
+    mins: dict[str, int]
+    camps: dict[str, str]
+    cash: ss.CashReconciliation
+    rounding: dict[str, int] | None
+    split: ss.EventSplitPreview
+    prior: dict[str, Any] | None
+    deltas: tuple[ss.FinalizationStockDelta, ...]
+    return_lines: list[dict[str, Any]]
+    scout_names: dict[str, str]
+
+
+def _later_open_alloc_rows(other_open: Sequence[dict[str, Any]], finalized_start_at: str) -> list[dict[str, Any]]:
+    windows = [
+        inv_d.AllocationWindow(
+            show_and_sell_id=str(r["showAndSellId"]),
+            product_id=str(r["productId"]),
+            start_at_iso=str(r["startAt"]),
+            end_at_iso=str(r["endAt"]),
+            remaining_qty=ledger.as_int(r.get("remainingQty")),
+        )
+        for r in other_open
+    ]
+    keep = {
+        (w.show_and_sell_id, w.product_id)
+        for w in inv_d.filter_later_open_allocations(windows, finalized_start_at=finalized_start_at)
+    }
+    return [r for r in other_open if (str(r["showAndSellId"]), str(r["productId"])) in keep]
+
+
+def _scout_display_names(uc_pk: str) -> dict[str, str]:
+    return {str(m["profileId"]): str(m.get("sellerName") or m["profileId"]) for m in common.load_uc_members(uc_pk)}
+
+
+def _compute_finalize_inputs(op: common.EventOp) -> _FinalizeInputs:
     product_names = _product_name_map(str(op.unit_campaign["catalogId"]))
-    ev_allocs, other_open = _partition_allocs(op.uc_pk, op.event_id)
+    ev_allocs, other_open_raw = _partition_allocs(op.uc_pk, op.event_id)
+    other_open = _later_open_alloc_rows(other_open_raw, str(op.event["startAt"]))
     sales = _active_event_sales(op.uc_pk, op.event_id)
     prior = _prior_suspended(op)
     work, mins, camps = _collect_work(ledger.query_ledger_prefix(op.uc_pk, f"SIGNUP#{op.event_id}#"))
@@ -766,7 +880,16 @@ def _compute_finalize_inputs(
         op.body.get("cashDiscrepancyReason", op.body.get("discrepancyExplanation")),
     )
     allowed_product_ids = _allowed_finalize_product_ids(op, ev_allocs, prior)
-    returns_map = _parse_returns_map(op.body.get("returnsByProductId"), allowed_product_ids=allowed_product_ids)
+    alloc_map = {str(r["productId"]): ledger.as_int(r.get("allocatedQty")) for r in ev_allocs}
+    prior_returns = prior.get("returnLines") if prior is not None else None
+    return_lines, deltas = _prepare_return_lines(
+        op.body,
+        allowed_product_ids=allowed_product_ids,
+        alloc_map=alloc_map,
+        sold_map=common.sold_immediate_by_product(sales),
+        prior_return_lines=prior_returns,
+        product_names=product_names,
+    )
     pool_cents = ss.compute_whole_event_pool_cents(sales)
     split_method = str(op.event.get("splitMethod", "EQUAL"))
     base_split = ss.compute_event_split_preview(pool_cents, split_method, mins)
@@ -774,11 +897,35 @@ def _compute_finalize_inputs(
         op.body, op.event, {pid for pid, m in mins.items() if m > 0}, base_split.unassigned_cents
     )
     split = ss.compute_event_split_preview(pool_cents, split_method, mins, rounding, require_resolved=True)
-    alloc_map = {str(r["productId"]): ledger.as_int(r.get("allocatedQty")) for r in ev_allocs}
-    deltas = ss.compute_finalization_stock_deltas(
-        alloc_map, common.sold_immediate_by_product(sales), returns_map, prior.get("returnLines") if prior else None
+    return _FinalizeInputs(
+        product_names=product_names,
+        ev_allocs=ev_allocs,
+        other_open=other_open,
+        sales=sales,
+        work=work,
+        mins=mins,
+        camps=camps,
+        cash=cash,
+        rounding=rounding,
+        split=split,
+        prior=prior,
+        deltas=deltas,
+        return_lines=return_lines,
+        scout_names=_scout_display_names(op.uc_pk),
     )
-    return product_names, ev_allocs, other_open, sales, work, mins, camps, cash, rounding, split, prior, deltas
+
+
+def _enrich_finalization_snapshot(snap: dict[str, Any], data: _FinalizeInputs, approved_by: str) -> dict[str, Any]:
+    rounding = data.rounding or {}
+    credits = [
+        {
+            **c,
+            "displayName": data.scout_names.get(str(c["profileId"]), str(c["profileId"])),
+            "roundingCents": ledger.as_int(rounding.get(str(c["profileId"]), 0)),
+        }
+        for c in snap["credits"]
+    ]
+    return {**snap, "approvedBy": approved_by, "returnLines": data.return_lines, "credits": credits}
 
 
 def _load_replay_finalization(uc_pk: str, fin_id: str) -> dict[str, Any]:
@@ -814,49 +961,57 @@ def finalize_show_and_sell(req: HttpRequest) -> HttpResponse:
     op = common.begin_event_op(
         req,
         "finalizeShowAndSell",
-        allowed=ss.SALE_ALLOWED_STATUSES,
-        disallow_msg="Event cannot be finalized in its current status",
+        allowed=frozenset({"ENDED", "REOPENED"}),
+        disallow_msg="Finalization opens once the Show & Sell ends.",
         disallow_subcode="EVENT_STATUS_DISALLOWS_FINALIZE",
         idempotent=True,
     )
     if op.replay is not None:
         return json_response(_hydrate_finalize_replay(op))
-    product_names, ev_allocs, other_open, sales, work, mins, camps, cash, rounding, split, prior, deltas = (
-        _compute_finalize_inputs(op)
-    )
+    data = _compute_finalize_inputs(op)
     now, uow = common.now_iso(), TransactUnitOfWork()
     ow_deltas = (
-        _reconcile_reopened_ow(uow, str(op.unit_meta["unitId"]), op.uc_pk, op.event_id, sales, req, now)
+        _reconcile_reopened_ow(uow, str(op.unit_meta["unitId"]), op.uc_pk, op.event_id, data.sales, req, now)
         if op.eff_status == "REOPENED"
         else {}
     )
     warnings = _apply_stock_and_reductions(
-        uow, op.uc_pk, op.event_id, deltas, ow_deltas, other_open, product_names, req, now
+        uow,
+        op.uc_pk,
+        op.event_id,
+        data.deltas,
+        ow_deltas,
+        data.other_open,
+        data.product_names,
+        req,
+        now,
     )
-    _release_event_allocs(uow, op.uc_pk, ev_allocs, now)
+    _release_event_allocs(uow, op.uc_pk, data.ev_allocs, now)
+    _write_return_variance_movements(uow, op.uc_pk, op.event_id, data.return_lines, req, now)
     ver_num = _next_final_ver(op.uc_pk, op.event_id)
     fid = ledger.finalization_sk(op.event_id, ver_num)
-    prev_id = str(prior["finalizationId"]) if prior else None
-    snap = ss.build_finalization_snapshot(
+    prev_id = str(data.prior["finalizationId"]) if data.prior is not None else None
+    base_snap = ss.build_finalization_snapshot(
         finalization_id=fid,
         show_and_sell_id=op.event_id,
         unit_campaign_id=op.uc_pk,
         version_number=ver_num,
         source_event_version=op.expected_version,
-        split_preview=split,
-        cash=cash,
-        stock_deltas=deltas,
-        active_sales=sales,
-        work_entries=work,
+        split_preview=data.split,
+        cash=data.cash,
+        stock_deltas=data.deltas,
+        active_sales=data.sales,
+        work_entries=data.work,
         approved_by_account_id=caller_id,
         approved_at=now,
         previous_finalization_id=prev_id,
-        product_names=product_names,
+        product_names=data.product_names,
         warnings=warnings,
-        campaign_ids_by_profile=camps,
+        campaign_ids_by_profile=data.camps,
     )
-    _update_credit_summaries(uow, op.uc_pk, op.event_id, fid, camps, split, mins, now)
-    updated = _write_snapshot(uow, op, fid, snap, prior, rounding, caller_id, now)
+    snap = _enrich_finalization_snapshot(base_snap, data, common.actor_label(req))
+    _update_credit_summaries(uow, op.uc_pk, op.event_id, fid, data.camps, data.split, data.mins, now)
+    updated = _write_snapshot(uow, op, fid, snap, data.prior, data.rounding, caller_id, now)
     compact_replay = {
         "finalizationId": fid,
         "versionNumber": ver_num,
@@ -983,20 +1138,26 @@ def reopen_show_and_sell(req: HttpRequest) -> HttpResponse:
         vals={":sus": "SUSPENDED", ":app": "APPROVED", ":a": caller_id, ":n": now, ":r": reason},
     )
     _subtract_credits(uow, op.uc_pk, op.event_id, approved, now)
+    restored_rd = {
+        str(c["profileId"]): ledger.as_int(c.get("roundingCents"))
+        for c in common.as_list(approved, "credits")
+        if ledger.as_int(c.get("roundingCents")) > 0
+    }
     cond, vals = expected_version_condition(op.expected_version)
     next_ver = op.expected_version + 1
     common.ledger_update(
         uow,
         op.uc_pk,
         op.event_id,
-        "SET #st = :re, version = :nv, updatedAt = :n, updatedByAccountId = :a REMOVE approvedFinalizationId",
+        "SET #st = :re, version = :nv, updatedAt = :n, updatedByAccountId = :a, roundingDraftByProfileId = :rd REMOVE approvedFinalizationId",
         cond=cond,
         names={"#st": "status"},
-        vals={**vals, ":re": "REOPENED", ":nv": next_ver, ":n": now, ":a": caller_id},
+        vals={**vals, ":re": "REOPENED", ":nv": next_ver, ":n": now, ":a": caller_id, ":rd": restored_rd},
     )
     updated = {k: v for k, v in op.event.items() if k != "approvedFinalizationId"} | {
         "status": "REOPENED",
         "version": next_ver,
+        "roundingDraftByProfileId": restored_rd,
         "updatedAt": now,
     }
     suspended = {
