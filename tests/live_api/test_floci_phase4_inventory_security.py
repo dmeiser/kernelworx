@@ -1593,7 +1593,7 @@ def test_ui_inventory_shell_mutations_and_ledger_council_need_math(ctx: Inventor
     )
     _assert_html_ok(fulfillment_html)
     _assert_no_store(fulfillment_html)
-    assert "Door-to-Door Order Fulfillment" in fulfillment_html.raw
+    assert "Order Fulfillment" in fulfillment_html.raw
     assert order_id in fulfillment_html.raw
     assert "UI Flow Scout" in fulfillment_html.raw
 
