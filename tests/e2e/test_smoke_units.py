@@ -1,4 +1,4 @@
-# cspell:ignore Arvada crossorigin kw Littleton referrerpolicy worktrees
+# cspell:ignore Arvada Broomfield crossorigin kw Littleton navs referrerpolicy worktrees
 import json
 import os
 import re

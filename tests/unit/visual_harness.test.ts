@@ -370,6 +370,7 @@ describe('tests/visual/diff_manifest.json', () => {
       'retired_shared_campaign_nav',
       'retired_shared_campaign_surfaces',
       'unified_accept_invite_copy',
+      'scouts_join_unit_campaign_cta',
       'order_editor_custody_toggle',
       'dynamic_campaign_share_pixels',
       'dynamic_account_id_pixel',
@@ -485,7 +486,13 @@ describe('tests/visual/diff_manifest.json', () => {
     const inviteSelectors = manifest.intentionalChanges.find(
       (entry: { id: string }) => entry.id === 'unified_accept_invite_copy',
     ).selectors;
-    expect(inviteSelectors).toEqual(['h1']);
+    expect(inviteSelectors).toEqual([
+      'h1',
+      'role=tablist:Invite type',
+      'role=tab:Scout Share Invite',
+      'role=tab:Unit Admin Invite',
+      'role=tab:Unit Campaign Invite',
+    ]);
     expect(
       isIgnoredEntry(
         'heading|Accept Scout Profile Invite#0',
@@ -555,7 +562,8 @@ describe('tests/visual/diff_manifest.json', () => {
       campaignSettingsOracle,
       { width: 1440, height: 900 },
     );
-    expect(campaignSettingsRegions).toHaveLength(2);
+    // Includes share-qr, share-url, and the 2 desktop sidebar reflowRules (Accept Invite, Settings).
+    expect(campaignSettingsRegions).toHaveLength(4);
 
     const accountSettingsRoute = '/account/settings';
     expect(getIgnoreSelectorsForRoute(manifest, accountSettingsRoute)).not.toContain(

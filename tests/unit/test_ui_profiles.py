@@ -241,9 +241,9 @@ def test_scouts_list_filters_shared_by_read_only_preference_and_paginates() -> N
     assert 'data-nav="/scouts/owned-special/campaigns/c-special/orders"' in body
     assert 'data-nav="/scouts/owned-special/campaigns"' in body
     soup = BeautifulSoup(body, "html.parser")
-    card_navs = [b.get("data-nav", "") for b in soup.select(".kw-profile-card [data-nav]")]
-    assert card_navs
-    for nav in card_navs:
+    card_paths = [b.get("data-nav", "") for b in soup.select(".kw-profile-card [data-nav]")]
+    assert card_paths
+    for nav in card_paths:
         assert "#" not in nav and "%23" not in nav and "PROFILE#" not in nav and "CAMPAIGN#" not in nav
 
     _accounts().put_item(Item={"accountId": _OWNER_ID, "preferences": {"showReadOnlyProfiles": True}})

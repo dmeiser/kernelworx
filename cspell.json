@@ -27,7 +27,8 @@
     "restapi",
     "skey",
     "subtab",
-    "subtabs"
+    "subtabs",
+    "tablist"
   ],
   "flagWords": ["Kernelworx"],
   "_comment": "Kernelworx (mixed case) is deprecated and flagged; kernelworx (lowercase) is the AWS resource-name token; KernelWorx (PascalCase) is the brand name",
