@@ -1,4 +1,4 @@
-# cspell:ignore signum Soopers
+# cspell:ignore signum Soopers Safeway
 """Pure unit tests for scripts/local_env.py (no network or live Floci calls)."""
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ import signal
 import stat
 import subprocess
 import urllib.error
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -100,6 +101,18 @@ def test_makefile_local_phony_help_and_dry_run() -> None:
     assert "--reset" in flags.stdout
     assert "--skip-apply" in flags.stdout
     assert "--no-serve" in flags.stdout
+
+
+def test_local_password_satisfies_cognito_policy() -> None:
+    password = le.LOCAL_PASSWORD
+    assert password == "LocalDev!Popcorn2026"
+    assert len(password) >= 15
+    assert any(c.islower() for c in password)
+    assert any(c.isupper() for c in password)
+    assert any(c.isdigit() for c in password)
+    assert any(not c.isalnum() for c in password)
+    for spec in le.LOCAL_USER_SPECS:
+        assert spec.default_password == password
 
 
 def test_cli_parser_defaults_and_flags() -> None:
@@ -619,9 +632,8 @@ def test_rest_client_http_error_raises_typed_error(monkeypatch: pytest.MonkeyPat
 class _FakeRestClient:
     """In-memory stand-in implementing the exact response shapes of the v1 handlers."""
 
-    def __init__(self, *, allow_upcoming_sales: bool = True) -> None:
+    def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
-        self.allow_upcoming_sales = allow_upcoming_sales
         self.balance_versions: dict[str, int] = {}
         self.events: dict[str, dict[str, Any]] = {}
         self.units_present: list[dict[str, Any]] = []
@@ -731,14 +743,14 @@ class _FakeRestClient:
                 assert body is not None and body["expectedVersion"] == 1
                 return {"signup": {"version": 2}}
             if path.endswith("/sales") and method == "POST":
-                if not self.allow_upcoming_sales and ev.get("weOweEnabled"):
-                    raise le.LocalApiError(method, path, 409, {"errorCode": "CONFLICT"}, "scheduled")
                 assert body is not None and body["expectedVersion"] == ev["version"]
                 ev["version"] += 1
                 return {"sale": {"saleId": self._next_id("SALE")}, "eventVersion": ev["version"]}
             if path.endswith("/finalize") and method == "POST":
                 assert body is not None and body["expectedVersion"] == ev["version"]
-                return {"event": {**ev, "version": ev["version"] + 1}}
+                ev["status"] = "FINALIZED"
+                ev["version"] += 1
+                return {"event": dict(ev), "eventVersion": ev["version"]}
 
         raise AssertionError(f"Unhandled fake REST call: {method} {path}")
 
@@ -751,9 +763,9 @@ def _matching(calls: list[dict[str, Any]], method: str, fragment: str = "") -> l
     return [c for c in calls if c["method"] == method and fragment in c["path"]]
 
 
-@pytest.mark.parametrize("allow_upcoming_sales", [True, False])
-def test_full_seed_sequence_payloads_and_flow(allow_upcoming_sales: bool) -> None:
-    client = _FakeRestClient(allow_upcoming_sales=allow_upcoming_sales)
+def test_full_seed_sequence_payloads_and_flow() -> None:
+    before = datetime.now(UTC).replace(second=0, microsecond=0)
+    client = _FakeRestClient()
     tokens = _fake_tokens()
     le.seed_full_demo_data(client, tokens)  # type: ignore[arg-type]
     calls = client.calls
@@ -836,57 +848,130 @@ def test_full_seed_sequence_payloads_and_flow(allow_upcoming_sales: bool) -> Non
     on_order = _matching(calls, "PATCH", "/council-on-order")[0]
     assert on_order["body"]["councilOnOrderQty"] == 10 and on_order["body"]["expectedVersion"] == 3
 
-    # Show & Sell events: tomorrow King Soopers (3 slots, weOwe) and yesterday Ace Hardware (finalized).
+    # Show & Sell events: yesterday Ace Hardware (FINALIZED), today King Soopers
+    # (ACTIVE now, We Owe), tomorrow Safeway (SCHEDULED, open shifts).
+    after = datetime.now(UTC).replace(second=0, microsecond=0)
     ss_creates = [c for c in calls if c["method"] == "POST" and "/api/v1/show-and-sells/unit-campaigns/" in c["path"]]
-    assert len(ss_creates) == 2
-    up, fin = ss_creates
-    assert up["body"]["locationName"] == "King Soopers - Cherry Creek"
-    assert up["body"]["weOweEnabled"] is True
-    assert [(s["label"], s["capacity"]) for s in up["body"]["slots"]] == [("Morning", 2), ("Midday", 2), ("Closing", 2)]
-    assert up["body"]["startAt"][:10] > fin["body"]["startAt"][:10]
+    assert len(ss_creates) == 3
+    fin, act, up = ss_creates
 
     assert fin["body"]["locationName"] == "Ace Hardware - Broadway"
     assert fin["body"]["splitMethod"] == "EQUAL"
     assert fin["body"]["weOweEnabled"] is False
-    assert len(fin["body"]["slots"]) == 1
+    assert [(s["label"], s["capacity"]) for s in fin["body"]["slots"]] == [("Booth Shift", 2)]
+
+    assert act["body"]["locationName"] == "King Soopers - Cherry Creek"
+    assert act["body"]["weOweEnabled"] is True
+    assert [(s["label"], s["capacity"]) for s in act["body"]["slots"]] == [("First Half", 2), ("Second Half", 2)]
+    assert act["body"]["slots"][0]["endAt"] == act["body"]["slots"][1]["startAt"]
+    assert act["body"]["slots"][0]["startAt"] == act["body"]["startAt"]
+    assert act["body"]["slots"][1]["endAt"] == act["body"]["endAt"]
+
+    assert up["body"]["locationName"] == "Safeway - Highlands"
+    assert up["body"]["weOweEnabled"] is False
+    assert [(s["label"], s["capacity"]) for s in up["body"]["slots"]] == [
+        ("Morning", 2),
+        ("Midday", 2),
+        ("Closing", 2),
+    ]
+
+    # Non-overlapping windows and expected effective statuses.
+    def parse_ts(value: str) -> datetime:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+    fin_s, fin_e = parse_ts(fin["body"]["startAt"]), parse_ts(fin["body"]["endAt"])
+    act_s, act_e = parse_ts(act["body"]["startAt"]), parse_ts(act["body"]["endAt"])
+    up_s, up_e = parse_ts(up["body"]["startAt"]), parse_ts(up["body"]["endAt"])
+    assert fin_s < fin_e < act_s < act_e < up_s < up_e
+    assert act_s <= before <= after < act_e
+
+    # Signups per event slot label.
+    def event_for(create_call: dict[str, Any]) -> dict[str, Any]:
+        return next(e for e in client.events.values() if e["locationName"] == create_call["body"]["locationName"])
+
+    def signup_labels_for(create_call: dict[str, Any]) -> list[tuple[str, str]]:
+        ev = event_for(create_call)
+        slot_labels = {s["slotId"]: s["label"] for s in ev["slots"]}
+        result = []
+        for c in calls:
+            marker = f"/{le._seg(ev['showAndSellId'])}/"
+            if c["method"] == "POST" and c["path"].endswith("/signups") and marker in c["path"]:
+                slot_id = unquote(c["path"].split("/slots/")[1].split("/")[0])
+                result.append((slot_labels[slot_id], c["body"]["profileId"]))
+        return result
+
+    avery_pid = next(p["profileId"] for p in client.profiles_present if p["sellerName"] == "Avery Rivera")
+    blake_pid = next(p["profileId"] for p in client.profiles_present if p["sellerName"] == "Blake Morgan")
+    jordan_pid = next(p["profileId"] for p in client.profiles_present if p["sellerName"] == "Jordan Rivera")
+    assert signup_labels_for(fin) == [("Booth Shift", avery_pid), ("Booth Shift", blake_pid)]
+    assert signup_labels_for(act) == [("First Half", avery_pid), ("First Half", blake_pid), ("Second Half", jordan_pid)]
+    assert signup_labels_for(up) == [("Morning", avery_pid)]
 
     allocs = _matching(calls, "PUT", "/allocations")
-    assert [a["allocatedQty"] for a in allocs[0]["body"]["allocations"]] == [6, 6, 4]
-    assert [a["allocatedQty"] for a in allocs[1]["body"]["allocations"]] == [4, 4]
-
-    signups = [c for c in calls if c["path"].endswith("/signups") and c["method"] == "POST"]
-    assert len(signups) == 5
+    assert [[a["allocatedQty"] for a in a_call["body"]["allocations"]] for a_call in allocs] == [
+        [4, 4],
+        [6, 6, 4],
+        [4, 4],
+    ]
 
     works = [c for c in calls if c["path"].endswith("/work")]
     assert len(works) == 2 and all(w["body"]["actualMinutes"] == 120 for w in works)
 
+    # 4 booth sales total, none on tomorrow's SCHEDULED event, no 409 skips.
     sales = [c for c in calls if c["path"].endswith("/sales")]
-    # If the upcoming event was still SCHEDULED, its 2 attempted sales returned 409 and were skipped by the handler.
     assert len(sales) == 4
-    fin_sales = sales[-2:]
+    fin_sales, act_sales = sales[:2], sales[2:]
+    fin_path = f"/{le._seg(event_for(fin)['showAndSellId'])}/"
+    act_path = f"/{le._seg(event_for(act)['showAndSellId'])}/"
+    assert all(fin_path in s["path"] for s in fin_sales)
+    assert all(act_path in s["path"] for s in act_sales)
     assert [s["body"]["paymentMethod"] for s in fin_sales] == ["Cash", "Venmo"]
     assert fin_sales[0]["body"]["items"] == [{"productId": "PROD#Caramel Corn", "immediateQty": 2, "weOweQty": 0}]
     assert fin_sales[1]["body"]["items"] == [{"productId": "PROD#Butter Popcorn", "immediateQty": 2, "weOweQty": 0}]
 
-    upcoming_sales = sales[:2]
-    if allow_upcoming_sales:
-        assert upcoming_sales[0]["body"]["paymentMethod"] == "Cash"
-        assert upcoming_sales[1]["body"]["paymentMethod"] == "Venmo"
-        assert upcoming_sales[1]["body"]["buyerName"] == "Quinn Harper"
-        assert upcoming_sales[1]["body"]["items"][0]["weOweQty"] == 1
+    assert [s["body"]["paymentMethod"] for s in act_sales] == ["Cash", "Venmo"]
+    assert act_sales[0]["body"]["items"] == [{"productId": "PROD#Caramel Corn", "immediateQty": 1, "weOweQty": 0}]
+    assert act_sales[1]["body"]["buyerName"] == "Quinn Harper"
+    assert act_sales[1]["body"]["items"] == [{"productId": "PROD#Butter Popcorn", "immediateQty": 1, "weOweQty": 1}]
+    assert act_s < parse_ts(act_sales[0]["body"]["saleAt"]) <= after
+    assert act_s < parse_ts(act_sales[1]["body"]["saleAt"]) <= after
 
-    finalize = _matching(calls, "POST", "/finalize")[0]
+    finalizes = _matching(calls, "POST", "/finalize")
+    assert len(finalizes) == 1
+    finalize = finalizes[0]
+    assert fin_path in finalize["path"]
+    assert event_for(fin)["status"] == "FINALIZED"
     assert finalize["body"]["actualCashCents"] == 6000
     assert [r["actualReturnQty"] for r in finalize["body"]["returnsByProductId"]] == [2, 2]
     assert finalize["body"]["idempotencyKey"]
 
 
-def test_booth_sale_reraises_non_window_errors() -> None:
+def test_record_booth_sale_returns_version_and_never_swallows_409() -> None:
+    class OkClient:
+        def request(self, *args: Any, **kwargs: Any) -> Any:
+            return {"eventVersion": 8}
+
+    assert (
+        le._record_booth_sale(
+            OkClient(),  # type: ignore[arg-type]
+            "tok",
+            "E",
+            7,
+            sale_at="2026-01-01T17:00:00Z",
+            payment_method="Cash",
+            items=[{"productId": "P", "immediateQty": 1, "weOweQty": 0}],
+        )
+        == 8
+    )
+
+
+@pytest.mark.parametrize("status", [400, 409, 500])
+def test_record_booth_sale_propagates_api_errors(status: int) -> None:
     class FailingClient:
         def request(self, *args: Any, **kwargs: Any) -> Any:
-            raise le.LocalApiError("POST", "/api/v1/show-and-sells/E/sales", 400, {}, "bad input")
+            raise le.LocalApiError("POST", "/api/v1/show-and-sells/E/sales", status, {}, "rejected")
 
-    with pytest.raises(le.LocalApiError):
+    with pytest.raises(le.LocalApiError) as exc_info:
         le._record_booth_sale(
             FailingClient(),  # type: ignore[arg-type]
             "tok",
@@ -896,6 +981,7 @@ def test_booth_sale_reraises_non_window_errors() -> None:
             payment_method="Cash",
             items=[{"productId": "P", "immediateQty": 1, "weOweQty": 0}],
         )
+    assert exc_info.value.status == status
 
 
 # ---------------------------------------------------------------------------

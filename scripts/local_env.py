@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# cspell:ignore getuid signum Soopers
+# cspell:ignore getuid signum Soopers Safeway
 """Single-command local Floci bring-up, frontend build, demo seed, and dev server."""
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ HEALTH_POLL_SECONDS = 1.0
 
 DEFAULT_PORT = 4173
 LOCAL_TIMEZONE = "America/Denver"
-LOCAL_PASSWORD = "LocalDev!2026"
+LOCAL_PASSWORD = "LocalDev!Popcorn2026"
 ALEX_EMAIL = "alex@local.test"
 CASEY_EMAIL = "casey@local.test"
 ADMIN_EMAIL = "admin@local.test"
@@ -754,7 +754,7 @@ def _record_booth_sale(
     payment_method: str,
     items: list[dict[str, int | str]],
     buyer_name: str | None = None,
-) -> tuple[int, bool]:
+) -> int:
     payload: dict[str, Any] = {
         "expectedVersion": version,
         "saleAt": sale_at,
@@ -764,21 +764,14 @@ def _record_booth_sale(
     }
     if buyer_name is not None:
         payload["buyerName"] = buyer_name
-    try:
-        body = client.request(
-            "POST",
-            f"/api/v1/show-and-sells/{_seg(event_id)}/sales",
-            token=token,
-            body=payload,
-            expected_status=201,
-        )
-    except LocalApiError as exc:
-        # Show & Sell handlers reject sales while a future event is still SCHEDULED.
-        # Keep seeding resilient when `make local` runs outside tomorrow's 09:00-13:00 window.
-        if exc.status == 409 and exc.path.endswith("/sales"):
-            return version, False
-        raise
-    return _event_version(body, version), True
+    body = client.request(
+        "POST",
+        f"/api/v1/show-and-sells/{_seg(event_id)}/sales",
+        token=token,
+        body=payload,
+        expected_status=201,
+    )
+    return _event_version(body, version)
 
 
 def _seed_inventory_and_custody(
@@ -865,57 +858,12 @@ def _seed_show_and_sells(
     caramel = product_ids["Caramel Corn"]
     butter = product_ids["Butter Popcorn"]
     choc = product_ids["Chocolate Drizzle"]
+    now_utc = datetime.now(UTC).replace(second=0, microsecond=0)
     avery_pid = profiles["avery"]
     jordan_pid = profiles["jordan"]
     blake_pid = profiles["blake"]
 
-    up_start, up_end = _local_iso(tomorrow, 9), _local_iso(tomorrow, 13)
-    up_eid, version, up_slots = _create_show_sell_event(
-        client,
-        alex_token,
-        uc_id,
-        location_name="King Soopers - Cherry Creek",
-        start_at=up_start,
-        end_at=up_end,
-        product_ids=[caramel, butter, choc],
-        slots=[
-            _slot("Morning", _local_iso(tomorrow, 9), _local_iso(tomorrow, 10, 30)),
-            _slot("Midday", _local_iso(tomorrow, 10, 30), _local_iso(tomorrow, 12)),
-            _slot("Closing", _local_iso(tomorrow, 12), _local_iso(tomorrow, 13)),
-        ],
-        we_owe_enabled=True,
-    )
-    version = _set_allocations(client, alex_token, up_eid, version, [(caramel, 6), (butter, 6), (choc, 4)])
-
-    for slot_label, profile_id in (
-        ("Morning", avery_pid),
-        ("Morning", blake_pid),
-        ("Midday", jordan_pid),
-    ):
-        version, _ = _signup_scout(client, alex_token, up_eid, up_slots[slot_label], profile_id, version)
-
-    version, sold_1 = _record_booth_sale(
-        client,
-        alex_token,
-        up_eid,
-        version,
-        sale_at=_local_iso(tomorrow, 10),
-        payment_method="Cash",
-        items=[{"productId": caramel, "immediateQty": 1, "weOweQty": 0}],
-    )
-    version, sold_2 = _record_booth_sale(
-        client,
-        alex_token,
-        up_eid,
-        version,
-        sale_at=_local_iso(tomorrow, 11),
-        payment_method="Venmo",
-        buyer_name="Quinn Harper",
-        items=[{"productId": butter, "immediateQty": 1, "weOweQty": 1}],
-    )
-    if not (sold_1 and sold_2):
-        print("Note: tomorrow's Show & Sell is still SCHEDULED; booth sales open once its window becomes ACTIVE.")
-
+    # Event 1: Yesterday 09:00-12:00 Denver -> FINALIZED (ENDED + finalize).
     fin_start, fin_end = _local_iso(yesterday, 9), _local_iso(yesterday, 12)
     fin_eid, version, fin_slots = _create_show_sell_event(
         client,
@@ -937,7 +885,7 @@ def _seed_show_and_sells(
     _confirm_work(client, alex_token, fin_eid, slot_id, avery_pid, 120, avery_signup_ver)
     _confirm_work(client, alex_token, fin_eid, slot_id, blake_pid, 120, blake_signup_ver)
 
-    version, _ = _record_booth_sale(
+    version = _record_booth_sale(
         client,
         alex_token,
         fin_eid,
@@ -946,7 +894,7 @@ def _seed_show_and_sells(
         payment_method="Cash",
         items=[{"productId": caramel, "immediateQty": 2, "weOweQty": 0}],
     )
-    version, _ = _record_booth_sale(
+    version = _record_booth_sale(
         client,
         alex_token,
         fin_eid,
@@ -969,6 +917,76 @@ def _seed_show_and_sells(
             "idempotencyKey": str(uuid.uuid4()),
         },
     )
+
+    # Event 2: Today (now-1h .. now+3h UTC) -> ACTIVE right now.
+    # Non-overlap with Denver-local neighbors: earliest start is 23:00 yesterday Denver
+    # (11h after Event 1's 12:00 end); latest end is 02:00 tomorrow Denver
+    # (7h before Event 3's 09:00 start).
+    start_at = (now_utc - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:00Z")
+    midpoint = (now_utc + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:00Z")
+    end_at = (now_utc + timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:00Z")
+    act_eid, version, act_slots = _create_show_sell_event(
+        client,
+        alex_token,
+        uc_id,
+        location_name="King Soopers - Cherry Creek",
+        start_at=start_at,
+        end_at=end_at,
+        product_ids=[caramel, butter, choc],
+        slots=[
+            _slot("First Half", start_at, midpoint),
+            _slot("Second Half", midpoint, end_at),
+        ],
+        we_owe_enabled=True,
+    )
+    version = _set_allocations(client, alex_token, act_eid, version, [(caramel, 6), (butter, 6), (choc, 4)])
+
+    for slot_label, profile_id in (
+        ("First Half", avery_pid),
+        ("First Half", blake_pid),
+        ("Second Half", jordan_pid),
+    ):
+        version, _ = _signup_scout(client, alex_token, act_eid, act_slots[slot_label], profile_id, version)
+
+    version = _record_booth_sale(
+        client,
+        alex_token,
+        act_eid,
+        version,
+        sale_at=(now_utc - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:00Z"),
+        payment_method="Cash",
+        items=[{"productId": caramel, "immediateQty": 1, "weOweQty": 0}],
+    )
+    _record_booth_sale(
+        client,
+        alex_token,
+        act_eid,
+        version,
+        sale_at=(now_utc - timedelta(minutes=15)).strftime("%Y-%m-%dT%H:%M:00Z"),
+        payment_method="Venmo",
+        buyer_name="Quinn Harper",
+        items=[{"productId": butter, "immediateQty": 1, "weOweQty": 1}],
+    )
+
+    # Event 3: Tomorrow 09:00-13:00 Denver -> SCHEDULED with open spots.
+    up_start, up_end = _local_iso(tomorrow, 9), _local_iso(tomorrow, 13)
+    up_eid, version, up_slots = _create_show_sell_event(
+        client,
+        alex_token,
+        uc_id,
+        location_name="Safeway - Highlands",
+        start_at=up_start,
+        end_at=up_end,
+        product_ids=[caramel, butter],
+        slots=[
+            _slot("Morning", _local_iso(tomorrow, 9), _local_iso(tomorrow, 10, 30)),
+            _slot("Midday", _local_iso(tomorrow, 10, 30), _local_iso(tomorrow, 12)),
+            _slot("Closing", _local_iso(tomorrow, 12), _local_iso(tomorrow, 13)),
+        ],
+        we_owe_enabled=False,
+    )
+    version = _set_allocations(client, alex_token, up_eid, version, [(caramel, 4), (butter, 4)])
+    _signup_scout(client, alex_token, up_eid, up_slots["Morning"], avery_pid, version)
 
 
 def seed_full_demo_data(client: RestClient, tokens: dict[str, str]) -> None:
@@ -1105,7 +1123,7 @@ def seed_demo_data(stack: dict[str, Any], port: int, *, reset: bool = False) -> 
         return {"admin_totp_secret": admin_secret}
 
     seed_full_demo_data(client, tokens)
-    print("Seeded local demo data (profiles, campaigns, orders, inventory, Show & Sell, and unit sharing).")
+    print("Seeded local demo data (profiles, campaigns, orders, inventory, 3 Show & Sell events, and unit sharing).")
     return {"admin_totp_secret": admin_secret}
 
 
