@@ -91,7 +91,7 @@ def format_custom_payment_method(unit_pk: str, entry: Mapping[str, Any], *, sign
         "displayName": str(entry["displayName"]),
         "isBuiltIn": False,
         "isActive": is_active,
-        "qrCodeUrl": _sign_attachment_url(unit_pk, method_id, entry.get("qrCodeS3Key"), sign_qr=sign_qr and is_active),
+        "qrCodeUrl": _sign_attachment_url(unit_pk, method_id, entry.get("qrCodeS3Key"), sign_qr=sign_qr),
         "version": int(entry.get("version", 1)),
     }
 

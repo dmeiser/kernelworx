@@ -1198,7 +1198,7 @@ def test_unit_ops_role_scope(
         ),
     )
     assert status == 201
-    status, _ = _invoke(
+    status, joined_s2 = _invoke(
         rest_units.lambda_handler,
         _event(
             "POST",
@@ -1208,6 +1208,10 @@ def test_unit_ops_role_scope(
         ),
     )
     assert status == 201
+    s2_profile = ddb.Table(TABLE_NAMES["profiles"]).get_item(
+        Key={"ownerAccountId": COLLABORATOR_ACCOUNT, "profileId": "PROFILE#s2"}
+    )["Item"]
+    assert s2_profile["latestCampaignId"] == joined_s2["campaignId"]
     status, _ = _invoke(rest_units.lambda_handler, _event("GET", f"/api/v1/units/{enc_uid}/campaigns/{enc_uc_id}"))
     assert status == 200
     status, _ = _invoke_html(
@@ -1224,7 +1228,11 @@ def test_unit_ops_role_scope(
     assert status == 200
     status, _ = _invoke(
         rest_units.lambda_handler,
-        _event("DELETE", f"/api/v1/units/{enc_uid}/campaigns/{enc_uc_id}/members/PROFILE%23s1"),
+        _event(
+            "DELETE",
+            f"/api/v1/units/{enc_uid}/campaigns/{enc_uc_id}/members/PROFILE%23s1",
+            query={"expectedVersion": "1"},
+        ),
     )
     assert status == 200
     status, _ = _invoke(
@@ -1249,14 +1257,33 @@ def test_unit_ops_role_scope(
         op == "s3:DeleteObject" and res.startswith(_object_arn("payment-qr-codes/units/"))
         for op, res in recorder.s3_checks
     )
-    profile_writes = [
+    profile_arn = _table_arn(TABLE_NAMES["profiles"])
+    profile_forbidden_writes = [
         (action, resource)
         for action, resource in recorder.dynamodb_checks
-        if resource.startswith(_table_arn(TABLE_NAMES["profiles"]))
-        and action in {"dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:TransactWriteItems"}
+        if resource.startswith(profile_arn) and action in {"dynamodb:PutItem", "dynamodb:DeleteItem"}
     ]
-    assert profile_writes == []
+    assert profile_forbidden_writes == []
+    # Only base-table UpdateItem via TransactWriteItems is used for latestCampaignId (never indexes or Put/Delete).
+    assert ("dynamodb:UpdateItem", profile_arn) in recorder.dynamodb_checks
+    assert ("dynamodb:TransactWriteItems", profile_arn) in recorder.dynamodb_checks
+    assert all(
+        resource == profile_arn
+        for action, resource in recorder.dynamodb_checks
+        if action == "dynamodb:UpdateItem" and resource.startswith(profile_arn)
+    )
+    # assert_no_active_unit_campaign_signups queried the unit_campaign_ledger during member removal.
+    assert ("Query", TABLE_NAMES["unit_campaign_ledger"]) in recorder.dynamodb_calls
     assert_within_role_scope("lambda_unit_ops_execution", recorder, allowed_s3_prefixes=("payment-qr-codes/units/",))
+
+    # Static IAM statement check: profiles base-table write statement grants ONLY UpdateItem, ConditionCheckItem, TransactWriteItems.
+    statements = load_role_statements("lambda_unit_ops_execution")
+    profile_write_stmts = [s for s in statements if profile_arn in s.resources and s.actions & {"dynamodb:UpdateItem"}]
+    assert profile_write_stmts
+    allowed_profile_actions = {"dynamodb:UpdateItem", "dynamodb:ConditionCheckItem", "dynamodb:TransactWriteItems"}
+    for stmt in profile_write_stmts:
+        assert stmt.resources == (profile_arn,)
+        assert stmt.actions <= allowed_profile_actions
 
 
 def _ui_form_event(

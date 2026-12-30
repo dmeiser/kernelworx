@@ -7,16 +7,35 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoes
 
 if TYPE_CHECKING:  # pragma: no cover
     from src.domain.money import format_cents, format_cents_decimal
+    from src.utils.ids import strip_prefix
     from src.utils.mui_icons import icon
+    from src.utils.order_keys import parse_order_id
 else:  # pragma: no cover
     try:
         from domain.money import format_cents, format_cents_decimal
+        from utils.ids import strip_prefix
         from utils.mui_icons import icon
+        from utils.order_keys import parse_order_id
     except ModuleNotFoundError:
         from ..domain.money import format_cents, format_cents_decimal
+        from .ids import strip_prefix
         from .mui_icons import icon
+        from .order_keys import parse_order_id
 
 DEFAULT_TEMPLATES_DIR = Path(__file__).resolve().parents[1] / "templates"
+
+
+def url_id(value: Any) -> str:
+    """Strip internal entity prefixes so URLs carry only bare IDs."""
+    if value is None:
+        return ""
+    text = str(value)
+    if not text:
+        return ""
+    parsed = parse_order_id(text)
+    if parsed is not None:
+        return parsed[1]
+    return strip_prefix(text)
 
 
 def build_environment(template_dir: Path | None = None) -> Environment:
@@ -30,6 +49,7 @@ def build_environment(template_dir: Path | None = None) -> Environment:
     env.globals["icon"] = icon
     env.filters["format_cents"] = format_cents
     env.filters["format_cents_decimal"] = format_cents_decimal
+    env.filters["url_id"] = url_id
     return env
 
 

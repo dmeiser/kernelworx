@@ -69,6 +69,11 @@ def test_units_module_has_zero_boto_imports_and_matches_constants() -> None:
     assert units.MAX_CUSTOM_PAYMENT_METHODS == 50
     assert units.MAX_ACTIVE_UNIT_INVITES == 20
     assert units.MAX_UNIT_INVITE_DAYS == 14
+    assert units.DEFAULT_UNIT_INVITE_DAYS == 7
+    assert units.MAX_UNIT_TYPE_LENGTH == 40
+    assert len(units.US_STATES) == len(set(units.US_STATES)) == 59
+    for code in ("PR", "GU", "VI", "AS", "MP", "AE", "AP", "AA"):
+        assert code in units.US_STATES
     assert units.UNIT_INVITE_CODE_LENGTH == 16
     assert units.UNIT_JOIN_CODE_LENGTH == 8
     assert units.UNIT_INVITE_MAX_FAILED_PER_HOUR == 10
@@ -123,7 +128,9 @@ def test_validate_unit_input_defaults_and_explicit_values() -> None:
     "payload",
     [
         "not-a-mapping",
-        _valid_unit_payload(unitType="Squad"),
+        _valid_unit_payload(unitType=""),
+        _valid_unit_payload(unitType="   "),
+        _valid_unit_payload(unitType="x" * 41),
         _valid_unit_payload(unitType=123),
         _valid_unit_payload(unitType="Pack\n"),
         _valid_unit_payload(unitNumber=0),
@@ -157,7 +164,20 @@ def test_validate_unit_input_rejects_invalid(payload: Any) -> None:
     assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
 
+def test_unit_type_custom_values_and_territory_states() -> None:
+    assert (
+        units.validate_unit_input(_valid_unit_payload(unitType="  Custom   Troop One ")).unit_type == "Custom Troop One"
+    )
+    assert units.validate_unit_input(_valid_unit_payload(unitType="Squad")).unit_type == "Squad"
+    assert units.validate_unit_input(_valid_unit_payload(unitType="x" * 40)).unit_type == "x" * 40
+    for state in ("PR", "GU", "VI", "AS", "MP", "AE", "AP", "AA"):
+        assert units.validate_unit_input(_valid_unit_payload(state=state)).state == state
+
+
 def test_validate_unit_patch() -> None:
+    assert units.validate_unit_patch({"displayName": None}) == {"displayName": ""}
+    assert units.validate_unit_patch({"displayName": "   "}) == {"displayName": ""}
+    assert units.validate_unit_patch({"displayName": ""}) == {"displayName": ""}
     assert units.validate_unit_patch(
         {
             "unitType": "Troop",
@@ -182,7 +202,14 @@ def test_validate_unit_patch() -> None:
     }
     assert units.validate_unit_patch({"city": "Aspen"}) == {"city": "Aspen"}
 
-    for bad in ("not-dict", {}, {"displayName": None}, {"timezone": "  "}, {"splitDefault": None}):
+    for bad in (
+        "not-dict",
+        {},
+        {"displayName": 99},
+        {"displayName": "x" * 121},
+        {"timezone": "  "},
+        {"splitDefault": None},
+    ):
         with pytest.raises(AppError) as exc:
             units.validate_unit_patch(bad)  # type: ignore[arg-type]
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
@@ -337,7 +364,7 @@ def test_codes_expiry_and_unit_campaign_input() -> None:
             units.validate_join_code(bad_join)
         assert exc.value.error_code == ErrorCode.INVALID_INPUT
 
-    assert units.validate_invite_expiry_days(None) == 14
+    assert units.validate_invite_expiry_days(None) == 7
     assert units.validate_invite_expiry_days(1) == 1
     assert units.validate_invite_expiry_days(14) == 14
     for bad_days in (0, 15, True, False, "7"):

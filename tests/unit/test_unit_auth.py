@@ -673,3 +673,187 @@ def test_campaign_uc_resolution_and_calendar_authz(ddb: Any, monkeypatch: pytest
     with pytest.raises(AppError) as none_exc:
         unit_auth.require_campaign_calendar_access("caller", "NONE", "", None, "CAMPAIGN#gsi")
     assert none_exc.value.error_code == ErrorCode.NOT_FOUND
+
+
+LEDGER_TABLE = "kernelworx-unit-campaign-ledger-ue1-dev"
+
+
+def _ledger_put(ddb: Any, item: dict[str, Any]) -> None:
+    ddb.Table(LEDGER_TABLE).put_item(Item=item)
+
+
+def _seed_commit_row(
+    ddb: Any,
+    *,
+    uc_pk: str = "UC#uc1",
+    db_pid: str = "PROFILE#p1",
+    eid: str = "EVENT#e1",
+    sid: str = "SLOT#s1",
+    end_at: Any = "2099-01-01T11:00:00Z",
+    sk_suffix: str = "a",
+    include_ids: bool = True,
+) -> None:
+    row: dict[str, Any] = {
+        "pk": f"SCOUT_COMMIT#{db_pid}",
+        "sk": f"COMMIT#2099-01-01T10:00:00Z#{sk_suffix}",
+        "unitCampaignId": uc_pk,
+        "endAt": end_at,
+        "status": "ACTIVE",
+    }
+    if include_ids:
+        row["showAndSellId"] = eid
+        row["slotId"] = sid
+    _ledger_put(ddb, row)
+
+
+def _seed_event_and_signup(
+    ddb: Any,
+    *,
+    uc_pk: str = "UC#uc1",
+    db_pid: str = "PROFILE#p1",
+    eid: str = "EVENT#e1",
+    sid: str = "SLOT#s1",
+    event_status: str = "SCHEDULED",
+    signup_status: str = "ACTIVE",
+    write_event: bool = True,
+    write_signup: bool = True,
+) -> None:
+    if write_event:
+        _ledger_put(ddb, {"pk": uc_pk, "sk": eid, "status": event_status, "showAndSellId": eid})
+    if write_signup:
+        _ledger_put(
+            ddb,
+            {
+                "pk": uc_pk,
+                "sk": f"SIGNUP#{eid}#{sid}#{db_pid}",
+                "status": signup_status,
+                "showAndSellId": eid,
+                "slotId": sid,
+            },
+        )
+
+
+def test_assert_no_active_signups_empty_ids_and_clean(ddb: Any) -> None:
+    unit_auth.assert_no_active_unit_campaign_signups("", "PROFILE#p1")
+    unit_auth.assert_no_active_unit_campaign_signups("UC#uc1", "")
+    unit_auth.assert_no_active_unit_campaign_signups("UC#uc1", "PROFILE#p1")
+
+
+def test_assert_no_active_signups_happy_path_blocks(ddb: Any) -> None:
+    _seed_commit_row(ddb)
+    _seed_event_and_signup(ddb)
+    with pytest.raises(AppError) as exc:
+        unit_auth.assert_no_active_unit_campaign_signups("uc1", "p1")
+    assert exc.value.error_code == ErrorCode.CONFLICT
+    assert exc.value.details == {"subcode": "ACTIVE_SHOW_AND_SELL_SIGNUPS"}
+    assert exc.value.message == (
+        "Cannot remove membership while this Scout has active Show & Sell shift signups in this Unit Campaign. "
+        "Cancel their upcoming shifts first."
+    )
+
+
+def test_assert_no_active_signups_bare_ids_and_timezone_variants(ddb: Any) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    _seed_commit_row(ddb, eid="e2", sid="s2", sk_suffix="b", end_at="2099-01-01T04:00:00-07:00")
+    _seed_event_and_signup(ddb, eid="EVENT#e2", sid="SLOT#s2")
+    tz_mt = timezone(timedelta(hours=-7))
+    aware_now = datetime(2099, 1, 1, 2, 0, tzinfo=tz_mt)
+    with pytest.raises(AppError):
+        unit_auth.assert_no_active_unit_campaign_signups("UC#uc1", "PROFILE#p1", now=aware_now)
+
+
+def test_assert_no_active_signups_naive_commit_timestamp(ddb: Any) -> None:
+    from datetime import datetime as dt
+
+    _seed_commit_row(ddb, end_at="2099-01-01T11:00:00")
+    _seed_event_and_signup(ddb)
+    with pytest.raises(AppError):
+        unit_auth.assert_no_active_unit_campaign_signups("UC#uc1", "PROFILE#p1", now=dt(2099, 1, 1, 10, 0, 0))
+
+
+@pytest.mark.parametrize(
+    "bad_end_at",
+    [None, 12345, "2099-01-01", "invalid-dateTxx"],
+)
+def test_assert_no_active_signups_unparseable_commit_end_at(ddb: Any, bad_end_at: Any) -> None:
+    _seed_commit_row(ddb, end_at=bad_end_at)
+    _seed_event_and_signup(ddb)
+    unit_auth.assert_no_active_unit_campaign_signups("UC#uc1", "PROFILE#p1")
+
+
+def test_assert_no_active_signups_past_commit_and_other_uc_ignored(ddb: Any) -> None:
+    _seed_commit_row(ddb, end_at="2000-01-01T00:00:00Z", sk_suffix="past")
+    _seed_commit_row(ddb, uc_pk="UC#other-uc", sk_suffix="other")
+    _seed_event_and_signup(ddb)
+    unit_auth.assert_no_active_unit_campaign_signups("UC#uc1", "PROFILE#p1")
+
+
+@pytest.mark.parametrize("include_ids", [True, False])
+def test_assert_no_active_signups_commit_missing_ids(ddb: Any, include_ids: bool) -> None:
+    if include_ids:
+        _seed_commit_missing_slot_only(ddb)
+    else:
+        _seed_commit_row(ddb, include_ids=False)
+    _seed_event_and_signup(ddb)
+    unit_auth.assert_no_active_unit_campaign_signups("UC#uc1", "PROFILE#p1")
+
+
+def _seed_commit_missing_slot_only(ddb: Any) -> None:
+    _ledger_put(
+        ddb,
+        {
+            "pk": "SCOUT_COMMIT#PROFILE#p1",
+            "sk": "COMMIT#2099-01-01T10:00:00Z#no-slot",
+            "unitCampaignId": "UC#uc1",
+            "endAt": "2099-01-01T11:00:00Z",
+            "showAndSellId": "EVENT#e1",
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("event_status", "signup_status", "write_event", "write_signup"),
+    [
+        ("SCHEDULED", "ACTIVE", False, True),
+        ("CANCELLED", "ACTIVE", True, True),
+        ("FINALIZED", "ACTIVE", True, True),
+        ("SCHEDULED", "ACTIVE", True, False),
+        ("SCHEDULED", "CANCELLED", True, True),
+    ],
+)
+def test_assert_no_active_signups_inactive_event_or_signup_ignored(
+    ddb: Any, event_status: str, signup_status: str, write_event: bool, write_signup: bool
+) -> None:
+    _seed_commit_row(ddb)
+    _seed_event_and_signup(
+        ddb,
+        event_status=event_status,
+        signup_status=signup_status,
+        write_event=write_event,
+        write_signup=write_signup,
+    )
+    unit_auth.assert_no_active_unit_campaign_signups("UC#uc1", "PROFILE#p1")
+
+
+def test_assert_no_active_signups_scans_multiple_pairs_until_active(ddb: Any) -> None:
+    _seed_commit_row(ddb, sid="SLOT#s-cancelled", sk_suffix="1")
+    _seed_event_and_signup(ddb, sid="SLOT#s-cancelled", signup_status="CANCELLED")
+    _seed_commit_row(ddb, eid="e-bare", sid="s-bare", sk_suffix="2")
+    _seed_event_and_signup(ddb, eid="EVENT#e-bare", sid="SLOT#s-bare")
+    with pytest.raises(AppError) as exc:
+        unit_auth.assert_no_active_unit_campaign_signups("UC#uc1", "PROFILE#p1")
+    assert exc.value.details == {"subcode": "ACTIVE_SHOW_AND_SELL_SIGNUPS"}
+
+
+def test_assert_no_active_signups_query_uses_consistent_read(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict[str, Any]] = []
+    orig = unit_auth.query_all_items
+
+    def _spy(table: Any, kwargs: dict[str, Any], *args: Any, **kw: Any) -> Any:
+        captured.append(kwargs)
+        return orig(table, kwargs, *args, **kw)
+
+    monkeypatch.setattr(unit_auth, "query_all_items", _spy)
+    unit_auth.assert_no_active_unit_campaign_signups("UC#uc1", "PROFILE#p1")
+    assert captured and captured[0].get("ConsistentRead") is True

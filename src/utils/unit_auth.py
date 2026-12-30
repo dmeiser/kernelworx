@@ -4,6 +4,7 @@ import base64
 import binascii
 import json
 from collections.abc import Collection, Mapping, Sequence
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 from boto3.dynamodb.conditions import Key
@@ -16,6 +17,8 @@ if TYPE_CHECKING:  # pragma: no cover
         MAX_SAFE_ID_LENGTH,
         ensure_account_id,
         ensure_profile_id,
+        ensure_show_and_sell_id,
+        ensure_slot_id,
         ensure_unit_campaign_id,
         ensure_unit_id,
         has_control_chars,
@@ -33,6 +36,8 @@ else:  # pragma: no cover
             MAX_SAFE_ID_LENGTH,
             ensure_account_id,
             ensure_profile_id,
+            ensure_show_and_sell_id,
+            ensure_slot_id,
             ensure_unit_campaign_id,
             ensure_unit_id,
             has_control_chars,
@@ -49,6 +54,8 @@ else:  # pragma: no cover
             MAX_SAFE_ID_LENGTH,
             ensure_account_id,
             ensure_profile_id,
+            ensure_show_and_sell_id,
+            ensure_slot_id,
             ensure_unit_campaign_id,
             ensure_unit_id,
             has_control_chars,
@@ -532,3 +539,84 @@ def decode_cursor_dict(
     if not token:
         return None
     return _validate_cursor_mapping(_parse_cursor_json(token), set(expected_keys), max_value_length)
+
+
+def _now_utc(now: datetime | None) -> datetime:
+    current = now if now is not None else datetime.now(UTC)
+    return current.replace(tzinfo=UTC) if current.tzinfo is None else current.astimezone(UTC)
+
+
+def _parse_utc_timestamp(value: Any) -> datetime | None:
+    if not isinstance(value, str) or "T" not in value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def _future_uc_commit(commit: Mapping[str, Any], uc_pk: str, now_utc: datetime) -> bool:
+    if commit.get("unitCampaignId") != uc_pk:
+        return False
+    end_dt = _parse_utc_timestamp(commit.get("endAt"))
+    return end_dt is not None and end_dt > now_utc
+
+
+def _commit_event_slot_ids(commit: Mapping[str, Any]) -> tuple[str, str] | None:
+    eid, sid = commit.get("showAndSellId"), commit.get("slotId")
+    if not eid or not sid:
+        return None
+    return str(eid), str(sid)
+
+
+def _upcoming_signup_pairs(
+    commits: Sequence[Mapping[str, Any]], uc_pk: str, now_utc: datetime
+) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for commit in commits:
+        if not _future_uc_commit(commit, uc_pk, now_utc):
+            continue
+        pair = _commit_event_slot_ids(commit)
+        if pair is not None:
+            pairs.append(pair)
+    return pairs
+
+
+def _has_active_shift_signup(uc_pk: str, db_pid: str, eid: str, sid: str) -> bool:
+    norm_eid = ensure_show_and_sell_id(eid)
+    event = tables.unit_campaign_ledger.get_item(Key={"pk": uc_pk, "sk": str(norm_eid)}, ConsistentRead=True).get(
+        "Item"
+    )
+    if not isinstance(event, Mapping) or event.get("status") in {"CANCELLED", "FINALIZED"}:
+        return False
+    norm_sid = ensure_slot_id(sid)
+    signup = tables.unit_campaign_ledger.get_item(
+        Key={"pk": uc_pk, "sk": f"SIGNUP#{norm_eid}#{norm_sid}#{db_pid}"}, ConsistentRead=True
+    ).get("Item")
+    return isinstance(signup, Mapping) and signup.get("status") == "ACTIVE"
+
+
+def assert_no_active_unit_campaign_signups(
+    unit_campaign_id: str, profile_id: str, *, now: datetime | None = None
+) -> None:
+    uc_pk = ensure_unit_campaign_id(unit_campaign_id)
+    db_pid = ensure_profile_id(profile_id)
+    if not uc_pk or not db_pid:
+        return
+    now_utc = _now_utc(now)
+    commits = query_all_items(
+        tables.unit_campaign_ledger,
+        {
+            "KeyConditionExpression": Key("pk").eq(f"SCOUT_COMMIT#{db_pid}") & Key("sk").begins_with("COMMIT#"),
+            "ConsistentRead": True,
+        },
+    )
+    for eid, sid in _upcoming_signup_pairs(commits, uc_pk, now_utc):
+        if _has_active_shift_signup(uc_pk, db_pid, eid, sid):
+            raise AppError(
+                ErrorCode.CONFLICT,
+                "Cannot remove membership while this Scout has active Show & Sell shift signups in this Unit Campaign. "
+                "Cancel their upcoming shifts first.",
+                details={"subcode": "ACTIVE_SHOW_AND_SELL_SIGNUPS"},
+            )

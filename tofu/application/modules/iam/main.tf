@@ -878,6 +878,17 @@ data "aws_iam_policy_document" "lambda_unit_ops_dynamodb" {
     ]
     resources = local.unit_ops_write_table_arns
   }
+
+  statement {
+    effect = "Allow"
+    # One-Click Join atomically stamps profiles.latestCampaignId inside TransactWriteItems.
+    actions = [
+      "dynamodb:UpdateItem",
+      "dynamodb:ConditionCheckItem",
+      "dynamodb:TransactWriteItems",
+    ]
+    resources = [var.dynamodb_table_arns["profiles"]]
+  }
 }
 
 resource "aws_iam_role_policy" "lambda_unit_ops_dynamodb" {

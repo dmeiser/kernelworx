@@ -153,6 +153,16 @@ def _check_duplicate_metadata(metadata_key: str, *, exclude_unit_pk: str | None 
         )
 
 
+def _has_duplicate_metadata(metadata_key: str, *, exclude_unit_pk: str) -> bool:
+    if not metadata_key:
+        return False
+    rows = query_all_items(
+        tables.units,
+        {"IndexName": "metadataKey-createdAt-index", "KeyConditionExpression": Key("metadataKey").eq(metadata_key)},
+    )
+    return any(r.get("unitId") != exclude_unit_pk for r in rows)
+
+
 def _live_unit_invites(unit_pk: str, now_epoch: int) -> list[dict[str, Any]]:
     rows = query_all_items(
         tables.units,
@@ -277,7 +287,6 @@ def _build_invite_redeem_uow(
     code: str,
     caller: str,
     unit_pk: str,
-    existing_grant: Mapping[str, Any] | None,
     idem: IdempotencyGuard,
     fingerprint: str,
     result: dict[str, Any],
@@ -290,42 +299,27 @@ def _build_invite_redeem_uow(
     uow.delete(
         tables.units.table_name, {"pk": unit_pk, "sk": f"INVITE#{code}"}, condition_expression="attribute_exists(pk)"
     )
-    if existing_grant is None:
-        uow.put(
-            tables.units.table_name,
-            {
-                "pk": unit_pk,
-                "sk": str(ids.unit_grant_sk(caller)),
-                "unitId": unit_pk,
-                "accountId": caller,
-                "role": unit_auth.UNIT_ADMIN_ROLE,
-                "createdByAccountId": caller,
-                "createdAt": now,
-            },
-            condition_expression="attribute_not_exists(pk)",
-        )
-        uow.update(
-            tables.units.table_name,
-            {"pk": unit_pk, "sk": "METADATA"},
-            "SET adminCount = adminCount + :one, activeInviteCount = activeInviteCount - :one, "
-            "version = version + :one, updatedAt = :now, updatedByAccountId = :caller",
-            condition_expression="attribute_exists(pk)",
-            expression_attribute_values={":one": 1, ":now": now, ":caller": caller},
-        )
-    else:
-        uow.condition_check(
-            tables.units.table_name,
-            {"pk": unit_pk, "sk": str(ids.unit_grant_sk(caller))},
-            "attribute_exists(pk)",
-        )
-        uow.update(
-            tables.units.table_name,
-            {"pk": unit_pk, "sk": "METADATA"},
-            "SET activeInviteCount = activeInviteCount - :one, version = version + :one, "
-            "updatedAt = :now, updatedByAccountId = :caller",
-            condition_expression="attribute_exists(pk)",
-            expression_attribute_values={":one": 1, ":now": now, ":caller": caller},
-        )
+    uow.put(
+        tables.units.table_name,
+        {
+            "pk": unit_pk,
+            "sk": str(ids.unit_grant_sk(caller)),
+            "unitId": unit_pk,
+            "accountId": caller,
+            "role": unit_auth.UNIT_ADMIN_ROLE,
+            "createdByAccountId": caller,
+            "createdAt": now,
+        },
+        condition_expression="attribute_not_exists(pk)",
+    )
+    uow.update(
+        tables.units.table_name,
+        {"pk": unit_pk, "sk": "METADATA"},
+        "SET adminCount = adminCount + :one, activeInviteCount = activeInviteCount - :one, "
+        "version = version + :one, updatedAt = :now, updatedByAccountId = :caller",
+        condition_expression="attribute_exists(pk)",
+        expression_attribute_values={":one": 1, ":now": now, ":caller": caller},
+    )
     idem.attach_put(
         uow, actor_id=caller, op="redeemUnitInvite", scope=code, fingerprint=fingerprint, result_payload=result
     )
@@ -343,36 +337,47 @@ def _commit_invite_redeem(
     *,
     retry_allowed: bool = True,
 ) -> dict[str, Any]:
+    if existing_grant is not None:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "You are already a Unit Admin for this unit",
+            details={"subcode": "ALREADY_EXISTS"},
+        )
     result = {
         "unitId": unit_pk,
         "displayName": str(meta.get("displayName", "")),
         "role": unit_auth.UNIT_ADMIN_ROLE,
-        "alreadyAdmin": existing_grant is not None,
+        "alreadyAdmin": False,
     }
-    uow = _build_invite_redeem_uow(code, caller, unit_pk, existing_grant, idem, fingerprint, result)
+    uow = _build_invite_redeem_uow(code, caller, unit_pk, idem, fingerprint, result)
     try:
         uow.commit()
     except AppError as exc:
         if exc.error_code != ErrorCode.CONFLICT:
             raise
-        _, saved = idem.check(actor_id=caller, op="redeemUnitInvite", scope=code, payload={"inviteCode": code})
-        if saved is not None:
-            return saved
-        if retry_allowed:
-            retry_context = _fetch_live_invite_context(code, caller)
-            if retry_context is not None:
-                fresh_unit_pk, fresh_meta, fresh_grant = retry_context
-                return _commit_invite_redeem(
-                    code, caller, fresh_unit_pk, fresh_meta, fresh_grant, idem, fingerprint, retry_allowed=False
-                )
-        _record_failed_invite_attempt(caller)
+        if not retry_allowed:
+            _record_failed_invite_attempt(caller)
+        return _recover_failed_invite_redeem(code, caller, idem, fingerprint)
     logger.info(
         "UNIT_ADMIN_INVITE_REDEEMED",
         unit_id=unit_pk,
         account_id=caller,
-        already_admin=bool(result["alreadyAdmin"]),
+        already_admin=False,
     )
     return result
+
+
+def _recover_failed_invite_redeem(code: str, caller: str, idem: IdempotencyGuard, fingerprint: str) -> dict[str, Any]:
+    _, saved = idem.check(actor_id=caller, op="redeemUnitInvite", scope=code, payload={"inviteCode": code})
+    if saved is not None:
+        return saved
+    retry_context = _fetch_live_invite_context(code, caller)
+    if retry_context is not None:
+        fresh_unit_pk, fresh_meta, fresh_grant = retry_context
+        return _commit_invite_redeem(
+            code, caller, fresh_unit_pk, fresh_meta, fresh_grant, idem, fingerprint, retry_allowed=False
+        )
+    _record_failed_invite_attempt(caller)
 
 
 def list_units(req: HttpRequest) -> HttpResponse:
@@ -442,7 +447,11 @@ def create_unit(req: HttpRequest) -> HttpResponse:
 
 def _unit_detail_response(meta: Mapping[str, Any], *, sign_qr: bool = True) -> HttpResponse:
     live_count = len(_live_unit_invites(str(meta["unitId"]), int(time.time())))
-    return json_response(format_unit_detail(meta, sign_qr=sign_qr, active_invite_count=live_count))
+    detail = format_unit_detail(meta, sign_qr=sign_qr, active_invite_count=live_count)
+    detail["duplicateMetadataWarning"] = _has_duplicate_metadata(
+        str(meta.get("metadataKey", "")), exclude_unit_pk=str(meta["unitId"])
+    )
+    return json_response(detail)
 
 
 def get_unit(req: HttpRequest) -> HttpResponse:
@@ -451,23 +460,33 @@ def get_unit(req: HttpRequest) -> HttpResponse:
     return _unit_detail_response(meta, sign_qr=True)
 
 
-def update_unit(req: HttpRequest) -> HttpResponse:
-    assert req.caller_account_id is not None
-    meta, _ = unit_auth.verify_unit_admin(req.caller_account_id, req.path_params["unitId"])
-    unit_pk, body = str(meta["unitId"]), require_dict_body(req.json_body)
-    if "unitId" in body:
-        body_uid = ids.ensure_unit_id(body["unitId"].strip()) if isinstance(body["unitId"], str) else None
+def _validate_unit_update_payload(body: Any, meta: Mapping[str, Any]) -> tuple[dict[str, Any], str, int, bool]:
+    unit_pk, data = str(meta["unitId"]), require_dict_body(body)
+    if "unitId" in data:
+        body_uid = ids.ensure_unit_id(data["unitId"].strip()) if isinstance(data["unitId"], str) else None
         if body_uid != unit_pk:
             raise AppError(ErrorCode.INVALID_INPUT, "unitId in body does not match path")
-    expected_version = require_positive_int(body.get("expectedVersion"), "expectedVersion")
-    updates = ud.validate_unit_patch(body)
+    expected_version = require_positive_int(data.get("expectedVersion"), "expectedVersion")
+    updates = ud.validate_unit_patch(data)
+    merged_type = str(updates.get("unitType", meta["unitType"]))
+    merged_number = int(updates.get("unitNumber", meta["unitNumber"]))
+    if updates.get("displayName") == "":
+        updates["displayName"] = ud.default_unit_display_name(merged_type, merged_number)
     new_meta_key = ud.build_unit_metadata_key(
-        str(updates.get("unitType", meta["unitType"])),
-        int(updates.get("unitNumber", meta["unitNumber"])),
+        merged_type,
+        merged_number,
         str(updates.get("city", meta["city"])),
         str(updates.get("state", meta["state"])),
     )
-    duplicate_confirmed = _optional_bool_flag(body, "duplicateConfirmed")
+    duplicate_confirmed = _optional_bool_flag(data, "duplicateConfirmed")
+    return updates, new_meta_key, expected_version, duplicate_confirmed
+
+
+def update_unit(req: HttpRequest) -> HttpResponse:
+    assert req.caller_account_id is not None
+    meta, _ = unit_auth.verify_unit_admin(req.caller_account_id, req.path_params["unitId"])
+    unit_pk = str(meta["unitId"])
+    updates, new_meta_key, expected_version, duplicate_confirmed = _validate_unit_update_payload(req.json_body, meta)
     if new_meta_key != meta.get("metadataKey") and not duplicate_confirmed:
         _check_duplicate_metadata(new_meta_key, exclude_unit_pk=unit_pk)
     updates["metadataKey"] = new_meta_key

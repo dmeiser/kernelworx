@@ -78,6 +78,21 @@ def _enc(value: str) -> str:
     return quote(value, safe="")
 
 
+def _member_ver(uc_id: str, pid: str) -> str:
+    item = _units().get_item(Key={"pk": uc_id, "sk": f"MEMBER#{pid}"})["Item"]
+    return str(int(item["version"]))
+
+
+def _del_member(uid: str, uc_id: str, pid: str, version: str | None = None, **kw: Any) -> tuple[int, dict[str, Any]]:
+    ver = version if version is not None else _member_ver(uc_id, pid)
+    return _call(
+        "DELETE",
+        f"/api/v1/units/{_enc(uid)}/campaigns/{_enc(uc_id)}/members/{_enc(pid)}",
+        query={"expectedVersion": ver},
+        **kw,
+    )
+
+
 def _call(
     method: str,
     path: str,
@@ -86,13 +101,18 @@ def _call(
     body: Any = None,
     raw_body: str | None = None,
     query: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     payload = raw_body if raw_body is not None else (json.dumps(body) if body is not None else "")
     event = {
         "httpMethod": method,
         "path": path,
         "queryStringParameters": query or {},
-        "headers": {"content-type": "application/json", "x-requested-with": "fetch"},
+        "headers": {
+            "content-type": "application/json",
+            "x-requested-with": "fetch",
+            **(headers or {}),
+        },
         "body": payload,
         "requestContext": {
             "requestId": "req-u1",
@@ -213,7 +233,11 @@ def test_units_crud_idempotency_and_duplicate_metadata() -> None:
     status, dup = _call(
         "POST", "/api/v1/units", body={"unitType": "pack", "unitNumber": 42, "city": "DENVER", "state": "CO"}
     )
-    assert status == 400
+    assert status == 409 and dup["error"]["details"]["subcode"] == "DUPLICATE_UNIT_METADATA"
+    assert (
+        _call("POST", "/api/v1/units", body={"unitType": "", "unitNumber": 42, "city": "Denver", "state": "CO"})[0]
+        == 400
+    )
     status, dup = _call(
         "POST", "/api/v1/units", body={"unitType": "Pack", "unitNumber": 42, "city": "denver", "state": "CO"}
     )
@@ -293,6 +317,30 @@ def test_units_crud_idempotency_and_duplicate_metadata() -> None:
     )
     assert status == 200 and patch_ok["version"] == 2
 
+    # duplicateMetadataWarning surfaces on both get_unit and update_unit responses.
+    status, detail_dup = _call("GET", f"/api/v1/units/{_enc(uid)}")
+    assert status == 200 and detail_dup["duplicateMetadataWarning"] is True
+    clean_unit = _seed_unit(number=555, city="Vail")
+    status, other_detail = _call("GET", f"/api/v1/units/{_enc(clean_unit['unitId'])}")
+    assert status == 200 and other_detail["duplicateMetadataWarning"] is False
+    status, renamed_dup = _call(
+        "PATCH", f"/api/v1/units/{_enc(uid)}", body={"expectedVersion": 2, "displayName": "Renamed Dup"}
+    )
+    assert status == 200 and renamed_dup["duplicateMetadataWarning"] is True
+    status, blank_name = _call(
+        "PATCH",
+        f"/api/v1/units/{_enc(uid)}",
+        body={"expectedVersion": 3, "displayName": "  ", "unitType": "Troop", "unitNumber": 7},
+    )
+    assert status == 200 and blank_name["displayName"] == "Troop 7"
+    status, none_name = _call("PATCH", f"/api/v1/units/{_enc(uid)}", body={"expectedVersion": 4, "displayName": None})
+    assert status == 200 and none_name["displayName"] == "Troop 7"
+    _units().update_item(
+        Key={"pk": uid, "sk": "METADATA"},
+        UpdateExpression="REMOVE metadataKey",
+    )
+    assert _call("GET", f"/api/v1/units/{_enc(uid)}")[1]["duplicateMetadataWarning"] is False
+
 
 def test_admins_invites_redeem_and_throttling(capsys: Any) -> None:
     _accounts().put_item(
@@ -355,11 +403,19 @@ def test_admins_invites_redeem_and_throttling(capsys: Any) -> None:
     assert status == 200 and replay == redeemed
     assert _throttles().scan()["Items"] == []
 
-    # Existing admin redeeming another invite stays alreadyAdmin=True without bumping adminCount.
+    # Existing admin redeeming another invite gets 409 ALREADY_EXISTS without consuming invite or throttle.
     status, already = _call("POST", "/api/v1/units/invites/redeem", sub=COLLAB_SUB, body={"inviteCode": second_code})
-    assert status == 200 and already["alreadyAdmin"] is True
+    assert status == 409 and already["error"]["details"]["subcode"] == "ALREADY_EXISTS"
+    assert already["message"] == "You are already a Unit Admin for this unit"
     assert _call("GET", f"/api/v1/units/{_enc(uid)}/admins")[1]["adminCount"] == 2
-    assert _call("GET", f"/api/v1/units/{_enc(uid)}")[1]["activeInviteCount"] == ud.MAX_ACTIVE_UNIT_INVITES - 2
+    assert _call("GET", f"/api/v1/units/{_enc(uid)}")[1]["activeInviteCount"] == ud.MAX_ACTIVE_UNIT_INVITES - 1
+    assert _throttles().scan()["Items"] == []
+    # A non-admin can still redeem that un-consumed invite afterwards.
+    assert (
+        _call("POST", "/api/v1/units/invites/redeem", sub="second-code-taker", body={"inviteCode": second_code})[0]
+        == 200
+    )
+    assert _call("DELETE", f"/api/v1/units/{_enc(uid)}/admins/second-code-taker")[0] == 200
 
     # Valid redemption succeeds before hitting the throttle limit (attempts == 9).
     pre_ok_unit = _seed_unit(number=101, city="Boulder")
@@ -418,7 +474,9 @@ def test_admins_invites_redeem_and_throttling(capsys: Any) -> None:
     # Concurrent conflict branches on redeem (retry success, retry abort paths, double conflict) and revoke.
     third_code = active_codes[2]
     with patch.object(rest_units.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.RESOURCE_BUSY, "busy")):
-        assert _call("POST", "/api/v1/units/invites/redeem", sub=COLLAB_SUB, body={"inviteCode": third_code})[0] == 503
+        assert (
+            _call("POST", "/api/v1/units/invites/redeem", sub="racer-busy", body={"inviteCode": third_code})[0] == 503
+        )
     with patch.object(
         rest_units.TransactUnitOfWork, "commit", side_effect=[AppError(ErrorCode.CONFLICT, "race"), None]
     ):
@@ -615,16 +673,21 @@ def test_payment_methods_and_two_prefix_qr_lifecycle() -> None:
         _s3().head_object(Bucket=BUCKET, Key=upload_key)
 
     # Valid PNG promotes uploads/ -> attachments/ and removes uploads/.
-    # PERF-1: inactive payment methods skip S3 QR presigning even after QR confirm.
+    # Inactive custom payment methods still receive signed qrCodeUrl for Unit Admin previews.
     _s3().put_object(Bucket=BUCKET, Key=upload_key, Body=PNG_BYTES, ContentType="image/png")
     status, confirmed = _call("POST", f"{base}/{mid}/qr-confirm", body={"s3Key": upload_key, "sha256": PNG_SHA})
-    assert status == 200 and confirmed["isActive"] is False and confirmed["qrCodeUrl"] is None
+    assert status == 200 and confirmed["isActive"] is False and confirmed["qrCodeUrl"] is not None
     unit_meta_now = unit_qr_ops.get_unit_item(uid, "METADATA") or {}
     stored_entry = next(m for m in unit_meta_now["paymentMethods"] if m["paymentMethodId"] == mid)
     assert str(stored_entry["qrCodeS3Key"]).startswith("payment-qr-codes/units/")
     formatted_off = unit_qr_ops.format_unit_payment_methods(unit_meta_now)
     custom_off = next(m for m in formatted_off if m["paymentMethodId"] == mid)
-    assert custom_off["qrCodeUrl"] is None and custom_off["isActive"] is False
+    assert custom_off["qrCodeUrl"] is not None and custom_off["isActive"] is False
+    detail_off = _call("GET", f"/api/v1/units/{_enc(uid)}")[1]
+    listed_off = next(m for m in detail_off["paymentMethods"] if m["paymentMethodId"] == mid)
+    assert listed_off["qrCodeUrl"] is not None and listed_off["isActive"] is False
+    listed_pm_off = next(m for m in _call("GET", base)[1]["paymentMethods"] if m["paymentMethodId"] == mid)
+    assert listed_pm_off["qrCodeUrl"] is not None
     assert unit_qr_ops.format_custom_payment_method(uid, stored_entry, sign_qr=False)["qrCodeUrl"] is None
     active_entry = {**stored_entry, "isActive": True}
     assert "/attachments/" in str(unit_qr_ops.format_custom_payment_method(uid, active_entry)["qrCodeUrl"])
@@ -652,7 +715,7 @@ def test_payment_methods_and_two_prefix_qr_lifecycle() -> None:
     assert status == 200
     _s3().put_object(Bucket=BUCKET, Key=t2["s3Key"], Body=WEBP_BYTES, ContentType="image/webp")
     status, replaced = _call("POST", f"{base}/{mid}/qr-confirm", body={"s3Key": t2["s3Key"]})
-    assert status == 200 and replaced["isActive"] is False and replaced["qrCodeUrl"] is None
+    assert status == 200 and replaced["isActive"] is False and replaced["qrCodeUrl"] is not None
     stored_pm = next(
         m for m in unit_qr_ops.get_unit_item(uid, "METADATA")["paymentMethods"] if m["paymentMethodId"] == mid
     )  # type: ignore[index]
@@ -905,14 +968,15 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants(capsys: Any) -> No
     )
     assert status == 409 and imm["error"]["details"]["subcode"] == "MEMBERSHIP_CAMPAIGN_IMMUTABLE"
 
-    # Join auto-creates campaign via WRITE share and never writes profiles.
-    with patch.object(_profiles(), "put_item", side_effect=AssertionError("must not write profiles")):
-        status, j2 = _call(
-            "POST",
-            "/api/v1/units/join",
-            body={"joinCode": join_code, "profileId": "PROFILE#p-write", "campaignId": "   "},
-        )
+    # Auto-provision via WRITE share stamps the bound campaignId on profiles.latestCampaignId.
+    status, j2 = _call(
+        "POST",
+        "/api/v1/units/join",
+        body={"joinCode": join_code, "profileId": "PROFILE#p-write", "campaignId": "   "},
+    )
     assert status == 201 and j2["campaignId"].startswith("CAMPAIGN#")
+    shared_profile = _profiles().get_item(Key={"ownerAccountId": COLLAB_ID, "profileId": "PROFILE#p-write"})["Item"]
+    assert shared_profile["latestCampaignId"] == j2["campaignId"]
 
     # Preview now exposes existingMembership with campaignExists and catalogMatches.
     preview_after = _call("GET", f"/api/v1/units/join/{join_code}")[1]
@@ -976,11 +1040,12 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants(capsys: Any) -> No
             "withScoutQty": 3,
         }
     )
-    assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23")[0] == 404
-    assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23missing")[0] == 404
-    status, rem = _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")
+    assert _del_member(uid, uc_id, "PROFILE#", version="1")[0] == 404
+    assert _del_member(uid, uc_id, "PROFILE#missing", version="1")[0] == 404
+    status, rem = _del_member(uid, uc_id, "PROFILE#p-own")
     assert status == 200 and rem["status"] == "REMOVED" and rem["version"] == 2
-    assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")[0] == 200
+    assert _del_member(uid, uc_id, "PROFILE#p-own", version="1")[0] == 409
+    assert _del_member(uid, uc_id, "PROFILE#p-own")[0] == 200
     assert _ledger().get_item(Key={"pk": uc_id, "sk": "CUSTODY#PROFILE#p-own"})["Item"]["withScoutQty"] == 3
 
     # Re-joining removed membership rejects different campaign and reactivates original.
@@ -1007,7 +1072,7 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants(capsys: Any) -> No
     react_member = _units().get_item(Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-own"})["Item"]
     assert react_member["profileOwnerAccountId"] == OWNER_ID
 
-    assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")[0] == 200
+    assert _del_member(uid, uc_id, "PROFILE#p-own")[0] == 200
     _units().update_item(
         Key={"pk": uc_id, "sk": "MEMBER#PROFILE#p-own"},
         UpdateExpression="SET profileOwnerAccountId = :kept",
@@ -1050,7 +1115,7 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants(capsys: Any) -> No
         )
     assert inactive_exc.value.error_code == ErrorCode.NOT_FOUND
 
-    assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")[0] == 200
+    assert _del_member(uid, uc_id, "PROFILE#p-own")[0] == 200
     with (
         patch.object(unit_campaign_ops.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "race")),
     ):
@@ -1146,7 +1211,7 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants(capsys: Any) -> No
     _profiles().delete_item(Key={"ownerAccountId": OWNER_ID, "profileId": "PROFILE#p-race-new"})
 
     assert _call("POST", "/api/v1/units/join", body={"joinCode": join_code, "profileId": "PROFILE#p-own"})[0] == 200
-    assert _call("DELETE", f"{camp_base}/{_enc(uc_id)}/members/PROFILE%23p-own")[0] == 200
+    assert _del_member(uid, uc_id, "PROFILE#p-own")[0] == 200
     _campaigns().update_item(
         Key={"profileId": "PROFILE#p-own", "campaignId": "CAMPAIGN#match"},
         UpdateExpression="SET catalogId = :cat",
@@ -1217,3 +1282,346 @@ def test_unit_campaigns_join_roster_and_sparse_gsi_invariants(capsys: Any) -> No
             assert pk.startswith("UC#") and sk == "METADATA", f"catalogId leaked onto {pk}/{sk}"
         if "profileId" in item and "unitCampaignId" in item:
             assert sk.startswith("MEMBER#"), f"profileId+unitCampaignId leaked onto {pk}/{sk}"
+
+
+def _seed_camp_row(
+    pid: str, cid: str, catalog_id: str, *, created_at: str, is_active: Any = True, omit_active: bool = False
+) -> None:
+    item: dict[str, Any] = {
+        "profileId": pid,
+        "campaignId": cid,
+        "campaignName": f"Camp {cid}",
+        "campaignYear": 2026,
+        "catalogId": catalog_id,
+        "createdAt": created_at,
+    }
+    if not omit_active:
+        item["isActive"] = is_active
+    _campaigns().put_item(Item=item)
+
+
+def test_uc_list_enrichment_and_preview_is_owner() -> None:
+    unit = _seed_unit()
+    uid = unit["unitId"]
+    _seed_catalog("CATALOG#cat1", catalogName="Fall Catalog")
+    uc = _call(
+        "POST",
+        f"/api/v1/units/{_enc(uid)}/campaigns",
+        body={"campaignName": "Fall 2026", "campaignYear": 2026, "catalogId": "CATALOG#cat1"},
+    )[1]
+    uc_id = uc["unitCampaignId"]
+    uc2 = _call(
+        "POST",
+        f"/api/v1/units/{_enc(uid)}/campaigns",
+        body={"campaignName": "No Catalog UC", "campaignYear": 2027, "catalogId": "CATALOG#cat1"},
+    )[1]
+    uc2_id = uc2["unitCampaignId"]
+    _units().update_item(Key={"pk": uc2_id, "sk": "METADATA"}, UpdateExpression="REMOVE catalogId")
+
+    _seed_profile(OWNER_SUB, "PROFILE#pa", "Scout A")
+    _units().put_item(
+        Item=unit_campaign_ops._member_item(
+            uc_id, uid, "PROFILE#pa", "CAMPAIGN#c1", "Scout A", OWNER_ID, "2026-01-01T00:00:00Z"
+        )
+    )
+    removed_member = unit_campaign_ops._member_item(
+        uc_id, uid, "PROFILE#pb", "CAMPAIGN#c2", "Scout B", OWNER_ID, "2026-01-01T00:00:00Z"
+    )
+    removed_member["status"] = "REMOVED"
+    _units().put_item(Item=removed_member)
+
+    listed = _call("GET", f"/api/v1/units/{_enc(uid)}/campaigns")[1]["campaigns"]
+    by_uc = {c["unitCampaignId"]: c for c in listed}
+    assert by_uc[uc_id]["catalogId"] == "CATALOG#cat1"
+    assert by_uc[uc_id]["catalogName"] == "Fall Catalog"
+    assert by_uc[uc_id]["activeSellerCount"] == 1
+    assert by_uc[uc2_id]["catalogId"] == ""
+    assert by_uc[uc2_id]["catalogName"] == ""
+
+    _seed_profile(COLLAB_SUB, "PROFILE#shared", "Shared Scout")
+    _seed_share(COLLAB_SUB, OWNER_SUB, "PROFILE#shared", ["WRITE"])
+    preview = _call("GET", f"/api/v1/units/join/{uc['joinCode']}")[1]
+    by_pid = {ep["profileId"]: ep for ep in preview["eligibleProfiles"]}
+    assert by_pid["PROFILE#pa"]["isOwner"] is True
+    assert by_pid["PROFILE#shared"]["isOwner"] is False
+
+
+def test_one_click_join_auto_select_reuse_and_provision() -> None:
+    unit = _seed_unit()
+    uid = unit["unitId"]
+    _seed_catalog("CATALOG#cat1")
+    uc = _call(
+        "POST",
+        f"/api/v1/units/{_enc(uid)}/campaigns",
+        body={"campaignName": "Fall Popcorn", "campaignYear": 2026, "catalogId": "CATALOG#cat1"},
+    )[1]
+    uc_id, join_code = uc["unitCampaignId"], uc["joinCode"]
+
+    _seed_profile(OWNER_SUB, "PROFILE#p-auto", "Auto Scout")
+    _profiles().update_item(
+        Key={"ownerAccountId": OWNER_ID, "profileId": "PROFILE#p-auto"},
+        UpdateExpression="SET latestCampaignId = :c",
+        ExpressionAttributeValues={":c": "CAMPAIGN#keep-latest"},
+    )
+    _seed_camp_row(
+        "PROFILE#p-auto", "CAMPAIGN#z-older", "CATALOG#cat1", created_at="2026-01-01T00:00:00Z", omit_active=True
+    )
+    _seed_camp_row("PROFILE#p-auto", "CAMPAIGN#a-newer", "CATALOG#cat1", created_at="2026-05-01T00:00:00Z")
+    _seed_camp_row("PROFILE#p-auto", "CAMPAIGN#guard-taken", "CATALOG#cat1", created_at="2025-01-01T00:00:00Z")
+    _units().put_item(
+        Item={
+            "pk": "CAMPAIGN_JOIN#CAMPAIGN#guard-taken",
+            "sk": "GUARD",
+            "activeUnitCampaignId": "UC#other-uc",
+        }
+    )
+    _seed_camp_row(
+        "PROFILE#p-auto", "CAMPAIGN#inactive", "CATALOG#cat1", created_at="2024-01-01T00:00:00Z", is_active=False
+    )
+    _seed_camp_row("PROFILE#p-auto", "CAMPAIGN#wrong-cat", "CATALOG#other", created_at="2023-01-01T00:00:00Z")
+
+    join_url = "/api/v1/units/join"
+    body = {"joinCode": join_code, "profileId": "PROFILE#p-auto", "idempotencyKey": "auto-join-1"}
+    status, j1 = _call("POST", join_url, body=body)
+    assert status == 201 and j1["campaignId"] == "CAMPAIGN#z-older"
+    linked = _campaigns().get_item(Key={"profileId": "PROFILE#p-auto", "campaignId": "CAMPAIGN#z-older"})["Item"]
+    assert linked["unitCampaignId"] == uc_id
+    prof_after = _profiles().get_item(Key={"ownerAccountId": OWNER_ID, "profileId": "PROFILE#p-auto"})["Item"]
+    assert prof_after["latestCampaignId"] == "CAMPAIGN#keep-latest"
+
+    # Replay via idempotencyKey returns HTTP 200 with saved payload, bypassing ALREADY_MEMBER.
+    status, replay = _call("POST", join_url, body=body)
+    assert status == 200 and replay == j1
+
+    # Non-replay ACTIVE membership without campaignId raises 409 ALREADY_MEMBER.
+    status, already_member = _call(
+        "POST", join_url, body={"joinCode": join_code, "profileId": "PROFILE#p-auto", "idempotencyKey": "auto-join-2"}
+    )
+    assert status == 409 and already_member["error"]["details"]["subcode"] == "ALREADY_MEMBER"
+    assert already_member["message"] == "This profile is already a member of this unit campaign"
+
+    # Same idempotencyKey reused with different payload is rejected.
+    assert _call("POST", join_url, body={**body, "campaignId": "CAMPAIGN#a-newer"})[0] == 400
+
+    # REMOVED membership reactivates its bound campaign (ignoring an even-older free campaign).
+    assert _del_member(uid, uc_id, "PROFILE#p-auto")[0] == 200
+    _seed_camp_row("PROFILE#p-auto", "CAMPAIGN#even-older", "CATALOG#cat1", created_at="2022-01-01T00:00:00Z")
+    status, react = _call(
+        "POST",
+        join_url,
+        body={"joinCode": join_code, "profileId": "PROFILE#p-auto", "idempotencyKey": "react-idem-1"},
+    )
+    assert status == 200 and react["status"] == "ACTIVE" and react["campaignId"] == "CAMPAIGN#z-older"
+
+    # Invalid idempotencyKey values on join are rejected.
+    for bad_idem in (123, "bad\x01key", "   ", "k" * 129):
+        assert (
+            _call(
+                "POST",
+                join_url,
+                body={"joinCode": join_code, "profileId": "PROFILE#p-auto", "idempotencyKey": bad_idem},
+            )[0]
+            == 400
+        )
+
+    # Header-based idempotency-key on join auto-provisions and replays.
+    _seed_profile(OWNER_SUB, "PROFILE#p-hdr", "Header Scout")
+    hdr_body = {"joinCode": join_code, "profileId": "PROFILE#p-hdr"}
+    status, h1 = _call("POST", join_url, body=hdr_body, headers={"idempotency-key": "hdr-join-key-1"})
+    assert status == 201
+    status, h2 = _call("POST", join_url, body=hdr_body, headers={"idempotency-key": "hdr-join-key-1"})
+    assert status == 200 and h2 == h1
+
+    # Auto-provision with empty profiles.latestCampaignId write + non-idem conflict disambiguation.
+    _seed_profile(OWNER_SUB, "PROFILE#p-prov", "Provision Scout")
+    _seed_camp_row(
+        "PROFILE#p-prov", "CAMPAIGN#p-inactive", "CATALOG#cat1", created_at="2026-01-01T00:00:00Z", is_active=False
+    )
+    _seed_camp_row("PROFILE#p-prov", "CAMPAIGN#p-taken", "CATALOG#cat1", created_at="2026-02-01T00:00:00Z")
+    _units().put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#p-taken", "sk": "GUARD", "activeUnitCampaignId": "UC#elsewhere"}
+    )
+    status, prov = _call("POST", join_url, body={"joinCode": join_code, "profileId": "PROFILE#p-prov"})
+    assert status == 201
+    prov_profile = _profiles().get_item(Key={"ownerAccountId": OWNER_ID, "profileId": "PROFILE#p-prov"})["Item"]
+    assert prov_profile["latestCampaignId"] == prov["campaignId"]
+    assert prov_profile["updatedAt"]
+
+    _seed_profile(OWNER_SUB, "PROFILE#p-prov2", "Provision Conflict Scout")
+    with patch.object(
+        unit_campaign_ops.TransactUnitOfWork, "commit", side_effect=AppError(ErrorCode.CONFLICT, "prov-race")
+    ):
+        status, prov_err = _call("POST", join_url, body={"joinCode": join_code, "profileId": "PROFILE#p-prov2"})
+    assert status == 409 and prov_err["message"] == "prov-race"
+
+    # Guard-availability reactivation edge cases (inactive campaign, foreign guard, same-UC guard, empty guard).
+    _seed_profile(OWNER_SUB, "PROFILE#p-remedge", "RemEdge Scout")
+    _seed_camp_row(
+        "PROFILE#p-remedge", "CAMPAIGN#re-camp", "CATALOG#cat1", created_at="2026-01-01T00:00:00Z", is_active=False
+    )
+
+    def _put_removed_member() -> None:
+        row = unit_campaign_ops._member_item(
+            uc_id, uid, "PROFILE#p-remedge", "CAMPAIGN#re-camp", "RemEdge Scout", OWNER_ID, "2026-01-01T00:00:00Z"
+        )
+        row["status"] = "REMOVED"
+        _units().put_item(Item=row)
+
+    _put_removed_member()
+    edge_url_body = {"joinCode": join_code, "profileId": "PROFILE#p-remedge"}
+    status, inactive_res = _call("POST", join_url, body=edge_url_body)
+    assert status == 409 and inactive_res["error"]["details"]["subcode"] == "MEMBERSHIP_CAMPAIGN_INACTIVE"
+
+    _campaigns().update_item(
+        Key={"profileId": "PROFILE#p-remedge", "campaignId": "CAMPAIGN#re-camp"},
+        UpdateExpression="SET isActive = :t",
+        ExpressionAttributeValues={":t": True},
+    )
+    _units().put_item(
+        Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#re-camp", "sk": "GUARD", "activeUnitCampaignId": "UC#foreign"}
+    )
+    status, foreign_guard = _call("POST", join_url, body=edge_url_body)
+    assert status == 409 and foreign_guard["error"]["details"]["subcode"] == "CAMPAIGN_ALREADY_JOINED"
+
+    _units().update_item(
+        Key={"pk": "CAMPAIGN_JOIN#CAMPAIGN#re-camp", "sk": "GUARD"},
+        UpdateExpression="SET activeUnitCampaignId = :u",
+        ExpressionAttributeValues={":u": uc_id},
+    )
+    assert _call("POST", join_url, body=edge_url_body)[0] == 200
+
+    _del_member(uid, uc_id, "PROFILE#p-remedge")
+    _units().put_item(Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#re-camp", "sk": "GUARD", "activeUnitCampaignId": None})
+    assert _call("POST", join_url, body=edge_url_body)[0] == 200
+
+
+def test_commit_join_uow_replayed_status_branch() -> None:
+    from src.storage.uow import TransactUnitOfWork
+
+    guard = MagicMock()
+    idem = unit_campaign_ops._JoinIdem(guard=guard, fingerprint="fp", scope="s", payload={})
+    guard.commit_idempotent_with_status.return_value = ({"campaignId": "CAMPAIGN#r"}, True)
+    resp_replayed = unit_campaign_ops._commit_join_uow(
+        TransactUnitOfWork(),
+        caller=OWNER_ID,
+        result={"campaignId": "CAMPAIGN#r"},
+        status_code=201,
+        conflict_subcode="X",
+        conflict_message="msg",
+        idem=idem,
+    )
+    assert resp_replayed.status_code == 200 and json.loads(resp_replayed.body) == {"campaignId": "CAMPAIGN#r"}
+
+    guard.commit_idempotent_with_status.return_value = ({"campaignId": "CAMPAIGN#r"}, False)
+    resp_fresh = unit_campaign_ops._commit_join_uow(
+        TransactUnitOfWork(),
+        caller=OWNER_ID,
+        result={"campaignId": "CAMPAIGN#r"},
+        status_code=201,
+        conflict_subcode="X",
+        conflict_message="msg",
+        idem=idem,
+    )
+    assert resp_fresh.status_code == 201
+
+
+def test_remove_member_expected_version_idempotency_and_signup_guard() -> None:
+    unit = _seed_unit()
+    uid = unit["unitId"]
+    _seed_catalog("CATALOG#cat1")
+    uc = _call(
+        "POST",
+        f"/api/v1/units/{_enc(uid)}/campaigns",
+        body={"campaignName": "Fall 2026", "campaignYear": 2026, "catalogId": "CATALOG#cat1"},
+    )[1]
+    uc_id, join_code = uc["unitCampaignId"], uc["joinCode"]
+    _seed_profile(OWNER_SUB, "PROFILE#pg", "Guard Scout")
+    _seed_profile(OWNER_SUB, "PROFILE#pg2", "Guard Scout Two")
+    assert _call("POST", "/api/v1/units/join", body={"joinCode": join_code, "profileId": "PROFILE#pg"})[0] == 201
+    assert _call("POST", "/api/v1/units/join", body={"joinCode": join_code, "profileId": "PROFILE#pg2"})[0] == 201
+    del_path = f"/api/v1/units/{_enc(uid)}/campaigns/{_enc(uc_id)}/members/{_enc('PROFILE#pg')}"
+
+    status, missing_ev = _call("DELETE", del_path)
+    assert status == 400 and missing_ev["message"] == "expectedVersion is required"
+    status, blank_ev = _call("DELETE", del_path, body={"expectedVersion": "  "}, query={"expectedVersion": "1"})
+    assert status == 400 and blank_ev["message"] == "expectedVersion is required"
+    for bad_ev in ("abc", "0", "-3", "   "):
+        assert _call("DELETE", del_path, query={"expectedVersion": bad_ev})[0] == 400
+    for bad_body_ev in (True, 1.5, 0, None):
+        assert _call("DELETE", del_path, body={"expectedVersion": bad_body_ev})[0] == 400
+
+    status, stale = _call("DELETE", del_path, query={"expectedVersion": "99"})
+    assert status == 409 and stale["error"]["details"]["subcode"] == "VERSION_MISMATCH"
+
+    # Seed an active upcoming Show & Sell signup for PROFILE#pg in this UC.
+    db_pid = "PROFILE#pg"
+    eid, sid = "EVENT#sse1", "SLOT#slot-1"
+    _ledger().put_item(
+        Item={
+            "pk": f"SCOUT_COMMIT#{db_pid}",
+            "sk": f"COMMIT#2099-01-01T09:00:00Z#{eid}#{sid}",
+            "unitCampaignId": uc_id,
+            "showAndSellId": eid,
+            "slotId": sid,
+            "endAt": "2099-01-01T11:00:00Z",
+            "status": "ACTIVE",
+        }
+    )
+    _ledger().put_item(Item={"pk": uc_id, "sk": eid, "status": "SCHEDULED"})
+    _ledger().put_item(Item={"pk": uc_id, "sk": f"SIGNUP#{eid}#{sid}#{db_pid}", "status": "ACTIVE"})
+
+    rm_body = {"expectedVersion": 1, "idempotencyKey": "rm-idem-1"}
+    status, blocked = _call("DELETE", del_path, body=rm_body)
+    assert status == 409 and blocked["error"]["details"]["subcode"] == "ACTIVE_SHOW_AND_SELL_SIGNUPS"
+    assert _member_ver(uc_id, db_pid) == "1"
+
+    # Cancel the signup -> removal succeeds and replay returns saved payload.
+    _ledger().update_item(
+        Key={"pk": uc_id, "sk": f"SIGNUP#{eid}#{sid}#{db_pid}"},
+        UpdateExpression="SET #s = :c",
+        ExpressionAttributeNames={"#s": "status"},
+        ExpressionAttributeValues={":c": "CANCELLED"},
+    )
+    status, removed = _call("DELETE", del_path, body=rm_body)
+    assert status == 200 and removed["status"] == "REMOVED" and removed["version"] == 2
+    status, replayed = _call("DELETE", del_path, body=rm_body)
+    assert status == 200 and replayed == removed
+
+    # Already REMOVED with matching version returns idempotent 200 without re-running guard.
+    status, already_removed = _call("DELETE", del_path, query={"expectedVersion": "2"})
+    assert status == 200 and already_removed["version"] == 2 and already_removed["status"] == "REMOVED"
+
+    # Non-dict JSON body falls back to query param; body idempotencyKey None falls back to header.
+    status, non_dict = _call("DELETE", del_path, raw_body="[]", query={"expectedVersion": "2"})
+    assert status == 200
+
+    del_path2 = f"/api/v1/units/{_enc(uid)}/campaigns/{_enc(uc_id)}/members/{_enc('PROFILE#pg2')}"
+    body2 = {"expectedVersion": 1, "idempotencyKey": None}
+    status, h_removed = _call("DELETE", del_path2, body=body2, headers={"idempotency-key": "hdr-rm-key-2"})
+    assert status == 200 and h_removed["version"] == 2
+    status, h_replay = _call("DELETE", del_path2, body=body2, headers={"idempotency-key": "hdr-rm-key-2"})
+    assert status == 200 and h_replay == h_removed
+
+    # Removal idempotency race: commit conflict recovers saved idempotency record.
+    _seed_profile(OWNER_SUB, "PROFILE#pg3", "Guard Scout Three")
+    assert _call("POST", "/api/v1/units/join", body={"joinCode": join_code, "profileId": "PROFILE#pg3"})[0] == 201
+    del_path3 = f"/api/v1/units/{_enc(uid)}/campaigns/{_enc(uc_id)}/members/{_enc('PROFILE#pg3')}"
+    saved_payload = {"unitCampaignId": uc_id, "profileId": "PROFILE#pg3", "status": "REMOVED", "version": 2}
+    with (
+        patch.object(
+            unit_campaign_ops.TransactUnitOfWork,
+            "commit",
+            side_effect=AppError(ErrorCode.CONFLICT, "race"),
+        ),
+        patch.object(
+            unit_campaign_ops.IdempotencyGuard,
+            "check",
+            side_effect=[("fp1", None), ("fp1", saved_payload)],
+        ),
+    ):
+        status, race_res = _call(
+            "DELETE",
+            del_path3,
+            body={"expectedVersion": 1, "idempotencyKey": "rm-race-3"},
+        )
+    assert status == 200 and race_res == saved_payload

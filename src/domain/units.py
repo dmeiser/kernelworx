@@ -75,6 +75,14 @@ US_STATES: tuple[str, ...] = (
     "WI",
     "WY",
     "DC",
+    "PR",
+    "GU",
+    "VI",
+    "AS",
+    "MP",
+    "AE",
+    "AP",
+    "AA",
 )
 
 SPLIT_DEFAULTS: tuple[str, ...] = ("EQUAL", "TIME_WORKED")
@@ -86,6 +94,7 @@ MAX_UNIT_NUMBER = 999_999
 MAX_CUSTOM_PAYMENT_METHODS = 50
 MAX_ACTIVE_UNIT_INVITES = 20
 MAX_UNIT_INVITE_DAYS = 14
+DEFAULT_UNIT_INVITE_DAYS = 7
 UNIT_INVITE_CODE_LENGTH = 16
 UNIT_JOIN_CODE_LENGTH = 8
 UNIT_INVITE_MAX_FAILED_PER_HOUR = 10
@@ -97,6 +106,7 @@ DEFAULT_SPLIT_DEFAULT = "EQUAL"
 DEFAULT_COUNCIL_NEED_BASIS = "PHYSICAL_STOCK"
 MAX_CITY_LENGTH = 100
 MAX_DISPLAY_NAME_LENGTH = 120
+MAX_UNIT_TYPE_LENGTH = 40
 MAX_PAYMENT_METHOD_NAME_LENGTH = 50
 MAX_CAMPAIGN_NAME_LENGTH = 120
 MIN_CAMPAIGN_YEAR = 2000
@@ -177,8 +187,11 @@ def default_unit_display_name(unit_type: str, unit_number: int, city: str = "", 
 
 def _validate_unit_type(value: Any) -> str:
     cleaned = normalize_unit_text(_require_clean_str(value, "unitType"))
-    if cleaned not in UNIT_TYPES:
-        raise AppError(ErrorCode.INVALID_INPUT, "unitType is invalid")
+    if not 1 <= len(cleaned) <= MAX_UNIT_TYPE_LENGTH:
+        raise AppError(
+            ErrorCode.INVALID_INPUT,
+            f"unitType must be between 1 and {MAX_UNIT_TYPE_LENGTH} characters",
+        )
     return cleaned
 
 
@@ -206,6 +219,12 @@ def _validate_state(value: Any) -> str:
 
 def _validate_display_name(value: Any) -> str:
     return _validate_bounded_text(value, "displayName", MAX_DISPLAY_NAME_LENGTH)
+
+
+def _validate_display_name_patch(value: Any) -> str:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return ""
+    return _validate_display_name(value)
 
 
 def _validate_timezone(value: Any) -> str:
@@ -251,7 +270,7 @@ _UNIT_PATCH_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "unitNumber": _validate_unit_number,
     "city": _validate_city,
     "state": _validate_state,
-    "displayName": _validate_display_name,
+    "displayName": _validate_display_name_patch,
     "timezone": _validate_timezone,
     "splitDefault": _validate_split_default,
     "councilNeedBasis": _validate_council_need_basis,
@@ -480,7 +499,7 @@ def validate_invite_code(code: Any) -> str:
 
 def validate_invite_expiry_days(days: Any) -> int:
     if days is None:
-        return MAX_UNIT_INVITE_DAYS
+        return DEFAULT_UNIT_INVITE_DAYS
     return _require_int_in_range(days, "expiresInDays", minimum=1, maximum=MAX_UNIT_INVITE_DAYS)
 
 

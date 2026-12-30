@@ -42,7 +42,7 @@ _ALLOWED_SVG_ATTRS = frozenset(
         "stroke-linejoin",
     }
 )
-_EXPECTED_ICON_COUNT = 66
+_EXPECTED_ICON_COUNT = 79
 _SUPPLEMENTAL_ICONS = (
     "ArrowDropDown",
     "CheckBox",
@@ -82,14 +82,32 @@ def _write_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: An
     monkeypatch.setattr(mui_icons, "_ICONS_PATH", bad)
 
 
+_PHASE7_ICONS = (
+    "Groups",
+    "Group",
+    "GroupAdd",
+    "Storefront",
+    "Event",
+    "AddBox",
+    "Tune",
+    "LocalShipping",
+    "History",
+    "Assignment",
+    "ReceiptLong",
+    "Star",
+    "Redeem",
+)
+
+
 class TestManifestIntegrity:
-    def test_contains_all_66_icons_with_safe_svg_geometry(self) -> None:
+    def test_contains_all_79_icons_with_safe_svg_geometry(self) -> None:
         raw = json.loads(_ICONS_JSON.read_text(encoding="utf-8"))
         assert isinstance(raw, dict)
         assert len(raw) == _EXPECTED_ICON_COUNT
         assert list(raw.keys()) == sorted(raw.keys())
-        for icon_name in _SUPPLEMENTAL_ICONS:
+        for icon_name in (*_SUPPLEMENTAL_ICONS, *_PHASE7_ICONS):
             assert icon_name in raw
+            assert raw[icon_name]["viewBox"] == "0 0 24 24"
         for name, entry in raw.items():
             assert isinstance(name, str) and name
             assert entry["viewBox"] == "0 0 24 24"
@@ -162,6 +180,16 @@ class TestIconRendering:
         assert "&lt;script&gt;alert(1)&lt;/script&gt;" in rendered
         assert 'class="&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"' in rendered
         assert 'aria-label="&#34;&gt;&lt;script&gt;alert(1)&lt;/script&gt;"' in rendered
+
+    @pytest.mark.parametrize("name", _PHASE7_ICONS)
+    def test_phase7_material_icons_render_cleanly(self, name: str) -> None:
+        rendered = mui_icons.icon(name)
+        assert isinstance(rendered, Markup)
+        text = str(rendered)
+        assert text.startswith("<svg ") and text.endswith("</svg>")
+        assert 'viewBox="0 0 24 24"' in text
+        assert "<path " in text
+        assert mui_icons._validate_entry(name, mui_icons._load_icons()[name])["viewBox"] == "0 0 24 24"
 
     def test_unknown_icon_raises_key_error(self) -> None:
         with pytest.raises(KeyError, match="DoesNotExist"):
