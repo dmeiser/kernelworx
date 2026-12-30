@@ -208,14 +208,23 @@ function AuthedRoutes() {
                   }
                 />
 
+                {/* Accept Invite: the invite mode and code are clean path
+                    segments (/accept-invite, /accept-invite/:mode,
+                    /accept-invite/:mode/:code); the page redirects legacy
+                    ?mode=/?code= links into the canonical path. No route may
+                    start with lowercase "/l" — CloudFront's /l* behavior
+                    proxies those paths to the Cognito host. */}
                 <Route
-                  path="/accept-invite"
                   element={
                     <ProtectedAppRoute>
                       <AcceptInvitePage />
                     </ProtectedAppRoute>
                   }
-                />
+                >
+                  <Route path="/accept-invite" element={null} />
+                  <Route path="/accept-invite/:mode" element={null} />
+                  <Route path="/accept-invite/:mode/:code" element={null} />
+                </Route>
 
                 {/* Public order pages (API-key auth mode; the URL token is the authorization) */}
                 <Route
@@ -321,14 +330,21 @@ function AuthedRoutes() {
                   }
                 />
 
+                {/* Campaign Reports: the report mode and the unit/campaign
+                    selection are clean path segments, zero query strings.
+                    /campaign-reports/unit/:unitId/:unitCampaignId carries the
+                    bare campaign UUID (never the UC# composite). */}
                 <Route
-                  path="/campaign-reports"
                   element={
                     <ProtectedAppRoute>
                       <CampaignReportsPage />
                     </ProtectedAppRoute>
                   }
-                />
+                >
+                  <Route path="/campaign-reports" element={null} />
+                  <Route path="/campaign-reports/:mode" element={null} />
+                  <Route path="/campaign-reports/unit/:unitId/:unitCampaignId" element={null} />
+                </Route>
 
                 <Route
                   path="/payment-methods"
@@ -342,7 +358,11 @@ function AuthedRoutes() {
                 {/* Show & Sell unit pages (slice 2). NOTE: no route may start with
                     lowercase "/l" — CloudFront's /l* behavior proxies those paths
                     to the Cognito host, so /units, /units/:unitId, and /join are
-                    the unit routes by design. */}
+                    the unit routes by design. Every route below is a clean
+                    slash-based path: tabs are path segments (never ?tab=), the
+                    unit-campaign segment carries the bare campaign UUID (never
+                    the UC# composite), and each page reconstructs the database
+                    IDs from the path segments. */}
                 <Route
                   path="/units"
                   element={
@@ -353,49 +373,67 @@ function AuthedRoutes() {
                 />
 
                 <Route
-                  path="/units/:unitId"
                   element={
                     <ProtectedAppRoute>
                       <UnitDetailPage />
                     </ProtectedAppRoute>
                   }
-                />
+                >
+                  <Route path="/units/:unitId" element={null} />
+                  <Route path="/units/:unitId/:tab" element={null} />
+                </Route>
 
                 <Route
-                  path="/units/:unitId/campaigns/:unitCampaignId"
                   element={
                     <ProtectedAppRoute>
                       <UnitCampaignDetailPage />
                     </ProtectedAppRoute>
                   }
-                />
+                >
+                  <Route path="/units/:unitId/campaigns/:unitCampaignId" element={null} />
+                  <Route path="/units/:unitId/campaigns/:unitCampaignId/:tab" element={null} />
+                </Route>
 
                 <Route
-                  path="/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId"
                   element={
                     <ProtectedAppRoute>
                       <ShowAndSellDetailPage />
                     </ProtectedAppRoute>
                   }
-                />
+                >
+                  <Route path="/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId" element={null} />
+                  <Route
+                    path="/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab"
+                    element={null}
+                  />
+                </Route>
 
+                {/* Parent Show & Sells hub: the parent-level opportunities list
+                    (replaces the old /campaigns/:campaignId/opportunities route). */}
                 <Route
-                  path="/campaigns/:campaignId/opportunities"
                   element={
                     <ProtectedAppRoute>
                       <ScoutOpportunitiesPage />
                     </ProtectedAppRoute>
                   }
-                />
+                >
+                  <Route path="/show-sells" element={null} />
+                  <Route path="/show-sells/:showAndSellId" element={null} />
+                </Route>
 
+                {/* Join: the join code is a clean path segment (/join/:code);
+                    the page redirects legacy ?code= links (printed QRs) into
+                    the canonical path. */}
                 <Route
-                  path="/join"
                   element={
                     <ProtectedAppRoute>
                       <JoinUnitCampaignPage />
                     </ProtectedAppRoute>
                   }
-                />
+                >
+                  <Route path="/join" element={null} />
+                  <Route path="/join/:code" element={null} />
+                </Route>
 
                 <Route
                   path="/admin"

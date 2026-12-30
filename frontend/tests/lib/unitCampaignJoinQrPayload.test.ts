@@ -68,7 +68,7 @@ const decodeQrPayload = (text: string): string | null => {
 describe('join QR payload round trip', () => {
   test('the canonical invite URL survives a real encode/decode cycle', () => {
     const url = buildJoinInviteUrl('https://dev.kernelworx.app', 'ABCD2345');
-    expect(url).toBe('https://dev.kernelworx.app/join?code=ABCD2345');
+    expect(url).toBe('https://dev.kernelworx.app/join/ABCD2345');
     expect(decodeQrPayload(url)).toBe(url);
   });
 
@@ -77,7 +77,7 @@ describe('join QR payload round trip', () => {
     // hand-typed code with an encoded character must still decode to the same
     // canonical URL the app would open.
     const url = buildJoinInviteUrl('https://x.test', 'A#1 B');
-    expect(url).toBe('https://x.test/join?code=A%231%20B');
+    expect(url).toBe('https://x.test/join/A%231%20B');
     expect(decodeQrPayload(url)).toBe(url);
   });
 });

@@ -4,15 +4,17 @@
  *
  * Fetches GET_UNIT for the route's :unitId and renders the unit through MUI
  * tabs: Settings, Unit Admins & Invites, Payment Methods, and Campaigns.
- * The active tab is persisted in the ?tab= URL search parameter, so a hard
- * refresh or a shared link lands on the exact tab. Loading, load-error, and
- * not-found states render before the tabs; every section refreshes the page
- * through the shared GET_UNIT refetch, which also bumps the version the
- * sections send as their expectedVersion.
+ * The active tab is persisted in the URL as a clean path segment
+ * (/units/:unitId/:tab — zero query strings), so a hard refresh or a shared
+ * link lands on the exact tab. Legacy `?tab=` links are silently redirected
+ * into the canonical path. Loading, load-error, and not-found states
+ * render before the tabs; every section refreshes the page through the shared
+ * GET_UNIT refetch, which also bumps the version the sections send as their
+ * expectedVersion.
  */
 
 import React, { useEffect, useState, type SyntheticEvent } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams, Navigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
 import { Box, Tabs, Tab } from '@mui/material';
 import {
@@ -36,12 +38,22 @@ import type { GqlUnitFieldsFragment } from '../types';
 /** The four tab identifiers; the order here is the tab order on screen. */
 type UnitTabValue = 'settings' | 'access' | 'payments' | 'campaigns';
 
-/** The valid ?tab= values; the first is the fallback for missing/invalid ones. */
+/** The valid :tab path segments; the first is the fallback for missing/invalid ones. */
 const UNIT_TAB_VALUES = ['settings', 'access', 'payments', 'campaigns'] as const;
 
-/** The tab from the URL: a valid ?tab= value, else the settings fallback. */
-const parseUnitTab = (raw: string | null): UnitTabValue =>
+/** The tab from the URL: a valid :tab path segment, else the settings fallback. */
+const parseUnitTab = (raw: string | undefined): UnitTabValue =>
   UNIT_TAB_VALUES.find((value) => value === raw) ?? 'settings';
+
+/** The clean tab segment for a legacy ?tab= URL value. Returns null when the
+ * path already names a tab (path wins) or no legacy tab is present. */
+const legacyTabSegment = (searchParams: URLSearchParams, tabParam: string | undefined): string | null => {
+  if (tabParam !== undefined) {
+    return null;
+  }
+  const legacyTab = (searchParams.get('tab') ?? '').trim();
+  return legacyTab === '' ? null : legacyTab;
+};
 
 /** Every section takes the same props: the unit and a refresh callback. */
 type UnitSectionProps = {
@@ -130,9 +142,9 @@ const getUnitInitialState = ({
 };
 
 export const UnitDetailPage: React.FC = () => {
-  const { unitId } = useParams<{ unitId: string }>();
+  const { unitId, tab: tabParam } = useParams<{ unitId: string; tab?: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
   const [refetchError, setRefetchError] = useState<string | null>(null);
 
   const { data, loading, error, refetch } = useQuery<{ unit: GqlUnitFieldsFragment | null }>(GET_UNIT, {
@@ -144,6 +156,14 @@ export const UnitDetailPage: React.FC = () => {
     setRefetchError(null);
   }, [unitId]);
 
+  // Legacy ?tab=... links keep working: redirect once, silently, into the
+  // canonical clean path (replace, so Back does not bounce between the two
+  // spellings). Pure URL normalization — independent of the unit query.
+  const legacyTab = legacyTabSegment(searchParams, tabParam);
+  if (legacyTab !== null) {
+    return <Navigate to={`/units/${unitId}/${encodeURIComponent(legacyTab)}`} replace />;
+  }
+
   const unit = data?.unit;
   const goToUnits = () => {
     void navigate('/units');
@@ -153,12 +173,10 @@ export const UnitDetailPage: React.FC = () => {
     return initialState;
   }
 
-  // The tab lives in the URL (?tab=...) so refreshes and links preserve it;
-  // any other query parameters survive the update untouched.
+  // The tab lives in the URL as a clean path segment (/units/:unitId/:tab) so
+  // refreshes and links preserve it — zero query strings.
   const handleTabChange = (_event: SyntheticEvent, newValue: string) => {
-    const nextParams = new URLSearchParams(searchParams);
-    nextParams.set('tab', newValue);
-    setSearchParams(nextParams);
+    void navigate(`/units/${unitId}/${newValue}`, { replace: true });
   };
 
   const handleUnitChanged = () => {
@@ -168,7 +186,7 @@ export const UnitDetailPage: React.FC = () => {
     });
   };
 
-  const tabValue = parseUnitTab(searchParams.get('tab'));
+  const tabValue = parseUnitTab(tabParam);
   const ActiveSection = TAB_SECTIONS[tabValue];
 
   return (

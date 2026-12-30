@@ -5,11 +5,13 @@
  *
  * - Unit Reports: selector loading / error / empty states, the multi-page
  *   UNIT_CAMPAIGN_ORDER_LINES walk (proving a failed page fails loudly with a
- *   Retry instead of silently truncating), ?unitId / ?unitCampaignId
- *   pre-selection, Refresh refetching the snapshot and re-walking the order
- *   lines, and CSV/XLSX formula-injection sanitization ('=SUM(A1)', '+123',
- *   the fullwidth '＝1+1').
- * - My Scout Report (?mode=scout): tab switching, selector states, the
+ *   Retry instead of silently truncating), the clean slash-route
+ *   /campaign-reports/unit/:unitId/:unitCampaignId pre-selection (the bare
+ *   campaign UUID segment re-composes into the composite database id),
+ *   Refresh refetching the snapshot and re-walking the order lines, and
+ *   CSV/XLSX formula-injection sanitization ('=SUM(A1)', '+123', the
+ *   fullwidth '＝1+1').
+ * - My Scout Report (the /campaign-reports/scout route): tab switching, selector states, the
  *   participant-safe happy path (approved credits, zero finalization IDs),
  *   error + Retry, and Refresh.
  *
@@ -378,13 +380,15 @@ const scoutModeMocks = (datasetOverrides: Overrides = {}, orders: Overrides[] = 
   scoutOrdersMock(SCOUT_CAMPAIGN_ID, orders),
 ];
 
-/** Renders the page at the given location over the given mocks. */
+/** Renders the page at the given location over the given mocks (the three slash routes). */
 function renderPage(mocks: MockedResponse[], initialEntry = '/campaign-reports') {
   return render(
     <MockedProvider mocks={mocks}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <Routes>
           <Route path="/campaign-reports" element={<CampaignReportsPage />} />
+          <Route path="/campaign-reports/:mode" element={<CampaignReportsPage />} />
+          <Route path="/campaign-reports/unit/:unitId/:unitCampaignId" element={<CampaignReportsPage />} />
         </Routes>
       </MemoryRouter>
     </MockedProvider>,
@@ -398,7 +402,11 @@ function captureDownloads() {
     blobs.push(blob);
     return 'blob:mock-url';
   });
-  vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() });
+  // The object-URL methods are the only jsdom-missing pieces, so they ride as
+  // statics on a subclass of the REAL URL constructor: the page's clean-URL
+  // navigation still builds URLs through the global during these tests.
+  const StubURL = class extends URL {};
+  vi.stubGlobal('URL', Object.assign(StubURL, { createObjectURL, revokeObjectURL: vi.fn() }));
   vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
   return blobs;
 }
@@ -525,22 +533,26 @@ describe('CampaignReportsPage — Unit Reports mode', () => {
     expect(await screen.findByText(/Failed to load unit campaigns: Unit not found/)).toBeInTheDocument();
   });
 
-  test('pre-selects the unit and campaign from the URL search params', async () => {
+  test('pre-selects the unit and campaign from the slash-route path params', async () => {
+    // The URL segment is the bare campaign UUID; ensureUnitCampaignId must
+    // re-compose the composite database id (UC#<unitId>#<uuid>) or the
+    // dataset/order-line queries below would find no mock for it.
+    const winterCampaignDbId = `UC#${OTHER_UNIT_ID}#winter-camp`;
     const winterUnit = makeUnit({
       unitId: OTHER_UNIT_ID,
       unitType: 'Troop',
       unitNumber: 456,
-      campaigns: [makeUnitCampaign({ unitId: OTHER_UNIT_ID, unitCampaignId: OTHER_UNIT_CAMPAIGN_ID, campaignName: 'Winter Fundraiser', campaignYear: 2025 })],
+      campaigns: [makeUnitCampaign({ unitId: OTHER_UNIT_ID, unitCampaignId: winterCampaignDbId, campaignName: 'Winter Fundraiser', campaignYear: 2025 })],
     });
     const user = userEvent.setup();
     renderPage(
       [
         myUnitsMock([winterUnit]),
         getUnitMock(OTHER_UNIT_ID, winterUnit),
-        unitDatasetMock(OTHER_UNIT_CAMPAIGN_ID, makeUnitDataset({ unitCampaignId: OTHER_UNIT_CAMPAIGN_ID, campaignName: 'Winter Fundraiser', campaignYear: 2025 })),
-        orderLinesMock(OTHER_UNIT_CAMPAIGN_ID, null, [makeOrderLine()]),
+        unitDatasetMock(winterCampaignDbId, makeUnitDataset({ unitCampaignId: winterCampaignDbId, campaignName: 'Winter Fundraiser', campaignYear: 2025 })),
+        orderLinesMock(winterCampaignDbId, null, [makeOrderLine()]),
       ],
-      `/campaign-reports?unitId=${OTHER_UNIT_ID}&unitCampaignId=${OTHER_UNIT_CAMPAIGN_ID}`,
+      `/campaign-reports/unit/${OTHER_UNIT_ID}/winter-camp`,
     );
 
     expect(await screen.findByTestId('report-generated-at')).toBeInTheDocument();
@@ -585,8 +597,8 @@ describe('CampaignReportsPage — Unit Reports mode', () => {
         orderLinesMock(UNIT_CAMPAIGN_ID, null, [makeOrderLine()]),
         orderLinesMock(OTHER_UNIT_CAMPAIGN_ID, null, [makeOrderLine({ orderId: 'order-2', lineItemId: 'line-2' })]),
       ],
-      // A ?unitId that matches nothing falls back to the first unit.
-      '/campaign-reports?unitId=no-such-unit',
+      // A :unitId segment that matches nothing falls back to the first unit.
+      '/campaign-reports/unit/no-such-unit/no-such-campaign',
     );
 
     const firstGeneratedAt = await screen.findByTestId('report-generated-at');
@@ -934,8 +946,8 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
     }),
   ];
 
-  test('opens the scout tab from ?mode=scout and renders the participant-safe report', async () => {
-    renderPage(scoutModeMocks(), '/campaign-reports?mode=scout');
+  test('opens the scout tab from the /campaign-reports/scout route and renders the participant-safe report', async () => {
+    renderPage(scoutModeMocks(), '/campaign-reports/scout');
 
     expect(screen.getByTestId('report-mode-tab-scout')).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('report-mode-tab-unit')).toHaveAttribute('aria-selected', 'false');
@@ -1007,7 +1019,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
         scoutOrdersMock('camp-2', [makeScoutOrder({ orderId: 'order-2', profileId: 'profile-2', campaignId: 'camp-2' })]),
         scoutOrdersMock('camp-3', [makeScoutOrder({ orderId: 'order-3', profileId: 'profile-2', campaignId: 'camp-3' })]),
       ],
-      '/campaign-reports?mode=scout',
+      '/campaign-reports/scout',
     );
 
     const firstGeneratedAt = await screen.findByTestId('scout-report-generated-at');
@@ -1026,7 +1038,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
   test('shows the loading state while the seller profiles load', async () => {
     renderPage(
       [pendingMock({ query: LIST_MY_PROFILES }), pendingMock({ query: LIST_MY_SHARES })],
-      '/campaign-reports?mode=scout',
+      '/campaign-reports/scout',
     );
 
     expect(await screen.findByRole('progressbar')).toBeInTheDocument();
@@ -1041,20 +1053,20 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
         maxUsageCount: 1,
       } as MockedResponse,
       sharesMock([]),
-    ], '/campaign-reports?mode=scout');
+    ], '/campaign-reports/scout');
 
     expect(await screen.findByText(/Failed to load seller profiles: Profiles service unavailable/)).toBeInTheDocument();
   });
 
   test('shows the empty state when the caller has no seller profiles', async () => {
-    renderPage([profilesMock([]), sharesMock([])], '/campaign-reports?mode=scout');
+    renderPage([profilesMock([]), sharesMock([])], '/campaign-reports/scout');
 
     expect(await screen.findByText('No seller profiles yet')).toBeInTheDocument();
     expect(screen.getByText('Create a seller profile to view the scout campaign report.')).toBeInTheDocument();
   });
 
   test('shows the empty state when the selected profile has no campaigns', async () => {
-    renderPage([profilesMock([makeProfile()]), sharesMock([]), profileCampaignsMock(PROFILE_ID, [])], '/campaign-reports?mode=scout');
+    renderPage([profilesMock([makeProfile()]), sharesMock([]), profileCampaignsMock(PROFILE_ID, [])], '/campaign-reports/scout');
 
     expect(await screen.findByText('No campaigns yet')).toBeInTheDocument();
     expect(screen.getByText('Create a campaign on this profile to view the scout report.')).toBeInTheDocument();
@@ -1069,7 +1081,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
         error: new Error('Campaigns service unavailable'),
         maxUsageCount: 1,
       } as MockedResponse,
-    ], '/campaign-reports?mode=scout');
+    ], '/campaign-reports/scout');
 
     expect(await screen.findByText(/Failed to load campaigns: Campaigns service unavailable/)).toBeInTheDocument();
   });
@@ -1088,7 +1100,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
       // The retry snapshot carries no unitTimezone: the stamp falls back to UTC.
       scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset({ unitTimezone: undefined })),
       scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()]),
-    ], '/campaign-reports?mode=scout');
+    ], '/campaign-reports/scout');
 
     expect(await screen.findByText('Scout dataset unavailable')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
@@ -1110,7 +1122,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
         maxUsageCount: 1,
       } as MockedResponse,
       scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()]),
-    ], '/campaign-reports?mode=scout');
+    ], '/campaign-reports/scout');
 
     expect(await screen.findByText('Orders service unavailable')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
@@ -1120,7 +1132,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
   });
 
   test('renders the participant-safe happy path with approved credits and no finalization data', async () => {
-    renderPage(scoutModeMocks({}, scoutHappyOrders()), '/campaign-reports?mode=scout');
+    renderPage(scoutModeMocks({}, scoutHappyOrders()), '/campaign-reports/scout');
 
     expect(await screen.findByTestId('scout-report-generated-at')).toBeInTheDocument();
     // 1800 + 600 cents of individual sales, 1200 cents of approved credits.
@@ -1156,7 +1168,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
       profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()]),
       datasetMock,
       scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()]),
-    ], '/campaign-reports?mode=scout');
+    ], '/campaign-reports/scout');
 
     const firstGeneratedAt = await screen.findByTestId('scout-report-generated-at');
     const firstText = firstGeneratedAt.textContent ?? '';
@@ -1175,7 +1187,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
         scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()], null, 'scout-page-2'),
         scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder({ orderId: 'order-2', totalAmountCents: 600 })], 'scout-page-2', null),
       ],
-      '/campaign-reports?mode=scout',
+      '/campaign-reports/scout',
     );
 
     expect(await screen.findByTestId('scout-report-generated-at')).toBeInTheDocument();
@@ -1202,7 +1214,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
           },
         },
       ],
-      '/campaign-reports?mode=scout',
+      '/campaign-reports/scout',
     );
 
     expect(await screen.findByText(/Scout orders GraphQL failure/)).toBeInTheDocument();
@@ -1238,7 +1250,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
         scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
         scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()]),
       ],
-      '/campaign-reports?mode=scout',
+      '/campaign-reports/scout',
     );
 
     await screen.findByTestId('scout-report-generated-at');
@@ -1261,7 +1273,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
           maxUsageCount: 1,
         } as MockedResponse,
       ],
-      '/campaign-reports?mode=scout',
+      '/campaign-reports/scout',
     );
 
     expect(await screen.findByText(/Failed to load seller profiles: Shares unavailable/)).toBeInTheDocument();
@@ -1278,7 +1290,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
         scoutDatasetMock(SCOUT_CAMPAIGN_ID, makeScoutDataset()),
         scoutOrdersMock(SCOUT_CAMPAIGN_ID, [makeScoutOrder()]),
       ],
-      '/campaign-reports?mode=scout',
+      '/campaign-reports/scout',
     );
 
     await screen.findByTestId('scout-report-generated-at');
@@ -1295,7 +1307,7 @@ describe('CampaignReportsPage — My Scout Report mode', () => {
         profileCampaignsMock(PROFILE_ID, [makeProfileCampaign()], undefined, 'loop-tok'),
         profileCampaignsMock(PROFILE_ID, [], 'loop-tok', 'loop-tok'),
       ],
-      '/campaign-reports?mode=scout',
+      '/campaign-reports/scout',
     );
 
     expect(await screen.findByText(/Cyclic campaign pagination: "loop-tok"/)).toBeInTheDocument();

@@ -183,29 +183,38 @@ class ShowAndSellSalesPage(BasePage):
     def goto_campaign(self, unit_id: str, unit_campaign_id: str) -> None:
         """Navigate to the unit campaign detail page and wait for content to load.
 
-        Both ids are URL-encoded so identifiers containing ``#`` are
-        transmitted correctly (the same pattern as
-        :mod:`tests.e2e.pages.show_and_sell_page`).
+        The unit campaign id is reduced to its BARE UUID segment
+        (``rsplit("#", 1)[-1]``) — the canonical clean URL shape
+        (``/units/:unitId/campaigns/:unitCampaignId``); the page re-composes
+        the ``UC#`` composite internally, so the URL never carries the prefix
+        or its ``UC%23`` encoding.  The unit id is URL-encoded as-is.
 
         Args:
             unit_id: Raw unit identifier string.
-            unit_campaign_id: Raw unit campaign identifier string.
+            unit_campaign_id: Raw unit campaign identifier string — bare UUID
+                or ``UC#`` composite; the bare UUID segment is used.
         """
         enc_unit = urllib.parse.quote(unit_id, safe="")
-        enc_campaign = urllib.parse.quote(unit_campaign_id, safe="")
+        bare_campaign = unit_campaign_id.rsplit("#", 1)[-1]
+        enc_campaign = urllib.parse.quote(bare_campaign, safe="")
         self.navigate(f"/units/{enc_unit}/campaigns/{enc_campaign}")
         self.wait_for_loading()
 
     def goto_event(self, unit_id: str, unit_campaign_id: str, show_and_sell_id: str) -> None:
         """Navigate to one event's schedule page and wait for content to load.
 
+        The unit campaign id is reduced to its BARE UUID segment (the same
+        clean-URL normalization as :meth:`goto_campaign`).
+
         Args:
             unit_id: Raw unit identifier string.
-            unit_campaign_id: Raw unit campaign identifier string.
+            unit_campaign_id: Raw unit campaign identifier string — bare UUID
+                or ``UC#`` composite; the bare UUID segment is used.
             show_and_sell_id: The event's id (as returned by :meth:`create_event`).
         """
         enc_unit = urllib.parse.quote(unit_id, safe="")
-        enc_campaign = urllib.parse.quote(unit_campaign_id, safe="")
+        bare_campaign = unit_campaign_id.rsplit("#", 1)[-1]
+        enc_campaign = urllib.parse.quote(bare_campaign, safe="")
         enc_event = urllib.parse.quote(show_and_sell_id, safe="")
         self.navigate(f"/units/{enc_unit}/campaigns/{enc_campaign}/show-sells/{enc_event}")
         self.wait_for_loading()

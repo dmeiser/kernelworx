@@ -15,7 +15,10 @@
  *
  * `buildJoinInviteUrl` mints the canonical invite URL encoded into the join QR
  * code shown to unit admins, so the QR, the visible code, and the copied link
- * all describe the same `/join?code=...` destination.
+ * all describe the same `/join/<code>` destination — a clean slash-based path
+ * with no query string. Legacy `/join?code=...` links (printed QRs minted
+ * before the clean-URL rollout) keep working: the join page redirects them
+ * into the canonical path.
  */
 
 // cspell:ignore joinability
@@ -194,12 +197,14 @@ export const buildJoinSuccessMessage = (campaignName?: string | null): string =>
 
 /**
  * The canonical join invite URL for a join code: the site's own origin plus
- * the `/join` route with the code pre-filled. The QR code encodes exactly this
- * URL, so scanning it lands on the join workflow with the code already looked
- * up. Trailing slashes on the origin are collapsed so the URL never doubles.
+ * the `/join/<code>` route with the code as a clean path segment — zero query
+ * strings, so the URL stays canonical and scannable. The QR code encodes
+ * exactly this URL, so scanning it lands on the join workflow with the code
+ * already looked up. Trailing slashes on the origin are collapsed so the URL
+ * never doubles.
  */
 export const buildJoinInviteUrl = (origin: string, joinCode: string): string => {
   const trimmedOrigin = origin.trim().replace(/\/+$/, '');
   const trimmedCode = trimCode(joinCode);
-  return `${trimmedOrigin}/join?code=${encodeURIComponent(trimmedCode)}`;
+  return `${trimmedOrigin}/join/${encodeURIComponent(trimmedCode)}`;
 };

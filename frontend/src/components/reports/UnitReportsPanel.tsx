@@ -132,37 +132,54 @@ const ReportHeaderBar: React.FC<{ title: string; generatedAt: string; onRefresh:
 );
 
 interface DisplayTableProps {
+  /** The quiet section heading above the table (and inside its empty note). */
+  title: string;
   headers: string[];
   rows: (string | number)[][];
   emptyMessage: string;
   ariaLabel: string;
 }
 
-/** One report table on screen: header row, data rows, or a clear empty state. */
-const DisplayTable: React.FC<DisplayTableProps> = ({ headers, rows, emptyMessage, ariaLabel }) =>
+/**
+ * One report table on screen: a quiet section heading above the table, or —
+ * when there is nothing to show yet — a muted outlined note carrying the same
+ * heading and the empty message. Deliberately never an `Alert`: a missing
+ * report section is quiet information, not a warning banner.
+ */
+const DisplayTable: React.FC<DisplayTableProps> = ({ title, headers, rows, emptyMessage, ariaLabel }) =>
   rows.length === 0 ? (
-    <Alert severity="info">{emptyMessage}</Alert>
+    <Paper variant="outlined" sx={{ p: 2 }}>
+      <Typography variant="subtitle2">{title}</Typography>
+      <Typography variant="body2" color="text.secondary">
+        {emptyMessage}
+      </Typography>
+    </Paper>
   ) : (
-    <TableContainer>
-      <Table size="small" aria-label={ariaLabel}>
-        <TableHead>
-          <TableRow>
-            {headers.map((header) => (
-              <TableCell key={header}>{header}</TableCell>
-            ))}
-          </TableRow>
-        </TableHead>
-        <TableBody>
-          {rows.map((row, rowIndex) => (
-            <TableRow key={rowIndex}>
-              {row.map((cell, cellIndex) => (
-                <TableCell key={cellIndex}>{cell}</TableCell>
+    <>
+      <Typography variant="subtitle2" sx={{ mb: 1 }}>
+        {title}
+      </Typography>
+      <TableContainer>
+        <Table size="small" aria-label={ariaLabel}>
+          <TableHead>
+            <TableRow>
+              {headers.map((header) => (
+                <TableCell key={header}>{header}</TableCell>
               ))}
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </TableContainer>
+          </TableHead>
+          <TableBody>
+            {rows.map((row, rowIndex) => (
+              <TableRow key={rowIndex}>
+                {row.map((cell, cellIndex) => (
+                  <TableCell key={cellIndex}>{cell}</TableCell>
+                ))}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </TableContainer>
+    </>
   );
 
 /** One event's payment-method breakdown as `Name: $amount` pairs, sorted by name. */
@@ -216,6 +233,7 @@ const ShowSellReportTab: React.FC<ShowSellReportTabProps> = ({ dataset, onDownlo
         <Chip label={`Confirmed Minutes: ${report.totals.totalConfirmedMinutes}`} variant="outlined" />
       </Stack>
       <DisplayTable
+        title="Show & Sell events"
         headers={SHOW_SELL_DISPLAY_HEADERS}
         rows={showSellDisplayRows(report.events)}
         emptyMessage="No Show & Sell events yet."
@@ -295,12 +313,14 @@ const SellerReportTab: React.FC<SellerReportTabProps> = ({ dataset, orderLines, 
         <Chip label={`Grand Total: ${formatCents(report.totals.grandTotalCents)}`} variant="outlined" />
       </Stack>
       <DisplayTable
+        title="Seller summaries"
         headers={SELLER_SUMMARY_HEADERS}
         rows={sellerSummaryRows(report.scouts)}
         emptyMessage="No sellers or orders yet."
         ariaLabel="Seller summaries"
       />
       <DisplayTable
+        title="Order details"
         headers={ORDER_DETAILS_HEADERS}
         rows={orderDetailRows(report.orderDetails)}
         emptyMessage="No order details yet."
@@ -409,12 +429,14 @@ const InventoryReportTab: React.FC<InventoryReportTabProps> = ({ dataset, onDown
         variant="outlined"
       />
       <DisplayTable
+        title="Product inventory and council needs"
         headers={inventoryDisplayHeaders(report.primaryBasis)}
         rows={inventoryDisplayRows(report.products)}
         emptyMessage="No inventory positions yet."
         ariaLabel="Product inventory and council needs"
       />
       <DisplayTable
+        title="Scout custody"
         headers={report.custodyTable.headers}
         rows={report.custodyTable.rows}
         emptyMessage="No scout custody yet."
@@ -512,6 +534,7 @@ const WeOweReportTab: React.FC<WeOweReportTabProps> = ({ dataset, onDownloadXlsx
         <Chip label={`Total Value: ${formatCents(report.totals.totalValueCents)}`} variant="outlined" />
       </Stack>
       <DisplayTable
+        title="We owe obligations"
         headers={WE_OWE_DISPLAY_HEADERS}
         rows={weOweDisplayRows(report.rows)}
         emptyMessage="No We Owe obligations matching this filter."

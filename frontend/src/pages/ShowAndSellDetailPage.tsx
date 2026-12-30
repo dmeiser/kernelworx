@@ -2,16 +2,21 @@
  * ShowAndSellDetailPage - one Show & Sell event's admin schedule view
  * (Show & Sell, slice 3).
  *
- * Decodes the route's :unitId, :unitCampaignId, and :showAndSellId, fetches
+ * Decodes the route's :unitId, :unitCampaignId (the bare campaign UUID — the
+ * UC#<unitId>#<campaignUuid> database composite is reconstructed with
+ * `ensureUnitCampaignId`, so no internal prefix ever reaches the URL), and
+ * :showAndSellId, fetches
  * GET_UNIT (for the unit's display name, the campaign's metadata, and its
  * active roster), UNIT_CAMPAIGN_INVENTORY (the positions the allocations
  * section edits against), and SHOW_AND_SELL_DATASET (network-only, refetched
  * after event writes), and renders the event through five MUI tabs in
  * workflow order: Allocations, Slots & Signups, Work Confirmation, Sales
- * Desk, and Finalization & Reopen. The active tab is persisted in the ?tab=
- * URL search parameter, so a hard refresh or a shared link lands on the exact
- * tab. Breadcrumbs lead back to /units, the unit, and the unit campaign; the
- * header carries the event's location name, its
+ * Desk, and Finalization & Reopen. The active tab is persisted in the URL as
+ * a clean path segment (/units/:unitId/campaigns/:unitCampaignId/show-sells/
+ * :showAndSellId/:tab — zero query strings), so a hard refresh or a shared
+ * link lands on the exact tab. Legacy `?tab=` links are silently redirected
+ * into the canonical path. Breadcrumbs lead back to /units, the unit, and
+ * the unit campaign; the header carries the event's location name, its
  * start-end window in the unit's timezone (plus the address when set), a back
  * button to the campaign, the event's effective status as a chip, and a
  * "Printable Sheets" button that opens the printable Sales Sheet / Payment
@@ -19,7 +24,7 @@
  */
 
 import React, { useState, type SyntheticEvent } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams, Navigate } from 'react-router-dom';
 import { useQuery } from '@apollo/client/react';
 import { Box, Button, Stack, Tabs, Tab, Chip } from '@mui/material';
 import {
@@ -33,6 +38,7 @@ import {
 import { GET_UNIT } from '../lib/unitGraphql';
 import { UNIT_CAMPAIGN_INVENTORY } from '../lib/inventoryGraphql';
 import { SHOW_AND_SELL_DATASET } from '../lib/showAndSellGraphql';
+import { ensureUnitCampaignId, toUnitCampaignUrlId } from '../lib/ids';
 import { PageHeader } from '../components/PageHeader';
 import { LoadingState } from '../components/LoadingState';
 import { ErrorAlert } from '../components/ErrorAlert';
@@ -65,19 +71,58 @@ type EventRow = DatasetRow['event'];
 /** The five tab identifiers; the order here is the tab order on screen. */
 type ScheduleTabValue = 'allocations' | 'slots' | 'work' | 'sales' | 'finalization';
 
-/** The valid ?tab= values; the first is the fallback for missing/invalid ones. */
+/** The valid :tab path segments; the first is the fallback for missing/invalid ones. */
 const SCHEDULE_TAB_VALUES = ['allocations', 'slots', 'work', 'sales', 'finalization'] as const;
 
-/** The tab from the URL: a valid ?tab= value, else the allocations fallback. */
-const parseScheduleTab = (raw: string | null): ScheduleTabValue =>
+/** The tab from the URL: a valid :tab path segment, else the allocations fallback. */
+const parseScheduleTab = (raw: string | undefined): ScheduleTabValue =>
   SCHEDULE_TAB_VALUES.find((value) => value === raw) ?? 'allocations';
+
+/** The clean tab segment for a legacy ?tab= URL value. Returns null when the
+ * path already names a tab (path wins) or no legacy tab is present. */
+const legacyTabSegment = (searchParams: URLSearchParams, tabParam: string | undefined): string | null => {
+  if (tabParam !== undefined) {
+    return null;
+  }
+  const legacyTab = (searchParams.get('tab') ?? '').trim();
+  return legacyTab === '' ? null : legacyTab;
+};
 
 /** Decodes a route param, falling back to the empty string when absent. */
 const decodeUrlParam = (encoded: string | undefined): string => (encoded ? decodeURIComponent(encoded) : '');
 
-/** The unit campaign page this event's breadcrumbs and back button lead to. */
+/**
+ * The canonical event URL a legacy bookmark redirects to, or null when the
+ * URL is already canonical: both `?tab=` links and `UC%23<unitId>#<uuid>`
+ * composite campaign bookmarks land on the bare-UUID path, keeping the
+ * active tab as the `:tab` segment when one is present (the path segment wins
+ * over the legacy `?tab=` query, and no segment is invented when neither is
+ * present). Pure URL normalization — the redirect target never depends on
+ * query results.
+ */
+const canonicalBookmarkRedirect = (
+  unitId: string,
+  unitCampaignId: string,
+  showAndSellId: string,
+  rawCampaignParam: string | undefined,
+  tabParam: string | undefined,
+  searchParams: URLSearchParams,
+): string | null => {
+  const legacyTab = legacyTabSegment(searchParams, tabParam);
+  const campaignIsCanonical = decodeUrlParam(rawCampaignParam) === toUnitCampaignUrlId(unitCampaignId);
+  if (campaignIsCanonical && legacyTab === null) {
+    return null;
+  }
+  const tabSegment = tabParam ?? legacyTab;
+  const suffix = tabSegment === null ? '' : `/${encodeURIComponent(tabSegment)}`;
+  const basePath = `/units/${encodeURIComponent(unitId)}/campaigns/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}/show-sells/${encodeURIComponent(showAndSellId)}`;
+  return `${basePath}${suffix}`;
+};
+
+/** The unit campaign page this event's breadcrumbs and back button lead to:
+ * the bare campaign UUID segment (never the UC# composite). */
 const campaignPath = (unitId: string, unitCampaignId: string): string =>
-  `/units/${unitId}/campaigns/${encodeURIComponent(unitCampaignId)}`;
+  `/units/${unitId}/campaigns/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}`;
 
 /** Friendly unit title: the displayName, or "Type Number". */
 const getUnitDisplayName = (unit: GqlUnitFieldsFragment): string =>
@@ -303,6 +348,8 @@ interface EventDetailViewProps {
   campaign: GqlUnitCampaign;
   inventory: InventorySnapshot;
   dataset: DatasetRow;
+  tab: ScheduleTabValue;
+  onTabChange: (event: SyntheticEvent, newValue: string) => void;
   onBackToUnits: () => void;
   onBackToUnit: () => void;
   onBackToCampaign: () => void;
@@ -315,25 +362,17 @@ const EventDetailView: React.FC<EventDetailViewProps> = ({
   campaign,
   inventory,
   dataset,
+  tab,
+  onTabChange,
   onBackToUnits,
   onBackToUnit,
   onBackToCampaign,
   refetchAll,
 }) => {
-  const [searchParams, setSearchParams] = useSearchParams();
   const [printOpen, setPrintOpen] = useState(false);
-  const tab = parseScheduleTab(searchParams.get('tab'));
 
   const event = dataset.event;
   const roster = getActiveRoster(campaign);
-
-  // The tab lives in the URL (?tab=...) so refreshes and links preserve it;
-  // any other query parameters survive the update untouched.
-  const handleTabChange = (_event: SyntheticEvent, newValue: string) => {
-    const nextParams = new URLSearchParams(searchParams);
-    nextParams.set('tab', newValue);
-    setSearchParams(nextParams);
-  };
 
   const openPrintableSheets = () => setPrintOpen(true);
 
@@ -364,7 +403,7 @@ const EventDetailView: React.FC<EventDetailViewProps> = ({
           </Stack>
         }
       />
-      <ScheduleTabs tabValue={tab} onTabChange={handleTabChange} />
+      <ScheduleTabs tabValue={tab} onTabChange={onTabChange} />
       <ScheduleSections
         tab={tab}
         event={event}
@@ -386,11 +425,16 @@ const EventDetailView: React.FC<EventDetailViewProps> = ({
 };
 
 export const ShowAndSellDetailPage: React.FC = () => {
-  const params = useParams<{ unitId?: string; unitCampaignId?: string; showAndSellId?: string }>();
+  const params = useParams<{ unitId?: string; unitCampaignId?: string; showAndSellId?: string; tab?: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const unitId = decodeUrlParam(params.unitId);
-  const unitCampaignId = decodeUrlParam(params.unitCampaignId);
+  // The route carries the bare campaign UUID; reconstruct the UC#<unitId>#<uuid>
+  // database composite for every GraphQL query and the dataset route match, so
+  // the internal prefix never appears in the URL.
+  const unitCampaignId = ensureUnitCampaignId(unitId, decodeUrlParam(params.unitCampaignId));
   const showAndSellId = decodeUrlParam(params.showAndSellId);
+  const tab = parseScheduleTab(params.tab);
 
   const unitQuery = useQuery<{ unit: GqlUnitFieldsFragment | null }>(GET_UNIT, {
     variables: { unitId },
@@ -404,6 +448,16 @@ export const ShowAndSellDetailPage: React.FC = () => {
     variables: { showAndSellId },
     fetchPolicy: 'network-only',
   });
+
+  // Legacy bookmarks keep working: redirect once, silently, into the
+  // canonical clean path (replace, so Back does not bounce between the two
+  // spellings) — `?tab=` links AND `UC%23<unitId>#<uuid>` composite campaign
+  // segments, which would otherwise linger in the address bar until a tab is
+  // clicked. Pure URL normalization — independent of the query results.
+  const canonicalRedirect = canonicalBookmarkRedirect(unitId, unitCampaignId, showAndSellId, params.unitCampaignId, params.tab, searchParams);
+  if (canonicalRedirect !== null) {
+    return <Navigate to={canonicalRedirect} replace />;
+  }
 
   const unit = queriedUnit(unitQuery.data);
   const campaign = findUnitCampaign(unit, unitCampaignId);
@@ -443,6 +497,17 @@ export const ShowAndSellDetailPage: React.FC = () => {
       campaign={pieces.campaign}
       inventory={pieces.inventory}
       dataset={pieces.dataset}
+      tab={tab}
+      // The tab lives in the URL as a clean path segment, so refreshes and
+      // links preserve it — zero query strings. The campaign segment is the
+      // bare UUID (toUnitCampaignUrlId strips any composite prefix), never
+      // the UC# form.
+      onTabChange={(_event: SyntheticEvent, newValue: string) => {
+        void navigate(
+          `/units/${unitId}/campaigns/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}/show-sells/${encodeURIComponent(showAndSellId)}/${newValue}`,
+          { replace: true },
+        );
+      }}
       onBackToUnits={() => {
         void navigate('/units');
       }}

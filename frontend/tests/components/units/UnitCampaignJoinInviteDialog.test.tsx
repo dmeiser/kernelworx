@@ -4,7 +4,7 @@
  * The join-invite presentation shown to unit admins. Coverage:
  * - the QR payload: the `qrcode` module is mocked to capture the exact text
  *   handed to `toDataURL`, proving the QR encodes the canonical invite URL
- *   (`{origin}/join?code={joinCode}`) — the same URL the visible link shows
+ *   (`{origin}/join/{joinCode}`) — the same URL the visible link shows
  *   and the Copy Link action copies (the real encode/decode round trip lives
  *   in tests/lib/unitCampaignJoinQrPayload.test.ts);
  * - the visible join code and invite link, plus the Copy Code / Copy Link
@@ -60,7 +60,7 @@ const makeCampaign = (overrides: Partial<UnitCampaign> = {}): UnitCampaign => ({
 const renderDialog = (campaign: UnitCampaign | null, onClose = vi.fn()) =>
   render(<UnitCampaignJoinInviteDialog campaign={campaign} onClose={onClose} />);
 
-const expectedInviteUrl = (joinCode: string) => `${window.location.origin}/join?code=${joinCode}`;
+const expectedInviteUrl = (joinCode: string) => `${window.location.origin}/join/${joinCode}`;
 
 describe('UnitCampaignJoinInviteDialog', () => {
   beforeEach(() => {

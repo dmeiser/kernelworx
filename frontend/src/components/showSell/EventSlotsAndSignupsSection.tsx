@@ -12,6 +12,9 @@
  * with `expectedVersion: signup.version`).
  *
  * While the event is not FINALIZED/CANCELLED the header offers "Add Slot"
+ * and "Generate Slots" (the bulk dialog: slot length, capacity, an opt-in
+ * shorter final slot, and a live preview of the exact windows, submitted as
+ * ONE CREATE_SHOW_AND_SELL_SLOTS mutation under the event's expectedVersion)
  * and every slot offers "Edit Slot" (both UPSERT_SHOW_AND_SELL_SLOT, the
  * edit carrying `slotId` + `expectedSlotVersion: slot.version`), "Delete
  * Slot" (disabled while `activeCount > 0`; DELETE_SHOW_AND_SELL_SLOT), and
@@ -49,14 +52,17 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  FormControlLabel,
   MenuItem,
   Stack,
+  Switch,
   TextField,
   Typography,
 } from '@mui/material';
 
 import {
   UPSERT_SHOW_AND_SELL_SLOT,
+  CREATE_SHOW_AND_SELL_SLOTS,
   DELETE_SHOW_AND_SELL_SLOT,
   SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
   CANCEL_SHOW_AND_SELL_SIGNUP,
@@ -77,6 +83,8 @@ import type {
   GqlDeleteShowAndSellSlotMutation,
   GqlSignupScoutForShowAndSellSlotMutation,
   GqlCancelShowAndSellSignupMutation,
+  GqlCreateShowAndSellSlotsMutation,
+  GqlCreateShowAndSellSlotsMutationVariables,
 } from '../../types';
 
 type SlotRow = GqlShowAndSellFieldsFragment['slots'][number];
@@ -762,6 +770,434 @@ const SlotDialogs: React.FC<SlotDialogsProps> = ({
   </>
 );
 
+// ---------------------------------------------------------------------------
+// Bulk slot creation (the Generate Slots dialog)
+// ---------------------------------------------------------------------------
+
+/** The per-event slot cap the backend enforces; bulk generation refuses to exceed it. */
+const MAX_SLOTS = 20;
+
+/** The bulk generator's slot-length choices; Custom reveals the numeric Minutes field. */
+const BULK_SLOT_LENGTH_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '30', label: '30 minutes' },
+  { value: '60', label: '1 hour' },
+  { value: '90', label: '1.5 hours' },
+  { value: '120', label: '2 hours' },
+  { value: '180', label: '3 hours' },
+  { value: 'custom', label: 'Custom' },
+];
+/** The default slot length (2 hours) and the default per-slot capacity (2). */
+const DEFAULT_BULK_SLOT_LENGTH = '120';
+const DEFAULT_BULK_CAPACITY = '2';
+
+/** One generated slot: a whole-minute UTC window plus its capacity. */
+interface BulkSlot {
+  startAt: string;
+  endAt: string;
+  capacity: number;
+}
+
+/**
+ * The bulk plan: the slots that would be created (plus whether the window
+ * leaves a remainder a shorter final slot could cover), or the validation
+ * refusal shown inline while the inputs cannot produce a valid plan.
+ */
+type BulkSlotPlan = { ok: true; slots: BulkSlot[]; hasRemainder: boolean } | { ok: false; error: string };
+
+/** Everything the bulk plan reads: the dialog's inputs plus the event's window and slot count. */
+interface BulkPlanInput {
+  startRaw: string;
+  endRaw: string;
+  windowUntouched: boolean;
+  lengthChoice: string;
+  customMinutesRaw: string;
+  capacityRaw: string;
+  includeShorterFinal: boolean;
+  eventStartAt: string;
+  eventEndAt: string;
+  unitTimezone: string;
+  existingSlots: number;
+}
+
+/** The custom slot length in minutes, or null when it is not a whole number from 15 to 720. */
+const parseCustomMinutes = (raw: string): number | null => {
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 15 || value > 720) {
+    return null;
+  }
+  return value;
+};
+
+/** The validated slot length (minutes) and per-slot capacity, or the first refusal. */
+const bulkNumbers = (
+  lengthChoice: string,
+  customMinutesRaw: string,
+  capacityRaw: string,
+): { durationMinutes: number; capacity: number } | { error: string } => {
+  const durationMinutes = lengthChoice === 'custom' ? parseCustomMinutes(customMinutesRaw) : Number(lengthChoice);
+  if (durationMinutes === null) {
+    return { error: 'Custom slot length must be a whole number of minutes from 15 to 720.' };
+  }
+  const capacity = parseCapacity(capacityRaw);
+  if (capacity === null) {
+    return { error: 'Capacity per slot must be a whole number from 1 to 100.' };
+  }
+  return { durationMinutes, capacity };
+};
+
+/**
+ * The raw epoch-ms endpoints: the EVENT's own instants when the inputs are
+ * untouched (a legacy multi-day event still generates cleanly even though
+ * time-only inputs cannot express its second day), else the resolved wall
+ * times on the event's start date — null when a wall time does not exist in
+ * the unit's zone.
+ */
+const bulkEndpointCandidates = (input: BulkPlanInput): { startMs: number; endMs: number } | null => {
+  if (input.windowUntouched) {
+    return { startMs: Date.parse(input.eventStartAt), endMs: Date.parse(input.eventEndAt) };
+  }
+  const eventDate = wallClockInTimezone(input.eventStartAt, input.unitTimezone).date;
+  const startIso = instantFromWallClock(eventDate, input.startRaw, input.unitTimezone);
+  const endIso = instantFromWallClock(eventDate, input.endRaw, input.unitTimezone);
+  return startIso === null || endIso === null ? null : { startMs: Date.parse(startIso), endMs: Date.parse(endIso) };
+};
+
+/**
+ * The validated window endpoints, or the refusal: unparseable wall times, a
+ * non-increasing window, or windows outside the event — the same containment
+ * contract the single-slot dialog enforces, so a touched bulk window can
+ * never schedule outside [event.startAt, event.endAt].
+ */
+const resolveBulkWindow = (input: BulkPlanInput): { startMs: number; endMs: number } | { error: string } => {
+  const endpoints = bulkEndpointCandidates(input);
+  if (endpoints === null) {
+    return { error: 'Enter a valid start and end time for the slots.' };
+  }
+  if (endpoints.endMs <= endpoints.startMs) {
+    return { error: 'The end time must be after the start time.' };
+  }
+  if (endpoints.startMs < Date.parse(input.eventStartAt) || endpoints.endMs > Date.parse(input.eventEndAt)) {
+    return { error: 'The slot windows must be within the Show & Sell start and end times.' };
+  }
+  return endpoints;
+};
+
+/**
+ * The planned slot windows as epoch-ms spans: whole-length steps from the
+ * window start (DST-safe in UTC epoch ms, always inside the event window,
+ * whole-minute spans), plus the shorter final slot when opted in and the
+ * window leaves a remainder.
+ */
+const bulkSlotSpansMs = (
+  window: { startMs: number; endMs: number },
+  durationMs: number,
+  includeShorterFinal: boolean,
+): Array<{ startMs: number; endMs: number }> => {
+  const spans: Array<{ startMs: number; endMs: number }> = [];
+  const fullCount = Math.floor((window.endMs - window.startMs) / durationMs);
+  for (let index = 0; index < fullCount; index += 1) {
+    const startMs = window.startMs + index * durationMs;
+    spans.push({ startMs, endMs: startMs + durationMs });
+  }
+  const lastFullEndMs = window.startMs + fullCount * durationMs;
+  if (includeShorterFinal && window.endMs > lastFullEndMs) {
+    spans.push({ startMs: lastFullEndMs, endMs: window.endMs });
+  }
+  return spans;
+};
+
+/** The bulk validation refusal for the planned slot count, or null when it fits the window and the 20-slot cap. */
+const bulkCountError = (count: number, existingSlots: number): string | null => {
+  if (count === 0) {
+    return 'The window is shorter than one slot. Choose a shorter slot length or a longer window.';
+  }
+  const remainingRoom = MAX_SLOTS - existingSlots;
+  if (count > remainingRoom) {
+    const noun = remainingRoom === 1 ? 'slot fits' : 'slots fit';
+    return `Only ${remainingRoom} more ${noun} under the ${MAX_SLOTS}-slot event limit.`;
+  }
+  return null;
+};
+
+/** The bulk plan: the exact slots the mutation would create, or the inline validation refusal. */
+const planBulkSlots = (input: BulkPlanInput): BulkSlotPlan => {
+  const numbers = bulkNumbers(input.lengthChoice, input.customMinutesRaw, input.capacityRaw);
+  if ('error' in numbers) {
+    return { ok: false, error: numbers.error };
+  }
+  const window = resolveBulkWindow(input);
+  if ('error' in window) {
+    return { ok: false, error: window.error };
+  }
+  const durationMs = numbers.durationMinutes * 60_000;
+  const spans = bulkSlotSpansMs(window, durationMs, input.includeShorterFinal);
+  const countError = bulkCountError(spans.length, input.existingSlots);
+  if (countError !== null) {
+    return { ok: false, error: countError };
+  }
+  const slots = spans.map((span) => ({
+    startAt: new Date(span.startMs).toISOString(),
+    endAt: new Date(span.endMs).toISOString(),
+    capacity: numbers.capacity,
+  }));
+  const hasRemainder = (window.endMs - window.startMs) % durationMs !== 0;
+  return { ok: true, slots, hasRemainder };
+};
+
+/** The slot-length select; Custom reveals the numeric Minutes field (15..720). */
+const SlotLengthField: React.FC<{
+  lengthChoice: string;
+  customMinutesRaw: string;
+  isLoading: boolean;
+  onLengthChoiceChange: (value: string) => void;
+  onCustomMinutesChange: (value: string) => void;
+}> = ({ lengthChoice, customMinutesRaw, isLoading, onLengthChoiceChange, onCustomMinutesChange }) => (
+  <>
+    <TextField
+      select
+      label="Slot Length"
+      value={lengthChoice}
+      onChange={(change) => onLengthChoiceChange(change.target.value)}
+      disabled={isLoading}
+    >
+      {BULK_SLOT_LENGTH_OPTIONS.map((option) => (
+        <MenuItem key={option.value} value={option.value}>
+          {option.label}
+        </MenuItem>
+      ))}
+    </TextField>
+    {lengthChoice === 'custom' && (
+      <TextField
+        label="Minutes"
+        type="number"
+        value={customMinutesRaw}
+        onChange={(change) => onCustomMinutesChange(change.target.value)}
+        disabled={isLoading}
+        required
+        inputProps={{ min: 15, max: 720 }}
+      />
+    )}
+  </>
+);
+
+/**
+ * The live preview: the planned slot count with a compact chip per formatted
+ * window, or the inline validation message while the inputs cannot produce a
+ * valid plan (submit stays disabled then).
+ */
+const BulkSlotPreview: React.FC<{ plan: BulkSlotPlan; unitTimezone: string }> = ({ plan, unitTimezone }) => {
+  if (!plan.ok) {
+    return (
+      <Typography variant="body2" color="error" data-testid="bulk-slots-validation">
+        {plan.error}
+      </Typography>
+    );
+  }
+  const count = plan.slots.length;
+  return (
+    <Stack spacing={1}>
+      <Typography variant="body2" data-testid="bulk-slots-preview-count">
+        {`${count} ${count === 1 ? 'slot' : 'slots'} will be created`}
+      </Typography>
+      <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ maxHeight: 180, overflowY: 'auto' }}>
+        {plan.slots.map((slot) => (
+          <Chip
+            key={slot.startAt}
+            size="small"
+            variant="outlined"
+            label={formatWindowInTimezone(slot.startAt, slot.endAt, unitTimezone)}
+          />
+        ))}
+      </Stack>
+    </Stack>
+  );
+};
+
+/** The opt-in trailing partial slot, offered only when the window leaves a remainder. */
+const FinalSlotToggle: React.FC<{
+  plan: BulkSlotPlan;
+  includeShorterFinal: boolean;
+  isLoading: boolean;
+  onChange: (checked: boolean) => void;
+}> = ({ plan, includeShorterFinal, isLoading, onChange }) =>
+  plan.ok && plan.hasRemainder ? (
+    <FormControlLabel
+      control={
+        <Switch checked={includeShorterFinal} onChange={(change) => onChange(change.target.checked)} disabled={isLoading} />
+      }
+      label="Include shorter final slot"
+    />
+  ) : null;
+
+/** The submit button: the planned count while the plan is valid, the generic label while it is not. */
+const BulkSubmitButton: React.FC<{ plan: BulkSlotPlan; isLoading: boolean; onSubmitClick: () => void }> = ({
+  plan,
+  isLoading,
+  onSubmitClick,
+}) => (
+  <Button onClick={onSubmitClick} variant="contained" disabled={isLoading || !plan.ok}>
+    {plan.ok ? `Create ${plan.slots.length} ${plan.slots.length === 1 ? 'Slot' : 'Slots'}` : 'Create Slots'}
+  </Button>
+);
+
+/**
+ * Runs one bulk-creation attempt: refuses an invalid plan, mints (or replays)
+ * the idempotency key for the exact payload, submits, closes on success, and
+ * returns the failure message (null on success) for the dialog's alert.
+ */
+const runBulkSubmission = async (
+  plan: BulkSlotPlan,
+  keyRef: React.MutableRefObject<{ fingerprint: string; key: string } | null>,
+  fingerprintPayload: unknown,
+  onSubmit: (slots: BulkSlot[], idempotencyKey: string) => Promise<void>,
+  onClose: () => void,
+): Promise<string | null> => {
+  if (!plan.ok) {
+    return 'Nothing to create yet.';
+  }
+  const idempotencyKey = resolveDialogKey(keyRef, fingerprintPayload);
+  try {
+    await onSubmit(plan.slots, idempotencyKey);
+    onClose();
+    return null;
+  } catch (caught) {
+    return caughtMessage(caught, 'Failed to generate slots.');
+  }
+};
+
+interface GenerateSlotsDialogProps {
+  event: GqlShowAndSellFieldsFragment;
+  unitTimezone: string;
+  existingSlots: number;
+  isLoading: boolean;
+  onClose: () => void;
+  onSubmit: (slots: BulkSlot[], idempotencyKey: string) => Promise<void>;
+}
+
+/**
+ * The Generate Slots dialog: start/end wall times (prefilled from the event's
+ * own wall clock in the unit's timezone), the slot length, the per-slot
+ * capacity, the opt-in shorter final slot, and the live preview of the exact
+ * windows the mutation would create. Untouched inputs generate from the
+ * event's full window — legacy multi-day events included — so the dialog
+ * never errors on an event its time-only inputs cannot fully express.
+ */
+const GenerateSlotsDialog: React.FC<GenerateSlotsDialogProps> = ({
+  event,
+  unitTimezone,
+  existingSlots,
+  isLoading,
+  onClose,
+  onSubmit,
+}) => {
+  const [startRaw, setStartRaw] = useState(wallClockInTimezone(event.startAt, unitTimezone).time);
+  const [endRaw, setEndRaw] = useState(wallClockInTimezone(event.endAt, unitTimezone).time);
+  const [windowTouched, setWindowTouched] = useState(false);
+  const [lengthChoice, setLengthChoice] = useState(DEFAULT_BULK_SLOT_LENGTH);
+  const [customMinutesRaw, setCustomMinutesRaw] = useState('');
+  const [capacityRaw, setCapacityRaw] = useState(DEFAULT_BULK_CAPACITY);
+  const [includeShorterFinal, setIncludeShorterFinal] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+
+  const plan = planBulkSlots({
+    startRaw,
+    endRaw,
+    windowUntouched: !windowTouched,
+    lengthChoice,
+    customMinutesRaw,
+    capacityRaw,
+    includeShorterFinal,
+    eventStartAt: event.startAt,
+    eventEndAt: event.endAt,
+    unitTimezone,
+    existingSlots,
+  });
+  const multiDay = wallClockInTimezone(event.startAt, unitTimezone).date !== wallClockInTimezone(event.endAt, unitTimezone).date;
+
+  const handleClose = (): void => {
+    if (!isLoading) {
+      onClose();
+    }
+  };
+
+  const handleWindowChange = (setter: (value: string) => void, value: string): void => {
+    setter(value);
+    setWindowTouched(true);
+  };
+
+  const handleSubmit = async (): Promise<void> => {
+    const failure = await runBulkSubmission(plan, idempotencyRef, { showAndSellId: event.showAndSellId, plan }, onSubmit, onClose);
+    setFormError(failure);
+  };
+
+  return (
+    <Dialog open onClose={handleClose} fullWidth>
+      <DialogTitle>Generate Slots</DialogTitle>
+      <DialogContent>
+        <Stack spacing={2} sx={{ pt: 1 }}>
+          {formError === null ? null : (
+            <Alert severity="error" onClose={() => setFormError(null)}>
+              {formError}
+            </Alert>
+          )}
+          <TextField
+            label="Start"
+            type="time"
+            value={startRaw}
+            onChange={(change) => handleWindowChange(setStartRaw, change.target.value)}
+            disabled={isLoading}
+            required
+            InputLabelProps={{ shrink: true }}
+          />
+          <TextField
+            label="End"
+            type="time"
+            value={endRaw}
+            onChange={(change) => handleWindowChange(setEndRaw, change.target.value)}
+            disabled={isLoading}
+            required
+            InputLabelProps={{ shrink: true }}
+          />
+          <SlotLengthField
+            lengthChoice={lengthChoice}
+            customMinutesRaw={customMinutesRaw}
+            isLoading={isLoading}
+            onLengthChoiceChange={setLengthChoice}
+            onCustomMinutesChange={setCustomMinutesRaw}
+          />
+          <TextField
+            label="Capacity per Slot"
+            type="number"
+            value={capacityRaw}
+            onChange={(change) => setCapacityRaw(change.target.value)}
+            disabled={isLoading}
+            required
+          />
+          <FinalSlotToggle
+            plan={plan}
+            includeShorterFinal={includeShorterFinal}
+            isLoading={isLoading}
+            onChange={setIncludeShorterFinal}
+          />
+          <BulkSlotPreview plan={plan} unitTimezone={unitTimezone} />
+          {multiDay && (
+            <Typography variant="body2" color="text.secondary">
+              This event spans multiple days. Slots follow the full event window until you adjust the start or end times.
+            </Typography>
+          )}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={handleClose} disabled={isLoading}>
+          Cancel
+        </Button>
+        <BulkSubmitButton plan={plan} isLoading={isLoading} onSubmitClick={() => { void handleSubmit(); }} />
+      </DialogActions>
+    </Dialog>
+  );
+};
+
 export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionProps> = ({
   event,
   unitTimezone,
@@ -773,6 +1209,7 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
   const editable = !locked;
 
   const [addOpen, setAddOpen] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [editSlot, setEditSlot] = useState<SlotRow | null>(null);
   const [signupSlot, setSignupSlot] = useState<SlotRow | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
@@ -790,6 +1227,10 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
     UPSERT_SHOW_AND_SELL_SLOT,
     { onError: handleDialogError },
   );
+  const [createSlots, { loading: creatingSlots }] = useMutation<
+    GqlCreateShowAndSellSlotsMutation,
+    GqlCreateShowAndSellSlotsMutationVariables
+  >(CREATE_SHOW_AND_SELL_SLOTS, { onError: handleDialogError });
   const [deleteSlot] = useMutation<GqlDeleteShowAndSellSlotMutation>(DELETE_SHOW_AND_SELL_SLOT, {
     onError: handleSectionError,
   });
@@ -845,6 +1286,20 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
     }
   };
 
+  const handleBulkSlotsSubmit = async (slots: BulkSlot[], idempotencyKey: string): Promise<void> => {
+    await createSlots({
+      variables: {
+        input: {
+          showAndSellId: event.showAndSellId,
+          expectedEventVersion: event.version,
+          idempotencyKey,
+          slots: slots.map(({ startAt, endAt, capacity }) => ({ startAt, endAt, capacity })),
+        },
+      },
+    });
+    onChanged();
+  };
+
   const handleSignupSubmit = async (
     slot: SlotRow,
     scout: RosterScout,
@@ -894,9 +1349,14 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
       <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
         <Typography variant="h6">Show &amp; Sell Slots &amp; Signups</Typography>
         {editable && (
-          <Button variant="outlined" onClick={() => setAddOpen(true)}>
-            Add Slot
-          </Button>
+          <Stack direction="row" spacing={1}>
+            <Button variant="outlined" onClick={() => setAddOpen(true)}>
+              Add Slot
+            </Button>
+            <Button variant="outlined" onClick={() => setBulkOpen(true)}>
+              Generate Slots
+            </Button>
+          </Stack>
         )}
       </Stack>
       <SlotList
@@ -928,6 +1388,16 @@ export const EventSlotsAndSignupsSection: React.FC<EventSlotsAndSignupsSectionPr
         onSubmitSlot={handleSlotSubmit}
         onSubmitSignup={handleSignupSubmit}
       />
+      {bulkOpen && (
+        <GenerateSlotsDialog
+          event={event}
+          unitTimezone={unitTimezone}
+          existingSlots={event.slots.length}
+          isLoading={creatingSlots}
+          onClose={() => setBulkOpen(false)}
+          onSubmit={handleBulkSlotsSubmit}
+        />
+      )}
     </Stack>
   );
 };

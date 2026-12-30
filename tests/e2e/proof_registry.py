@@ -87,7 +87,7 @@ class Route:
 # that equality in BOTH directions, so a stale or bogus token (the old
 # FLOW-INVENTORY / FLOW-UNIT-CAMPAIGN / FLOW-SS / FLOW-ORDERS class) fails CI
 # instead of shipping a false coverage claim.  FLOW-PROOF-ROUTES appears only
-# on the 22 routes REACHABILITY_PROOF_ROUTES lists — the ones the
+# on the 23 routes REACHABILITY_PROOF_ROUTES lists — the ones the
 # reachability file actually visits; every other route's claimants are the
 # flows with real business-depth evidence for it.
 # ---------------------------------------------------------------------------
@@ -143,6 +143,8 @@ AUTHED_ROUTES: tuple[Route, ...] = (
     ),
     Route("/catalogs/:catalogId/preview", "cognito", "FLOW-CATALOGS-09, FLOW-PROOF-ROUTES"),
     Route("/campaign-reports", "cognito", "FLOW-PROOF-ROUTES, FLOW-REPORTS"),
+    Route("/campaign-reports/:mode", "cognito", "FLOW-REPORTS, FLOW-SS-10"),
+    Route("/campaign-reports/unit/:unitId/:unitCampaignId", "cognito", "FLOW-REPORTS, FLOW-SS-10"),
     Route("/payment-methods", "cognito", "FLOW-PAYMENTS, FLOW-PROOF-ROUTES"),
     Route(
         "/units",
@@ -156,6 +158,12 @@ AUTHED_ROUTES: tuple[Route, ...] = (
         "FLOW-UNITS-04, FLOW-UNITS-08, FLOW-UNITS-09, FLOW-UNITS-12, FLOW-UNITS-15",
     ),
     Route(
+        "/units/:unitId/:tab",
+        "cognito",
+        "FLOW-INVENTORY-01, FLOW-PROOF-SEED, FLOW-SS-01, FLOW-UNIT-PAYMENTS, FLOW-UNITS-03, FLOW-UNITS-04, "
+        "FLOW-UNITS-09, FLOW-UNITS-12, FLOW-UNITS-15",
+    ),
+    Route(
         "/units/:unitId/campaigns/:unitCampaignId",
         "cognito",
         "FLOW-CONTROLS, FLOW-INVENTORY-04, FLOW-INVENTORY-05, FLOW-INVENTORY-06, FLOW-INVENTORY-07, "
@@ -163,22 +171,42 @@ AUTHED_ROUTES: tuple[Route, ...] = (
         "FLOW-OVERLAP, FLOW-PROOF-SEED, FLOW-SS-10, FLOW-SS-12, FLOW-SS-14, FLOW-UNIT-STOCK",
     ),
     Route(
+        "/units/:unitId/campaigns/:unitCampaignId/:tab",
+        "cognito",
+        "FLOW-CONTROLS, FLOW-INVENTORY-04, FLOW-INVENTORY-05, FLOW-INVENTORY-06, FLOW-INVENTORY-07, "
+        "FLOW-INVENTORY-08, FLOW-INVENTORY-10, FLOW-INVENTORY-11, FLOW-INVENTORY-12, FLOW-OVERLAP, "
+        "FLOW-PROOF-SEED, FLOW-SS-10, FLOW-SS-12, FLOW-SS-14, FLOW-UNIT-STOCK",
+    ),
+    Route(
         "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
         "cognito",
         "FLOW-SS-03, FLOW-SS-04, FLOW-SS-05, FLOW-SS-06, FLOW-SS-07, FLOW-SS-08, FLOW-SS-09, FLOW-SS-11, "
         "FLOW-SS-13, FLOW-SS-14",
     ),
-    Route("/campaigns/:campaignId/opportunities", "cognito", "FLOW-SS-04"),
+    Route(
+        "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab",
+        "cognito",
+        "FLOW-SS-04, FLOW-SS-05, FLOW-SS-06, FLOW-SS-07, FLOW-SS-08, FLOW-SS-09, FLOW-SS-11, FLOW-SS-14",
+    ),
+    Route("/show-sells", "cognito", "FLOW-PROOF-ROUTES, FLOW-SS-04"),
+    Route("/show-sells/:showAndSellId", "cognito", "FLOW-SS-04"),
     Route(
         "/join",
         "cognito",
         "FLOW-INVENTORY-03, FLOW-PROOF-ROUTES, FLOW-SS-02, FLOW-UNITS-13, FLOW-UNITS-14",
     ),
     Route(
+        "/join/:code",
+        "cognito",
+        "FLOW-INVENTORY-03, FLOW-SS-02, FLOW-UNITS-13, FLOW-UNITS-14",
+    ),
+    Route(
         "/accept-invite",
         "cognito",
         "FLOW-PROOF-ROUTES, FLOW-SHARE-01, FLOW-UNITS-05, FLOW-UNITS-06, FLOW-UNITS-07, FLOW-UNITS-16",
     ),
+    Route("/accept-invite/:mode", "cognito", "FLOW-UNITS-05, FLOW-UNITS-16"),
+    Route("/accept-invite/:mode/:code", "cognito", "FLOW-UNITS-05, FLOW-UNITS-16"),
     Route("/create-campaign", "cognito", "FLOW-CAMPAIGNS-02, FLOW-PROOF-ROUTES"),
     Route("/admin", "cognito+admin", "FLOW-ADMIN, FLOW-PROOF-ROUTES"),
     Route("/admin/user-data/:accountId", "cognito+admin", "FLOW-ADMIN-05, FLOW-PROOF-ROUTES"),
@@ -213,7 +241,7 @@ CATCH_ALL_ROUTE = Route("*", "public", "FLOW-PROOF-ROUTES")
 ALL_ROUTES: tuple[Route, ...] = PUBLIC_ROUTES + AUTHED_ROUTES + NESTED_CAMPAIGN_ROUTES + (CATCH_ALL_ROUTE,)
 
 #: The routes ``test_proof_route_reachability.py`` actually visits — the
-#: complete inventory of that file's navigation targets (22 entries, the
+#: complete inventory of that file's navigation targets (23 entries, the
 #: catch-all included).  FLOW-PROOF-ROUTES claims ONLY these: a reachability
 #: claim for a route the file never visits would be a false proof.  The
 #: public-order /o/ and /r/ pair, the seeded unit-campaign surfaces, and the
@@ -238,6 +266,7 @@ REACHABILITY_PROOF_ROUTES: tuple[str, ...] = (
     "/campaign-reports",
     "/payment-methods",
     "/units",
+    "/show-sells",
     "/join",
     "/accept-invite",
     "/create-campaign",
@@ -702,7 +731,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-UNITS-03",
         "Edit unit display name",
         "units",
-        ("/units/:unitId",),
+        ("/units/:unitId", "/units/:unitId/:tab"),
         ("test_smoke_unit_onboarding.py::test_edit_unit_display_name",),
         "proven",
         "",
@@ -711,7 +740,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-UNITS-04",
         "Create 16-char unit invite with expiry",
         "units",
-        ("/units/:unitId",),
+        ("/units/:unitId", "/units/:unitId/:tab"),
         ("test_smoke_unit_onboarding.py::test_create_unit_invite",),
         "proven",
         "",
@@ -720,7 +749,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-UNITS-05",
         "Redeem unit invite (contributor becomes admin)",
         "units",
-        ("/accept-invite",),
+        ("/accept-invite", "/accept-invite/:mode", "/accept-invite/:mode/:code"),
         ("test_smoke_unit_onboarding.py::test_contributor_redeems_unit_invite",),
         "proven",
         "",
@@ -756,7 +785,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-UNITS-09",
         "Sole admin cannot revoke own grant",
         "units",
-        ("/units/:unitId",),
+        ("/units/:unitId", "/units/:unitId/:tab"),
         ("test_smoke_unit_onboarding.py::test_sole_admin_cannot_revoke_own_grant",),
         "proven",
         "",
@@ -783,7 +812,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-UNITS-12",
         "Unit campaign exposes join code",
         "units",
-        ("/units/:unitId",),
+        ("/units/:unitId", "/units/:unitId/:tab"),
         (
             "test_smoke_unit_onboarding.py::test_create_unit_campaign_and_join_code",
             "test_smoke_unit_campaign_join.py::test_owner_creates_unit_and_campaign",
@@ -795,7 +824,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-UNITS-13",
         "Join unit campaign via code + remove membership",
         "units",
-        ("/join",),
+        ("/join", "/join/:code"),
         (
             "test_smoke_unit_onboarding.py::test_join_unit_campaign_membership_and_removal",
             "test_smoke_unit_campaign_join.py::test_membership_persists_after_hard_reload",
@@ -807,7 +836,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-UNITS-14",
         "Join unit campaign WITHOUT an existing seller campaign (one-click provision-or-select)",
         "units",
-        ("/join",),
+        ("/join", "/join/:code"),
         (
             "test_proof_controls_actionable.py::test_proof_join_unit_campaign_without_seller_campaign",
             "test_smoke_unit_campaign_join.py::test_scout_without_campaign_joins_with_one_click",
@@ -819,33 +848,33 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-UNITS-15",
         "Unit join QR is present in the Join Invite presentation",
         "units",
-        ("/units/:unitId",),
+        ("/units/:unitId", "/units/:unitId/:tab"),
         (
             "test_proof_controls_actionable.py::test_proof_unit_join_qr_present",
             "test_smoke_unit_campaign_join.py::test_join_invite_dialog_shows_qr_code_and_copy_actions",
         ),
         "new",
-        "Reported defect: join code is copy-text only, no scannable QR. Fixed in integrated parent 9671278f: the row's Join Invite dialog presents an alt-identified QR (PNG data URL) plus the visible join code and the canonical /join?code= URL. Test proves the control actionable and the dialog content. Lane-2 smoke adds the clipboard round-trip evidence.",
+        "Reported defect: join code is copy-text only, no scannable QR. Fixed in integrated parent 9671278f: the row's Join Invite dialog presents an alt-identified QR (PNG data URL) plus the visible join code and the canonical /join/:code URL. Test proves the control actionable and the dialog content. Lane-2 smoke adds the clipboard round-trip evidence.",
     ),
     Flow(
         "FLOW-UNITS-16",
         "Accept Invite offers all three invite kinds with actionable mode forms",
         "units",
-        ("/accept-invite",),
+        ("/accept-invite", "/accept-invite/:mode", "/accept-invite/:mode/:code"),
         (
             "test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable_desktop",
             "test_proof_controls_actionable.py::test_proof_accept_invite_modes_actionable_mobile",
             "test_smoke_unit_campaign_join.py::test_accept_unit_campaign_invite_from_accept_invite_page",
         ),
         "new",
-        "Reported defect: no Unit Campaign option on Accept Invite. Fixed in integrated parent 9671278f: third toggle (Unit Campaign Invite, ?mode=unit-campaign) renders the shared join workflow. Test asserts all three toggles + unit-mode form + unit-campaign-mode join UI actionable, desktop + mobile; the lane-2 smoke completes a real join through the page.",
+        "Reported defect: no Unit Campaign option on Accept Invite. Fixed in integrated parent 9671278f: third toggle (Unit Campaign Invite, /accept-invite/unit-campaign mode) renders the shared join workflow. Test asserts all three toggles + unit-mode form + unit-campaign-mode join UI actionable, desktop + mobile; the lane-2 smoke completes a real join through the page.",
     ),
     # -- Unit campaign detail: inventory, custody, fulfillment -----------------------
     Flow(
         "FLOW-INVENTORY-01",
         "Seed catalog/unit/campaigns for inventory world",
         "inventory",
-        ("/units/:unitId",),
+        ("/units/:unitId", "/units/:unitId/:tab"),
         ("test_smoke_custody_and_fulfillment.py::test_seed_catalog_unit_and_campaigns",),
         "proven",
         "Module seeding step.",
@@ -863,7 +892,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-INVENTORY-03",
         "Scouts join unit campaigns",
         "inventory",
-        ("/join",),
+        ("/join", "/join/:code"),
         ("test_smoke_custody_and_fulfillment.py::test_scouts_join_unit_campaigns",),
         "proven",
         "",
@@ -872,7 +901,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-INVENTORY-04",
         "Receipt raises all kernel metrics",
         "inventory",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("/units/:unitId/campaigns/:unitCampaignId", "/units/:unitId/campaigns/:unitCampaignId/:tab"),
         ("test_smoke_custody_and_fulfillment.py::test_receipt_raises_all_kernel_metrics",),
         "proven",
         "",
@@ -881,7 +910,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-INVENTORY-05",
         "Issue to scout moves stock to custody",
         "inventory",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("/units/:unitId/campaigns/:unitCampaignId", "/units/:unitId/campaigns/:unitCampaignId/:tab"),
         ("test_smoke_custody_and_fulfillment.py::test_issue_to_scout_moves_stock_to_custody",),
         "proven",
         "",
@@ -890,7 +919,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-INVENTORY-06",
         "More issues and partial return",
         "inventory",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("/units/:unitId/campaigns/:unitCampaignId", "/units/:unitId/campaigns/:unitCampaignId/:tab"),
         ("test_smoke_custody_and_fulfillment.py::test_more_issues_and_partial_return",),
         "proven",
         "",
@@ -899,7 +928,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-INVENTORY-07",
         "Order card is PII-redacted",
         "inventory",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("/units/:unitId/campaigns/:unitCampaignId", "/units/:unitId/campaigns/:unitCampaignId/:tab"),
         ("test_smoke_custody_and_fulfillment.py::test_order_card_is_pii_redacted",),
         "proven",
         "",
@@ -908,7 +937,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-INVENTORY-08",
         "Council planning balances",
         "inventory",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("/units/:unitId/campaigns/:unitCampaignId", "/units/:unitId/campaigns/:unitCampaignId/:tab"),
         ("test_smoke_custody_and_fulfillment.py::test_council_planning_balances",),
         "proven",
         "",
@@ -926,7 +955,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-INVENTORY-10",
         "After-assignments basis for owner",
         "inventory",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("/units/:unitId/campaigns/:unitCampaignId", "/units/:unitId/campaigns/:unitCampaignId/:tab"),
         ("test_smoke_custody_and_fulfillment.py::test_owner_sees_after_assignments_basis",),
         "proven",
         "",
@@ -935,7 +964,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-INVENTORY-11",
         "Fulfill from kernel stock draws the kernel",
         "inventory",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("/units/:unitId/campaigns/:unitCampaignId", "/units/:unitId/campaigns/:unitCampaignId/:tab"),
         ("test_smoke_custody_and_fulfillment.py::test_fulfill_from_kernel_stock_draws_the_kernel",),
         "proven",
         "",
@@ -944,7 +973,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-INVENTORY-12",
         "Fulfill from council direct leaves kernel",
         "inventory",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("/units/:unitId/campaigns/:unitCampaignId", "/units/:unitId/campaigns/:unitCampaignId/:tab"),
         ("test_smoke_custody_and_fulfillment.py::test_fulfill_from_council_direct_leaves_kernel",),
         "proven",
         "",
@@ -953,7 +982,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-UNIT-STOCK",
         "Opening receipt + adjustments + movement history + second admin",
         "inventory",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("/units/:unitId/campaigns/:unitCampaignId", "/units/:unitId/campaigns/:unitCampaignId/:tab"),
         (
             "test_smoke_unit_payments_and_stock.py::test_record_opening_receipt",
             "test_smoke_unit_payments_and_stock.py::test_adjust_stock_up_and_down",
@@ -967,7 +996,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-CONTROLS",
         "Inventory row actions are visible/enabled/clickable (desktop + mobile)",
         "inventory",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("/units/:unitId/campaigns/:unitCampaignId", "/units/:unitId/campaigns/:unitCampaignId/:tab"),
         (
             "test_proof_controls_actionable.py::test_proof_inventory_actions_actionable_desktop",
             "test_proof_controls_actionable.py::test_proof_inventory_actions_actionable_mobile",
@@ -979,7 +1008,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-OVERLAP",
         "Inventory action buttons do not overlap (desktop + mobile)",
         "inventory",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        ("/units/:unitId/campaigns/:unitCampaignId", "/units/:unitId/campaigns/:unitCampaignId/:tab"),
         (
             "test_proof_layout_no_overlap.py::test_proof_inventory_row_actions_no_overlap_desktop",
             "test_proof_layout_no_overlap.py::test_proof_inventory_row_actions_no_overlap_mobile",
@@ -993,7 +1022,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-UNIT-PAYMENTS",
         "Unit payment methods: built-ins, named methods, QR, shared across admins",
         "unit-payments",
-        ("/units/:unitId",),
+        ("/units/:unitId", "/units/:unitId/:tab"),
         (
             "test_smoke_unit_payments_and_stock.py::test_create_unit_for_payments",
             "test_smoke_unit_payments_and_stock.py::test_builtin_payment_methods_present",
@@ -1010,7 +1039,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-SS-01",
         "Seed catalog/unit/campaign/timezone for Show & Sell",
         "show-sell",
-        ("/units/:unitId",),
+        ("/units/:unitId", "/units/:unitId/:tab"),
         (
             "test_smoke_show_sell_schedule_and_ics.py::test_seed_catalog_unit_and_campaign",
             "test_smoke_ui_remediation.py::test_seed_catalog_unit_and_campaign",
@@ -1022,7 +1051,7 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-SS-02",
         "Scout joins unit campaign (ACTIVE roster)",
         "show-sell",
-        ("/join",),
+        ("/join", "/join/:code"),
         (
             "test_smoke_show_sell_schedule_and_ics.py::test_scout_joins_unit_campaign",
             "test_smoke_ui_remediation.py::test_scout_joins_unit_campaign",
@@ -1043,16 +1072,24 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-SS-04",
         "Slots, capacity, signups, and ICS download",
         "show-sell",
-        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId", "/campaigns/:campaignId/opportunities"),
+        (
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab",
+            "/show-sells",
+            "/show-sells/:showAndSellId",
+        ),
         ("test_smoke_show_sell_schedule_and_ics.py::test_slots_capacity_and_signup_ics",),
         "proven",
-        "Also proves the opportunities route + ICS parsing.",
+        "Also proves the /show-sells parent hub (the retired opportunities route's successor) + ICS parsing.",
     ),
     Flow(
         "FLOW-SS-05",
         "Reschedule event & pre-start cancellation",
         "show-sell",
-        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        (
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab",
+        ),
         ("test_smoke_show_sell_schedule_and_ics.py::test_reschedule_and_pre_start_cancellation",),
         "proven",
         "",
@@ -1061,7 +1098,10 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-SS-06",
         "Sale with time worked → finalize → auto reduction",
         "show-sell",
-        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        (
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab",
+        ),
         (
             "test_smoke_show_sell_sales_and_finalize.py::test_morning_sale_time_worked_finalize_and_afternoon_auto_reduction",
         ),
@@ -1072,7 +1112,10 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-SS-07",
         "Other payments, printable sheets, We Owe, cash reconciliation",
         "show-sell",
-        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        (
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab",
+        ),
         (
             "test_smoke_show_sell_sales_and_finalize.py::test_sales_other_payments_printable_sheets_we_owe_and_cash_reconciliation",
         ),
@@ -1083,7 +1126,10 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-SS-08",
         "Whole-event pool payment snapshot + rounding cent block",
         "show-sell",
-        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        (
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab",
+        ),
         ("test_smoke_show_sell_sales_and_finalize.py::test_whole_event_pool_payment_snapshot_and_rounding_cent_block",),
         "proven",
         "",
@@ -1092,7 +1138,10 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-SS-09",
         "Reopen suspends credit, preserves stock, refinalizes",
         "show-sell",
-        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        (
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab",
+        ),
         ("test_smoke_show_sell_sales_and_finalize.py::test_reopen_suspends_credit_preserves_stock_and_refinalizes",),
         "proven",
         "",
@@ -1101,7 +1150,12 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-SS-10",
         "Inventory list, council needs, and exports",
         "reports",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        (
+            "/units/:unitId/campaigns/:unitCampaignId",
+            "/units/:unitId/campaigns/:unitCampaignId/:tab",
+            "/campaign-reports/:mode",
+            "/campaign-reports/unit/:unitId/:unitCampaignId",
+        ),
         ("test_smoke_browser_reports.py::test_ss_sm_10_inventory_list_council_needs_and_exports",),
         "proven",
         "",
@@ -1110,7 +1164,10 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-SS-11",
         "Add Slot is actionable on an ACTIVE event",
         "show-sell",
-        ("/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",),
+        (
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab",
+        ),
         (
             "test_proof_controls_actionable.py::test_proof_add_slot_actionable_on_active_event",
             "test_smoke_ui_remediation.py::test_active_event_slot_management",
@@ -1125,7 +1182,10 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-SS-12",
         "Event card datetime label does not overlap status/slot chips or actions",
         "show-sell",
-        ("/units/:unitId/campaigns/:unitCampaignId",),
+        (
+            "/units/:unitId/campaigns/:unitCampaignId",
+            "/units/:unitId/campaigns/:unitCampaignId/:tab",
+        ),
         (
             "test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap_desktop",
             "test_proof_layout_no_overlap.py::test_proof_event_card_datetime_no_overlap_mobile",
@@ -1164,7 +1224,9 @@ FLOWS: tuple[Flow, ...] = (
         "show-sell",
         (
             "/units/:unitId/campaigns/:unitCampaignId",
+            "/units/:unitId/campaigns/:unitCampaignId/:tab",
             "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId",
+            "/units/:unitId/campaigns/:unitCampaignId/show-sells/:showAndSellId/:tab",
         ),
         (
             "test_smoke_show_sell_cancellation.py::test_seed_catalog_unit_and_campaign",
@@ -1187,7 +1249,12 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-REPORTS",
         "Campaign reports tab + seller/scout browser reports (CSV/XLSX)",
         "reports",
-        ("/scouts/:profileId/campaigns/:campaignId/reports", "/campaign-reports"),
+        (
+            "/scouts/:profileId/campaigns/:campaignId/reports",
+            "/campaign-reports",
+            "/campaign-reports/:mode",
+            "/campaign-reports/unit/:unitId/:unitCampaignId",
+        ),
         (
             "test_smoke_reports.py::test_campaign_reports_tab_loads",
             "test_smoke_browser_reports.py::test_seller_and_scout_browser_reports_csv_xlsx_and_formula_neutralization",
@@ -1320,7 +1387,7 @@ FLOWS: tuple[Flow, ...] = (
         ("test_proof_route_reachability.py::",),
         "new",
         "Per-route browser evidence: signature element + no ErrorBoundary + no /login bounce + always-on "
-        "screenshot. The routes listed are EXACTLY the ones test_proof_route_reachability.py visits (the 22 "
+        "screenshot. The routes listed are EXACTLY the ones test_proof_route_reachability.py visits (the 23 "
         "entries of REACHABILITY_PROOF_ROUTES, catch-all included) — a reachability claim for a route the "
         "file never visits would be a false proof, so the public-order /o/ and /r/ pair, the seeded "
         "unit-campaign surfaces, and the nested campaign tabs stay covered by their deep flows alone. "
@@ -1330,7 +1397,12 @@ FLOWS: tuple[Flow, ...] = (
         "FLOW-PROOF-SEED",
         "Proof-lane world seeding (unit campaign + receipt + ACTIVE event)",
         "proof",
-        ("/units/:unitId", "/units/:unitId/campaigns/:unitCampaignId"),
+        (
+            "/units/:unitId",
+            "/units/:unitId/:tab",
+            "/units/:unitId/campaigns/:unitCampaignId",
+            "/units/:unitId/campaigns/:unitCampaignId/:tab",
+        ),
         (
             "test_proof_controls_actionable.py::test_proof_seed_unit_campaign_world",
             "test_proof_layout_no_overlap.py::test_proof_seed_overlap_world",

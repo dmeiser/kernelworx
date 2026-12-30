@@ -16,7 +16,7 @@ The behavioral tests invoke the real ``lambda_handler`` router against moto
 DynamoDB while recording every API call at the botocore layer, then assert the
 recorded (operation, table) pairs stay within what the scoped role permits.
 Every field the router dispatches rides a behavioral test -- the nine query
-fields and the seventeen mutation fields, all 26 -- and a completeness guard
+fields and the eighteen mutation fields, all 27 -- and a completeness guard
 pins the router's handler map against that vocabulary.
 TransactWriteItems is expanded into the per-item actions IAM actually
 authorizes (PutItem/UpdateItem/DeleteItem/ConditionCheckItem with the item's
@@ -1043,6 +1043,34 @@ class TestShowSellMutations:
         assert ("Query", ORDERS_TABLE) in api_calls.dynamodb_calls, "the demand fold reads the orders GSI"
         assert ("GetItem", CATALOGS_TABLE) in api_calls.dynamodb_calls
 
+    def test_create_show_and_sell_slots(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
+        _seed_admin_stack()
+        _seed_event(*_pair(timedelta(days=1), timedelta(days=3)))
+        api_calls.attach()
+        slot_start, slot_end = _pair(timedelta(days=1, hours=1), timedelta(days=1, hours=2))
+        view = _ss_dispatch(
+            "createShowAndSellSlots",
+            {
+                "showAndSellId": EVENT_ID,
+                "slots": [
+                    {
+                        "label": "Morning",
+                        "startAt": slot_start,
+                        "endAt": slot_end,
+                        "capacity": 5,
+                    }
+                ],
+                "expectedEventVersion": 1,
+                "idempotencyKey": IDEM,
+            },
+        )
+        assert len(view["slots"]) == 1
+        assert view["slots"][0]["capacity"] == 5
+        assert view["slots"][0]["activeCount"] == 0
+        assert view["version"] == 2
+        assert_within_show_sell_ops_role_scope(api_calls)
+        assert ("UpdateItem", LEDGER_TABLE) in api_calls.dynamodb_calls
+
     def test_upsert_show_and_sell_slot_create(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
         _seed_admin_stack()
         slot_start, slot_end = _pair(timedelta(days=1, hours=1), timedelta(days=1, hours=2))
@@ -1711,7 +1739,7 @@ class TestRouterCompleteness:
             f"router fields without a behavioral test: {sorted(handlers - dispatched)}; "
             f"tests dispatching unknown fields: {sorted(dispatched - handlers)}"
         )
-        assert len(handlers) == 26, "the router's handler map grew or shrank"
+        assert len(handlers) == 27, "the router's handler map grew or shrank"
         assert len(ss_router._QUERY_FIELDS) == 9, "the router's query vocabulary grew or shrank"
         assert _SS_QUERY_FIELDS == ss_router._QUERY_FIELDS, "the query-wrapping mirror drifted from the router"
 

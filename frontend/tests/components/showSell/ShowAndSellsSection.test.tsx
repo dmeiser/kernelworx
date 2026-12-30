@@ -313,6 +313,20 @@ describe('ShowAndSellsSection', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/units/unit-1/campaigns/uc%2F1/show-sells/ss%2F2');
   });
 
+  test('Open Event strips the UC# composite from the campaign segment', async () => {
+    const user = userEvent.setup();
+    // The database id arrives in composite form; the clean URL carries only
+    // the campaign UUID (toUnitCampaignUrlId strips the UC#unitId# prefix).
+    renderSection([eventsMock([makeEvent()])], {
+      unitCampaignId: 'UC#unit-1#uc-1',
+    });
+
+    await screen.findByText('Community Center');
+    await user.click(screen.getByRole('button', { name: /^Open Event$/ }));
+
+    expect(mockNavigate).toHaveBeenCalledWith('/units/unit-1/campaigns/uc-1/show-sells/ss-1');
+  });
+
   test('creates a Show & Sell: validates the single-day window, submits, refetches, and closes', async () => {
     const user = userEvent.setup();
     renderSection([eventsMock(LIST_EVENTS), createMock(), refetchedMock()]);

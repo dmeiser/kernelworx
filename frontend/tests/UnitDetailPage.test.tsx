@@ -3,10 +3,12 @@
  *
  * Covers the GET_UNIT query states (loading / error / not-found), the page
  * header (display name with "Type Number" fallback, back navigation), the four
- * tab labels, tab switching, the ?tab= URL persistence (initial tab from the
- * URL, invalid fallback, and tab clicks updating the query while preserving
- * other parameters), and the shared refresh callback every section receives.
- * The four sections are stubbed here; each has its own test file.
+ * tab labels, tab switching, the clean path-segment tab persistence
+ * (/units/:unitId/:tab — the initial tab from the path, invalid fallback,
+ * legacy ?tab= redirect into the clean path, and tab clicks navigating to the
+ * clean replace path with zero query strings),
+ * and the shared refresh callback every section receives. The four sections
+ * are stubbed here; each has its own test file.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -20,13 +22,27 @@ import { GET_UNIT } from '../src/lib/unitGraphql';
 
 const UNIT_ID = 'unit-1';
 
-// Mock navigate
+// Mock navigate — records every call AND performs the real navigation, so the
+// tab-switch tests prove the clean path actually routes (and the Back button
+// tests still assert the exact navigate arguments).
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
-  const actual = await vi.importActual('react-router-dom');
+  const actual = await vi.importActual<typeof import('react-router-dom')>('react-router-dom');
   return {
     ...actual,
-    useNavigate: () => mockNavigate,
+    useNavigate: () => {
+      const navigate = actual.useNavigate();
+      return (to: unknown, options?: unknown) => {
+        // Record the arguments exactly as the component passes them, so
+        // one-arg calls stay one-arg and { replace: true } calls stay two-arg.
+        if (options === undefined) {
+          mockNavigate(to);
+        } else {
+          mockNavigate(to, options);
+        }
+        return navigate(to as string, options as { replace?: boolean } | undefined);
+      };
+    },
   };
 });
 
@@ -142,23 +158,24 @@ const getUnitErrorMock: MockedResponse = {
   error: new Error('query failed'),
 };
 
-function renderPage(mocks: MockedResponse[], unitId = UNIT_ID, search = '') {
+function renderPage(mocks: MockedResponse[], unitId = UNIT_ID, tabSegment = '', search = '') {
   return render(
     <MockedProvider mocks={mocks}>
-      <MemoryRouter initialEntries={[`/units/${unitId}${search}`]}>
+      <MemoryRouter initialEntries={[`/units/${unitId}${tabSegment === '' ? '' : `/${tabSegment}`}${search}`]}>
         <Routes>
           <Route path="/units/:unitId" element={<UnitDetailPage />} />
+          <Route path="/units/:unitId/:tab" element={<UnitDetailPage />} />
         </Routes>
-        <LocationSearchProbe />
+        <LocationProbe />
       </MemoryRouter>
     </MockedProvider>,
   );
 }
 
-/** Renders the current location's search string so ?tab= persistence is assertable. */
-const LocationSearchProbe = () => {
+/** Renders the current path+search so the legacy ?tab= redirect is assertable. */
+const LocationProbe = () => {
   const location = useLocation();
-  return <div data-testid="location-search">{location.search}</div>;
+  return <div data-testid="location-path">{`${location.pathname}${location.search}`}</div>;
 };
 
 describe('UnitDetailPage', () => {
@@ -292,8 +309,8 @@ describe('UnitDetailPage', () => {
     });
   });
 
-  test('the ?tab= URL parameter selects the initial tab', async () => {
-    renderPage([getUnitMock], UNIT_ID, '?tab=campaigns');
+  test('the :tab path segment selects the initial tab', async () => {
+    renderPage([getUnitMock], UNIT_ID, 'campaigns');
 
     await waitFor(() => {
       expect(screen.getByTestId('campaigns-section')).toBeInTheDocument();
@@ -302,8 +319,8 @@ describe('UnitDetailPage', () => {
     expect(screen.queryByTestId('access-section')).not.toBeInTheDocument();
   });
 
-  test('an invalid ?tab= value falls back to the Settings tab', async () => {
-    renderPage([getUnitMock], UNIT_ID, '?tab=bogus');
+  test('an invalid :tab path segment falls back to the Settings tab', async () => {
+    renderPage([getUnitMock], UNIT_ID, 'bogus');
 
     await waitFor(() => {
       expect(screen.getByTestId('settings-section')).toBeInTheDocument();
@@ -311,9 +328,22 @@ describe('UnitDetailPage', () => {
     expect(screen.queryByTestId('campaigns-section')).not.toBeInTheDocument();
   });
 
-  test('switching tabs persists the tab in the URL query, preserving other parameters', async () => {
+  test('legacy ?tab= links redirect silently into the clean path', async () => {
+    // Bookmarks and shared links minted before the clean-URL rollout carry
+    // ?tab=; the page replaces the entry with the canonical path segment
+    // (zero query strings) and lands on the same tab.
+    renderPage([getUnitMock], UNIT_ID, '', '?tab=campaigns');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent(`/units/${UNIT_ID}/campaigns`);
+    });
+    expect(await screen.findByTestId('campaigns-section')).toBeInTheDocument();
+    expect(screen.queryByTestId('settings-section')).not.toBeInTheDocument();
+  });
+
+  test('switching tabs navigates to the clean tab path with replace, zero query strings', async () => {
     const user = userEvent.setup();
-    renderPage([getUnitMock], UNIT_ID, '?keep=me');
+    renderPage([getUnitMock]);
 
     await waitFor(() => {
       expect(screen.getByTestId('settings-section')).toBeInTheDocument();
@@ -321,10 +351,12 @@ describe('UnitDetailPage', () => {
 
     await user.click(screen.getByRole('tab', { name: /campaigns/i }));
 
+    // The clean path replaces the current entry — no ?tab= query survives.
+    expect(mockNavigate).toHaveBeenCalledWith(`/units/${UNIT_ID}/campaigns`, { replace: true });
+    // And the clean path actually routes: the campaigns section renders.
     await waitFor(() => {
-      expect(screen.getByTestId('location-search')).toHaveTextContent('tab=campaigns');
+      expect(screen.getByTestId('campaigns-section')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('location-search')).toHaveTextContent('keep=me');
   });
 
   test('a section refresh refetches the unit and updates the header', async () => {

@@ -125,11 +125,11 @@ def test_proof_inventory_actions_actionable_desktop(owner_page: Page, _module_st
     expanded twelve-metric view, which the compact proof does not need.
 
     The hard-refresh tab-persistence check rides along on the same navigation:
-    the detail page keeps the active section in ``?tab=``, so a reload must
-    reopen it rather than snapping back to the Stock default. The We Owe
-    tab-hidden check (Option C) rides along too: the seeded campaign carries no
-    We Owe-enabled event and no We Owe obligations, so the We Owe tab must not
-    render at all.
+    the detail page keeps the active section in a clean path segment (``/show-
+    sells`` — zero query strings), so a reload must reopen it rather than
+    snapping back to the Stock default. The We Owe tab-hidden check (Option C)
+    rides along too: the seeded campaign carries no We Owe-enabled event and no
+    We Owe obligations, so the We Owe tab must not render at all.
     """
     seeded = _require(_module_state, "seeded")
     campaign_page = UnitCampaignPage(owner_page)
@@ -143,14 +143,22 @@ def test_proof_inventory_actions_actionable_desktop(owner_page: Page, _module_st
     capture_evidence(owner_page, FLOW_CONTROLS, "inventory-actions-desktop")
 
     campaign_page.switch_to_tab(UnitCampaignPage.TAB_SHOW_SELLS)
-    assert campaign_page.current_tab_param() == "showSells", (
-        f"Show & Sells must persist as ?tab=showSells; the URL carried ?tab={campaign_page.current_tab_param()!r}"
+    assert campaign_page.current_tab_param() == "show-sells", (
+        f"Show & Sells must persist as the /show-sells path segment; the URL carried {campaign_page.current_tab_param()!r}"
     )
-    assert UnitCampaignPage.TAB_QUERY[UnitCampaignPage.TAB_SHOW_SELLS] == "showSells", (
-        "TAB_QUERY has drifted from the page's ?tab= contract"
+    assert UnitCampaignPage.TAB_QUERY[UnitCampaignPage.TAB_SHOW_SELLS] == "show-sells", (
+        "TAB_QUERY has drifted from the page's tab-segment contract"
     )
     owner_page.reload()
     campaign_page.wait_for_loading()
+    # The clean-URL contract: a reload preserves the slash path with ZERO query
+    # strings and never leaks the composite ``UC#`` id (or its ``UC%23``
+    # encoding) into the URL — the bare campaign UUID is the last segment.
+    reloaded_url = owner_page.url
+    assert "?" not in reloaded_url, f"Reload must keep the clean slash URL (zero query strings); got: {reloaded_url}"
+    assert "UC%23" not in reloaded_url and "UC#" not in reloaded_url, (
+        f"Reload must not leak the composite unit-campaign id; got: {reloaded_url}"
+    )
     show_sells_tab = owner_page.get_by_role("tab", name=UnitCampaignPage.TAB_SHOW_SELLS, exact=True)
     expect(show_sells_tab).to_have_attribute("aria-selected", "true", timeout=15_000)
     # Option C: the We Owe tab is hidden by default — the seeded campaign has
@@ -253,12 +261,17 @@ def test_proof_accept_invite_modes_actionable_desktop(owner_page: Page) -> None:
     capture_evidence(owner_page, FLOW_ACCEPT_INVITE, "accept-invite-unit-mode-desktop")
 
     # The third mode (the reported missing option) renders the shared join
-    # workflow: join-code field + Look Up, both actionable. Look Up follows
-    # the same contract — disabled until a code exists, then actionable.
+    # workflow: join-code field + Look Up, both actionable. Toggling modes
+    # carries the already-typed code into `/accept-invite/unit-campaign/:code`
+    # so users do not lose their input when picking the right tab; clearing the
+    # carried code then proves Look Up follows the same contract — disabled
+    # until a code exists, then actionable.
     campaign_toggle.click()
     expect(owner_page.get_by_role("heading", name="Accept Unit Campaign Invite").first).to_be_visible(timeout=10_000)
     join_code_input = owner_page.get_by_label("Join Code").first
     expect_actionable(owner_page, join_code_input, name="Join Code field (unit-campaign mode)")
+    expect(join_code_input).to_have_value("ABCDEFGH23456789", timeout=5_000)
+    join_code_input.fill("")
     look_up = owner_page.get_by_role("main").get_by_role("button", name="Look Up", exact=True).first
     expect(look_up).to_be_disabled(timeout=5_000)
     join_code_input.fill("ABCDEFGH")
@@ -366,7 +379,7 @@ def test_proof_unit_join_qr_present(owner_page: Page, _module_state: dict[str, o
     (9671278f) presents the QR behind the campaign row's *Join Invite*
     action, so the test proves that control actionable, then that the dialog
     carries an alt-identified PNG-data-URL QR next to the visible join code
-    and the canonical ``/join?code=...`` URL the QR encodes. (QR payload round
+    and the canonical ``/join/<code>`` URL the QR encodes. (QR payload round
     trip: proven in the frontend suite — a browser cannot decode a QR without
     extra dependencies.)
     """
@@ -400,7 +413,7 @@ def test_proof_unit_join_qr_present(owner_page: Page, _module_state: dict[str, o
     )
     dialog_text = units.join_invite_dialog_text()
     assert seeded.join_code in dialog_text, f"The dialog must show the visible join code; got: {dialog_text!r}"
-    assert f"/join?code={seeded.join_code}" in dialog_text, (
+    assert f"/join/{seeded.join_code}" in dialog_text, (
         f"The dialog must show the canonical invite URL; got: {dialog_text!r}"
     )
     capture_evidence(owner_page, FLOW_JOIN_QR, "join-invite-dialog-qr")

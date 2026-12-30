@@ -16,8 +16,11 @@
  * date, the stored label riding through an edit untouched, the prefill from
  * the slot, and the upsert inputs with expectedEventVersion /
  * expectedSlotVersion — the signup dialog (selection validation and the
- * signup inputs), and the dismissible mutation-error alerts for every
- * mutation path.
+ * signup inputs), the Generate Slots bulk dialog (the live preview of the
+ * exact windows, the slot-length/capacity/room validations, the opt-in
+ * shorter final slot, the legacy multi-day untouched-window path, and the
+ * one-mutation bulk submission), and the dismissible mutation-error alerts
+ * for every mutation path.
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
@@ -29,6 +32,7 @@ import { EventSlotsAndSignupsSection } from '../../../src/components/showSell/Ev
 import { wallClockInTimezone } from '../../../src/lib/zoneTime';
 import {
   UPSERT_SHOW_AND_SELL_SLOT,
+  CREATE_SHOW_AND_SELL_SLOTS,
   DELETE_SHOW_AND_SELL_SLOT,
   SIGNUP_SCOUT_FOR_SHOW_AND_SELL_SLOT,
   CANCEL_SHOW_AND_SELL_SIGNUP,
@@ -139,6 +143,7 @@ let capturedUpsertInput: Record<string, unknown> | undefined;
 let capturedDeleteInput: Record<string, unknown> | undefined;
 let capturedSignupInput: Record<string, unknown> | undefined;
 let capturedCancelInput: Record<string, unknown> | undefined;
+let capturedBulkInput: Record<string, unknown> | undefined;
 
 const upsertMock = (): MockedResponse => ({
   request: {
@@ -232,6 +237,23 @@ const cancelErrorMock: MockedResponse = {
   error: new Error('cancel refused'),
 };
 
+/** The bulk-creation mock: captures the whole input and returns the updated event. */
+const bulkSlotsMock = (): MockedResponse => ({
+  request: {
+    query: CREATE_SHOW_AND_SELL_SLOTS,
+    variables: (vars: { input: Record<string, unknown> }) => {
+      capturedBulkInput = vars.input;
+      return true;
+    },
+  },
+  result: { data: { createShowAndSellSlots: makeEvent() } },
+});
+
+const bulkSlotsErrorMock: MockedResponse = {
+  request: { query: CREATE_SHOW_AND_SELL_SLOTS, variables: () => true },
+  error: new Error('bulk slots refused'),
+};
+
 function renderSection(mocks: MockedResponse[], overrides: Partial<EventSlotsAndSignupsSectionProps> = {}) {
   const onChanged = vi.fn();
   const utils = render(
@@ -300,6 +322,18 @@ const dismissDialogAlert = async (
   await user.click(within(alert).getByRole('button'));
 };
 
+/** Opens the Generate Slots dialog from the header button. */
+const openGenerateSlotsDialog = async (user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> => {
+  await user.click(screen.getByRole('button', { name: /^Generate Slots$/ }));
+  const dialog = await screen.findByRole('dialog');
+  expect(screen.getByRole('heading', { name: 'Generate Slots' })).toBeInTheDocument();
+  return dialog;
+};
+
+/** The planned slots the last bulk mutation carried, as a plain array. */
+const capturedBulkSlots = (): Array<Record<string, unknown>> =>
+  (capturedBulkInput?.slots as Array<Record<string, unknown>>) ?? [];
+
 describe('EventSlotsAndSignupsSection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -307,6 +341,7 @@ describe('EventSlotsAndSignupsSection', () => {
     capturedDeleteInput = undefined;
     capturedSignupInput = undefined;
     capturedCancelInput = undefined;
+    capturedBulkInput = undefined;
   });
 
   test('lists slots with time-derived windows, capacity chips, and ACTIVE signups', () => {
@@ -314,6 +349,7 @@ describe('EventSlotsAndSignupsSection', () => {
 
     expect(screen.getByRole('heading', { name: 'Show & Sell Slots & Signups' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Add Slot$/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Generate Slots$/ })).toBeInTheDocument();
 
     // Every slot's identity is its start–end window in the unit's timezone
     // (America/Chicago, January = CST); the stored legacy label is never shown.
@@ -348,6 +384,7 @@ describe('EventSlotsAndSignupsSection', () => {
 
       // The deployed bug: an ACTIVE event rendered no Add Slot control at all.
       expect(screen.getByRole('button', { name: /^Add Slot$/ })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^Generate Slots$/ })).toBeInTheDocument();
       expect(screen.getAllByRole('button', { name: /^Edit Slot$/ })).toHaveLength(3);
       expect(screen.getAllByRole('button', { name: /^Delete Slot$/ })).toHaveLength(3);
       expect(screen.getAllByRole('button', { name: /^Sign Up Scout$/ })).toHaveLength(3);
@@ -394,6 +431,7 @@ describe('EventSlotsAndSignupsSection', () => {
     // Slots still render with their time-derived identity, but every management action is gone.
     expect(screen.getAllByText('Jan 15, 2026, 9:00 AM – 11:30 AM')).toHaveLength(3);
     expect(screen.queryByRole('button', { name: /^Add Slot$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Generate Slots$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Edit Slot$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Delete Slot$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Sign Up Scout$/ })).not.toBeInTheDocument();
@@ -918,6 +956,277 @@ describe('EventSlotsAndSignupsSection', () => {
     await user.click(within(screen.getByRole('alert')).getByRole('button'));
     await waitFor(() => {
       expect(screen.queryByText('cancel refused')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('Generate Slots dialog', () => {
+    test('previews the default plan and creates every slot in one mutation', async () => {
+      const user = userEvent.setup();
+      const { onChanged } = renderSection([bulkSlotsMock()]);
+
+      const dialog = await openGenerateSlotsDialog(user);
+
+      // Time-only inputs prefilled from the event's wall clock in the unit's
+      // zone (Jan 15, 2026: 15:00Z–23:00Z = 9:00 AM–5:00 PM CST), no Label field.
+      expectShrunkInput(dialog, /^Start/, 'time');
+      expectShrunkInput(dialog, /^End/, 'time');
+      expect(within(dialog).getByLabelText(/^Start/)).toHaveValue(timePrefill('2026-01-15T15:00:00.000Z'));
+      expect(within(dialog).getByLabelText(/^End/)).toHaveValue(timePrefill('2026-01-15T23:00:00.000Z'));
+      expect(within(dialog).queryByLabelText(/^Label$/)).toBeNull();
+      expect(within(dialog).getByRole('combobox')).toHaveTextContent('2 hours');
+      expect(within(dialog).getByLabelText(/^Capacity per Slot/)).toHaveValue(2);
+
+      // 8h window / 2h slots = 4 whole slots, no remainder: no final-slot toggle.
+      expect(screen.getByTestId('bulk-slots-preview-count')).toHaveTextContent('4 slots will be created');
+      expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+      expect(screen.getByText('Jan 15, 2026, 9:00 AM – 11:00 AM')).toBeInTheDocument();
+      expect(screen.getByText('Jan 15, 2026, 3:00 PM – 5:00 PM')).toBeInTheDocument();
+
+      const submit = within(dialog).getByRole('button', { name: /^Create 4 Slots$/ });
+      expect(submit).toBeEnabled();
+      await user.click(submit);
+
+      await waitFor(() => {
+        expect(capturedBulkInput).toBeDefined();
+        expect(onChanged).toHaveBeenCalledTimes(1);
+      });
+      expect(capturedBulkInput).toEqual({
+        showAndSellId: 'ss-1',
+        expectedEventVersion: 3,
+        idempotencyKey: 'test-idempotency-key',
+        slots: [
+          { startAt: '2026-01-15T15:00:00.000Z', endAt: '2026-01-15T17:00:00.000Z', capacity: 2 },
+          { startAt: '2026-01-15T17:00:00.000Z', endAt: '2026-01-15T19:00:00.000Z', capacity: 2 },
+          { startAt: '2026-01-15T19:00:00.000Z', endAt: '2026-01-15T21:00:00.000Z', capacity: 2 },
+          { startAt: '2026-01-15T21:00:00.000Z', endAt: '2026-01-15T23:00:00.000Z', capacity: 2 },
+        ],
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+    });
+
+    test('the submit button pluralizes with the planned slot count', async () => {
+      const user = userEvent.setup();
+      renderSection([bulkSlotsMock()]);
+
+      const dialog = await openGenerateSlotsDialog(user);
+
+      // The default plan is 4 whole 2-hour slots: the plural label.
+      expect(within(dialog).getByRole('button', { name: /^Create 4 Slots$/ })).toBeEnabled();
+
+      // A 12:00–14:00 window is one 2-hour slot: the singular label.
+      fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '12:00' } });
+      fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '14:00' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('bulk-slots-preview-count')).toHaveTextContent('1 slot will be created');
+      });
+      expect(within(dialog).getByRole('button', { name: /^Create 1 Slot$/ })).toBeEnabled();
+    });
+
+    test('offers the shorter final slot only for an uneven window and appends it when toggled', async () => {
+      const user = userEvent.setup();
+      // 8.5h window (15:00Z–23:30Z) / 2h slots = 4 full slots + a 30-minute remainder.
+      renderSection([bulkSlotsMock()], {
+        event: makeEvent({ endAt: '2026-01-15T23:30:00.000Z' }),
+      });
+
+      const dialog = await openGenerateSlotsDialog(user);
+      expect(screen.getByTestId('bulk-slots-preview-count')).toHaveTextContent('4 slots will be created');
+
+      const toggle = within(dialog).getByRole('switch', { name: /include shorter final slot/i });
+      expect(toggle).not.toBeChecked();
+      await user.click(toggle);
+
+      expect(screen.getByTestId('bulk-slots-preview-count')).toHaveTextContent('5 slots will be created');
+      await user.click(within(dialog).getByRole('button', { name: /^Create 5 Slots$/ }));
+
+      await waitFor(() => {
+        expect(capturedBulkInput).toBeDefined();
+      });
+      const slots = capturedBulkSlots();
+      expect(slots).toHaveLength(5);
+      expect(slots[4]).toEqual({
+        startAt: '2026-01-15T23:00:00.000Z',
+        endAt: '2026-01-15T23:30:00.000Z',
+        capacity: 2,
+      });
+    });
+
+    test('Custom slot length reveals the Minutes field and validates 15..720', async () => {
+      const user = userEvent.setup();
+      renderSection([bulkSlotsMock()]);
+
+      const dialog = await openGenerateSlotsDialog(user);
+
+      // No Minutes field until Custom is chosen.
+      expect(within(dialog).queryByLabelText(/^Minutes/)).toBeNull();
+      fireEvent.mouseDown(within(dialog).getByRole('combobox'));
+      await user.click(await screen.findByRole('option', { name: 'Custom' }));
+
+      const minutes = within(dialog).getByLabelText(/^Minutes/);
+      expect(minutes).toHaveAttribute('type', 'number');
+      // An empty custom length refuses inline and disables submit.
+      await waitFor(() => {
+        expect(screen.getByTestId('bulk-slots-validation')).toHaveTextContent(
+          'Custom slot length must be a whole number of minutes from 15 to 720.',
+        );
+      });
+      expect(within(dialog).getByRole('button', { name: /^Create Slots$/ })).toBeDisabled();
+
+      fireEvent.change(minutes, { target: { value: '5' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('bulk-slots-validation')).toBeInTheDocument();
+      });
+
+      // 45 minutes: the 8h window yields 10 whole slots plus a 30-minute remainder.
+      fireEvent.change(minutes, { target: { value: '45' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('bulk-slots-preview-count')).toHaveTextContent('10 slots will be created');
+      });
+      expect(screen.getByRole('switch', { name: /include shorter final slot/i })).toBeInTheDocument();
+    });
+
+    test('capacity per slot validates as a whole number from 1 to 100', async () => {
+      const user = userEvent.setup();
+      renderSection([bulkSlotsMock()]);
+      const dialog = await openGenerateSlotsDialog(user);
+
+      const capacity = within(dialog).getByLabelText(/^Capacity per Slot/);
+      expect(capacity).toHaveValue(2);
+
+      for (const invalid of ['0', '1.5', '101']) {
+        fireEvent.change(capacity, { target: { value: invalid } });
+        await waitFor(() => {
+          expect(screen.getByTestId('bulk-slots-validation')).toHaveTextContent(
+            'Capacity per slot must be a whole number from 1 to 100.',
+          );
+        });
+        expect(within(dialog).getByRole('button', { name: /^Create Slots$/ })).toBeDisabled();
+      }
+
+      fireEvent.change(capacity, { target: { value: '3' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('bulk-slots-preview-count')).toHaveTextContent('4 slots will be created');
+      });
+      expect(within(dialog).getByRole('button', { name: /^Create 4 Slots$/ })).toBeEnabled();
+    });
+
+    test('refuses to exceed the 20-slot event limit and disables submit', async () => {
+      const user = userEvent.setup();
+      const nearlyFullEvent = makeEvent({
+        slots: Array.from({ length: 19 }, (_, index) => makeSlot({ slotId: `slot-bulk-${index}`, activeCount: 0 })),
+      });
+      renderSection([bulkSlotsMock()], { event: nearlyFullEvent });
+
+      const dialog = await openGenerateSlotsDialog(user);
+
+      // 19 existing slots leave room for exactly 1; the 4-slot default plan refuses.
+      expect(screen.getByTestId('bulk-slots-validation')).toHaveTextContent(
+        'Only 1 more slot fits under the 20-slot event limit.',
+      );
+      expect(within(dialog).getByRole('button', { name: /^Create Slots$/ })).toBeDisabled();
+
+      // A 30-minute length needs 16 slots — still over the single remaining slot.
+      fireEvent.mouseDown(within(dialog).getByRole('combobox'));
+      await user.click(await screen.findByRole('option', { name: '30 minutes' }));
+      await waitFor(() => {
+        expect(screen.getByTestId('bulk-slots-validation')).toHaveTextContent(
+          'Only 1 more slot fits under the 20-slot event limit.',
+        );
+      });
+    });
+
+    test('validates the window: unresolved times, a reversed window, and slots outside the event', async () => {
+      const user = userEvent.setup();
+      renderSection([bulkSlotsMock()]);
+      const dialog = await openGenerateSlotsDialog(user);
+
+      // A wall time that does not resolve (cleared input) refuses inline.
+      fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('bulk-slots-validation')).toHaveTextContent(
+          'Enter a valid start and end time for the slots.',
+        );
+      });
+
+      // End before start.
+      fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '12:00' } });
+      fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '10:00' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('bulk-slots-validation')).toHaveTextContent(
+          'The end time must be after the start time.',
+        );
+      });
+
+      // 08:00 CST is 14:00Z — before the event's 15:00Z start: outside the event.
+      fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '08:00' } });
+      fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '14:00' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('bulk-slots-validation')).toHaveTextContent(
+          'The slot windows must be within the Show & Sell start and end times.',
+        );
+      });
+
+      // A valid touched window: 12:00–14:00 CST is one 2-hour slot (singular preview).
+      fireEvent.change(within(dialog).getByLabelText(/^Start/), { target: { value: '12:00' } });
+      fireEvent.change(within(dialog).getByLabelText(/^End/), { target: { value: '14:00' } });
+      await waitFor(() => {
+        expect(screen.getByTestId('bulk-slots-preview-count')).toHaveTextContent('1 slot will be created');
+      });
+    });
+
+    test('a legacy multi-day event generates from its full window while the inputs stay untouched', async () => {
+      const user = userEvent.setup();
+      // Jan 15 11:00 PM – Jan 16 6:00 AM Chicago: time-only inputs cannot
+      // express the second day, so untouched inputs must generate from the
+      // event's own instants instead of erroring.
+      renderSection([bulkSlotsMock()], {
+        event: makeEvent({ startAt: '2026-01-16T05:00:00.000Z', endAt: '2026-01-16T12:00:00.000Z' }),
+      });
+
+      const dialog = await openGenerateSlotsDialog(user);
+
+      // Prefilled wall times (23:00 and 06:00) plus the explanatory note...
+      expect(within(dialog).getByLabelText(/^Start/)).toHaveValue('23:00');
+      expect(within(dialog).getByLabelText(/^End/)).toHaveValue('06:00');
+      expect(
+        screen.getByText(
+          'This event spans multiple days. Slots follow the full event window until you adjust the start or end times.',
+        ),
+      ).toBeInTheDocument();
+
+      // ...and the untouched 7-hour window yields 3 whole 2-hour slots (05:00Z–11:00Z).
+      expect(screen.getByTestId('bulk-slots-preview-count')).toHaveTextContent('3 slots will be created');
+      await user.click(within(dialog).getByRole('button', { name: /^Create 3 Slots$/ }));
+
+      await waitFor(() => {
+        expect(capturedBulkInput).toBeDefined();
+      });
+      expect(capturedBulkSlots()).toEqual([
+        { startAt: '2026-01-16T05:00:00.000Z', endAt: '2026-01-16T07:00:00.000Z', capacity: 2 },
+        { startAt: '2026-01-16T07:00:00.000Z', endAt: '2026-01-16T09:00:00.000Z', capacity: 2 },
+        { startAt: '2026-01-16T09:00:00.000Z', endAt: '2026-01-16T11:00:00.000Z', capacity: 2 },
+      ]);
+    });
+
+    test('a bulk-creation error keeps the dialog open and surfaces a dismissible alert', async () => {
+      const user = userEvent.setup();
+      renderSection([bulkSlotsErrorMock]);
+
+      const dialog = await openGenerateSlotsDialog(user);
+      await user.click(within(dialog).getByRole('button', { name: /^Create 4 Slots$/ }));
+
+      await waitFor(() => {
+        expect(within(dialog).getByText('bulk slots refused')).toBeInTheDocument();
+      });
+      // The dialog stays open after the error.
+      expect(screen.getByRole('heading', { name: 'Generate Slots' })).toBeInTheDocument();
+
+      await dismissDialogAlert(user, dialog);
+      expect(screen.getByRole('heading', { name: 'Generate Slots' })).toBeInTheDocument();
+      expect(within(dialog).queryByText('bulk slots refused')).not.toBeInTheDocument();
     });
   });
 });

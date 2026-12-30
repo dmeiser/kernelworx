@@ -7,6 +7,8 @@ import {
   ensureCatalogId,
   ensureOrderId,
   toUrlId,
+  toUnitCampaignUrlId,
+  ensureUnitCampaignId,
 } from '../../src/lib/ids';
 
 describe('lib/ids', () => {
@@ -96,6 +98,56 @@ describe('lib/ids', () => {
       // toUrlId must not be used for those IDs in URL path segments because
       // the remaining # would be interpreted as a fragment.
       expect(toUrlId('ORDER#campaign-uuid#order-uuid')).toBe('campaign-uuid#order-uuid');
+    });
+  });
+
+  describe('toUnitCampaignUrlId', () => {
+    it('extracts the bare campaign UUID from a composite UC# id', () => {
+      // The database form is UC#<unitId>#<campaignUuid>; clean URLs carry only
+      // the last segment, so no internal prefix or # ever reaches the URL.
+      expect(toUnitCampaignUrlId('UC#unit-1#camp-2')).toBe('camp-2');
+      expect(toUnitCampaignUrlId('UC#unit-1#0d9e8c7a-1234-4abc-9def-0123456789ab')).toBe(
+        '0d9e8c7a-1234-4abc-9def-0123456789ab',
+      );
+    });
+
+    it('returns a bare id unchanged', () => {
+      expect(toUnitCampaignUrlId('camp-2')).toBe('camp-2');
+    });
+
+    it('returns empty string for null, undefined, and empty input', () => {
+      expect(toUnitCampaignUrlId(null)).toBe('');
+      expect(toUnitCampaignUrlId(undefined)).toBe('');
+      expect(toUnitCampaignUrlId('')).toBe('');
+    });
+  });
+
+  describe('ensureUnitCampaignId', () => {
+    it('rebuilds the composite UC# id from the unit and campaign path segments', () => {
+      expect(ensureUnitCampaignId('unit-1', 'camp-2')).toBe('UC#unit-1#camp-2');
+    });
+
+    it('passes an already-prefixed id through untouched (legacy tolerance)', () => {
+      expect(ensureUnitCampaignId('unit-1', 'UC#unit-1#camp-2')).toBe('UC#unit-1#camp-2');
+      // Even a mismatched prefix is passed through verbatim: the caller asked
+      // for the id as-is, and re-prefixing would corrupt it.
+      expect(ensureUnitCampaignId('unit-9', 'UC#unit-1#camp-2')).toBe('UC#unit-1#camp-2');
+    });
+
+    it('returns the raw id when no unit id is available', () => {
+      expect(ensureUnitCampaignId(null, 'camp-2')).toBe('camp-2');
+      expect(ensureUnitCampaignId('', 'camp-2')).toBe('camp-2');
+    });
+
+    it('returns empty string for empty or missing raw ids', () => {
+      expect(ensureUnitCampaignId('unit-1', '')).toBe('');
+      expect(ensureUnitCampaignId('unit-1', null)).toBe('');
+      expect(ensureUnitCampaignId('unit-1', undefined)).toBe('');
+    });
+
+    it('round-trips with toUnitCampaignUrlId', () => {
+      const composite = 'UC#unit-1#camp-2';
+      expect(ensureUnitCampaignId('unit-1', toUnitCampaignUrlId(composite))).toBe(composite);
     });
   });
 });

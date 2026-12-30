@@ -11,9 +11,10 @@ Covers the two report modes the page offers and the exports they pin:
   approved-credits table (zero finalization identifiers), and the summary
   CSV / five-sheet workbook exports.
 
-The route takes the unit campaign's ids as query parameters
-(``/campaign-reports?unitId=...&unitCampaignId=...``); :meth:`goto` builds
-that URL.  Every selector here is a ``data-testid`` pinned by the Slice 6A
+The route takes the unit campaign's ids as clean path segments
+(``/campaign-reports/unit/:unitId/:unitCampaignId`` — the bare campaign UUID
+last, zero query strings); :meth:`goto` builds that URL.  Every selector here
+is a ``data-testid`` pinned by the Slice 6A
 contract — the frontend wiring that renders them lands separately, so the
 suite is written against the contract, not the current page.
 
@@ -45,7 +46,8 @@ class BrowserReportsPage(BasePage):
     ``page.expect_download()`` and saves it under the caller's path.
 
     Scout-mode caveat: the scout dataset query keys off the seller campaign,
-    and the route URL pins only ``unitId``/``unitCampaignId`` — scout mode
+    and the unit-mode URL pins only the unit/unit-campaign selection
+    (``/campaign-reports/unit/:unitId/:unitCampaignId``) — scout mode
     therefore picks the seller profile (:meth:`select_seller_profile`; the
     page auto-selects the first profile otherwise) and then the seller
     campaign (:meth:`select_campaign`) through the page's two selectors
@@ -99,22 +101,25 @@ class BrowserReportsPage(BasePage):
     def goto(self, unit_id: str = "", unit_campaign_id: str = "") -> None:
         """Navigate to ``/campaign-reports`` and wait for the page to load.
 
-        Args:
-            unit_id: When set, the unit's id rides the URL as ``unitId``.
-            unit_campaign_id: When set, the unit campaign's id rides the URL
-                as ``unitCampaignId`` (the unit-mode dataset selector).
+        The unit-mode selection rides the clean path
+        (``/campaign-reports/unit/:unitId/:unitCampaignId`` — zero query
+        strings), with the unit campaign's BARE UUID in the last segment (the
+        page re-composes the ``UC#`` composite internally, so the URL never
+        carries ``UC%23``).  Both ids are URL-encoded; when either is absent
+        the bare ``/campaign-reports`` route is used and the page
+        auto-selects.
 
-        ``urlencode`` percent-encodes both ids so the ``#``-carrying ledger
-        spellings transmit correctly.
+        Args:
+            unit_id: The unit's id (pre-selects the unit-mode dataset).
+            unit_campaign_id: The unit campaign's id — bare UUID or ``UC#``
+                composite; the bare UUID segment is used (unit-mode selector).
         """
-        params: dict[str, str] = {}
-        if unit_id:
-            params["unitId"] = unit_id
-        if unit_campaign_id:
-            params["unitCampaignId"] = unit_campaign_id
         path = self.PATH
-        if params:
-            path = f"{path}?{urllib.parse.urlencode(params)}"
+        if unit_id and unit_campaign_id:
+            enc_unit = urllib.parse.quote(unit_id, safe="")
+            bare_campaign = unit_campaign_id.rsplit("#", 1)[-1]
+            enc_campaign = urllib.parse.quote(bare_campaign, safe="")
+            path = f"{self.PATH}/unit/{enc_unit}/{enc_campaign}"
         self.navigate(path)
         self.wait_for_loading()
 

@@ -28,6 +28,7 @@ import CardGiftcardIcon from '@mui/icons-material/CardGiftcard';
 import AssessmentIcon from '@mui/icons-material/Assessment';
 import PaymentIcon from '@mui/icons-material/Payment';
 import GroupsIcon from '@mui/icons-material/Groups';
+import EventIcon from '@mui/icons-material/Event';
 import { useAuth } from '../contexts/AuthContext';
 import { Toast } from './Toast';
 import { Outlet } from 'react-router-dom';
@@ -119,6 +120,12 @@ const DrawerContent: React.FC<{
           <PersonIcon />
         </ListItemIcon>
         <ListItemText primary="My Scouts" />
+      </ListItemButton>
+      <ListItemButton onClick={() => onNavigate('/show-sells')} selected={isActive('/show-sells')} sx={navItemSx}>
+        <ListItemIcon>
+          <EventIcon />
+        </ListItemIcon>
+        <ListItemText primary="Show & Sells" />
       </ListItemButton>
       <ListItemButton onClick={() => onNavigate('/catalogs')} selected={isActive('/catalogs')} sx={navItemSx}>
         <ListItemIcon>

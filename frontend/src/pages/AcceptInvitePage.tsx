@@ -3,30 +3,35 @@
  * unit campaign invite
  *
  * One page, three invite kinds, switched with a toggle group (or pre-selected
- * with `?mode=<mode>`; documented mode values are `profile`, `unit`, and
- * `unit-campaign`):
+ * with the clean path segment `/accept-invite/:mode`; documented mode values
+ * are `profile`, `unit`, and `unit-campaign`):
  *
- * - Scout Share Invite (default, `?mode=profile`): redeems a profile invite
+ * - Scout Share Invite (default, `/accept-invite` or `/accept-invite/profile`):
+ *   redeems a profile invite
  *   code (`REDEEM_PROFILE_INVITE`) and lands the caller on /scouts, preserving
  *   the original behavior exactly.
- * - Unit Admin Invite (`?mode=unit`): redeems a 16-character unit invite code
- *   (`REDEEM_UNIT_INVITE`) with an idempotency key, then redirects to the
- *   unit's page after the success message.
- * - Unit Campaign Invite (`?mode=unit-campaign`): joins a unit campaign with
- *   its join code by rendering the shared join workflow
+ * - Unit Admin Invite (`/accept-invite/unit`): redeems a 16-character unit
+ *   invite code (`REDEEM_UNIT_INVITE`) with an idempotency key, then redirects
+ *   to the unit's page after the success message.
+ * - Unit Campaign Invite (`/accept-invite/unit-campaign`): joins a unit
+ *   campaign with its join code by rendering the shared join workflow
  *   (`UnitCampaignJoinFlow` — the same component `/join` uses, so there is
  *   exactly one join implementation). The workflow looks the campaign up, lets
  *   the caller pick an accessible Scout profile, and joins idempotently — the
  *   server provisions or selects the profile's seller campaign, so no
  *   campaign setup is ever shown.
  *
- * An optional `?code=...` parameter pre-fills the invite/join code field for
- * every mode, so invite-style links (including a scanned join QR) land straight
- * on the form.
+ * An optional code rides the path as `/accept-invite/:mode/:code` (zero query
+ * strings), pre-filling the invite/join code field for every mode, so
+ * invite-style links (including a scanned join QR) land straight on the form.
+ * Legacy `?mode=...`/`?code=...` links are silently redirected into the
+ * canonical path. Toggling the invite kind navigates to `/accept-invite/:mode`
+ * (replace), carrying any typed code as `/accept-invite/:mode/:code`, so a hard
+ * refresh preserves both the selected mode and the entered code.
  */
 
 import React, { useState, useRef, useEffect } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation } from '@apollo/client/react';
 import {
   Box,
@@ -75,11 +80,11 @@ const UNIT_CAMPAIGN_COPY: InviteCopy = {
 // ---------------------------------------------------------------------------
 
 /** Normalizes a URL invite code parameter for display and submission. */
-const normalizeCodeParam = (raw: string | null): string => (raw ?? '').trim().toUpperCase();
+const normalizeCodeParam = (raw: string | null | undefined): string => (raw ?? '').trim().toUpperCase();
 
 /** Resolves a URL `mode` parameter onto one of the three invite modes;
  * `profile`, `unit`, and `unit-campaign` are the documented mode values. */
-const resolveInviteMode = (modeParam: string | null): InviteMode => {
+const resolveInviteMode = (modeParam: string | null | undefined): InviteMode => {
   if (modeParam === 'unit') {
     return 'unit';
   }
@@ -87,6 +92,42 @@ const resolveInviteMode = (modeParam: string | null): InviteMode => {
     return 'unit-campaign';
   }
   return 'profile';
+};
+
+/** The clean path for an invite selection: `/accept-invite` (the default
+ * profile mode with no code), `/accept-invite/:mode`, or
+ * `/accept-invite/:mode/:code`. Any code rides the explicit `:mode` segment —
+ * even the default one — so a code segment is never mistaken for a mode. */
+const buildAcceptInvitePath = (mode: InviteMode, code: string): string => {
+  const modeSegment = mode === 'profile' && code === '' ? '' : `/${mode}`;
+  const codeSegment = code === '' ? '' : `/${encodeURIComponent(code)}`;
+  return `/accept-invite${modeSegment}${codeSegment}`;
+};
+
+/** Reads one legacy query value into a trimmed string ('' when absent). */
+const legacyQueryValue = (searchParams: URLSearchParams, key: string): string =>
+  (searchParams.get(key) ?? '').trim();
+
+/** The canonical clean path for a legacy ?mode=.../?code=... link: path
+ * values win; anything missing from the path is carried over from the query
+ * (normalized, so the redirected URL is itself canonical). Returns null when
+ * the URL carries no legacy query values. */
+const legacyRedirectTarget = (
+  searchParams: URLSearchParams,
+  modeParam: string | undefined,
+  codeParam: string | undefined,
+): string | null => {
+  const legacyMode = legacyQueryValue(searchParams, 'mode');
+  const legacyCode = legacyQueryValue(searchParams, 'code');
+  // Both empty: nothing to redirect. (Concatenation keeps this branch-free
+  // beyond the `if` — the component carries the complexity budget.)
+  if (legacyMode + legacyCode === '') {
+    return null;
+  }
+  return buildAcceptInvitePath(
+    resolveInviteMode(modeParam ?? legacyMode),
+    normalizeCodeParam(codeParam ?? legacyCode),
+  );
 };
 
 /** Mode-specific header copy. */
@@ -163,10 +204,12 @@ const getSubmitIcon = (loading: boolean) => (loading ? <CircularProgress size={2
 
 export const AcceptInvitePage: React.FC = () => {
   const navigate = useNavigate();
+  const { mode: modeParam, code: codeParam } = useParams<{ mode?: string; code?: string }>();
   const [searchParams] = useSearchParams();
-  const urlMode = resolveInviteMode(searchParams.get('mode'));
-  const urlCode = normalizeCodeParam(searchParams.get('code'));
-  const searchParamsKey = `${urlMode}:${urlCode}`;
+
+  const urlMode = resolveInviteMode(modeParam);
+  const urlCode = normalizeCodeParam(codeParam);
+  const urlStateKey = `${urlMode}:${urlCode}`;
 
   const [inviteCode, setInviteCode] = useState(urlCode);
   const [mode, setMode] = useState<InviteMode>(urlMode);
@@ -174,7 +217,7 @@ export const AcceptInvitePage: React.FC = () => {
   const [error, setError] = useState('');
   const redirectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unitIdempotencyKeyRef = useRef<string | null>(null);
-  const lastSearchParamsRef = useRef(searchParamsKey);
+  const lastUrlStateRef = useRef(urlStateKey);
 
   const rotateUnitIdempotencyKey = () => {
     unitIdempotencyKeyRef.current = null;
@@ -186,16 +229,16 @@ export const AcceptInvitePage: React.FC = () => {
   };
 
   useEffect(() => {
-    if (searchParamsKey === lastSearchParamsRef.current) {
+    if (urlStateKey === lastUrlStateRef.current) {
       return;
     }
-    lastSearchParamsRef.current = searchParamsKey;
+    lastUrlStateRef.current = urlStateKey;
     setMode(urlMode);
     setInviteCode(urlCode);
     setError('');
     setSuccessMessage('');
     rotateUnitIdempotencyKey();
-  }, [searchParamsKey, urlMode, urlCode]);
+  }, [urlStateKey, urlMode, urlCode]);
 
   useEffect(() => {
     return () => {
@@ -236,10 +279,12 @@ export const AcceptInvitePage: React.FC = () => {
     if (newValue === null) {
       return;
     }
-    setMode(resolveInviteMode(newValue));
-    setError('');
-    setSuccessMessage('');
-    rotateUnitIdempotencyKey();
+    // The selected mode lives in the path (/accept-invite/:mode), so a hard
+    // refresh — or a shared link — preserves it. A non-empty typed code rides
+    // along as /accept-invite/:mode/:code, so toggling invite kinds keeps the
+    // caller's code instead of silently dropping it. The sync effect above
+    // picks the new mode and code up from the params.
+    void navigate(buildAcceptInvitePath(resolveInviteMode(newValue), inviteCode.trim()), { replace: true });
   };
 
   const [redeemInvite, { loading: profileLoading }] = useMutation<{
@@ -253,6 +298,15 @@ export const AcceptInvitePage: React.FC = () => {
     onCompleted: handleUnitSuccess,
     onError: handleError,
   });
+
+  // Legacy ?mode=.../?code=... links keep working: redirect once, silently,
+  // into the canonical clean path (replace, so Back does not bounce between
+  // the two spellings). This sits AFTER every hook (an early return above
+  // them would change the hook count between renders).
+  const legacyTarget = legacyRedirectTarget(searchParams, modeParam, codeParam);
+  if (legacyTarget !== null) {
+    return <Navigate to={legacyTarget} replace />;
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -437,6 +491,7 @@ export const AcceptInvitePage: React.FC = () => {
 export {
   normalizeCodeParam,
   resolveInviteMode,
+  buildAcceptInvitePath,
   getInviteCopy,
   getInviteHelpText,
   isModeLoading,

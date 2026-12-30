@@ -6,8 +6,10 @@ creation dialog it is reached from.  The page renders seven MUI tabs — Stock,
 Show & Sells, Scout Custody, Order Fulfillment, Scout Credits, Movement
 History, and We Owe — behind a header carrying the campaign name/year, the
 unit's display name, and the unit's council-need basis as a chip.  The active
-tab is URL-persistent (``?tab=``), so a hard refresh reopens the same section;
-:attr:`UnitCampaignPage.TAB_QUERY` maps each tab label to its query value.
+tab is URL-persistent as a clean kebab-case path segment
+(``/units/:unitId/campaigns/:unitCampaignId/:tab`` — zero query strings), so a
+hard refresh reopens the same section; :attr:`UnitCampaignPage.TAB_QUERY` maps
+each tab label to its canonical path segment.
 
 Selector notes (mirroring :mod:`tests.e2e.pages.units_page`):
 
@@ -75,8 +77,9 @@ class UnitCampaignPage(BasePage):
     """Page object for one unit campaign's inventory & fulfillment detail page.
 
     The detail page (``UnitCampaignDetailPage.tsx``) renders the campaign's
-    inventory ledger through seven MUI tabs, each URL-persistent under
-    ``?tab=``:
+    inventory ledger through seven MUI tabs, each URL-persistent as a clean
+    kebab-case path segment (``/units/:unitId/campaigns/:unitCampaignId/:tab`` —
+    zero query strings):
 
     * **Stock** (:attr:`TAB_STOCK`, the default) — the product positions table
       ONLY: every §4.1 metric plus BOTH council-need readings in the expanded
@@ -114,15 +117,19 @@ class UnitCampaignPage(BasePage):
     #: "Inventory & Custody" label — it lands on the same tab.
     TAB_INVENTORY: str = "Stock"
 
-    #: ``?tab=`` query value per tab label (the page's URL persistence).
+    #: Canonical kebab-case path segment per tab label — the page's URL
+    #: persistence (``/units/:unitId/campaigns/:unitCampaignId/:tab``).  The
+    #: retired camelCase spellings (``showSells``, ``weOwe``, ``inventory``) are
+    #: accepted by the page as legacy aliases, but these kebab-case segments are
+    #: the canonical clean-URL contract.
     TAB_QUERY: dict[str, str] = {
         TAB_STOCK: "stock",
-        TAB_SHOW_SELLS: "showSells",
+        TAB_SHOW_SELLS: "show-sells",
         TAB_CUSTODY: "custody",
         TAB_ORDERS: "orders",
         TAB_CREDITS: "credits",
         TAB_MOVEMENTS: "movements",
-        TAB_WE_OWE: "weOwe",
+        TAB_WE_OWE: "we-owe",
     }
 
     # Council-need basis chip labels (getCouncilNeedBasisLabel / inventoryMath).
@@ -243,16 +250,21 @@ class UnitCampaignPage(BasePage):
     def goto(self, unit_id: str, unit_campaign_id: str) -> None:
         """Navigate to the campaign detail page and wait for content to load.
 
-        Both ids are URL-encoded so identifiers containing ``#`` are
-        transmitted correctly (the same pattern as
-        :mod:`tests.e2e.pages.units_page`).
+        The unit id is URL-encoded as-is, but the unit campaign id is reduced
+        to its BARE UUID segment (``rsplit("#", 1)[-1]``) — the canonical clean
+        URL shape (``/units/:unitId/campaigns/:unitCampaignId``) in which the
+        bare campaign UUID is the last segment and the page re-composes the
+        ``UC#<unitId>#<campaignUuid>`` composite internally.  The URL therefore
+        never carries the internal ``UC#`` prefix or its ``UC%23`` encoding.
 
         Args:
             unit_id: Raw unit identifier string.
-            unit_campaign_id: Raw unit campaign identifier string.
+            unit_campaign_id: Raw unit campaign identifier string — a bare UUID
+                or a ``UC#`` composite; the bare UUID segment is used either way.
         """
         enc_unit = urllib.parse.quote(unit_id, safe="")
-        enc_campaign = urllib.parse.quote(unit_campaign_id, safe="")
+        bare_campaign = unit_campaign_id.rsplit("#", 1)[-1]
+        enc_campaign = urllib.parse.quote(bare_campaign, safe="")
         self.navigate(f"/units/{enc_unit}/campaigns/{enc_campaign}")
         self.wait_for_loading()
 
@@ -284,7 +296,10 @@ class UnitCampaignPage(BasePage):
         self.wait_for_loading()
         match = _DETAIL_URL_PATTERN.search(urllib.parse.unquote(self.page.url))
         assert match, f"Expected a /units/{{id}}/campaigns/{{id}} URL; got: {self.page.url}"
-        return match.group(2)
+        url_unit_id, raw_campaign_id = match.group(1), match.group(2)
+        if raw_campaign_id.startswith("UC#"):
+            return raw_campaign_id
+        return f"UC#{url_unit_id}#{raw_campaign_id}"
 
     def _campaign_row(self, campaign_name: str) -> Locator:
         """Return the campaign row containing *campaign_name*.
@@ -310,6 +325,7 @@ class UnitCampaignPage(BasePage):
         tab = self.page.get_by_role("tab", name=label, exact=True)
         expect(tab).to_be_visible(timeout=_ROW_TIMEOUT_MS)
         tab.click()
+        expect(tab).to_have_attribute("aria-selected", "true", timeout=_ROW_TIMEOUT_MS)
         self.wait_for_loading()
 
     def _ensure_tab(self, label: str) -> None:
@@ -334,17 +350,27 @@ class UnitCampaignPage(BasePage):
         self.switch_to_tab(label)
 
     def current_tab_param(self) -> str:
-        """Return the ``?tab=`` query value on the current URL.
+        """Return the active tab's clean PATH segment on the current URL.
 
-        The detail page persists the active section in ``?tab=`` so a hard
-        refresh reopens it; an absent parameter means the default tab.
+        The detail page persists the active section as a path segment
+        (``/units/:unitId/campaigns/:unitCampaignId/:tab`` — zero query strings),
+        so this returns the segment after the campaign id; an absent segment
+        means the default tab.  The clean-URL contract guarantees zero query
+        strings on this route, so that is asserted too — a ``?tab=`` leak would
+        be a regression to the retired query persistence.
 
         Returns:
-            The raw ``tab`` query value, or ``""`` when the URL carries none.
+            The active tab's path segment (e.g. ``"show-sells"``), or ``""``
+            when the URL carries no tab segment.
         """
-        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.page.url).query)
-        values = query.get("tab")
-        return values[0] if values else ""
+        parsed = urllib.parse.urlparse(self.page.url)
+        assert not parsed.query, f"Campaign detail URL must carry zero query strings; got: {self.page.url}"
+        segments = parsed.path.split("/")
+        # /units/<unitId>/campaigns/<unitCampaignId>[/<tab>] — the tab is the
+        # segment after the campaign id (index 5); absent on the default tab.
+        if len(segments) >= 6 and segments[3] == "campaigns":
+            return segments[5]
+        return ""
 
     def ensure_all_columns(self) -> None:
         """Expand the positions table to all twelve metric columns.

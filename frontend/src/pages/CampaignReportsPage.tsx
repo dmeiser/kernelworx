@@ -21,13 +21,23 @@
  *    through ScoutReportPanel. No finalization IDs, actor IDs, cash, or other
  *    scouts' data ever reach this surface (SEC-PARTICIPANT-PROJECTION).
  *
- * `?mode=scout` opens the scout tab; `?unitId` and `?unitCampaignId`
- * pre-select the unit and unit campaign (UnitCampaignDetailPage's "Open
- * Reports" button links here carrying both).
+ * Clean slash URLs carry the state (no query strings): `/campaign-reports`
+ * and `/campaign-reports/:mode` pick the tab (`scout` opens the scout tab,
+ * anything else the unit tab), and `/campaign-reports/unit/:unitId/:unitCampaignId`
+ * pre-selects the unit and unit campaign (the bare campaign UUID in the last
+ * segment is re-composed into the composite database id by
+ * `ensureUnitCampaignId`). Switching tabs or selections navigates with
+ * `replace: true`, so a hard refresh always restores the active mode and
+ * selection with zero query strings. Legacy query-string bookmarks
+ * (`?mode=`, `?unitId=`, `?unitCampaignId=`) are silently redirected into the
+ * canonical slash paths (replace), like every other migrated page. Because
+ * the pathless layout route keeps this page mounted across `/campaign-reports`
+ * URL transitions, the selection follows the route params on Back/Forward and
+ * in-app link transitions instead of blocking them.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { ApolloClient } from '@apollo/client';
 import { useApolloClient, useQuery } from '@apollo/client/react';
 import { Alert, Box, Button, MenuItem, Stack, Tab, Tabs, TextField, Typography } from '@mui/material';
@@ -55,6 +65,7 @@ import {
   type ScoutOrderInput,
 } from '../lib/reports';
 import { formatPrintTimestamp } from '../lib/printSheets';
+import { ensureUnitCampaignId, toUnitCampaignUrlId } from '../lib/ids';
 import type {
   GqlMyUnitsQuery,
   GqlGetUnitQuery,
@@ -85,21 +96,71 @@ type RawOrder = ListScoutReportOrdersQuery['listOrdersByCampaign']['orders'][num
 /** One orders connection page of LIST_SCOUT_REPORT_ORDERS. */
 type ScoutReportConnection = ListScoutReportOrdersQuery['listOrdersByCampaign'];
 
-/** The tab's mode for a search param: scout when ?mode=scout, unit otherwise. */
-const modeFromSearchParams = (searchParams: URLSearchParams): ReportMode =>
-  searchParams.get('mode') === 'scout' ? 'scout' : 'unit';
+/** The route params this page reads across its three slash-URL shapes. */
+type ReportRouteParams = {
+  mode?: string;
+  unitId?: string;
+  unitCampaignId?: string;
+};
 
-/** The unit id to preselect: the ?unitId match when present, else the first unit's id. */
+/** The tab's mode for the :mode path segment: scout when "scout", unit otherwise. */
+const modeFromRouteParam = (modeParam: string | undefined): ReportMode => (modeParam === 'scout' ? 'scout' : 'unit');
+
+/** The unit id to preselect: the :unitId path-segment match when present, else the first unit's id. */
 const pickUnitId = (units: UnitRecord[], requestedUnitId: string | null): string => {
   const requested = requestedUnitId === null ? undefined : units.find((unit) => unit.unitId === requestedUnitId);
   return (requested ?? units[0]).unitId;
 };
 
-/** The campaign id to preselect: the ?unitCampaignId match when present, else the first campaign's id. */
+/** The campaign id to preselect: the :unitCampaignId path-segment match when present, else the first campaign's id. */
 const pickUnitCampaignId = (campaigns: UnitCampaignRecord[], requestedCampaignId: string | null): string => {
   const requested =
     requestedCampaignId === null ? undefined : campaigns.find((campaign) => campaign.unitCampaignId === requestedCampaignId);
   return (requested ?? campaigns[0]).unitCampaignId;
+};
+
+/** The :unitId route param when it names one of the caller's units (undefined
+ * otherwise): under the pathless layout route the selection must follow the
+ * route on every transition (Back/Forward and in-app links keep this page
+ * mounted), so a known param wins over the previous selection. */
+const knownRequestedUnitId = (units: UnitRecord[], requestedUnitId: string | undefined): string | undefined =>
+  requestedUnitId !== undefined && units.some((unit) => unit.unitId === requestedUnitId) ? requestedUnitId : undefined;
+
+/** The unit selection when no :unitId param names a known unit: the current
+ * selection while it is still valid, else the param match or the first unit. */
+const fallbackUnitId = (
+  units: UnitRecord[],
+  selectedUnitId: string | null,
+  requestedUnitId: string | undefined,
+): string => {
+  if (selectedUnitId !== null && units.some((unit) => unit.unitId === selectedUnitId)) {
+    return selectedUnitId;
+  }
+  return pickUnitId(units, requestedUnitId ?? null);
+};
+
+/** The :unitCampaignId route param (re-composed into the composite database
+ * id) when it names one of the selected unit's campaigns (null otherwise). */
+const knownRequestedCampaignId = (
+  campaigns: UnitCampaignRecord[],
+  requestedCampaignId: string | null,
+): string | null =>
+  requestedCampaignId !== null && campaigns.some((campaign) => campaign.unitCampaignId === requestedCampaignId)
+    ? requestedCampaignId
+    : null;
+
+/** The campaign selection when no :unitCampaignId param names a known campaign:
+ * the current selection while it is still valid, else the param match or the
+ * first campaign. */
+const fallbackCampaignId = (
+  campaigns: UnitCampaignRecord[],
+  selectedCampaignId: string | null,
+  requestedCampaignId: string | null,
+): string => {
+  if (selectedCampaignId !== null && campaigns.some((campaign) => campaign.unitCampaignId === selectedCampaignId)) {
+    return selectedCampaignId;
+  }
+  return pickUnitCampaignId(campaigns, requestedCampaignId);
 };
 
 /** Dropdown label for a unit: type + number plus display name (or `city, state`) so same-number units stay distinguishable. */
@@ -210,40 +271,72 @@ const ReportModeTabs: React.FC<ReportModeTabsProps> = ({ mode, onChange }) => (
   </Box>
 );
 
-/** The report mode from the URL, held in state so the tabs can switch it. */
+/**
+ * The report mode from the :mode path segment (never query strings). Switching
+ * tabs navigates to `/campaign-reports/unit` or `/campaign-reports/scout`
+ * with `replace: true`, so a hard refresh keeps the active mode.
+ */
 const useReportMode = (): { mode: ReportMode; setMode: (mode: ReportMode) => void } => {
-  const [searchParams] = useSearchParams();
-  const [mode, setMode] = useState<ReportMode>(modeFromSearchParams(searchParams));
+  const { mode: modeParam } = useParams<ReportRouteParams>();
+  const navigate = useNavigate();
+  const mode = modeFromRouteParam(modeParam);
+  const setMode = useCallback(
+    (nextMode: ReportMode) => {
+      void navigate(`/campaign-reports/${nextMode}`, { replace: true });
+    },
+    [navigate],
+  );
   return { mode, setMode };
 };
 
-/** The caller's units, the selected unit id (auto-selected from ?unitId or the first), and its query state. */
+/** The caller's units, the selected unit id (auto-selected from the :unitId segment or the first), and its query state. */
 const useUnitSelection = () => {
-  const [searchParams] = useSearchParams();
+  const { unitId: requestedUnitId } = useParams<ReportRouteParams>();
+  const navigate = useNavigate();
   const { data, loading, error } = useQuery<GqlMyUnitsQuery>(MY_UNITS, { fetchPolicy: 'network-only' });
   const units = useMemo(() => data?.myUnits ?? [], [data]);
   const [selectedUnitId, setSelectedUnitId] = useState<string | null>(null);
+  // The :unitId param the selection effect last reconciled against. A param
+  // the effect has not seen yet is a route-driven transition (Back/Forward or
+  // an in-app link under the pathless layout route) and wins the selection;
+  // an unchanged param is the OLD url a dropdown pick has not navigated away
+  // from yet, and must not clobber the new selection back to it.
+  const lastParamUnitIdRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     if (units.length === 0) {
       return;
     }
-    if (selectedUnitId !== null && units.some((unit) => unit.unitId === selectedUnitId)) {
-      return;
-    }
-    setSelectedUnitId(pickUnitId(units, searchParams.get('unitId')));
-  }, [units, selectedUnitId, searchParams]);
+    const paramChanged = requestedUnitId !== lastParamUnitIdRef.current;
+    lastParamUnitIdRef.current = requestedUnitId;
+    const routed = paramChanged ? knownRequestedUnitId(units, requestedUnitId) : undefined;
+    setSelectedUnitId(routed ?? fallbackUnitId(units, selectedUnitId, requestedUnitId));
+  }, [units, selectedUnitId, requestedUnitId]);
 
-  const selectUnit = useCallback((unitId: string) => {
-    setSelectedUnitId(unitId);
-  }, []);
+  // The dropdown pick points the URL at the bare unit route first — the new
+  // unit's campaigns are not loaded yet, so no campaign segment can be
+  // composed — and useSelectionUrlSync republishes the full selection once
+  // the new unit's campaign list settles.
+  const selectUnit = useCallback(
+    (unitId: string) => {
+      setSelectedUnitId(unitId);
+      void navigate('/campaign-reports/unit', { replace: true });
+    },
+    [navigate],
+  );
 
   return { units, loading, error, selectedUnitId, selectUnit };
 };
 
-/** The selected unit's campaigns, the selected campaign id (auto-selected from ?unitCampaignId or the first), and its query state. */
+/**
+ * The selected unit's campaigns, the selected campaign id (auto-selected from
+ * the :unitCampaignId segment or the first), and its query state. The URL
+ * segment is the bare campaign UUID; `ensureUnitCampaignId` re-composes the
+ * composite database id (`UC#<unitId>#<uuid>`).
+ */
 const useUnitCampaignSelection = (selectedUnitId: string | null) => {
-  const [searchParams] = useSearchParams();
+  const { unitId: unitIdParam, unitCampaignId: unitCampaignIdParam } = useParams<ReportRouteParams>();
+  const navigate = useNavigate();
   const { data, loading, error } = useQuery<GqlGetUnitQuery>(GET_UNIT, {
     variables: { unitId: selectedUnitId ?? '' },
     skip: selectedUnitId === null,
@@ -251,21 +344,46 @@ const useUnitCampaignSelection = (selectedUnitId: string | null) => {
   });
   const campaigns = useMemo(() => data?.unit?.campaigns ?? [], [data]);
   const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
+  const requestedCampaignId =
+    unitIdParam !== undefined && unitCampaignIdParam !== undefined
+      ? ensureUnitCampaignId(unitIdParam, decodeURIComponent(unitCampaignIdParam))
+      : null;
+
+  // Same route-param rule as the unit selection, with the same last-applied
+  // param ref: a :unitCampaignId param the effect has not seen yet (a route
+  // transition under the preserved mount) wins; an unchanged param is the old
+  // url a dropdown pick has not navigated away from yet and must not clobber
+  // the new selection.
+  const lastParamCampaignIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (campaigns.length === 0) {
       setSelectedCampaignId(null);
       return;
     }
-    if (selectedCampaignId !== null && campaigns.some((campaign) => campaign.unitCampaignId === selectedCampaignId)) {
-      return;
-    }
-    setSelectedCampaignId(pickUnitCampaignId(campaigns, searchParams.get('unitCampaignId')));
-  }, [campaigns, selectedCampaignId, searchParams]);
+    const paramChanged = requestedCampaignId !== lastParamCampaignIdRef.current;
+    lastParamCampaignIdRef.current = requestedCampaignId;
+    const routed = paramChanged ? knownRequestedCampaignId(campaigns, requestedCampaignId) : null;
+    setSelectedCampaignId(routed ?? fallbackCampaignId(campaigns, selectedCampaignId, requestedCampaignId));
+  }, [campaigns, selectedCampaignId, requestedCampaignId]);
 
-  const selectCampaign = useCallback((campaignId: string) => {
-    setSelectedCampaignId(campaignId);
-  }, []);
+  // The dropdown pick publishes the full clean URL right away (the unit is
+  // known, so the whole selection fits one slash route); the route-param
+  // effect above converges the state to it and the URL sync sees no drift.
+  const selectCampaign = useCallback(
+    (campaignId: string) => {
+      setSelectedCampaignId(campaignId);
+      if (selectedUnitId !== null) {
+        void navigate(
+          `/campaign-reports/unit/${encodeURIComponent(selectedUnitId)}/${encodeURIComponent(
+            toUnitCampaignUrlId(campaignId),
+          )}`,
+          { replace: true },
+        );
+      }
+    },
+    [navigate, selectedUnitId],
+  );
 
   return { campaigns, loading, error, selectedCampaignId, selectCampaign };
 };
@@ -885,6 +1003,66 @@ const ScoutCampaignSection: React.FC<ScoutCampaignSectionProps> = ({
   );
 };
 
+/**
+ * True while the route still carries :unitId/:unitCampaignId params the
+ * selection has not caught up to yet (a Back/Forward or in-app-link transition
+ * under the pathless layout route): the URL must win, so the sync holds off
+ * instead of publishing the stale selection over the new route.
+ */
+const selectionPendingOnRoute = (
+  routeUnitId: string | undefined,
+  routeCampaignId: string | undefined,
+  selectedUnitId: string | null,
+  selectedCampaignId: string | null,
+): boolean =>
+  routeUnitId !== undefined &&
+  routeCampaignId !== undefined &&
+  (selectedUnitId !== routeUnitId ||
+    selectedCampaignId !== ensureUnitCampaignId(routeUnitId, decodeURIComponent(routeCampaignId)));
+
+/** True when the URL sync has nothing clean to publish: the selection is not
+ * settled yet, or the route params have not been applied to it. */
+const selectionUrlSyncBlocked = (selectionSettled: boolean, selectionPending: boolean): boolean =>
+  !selectionSettled || selectionPending;
+
+/**
+ * Keeps the selected unit and campaign in a clean slash URL
+ * (`/campaign-reports/unit/:unitId/:unitCampaignId`, `replace: true`) once
+ * both are selected, so a hard refresh restores the exact selection with zero
+ * query strings. The bare campaign UUID rides the last segment
+ * (`toUnitCampaignUrlId`), percent-encoded like every other page's path
+ * segments; the composite database id never appears in a URL.
+ * `selectionSettled` gates the sync: while the campaign list is reloading for
+ * a unit switch the previous selection is stale, and publishing it under the
+ * new unit would be wrong. `selectionPending` gates it the other way: while
+ * the route carries params the selection has not caught up to yet, publishing
+ * the stale selection would clobber the Back/Forward or link navigation.
+ */
+const useSelectionUrlSync = (
+  selectionSettled: boolean,
+  selectionPending: boolean,
+  selectedUnitId: string | null,
+  selectedCampaignId: string | null,
+): void => {
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    if (selectedUnitId === null || selectedCampaignId === null) {
+      return;
+    }
+    if (selectionUrlSyncBlocked(selectionSettled, selectionPending)) {
+      return;
+    }
+    const target = `/campaign-reports/unit/${encodeURIComponent(selectedUnitId)}/${encodeURIComponent(
+      toUnitCampaignUrlId(selectedCampaignId),
+    )}`;
+    if (pathname !== target) {
+      void navigate(target, { replace: true });
+    }
+  }, [selectionSettled, selectionPending, selectedUnitId, selectedCampaignId, pathname, navigate]);
+};
+
 /** The Unit Reports mode: unit selector, campaign selector, and the unit report area. */
 const UnitReportsMode: React.FC = () => {
   const { units, loading: unitsLoading, error: unitsError, selectedUnitId, selectUnit } = useUnitSelection();
@@ -892,6 +1070,15 @@ const UnitReportsMode: React.FC = () => {
     useUnitCampaignSelection(selectedUnitId);
   const report = useUnitCampaignReport(selectedCampaignId);
   const [activeTab, setActiveTab] = useState<UnitReportTabValue>('show-sell');
+  const { unitId: routeUnitId, unitCampaignId: routeCampaignId } = useParams<ReportRouteParams>();
+  // The URL only tracks a selection that belongs to the LOADED campaign list,
+  // so a unit switch never publishes the previous unit's campaign id — and a
+  // route param the selection has not caught up to yet (Back/Forward, in-app
+  // link) never gets overwritten by the stale selection either.
+  const selectionSettled =
+    selectedCampaignId !== null && campaigns.some((campaign) => campaign.unitCampaignId === selectedCampaignId);
+  const selectionPending = selectionPendingOnRoute(routeUnitId, routeCampaignId, selectedUnitId, selectedCampaignId);
+  useSelectionUrlSync(selectionSettled, selectionPending, selectedUnitId, selectedCampaignId);
 
   if (unitsLoading) {
     return <LoadingState />;
@@ -963,9 +1150,50 @@ const ScoutReportsMode: React.FC = () => {
   );
 };
 
+/** Reads one legacy query value into a trimmed string ('' when absent). */
+const legacyQueryValue = (searchParams: URLSearchParams, key: string): string => (searchParams.get(key) ?? '').trim();
+
+/** The canonical clean path for a legacy ?unitId=...&unitCampaignId=... bookmark:
+ * the unit and the bare campaign UUID as percent-encoded path segments. */
+const legacyUnitSelectionPath = (unitId: string, unitCampaignId: string): string =>
+  `/campaign-reports/unit/${encodeURIComponent(unitId)}/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}`;
+
+/** The canonical clean path for a legacy query-string bookmark (?mode=,
+ * ?unitId=, ?unitCampaignId= — the pre-slash-URL spellings): scout mode opens
+ * the scout tab, a unit+campaign pair lands on its full selection route, and
+ * any other legacy value lands on the plain unit reports route. Returns null
+ * when the URL carries no legacy query values. */
+const legacyRedirectTarget = (searchParams: URLSearchParams): string | null => {
+  const legacyMode = legacyQueryValue(searchParams, 'mode');
+  const legacyUnitId = legacyQueryValue(searchParams, 'unitId');
+  const legacyCampaignId = legacyQueryValue(searchParams, 'unitCampaignId');
+  // Concatenation keeps this branch-free beyond the `if` (the function and
+  // the component both carry the complexity budget).
+  if (legacyMode + legacyUnitId + legacyCampaignId === '') {
+    return null;
+  }
+  if (legacyMode === 'scout') {
+    return '/campaign-reports/scout';
+  }
+  if (legacyUnitId !== '' && legacyCampaignId !== '') {
+    return legacyUnitSelectionPath(legacyUnitId, legacyCampaignId);
+  }
+  return '/campaign-reports/unit';
+};
+
 /** Campaign Reports: the mode tabs over the unit and scout report modes. */
 export const CampaignReportsPage: React.FC = () => {
   const { mode, setMode } = useReportMode();
+  const [searchParams] = useSearchParams();
+
+  // Legacy ?mode=.../?unitId=.../?unitCampaignId=... bookmarks keep working:
+  // redirect once, silently, into the canonical clean path (replace, so Back
+  // does not bounce between the two spellings). This sits AFTER every hook (an
+  // early return above them would change the hook count between renders).
+  const legacyTarget = legacyRedirectTarget(searchParams);
+  if (legacyTarget !== null) {
+    return <Navigate to={legacyTarget} replace />;
+  }
 
   return (
     <Box sx={{ p: 3 }}>

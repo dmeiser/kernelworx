@@ -1208,6 +1208,20 @@ resource "aws_appsync_resolver" "upsert_show_and_sell_slot" {
   code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
 }
 
+resource "aws_appsync_resolver" "create_show_and_sell_slots" {
+  api_id      = aws_appsync_graphql_api.main.id
+  type        = "Mutation"
+  field       = "createShowAndSellSlots"
+  data_source = aws_appsync_datasource.show_and_sell_operations.name
+
+  runtime {
+    name            = "APPSYNC_JS"
+    runtime_version = "1.0.0"
+  }
+
+  code = file("${local.js_resolvers_dir}/lambda_unit_resolver.js")
+}
+
 resource "aws_appsync_resolver" "delete_show_and_sell_slot" {
   api_id      = aws_appsync_graphql_api.main.id
   type        = "Mutation"

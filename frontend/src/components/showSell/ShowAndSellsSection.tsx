@@ -67,6 +67,7 @@ import {
 } from '../../lib/showAndSellGraphql';
 import { STATUS_LABELS } from '../../lib/showAndSellStatus';
 import { createIdempotencyKey } from '../../lib/idempotency';
+import { toUnitCampaignUrlId } from '../../lib/ids';
 import { formatWindowInTimezone, instantFromWallClock, wallClockInTimezone, wallInstantRoundTrips } from '../../lib/zoneTime';
 import { LoadingState } from '../LoadingState';
 import { ErrorAlert } from '../ErrorAlert';
@@ -1152,8 +1153,12 @@ export const ShowAndSellsSection: React.FC<ShowAndSellsSectionProps> = ({
   });
 
   const handleOpen = (event: EventRow) => {
+    // Clean slash-based route: the campaign segment is the bare UUID (the
+    // UC# composite prefix is stripped, never encoded into the URL) and the
+    // event id stays percent-encoded so URL-significant characters cannot
+    // break the path segments.
     void navigate(
-      `/units/${unitId}/campaigns/${encodeURIComponent(unitCampaignId)}/show-sells/${encodeURIComponent(event.showAndSellId)}`,
+      `/units/${unitId}/campaigns/${encodeURIComponent(toUnitCampaignUrlId(unitCampaignId))}/show-sells/${encodeURIComponent(event.showAndSellId)}`,
     );
   };
 

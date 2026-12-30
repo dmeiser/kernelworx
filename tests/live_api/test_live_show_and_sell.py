@@ -578,6 +578,22 @@ _UPSERT_SLOT = """mutation UpsertShowAndSellSlot($input: UpsertShowAndSellSlotIn
   }
 }"""
 
+_CREATE_SLOTS = """mutation CreateShowAndSellSlots($input: CreateShowAndSellSlotsInput!) {
+  createShowAndSellSlots(input: $input) {
+    showAndSellId
+    version
+    slots {
+      slotId
+      label
+      startAt
+      endAt
+      capacity
+      activeCount
+      version
+    }
+  }
+}"""
+
 _SIGNUP = """mutation SignupScoutForShowAndSellSlot($input: SignupScoutForShowAndSellSlotInput!) {
   signupScoutForShowAndSellSlot(input: $input) {
     showAndSellId
@@ -810,6 +826,25 @@ def _upsert_slot(
     if expected_slot_version is not None:
         payload["expectedSlotVersion"] = expected_slot_version
     return expect_data(client.execute(_UPSERT_SLOT, {"input": payload}), "upsertShowAndSellSlot")
+
+
+def _create_slots(
+    client: LiveGraphQLClient,
+    show_and_sell_id: str,
+    items: list[dict[str, Any]],
+    event_version: int,
+    idem: str | None = None,
+) -> GraphQLResult:
+    """createShowAndSellSlots; returns the RAW result because the denial and
+    CONFLICT arcs of the bulk creation are part of the contract under test.
+    """
+    payload: dict[str, Any] = {
+        "showAndSellId": show_and_sell_id,
+        "slots": items,
+        "expectedEventVersion": event_version,
+        "idempotencyKey": idem if idem is not None else _idem(),
+    }
+    return client.execute(_CREATE_SLOTS, {"input": payload})
 
 
 def _slot_of(view: dict[str, Any], slot_id: str) -> dict[str, Any]:
@@ -2490,3 +2525,96 @@ class TestEventReschedule:
         assert alloc["startAt"] == new_start
         assert alloc["endAt"] == new_end
         assert alloc["status"] == "OPEN"
+
+
+# ============================================================================
+# Bulk slot creation: one atomic, version-guarded write (SEC-UNIT-TENANT-ISOLATION
+# + SEC-INVENTORY-CUSTODY-OCC)
+# ============================================================================
+
+
+@pytest.mark.live_api
+@security_contract("SEC-UNIT-TENANT-ISOLATION")
+@security_contract("SEC-INVENTORY-CUSTODY-OCC")
+class TestBulkSlotCreation:
+    """createShowAndSellSlots lands one batch of slots under one version guard.
+
+    The happy path creates four adjacent 2-hour slots on a SCHEDULED event in
+    a single write; a retry under the same idempotency key replays the stored
+    result instead of appending the batch a second time; a stale
+    ``expectedEventVersion`` is a CONFLICT that leaves the event untouched;
+    and a caller without the unit's admin grant is refused without writing --
+    the same denial vocabulary as every other admin mutation.
+    """
+
+    @pytest.mark.live_api
+    @security_contract("SEC-UNIT-TENANT-ISOLATION")
+    @security_contract("SEC-INVENTORY-CUSTODY-OCC")
+    def test_bulk_slot_creation_happy_path_replay_and_guards(self, show_and_sell_stack: _ShowAndSellStack) -> None:
+        stack = show_and_sell_stack
+        # A 12-hour event window takes four adjacent 2-hour slots with room to
+        # spare; the slot instants derive from the STORED event start so every
+        # window is an exact whole-minute span (no wall-clock drift between
+        # separate _at_offset calls).
+        event = _create_event(stack.owner, stack.cleaner, stack.unit_campaign_id, _at_offset(120), _at_offset(840))
+        event_id = str(event["showAndSellId"])
+        version = int(event["version"])
+        event_start = str(event["startAt"])
+
+        def _shift(minutes: int) -> str:
+            moment = datetime.fromisoformat(event_start.replace("Z", "+00:00")) + timedelta(minutes=minutes)
+            return moment.strftime(_CANONICAL_TS)
+
+        items = [
+            {
+                "label": f"Shift {index + 1}",
+                "startAt": _shift(120 * index),
+                "endAt": _shift(120 * (index + 1)),
+                "capacity": 4,
+            }
+            for index in range(4)
+        ]
+
+        # The happy path: four slots land in one version-guarded write.
+        created = expect_data(_create_slots(stack.owner, event_id, items, version), "createShowAndSellSlots")
+        assert created["version"] == version + 1
+        assert len(created["slots"]) == 4
+        assert [slot["label"] for slot in created["slots"]] == ["Shift 1", "Shift 2", "Shift 3", "Shift 4"]
+        for slot in created["slots"]:
+            assert slot["activeCount"] == 0
+            assert slot["version"] == 1
+            assert slot["capacity"] == 4
+        assert len({slot["slotId"] for slot in created["slots"]}) == 4
+
+        # The replay: the same idempotency key returns the stored result, and
+        # the event does not gain a second batch of slots.
+        idem = _idem()
+        first = expect_data(
+            _create_slots(stack.owner, event_id, items, created["version"], idem=idem), "createShowAndSellSlots"
+        )
+        second = expect_data(
+            _create_slots(stack.owner, event_id, items, created["version"], idem=idem), "createShowAndSellSlots"
+        )
+        assert second == first
+        assert second["version"] == created["version"] + 1
+        listed = _event_slots(stack.owner, event_id)
+        assert len(listed["slots"]) == 8, "the replay appended the batch a second time"
+
+        # The stale-version guard: a fresh key against the pre-write event
+        # version is a CONFLICT, and the event stays exactly as it was.
+        stale = _create_slots(stack.owner, event_id, items, version)
+        _expect_error(stale, "CONFLICT")
+        after_stale = _event_slots(stack.owner, event_id)
+        assert len(after_stale["slots"]) == 8
+        assert int(_schedule(stack.owner, event_id)["event"]["version"]) == int(second["version"])
+
+        # The tenant-isolation guard: the contributor administers only the
+        # FOREIGN unit, so the bulk creation on this event is refused without
+        # an existence leak -- and the refused write lands nothing.
+        denied = _create_slots(stack.contributor, event_id, items, int(second["version"]))
+        expect_denied(denied, ["NOT_FOUND", "FORBIDDEN"])
+        after_denied = _event_slots(stack.owner, event_id)
+        assert len(after_denied["slots"]) == 8
+        assert int(_schedule(stack.owner, event_id)["event"]["version"]) == int(second["version"]), (
+            "a denied write advanced the event version"
+        )

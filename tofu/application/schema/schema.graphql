@@ -2655,6 +2655,30 @@ input UpsertShowAndSellSlotInput {
   idempotencyKey: String!
 }
 
+"""One slot inside a createShowAndSellSlots bulk-creation input."""
+input CreateShowAndSellSlotItemInput {
+  """A human-friendly label for the slot."""
+  label: String
+  """The instant the slot starts."""
+  startAt: AWSDateTime!
+  """The instant the slot ends."""
+  endAt: AWSDateTime!
+  """The maximum number of active signups the slot accepts."""
+  capacity: Int!
+}
+
+"""Input for createShowAndSellSlots. Creates several time slots on the event in ONE atomic write; the whole batch is refused together when any item is invalid or the event version is stale."""
+input CreateShowAndSellSlotsInput {
+  """The event owning the slots."""
+  showAndSellId: ID!
+  """The slots to create; at least one, and the batch plus the event's existing slots must fit the slot cap."""
+  slots: [CreateShowAndSellSlotItemInput!]!
+  """The event version the caller read; the write is refused when it is stale."""
+  expectedEventVersion: Int!
+  """A client-chosen key that makes the bulk creation idempotent across retries."""
+  idempotencyKey: String!
+}
+
 """Input for deleteShowAndSellSlot. Removes a slot that has no active signups."""
 input DeleteShowAndSellSlotInput {
   """The event owning the slot."""
@@ -3473,6 +3497,11 @@ type Mutation {
   upsertShowAndSellSlot(
     """The event ID, slot details, expected versions, and idempotency key."""
     input: UpsertShowAndSellSlotInput!
+  ): ShowAndSell!
+  """Create several time slots within the event in ONE atomic write. Returns the updated event."""
+  createShowAndSellSlots(
+    """The event ID, the slot items, the expected event version, and the idempotency key."""
+    input: CreateShowAndSellSlotsInput!
   ): ShowAndSell!
   """Delete a slot with no active signups. Returns the updated event."""
   deleteShowAndSellSlot(

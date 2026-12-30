@@ -483,7 +483,7 @@ def test_order_card_is_pii_redacted(owner_page: Page, _module_state: dict[str, s
     campaign = UnitCampaignPage(owner_page)
     campaign.goto(unit_id, _require(_module_state, "council_campaign_id"))
     campaign.switch_to_tab(UnitCampaignPage.TAB_ORDERS)
-    assert campaign.has_order_card(seller_name), "The member seller's order must render on the unit campaign"
+    expect(campaign.order_card(seller_name)).to_be_visible(timeout=15_000)
     assert campaign.order_line_metrics(seller_name, _PRODUCT) == (10, 0, 10)
     card_text = campaign.order_card_text(seller_name)
     assert customer_name not in card_text, f"Buyer name {customer_name!r} leaked onto the order card:\n{card_text}"

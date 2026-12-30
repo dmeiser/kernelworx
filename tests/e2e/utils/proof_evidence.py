@@ -31,9 +31,11 @@ transient frame):
   ``<footer>`` is hidden for the duration of the screenshot and restored
   after (viewport captures keep it: there it is the real user view);
 * **URLs are secret-redacted** — invite/join codes, reset tokens, and
-  receipt/offer tokens ride in query parameters (``?code=…``) and in the
-  public-order path positions (``/o/<id>/<token>``, ``/r/<id>/<suffix>/<token>``);
-  the manifest never records them.  ``Authorization``/``Bearer`` headers never
+  receipt/offer tokens ride in query parameters (``?code=…``), in the
+  public-order path positions (``/o/<id>/<token>``, ``/r/<id>/<suffix>/<token>``),
+  and in the clean slash-based join positions (``/join/<code>``,
+  ``/accept-invite/<mode>/<code>``); the manifest never records them.
+  ``Authorization``/``Bearer`` headers never
   appear in a URL, so the query/fragment/path rules below cover every secret
   class that can ride in one.  A high-entropy backstop (any 16+ alphanumeric
   path segment carrying both letters and digits) redacts secret-shaped
@@ -157,9 +159,11 @@ def _redact_path_secrets(path: str) -> tuple[str, bool]:
 
     The public-order routes carry their access secrets positionally —
     ``/o/:campaignId/:token`` (the offer token) and
-    ``/r/:campaignId/:orderSuffix/:receiptToken`` (the receipt token) — so
-    those positions are redacted by shape.  A high-entropy backstop covers
-    secret-shaped segments of any other route (invite codes, unknown tokens).
+    ``/r/:campaignId/:orderSuffix/:receiptToken`` (the receipt token) — and the
+    clean-URL join routes carry their code positionally too
+    (``/join/:code``, ``/accept-invite/:mode/:code``), so those positions are
+    redacted by shape.  A high-entropy backstop covers secret-shaped segments
+    of any other route (invite codes, unknown tokens).
     """
     segments = path.split("/")
     changed = False
@@ -168,6 +172,16 @@ def _redact_path_secrets(path: str) -> tuple[str, bool]:
         changed = True
     if len(segments) >= 5 and segments[1] == "r" and segments[4]:
         segments[4] = _REDACTED
+        changed = True
+    # The canonical join invite rides the path, not a query string:
+    # /join/<code> and /accept-invite/<mode>/<code>.  Redact by position so a
+    # short or letter-only code (which the high-entropy backstop would miss —
+    # it demands both a letter and a digit) is still captured.
+    if len(segments) >= 3 and segments[1] == "join" and segments[2]:
+        segments[2] = _REDACTED
+        changed = True
+    if len(segments) >= 4 and segments[1] == "accept-invite" and segments[3]:
+        segments[3] = _REDACTED
         changed = True
     for index, segment in enumerate(segments):
         if _looks_like_secret_segment(segment):
@@ -181,6 +195,7 @@ def _redact_url(url: str) -> tuple[str, bool]:
 
     Covers sensitive query/fragment parameter values (``?code=…``,
     ``#access_token=…``), the positional tokens of the public-order routes,
+    the positional join codes (``/join/<code>``, ``/accept-invite/<mode>/<code>``),
     and high-entropy path segments.  Non-sensitive content is preserved
     byte-identically.
     """

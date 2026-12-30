@@ -145,7 +145,7 @@ class UnitsPage(BasePage):
     _JOIN_INVITE_QR_ALT_PREFIX: str = "Join invite QR code"
     _COPY_CODE_BTN: str = "Copy Code"
     _COPY_LINK_BTN: str = "Copy Link"
-    _JOIN_INVITE_URL_FRAGMENT: str = "/join?code="
+    _JOIN_INVITE_URL_FRAGMENT: str = "/join/"
     _JOIN_INVITE_INACTIVE_WARNING: str = "This campaign is inactive"
 
     # Detail-page not-found state (UnitDetailPage.tsx)
@@ -189,34 +189,43 @@ class UnitsPage(BasePage):
         self.wait_for_loading()
 
     def goto_join(self, join_code: str) -> None:
-        """Navigate to ``/join`` with *join_code* pre-filled (auto-looks-up on mount).
+        """Navigate to the canonical ``/join/<code>`` path (auto-looks-up on mount).
+
+        The join code rides the path, not a query string: the page reads
+        ``:code`` from ``/join/:code`` and pre-fills the workflow with it on
+        mount (legacy ``/join?code=...`` links are silently redirected here).
 
         Args:
             join_code: The unit campaign join code.
         """
-        self.navigate(f"/join?code={join_code}")
+        self.navigate(f"/join/{join_code}")
         self.wait_for_loading()
 
     def goto_accept_unit_invite(self, invite_code: str) -> None:
-        """Navigate to the accept-invite page pre-selected in unit-admin mode.
+        """Navigate to the canonical ``/accept-invite/unit/<code>`` path.
+
+        The mode rides the path as ``:mode`` and the code as ``:code`` (zero
+        query strings); the page pre-fills the invite code (legacy
+        ``?mode=...&code=...`` links are redirected here).
 
         Args:
             invite_code: The 16-character unit invite code.
         """
-        self.navigate(f"/accept-invite?mode=unit&code={invite_code}")
+        self.navigate(f"/accept-invite/unit/{invite_code}")
         self.wait_for_loading()
 
     def goto_accept_unit_campaign_invite(self, join_code: str) -> None:
-        """Navigate to the accept-invite page pre-selected in unit-campaign mode.
+        """Navigate to the canonical ``/accept-invite/unit-campaign/<code>`` path.
 
-        The page renders the shared join workflow with *join_code* pre-filled;
-        the lookup runs on mount, so callers wait for the workflow's result
-        (e.g. :meth:`wait_for_join_workflow_active`) rather than the invite form.
+        The page renders the shared join workflow with *join_code* pre-filled
+        from the ``:code`` path segment (zero query strings); the lookup runs
+        on mount, so callers wait for the workflow's result (e.g.
+        :meth:`wait_for_join_workflow_active`) rather than the invite form.
 
         Args:
             join_code: The unit campaign join code.
         """
-        self.navigate(f"/accept-invite?mode=unit-campaign&code={join_code}")
+        self.navigate(f"/accept-invite/unit-campaign/{join_code}")
         self.wait_for_loading()
 
     def wait_for_join_workflow_active(self) -> None:
@@ -857,7 +866,7 @@ class UnitsPage(BasePage):
     def redeem_unit_invite(self, invite_code: str) -> None:
         """Redeem *invite_code* on the accept-invite page and await an alert.
 
-        Navigates to ``/accept-invite?mode=unit`` with the code pre-filled,
+        Navigates to ``/accept-invite/unit/<code>`` with the code pre-filled,
         submits, and waits for the resulting success or error alert.
 
         Args:

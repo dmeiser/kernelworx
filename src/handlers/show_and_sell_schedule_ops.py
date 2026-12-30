@@ -224,6 +224,47 @@ def upsert_show_and_sell_slot(arguments: Dict[str, Any], caller_id: str) -> Any:
     return store._commit_write(arguments, caller_id, "upsertShowAndSellSlot", result_id, queue)
 
 
+def _new_slot_row(write: Row) -> Row:
+    """The stored shape of one freshly created slot: a fresh id, zero signups, version 1."""
+    return {"slotId": str(uuid.uuid4()), "activeCount": 0, "version": 1, **write}
+
+
+def create_show_and_sell_slots(arguments: Dict[str, Any], caller_id: str) -> Any:
+    """Create several slots on one event in a single atomic, version-guarded write.
+
+    The whole batch validates against the event window and the MAX_SLOTS cap
+    before anything is queued, and ONE version-guarded event-row update carries
+    every new slot under the caller-read ``expectedEventVersion``: a concurrent
+    writer that versioned the event in between fails the transaction and the
+    caller retries against a fresh read. No signup or commitment work rides the
+    write -- new slots start empty (``activeCount: 0``) and untouched by any
+    existing signup's window.
+    """
+    bundle = _admin_bundle(arguments, caller_id)
+    if (replay := store._check_replay(arguments, caller_id, "createShowAndSellSlots")) is not None:
+        return dict(replay)
+    event, now = bundle["event"], store._now_canonical()
+    # §4.3: slots are an operational edit — locked only on FINALIZED/CANCELLED.
+    ss_rules.require_not_locked(store._effective_status(event, now), "create slots on")
+    slots = list(event.get("slots") or [])
+    writes = ss_rules.validate_bulk_slot_create(
+        event_start_at=event.get("startAt"),
+        event_end_at=event.get("endAt"),
+        existing_slots=slots,
+        items=arguments.get("slots"),
+    )
+    new_slots = slots + [_new_slot_row(write) for write in writes]
+    expected_version = store._require_non_neg_int(arguments.get("expectedEventVersion"), "expectedEventVersion")
+    event_id = str(event.get("showAndSellId", ""))
+
+    def queue(unit: TransactUnitOfWork) -> Tuple[OptRow, None]:
+        store._queue_event_slots_version(unit, bundle["pk"], event_id, new_slots, expected_version, now)
+        updated = {**event, "slots": new_slots, "version": expected_version + 1, "updatedAt": now}
+        return store._event_view(updated, now), None
+
+    return store._commit_write(arguments, caller_id, "createShowAndSellSlots", event_id, queue)
+
+
 def delete_show_and_sell_slot(arguments: Dict[str, Any], caller_id: str) -> Any:
     """Remove a slot that has no active signups, under the event version guard."""
     bundle = _admin_bundle(arguments, caller_id)
