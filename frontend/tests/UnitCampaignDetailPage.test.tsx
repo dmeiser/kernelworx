@@ -11,7 +11,9 @@
  * campaigns), tab switching, the ?tab= URL persistence (initial tab from the
  * URL, the retired 'inventory' legacy alias, invalid fallback, and tab clicks
  * updating the query), the We Owe tab gating (hidden while no event has
- * opted in, visible with an opted-in event or a direct ?tab=weOwe link), the
+ * opted in and inventory carries no We Owe activity, visible with an opted-in
+ * event, an inventory position's We Owe activity — the backstop that holds
+ * while the event list loads or fails — or a direct ?tab=weOwe link), the
  * We Owe section's inventory refetch, the ACTIVE-only
  * roster handed to the custody section, the Show & Sells tab's unit/campaign
  * context props,
@@ -174,7 +176,9 @@ const makeMembership = (
 });
 
 /** One inventory position; overrides replace individual fields. */
-const makePosition = (): InventorySnapshot['positions'][number] => ({
+type InventoryPositionRow = InventorySnapshot['positions'][number];
+
+const makePosition = (overrides: Partial<InventoryPositionRow> = {}): InventoryPositionRow => ({
   __typename: 'InventoryPosition',
   productId: 'prod-1',
   productName: 'Popcorn',
@@ -193,6 +197,7 @@ const makePosition = (): InventorySnapshot['positions'][number] => ({
   physicalStockCouncilNeed: 10,
   afterAssignmentsCouncilNeed: 10,
   version: 1,
+  ...overrides,
 });
 
 /** One Show & Sell event row; overrides replace individual fields. */
@@ -662,6 +667,52 @@ describe('UnitCampaignDetailPage', () => {
       'Movement History',
       'We Owe',
     ]);
+  });
+
+  test('the We Owe tab appears from uncovered We Owe inventory even when the event list is empty', async () => {
+    // Backstop: uncovered We Owe on a position reveals the tab immediately
+    // from the inventory snapshot even though no event has opted in (the
+    // event list stays the empty default mock).
+    const uncoveredWeOweInventoryMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+      result: {
+        data: { unitCampaignInventory: makeInventory({ positions: [makePosition({ uncoveredWeOweQty: 2 })] }) },
+      },
+    };
+    renderPage([getUnitMock, uncoveredWeOweInventoryMock]);
+
+    await screen.findByTestId('positions-section');
+    expect(screen.getByRole('tab', { name: /we owe/i })).toBeInTheDocument();
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())).toEqual([
+      'Stock',
+      'Show & Sells',
+      'Scout Custody',
+      'Order Fulfillment',
+      'Scout Credits',
+      'Movement History',
+      'We Owe',
+    ]);
+  });
+
+  test('the We Owe tab appears from sold-in-possession inventory even when the event list query fails', async () => {
+    // The backstop also covers the event-list failure: the query error never
+    // blocks the page, and the position's sold-in-possession quantity alone
+    // reveals the tab.
+    const soldInPossessionInventoryMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_INVENTORY, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+      result: {
+        data: { unitCampaignInventory: makeInventory({ positions: [makePosition({ soldInPossessionQty: 1 })] }) },
+      },
+    };
+    const showAndSellsErrorMock: MockedResponse = {
+      request: { query: UNIT_CAMPAIGN_SHOW_AND_SELLS, variables: { unitCampaignId: UNIT_CAMPAIGN_ID } },
+      error: new Error('show and sells query failed'),
+    };
+    renderPage([getUnitMock, soldInPossessionInventoryMock, showAndSellsErrorMock]);
+
+    await screen.findByTestId('positions-section');
+    expect(screen.getByRole('tab', { name: /we owe/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Failed to load campaign inventory/)).not.toBeInTheDocument();
   });
 
   test('the We Owe tab appears when ?tab=weOwe is opened directly, even without an opted-in event', async () => {

@@ -976,7 +976,8 @@ class TestShowSellMutations:
         next local date shifts the slot's wall time onto the new date, and the
         old-window commitment is deleted while the new-window one lands --
         every write rides the ledger's CRUD grants, and the reads are the
-        signup/commitment/allocation prefix scans plus the guard point read.
+        signup/commitment/allocation prefix scans plus the guard and balance
+        point reads.
         """
         _seed_admin_stack()
         start_at, end_at = _pair(timedelta(days=1), timedelta(days=3))
@@ -992,6 +993,7 @@ class TestShowSellMutations:
         _seed_commitment(slot_start, slot_end)
         _seed_commit_guard(version=1)
         _seed_allocation(slot_start, slot_end)
+        _seed_balance(qty=10, version=1)  # sellable 10 covers the 3-unit allocation
         api_calls.attach()
         view = _ss_dispatch(
             "updateShowAndSell",
@@ -1014,6 +1016,8 @@ class TestShowSellMutations:
         assert ("DeleteItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the old-window commitment is released"
         assert ("PutItem", LEDGER_TABLE) in api_calls.dynamodb_calls, "the new-window commitment and the marker"
         assert ("Query", LEDGER_TABLE) in api_calls.dynamodb_calls, "the signup/commitment/allocation scans"
+        bal = tables.unit_campaign_ledger.get_item(Key={"pk": LEDGER_PK, "sk": f"BAL#{PRODUCT}"}).get("Item")
+        assert bal is not None and bal["version"] == 2  # the delta-0 BAL# CAS write landed in scope
 
     def test_assign_show_and_sell_inventory(self, dynamodb_table: Any, api_calls: ApiCallRecorder) -> None:
         _seed_admin_stack()

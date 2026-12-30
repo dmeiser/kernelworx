@@ -317,6 +317,32 @@ class TestPlanRescheduledSlots:
         assert planned[0]["startAt"] == "2026-11-01T06:30:00.000000Z"
         assert planned[0]["endAt"] == "2026-11-01T08:30:00.000000Z"
 
+    def test_a_day_two_slot_stays_day_two_across_the_shift(self):
+        # The old event starts Jan 15 (local, CST -6) and the new one Jan 17,
+        # so date_shift = +2 days: a slot on the OLD start's Day 2 (Jan 16)
+        # shifts from its OWN date and lands on Jan 18 -- its offset from the
+        # old start, not onto the new start date.
+        slots = [_slot(SLOT_ID, start_at="2026-01-16T16:00:00Z", end_at="2026-01-16T17:00:00Z")]
+        planned = self._plan(
+            slots, "2026-01-15T15:00:00Z", "2026-01-17T15:00:00Z", "2026-01-18T21:00:00Z", "America/Chicago"
+        )
+        assert planned[0]["startAt"] == "2026-01-18T16:00:00.000000Z"
+        assert planned[0]["endAt"] == "2026-01-18T17:00:00.000000Z"
+        assert planned[0]["version"] == 2
+
+    def test_a_shifted_slot_whose_window_collapses_is_a_conflict(self, monkeypatch: pytest.MonkeyPatch):
+        # No real zone produces a fall-back collapse (a 2020-2030 sweep across
+        # six DST zones found none), so the guard is forced with a stub: both
+        # shifted instants land on one instant, making end == start.
+        slots = [_slot(SLOT_ID, start_at="2026-01-15T09:30:00Z", end_at="2026-01-15T10:30:00Z")]
+        collapsed = datetime(2026, 1, 16, 9, 30, tzinfo=timezone.utc)
+        monkeypatch.setattr(sas, "_wall_instant_on_date", lambda wall, target_date, zone: collapsed)
+        raised = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: self._plan(slots, EVENT_START, "2026-01-16T09:00:00Z", "2026-01-16T12:00:00Z"),
+        )
+        assert raised.message == "The rescheduled slot window collapsed: the shifted slot's end is not after its start"
+
     def test_a_blank_timezone_falls_back_to_utc(self):
         slots = [_slot(SLOT_ID, start_at="2026-01-15T10:00:00Z", end_at="2026-01-15T11:00:00Z")]
         planned = self._plan(slots, EVENT_START, "2026-01-16T09:00:00Z", "2026-01-16T12:00:00Z", "")

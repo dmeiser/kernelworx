@@ -1096,7 +1096,7 @@ export type GqlMutation = {
   updatePaymentMethod: GqlPaymentMethod;
   /** Update a seller profile the caller owns. Returns the updated profile. */
   updateSellerProfile: GqlSellerProfile;
-  /** Edit a scheduled or active Show & Sell event's location, window (reschedule), split method, or we-owe flag. Returns the updated event. */
+  /** Edit a Show & Sell event that is not FINALIZED or CANCELLED: its location, window (reschedule), split method, or we-owe flag. Rescheduling is refused with a CONFLICT for an event with finalization history, active sales, open We Owe obligations, or confirmed scout work when the move lands in the future; non-window edits stay open on every unlocked status. Returns the updated event. */
   updateShowAndSell: GqlShowAndSell;
   /** Persist the event's draft rounding assignments before finalization. Returns the updated event. */
   updateShowAndSellRoundingDraft: GqlShowAndSell;
@@ -3473,7 +3473,7 @@ export type GqlUpdateSellerProfileInput = {
   sellerName: Scalars['String']['input'];
 };
 
-/** Input for updateShowAndSell. Edits a scheduled or active event, including rescheduling its window. startAt and endAt must be provided together when rescheduling: when the unit timezone's local date changes, every slot shifts onto the new date preserving its local wall-clock times (shifted slots bump their version); a slot that would fall outside the updated window or double-book a signed-up scout refuses the reschedule with a CONFLICT, and the event's open stock allocations are rewritten onto the new window in the same transaction. */
+/** Input for updateShowAndSell. Edits a Show & Sell event that is not FINALIZED or CANCELLED. Non-window edits (location name, address, split method, we-owe flag) are allowed on any unlocked status. Rescheduling requires startAt and endAt together and is refused with a CONFLICT when: the event is REOPENED or still carries a finalization id (re-finalize it before moving its window); it has active (non-voided) sales or open We Owe obligations; or it moves into the future while a scout carries confirmed work (logged minutes or a confirmedAt stamp), because the confirmed work anchors the event's current window. When a reschedule proceeds: every slot shifts onto the new window preserving its local wall-clock times by shifting from the slot's OWN local date (a shift landing the slot's end at or before its start -- a DST fall-back collapse -- is CONFLICT; a wall time the zone does not carry on the new date is INVALID_INPUT; shifted slots bump their version while unchanged slots keep it); a slot falling outside the updated window, a scout double-booked across moved slots, and a moved slot whose new window is narrower than a confirmed signup's logged minutes each refuse the reschedule with CONFLICT; and the event's open stock allocations are rewritten onto the new window in the same transaction with each product's balance version linearized by a delta-0 CAS -- an allocation window pushing concurrent assignments past the sellable kernel stock is CONFLICT (sequential over-assignment only warns). */
 export type GqlUpdateShowAndSellInput = {
   /** The event's new street address, when changing it. */
   address?: InputMaybe<Scalars['String']['input']>;

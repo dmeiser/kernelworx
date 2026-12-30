@@ -6,11 +6,11 @@
  * Decodes the route's :unitId and :unitCampaignId, fetches GET_UNIT (for the
  * unit's display name, the campaign's metadata, and its active roster) and
  * UNIT_CAMPAIGN_INVENTORY (network-only, refetched after inventory writes),
- * UNIT_CAMPAIGN_SHOW_AND_SELLS (the campaign's event list, which decides
+ * UNIT_CAMPAIGN_SHOW_AND_SELLS (the campaign's event list, one input to
  * We Owe tab visibility), and renders the campaign through MUI tabs in
  * workflow priority: Stock and Show & Sells lead, then Scout Custody, Order
- * Fulfillment, Scout Credits, Movement History, and — only for campaigns that
- * opted into it — We Owe. The active tab is persisted in the ?tab= URL
+ * Fulfillment, Scout Credits, Movement History, and — only when the campaign
+ * opted into it or its inventory carries We Owe activity — We Owe. The active tab is persisted in the ?tab= URL
  * search parameter (the retired 'inventory' value is accepted as a legacy
  * alias of 'stock'), so a hard refresh or a shared link lands on the exact
  * tab. ShowAndSellsSection refetches the event list after its writes, and the
@@ -107,9 +107,24 @@ const queriedInventory = (data: GqlUnitCampaignInventoryQuery | undefined): Inve
   data?.unitCampaignInventory;
 
 /** The Show & Sell event list from the event-list query result: an empty list
- * while loading or on error, so the We Owe tab stays hidden by default. */
+ * while loading or on error, so the event-driven half of the We Owe gate
+ * stays closed until the list arrives. */
 const queriedShowAndSells = (data: GqlUnitCampaignShowAndSellsQuery | undefined): ShowAndSellEventRow[] =>
   data?.unitCampaignShowAndSells ?? [];
+
+/** True when the We Owe tab should render: the tab is directly open, an event
+ * has enabled We Owe, or any position carries We Owe activity (sold-in-
+ * possession or uncovered quantity). The position check backstops the tab's
+ * visibility immediately from the inventory snapshot even while the event list
+ * is still loading or if its query fails. */
+const hasWeOweActivity = (
+  showAndSells: ShowAndSellEventRow[],
+  positions: InventorySnapshot['positions'],
+  tab: CampaignTabValue,
+): boolean =>
+  tab === 'weOwe' ||
+  showAndSells.some((event) => event.weOweEnabled) ||
+  positions.some((position) => position.soldInPossessionQty > 0 || position.uncoveredWeOweQty > 0);
 
 /** The campaign matching the route param within a unit's campaigns, if any. */
 const findUnitCampaign = (
@@ -322,12 +337,13 @@ const CampaignDetailView: React.FC<CampaignDetailViewProps> = ({
   const [searchParams, setSearchParams] = useSearchParams();
   const tab = parseCampaignTab(searchParams.get('tab'));
 
-  // We Owe is opt-in: the tab shows only once a campaign event has enabled it
-  // (an unloaded list counts as not opted in, so the tab stays hidden by
-  // default). A directly-opened ?tab=weOwe link keeps the tab visible, and
+  // We Owe is opt-in: the tab shows once a campaign event has enabled it, or
+  // once inventory carries We Owe activity (the position backstop keeps the
+  // tab reachable while the event list loads or if its query fails). A
+  // directly-opened ?tab=weOwe link keeps the tab visible, and
   // ShowAndSellsSection's list refetch flows through the shared cache, so
   // enabling We Owe on an event reveals the tab without a reload.
-  const hasWeOwe = showAndSells.some((event) => event.weOweEnabled) || tab === 'weOwe';
+  const hasWeOwe = hasWeOweActivity(showAndSells, inventory.positions, tab);
 
   const products = inventory.positions.map((position) => ({
     productId: position.productId,
@@ -411,15 +427,17 @@ export const UnitCampaignDetailPage: React.FC = () => {
     variables: { unitCampaignId },
     fetchPolicy: 'network-only',
   });
-  // The event list decides We Owe tab visibility. This query is auxiliary:
-  // its failure leaves the tab hidden (the safe default) and never blocks the
-  // page. ShowAndSellsSection refetches the same query+variables after its
-  // writes; the cache write feeds this watcher, so the tab appears the moment
-  // an event enables We Owe.
+  // The event list is one input to We Owe tab visibility (positions backstop
+  // the other). This query is auxiliary: its failure never blocks the page, and
+  // with no event opted in and no inventory activity the tab stays hidden (the
+  // safe default). cache-and-network shares the cache with ShowAndSellsSection
+  // (same query + variables): its post-write refetches feed this watcher, so
+  // the tab appears the moment an event enables We Owe without redundant
+  // blocking network fetches.
   const showAndSellsQuery = useQuery<GqlUnitCampaignShowAndSellsQuery>(UNIT_CAMPAIGN_SHOW_AND_SELLS, {
     variables: { unitCampaignId },
     skip: !unitCampaignId,
-    fetchPolicy: 'network-only',
+    fetchPolicy: 'cache-and-network',
   });
 
   const unit = queriedUnit(unitQuery.data);

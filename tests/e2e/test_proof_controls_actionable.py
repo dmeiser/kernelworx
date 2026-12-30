@@ -126,7 +126,10 @@ def test_proof_inventory_actions_actionable_desktop(owner_page: Page, _module_st
 
     The hard-refresh tab-persistence check rides along on the same navigation:
     the detail page keeps the active section in ``?tab=``, so a reload must
-    reopen it rather than snapping back to the Stock default.
+    reopen it rather than snapping back to the Stock default. The We Owe
+    tab-hidden check (Option C) rides along too: the seeded campaign carries no
+    We Owe-enabled event and no We Owe obligations, so the We Owe tab must not
+    render at all.
     """
     seeded = _require(_module_state, "seeded")
     campaign_page = UnitCampaignPage(owner_page)
@@ -150,6 +153,10 @@ def test_proof_inventory_actions_actionable_desktop(owner_page: Page, _module_st
     campaign_page.wait_for_loading()
     show_sells_tab = owner_page.get_by_role("tab", name=UnitCampaignPage.TAB_SHOW_SELLS, exact=True)
     expect(show_sells_tab).to_have_attribute("aria-selected", "true", timeout=15_000)
+    # Option C: the We Owe tab is hidden by default — the seeded campaign has
+    # no We Owe-enabled event and no We Owe obligations, so no We Owe tab
+    # renders at all in the deployed browser.
+    expect(owner_page.get_by_role("tab", name=UnitCampaignPage.TAB_WE_OWE, exact=True)).to_have_count(0)
     capture_evidence(owner_page, FLOW_CONTROLS, "tab-persistence-after-reload")
 
 

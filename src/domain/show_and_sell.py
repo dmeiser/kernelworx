@@ -486,18 +486,35 @@ def _slot_instant(slot: dict[str, Any], field: str) -> datetime:
     return _parse_canonical(canonical_utc_iso(value))
 
 
-def _shift_slot_to_date(slot: dict[str, Any], zone: tzinfo, target_date: date) -> dict[str, Any]:
-    """One slot shifted onto ``target_date``, preserving its local wall-clock times.
+def _shift_slot_to_date(slot: dict[str, Any], zone: tzinfo, date_shift: timedelta) -> dict[str, Any]:
+    """One slot shifted by ``date_shift`` local days, preserving its local wall-clock times.
 
-    The slot's day-delta (a slot spanning local midnight keeps its next-day
-    end) carries onto the new date, and the bumped ``version`` records the
-    move for the slot's optimistic-lock readers.
+    The slot shifts from ITS OWN local date -- a Day-2+ slot on a legacy
+    multi-day event stays Day-2+ onto the new window instead of collapsing
+    onto the event's new start date -- and its day-delta (a slot spanning
+    local midnight keeps its next-day end) carries onto the new dates. A
+    shift landing the slot's end at or before its start (a DST fall-back
+    collapse) is a CONFLICT, and the shifted window must still span whole
+    minutes. When the shifted instants equal the stored ones (a same-date
+    reschedule), the stored slot is returned untouched: no version bump.
     """
-    start_local = _slot_instant(slot, "startAt").astimezone(zone)
-    end_local = _slot_instant(slot, "endAt").astimezone(zone)
+    orig_start = _slot_instant(slot, "startAt")
+    orig_end = _slot_instant(slot, "endAt")
+    start_local = orig_start.astimezone(zone)
+    end_local = orig_end.astimezone(zone)
     day_delta = (end_local.date() - start_local.date()).days
-    start = _wall_instant_on_date(start_local, target_date, zone)
-    end = _wall_instant_on_date(end_local, target_date + timedelta(days=day_delta), zone)
+    start_date = start_local.date() + date_shift
+    end_date = start_date + timedelta(days=day_delta)
+    start = _wall_instant_on_date(start_local, start_date, zone)
+    end = _wall_instant_on_date(end_local, end_date, zone)
+    if end <= start:
+        raise AppError(
+            ErrorCode.CONFLICT,
+            "The rescheduled slot window collapsed: the shifted slot's end is not after its start",
+        )
+    _require_whole_minute_span(start, end)
+    if start == orig_start and end == orig_end:
+        return slot
     return {
         **slot,
         "startAt": canonical_utc_iso(start),
@@ -523,24 +540,26 @@ def plan_rescheduled_slots(
 ) -> list[dict[str, Any]]:
     """Plan the event's slot list after its window moves to ``[new_start_at, new_end_at]``.
 
-    When the unit timezone's local date of the window start changes, every
-    slot shifts onto the new date preserving its local wall-clock times (and
-    its day-delta), its ``version`` bumps by one, and a wall time the zone
-    does not carry on the new date (a DST spring-forward gap) is
-    INVALID_INPUT. Whether or not the date changed, every slot's window must
+    Every slot shifts by the unit timezone's local-date delta between the
+    old and new window starts (``new_date - old_date``), preserving its local
+    wall-clock times, its own date offset from the old start (a Day-2+ slot
+    on a legacy multi-day event stays Day-2+), and its day-delta. A shifted
+    slot whose window collapses to zero or negative duration (a DST fall-back
+    edge) is a CONFLICT, a wall time the zone does not carry on the new date
+    (a DST spring-forward gap) is INVALID_INPUT, and every slot's window must
     still sit inside the updated event window or the plan is refused with a
-    CONFLICT. Slots whose timestamps do not change keep their stored shape
-    and versions.
+    CONFLICT. Slots whose canonical instants do not change keep their stored
+    shape and versions.
     """
     zone = _resolve_unit_timezone(unit_timezone)
     new_start = _parse_canonical(canonical_utc_iso(new_start_at))
     new_end = _parse_canonical(canonical_utc_iso(new_end_at))
     old_date = _parse_canonical(canonical_utc_iso(old_start_at)).astimezone(zone).date()
     new_date = new_start.astimezone(zone).date()
-    shifted = old_date != new_date
+    date_shift = new_date - old_date
     planned: list[dict[str, Any]] = []
     for slot in slots:
-        moved = _shift_slot_to_date(slot, zone, new_date) if shifted else slot
+        moved = _shift_slot_to_date(slot, zone, date_shift)
         _require_slot_within_window(moved, new_start, new_end)
         planned.append(moved)
     return planned

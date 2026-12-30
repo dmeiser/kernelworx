@@ -2,7 +2,7 @@
  * ShowAndSellsSection - the Show & Sell events scheduled on one unit campaign
  * (Show & Sell, slice 3B).
  *
- * Queries UNIT_CAMPAIGN_SHOW_AND_SELLS (network-only) and renders one card per
+ * Queries UNIT_CAMPAIGN_SHOW_AND_SELLS (cache-and-network) and renders one card per
  * event: the location name, the optional street address, the event window
  * formatted in the unit's timezone, the effective-status chip, the slot count,
  * a "We Owe Enabled" chip when the event reserves stock for we-owe
@@ -67,7 +67,7 @@ import {
 } from '../../lib/showAndSellGraphql';
 import { STATUS_LABELS } from '../../lib/showAndSellStatus';
 import { createIdempotencyKey } from '../../lib/idempotency';
-import { formatWindowInTimezone, instantFromWallClock, wallClockInTimezone } from '../../lib/zoneTime';
+import { formatWindowInTimezone, instantFromWallClock, wallClockInTimezone, wallInstantRoundTrips } from '../../lib/zoneTime';
 import { LoadingState } from '../LoadingState';
 import { ErrorAlert } from '../ErrorAlert';
 import type {
@@ -231,16 +231,142 @@ interface WindowInputs {
   endRaw: string;
 }
 
-/** The Date/Start/End values the edit dialog prefills from the event's stored window. */
-const editWindowInitials = (event: EventRow, unitTimezone: string): WindowInputs => {
+/**
+ * True when the event's stored window needs full ``datetime-local`` inputs:
+ * a legacy multi-day / overnight window (start and end fall on different
+ * calendar dates in the unit's zone), or either endpoint sits on the second
+ * (standard-time) occurrence of an ambiguous DST fall-back — which
+ * ``instantFromWallClock`` resolves to the first, so a time-only input would
+ * silently shift the event.
+ */
+const needsLegacyWindowInputs = (event: EventRow, unitTimezone: string): boolean => {
   const startWall = wallClockInTimezone(event.startAt, unitTimezone);
   const endWall = wallClockInTimezone(event.endAt, unitTimezone);
-  return { dateRaw: startWall.date, startRaw: startWall.time, endRaw: endWall.time };
+  return (
+    startWall.date !== endWall.date ||
+    !wallInstantRoundTrips(event.startAt, startWall.date, unitTimezone) ||
+    !wallInstantRoundTrips(event.endAt, endWall.date, unitTimezone)
+  );
 };
 
-/** True when any window input differs from the prefill — the user moved the event. */
-const editWindowChanged = (prefill: WindowInputs, current: WindowInputs): boolean =>
-  current.dateRaw !== prefill.dateRaw || current.startRaw !== prefill.startRaw || current.endRaw !== prefill.endRaw;
+/**
+ * Resolves one legacy-mode ``datetime-local`` input (``YYYY-MM-DDTHH:MM``) to
+ * its ISO UTC instant. An untouched input (equal to the prefill) preserves the
+ * stored instant verbatim; a changed input is resolved through the unit's
+ * zone. A malformed input (no ``T`` separator) resolves to ``null``.
+ */
+const resolveLegacyEndpoint = (
+  raw: string,
+  prefillRaw: string,
+  preservedIso: string,
+  unitTimezone: string,
+): string | null => {
+  if (raw === prefillRaw) {
+    return preservedIso;
+  }
+  const sep = raw.indexOf('T');
+  if (sep < 0) {
+    return null;
+  }
+  return instantFromWallClock(raw.slice(0, sep), raw.slice(sep + 1), unitTimezone);
+};
+
+/**
+ * Resolves one single-day-mode time input (``HH:MM``) to its ISO UTC instant.
+ * When the date has NOT changed, an untouched input preserves the stored
+ * instant verbatim; a changed input (or any input when the date moved) is
+ * resolved on ``dateRaw`` through the unit's zone.
+ */
+const resolveSingleDayEndpoint = (
+  raw: string,
+  prefillRaw: string,
+  preservedIso: string,
+  dateRaw: string,
+  dateChanged: boolean,
+  unitTimezone: string,
+): string | null => {
+  if (!dateChanged && raw === prefillRaw) {
+    return preservedIso;
+  }
+  return instantFromWallClock(dateRaw, raw, unitTimezone);
+};
+
+/** Resolves both legacy-mode endpoints of an edit dialog. */
+const resolveLegacyEditWindow = (
+  event: EventRow,
+  current: WindowInputs,
+  prefill: WindowInputs,
+  unitTimezone: string,
+): { startAt: string | null; endAt: string | null } => ({
+  startAt: resolveLegacyEndpoint(current.startRaw, prefill.startRaw, event.startAt, unitTimezone),
+  endAt: resolveLegacyEndpoint(current.endRaw, prefill.endRaw, event.endAt, unitTimezone),
+});
+
+/** Resolves both single-day-mode endpoints of an edit dialog. */
+const resolveSingleDayEditWindow = (
+  event: EventRow,
+  current: WindowInputs,
+  prefill: WindowInputs,
+  unitTimezone: string,
+): { startAt: string | null; endAt: string | null } => {
+  const dateChanged = current.dateRaw !== prefill.dateRaw;
+  return {
+    startAt: resolveSingleDayEndpoint(current.startRaw, prefill.startRaw, event.startAt, current.dateRaw, dateChanged, unitTimezone),
+    endAt: resolveSingleDayEndpoint(current.endRaw, prefill.endRaw, event.endAt, current.dateRaw, dateChanged, unitTimezone),
+  };
+};
+
+/** True when the resolved edit window equals the event's stored window. */
+const editWindowUnchanged = (startAt: string, endAt: string, event: EventRow): boolean =>
+  startAt === event.startAt && endAt === event.endAt;
+
+/**
+ * The resolved edit window: both ISO instants when the window is valid and
+ * changed, or the rejection reason. The ``unchanged`` flag is true when the
+ * resolved instants equal the event's stored window (the user touched an
+ * input but it resolves to the same instant), so the caller omits the window
+ * from the update.
+ */
+type ResolvedEditWindow =
+  | { ok: true; startAt: string; endAt: string; unchanged: boolean }
+  | { ok: false; error: string };
+
+/**
+ * Resolves the edit dialog's window to its ISO instants, dispatching to the
+ * legacy (``datetime-local``) or single-day (``date`` + ``time``) path. An
+ * unparseable endpoint is rejected; a resolved window equal to the stored
+ * window is flagged ``unchanged`` so the caller omits it from the update.
+ */
+const resolveEditWindow = (
+  event: EventRow,
+  legacyMode: boolean,
+  current: WindowInputs,
+  prefill: WindowInputs,
+  unitTimezone: string,
+): ResolvedEditWindow => {
+  let startAt: string | null;
+  let endAt: string | null;
+  if (legacyMode) {
+    const w = resolveLegacyEditWindow(event, current, prefill, unitTimezone);
+    startAt = w.startAt;
+    endAt = w.endAt;
+  } else {
+    const w = resolveSingleDayEditWindow(event, current, prefill, unitTimezone);
+    startAt = w.startAt;
+    endAt = w.endAt;
+  }
+  if (startAt === null) {
+    return { ok: false, error: 'Enter a valid start time.' };
+  }
+  if (endAt === null) {
+    return { ok: false, error: 'Enter a valid end time.' };
+  }
+  if (new Date(startAt).getTime() >= new Date(endAt).getTime()) {
+    return { ok: false, error: 'The start time must be before the end time.' };
+  }
+  const unchanged = editWindowUnchanged(startAt, endAt, event);
+  return { ok: true, startAt, endAt, unchanged };
+};
 
 /** The validated edit submission, or the rejection reason. */
 type EditValidation = { ok: true; submission: EditSubmission } | { ok: false; error: string };
@@ -252,12 +378,18 @@ type EditValidation = { ok: true; submission: EditSubmission } | { ok: false; er
  * shifts under an unrelated edit. A changed window validates exactly like the
  * create dialog's single-day window (valid date/time, start before end, no DST
  * gap) and submits both instants together, as the API requires.
+ *
+ * When ``windowLocked`` is true (a REOPENED event), the window inputs are
+ * disabled and ``startAt``/``endAt`` are omitted from the submission.
  */
 const validateEditForm = (
   locationName: string,
   address: string,
   splitMethod: GqlSplitMethod,
   weOweEnabled: boolean,
+  event: EventRow,
+  legacyMode: boolean,
+  windowLocked: boolean,
   current: WindowInputs,
   prefill: WindowInputs,
   unitTimezone: string,
@@ -272,12 +404,15 @@ const validateEditForm = (
     splitMethod,
     weOweEnabled,
   };
-  if (!editWindowChanged(prefill, current)) {
+  if (windowLocked) {
     return { ok: true, submission };
   }
-  const window = resolveEventWindow(current.dateRaw, current.startRaw, current.endRaw, unitTimezone);
+  const window = resolveEditWindow(event, legacyMode, current, prefill, unitTimezone);
   if (!window.ok) {
     return { ok: false, error: window.error };
+  }
+  if (window.unchanged) {
+    return { ok: true, submission };
   }
   return { ok: true, submission: { ...submission, startAt: window.startAt, endAt: window.endAt } };
 };
@@ -379,7 +514,7 @@ interface EventsListProps {
 
 /** Loading / error / empty / event cards for the Show & Sells list. */
 const ShowAndSellEventsList: React.FC<EventsListProps> = ({ loading, error, events, unitTimezone, onOpen, onEdit, onCancel }) => {
-  if (loading) {
+  if (loading && events.length === 0) {
     return <LoadingState minHeight="200px" />;
   }
   if (error !== undefined) {
@@ -577,6 +712,27 @@ const CreateShowAndSellDialog: React.FC<CreateShowAndSellDialogProps> = ({
   );
 };
 
+/** The helper caption below the window inputs, by mode and lock state. */
+const editWindowHelperText = (unitTimezone: string, legacyMode: boolean, windowLocked: boolean): string => {
+  if (windowLocked) {
+    return 'Reopened events cannot be rescheduled because they carry prior finalization history.';
+  }
+  if (legacyMode) {
+    return 'This event keeps full date-and-time inputs so multi-day or daylight-saving windows stay intact.';
+  }
+  return `Times are in ${unitTimezone}. Changing the date moves any existing slots to the new day.`;
+};
+
+/** The edit dialog's prefilled window inputs, by mode (legacy datetime-local vs single-day). */
+const editWindowPrefill = (event: EventRow, unitTimezone: string, legacyMode: boolean): WindowInputs => {
+  const startWall = wallClockInTimezone(event.startAt, unitTimezone);
+  const endWall = wallClockInTimezone(event.endAt, unitTimezone);
+  if (legacyMode) {
+    return { dateRaw: '', startRaw: `${startWall.date}T${startWall.time}`, endRaw: `${endWall.date}T${endWall.time}` };
+  }
+  return { dateRaw: startWall.date, startRaw: startWall.time, endRaw: endWall.time };
+};
+
 interface EditShowAndSellDialogProps {
   event: EventRow;
   unitTimezone: string;
@@ -586,11 +742,15 @@ interface EditShowAndSellDialogProps {
 }
 
 /**
- * The edit dialog: location, address, the Date/Start/End window prefilled from
- * the event in the unit's timezone, split method, and we-owe flag. The window
- * inputs submit ONLY when the user changed Date, Start, or End — an untouched
- * window is omitted from the update so a legacy multi-day or DST-ambiguous
- * event is never silently shifted by an unrelated edit.
+ * The edit dialog: location, address, the window prefilled from the event in
+ * the unit's timezone, split method, and we-owe flag. A legacy multi-day or
+ * DST-ambiguous event keeps full ``datetime-local`` inputs so its stored
+ * window is never silently shifted; a normal single-day event uses Date +
+ * Start + End. The window inputs submit ONLY when the user changed them — an
+ * untouched window is omitted from the update. A REOPENED event's window is
+ * locked (inputs disabled, ``startAt``/``endAt`` omitted) because it carries
+ * prior finalization history; location, address, split method, and we-owe
+ * remain editable.
  */
 const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({
   event,
@@ -605,10 +765,15 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({
   const [weOweEnabled, setWeOweEnabled] = useState(event.weOweEnabled);
   const [formError, setFormError] = useState<string | null>(null);
   const idempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
-  const prefill = editWindowInitials(event, unitTimezone);
+
+  const legacyMode = needsLegacyWindowInputs(event, unitTimezone);
+  const windowLocked = event.effectiveStatus === 'REOPENED';
+  const prefill = editWindowPrefill(event, unitTimezone, legacyMode);
+
   const [dateRaw, setDateRaw] = useState(prefill.dateRaw);
   const [startRaw, setStartRaw] = useState(prefill.startRaw);
   const [endRaw, setEndRaw] = useState(prefill.endRaw);
+  const windowDisabled = isLoading || windowLocked;
 
   const handleClose = (): void => {
     if (!isLoading) {
@@ -622,6 +787,9 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({
       address,
       splitMethod,
       weOweEnabled,
+      event,
+      legacyMode,
+      windowLocked,
       { dateRaw, startRaw, endRaw },
       prefill,
       unitTimezone,
@@ -644,6 +812,8 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({
       setFormError(caught instanceof Error ? caught.message : 'Failed to update Show & Sell.');
     }
   };
+
+  const helperText = editWindowHelperText(unitTimezone, legacyMode, windowLocked);
 
   return (
     <Dialog open onClose={handleClose} fullWidth>
@@ -668,35 +838,60 @@ const EditShowAndSellDialog: React.FC<EditShowAndSellDialogProps> = ({
             onChange={(event) => setAddress(event.target.value)}
             disabled={isLoading}
           />
-          <TextField
-            label="Date"
-            type="date"
-            value={dateRaw}
-            onChange={(event) => setDateRaw(event.target.value)}
-            disabled={isLoading}
-            required
-            InputLabelProps={{ shrink: true }}
-          />
-          <TextField
-            label="Start"
-            type="time"
-            value={startRaw}
-            onChange={(event) => setStartRaw(event.target.value)}
-            disabled={isLoading}
-            required
-            InputLabelProps={{ shrink: true }}
-          />
-          <TextField
-            label="End"
-            type="time"
-            value={endRaw}
-            onChange={(event) => setEndRaw(event.target.value)}
-            disabled={isLoading}
-            required
-            InputLabelProps={{ shrink: true }}
-          />
+          {legacyMode ? (
+            <>
+              <TextField
+                label="Start"
+                type="datetime-local"
+                value={startRaw}
+                onChange={(event) => setStartRaw(event.target.value)}
+                disabled={windowDisabled}
+                required
+                InputLabelProps={{ shrink: true }}
+              />
+              <TextField
+                label="End"
+                type="datetime-local"
+                value={endRaw}
+                onChange={(event) => setEndRaw(event.target.value)}
+                disabled={windowDisabled}
+                required
+                InputLabelProps={{ shrink: true }}
+              />
+            </>
+          ) : (
+            <>
+              <TextField
+                label="Date"
+                type="date"
+                value={dateRaw}
+                onChange={(event) => setDateRaw(event.target.value)}
+                disabled={windowDisabled}
+                required
+                InputLabelProps={{ shrink: true }}
+              />
+              <TextField
+                label="Start"
+                type="time"
+                value={startRaw}
+                onChange={(event) => setStartRaw(event.target.value)}
+                disabled={windowDisabled}
+                required
+                InputLabelProps={{ shrink: true }}
+              />
+              <TextField
+                label="End"
+                type="time"
+                value={endRaw}
+                onChange={(event) => setEndRaw(event.target.value)}
+                disabled={windowDisabled}
+                required
+                InputLabelProps={{ shrink: true }}
+              />
+            </>
+          )}
           <Typography variant="body2" color="text.secondary">
-            {`Times are in ${unitTimezone}. Changing the date moves any existing slots to the new day.`}
+            {helperText}
           </Typography>
           <TextField
             select
@@ -911,7 +1106,7 @@ export const ShowAndSellsSection: React.FC<ShowAndSellsSectionProps> = ({
     UNIT_CAMPAIGN_SHOW_AND_SELLS,
     {
       variables: { unitCampaignId },
-      fetchPolicy: 'network-only',
+      fetchPolicy: 'cache-and-network',
     },
   );
 

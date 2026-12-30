@@ -154,6 +154,10 @@ describe('InventoryPositionsSection', () => {
     expect(
       screen.getByText(/No inventory positions yet\. Receipts and adjustments create them/i),
     ).toBeInTheDocument();
+    // The column toggle only exists for a table to toggle columns for: with
+    // no positions, the "Show all columns" switch must not render above the
+    // empty-state hint.
+    expect(screen.queryByRole('switch', { name: /show all columns/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
@@ -168,6 +172,15 @@ describe('InventoryPositionsSection', () => {
     expect(screen.getByRole('columnheader', { name: /^Assigned$/ })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: /^With Scouts$/ })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: /^Council Need$/ })).toBeInTheDocument();
+    // Every compact numeric cell renders the position's own quantity: On Hand
+    // (kernelPhysicalQty 10), Available (unassignedKernelQty 5), Assigned
+    // (assignedOpenQty 3), and With Scouts (withScoutQty 4). The council-need
+    // cell below carries its own "Physical Stock: 4" text, so the bare '4'
+    // matches only the With Scouts cell.
+    expect(screen.getByText('10')).toBeInTheDocument();
+    expect(screen.getByText('5')).toBeInTheDocument();
+    expect(screen.getByText('3')).toBeInTheDocument();
+    expect(screen.getByText('4')).toBeInTheDocument();
     // PHYSICAL_STOCK basis: the physical reading is the primary highlight; the
     // secondary reading stays hidden until the toggle reveals it.
     expect(screen.getByText(/Physical Stock: 4/)).toBeInTheDocument();

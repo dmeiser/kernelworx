@@ -19,9 +19,9 @@
  *   column with "(Primary)" instead of hiding the other reading.
  * - We Owe: obligations filtered by status, deliberately WITHOUT due date,
  *   assignee, or aging fields, which the schema does not track. We Owe is
- *   opt-in: the tab hides entirely for campaigns whose dataset carries no
- *   obligations, and a We Owe request that outlives its dataset falls back
- *   to the first tab.
+ *   opt-in: the tab renders only when any event carries ``weOweEnabled`` or
+ *   the dataset already has obligations, and a We Owe request that outlives
+ *   its dataset falls back to the first tab.
  */
 
 import React, { useState } from 'react';

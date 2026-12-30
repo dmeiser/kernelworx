@@ -380,6 +380,24 @@ def _queue_event_slots_version(
     _queue_event_fields_update(unit, pk, event_id, {"slots": slots}, expected_version, now)
 
 
+def _queue_versioned_put(unit: TransactUnitOfWork, table: str, row: Dict[str, Any], expected_version: int) -> None:
+    """Put a rewritten ledger row, refused when its version moved since the read.
+
+    The cancel cascade and the reschedule rewrite allocation and signup rows
+    they read moments earlier; under the any-unlocked-event contract a
+    concurrent sale or signup write may have versioned one of them in between,
+    so every rewrite carries its read version as a CAS. A lost CAS fails the
+    whole TransactWriteItems, and the admin retries against a fresh read.
+    """
+    unit.put(
+        table,
+        row,
+        condition=_version_clause(expected_version),
+        expr_names={"#v": "version"},
+        expr_values={":expectedVersion": expected_version},
+    )
+
+
 def _queue_commit_guard_bump(unit: TransactUnitOfWork, profile_id: str, expected_guard_version: int, now: str) -> None:
     """Queue the scout's GUARD version bump, linearizing overlapping commitment races."""
     names: Dict[str, Any] = {"#v": "version", "#updatedAt": "updatedAt"}

@@ -431,18 +431,26 @@ const PositionsTable: React.FC<PositionsTableProps> = ({
   );
 };
 
-/** The compact/detailed column toggle sitting in the section header. */
-const ColumnsToggle: React.FC<{ showAllColumns: boolean; onToggle: (showAll: boolean) => void }> = ({
-  showAllColumns,
-  onToggle,
-}) => (
-  <Stack direction="row" justifyContent="flex-end">
-    <FormControlLabel
-      control={<Switch size="small" checked={showAllColumns} onChange={(event) => onToggle(event.target.checked)} />}
-      label="Show all columns"
-    />
-  </Stack>
-);
+/** The compact/detailed column toggle sitting in the section header. It renders
+ * nothing when there are no positions — an empty-state hint has no columns to
+ * toggle, so the switch never floats above it. */
+const ColumnsToggle: React.FC<{
+  positions: GqlInventoryPositionFieldsFragment[];
+  showAllColumns: boolean;
+  onToggle: (showAll: boolean) => void;
+}> = ({ positions, showAllColumns, onToggle }) => {
+  if (positions.length === 0) {
+    return null;
+  }
+  return (
+    <Stack direction="row" justifyContent="flex-end">
+      <FormControlLabel
+        control={<Switch size="small" checked={showAllColumns} onChange={(event) => onToggle(event.target.checked)} />}
+        label="Show all columns"
+      />
+    </Stack>
+  );
+};
 
 /** True while any of the three ledger writes is in flight. */
 const anyWriteBusy = (recording: boolean, adjusting: boolean, adjustingOnOrder: boolean): boolean =>
@@ -597,7 +605,7 @@ export const InventoryPositionsSection: React.FC<InventoryPositionsSectionProps>
 
   return (
     <Stack spacing={2}>
-      <ColumnsToggle showAllColumns={showAllColumns} onToggle={setShowAllColumns} />
+      <ColumnsToggle positions={positions} showAllColumns={showAllColumns} onToggle={setShowAllColumns} />
       <PositionsOrEmpty
         positions={positions}
         councilNeedBasis={councilNeedBasis}

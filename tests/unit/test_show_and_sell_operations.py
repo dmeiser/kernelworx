@@ -243,6 +243,7 @@ def _seed_event(
     address: Optional[str] = None,
     split_method: str = "EQUAL",
     we_owe: bool = False,
+    latest_finalization_id: Optional[str] = None,
 ) -> None:
     """Seed one EVENT# row plus its locating POINTER row; slots/productIds/address ride only when given."""
     item: Dict[str, Any] = {
@@ -267,6 +268,8 @@ def _seed_event(
         item["slots"] = slots
     if product_ids is not None:
         item["productIds"] = product_ids
+    if latest_finalization_id is not None:
+        item["latestFinalizationId"] = latest_finalization_id
     tables.unit_campaign_ledger.put_item(Item=item)
     tables.unit_campaign_ledger.put_item(
         Item={"pk": f"EVENT_LOOKUP#{event_id}", "sk": "POINTER", "unitId": UNIT, "unitCampaignId": UC_ID}
@@ -317,24 +320,26 @@ def _seed_signup(
     version: int = 1,
     slot_start: str = F_1200,
     slot_end: str = F_1330,
+    confirmed_at: Optional[str] = None,
 ) -> None:
     """Seed one SIGNUP# row in the ledger."""
-    tables.unit_campaign_ledger.put_item(
-        Item={
-            "pk": LEDGER_PK,
-            "sk": f"SIGNUP#{event_id}#{slot_id}#{profile_id}",
-            "status": status,
-            "actualMinutes": actual_minutes,
-            "version": version,
-            "campaignId": CAMPAIGN_ID,
-            "profileId": profile_id,
-            "showAndSellId": event_id,
-            "slotId": slot_id,
-            "unitCampaignId": UC_ID,
-            "createdAt": SEED_TS,
-            "updatedAt": SEED_TS,
-        }
-    )
+    item: Dict[str, Any] = {
+        "pk": LEDGER_PK,
+        "sk": f"SIGNUP#{event_id}#{slot_id}#{profile_id}",
+        "status": status,
+        "actualMinutes": actual_minutes,
+        "version": version,
+        "campaignId": CAMPAIGN_ID,
+        "profileId": profile_id,
+        "showAndSellId": event_id,
+        "slotId": slot_id,
+        "unitCampaignId": UC_ID,
+        "createdAt": SEED_TS,
+        "updatedAt": SEED_TS,
+    }
+    if confirmed_at is not None:
+        item["confirmedAt"] = confirmed_at
+    tables.unit_campaign_ledger.put_item(Item=item)
 
 
 def _seed_commitment(profile_id: str, event_id: str, slot_id: str, *, start_at: str, end_at: str) -> None:
@@ -1163,10 +1168,12 @@ class TestUpdateShowAndSellReschedule:
 
         The event also carries a slot: the reschedule stays on the same local
         day, so the slot is left completely untouched (version 1) while the
-        allocations are rewritten.
+        allocations are rewritten. The product's BAL# row rides a delta-0 CAS
+        (the ARCH-1 CAS write): its version tracks, its quantities never move.
         """
         _seed_full_stack()
         _seed_event("evt-reschedule-alloc", slots=[_slot("s1", F_1200, F_1330, capacity=2)])
+        _seed_balance(kernel=10, sold=0, version=1)  # sellable 10 covers the 3-unit allocation
         _seed_alloc("evt-reschedule-alloc", allocated=3, remaining=3, version=1)  # OPEN, defaults F_1200/F_1500
         _seed_alloc(
             "evt-reschedule-alloc", product_id=OTHER_PRODUCT, status="RELEASED", allocated=1, remaining=0, version=1
@@ -1185,6 +1192,9 @@ class TestUpdateShowAndSellReschedule:
         assert alloc["status"] == "OPEN"
         other = _ledger_row(store._alloc_sk(OTHER_PRODUCT, "evt-reschedule-alloc"))
         assert other["version"] == 1
+        bal = _ledger_row(store._bal_sk(PRODUCT))
+        assert bal["version"] == 2  # the delta-0 BAL# CAS write landed
+        assert bal["kernelPhysicalQty"] == 10  # the reschedule moves windows, never quantities
 
     def test_reschedule_cross_day_shifts_slots_and_signups(self, dynamodb_table: Any) -> None:
         """A local-date change shifts the slot onto the new date and replaces the scout's commitment.
@@ -1209,6 +1219,7 @@ class TestUpdateShowAndSellReschedule:
         tables.unit_campaign_ledger.put_item(
             Item={"pk": f"SCOUT_COMMIT#{PROFILE_ID}", "sk": "GUARD", "version": 1, "updatedAt": SEED_TS}
         )
+        _seed_balance(kernel=5, sold=0, version=1)  # sellable 5 covers the 2-unit allocation
         _seed_alloc(
             "evt-shift",
             allocated=2,
@@ -1245,50 +1256,28 @@ class TestUpdateShowAndSellReschedule:
         assert alloc["startAt"] == "2026-11-02T07:00:00.000000Z"
         assert alloc["endAt"] == "2026-11-02T15:00:00.000000Z"
         assert alloc["version"] == 2
+        bal = _ledger_row(store._bal_sk(PRODUCT))
+        assert bal["version"] == 2  # the delta-0 BAL# CAS write landed
+        assert bal["kernelPhysicalQty"] == 5  # the reschedule moves windows, never quantities
 
-    def test_reschedule_double_booking_across_moved_slots_conflicts(self, dynamodb_table: Any) -> None:
-        """Two slots whose wall times collapse onto one window double-book the scout holding both.
+    def test_reschedule_double_booking_guard_refuses_a_double_booked_scout(self) -> None:
+        """The pairwise guard refuses a scout whose moved slots' NEW windows overlap.
 
-        The slots sit on different local days (Oct 30 and Oct 31, CDT) with the
-        same wall time, so rescheduling onto Nov 2 collapses both onto the
-        same new window -- the moved-slot conflict guard refuses it.
+        Under the own-date shift two slots keep their date offsets, so the
+        guard's overlap arc is defensive -- it is exercised directly here:
+        overlapping new windows refuse, disjoint (adjacent) windows pass.
         """
-        _seed_full_stack()
-        _seed_event(
-            "evt-double",
-            start_at="2026-10-30T06:00:00.000000Z",
-            end_at="2026-11-01T06:00:00.000000Z",
-            slots=[
-                _slot("s1", "2026-10-30T07:00:00.000000Z", "2026-10-30T09:00:00.000000Z", capacity=2),
-                _slot("s2", "2026-10-31T07:00:00.000000Z", "2026-10-31T09:00:00.000000Z", capacity=2),
-            ],
-        )
-        _seed_signup("evt-double", "s1", PROFILE_ID)
-        _seed_signup("evt-double", "s2", PROFILE_ID)
-        _seed_commitment(
-            PROFILE_ID, "evt-double", "s1", start_at="2026-10-30T07:00:00.000000Z", end_at="2026-10-30T09:00:00.000000Z"
-        )
-        _seed_commitment(
-            PROFILE_ID, "evt-double", "s2", start_at="2026-10-31T07:00:00.000000Z", end_at="2026-10-31T09:00:00.000000Z"
-        )
-        error = _expect_app_error(
-            ErrorCode.CONFLICT,
-            lambda: ops.update_show_and_sell(
-                _update_input(
-                    "evt-double",
-                    key="double-1",
-                    expected=1,
-                    startAt="2026-11-02T07:00:00.000000Z",
-                    endAt="2026-11-02T15:00:00.000000Z",
-                ),
-                SUB,
-            ),
-        )
+        overlapping = [
+            {"profileId": PROFILE_ID, "slotId": "s1", "newStartAt": F_1200, "newEndAt": F_1500},
+            {"profileId": PROFILE_ID, "slotId": "s2", "newStartAt": F_1330, "newEndAt": F_1600},
+        ]
+        error = _expect_app_error(ErrorCode.CONFLICT, lambda: ops._require_no_moved_slot_conflicts(overlapping))
         assert error.message == "The scout is already double-booked across the rescheduled event's slots"
-        row = _ledger_row("EVENT#evt-double")
-        assert row["startAt"] == "2026-10-30T06:00:00.000000Z"  # nothing landed
-        assert row["version"] == 1
-        assert _idem_marker("updateShowAndSell", "double-1") is None
+        disjoint = [
+            {"profileId": PROFILE_ID, "slotId": "s1", "newStartAt": F_1200, "newEndAt": F_1330},
+            {"profileId": PROFILE_ID, "slotId": "s2", "newStartAt": F_1330, "newEndAt": F_1500},
+        ]
+        ops._require_no_moved_slot_conflicts(disjoint)
 
     def test_reschedule_with_only_one_window_end_is_refused(self, dynamodb_table: Any) -> None:
         _seed_full_stack()
@@ -1303,23 +1292,26 @@ class TestUpdateShowAndSellReschedule:
         assert _idem_marker("updateShowAndSell", "half-1") is None
 
     def test_reschedule_refuses_oversized_transaction(self, dynamodb_table: Any) -> None:
-        """98 OPEN allocations land exactly on the 100-op bound (2 + 98); the 99th refuses.
+        """49 OPEN allocations land exactly on the 100-op bound (2 + 2*49); the 50th refuses.
 
         The reschedule queues the event-row update plus the idempotency marker
-        (2 fixed ops) and one CAS rewrite per OPEN allocation; a cascade past
-        the bound is a retryable CONFLICT, never the uow's INVALID_INPUT.
+        (2 fixed ops), an ALLOC# rewrite plus a BAL# CAS write per OPEN
+        allocation, and commitment ops per moved signup; a cascade past the
+        bound is a retryable CONFLICT, never the uow's INVALID_INPUT.
         """
         _seed_full_stack()
         _seed_event("evt-reschedule-fits", version=1)
-        for index in range(98):
-            _seed_alloc("evt-reschedule-fits", product_id=f"PROD#p{index}", allocated=1, remaining=1, version=1)
+        for index in range(49):
+            _seed_alloc("evt-reschedule-fits", product_id=f"PROD#fits{index}", allocated=1, remaining=1, version=1)
+            _seed_balance(kernel=1, version=1, product_id=f"PROD#fits{index}")
         view = ops.update_show_and_sell(
             _update_input("evt-reschedule-fits", key="fits-1", startAt=F_1000, endAt=F_1600), SUB
         )
         assert view["startAt"] == F_1000
         _seed_event("evt-reschedule-big", version=1)
-        for index in range(99):
-            _seed_alloc("evt-reschedule-big", product_id=f"PROD#p{index}", allocated=1, remaining=1, version=1)
+        for index in range(50):
+            _seed_alloc("evt-reschedule-big", product_id=f"PROD#big{index}", allocated=1, remaining=1, version=1)
+            _seed_balance(kernel=1, version=1, product_id=f"PROD#big{index}")
         error = _expect_app_error(
             ErrorCode.CONFLICT,
             lambda: ops.update_show_and_sell(
@@ -1332,6 +1324,391 @@ class TestUpdateShowAndSellReschedule:
         )
         assert _ledger_row("EVENT#evt-reschedule-big")["version"] == 1
         assert _idem_marker("updateShowAndSell", "big-1") is None
+
+    def test_reschedule_refuses_concurrent_over_capacity_allocation(self, dynamodb_table: Any) -> None:
+        """A reschedule re-checks the OPEN allocations against the product's sellable stock (ARCH-1).
+
+        The event's 3-unit allocation overlaps its own new window (peak 3), but
+        only 1 unit of sellable kernel stock exists: the reschedule is a
+        CONFLICT and nothing lands -- the same sweep-line rule the assignment
+        mutation enforces.
+        """
+        _seed_full_stack()
+        _seed_event("evt-reschedule-cap", slots=[_slot("s1", F_1200, F_1330, capacity=2)])
+        _seed_balance(kernel=1, sold=0, version=1)
+        _seed_alloc("evt-reschedule-cap", allocated=3, remaining=3, version=1)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.update_show_and_sell(
+                _update_input("evt-reschedule-cap", key="cap-1", startAt=F_1000, endAt=F_1600), SUB
+            ),
+        )
+        assert "concurrently assigned" in error.message
+        assert "only 1 sellable" in error.message
+        row = _ledger_row("EVENT#evt-reschedule-cap")
+        assert row["version"] == 1  # nothing landed
+        assert _ledger_row(store._alloc_sk(PRODUCT, "evt-reschedule-cap"))["version"] == 1
+        assert _ledger_row(store._bal_sk(PRODUCT))["version"] == 1
+        assert _idem_marker("updateShowAndSell", "cap-1") is None
+
+    def test_reschedule_lets_sequential_over_assignment_pass(self, dynamodb_table: Any) -> None:
+        """A sequential (non-overlapping) over-assignment only warns: the reschedule proceeds.
+
+        The event's 2-unit allocation and another event's 2-unit allocation sit
+        in sequential windows (09:00-13:30 and 13:30-15:00): together they
+        over-assign the 3 units of stock, but they never overlap, so the
+        sweep-line rule warns instead of refusing and the reschedule lands.
+        """
+        _seed_full_stack()
+        _seed_event(
+            "evt-reschedule-seq", start_at=F_0900, end_at=F_1500, slots=[_slot("s1", F_1000, F_1200, capacity=2)]
+        )
+        _seed_event("evt-reschedule-seq-other", start_at=F_1330, end_at=F_1500)
+        _seed_balance(kernel=3, sold=0, version=1)
+        _seed_alloc("evt-reschedule-seq", allocated=2, remaining=2, version=1, start_at=F_0900, end_at=F_1500)
+        _seed_alloc("evt-reschedule-seq-other", allocated=2, remaining=2, version=1, start_at=F_1330, end_at=F_1500)
+        view = ops.update_show_and_sell(
+            _update_input("evt-reschedule-seq", key="seq-1", startAt=F_0900, endAt=F_1330), SUB
+        )
+        assert view["startAt"] == F_0900
+        alloc = _ledger_row(store._alloc_sk(PRODUCT, "evt-reschedule-seq"))
+        assert alloc["startAt"] == F_0900 and alloc["endAt"] == F_1330
+        other_alloc = _ledger_row(store._alloc_sk(PRODUCT, "evt-reschedule-seq-other"))
+        assert other_alloc["version"] == 1  # the other event's allocation is untouched
+
+    def test_reschedule_transaction_fits_counts_end_only_move_as_one_op(self) -> None:
+        """An endAt-only move reuses the commitment's sort key: one op (the Put), not two.
+
+        The bound: 2 fixed + 96 allocation ops + 2 end-only commitment puts =
+        100 fits exactly; the same shape with moving starts queues 2 ops per
+        signup and refuses at 102.
+        """
+        allocs = [{"productId": PRODUCT}] * 48
+        signups = [{"slotId": "s1"}, {"slotId": "s2"}]
+        end_only = [
+            ({"slotId": "s1", "startAt": F_1200}, {"slotId": "s1", "startAt": F_1200}),
+            ({"slotId": "s2", "startAt": F_1200}, {"slotId": "s2", "startAt": F_1200}),
+        ]
+        ops._require_reschedule_transaction_fits(allocs, signups, {}, end_only)  # 100: fits
+        start_moves = [
+            ({"slotId": "s1", "startAt": F_1200}, {"slotId": "s1", "startAt": F_1330}),
+            ({"slotId": "s2", "startAt": F_1200}, {"slotId": "s2", "startAt": F_1330}),
+        ]
+        error = _expect_app_error(
+            ErrorCode.CONFLICT, lambda: ops._require_reschedule_transaction_fits(allocs, signups, {}, start_moves)
+        )
+        assert error.message == (
+            "This event has too many open allocations and active signups to reschedule in a single "
+            "transaction; move some signups or clear allocations first and retry"
+        )
+
+    def test_reschedule_refuses_a_reopened_event(self, dynamodb_table: Any) -> None:
+        """A REOPENED event carries prior finalization history: re-finalize it before moving the window."""
+        _seed_full_stack()
+        _seed_event("evt-reschedule-reopen", status="REOPENED")
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.update_show_and_sell(
+                _update_input("evt-reschedule-reopen", key="reopen-1", startAt=F_1000, endAt=F_1600), SUB
+            ),
+        )
+        assert error.message == (
+            "An event with prior finalization history cannot be rescheduled: re-finalize it before moving its window"
+        )
+        row = _ledger_row("EVENT#evt-reschedule-reopen")
+        assert row["startAt"] == F_1200  # nothing landed
+        assert row["version"] == 1
+        assert _idem_marker("updateShowAndSell", "reopen-1") is None
+
+    def test_reschedule_refuses_an_event_with_finalization_history(self, dynamodb_table: Any) -> None:
+        """Any event still carrying a finalization id is gated the same way, whatever its derived status."""
+        _seed_full_stack()
+        _seed_event("evt-reschedule-fin", status="ENDED", latest_finalization_id="FIN#f1")
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.update_show_and_sell(
+                _update_input("evt-reschedule-fin", key="fin-1", startAt=F_1000, endAt=F_1600), SUB
+            ),
+        )
+        assert error.message == (
+            "An event with prior finalization history cannot be rescheduled: re-finalize it before moving its window"
+        )
+        assert _ledger_row("EVENT#evt-reschedule-fin")["version"] == 1
+
+    def test_reschedule_refuses_active_sales(self, dynamodb_table: Any) -> None:
+        """A live (non-voided) sale strands financial state: the reschedule is a CONFLICT."""
+        _seed_full_stack()
+        _seed_event("evt-reschedule-sale")
+        _seed_sale("evt-reschedule-sale", "sale-active", status="ACTIVE")
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.update_show_and_sell(
+                _update_input("evt-reschedule-sale", key="sale-1", startAt=F_1000, endAt=F_1600), SUB
+            ),
+        )
+        assert error.message == (
+            "An event with active sales cannot be rescheduled: void mistaken sales first, "
+            "or finalize the event to settle real sales"
+        )
+        assert _ledger_row("EVENT#evt-reschedule-sale")["version"] == 1
+        assert _idem_marker("updateShowAndSell", "sale-1") is None
+
+    def test_reschedule_refuses_open_we_owe_obligations(self, dynamodb_table: Any) -> None:
+        """An open We Owe obligation strands fulfillment state: the reschedule is a CONFLICT."""
+        _seed_full_stack()
+        _seed_event("evt-reschedule-owe")
+        _seed_obligation("evt-reschedule-owe", "owe-open", status="OPEN", remaining=5)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.update_show_and_sell(
+                _update_input("evt-reschedule-owe", key="owe-1", startAt=F_1000, endAt=F_1600), SUB
+            ),
+        )
+        assert error.message == (
+            "An event with open We Owe obligations cannot be rescheduled: fulfill the obligations "
+            "or void the sales that created them first"
+        )
+        assert _ledger_row("EVENT#evt-reschedule-owe")["version"] == 1
+
+    def test_reschedule_refuses_confirmed_work_into_the_future(self, dynamodb_table: Any) -> None:
+        """Confirmed scout work anchors the event's current window: moving into the future is a CONFLICT.
+
+        Both confirmation markers refuse the move -- logged minutes
+        (actualMinutes) and the confirmedAt audit stamp.
+        """
+        _seed_full_stack()
+        _seed_event("evt-reschedule-work", slots=[_slot("s1", F_1200, F_1330, capacity=2)])
+        _seed_signup("evt-reschedule-work", "s1", PROFILE_ID, actual_minutes=60)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.update_show_and_sell(
+                _update_input("evt-reschedule-work", key="work-1", startAt=F_1000, endAt=F_1600), SUB
+            ),
+        )
+        assert error.message == (
+            "An event with confirmed scout work cannot be rescheduled into the future: "
+            "the confirmed work anchors the event's current window"
+        )
+        assert _ledger_row("EVENT#evt-reschedule-work")["version"] == 1
+        _seed_event("evt-reschedule-stamp", slots=[_slot("s2", F_1200, F_1330, capacity=2)])
+        _seed_signup("evt-reschedule-stamp", "s2", PROFILE_ID, confirmed_at=QUEUE_TS)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.update_show_and_sell(
+                _update_input("evt-reschedule-stamp", key="stamp-1", startAt=F_1000, endAt=F_1600), SUB
+            ),
+        )
+        assert error.message == (
+            "An event with confirmed scout work cannot be rescheduled into the future: "
+            "the confirmed work anchors the event's current window"
+        )
+
+    def test_reschedule_allows_confirmed_work_when_not_moving_into_the_future(self, dynamodb_table: Any) -> None:
+        """An event moving within or past its current window keeps the scouts' confirmed work."""
+        _seed_full_stack()
+        moment = datetime.now(timezone.utc)
+        _seed_event(
+            "evt-reschedule-keep",
+            start_at=store.canonical_utc_iso(moment - timedelta(hours=1)),
+            end_at=store.canonical_utc_iso(moment + timedelta(hours=1)),
+            status="ACTIVE",
+        )
+        _seed_signup("evt-reschedule-keep", "s1", PROFILE_ID, actual_minutes=30)
+        view = ops.update_show_and_sell(
+            _update_input(
+                "evt-reschedule-keep",
+                key="keep-1",
+                startAt=store.canonical_utc_iso(moment - timedelta(hours=2)),
+                endAt=store.canonical_utc_iso(moment + timedelta(hours=2)),
+            ),
+            SUB,
+        )
+        assert view["version"] == 2
+        row = _ledger_row("EVENT#evt-reschedule-keep")
+        assert row["version"] == 2
+        signup = _ledger_row(f"SIGNUP#evt-reschedule-keep#s1#{PROFILE_ID}")
+        assert signup is not None and signup["actualMinutes"] == 30  # the confirmation is untouched
+
+    def test_non_window_edit_stays_open_on_a_reopened_event(self, dynamodb_table: Any) -> None:
+        """The reschedule gate guards the window only: location edits stay open on a REOPENED event."""
+        _seed_full_stack()
+        _seed_event("evt-reschedule-edit", status="REOPENED", location_name="Old Hall")
+        view = ops.update_show_and_sell(
+            _update_input("evt-reschedule-edit", key="edit-1", locationName="New Hall"), SUB
+        )
+        assert view["locationName"] == "New Hall"
+        row = _ledger_row("EVENT#evt-reschedule-edit")
+        assert row["locationName"] == "New Hall"
+        assert row["version"] == 2
+        assert row["startAt"] == F_1200  # the window did not move
+
+    def test_reschedule_refuses_a_slot_shrunk_below_confirmed_work(self, dynamodb_table: Any) -> None:
+        """A DST spring-forward shift shrinks the slot's UTC window below the scout's confirmed work.
+
+        America/Chicago springs forward 2026-03-08 at 02:00: the slot's local
+        01:00-03:00 wall window spans 2 hours on Mar 6 (CST) but only 1 hour
+        on Mar 8 (01:00 CST -> 03:00 CDT). The 90 confirmed work minutes no
+        longer fit: the reschedule is a CONFLICT. The move is in the past, so
+        the confirmed-work gate does not fire first.
+        """
+        _seed_full_stack()
+        _seed_event(
+            "evt-shrink",
+            start_at="2026-03-06T06:00:00.000000Z",
+            end_at="2026-03-06T12:00:00.000000Z",
+            slots=[_slot("s1", "2026-03-06T07:00:00.000000Z", "2026-03-06T09:00:00.000000Z", capacity=2)],
+        )
+        _seed_signup("evt-shrink", "s1", PROFILE_ID, actual_minutes=90)
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.update_show_and_sell(
+                _update_input(
+                    "evt-shrink",
+                    key="shrink-1",
+                    startAt="2026-03-08T06:00:00.000000Z",
+                    endAt="2026-03-08T12:00:00.000000Z",
+                ),
+                SUB,
+            ),
+        )
+        assert error.message == (
+            "Slot window cannot drop below 90 confirmed work minutes: the new window spans 60 minutes"
+        )
+        row = _ledger_row("EVENT#evt-shrink")
+        assert row["startAt"] == "2026-03-06T06:00:00.000000Z"  # nothing landed
+        assert row["version"] == 1
+
+    def test_queue_moved_commitment_skips_the_delete_when_the_start_is_unchanged(self, dynamodb_table: Any) -> None:
+        """An endAt-only move reuses the commitment's sort key: Put without Delete.
+
+        Queueing both on one key would make TransactWriteItems reject the whole
+        transaction, so the delete fires only when the slot's start moves. The
+        start-move variant queues Delete then Put, as before.
+        """
+        event = {"slots": [_slot("s1", F_1200, F_1330, capacity=2)]}
+        signup = {"profileId": PROFILE_ID, "slotId": "s1", "newStartAt": F_1200, "newEndAt": F_1500}
+        unit = uow.TransactUnitOfWork()
+        ops._queue_moved_commitment(unit, event, "evt-end-only", signup)
+        assert [next(iter(operation)) for operation in unit._items] == ["Put"]
+        moved_unit = uow.TransactUnitOfWork()
+        ops._queue_moved_commitment(moved_unit, event, "evt-start-move", {**signup, "newStartAt": F_1330})
+        assert [next(iter(operation)) for operation in moved_unit._items] == ["Delete", "Put"]
+
+    def test_reschedule_moved_slots_ignore_their_own_old_windows(self, dynamodb_table: Any) -> None:
+        """A scout holding two moving slots is not refused by the slots' own old windows.
+
+        Slot s1's NEW window (Nov 1 15:00-17:00Z) overlaps slot s2's OLD
+        window (Nov 1 16:00-18:00Z), but the reschedule deletes s2's old
+        commitment row in the same transaction -- scanning it would be a false
+        CONFLICT. The moved slots' new windows sit on different dates, so the
+        pairwise guard stays clear and the reschedule lands.
+        """
+        _seed_full_stack()
+        _seed_event(
+            "evt-intra",
+            start_at="2026-10-31T06:00:00.000000Z",
+            end_at="2026-11-02T06:00:00.000000Z",
+            slots=[
+                _slot("s1", "2026-10-31T14:00:00.000000Z", "2026-10-31T16:00:00.000000Z", capacity=2),
+                _slot("s2", "2026-11-01T16:00:00.000000Z", "2026-11-01T18:00:00.000000Z", capacity=2),
+            ],
+        )
+        _seed_signup("evt-intra", "s1", PROFILE_ID)
+        _seed_signup("evt-intra", "s2", PROFILE_ID)
+        _seed_commitment(
+            PROFILE_ID, "evt-intra", "s1", start_at="2026-10-31T14:00:00.000000Z", end_at="2026-10-31T16:00:00.000000Z"
+        )
+        _seed_commitment(
+            PROFILE_ID, "evt-intra", "s2", start_at="2026-11-01T16:00:00.000000Z", end_at="2026-11-01T18:00:00.000000Z"
+        )
+        tables.unit_campaign_ledger.put_item(
+            Item={"pk": f"SCOUT_COMMIT#{PROFILE_ID}", "sk": "GUARD", "version": 1, "updatedAt": SEED_TS}
+        )
+        view = ops.update_show_and_sell(
+            _update_input(
+                "evt-intra",
+                key="intra-1",
+                expected=1,
+                startAt="2026-11-01T12:00:00.000000Z",
+                endAt="2026-11-02T21:00:00.000000Z",
+            ),
+            SUB,
+        )
+        assert view["startAt"] == "2026-11-01T12:00:00.000000Z"
+        commits = store._commit_rows(PROFILE_ID)
+        assert len(commits) == 2
+        assert {(commit["slotId"], commit["startAt"]) for commit in commits} == {
+            ("s1", "2026-11-01T15:00:00.000000Z"),  # local Nov 1 09:00 CST
+            ("s2", "2026-11-02T16:00:00.000000Z"),  # local Nov 2 10:00 CST
+        }
+        assert _guard_row(PROFILE_ID)["version"] == 2
+
+    def test_reschedule_refuses_an_external_commitment_conflict(self, dynamodb_table: Any) -> None:
+        """A scout's OTHER commitment overlapping a moved slot's new window refuses the reschedule.
+
+        The scout's commitment on a different event stays in the conflict scan
+        (only this event's moved slots' own rows are excluded): its window
+        overlaps s1's new window, so the reschedule is a CONFLICT and nothing
+        lands.
+        """
+        _seed_full_stack()
+        _seed_event(
+            "evt-ext",
+            start_at="2026-10-30T06:00:00.000000Z",
+            end_at="2026-11-01T06:00:00.000000Z",
+            slots=[_slot("s1", "2026-10-30T07:00:00.000000Z", "2026-10-30T09:00:00.000000Z", capacity=2)],
+        )
+        _seed_signup("evt-ext", "s1", PROFILE_ID)
+        # The scout's commitment on a DIFFERENT event: 09:00-11:00Z on Nov 2,
+        # overlapping s1's new window (Nov 2 08:00-10:00Z after the shift).
+        _seed_commitment(
+            PROFILE_ID,
+            "evt-ext-other",
+            "sX",
+            start_at="2026-11-02T09:00:00.000000Z",
+            end_at="2026-11-02T11:00:00.000000Z",
+        )
+        tables.unit_campaign_ledger.put_item(
+            Item={"pk": f"SCOUT_COMMIT#{PROFILE_ID}", "sk": "GUARD", "version": 1, "updatedAt": SEED_TS}
+        )
+        error = _expect_app_error(
+            ErrorCode.CONFLICT,
+            lambda: ops.update_show_and_sell(
+                _update_input(
+                    "evt-ext",
+                    key="ext-1",
+                    expected=1,
+                    startAt="2026-11-02T07:00:00.000000Z",
+                    endAt="2026-11-02T15:00:00.000000Z",
+                ),
+                SUB,
+            ),
+        )
+        assert error.message == "Scout PROFILE#p1 already has a commitment overlapping this window"
+        row = _ledger_row("EVENT#evt-ext")
+        assert row["version"] == 1  # nothing landed
+        assert _idem_marker("updateShowAndSell", "ext-1") is None
+
+    def test_reschedule_skips_the_capacity_check_for_zero_remaining_allocations(self, dynamodb_table: Any) -> None:
+        """An OPEN allocation with no remaining quantity carries no capacity decision.
+
+        The row still rides the transaction (window rewrite + BAL# CAS write),
+        but the sweep-line capacity check only guards windows that still assign
+        stock -- a fully sold allocation reschedules freely even against zero
+        sellable kernel stock.
+        """
+        _seed_full_stack()
+        _seed_event("evt-reschedule-zero", slots=[_slot("s1", F_1200, F_1330, capacity=2)])
+        _seed_balance(kernel=0, sold=0, version=1)  # zero sellable stock
+        _seed_alloc("evt-reschedule-zero", allocated=2, sold=2, released=0, remaining=0, version=1)
+        view = ops.update_show_and_sell(
+            _update_input("evt-reschedule-zero", key="zero-1", startAt=F_1000, endAt=F_1600), SUB
+        )
+        assert view["startAt"] == F_1000
+        alloc = _ledger_row(store._alloc_sk(PRODUCT, "evt-reschedule-zero"))
+        assert alloc["version"] == 2 and alloc["remainingQty"] == 0
+        bal = _ledger_row(store._bal_sk(PRODUCT))
+        assert bal["version"] == 2  # the CAS write still rides the transaction
 
 
 class TestCancelShowAndSell:
