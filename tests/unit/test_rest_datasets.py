@@ -877,8 +877,14 @@ def test_unit_campaign_dataset_shape_redaction_and_auth(ddb: Any) -> None:
     for sale in body["sales"]:
         assert sale["buyerName"] == "Buyer Quinn"
         assert "buyerPhone" not in sale and "buyerEmail" not in sale
-        for rev in sale["priorRevisions"]:
-            assert "buyerPhone" not in rev and "buyerEmail" not in rev
+        assert "priorRevisions" not in sale
+    assert {a["productName"] for a in body["allocations"] if a["productId"] == P_CARAMEL} == {"Caramel"}
+    cs_1 = next(c for c in body["creditSummaries"] if c["campaignId"] == CID_1)
+    assert cs_1["byShowAndSellId"][EID] == {
+        "amountCents": 1500,
+        "actualMinutes": 45,
+        "locationName": "Booth A",
+    }
     _assert_int_cents_fields(body)
     for section in ("balances", "custody", "events", "allocations", "signups", "products", "members"):
         assert not (set(_walk_keys(body[section])) & BUYER_PII_KEYS)
@@ -948,12 +954,14 @@ def test_order_lines_pagination_cursor_tamper_and_pii(ddb: Any) -> None:
         for ff in item["fulfillments"]:
             assert set(ff.keys()) == {
                 "fulfillmentId",
+                "recordType",
                 "lineItemId",
                 "productId",
                 "quantity",
                 "source",
                 "createdAt",
             }
+            assert ff["recordType"] == "FULFILLMENT"
     assert not (set(_walk_keys(body)) & CUSTOMER_PII_KEYS)
     _assert_int_cents_fields(body)
 
@@ -1023,9 +1031,15 @@ def test_show_and_sell_dataset_live_snapshot_and_versions(ddb: Any) -> None:
         for v in live["availableFinalizationVersions"]
     )
     assert all(a["showAndSellId"] == EID for a in live["allocations"])
+    assert all(a["productName"] == "Caramel" for a in live["allocations"])
     assert all(s["showAndSellId"] == EID for s in live["sales"])
+    assert all("priorRevisions" not in s for s in live["sales"])
     assert all(w["showAndSellId"] == EID for w in live["weOwe"])
     assert len(live["finalizations"]) == 2 and len(live["allocations"]) == 1
+
+    st_cur, h_cur, b_cur = _resp("GET", base, query={"finalizationVersion": "2"})
+    assert st_cur == 200 and b_cur["selectedFinalization"]["status"] == "APPROVED"
+    assert h_cur["Cache-Control"] == "no-store"
 
     st_snap, h_snap, snap = _resp("GET", base, query={"finalizationVersion": "1"})
     assert st_snap == 200
@@ -1045,7 +1059,7 @@ def test_show_and_sell_dataset_live_snapshot_and_versions(ddb: Any) -> None:
         "availableFinalizationVersions",
     }
 
-    for bad_v in ("", "0", "-1", "abc", "1.5", " 1 ", "²"):
+    for bad_v in ("", "0", "-1", "abc", "1.5", " 1 ", "²", "9" * 5000):
         st_v, h_v, b_v = _resp("GET", base, query={"finalizationVersion": bad_v})
         assert st_v == 400 and b_v["errorCode"] == ErrorCode.INVALID_INPUT
         assert h_v["Cache-Control"] == "no-store"
@@ -1077,7 +1091,12 @@ def test_scout_campaign_dataset_access_and_strict_redaction(ddb: Any) -> None:
     assert len(body["orders"]) == 3  # All CID_1 orders belong to this Scout, including ORDER#o-5-no-pid.
     assert len(body["custody"]) == 1 and body["custody"][0]["withScoutQty"] == 4
     assert body["creditSummary"]["approvedAmountCents"] == 1500
-    assert body["creditSummary"]["byShowAndSellId"][EID] == {"amountCents": 1500, "actualMinutes": 45}
+    assert body["creditSummary"]["byShowAndSellId"][EID] == {
+        "amountCents": 1500,
+        "actualMinutes": 45,
+        "locationName": "Booth A",
+    }
+    assert body["custody"][0]["profileId"] == PID_1
     my_slots = {(s["slotId"], s["status"]) for s in body["mySignups"]}
     assert (SLOT_1, "ACTIVE") in my_slots and (SLOT_3, "CANCELLED") in my_slots
     assert all(s["profileId"] == PID_1 for s in body["mySignups"])
@@ -1104,6 +1123,13 @@ def test_scout_campaign_dataset_access_and_strict_redaction(ddb: Any) -> None:
     assert st_s == 200
     assert body_s["custody"] == [] and body_s["creditSummary"] is None and body_s["mySignups"] == []
     assert body_s["products"] == []
+
+    from unittest.mock import patch
+
+    with patch.object(rest_datasets.tables.orders, "query", side_effect=AssertionError("orders queried")):
+        st_no_ord, _, body_no_ord = _resp("GET", base, sub=OWNER_SUB, query={"includeOrders": "false"})
+    assert st_no_ord == 200 and body_no_ord["orders"] == []
+    assert body_no_ord["custody"] and body_no_ord["mySignups"]
 
 
 def test_calendar_data_auth_matrix_and_entries(ddb: Any) -> None:
@@ -1230,6 +1256,8 @@ def test_ui_dataset_routes_render_and_uniform_404(ddb: Any) -> None:
     assert f'data-unit-campaign-id="{UC_PK}"' in html
     assert f'data-unit-id="{UNIT_PK}"' in html
     assert 'data-council-need-basis="PHYSICAL_STOCK"' in html
+    assert 'id="kw-uc-shell-header"' in html and 'hx-swap-oob="outerHTML"' in html
+    assert "Fall Catalog" in html
 
     ss_path = f"/api/ui/datasets/show-and-sells/{_enc(EID)}/report"
     st2, h2, html2 = _resp("GET", ss_path, is_htmx=True)
@@ -1237,6 +1265,8 @@ def test_ui_dataset_routes_render_and_uniform_404(ddb: Any) -> None:
     assert 'data-mode="show-and-sell"' in html2
     assert f'data-show-and-sell-id="{EID}"' in html2
     assert f'data-unit-campaign-id="{UC_PK}"' in html2
+    assert 'id="kw-ss-shell-header"' in html2 and 'hx-swap-oob="outerHTML"' in html2
+    assert "Booth A" in html2 and "kw-status-chip" in html2
 
     for sub, groups in ((STRANGER_SUB, None), (OWNER_SUB, None), (GLOBAL_ADMIN_SUB, ["ADMIN"])):
         assert _resp("GET", uc_path, sub=sub, groups=groups)[0] == 404
@@ -1256,30 +1286,34 @@ def test_helper_edge_branches(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None
     assert rest_datasets._opt_id("UC#", ids_mod.ensure_unit_campaign_id) is None
     assert rest_datasets._opt_id("UC#a#b", ids_mod.ensure_unit_campaign_id) is None
     assert rest_datasets._first_str(None, "", 123) == ""
-    assert rest_datasets._credit_events_map("not-a-map") == {}
-    assert rest_datasets._credit_summary_or_none(None) is None
+    assert rest_datasets._credit_events_map("not-a-map", {}) == {}
+    mapped = rest_datasets._credit_events_map(
+        {"E1": {"amountCents": 10}, "bad": "x", "E3": {"amountCents": 20}},
+        {"E1": {"locationName": "Booth Z"}},
+    )
+    assert mapped == {
+        "E1": {"amountCents": 10, "actualMinutes": 0, "locationName": "Booth Z"},
+        "E3": {"amountCents": 20, "actualMinutes": 0, "locationName": ""},
+    }
+    assert rest_datasets._credit_summary_or_none(None, {}) is None
     assert rest_datasets._format_event_rows([{"sk": "EVENT#x"}]) == []
     assert rest_datasets._format_signup_rows([{"pk": UC_PK, "sk": "SIGNUP#x"}], {}) == []
-    assert rest_datasets._member_uc_from_rows([], CID_1) is None
-    assert (
-        rest_datasets._first_member_uc(
-            [
-                {"status": "REMOVED", "unitCampaignId": "UC#removed"},
-                {"status": "ACTIVE", "unitCampaignId": "UC#first-active"},
-            ]
-        )
-        == "UC#first-active"
+    rev_ff = rest_datasets._format_order_ds_fulfillment(
+        {"fulfillmentId": "f2", "recordType": "REVERSAL", "reversalOfFulfillmentId": "f1", "quantity": 1}
     )
-    assert (
-        rest_datasets._first_member_uc([{"status": "REMOVED", "unitCampaignId": "UC#only-removed"}])
-        == "UC#only-removed"
+    assert rev_ff["recordType"] == "REVERSAL" and rev_ff["reversalOfFulfillmentId"] == "f1"
+    default_ff = rest_datasets._format_order_ds_fulfillment({"fulfillmentId": "f1"})
+    assert default_ff["recordType"] == "FULFILLMENT" and "reversalOfFulfillmentId" not in default_ff
+    fallback_alloc = rest_datasets._format_alloc_row(
+        {"productId": "PRODUCT#other", "showAndSellId": EID, "productName": "Row Name", "startAt": NOW, "endAt": NOW},
+        {},
     )
-    assert rest_datasets._member_campaign_matches(None, CID_1) is False
+    assert fallback_alloc["productName"] == "Row Name"
+    assert unit_auth._member_campaign_matches(None, CID_1) is False
+    assert unit_auth._member_campaign_matches({"status": "REMOVED", "campaignId": CID_1}, CID_1) is False
 
-    # _resolve_campaign_uc_pk non-string and invalid campaign unitCampaignId fall through to member GSI rows.
-    assert rest_datasets._resolve_campaign_uc_pk(CID_1, {"unitCampaignId": 123}, PID_1) is not None
-    assert rest_datasets._resolve_campaign_uc_pk(CID_SOLO, {"unitCampaignId": "UC#bad#id"}, PID_1) is None
-    # Non-empty guard item without activeUnitCampaignId is covered by CID_SOLO guard row above.
+    assert unit_auth.resolve_campaign_uc_pk(CID_1, {"unitCampaignId": 123}, PID_1) is not None
+    assert unit_auth.resolve_campaign_uc_pk(CID_SOLO, {"unitCampaignId": "UC#bad#id"}, PID_1) is None
 
     # _unit_timezone_for_uc with missing uc metadata or missing unitId.
     assert rest_datasets._unit_timezone_for_uc("UC#completely-missing") == "UTC"
@@ -1291,18 +1325,20 @@ def test_helper_edge_branches(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None
         )
         assert rest_datasets._unit_timezone_for_uc(UC_PK) == "UTC"
 
-    # _seller_name_for_profile with zero query results -> fallback -> pid.
-    assert rest_datasets._seller_name_for_profile("PROFILE#nobody-exists", "Fallback Name") == "Fallback Name"
-    assert rest_datasets._seller_name_for_profile("PROFILE#nobody-exists", "") == "PROFILE#nobody-exists"
+    assert unit_auth.hydrate_live_seller_names([], profile_ids={"PROFILE#nobody-exists"}) == {}
 
-    # _is_unit_admin_for_member non-NOT_FOUND AppError propagates.
     def _raise_busy(_caller: str, _unit: str) -> Any:
         raise AppError(ErrorCode.RESOURCE_BUSY, "busy")
 
     with monkeypatch.context() as mp:
         mp.setattr(unit_auth, "verify_unit_admin", _raise_busy)
         with pytest.raises(AppError) as busy_exc:
-            rest_datasets._is_unit_admin_for_member(ADMIN_ACCOUNT, UNIT_PK, {"campaignId": CID_1}, CID_1)
+            unit_auth._is_unit_admin_for_member(
+                ADMIN_ACCOUNT,
+                UNIT_PK,
+                {"status": "ACTIVE", "campaignId": CID_1},
+                CID_1,
+            )
         assert busy_exc.value.error_code == ErrorCode.RESOURCE_BUSY
 
     assert rest_datasets._catalog_for_id(None) == {} and rest_datasets._catalog_for_id("") == {}
@@ -1310,8 +1346,104 @@ def test_helper_edge_branches(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None
     assert ui_datasets._council_basis({"councilNeedBasis": "CUSTOM"}) == "CUSTOM"
 
     camp_1 = {"campaignId": CID_1, "profileId": PID_1, "unitCampaignId": UC_PK}
-    assert rest_datasets.can_view_campaign_calendar(OWNER_ACCOUNT, camp_1) is True
-    assert rest_datasets.can_view_campaign_calendar(ADMIN_ACCOUNT, camp_1) is True
-    assert rest_datasets.can_view_campaign_calendar(READER_ACCOUNT, camp_1) is False
-    assert rest_datasets.can_view_campaign_calendar(ADMIN_ACCOUNT, {"campaignId": "", "profileId": PID_1}) is False
-    assert rest_datasets.can_view_campaign_calendar(ADMIN_ACCOUNT, {"campaignId": CID_1, "profileId": ""}) is False
+    assert unit_auth.can_view_campaign_calendar(OWNER_ACCOUNT, camp_1) is True
+    assert unit_auth.can_view_campaign_calendar(ADMIN_ACCOUNT, camp_1) is True
+    assert unit_auth.can_view_campaign_calendar(READER_ACCOUNT, camp_1) is False
+    assert unit_auth.can_view_campaign_calendar(ADMIN_ACCOUNT, {"campaignId": "", "profileId": PID_1}) is False
+    assert unit_auth.can_view_campaign_calendar(ADMIN_ACCOUNT, {"campaignId": CID_1, "profileId": ""}) is False
+
+
+def test_order_lines_empty_page_short_circuits_and_reversal_shape(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = f"/api/v1/datasets/unit-campaigns/{_enc(UC_PK)}/order-lines"
+    last_key = {"unitCampaignId": UC_PK, "orderSortKey": "k", "campaignId": CID_1, "orderId": "ORDER#x"}
+
+    def _no_page_members(_uc: str, _pids: set[str]) -> list[dict[str, Any]]:
+        raise AssertionError("member lookup ran for empty order page")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(rest_datasets.tables.orders, "query", lambda **_kw: {"Items": [], "LastEvaluatedKey": last_key})
+        mp.setattr(rest_datasets, "_page_members", _no_page_members)
+        st, _, body = _resp("GET", path)
+    assert st == 200 and body["orderLines"] == []
+    assert unit_auth.decode_cursor_dict(body["nextToken"], {"unitCampaignId", "orderSortKey", "campaignId", "orderId"})
+
+
+def test_scout_custody_uses_consistent_uc_prefix_query(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    prefixes: list[str] = []
+    orig = ledger.query_ledger_prefix
+
+    def _spy(uc_pk: str, prefix: str) -> list[dict[str, Any]]:
+        prefixes.append(prefix)
+        return orig(uc_pk, prefix)
+
+    monkeypatch.setattr(rest_datasets.ledger, "query_ledger_prefix", _spy)
+    st, _, body = _resp("GET", f"/api/v1/datasets/scout-campaigns/{_enc(CID_1)}/dataset", sub=OWNER_SUB)
+    assert st == 200
+    assert f"CUSTODY#{PID_1}#" in prefixes
+    assert all(c["profileId"] == PID_1 for c in body["custody"])
+    assert rest_datasets._clean_uid_part("a/b c#é") == "a_2fb_20c_23_e9"
+
+
+def test_removed_member_former_unit_admin_cannot_view_calendar(ddb: Any) -> None:
+    pid_rem = "PROFILE#p-former"
+    cid_rem = "CAMPAIGN#camp-former"
+    former_admin_sub = "p6-ds-former-admin"
+    former_admin_acct = f"ACCOUNT#{former_admin_sub}"
+
+    _put(ddb, "profiles", {"ownerAccountId": OWNER_ACCOUNT, "profileId": pid_rem, "sellerName": "Former"})
+    _put(
+        ddb,
+        "campaigns",
+        {
+            "profileId": pid_rem,
+            "campaignId": cid_rem,
+            "campaignName": "Former Camp",
+            "campaignYear": 2026,
+            "catalogId": CAT_ID,
+            "unitId": UNIT_PK,
+            "unitCampaignId": UC_PK,
+            "isActive": True,
+        },
+    )
+    _put(
+        ddb,
+        "units",
+        {
+            "pk": UC_PK,
+            "sk": f"MEMBER#{pid_rem}",
+            "unitCampaignId": UC_PK,
+            "unitId": UNIT_PK,
+            "profileId": pid_rem,
+            "campaignId": cid_rem,
+            "status": "REMOVED",
+        },
+    )
+    _put(
+        ddb,
+        "units",
+        {
+            "pk": UNIT_PK,
+            "sk": f"GRANT#{former_admin_acct}",
+            "unitId": UNIT_PK,
+            "accountId": former_admin_acct,
+            "role": "UNIT_ADMIN",
+        },
+    )
+    path = f"/api/v1/datasets/scout-campaigns/{_enc(cid_rem)}/calendar-data"
+    st_none, _, body_none = _resp("GET", path, sub=former_admin_sub)
+    assert st_none == 404 and body_none["errorCode"] == ErrorCode.NOT_FOUND
+
+    _put(
+        ddb,
+        "shares",
+        {
+            "profileId": pid_rem,
+            "targetAccountId": former_admin_acct,
+            "ownerAccountId": OWNER_ACCOUNT,
+            "permissions": ["READ"],
+        },
+    )
+    st_read, _, body_read = _resp("GET", path, sub=former_admin_sub)
+    assert st_read == 403 and body_read["errorCode"] == ErrorCode.FORBIDDEN
+    camp = ddb.Table(TABLE_NAMES["campaigns"]).get_item(Key={"profileId": pid_rem, "campaignId": cid_rem})["Item"]
+    assert unit_auth.can_view_campaign_calendar(former_admin_sub, camp) is False

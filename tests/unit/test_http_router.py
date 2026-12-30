@@ -77,6 +77,10 @@ class TestResponsesAndSerialization:
         assert json.loads(res.body) == {"whole": 10, "frac": 1.25}
         assert res.headers["Cache-Control"] == "private, max-age=60"
         assert res.headers["Vary"] == "Accept-Encoding"
+        assert res.headers["X-Content-Type-Options"] == "nosniff"
+        custom = json_response({}, headers={"X-Content-Type-Options": "custom"})
+        assert custom.headers["X-Content-Type-Options"] == "custom"
+        assert html_response("<p>ok</p>").headers["X-Content-Type-Options"] == "nosniff"
         with pytest.raises(TypeError):
             json_response({"bad": object()})
 

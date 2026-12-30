@@ -30,6 +30,7 @@ if TYPE_CHECKING:  # pragma: no cover
         render_ui,
         toast_oob_html,
     )
+    from src.utils.unit_auth import can_view_campaign_calendar as _can_view_campaign_calendar
     from src.utils.unit_auth import resolve_active_unit_origin
 else:  # pragma: no cover
     try:
@@ -53,6 +54,7 @@ else:  # pragma: no cover
             render_ui,
             toast_oob_html,
         )
+        from utils.unit_auth import can_view_campaign_calendar as _can_view_campaign_calendar
         from utils.unit_auth import resolve_active_unit_origin
     except ModuleNotFoundError:
         from ..domain.money import parse_stored_cents
@@ -75,6 +77,7 @@ else:  # pragma: no cover
             render_ui,
             toast_oob_html,
         )
+        from ..utils.unit_auth import can_view_campaign_calendar as _can_view_campaign_calendar
         from ..utils.unit_auth import resolve_active_unit_origin
 
 NO_STORE = "no-store"
@@ -897,12 +900,12 @@ def campaign_summary_ui(req: HttpRequest) -> HttpResponse:
 
 
 def campaign_reports_ui(req: HttpRequest) -> HttpResponse:
-    from . import rest_campaigns_orders, rest_datasets
+    from . import rest_campaigns_orders
 
     caller_id = rest_campaigns_orders._caller_id(req)
     campaign = rest_campaigns_orders._load_campaign_for_read(caller_id, req.path_params["campaignId"])
     unit_campaign_id = str(campaign.get("unitCampaignId") or "")
-    can_calendar = rest_datasets.can_view_campaign_calendar(caller_id, campaign) if unit_campaign_id else False
+    can_calendar = _can_view_campaign_calendar(caller_id, campaign)
     return render_ui(
         "campaigns/reports.html",
         cache_control=NO_STORE,

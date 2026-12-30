@@ -32,8 +32,7 @@ campaign id cannot tell "never enabled" from "bad token". The share token is
 scrubbed from any unexpected-exception message before it can reach a log line.
 """
 
-from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 from boto3.dynamodb.conditions import Key
 
@@ -43,72 +42,29 @@ try:  # pragma: no cover
     from utils.errors import AppError, ErrorCode
     from utils.ids import (
         ensure_account_id,
-        ensure_campaign_id,
         ensure_catalog_id,
-        ensure_profile_id,
         strip_prefix,
     )
-    from utils.logging import get_logger, redact_secrets
     from utils.payment_methods import RESERVED_NAMES, generate_presigned_get_url
-    from utils.tokens import constant_time_token_match
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.appsync_types import as_float
     from ..utils.dynamodb import tables
     from ..utils.errors import AppError, ErrorCode
     from ..utils.ids import (
         ensure_account_id,
-        ensure_campaign_id,
         ensure_catalog_id,
-        ensure_profile_id,
         strip_prefix,
     )
-    from ..utils.logging import get_logger, redact_secrets
     from ..utils.payment_methods import RESERVED_NAMES, generate_presigned_get_url
-    from ..utils.tokens import constant_time_token_match
 
-if TYPE_CHECKING:  # pragma: no cover
-    from ..utils.handlers import lambda_handler as with_error_handling
-else:  # pragma: no cover
-    try:
-        from utils.handlers import lambda_handler as with_error_handling
-    except ModuleNotFoundError:
-        from ..utils.handlers import lambda_handler as with_error_handling
-
-# The dispatcher for every public-orders surface lives in ``public_orders_router``
-# (PRIN-5); the deployed entry point is assembled from it below, because Terraform
-# wires ``handlers.public_orders_offer.handler``
-# (``tofu/application/modules/lambda/main.tf``) and the generic-failure message
-# that names this surface is defined here. The router imports this module only
-# inside its own function, which is what keeps the pair acyclic.
-from .public_orders_router import route as _route  # noqa: E402
-
-# Pre-signed QR image lifetime, matching the authenticated batch path (#330).
-# A minted URL stays fetchable this long after a disable or a token rotation;
-# that is stated behavior, not an immediate revocation.
 QR_URL_EXPIRY_SECONDS = 900
-
-# One message for every negative branch. Distinct messages per reason would turn
-# the offer into an oracle over which campaigns exist and which enabled the
-# feature.
 OFFER_UNAVAILABLE_MESSAGE = "Offer not available"
-
-# The field this module answers. The public-orders Lambda routes every public
-# field through the same unit resolver, so a new public field means a new branch
-# in ``public_orders_router.handler`` AND a matching entry in the hand-maintained
-# EXPECTED_UNIT_FIELDS map of tests/unit/test_lambda_unit_resolver_wiring.py.
-OFFER_FIELD = "publicGetOrderOffer"
-
-_appsync_handler = with_error_handling(error_message=OFFER_UNAVAILABLE_MESSAGE)(_route)
 
 
 def handler(event: Dict[str, Any], context: Any) -> Any:
-    # HTTP responses carry their own status codes; wrapping them in the AppSync
-    # error decorator would convert HTTP errors into ``__isError`` payloads.
-    if isinstance(event, dict) and "httpMethod" in event:
-        from .rest_public_orders import lambda_handler as rest_lambda_handler
+    from .rest_public_orders import lambda_handler as rest_lambda_handler
 
-        return rest_lambda_handler(event, context)
-    return _appsync_handler(event, context)
+    return rest_lambda_handler(event, context)
 
 
 def _offer_unavailable() -> AppError:
@@ -246,19 +202,6 @@ def _settings_blob(campaign: Dict[str, Any]) -> Dict[str, Any]:
     return blob if isinstance(blob, dict) else {}
 
 
-def _token_matches(blob: Dict[str, Any], token: Any) -> bool:
-    """Constant-time compare the request token against the stored share token.
-
-    A non-string or empty token is a mismatch, not INVALID_INPUT: the schema
-    marks the argument non-null, so a caller who strips it must land on the same
-    NOT_FOUND as a wrong token instead of learning the campaign exists.
-    """
-    if blob.get("enabled") is not True:
-        return False
-    stored = blob.get("token")
-    return bool(constant_time_token_match(stored, token))
-
-
 # ---------------------------------------------------------------------------
 # Step 5: the catalog and its products
 # ---------------------------------------------------------------------------
@@ -293,48 +236,10 @@ def _load_catalog(campaign: Dict[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _as_int(value: Any) -> Optional[int]:
-    """Coerce a stored number to int, or None when it is not a number."""
-    number = as_float(value)
-    return None if number is None else int(number)
-
-
 def _sort_key(product: Dict[str, Any]) -> Tuple[int, float]:
     """Catalog order; a product without a usable ``sortOrder`` sorts last."""
     order = as_float(product.get("sortOrder"))
     return (0, order) if order is not None else (1, 0.0)
-
-
-def _public_product(product: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Shape one stored product for ``PublicProduct``, or None if unusable.
-
-    ``price`` is a non-null Float, so a product whose price is not a number is
-    dropped rather than served as a coercion error for the whole offer.
-    """
-    product_id = product.get("productId")
-    name = product.get("productName")
-    if not isinstance(product_id, str) or not product_id or not isinstance(name, str):
-        return None
-    price = as_float(product.get("price"))
-    if price is None:
-        return None
-
-    description = product.get("description")
-    return {
-        "productId": product_id,
-        "productName": name,
-        "price": price,
-        "description": description if isinstance(description, str) else None,
-        "sortOrder": _as_int(product.get("sortOrder")),
-    }
-
-
-def _public_products(catalog: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The catalog's products in catalog order. An empty list is a valid offer."""
-    raw = catalog.get("products")
-    products = [item for item in (raw or []) if isinstance(item, dict)]
-    products.sort(key=_sort_key)
-    return [shaped for shaped in (_public_product(product) for product in products) if shaped]
 
 
 # ---------------------------------------------------------------------------
@@ -498,73 +403,3 @@ def _public_payment_methods(profile: Dict[str, Any], blob: Dict[str, Any], logge
         if shaped is not None:
             methods.append(shaped)
     return methods
-
-
-# ---------------------------------------------------------------------------
-# Offer assembly
-# ---------------------------------------------------------------------------
-
-
-def _build_offer(event: Dict[str, Any]) -> Dict[str, Any]:
-    """Assemble the offer for one ``publicGetOrderOffer`` request."""
-    logger = get_logger(__name__)
-    arguments = event.get("arguments") or {}
-
-    campaign_id = arguments.get("campaignId")
-    db_campaign_id = ensure_campaign_id(campaign_id) if isinstance(campaign_id, str) else None
-    if not db_campaign_id:
-        raise _offer_unavailable()
-
-    campaign = _load_campaign(db_campaign_id, logger)
-    blob = _settings_blob(campaign)
-    if not _token_matches(blob, arguments.get("token")):
-        raise _offer_unavailable()
-
-    profile_id = ensure_profile_id(campaign.get("profileId"))
-    if not profile_id:
-        raise _offer_unavailable()
-    profile = _load_profile(profile_id, logger)
-
-    catalog = _load_catalog(campaign)
-    products = _public_products(catalog)
-    payment_methods = _public_payment_methods(profile, blob, logger)
-
-    logger.info(
-        "Public order offer served",
-        campaign_id=db_campaign_id,
-        products=len(products),
-        payment_methods=len(payment_methods),
-    )
-
-    # ARCH-7-BE: add remainingOrders and isSoldOut to the offer
-    # The campaign's publicOrderCount is the lifetime count (includes deleted orders).
-    # The cap is 500 (PUBLIC_ORDER_CAP).
-    public_order_count = campaign.get("publicOrderCount")
-    if isinstance(public_order_count, (int, Decimal)):
-        count = int(public_order_count)
-        remaining = max(0, 500 - count)
-        is_sold_out = count >= 500
-    else:
-        remaining = 500
-        is_sold_out = False
-
-    return {
-        "sellerName": profile.get("sellerName") if isinstance(profile.get("sellerName"), str) else "",
-        "campaignId": strip_prefix(campaign.get("campaignId")),
-        "campaignName": campaign.get("campaignName") if isinstance(campaign.get("campaignName"), str) else "",
-        "products": products,
-        "paymentMethods": payment_methods,
-        "remainingOrders": remaining,
-        "isSoldOut": is_sold_out,
-    }
-
-
-def _run_guarded(event: Dict[str, Any]) -> Dict[str, Any]:
-    """Run the offer read with the share token scrubbed from unexpected errors."""
-    token = (event.get("arguments") or {}).get("token")
-    try:
-        return _build_offer(event)
-    except AppError:
-        raise
-    except Exception as exc:
-        raise redact_secrets(exc, token if isinstance(token, str) else None) from None

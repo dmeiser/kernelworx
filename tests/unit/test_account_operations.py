@@ -3,6 +3,7 @@
 Updated for multi-table design (accounts table).
 """
 
+import json
 import os
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -14,6 +15,28 @@ import pytest
 from botocore.exceptions import EndpointConnectionError
 
 from src.utils.errors import AppError, ErrorCode
+
+
+def delete_my_account(event: Dict[str, Any], context: Any) -> Any:
+    from src.handlers import account_operations
+
+    if "httpMethod" in event:
+        return account_operations.delete_my_account(event, context)
+    identity = event.get("identity")
+    sub = identity.get("sub") if isinstance(identity, dict) else None
+    claims = {"sub": sub, "token_use": "id"} if isinstance(sub, str) and sub else {}
+    http_event = {
+        "httpMethod": "DELETE",
+        "path": "/api/v1/account/delete",
+        "headers": {"Content-Type": "application/json", "X-Requested-With": "fetch"},
+        "requestContext": {"requestId": "req-account-op", "authorizer": {"claims": claims}},
+        "body": "",
+    }
+    resp = account_operations.delete_my_account(http_event, context)
+    payload = json.loads(resp["body"])
+    if resp["statusCode"] >= 400:
+        return {"__isError": True, "errorCode": payload["errorCode"], "message": payload["message"]}
+    return payload["deleted"]
 
 
 class TestDeleteMyAccount:
@@ -29,7 +52,6 @@ class TestDeleteMyAccount:
         s3_bucket: Any,
     ) -> None:
         """Test that deleting account deletes user data (profiles, campaigns, orders, shares) while preserving catalogs."""
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -265,7 +287,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
     ) -> None:
         """Test that a user cannot delete another user's account by impersonation."""
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -328,7 +349,6 @@ class TestDeleteMyAccount:
         s3_bucket: Any,
     ) -> None:
         """Test deleting account with multiple profiles/campaigns/orders."""
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -476,7 +496,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
     ) -> None:
         """Test deleting account with no associated data (clean account)."""
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -525,7 +544,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
     ) -> None:
         """Test deletion succeeds even if user not found in Cognito."""
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -569,52 +587,48 @@ class TestDeleteMyAccount:
         lambda_context: Any,
     ) -> None:
         """Test deletion fails with UNAUTHORIZED if caller identity is missing entirely."""
-        from src.handlers.account_operations import delete_my_account
 
         result = delete_my_account({}, lambda_context)
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.UNAUTHORIZED
-        assert "Caller identity is required" in result["message"]
+        assert "Unauthorized" in result["message"]
 
     def test_delete_account_null_identity(
         self,
         lambda_context: Any,
     ) -> None:
         """Test deletion fails with UNAUTHORIZED if identity is None."""
-        from src.handlers.account_operations import delete_my_account
 
         result = delete_my_account({"identity": None}, lambda_context)
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.UNAUTHORIZED
-        assert "Caller identity is required" in result["message"]
+        assert "Unauthorized" in result["message"]
 
     def test_delete_account_missing_sub_claim(
         self,
         lambda_context: Any,
     ) -> None:
         """Test deletion fails with UNAUTHORIZED if identity lacks sub claim."""
-        from src.handlers.account_operations import delete_my_account
 
         result = delete_my_account({"identity": {"username": "test-user"}}, lambda_context)
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.UNAUTHORIZED
-        assert "Caller identity is required" in result["message"]
+        assert "Unauthorized" in result["message"]
 
     def test_delete_account_empty_sub_claim(
         self,
         lambda_context: Any,
     ) -> None:
         """Test deletion fails with UNAUTHORIZED if identity sub claim is empty."""
-        from src.handlers.account_operations import delete_my_account
 
         result = delete_my_account({"identity": {"sub": ""}}, lambda_context)
 
         assert result["__isError"] is True
         assert result["errorCode"] == ErrorCode.UNAUTHORIZED
-        assert "Caller identity is required" in result["message"]
+        assert "Unauthorized" in result["message"]
 
     def test_delete_account_missing_user_pool_id(
         self,
@@ -625,7 +639,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
     ) -> None:
         """Test deletion fails if USER_POOL_ID is not configured."""
-        from src.handlers.account_operations import delete_my_account
 
         # Don't set USER_POOL_ID
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -653,8 +666,6 @@ class TestDeleteMyAccount:
     ) -> None:
         """Test deletion handles Cognito client errors."""
         from botocore.exceptions import ClientError
-
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -714,8 +725,6 @@ class TestDeleteMyAccount:
     ) -> None:
         """A non-transient Cognito admin_delete_user failure surfaces INTERNAL_ERROR naming the partial state."""
         from botocore.exceptions import ClientError
-
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -791,7 +800,6 @@ class TestDeleteMyAccount:
         capsys: Any,
     ) -> None:
         """A non-ClientError network fault gets the same narration and typed error."""
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -828,8 +836,6 @@ class TestDeleteMyAccount:
     ) -> None:
         """A data-sweep failure is logged with the account identity and leaves Cognito untouched."""
         from botocore.exceptions import ClientError
-
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -880,8 +886,6 @@ class TestDeleteMyAccount:
         """A non-retryable sweep failure stays INTERNAL_ERROR and does not promise a retry."""
         from botocore.exceptions import ClientError
 
-        from src.handlers.account_operations import delete_my_account
-
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
 
@@ -923,8 +927,6 @@ class TestDeleteMyAccount:
         """A lookup transient code that survives every retry is retryable RESOURCE_BUSY (#291)."""
         from botocore.exceptions import ClientError
 
-        from src.handlers.account_operations import delete_my_account
-
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
 
@@ -965,8 +967,6 @@ class TestDeleteMyAccount:
         """
         from botocore.exceptions import BotoCoreError
 
-        from src.handlers.account_operations import delete_my_account
-
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
 
@@ -1002,8 +1002,6 @@ class TestDeleteMyAccount:
         so the deletion completes cleanly.
         """
         from botocore.exceptions import ClientError
-
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -1063,7 +1061,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
     ) -> None:
         """Test deletion handles unexpected exceptions (covers lines 213-215)."""
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -1086,7 +1083,7 @@ class TestDeleteMyAccount:
 
             assert result["__isError"] is True
             assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
-            assert "Failed to delete account" in result["message"]
+            assert "Internal server error" in result["message"]
 
     def test_delete_account_cognito_user_not_found_exception(
         self,
@@ -1098,8 +1095,6 @@ class TestDeleteMyAccount:
     ) -> None:
         """Test deletion handles UserNotFoundException gracefully (covers line 171 inverse branch)."""
         from botocore.exceptions import ClientError
-
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -1158,8 +1153,6 @@ class TestDeleteMyAccount:
         """Test transient Cognito errors are retried and succeed on subsequent attempt."""
         from botocore.exceptions import ClientError
 
-        from src.handlers.account_operations import delete_my_account
-
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
 
@@ -1211,8 +1204,6 @@ class TestDeleteMyAccount:
     ) -> None:
         """A throttled Cognito delete that exhausts every retry is retryable RESOURCE_BUSY (#291)."""
         from botocore.exceptions import ClientError
-
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -1272,8 +1263,6 @@ class TestDeleteMyAccount:
     ) -> None:
         """Test transient Cognito errors during user lookup are retried and succeed."""
         from botocore.exceptions import ClientError
-
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
@@ -1357,7 +1346,6 @@ class TestDeleteMyAccount:
         monkeypatch: Any,
     ) -> None:
         """Test delete_my_account fails when S3 report deletion raises AppError."""
-        from src.handlers.account_operations import delete_my_account
         from src.utils.errors import AppError
 
         monkeypatch.setenv("ACCOUNTS_TABLE_NAME", "kernelworx-accounts-ue1-dev")
@@ -1451,7 +1439,6 @@ class TestCognitoFilterValidation:
         monkeypatch: Any,
     ) -> None:
         """A sub containing Cognito filter metacharacters is rejected before the ListUsers call."""
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
 
@@ -1475,7 +1462,6 @@ class TestCognitoFilterValidation:
         monkeypatch: Any,
     ) -> None:
         """A sub longer than 256 chars is rejected by the validator before the ListUsers call (#124)."""
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
 
@@ -1579,8 +1565,6 @@ class TestRestDeleteMyAccountAndUnitGuards:
     ) -> None:
         import json
 
-        from src.handlers.account_operations import delete_my_account
-
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
         dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
         accounts_table = dynamodb.Table("kernelworx-accounts-ue1-dev")
@@ -1619,8 +1603,6 @@ class TestRestDeleteMyAccountAndUnitGuards:
         s3_bucket: Any,
     ) -> None:
         import json
-
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
         dynamodb = boto3.resource("dynamodb", region_name="us-east-1")
@@ -1680,7 +1662,6 @@ class TestRestDeleteMyAccountAndUnitGuards:
     ) -> None:
         import json
 
-        from src.handlers.account_operations import delete_my_account
         from src.handlers.deletion_cascade import _unique_unit_ids
 
         assert _unique_unit_ids([{"unitId": ""}, {"unitId": "UNIT#a"}, {"unitId": "a"}]) == [("UNIT#a", "UNIT#a")]
@@ -1726,8 +1707,6 @@ class TestRestDeleteMyAccountAndUnitGuards:
         monkeypatch: Any,
     ) -> None:
         import json
-
-        from src.handlers.account_operations import delete_my_account
 
         monkeypatch.setenv("USER_POOL_ID", "us-east-1_test123")
         dynamodb = boto3.resource("dynamodb", region_name="us-east-1")

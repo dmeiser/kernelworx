@@ -162,9 +162,9 @@ class TestLegacyResultUnwrapAndErrors:
             admin_ops._raise_gather_failures("load things", MagicMock(), [throttle_err])
         assert exc2.value.error_code == ErrorCode.RESOURCE_BUSY
 
-    def test_admin_operations_appsync_dispatch_unchanged(self) -> None:
-        result = admin_ops.lambda_handler({"arguments": {}, "info": {"fieldName": "nope"}}, None)
-        assert result["__isError"] is True and result["errorCode"] == ErrorCode.INVALID_INPUT
+    def test_admin_operations_http_unknown_path_returns_404(self) -> None:
+        result = admin_ops.lambda_handler(_event("GET", "/api/v1/admin/nope"), None)
+        assert result["statusCode"] == 404
 
 
 class TestAdminReadAndStepRoutes:

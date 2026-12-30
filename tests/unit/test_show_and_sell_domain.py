@@ -936,6 +936,12 @@ def test_finalization_cash_splits_reopen_02_and_snapshot() -> None:
     assert "pk" not in snapshot["saleSnapshots"][0]
     assert "sk" not in snapshot["saleSnapshots"][0]
     assert "priorRevisions" not in snapshot["saleSnapshots"][0]
+    assert snapshot["saleSnapshots"][0]["buyerName"] == str(sales[0].get("buyerName") or "")
+    assert snapshot["saleSnapshots"][0]["status"] == "ACTIVE"
+    named_snap = ss._project_sale_snapshot({**sales[0], "buyerName": "Casey"})
+    assert named_snap["buyerName"] == "Casey"
+    assert named_snap["status"] == "ACTIVE"
+    assert ss._project_sale_snapshot({k: v for k, v in sales[0].items() if k != "buyerName"})["buyerName"] == ""
     assert all(w["campaignId"] == "" for w in snapshot["workSnapshots"])
 
     # SEC-8: unknown line-item key rejected; FUNC-3: duplicate productId in one sale rejected.

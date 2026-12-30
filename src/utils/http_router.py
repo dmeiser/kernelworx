@@ -127,6 +127,7 @@ def _build_headers(
 ) -> dict[str, str]:
     result = dict(headers) if headers else {}
     result.setdefault("Content-Type", content_type)
+    result.setdefault("X-Content-Type-Options", "nosniff")
     if cache_control is not None:
         result["Cache-Control"] = cache_control
     if vary is not None:

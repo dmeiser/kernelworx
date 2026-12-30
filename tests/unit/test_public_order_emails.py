@@ -19,9 +19,8 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 
-from src.handlers import public_order_emails
+from src.handlers import public_order_emails, rest_public_orders
 from src.handlers.public_order_emails import handle_send_order_emails
-from src.handlers.public_orders_offer import handler as public_orders_handler
 from tests.unit.test_payment_role_scope import ApiCallRecorder
 
 ACCOUNTS_TABLE = "kernelworx-accounts-ue1-dev"
@@ -391,13 +390,20 @@ class TestEscapingAndLogging:
 
 
 class TestDispatchAndScope:
-    def test_dispatcher_routes_the_operation_discriminator(
+    def test_rest_create_invokes_confirmation_mail_step(
         self, ses_env: None, fake_ses: FakeSes, dynamodb_table: Any
     ) -> None:
-        _seed_account(dynamodb_table, SELLER_EMAIL)
-        result = public_orders_handler(make_event(), None)
-        assert result["configured"] is True
-        assert result["sellerEmailSent"] is True
+        from tests.unit.test_rest_public_orders import TOKEN as REST_TOKEN
+        from tests.unit.test_rest_public_orders import _http_event, _order_body, _seed_campaign
+
+        _seed_campaign()
+        resp = rest_public_orders.lambda_handler(
+            _http_event("POST", f"/api/public/offers/c1/{REST_TOKEN}/orders", _order_body()), None
+        )
+        assert resp["statusCode"] == 201
+        body = json.loads(resp["body"])
+        assert body["confirmationEmailSent"] is True and body["buyerEmailProvided"] is True
+        assert len(fake_ses.calls) >= 1
 
     def test_missing_order_id_is_a_structured_error(
         self, ses_env: None, fake_ses: FakeSes, dynamodb_table: Any

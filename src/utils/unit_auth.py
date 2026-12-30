@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 from boto3.dynamodb.conditions import Key
 
 if TYPE_CHECKING:  # pragma: no cover
+    from src.utils.auth import check_profile_access_level
     from src.utils.dynamodb import batch_get_chunked, tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.ids import (
@@ -18,12 +19,14 @@ if TYPE_CHECKING:  # pragma: no cover
         ensure_unit_campaign_id,
         ensure_unit_id,
         has_control_chars,
+        is_safe_id_part,
         strip_prefix,
         unit_grant_sk,
     )
     from src.utils.pagination import query_all_items
 else:  # pragma: no cover
     try:
+        from utils.auth import check_profile_access_level
         from utils.dynamodb import batch_get_chunked, tables
         from utils.errors import AppError, ErrorCode
         from utils.ids import (
@@ -33,11 +36,13 @@ else:  # pragma: no cover
             ensure_unit_campaign_id,
             ensure_unit_id,
             has_control_chars,
+            is_safe_id_part,
             strip_prefix,
             unit_grant_sk,
         )
         from utils.pagination import query_all_items
     except ModuleNotFoundError:
+        from .auth import check_profile_access_level
         from .dynamodb import batch_get_chunked, tables
         from .errors import AppError, ErrorCode
         from .ids import (
@@ -47,6 +52,7 @@ else:  # pragma: no cover
             ensure_unit_campaign_id,
             ensure_unit_id,
             has_control_chars,
+            is_safe_id_part,
             strip_prefix,
             unit_grant_sk,
         )
@@ -54,6 +60,7 @@ else:  # pragma: no cover
 
 UNIT_ADMIN_ROLE = "UNIT_ADMIN"
 _PROFILE_ID_GSI = "profileId-index"
+_PROFILE_UC_INDEX = "profileId-unitCampaignId-index"
 _MAX_CURSOR_TOKEN_LENGTH = MAX_SAFE_ID_LENGTH * 16
 
 
@@ -366,6 +373,98 @@ def hydrate_live_seller_names(
         if name:
             hydrated[pid] = name
     return hydrated
+
+
+def _opt_uc_pk(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    norm = ensure_unit_campaign_id(raw.strip())
+    if not norm or not is_safe_id_part(strip_prefix(norm)):
+        return None
+    return norm
+
+
+def _is_campaign_member_row(row: Mapping[str, Any], cid: str) -> bool:
+    return (
+        str(row.get("sk", "")).startswith("MEMBER#")
+        and row.get("campaignId") == cid
+        and bool(row.get("unitCampaignId"))
+    )
+
+
+def _first_member_uc(matches: Sequence[Mapping[str, Any]]) -> str:
+    for member in matches:
+        if member.get("status") == "ACTIVE":
+            return str(member["unitCampaignId"])
+    return str(matches[0]["unitCampaignId"])
+
+
+def _member_uc_from_rows(rows: Sequence[Mapping[str, Any]], cid: str) -> str | None:
+    matches = [row for row in rows if _is_campaign_member_row(row, cid)]
+    return _first_member_uc(matches) if matches else None
+
+
+def resolve_campaign_uc_pk(cid: str, campaign: Mapping[str, Any], pid: str) -> str | None:
+    direct = _opt_uc_pk(campaign.get("unitCampaignId"))
+    if direct is not None:
+        return direct
+    guard = _get_campaign_join_guard(cid)
+    guarded = _opt_uc_pk(guard.get("activeUnitCampaignId") if guard is not None else None)
+    if guarded is not None:
+        return guarded
+    rows = query_all_items(
+        tables.units,
+        {
+            "IndexName": _PROFILE_UC_INDEX,
+            "KeyConditionExpression": Key("profileId").eq(pid),
+        },
+    )
+    return _member_uc_from_rows(rows, cid)
+
+
+def _member_campaign_matches(member: Mapping[str, Any] | None, cid: str) -> bool:
+    return member is not None and member.get("status") == "ACTIVE" and member.get("campaignId") == cid
+
+
+def _is_unit_admin_for_member(caller_id: str, unit_id: str, member: Mapping[str, Any] | None, cid: str) -> bool:
+    if not unit_id or not _member_campaign_matches(member, cid):
+        return False
+    try:
+        verify_unit_admin(caller_id, unit_id)
+    except AppError as exc:
+        if exc.error_code == ErrorCode.NOT_FOUND:
+            return False
+        raise
+    return True
+
+
+def _member_for_uc(uc_pk: str | None, pid: str) -> dict[str, Any] | None:
+    return _get_unit_item(uc_pk, f"MEMBER#{pid}") if uc_pk else None
+
+
+def require_campaign_calendar_access(
+    caller_id: str, level: str, unit_id: str, member: Mapping[str, Any] | None, cid: str
+) -> None:
+    if level in ("OWNER", "WRITE") or _is_unit_admin_for_member(caller_id, unit_id, member, cid):
+        return
+    if level == "READ":
+        raise AppError(ErrorCode.FORBIDDEN, "Calendar access requires Owner, WRITE share, or Unit Admin")
+    raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
+
+
+def can_view_campaign_calendar(caller_id: str, campaign: Mapping[str, Any]) -> bool:
+    cid = campaign.get("campaignId")
+    pid = campaign.get("profileId")
+    if not isinstance(cid, str) or not cid or not isinstance(pid, str) or not pid:
+        return False
+    level = check_profile_access_level(caller_id, pid)
+    if level in ("OWNER", "WRITE"):
+        return True
+    uc_pk = resolve_campaign_uc_pk(cid, campaign, pid)
+    member = _member_for_uc(uc_pk, pid)
+    unit_id_raw = (member.get("unitId") if member else None) or campaign.get("unitId")
+    unit_id = unit_id_raw if isinstance(unit_id_raw, str) else ""
+    return _is_unit_admin_for_member(caller_id, unit_id, member, cid)
 
 
 def encode_cursor(key: Mapping[str, Any] | None) -> str | None:

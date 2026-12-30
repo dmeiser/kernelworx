@@ -1320,6 +1320,8 @@ def _project_sale_snapshot(sale: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "saleId": str(sale["saleId"]),
         "saleAt": str(sale.get("saleAt", "")),
+        "buyerName": str(sale.get("buyerName") or ""),
+        "status": "ACTIVE",
         "revision": money.parse_stored_cents(sale.get("revision")) or 1,
         "totalCents": money.parse_stored_cents(sale.get("totalCents")),
         "paymentMethodSnapshot": copy.deepcopy(dict(sale.get("paymentMethodSnapshot") or {})),

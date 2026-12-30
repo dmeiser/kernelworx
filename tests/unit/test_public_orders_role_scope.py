@@ -1,7 +1,7 @@
 """Scope contract for the #679 public-orders Lambda execution role.
 
-The public-orders domain role backs ``publicGetOrderOffer`` and
-``publicGetOrderReceipt`` (AppSync API-key reads) plus the Phase 1 public
+The public-orders domain role backs the public offer and receipt REST reads
+plus the Phase 1 public
 order write surface: GetItem on the domain tables and public_order_throttles,
 Query on profiles/campaigns plus GSIs, PutItem/UpdateItem/ConditionCheckItem/
 TransactWriteItems on orders/campaigns/public_order_throttles, and s3:GetObject
@@ -26,12 +26,14 @@ or call S3 directly, this test fails — the signal needed to re-scope the role.
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timezone
 from typing import Any, List
 
 import boto3
 import pytest
 
-from src.handlers.public_orders_offer import handler as public_orders_handler
+from src.handlers import rest_public_orders
 from tests.unit.test_edge_security import TF_APP, load_hcl
 from tests.unit.test_payment_role_scope import ApiCallRecorder
 
@@ -86,8 +88,13 @@ def accounts_table(dynamodb_table: Any) -> Any:
     return boto3.resource("dynamodb", region_name="us-east-1").Table(ACCOUNTS_TABLE)
 
 
-def _event(arguments: Any, field: str) -> Any:
-    return {"arguments": arguments, "info": {"fieldName": field}, "identity": None}
+def _http_event(method: str, path: str) -> dict[str, Any]:
+    return {
+        "httpMethod": method,
+        "path": path,
+        "headers": {},
+        "requestContext": {"requestId": "req-public-scope"},
+    }
 
 
 def assert_within_public_orders_role_scope(recorder: ApiCallRecorder) -> None:
@@ -258,7 +265,7 @@ def _seed_order(orders_table: Any) -> None:
             "campaignId": CAMPAIGN_ID,
             "orderId": ORDER_ID,
             "sellerName": "My Profile",
-            "orderDate": "2026-01-01",
+            "orderDate": datetime.now(timezone.utc).isoformat(),
             "paymentMethod": "Venmo",
             "status": "NEW",
             "receiptToken": RECEIPT_TOKEN,
@@ -283,10 +290,9 @@ class TestOfferScope:
         _seed_offer_read(campaigns_table, profiles_table, catalogs_table, accounts_table)
         api_calls.attach()
 
-        result = public_orders_handler(
-            _event({"campaignId": "c1", "token": TOKEN}, "publicGetOrderOffer"), lambda_context
-        )
-
+        resp = rest_public_orders.lambda_handler(_http_event("GET", f"/api/public/offers/c1/{TOKEN}"), lambda_context)
+        assert resp["statusCode"] == 200
+        result = json.loads(resp["body"])
         assert result["campaignId"] == "c1"
         assert result["sellerName"] == "My Profile"
         assert result["paymentMethods"][0]["name"] == "Venmo"
@@ -309,14 +315,12 @@ class TestReceiptScope:
         _seed_order(orders_table)
         api_calls.attach()
 
-        result = public_orders_handler(
-            _event(
-                {"campaignId": "c1", "orderSuffix": ORDER_SUFFIX, "receiptToken": RECEIPT_TOKEN},
-                "publicGetOrderReceipt",
-            ),
+        resp = rest_public_orders.lambda_handler(
+            _http_event("GET", f"/api/public/receipts/c1/{ORDER_SUFFIX}/{RECEIPT_TOKEN}"),
             lambda_context,
         )
-
+        assert resp["statusCode"] == 200
+        result = json.loads(resp["body"])
         assert result["orderId"] == ORDER_ID
         assert result["sellerName"] == "My Profile"
         assert {tuple(call) for call in api_calls.dynamodb_calls} == {("GetItem", ORDERS_TABLE)}

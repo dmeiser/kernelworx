@@ -1,104 +1,19 @@
-"""
-Admin operations handlers for superadmin functionality.
+"""Shared admin lookup error helpers and the REST admin Lambda entry point."""
 
-Provides:
-- adminResetUserPassword: Send password reset email to user
-
-The adminListUsers / adminSearchUser handlers live in ``admin_user_operations``,
-the adminPurgeUserAccount handler lives in ``admin_account_purge``, the
-createManagedCatalog handler lives in ``admin_catalog_operations``, and the
-per-entity adminDeleteUser* handlers live in ``admin_user_deletion`` (#773);
-all four are imported below so the dispatcher map stays the single registry.
-
-User deletion is client-side by decision (#521). The client issues the
-per-entity ``adminDeleteUser*`` mutations it can reach, reads the profile IDs
-with ``adminGetUserProfiles`` before deleting the profile rows, and calls
-``adminPurgeUserAccount`` with them as ``profileIds``. The purge sweeps the
-four classes the browser cannot reach itself — invites for the account's
-profiles, inbound shares on other owners' profiles, S3 report objects, and
-payment-QR S3 objects — reusing the shared ``deletion_cascade`` helpers, then
-deletes the ``accounts`` record and the Cognito user. Catalogs are never
-deleted.
-
-Audit attribution (#507): AppSync logs at ERROR level only, so these handlers
-are the only record that an admin operation happened at all. Every admin audit
-line therefore carries the acting administrator's ``sub`` as ``actor_sub``, and
-the ``_require_admin_and_get_*`` helpers return the actor alongside the target
-so it cannot be silently dropped: the target is the account, profile, or
-campaign the request names, the actor is the caller, and they are different
-principals.
-"""
-
-from typing import TYPE_CHECKING, Any, Dict, NoReturn
+from typing import Any, Dict, NoReturn
 
 from botocore.exceptions import ClientError
 
-# Handle both Lambda (absolute) and unit test (relative) imports via the
-# centralized helper (#774).
 try:  # pragma: no cover
     from utils.import_fallback import import_from_utils
 except ModuleNotFoundError:  # pragma: no cover
     from ..utils.import_fallback import import_from_utils
 
-# The account purge handler was extracted to its own module (#773) but stays
-# registered on this Lambda. The import is safe at module load because
-# `admin_account_purge` only imports from this module inside functions.
-from .admin_account_purge import admin_purge_user_account
-
-# The managed-catalog handler was extracted to its own module (#773) but stays
-# registered on this Lambda. The import is safe at module load because
-# `admin_catalog_operations` does not import from this module at all.
-from .admin_catalog_operations import create_managed_catalog
-
-# The password-reset handler was extracted to its own module (#773) but stays
-# registered on this Lambda. The import is safe at module load because
-# `admin_credential_reset` only imports from this module inside functions.
-from .admin_credential_reset import admin_reset_user_password
-
-# Imported at module load so the dispatcher stays the single registry; safe
-# because `admin_share_campaign_ops` imports from this module inside functions.
-from .admin_share_campaign_ops import (
-    admin_delete_share,
-    admin_get_profile_shares,
-)
-
-# The per-entity user deletion handlers were extracted to their own module (#773)
-# but stay registered on this Lambda. The import is safe at module load because
-# `admin_user_deletion` only imports from this module inside functions.
-from .admin_user_deletion import (
-    admin_delete_user_campaigns,
-    admin_delete_user_orders,
-    admin_delete_user_profiles,
-    admin_delete_user_shares,
-)
-
-# The user listing & search handlers were extracted to their own module (#773) but
-# stay registered on this Lambda. The import is safe at module load because
-# `admin_user_operations` only imports from this module inside functions.
-from .admin_user_operations import admin_list_users, admin_search_user
-
-# The account-scoped admin user read handlers were extracted to their own module
-# (#773) but stay registered on this Lambda. The import is safe at module load
-# because `admin_user_reads` only imports from this module inside functions.
-from .admin_user_reads import (
-    admin_get_user_campaigns,
-    admin_get_user_catalogs,
-    admin_get_user_profiles,
-)
-
-# `utils` name bindings resolved through the centralized helper (#774).
 get_caller_id = import_from_utils("appsync_types", "get_caller_id")
 require_admin_mfa = import_from_utils("auth", "require_admin_mfa")
 TRANSIENT_ERROR_CODES = import_from_utils("dynamodb", "TRANSIENT_ERROR_CODES")
 AppError, ErrorCode = import_from_utils("errors", "AppError", "ErrorCode")
-
-# The decorator stays typed for mypy via the relative import below; at runtime
-# the helper resolves it in the Lambda zip (package `utils`) and in unit tests
-# (package `src.utils`).
-if TYPE_CHECKING:  # pragma: no cover
-    from ..utils.handlers import lambda_handler as with_error_handling
-else:  # pragma: no cover
-    with_error_handling = import_from_utils("handlers", "lambda_handler")
+with_error_handling = import_from_utils("handlers", "lambda_handler")
 
 # DynamoDB/Cognito throttling codes: the lookup is retryable, so surface a
 # RESOURCE_BUSY error instead of silently incomplete admin data (#291, #456).
@@ -217,46 +132,7 @@ def _require_admin_and_get_target_account_id(event: Dict[str, Any]) -> tuple[str
     return account_id, actor_sub
 
 
-# Operation dispatcher map
-_OPERATION_HANDLERS = {
-    "adminListUsers": admin_list_users,
-    "adminSearchUser": admin_search_user,
-    "adminResetUserPassword": admin_reset_user_password,
-    "adminPurgeUserAccount": admin_purge_user_account,
-    "adminDeleteUserOrders": admin_delete_user_orders,
-    "adminDeleteUserCampaigns": admin_delete_user_campaigns,
-    "adminDeleteUserShares": admin_delete_user_shares,
-    "adminDeleteUserProfiles": admin_delete_user_profiles,
-    "createManagedCatalog": create_managed_catalog,
-    "adminGetUserProfiles": admin_get_user_profiles,
-    "adminGetUserCatalogs": admin_get_user_catalogs,
-    "adminGetUserCampaigns": admin_get_user_campaigns,
-    "adminGetProfileShares": admin_get_profile_shares,
-    "adminDeleteShare": admin_delete_share,
-}
-
-
-@with_error_handling(error_message="Failed to execute admin operation")
-def _appsync_lambda_handler(event: Dict[str, Any], context: Any) -> Any:
-    field_name = event.get("info", {}).get("fieldName", "")
-    handler = _OPERATION_HANDLERS.get(field_name)
-
-    if not handler:
-        raise AppError(ErrorCode.INVALID_INPUT, f"Unknown admin operation: {field_name}")
-
-    return handler(event, context)
-
-
 def lambda_handler(event: Dict[str, Any], context: Any) -> Any:
-    """
-    Main Lambda handler that dispatches to specific admin operations.
+    from .rest_admin import lambda_handler as rest_lambda_handler
 
-    HTTP events delegate directly to ``rest_admin.lambda_handler`` outside the
-    AppSync error-wrapping decorator; AppSync events dispatch by field name.
-    """
-    if isinstance(event, dict) and "httpMethod" in event:
-        from .rest_admin import lambda_handler as rest_lambda_handler
-
-        return rest_lambda_handler(event, context)
-
-    return _appsync_lambda_handler(event, context)
+    return rest_lambda_handler(event, context)

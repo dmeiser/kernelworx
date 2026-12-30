@@ -16,7 +16,6 @@ import pytest
 from botocore.exceptions import ClientError
 
 from src.handlers import public_order_emails as emails_mod
-from src.handlers import public_orders_router as dispatcher
 from src.handlers import rest_public_orders as rest
 from src.utils.errors import AppError, ErrorCode
 
@@ -808,9 +807,6 @@ class TestEmailCentsAndRouterDispatch:
         result = public_orders_offer.handler(event, None)
         assert result["statusCode"] == 404
         assert "__isError" not in result and json.loads(result["body"])["errorCode"] == "NOT_FOUND"
-        with patch.object(dispatcher, "handle_send_order_emails", return_value={"ok": True}) as m:
-            assert dispatcher.route({"operation": "send_order_emails", "order": {"orderId": "X"}}, None) == {"ok": True}
-            m.assert_called_once()
 
     def test_deployed_offer_handler_passes_http_response_through(self) -> None:
         from src.handlers.public_orders_offer import handler

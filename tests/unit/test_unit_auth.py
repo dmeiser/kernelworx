@@ -514,3 +514,152 @@ def test_has_active_campaign_join_guard_consistent_read(ddb: Any, monkeypatch: p
         {"Key": {"pk": "CAMPAIGN_JOIN#CAMPAIGN#empty", "sk": "GUARD"}, "ConsistentRead": True},
         {"Key": {"pk": "CAMPAIGN_JOIN#CAMPAIGN#active", "sk": "GUARD"}, "ConsistentRead": True},
     ]
+
+
+def test_campaign_uc_resolution_and_calendar_authz(ddb: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    units = ddb.Table(UNITS_TABLE)
+    units.put_item(Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#guarded", "sk": "GUARD", "activeUnitCampaignId": "UC#guarded"})
+    units.put_item(Item={"pk": "CAMPAIGN_JOIN#CAMPAIGN#noguarduc", "sk": "GUARD", "unitId": "UNIT#u1"})
+    units.put_item(Item={"pk": "UC#guarded", "sk": "MEMBER#PROFILE#p1", "unitId": "UNIT#u1"})
+    units.put_item(
+        Item={
+            "pk": "UC#from-gsi",
+            "sk": "MEMBER#PROFILE#p1",
+            "profileId": "PROFILE#p1",
+            "unitCampaignId": "UC#from-gsi",
+            "campaignId": "CAMPAIGN#gsi",
+            "status": "REMOVED",
+            "unitId": "UNIT#u2",
+        }
+    )
+    units.put_item(
+        Item={
+            "pk": "UC#removed",
+            "sk": "MEMBER#PROFILE#p1",
+            "profileId": "PROFILE#p1",
+            "campaignId": "CAMPAIGN#gsi",
+            "status": "ACTIVE",
+        }
+    )
+
+    assert unit_auth._opt_uc_pk(None) is None
+    assert unit_auth._opt_uc_pk("   ") is None
+    assert unit_auth._opt_uc_pk("UC#") is None
+    assert unit_auth._opt_uc_pk("UC#a#b") is None
+
+    assert (
+        unit_auth.resolve_campaign_uc_pk("CAMPAIGN#direct", {"unitCampaignId": "UC#direct"}, "PROFILE#p1")
+        == "UC#direct"
+    )
+    assert unit_auth.resolve_campaign_uc_pk("CAMPAIGN#guarded", {}, "PROFILE#p1") == "UC#guarded"
+    assert unit_auth.resolve_campaign_uc_pk("CAMPAIGN#noguarduc", {}, "PROFILE#p1") is None
+
+    gsi_rows = [
+        {"sk": "OTHER#1", "campaignId": "CAMPAIGN#gsi", "unitCampaignId": "UC#wrong-sk"},
+        {"sk": "MEMBER#PROFILE#p1", "campaignId": "CAMPAIGN#other", "unitCampaignId": "UC#wrong-cid"},
+        {"sk": "MEMBER#PROFILE#p1", "campaignId": "CAMPAIGN#gsi"},
+        {
+            "sk": "MEMBER#PROFILE#p1",
+            "campaignId": "CAMPAIGN#gsi",
+            "unitCampaignId": "UC#removed",
+            "status": "REMOVED",
+        },
+        {
+            "sk": "MEMBER#PROFILE#p1",
+            "campaignId": "CAMPAIGN#gsi",
+            "unitCampaignId": "UC#active",
+            "status": "ACTIVE",
+        },
+    ]
+    assert unit_auth._member_uc_from_rows(gsi_rows, "CAMPAIGN#gsi") == "UC#active"
+    assert unit_auth._member_uc_from_rows(gsi_rows[:1], "CAMPAIGN#gsi") is None
+    assert unit_auth._first_member_uc([{"status": "REMOVED", "unitCampaignId": "UC#removed-only"}]) == "UC#removed-only"
+
+    assert unit_auth.resolve_campaign_uc_pk("CAMPAIGN#gsi", {}, "PROFILE#p1") == "UC#from-gsi"
+
+    assert unit_auth._member_campaign_matches(None, "CAMPAIGN#gsi") is False
+    assert (
+        unit_auth._member_campaign_matches({"status": "REMOVED", "campaignId": "CAMPAIGN#gsi"}, "CAMPAIGN#gsi") is False
+    )
+    assert (
+        unit_auth._member_campaign_matches({"status": "ACTIVE", "campaignId": "CAMPAIGN#other"}, "CAMPAIGN#gsi")
+        is False
+    )
+    active_member = {"status": "ACTIVE", "campaignId": "CAMPAIGN#gsi", "unitId": "UNIT#u1"}
+    assert unit_auth._member_campaign_matches(active_member, "CAMPAIGN#gsi") is True
+
+    assert unit_auth._member_for_uc(None, "PROFILE#p1") is None
+    assert unit_auth._member_for_uc("UC#guarded", "PROFILE#p1") is not None
+
+    levels: dict[str, str] = {}
+
+    monkeypatch.setattr(unit_auth, "check_profile_access_level", lambda *_a: levels["level"])
+    levels["level"] = "OWNER"
+    assert unit_auth.can_view_campaign_calendar("caller", {"campaignId": "c", "profileId": "p"}) is True
+    levels["level"] = "WRITE"
+    assert unit_auth.can_view_campaign_calendar("caller", {"campaignId": "c", "profileId": "p"}) is True
+    for bad_camp in (
+        {"campaignId": 123, "profileId": "p"},
+        {"campaignId": "", "profileId": "p"},
+        {"campaignId": "c", "profileId": 123},
+        {"campaignId": "c", "profileId": ""},
+    ):
+        assert unit_auth.can_view_campaign_calendar("caller", bad_camp) is False
+
+    levels["level"] = "NONE"
+    assert (
+        unit_auth.can_view_campaign_calendar(
+            "caller", {"campaignId": "CAMPAIGN#noguarduc", "profileId": "PROFILE#p1", "unitId": 123}
+        )
+        is False
+    )
+
+    _seed_unit(ddb, "UNIT#u1", "Troop 1")
+    _seed_grant(ddb, "UNIT#u1", "ACCOUNT#admin1", "UNIT_ADMIN")
+    levels["level"] = "READ"
+    units.put_item(
+        Item={
+            "pk": "UC#admin-member",
+            "sk": "METADATA",
+            "unitCampaignId": "UC#admin-member",
+            "campaignId": "CAMPAIGN#cam1",
+            "unitId": "UNIT#u1",
+        }
+    )
+    units.put_item(
+        Item={
+            "pk": "UC#admin-member",
+            "sk": "MEMBER#PROFILE#p1",
+            "unitId": "UNIT#u1",
+            "campaignId": "CAMPAIGN#cam1",
+            "status": "ACTIVE",
+        }
+    )
+    camp = {"campaignId": "CAMPAIGN#cam1", "profileId": "PROFILE#p1", "unitCampaignId": "UC#admin-member"}
+    assert unit_auth.can_view_campaign_calendar("admin1", camp) is True
+
+    assert unit_auth._is_unit_admin_for_member("admin1", "", active_member, "CAMPAIGN#gsi") is False
+    assert unit_auth._is_unit_admin_for_member("admin1", "UNIT#u1", None, "CAMPAIGN#gsi") is False
+    assert unit_auth._is_unit_admin_for_member("stranger", "UNIT#u1", active_member, "CAMPAIGN#gsi") is False
+    assert unit_auth._is_unit_admin_for_member("admin1", "UNIT#u1", active_member, "CAMPAIGN#other") is False
+    active_member_u1 = {**active_member, "unitId": "UNIT#u1"}
+    assert unit_auth._is_unit_admin_for_member("admin1", "UNIT#u1", active_member_u1, "CAMPAIGN#gsi") is True
+
+    with monkeypatch.context() as mp:
+
+        def _busy(_c: str, _u: str) -> Any:
+            raise AppError(ErrorCode.RESOURCE_BUSY, "busy")
+
+        mp.setattr(unit_auth, "verify_unit_admin", _busy)
+        with pytest.raises(AppError) as exc:
+            unit_auth._is_unit_admin_for_member("admin1", "UNIT#u1", active_member, "CAMPAIGN#gsi")
+        assert exc.value.error_code == ErrorCode.RESOURCE_BUSY
+
+    unit_auth.require_campaign_calendar_access("caller", "OWNER", "", None, "CAMPAIGN#gsi")
+    unit_auth.require_campaign_calendar_access("admin1", "READ", "UNIT#u1", active_member, "CAMPAIGN#gsi")
+    with pytest.raises(AppError) as read_exc:
+        unit_auth.require_campaign_calendar_access("caller", "READ", "", None, "CAMPAIGN#gsi")
+    assert read_exc.value.error_code == ErrorCode.FORBIDDEN
+    with pytest.raises(AppError) as none_exc:
+        unit_auth.require_campaign_calendar_access("caller", "NONE", "", None, "CAMPAIGN#gsi")
+    assert none_exc.value.error_code == ErrorCode.NOT_FOUND

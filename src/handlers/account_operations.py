@@ -20,32 +20,24 @@ from .deletion_cascade import (
 
 # Handle both Lambda (absolute) and unit test (relative) imports
 try:  # pragma: no cover
-    from utils.appsync_types import get_caller_id
     from utils.boto import get_cognito_client
     from utils.cognito import is_transient_cognito_error, retry_on_transient_errors
     from utils.cognito_filters import cognito_user_filter
     from utils.errors import AppError, ErrorCode
     from utils.logging import get_logger
 except ModuleNotFoundError:  # pragma: no cover
-    from ..utils.appsync_types import get_caller_id
     from ..utils.boto import get_cognito_client
     from ..utils.cognito import is_transient_cognito_error, retry_on_transient_errors
     from ..utils.cognito_filters import cognito_user_filter
     from ..utils.errors import AppError, ErrorCode
     from ..utils.logging import get_logger
 
-# The decorator stays typed for mypy via the relative import below; at runtime
-# the absolute import resolves in the Lambda zip (package `utils`) and the
-# relative fallback resolves in unit tests (package `src.handlers`).
 if TYPE_CHECKING:  # pragma: no cover
-    from ..utils.handlers import lambda_handler as with_error_handling
     from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
 else:  # pragma: no cover
     try:
-        from utils.handlers import lambda_handler as with_error_handling
         from utils.http_router import HttpRequest, HttpResponse, Router, json_response
     except ModuleNotFoundError:
-        from ..utils.handlers import lambda_handler as with_error_handling
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
 
 
@@ -166,15 +158,6 @@ def _delete_account_for_caller(account_id: str) -> bool:
     return True
 
 
-@with_error_handling(error_message="Failed to delete account")
-def _appsync_delete_my_account(event: Dict[str, Any], context: Any) -> bool:
-    logger.info("delete_my_account handler invoked")
-    account_id = get_caller_id(event)
-    if not account_id:
-        raise AppError(ErrorCode.UNAUTHORIZED, "Caller identity is required")
-    return _delete_account_for_caller(account_id)
-
-
 @router.route("DELETE", "/api/v1/account/delete", auth="cognito", require_mfa=False, cache_control="no-store")
 @router.route("DELETE", "/api/ui/account/delete", auth="cognito", require_mfa=False, cache_control="no-store")
 def _rest_delete_account(req: HttpRequest) -> HttpResponse:
@@ -184,6 +167,4 @@ def _rest_delete_account(req: HttpRequest) -> HttpResponse:
 
 
 def delete_my_account(event: Dict[str, Any], context: Any) -> Any:
-    if isinstance(event, dict) and "httpMethod" in event:
-        return router.dispatch(event, context)
-    return _appsync_delete_my_account(event, context)
+    return router.dispatch(event, context)

@@ -334,8 +334,15 @@ def test_templates_have_no_unsafe_directives_or_inline_styles() -> None:
         forbidden_brand = "Kernel" + "worx"
         for marker in ("TO" + "DO", "FIX" + "ME", "X" * 3, forbidden_brand):
             assert marker not in text, path
+    scan_files = sorted((REPO_ROOT / "src" / "templates").rglob("*.html")) + sorted(
+        (REPO_ROOT / "src" / "handlers").rglob("*.py")
+    )
+    assert scan_files
+    for path in scan_files:
+        text = path.read_text(encoding="utf-8")
+        for banned in ("Show and Sell", "Show-and-Sell", "S&S"):
+            assert banned not in text, f"{path}: {banned}"
     ui_source = (REPO_ROOT / "src" / "handlers" / "ui_show_and_sell.py").read_text(encoding="utf-8")
-    assert "Show and Sell" not in ui_source
     assert "rest_show_and_sell" not in ui_source
     assert not hasattr(rest_show_and_sell, "_load_campaign_by_id")
     assert not hasattr(rest_show_and_sell, "_require_profile_write")

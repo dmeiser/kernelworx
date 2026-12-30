@@ -772,6 +772,10 @@ class TestSystemInfoUi:
         assert "1.0.0" in body
         assert "unknown" in body
         assert "kernelworx-accounts" in body
+        assert "Amazon API Gateway REST API" in body
+        assert "Amazon S3 (Payment QR Codes)" in body
+        assert "AWS AppSync" not in body and "Amazon API Gateway HTTP API" not in body
+        assert "Amazon S3 (Reports" not in body
 
         monkeypatch.setenv("APPLICATION_VERSION", "2.2.0")
         monkeypatch.setenv("ENV", "floci")

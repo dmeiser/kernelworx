@@ -6,28 +6,59 @@ from typing import TYPE_CHECKING, Any
 from . import show_sell_common as common
 
 if TYPE_CHECKING:  # pragma: no cover
+    from src.storage import unit_ledger as ledger
     from src.utils import unit_auth
     from src.utils.http_router import HttpRequest, HttpResponse, Router
     from src.utils.ui_helpers import render_ui
 else:  # pragma: no cover
     try:
+        from storage import unit_ledger as ledger
         from utils import unit_auth
         from utils.http_router import HttpRequest, HttpResponse, Router
         from utils.ui_helpers import render_ui
     except ModuleNotFoundError:
+        from ..storage import unit_ledger as ledger
         from ..utils import unit_auth
         from ..utils.http_router import HttpRequest, HttpResponse, Router
         from ..utils.ui_helpers import render_ui
 
 _NO_STORE = "no-store"
+_EVENT_STATUS_CLASSES = {
+    "SCHEDULED": "scheduled",
+    "ACTIVE": "active",
+    "ENDED": "ended",
+    "FINALIZED": "finalized",
+    "REOPENED": "reopened",
+    "CANCELLED": "cancelled",
+}
+
+
+def _shell_unit_and_campaign(meta: Mapping[str, Any], uc: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    catalog = ledger.load_catalog(str(uc["catalogId"]))
+    unit_ctx = {
+        "unitId": str(meta["unitId"]),
+        "displayName": str(meta.get("displayName", "")),
+        "timezone": str(meta.get("timezone", "UTC")),
+    }
+    campaign_ctx = {
+        "unitCampaignId": str(uc["unitCampaignId"]),
+        "campaignName": str(uc.get("campaignName", "")),
+        "campaignYear": uc.get("campaignYear", ""),
+        "catalogName": str(catalog.get("catalogName", "")),
+        "isActive": uc.get("isActive", True) is not False,
+    }
+    return unit_ctx, campaign_ctx
 
 
 def _unit_campaign_reports_ui(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     meta, uc = unit_auth.verify_unit_campaign_admin(caller_id, req.path_params["unitCampaignId"])
+    unit_ctx, campaign_ctx = _shell_unit_and_campaign(meta, uc)
     return render_ui(
         "datasets/unit_campaign_reports.html",
         cache_control=_NO_STORE,
+        unit=unit_ctx,
+        campaign=campaign_ctx,
         unit_campaign_id=str(uc["unitCampaignId"]),
         unit_id=str(meta["unitId"]),
         council_need_basis=_council_basis(meta),
@@ -41,10 +72,16 @@ def _council_basis(meta: Mapping[str, Any]) -> str:
 
 def _show_and_sell_report_ui(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
-    _, uc, event = common.load_event_for_admin(caller_id, req.path_params["showAndSellId"])
+    meta, uc, event = common.load_event_for_admin(caller_id, req.path_params["showAndSellId"])
+    unit_ctx, campaign_ctx = _shell_unit_and_campaign(meta, uc)
+    event_ctx = common.format_event(event)
+    event_ctx["statusClass"] = _EVENT_STATUS_CLASSES.get(str(event_ctx["status"]), "default")
     return render_ui(
         "datasets/show_and_sell_report.html",
         cache_control=_NO_STORE,
+        unit=unit_ctx,
+        campaign=campaign_ctx,
+        event=event_ctx,
         show_and_sell_id=str(event["showAndSellId"]),
         unit_campaign_id=str(uc["unitCampaignId"]),
     )

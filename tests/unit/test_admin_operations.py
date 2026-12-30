@@ -8,14 +8,12 @@ Tests for:
 - adminDeleteUserCampaigns
 - adminDeleteUserShares
 - adminDeleteUserProfiles
-- createManagedCatalog
 """
 
 import json
 import logging
 import os
 from datetime import datetime, timezone
-from decimal import Decimal
 from typing import Any, Dict, List
 from unittest.mock import MagicMock, call, patch
 
@@ -24,9 +22,14 @@ import pytest
 from botocore.exceptions import BotoCoreError, ClientError, EndpointConnectionError
 
 from src.handlers.admin_account_purge import admin_purge_user_account
-from src.handlers.admin_catalog_operations import create_managed_catalog
 from src.handlers.admin_credential_reset import admin_reset_user_password
-from src.handlers.admin_operations import lambda_handler
+from src.handlers.admin_share_campaign_ops import admin_delete_share, admin_get_profile_shares
+from src.handlers.admin_user_deletion import (
+    admin_delete_user_campaigns,
+    admin_delete_user_orders,
+    admin_delete_user_profiles,
+    admin_delete_user_shares,
+)
 from src.handlers.admin_user_operations import (
     _ACCOUNT_SCAN_PROJECTION,
     _ACCOUNTS_SCAN_MAX_PAGES,
@@ -38,8 +41,15 @@ from src.handlers.admin_user_operations import (
     admin_list_users,
     admin_search_user,
 )
-from src.handlers.admin_user_reads import _batch_get_campaign_catalogs, _extract_unique_catalog_ids
+from src.handlers.admin_user_reads import (
+    _batch_get_campaign_catalogs,
+    _extract_unique_catalog_ids,
+    admin_get_user_campaigns,
+    admin_get_user_catalogs,
+    admin_get_user_profiles,
+)
 from src.utils.errors import AppError, ErrorCode
+from src.utils.handlers import lambda_handler as _with_error_handling
 from tests.unit.fixtures import accept_batch_deletes
 
 
@@ -74,6 +84,32 @@ def _stub_s3_client_slots(monkeypatch: Any) -> None:
     """
     monkeypatch.setattr("src.handlers.delete_profile_cascade.s3_client", MagicMock())
     monkeypatch.setattr("src.utils.payment_methods.s3_client", MagicMock())
+
+
+_DIRECT_HANDLERS = {
+    "adminListUsers": admin_list_users,
+    "adminSearchUser": admin_search_user,
+    "adminResetUserPassword": admin_reset_user_password,
+    "adminPurgeUserAccount": admin_purge_user_account,
+    "adminDeleteUserOrders": admin_delete_user_orders,
+    "adminDeleteUserCampaigns": admin_delete_user_campaigns,
+    "adminDeleteUserShares": admin_delete_user_shares,
+    "adminDeleteUserProfiles": admin_delete_user_profiles,
+    "adminGetUserProfiles": admin_get_user_profiles,
+    "adminGetUserCatalogs": admin_get_user_catalogs,
+    "adminGetUserCampaigns": admin_get_user_campaigns,
+    "adminGetProfileShares": admin_get_profile_shares,
+    "adminDeleteShare": admin_delete_share,
+}
+
+
+@_with_error_handling(error_message="Failed to execute admin operation")
+def lambda_handler(event: Dict[str, Any], context: Any) -> Any:
+    field_name = event.get("info", {}).get("fieldName", "")
+    handler = _DIRECT_HANDLERS.get(field_name)
+    if not handler:
+        raise AppError(ErrorCode.INVALID_INPUT, f"Unknown admin operation: {field_name}")
+    return handler(event, context)
 
 
 @pytest.fixture
@@ -191,34 +227,6 @@ class TestLambdaHandler:
             result = lambda_handler(event, lambda_context)
 
             assert result is True
-
-    def test_dispatch_create_managed_catalog(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test dispatch to create_managed_catalog."""
-        monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
-
-        event = {
-            **admin_appsync_event,
-            "info": {"fieldName": "createManagedCatalog"},
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [
-                        {"productName": "Popcorn", "price": 10.00},
-                    ],
-                }
-            },
-        }
-
-        result = lambda_handler(event, lambda_context)
-
-        assert result["catalogName"] == "Test Catalog"
-        assert result["catalogType"] == "ADMIN_MANAGED"
 
     def test_dispatch_admin_list_users(
         self,
@@ -2821,443 +2829,6 @@ class TestAdminPurgeUserAccount:
             assert int(meta["adminCount"]) == 1
             assert int(meta["version"]) == 4
         assert int(units_table.get_item(Key={"pk": "UNIT#stale", "sk": "METADATA"})["Item"]["adminCount"]) == 1
-
-
-class TestCreateManagedCatalog:
-    """Tests for create_managed_catalog handler."""
-
-    def test_success(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test successful managed catalog creation."""
-        monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
-
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Official 2025 Catalog",
-                    "isPublic": True,
-                    "products": [
-                        {"productName": "Popcorn", "price": 10.00, "sortOrder": 1},
-                        {"productName": "Chocolate", "price": 5.00, "description": "Yummy", "sortOrder": 2},
-                    ],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["catalogName"] == "Official 2025 Catalog"
-        assert result["catalogType"] == "ADMIN_MANAGED"
-        assert result["isPublic"] is True
-        assert result["isPublicStr"] == "true"
-        assert len(result["products"]) == 2
-        assert result["products"][0]["productName"] == "Popcorn"
-        assert result["products"][0]["price"] == 10.00
-        assert "productId" in result["products"][0]
-        assert result["products"][1]["description"] == "Yummy"
-        assert "catalogId" in result
-        assert result["catalogId"].startswith("CATALOG#")
-
-    def test_default_is_public(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that isPublic defaults to True for managed catalogs."""
-        monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
-
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [
-                        {"productName": "Product A", "price": 5.00},
-                    ],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["isPublic"] is True
-
-    def test_non_public_catalog(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test creating non-public managed catalog."""
-        monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
-
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Private Catalog",
-                    "isPublic": False,
-                    "products": [
-                        {"productName": "Product A", "price": 5.00},
-                    ],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["isPublic"] is False
-        assert result["isPublicStr"] == "false"
-
-    def test_non_admin_forbidden(
-        self,
-        dynamodb_table: Any,
-        non_admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that non-admin gets forbidden error."""
-        event = {
-            **non_admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [{"productName": "Test", "price": 5.00}],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.FORBIDDEN
-
-    def test_missing_catalog_name_raises_error(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that missing catalog name raises error."""
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "   ",
-                    "products": [{"productName": "Test", "price": 5.00}],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.INVALID_INPUT
-        assert "Catalog name is required" in result["message"]
-
-    def test_empty_products_raises_error(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that empty products raises error."""
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.INVALID_INPUT
-        assert "Products array cannot be empty" in result["message"]
-
-    def test_product_missing_name_raises_error(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that product without name raises error."""
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [{"productName": "   ", "price": 5.00}],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.INVALID_INPUT
-        assert "Product name is required" in result["message"]
-
-    def test_product_invalid_price_raises_error(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that product with invalid price raises error."""
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [{"productName": "Test", "price": -5.00}],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.INVALID_INPUT
-        assert "Valid product price is required" in result["message"]
-
-    def test_product_missing_price_raises_error(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that product without price raises error."""
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [{"productName": "Test"}],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.INVALID_INPUT
-        assert "Valid product price is required" in result["message"]
-
-    def test_product_string_price_is_accepted(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that a numeric string price is accepted and converted."""
-        monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
-
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [{"productName": "Test", "price": "5.50"}],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["products"][0]["price"] == Decimal("5.50")
-
-    def test_product_non_numeric_string_price_raises_error(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that a non-numeric string price returns INVALID_INPUT."""
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [{"productName": "Test", "price": "not-a-number"}],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.INVALID_INPUT
-        assert "Product price must be a valid number" in result["message"]
-
-    @pytest.mark.parametrize(
-        "price",
-        [
-            "Infinity",
-            "inf",
-            "+inf",
-            "-Infinity",
-            "-inf",
-            "NaN",
-            "nan",
-            float("inf"),
-            float("-inf"),
-            float("nan"),
-        ],
-    )
-    def test_product_non_finite_price_raises_error(
-        self,
-        price: Any,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that a non-finite price (Infinity/inf/NaN) returns INVALID_INPUT."""
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [{"productName": "Test", "price": price}],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.INVALID_INPUT
-        assert "Product price must be a valid number" in result["message"]
-
-    def test_product_finite_price_still_accepted(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that finite prices are unaffected by the non-finite check."""
-        monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
-
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [{"productName": "Test", "price": "0"}],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["products"][0]["price"] == Decimal("0")
-
-    def test_missing_caller_id_raises_error(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that missing caller ID raises error."""
-        event = {
-            **admin_appsync_event,
-            "identity": {
-                "username": "adminuser",
-                "claims": {"cognito:groups": ["ADMIN"], "mfa": True},
-            },
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [{"productName": "Test", "price": 5.00}],
-                }
-            },
-        }
-
-        result = create_managed_catalog(event, lambda_context)
-
-        assert result["__isError"] is True
-        assert result["errorCode"] == ErrorCode.UNAUTHORIZED
-
-    def test_dynamodb_error_raises(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that DynamoDB errors are handled."""
-        monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
-
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [{"productName": "Test", "price": 5.00}],
-                }
-            },
-        }
-
-        with patch("src.handlers.admin_catalog_operations.tables") as mock_tables:
-            mock_catalogs = MagicMock()
-            mock_catalogs.put_item.side_effect = ClientError(
-                {"Error": {"Code": "InternalServerError", "Message": "DB error"}},
-                "PutItem",
-            )
-            mock_tables.catalogs = mock_catalogs
-
-            result = create_managed_catalog(event, lambda_context)
-
-            assert result["__isError"] is True
-            assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
-
-    def test_unexpected_exception_handled(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-    ) -> None:
-        """Test that unexpected exceptions are handled."""
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Test Catalog",
-                    "products": [{"productName": "Test", "price": 5.00}],
-                }
-            },
-        }
-
-        with patch("src.handlers.admin_catalog_operations.tables") as mock_tables:
-            mock_tables.catalogs.put_item.side_effect = RuntimeError("Unexpected")
-
-            result = create_managed_catalog(event, lambda_context)
-
-            assert result["__isError"] is True
-            assert result["errorCode"] == ErrorCode.INTERNAL_ERROR
 
 
 class TestAdminDeleteUserOrders:
@@ -7478,33 +7049,6 @@ class TestAdminAuditActorLogging:
             assert admin_reset_user_password(event, lambda_context) is True
 
         assert self._audit_record(caplog, "Password reset initiated")["actor_sub"] == sample_account_id
-
-    def test_create_managed_catalog_records_the_actor(
-        self,
-        dynamodb_table: Any,
-        admin_appsync_event: Dict[str, Any],
-        lambda_context: Any,
-        monkeypatch: Any,
-        sample_account_id: str,
-        caplog: Any,
-    ) -> None:
-        """Creating an ADMIN_MANAGED catalog names the administrator."""
-        caplog.set_level(logging.INFO)
-        monkeypatch.setenv("CATALOGS_TABLE_NAME", "kernelworx-catalogs-ue1-dev")
-
-        event = {
-            **admin_appsync_event,
-            "arguments": {
-                "input": {
-                    "catalogName": "Audited Catalog",
-                    "products": [{"productName": "Popcorn", "price": 10.0}],
-                }
-            },
-        }
-
-        assert create_managed_catalog(event, lambda_context)["catalogName"] == "Audited Catalog"
-
-        assert self._audit_record(caplog, "Created managed catalog")["actor_sub"] == sample_account_id
 
     def test_read_only_admin_queries_record_the_actor(
         self,

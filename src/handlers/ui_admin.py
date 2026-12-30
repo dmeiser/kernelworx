@@ -677,7 +677,7 @@ def _system_info_ui(request: HttpRequest) -> HttpResponse:
         "admin/_system_info.html",
         version=_env_or(("APP_VERSION", "APPLICATION_VERSION"), "1.0.0"),
         environment=_env_or(("ENVIRONMENT", "ENV", "AWS_EXECUTION_ENV"), "unknown"),
-        api_tier=_env_or(("API_TIER",), "API Gateway HTTP API"),
+        api_tier=_env_or(("API_TIER",), "Amazon API Gateway REST API"),
         storage_tables=_storage_tables_label(),
         request_id=request.request_id,
         cache_control="no-store",

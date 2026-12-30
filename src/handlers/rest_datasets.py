@@ -13,7 +13,7 @@ from .show_sell_signups_ops import _load_campaign_by_id
 if TYPE_CHECKING:  # pragma: no cover
     from src.storage import unit_ledger as ledger
     from src.utils import ids, unit_auth
-    from src.utils.dynamodb import tables
+    from src.utils.dynamodb import batch_get_chunked, tables
     from src.utils.errors import AppError, ErrorCode
     from src.utils.http_router import HttpRequest, HttpResponse, Router, json_response
     from src.utils.pagination import query_all_items
@@ -21,14 +21,14 @@ else:  # pragma: no cover
     try:
         from storage import unit_ledger as ledger
         from utils import ids, unit_auth
-        from utils.dynamodb import tables
+        from utils.dynamodb import batch_get_chunked, tables
         from utils.errors import AppError, ErrorCode
         from utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from utils.pagination import query_all_items
     except ModuleNotFoundError:
         from ..storage import unit_ledger as ledger
         from ..utils import ids, unit_auth
-        from ..utils.dynamodb import tables
+        from ..utils.dynamodb import batch_get_chunked, tables
         from ..utils.errors import AppError, ErrorCode
         from ..utils.http_router import HttpRequest, HttpResponse, Router, json_response
         from ..utils.pagination import query_all_items
@@ -38,10 +38,7 @@ router = Router()
 _NO_STORE = "no-store"
 _SNAPSHOT_CACHE_CONTROL = "private, max-age=86400, immutable"
 _UNIT_ORDERS_GSI = "unitCampaignId-orderSortKey-index"
-_PROFILE_UC_INDEX = "profileId-unitCampaignId-index"
-_PROFILE_SK_INDEX = "profileId-sk-index"
-_PROFILE_ID_GSI = "profileId-index"
-_POSITIVE_INT_RE = re.compile(r"[0-9]+")
+_POSITIVE_INT_RE = re.compile(r"[0-9]{1,6}")
 
 
 def _first_str(*values: Any) -> str:
@@ -188,8 +185,12 @@ def _format_custody_row(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _format_alloc_row(row: Mapping[str, Any]) -> dict[str, Any]:
-    return common.format_allocation(row, product_name=_first_str(row.get("productName")))
+def _format_alloc_row(row: Mapping[str, Any], products_by_id: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    pid = _first_str(row.get("productId"))
+    prod = products_by_id.get(pid)
+    return common.format_allocation(
+        row, product_name=_first_str(prod.get("productName") if prod else None, row.get("productName"))
+    )
 
 
 def _format_member_row(row: Mapping[str, Any], live_names: Mapping[str, str]) -> dict[str, Any]:
@@ -218,32 +219,35 @@ def _member_names_map(members: Sequence[Mapping[str, Any]]) -> dict[str, str]:
     return {_first_str(m.get("profileId")): _first_str(m.get("sellerName")) for m in members if m.get("profileId")}
 
 
-def _credit_event_val(value: Mapping[str, Any]) -> dict[str, int]:
+def _credit_event_val(value: Mapping[str, Any], event: Mapping[str, Any] | None) -> dict[str, Any]:
     return {
         "amountCents": ledger.as_int(value.get("amountCents")),
         "actualMinutes": ledger.as_int(value.get("actualMinutes")),
+        "locationName": _first_str(event.get("locationName")) if event is not None else "",
     }
 
 
-def _credit_events_map(raw: Any) -> dict[str, dict[str, int]]:
+def _credit_events_map(raw: Any, events_by_id: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     if not isinstance(raw, Mapping):
         return {}
-    return {str(k): _credit_event_val(v) for k, v in raw.items() if isinstance(v, Mapping)}
+    return {str(k): _credit_event_val(v, events_by_id.get(str(k))) for k, v in raw.items() if isinstance(v, Mapping)}
 
 
-def _credit_summary_row(row: Mapping[str, Any]) -> dict[str, Any]:
+def _credit_summary_row(row: Mapping[str, Any], events_by_id: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     return {
         "campaignId": _first_str(row.get("campaignId")),
         "profileId": _first_str(row.get("profileId")),
         "approvedAmountCents": ledger.as_int(row.get("approvedAmountCents")),
-        "byShowAndSellId": _credit_events_map(row.get("byShowAndSellId")),
+        "byShowAndSellId": _credit_events_map(row.get("byShowAndSellId"), events_by_id),
         "version": ledger.as_int(row.get("version")),
         "updatedAt": _first_str(row.get("updatedAt")),
     }
 
 
-def _credit_summary_or_none(row: dict[str, Any] | None) -> dict[str, Any] | None:
-    return _credit_summary_row(row) if row is not None else None
+def _credit_summary_or_none(
+    row: dict[str, Any] | None, events_by_id: Mapping[str, Mapping[str, Any]]
+) -> dict[str, Any] | None:
+    return _credit_summary_row(row, events_by_id) if row is not None else None
 
 
 def _redact_buyer_contact(mapping: Mapping[str, Any]) -> dict[str, Any]:
@@ -257,7 +261,7 @@ def _format_admin_sale(item: Mapping[str, Any]) -> dict[str, Any]:
     sale = _redact_buyer_contact(common.format_sale(item))
     sale["paymentMethodSnapshot"] = _int_cents(common.as_dict(sale, "paymentMethodSnapshot"))
     sale["lineItems"] = _map_mappings(common.as_list(sale, "lineItems"), _int_cents)
-    sale["priorRevisions"] = _map_mappings(common.as_list(sale, "priorRevisions"), _redact_buyer_contact)
+    sale.pop("priorRevisions", None)
     return sale
 
 
@@ -292,14 +296,18 @@ def _format_order_ds_line(line: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _format_order_ds_fulfillment(entry: Mapping[str, Any]) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "fulfillmentId": _first_str(entry.get("fulfillmentId")),
+        "recordType": _first_str(entry.get("recordType"), "FULFILLMENT"),
         "lineItemId": _first_str(entry.get("lineItemId")),
         "productId": _first_str(entry.get("productId")),
         "quantity": ledger.as_int(entry.get("quantity")),
         "source": _first_str(entry.get("source")),
         "createdAt": _first_str(entry.get("createdAt")),
     }
+    if entry.get("reversalOfFulfillmentId") is not None:
+        out["reversalOfFulfillmentId"] = str(entry["reversalOfFulfillmentId"])
+    return out
 
 
 def _order_seller_name(row: Mapping[str, Any], live_names: Mapping[str, str], member_names: Mapping[str, str]) -> str:
@@ -381,6 +389,7 @@ def _show_sell_snapshot_response(
     selected = _find_finalization(finals, version)
     if selected is None:
         raise AppError(ErrorCode.NOT_FOUND, "Finalization version not found")
+    cache_control = _SNAPSHOT_CACHE_CONTROL if selected.get("status") == "SUPERSEDED" else _NO_STORE
     payload = {
         **base,
         "mode": "snapshot",
@@ -388,7 +397,7 @@ def _show_sell_snapshot_response(
         "selectedFinalization": selected,
         "availableFinalizationVersions": versions,
     }
-    return json_response(payload, cache_control=_SNAPSHOT_CACHE_CONTROL, vary="Authorization")
+    return json_response(payload, cache_control=cache_control, vary="Authorization")
 
 
 def _show_sell_live_response(
@@ -398,15 +407,21 @@ def _show_sell_live_response(
     finals: Sequence[Mapping[str, Any]],
     versions: list[dict[str, Any]],
     names: Mapping[str, str],
+    products_by_id: Mapping[str, Mapping[str, Any]],
 ) -> HttpResponse:
-    rows = _query_uc_partition(uc_pk)
+    alloc_rows = ledger.query_ledger_prefix(uc_pk, "ALLOC#")
+    signup_rows = ledger.query_ledger_prefix(uc_pk, f"SIGNUP#{eid}#")
+    sale_rows = ledger.query_ledger_prefix(uc_pk, f"SALE#{eid}#")
+    we_owe_rows = ledger.query_ledger_prefix(uc_pk, "WE_OWE#")
     payload = {
         **base,
         "mode": "live",
-        "allocations": _map_mappings(_event_prefix_rows(rows, "ALLOC#", eid), _format_alloc_row),
-        "signups": _format_signup_rows(_event_prefix_rows(rows, "SIGNUP#", eid), names),
-        "sales": _map_mappings(_event_prefix_rows(rows, "SALE#", eid), _format_admin_sale),
-        "weOwe": _map_mappings(_event_prefix_rows(rows, "WE_OWE#", eid), common.format_we_owe),
+        "allocations": _map_mappings(
+            _event_prefix_rows(alloc_rows, "ALLOC#", eid), lambda r: _format_alloc_row(r, products_by_id)
+        ),
+        "signups": _format_signup_rows(signup_rows, names),
+        "sales": _map_mappings(sale_rows, _format_admin_sale),
+        "weOwe": _map_mappings(_event_prefix_rows(we_owe_rows, "WE_OWE#", eid), common.format_we_owe),
         "finalizations": list(finals),
         "availableFinalizationVersions": versions,
     }
@@ -421,6 +436,9 @@ def get_unit_campaign_dataset(req: HttpRequest) -> HttpResponse:
     members = _format_members(ledger.load_uc_members(uc_pk))
     names = {str(m["profileId"]): str(m["sellerName"]) for m in members}
     products = _catalog_products(catalog)
+    products_by_id = ledger.catalog_products_map(catalog)
+    event_rows = _sk_prefix(rows, "EVENT#")
+    events_by_id = {_first_str(e.get("showAndSellId")): e for e in event_rows}
     return json_response(
         {
             "unit": _unit_dict(meta),
@@ -429,17 +447,26 @@ def get_unit_campaign_dataset(req: HttpRequest) -> HttpResponse:
             "members": members,
             "balances": _map_mappings(_sk_prefix(rows, "BAL#"), _format_balance_row),
             "custody": _map_mappings(_sk_prefix(rows, "CUSTODY#"), _format_custody_row),
-            "events": _format_event_rows(_sk_prefix(rows, "EVENT#")),
-            "allocations": _map_mappings(_sk_prefix(rows, "ALLOC#"), _format_alloc_row),
+            "events": _format_event_rows(event_rows),
+            "allocations": _map_mappings(_sk_prefix(rows, "ALLOC#"), lambda r: _format_alloc_row(r, products_by_id)),
             "signups": _format_signup_rows(_sk_prefix(rows, "SIGNUP#"), names),
             "sales": _map_mappings(_sk_prefix(rows, "SALE#"), _format_admin_sale),
             "weOwe": _map_mappings(_sk_prefix(rows, "WE_OWE#"), common.format_we_owe),
             "finalizations": _format_finals(_sk_prefix(rows, "FINAL#")),
-            "creditSummaries": _map_mappings(_sk_prefix(rows, "CREDIT_SUMMARY#"), _credit_summary_row),
+            "creditSummaries": [
+                _credit_summary_row(r, events_by_id) for r in rows if str(r.get("sk", "")).startswith("CREDIT_SUMMARY#")
+            ],
             "movements": _map_mappings(_sk_prefix(rows, "MOV#"), ledger.format_movement),
         },
         cache_control=_NO_STORE,
     )
+
+
+def _page_members(uc_pk: str, pids: set[str]) -> list[dict[str, Any]]:
+    keys = [{"pk": uc_pk, "sk": f"MEMBER#{pid}"} for pid in sorted(pids)]
+    members: list[dict[str, Any]] = []
+    batch_get_chunked(tables.units.table_name, keys, lambda item: members.append(dict(item)), consistent_read=True)
+    return members
 
 
 def get_unit_campaign_order_lines(req: HttpRequest) -> HttpResponse:
@@ -456,17 +483,15 @@ def get_unit_campaign_order_lines(req: HttpRequest) -> HttpResponse:
         query_kwargs["ExclusiveStartKey"] = start_key
     response = tables.orders.query(**query_kwargs)
     rows = cast(list[Mapping[str, Any]], response.get("Items") or [])
-    raw_members = ledger.load_uc_members(uc_pk)
-    live_names = unit_auth.hydrate_live_seller_names(raw_members, profile_ids=_row_profile_ids(rows))
+    next_token = unit_auth.encode_cursor(response.get("LastEvaluatedKey"))
+    if not rows:
+        return json_response({"orderLines": [], "nextToken": next_token}, cache_control=_NO_STORE)
+    pids = _row_profile_ids(rows)
+    raw_members = _page_members(uc_pk, pids)
+    live_names = unit_auth.hydrate_live_seller_names(raw_members, profile_ids=pids)
     member_names = _member_names_map(raw_members)
     order_lines = [_format_order_lines_item(r, live_names, member_names) for r in rows]
-    return json_response(
-        {
-            "orderLines": order_lines,
-            "nextToken": unit_auth.encode_cursor(response.get("LastEvaluatedKey")),
-        },
-        cache_control=_NO_STORE,
-    )
+    return json_response({"orderLines": order_lines, "nextToken": next_token}, cache_control=_NO_STORE)
 
 
 def get_show_and_sell_dataset(req: HttpRequest) -> HttpResponse:
@@ -482,47 +507,7 @@ def get_show_and_sell_dataset(req: HttpRequest) -> HttpResponse:
     base = _event_dataset_base(meta, uc, event, catalog, members)
     if version is not None:
         return _show_sell_snapshot_response(base, finals, versions, version)
-    return _show_sell_live_response(uc_pk, eid, base, finals, versions, names)
-
-
-def _is_campaign_member_row(row: Mapping[str, Any], cid: str) -> bool:
-    return (
-        str(row.get("sk", "")).startswith("MEMBER#")
-        and row.get("campaignId") == cid
-        and bool(row.get("unitCampaignId"))
-    )
-
-
-def _first_member_uc(matches: Sequence[Mapping[str, Any]]) -> str:
-    for m in matches:
-        if m.get("status") == "ACTIVE":
-            return str(m["unitCampaignId"])
-    return str(matches[0]["unitCampaignId"])
-
-
-def _member_uc_from_rows(rows: Sequence[Mapping[str, Any]], cid: str) -> str | None:
-    matches = [r for r in rows if _is_campaign_member_row(r, cid)]
-    if not matches:
-        return None
-    return _first_member_uc(matches)
-
-
-def _resolve_campaign_uc_pk(cid: str, campaign: Mapping[str, Any], pid: str) -> str | None:
-    direct = _opt_id(campaign.get("unitCampaignId"), ids.ensure_unit_campaign_id)
-    if direct is not None:
-        return direct
-    guard = common.get_unit_item(f"CAMPAIGN_JOIN#{cid}", "GUARD")
-    guarded = _opt_id(guard.get("activeUnitCampaignId") if guard else None, ids.ensure_unit_campaign_id)
-    if guarded is not None:
-        return guarded
-    rows = query_all_items(
-        tables.units,
-        {
-            "IndexName": _PROFILE_UC_INDEX,
-            "KeyConditionExpression": Key("profileId").eq(pid),
-        },
-    )
-    return _member_uc_from_rows(rows, cid)
+    return _show_sell_live_response(uc_pk, eid, base, finals, versions, names, ledger.catalog_products_map(catalog))
 
 
 def _scout_campaign_dict(
@@ -563,12 +548,9 @@ def _own_campaign_orders(cid: str, pid: str) -> list[dict[str, Any]]:
     return [_scout_order(r, pid) for r in rows if _first_str(r.get("profileId"), pid) == pid]
 
 
-def _in_uc_for_profile(row: Mapping[str, Any], uc_pk: str, pid: str) -> bool:
-    return row.get("pk") == uc_pk and _first_str(row.get("profileId")) == pid
-
-
-def _scout_custody_row(row: Mapping[str, Any]) -> dict[str, Any]:
+def _scout_custody_row(row: Mapping[str, Any], pid: str) -> dict[str, Any]:
     return {
+        "profileId": _first_str(row.get("profileId"), pid),
         "campaignId": _first_str(row.get("campaignId")),
         "productId": _first_str(row.get("productId")),
         "withScoutQty": ledger.as_int(row.get("withScoutQty")),
@@ -627,28 +609,28 @@ def _collect_my_signups(
     return out
 
 
-def _my_signups(uc_pk: str, cid: str, pid: str) -> list[dict[str, Any]]:
-    mine = [r for r in _query_uc_signups(uc_pk) if _is_own_signup(r, pid, cid)]
-    ev_map = _event_map_for_signups(uc_pk, mine)
-    return _collect_my_signups(mine, ev_map, _unit_timezone_for_uc(uc_pk))
+def _credit_event_ids(summary: Mapping[str, Any] | None) -> set[str]:
+    raw = summary.get("byShowAndSellId") if summary is not None else None
+    return {str(k) for k in raw} if isinstance(raw, Mapping) else set()
+
+
+def _event_map_for_ids(uc_pk: str, eids: set[str]) -> dict[str, dict[str, Any]]:
+    items = ledger.batch_get_ledger_items(uc_pk, sorted(eids))
+    return {_first_str(e.get("showAndSellId")): e for e in items}
 
 
 def _scout_unit_data(uc_pk: str | None, cid: str, pid: str) -> dict[str, Any]:
     if uc_pk is None:
         return {"custody": [], "creditSummary": None, "mySignups": []}
-    custody_rows = query_all_items(
-        tables.unit_campaign_ledger,
-        {
-            "IndexName": _PROFILE_SK_INDEX,
-            "KeyConditionExpression": Key("profileId").eq(pid) & Key("sk").begins_with("CUSTODY#"),
-        },
-    )
-    custody = [_scout_custody_row(r) for r in custody_rows if _in_uc_for_profile(r, uc_pk, pid)]
+    custody_rows = ledger.query_ledger_prefix(uc_pk, f"CUSTODY#{pid}#")
     summary = ledger.get_ledger_item(uc_pk, ledger.credit_summary_sk(cid))
+    mine = [r for r in _query_uc_signups(uc_pk) if _is_own_signup(r, pid, cid)]
+    eids = _credit_event_ids(summary) | ({_first_str(r.get("showAndSellId")) for r in mine} - {""})
+    event_map = _event_map_for_ids(uc_pk, eids)
     return {
-        "custody": custody,
-        "creditSummary": _credit_summary_or_none(summary),
-        "mySignups": _my_signups(uc_pk, cid, pid),
+        "custody": [_scout_custody_row(r, pid) for r in custody_rows],
+        "creditSummary": _credit_summary_or_none(summary, event_map),
+        "mySignups": _collect_my_signups(mine, event_map, _unit_timezone_for_uc(uc_pk)),
     }
 
 
@@ -658,63 +640,17 @@ def get_scout_campaign_dataset(req: HttpRequest) -> HttpResponse:
     if common.check_profile_access_level(caller_id, pid) == "NONE":
         raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
     catalog = _catalog_for_id(camp.get("catalogId"))
-    uc_pk = _resolve_campaign_uc_pk(cid, camp, pid)
+    uc_pk = unit_auth.resolve_campaign_uc_pk(cid, camp, pid)
+    orders = _own_campaign_orders(cid, pid) if req.query_params.get("includeOrders") != "false" else []
     return json_response(
         {
             "campaign": _scout_campaign_dict(cid, pid, camp, uc_pk, _first_str(catalog.get("catalogName"))),
             "products": _catalog_products(catalog),
-            "orders": _own_campaign_orders(cid, pid),
+            "orders": orders,
             **_scout_unit_data(uc_pk, cid, pid),
         },
         cache_control=_NO_STORE,
     )
-
-
-def _member_for_uc(uc_pk: str | None, pid: str) -> dict[str, Any] | None:
-    return common.get_unit_item(uc_pk, f"MEMBER#{pid}") if uc_pk else None
-
-
-def _member_campaign_matches(member: Mapping[str, Any] | None, cid: str) -> bool:
-    return member is not None and member.get("campaignId") == cid
-
-
-def _is_unit_admin_for_member(caller_id: str, unit_id: str, member: Mapping[str, Any] | None, cid: str) -> bool:
-    if not unit_id:
-        return False
-    if not _member_campaign_matches(member, cid):
-        return False
-    try:
-        unit_auth.verify_unit_admin(caller_id, unit_id)
-    except AppError as exc:
-        if exc.error_code == ErrorCode.NOT_FOUND:
-            return False
-        raise
-    return True
-
-
-def _require_calendar_access(
-    caller_id: str, level: str, unit_id: str, member: Mapping[str, Any] | None, cid: str
-) -> None:
-    if level in ("OWNER", "WRITE"):
-        return
-    if _is_unit_admin_for_member(caller_id, unit_id, member, cid):
-        return
-    if level == "READ":
-        raise AppError(ErrorCode.FORBIDDEN, "Calendar access requires Owner, WRITE share, or Unit Admin")
-    raise AppError(ErrorCode.NOT_FOUND, "Campaign not found")
-
-
-def can_view_campaign_calendar(caller_id: str, campaign: Mapping[str, Any]) -> bool:
-    cid, pid = _first_str(campaign.get("campaignId")), _first_str(campaign.get("profileId"))
-    if not cid or not pid:
-        return False
-    level = common.check_profile_access_level(caller_id, pid)
-    if level in ("OWNER", "WRITE"):
-        return True
-    uc_pk = _resolve_campaign_uc_pk(cid, campaign, pid)
-    member = _member_for_uc(uc_pk, pid)
-    unit_id = _first_str(member.get("unitId") if member else None, campaign.get("unitId"))
-    return _is_unit_admin_for_member(caller_id, unit_id, member, cid)
 
 
 def _is_active_own_signup(row: Mapping[str, Any], pid: str, cid: str) -> bool:
@@ -722,7 +658,7 @@ def _is_active_own_signup(row: Mapping[str, Any], pid: str, cid: str) -> bool:
 
 
 def _clean_uid_part(raw: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]", "_", raw)
+    return re.sub(r"[^A-Za-z0-9._-]", lambda m: f"_{ord(m.group(0)):x}", raw)
 
 
 def _calendar_entry(row: Mapping[str, Any], ev: Mapping[str, Any], tz: str) -> dict[str, Any]:
@@ -763,30 +699,18 @@ def _calendar_entries_for(uc_pk: str | None, cid: str, pid: str, tz: str) -> lis
     return _collect_calendar_entries(mine, _event_map_for_signups(uc_pk, mine), tz)
 
 
-def _seller_name_for_profile(pid: str, fallback: str) -> str:
-    items = (
-        tables.profiles.query(
-            IndexName=_PROFILE_ID_GSI,
-            KeyConditionExpression=Key("profileId").eq(pid),
-            Limit=1,
-        ).get("Items")
-        or []
-    )
-    live = _first_str(items[0].get("sellerName") if items else None)
-    return _first_str(live, fallback, pid)
-
-
 def get_scout_campaign_calendar_data(req: HttpRequest) -> HttpResponse:
     caller_id = common.require_caller_id(req)
     cid, camp, pid = _load_scout_campaign_context(req.path_params["campaignId"])
     level = common.check_profile_access_level(caller_id, pid)
-    uc_pk = _resolve_campaign_uc_pk(cid, camp, pid)
-    member = _member_for_uc(uc_pk, pid)
+    uc_pk = unit_auth.resolve_campaign_uc_pk(cid, camp, pid)
+    member = common.get_unit_item(uc_pk, f"MEMBER#{pid}") if uc_pk else None
     unit_id = _first_str(member.get("unitId") if member else None, camp.get("unitId"))
-    _require_calendar_access(caller_id, level, unit_id, member, cid)
+    unit_auth.require_campaign_calendar_access(caller_id, level, unit_id, member, cid)
     unit_meta = common.get_unit_item(unit_id, "METADATA") if unit_id else None
     tz = _first_str(unit_meta.get("timezone") if unit_meta else None, "UTC")
-    seller_name = _seller_name_for_profile(pid, _first_str(member.get("sellerName") if member else None))
+    live_names = unit_auth.hydrate_live_seller_names([member] if member else [], profile_ids={pid})
+    seller_name = _first_str(live_names.get(pid), member.get("sellerName") if member else None, pid)
     return json_response(
         {
             "campaignId": cid,
