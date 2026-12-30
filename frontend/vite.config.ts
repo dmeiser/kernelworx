@@ -50,9 +50,8 @@ const buildDefineConstants = () => ({
   __APP_VERSION__: JSON.stringify(process.env.npm_package_version || '0.0.0'),
 });
 
-// https://vite.dev/config/
-export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, import.meta.dirname, '');
+export const buildViteConfig = (mode: string, envDir = import.meta.dirname) => {
+  const env = loadEnv(mode, envDir, '');
   const apiProxy = {
     '/api': {
       target: normalizeApiProxyTarget(process.env.VITE_API_ENDPOINT || env.VITE_API_ENDPOINT),
@@ -63,7 +62,7 @@ export default defineConfig(({ mode }) => {
   return {
     define: buildDefineConstants(),
     server: {
-      host: '0.0.0.0', // Listen on all interfaces
+      host: '0.0.0.0',
       port: 5173,
       strictPort: true,
       https: httpsConfig,
@@ -79,14 +78,14 @@ export default defineConfig(({ mode }) => {
     },
     test: {
       globals: true,
-      environment: 'jsdom',
+      environment: 'jsdom' as const,
       setupFiles: './tests/setup.ts',
       exclude: ['**/node_modules/**', '**/dist/**', '**/tests/e2e/**'],
       testTimeout: 20000,
       hookTimeout: 20000,
       teardownTimeout: 20000,
       coverage: {
-        provider: 'v8',
+        provider: 'v8' as const,
         reporter: ['text', 'json', 'html'],
         exclude: ['node_modules/', 'tests/', '**/*.d.ts', '**/*.config.*', '**/mockData', 'dist/'],
         thresholds: {
@@ -98,4 +97,7 @@ export default defineConfig(({ mode }) => {
       },
     },
   };
-});
+};
+
+// https://vite.dev/config/
+export default defineConfig(({ mode }) => buildViteConfig(mode));

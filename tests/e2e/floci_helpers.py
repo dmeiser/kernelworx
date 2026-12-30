@@ -33,6 +33,16 @@ def is_loopback_endpoint(url: str | None) -> bool:
     return (urllib.parse.urlparse(candidate).hostname or "").lower() in LOOPBACK_HOSTS
 
 
+def resolve_exports_bucket() -> str:
+    explicit = os.getenv("EXPORTS_BUCKET", "").strip()
+    if explicit:
+        return explicit
+    if loopback_aws_endpoint() is None:
+        return ""
+    outputs = floci_stack_outputs()
+    return str(outputs.get("exports_bucket") or outputs.get("exports_bucket_name") or "")
+
+
 def loopback_aws_endpoint() -> str | None:
     endpoint = os.getenv("AWS_ENDPOINT_URL", "").strip()
     return endpoint if is_loopback_endpoint(endpoint) else None
@@ -493,9 +503,7 @@ class CleanupTracker:
         profiles_tbl = ddb_table("profiles")
         catalogs = ddb_table("catalogs")
 
-        exports_bucket = os.getenv("EXPORTS_BUCKET", "").strip() or str(
-            floci_stack_outputs().get("exports_bucket_name") or ""
-        )
+        exports_bucket = resolve_exports_bucket()
         region = os.getenv("AWS_REGION") or os.getenv("TEST_REGION") or "us-east-1"
         s3_client = boto3.client("s3", region_name=region, **boto3_endpoint_kwargs()) if exports_bucket else None
 

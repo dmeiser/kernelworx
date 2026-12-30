@@ -201,6 +201,8 @@ jobs:
           echo "retired_policy_ids=${retired_ids# }" >> "$GITHUB_OUTPUT"
 
       - name: Verify origin verify secret length
+        env:
+          LC_ALL: C
         run: |
           if [[ ! "${TF_VAR_origin_verify_secret}" =~ ^[!-~]{32,}$ ]]; then
             echo "::error::TF_VAR_ORIGIN_VERIFY_SECRET must be at least 32 printable non-whitespace ASCII characters"

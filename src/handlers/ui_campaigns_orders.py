@@ -906,11 +906,13 @@ def campaign_reports_ui(req: HttpRequest) -> HttpResponse:
     from . import rest_campaigns_orders
 
     caller_id = rest_campaigns_orders._caller_id(req)
-    campaign = rest_campaigns_orders._load_campaign_for_read(caller_id, req.path_params["campaignId"])
+    campaign, role = rest_campaigns_orders._load_campaign_with_role(caller_id, req.path_params["campaignId"])
     campaign_id = str(campaign["campaignId"])
     profile_id = str(campaign["profileId"])
     unit_campaign_id = _resolve_campaign_uc_pk(campaign_id, campaign, profile_id) or ""
-    can_calendar = bool(unit_campaign_id) and _can_view_campaign_calendar(caller_id, campaign)
+    can_calendar = bool(unit_campaign_id) and _can_view_campaign_calendar(
+        caller_id, campaign, access_level=role, unit_campaign_id=unit_campaign_id
+    )
     return render_ui(
         "campaigns/reports.html",
         cache_control=NO_STORE,

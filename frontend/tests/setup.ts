@@ -1,7 +1,9 @@
 import { afterEach, vi } from 'vitest';
 
 afterEach(async () => {
-  document.body.innerHTML = '';
+  if (typeof document !== 'undefined') {
+    document.body.innerHTML = '';
+  }
   vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.useRealTimers();
@@ -10,16 +12,18 @@ afterEach(async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
-Object.defineProperty(window, 'matchMedia', {
-  writable: true,
-  value: (query: string) => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addListener: () => {},
-    removeListener: () => {},
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    dispatchEvent: () => true,
-  }),
-});
+if (typeof window !== 'undefined') {
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+    }),
+  });
+}

@@ -638,6 +638,16 @@ def test_campaign_uc_resolution_and_calendar_authz(ddb: Any, monkeypatch: pytest
     camp = {"campaignId": "CAMPAIGN#cam1", "profileId": "PROFILE#p1", "unitCampaignId": "UC#admin-member"}
     assert unit_auth.can_view_campaign_calendar("admin1", camp) is True
 
+    def _fail(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("Should reuse pre-resolved access level and unitCampaignId")
+
+    monkeypatch.setattr(unit_auth, "check_profile_access_level", _fail)
+    monkeypatch.setattr(unit_auth, "resolve_campaign_uc_pk", _fail)
+    assert (
+        unit_auth.can_view_campaign_calendar("admin1", camp, access_level="READ", unit_campaign_id="UC#admin-member")
+        is True
+    )
+
     assert unit_auth._is_unit_admin_for_member("admin1", "", active_member, "CAMPAIGN#gsi") is False
     assert unit_auth._is_unit_admin_for_member("admin1", "UNIT#u1", None, "CAMPAIGN#gsi") is False
     assert unit_auth._is_unit_admin_for_member("stranger", "UNIT#u1", active_member, "CAMPAIGN#gsi") is False

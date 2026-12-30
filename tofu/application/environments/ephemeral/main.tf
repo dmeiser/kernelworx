@@ -408,7 +408,7 @@ output "api_url" {
 }
 
 output "exports_bucket_name" {
-  description = "Name of the S3 bucket for generated reports and payment QR assets"
+  description = "Name of the S3 bucket for payment QR code assets"
   value       = module.s3.exports_bucket_name
 }
 

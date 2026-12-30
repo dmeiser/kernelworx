@@ -143,11 +143,11 @@ export async function downloadAsXLSX(
   campaignId: string,
   shouldWrite?: () => boolean,
 ): Promise<void> {
-  const { rows } = prepareReportData(orders, true);
-
   // Dynamically import xlsx only when requested so it stays out of the initial bundle.
   const XLSX = await import('xlsx');
   if (shouldWrite && !shouldWrite()) return;
+
+  const { rows } = prepareReportData(orders, true);
 
   const ws = XLSX.utils.aoa_to_sheet(rows);
   // The community xlsx build does not persist cell styles, so header styling is omitted.

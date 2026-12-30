@@ -1,4 +1,4 @@
-import { buildSignupsIcs, downloadSignupsIcs, type SignupIcsInput } from '../lib/buildSignupIcs';
+import { downloadSignupsIcs, type SignupIcsInput } from '../lib/buildSignupIcs';
 import {
   buildInventoryAndCouncilReport,
   buildScoutCampaignReport,
@@ -10,13 +10,11 @@ import {
 import {
   downloadAsCSV,
   downloadAsXLSX,
-  downloadBlob,
   downloadTableAsCSV,
   downloadTablesAsCSV,
   downloadTablesAsXLSX,
   formatCents,
   formatPhone,
-  withExtension,
 } from '../lib/reportExport';
 import { isSafeQrImageUrl } from '../lib/urlSafety';
 import type {
@@ -1236,14 +1234,9 @@ export class KwIcsButton extends HTMLElement {
     };
   }
 
-  private triggerBlobDownload(ics: string): void {
-    const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
-    downloadBlob(blob, withExtension(this.buildFileName(), '.ics'));
-  }
-
   private downloadIcs(): void {
     try {
-      this.triggerBlobDownload(buildSignupsIcs([this.buildIcsInput()]));
+      downloadSignupsIcs([this.buildIcsInput()], this.buildFileName());
     } catch {
       showToast('Failed to generate calendar invite.', 'error');
     }

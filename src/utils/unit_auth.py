@@ -467,14 +467,28 @@ def _resolve_unit_id_for_member(member: Mapping[str, Any] | None, campaign: Mapp
     return _non_empty_str(member_unit or campaign.get("unitId"))
 
 
-def can_view_campaign_calendar(caller_id: str, campaign: Mapping[str, Any]) -> bool:
+def _calendar_access_level(caller_id: str, pid: str, access_level: str | None) -> str:
+    return access_level if access_level is not None else check_profile_access_level(caller_id, pid)
+
+
+def _calendar_uc_pk(cid: str, campaign: Mapping[str, Any], pid: str, unit_campaign_id: str | None) -> str | None:
+    return unit_campaign_id if unit_campaign_id is not None else resolve_campaign_uc_pk(cid, campaign, pid)
+
+
+def can_view_campaign_calendar(
+    caller_id: str,
+    campaign: Mapping[str, Any],
+    *,
+    access_level: str | None = None,
+    unit_campaign_id: str | None = None,
+) -> bool:
     ids = _calendar_ids(campaign)
     if ids is None:
         return False
     cid, pid = ids
-    if check_profile_access_level(caller_id, pid) in ("OWNER", "WRITE"):
+    if _calendar_access_level(caller_id, pid, access_level) in ("OWNER", "WRITE"):
         return True
-    member = _member_for_uc(resolve_campaign_uc_pk(cid, campaign, pid), pid)
+    member = _member_for_uc(_calendar_uc_pk(cid, campaign, pid, unit_campaign_id), pid)
     return _is_unit_admin_for_member(caller_id, _resolve_unit_id_for_member(member, campaign), member, cid)
 
 

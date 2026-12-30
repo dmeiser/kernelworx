@@ -60,6 +60,7 @@ from tests.e2e.floci_helpers import (
     delete_s3_prefix,
     delete_unit_tree,
     query_partition,
+    resolve_exports_bucket,
 )
 from tests.e2e.pages.catalogs_page import CatalogsPage
 from tests.e2e.pages.dashboard_page import DashboardPage
@@ -226,7 +227,7 @@ def _run_python_partition_cleanup() -> None:
     units = ddb_table("units")
     ledger = ddb_table("unit_campaign_ledger")
     throttles = ddb_table("public_order_throttles")
-    exports_bucket = os.getenv("EXPORTS_BUCKET", "").strip()
+    exports_bucket = resolve_exports_bucket()
     s3_client = boto3.client("s3", region_name=region, **boto3_endpoint_kwargs()) if exports_bucket else None
 
     account_ids = _resolve_cleanup_account_ids(accounts)
